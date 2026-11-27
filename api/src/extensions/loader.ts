@@ -285,7 +285,11 @@ export { resolveExtensionBuild }
 
 // ─── Paths ────────────────────────────────────────────────────────────────────
 
-export const EXTENSIONS_DIR = new URL('../../extensions', import.meta.url).pathname
+// NIVARO_EXTENSIONS_DIR points a process at another extensions folder (absolute path). The local
+// development Hub (scripts/hub-dev.sh) runs from the same checkout as an app's dev API and sets
+// it to an empty folder, so that app's extensions never load into the Hub.
+export const EXTENSIONS_DIR =
+  process.env.NIVARO_EXTENSIONS_DIR || new URL('../../extensions', import.meta.url).pathname
 const CONFIG_PATH = join(EXTENSIONS_DIR, '.config.json')
 
 // Cloud-internal extensions — loaded only when CLOUD_META_DB_URL is set.
