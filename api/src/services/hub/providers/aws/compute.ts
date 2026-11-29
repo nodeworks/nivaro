@@ -13,6 +13,7 @@ import {
   flag,
   int,
   items,
+  ownByResourceTag,
   putTags,
   tagsOf,
   text
@@ -79,6 +80,29 @@ function instanceMap(i: XmlValue, region: string): Observed | null {
     tags,
     state
   )
+}
+
+/**
+ * The instance the Hub made for resource row `rid` (its `nivaro-hub:resource` tag). One being
+ * terminated (`shutting-down`) no longer counts: it is going away on its own.
+ */
+async function instanceByTag(
+  ctx: ProviderContext,
+  rid: string,
+  region: string
+): Promise<Observed | null> {
+  const r = await awsQuery(
+    ctx,
+    'ec2',
+    'DescribeInstances',
+    { Filter: [{ Name: 'tag:nivaro-hub:resource', Value: [rid] }] },
+    { region }
+  )
+  for (const i of reservationInstances(r.reservationSet)) {
+    const o = instanceMap(i, region)
+    if (o && o.status !== 'shutting-down') return o
+  }
+  return null
 }
 
 function reservationInstances(set: XmlValue | undefined): XmlValue[] {
@@ -234,20 +258,9 @@ export const ec2InstanceDef: AwsTypeDef = {
   },
   async findExisting(ctx, desired, region) {
     const rid = desired.tags['nivaro-hub:resource']
-    if (!rid) return null
-    const r = await awsQuery(
-      ctx,
-      'ec2',
-      'DescribeInstances',
-      { Filter: [{ Name: 'tag:nivaro-hub:resource', Value: [rid] }] },
-      { region }
-    )
-    for (const i of reservationInstances(r.reservationSet)) {
-      const o = instanceMap(i, region)
-      if (o && o.status !== 'shutting-down') return o
-    }
-    return null
+    return rid ? instanceByTag(ctx, rid, region) : null
   },
+  findOwn: (ctx, resourceId, region) => instanceByTag(ctx, String(resourceId), region),
   async create(ctx, desired, region, op) {
     const tags = hubTags(desired.tags, desired.fields.name)
     const sgs = Array.isArray(desired.refs.security_groups) ? desired.refs.security_groups : []
@@ -486,6 +499,7 @@ export const ebsVolumeDef: AwsTypeDef = {
     return { items: out, next: ec2Page(text(r.nextToken)) }
   },
   findExisting: findByResourceTag('DescribeVolumes', 'volumeSet', volumeMap),
+  findOwn: ownByResourceTag('DescribeVolumes', 'volumeSet', volumeMap, ['deleting', 'deleted']),
   async create(ctx, desired, region, op) {
     const f = desired.fields
     const r = await awsQuery(

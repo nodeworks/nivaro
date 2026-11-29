@@ -73,10 +73,17 @@ export interface StaleDeps {
 /** A build that stopped with parts made: failed, interrupted, or planned but already building. */
 const HALF_MADE = new Set(['failed', 'interrupted', 'planned'])
 
-const madeIds = (b: LocationBuildRow): number[] =>
-  Object.entries(b.made.resources)
-    .filter(([, id]) => !b.made.adopted.includes(Number(id)))
-    .map(([, id]) => Number(id))
+/**
+ * The parts a build made, never one it adopted. Its pending creates (`made.pending`: a row whose
+ * provider id was never recorded) count: AWS may have made them, so a half-made build whose only
+ * part is such an instance still bills until the row is deleted or discarded.
+ */
+const madeIds = (b: LocationBuildRow): number[] => {
+  const adopted = new Set(b.made.adopted.map(Number))
+  const pending = b.made.pending && typeof b.made.pending === 'object' ? b.made.pending : {}
+  const ids = [...Object.values(b.made.resources), ...Object.values(pending)].map(Number)
+  return [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0 && !adopted.has(id))
+}
 
 /** The newest run-rate figure of each part the build made (the Costs page's own rows). */
 async function defaultMonthlyCents(_b: LocationBuildRow, ids: number[]): Promise<number | null> {

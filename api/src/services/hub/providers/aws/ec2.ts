@@ -115,3 +115,22 @@ export const findByResourceTag =
     }
     return null
   }
+
+/**
+ * `AwsTypeDef.findOwn`: what the Hub made for resource row `resourceId`, by the same tag lookup.
+ * A part in one of the `gone` states is already going away (no longer billing, no longer worth a
+ * delete), so it answers null like a part that is not there.
+ */
+export const ownByResourceTag = (
+  action: string,
+  setName: string,
+  map: (item: XmlValue, region: string) => Observed | null,
+  gone: readonly string[] = []
+) => {
+  const look = findByResourceTag(action, setName, (it, region) => {
+    const o = map(it, region)
+    return o && !gone.includes(String(o.status ?? '')) ? o : null
+  })
+  return (ctx: ProviderContext, resourceId: number, region: string) =>
+    look(ctx, { tags: { 'nivaro-hub:resource': String(resourceId) } }, region)
+}

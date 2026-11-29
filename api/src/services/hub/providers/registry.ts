@@ -103,7 +103,15 @@ function checkAdapter(adapter: ProviderAdapter): void {
     invalid(`Provider ${adapter.key} needs connection { fields, hosts(), describe() }.`)
   for (const m of ['testConnection', 'observe', 'list', 'plan', 'apply'] as const)
     if (typeof adapter[m] !== 'function') invalid(`Provider ${adapter.key} needs ${m}().`)
-  for (const m of ['snapshot', 'health', 'findExisting', 'usageNow', 'priceApi', 'costs'] as const)
+  for (const m of [
+    'snapshot',
+    'health',
+    'findExisting',
+    'findOwn',
+    'usageNow',
+    'priceApi',
+    'costs'
+  ] as const)
     if (adapter[m] !== undefined && typeof adapter[m] !== 'function')
       invalid(`Provider ${adapter.key} ${m} must be a function.`)
   if (!Array.isArray(adapter.types) || adapter.types.length === 0)

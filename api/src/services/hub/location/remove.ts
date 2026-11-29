@@ -12,7 +12,9 @@
 // IP, listeners, load balancer, target group, certificate, RDS instance, RDS subnet group,
 // security groups, then the network the build made. A Route 53 zone is never deleted (picked, not
 // made). A part that is already gone (row deleted, or gone at AWS: the engine plans "already
-// gone" and forgets it) counts as removed.
+// gone" and forgets it) counts as removed. A pending part (`made.pending`: a create whose row has
+// no provider id) is a part too: AWS may have made it, so its delete first looks it up by the
+// Hub's resource tag and deletes what it finds; only when AWS has nothing is the row forgotten.
 //
 // AWS answers a delete while it is still deleting (TerminateInstances, DeleteLoadBalancer,
 // DeleteDBInstance), so after each delete the run reads the part at AWS until it is gone before
@@ -195,6 +197,14 @@ const IN_FLIGHT: ReadonlySet<string> = new Set(['applying', 'pending_approval', 
 /** Prefix of a part found only through a build change (not under a role in `made.resources`). */
 const EXTRA_ROLE = 'extra-'
 
+/**
+ * Prefix of a pending part (`made.pending`): a create whose row exists but whose provider id was
+ * never recorded. AWS may have made it anyway (RunInstances answered, then the wait failed), so it
+ * is removed like any part: its delete asks AWS by the Hub's tag first (engine/plan.ts
+ * findOwnAtProvider) and deletes what it finds, or forgets the row when AWS has nothing.
+ */
+const PENDING_ROLE = 'pending-'
+
 interface Part {
   role: string
   resourceId: number
@@ -241,10 +251,31 @@ async function extraIds(build: LocationBuildRow): Promise<number[]> {
 }
 
 /**
+ * The build's pending parts (`made.pending`) not made under their role since, as removal parts:
+ * role `pending-<role>`, never an adopted id or one already listed.
+ */
+function pendingParts(
+  build: LocationBuildRow,
+  skip: Set<number>
+): Array<{ role: string; resourceId: number }> {
+  const pending = build.made.pending
+  if (!pending || typeof pending !== 'object') return []
+  const out: Array<{ role: string; resourceId: number }> = []
+  for (const [role, raw] of Object.entries(pending)) {
+    const id = Number(raw)
+    if (!Number.isInteger(id) || id <= 0 || build.made.resources[role] != null || skip.has(id))
+      continue
+    skip.add(id)
+    out.push({ role: `${PENDING_ROLE}${role}`, resourceId: id })
+  }
+  return out
+}
+
+/**
  * The parts this build made (never one it adopted), in delete order, with their rows. `extra`
- * adds parts found through the build's changes. Gone rows and the zone are left out unless
- * `withGone`. A part of a type this file does not know goes first, so nothing is left behind its
- * network.
+ * adds parts found through the build's changes; the build's pending creates (`made.pending`) are
+ * always in. Gone rows and the zone are left out unless `withGone`. A part of a type this file
+ * does not know goes first, so nothing is left behind its network.
  */
 async function collectParts(
   build: LocationBuildRow,
@@ -254,10 +285,9 @@ async function collectParts(
   const named = Object.entries(build.made.resources)
     .map(([role, id]) => ({ role, resourceId: Number(id) }))
     .filter((p) => Number.isInteger(p.resourceId) && !adopted.has(p.resourceId))
-  const all = [
-    ...named,
-    ...(o.extra ?? []).map((id) => ({ role: `${EXTRA_ROLE}${id}`, resourceId: id }))
-  ]
+  const extra = (o.extra ?? []).map((id) => ({ role: `${EXTRA_ROLE}${id}`, resourceId: id }))
+  const seen = new Set<number>([...adopted, ...[...named, ...extra].map((p) => p.resourceId)])
+  const all = [...named, ...extra, ...pendingParts(build, seen)]
   if (!all.length) return []
   const rows = await listResources({ ids: all.map((p) => p.resourceId), includeDeleted: true })
   const byId = new Map(rows.map((r) => [r.id, r]))
@@ -798,17 +828,20 @@ export async function runLocationRemoval(
         const row = await readResource(resourceId)
         if (!row || row.deleted_at) return 'already gone'
         if (NEVER_DELETED_TYPES.has(row.type)) return 'kept (picked, not made)'
-        const ext = row.external_id
         const region = regionOf(row, build)
-        const atAws = () =>
-          ext
+        // The id is read again each time: a pending part (no id yet) gets one when its delete
+        // finds it at AWS by the Hub's tag, and the wait below must then wait for THAT.
+        const atAws = async (): Promise<RemovalPartState> => {
+          const ext = (await readResource(resourceId))?.external_id ?? row.external_id
+          return ext
             ? partStateOf({
                 connectionId: build.connection_id,
                 region,
                 type: row.type,
                 externalId: ext
               })
-            : Promise.resolve({ gone: true, status: null })
+            : { gone: true, status: null }
+        }
         const label = row.name ?? role
 
         if (row.type === RDS_TYPE && row.observed?.fields?.deletion_protection !== false) {

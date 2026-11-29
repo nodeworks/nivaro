@@ -113,6 +113,14 @@ export interface AwsTypeDef {
     desired: DesiredResource,
     region: string
   ): Promise<Observed | null>
+  /**
+   * What the Hub made for resource row `resourceId`, found ONLY by its `nivaro-hub:resource` tag
+   * (never by name): a create whose provider id was never recorded may still have made it. A part
+   * already going away answers null. Used before a delete or a discard of a row with no provider
+   * id (engine/plan.ts findOwnAtProvider), so a half-made instance is deleted, not forgotten
+   * while it bills.
+   */
+  findOwn?(ctx: ProviderContext, resourceId: number, region: string): Promise<Observed | null>
   snapshot?(ctx: ProviderContext, id: string, region: string): Promise<SnapshotRef>
   /** Throws a ProviderError when the change is one the type refuses (a volume shrink). */
   checkPlan?(desired: DesiredResource, observed: Observed | null, ctx: ProviderContext): void
@@ -339,10 +347,16 @@ export function planFor(
   ]
 }
 
+/**
+ * What a delete / update relies on. The status and version are the observed TOP level, so they
+ * take the engine's `$` keys (engine/plan.ts preconditionValue): a bare `status` reads
+ * `observed.fields.status`, which no AWS type carries, so every run of such a step stopped
+ * PRECONDITION_CHANGED before it sent anything.
+ */
 function pre(observed: Observed, changes: FieldChange[]): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  if (observed.status) out.status = observed.status
-  if (observed.version) out.version = observed.version
+  if (observed.status) out.$status = observed.status
+  if (observed.version) out.$version = observed.version
   for (const c of changes) if (c.from !== undefined && !c.secret) out[c.field] = c.from
   return out
 }
@@ -644,6 +658,16 @@ export function makeAwsAdapter(parts: AwsAdapterParts): ProviderAdapter {
       const mark = desired.tags['nivaro-hub:resource']
       if (found && mark && found.tags['nivaro-hub:resource'] === mark) return null
       return found ?? null
+    },
+
+    /**
+     * The Hub's OWN earlier create of row `resourceId`, by its resource tag — the very case
+     * findExisting answers null for. A type without a tag lookup answers null.
+     */
+    async findOwn(ctx, type, resourceId) {
+      const look = byType.get(type)?.findOwn
+      if (!look) return null
+      return guard(ctx, null, () => look(ctx, resourceId, resolveRegion(ctx, ctx.region)))
     },
 
     async snapshot(ctx, type, externalId) {

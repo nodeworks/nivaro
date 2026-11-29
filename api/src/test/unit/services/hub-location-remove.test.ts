@@ -86,7 +86,7 @@ async function driver(): Promise<number> {
 
 let seq = 0
 async function build(
-  made: Pick<LocationMade, 'resources' | 'adopted'>,
+  made: Pick<LocationMade, 'resources' | 'adopted' | 'pending'>,
   o: { status?: LocationStatus; driverId?: number | null } = {}
 ): Promise<number> {
   seq += 1
@@ -445,6 +445,41 @@ describe('remove an AWS deploy location', () => {
       (await db('nivaro_hub_resources').where({ id: other }).first()) as { deleted_at: unknown }
     ).toMatchObject({ deleted_at: null })
     expect((await readLocationBuild(id))?.status).toBe('removed')
+  })
+
+  it('a pending part (a create whose id was never recorded) is planned, hashed and removed', async () => {
+    const vpc = await resource('aws.vpc', `vpc-${seq}`)
+    // RunInstances may have made it: the row exists with no provider id, under made.pending.
+    const box = await resource('aws.ec2_instance', `box-${seq}`)
+    await db('nivaro_hub_resources').where({ id: box }).update({ external_id: null })
+    // A pending role made since (harvest normally clears it) is not listed twice.
+    const id = await build(
+      { resources: { vpc }, adopted: [], pending: { instance: box, vpc } },
+      { status: 'failed' }
+    )
+    const before = await planLocationRemoval(id)
+    expect(before.parts.map((p) => p.resource_id)).toEqual([box, vpc])
+    expect((await locationPartsLeft(id)).map((r) => r.id)).toEqual([box, vpc])
+    // The pending part is in the plan hash: once it is gone the old plan is stale.
+    await db('nivaro_hub_resources').where({ id: box }).update({ deleted_at: new Date() })
+    expect((await planLocationRemoval(id)).plan_hash).not.toBe(before.plan_hash)
+    await db('nivaro_hub_resources').where({ id: box }).update({ deleted_at: null })
+
+    const calls: Call[] = []
+    const removalId = await removeAll(id, calls)
+    // Deleted like any part, before the network, with its own step.
+    expect(calls).toEqual([
+      { action: 'delete', resourceId: box },
+      { action: 'delete', resourceId: vpc }
+    ])
+    const removal = await readLocationBuild(removalId)
+    expect(removal?.steps.map((s) => s.key)).toEqual([
+      'driver',
+      'part:pending-instance',
+      'part:vpc'
+    ])
+    expect((await readLocationBuild(id))?.status).toBe('removed')
+    expect(await locationPartsLeft(id)).toEqual([])
   })
 
   it('a failed delete stops the run, keeps the build removing, and a retry resumes the row', async () => {

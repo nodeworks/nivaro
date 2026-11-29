@@ -165,6 +165,13 @@ async function harvest(ctx: LocationStepContext, changeId: number, fallback: Arr
     } else return
     changed = true
   })
+  // A role made (by this change or an earlier one) is never pending as well: a stale pending row
+  // would be re-applied by a retry and listed as a part by a removal.
+  for (const role of Object.keys(ctx.made.pending ?? {}))
+    if (ctx.made.resources[role] && ctx.made.pending) {
+      delete ctx.made.pending[role]
+      changed = true
+    }
   if (changed) await ctx.saveMade()
 }
 
@@ -181,6 +188,26 @@ async function retryRows(ctx: LocationStepContext, step: LocationPlanStep) {
     if (row && !row.deleted_at && row.type === step.ops[j]?.type) out[role] = Number(rid)
   }
   return out
+}
+
+/** Refusals a re-applied pending row can hit when something it points at is gone or moved. */
+const STALE_REF_CODES: ReadonlySet<string> = new Set([
+  'INVALID_FIELDS',
+  'PRECONDITION_CHANGED',
+  'NOT_FOUND'
+])
+
+/**
+ * The step error's tail when the re-plan re-applied pending rows and was refused for a ref: the
+ * row keeps what its first try was asked for, so a part it points at that is gone blocks every
+ * retry. The way out is the row itself: delete it in the Hub (AWS has it), or discard it (AWS
+ * never made it; the discard checks), then retry and the step plans a fresh create.
+ */
+function retryHint(retry: Record<string, number>, code: string): string {
+  const ids = Object.values(retry)
+  if (!ids.length || !STALE_REF_CODES.has(code)) return ''
+  const list = ids.map((id) => `#${id}`).join(', ')
+  return ` This retry re-applies what an earlier try started (resource ${list}). If something it points at is gone, delete or discard resource ${list} in the Hub (a discard is refused while AWS has it), then retry.`
 }
 
 const isNegRef = (v: unknown): v is { resourceId: number } =>
@@ -246,7 +273,8 @@ async function awsStep(ctx: LocationStepContext, key: LocationStepKey): Promise<
   // Parts an earlier try made stay; a re-planned change makes only the rest.
   if (prior) await harvest(ctx, prior, step.roles)
   const resolved = resolveStepRefs(step.ops, await stepValues(ctx, key))
-  const left = withoutMade(resolved, step.roles, ctx.made.resources, await retryRows(ctx, step))
+  const retry = await retryRows(ctx, step)
+  const left = withoutMade(resolved, step.roles, ctx.made.resources, retry)
   if (!left.ops.length) {
     // An earlier try made every part but stopped before it noted the box (its address was not
     // read yet, or the Hub died): note it now, or the later steps would have no machine.
@@ -282,7 +310,7 @@ async function awsStep(ctx: LocationStepContext, key: LocationStepKey): Promise<
   if (out.status !== 'applied')
     throw new LocationStepError(
       out.status === 'interrupted' ? 'INTERRUPTED' : out.code,
-      `Resource change${out.changeId ? ` #${out.changeId}` : ''} did not apply: ${out.message}`
+      `Resource change${out.changeId ? ` #${out.changeId}` : ''} did not apply: ${out.message}${retryHint(retry, out.code)}`
     )
   const missing = step.roles.filter((r): r is string => !!r && !ctx.made.resources[r])
   if (missing.length)

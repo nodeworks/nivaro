@@ -199,6 +199,36 @@ describe('stale location builds', () => {
     await staleLocationTick(d)
     expect(raised).toHaveLength(1)
   })
+
+  it('a failed build whose only part is a pending instance (no id recorded) still bills', async () => {
+    // RunInstances made the instance, then the wait failed: the row has no provider id and lives
+    // only under made.pending. AWS may bill for it, so the watcher must count it.
+    const id = await build('failed', { key: 'pending-only', hoursOld: 30, made: false })
+    const row = await readLocationBuild(id)
+    await db('nivaro_hub_location_builds')
+      .where({ id })
+      .update({
+        made: JSON.stringify({ ...row?.made, pending: { instance: 77 } }),
+        updated_at: ago(30)
+      })
+    const asked: number[][] = []
+    const { raised, d } = deps()
+    await staleLocationTick({
+      ...d,
+      liveParts: async (ids: number[]) => {
+        asked.push(ids)
+        return ids
+      }
+    })
+    expect(asked).toEqual([[77]])
+    expect(raised).toHaveLength(1)
+    expect(String(raised[0].message)).toContain('pending-only left half made')
+    // Once the pending row is gone (deleted at AWS, or discarded) nothing is raised.
+    gone.add(77)
+    const again = deps()
+    await staleLocationTick(again.d)
+    expect(again.raised).toHaveLength(0)
+  })
 })
 
 describe('Hub address drift', () => {

@@ -10,6 +10,7 @@ import {
   flag,
   int,
   items,
+  ownByResourceTag,
   putTags,
   tagsOf,
   text
@@ -151,6 +152,7 @@ export const vpcDef: AwsTypeDef = {
   },
   list: describeLister('DescribeVpcs', 'vpcSet', vpcMap),
   findExisting: findByResourceTag('DescribeVpcs', 'vpcSet', vpcMap),
+  findOwn: ownByResourceTag('DescribeVpcs', 'vpcSet', vpcMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,
@@ -266,6 +268,7 @@ export const subnetDef: AwsTypeDef = {
   },
   list: describeLister('DescribeSubnets', 'subnetSet', subnetMap),
   findExisting: findByResourceTag('DescribeSubnets', 'subnetSet', subnetMap),
+  findOwn: ownByResourceTag('DescribeSubnets', 'subnetSet', subnetMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,
@@ -353,6 +356,7 @@ export const internetGatewayDef: AwsTypeDef = {
   },
   list: describeLister('DescribeInternetGateways', 'internetGatewaySet', igwMap),
   findExisting: findByResourceTag('DescribeInternetGateways', 'internetGatewaySet', igwMap),
+  findOwn: ownByResourceTag('DescribeInternetGateways', 'internetGatewaySet', igwMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,
@@ -452,6 +456,7 @@ export const elasticIpDef: AwsTypeDef = {
   },
   list: describeLister('DescribeAddresses', 'addressesSet', eipMap, { paged: false }),
   findExisting: findByResourceTag('DescribeAddresses', 'addressesSet', eipMap),
+  findOwn: ownByResourceTag('DescribeAddresses', 'addressesSet', eipMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,
@@ -574,6 +579,10 @@ export const natGatewayDef: AwsTypeDef = {
   },
   list: describeLister('DescribeNatGateways', 'natGatewaySet', natMap),
   findExisting: findByResourceTag('DescribeNatGateways', 'natGatewaySet', natMap),
+  findOwn: ownByResourceTag('DescribeNatGateways', 'natGatewaySet', natMap, [
+    'deleting',
+    'deleted'
+  ]),
   async create(ctx, desired, region, op) {
     const connectivity = String(desired.fields.connectivity ?? 'public')
     const alloc = desired.refs.elastic_ip
@@ -816,6 +825,7 @@ export const routeTableDef: AwsTypeDef = {
   },
   list: describeLister('DescribeRouteTables', 'routeTableSet', rtMap),
   findExisting: findByResourceTag('DescribeRouteTables', 'routeTableSet', rtMap),
+  findOwn: ownByResourceTag('DescribeRouteTables', 'routeTableSet', rtMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,

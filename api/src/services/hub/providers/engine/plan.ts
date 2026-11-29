@@ -19,7 +19,8 @@ import {
   listResources,
   openConnectionSecrets,
   readConnection,
-  type StoredSecretField
+  type StoredSecretField,
+  updateResource
 } from '../store.js'
 import {
   type DesiredResource,
@@ -445,6 +446,52 @@ export function providerFailure(ctx: ProviderContext, e: unknown): ResourceChang
     ...(e instanceof ProviderError ? { provider_code: e.code } : {}),
     ...(e instanceof ProviderError && e.status !== undefined ? { status: e.status } : {})
   })
+}
+
+// ── A row with no provider id that the provider may have anyway ──
+
+/**
+ * What the provider has for `row`, a row with no provider id, found by the Hub's own resource
+ * tag (adapter `findOwn`). A create inserts its row before the provider call, so a create whose
+ * answer was lost (RunInstances made the instance, then the wait failed) leaves a row with no id
+ * while the instance bills. Before anything treats such a row as "never made" — a delete planned
+ * as "already gone, the Hub forgets it", a run of that delete, a discard — it asks here. Null when
+ * the row has an id, the adapter or type has no tag lookup (the old behaviour), or nothing
+ * carries the tag; an answer whose tag or type is not this row's is never trusted. A provider
+ * failure throws (scrubbed): an unanswered lookup must not be read as "gone".
+ */
+export async function findOwnAtProvider(
+  conn: OpenConnection,
+  row: HubResourceRow,
+  o: { signal?: AbortSignal } = {}
+): Promise<Observed | null> {
+  if (row.external_id || row.deleted_at || !conn.adapter.findOwn) return null
+  const ctx = contextFor(
+    conn,
+    regionFor(conn.row.config, isRecord(row.desired) ? row.desired : null, row.observed ?? null),
+    o
+  )
+  let found: Observed | null
+  try {
+    found = await conn.adapter.findOwn(ctx, row.type, row.id)
+  } catch (e) {
+    throw providerFailure(ctx, e)
+  }
+  if (!found?.externalId || found.type !== row.type) return null
+  if (found.tags?.['nivaro-hub:resource'] !== String(row.id)) return null
+  return found
+}
+
+/** Writes the provider id `findOwnAtProvider` found back onto the row (and what was read). */
+export async function recordOwnId(row: HubResourceRow, found: Observed): Promise<HubResourceRow> {
+  const next = await updateResource(row.id, {
+    external_id: found.externalId,
+    observed: found,
+    observed_at: new Date(engineDeps().now()),
+    drift: false,
+    ...(row.name ? {} : { name: found.name })
+  })
+  return next ?? { ...row, external_id: found.externalId, observed: found }
 }
 
 // ── Request → work ──
@@ -1086,7 +1133,7 @@ export async function computePlan(
 
   for (const w of ordered) {
     const region = regionFor(conn.row.config, w.fields, w.row?.observed ?? null)
-    const ctx = contextFor(conn, region)
+    let ctx = contextFor(conn, region)
     let costFor: { desired: DesiredResource | null } | null = null
     let observed: Observed | null = null
     if (w.externalId && w.action !== 'create') {
@@ -1094,6 +1141,17 @@ export async function computePlan(
         observed = await conn.adapter.observe(ctx, w.type.key, w.externalId)
       } catch (e) {
         throw providerFailure(ctx, e)
+      }
+    } else if (w.action === 'delete' && w.row) {
+      // A row with no provider id is not proof nothing was made: a create whose answer was lost
+      // leaves exactly this while the part bills. Found by the Hub's tag → the id goes back on the
+      // row and this is a real delete; not found → "already gone, the Hub forgets it" below.
+      const own = await findOwnAtProvider(conn, w.row)
+      if (own) {
+        w.row = await recordOwnId(w.row, own)
+        w.externalId = own.externalId
+        observed = own
+        ctx = contextFor(conn, regionFor(conn.row.config, w.fields, own))
       }
     }
     let planned: PlannedOp[]

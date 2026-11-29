@@ -70,6 +70,7 @@ import {
   contextFor,
   desiredFromObservedFields,
   desiredOf,
+  findOwnAtProvider,
   mergeForUpdate,
   movedPreconditions,
   nameOf,
@@ -79,6 +80,7 @@ import {
   type PlanOptions,
   planFormOf,
   providerFailure,
+  recordOwnId,
   refsIn,
   regionFor,
   type SealedSecrets,
@@ -876,7 +878,27 @@ async function execute(changeId: number, runKey: string, hold: ResourceHold): Pr
           message: 'The resource row is gone.',
           retryable: false
         })
-      const externalId = res.external_id ?? op.externalId ?? null
+      let externalId = res.external_id ?? op.externalId ?? null
+      // A delete of a row with no provider id (planned as "already gone"): ask once more by the
+      // Hub's own tag, since the part may have appeared since the plan (EC2 lists late). Found →
+      // the id goes on the row and the delete below is real; a failed lookup fails the step.
+      if (op.kind === 'delete' && !externalId) {
+        let own: Observed | null = null
+        try {
+          own = await findOwnAtProvider(conn, res, { signal: abort.signal })
+        } catch (e) {
+          const f = e instanceof ResourceChangeError ? e : providerFailure(readCtx, e)
+          return failStep(i, {
+            code: f.code,
+            message: f.message,
+            retryable: f.details?.retryable === true
+          })
+        }
+        if (own) {
+          res = await recordOwnId(res, own)
+          externalId = own.externalId
+        }
+      }
 
       let before: Observed | null = null
       if (op.kind !== 'create' && externalId) {
@@ -964,8 +986,11 @@ async function execute(changeId: number, runKey: string, hold: ResourceHold): Pr
       }
       await ensure()
       let result: OpResult
+      // A delete planned with no provider id whose row has one now (found above by its tag, or
+      // recorded since the plan) deletes THAT: the adapter reads the id from the op.
+      const sent = op.kind === 'delete' && !op.externalId && externalId ? { ...op, externalId } : op
       try {
-        result = await conn.adapter.apply(ctx, op, desired)
+        result = await conn.adapter.apply(ctx, sent, desired)
       } catch (e) {
         const f = providerFailure(ctx, e)
         return failStep(i, {

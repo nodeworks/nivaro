@@ -20,8 +20,10 @@ import { changeResumable } from './resume-rule.js'
  * BEFORE the provider call (run.ts), tagged with the change that made it; when the call fails the
  * row stays with no provider id. Such a row is not a real resource: the UI shows it as "Create
  * failed" (or "Creating…" while its change still runs) with Resume — the change's own resume —
- * and Discard, which drops the row here: no provider call, one audit row, and the failed change
- * is closed as cancelled so a later resume cannot write into a row that is gone.
+ * and Discard, which drops the row here: one audit row, and the failed change is closed as
+ * cancelled so a later resume cannot write into a row that is gone. The only provider call is a
+ * read: the create may have made the part and lost its answer, so the provider is asked by the
+ * Hub's resource tag first, and a part it has is never discarded (delete it instead).
  */
 
 /** The row tag naming the change whose create inserted the row (engine-only; never sent out). */
@@ -62,6 +64,32 @@ const refuse = (code: ConstructorParameters<typeof ResourceChangeError>[0], mess
   new ResourceChangeError(code, message)
 
 /**
+ * A row with no provider id is not proof that nothing was made: the create may have reached the
+ * provider and lost its answer (RunInstances made the instance, then the wait failed). Discarding
+ * then forgets a part that bills, and a retry plans a fresh create — a second one. So the provider
+ * is asked by the Hub's own tag first (engine/plan.ts findOwnAtProvider): found → its id goes on
+ * the row (so Delete works) and the discard is refused; a lookup that fails refuses too. A
+ * connection that no longer exists has nothing to ask.
+ */
+async function refuseWhenProviderHasIt(row: HubResourceRow): Promise<void> {
+  const { findOwnAtProvider, openConnection, recordOwnId } = await import('./plan.js')
+  let conn: Awaited<ReturnType<typeof openConnection>>
+  try {
+    conn = await openConnection(row.connection_id)
+  } catch (e) {
+    if (e instanceof ResourceChangeError && e.code === 'CONNECTION_NOT_FOUND') return
+    throw e
+  }
+  const own = await findOwnAtProvider(conn, row)
+  if (!own) return
+  await recordOwnId(row, own)
+  throw refuse(
+    'BAD_STATUS',
+    `${conn.adapter.label} has it (${own.externalId}): delete it instead of discarding it.`
+  )
+}
+
+/**
  * Drops a never-created resource row. Refused while its change is running (RESOURCE_BUSY), for a
  * row the provider has (BAD_STATUS — delete it instead), and for anyone but a Hub administrator
  * or the person who started the change (ADMIN_ONLY; a shared row is administrators only).
@@ -93,6 +121,7 @@ export async function discardFailedCreate(
     )
   if (change?.status === 'applying')
     throw refuse('RESOURCE_BUSY', 'Its change is still running. Wait for it to end.')
+  await refuseWhenProviderHasIt(row)
 
   const deps = engineDeps()
   const keys = [hubResourceLockKey(row.id)]

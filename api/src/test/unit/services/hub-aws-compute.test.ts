@@ -276,7 +276,7 @@ describe('aws plan', () => {
     )[0]
     expect(upd.kind).toBe('update')
     expect(upd.changes).toEqual([{ field: 'enable_dns_hostnames', from: false, to: true }])
-    expect(upd.preconditions).toMatchObject({ status: 'available', enable_dns_hostnames: false })
+    expect(upd.preconditions).toMatchObject({ $status: 'available', enable_dns_hostnames: false })
     const rep = awsProvider.plan(
       ctx,
       desired('aws.vpc', { ...vpcWant, cidr: '10.9.0.0/16' }),
