@@ -327,7 +327,7 @@ function planOps(desired: DesiredResource | null, observed: Observed | null): Pl
         externalId: observed.externalId,
         reason: `Delete ${typedName(expoLabel(observed.type), observed.name ?? observed.externalId)}.`,
         changes: [],
-        preconditions: { name: observed.name },
+        preconditions: { $exists: true, $name: observed.name ?? null },
         risk: []
       }
     ]

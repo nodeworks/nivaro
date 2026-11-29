@@ -776,8 +776,11 @@ function generalPlan(
   }
   const changes = diffFields(shape.mutable, desired.fields, observed.fields)
   if (!changes.length) return []
-  const pre: Record<string, unknown> = { version: observed.version ?? null }
-  for (const c of changes) pre[c.field] = c.from ?? null
+  // Keys as the engine reads them back (engine/plan.ts preconditionValue): `$version` is the
+  // observation's own version (a bare `version` key reads fields.version, which no type has, so
+  // every update stopped with PRECONDITION_CHANGED), a field key holds the value as observed.
+  const pre: Record<string, unknown> = { $version: observed.version ?? null }
+  for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',

@@ -442,10 +442,14 @@ function diffCrud(impl: CrudType, desired: DesiredResource, observed: Observed):
   return changes
 }
 
+// Keys as the engine reads them (engine/plan.ts preconditionValue): `$tags` / `$name` read the
+// observation's own tags and name; a bare key reads fields[key] (no Auth0 type has fields.tags,
+// and fields.name is not always the display name), so those writes stopped before any call.
 function preconditionsOf(changes: FieldChange[], observed: Observed): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const c of changes)
-    out[c.field] = c.field === 'tags' ? observed.tags : observed.fields[c.field]
+    if (c.field === 'tags') out.$tags = observed.tags
+    else out[c.field] = observed.fields[c.field]
   return out
 }
 
@@ -483,7 +487,7 @@ function planCrud(
         observed.externalId,
         `Delete ${typedName(typeLabel, observed.name ?? observed.externalId)}.`,
         {
-          preconditions: { name: observed.name }
+          preconditions: { $exists: true, $name: observed.name ?? null }
         }
       )
     ]
@@ -517,7 +521,7 @@ function planCrud(
             to: desired.fields[field]
           })),
           preconditions: {
-            name: observed.name,
+            $name: observed.name ?? null,
             ...Object.fromEntries(replace.map((k) => [k, observed.fields[k]]))
           }
         }

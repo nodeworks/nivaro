@@ -654,6 +654,19 @@ function cleanPreconditions(type: ResourceTypeSpec, pre: Record<string, unknown>
   return out
 }
 
+/**
+ * The preconditions the engine stores for one adapter op: the adapter's own (or the default set
+ * when it gave none), secret fields dropped. Exported for the guard test that proves every
+ * adapter's keys read back from the same observation unchanged (movedPreconditions empty).
+ */
+export function enginePreconditions(
+  type: ResourceTypeSpec,
+  op: PlannedOp,
+  observed: Observed | null
+): Record<string, unknown> {
+  return cleanPreconditions(type, defaultPreconditions(op, observed))
+}
+
 const defaultReason = (kind: OpKind, label: string, name: string | null) => {
   const what = name ? `${label} ${name}` : label
   if (kind === 'create') return `Create ${what}.`
@@ -1243,7 +1256,7 @@ export async function computePlan(
             nameOf(w.type, w.fields, observed, w.row, w.externalId)
           ),
         changes: cleanChanges(w.type, raw.changes),
-        preconditions: cleanPreconditions(w.type, defaultPreconditions(raw, observed)),
+        preconditions: enginePreconditions(w.type, raw, observed),
         risk: [...(raw.risk ?? [])],
         ...(raw.action ? { action: raw.action } : {}),
         ...(raw.data ? { data: raw.data } : {})

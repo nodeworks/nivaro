@@ -406,7 +406,7 @@ function planSub(desired: DesiredResource | null, observed: Observed | null): Pl
   if (!changes.length) return []
   if (observed.fields.kind === 'pro') throw proOnly(`${typedName('Subscription', observed.name)}`)
   const pre: Record<string, unknown> = {}
-  for (const c of changes) pre[c.field] = c.from ?? null
+  for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',
@@ -472,7 +472,7 @@ function planDb(desired: DesiredResource | null, observed: Observed | null): Pla
   const changes = diffFields(DB_WRITABLE, desired.fields, observed.fields)
   if (!changes.length) return []
   const pre: Record<string, unknown> = {}
-  for (const c of changes) pre[c.field] = c.from ?? null
+  for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',

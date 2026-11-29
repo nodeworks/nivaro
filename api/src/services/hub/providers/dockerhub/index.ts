@@ -411,8 +411,8 @@ function planRepo(desired: DesiredResource | null, observed: Observed | null): P
   const want = { ...desired.fields, private: desired.fields.private !== false }
   const changes = diffFields(REPO_FIELDS, want, observed.fields)
   if (!changes.length) return []
-  const pre: Record<string, unknown> = { version: observed.version ?? null }
-  for (const c of changes) pre[c.field] = c.from ?? null
+  const pre: Record<string, unknown> = { $version: observed.version ?? null }
+  for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',

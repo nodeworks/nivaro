@@ -180,7 +180,10 @@ export function planGeneric(
         'delete',
         observed.externalId,
         `Delete ${typedName(label, observed.name ?? observed.externalId)}.`,
-        { preconditions: { name: observed.name } }
+        // `$name` reads observed.name back (engine/plan.ts preconditionValue); a bare `name` key
+        // reads fields.name, which tunnel and worker routes do not have, a worker secret holds
+        // without its script and a DNS record holds in lower case: those deletes always stopped.
+        { preconditions: { $exists: true, $name: observed.name ?? null } }
       )
     ]
   }

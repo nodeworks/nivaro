@@ -435,7 +435,7 @@ function planStd(
         observed.externalId,
         `Delete ${typedName(label, observed.name)}. ${gone}`,
         {
-          preconditions: { name: observed.name }
+          preconditions: { $exists: true, $name: observed.name ?? null }
         }
       )
     ]
@@ -486,7 +486,9 @@ function planStd(
   return [
     mkOp(type, desired, 'update', observed.externalId, `Update ${name}.`, {
       changes,
-      preconditions: Object.fromEntries(changes.map((c) => [c.field, c.from ?? null]))
+      preconditions: Object.fromEntries(
+        changes.map((c) => [c.field, observed.fields[c.field] ?? null])
+      )
     })
   ]
 }
@@ -577,7 +579,7 @@ export function planWebhook(
         observed.externalId,
         `Delete ${typedName(label, observed.name)}: Jira stops sending its events.`,
         {
-          preconditions: { name: observed.name }
+          preconditions: { $exists: true, $name: observed.name ?? null }
         }
       )
     ]
@@ -621,7 +623,7 @@ export function planWebhook(
     mkOp(WEBHOOK, desired, 'update', observed.externalId, `Update ${name}.`, {
       changes,
       preconditions: Object.fromEntries(
-        changes.filter((c) => !c.secret).map((c) => [c.field, c.from ?? null])
+        changes.filter((c) => !c.secret).map((c) => [c.field, observed.fields[c.field] ?? null])
       )
     })
   ]

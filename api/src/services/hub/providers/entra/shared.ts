@@ -73,9 +73,21 @@ export function diffFields(
   return changes
 }
 
-export function preconditionsOf(changes: FieldChange[], fields: Obj): Record<string, unknown> {
+/**
+ * The observed values an op depends on, keyed the way the engine reads them back
+ * (engine/plan.ts preconditionValue): a `tags` change depends on the observation's own tags,
+ * read under `$tags` (a bare `tags` key reads fields.tags, which no type has, so the update
+ * always stopped with PRECONDITION_CHANGED).
+ */
+export function preconditionsOf(
+  changes: FieldChange[],
+  fields: Obj,
+  tags?: Record<string, string>
+): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  for (const c of changes) out[c.field] = fields[c.field]
+  for (const c of changes)
+    if (c.field === 'tags' && tags) out.$tags = tags
+    else out[c.field] = fields[c.field]
   return out
 }
 

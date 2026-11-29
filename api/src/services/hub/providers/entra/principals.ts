@@ -155,7 +155,7 @@ export function planSp(desired: DesiredResource | null, observed: Observed | nul
       `Change ${fieldWords(spec, changes)} on ${name}.`,
       {
         changes,
-        preconditions: preconditionsOf(changes, { ...observed.fields, tags: observed.tags })
+        preconditions: preconditionsOf(changes, observed.fields, observed.tags)
       }
     )
   ]

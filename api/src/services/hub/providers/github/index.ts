@@ -93,11 +93,23 @@ function diffChanges(h: Handler, desired: DesiredResource, observed: Observed): 
   return out
 }
 
+// Precondition keys are read the way the engine reads them (engine/plan.ts preconditionValue):
+// `$version` / `$status` read the observation's own version and status, any other key reads
+// fields[key]. Bare `version` / `status` keys read fields no GitHub type has, so every write
+// that carried them used to stop with PRECONDITION_CHANGED before sending anything.
 function preconditionsOf(observed: Observed, changes: FieldChange[]): Record<string, unknown> {
   const pre: Record<string, unknown> = {}
   for (const c of changes) if (!c.secret) pre[c.field] = observed.fields[c.field] ?? null
-  if (observed.version) pre.version = observed.version
-  if (observed.status) pre.status = observed.status
+  if (observed.version) pre.$version = observed.version
+  if (observed.status) pre.$status = observed.status
+  return pre
+}
+
+/** A delete needs the resource still there, unchanged when GitHub gives it a version. */
+function deletePreconditions(observed: Observed, fields: string[] = []): Record<string, unknown> {
+  const pre: Record<string, unknown> = { $exists: true }
+  for (const f of fields) pre[f] = observed.fields[f] ?? null
+  if (observed.version) pre.$version = observed.version
   return pre
 }
 
@@ -171,7 +183,7 @@ function planInner(
           action: 'archive',
           reason: `Archive ${named(observed.externalId)} (kept read-only, not deleted).`,
           changes: [{ field: 'archived', from: false, to: true }],
-          preconditions: preconditionsOf(observed, [{ field: 'archived' }]),
+          preconditions: deletePreconditions(observed, ['archived']),
           risk: []
         }
       ]
@@ -183,7 +195,7 @@ function planInner(
         externalId: observed.externalId,
         reason: `Remove ${named(observed.externalId)} from GitHub.`,
         changes: [],
-        preconditions: preconditionsOf(observed, []),
+        preconditions: deletePreconditions(observed),
         risk: []
       }
     ]
@@ -227,7 +239,7 @@ function planInner(
         action: 'destroy',
         reason: `Delete ${named(observed.externalId)} permanently, including its issues and history.`,
         changes: [],
-        preconditions: preconditionsOf(observed, []),
+        preconditions: deletePreconditions(observed),
         risk: []
       }
     ]
@@ -263,7 +275,7 @@ function planInner(
       action: 'dispatch',
       reason: `Run ${observed.externalId.split('#')[1]} now.`,
       changes: [{ field: 'dispatch', from: false, to: true }],
-      preconditions: { status: observed.status ?? null },
+      preconditions: { $status: observed.status ?? null },
       risk: [],
       data: {
         ref: typeof desired.fields.ref === 'string' ? desired.fields.ref : '',
@@ -290,7 +302,7 @@ function planInner(
           to: true
         }
       ],
-      preconditions: { status: observed.status ?? null },
+      preconditions: { $status: observed.status ?? null },
       risk: []
     })
   }
@@ -306,7 +318,7 @@ function planInner(
       action: 'approve_deployment',
       reason: `Approve run ${w.runId || '?'} (commit ${w.headSha.slice(0, 12) || '?'}) of ${observed.externalId.split('#')[1]} on ${w.branch || '?'} for ${w.environment || '?'}.`,
       changes: [{ field: 'approve', from: false, to: true }],
-      preconditions: { status: observed.status ?? null },
+      preconditions: { $status: observed.status ?? null },
       risk: [],
       data: {
         environment: w.environment,

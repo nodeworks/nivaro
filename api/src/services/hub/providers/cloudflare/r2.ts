@@ -225,7 +225,7 @@ export const r2Impl: TypeImpl = {
           { field: 's3_access_key_id', to: keys.id },
           { field: 's3_secret_access_key', secret: true }
         ],
-        preconditions: { name: observed.name },
+        preconditions: { $name: observed.name ?? null },
         risk: []
       }
     ]

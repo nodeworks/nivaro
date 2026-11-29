@@ -869,7 +869,7 @@ function planGeneric(
         externalId: observed.externalId,
         reason: `Delete ${typedName(label, observed.name)} at Sentry.`,
         changes: [],
-        preconditions: { name: observed.name },
+        preconditions: { $exists: true, $name: observed.name ?? null },
         risk: []
       }
     ]
@@ -914,15 +914,15 @@ function planGeneric(
             to: desired.refs?.[r]
           }))
         ],
-        preconditions: { name: observed.name },
+        preconditions: { $name: observed.name ?? null },
         risk: []
       }
     ]
   }
   const changes = diffFields(h.compare, want, observed.fields)
   if (!changes.length) return []
-  const pre: Record<string, unknown> = { version: observed.version ?? null }
-  for (const c of changes) pre[c.field] = c.from ?? null
+  const pre: Record<string, unknown> = { $version: observed.version ?? null }
+  for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',
@@ -962,7 +962,7 @@ function planMetric(desired: DesiredResource | null, observed: Observed | null):
       externalId: observed.externalId,
       reason: `Change ${wordsOf(METRIC, [change])} on ${typedName(labelOf(METRIC), observed.name)}.`,
       changes: [change],
-      preconditions: { version: observed.version ?? null, projects: have },
+      preconditions: { $version: observed.version ?? null, projects: have },
       risk: []
     }
   ]

@@ -534,7 +534,7 @@ function planApp(
   const changes = diffFields(keys, { ...desired.fields, display_name: name }, observed.fields)
   if (!changes.length) return []
   const pre: Record<string, unknown> = {}
-  for (const c of changes) pre[c.field] = c.from ?? null
+  for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',
