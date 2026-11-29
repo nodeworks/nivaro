@@ -239,6 +239,36 @@ describe('address update plan', () => {
     planResourceChange.mockResolvedValue({ changeId: 77, planHash: 'p'.repeat(64) })
   })
 
+  it('refuses ADDRESS_UPDATE_OPEN while an address update is open; a day-old one is failed and replaced', async () => {
+    await build('ready', { key: 'east', hoursOld: 100, driver: 5 })
+    const deps = {
+      getDriver: async () => driver({ hub_cidrs: ['203.0.113.7/32'] }),
+      readResource: (async () => null) as never,
+      appDatabaseGroups: async () => []
+    }
+    await planHubAddressUpdate(5, ['198.51.100.4/32'], deps)
+    await expect(planHubAddressUpdate(5, ['198.51.100.5/32'], deps)).rejects.toMatchObject({
+      code: 'ADDRESS_UPDATE_OPEN'
+    })
+    expect(planResourceChange).toHaveBeenCalledTimes(1)
+    // The open one is a day old: abandoned (failed), and the new plan goes ahead.
+    const [open] = (await db('nivaro_hub_location_builds').where({
+      kind: 'address_update'
+    })) as Array<{ id: number }>
+    await db('nivaro_hub_location_builds')
+      .where({ id: open.id })
+      .update({ created_at: ago(25) })
+    await planHubAddressUpdate(5, ['198.51.100.5/32'], deps)
+    expect((await readLocationBuild(open.id, db))?.status).toBe('failed')
+    const rows = (await db('nivaro_hub_location_builds')
+      .where({ kind: 'address_update' })
+      .orderBy('id')) as Array<{ key: string; status: string }>
+    expect(rows.map((r) => [r.key, r.status])).toEqual([
+      ['east-address-1', 'failed'],
+      ['east-address-2', 'planned']
+    ])
+  })
+
   it("address update plan changes only the agent group's ingress", async () => {
     await build('ready', { key: 'east', hoursOld: 100, driver: 5 })
     const r = await planHubAddressUpdate(5, ['198.51.100.4/32'], {

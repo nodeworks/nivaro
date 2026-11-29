@@ -566,6 +566,21 @@ describe('hub location routes', () => {
   })
 
   describe('Hub address update', () => {
+    /** A planned change row with a fixed id (the address update names 11 and 12). */
+    async function changeRow(id: number, status = 'planned') {
+      await db('nivaro_hub_resource_changes').insert({
+        id,
+        connection_id: 1,
+        scope: id === 11 ? 'shared' : 'app',
+        status,
+        plan: null,
+        plan_hash: (id === 11 ? 'e' : 'f').repeat(64),
+        steps: '[]'
+      })
+    }
+    const setStatus = (id: number, status: string) =>
+      db('nivaro_hub_resource_changes').where({ id }).update({ status })
+
     async function change(scope: string, appId: number | null = null): Promise<number> {
       const [row] = await db('nivaro_hub_resource_changes')
         .insert({
@@ -635,6 +650,8 @@ describe('hub location routes', () => {
         plan: { hub_cidrs: ['198.51.100.9/32'] },
         made: { resources: {}, adopted: [], change_ids: { address: 11, app_3_20: 12 } }
       })
+      await changeRow(11)
+      await changeRow(12)
       const foreign = await app.inject({
         method: 'POST',
         url: `/api/hub/locations/${id}/hub-address/start`,
@@ -678,6 +695,8 @@ describe('hub location routes', () => {
         plan: { hub_cidrs: ['198.51.100.9/32'] },
         made: { resources: {}, adopted: [], change_ids: { address: 11, app_3_20: 12 } }
       })
+      await changeRow(11)
+      await changeRow(12)
       const res = await app.inject({
         method: 'POST',
         url: `/api/hub/locations/${id}/hub-address/start`,
@@ -708,6 +727,8 @@ describe('hub location routes', () => {
         plan: { hub_cidrs: ['198.51.100.9/32'] },
         made: { resources: {}, adopted: [], change_ids: { address: 11, app_3_20: 12 } }
       })
+      await changeRow(11)
+      await changeRow(12)
       m.startChange
         .mockResolvedValueOnce({ status: 'running' })
         .mockRejectedValueOnce(new ResourceChangeError('STALE_PLAN', 'Plan again.'))
@@ -733,6 +754,95 @@ describe('hub location routes', () => {
           comment: JSON.stringify({ change_ids: [11] })
         })
       )
+    })
+
+    it('a partly started update finishes on retry: started changes are skipped, the rest start, the row settles', async () => {
+      const { ResourceChangeError } = await import(
+        '../../../services/hub/providers/engine/contract.js'
+      )
+      const d = await driver()
+      const id = await build({ driver_id: d })
+      const row = await build({
+        key: 'east-address-1',
+        kind: 'address_update',
+        driver_id: d,
+        status: 'planned',
+        plan: { hub_cidrs: ['198.51.100.9/32'] },
+        made: { resources: {}, adopted: [], change_ids: { address: 11, app_3_20: 12 } }
+      })
+      await changeRow(11)
+      await changeRow(12)
+      const both = {
+        changes: [
+          { id: 11, plan_hash: 'e'.repeat(64) },
+          { id: 12, plan_hash: 'f'.repeat(64) }
+        ]
+      }
+      // 11 starts (the engine moves it on), 12 is refused and stays planned.
+      m.startChange
+        .mockImplementationOnce(async () => {
+          await setStatus(11, 'running')
+          return { status: 'running' }
+        })
+        .mockRejectedValueOnce(new ResourceChangeError('FROZEN', 'A freeze is on.'))
+      const first = await app.inject({
+        method: 'POST',
+        url: `/api/hub/locations/${id}/hub-address/start`,
+        headers: asAdmin,
+        payload: both
+      })
+      expect(first.statusCode).toBe(409)
+      expect(first.json().details.started).toEqual([{ id: 11, status: 'running' }])
+      expect(m.settle).not.toHaveBeenCalled()
+
+      // Retrying only the refused one is not "incomplete": 11 already left `planned`.
+      m.startChange.mockReset()
+      m.startChange.mockResolvedValueOnce({ status: 'running' })
+      const rest = await app.inject({
+        method: 'POST',
+        url: `/api/hub/locations/${id}/hub-address/start`,
+        headers: asAdmin,
+        payload: { changes: [{ id: 12, plan_hash: 'f'.repeat(64) }] }
+      })
+      expect(rest.statusCode).toBe(202)
+      expect(m.startChange).toHaveBeenCalledTimes(1)
+      expect(m.startChange.mock.calls[0][0]).toBe(12)
+      expect(m.settle).toHaveBeenCalledWith(row)
+
+      // Retrying the whole list instead also works: 11 is skipped, never started twice.
+      await setStatus(12, 'planned')
+      m.startChange.mockReset()
+      m.startChange.mockResolvedValueOnce({ status: 'running' })
+      const again = await app.inject({
+        method: 'POST',
+        url: `/api/hub/locations/${id}/hub-address/start`,
+        headers: asAdmin,
+        payload: both
+      })
+      expect(again.statusCode).toBe(202)
+      expect(again.json().data).toMatchObject({
+        started: [{ id: 12, status: 'running' }],
+        already: [{ id: 11, status: 'running' }]
+      })
+      expect(m.startChange).toHaveBeenCalledTimes(1)
+      expect(m.startChange.mock.calls[0][0]).toBe(12)
+    })
+
+    it('a second plan while one is open answers 409 ADDRESS_UPDATE_OPEN', async () => {
+      const { LocationPlanError } = await import('../../../services/hub/location/plan.js')
+      const d = await driver()
+      const id = await build({ driver_id: d })
+      m.planAddress.mockRejectedValueOnce(
+        new LocationPlanError('ADDRESS_UPDATE_OPEN', 'An address update is still open.')
+      )
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/hub/locations/${id}/hub-address/plan`,
+        headers: asAdmin,
+        payload: { cidrs: ['198.51.100.9/32'] }
+      })
+      expect(res.statusCode).toBe(409)
+      expect(res.json().code).toBe('ADDRESS_UPDATE_OPEN')
     })
   })
 

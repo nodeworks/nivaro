@@ -50,6 +50,7 @@ import {
   HubProviderStoreError,
   type HubResourceChangeRow,
   listResources,
+  RESOURCE_CHANGES,
   readChange
 } from '../services/hub/providers/store.js'
 import { ProviderError } from '../services/hub/providers/types.js'
@@ -275,9 +276,20 @@ export function hubLocationRoutes(app: FastifyInstance) {
           `Change ${foreign.join(', ')} is not part of this location's address update.`
         )
       const touched = [...new Set([...ids].map((id) => rowOfChange.get(id) as LocationBuildRow))]
-      const missing = touched
-        .flatMap((r) => Object.values(r.made.change_ids).map(Number))
-        .filter((id) => !ids.has(id))
+      // Where each change of those rows stands. A change that already left `planned` (started
+      // earlier, now running or done) needs nothing more: it is neither missing nor started again,
+      // so a retry after a partial start can finish the rest.
+      const all = touched.flatMap((r) => Object.values(r.made.change_ids).map(Number))
+      const statusOf = new Map(
+        (
+          (await db(RESOURCE_CHANGES).whereIn('id', all).select('id', 'status')) as Array<{
+            id: number
+            status: string
+          }>
+        ).map((r) => [Number(r.id), String(r.status)])
+      )
+      const waiting = (id: number) => statusOf.get(id) === 'planned'
+      const missing = all.filter((id) => !ids.has(id) && waiting(id))
       if (missing.length)
         return fail(
           reply,
@@ -288,17 +300,26 @@ export function hubLocationRoutes(app: FastifyInstance) {
         )
       const actor = actorOf(req)
       const started: Array<{ id: number; status: string }> = []
-      let refused: unknown = null
+      const already: Array<{ id: number; status: string | null }> = []
+      let refused = false
+      let refusal: unknown = null
       for (const c of wanted) {
+        const id = c.id as number
+        if (!waiting(id)) {
+          already.push({ id, status: statusOf.get(id) ?? null })
+          continue
+        }
         try {
           const plan = await startResourceChange(
-            c.id as number,
+            id,
             { planHash: c.planHash, ...(c.confirm !== undefined ? { confirm: c.confirm } : {}) },
             actor
           )
-          started.push({ id: c.id as number, status: plan.status })
+          started.push({ id, status: plan.status })
         } catch (err) {
-          refused = err
+          // A flag of its own: whatever was thrown (even a falsy value) is a refusal.
+          refused = true
+          refusal = err
           break
         }
       }
@@ -308,22 +329,28 @@ export function hubLocationRoutes(app: FastifyInstance) {
         })
       if (refused) {
         // Some parts may already run: the answer keeps which, beside the refusal of the one that
-        // did not (the hourly job fails the row once a started part ends and this one never runs).
-        if (!started.length) throw refused
-        if (refused instanceof ResourceChangeError)
-          return fail(reply, refused.status, refused.code, refused.message, {
-            ...(refused.details ?? {}),
-            started
+        // did not. The refused change stays `planned`, so the row stays open: retrying it (alone
+        // or with the rest; started ones are skipped) finishes the update. Only a stale re-plan
+        // fails the row on its own (settleAddressUpdate counts `stale` as failed).
+        if (!started.length && !already.length) throw refusal
+        if (refusal instanceof ResourceChangeError)
+          return fail(reply, refusal.status, refusal.code, refusal.message, {
+            ...(refusal.details ?? {}),
+            started,
+            already
           })
         reply.log.error(
-          { err: (refused as Error | null)?.name ?? typeof refused },
+          { err: (refusal as Error | null)?.name ?? typeof refusal },
           'hub location address start failed'
         )
-        return fail(reply, 500, 'HUB_ERROR', 'The Hub could not start every change.', { started })
+        return fail(reply, 500, 'HUB_ERROR', 'The Hub could not start every change.', {
+          started,
+          already
+        })
       }
       let closed = 0
       for (const r of touched) if (await settleAddressUpdate(r.id)) closed++
-      return reply.code(202).send({ data: { started, closed } })
+      return reply.code(202).send({ data: { started, already, closed } })
     })
   )
 
@@ -422,7 +449,12 @@ const CODE = /^[A-Z][A-Z0-9_]{0,63}$/
 function refusal(reply: FastifyReply, err: unknown) {
   if (err instanceof LocationRunError) return fail(reply, err.status, err.code, err.message)
   if (err instanceof LocationPlanError)
-    return fail(reply, err.code === 'KEY_TAKEN' ? 409 : 400, err.code, err.message)
+    return fail(
+      reply,
+      err.code === 'KEY_TAKEN' || err.code === 'ADDRESS_UPDATE_OPEN' ? 409 : 400,
+      err.code,
+      err.message
+    )
   if (err instanceof LocationRemovalError) {
     const status = err.code === 'NOT_FOUND' ? 404 : err.code === 'ADMIN_ONLY' ? 403 : 409
     return fail(reply, status, err.code, err.message, err.details)

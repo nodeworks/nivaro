@@ -318,6 +318,27 @@ export async function planHubAddressUpdate(
   if (!source || sg == null)
     throw new LocationPlanError('BAD_INPUT', 'No built AWS location belongs to this driver.')
 
+  // One address update at a time: a second one planned beside an open one would race it for the
+  // same groups and the driver's list. An open one older than a day is abandoned (its changes
+  // never all started): it is marked failed and a new one may be planned.
+  for (const open of all.filter(
+    (b) =>
+      b.driver_id === driverId &&
+      b.kind === 'address_update' &&
+      (b.status === 'planned' || b.status === 'running')
+  )) {
+    if (Date.now() - open.created_at.getTime() <= STALE_AFTER_MS)
+      throw new LocationPlanError(
+        'ADDRESS_UPDATE_OPEN',
+        'An address update of this location is still open: start or finish its changes first.'
+      )
+    await patchLocationBuild(open.id, {
+      status: 'failed',
+      error_code: 'ADDRESS_UPDATE_ABANDONED',
+      error_text: 'Not finished within 24 hours; a newer address update replaced it.'
+    })
+  }
+
   // Every database group that lets the Hub in follows the Hub's address: the location's own
   // (shared scope, with the agent group; replace only its address rules, keep the agent-group
   // rule) and the app-owned ones made on this location by Create app (one app-scope change per

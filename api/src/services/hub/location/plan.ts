@@ -141,6 +141,7 @@ export type LocationPlanCode =
   | 'AGENT_VERSION_UNKNOWN'
   | 'AMI_NOT_FOUND'
   | 'DB_NEEDS_HUB_ADDRESS'
+  | 'ADDRESS_UPDATE_OPEN'
   | 'BAD_INPUT'
 
 export class LocationPlanError extends Error {
