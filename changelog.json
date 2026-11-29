@@ -1,10 +1,35 @@
 {
-  "generated_at": "2026-11-27T19:07:36.917Z",
+  "generated_at": "2026-11-29T21:09:49.311Z",
   "releases": [
+    {
+      "version": "0.3.221",
+      "tag": "v0.3.221",
+      "date": "2026-11-29T16:09:03-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "lists",
+              "text": "Select all / Select none in multi-select column filters",
+              "hash": "ddedef6f9"
+            },
+            {
+              "section": "Added",
+              "scope": "dev",
+              "text": "hot-reloading development Hub from the checkout",
+              "hash": "a51bfe821"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.220",
       "tag": "v0.3.220",
-      "date": "2026-11-27T14:07:17-05:00",
+      "date": "2026-11-27T14:07:37-05:00",
       "sections": [
         {
           "label": "Added",
