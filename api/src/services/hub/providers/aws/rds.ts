@@ -6,7 +6,7 @@ import {
   ProviderError,
   type SecretValue
 } from '../types.js'
-import { awsQuery, keyValueTags, orNull, waitFor } from './client.js'
+import { awsQuery, hubTags, keyValueTags, orNull, waitFor } from './client.js'
 import {
   type AwsListPage,
   type AwsTypeDef,
@@ -84,7 +84,7 @@ async function putTags(
   )
 }
 
-const rdsTags = (d: DesiredResource) => ({ ...d.tags, 'nivaro-hub:managed': 'true' })
+const rdsTags = (d: DesiredResource) => hubTags(d.tags)
 
 // ── Instance ──
 

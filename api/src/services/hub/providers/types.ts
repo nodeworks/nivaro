@@ -460,14 +460,15 @@ export interface ProviderAdapter {
     desired: DesiredResource
   ): Promise<Observed | null>
   /**
-   * Optional: what the Hub itself made for resource row `resourceId` (found by the Hub's own
-   * `nivaro-hub:resource` tag only), or null. A create inserts its row before the provider call,
-   * so a row with no provider id may still name a live, billing resource. The engine asks this
-   * before it plans or runs a delete of such a row as "already gone", and before a discard
-   * (engine/plan.ts findOwnAtProvider); a type without a tag lookup answers null and keeps the
-   * old behaviour.
+   * Optional: every live part tagged for resource row `resourceId` (the `nivaro-hub:resource` tag
+   * only, never a name). A create inserts its row before the provider call, so a row with no
+   * provider id may still name a live, billing resource. Row ids repeat across Hubs, so the list
+   * may hold another Hub's part: the engine keeps only this Hub's (`nivaro-hub:hub`, see
+   * hub-identity.ts). Asked before a delete of such a row is planned or run as "already gone",
+   * and before a discard (engine/plan.ts findOwnAtProvider); a type without a tag lookup answers
+   * [] and keeps the old behaviour.
    */
-  findOwn?(ctx: ProviderContext, type: string, resourceId: number): Promise<Observed | null>
+  findOwn?(ctx: ProviderContext, type: string, resourceId: number): Promise<Observed[]>
   /**
    * Task 13: reads the outputs the provider shows again (a connection URL). The engine asks only
    * for keys that are NOT `onceOnly`, and drops any `onceOnly` key an answer carries anyway.

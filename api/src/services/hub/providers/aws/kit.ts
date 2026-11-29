@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { madeByThisHub } from '../hub-identity.js'
 import { fieldWords } from '../plan-words.js'
 import type { HubResourceRow } from '../store.js'
 import {
@@ -114,13 +115,14 @@ export interface AwsTypeDef {
     region: string
   ): Promise<Observed | null>
   /**
-   * What the Hub made for resource row `resourceId`, found ONLY by its `nivaro-hub:resource` tag
-   * (never by name): a create whose provider id was never recorded may still have made it. A part
-   * already going away answers null. Used before a delete or a discard of a row with no provider
+   * Every live part tagged for resource row `resourceId`, found ONLY by its `nivaro-hub:resource`
+   * tag (never by name): a create whose provider id was never recorded may still have made it.
+   * Any Hub's (row ids repeat across Hubs): the engine picks this Hub's by its identity tag. A part
+   * already going away is left out. Used before a delete or a discard of a row with no provider
    * id (engine/plan.ts findOwnAtProvider), so a half-made instance is deleted, not forgotten
    * while it bills.
    */
-  findOwn?(ctx: ProviderContext, resourceId: number, region: string): Promise<Observed | null>
+  findOwn?(ctx: ProviderContext, resourceId: number, region: string): Promise<Observed[]>
   snapshot?(ctx: ProviderContext, id: string, region: string): Promise<SnapshotRef>
   /** Throws a ProviderError when the change is one the type refuses (a volume shrink). */
   checkPlan?(desired: DesiredResource, observed: Observed | null, ctx: ProviderContext): void
@@ -263,7 +265,7 @@ export function planFor(
           kind: 'delete',
           reason: `Delete ${label} ${name}`,
           changes: [],
-          preconditions: pre(observed, [])
+          preconditions: pre(observed, [], 'delete')
         },
         'delete'
       )
@@ -352,8 +354,17 @@ export function planFor(
  * take the engine's `$` keys (engine/plan.ts preconditionValue): a bare `status` reads
  * `observed.fields.status`, which no AWS type carries, so every run of such a step stopped
  * PRECONDITION_CHANGED before it sent anything.
+ *
+ * A delete relies only on the part still being there (`$exists`): a status that flips between plan
+ * and run (an instance stopping, a volume attaching) must not block a removal, and a delete sends
+ * no value read from the old state.
  */
-function pre(observed: Observed, changes: FieldChange[]): Record<string, unknown> {
+function pre(
+  observed: Observed,
+  changes: FieldChange[],
+  kind: 'update' | 'delete' = 'update'
+): Record<string, unknown> {
+  if (kind === 'delete') return { $exists: true }
   const out: Record<string, unknown> = {}
   if (observed.status) out.$status = observed.status
   if (observed.version) out.$version = observed.version
@@ -362,6 +373,16 @@ function pre(observed: Observed, changes: FieldChange[]): Record<string, unknown
 }
 
 // ── Apply ──
+
+/**
+ * A part found by tag is THIS Hub's earlier create of this row: the row's resource tag AND this
+ * Hub's identity tag (hub-identity.ts). A row id alone repeats across Hubs on one account, so a
+ * part with only the resource tag (another Hub's, or one made before the identity tag) is never
+ * re-used or modified: the create refuses ALREADY_EXISTS (adopt it instead).
+ */
+function ownEarlierCreate(found: Observed, mark: string | undefined): boolean {
+  return !!mark && found.tags['nivaro-hub:resource'] === mark && madeByThisHub(found.tags)
+}
 
 const DUPLICATE =
   /^(InvalidGroup\.Duplicate|InvalidVpc\.Duplicate|.*AlreadyExists.*|.*ExistsException|BucketAlreadyOwnedByYou|Duplicate\w+)$/
@@ -448,7 +469,7 @@ async function applyOp(
     else {
       const found = (await def.findExisting?.(ctx, desired, region)) ?? null
       const mark = desired.tags['nivaro-hub:resource']
-      if (found && !(mark && found.tags['nivaro-hub:resource'] === mark))
+      if (found && !ownEarlierCreate(found, mark))
         throw new ProviderError(
           'ALREADY_EXISTS',
           `${def.spec.label} ${found.name ?? found.externalId} already exists and was not created by the Hub. Adopt it instead of creating it.`
@@ -656,17 +677,17 @@ export function makeAwsAdapter(parts: AwsAdapterParts): ProviderAdapter {
         look(ctx, desired, resolveRegion(ctx, desired.fields.region))
       )
       const mark = desired.tags['nivaro-hub:resource']
-      if (found && mark && found.tags['nivaro-hub:resource'] === mark) return null
+      if (found && ownEarlierCreate(found, mark)) return null
       return found ?? null
     },
 
     /**
-     * The Hub's OWN earlier create of row `resourceId`, by its resource tag — the very case
-     * findExisting answers null for. A type without a tag lookup answers null.
+     * Every live part tagged for row `resourceId` — the very case findExisting answers null for.
+     * The engine picks this Hub's by its identity tag. A type without a tag lookup answers [].
      */
     async findOwn(ctx, type, resourceId) {
       const look = byType.get(type)?.findOwn
-      if (!look) return null
+      if (!look) return []
       return guard(ctx, null, () => look(ctx, resourceId, resolveRegion(ctx, ctx.region)))
     },
 

@@ -1,4 +1,5 @@
-import type { Observed, ProviderContext } from '../types.js'
+import { madeByThisHub } from '../hub-identity.js'
+import { type Observed, type ProviderContext, ProviderError } from '../types.js'
 import { awsQuery, orNull } from './client.js'
 import { type AwsListPage, ec2Page } from './kit.js'
 import { type XmlObject, type XmlValue, xmlChild, xmlList, xmlText } from './xml.js'
@@ -92,16 +93,19 @@ export const first = (v: XmlValue | undefined): XmlObject | undefined => {
   return x && typeof x === 'object' ? (x as XmlObject) : undefined
 }
 
-/** `AwsTypeDef.findExisting`: a resource a half-finished create made, by its Hub resource tag. */
-export const findByResourceTag =
-  (action: string, setName: string, map: (item: XmlValue, region: string) => Observed | null) =>
-  async (
-    ctx: ProviderContext,
-    desired: { tags: Record<string, string> },
-    region: string
-  ): Promise<Observed | null> => {
-    const rid = desired.tags['nivaro-hub:resource']
-    if (!rid) return null
+/**
+ * Every live part tagged `nivaro-hub:resource=<rid>` (a `gone` state counts as not there). A row
+ * id is only unique inside one Hub, so the list may hold another Hub's part too: callers pick by
+ * the Hub identity tag (pickForRow, engine/plan.ts findOwnAtProvider), never the first match.
+ */
+export const listByResourceTag =
+  (
+    action: string,
+    setName: string,
+    map: (item: XmlValue, region: string) => Observed | null,
+    gone: readonly string[] = []
+  ) =>
+  async (ctx: ProviderContext, rid: string, region: string): Promise<Observed[]> => {
     const r = await awsQuery(
       ctx,
       'ec2',
@@ -109,17 +113,52 @@ export const findByResourceTag =
       { Filter: [{ Name: 'tag:nivaro-hub:resource', Value: [rid] }] },
       { region }
     )
+    const out: Observed[] = []
     for (const it of items(r[setName])) {
       const o = map(it, region)
-      if (o) return o
+      if (o && !gone.includes(String(o.status ?? ''))) out.push(o)
     }
-    return null
+    return out
   }
 
 /**
- * `AwsTypeDef.findOwn`: what the Hub made for resource row `resourceId`, by the same tag lookup.
- * A part in one of the `gone` states is already going away (no longer billing, no longer worth a
- * delete), so it answers null like a part that is not there.
+ * Of the live parts tagged for one row: the one THIS Hub made; two or more of this Hub's own is a
+ * part made twice, which nothing may guess between (AMBIGUOUS_OWN, fail closed). With none of this
+ * Hub's, the first other one: a create then refuses it as not made by this Hub (kit.ts).
+ */
+export function pickForRow(found: Observed[]): Observed | null {
+  const ours = found.filter((o) => madeByThisHub(o.tags))
+  if (ours.length > 1)
+    throw new ProviderError(
+      'AMBIGUOUS_OWN',
+      `More than one part carries this Hub's tag for one resource (${ours
+        .map((o) => o.externalId)
+        .join(', ')}): delete the extra one at AWS, then try again.`
+    )
+  return ours[0] ?? found[0] ?? null
+}
+
+/** `AwsTypeDef.findExisting`: a resource a half-finished create made, by its Hub resource tag. */
+export const findByResourceTag = (
+  action: string,
+  setName: string,
+  map: (item: XmlValue, region: string) => Observed | null
+) => {
+  const list = listByResourceTag(action, setName, map)
+  return async (
+    ctx: ProviderContext,
+    desired: { tags: Record<string, string> },
+    region: string
+  ): Promise<Observed | null> => {
+    const rid = desired.tags['nivaro-hub:resource']
+    return rid ? pickForRow(await list(ctx, rid, region)) : null
+  }
+}
+
+/**
+ * `AwsTypeDef.findOwn`: every live part tagged for resource row `resourceId` (any Hub's; the
+ * engine decides which is this Hub's). A part in one of the `gone` states is already going away
+ * (no longer billing, no longer worth a delete), so it is left out.
  */
 export const ownByResourceTag = (
   action: string,
@@ -127,10 +166,7 @@ export const ownByResourceTag = (
   map: (item: XmlValue, region: string) => Observed | null,
   gone: readonly string[] = []
 ) => {
-  const look = findByResourceTag(action, setName, (it, region) => {
-    const o = map(it, region)
-    return o && !gone.includes(String(o.status ?? '')) ? o : null
-  })
+  const list = listByResourceTag(action, setName, map, gone)
   return (ctx: ProviderContext, resourceId: number, region: string) =>
-    look(ctx, { tags: { 'nivaro-hub:resource': String(resourceId) } }, region)
+    list(ctx, String(resourceId), region)
 }

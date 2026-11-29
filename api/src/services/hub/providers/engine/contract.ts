@@ -241,6 +241,9 @@ export const RESOURCE_CHANGE_CODES = {
   LOCK_UNAVAILABLE: 503,
   CONNECTION_DISABLED: 409,
   ALREADY_EXISTS: 409,
+  // A part made twice for one Hub row (two parts carry this Hub's identity and the row's tag):
+  // nothing guesses between them; a person deletes the extra one.
+  AMBIGUOUS_OWN: 409,
   // Task 11a: a carried change whose run is not (or no longer) the one it names.
   ORIGIN_INVALID: 409,
   NOT_IMPLEMENTED: 501,

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { withHubIdentity } from '../hub-identity.js'
 import {
   type ConnectionSpec,
   isRetryableStatus,
@@ -832,9 +833,12 @@ export async function waitFor<T>(
   return null
 }
 
-/** The tags the Hub puts on everything: the managed marker + the engine's app/env/resource tags. */
+/**
+ * The tags the Hub puts on everything: the managed marker, this Hub's identity (hub-identity.ts:
+ * a row id alone is not unique across Hubs on one account) + the engine's app/env/resource tags.
+ */
 export function hubTags(tags: Record<string, string>, name?: unknown): Record<string, string> {
-  const out: Record<string, string> = { ...tags, 'nivaro-hub:managed': 'true' }
+  const out: Record<string, string> = withHubIdentity({ ...tags, 'nivaro-hub:managed': 'true' })
   if (typeof name === 'string' && name) out.Name = name
   return out
 }

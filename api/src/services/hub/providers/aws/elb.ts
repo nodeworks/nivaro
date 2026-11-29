@@ -5,7 +5,7 @@ import {
   type ProviderContext,
   ProviderError
 } from '../types.js'
-import { awsQuery, keyValueTags, orNull } from './client.js'
+import { awsQuery, hubTags, keyValueTags, orNull } from './client.js'
 import {
   type AwsListPage,
   type AwsTypeDef,
@@ -43,7 +43,7 @@ const one = (v: string | string[] | null | undefined, what: string): string => {
   return v
 }
 
-const elbTags = (d: DesiredResource) => keyValueTags({ ...d.tags, 'nivaro-hub:managed': 'true' })
+const elbTags = (d: DesiredResource) => keyValueTags(hubTags(d.tags))
 
 async function tagsOf(
   ctx: ProviderContext,

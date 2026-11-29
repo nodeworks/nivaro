@@ -39,7 +39,7 @@ const { awsProvider } = await import('../../../services/hub/providers/aws/adapte
 const { openSecret } = await import('../../../services/hub/secrets.js')
 const { memoryKeyedLock } = await import('../../../services/hub/create/store.js')
 const { AgentError } = await import('../../../services/hub/docker/agent-client.js')
-const { harness, CONFIG, SECRETS } = await import('./hub-aws-harness.js')
+const { harness, CONFIG, SECRETS, HUB_ID } = await import('./hub-aws-harness.js')
 
 import type { LocationInput, LocationPlanDeps } from '../../../services/hub/location/plan.js'
 import type { LocationDeps } from '../../../services/hub/location/run.js'
@@ -652,7 +652,7 @@ describe('location build run through the engine', () => {
     let crashed = false
     let tagged = ''
     const instanceXml = (rid: string) =>
-      `<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet><item><instancesSet><item><instanceId>i-0box0001</instanceId><imageId>ami-0b2b2b2b</imageId><instanceState><code>16</code><name>running</name></instanceState><ipAddress>${IP}</ipAddress><instanceType>t3.medium</instanceType><subnetId>subnet-0aaa</subnetId><vpcId>vpc-0aaa</vpcId><groupSet><item><groupId>sg-0agent</groupId></item><item><groupId>sg-0edge</groupId></item></groupSet><tagSet><item><key>Name</key><value>nvr-east</value></item><item><key>nivaro-hub:resource</key><value>${rid}</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`
+      `<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet><item><instancesSet><item><instanceId>i-0box0001</instanceId><imageId>ami-0b2b2b2b</imageId><instanceState><code>16</code><name>running</name></instanceState><ipAddress>${IP}</ipAddress><instanceType>t3.medium</instanceType><subnetId>subnet-0aaa</subnetId><vpcId>vpc-0aaa</vpcId><groupSet><item><groupId>sg-0agent</groupId></item><item><groupId>sg-0edge</groupId></item></groupSet><tagSet><item><key>Name</key><value>nvr-east</value></item><item><key>nivaro-hub:resource</key><value>${rid}</value></item><item><key>nivaro-hub:hub</key><value>${HUB_ID}</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`
     const empty =
       '<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet/></DescribeInstancesResponse>'
     const h = harness({
@@ -751,7 +751,7 @@ describe('location build run through the engine', () => {
     const rows = new Map<string, string>()
     let refused = false
     const instanceXml = (id: string) =>
-      `<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet><item><instancesSet><item><instanceId>${id}</instanceId><imageId>ami-0b2b2b2b</imageId><instanceState><code>16</code><name>running</name></instanceState><ipAddress>${IP}</ipAddress><instanceType>t3.medium</instanceType><subnetId>subnet-0aaa</subnetId><vpcId>vpc-0aaa</vpcId><groupSet/><tagSet><item><key>nivaro-hub:resource</key><value>${rows.get(id) ?? ''}</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`
+      `<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet><item><instancesSet><item><instanceId>${id}</instanceId><imageId>ami-0b2b2b2b</imageId><instanceState><code>16</code><name>running</name></instanceState><ipAddress>${IP}</ipAddress><instanceType>t3.medium</instanceType><subnetId>subnet-0aaa</subnetId><vpcId>vpc-0aaa</vpcId><groupSet/><tagSet><item><key>nivaro-hub:resource</key><value>${rows.get(id) ?? ''}</value></item><item><key>nivaro-hub:hub</key><value>${HUB_ID}</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`
     const h = harness({
       'ec2:RunInstances': (call) => {
         const token = call.params.ClientToken ?? ''

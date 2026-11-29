@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto'
+import { db } from '../../../../db/index.js'
 import { HUB_MASK, openSecret, sealSecret } from '../../secrets.js'
 import { makeProviderContext } from '../context.js'
 import {
@@ -10,6 +11,7 @@ import {
   planCostTotal,
   trafficFor
 } from '../estimate.js'
+import { HUB_IDENTITY_TAG, hubIdentity } from '../hub-identity.js'
 import { ensureCoreProviders } from '../index.js'
 import { effectiveRates } from '../pricing/index.js'
 import { findType, getProvider } from '../registry.js'
@@ -450,15 +452,59 @@ export function providerFailure(ctx: ProviderContext, e: unknown): ResourceChang
 
 // ── A row with no provider id that the provider may have anyway ──
 
+/** The app and environment keys of a row (what its create tagged it with), or nulls. */
+async function rowKeys(row: HubResourceRow): Promise<{ app: string | null; env: string | null }> {
+  const keyOf = async (table: string, id: number | null) =>
+    id == null
+      ? null
+      : (((await db(table).where({ id }).first('key')) as { key?: string } | undefined)?.key ??
+        null)
+  return {
+    app: await keyOf('nivaro_hub_apps', row.app_id ?? null),
+    env: await keyOf('nivaro_hub_environments', row.environment_id ?? null)
+  }
+}
+
 /**
- * What the provider has for `row`, a row with no provider id, found by the Hub's own resource
- * tag (adapter `findOwn`). A create inserts its row before the provider call, so a create whose
- * answer was lost (RunInstances made the instance, then the wait failed) leaves a row with no id
- * while the instance bills. Before anything treats such a row as "never made" — a delete planned
- * as "already gone, the Hub forgets it", a run of that delete, a discard — it asks here. Null when
- * the row has an id, the adapter or type has no tag lookup (the old behaviour), or nothing
- * carries the tag; an answer whose tag or type is not this row's is never trusted. A provider
- * failure throws (scrubbed): an unanswered lookup must not be read as "gone".
+ * Parts tagged for this row that the Hub cannot prove are its own — no `nivaro-hub:hub` tag (made
+ * before the identity tag existed, or by a Hub with no ENCRYPTION_KEY), or another app's or
+ * environment's tags. They are never deleted (the row is forgotten as before), but they may bill,
+ * so one system issue per part names it for a person to check at the provider.
+ */
+async function flagUnproven(conn: OpenConnection, row: HubResourceRow, parts: Observed[]) {
+  try {
+    const { stableIssueKey, trackError } = await import('../../../error-tracking.js')
+    for (const p of parts)
+      await trackError({
+        source: 'server',
+        route: 'hub/providers',
+        severity: 'medium',
+        message: `${conn.adapter.label} ${row.type} ${p.externalId} may still be billing: it carries the tag of Hub resource #${row.id} but not this Hub's identity, so the Hub did not delete it`,
+        fingerprint: stableIssueKey('hub-unproven-part', conn.row.id, p.externalId),
+        refreshDetails: true,
+        summary:
+          'A part carries a Hub resource tag but cannot be proven to be this Hub’s own (made before the Hub identity tag, or by another Hub on the same account). The Hub forgot its row without deleting it. Check the part at the provider and delete it there if it is yours.'
+      })
+  } catch {
+    // The flag is a notice; it never decides the delete (which already refused to touch the part).
+  }
+}
+
+/**
+ * What the provider has for `row`, a row with no provider id, found by its resource tag (adapter
+ * `findOwn`). A create inserts its row before the provider call, so a create whose answer was lost
+ * (RunInstances made the instance, then the wait failed) leaves a row with no id while the
+ * instance bills. Before anything treats such a row as "never made" — a delete planned as "already
+ * gone, the Hub forgets it", a run of that delete, a discard — it asks here.
+ *
+ * Only a part this Hub can prove is its own is answered: the row's resource tag and type, THIS
+ * Hub's identity tag (hub-identity.ts: row ids repeat across Hubs on one account), and the row's
+ * app / environment tags when the row has them. Another Hub's part is ignored. A part with the
+ * resource tag but no identity (or other app / env tags) is never answered — the caller forgets
+ * the row as before — and is flagged as possibly billing. Two or more of this Hub's own refuse
+ * AMBIGUOUS_OWN. Null when the row has an id, the adapter or type has no tag lookup (the old
+ * behaviour), or nothing provable carries the tag. A provider failure throws (scrubbed): an
+ * unanswered lookup must not be read as "gone".
  */
 export async function findOwnAtProvider(
   conn: OpenConnection,
@@ -471,15 +517,38 @@ export async function findOwnAtProvider(
     regionFor(conn.row.config, isRecord(row.desired) ? row.desired : null, row.observed ?? null),
     o
   )
-  let found: Observed | null
+  let listed: Observed[]
   try {
-    found = await conn.adapter.findOwn(ctx, row.type, row.id)
+    listed = await conn.adapter.findOwn(ctx, row.type, row.id)
   } catch (e) {
     throw providerFailure(ctx, e)
   }
-  if (!found?.externalId || found.type !== row.type) return null
-  if (found.tags?.['nivaro-hub:resource'] !== String(row.id)) return null
-  return found
+  const tagged = (Array.isArray(listed) ? listed : []).filter(
+    (p) =>
+      !!p?.externalId && p.type === row.type && p.tags?.['nivaro-hub:resource'] === String(row.id)
+  )
+  if (!tagged.length) return null
+  const me = hubIdentity()
+  const ours = me ? tagged.filter((p) => p.tags?.[HUB_IDENTITY_TAG] === me) : []
+  if (ours.length > 1)
+    throw refuse(
+      'AMBIGUOUS_OWN',
+      `More than one part carries this Hub's tag for resource #${row.id} (${ours
+        .map((p) => p.externalId)
+        .join(', ')}): nothing was deleted. Delete the extra one at the provider, then try again.`
+    )
+  const unproven = tagged.filter((p) => !p.tags?.[HUB_IDENTITY_TAG] || !me)
+  if (ours.length === 1) {
+    const keys = await rowKeys(row)
+    const tags = ours[0].tags ?? {}
+    const keysMatch =
+      (keys.app == null || tags['nivaro-hub:app'] === keys.app) &&
+      (keys.env == null || tags['nivaro-hub:env'] === keys.env)
+    if (keysMatch) return ours[0]
+    unproven.push(ours[0])
+  }
+  if (unproven.length) await flagUnproven(conn, row, unproven)
+  return null
 }
 
 /** Writes the provider id `findOwnAtProvider` found back onto the row (and what was read). */
