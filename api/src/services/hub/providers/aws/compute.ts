@@ -108,6 +108,7 @@ export const ec2InstanceDef: AwsTypeDef = {
     key: 'aws.ec2_instance',
     label: 'EC2 instance',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       nameField,
@@ -340,6 +341,7 @@ export const ebsVolumeDef: AwsTypeDef = {
     key: 'aws.ebs_volume',
     label: 'EBS volume',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       nameField,

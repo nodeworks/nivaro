@@ -547,6 +547,7 @@ function typeOut(t: ResourceTypeSpec) {
     key: t.key,
     label: t.label,
     scope: t.scope,
+    scopes: t.scopes ?? [t.scope],
     fields: t.fields,
     capabilities: t.capabilities,
     // A function = reversible for some fields only.

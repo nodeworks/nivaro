@@ -18,6 +18,7 @@ import {
   readResource
 } from '../store.js'
 import type { ResourceScope, ResourceTypeSpec } from '../types.js'
+import { typeAllowsScope } from '../types.js'
 import {
   type ChangeGate,
   type ChangeOrigin,
@@ -91,7 +92,7 @@ export async function judgeAccess(input: AccessInput, actor: HubActor): Promise<
   const sharedTouched =
     scope === 'shared' ||
     rows.some((r) => r.scope === 'shared') ||
-    types.some((t) => t.scope === 'shared')
+    types.some((t) => typeAllowsScope(t, 'shared') && !typeAllowsScope(t, scope))
   // Gap G-E: the Hub's own renewal of a shared registrar domain acts for the person who made it
   // (never as an administrator): one resource, judged again by judgeOrigin.
   const renewalOfShared =
@@ -111,7 +112,7 @@ export async function judgeAccess(input: AccessInput, actor: HubActor): Promise<
       'This connection is disabled — a Hub administrator can turn it back on.'
     )
   for (const t of types)
-    if (t.scope !== scope)
+    if (!typeAllowsScope(t, scope))
       throw refuse(
         'INVALID_FIELDS',
         `${t.label} is a ${t.scope === 'shared' ? 'shared' : 'per-app'} resource type; plan it in ${t.scope === 'shared' ? 'the shared' : "an app's"} scope.`

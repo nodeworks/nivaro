@@ -108,6 +108,7 @@ export const loadBalancerDef: AwsTypeDef = {
     key: 'aws.load_balancer',
     label: 'Load balancer',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       {
@@ -307,6 +308,7 @@ export const targetGroupDef: AwsTypeDef = {
     key: 'aws.target_group',
     label: 'Target group',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       { ...nameField, createOnly: true, replaceOnChange: true },
@@ -508,6 +510,7 @@ export const listenerDef: AwsTypeDef = {
     key: 'aws.listener',
     label: 'Listener',
     scope: 'app',
+    scopes: ['app', 'shared'],
     nameField: 'port',
     fields: [
       regionField,

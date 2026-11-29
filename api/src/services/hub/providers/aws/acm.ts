@@ -80,6 +80,7 @@ export const acmCertificateDef: AwsTypeDef = {
     key: 'aws.acm_certificate',
     label: 'ACM certificate',
     scope: 'app',
+    scopes: ['app', 'shared'],
     nameField: 'domain',
     fields: [
       regionField,

@@ -416,6 +416,7 @@ export const elasticIpDef: AwsTypeDef = {
     key: 'aws.elastic_ip',
     label: 'Elastic IP',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       nameField,

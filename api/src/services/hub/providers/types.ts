@@ -199,11 +199,22 @@ export interface ResourceTypeRef {
   required?: boolean
 }
 
+/** Whether a plan in scope `s` may use type `t`. */
+export function typeAllowsScope(t: ResourceTypeSpec, s: ResourceScope): boolean {
+  return (t.scopes ?? [t.scope]).includes(s)
+}
+
 export interface ResourceTypeSpec {
   /** `<provider>.<snake>`, e.g. 'aws.security_group'. */
   key: string
   label: string
+  /** The type's default scope (what the UI offers first). */
   scope: ResourceScope
+  /**
+   * Every scope a plan may use for this type. Unset = just `scope`. A type that is per-app by
+   * default but may also be Hub-owned (an AWS instance for a deploy location) lists both.
+   */
+  scopes?: readonly ResourceScope[]
   fields: FieldSpec[]
   capabilities: ResourceCapabilities
   /** Whether the engine may generate an undo (per field when a function). */

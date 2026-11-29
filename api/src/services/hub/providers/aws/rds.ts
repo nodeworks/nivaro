@@ -159,6 +159,7 @@ export const rdsInstanceDef: AwsTypeDef = {
     key: 'aws.rds_instance',
     label: 'RDS instance',
     scope: 'app',
+    scopes: ['app', 'shared'],
     nameField: 'name',
     fields: [
       regionField,
@@ -460,6 +461,7 @@ export const rdsSubnetGroupDef: AwsTypeDef = {
     key: 'aws.rds_subnet_group',
     label: 'RDS subnet group',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       { ...nameField, createOnly: true, replaceOnChange: true },

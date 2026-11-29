@@ -47,6 +47,15 @@ function checkType(adapter: ProviderAdapter, t: ResourceTypeSpec): void {
     invalid(`Type ${t.key} must be ${prefix}<lowercase_snake>.`)
   if (typeof t.label !== 'string' || !t.label.trim()) invalid(`Type ${t.key} needs a label.`)
   if (t.scope !== 'app' && t.scope !== 'shared') invalid(`Type ${t.key} scope must be app|shared.`)
+  if (t.scopes !== undefined) {
+    if (
+      !Array.isArray(t.scopes) ||
+      !t.scopes.length ||
+      t.scopes.some((s) => s !== 'app' && s !== 'shared') ||
+      !t.scopes.includes(t.scope)
+    )
+      invalid(`Type ${t.key} scopes must list app|shared and include its default scope.`)
+  }
   if (!Array.isArray(t.fields)) invalid(`Type ${t.key} needs a fields list.`)
   const seen = new Set<string>()
   for (const f of t.fields) {
