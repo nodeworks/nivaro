@@ -42,6 +42,7 @@ import {
   insertLocationBuild,
   LOCATION_BUILDS,
   listLocationBuilds,
+  locationMonthlyCents,
   patchLocationBuild,
   readLocationBuild
 } from './store.js'
@@ -79,24 +80,8 @@ const madeIds = (b: LocationBuildRow): number[] =>
 
 /** The newest run-rate figure of each part the build made (the Costs page's own rows). */
 async function defaultMonthlyCents(_b: LocationBuildRow, ids: number[]): Promise<number | null> {
-  if (!ids.length) return null
-  try {
-    const rows = (await db('nivaro_hub_cost_runrate')
-      .where('kind', 'resource')
-      .whereIn('resource_id', ids)
-      .orderBy('sampled_at', 'desc')
-      .select('resource_id', 'monthly_cents')) as Array<{
-      resource_id: unknown
-      monthly_cents: unknown
-    }>
-    const newest = new Map<number, number>()
-    for (const r of rows)
-      if (!newest.has(Number(r.resource_id)))
-        newest.set(Number(r.resource_id), Number(r.monthly_cents) || 0)
-    return newest.size ? [...newest.values()].reduce((a, c) => a + c, 0) : null
-  } catch {
-    return null
-  }
+  const newest = await locationMonthlyCents(ids)
+  return newest.size ? [...newest.values()].reduce((a, c) => a + (c || 0), 0) : null
 }
 
 async function defaultClaim(buildId: number): Promise<boolean> {

@@ -4,7 +4,11 @@ import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { selectInChunks } from '../services/db-batch.js'
 import { idParam } from '../services/hub/apps.js'
-import { AgentError, describeAgentError } from '../services/hub/docker/agent-client.js'
+import {
+  AgentError,
+  describeAgentError,
+  SELF_UPDATE_TIMEOUT_MS
+} from '../services/hub/docker/agent-client.js'
 import {
   AgentUpdateError,
   clearSuspension,
@@ -22,6 +26,7 @@ import { defaultLocationPlanDeps } from '../services/hub/location/plan-deps.js'
 import {
   LocationRemovalError,
   planLocationRemoval,
+  refusalError,
   startLocationRemoval
 } from '../services/hub/location/remove.js'
 import {
@@ -32,12 +37,12 @@ import {
 import {
   LOCATION_BUILDS,
   listLocationBuilds,
+  locationMonthlyCents,
   readLocationBuild
 } from '../services/hub/location/store.js'
 import type { LocationBuildRow, LocationMade } from '../services/hub/location/types.js'
 import { planHubAddressUpdate, settleAddressUpdate } from '../services/hub/location/watch.js'
 import {
-  type HubActor,
   ResourceChangeError,
   startResourceChange
 } from '../services/hub/providers/engine/contract.js'
@@ -61,16 +66,19 @@ import { actorOf } from './hub-providers.js'
  *   POST /locations                            {input, plan_hash} → 202 {id} (re-planned at start)
  *   GET  /locations/:id                        one row, sealed fields stripped, steps, parts + cost
  *   POST /locations/:id/resume                 202: retry a failed or interrupted build
- *   POST /locations/:id/remove/plan            the parts a removal deletes (DRIVER_IN_USE while a
- *                                              shared deployment deploys through the driver)
+ *   POST /locations/:id/remove/plan            the parts a removal deletes; the plan's refusal
+ *                                              (LOCATION_IN_USE incl. shared deployments,
+ *                                              DATABASES_ON_LOCATION, LOCATION_BUSY) answers 409
  *   POST /locations/:id/remove                 {plan_hash, confirm = the location key} → 202
  *   POST /locations/:id/agent-update/plan      agent + Traefik now vs this release
  *   POST /locations/:id/agent-update           {plan_hash} → 202 (runs in the background)
  *   POST /locations/:id/hub-address/plan       {cidrs} → {changes: [{id, plan_hash, …}], skipped}:
  *                                              the location's shared change + one app-scope change
  *                                              per app environment whose database lets the Hub in
- *   POST /locations/:id/hub-address/start      {changes: [{id, plan_hash, confirm?}]} → 202: starts
- *                                              every one through the engine, then settles
+ *   POST /locations/:id/hub-address/start      {changes: [{id, plan_hash, confirm?}]} → 202: every
+ *                                              change of the update (all or none: 400
+ *                                              ADDRESS_CHANGES_INCOMPLETE) through the engine,
+ *                                              then settles
  *   POST /locations/:id/hub-address/settle     copies the new list into the driver once every change
  *                                              is applied (else the hourly job does)
  *   POST /locations/:id/lift-suspension        after a person checked the machine (audited)
@@ -136,9 +144,10 @@ export function hubLocationRoutes(app: FastifyInstance) {
     guarded(reply, async () => {
       const build = await buildOf(req)
       if (!build) return notFound(reply)
-      const shared = await sharedUsersOf(build.driver_id)
-      if (shared.length) return driverInUse(reply, shared)
-      return { data: await planLocationRemoval(build.id) }
+      // One refusal shape for the plan and the start: the service's own (code + details), 409.
+      const plan = await planLocationRemoval(build.id)
+      if (plan.refusal) throw refusalError(plan.refusal)
+      return { data: plan }
     })
   )
 
@@ -158,9 +167,7 @@ export function hubLocationRoutes(app: FastifyInstance) {
         )
       const planHash = hashOf(b.plan_hash)
       if (!planHash) return fail(reply, 400, 'BAD_INPUT', 'Send the removal plan_hash.')
-      const shared = await sharedUsersOf(build.driver_id)
-      if (shared.length) return driverInUse(reply, shared)
-      const removalId = await startRemoval(build.id, planHash, actorOf(req), b.confirm)
+      const removalId = await startLocationRemoval(build.id, planHash, actorOf(req), b.confirm)
       await audit(req, 'hub-location-removal-start', build.id, { removal_id: removalId })
       return reply.code(202).send({ data: { id: removalId } })
     })
@@ -182,6 +189,8 @@ export function hubLocationRoutes(app: FastifyInstance) {
       if (build.driver_id == null) return notALocation(reply)
       const planHash = hashOf(plainObject(req.body)?.plan_hash)
       if (!planHash) return fail(reply, 400, 'BAD_INPUT', 'Send the update plan_hash.')
+      if (await agentUpdateRunning(build.driver_id))
+        return fail(reply, 409, 'ALREADY_RUNNING', 'An update is already running on this location')
       // The run takes minutes (the agent restarts itself), so it goes on in the background. Its
       // refusals that need no row are judged here first, so the person hears them now; the run
       // judges them again (a refusal there is only logged, and the location page shows the row).
@@ -216,19 +225,18 @@ export function hubLocationRoutes(app: FastifyInstance) {
         return fail(reply, 400, 'BAD_CIDR', 'Send the list of IPv4 addresses (cidrs).')
       // One shared change for the location's own groups, plus one app-scope change per app
       // environment whose database group lets the Hub in; every one must be started.
-      const planned = (await planHubAddressUpdate(build.driver_id, cidrs as string[], {
+      const planned = await planHubAddressUpdate(build.driver_id, cidrs as string[], {
         actor: actorOf(req)
-      })) as AddressPlanned
-      const ids = planned.changeIds ?? { address: planned.changeId }
+      })
       const changes = []
-      for (const [part, id] of Object.entries(ids)) {
+      for (const [part, id] of Object.entries(planned.changeIds)) {
         const row = await readChange(Number(id))
         if (row) changes.push(changeOut(part, row))
       }
       await audit(req, 'hub-location-address-plan', build.id, {
         change_ids: changes.map((c) => c.id)
       })
-      return { data: { changes, skipped: planned.skipped ?? [] } }
+      return { data: { changes, skipped: planned.skipped } }
     })
   )
 
@@ -250,21 +258,37 @@ export function hubLocationRoutes(app: FastifyInstance) {
         : []
       if (!wanted.length || wanted.some((c) => c.id === null || !c.planHash))
         return fail(reply, 400, 'BAD_INPUT', 'Send every planned change as {id, plan_hash}.')
-      // Only the changes this location's open address updates planned start here.
+      // Only the changes this location's open address updates planned start here, and all of
+      // them: settleAddressUpdate waits for every change of a row, so a row started in part
+      // would never settle or fail.
       const rows = await openAddressUpdates(build.driver_id)
-      const rowOfChange = new Map<number, number>()
+      const rowOfChange = new Map<number, LocationBuildRow>()
       for (const r of rows)
-        for (const id of Object.values(r.made.change_ids)) rowOfChange.set(Number(id), r.id)
-      const foreign = wanted.filter((c) => !rowOfChange.has(c.id as number))
+        for (const id of Object.values(r.made.change_ids)) rowOfChange.set(Number(id), r)
+      const ids = new Set(wanted.map((c) => c.id as number))
+      const foreign = [...ids].filter((id) => !rowOfChange.has(id))
       if (foreign.length)
         return fail(
           reply,
           400,
           'BAD_INPUT',
-          `Change ${foreign.map((c) => c.id).join(', ')} is not part of this location's address update.`
+          `Change ${foreign.join(', ')} is not part of this location's address update.`
+        )
+      const touched = [...new Set([...ids].map((id) => rowOfChange.get(id) as LocationBuildRow))]
+      const missing = touched
+        .flatMap((r) => Object.values(r.made.change_ids).map(Number))
+        .filter((id) => !ids.has(id))
+      if (missing.length)
+        return fail(
+          reply,
+          400,
+          'ADDRESS_CHANGES_INCOMPLETE',
+          'Start every change of the address update together: the database groups follow the Hub address with the agent port.',
+          { missing }
         )
       const actor = actorOf(req)
       const started: Array<{ id: number; status: string }> = []
+      let refused: unknown = null
       for (const c of wanted) {
         try {
           const plan = await startResourceChange(
@@ -274,21 +298,31 @@ export function hubLocationRoutes(app: FastifyInstance) {
           )
           started.push({ id: c.id as number, status: plan.status })
         } catch (err) {
-          // Some parts may already run: say which, beside the refusal of the one that did not.
-          if (started.length && err instanceof ResourceChangeError)
-            return fail(reply, err.status, err.code, err.message, {
-              ...(err.details ?? {}),
-              started
-            })
-          throw err
+          refused = err
+          break
         }
       }
-      await audit(req, 'hub-location-address-start', build.id, {
-        change_ids: started.map((c) => c.id)
-      })
+      if (started.length)
+        await audit(req, 'hub-location-address-start', build.id, {
+          change_ids: started.map((c) => c.id)
+        })
+      if (refused) {
+        // Some parts may already run: the answer keeps which, beside the refusal of the one that
+        // did not (the hourly job fails the row once a started part ends and this one never runs).
+        if (!started.length) throw refused
+        if (refused instanceof ResourceChangeError)
+          return fail(reply, refused.status, refused.code, refused.message, {
+            ...(refused.details ?? {}),
+            started
+          })
+        reply.log.error(
+          { err: (refused as Error | null)?.name ?? typeof refused },
+          'hub location address start failed'
+        )
+        return fail(reply, 500, 'HUB_ERROR', 'The Hub could not start every change.', { started })
+      }
       let closed = 0
-      for (const rowId of new Set(wanted.map((c) => rowOfChange.get(c.id as number) as number)))
-        if (await settleAddressUpdate(rowId)) closed++
+      for (const r of touched) if (await settleAddressUpdate(r.id)) closed++
       return reply.code(202).send({ data: { started, closed } })
     })
   )
@@ -322,17 +356,6 @@ export function hubLocationRoutes(app: FastifyInstance) {
 
 type Body = Record<string, unknown>
 
-/**
- * startLocationRemoval takes the typed key as its own 4th argument (the service checks it too);
- * typed here so this route compiles against either signature while the branches meet.
- */
-const startRemoval = startLocationRemoval as unknown as (
-  buildId: number,
-  planHash: string,
-  actor: HubActor,
-  confirm: string
-) => Promise<number>
-
 function fail(
   reply: FastifyReply,
   status: number,
@@ -341,17 +364,6 @@ function fail(
   details?: Record<string, unknown>
 ) {
   return reply.code(status).send({ error, code, ...(details ? { details } : {}) })
-}
-
-/**
- * What planHubAddressUpdate answers. `changeIds` / `skipped` came with the app database groups;
- * read loosely so this route also runs against the first shape (one change, nothing skipped).
- */
-type AddressPlanned = {
-  changeId: number
-  planHash: string
-  changeIds?: Record<string, number>
-  skipped?: number[]
 }
 
 /** One planned change as the person sees it before starting it: never the sealed envelope. */
@@ -390,15 +402,6 @@ async function openAddressUpdates(driverId: number): Promise<LocationBuildRow[]>
 const notFound = (reply: FastifyReply) => fail(reply, 404, 'NOT_FOUND', 'Not found')
 const notALocation = (reply: FastifyReply) =>
   fail(reply, 409, 'NOT_A_LOCATION', 'This location has no deploy driver yet.')
-const driverInUse = (reply: FastifyReply, shared: string[]) =>
-  fail(
-    reply,
-    409,
-    'DRIVER_IN_USE',
-    `The shared deployment ${shared.join(', ')} deploys through this location — point it at another driver, or retire it, first.`,
-    { shared }
-  )
-
 const userId = (req: FastifyRequest) => String(req.user?.id ?? '')
 const idOf = (req: FastifyRequest) => idParam((req.params as { id?: string }).id)
 
@@ -473,15 +476,22 @@ async function buildOf(req: FastifyRequest): Promise<LocationBuildRow | null> {
   return row?.kind === 'build' ? row : null
 }
 
-/** Keys of the shared deployments (not retired) that deploy through the driver. */
-async function sharedUsersOf(driverId: number | null): Promise<string[]> {
-  if (driverId == null || !(await db.schema.hasTable('nivaro_hub_shared_deployments'))) return []
-  const rows = (await db('nivaro_hub_shared_deployments')
-    .where({ driver_id: driverId })
-    .whereNot({ status: 'retired' })
-    .orderBy('key')
-    .select('key')) as Array<{ key: string }>
-  return rows.map((r) => String(r.key))
+/**
+ * A running agent update whose run still beats on this driver. The run writes its heartbeat
+ * every poll, with quiet gaps of at most the self-update call plus the confirm wait (30 s each,
+ * agent-update.ts), so older than that is a run that died (the run itself then retires it).
+ */
+const AGENT_UPDATE_FRESH_MS = SELF_UPDATE_TIMEOUT_MS + 30_000 + 5_000
+
+async function agentUpdateRunning(driverId: number): Promise<boolean> {
+  const now = Date.now()
+  return (await listLocationBuilds()).some(
+    (r) =>
+      r.kind === 'agent_update' &&
+      r.driver_id === driverId &&
+      r.status === 'running' &&
+      now - (r.heartbeat_at ?? r.updated_at).getTime() <= AGENT_UPDATE_FRESH_MS
+  )
 }
 
 /** Any object with every `*_sealed` key left out, at any depth. */
@@ -520,33 +530,6 @@ async function driversById(ids: number[]): Promise<Map<number, DriverInfo>> {
   return out
 }
 
-/** The newest run-rate sample per resource, in cents a month (no feed yet = no entry). */
-async function monthlyCents(ids: number[]): Promise<Map<number, number>> {
-  const out = new Map<number, number>()
-  if (!ids.length) return out
-  try {
-    if (!(await db.schema.hasTable('nivaro_hub_cost_runrate'))) return out
-    const rows = (await selectInChunks(ids, 500, (chunk) => {
-      const latest = db('nivaro_hub_cost_runrate')
-        .where('kind', 'resource')
-        .whereIn('resource_id', chunk)
-        .groupBy('resource_id')
-        .select('resource_id')
-        .max({ at: 'sampled_at' })
-      return db('nivaro_hub_cost_runrate as r')
-        .join(latest.as('m'), function () {
-          this.on('m.resource_id', '=', 'r.resource_id').andOn('m.at', '=', 'r.sampled_at')
-        })
-        .where('r.kind', 'resource')
-        .select('r.resource_id', 'r.monthly_cents')
-    })) as Array<{ resource_id: number; monthly_cents: number | string }>
-    for (const r of rows) out.set(Number(r.resource_id), Number(r.monthly_cents))
-  } catch {
-    // The cost is shown, never judged: an unreadable feed shows no figure.
-  }
-  return out
-}
-
 /** The parts the row made (never what it adopted), by role. */
 function ownParts(made: LocationMade): Array<{ role: string; resourceId: number }> {
   const adopted = new Set(made.adopted.map(Number))
@@ -571,7 +554,7 @@ async function partsOf(rows: LocationBuildRow[]): Promise<Map<number, Part[]>> {
     ? await selectInChunks(ids, 500, (chunk) => listResources({ ids: chunk, includeDeleted: true }))
     : []
   const byId = new Map(resources.map((r) => [r.id, r]))
-  const cents = await monthlyCents(ids)
+  const cents = await locationMonthlyCents(ids)
   const out = new Map<number, Part[]>()
   for (const [rowId, parts] of own)
     out.set(

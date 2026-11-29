@@ -41,6 +41,7 @@ import {
   insertLocationBuild,
   LOCATION_BUILDS,
   locationLockKey,
+  locationMonthlyCents,
   patchLocationBuild,
   readLocationBuild
 } from './store.js'
@@ -277,29 +278,6 @@ export async function locationPartsLeft(buildId: number): Promise<HubResourceRow
   return (await collectParts(await readBuild(buildId))).map((p) => p.row)
 }
 
-/** The newest run-rate sample per resource, or null (no feed yet, or an unreadable table). */
-async function monthlyCents(ids: number[]): Promise<Map<number, number>> {
-  const out = new Map<number, number>()
-  if (!ids.length) return out
-  try {
-    if (!(await db.schema.hasTable('nivaro_hub_cost_runrate'))) return out
-    const rows = (await db('nivaro_hub_cost_runrate')
-      .whereIn('resource_id', ids)
-      .orderBy('sampled_at', 'desc')
-      .select('resource_id', 'monthly_cents')) as Array<{
-      resource_id: number
-      monthly_cents: number | string
-    }>
-    for (const r of rows) {
-      const id = Number(r.resource_id)
-      if (!out.has(id)) out.set(id, Number(r.monthly_cents))
-    }
-  } catch {
-    // The cost is shown, never judged: an unreadable feed shows no figure.
-  }
-  return out
-}
-
 type EnvRef = { app: string; env: string }
 
 /**
@@ -392,7 +370,7 @@ async function planWithParts(
 ): Promise<{ plan: LocationRemovalPlan; parts: Part[]; extra: number[] }> {
   const extra = await extraIds(build)
   const live = await collectParts(build, { extra })
-  const cents = await monthlyCents(live.map((p) => p.resourceId))
+  const cents = await locationMonthlyCents(live.map((p) => p.resourceId))
   const parts: LocationRemovalPart[] = live.map((p) => ({
     resource_id: p.resourceId,
     type: p.row.type,
@@ -446,7 +424,8 @@ const step = (key: LocationStepState['key']): LocationStepState => ({
   note: null
 })
 
-function refusalError(r: LocationRemovalRefusal): LocationRemovalError {
+/** A plan's refusal as the error a start (or the plan route) answers. */
+export function refusalError(r: LocationRemovalRefusal): LocationRemovalError {
   if (r.code === 'LOCATION_BUSY')
     return new LocationRemovalError(
       'LOCATION_BUSY',

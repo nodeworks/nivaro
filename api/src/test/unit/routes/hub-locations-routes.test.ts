@@ -197,20 +197,30 @@ function build(over: Partial<LocationBuildInsert> = {}): Promise<number> {
   })
 }
 
+/** Every route the file registers, as the catalog guard reads them. */
+function routesInFile(): Array<[string, string]> {
+  const src = readFileSync(join(import.meta.dirname, '../../../routes/hub-locations.ts'), 'utf8')
+  return [...src.matchAll(/\bapp\.(get|post|put|patch|delete)(?:<[^>]*>)?\(\s*'([^']+)'/g)].map(
+    (x) => [x[1].toUpperCase(), x[2]] as [string, string]
+  )
+}
+
 describe('hub location routes', () => {
-  it('owner gets 403', async () => {
-    for (const [method, url] of [
-      ['GET', '/api/hub/locations'],
-      ['GET', '/api/hub/locations/hub-address'],
-      ['POST', '/api/hub/locations/plan'],
-      ['POST', '/api/hub/locations'],
-      ['GET', '/api/hub/locations/1'],
-      ['POST', '/api/hub/locations/1/remove'],
-      ['POST', '/api/hub/locations/1/lift-suspension']
-    ] as const) {
-      const res = await app.inject({ method, url, headers: asOwner, payload: {} })
+  it('owner gets 403 on every route', async () => {
+    const routes = routesInFile()
+    expect(routes).toHaveLength(14)
+    for (const [method, path] of routes) {
+      const url = `/api/hub${path.replace(':id', '1')}`
+      const res = await app.inject({
+        method: method as 'GET' | 'POST',
+        url,
+        headers: asOwner,
+        payload: method === 'GET' ? undefined : {}
+      })
       expect(res.statusCode, `${method} ${url}`).toBe(403)
     }
+    expect(startLocationRemoval).not.toHaveBeenCalled()
+    expect(m.startChange).not.toHaveBeenCalled()
   })
 
   it('plan → start with stale hash 409 STALE_PLAN', async () => {
@@ -434,7 +444,26 @@ describe('hub location routes', () => {
     expect(startLocationRemoval).not.toHaveBeenCalled()
   })
 
-  it('remove plan refuses DRIVER_IN_USE while a shared deployment uses the driver', async () => {
+  it('remove passes the typed key on to the service as the person', async () => {
+    const id = await build()
+    vi.mocked(startLocationRemoval).mockResolvedValueOnce(55)
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/hub/locations/${id}/remove`,
+      headers: asAdmin,
+      payload: { plan_hash: 'b'.repeat(64), confirm: 'east' }
+    })
+    expect(res.statusCode).toBe(202)
+    expect(res.json().data).toEqual({ id: 55 })
+    expect(startLocationRemoval).toHaveBeenCalledWith(
+      id,
+      'b'.repeat(64),
+      { id: ADMIN_ID, isAdmin: true, via: 'session' },
+      'east'
+    )
+  })
+
+  it('remove plan answers the service refusal (409, code + details) while a shared deployment uses the driver', async () => {
     const d = await driver()
     const id = await build({ driver_id: d })
     await db('nivaro_hub_shared_deployments').insert({
@@ -451,7 +480,10 @@ describe('hub location routes', () => {
       headers: asAdmin
     })
     expect(res.statusCode).toBe(409)
-    expect(res.json()).toMatchObject({ code: 'DRIVER_IN_USE', details: { shared: ['pool-a'] } })
+    expect(res.json()).toMatchObject({
+      code: 'LOCATION_IN_USE',
+      details: { environments: [], shared_deployments: ['pool-a'] }
+    })
   })
 
   it('remove plan lists the parts when nothing uses the location', async () => {
@@ -480,6 +512,29 @@ describe('hub location routes', () => {
     })
     expect(res.statusCode).toBe(200)
     expect(m.clearSuspension).toHaveBeenCalledWith(d, ADMIN_ID)
+  })
+
+  it('agent update start refuses 409 ALREADY_RUNNING while an update still beats', async () => {
+    const d = await driver()
+    const id = await build({ driver_id: d })
+    await build({
+      key: 'east-agent-1',
+      kind: 'agent_update',
+      driver_id: d,
+      status: 'running',
+      plan: null,
+      heartbeat_at: new Date()
+    })
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/hub/locations/${id}/agent-update`,
+      headers: asAdmin,
+      payload: { plan_hash: 'c'.repeat(64) }
+    })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().code).toBe('ALREADY_RUNNING')
+    expect(m.planAgentUpdate).not.toHaveBeenCalled()
+    expect(m.runAgentUpdate).not.toHaveBeenCalled()
   })
 
   it('agent update start refuses a stale plan before anything runs', async () => {
@@ -611,16 +666,81 @@ describe('hub location routes', () => {
       expect(m.startChange).toHaveBeenCalledWith(12, { planHash: 'f'.repeat(64) }, admin)
       expect(m.settle).toHaveBeenCalledWith(row)
     })
+
+    it('refuses a part of an address update 400 ADDRESS_CHANGES_INCOMPLETE, nothing started', async () => {
+      const d = await driver()
+      const id = await build({ driver_id: d })
+      await build({
+        key: 'east-address-1',
+        kind: 'address_update',
+        driver_id: d,
+        status: 'planned',
+        plan: { hub_cidrs: ['198.51.100.9/32'] },
+        made: { resources: {}, adopted: [], change_ids: { address: 11, app_3_20: 12 } }
+      })
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/hub/locations/${id}/hub-address/start`,
+        headers: asAdmin,
+        payload: { changes: [{ id: 11, plan_hash: 'e'.repeat(64) }] }
+      })
+      expect(res.statusCode).toBe(400)
+      expect(res.json()).toMatchObject({
+        code: 'ADDRESS_CHANGES_INCOMPLETE',
+        details: { missing: [12] }
+      })
+      expect(m.startChange).not.toHaveBeenCalled()
+      expect(m.settle).not.toHaveBeenCalled()
+    })
+
+    it('keeps what started when a later change is refused, and audits the started ones', async () => {
+      const { ResourceChangeError } = await import(
+        '../../../services/hub/providers/engine/contract.js'
+      )
+      const { logActivity } = await import('../../../services/activity.js')
+      const d = await driver()
+      const id = await build({ driver_id: d })
+      await build({
+        key: 'east-address-1',
+        kind: 'address_update',
+        driver_id: d,
+        status: 'planned',
+        plan: { hub_cidrs: ['198.51.100.9/32'] },
+        made: { resources: {}, adopted: [], change_ids: { address: 11, app_3_20: 12 } }
+      })
+      m.startChange
+        .mockResolvedValueOnce({ status: 'running' })
+        .mockRejectedValueOnce(new ResourceChangeError('STALE_PLAN', 'Plan again.'))
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/hub/locations/${id}/hub-address/start`,
+        headers: asAdmin,
+        payload: {
+          changes: [
+            { id: 11, plan_hash: 'e'.repeat(64) },
+            { id: 12, plan_hash: 'f'.repeat(64) }
+          ]
+        }
+      })
+      expect(res.statusCode).toBe(409)
+      expect(res.json()).toMatchObject({
+        code: 'STALE_PLAN',
+        details: { started: [{ id: 11, status: 'running' }] }
+      })
+      expect(logActivity).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'hub-location-address-start',
+          comment: JSON.stringify({ change_ids: [11] })
+        })
+      )
+    })
   })
 
   it('catalog lists every route (hub-api-catalog guard passes)', () => {
-    const src = readFileSync(join(import.meta.dirname, '../../../routes/hub-locations.ts'), 'utf8')
-    const routes = [
-      ...src.matchAll(/\bapp\.(get|post|put|patch|delete)(?:<[^>]*>)?\(\s*'([^']+)'/g)
-    ].map((x) => `${x[1].toUpperCase()} ${x[2]}`)
-    expect(routes.length).toBeGreaterThanOrEqual(13)
-    for (const r of routes) {
-      const [method, path] = r.split(' ')
+    const routes = routesInFile()
+    expect(routes).toHaveLength(14)
+    for (const [method, path] of routes) {
+      const r = `${method} ${path}`
       const hit = HUB_ROUTES.find((e) => e.method === method && e.path === path)
       expect(hit, r).toBeTruthy()
       expect(hit?.auth, r).toBe('admin')

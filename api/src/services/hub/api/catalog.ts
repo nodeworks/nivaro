@@ -403,7 +403,7 @@ export const HUB_ROUTES: HubRoute[] = [
     'Plan the removal of a location',
     {
       notes:
-        'The parts a removal deletes with their cost. 409 DRIVER_IN_USE while a shared deployment deploys through the location.'
+        'The parts a removal deletes with their cost. 409 with the refusal’s code and details while it cannot run: LOCATION_IN_USE (environments, shared_deployments), DATABASES_ON_LOCATION (databases), LOCATION_BUSY (changes).'
     }
   ),
   r('POST', '/locations/:id/remove', 'Locations', 'admin', 'write', 'Remove a location', {
@@ -432,7 +432,8 @@ export const HUB_ROUTES: HubRoute[] = [
     'Update the agent and Traefik',
     {
       accepted: true,
-      notes: 'Runs in the background; the location page shows the update row.',
+      notes:
+        'Runs in the background; the location page shows the update row. 409 ALREADY_RUNNING while an update still beats.',
       body: { plan_hash: s('plan_hash of the update plan', { required: true }) }
     }
   ),
@@ -457,9 +458,10 @@ export const HUB_ROUTES: HubRoute[] = [
     'write',
     'Start every change of a Hub address update',
     {
+      sensitive: true,
       accepted: true,
       notes:
-        'Each change through the change engine as the administrator (its gates apply), then settles. Only changes this location’s open address update planned.',
+        'Each change through the change engine as the administrator (its gates apply), then settles. Every change of the address update together: a subset answers 400 ADDRESS_CHANGES_INCOMPLETE (details.missing). A refusal after some started keeps details.started.',
       body: { changes: list('object', '[{id, plan_hash, confirm?}] from the plan') }
     }
   ),

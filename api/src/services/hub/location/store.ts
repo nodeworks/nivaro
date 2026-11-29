@@ -5,6 +5,7 @@
 import type { Knex } from 'knex'
 import { insertReturningId } from '../../../db/dialect/ef.js'
 import { db } from '../../../db/index.js'
+import { selectInChunks } from '../../db-batch.js'
 import type { LocationBuildRow, LocationMade, LocationStepState } from './types.js'
 
 export const LOCATION_BUILDS = 'nivaro_hub_location_builds'
@@ -136,4 +137,36 @@ export async function locationBuildSource(
   const pending = isPlainObject(row.made.pending) ? Object.values(row.made.pending) : []
   const ids = [...Object.values(row.made.resources), ...pending]
   return { ...row, made_resource_ids: [...new Set(ids.map(Number))] }
+}
+
+/**
+ * The newest run-rate sample per managed resource, in cents a month (no feed yet, or an unreadable
+ * table = no entry). One grouped read per 500 ids: the newest row per resource is picked in SQL,
+ * never by reading every sample (the feed keeps one row per 15 minutes for 400 days).
+ */
+export async function locationMonthlyCents(ids: number[]): Promise<Map<number, number>> {
+  const out = new Map<number, number>()
+  const wanted = [...new Set(ids.filter((id) => Number.isInteger(id)))]
+  if (!wanted.length) return out
+  try {
+    if (!(await db.schema.hasTable('nivaro_hub_cost_runrate'))) return out
+    const rows = (await selectInChunks(wanted, 500, (chunk) => {
+      const latest = db('nivaro_hub_cost_runrate')
+        .where('kind', 'resource')
+        .whereIn('resource_id', chunk)
+        .groupBy('resource_id')
+        .select('resource_id')
+        .max({ at: 'sampled_at' })
+      return db('nivaro_hub_cost_runrate as r')
+        .join(latest.as('m'), function () {
+          this.on('m.resource_id', '=', 'r.resource_id').andOn('m.at', '=', 'r.sampled_at')
+        })
+        .where('r.kind', 'resource')
+        .select('r.resource_id', 'r.monthly_cents')
+    })) as Array<{ resource_id: number; monthly_cents: number | string }>
+    for (const r of rows) out.set(Number(r.resource_id), Number(r.monthly_cents))
+  } catch {
+    // The cost is shown, never judged: an unreadable feed shows no figure.
+  }
+  return out
 }
