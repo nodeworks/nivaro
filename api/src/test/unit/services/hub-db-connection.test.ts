@@ -204,14 +204,36 @@ describe('an RDS endpoint is checked against AWS RDS certificate bundle (HUB_RDS
     expect(
       (knexConfigFor(make('pg', { host: RDS, ssl_mode: 'disable' })) as any).connection.ssl
     ).toBe(false)
-    const ms = knexConfigFor(
-      make('mssql', { host: RDS, ssl_mode: 'verify-full', trust_server_cert: true })
+    // A trusted SQL Server row that only asks for require stays trusted.
+    const msReq = knexConfigFor(
+      make('mssql', { host: RDS, ssl_mode: 'require', trust_server_cert: true })
     ) as any
-    expect(ms.connection.options.trustServerCertificate).toBe(true)
-    expect(ms.connection.options.cryptoCredentialsDetails).toBeUndefined()
+    expect(msReq.connection.options.trustServerCertificate).toBe(true)
+    expect(msReq.connection.options.cryptoCredentialsDetails).toBeUndefined()
     // verify-ca asks for verification too: the bundle, any host name.
     const ca = knexConfigFor(make('pg', { host: RDS, ssl_mode: 'verify-ca' })) as any
     expect(ca.connection.ssl).toMatchObject({ rejectUnauthorized: true, ca: TEST_RDS_CA })
+  })
+
+  it('a SQL Server verify row is verified even with trust_server_cert on the row', () => {
+    for (const ssl_mode of ['verify-ca', 'verify-full'] as const) {
+      const rds = knexConfigFor(
+        make('mssql', { host: RDS, ssl_mode, trust_server_cert: true })
+      ) as any
+      expect(rds.connection.options).toMatchObject({
+        encrypt: true,
+        trustServerCertificate: false,
+        cryptoCredentialsDetails: { ca: TEST_RDS_CA }
+      })
+      const other = knexConfigFor(make('mssql', { ssl_mode, trust_server_cert: true })) as any
+      expect(other.connection.options).toMatchObject({
+        encrypt: true,
+        trustServerCertificate: false
+      })
+    }
+    // trust_server_cert still means trust on an unset row.
+    const unset = knexConfigFor(make('mssql', { ssl_mode: null, trust_server_cert: true })) as any
+    expect(unset.connection.options.trustServerCertificate).toBe(true)
   })
 
   it('an RDS Proxy endpoint never gets the bundle', () => {

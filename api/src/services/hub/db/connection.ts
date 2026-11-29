@@ -224,10 +224,12 @@ export function knexConfigFor(
   const ssl_mode = c.ssl_mode
   const ca = rdsCaFor(c)
   if (c.engine === 'mssql') {
-    // tedious always checks the host name when it checks the certificate.
-    const mode = ssl_mode && c.trust_server_cert && ssl_mode !== 'disable' ? 'require' : ssl_mode
+    // tedious always checks the host name when it checks the certificate. A row that asks for
+    // verification is verified whatever trust_server_cert says (trust only means something for
+    // a require / unset row, where require already trusts and unset reads it below).
+    const mode = ssl_mode
     const tls: TlsSettings = mode
-      ? { DB_SSL_MODE: mode, ...(ca && asksVerify(mode) ? { DB_SSL_CA: ca } : {}) }
+      ? { DB_SSL_MODE: mode, ...(ca ? { DB_SSL_CA: ca } : {}) }
       : { DB_ENCRYPT: true, DB_TRUST_SERVER_CERT: c.trust_server_cert }
     return {
       ...base,

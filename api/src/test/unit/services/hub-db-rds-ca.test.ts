@@ -117,6 +117,8 @@ describe('isRdsHost', () => {
     expect(isRdsHost('10.0.0.5')).toBe(false)
     // An RDS Proxy endpoint's certificate is an ACM one, not in the RDS bundle.
     expect(isRdsHost('app-proxy.proxy-abc123.us-east-1.rds.amazonaws.com')).toBe(false)
+    // An instance may itself be named proxy-…: that is a real RDS endpoint.
+    expect(isRdsHost('proxy-db.abc123.us-east-1.rds.amazonaws.com')).toBe(true)
   })
 })
 

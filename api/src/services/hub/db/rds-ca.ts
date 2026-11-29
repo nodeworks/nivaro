@@ -110,7 +110,11 @@ const RDS_SUFFIX = /\.rds\.amazonaws\.com(\.cn)?$/i
 export function isRdsHost(host: string): boolean {
   const h = host.trim().replace(/\.$/, '')
   if (!RDS_SUFFIX.test(h)) return false
-  return !h.split('.').some((label) => /^proxy-/i.test(label))
+  // The first label is the instance's own name, which may itself start with proxy-.
+  return !h
+    .split('.')
+    .slice(1)
+    .some((label) => /^proxy-/i.test(label))
 }
 
 /** The region an RDS endpoint names (the label before `rds`), or null. */
