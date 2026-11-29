@@ -820,7 +820,7 @@ describe('remove: waits, retries, locks and in-flight changes', () => {
     expect(b?.made.resources[`extra-${sub}`]).toBe(sub)
   })
 
-  it('a lost lock stops the run as interrupted, and starting again resumes it', async () => {
+  it('a lost lock stops the run without writing, and a second run resumes it', async () => {
     const vpc = await resource('aws.vpc', `vpc-${seq}`)
     const box = await resource('aws.ec2_instance', `box-${seq}`)
     const id = await build({ resources: { vpc, instance: box }, adopted: [] })
@@ -836,16 +836,18 @@ describe('remove: waits, retries, locks and in-flight changes', () => {
     })
     const removalId = await start(id, plan.plan_hash, ADMIN, d)
     await runLocationRemoval(removalId, d, ADMIN)
+    // Nothing written after the lock went: the row stays `removing` with its last heartbeat (for
+    // the watcher), the step it was on still `running`.
     const removal = await readLocationBuild(removalId)
-    expect(removal?.status).toBe('interrupted')
-    expect(removal?.error_code).toBe('LOCK_LOST')
-    expect(removal?.steps.map((s) => s.status)).toEqual(['done', 'pending', 'pending'])
+    expect(removal?.status).toBe('removing')
+    expect(removal?.error_code).toBeNull()
+    expect(removal?.steps.map((s) => s.status)).toEqual(['done', 'running', 'pending'])
     expect((await readLocationBuild(id))?.status).toBe('removing')
+    // A person cannot start a second one meanwhile.
+    expect(await code(start(id, (await planLocationRemoval(id)).plan_hash))).toBe('LOCATION_BUSY')
 
-    // Started again: the same removal row, done steps kept.
-    const again = await planLocationRemoval(id)
+    // A second run (the watcher's) resumes the same row, done steps kept.
     const d2 = deps(calls)
-    expect(await start(id, again.plan_hash, ADMIN, d2)).toBe(removalId)
     await runLocationRemoval(removalId, d2, ADMIN)
     expect((await readLocationBuild(removalId))?.status).toBe('removed')
     expect((await readLocationBuild(id))?.status).toBe('removed')

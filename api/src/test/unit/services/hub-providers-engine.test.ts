@@ -1358,6 +1358,26 @@ describe('secrets', () => {
       .join('\n')
     expect(all).not.toContain(SECRET)
   })
+
+  it('drops a provider code that echoes a secret or is not code-shaped', async () => {
+    const { ProviderError } = await import('../../../services/hub/providers/types.js')
+    for (const [name, providerCode] of [
+      ['echo-code', `Denied${SECRET}`],
+      ['text-code', 'not a code: see the docs']
+    ] as const) {
+      const p = await engine.planResourceChange(
+        appReq([{ action: 'create', type: 'fake.box', fields: { name, token: SECRET } }]),
+        ADMIN
+      )
+      provider.failNext = new ProviderError(providerCode, 'refused', { status: 400 })
+      const out = await engine.startResourceChange(p.changeId, { planHash: p.planHash }, ADMIN)
+      expect(out.status).toBe('failed')
+      const ch = await store.readChange(p.changeId)
+      expect(ch?.steps[0].error?.code).toBe('PROVIDER_ERROR')
+      expect(ch?.steps[0].error?.providerCode).toBeUndefined()
+      expect(JSON.stringify(ch)).not.toContain(SECRET)
+    }
+  })
 })
 
 const discard = await import('../../../services/hub/providers/engine/discard.js')

@@ -146,6 +146,22 @@ export function viewOf(row: HubResourceChangeRow): ChangePlan {
   }
 }
 
+/** An error code as providers name them (`DependencyViolation`, `InvalidGroup.InUse`). */
+const PROVIDER_CODE_RE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
+
+/**
+ * The provider's own error code for a failed step, scrubbed first and kept only when it still
+ * looks like a code: anything else (a secret the provider echoed, free text) is dropped.
+ */
+function providerCodeField(
+  ctx: { scrub: (text: string) => string },
+  raw: unknown
+): { providerCode?: string } {
+  if (typeof raw !== 'string') return {}
+  const code = ctx.scrub(raw)
+  return PROVIDER_CODE_RE.test(code) ? { providerCode: code } : {}
+}
+
 function initSteps(plan: StoredChangePlan): ChangeStep[] {
   return plan.ops.map((_, i) => ({
     index: i,
@@ -957,9 +973,7 @@ async function execute(changeId: number, runKey: string, hold: ResourceHold): Pr
           message: f.message,
           retryable: f.details?.retryable === true,
           ...(typeof f.details?.status === 'number' ? { status: f.details.status } : {}),
-          ...(typeof f.details?.provider_code === 'string'
-            ? { providerCode: f.details.provider_code.slice(0, 64) }
-            : {})
+          ...providerCodeField(ctx, f.details?.provider_code)
         })
       }
       if (!result?.ok) {

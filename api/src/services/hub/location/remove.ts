@@ -21,9 +21,9 @@
 // part's row has `deleted_at` set.
 //
 // While a step runs, a timer renews the build's lock and the heartbeat (removal row
-// `heartbeat_at`, build row `updated_at`) every minute; a lost lock stops the run as
-// `interrupted` (LOCK_LOST) at the next safe point. A failed or interrupted removal leaves the
-// build `removing`; starting again resumes the same removal row.
+// `heartbeat_at`, build row `updated_at`) every minute; a lost lock stops the run at the next
+// safe point and writes nothing (the row stays `removing` with a stale heartbeat for the watcher
+// to resume). A failed removal leaves the build `removing`; starting again resumes the same row.
 import { createHash } from 'node:crypto'
 import { db } from '../../../db/index.js'
 import { defaultKeyedLock, type KeyedLock } from '../create/store.js'
@@ -450,7 +450,7 @@ function refusalError(r: LocationRemovalRefusal): LocationRemovalError {
     return new LocationRemovalError(
       'LOCATION_BUSY',
       r.changes.length
-        ? 'A change of this location is still running; wait for it to end.'
+        ? 'A change of this location is still running or was interrupted — resume or cancel it first.'
         : 'This location is still being built; stop the build first.',
       { changes: r.changes }
     )
@@ -675,8 +675,8 @@ export async function runLocationRemoval(
   const failureCode = deps.failureCode ?? defaultFailureCode
   let lost = false
   let timer: ReturnType<typeof setInterval> | null = null
-  const removal = await readLocationBuild(first.id)
   try {
+    const removal = await readLocationBuild(first.id)
     if (removal?.kind !== 'removal' || removal.status !== 'removing') return
     const record = removal.plan as RemovalPlanRecord
     const steps = removal.steps.map((s) => ({ ...s }))
@@ -865,10 +865,13 @@ export async function runLocationRemoval(
       await save({ status: 'removed', error_code: null, error_text: null })
     } catch (e) {
       const stop = e instanceof StepFailure ? e : null
+      // A lost lock may mean another process runs this removal now: write nothing. The row
+      // stays `removing` with a stale heartbeat, which the watcher picks up.
+      if (stop?.outcome === 'interrupted') return
       const text = clip(e instanceof Error ? e.message : String(e))
       // The build stays `removing` (what is left: locationPartsLeft); starting again resumes.
       await save({
-        status: stop?.outcome ?? 'failed',
+        status: 'failed',
         error_code: stop?.code ?? 'REMOVAL_FAILED',
         error_text: text
       })
