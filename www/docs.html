@@ -23221,53 +23221,53 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
           <h2 class="doc-h2" id="hub-aws-locations-tls">The two TLS modes</h2>
           <div class="doc-table-wrap"><table class="doc-table">
             <thead><tr><th>Mode</th><th>How names get a certificate</th><th>Cost</th></tr></thead>
-            <tbody><tr><tr><td>Let's Encrypt on Traefik</td><td>Traefik asks Let's Encrypt for each name itself (HTTP-01). Ports 80 and 443 on the machine are open to the internet.</td><td>No load balancer to pay for: only the machine, its disk and its address.</td></tr>
+            <tbody><tr><tr><td>Let's Encrypt on Traefik</td><td>Traefik asks Let's Encrypt for each name itself (over port 80). Ports 80 and 443 on the machine are open to the internet.</td><td>No load balancer to pay for: only the machine, its disk and its address.</td></tr>
               <tr><td>ACM and a load balancer</td><td>One wildcard certificate (<code class="doc-code">*.&lt;domain&gt;</code> and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only. A name outside the wildcard is refused when you plan (<code class="doc-code">NAME_OUTSIDE_LOCATION_CERT</code>).</td><td>The load balancer adds a fixed monthly charge plus usage on top of the machine.</td></tr></tr></tbody>
           </table></div>
           <p class="doc-p">On either kind of location the location owns TLS. A Create app certificate part or an edge TLS binding is refused there (<code class="doc-code">TLS_BY_LOCATION</code>).</p>
           <h2 class="doc-h2" id="hub-aws-locations-exposure">What is open to the internet</h2>
-          <p class="doc-p">Ports 80 and 443 are open to everyone (to the load balancer in load balancer mode, to the machine in Let's Encrypt mode). The plan marks them <code class="doc-code">public_exposure</code>, so only an administrator can approve the run. Port 22 is never opened. The agent port is open only to the Hub's address (next section).</p>
+          <p class="doc-p">Ports 80 and 443 are open to everyone (to the load balancer in load balancer mode, to the machine in Let's Encrypt mode). The plan flags this as open to the internet, so only an administrator can approve the run. Port 22 is never opened. The agent port is open only to the Hub's address (next section).</p>
           <h2 class="doc-h2" id="hub-aws-locations-address">The Hub's address</h2>
           <p class="doc-p">The Hub's own outgoing address is detected when you plan (through checkip.amazonaws.com) and filled in for you. You may edit it as a list of CIDRs. The agent port (default 7480) is opened only to that list.</p>
-          <div class="doc-note doc-warn">Choosing "anywhere" opens the agent port to the world and makes the plan <code class="doc-code">public_exposure</code> (administrator only). Only the agent token and the pinned certificate then guard the agent.</div>
-          <p class="doc-p">On every agent health check the Hub compares its current address with the saved list. If it changed, the location shows a banner "Unreachable — the Hub's address changed" with one action that plans the security group update as an ordinary change.</p>
+          <div class="doc-note doc-warn">Choosing "anywhere" opens the agent port to the world and the plan flags this as open to the internet, so only an administrator can approve the run. Only the agent token and the pinned certificate then guard the agent.</div>
+          <p class="doc-p">On every agent health check the Hub compares its current address with the saved list. If it changed, the location shows a banner "Unreachable — the Hub's address changed" with one action that plans the security group update as an ordinary change. It swaps in the Hub's new address and keeps any other ranges you added.</p>
           <h2 class="doc-h2" id="hub-aws-locations-trust">How the agent is enrolled and trusted</h2>
           <ul class="doc-ul">
             <li>The Hub makes a one-time enrolment code and puts only its SHA-256 hash in the machine's startup script. Anyone who reads the startup script sees a hash and a public image name, nothing usable.</li>
             <li>On first boot the machine makes the agent's own certificate and key (the key never leaves the machine) and prints the certificate fingerprint to the serial console.</li>
             <li>The Hub reads that fingerprint from the EC2 console output (an authenticated AWS read, which is why the key needs <code class="doc-code">ec2:GetConsoleOutput</code>), checks it against the certificate the agent presents, and pins it. Every later call from the Hub to the agent checks that fingerprint instead of the system trust store.</li>
-            <li>The agent starts in enrol mode, answering only health and one enrol call. The Hub sends the code and the agent token (and, when the Hub is set up for it, registry sign-in and a company CA bundle). The agent checks the hash, saves them, and turns enrolment off for good. A wrong code is refused and rate limited; a second enrolment is refused.</li>
-            <li>There is no SSH and no SSM role. If the fingerprint ever changes (for example after an update) the location stops with <code class="doc-code">AGENT_FINGERPRINT_CHANGED</code>; the Hub never trusts the new one on its own.</li>
+            <li>The agent starts in enrol mode, answering only health and one enrol call. The Hub sends the code and the agent token. The agent checks the hash, saves them, and turns enrolment off for good. A wrong code is refused and counts toward the agent's bad-token limit; a second enrolment is refused.</li>
+            <li>There is no SSH and no remote-shell access; <code class="doc-code">ssm:GetParameter</code> only looks up the latest Amazon Linux image. The fingerprint should not change, even across updates; if it does, the location stops with <code class="doc-code">AGENT_FINGERPRINT_CHANGED</code>; the Hub never trusts the new one on its own.</li>
           </ul>
           <h2 class="doc-h2" id="hub-aws-locations-databases">Databases for apps on the location</h2>
           <p class="doc-p">Create app offers these database choices on an AWS location:</p>
           <ul class="doc-ul">
             <li>Own RDS per app: Create app makes an RDS instance in the location's network, links it as a database server, and creates the app's database on it. Billed per app.</li>
             <li>Shared RDS per location: one RDS instance for the location, built with it (billing from day one, shown on the plan). Every app gets its own database on it. Removing the location is refused while databases live on it.</li>
-            <li>On the box: a PostgreSQL container in the app's stack with a local volume. Costs nothing extra, but there are no managed backups, it is lost with the machine, and moves, backups and refresh are refused for it. Create app and the environment page say so.</li>
+            <li>On the machine: a PostgreSQL container in the app's stack with a local volume. Costs nothing extra, but there are no managed backups, it is lost with the machine, and moves, backups and refresh are refused for it. Create app and the environment page say so.</li>
             <li>An existing database server elsewhere stays allowed. The location may not be able to reach it, so Create app warns and its database check fails clearly if it cannot.</li>
           </ul>
-          <p class="doc-p">Both RDS choices accept connections only from the machine and from the Hub's address, and only over TLS. PostgreSQL is the default engine.</p>
+          <p class="doc-p">Both RDS choices accept connections only from the machine and from the Hub's address, over TLS, and the Hub checks the server certificate in full against AWS's RDS bundle. PostgreSQL is the default engine.</p>
           <div class="doc-note doc-warn">The RDS choices need AWS's RDS certificate bundle on the Hub. Download it from the AWS RDS documentation ("Using SSL/TLS to encrypt a connection") and set <code class="doc-code">HUB_RDS_CA_FILE</code> to the file. Without it the RDS choices are refused with <code class="doc-code">RDS_CA_MISSING</code>.</div>
           <h2 class="doc-h2" id="hub-aws-locations-update">Keeping the machine current</h2>
           <p class="doc-p">The location page shows the agent and Traefik versions beside the newest this Hub knows. Update agent and Update Traefik plan the change (version before and after, a short agent restart; apps keep serving through Traefik except during a Traefik update), run it, wait for the agent to report the new version with the same fingerprint, and record it in the Hub audit. Updates only accept digest-pinned images from a short allow-list set on the machine, and swarm rolls back an agent that does not come up healthy. An <code class="doc-code">AGENT_TOO_OLD</code> refusal on an AWS location points at this action.</p>
           <div class="doc-note">The operating system installs security updates by itself and never reboots. Updates that need a reboot are a known gap: the location page says "OS updates applied automatically; reboots are not".</div>
           <h2 class="doc-h2" id="hub-aws-locations-remove">Removing a location</h2>
           <ul class="doc-ul">
-            <li>Refused while any environment is placed on the location or a shared deployment uses it (<code class="doc-code">LOCATION_IN_USE</code> lists them).</li>
+            <li>Refused while any app environment or shared deployment uses the location (<code class="doc-code">LOCATION_IN_USE</code> lists them), and while a build change is running (<code class="doc-code">LOCATION_BUSY</code>: resume or cancel it first). You confirm by typing the location key.</li>
             <li>The removal run goes in reverse: the location row, the machine, the address, the load balancer, listener, target group and certificate, the security groups, then network parts the build made.</li>
-            <li>It never deletes what you picked (an existing network or the Route 53 zone).</li>
-            <li>The confirm screen lists every part and its monthly cost, and flags data loss for the machine (uploads and bundled Redis live on it). It finishes only when each delete re-reads and confirms gone, and it shows the monthly cost of whatever is left.</li>
-            <li>A build or removal that stops half way keeps what was made listed with its monthly cost, with Retry and Remove what was made. One stuck or failed for more than 24 hours raises a Hub alert and an issue, never silently.</li>
+            <li>It never deletes what you picked, such as an existing network or the Route 53 zone.</li>
+            <li>The confirm screen lists every part and its monthly cost, and flags data loss for the machine (uploads and bundled Redis live on it). Each step waits for AWS to confirm the part is really gone before the next starts; the location is removed only when all are. It shows the monthly cost of whatever is left.</li>
+            <li>A build or removal that stops half way keeps what was made listed with its monthly cost, with Retry and Remove what was made. A build with no progress for 24 hours, or a removal with no progress for 2 hours, is marked stuck; a failed removal alerts straight away. Either raises a Hub alert and an issue.</li>
           </ul>
           <h2 class="doc-h2" id="hub-aws-locations-costs">Costs</h2>
-          <p class="doc-p">The plan shows a monthly estimate for every part and a total; approval follows the usual rules (an administrator, the auto-approve limit, and an unknown price is never auto-approved). Estimates are not part of the plan hash. The location page shows its run-rate from the Hub cost feed.</p>
+          <p class="doc-p">The plan shows a monthly estimate for every part and a total; approval follows the usual rules (an administrator, the auto-approve limit, and an unknown price is never auto-approved). A change in the estimate alone does not make an approved plan stale. The location page shows its run-rate from the Hub cost feed.</p>
           <h2 class="doc-h2" id="hub-aws-locations-key">What the AWS key needs</h2>
           <p class="doc-p">Beyond the existing AWS connection, the key needs <code class="doc-code">ssm:GetParameter</code> (the latest Amazon Linux image) and <code class="doc-code">ec2:GetConsoleOutput</code> (the agent fingerprint), plus create, describe and delete on EC2 (network, security groups, instance, address), ELB (load balancer mode), ACM (load balancer mode), RDS (subnet group, instances) and Route 53 (records in the zone).</p>
           <h2 class="doc-h2" id="hub-aws-locations-limits">Limits</h2>
           <ul class="doc-ul">
             <li>Single node: one machine, no autoscaling, no spot instances.</li>
-            <li>No EBS backups or snapshots of the machine. Uploads and bundled Redis live on it; the Hub backup features (off by default) cover the app database only.</li>
+            <li>No EBS backups or snapshots of the machine. Uploads and bundled Redis live on it; the Hub backup features (off by default) cover app databases on RDS or elsewhere; they are refused for the on-the-machine database.</li>
             <li>No reboots: operating system updates that need one wait.</li>
             <li>IPv4 only.</li>
             <li>One certificate per load balancer (one wildcard for the location).</li>

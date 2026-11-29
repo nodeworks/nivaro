@@ -2479,7 +2479,7 @@ export const hubAwsLocationsDocs: DocSection = {
       rows: [
         [
           "Let's Encrypt on Traefik",
-          "Traefik asks Let's Encrypt for each name itself (HTTP-01). Ports 80 and 443 on the machine are open to the internet.",
+          "Traefik asks Let's Encrypt for each name itself (over port 80). Ports 80 and 443 on the machine are open to the internet.",
           'No load balancer to pay for: only the machine, its disk and its address.'
         ],
         [
@@ -2496,7 +2496,7 @@ export const hubAwsLocationsDocs: DocSection = {
     { type: 'h2', id: 'hub-aws-locations-exposure', text: 'What is open to the internet' },
     {
       type: 'p',
-      text: "Ports 80 and 443 are open to everyone (to the load balancer in load balancer mode, to the machine in Let's Encrypt mode). The plan marks them `public_exposure`, so only an administrator can approve the run. Port 22 is never opened. The agent port is open only to the Hub's address (next section)."
+      text: "Ports 80 and 443 are open to everyone (to the load balancer in load balancer mode, to the machine in Let's Encrypt mode). The plan flags this as open to the internet, so only an administrator can approve the run. Port 22 is never opened. The agent port is open only to the Hub's address (next section)."
     },
     { type: 'h2', id: 'hub-aws-locations-address', text: "The Hub's address" },
     {
@@ -2505,11 +2505,11 @@ export const hubAwsLocationsDocs: DocSection = {
     },
     {
       type: 'warn',
-      text: 'Choosing "anywhere" opens the agent port to the world and makes the plan `public_exposure` (administrator only). Only the agent token and the pinned certificate then guard the agent.'
+      text: 'Choosing "anywhere" opens the agent port to the world and the plan flags this as open to the internet, so only an administrator can approve the run. Only the agent token and the pinned certificate then guard the agent.'
     },
     {
       type: 'p',
-      text: "On every agent health check the Hub compares its current address with the saved list. If it changed, the location shows a banner \"Unreachable — the Hub's address changed\" with one action that plans the security group update as an ordinary change."
+      text: "On every agent health check the Hub compares its current address with the saved list. If it changed, the location shows a banner \"Unreachable — the Hub's address changed\" with one action that plans the security group update as an ordinary change. It swaps in the Hub\'s new address and keeps any other ranges you added."
     },
     { type: 'h2', id: 'hub-aws-locations-trust', text: 'How the agent is enrolled and trusted' },
     {
@@ -2518,8 +2518,8 @@ export const hubAwsLocationsDocs: DocSection = {
         "The Hub makes a one-time enrolment code and puts only its SHA-256 hash in the machine's startup script. Anyone who reads the startup script sees a hash and a public image name, nothing usable.",
         "On first boot the machine makes the agent's own certificate and key (the key never leaves the machine) and prints the certificate fingerprint to the serial console.",
         'The Hub reads that fingerprint from the EC2 console output (an authenticated AWS read, which is why the key needs `ec2:GetConsoleOutput`), checks it against the certificate the agent presents, and pins it. Every later call from the Hub to the agent checks that fingerprint instead of the system trust store.',
-        'The agent starts in enrol mode, answering only health and one enrol call. The Hub sends the code and the agent token (and, when the Hub is set up for it, registry sign-in and a company CA bundle). The agent checks the hash, saves them, and turns enrolment off for good. A wrong code is refused and rate limited; a second enrolment is refused.',
-        'There is no SSH and no SSM role. If the fingerprint ever changes (for example after an update) the location stops with `AGENT_FINGERPRINT_CHANGED`; the Hub never trusts the new one on its own.'
+        'The agent starts in enrol mode, answering only health and one enrol call. The Hub sends the code and the agent token. The agent checks the hash, saves them, and turns enrolment off for good. A wrong code is refused and counts toward the agent\'s bad-token limit; a second enrolment is refused.',
+        'There is no SSH and no remote-shell access; `ssm:GetParameter` only looks up the latest Amazon Linux image. The fingerprint should not change, even across updates; if it does, the location stops with `AGENT_FINGERPRINT_CHANGED`; the Hub never trusts the new one on its own.'
       ]
     },
     { type: 'h2', id: 'hub-aws-locations-databases', text: 'Databases for apps on the location' },
@@ -2529,13 +2529,13 @@ export const hubAwsLocationsDocs: DocSection = {
       items: [
         "Own RDS per app: Create app makes an RDS instance in the location's network, links it as a database server, and creates the app's database on it. Billed per app.",
         'Shared RDS per location: one RDS instance for the location, built with it (billing from day one, shown on the plan). Every app gets its own database on it. Removing the location is refused while databases live on it.',
-        "On the box: a PostgreSQL container in the app's stack with a local volume. Costs nothing extra, but there are no managed backups, it is lost with the machine, and moves, backups and refresh are refused for it. Create app and the environment page say so.",
+        "On the machine: a PostgreSQL container in the app's stack with a local volume. Costs nothing extra, but there are no managed backups, it is lost with the machine, and moves, backups and refresh are refused for it. Create app and the environment page say so.",
         'An existing database server elsewhere stays allowed. The location may not be able to reach it, so Create app warns and its database check fails clearly if it cannot.'
       ]
     },
     {
       type: 'p',
-      text: "Both RDS choices accept connections only from the machine and from the Hub's address, and only over TLS. PostgreSQL is the default engine."
+      text: "Both RDS choices accept connections only from the machine and from the Hub's address, over TLS, and the Hub checks the server certificate in full against AWS's RDS bundle. PostgreSQL is the default engine."
     },
     {
       type: 'warn',
@@ -2554,17 +2554,17 @@ export const hubAwsLocationsDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'Refused while any environment is placed on the location or a shared deployment uses it (`LOCATION_IN_USE` lists them).',
+        'Refused while any app environment or shared deployment uses the location (`LOCATION_IN_USE` lists them), and while a build change is running (`LOCATION_BUSY`: resume or cancel it first). You confirm by typing the location key.',
         'The removal run goes in reverse: the location row, the machine, the address, the load balancer, listener, target group and certificate, the security groups, then network parts the build made.',
-        'It never deletes what you picked (an existing network or the Route 53 zone).',
-        'The confirm screen lists every part and its monthly cost, and flags data loss for the machine (uploads and bundled Redis live on it). It finishes only when each delete re-reads and confirms gone, and it shows the monthly cost of whatever is left.',
-        'A build or removal that stops half way keeps what was made listed with its monthly cost, with Retry and Remove what was made. One stuck or failed for more than 24 hours raises a Hub alert and an issue, never silently.'
+        'It never deletes what you picked, such as an existing network or the Route 53 zone.',
+        'The confirm screen lists every part and its monthly cost, and flags data loss for the machine (uploads and bundled Redis live on it). Each step waits for AWS to confirm the part is really gone before the next starts; the location is removed only when all are. It shows the monthly cost of whatever is left.',
+        'A build or removal that stops half way keeps what was made listed with its monthly cost, with Retry and Remove what was made. A build with no progress for 24 hours, or a removal with no progress for 2 hours, is marked stuck; a failed removal alerts straight away. Either raises a Hub alert and an issue.'
       ]
     },
     { type: 'h2', id: 'hub-aws-locations-costs', text: 'Costs' },
     {
       type: 'p',
-      text: 'The plan shows a monthly estimate for every part and a total; approval follows the usual rules (an administrator, the auto-approve limit, and an unknown price is never auto-approved). Estimates are not part of the plan hash. The location page shows its run-rate from the Hub cost feed.'
+      text: 'The plan shows a monthly estimate for every part and a total; approval follows the usual rules (an administrator, the auto-approve limit, and an unknown price is never auto-approved). A change in the estimate alone does not make an approved plan stale. The location page shows its run-rate from the Hub cost feed.'
     },
     { type: 'h2', id: 'hub-aws-locations-key', text: 'What the AWS key needs' },
     {
@@ -2576,7 +2576,7 @@ export const hubAwsLocationsDocs: DocSection = {
       type: 'ul',
       items: [
         'Single node: one machine, no autoscaling, no spot instances.',
-        'No EBS backups or snapshots of the machine. Uploads and bundled Redis live on it; the Hub backup features (off by default) cover the app database only.',
+        'No EBS backups or snapshots of the machine. Uploads and bundled Redis live on it; the Hub backup features (off by default) cover app databases on RDS or elsewhere; they are refused for the on-the-machine database.',
         'No reboots: operating system updates that need one wait.',
         'IPv4 only.',
         'One certificate per load balancer (one wildcard for the location).',
