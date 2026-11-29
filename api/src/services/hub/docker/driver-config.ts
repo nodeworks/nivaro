@@ -33,6 +33,12 @@ export interface DockerDriverConfig {
   agent_fingerprint?: string | null
   /** Location builds: IPv4 CIDRs the agent port is open to (the Hub's own addresses); max 10. */
   hub_cidrs?: string[] | null
+  /**
+   * Location builds: set by the agent update when the agent's certificate stopped matching the
+   * pin. Not an editable key (the config check does not take it): the Hub writes it directly and
+   * a person re-checks the machine before clearing it.
+   */
+  suspended?: boolean
 }
 
 export type DockerConfigCheck =

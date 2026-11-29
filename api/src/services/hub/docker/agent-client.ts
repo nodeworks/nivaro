@@ -39,6 +39,9 @@ export const AGENT_TIMEOUTS = {
   remove: 120_000
 } as const
 
+/** POST /v1/self/update answers at once (202); the agent restarts itself after answering. */
+const SELF_UPDATE_TIMEOUT_MS = 30_000
+
 /** Longest answer body the client reads (a status of a large stack stays far below it). */
 const MAX_BODY_BYTES = 4 * 1024 * 1024
 
@@ -428,6 +431,35 @@ export async function agentRemove(
   })) as StackRemoveResult
 }
 
+/**
+ * `POST /v1/self/update` (30 s, agent 0.2.6): the agent moves its own swarm service, and/or
+ * Traefik, to the given `<repo>@sha256:<64 hex>` images and answers 202 `{updating}` at once; it
+ * restarts itself a moment later. An agent before 0.2.6 has no such route and answers 404, which
+ * reads as AGENT_TOO_OLD (the person updates that box by hand).
+ */
+export async function agentSelfUpdate(
+  driver: AgentDriver,
+  body: { agent_image?: string; traefik_image?: string }
+): Promise<{ updating: string[] }> {
+  try {
+    return (await call<{ updating: string[] }>(driver, {
+      what: 'the agent update',
+      method: 'POST',
+      path: '/v1/self/update',
+      body,
+      timeoutMs: SELF_UPDATE_TIMEOUT_MS
+    })) as { updating: string[] }
+  } catch (err) {
+    if (err instanceof AgentError && err.status === 404)
+      throw new AgentError(
+        'AGENT_TOO_OLD',
+        404,
+        'The Hub agent has no self update (agent 0.2.6 or newer is needed)'
+      )
+    throw err
+  }
+}
+
 /** The names a `hostnames[i]` field list points at, from the spec that was sent. */
 function fieldHostnames(fields: AgentFieldError[] | undefined, hostnames: string[]): string[] {
   const out: string[] = []
@@ -446,7 +478,7 @@ function fieldHostnames(fields: AgentFieldError[] | undefined, hostnames: string
  */
 export function describeAgentError(
   err: AgentError,
-  ctx: { stack?: string; hostnames?: string[] } = {}
+  ctx: { stack?: string; hostnames?: string[]; location?: boolean } = {}
 ): string {
   const stack = ctx.stack ?? 'the stack'
   const fieldList = () =>
@@ -458,6 +490,10 @@ export function describeAgentError(
         ? `another stack on the swarm already routes ${names.join(', ')} — the agent never takes a name from another stack`
         : 'another stack on the swarm already routes one of these names — the agent never takes a name from another stack'
     }
+    case 'AGENT_TOO_OLD':
+      return ctx.location
+        ? 'Update the agent on this AWS location by hand: its agent is older than 0.2.6 and cannot update itself'
+        : err.message
     case 'EXPECT_INVALID':
       return 'the agent refused the status check: the spec hash the Hub sent is not one it accepts'
     case 'ENGINE_FORBIDDEN':

@@ -103,6 +103,11 @@ export interface AgentHealth {
   scale?: AgentScaleCaps
   /** Agent 0.2.5: HUB_AGENT_TRAEFIK_DYNAMIC_DIR is set, so a stack may carry `edge_tls`. */
   edge_tls?: boolean
+  /**
+   * Agent 0.2.6: the Traefik image the agent was last ASKED to run (not proof Traefik runs it —
+   * the agent exposes no service UpdateStatus yet). Absent on an older agent or when not set.
+   */
+  traefik_image?: string | null
 }
 
 /** Agent 0.2.4 (`GET /v1/health` `scale`). */

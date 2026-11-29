@@ -1,0 +1,254 @@
+// Hub deploy location (AWS): updating the agent and Traefik on a location's box (spec 5.12).
+//
+// planAgentUpdate reads the running agent's health over the pinned connection and sets it next to
+// this Hub release's pins (images.ts). runAgentUpdate re-plans (a changed box or a newer Hub
+// release makes the plan stale), records a `agent_update` row, asks the agent to move its own
+// services (POST /v1/self/update), then polls the pinned health until the new version answers.
+//
+// Limitation, on purpose written down: the agent's health says which Traefik image it was last
+// ASKED to run (`traefik_image`), not that Traefik runs it, and the agent exposes no service
+// UpdateStatus today. So "done" here is `agent_version` and `traefik_image` both equal to the
+// target, then one more pinned health a short while later that still answers: a service that
+// rolled back or took the agent down shows up in that second read. When the agent gains an
+// UpdateStatus read, the confirm step should check it instead.
+//
+// The pin is checked on every call (agent-pinned.ts): a certificate that no longer matches fails
+// PIN_MISMATCH, which here means the box was replaced or something stands in front of it. The
+// build row fails with AGENT_FINGERPRINT_CHANGED and the driver is marked `suspended` so nothing
+// else is sent to it until a person has looked.
+import { createHash } from 'node:crypto'
+import { db } from '../../../db/index.js'
+import { logActivity } from '../../activity.js'
+import {
+  AgentError,
+  agentHealth,
+  agentSelfUpdate,
+  describeAgentError
+} from '../docker/agent-client.js'
+import { type DockerDriverRow, getDriver } from '../drivers.js'
+import { LOCATION_AGENT_IMAGE, LOCATION_AGENT_VERSION, LOCATION_TRAEFIK_IMAGE } from './images.js'
+import {
+  insertLocationBuild,
+  LOCATION_BUILDS,
+  listLocationBuilds,
+  patchLocationBuild,
+  readLocationBuild
+} from './store.js'
+
+export type AgentUpdatePlan = {
+  from: { agent: string; traefik: string | null }
+  to: { agent: string; traefik: string }
+  plan_hash: string
+}
+
+export type AgentUpdateCode =
+  | 'NOT_A_LOCATION'
+  | 'STALE_PLAN'
+  | 'ALREADY_RUNNING'
+  | 'AGENT_TOO_OLD'
+  | 'AGENT_FINGERPRINT_CHANGED'
+  | 'AGENT_UPDATE_TIMEOUT'
+
+export class AgentUpdateError extends Error {
+  code: AgentUpdateCode
+  constructor(code: AgentUpdateCode, message: string) {
+    super(message)
+    this.name = 'AgentUpdateError'
+    this.code = code
+  }
+}
+
+/** Waiting knobs; the defaults are the real ones, tests pass small ones. */
+export type AgentUpdateWait = {
+  sleep?: (ms: number) => Promise<void>
+  pollMs?: number
+  /** How long the new version may take to answer (spec: 5 minutes). */
+  timeoutMs?: number
+  /** The gap before the confirming health read. */
+  confirmMs?: number
+}
+
+const DEFAULT_WAIT = { pollMs: 5_000, timeoutMs: 5 * 60_000, confirmMs: 30_000 }
+const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+type LocationDriver = { driver: DockerDriverRow; buildId: number }
+
+async function locationDriver(driverId: number): Promise<LocationDriver> {
+  const driver = await getDriver(driverId)
+  if (driver?.kind !== 'docker')
+    throw new AgentUpdateError('NOT_A_LOCATION', 'That is not a Docker driver')
+  const row = (await db('nivaro_hub_drivers').where({ id: driverId }).first('location_build_id')) as
+    | { location_build_id?: unknown }
+    | undefined
+  const buildId = Number(row?.location_build_id)
+  if (!Number.isInteger(buildId) || buildId < 1)
+    throw new AgentUpdateError('NOT_A_LOCATION', 'That driver is not an AWS deploy location')
+  return { driver, buildId }
+}
+
+/** The bodies the agent needs: only the parts that are not already at the target. */
+function updateBody(from: { agent: string; traefik: string | null }) {
+  const body: { agent_image?: string; traefik_image?: string } = {}
+  if (from.agent !== LOCATION_AGENT_VERSION) body.agent_image = LOCATION_AGENT_IMAGE
+  if (from.traefik !== LOCATION_TRAEFIK_IMAGE) body.traefik_image = LOCATION_TRAEFIK_IMAGE
+  return body
+}
+
+export async function planAgentUpdate(driverId: number): Promise<AgentUpdatePlan> {
+  const { driver } = await locationDriver(driverId)
+  const health = await agentHealth(driver)
+  const from = { agent: health.agent_version, traefik: health.traefik_image ?? null }
+  const to = { agent: LOCATION_AGENT_IMAGE, traefik: LOCATION_TRAEFIK_IMAGE }
+  const plan_hash = createHash('sha256')
+    .update(JSON.stringify({ driver: driverId, from, to }))
+    .digest('hex')
+  return { from, to, plan_hash }
+}
+
+async function audit(
+  action: string,
+  actor: string | null,
+  buildId: number,
+  extra: Record<string, unknown>
+): Promise<void> {
+  await logActivity({
+    action,
+    user: actor,
+    collection: LOCATION_BUILDS,
+    item: String(buildId),
+    origin: actor ? 'person' : 'machine',
+    comment: JSON.stringify(extra)
+  }).catch(() => null)
+}
+
+/** The driver stays in the list but nothing should talk to it until a person has looked. */
+async function suspendDriver(driver: DockerDriverRow): Promise<void> {
+  await db('nivaro_hub_drivers')
+    .where({ id: driver.id })
+    .update({
+      config: JSON.stringify({ ...driver.config, suspended: true }),
+      updated_at: new Date()
+    })
+}
+
+/**
+ * Runs a planned update; resolves the build row's id once it is ready or failed (a failure is on
+ * the row, not thrown). Throws only for a request that never started: not a location, a stale
+ * plan, an update already running.
+ */
+export async function runAgentUpdate(
+  driverId: number,
+  planHash: string,
+  actor: string | null,
+  wait: AgentUpdateWait = {}
+): Promise<number> {
+  const sleep = wait.sleep ?? realSleep
+  const pollMs = wait.pollMs ?? DEFAULT_WAIT.pollMs
+  const timeoutMs = wait.timeoutMs ?? DEFAULT_WAIT.timeoutMs
+  const confirmMs = wait.confirmMs ?? DEFAULT_WAIT.confirmMs
+
+  const { driver, buildId: locationId } = await locationDriver(driverId)
+  const plan = await planAgentUpdate(driverId)
+  if (plan.plan_hash !== planHash)
+    throw new AgentUpdateError(
+      'STALE_PLAN',
+      'The agent changed since this plan was made; plan again'
+    )
+
+  const location = await readLocationBuild(locationId)
+  if (!location) throw new AgentUpdateError('NOT_A_LOCATION', 'The location build is missing')
+  const mine = (await listLocationBuilds()).filter(
+    (b) => b.driver_id === driverId && b.kind === 'agent_update'
+  )
+  if (mine.some((b) => b.status === 'running'))
+    throw new AgentUpdateError('ALREADY_RUNNING', 'An update is already running on this location')
+
+  const id = await insertLocationBuild({
+    key: `${location.key}-agent-${mine.length + 1}`,
+    connection_id: location.connection_id,
+    kind: 'agent_update',
+    driver_id: driverId,
+    status: 'running',
+    plan,
+    plan_hash: planHash,
+    made: { resources: {}, adopted: [], change_ids: {} },
+    steps: [],
+    created_by: actor,
+    heartbeat_at: new Date()
+  })
+  await audit('hub-location-agent-update-start', actor, id, {
+    driver_id: driverId,
+    from: plan.from
+  })
+
+  const fail = async (code: string, text: string) => {
+    await patchLocationBuild(id, {
+      status: 'failed',
+      error_code: code,
+      error_text: text.slice(0, 500)
+    })
+    await audit('hub-location-agent-update-end', actor, id, { driver_id: driverId, result: code })
+  }
+  const pinFailed = async () => {
+    await suspendDriver(driver)
+    await fail(
+      'AGENT_FINGERPRINT_CHANGED',
+      "The agent's certificate no longer matches the one the Hub pinned. The location is suspended until someone has checked the machine."
+    )
+  }
+
+  try {
+    const body = updateBody(plan.from)
+    if (Object.keys(body).length) await agentSelfUpdate(driver, body)
+  } catch (err) {
+    if (err instanceof AgentError && err.code === 'PIN_MISMATCH') {
+      await pinFailed()
+      return id
+    }
+    if (err instanceof AgentError) {
+      await fail(err.code, describeAgentError(err, { location: true }))
+      return id
+    }
+    throw err
+  }
+
+  const atTarget = (h: { agent_version: string; traefik_image?: string | null }) =>
+    h.agent_version === LOCATION_AGENT_VERSION && h.traefik_image === LOCATION_TRAEFIK_IMAGE
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    try {
+      const h = await agentHealth(driver)
+      if (atTarget(h)) {
+        await sleep(confirmMs)
+        const again = await agentHealth(driver)
+        if (atTarget(again)) break
+      }
+    } catch (err) {
+      if (err instanceof AgentError && err.code === 'PIN_MISMATCH') {
+        await pinFailed()
+        return id
+      }
+      // The agent restarts itself: no answer for a while is expected.
+      if (!(err instanceof AgentError && err.code === 'AGENT_UNREACHABLE')) {
+        if (err instanceof AgentError) {
+          await fail(err.code, describeAgentError(err, { location: true }))
+          return id
+        }
+        throw err
+      }
+    }
+    if (Date.now() >= deadline) {
+      await fail(
+        'AGENT_UPDATE_TIMEOUT',
+        'The agent did not come back at the new version within 5 minutes. Check the machine.'
+      )
+      return id
+    }
+    await patchLocationBuild(id, { heartbeat_at: new Date() })
+    await sleep(pollMs)
+  }
+
+  await patchLocationBuild(id, { status: 'ready', error_code: null, error_text: null })
+  await audit('hub-location-agent-update-end', actor, id, { driver_id: driverId, result: 'ready' })
+  return id
+}
