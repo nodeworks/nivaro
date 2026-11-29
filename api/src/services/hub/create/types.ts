@@ -131,6 +131,8 @@ export interface DockerCreationFacts {
   placementStacks: string[]
   /** Publish ports the stack settings of this driver's other environments hold (review L3). */
   takenPorts?: number[]
+  /** AWS deploy location rules (location-rules.ts); null/absent = a plain Docker driver. */
+  location?: import('./location-rules.js').LocationRules | null
   /** The stack settings, checked like a Stack panel save (values sealed; never answered). */
   settings: { ok: true; row: StackSettingsInput } | { ok: false; code: string; message: string }
   /** Secret keys the input carries a value for (a preview's masks count). */

@@ -30,6 +30,7 @@ import { hubOwnHostnames, isCreatableKey, stackName } from './app-config.js'
 import { isManagedDnsMode, route53Zone } from './dns-route53.js'
 import { getGithubTarget, githubTargetProblem } from './github-target.js'
 import { projectExists as gitlabProjectExists } from './gitlab-provision.js'
+import { locationRulesFor } from './location-rules.js'
 import {
   databaseNameProblem,
   MAX_CREATE_ENVIRONMENTS,
@@ -374,6 +375,7 @@ async function gatherDocker(
     .map(([k]) => k)
     .sort()
   if (!driver) return out
+  out.location = await locationRulesFor(driver)
 
   try {
     out.health = await bounded(() => (deps.agentHealth ?? realAgentHealth)(driver), ms)

@@ -23,7 +23,7 @@ import {
 } from '../db/names.js'
 import { isCollation, isUserHost } from '../db/provisioner.js'
 import { type HubDbServerRow, publicServer } from '../db/servers.js'
-import { edgeTlsAgentProblem } from '../docker/edge-tls.js'
+import { edgeTlsAgentProblem, isEdgeTlsKey } from '../docker/edge-tls.js'
 import { hostnameRefusals } from '../docker/render-spec.js'
 import { publishPortProblem } from '../docker/stack-gather.js'
 import { StackTemplateError, stackRoles } from '../docker/templates.js'
@@ -311,6 +311,18 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     else targetOk = true
   }
   if (targetOk && dk?.driver) dockerAppBlockers()
+  // An AWS deploy location takes apps only once its build is ready; the location owns the TLS.
+  const location = dk?.location ?? null
+  if (targetOk && location && location.buildStatus !== 'ready')
+    block(
+      'LOCATION_NOT_READY',
+      `${dk?.driver?.name ?? 'This deploy location'} is not ready (its build is ${location.buildStatus}): wait for the build to finish, or fix it, before creating apps on it.`
+    )
+  if (targetOk && location && dk?.secretKeys.some(isEdgeTlsKey))
+    block(
+      'TLS_BY_LOCATION',
+      'This deploy location owns its certificates: do not set EDGE_TLS_CERT or EDGE_TLS_KEY on the stack.'
+    )
 
   // Version + image (a shared deployment runs its own version: blank = that one)
   const version = sh && !str(i.version) ? (sh.version_pin ?? '') : str(i.version)
@@ -520,6 +532,28 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
           block('HOSTNAME_INVALID', err instanceof Error ? err.message : 'Not a hostname.', label)
         }
       }
+      // An AWS deploy location (location-rules.ts): names sit under its domain, and behind a
+      // load balancer exactly one label deep so its wildcard certificate answers for them.
+      const loc = dk?.location ?? null
+      const cand =
+        hostname ?? (typeof e.hostname === 'string' ? e.hostname.trim().toLowerCase() : '')
+      if (cand && loc?.domain && !cand.endsWith(`.${loc.domain}`))
+        block(
+          'HOSTNAME_NOT_ALLOWED',
+          `${cand} is not under ${loc.domain}, the domain of this deploy location.`,
+          label
+        )
+      else if (
+        cand &&
+        loc?.domain &&
+        loc.tlsMode === 'load_balancer' &&
+        cand.slice(0, -(loc.domain.length + 1)).includes('.')
+      )
+        block(
+          'NAME_OUTSIDE_LOCATION_CERT',
+          `${cand} is more than one label under ${loc.domain}: the load balancer's wildcard certificate (*.${loc.domain}) does not cover it.`,
+          label
+        )
       if (hostname) {
         appHosts.push(hostname)
         if (taken.has(hostname))
@@ -622,6 +656,12 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       const problem = partsProblem(parts.parts, { kind, stackRedis })
       if (problem) block('BAD_PROVIDER_PART', problem, label)
     }
+    if (location && parts.ok && parts.parts.some((p) => p.type === 'acme.certificate'))
+      block(
+        'TLS_BY_LOCATION',
+        'This deploy location owns its certificates (Traefik, or the load balancer): an ACME certificate part is not offered here.',
+        label
+      )
     // Task 43: an ACME certificate only where Traefik cannot get one itself (a Docker driver whose
     // names are made by hand).
     if (
