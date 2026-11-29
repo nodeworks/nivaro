@@ -23,11 +23,16 @@ import { RelationCombobox } from './RelationCombobox'
 // The first pick re-points the blank row at that value and clearing the last
 // pick blanks it again, so a key never drops out of the set mid-edit.
 //
-// Optional SECOND value (`value_field_2`, e.g. Project Type beside Zone): the
-// rows are then the cross product of both picks — Zone 1 + Zone 3 with
-// Commercial = two rows; a blank side means "every value" on that side. Edits
-// reconcile the key's rows to that product (re-pointing rows before creating,
-// deleting only leftovers), so a key always keeps at least one row.
+// Optional SECOND and THIRD values (`value_field_2`, `value_field_3`, e.g.
+// Project Type and Region beside Zone): the rows are then the cross product of
+// every side's picks — Zone 1 + Zone 3 with Commercial = two rows; a blank side
+// means "every value" on that side. Edits reconcile the key's rows to that
+// product (re-pointing rows before creating, deleting only leftovers), so a
+// key always keeps at least one row.
+//
+// `value_within_3` (e.g. 'division' on regions): the third side only offers
+// values whose that field is one of the FIRST side's picks — Regions inside the
+// Zones picked on the line — and a Zone change drops Regions outside it.
 
 export interface MembershipSetConfig {
   /** Child M2O naming the member (what each line is). */
@@ -42,50 +47,73 @@ export interface MembershipSetConfig {
   value_field_2?: string
   value_label_2?: string
   empty_label_2?: string
+  /** Optional third child M2O the line is also scoped by (blank = every value). */
+  value_field_3?: string
+  value_label_3?: string
+  empty_label_3?: string
+  /** Field on the third side's collection naming a first-side value: its options
+   *  narrow to the first side's picks while there are any. */
+  value_within_3?: string
 }
+
+/** One row's values, one per configured side (blank = every value on that side). */
+export type MembershipTuple = Array<string | null>
 
 interface Row {
   id: string | number
   key: string
-  value: string | null
-  value2: string | null
+  values: MembershipTuple
 }
 
-type Pair = [string | null, string | null]
-const pairKey = (a: string | null, b: string | null) => `${a ?? ''}\u0000${b ?? ''}`
+const tupleKey = (t: MembershipTuple) => t.map((v) => v ?? '').join('\u0000')
 
 /** The edits that turn `rows` into exactly `want` (cross product of picks). Pure. */
 export function planMembershipRows(
-  rows: Array<{ id: string | number; value: string | null; value2: string | null }>,
-  want: Pair[]
+  rows: Array<{ id: string | number; values: MembershipTuple }>,
+  want: MembershipTuple[]
 ): {
-  repoint: Array<{ id: string | number; pair: Pair }>
-  create: Pair[]
+  repoint: Array<{ id: string | number; values: MembershipTuple }>
+  create: MembershipTuple[]
   remove: Array<string | number>
 } {
-  const wanted = new Map(want.map((p) => [pairKey(p[0], p[1]), p]))
+  const wanted = new Map(want.map((t) => [tupleKey(t), t]))
   const covered = new Set<string>()
   const extras: Array<string | number> = []
   for (const r of rows) {
-    const k = pairKey(r.value, r.value2)
+    const k = tupleKey(r.values)
     if (wanted.has(k) && !covered.has(k)) covered.add(k)
     else extras.push(r.id)
   }
-  const repoint: Array<{ id: string | number; pair: Pair }> = []
-  const create: Pair[] = []
-  for (const [k, p] of wanted) {
+  const repoint: Array<{ id: string | number; values: MembershipTuple }> = []
+  const create: MembershipTuple[] = []
+  for (const [k, t] of wanted) {
     if (covered.has(k)) continue
     const id = extras.shift()
-    if (id !== undefined) repoint.push({ id, pair: p })
-    else create.push(p)
+    if (id !== undefined) repoint.push({ id, values: t })
+    else create.push(t)
   }
   return { repoint, create, remove: extras }
 }
 
-const crossPairs = (a: Set<string>, b: Set<string>): Pair[] => {
-  const as: Array<string | null> = a.size ? [...a] : [null]
-  const bs: Array<string | null> = b.size ? [...b] : [null]
-  return as.flatMap((x) => bs.map((y) => [x, y] as Pair))
+/** Every combination of the sides' picks; an empty side contributes one blank. */
+export function crossTuples(sides: Array<Set<string>>): MembershipTuple[] {
+  return sides.reduce<MembershipTuple[]>(
+    (acc, side) => {
+      const vs: Array<string | null> = side.size ? [...side] : [null]
+      return acc.flatMap((t) => vs.map((v) => [...t, v]))
+    },
+    [[]]
+  )
+}
+
+/** Third-side picks still inside the first side's picks (all of them when the first side is blank). */
+export function keepWithin(
+  picks: Set<string>,
+  parentOf: Map<string, string | null>,
+  firstPicks: Set<string>
+): Set<string> {
+  if (firstPicks.size === 0) return picks
+  return new Set([...picks].filter((id) => firstPicks.has(parentOf.get(id) ?? '')))
 }
 
 const CHIP_LIMIT = 10
@@ -109,7 +137,12 @@ async function readAll(
 const templateFields = (tmpl: string | null | undefined): string[] =>
   [...(tmpl ?? '').matchAll(/\{\{([\w.]+)\}\}/g)].map((m) => m[1])
 
-function useCollectionLabels(collection: string | null, ids: string[] | 'all') {
+function useCollectionLabels(
+  collection: string | null,
+  ids: string[] | 'all',
+  /** Also read this field per row (e.g. a region's `division`) → `extra`. */
+  extraField?: string | null
+) {
   const client = useNivaroClient()
   // The key holds the whole meta object for every reader (lib/query-keys.ts); this one only
   // needs the template, so it narrows with `select` and never stores a smaller object.
@@ -123,10 +156,12 @@ function useCollectionLabels(collection: string | null, ids: string[] | 'all') {
   const tmpl = template ?? null
   const idKey = ids === 'all' ? 'all' : [...ids].sort().join(',')
   const { data: rows = [], isLoading } = useQuery<Record<string, unknown>[]>({
-    queryKey: ['membership-set-labels', collection, tmpl, idKey],
+    queryKey: ['membership-set-labels', collection, tmpl, idKey, extraField ?? ''],
     queryFn: async () => {
       const fields = templateFields(tmpl)
-      const base = fields.length ? { fields: ['id', ...fields].join(',') } : {}
+      const base = fields.length
+        ? { fields: ['id', ...fields, ...(extraField ? [extraField] : [])].join(',') }
+        : {}
       if (ids === 'all') return readAll(client, `/items/${collection}`, base)
       const out: Record<string, unknown>[] = []
       for (let i = 0; i < ids.length; i += 150)
@@ -149,7 +184,18 @@ function useCollectionLabels(collection: string | null, ids: string[] | 'all') {
     }
     return map
   }, [rows, tmpl])
-  return { labels, isLoading }
+  const extra = useMemo(() => {
+    const map = new Map<string, string | null>()
+    if (!extraField) return map
+    for (const r of rows) {
+      const v = r[extraField]
+      // An M2O may come back expanded ({id, …}) or as the bare id.
+      const id = v && typeof v === 'object' ? (v as { id?: unknown }).id : v
+      map.set(String(r.id), id == null ? null : String(id))
+    }
+    return map
+  }, [rows, extraField])
+  return { labels, extra, isLoading }
 }
 
 export function MembershipSetField({
@@ -170,8 +216,13 @@ export function MembershipSetField({
   const isNew = parentId === 'new'
   const { key_field: keyField, value_field: valueField } = config
   const valueField2 = config.value_field_2 || null
+  // A third side only counts beside a second (sides are filled in order).
+  const valueField3 = (valueField2 && config.value_field_3) || null
+  const within3 = (valueField3 && config.value_within_3) || null
+  const valueFields = [valueField, valueField2, valueField3].filter(Boolean) as string[]
   const emptyLabel = config.empty_label ?? 'All'
   const emptyLabel2 = config.empty_label_2 ?? emptyLabel
+  const emptyLabel3 = config.empty_label_3 ?? emptyLabel
   const [search, setSearch] = useState('')
   // "Show it" from the Add picker: the row to scroll to and briefly highlight.
   const [flashKey, setFlashKey] = useState<string | null>(null)
@@ -190,6 +241,7 @@ export function MembershipSetField({
   const keyCollection = targetOf(keyField)
   const valueCollection = targetOf(valueField)
   const valueCollection2 = valueField2 ? targetOf(valueField2) : null
+  const valueCollection3 = valueField3 ? targetOf(valueField3) : null
 
   const rowsKey = ['membership-set-rows', relatedCollection, manyField, String(parentId)]
   const { data: rows = [], isLoading } = useQuery<Row[]>({
@@ -197,7 +249,7 @@ export function MembershipSetField({
     queryFn: async () =>
       (
         await readAll(client, `/items/${relatedCollection}`, {
-          fields: [`id`, keyField, valueField, ...(valueField2 ? [valueField2] : [])].join(','),
+          fields: [`id`, keyField, ...valueFields].join(','),
           filter: JSON.stringify({ [manyField]: { _eq: parentId } })
         })
       )
@@ -205,8 +257,7 @@ export function MembershipSetField({
         .map((r) => ({
           id: r.id as string | number,
           key: String(r[keyField]),
-          value: r[valueField] == null ? null : String(r[valueField]),
-          value2: !valueField2 || r[valueField2] == null ? null : String(r[valueField2])
+          values: valueFields.map((f) => (r[f] == null ? null : String(r[f])))
         })),
     enabled: !isNew,
     staleTime: 15_000
@@ -221,12 +272,18 @@ export function MembershipSetField({
   const { labels: keyLabels } = useCollectionLabels(keyCollection, keyIds)
   const { labels: valueLabels } = useCollectionLabels(valueCollection, 'all')
   const { labels: valueLabels2 } = useCollectionLabels(valueCollection2, 'all')
+  const { labels: valueLabels3, extra: parentOf3 } = useCollectionLabels(
+    valueCollection3,
+    'all',
+    within3
+  )
   const toOptions = (labels: Map<string, string>) =>
     [...labels.entries()]
       .map(([id, label]) => ({ id, label }))
       .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))
   const valueOptions = useMemo(() => toOptions(valueLabels), [valueLabels])
   const valueOptions2 = useMemo(() => toOptions(valueLabels2), [valueLabels2])
+  const valueOptions3 = useMemo(() => toOptions(valueLabels3), [valueLabels3])
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: rowsKey })
@@ -246,23 +303,26 @@ export function MembershipSetField({
     }
   }
 
-  const picksOf = (key: string) => {
+  /** The line's picks, one set per side. */
+  const picksOf = (key: string): Array<Set<string>> => {
     const mine = byKey.get(key) ?? []
-    return {
-      a: new Set(mine.filter((r) => r.value !== null).map((r) => r.value as string)),
-      b: new Set(mine.filter((r) => r.value2 !== null).map((r) => r.value2 as string))
-    }
+    return valueFields.map(
+      (_f, i) => new Set(mine.map((r) => r.values[i]).filter((v): v is string => v != null))
+    )
   }
-  const rowBody = ([a, b]: Pair) => ({
-    [valueField]: a,
-    ...(valueField2 ? { [valueField2]: b } : {})
-  })
+  const rowBody = (t: MembershipTuple) =>
+    Object.fromEntries(valueFields.map((f, i) => [f, t[i] ?? null]))
   // Every edit = "these are the picks now"; the rows follow (planMembershipRows).
-  const reconcile = (key: string, a: Set<string>, b: Set<string>) =>
+  const reconcile = (key: string, sides: Array<Set<string>>) =>
     run(key, async () => {
-      const plan = planMembershipRows(byKey.get(key) ?? [], crossPairs(a, b))
+      // Regions (third side) stay inside the Zones (first side) picked on the line.
+      const next =
+        within3 && sides.length > 2
+          ? [sides[0], sides[1], keepWithin(sides[2], parentOf3, sides[0]), ...sides.slice(3)]
+          : sides
+      const plan = planMembershipRows(byKey.get(key) ?? [], crossTuples(next))
       for (const r of plan.repoint)
-        await client.request(patch(`/items/${relatedCollection}/${r.id}`, rowBody(r.pair)))
+        await client.request(patch(`/items/${relatedCollection}/${r.id}`, rowBody(r.values)))
       for (const p of plan.create)
         await client.request(
           post(`/items/${relatedCollection}`, {
@@ -279,14 +339,17 @@ export function MembershipSetField({
     else next.add(id)
     return next
   }
-  const toggle = (key: string, valueId: string, side: 1 | 2 = 1) => {
-    const { a, b } = picksOf(key)
-    return side === 1 ? reconcile(key, flip(a, valueId), b) : reconcile(key, a, flip(b, valueId))
+  /** side = 0, 1 or 2 (first, second, third value column). */
+  const toggle = (key: string, valueId: string, side = 0) => {
+    const sides = picksOf(key)
+    sides[side] = flip(sides[side], valueId)
+    return reconcile(key, sides)
   }
-  const clearValues = (key: string, side: 1 | 2 = 1) => {
-    const { a, b } = picksOf(key)
-    if ((side === 1 ? a : b).size === 0) return
-    return side === 1 ? reconcile(key, new Set(), b) : reconcile(key, a, new Set())
+  const clearValues = (key: string, side = 0) => {
+    const sides = picksOf(key)
+    if (sides[side].size === 0) return
+    sides[side] = new Set()
+    return reconcile(key, sides)
   }
 
   const removeKey = (key: string) =>
@@ -302,7 +365,7 @@ export function MembershipSetField({
         post(`/items/${relatedCollection}`, {
           [manyField]: parentId,
           [keyField]: id,
-          ...rowBody([null, null])
+          ...rowBody(valueFields.map(() => null))
         })
       )
     )
@@ -340,9 +403,14 @@ export function MembershipSetField({
   const valueTitle2 = valueField2
     ? (config.value_label_2 ?? titleCase(valueCollection2 ?? valueField2))
     : ''
-  const gridCols = valueField2
-    ? 'grid-cols-[minmax(140px,1fr)_minmax(0,1.5fr)_minmax(0,1.5fr)_28px]'
-    : 'grid-cols-[minmax(140px,1fr)_minmax(0,2fr)_28px]'
+  const valueTitle3 = valueField3
+    ? (config.value_label_3 ?? titleCase(valueCollection3 ?? valueField3))
+    : ''
+  const gridCols = valueField3
+    ? 'grid-cols-[minmax(120px,0.8fr)_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_28px]'
+    : valueField2
+      ? 'grid-cols-[minmax(140px,1fr)_minmax(0,1.5fr)_minmax(0,1.5fr)_28px]'
+      : 'grid-cols-[minmax(140px,1fr)_minmax(0,2fr)_28px]'
 
   if (isNew)
     return (
@@ -412,6 +480,14 @@ export function MembershipSetField({
               </span>
             </span>
           )}
+          {valueField3 && (
+            <span>
+              {valueTitle3}{' '}
+              <span className='normal-case tracking-normal text-slate-400'>
+                · none picked = {emptyLabel3.toLowerCase()}
+              </span>
+            </span>
+          )}
           <span />
         </div>
         {isLoading ? (
@@ -430,13 +506,14 @@ export function MembershipSetField({
             className='max-h-[480px] divide-y divide-slate-100 overflow-y-auto dark:divide-border'
           >
             {lines.map((line) => {
-              const mine = byKey.get(line.key) ?? []
-              const picked = new Set(
-                mine.filter((r) => r.value !== null).map((r) => r.value as string)
+              const [picked, picked2 = new Set<string>(), picked3 = new Set<string>()] = picksOf(
+                line.key
               )
-              const picked2 = new Set(
-                mine.filter((r) => r.value2 !== null).map((r) => r.value2 as string)
-              )
+              // Regions offered = those inside the Zones picked on this line (all while none are).
+              const options3 =
+                within3 && picked.size
+                  ? valueOptions3.filter((o) => picked.has(parentOf3.get(o.id) ?? ''))
+                  : valueOptions3
               return (
                 <li
                   key={line.key}
@@ -470,8 +547,20 @@ export function MembershipSetField({
                       emptyLabel={emptyLabel2}
                       valueTitle={valueTitle2}
                       disabled={!!readOnly || busy === line.key}
+                      onToggle={(v) => toggle(line.key, v, 1)}
+                      onClear={() => clearValues(line.key, 1)}
+                    />
+                  )}
+                  {valueField3 && (
+                    <ValuePicker
+                      options={options3}
+                      picked={picked3}
+                      emptyLabel={emptyLabel3}
+                      valueTitle={valueTitle3}
+                      disabled={!!readOnly || busy === line.key}
                       onToggle={(v) => toggle(line.key, v, 2)}
                       onClear={() => clearValues(line.key, 2)}
+                      forceList
                     />
                   )}
                   {!readOnly ? (
@@ -506,7 +595,8 @@ function ValuePicker({
   valueTitle,
   disabled,
   onToggle,
-  onClear
+  onClear,
+  forceList
 }: {
   options: Array<{ id: string; label: string }>
   picked: Set<string>
@@ -515,12 +605,14 @@ function ValuePicker({
   disabled: boolean
   onToggle: (id: string) => void
   onClear: () => void
+  /** Always the dropdown, never chips — a list whose length changes with another column. */
+  forceList?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const none = picked.size === 0
 
-  if (options.length <= CHIP_LIMIT)
+  if (!forceList && options.length <= CHIP_LIMIT)
     return (
       <div className='flex flex-wrap items-center gap-1' data-membership-values>
         <button
