@@ -13,6 +13,10 @@
 //            create that inserted its row but did not finish (EC2 made the instance, then the
 //            wait failed) is re-applied on THAT row (`made.pending`), never planned as a new
 //            create: a new row means a new tag and a new client token, so a second instance.
+//            Load balancer mode: `edge` first waits, up to 30 minutes, until ACM has ISSUED the
+//            certificate the network step asked for (ELB refuses a listener on a certificate still
+//            pending validation): CERTIFICATE_NOT_ISSUED when it is not by then (Retry waits
+//            again), CERTIFICATE_FAILED at once when ACM gave up on it.
 //   wait     reads the agent's certificate fingerprint from the instance console, then asks the
 //            agent's health, pinned to it, every 10 s, up to 15 minutes (AGENT_NEVER_ANSWERED,
 //            with the console's last lines and the parts made so far).
@@ -65,6 +69,15 @@ export interface LocationStepContext {
 }
 
 const POLL_MS = 10_000
+const CERT_POLL_MS = 15_000
+/** ACM states the certificate never leaves for ISSUED: waiting longer cannot help. */
+const CERT_DEAD: ReadonlySet<string> = new Set([
+  'FAILED',
+  'VALIDATION_TIMED_OUT',
+  'REVOKED',
+  'EXPIRED',
+  'INACTIVE'
+])
 const ENROL_TAKE_MS = 3 * 60_000
 const ENROL_POLL_MS = 5_000
 /** An RDS instance can take a while; the change is waited for this long before the step stops. */
@@ -358,6 +371,63 @@ async function pause(ctx: LocationStepContext, ms: number): Promise<void> {
   if (ctx.signal.aborted) throw stop()
 }
 
+/**
+ * Load balancer mode, before the edge change: waits until ACM has issued the certificate the
+ * network step asked for. Read with DescribeCertificate every 15 s, up to `certDeadlineMs`; a
+ * passing read error (retryable) waits on, a refusal fails with its code. Skipped once the HTTPS
+ * listener is made (a resumed edge step past it has nothing to wait for).
+ */
+async function waitCertificate(ctx: LocationStepContext): Promise<string | null> {
+  if (ctx.plan.input.tls_mode !== 'load_balancer' || ctx.made.resources.listener_https) return null
+  const row = await readResource(Number(ctx.made.resources.certificate))
+  const arn = row && !row.deleted_at ? row.external_id : null
+  if (!arn)
+    throw new LocationStepError(
+      'PART_MISSING',
+      'The network step made no certificate for the load balancer; retry the build.'
+    )
+  const { region, connection_id: conn } = ctx.plan.input
+  const asked = ctx.plan.steps.flatMap((s) => s.ops).find((o) => o.type === 'aws.acm_certificate')
+    ?.fields?.domain
+  const domain = typeof asked === 'string' && asked ? asked : 'the location'
+  const deadline = ctx.deps.now() + ctx.deps.certDeadlineMs
+  for (;;) {
+    let status: string | null = null
+    try {
+      status = await ctx.deps.reads.certificateStatus(conn, region, arn)
+    } catch (e) {
+      if ((e as { retryable?: unknown } | null)?.retryable !== true) {
+        const c = codeOf(e)
+        throw new LocationStepError(
+          typeof c === 'string' ? c : 'CERTIFICATE_READ_FAILED',
+          `The certificate's status could not be read: ${e instanceof Error ? e.message : String(e)}`
+        )
+      }
+    }
+    if (status === 'ISSUED') return `Certificate ${domain} issued.`
+    if (status && CERT_DEAD.has(status))
+      throw new LocationStepError(
+        'CERTIFICATE_FAILED',
+        `AWS Certificate Manager did not issue the certificate for ${domain} (${status}). Check its validation records in the hosted zone, then remove what was made and build again.`
+      )
+    if (ctx.deps.now() >= deadline) {
+      const minutes = Math.round(ctx.deps.certDeadlineMs / 60_000)
+      throw new LocationStepError(
+        'CERTIFICATE_NOT_ISSUED',
+        `The certificate for ${domain} was still ${status ?? 'not issued'} after ${minutes} minutes. Check its validation records in the hosted zone, then retry: the build waits for it again.`
+      )
+    }
+    await pause(ctx, CERT_POLL_MS)
+  }
+}
+
+/** The edge step: the certificate's wait, then the step's carried change. */
+async function stepEdge(ctx: LocationStepContext): Promise<string> {
+  const issued = await waitCertificate(ctx)
+  const note = await awsStep(ctx, 'edge')
+  return issued ? `${issued} ${note}` : note
+}
+
 async function stepWait(ctx: LocationStepContext): Promise<string> {
   const { instanceId } = await machineOf(ctx)
   const { region, connection_id: conn } = ctx.plan.input
@@ -581,8 +651,9 @@ async function stepRegister(ctx: LocationStepContext): Promise<string> {
           // Provisioned with the RDS master login (spec 5.10 B: "provision mode admin").
           provision_mode: 'automatic',
           // The master login crosses the internet to a public endpoint: the Hub checks the
-          // endpoint's certificate against AWS's RDS bundle (HUB_RDS_CA_FILE, db/rds-ca.ts) and
-          // apps are told `require` (db/connection.ts connectionUrl).
+          // endpoint's certificate against AWS's RDS bundle (HUB_RDS_CA_FILE, db/rds-ca.ts), and
+          // apps get verify-full too, with that bundle as DB_SSL_CA (db/connection.ts
+          // connectionUrl, stackCaFor).
           ssl_mode: 'verify-full',
           trust_server_cert: false,
           notes: `Shared database of the AWS deploy location ${input.key}.`,
@@ -609,7 +680,7 @@ export const LOCATION_STEPS: Record<
   (ctx: LocationStepContext) => Promise<string>
 > = {
   network: (ctx) => awsStep(ctx, 'network'),
-  edge: (ctx) => awsStep(ctx, 'edge'),
+  edge: stepEdge,
   database: (ctx) => awsStep(ctx, 'database'),
   machine: (ctx) => awsStep(ctx, 'machine'),
   wait: stepWait,

@@ -23211,18 +23211,18 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
           <ul class="doc-ul">
             <li>A network (or an existing one you pick) with two public subnets in two availability zones, an internet gateway and a route. Every AWS location has two zones, because RDS needs them and so does a load balancer. IPv4 only.</li>
             <li>Security groups, always new for the location: one for the machine and one for the agent port.</li>
-            <li>An EC2 machine (default t3.medium, 40 GB gp3 root disk) running the latest Amazon Linux 2023, looked up when you plan and written into the plan, so a newer image later makes the plan stale like any other change.</li>
+            <li>An EC2 machine (default t3.medium, 40 GB gp3 root disk) running the latest Amazon Linux 2023, looked up when you plan and written into the plan, so a newer image later makes the plan stale like any other change. The type must be a current (Nitro) one: older Xen types such as t2, m4 or c4 are refused when you plan (<code class="doc-code">INSTANCE_NOT_NITRO</code>), because the Hub reads the new machine’s console in a way only Nitro types allow.</li>
             <li>A fixed (elastic) address for the machine.</li>
             <li>Traefik and the Hub agent in a single-node Docker swarm, started by the machine on first boot.</li>
             <li>An RDS subnet group, so apps on the location can have their own managed database.</li>
-            <li>In load balancer mode: an application load balancer, a target group, a listener (443 with the certificate, 80 redirecting to 443) and one wildcard certificate in AWS Certificate Manager, validated in your Route 53 zone.</li>
+            <li>In load balancer mode: an application load balancer, a target group, a listener (443 with the certificate, 80 redirecting to 443) and one wildcard certificate in AWS Certificate Manager, validated in your Route 53 zone. The certificate is asked for with the network, and the build waits up to 30 minutes for AWS to issue it before the 443 listener uses it. If it is still not issued then, the build stops with <code class="doc-code">CERTIFICATE_NOT_ISSUED</code> and Retry waits again; if AWS gives up on it, the build stops with <code class="doc-code">CERTIFICATE_FAILED</code>.</li>
             <li>A Route 53 hosted zone you already manage is required. App names are <code class="doc-code">&lt;app&gt;.&lt;domain&gt;</code> records made by Create app.</li>
           </ul>
           <h2 class="doc-h2" id="hub-aws-locations-tls">The two TLS modes</h2>
           <div class="doc-table-wrap"><table class="doc-table">
             <thead><tr><th>Mode</th><th>How names get a certificate</th><th>Cost</th></tr></thead>
             <tbody><tr><tr><td>Let's Encrypt on Traefik</td><td>Traefik asks Let's Encrypt for each name itself (over port 80). Ports 80 and 443 on the machine are open to the internet.</td><td>No load balancer to pay for: only the machine, its disk and its address.</td></tr>
-              <tr><td>ACM and a load balancer</td><td>One wildcard certificate (<code class="doc-code">*.&lt;domain&gt;</code> and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only. A name outside the wildcard is refused when you plan (<code class="doc-code">NAME_OUTSIDE_LOCATION_CERT</code>).</td><td>The load balancer adds a fixed monthly charge plus usage on top of the machine.</td></tr></tr></tbody>
+              <tr><td>ACM and a load balancer</td><td>One wildcard certificate (<code class="doc-code">*.&lt;domain&gt;</code> and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only, and Traefik trusts the load balancer’s forwarded headers from the location’s VPC only, so apps still see HTTPS (<code class="doc-code">X-Forwarded-Proto: https</code>). A name outside the wildcard is refused when you plan (<code class="doc-code">NAME_OUTSIDE_LOCATION_CERT</code>).</td><td>The load balancer adds a fixed monthly charge plus usage on top of the machine.</td></tr></tr></tbody>
           </table></div>
           <p class="doc-p">On either kind of location the location owns TLS. A Create app certificate part or an edge TLS binding is refused there (<code class="doc-code">TLS_BY_LOCATION</code>).</p>
           <h2 class="doc-h2" id="hub-aws-locations-exposure">What is open to the internet</h2>
@@ -23251,7 +23251,7 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
           <div class="doc-note doc-warn">The RDS choices need AWS's RDS certificate bundle on the Hub. Download it from the AWS RDS documentation ("Using SSL/TLS to encrypt a connection") and set <code class="doc-code">HUB_RDS_CA_FILE</code> to the file. Without it the RDS choices are refused with <code class="doc-code">RDS_CA_MISSING</code>.</div>
           <h2 class="doc-h2" id="hub-aws-locations-update">Keeping the machine current</h2>
           <p class="doc-p">The location page shows the agent and Traefik versions beside the newest this Hub knows. Update agent and Update Traefik plan the change (version before and after, a short agent restart; apps keep serving through Traefik except during a Traefik update), run it, wait for the agent to report the new version with the same fingerprint, and record it in the Hub audit. Updates only accept digest-pinned images from a short allow-list set on the machine, and swarm rolls back an agent that does not come up healthy. An <code class="doc-code">AGENT_TOO_OLD</code> refusal on an AWS location points at this action.</p>
-          <div class="doc-note">The operating system installs security updates by itself and never reboots. Updates that need a reboot are a known gap: the location page says "OS updates applied automatically; reboots are not".</div>
+          <div class="doc-note">The operating system installs security updates by itself and never reboots: dnf follows the newest Amazon Linux 2023 release (otherwise Amazon Linux 2023 stays on the release of its image, which gets no new fixes) and <code class="doc-code">dnf-automatic</code> installs the security updates of that release every day. Updates that need a reboot are a known gap: the location page says "OS updates applied automatically; reboots are not".</div>
           <h2 class="doc-h2" id="hub-aws-locations-remove">Removing a location</h2>
           <ul class="doc-ul">
             <li>Refused while any app environment or shared deployment uses the location (<code class="doc-code">LOCATION_IN_USE</code> lists them), and while a build change is running (<code class="doc-code">LOCATION_BUSY</code>: resume or cancel it first). You confirm by typing the location key.</li>
@@ -23272,6 +23272,8 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
             <li>IPv4 only.</li>
             <li>One certificate per load balancer (one wildcard for the location).</li>
             <li>Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.</li>
+            <li>A location key is never reused, even after its location is removed: the plan refuses it (<code class="doc-code">KEY_TAKEN</code>) and says a removed location used it.</li>
+            <li>The location’s agent, Traefik, Redis and PostgreSQL images are pinned by digest in each Hub release. A release whose pins are not published yet refuses to plan a location or an agent update (<code class="doc-code">IMAGES_NOT_RELEASED</code>), so nothing is made that could not start.</li>
             <li>Each Hub that uses one AWS account needs its own <code class="doc-code">ENCRYPTION_KEY</code>: the Hub tags its AWS parts with an identity derived from that key, and acts only on parts that carry its own.</li>
           </ul>
           <!-- /SYNC:hub-aws-locations -->

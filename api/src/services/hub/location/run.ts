@@ -25,11 +25,17 @@ import { scrubDbErrorFull } from '../db/connection.js'
 import { agentHealth } from '../docker/agent-client.js'
 import { agentEnrol, agentEnrolHealth } from '../docker/agent-pinned.js'
 import { HEARTBEAT_FRESH_MS, withoutFreshHeartbeat } from '../promote-heal.js'
-import { awsCtxForConnection, consoleTail, instanceFingerprint } from '../providers/aws/reads.js'
+import {
+  awsCtxForConnection,
+  certificateStatus,
+  consoleTail,
+  instanceFingerprint
+} from '../providers/aws/reads.js'
 import type { HubActor } from '../providers/engine/contract.js'
 import { runCarriedChange } from '../providers/hooks/carried.js'
 import { openSecret, sealSecret } from '../secrets.js'
 import {
+  keyTakenMessage,
   type LocationPlan,
   type LocationPlanDeps,
   LocationPlanError,
@@ -72,6 +78,8 @@ export interface LocationDeps {
     fingerprint(connectionId: number, region: string, instanceId: string): Promise<string | null>
     /** The console's last lines, scrubbed and clipped. */
     consoleTail(connectionId: number, region: string, instanceId: string): Promise<string>
+    /** An ACM certificate's status as DescribeCertificate answers it (ISSUED, PENDING_VALIDATION…). */
+    certificateStatus(connectionId: number, region: string, arn: string): Promise<string | null>
   }
   agent: {
     enrolHealth: typeof agentEnrolHealth
@@ -82,6 +90,8 @@ export interface LocationDeps {
   now: () => number
   /** How long `wait` waits for the agent (default 15 minutes). */
   waitDeadlineMs: number
+  /** How long `edge` waits for ACM to issue the certificate (default 30 minutes). */
+  certDeadlineMs: number
   /** The plan's reads, for the re-plan at start and the zone at register (default: the Hub's). */
   plan: LocationPlanDeps
   /** The build's lock and the start lock (default: Redis, else in-process). */
@@ -92,6 +102,8 @@ export interface LocationDeps {
 }
 
 const WAIT_DEADLINE_MS = 15 * 60_000
+// ACM's DNS validation is usually done in minutes; it may take up to about half an hour.
+const CERT_DEADLINE_MS = 30 * 60_000
 const START_LOCK_POLL_MS = 250
 const START_LOCK_TRIES = 120
 const ERROR_TEXT_MAX = 500
@@ -114,12 +126,17 @@ function resolve(actor: HubActor, d: Partial<LocationDeps> = {}): LocationDeps {
       async consoleTail(connectionId, region, instanceId) {
         const { ctx } = await awsCtxForConnection(connectionId)
         return consoleTail(ctx, region, instanceId)
+      },
+      async certificateStatus(connectionId, region, arn) {
+        const { ctx } = await awsCtxForConnection(connectionId)
+        return certificateStatus(ctx, region, arn)
       }
     },
     agent: d.agent ?? { enrolHealth: agentEnrolHealth, enrol: agentEnrol, health: agentHealth },
     sleep: d.sleep ?? defaultSleep,
     now: d.now ?? Date.now,
     waitDeadlineMs: d.waitDeadlineMs ?? WAIT_DEADLINE_MS,
+    certDeadlineMs: d.certDeadlineMs ?? CERT_DEADLINE_MS,
     plan: d.plan ?? defaultLocationPlanDeps(actor),
     lock: d.lock ?? defaultKeyedLock(),
     startLock: d.startLock ?? defaultKeyedLock(),
@@ -240,11 +257,8 @@ export async function startLocationBuild(
         created_by: actor.id
       })
     } catch (e) {
-      if (await r.plan.keyTaken(input.key).catch(() => false))
-        throw new LocationRunError(
-          'KEY_TAKEN',
-          `A deploy location already uses the key "${input.key}".`
-        )
+      const taken = await r.plan.keyTaken(input.key).catch(() => false as const)
+      if (taken) throw new LocationRunError('KEY_TAKEN', keyTakenMessage(input.key, taken))
       throw e
     }
   })

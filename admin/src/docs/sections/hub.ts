@@ -2464,11 +2464,11 @@ export const hubAwsLocationsDocs: DocSection = {
       items: [
         'A network (or an existing one you pick) with two public subnets in two availability zones, an internet gateway and a route. Every AWS location has two zones, because RDS needs them and so does a load balancer. IPv4 only.',
         'Security groups, always new for the location: one for the machine and one for the agent port.',
-        'An EC2 machine (default t3.medium, 40 GB gp3 root disk) running the latest Amazon Linux 2023, looked up when you plan and written into the plan, so a newer image later makes the plan stale like any other change.',
+        'An EC2 machine (default t3.medium, 40 GB gp3 root disk) running the latest Amazon Linux 2023, looked up when you plan and written into the plan, so a newer image later makes the plan stale like any other change. The type must be a current (Nitro) one: older Xen types such as t2, m4 or c4 are refused when you plan (`INSTANCE_NOT_NITRO`), because the Hub reads the new machine’s console in a way only Nitro types allow.',
         'A fixed (elastic) address for the machine.',
         'Traefik and the Hub agent in a single-node Docker swarm, started by the machine on first boot.',
         'An RDS subnet group, so apps on the location can have their own managed database.',
-        'In load balancer mode: an application load balancer, a target group, a listener (443 with the certificate, 80 redirecting to 443) and one wildcard certificate in AWS Certificate Manager, validated in your Route 53 zone.',
+        'In load balancer mode: an application load balancer, a target group, a listener (443 with the certificate, 80 redirecting to 443) and one wildcard certificate in AWS Certificate Manager, validated in your Route 53 zone. The certificate is asked for with the network, and the build waits up to 30 minutes for AWS to issue it before the 443 listener uses it. If it is still not issued then, the build stops with `CERTIFICATE_NOT_ISSUED` and Retry waits again; if AWS gives up on it, the build stops with `CERTIFICATE_FAILED`.',
         'A Route 53 hosted zone you already manage is required. App names are `<app>.<domain>` records made by Create app.'
       ]
     },
@@ -2484,7 +2484,7 @@ export const hubAwsLocationsDocs: DocSection = {
         ],
         [
           'ACM and a load balancer',
-          'One wildcard certificate (`*.<domain>` and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only. A name outside the wildcard is refused when you plan (`NAME_OUTSIDE_LOCATION_CERT`).',
+          'One wildcard certificate (`*.<domain>` and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only, and Traefik trusts the load balancer’s forwarded headers from the location’s VPC only, so apps still see HTTPS (`X-Forwarded-Proto: https`). A name outside the wildcard is refused when you plan (`NAME_OUTSIDE_LOCATION_CERT`).',
           'The load balancer adds a fixed monthly charge plus usage on top of the machine.'
         ]
       ]
@@ -2548,7 +2548,7 @@ export const hubAwsLocationsDocs: DocSection = {
     },
     {
       type: 'note',
-      text: 'The operating system installs security updates by itself and never reboots. Updates that need a reboot are a known gap: the location page says "OS updates applied automatically; reboots are not".'
+      text: 'The operating system installs security updates by itself and never reboots: dnf follows the newest Amazon Linux 2023 release (otherwise Amazon Linux 2023 stays on the release of its image, which gets no new fixes) and `dnf-automatic` installs the security updates of that release every day. Updates that need a reboot are a known gap: the location page says "OS updates applied automatically; reboots are not".'
     },
     { type: 'h2', id: 'hub-aws-locations-remove', text: 'Removing a location' },
     {
@@ -2581,6 +2581,8 @@ export const hubAwsLocationsDocs: DocSection = {
         'IPv4 only.',
         'One certificate per load balancer (one wildcard for the location).',
         'Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.',
+        'A location key is never reused, even after its location is removed: the plan refuses it (`KEY_TAKEN`) and says a removed location used it.',
+        'The location’s agent, Traefik, Redis and PostgreSQL images are pinned by digest in each Hub release. A release whose pins are not published yet refuses to plan a location or an agent update (`IMAGES_NOT_RELEASED`), so nothing is made that could not start.',
         'Each Hub that uses one AWS account needs its own `ENCRYPTION_KEY`: the Hub tags its AWS parts with an identity derived from that key, and acts only on parts that carry its own.'
       ]
     }

@@ -66,7 +66,9 @@ vi.mock('../../../services/hub/location/plan-deps.js', () => ({
       subnets: []
     }),
     estimate: async () => ({ monthly_cents: 4200, lines: [] }),
-    keyTaken: async () => false
+    keyTaken: async () => false,
+    // images.ts pins are placeholders until release (plan tests cover the guard)
+    unreleasedImages: () => []
   })
 }))
 vi.mock('../../../services/hub/location/agent-update.js', async (orig) => ({

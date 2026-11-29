@@ -739,10 +739,20 @@ export const LOCATION_CODE_COPY: Record<string, Copy> = {
     title: 'An address range is not a valid IPv4 range',
     hint: 'Write each one as a.b.c.d/nn, for example 203.0.113.7/32.'
   },
-  KEY_TAKEN: { title: 'Another deploy location uses that key', hint: 'Pick another key.' },
+  // detail: the server says whether a live location holds the key or a removed one did (a key is
+  // never reused).
+  KEY_TAKEN: { title: 'That key is already taken', hint: 'Pick another key.', detail: true },
   AGENT_VERSION_UNKNOWN: {
     title: 'This Hub does not know that agent version',
     hint: 'Leave the agent version as this Hub ships it.'
+  },
+  IMAGES_NOT_RELEASED: {
+    title: 'This Hub release cannot build or update AWS locations yet',
+    hint: 'Its agent and Traefik images are not published. Nothing was made; update the Hub to a release that ships them.'
+  },
+  INSTANCE_NOT_NITRO: {
+    title: 'That instance type is too old for a location',
+    hint: 'The Hub reads a new machine’s console the way only current (Nitro) types allow. Pick one such as t3.medium or m7g.large.'
   },
   AMI_NOT_FOUND: {
     title: 'No Amazon Linux 2023 image was found in that region',
@@ -827,6 +837,22 @@ export const LOCATION_CODE_COPY: Record<string, Copy> = {
   PIN_MISSING: {
     title: 'The agent’s certificate was not pinned',
     hint: 'Retry; if it stays, remove what was made and build again.'
+  },
+  CERTIFICATE_NOT_ISSUED: {
+    title: 'The load balancer’s certificate is not issued yet',
+    hint: 'AWS validates it through records in the hosted zone, usually within minutes. Check that the zone answers for the domain, then Retry: the build waits for it again.'
+  },
+  CERTIFICATE_FAILED: {
+    title: 'AWS did not issue the load balancer’s certificate',
+    hint: 'Check its validation records in the hosted zone, then remove what was made and build again.'
+  },
+  CERTIFICATE_READ_FAILED: {
+    title: 'The certificate’s status could not be read',
+    hint: 'Check that the AWS key may describe ACM certificates, then Retry.'
+  },
+  PART_MISSING: {
+    title: 'A part this build needs was not made',
+    hint: 'Retry: the step makes what is missing.'
   },
   EDGE_MISSING: {
     title: 'The location’s edge address is missing',

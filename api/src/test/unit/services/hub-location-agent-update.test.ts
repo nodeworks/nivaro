@@ -6,7 +6,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 // then waits, over the pinned connection, for the new version. The agent is a mock here; the
 // client's own 404 -> AGENT_TOO_OLD mapping is checked against a fetch stub.
 
-const h = vi.hoisted(() => ({ db: null as unknown, health: vi.fn(), update: vi.fn() }))
+const h = vi.hoisted(() => ({
+  db: null as unknown,
+  health: vi.fn(),
+  update: vi.fn(),
+  // images.ts pins are placeholders until release: the guard is off here unless a test sets it.
+  unreleased: vi.fn((_refs: readonly string[]) => [] as string[])
+}))
 
 vi.mock('../../../db/index.js', () => ({
   get db() {
@@ -14,6 +20,10 @@ vi.mock('../../../db/index.js', () => ({
   }
 }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
+vi.mock('../../../services/hub/location/images.js', async (orig) => ({
+  ...(await orig<typeof import('../../../services/hub/location/images.js')>()),
+  unreleasedLocationImages: h.unreleased
+}))
 // The agent is reached through agent-pinned.js's pinnedFetch (the driver carries a fingerprint);
 // mocking that seam keeps the real client (error codes, the 404 -> AGENT_TOO_OLD mapping) under
 // test. Mocking agent-client itself loses AgentError to the two modules' import cycle.
@@ -159,6 +169,15 @@ describe('planAgentUpdate', () => {
     expect(p.to).toEqual({ agent: LOCATION_AGENT_VERSION, traefik: TARGET_TRAEFIK_IMAGE })
     expect(p.plan_hash).toMatch(/^[0-9a-f]{64}$/)
     expect((await planAgentUpdate(driverId)).plan_hash).toBe(p.plan_hash)
+  })
+
+  it('refuses IMAGES_NOT_RELEASED while the agent or Traefik pin is a placeholder', async () => {
+    h.health.mockResolvedValue(health())
+    h.unreleased.mockImplementationOnce((refs) => [refs[1]])
+    await expect(planAgentUpdate(driverId)).rejects.toMatchObject({ code: 'IMAGES_NOT_RELEASED' })
+    expect(h.unreleased).toHaveBeenLastCalledWith([LOCATION_AGENT_IMAGE, LOCATION_TRAEFIK_IMAGE])
+    // refused before the box is asked anything
+    expect(h.health).not.toHaveBeenCalled()
   })
 
   it('a box naming the tagged spelling of the target is up to date (plain equality holds)', async () => {

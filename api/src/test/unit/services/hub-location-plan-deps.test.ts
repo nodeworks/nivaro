@@ -61,7 +61,14 @@ beforeAll(async () => {
       type: 'aws.vpc',
       external_id: 'vpc-0aaa1111',
       name: 'core',
-      scope: 'shared'
+      scope: 'shared',
+      observed: {
+        type: 'aws.vpc',
+        externalId: 'vpc-0aaa1111',
+        name: 'core',
+        fields: { cidr: '10.0.0.0/16' },
+        tags: {}
+      } as never
     })
   ).id
   // subnet-0fff6666 has its own public route table in the recorded answer; the other one falls
@@ -98,6 +105,8 @@ describe('default readNetwork', () => {
       { resourceId: local, zone: 'us-east-1-bos-1a', zoneType: 'local-zone', public: false }
     ])
     expect(h.of('DescribeRouteTables')[0].params['Filter.1.Value.1']).toBe('vpc-0aaa1111')
+    // the VPC's block, for load balancer mode's trusted forwarded headers
+    expect(out.vpcCidr).toBe('10.0.0.0/16')
   })
 
   it('a subnet without its own table takes the main table, and a new network reads zones only', async () => {

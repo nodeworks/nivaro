@@ -6,6 +6,9 @@
 // console output), then deploys Traefik + the Hub agent. It carries NO secret:
 // only the enrol hash, so the agent can be claimed once by whoever holds the
 // matching enrol token (the agent writes the issued token into its state dir).
+// The OS patches itself: dnf follows the newest Amazon Linux 2023 release (AL2023 otherwise locks
+// dnf to the AMI's own release, which gets no new fixes) and dnf-automatic installs security
+// updates daily, never rebooting.
 // Every interpolated value is validated first; the output is a pure function of
 // the input so the plan hash stays stable.
 
@@ -21,6 +24,12 @@ export type LocationUserDataInput = {
   enrolHash: string
   agentPort: number
   selfImages: string[]
+  /**
+   * Load balancer mode: the IPv4 CIDRs Traefik trusts X-Forwarded-* from (the VPC, where the load
+   * balancer's addresses are). Without it Traefik drops the balancer's `X-Forwarded-Proto: https`
+   * and apps build http links and judge their cookies insecure. Unused in letsencrypt mode.
+   */
+  trustedProxies?: string[]
 }
 
 const STATE_DIR = '/var/lib/nivaro-hub-agent/state'
@@ -41,6 +50,8 @@ const IMAGE_REF = new RegExp(
   `^((?:${HOST}/)?${COMPONENT}(?:/${COMPONENT})*)(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$`
 )
 const EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
+const OCTET = '(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)'
+const IPV4_CIDR = new RegExp(`^${OCTET}(?:\\.${OCTET}){3}/(?:3[0-2]|[12]?\\d)$`)
 
 function bad(what: string): never {
   throw new Error(`user data: ${what} is not valid`)
@@ -76,6 +87,12 @@ export function renderUserData(i: LocationUserDataInput): string {
   if (!lb && i.tlsMode !== 'letsencrypt') bad('tls mode')
   const email = i.acmeEmail?.trim() ?? null
   if (!lb && (email === null || !EMAIL.test(email) || email.length > 254)) bad('acme email')
+  const trusted = lb ? (i.trustedProxies ?? []) : []
+  if (
+    lb &&
+    (trusted.length === 0 || trusted.length > 10 || !trusted.every((c) => IPV4_CIDR.test(c)))
+  )
+    bad('trusted proxy CIDRs')
 
   const traefikArgs = [
     '--providers.swarm=true',
@@ -88,7 +105,11 @@ export function renderUserData(i: LocationUserDataInput): string {
     '--ping=true',
     '--ping.entryPoint=web',
     ...(lb
-      ? []
+      ? [
+          // The load balancer ends TLS: trust its X-Forwarded-Proto (and -For) from the VPC only.
+          // Only the load balancer's group reaches port 80, so nothing else can claim to be it.
+          `--entrypoints.web.forwardedHeaders.trustedIPs=${trusted.join(',')}`
+        ]
       : [
           '--entrypoints.websecure.address=:443',
           '--entrypoints.web.http.redirections.entrypoint.to=websecure',
@@ -187,8 +208,17 @@ networks:
   return `#!/bin/bash
 set -euo pipefail
 
+mkdir -p /etc/dnf/vars
+echo latest > /etc/dnf/vars/releasever
 dnf install -y docker dnf-automatic openssl
-sed -i 's/^apply_updates *=.*/apply_updates = yes/; s/^reboot *=.*/reboot = never/' /etc/dnf/automatic.conf
+for kv in 'upgrade_type = security' 'apply_updates = yes' 'reboot = never'; do
+  k=\${kv%% *}
+  if grep -q "^$k *=" /etc/dnf/automatic.conf; then
+    sed -i "s/^$k *=.*/$kv/" /etc/dnf/automatic.conf
+  else
+    sed -i "/^\\[commands\\]/a $kv" /etc/dnf/automatic.conf
+  fi
+done
 systemctl enable --now dnf-automatic-install.timer
 systemctl enable --now docker
 

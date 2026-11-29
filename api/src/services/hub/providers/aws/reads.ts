@@ -9,9 +9,10 @@ import { child, items, text } from './ec2.js'
 /**
  * AWS reads the Hub's deploy-location build makes outside the change engine: the latest Amazon
  * Linux 2023 image (public SSM parameter), the agent fingerprint a new instance prints to its
- * console, a scrubbed console tail for the run's timeline, and (removal) whether a part is gone
- * at AWS or back to a state another call can use. Called only from
- * `services/hub/location/*`; every provider text that reaches a person is scrubbed, then clipped.
+ * console, a scrubbed console tail for the run's timeline, an ACM certificate's status (the edge
+ * step waits for ISSUED), and (removal) whether a part is gone at AWS or back to a state another
+ * call can use. Called only from `services/hub/location/*`; every provider text that reaches a
+ * person is scrubbed, then clipped.
  */
 
 export type AwsCtx = ProviderContext
@@ -95,6 +96,21 @@ export async function consoleTail(
     .slice(-Math.max(1, lines))
     .join('\n')
   return tail.length > TAIL_MAX_CHARS ? tail.slice(-TAIL_MAX_CHARS) : tail
+}
+
+/**
+ * An ACM certificate's status as DescribeCertificate answers it (`ISSUED`, `PENDING_VALIDATION`,
+ * `FAILED`, `VALIDATION_TIMED_OUT`…); null when AWS gives none. The location build's edge step
+ * waits on it before a listener uses the certificate (ELB refuses one that is not ISSUED).
+ */
+export async function certificateStatus(
+  ctx: AwsCtx,
+  region: string,
+  arn: string
+): Promise<string | null> {
+  const r = await awsJsonFor(ctx, 'acm', 'DescribeCertificate', { CertificateArn: arn }, { region })
+  const status = r.Certificate?.Status
+  return typeof status === 'string' && status ? status : null
 }
 
 /** Provider states after which a part bills nothing and blocks nothing (EC2, NAT, volumes). */

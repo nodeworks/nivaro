@@ -3,7 +3,8 @@ import { fixture } from './hub-aws-harness.js'
 
 // Hub AWS deploy location, Task 6: the reads a location build makes (latest AL2023 image from
 // SSM, the agent fingerprint and the console tail from GetConsoleOutput), the root volume size on
-// aws.ec2_instance and the SSM host in the connection's allowed hosts. Recorded AWS answers only.
+// aws.ec2_instance, the SSM host in the connection's allowed hosts, and an ACM certificate's
+// status (DescribeCertificate). Recorded AWS answers only.
 
 vi.mock('../../../services/hub/providers/pricing/cache.js', () => ({
   PRICE_CACHE_MS: 7 * 24 * 3600 * 1000,
@@ -316,5 +317,18 @@ describe('network reads for the plan', () => {
     await expect(
       reads.subnetsPublic(f.ctx, 'us-east-1', 'vpc-0aaa1111', ['subnet-0fff6666'])
     ).resolves.toEqual({ 'subnet-0fff6666': true })
+  })
+})
+
+describe('certificate status', () => {
+  it('reads it with DescribeCertificate (the edge step waits for ISSUED)', async () => {
+    const arn = 'arn:aws:acm:us-east-1:123456789012:certificate/0000'
+    const pending = H.harness({ 'acm:DescribeCertificate': 'acm-describe-cert-pending.json' })
+    await expect(reads.certificateStatus(pending.ctx, 'us-east-1', arn)).resolves.toBe(
+      'PENDING_VALIDATION'
+    )
+    expect(JSON.parse(pending.of('DescribeCertificate')[0].body)).toEqual({ CertificateArn: arn })
+    const issued = H.harness({ 'acm:DescribeCertificate': 'acm-describe-cert.json' })
+    await expect(reads.certificateStatus(issued.ctx, 'us-east-1', arn)).resolves.toBe('ISSUED')
   })
 })

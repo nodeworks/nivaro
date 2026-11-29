@@ -19,7 +19,9 @@ const base: LocationUserDataInput = {
   postgresImage: `postgres@${D('4')}`,
   enrolHash: HASH,
   agentPort: 7480,
-  selfImages: ['nodeworks/nivaro-hub-agent', 'traefik']
+  selfImages: ['nodeworks/nivaro-hub-agent', 'traefik'],
+  // used in load balancer mode only
+  trustedProxies: ['10.40.0.0/16']
 }
 
 describe('renderUserData', () => {
@@ -119,5 +121,48 @@ describe('renderUserData', () => {
       expect(s).toContain('      - --ping=true\n')
       expect(s).toContain('      - --ping.entryPoint=web\n')
     }
+  })
+
+  it('load balancer mode trusts forwarded headers from the VPC only; letsencrypt trusts none', () => {
+    const lb = renderUserData({ ...base, tlsMode: 'load_balancer', acmeEmail: null })
+    expect(lb).toContain('      - --entrypoints.web.forwardedHeaders.trustedIPs=10.40.0.0/16\n')
+    expect(lb).not.toContain('forwardedHeaders.insecure')
+    const two = renderUserData({
+      ...base,
+      tlsMode: 'load_balancer',
+      acmeEmail: null,
+      trustedProxies: ['10.40.0.0/16', '100.64.0.0/20']
+    })
+    expect(two).toContain('forwardedHeaders.trustedIPs=10.40.0.0/16,100.64.0.0/20\n')
+    expect(renderUserData(base)).not.toContain('forwardedHeaders')
+  })
+
+  it('load balancer mode refuses missing or hostile trusted CIDRs', () => {
+    const lb = { ...base, tlsMode: 'load_balancer' as const, acmeEmail: null }
+    for (const trustedProxies of [
+      undefined,
+      [],
+      ['0.0.0.0'],
+      ['10.0.0.0/33'],
+      ['10.0.0.0/16 --api.insecure=true'],
+      ['10.0.0.0/16,1.2.3.4/32']
+    ])
+      expect(() => renderUserData({ ...lb, trustedProxies }), String(trustedProxies)).toThrow()
+  })
+
+  it('security updates come from the newest AL2023 release, applied daily, never rebooting', () => {
+    const s = renderUserData(base)
+    // AL2023 locks dnf to the AMI's release unless releasever is latest; set before any install
+    const latest = s.indexOf('echo latest > /etc/dnf/vars/releasever')
+    expect(latest).toBeGreaterThan(0)
+    expect(latest).toBeLessThan(s.indexOf('dnf install -y'))
+    expect(s).toContain("'upgrade_type = security'")
+    expect(s).toContain("'apply_updates = yes'")
+    expect(s).toContain("'reboot = never'")
+    // an absent key is added under [commands], a present one rewritten
+    expect(s).toContain('sed -i "s/^$k *=.*/$kv/" /etc/dnf/automatic.conf')
+    expect(s).toContain('sed -i "/^\\[commands\\]/a $kv" /etc/dnf/automatic.conf')
+    expect(s).toMatch(/\n {2}k=\$\{kv%% \*\}\n/)
+    expect(s).toContain('systemctl enable --now dnf-automatic-install.timer')
   })
 })

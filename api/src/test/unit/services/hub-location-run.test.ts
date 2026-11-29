@@ -105,6 +105,8 @@ const planDeps = (over: Partial<LocationPlanDeps> = {}): LocationPlanDeps => ({
     subnets: []
   })),
   rdsCaReady: vi.fn(() => true),
+  // images.ts pins are placeholders until release (the guard's own tests are in the plan tests)
+  unreleasedImages: vi.fn(() => []),
   estimate: vi.fn(async () => ({ monthly_cents: 4200, lines: [] })),
   keyTaken: vi.fn(
     async (key: string) => !!(await db('nivaro_hub_location_builds').where({ key }).first('id'))
@@ -233,7 +235,8 @@ function fakes(over: Partial<LocationDeps> = {}, failOn: string | null = null) {
     carried: carried.fn as never,
     reads: {
       fingerprint: vi.fn(async () => FP),
-      consoleTail: vi.fn(async () => TAIL)
+      consoleTail: vi.fn(async () => TAIL),
+      certificateStatus: vi.fn(async () => 'ISSUED')
     },
     agent: {
       enrolHealth: vi.fn(async () => ({ mode: 'enrol' as const, agent_version: '0.2.6' })),
@@ -371,6 +374,103 @@ describe('location build run', () => {
     expect(JSON.parse(driver.config).edge_target).toBe('nvr-east-lb-1.us-east-1.elb.amazonaws.com')
   })
 
+  it('load balancer mode waits for the certificate to be ISSUED before the listener is made', async () => {
+    const order: string[] = []
+    const { deps, carried } = fakes()
+    const statuses = ['PENDING_VALIDATION', 'PENDING_VALIDATION', 'ISSUED']
+    const certificateStatus = vi.fn(async () => {
+      order.push('read')
+      return statuses.shift() as string
+    })
+    deps.reads = { ...(deps.reads as LocationDeps['reads']), certificateStatus }
+    const inner = deps.carried as unknown as (c: CarriedRun) => Promise<unknown>
+    deps.carried = (async (c: CarriedRun) => {
+      order.push(c.req.ops.some((o) => o.type === 'aws.listener') ? 'edge' : 'change')
+      return inner(c)
+    }) as never
+    const { row } = await started(input({ tls_mode: 'load_balancer', acme_email: null }), deps)
+    expect(row?.status).toBe('ready')
+    // the network change asked for the certificate; the edge change came only after ISSUED
+    expect(order.slice(0, 5)).toEqual(['change', 'read', 'read', 'read', 'edge'])
+    const cert = await store.readResource(row!.made.resources.certificate)
+    expect(cert?.type).toBe('aws.acm_certificate')
+    expect(certificateStatus).toHaveBeenCalledWith(conn, 'us-east-1', cert?.external_id)
+    expect(deps.sleep).toHaveBeenCalledWith(15_000)
+    const edge = carried.calls.find((c) => c.req.ops.some((o) => o.type === 'aws.listener'))!
+    expect(edge.req.ops.some((o) => o.type === 'aws.acm_certificate')).toBe(false)
+    const https = edge.req.ops.find((o) => o.type === 'aws.listener' && o.fields?.port === 443)
+    expect(https?.fields?.certificate).toEqual({ resourceId: row!.made.resources.certificate })
+    expect(row?.steps.find((s) => s.key === 'edge')?.note).toMatch(
+      /^Certificate \*\.apps\.example\.com issued\./
+    )
+  })
+
+  it('a certificate not issued in time fails retryably with CERTIFICATE_NOT_ISSUED; Retry waits again', async () => {
+    const { deps, carried } = fakes({ certDeadlineMs: 60_000 })
+    let status = 'PENDING_VALIDATION'
+    const certificateStatus = vi.fn(async () => status)
+    deps.reads = { ...(deps.reads as LocationDeps['reads']), certificateStatus }
+    const { id, row } = await started(input({ tls_mode: 'load_balancer', acme_email: null }), deps)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('CERTIFICATE_NOT_ISSUED')
+    expect(row?.error_text).toMatch(/still PENDING_VALIDATION after 1 minutes/)
+    expect(row?.steps.find((s) => s.key === 'edge')?.status).toBe('failed')
+    // bounded: about deadline / poll reads, and no edge change, no listener
+    expect(certificateStatus.mock.calls.length).toBeGreaterThan(2)
+    expect(certificateStatus.mock.calls.length).toBeLessThanOrEqual(6)
+    expect(carried.calls).toHaveLength(1)
+    expect(row?.made.resources.listener_https).toBeUndefined()
+    // ACM issues it later: Retry picks the build up at the edge step and finishes it
+    status = 'ISSUED'
+    await run.resumeLocationBuild(id, ADMIN, deps)
+    await run.awaitLocationBuild(id)
+    const after = await readLocationBuild(id)
+    expect(after?.status).toBe('ready')
+    // the network step is not made again: the same certificate is used
+    expect(after?.made.resources.certificate).toBe(row?.made.resources.certificate)
+    expect(
+      carried.calls.filter((c) => c.req.ops.some((o) => o.type === 'aws.acm_certificate'))
+    ).toHaveLength(1)
+  })
+
+  it('a certificate ACM gave up on fails at once with CERTIFICATE_FAILED', async () => {
+    const { deps, carried } = fakes()
+    const certificateStatus = vi.fn(async () => 'VALIDATION_TIMED_OUT')
+    deps.reads = { ...(deps.reads as LocationDeps['reads']), certificateStatus }
+    const { row } = await started(input({ tls_mode: 'load_balancer', acme_email: null }), deps)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('CERTIFICATE_FAILED')
+    expect(certificateStatus).toHaveBeenCalledTimes(1)
+    expect(deps.sleep).not.toHaveBeenCalledWith(15_000)
+    expect(carried.calls).toHaveLength(1)
+  })
+
+  it('a key a removed location used is refused with its own words', async () => {
+    const { deps } = fakes()
+    const i = input()
+    await insertLocationBuild({
+      key: i.key,
+      connection_id: conn,
+      kind: 'build',
+      driver_id: null,
+      status: 'removed',
+      plan: {},
+      plan_hash: 'h'.repeat(64),
+      made: { resources: {}, adopted: [], change_ids: {} },
+      steps: [],
+      created_by: ADMIN.id
+    })
+    const { defaultLocationPlanDeps } = await import('../../../services/hub/location/plan-deps.js')
+    const { keyTaken } = defaultLocationPlanDeps(ADMIN)
+    expect(await keyTaken(i.key)).toBe('removed')
+    expect(await keyTaken('nobody-uses-this')).toBe(false)
+    const withReal = { ...(deps.plan as LocationPlanDeps), keyTaken }
+    await expect(planLocation(i, withReal)).rejects.toMatchObject({
+      code: 'KEY_TAKEN',
+      message: expect.stringMatching(/used by a removed location/)
+    })
+  })
+
   it('a shared database is registered as a database server of the location', async () => {
     const { deps, carried } = fakes()
     const { id, row } = await started(
@@ -445,7 +545,8 @@ describe('location build run', () => {
             retryable: false
           })
         }),
-        consoleTail: vi.fn(async () => TAIL)
+        consoleTail: vi.fn(async () => TAIL),
+        certificateStatus: vi.fn(async () => 'ISSUED')
       }
     })
     const { row } = await started(input(), deps)

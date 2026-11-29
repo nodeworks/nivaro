@@ -67,6 +67,10 @@ export function defaultLocationPlanDeps(
       const vpc = await readResource(vpcId)
       if (!vpc || vpc.deleted_at || vpc.type !== 'aws.vpc' || vpc.connection_id !== connectionId)
         return { zones, subnets: [] }
+      // The VPC's primary block, as AWS last reported it (else as asked): load balancer mode
+      // trusts forwarded headers from it.
+      const rawCidr = fieldsOf(vpc.observed).cidr ?? vpc.desired?.cidr ?? null
+      const vpcCidr = typeof rawCidr === 'string' && rawCidr ? rawCidr : null
       const rows = (await listResources({ ids: subnetIds })).filter(
         (r) =>
           r.type === 'aws.subnet' &&
@@ -90,7 +94,7 @@ export function defaultLocationPlanDeps(
           public: !!(r.external_id && open[r.external_id])
         }
       })
-      return { zones, subnets }
+      return { zones, subnets, vpcCidr }
     },
 
     async estimate(ops, at) {
@@ -127,7 +131,11 @@ export function defaultLocationPlanDeps(
     },
 
     async keyTaken(key) {
-      return !!(await db(LOCATION_BUILDS).where({ key }).first('id'))
+      const row = (await db(LOCATION_BUILDS).where({ key }).first('kind', 'status')) as
+        | { kind?: string; status?: string }
+        | undefined
+      if (!row) return false
+      return row.kind === 'build' && row.status === 'removed' ? 'removed' : true
     }
   }
 }

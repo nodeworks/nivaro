@@ -5,8 +5,12 @@
 //   network   the VPC, two public subnets in two zones, the internet gateway and the public route
 //             table when the network is made new; always the location's own security groups
 //             (agent group, and the edge group — or, in load balancer mode, the load balancer's);
-//   edge      load balancer mode only: wildcard certificate, target group, load balancer, the 443
-//             and 80 → 443 listeners, and the box's edge group (port 80 from the load balancer);
+//             in load balancer mode also the wildcard certificate, asked for here so its DNS
+//             validation runs while the rest of the network is made;
+//   edge      load balancer mode only: first waits (steps.ts) until ACM has ISSUED the certificate
+//             (CreateListener refuses one still pending validation), then the target group, load
+//             balancer, the 443 and 80 → 443 listeners, and the box's edge group (port 80 from the
+//             load balancer);
 //   database  always the RDS subnet group over the location's two subnets (apps that pick their
 //             own RDS, choice A, use it); with a shared database (choice B) also its security
 //             group and the RDS instance;
@@ -46,7 +50,8 @@ import {
   LOCATION_POSTGRES_IMAGE,
   LOCATION_REDIS_IMAGE,
   LOCATION_SELF_IMAGES,
-  LOCATION_TRAEFIK_IMAGE
+  LOCATION_TRAEFIK_IMAGE,
+  unreleasedLocationImages
 } from './images.js'
 import type { LocationStepKey } from './types.js'
 import { renderUserData } from './user-data.js'
@@ -122,6 +127,8 @@ export interface LocationPlanDeps {
   }): Promise<{
     /** `type` as EC2 DescribeAvailabilityZones' ZoneType: availability-zone | local-zone | … */
     zones: Array<{ name: string; type: string }>
+    /** An existing VPC's (primary) IPv4 CIDR, as the Hub's row has it; null when unknown. */
+    vpcCidr?: string | null
     subnets: Array<{
       resourceId: number
       zone: string | null
@@ -134,10 +141,15 @@ export interface LocationPlanDeps {
     ops: LocationPlanOp[],
     at: { connectionId: number; region: string }
   ): Promise<LocationPlan['estimate']>
-  /** True when a location (build or driver) already uses this key. */
-  keyTaken(key: string): Promise<boolean>
+  /**
+   * Whether a location row already uses this key: true for a live one, 'removed' when only a
+   * removed location's build holds it (the key stays unique, so it is never reused).
+   */
+  keyTaken(key: string): Promise<boolean | 'removed'>
   /** True when the Hub holds AWS's RDS certificate bundle (default: HUB_RDS_CA_FILE, rds-ca.ts). */
   rdsCaReady?(): boolean
+  /** The image refs still pinned to a placeholder digest (default: images.ts). */
+  unreleasedImages?(refs: readonly string[]): string[]
 }
 
 export type LocationPlanCode =
@@ -151,6 +163,8 @@ export type LocationPlanCode =
   | 'DB_NEEDS_HUB_ADDRESS'
   | 'ADDRESS_UPDATE_OPEN'
   | 'RDS_CA_MISSING'
+  | 'IMAGES_NOT_RELEASED'
+  | 'INSTANCE_NOT_NITRO'
   | 'BAD_INPUT'
 
 export class LocationPlanError extends Error {
@@ -175,6 +189,13 @@ function refuse(code: LocationPlanCode, message: string): never {
   throw new LocationPlanError(code, message)
 }
 
+/** The KEY_TAKEN sentence: a removed location's key stays taken (the key column is unique). */
+export function keyTakenMessage(key: string, taken: boolean | 'removed'): string {
+  return taken === 'removed'
+    ? `The key "${key}" was used by a removed location; keys are never reused. Pick another key.`
+    : `A deploy location already uses the key "${key}".`
+}
+
 // ── Checks ──
 
 const KEY = /^[a-z][a-z0-9-]{0,22}[a-z0-9]$/
@@ -185,6 +206,48 @@ const DB_CLASS = /^db\.[a-z0-9]+\.[a-z0-9]+$/
 const EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
 const KEY_PAIR = /^[A-Za-z0-9._ -]{1,255}$/
 const AMI = /^ami-[0-9a-f]+$/
+
+/**
+ * Instance families on the older Xen hypervisor, not Nitro. The wait step reads the new box's
+ * console with GetConsoleOutput `Latest`, which only Nitro types answer, so a Xen pick would fail
+ * the build at its wait with the box already billing: refused at plan instead.
+ */
+const XEN_FAMILIES: ReadonlySet<string> = new Set([
+  't1',
+  't2',
+  'm1',
+  'm2',
+  'm3',
+  'm4',
+  'c1',
+  'c3',
+  'c4',
+  'cc1',
+  'cc2',
+  'cg1',
+  'cr1',
+  'r3',
+  'r4',
+  'x1',
+  'x1e',
+  'i2',
+  'i3',
+  'd2',
+  'g2',
+  'g3',
+  'g3s',
+  'p2',
+  'p3',
+  'f1',
+  'h1',
+  'hi1',
+  'hs1'
+])
+
+/** True for an instance type on the Nitro system (any family not in XEN_FAMILIES). */
+export function isNitroType(instanceType: string): boolean {
+  return !XEN_FAMILIES.has(instanceType.split('.')[0] ?? '')
+}
 
 /** IPv4 `a.b.c.d/n` as [network number, prefix]; null when it is not one or has host bits set. */
 export function ipv4Cidr(v: unknown): [number, number] | null {
@@ -230,6 +293,11 @@ function check(input: LocationInput): LocationInput {
     refuse('BAD_INPUT', 'Pick an AWS region (like us-east-1).')
   if (typeof input.instance_type !== 'string' || !INSTANCE_TYPE.test(input.instance_type))
     refuse('BAD_INSTANCE_TYPE', `"${String(input.instance_type)}" is not an EC2 instance type.`)
+  if (!isNitroType(input.instance_type))
+    refuse(
+      'INSTANCE_NOT_NITRO',
+      `${input.instance_type} is an older (Xen) instance type. The Hub reads a new machine's console the way only Nitro types allow; pick a current type such as t3.medium or m7g.large.`
+    )
   if (
     !Number.isInteger(input.root_volume_gb) ||
     input.root_volume_gb < 8 ||
@@ -358,11 +426,15 @@ class StepBuilder {
   }
 }
 
-/** The input to the boot script for this plan (the run renders it again with the real hash). */
+/**
+ * The input to the boot script for this plan (resolveStepRefs puts the real enrol hash in).
+ * `vpcCidr`: in load balancer mode Traefik trusts forwarded headers from the VPC only.
+ */
 export function locationUserDataInput(
   input: LocationInput,
   domain: string,
-  enrolHash: string
+  enrolHash: string,
+  vpcCidr: string | null = null
 ): Parameters<typeof renderUserData>[0] {
   return {
     agentImage: LOCATION_AGENT_IMAGES[input.agent_version ?? LOCATION_AGENT_VERSION] as string,
@@ -375,8 +447,19 @@ export function locationUserDataInput(
     postgresImage: LOCATION_POSTGRES_IMAGE,
     enrolHash,
     agentPort: AGENT_PORT,
-    selfImages: [...LOCATION_SELF_IMAGES]
+    selfImages: [...LOCATION_SELF_IMAGES],
+    trustedProxies: input.tls_mode === 'load_balancer' && vpcCidr ? [vpcCidr] : []
   }
+}
+
+/** The plan's image refs: what the box boots (agent, Traefik) and what apps on it pull. */
+function planImages(input: LocationInput): string[] {
+  return [
+    LOCATION_AGENT_IMAGES[input.agent_version ?? LOCATION_AGENT_VERSION] as string,
+    LOCATION_TRAEFIK_IMAGE,
+    LOCATION_REDIS_IMAGE,
+    LOCATION_POSTGRES_IMAGE
+  ]
 }
 
 function buildSteps(
@@ -385,7 +468,9 @@ function buildSteps(
   domain: string,
   zones: string[],
   /** Existing network: one picked subnet per zone (a load balancer takes at most one per zone). */
-  perZone: number[]
+  perZone: number[],
+  /** The VPC's IPv4 CIDR (load balancer mode: the load balancer's addresses are in it). */
+  vpcCidr: string | null
 ): LocationPlanStep[] {
   const region = input.region
   const p = `nvr-${input.key}`
@@ -464,6 +549,15 @@ function buildSteps(
     vpc,
     ingress: [tcp(80, WORLD), tcp(443, WORLD)]
   })
+  if (lb)
+    // Asked for here, not in the edge step: ACM validates it by DNS while the rest is made, and
+    // the edge step waits for ISSUED before its listener uses it.
+    net.create('certificate', 'aws.acm_certificate', {
+      region,
+      domain: `*.${domain}`,
+      alternative_names: [domain],
+      zone: { resourceId: input.zone_resource_id }
+    })
   steps.push(net.done())
   const agentSg = net.ref('agent_sg')
 
@@ -472,12 +566,6 @@ function buildSteps(
   let targetGroup: StepRef | null = null
   if (lb) {
     const edge = new StepBuilder('edge')
-    const cert = edge.create('certificate', 'aws.acm_certificate', {
-      region,
-      domain: `*.${domain}`,
-      alternative_names: [domain],
-      zone: { resourceId: input.zone_resource_id }
-    })
     const tg = edge.create('target_group', 'aws.target_group', {
       region,
       name: `${p}-tg`,
@@ -502,7 +590,7 @@ function buildSteps(
       load_balancer: balancer,
       port: 443,
       protocol: 'HTTPS',
-      certificate: cert,
+      certificate: net.ref('certificate'),
       default_action: 'forward',
       target_group: tg
     })
@@ -592,7 +680,7 @@ function buildSteps(
     security_groups: [agentSg, edgeSg],
     ...(input.key_name ? { key_name: input.key_name } : {}),
     root_volume_gb: input.root_volume_gb,
-    user_data: renderUserData(locationUserDataInput(input, domain, PLAN_ENROL_HASH))
+    user_data: renderUserData(locationUserDataInput(input, domain, PLAN_ENROL_HASH, vpcCidr))
   })
   m.create('elastic_ip', 'aws.elastic_ip', { region, name: `${p}-ip`, instance: box })
   if (targetGroup) m.update(targetGroup, { targets: [box] })
@@ -674,13 +762,21 @@ export async function planLocation(
   deps: LocationPlanDeps
 ): Promise<LocationPlan> {
   const input = check(raw)
+  // Placeholder digests (images.ts) until the release sets them: a box built now could not pull
+  // its agent and would bill until removed.
+  const unreleased = (deps.unreleasedImages ?? unreleasedLocationImages)(planImages(input))
+  if (unreleased.length)
+    refuse(
+      'IMAGES_NOT_RELEASED',
+      `This Hub release has no published images for a location yet (${unreleased.map((r) => r.split('@')[0]).join(', ')}). Nothing was made; update the Hub to a release that ships them.`
+    )
   // The Hub signs in to the shared database with its master login over the RDS endpoint: it must
   // be able to check that endpoint's certificate first (rds-ca.ts).
   if (input.shared_database && !(deps.rdsCaReady ?? rdsCaReady)())
     refuse('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE)
 
-  if (await deps.keyTaken(input.key))
-    refuse('KEY_TAKEN', `A deploy location already uses the key "${input.key}".`)
+  const taken = await deps.keyTaken(input.key)
+  if (taken) refuse('KEY_TAKEN', keyTakenMessage(input.key, taken))
 
   const zone = await deps.readZone(input.zone_resource_id)
   if (!zone || zone.private)
@@ -735,6 +831,16 @@ export async function planLocation(
       refuse('LB_NEEDS_TWO_ZONES', `${input.region} has fewer than two availability zones here.`)
   }
 
+  // Load balancer mode: Traefik trusts X-Forwarded-* only from the VPC, where the load balancer's
+  // addresses are (user-data.ts). A new network's block is known; an existing VPC's is the row's.
+  let vpcCidr: string | null = existing ? (seen.vpcCidr ?? null) : (input.network.cidr ?? null)
+  if (vpcCidr && !ipv4Cidr(vpcCidr)) vpcCidr = null
+  if (input.tls_mode === 'load_balancer' && !vpcCidr)
+    refuse(
+      'BAD_INPUT',
+      'The Hub does not know that VPC’s address range yet. Refresh the VPC on its connection, then plan again.'
+    )
+
   const ami = await deps.resolveAmi({
     connectionId: input.connection_id,
     region: input.region,
@@ -743,7 +849,7 @@ export async function planLocation(
   if (typeof ami !== 'string' || !AMI.test(ami))
     refuse('AMI_NOT_FOUND', 'No Amazon Linux 2023 image was found for that region.')
 
-  const steps = buildSteps(input, ami, domain, zones, perZone)
+  const steps = buildSteps(input, ami, domain, zones, perZone, vpcCidr)
   const estimate = await deps.estimate(
     steps.flatMap((s) => s.ops),
     { connectionId: input.connection_id, region: input.region }

@@ -4,6 +4,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { RDS_PG_FAMILY, RDS_PG_MAJOR } from '../../../services/hub/db/rds-ca.js'
 import { detectHubAddress } from '../../../services/hub/location/hub-address.js'
 import {
+  isPlaceholderPin,
+  LOCATION_AGENT_IMAGE,
+  unreleasedLocationImages
+} from '../../../services/hub/location/images.js'
+import {
+  isNitroType,
   type LocationInput,
   type LocationPlanDeps,
   LocationPlanError,
@@ -47,7 +53,8 @@ function fakeDeps(over: Partial<LocationPlanDeps> = {}): LocationPlanDeps {
         { name: 'us-east-1a', type: 'availability-zone' },
         { name: 'us-east-1b', type: 'availability-zone' }
       ],
-      subnets: subnetIds.flatMap((id: number) => (SUBNETS[id] ? [SUBNETS[id]] : []))
+      subnets: subnetIds.flatMap((id: number) => (SUBNETS[id] ? [SUBNETS[id]] : [])),
+      vpcCidr: '10.0.0.0/16'
     })),
     estimate: vi.fn(async () => ({
       monthly_cents: 4200,
@@ -55,6 +62,8 @@ function fakeDeps(over: Partial<LocationPlanDeps> = {}): LocationPlanDeps {
     })),
     keyTaken: vi.fn(async () => false),
     rdsCaReady: vi.fn(() => true),
+    // The images.ts pins are placeholders until release; the release guard has its own tests.
+    unreleasedImages: vi.fn(() => []),
     ...over
   }
 }
@@ -167,35 +176,39 @@ describe('planLocation', () => {
       'database',
       'machine'
     ])
+    // the certificate is asked for with the network, so ACM validates it while the rest is made
+    // (the edge step waits for ISSUED before its listener uses it)
+    const net = stepOf(plan, 'network')!
+    const cert = net.ops.find((o) => o.type === 'aws.acm_certificate')!
+    expect(net.roles[net.ops.indexOf(cert)]).toBe('certificate')
+    expect(cert.fields).toMatchObject({
+      domain: '*.apps.example.com',
+      alternative_names: ['apps.example.com'],
+      zone: { resourceId: ZONE }
+    })
     // the target group checks Traefik's ping, not / (a 404 on an unknown host)
-    expect(edge.ops[1].fields?.health_check_path).toBe('/ping')
+    expect(edge.ops[0].fields?.health_check_path).toBe('/ping')
     expect(types(edge.ops)).toEqual([
-      'aws.acm_certificate',
       'aws.target_group',
       'aws.load_balancer',
       'aws.listener',
       'aws.listener',
       'aws.security_group'
     ])
-    expect(edge.ops[0].fields).toMatchObject({
-      domain: '*.apps.example.com',
-      alternative_names: ['apps.example.com'],
-      zone: { resourceId: ZONE }
-    })
-    expect(edge.ops[2].fields?.subnets).toEqual([
+    expect(edge.ops[1].fields?.subnets).toEqual([
       { fromStep: 'network', key: 'subnet_a' },
       { fromStep: 'network', key: 'subnet_b' }
     ])
-    expect(edge.ops[3].fields).toMatchObject({
+    expect(edge.ops[2].fields).toMatchObject({
       port: 443,
       protocol: 'HTTPS',
-      certificate: { resourceId: -1 },
-      target_group: { resourceId: -2 },
-      load_balancer: { resourceId: -3 }
+      certificate: { fromStep: 'network', key: 'certificate' },
+      target_group: { resourceId: -1 },
+      load_balancer: { resourceId: -2 }
     })
-    expect(edge.ops[4].fields).toMatchObject({ port: 80, default_action: 'redirect_https' })
+    expect(edge.ops[3].fields).toMatchObject({ port: 80, default_action: 'redirect_https' })
     // the box's edge group takes port 80 from the load balancer's group only
-    expect(edge.ops[5].fields?.ingress).toEqual([
+    expect(edge.ops[4].fields?.ingress).toEqual([
       {
         protocol: 'tcp',
         from_port: 80,
@@ -216,6 +229,34 @@ describe('planLocation', () => {
       key: 'edge_sg'
     })
     expect(plan.exposure).toEqual(['load balancer 80/443 open to the world'])
+    // Traefik trusts the load balancer's forwarded headers from the new VPC's block only
+    expect(String(machine.ops[0].fields?.user_data)).toContain(
+      '--entrypoints.web.forwardedHeaders.trustedIPs=10.40.0.0/16\n'
+    )
+  })
+
+  it('load balancer mode on an existing VPC trusts that VPC’s block; unknown → BAD_INPUT', async () => {
+    const lb: LocationInput = {
+      ...base,
+      tls_mode: 'load_balancer',
+      acme_email: null,
+      network: { vpc_id: 11, subnet_ids: [21, 22] }
+    }
+    const plan = await planLocation(lb, fakeDeps())
+    const box = stepOf(plan, 'machine')!.ops[0]
+    expect(String(box.fields?.user_data)).toContain('forwardedHeaders.trustedIPs=10.0.0.0/16\n')
+    const unknown = fakeDeps()
+    const read = unknown.readNetwork
+    unknown.readNetwork = vi.fn(async (a) => ({ ...(await read(a)), vpcCidr: null }))
+    expect(await refusal(planLocation(lb, unknown))).toBe('BAD_INPUT')
+    // letsencrypt mode needs no VPC block and trusts no forwarded headers
+    const le = await planLocation(
+      { ...lb, tls_mode: 'letsencrypt', acme_email: 'ops@example.com' },
+      unknown
+    )
+    expect(String(stepOf(le, 'machine')!.ops[0].fields?.user_data)).not.toContain(
+      'forwardedHeaders'
+    )
   })
 
   it('one subnet with load balancer → LB_NEEDS_TWO_ZONES', async () => {
@@ -249,12 +290,17 @@ describe('planLocation', () => {
         )
       )
     ).toBe('LB_NEEDS_TWO_ZONES')
-    // two zones pass, and an existing network makes no network parts
+    // two zones pass, and an existing network makes no network parts (only the location's groups
+    // and, in load balancer mode, its certificate)
     const ok = await planLocation(
       { ...input, network: { vpc_id: 11, subnet_ids: [21, 22] } },
       fakeDeps()
     )
-    expect(types(stepOf(ok, 'network')!.ops)).toEqual(['aws.security_group', 'aws.security_group'])
+    expect(types(stepOf(ok, 'network')!.ops)).toEqual([
+      'aws.security_group',
+      'aws.security_group',
+      'aws.acm_certificate'
+    ])
     expect(stepOf(ok, 'network')!.ops[0].fields?.vpc).toEqual({ resourceId: 11 })
     // a load balancer and the subnet group take one subnet per zone; the box the first picked
     const three = await planLocation(
@@ -476,6 +522,71 @@ describe('planLocation', () => {
     )
   })
 
+  it('a removed location’s key is refused with its own words', async () => {
+    const err = await planLocation(
+      base,
+      fakeDeps({ keyTaken: vi.fn(async () => 'removed' as const) })
+    ).catch((e) => e as LocationPlanError)
+    expect(err).toBeInstanceOf(LocationPlanError)
+    expect((err as LocationPlanError).code).toBe('KEY_TAKEN')
+    expect((err as LocationPlanError).message).toMatch(/used by a removed location/)
+    const live = await planLocation(base, fakeDeps({ keyTaken: vi.fn(async () => true) })).catch(
+      (e) => e as LocationPlanError
+    )
+    expect((live as LocationPlanError).message).not.toMatch(/removed/)
+  })
+
+  it('refuses older Xen instance families (the console read needs Nitro) → INSTANCE_NOT_NITRO', async () => {
+    for (const t of ['t2.medium', 'm4.large', 'c4.xlarge', 'r4.large', 'i3.large', 'x1e.xlarge']) {
+      expect(isNitroType(t), t).toBe(false)
+      const d = fakeDeps()
+      expect(await refusal(planLocation({ ...base, instance_type: t }, d)), t).toBe(
+        'INSTANCE_NOT_NITRO'
+      )
+      // refused before any AWS read
+      expect(d.resolveAmi).not.toHaveBeenCalled()
+    }
+    for (const t of [
+      't3.medium',
+      't3a.small',
+      't4g.medium',
+      'm5.large',
+      'm7g.large',
+      'i3en.large',
+      'c6i.xlarge'
+    ])
+      expect(isNitroType(t), t).toBe(true)
+  })
+
+  it('refuses IMAGES_NOT_RELEASED while a pin it uses is a placeholder, before any read', async () => {
+    const d = fakeDeps({ unreleasedImages: vi.fn((refs: readonly string[]) => [refs[0]]) })
+    const err = await planLocation(base, d).catch((e) => e as LocationPlanError)
+    expect((err as LocationPlanError).code).toBe('IMAGES_NOT_RELEASED')
+    // names the image without its digest
+    expect((err as LocationPlanError).message).toContain('nodeworks/nivaro-hub-agent:0.2.6')
+    expect((err as LocationPlanError).message).not.toContain('sha256:')
+    // asked about every image the box runs or offers apps
+    const refs = (d.unreleasedImages as ReturnType<typeof vi.fn>).mock.calls[0][0] as string[]
+    expect(refs).toHaveLength(4)
+    expect(refs[0]).toBe(LOCATION_AGENT_IMAGE)
+    expect(d.keyTaken).not.toHaveBeenCalled()
+    expect(d.resolveAmi).not.toHaveBeenCalled()
+  })
+
+  it('the default release guard follows images.ts exactly', async () => {
+    // Today's pins are placeholders and refuse; once the release sets them this still holds.
+    const d = fakeDeps()
+    delete d.unreleasedImages
+    const pending = unreleasedLocationImages()
+    if (pending.length) expect(await refusal(planLocation(base, d))).toBe('IMAGES_NOT_RELEASED')
+    else await expect(planLocation(base, d)).resolves.toBeTruthy()
+    // The marker matches the digest exactly: another digest of the same tag is not a placeholder.
+    expect(isPlaceholderPin(LOCATION_AGENT_IMAGE)).toBe(pending.includes(LOCATION_AGENT_IMAGE))
+    const other = LOCATION_AGENT_IMAGE.replace(/@sha256:[0-9a-f]{64}$/, `@sha256:${'c'.repeat(64)}`)
+    expect(isPlaceholderPin(other)).toBe(false)
+    expect(unreleasedLocationImages([other])).toEqual([])
+  })
+
   it('the same input plans the same hash (a re-plan at start matches)', async () => {
     const a = await planLocation(base, fakeDeps())
     const b = await planLocation({ ...base }, fakeDeps())
@@ -505,6 +616,7 @@ describe('resolveStepRefs', () => {
         route_table: 5,
         agent_sg: 6,
         lb_sg: 7,
+        certificate: 8,
         target_group: 9,
         edge_sg: 12
       },
@@ -513,9 +625,10 @@ describe('resolveStepRefs', () => {
       enrolHash: 'e'.repeat(64)
     }
     const edge = resolveStepRefs(stepOf(plan, 'edge')!.ops, values)
-    expect(edge[2].fields?.subnets).toEqual([{ resourceId: 2 }, { resourceId: 3 }])
-    expect(edge[3].fields?.certificate).toEqual({ resourceId: -1 })
-    expect((edge[5].fields?.ingress as Array<{ source_group: string }>)[0].source_group).toBe(
+    expect(edge[1].fields?.subnets).toEqual([{ resourceId: 2 }, { resourceId: 3 }])
+    expect(edge[2].fields?.certificate).toEqual({ resourceId: 8 })
+    expect(edge[2].fields?.target_group).toEqual({ resourceId: -1 })
+    expect((edge[4].fields?.ingress as Array<{ source_group: string }>)[0].source_group).toBe(
       'sg-0lb'
     )
     const db = resolveStepRefs(stepOf(plan, 'database')!.ops, values)

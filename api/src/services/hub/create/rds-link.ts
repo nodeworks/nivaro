@@ -291,8 +291,8 @@ export async function linkRdsAsDbServer(
     port: Number.isInteger(port) && port > 0 ? port : POSTGRES_PORT,
     provision_mode: 'automatic',
     // The master login crosses the internet to a public endpoint: the Hub checks the endpoint's
-    // certificate against AWS's RDS bundle (HUB_RDS_CA_FILE, db/rds-ca.ts); the app is told
-    // `require` (db/connection.ts connectionUrl).
+    // certificate against AWS's RDS bundle (HUB_RDS_CA_FILE, db/rds-ca.ts); the app gets
+    // verify-full too, with that bundle as DB_SSL_CA (db/connection.ts connectionUrl, stackCaFor).
     ssl_mode: 'verify-full',
     trust_server_cert: false,
     collation: null,

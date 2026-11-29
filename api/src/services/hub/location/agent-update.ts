@@ -33,7 +33,12 @@ import {
   SELF_UPDATE_TIMEOUT_MS
 } from '../docker/agent-client.js'
 import { type DockerDriverRow, getDriver } from '../drivers.js'
-import { LOCATION_AGENT_IMAGE, LOCATION_AGENT_VERSION, LOCATION_TRAEFIK_IMAGE } from './images.js'
+import {
+  LOCATION_AGENT_IMAGE,
+  LOCATION_AGENT_VERSION,
+  LOCATION_TRAEFIK_IMAGE,
+  unreleasedLocationImages
+} from './images.js'
 import {
   insertLocationBuild,
   LOCATION_BUILDS,
@@ -64,6 +69,7 @@ export type AgentUpdateCode =
   | 'AGENT_TOO_OLD'
   | 'AGENT_FINGERPRINT_CHANGED'
   | 'AGENT_UPDATE_TIMEOUT'
+  | 'IMAGES_NOT_RELEASED'
 
 export class AgentUpdateError extends Error {
   code: AgentUpdateCode
@@ -141,6 +147,13 @@ export function agentUpdateBody(from: { agent: string; traefik: string | null })
 }
 
 export async function planAgentUpdate(driverId: number): Promise<AgentUpdatePlan> {
+  // A placeholder pin (images.ts) cannot be pulled: the box would be told to move to nothing.
+  const unreleased = unreleasedLocationImages([LOCATION_AGENT_IMAGE, LOCATION_TRAEFIK_IMAGE])
+  if (unreleased.length)
+    throw new AgentUpdateError(
+      'IMAGES_NOT_RELEASED',
+      `This Hub release has no published images to update to yet (${unreleased.map((r) => r.split('@')[0]).join(', ')}).`
+    )
   const { driver } = await locationDriver(driverId)
   const health = await agentHealth(driver)
   // Both sides in the canonical form, so the route's and the page's plain equality ("up to date")
