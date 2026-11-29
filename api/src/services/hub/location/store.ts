@@ -131,5 +131,9 @@ export async function locationBuildSource(
 ): Promise<(LocationBuildRow & { made_resource_ids: number[] }) | null> {
   const row = await readLocationBuild(id, k)
   if (!row) return null
-  return { ...row, made_resource_ids: Object.values(row.made.resources).map(Number) }
+  // Pending rows (a create that did not finish) are the build's own too: its retry re-applies
+  // them as an update, which the origin gate allows only for the build's own parts.
+  const pending = isPlainObject(row.made.pending) ? Object.values(row.made.pending) : []
+  const ids = [...Object.values(row.made.resources), ...pending]
+  return { ...row, made_resource_ids: [...new Set(ids.map(Number))] }
 }

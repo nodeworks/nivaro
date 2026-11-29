@@ -782,6 +782,29 @@ export async function orNull<T>(fn: () => Promise<T>): Promise<T | null> {
   }
 }
 
+/**
+ * How long after a create EC2 may still answer "not found" for the new id. EC2 is eventually
+ * consistent: a Describe right after RunInstances / CreateVolume can answer
+ * InvalidInstanceID.NotFound (or InvalidVolume.NotFound) although the resource exists and bills.
+ */
+export const CREATE_VISIBLE_MS = 2 * 60_000
+
+/**
+ * What a create's wait does when the id it was just given is not listed: inside the window it is
+ * "not yet" (null: keep polling); after it, a RETRYABLE failure. Never a plain NOT_FOUND: that
+ * failed the change for good before the engine had recorded the id, and a change planned again
+ * gets a new resource row, so a new tag and a new client token: a second resource while the
+ * first keeps billing. A resume keeps the row, so its token (and its tag lookup) find this one.
+ */
+export function notListedYet(ctx: ProviderContext, madeAt: number, what: string): null {
+  if (ctx.now().getTime() - madeAt < CREATE_VISIBLE_MS) return null
+  throw new ProviderError(
+    'NOT_FOUND',
+    `AWS made ${what} but still does not list it; resume the change to pick it up.`,
+    { retryable: true }
+  )
+}
+
 /** Polls `probe` until it answers a value; null after `tries` (sleeps only when not ready). */
 export async function waitFor<T>(
   ctx: ProviderContext,

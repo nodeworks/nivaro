@@ -689,10 +689,11 @@ describe('location build run through the engine', () => {
       fetch: { fetchImpl: h.fetchImpl as never },
       notify: { notify: vi.fn(async () => null), adminBase: () => '', page: null }
     })
-    // The network step's parts exist already (made by a fake); the machine step is real.
+    // The network step's parts exist already (made by a fake); the machine step is real (on a
+    // retry its instance op may name the earlier row instead of a type: the elastic IP marks it).
     const fake = fakeCarried()
     const carried = vi.fn(async (c: CarriedRun) =>
-      c.req.ops.some((o) => o.type === 'aws.ec2_instance')
+      c.req.ops.some((o) => o.type === 'aws.ec2_instance' || o.type === 'aws.elastic_ip')
         ? runCarriedChange({ ...c, pollMs: 1 })
         : fake.fn(c)
     )
@@ -730,5 +731,139 @@ describe('location build run through the engine', () => {
     expect(byTag.length).toBeGreaterThanOrEqual(2)
     expect(after?.made.change_ids.machine).toBe(changeId)
     expect(after?.made.instance_id).toBe('i-0box0001')
+  })
+
+  it('a machine change that failed for good after RunInstances is retried on the same row (one instance)', async () => {
+    // EC2 with a lag: the tag lookup never finds the new instance, so only the instance's client
+    // token can (EC2 answers the same instance for the same token). The first wait for the
+    // instance fails on something a resume will not retry, so the build plans the step again.
+    const tokens = new Map<string, string>()
+    const rows = new Map<string, string>()
+    let refused = false
+    const instanceXml = (id: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet><item><instancesSet><item><instanceId>${id}</instanceId><imageId>ami-0b2b2b2b</imageId><instanceState><code>16</code><name>running</name></instanceState><ipAddress>${IP}</ipAddress><instanceType>t3.medium</instanceType><subnetId>subnet-0aaa</subnetId><vpcId>vpc-0aaa</vpcId><groupSet/><tagSet><item><key>nivaro-hub:resource</key><value>${rows.get(id) ?? ''}</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`
+    const h = harness({
+      'ec2:RunInstances': (call) => {
+        const token = call.params.ClientToken ?? ''
+        let id = token ? tokens.get(token) : undefined
+        if (!id) {
+          id = `i-0rty${String(tokens.size + 1).padStart(4, '0')}`
+          if (token) tokens.set(token, id)
+          for (let n = 1; call.params[`TagSpecification.1.Tag.${n}.Key`]; n++)
+            if (call.params[`TagSpecification.1.Tag.${n}.Key`] === 'nivaro-hub:resource')
+              rows.set(id, call.params[`TagSpecification.1.Tag.${n}.Value`])
+        }
+        return {
+          body: `<?xml version="1.0" encoding="UTF-8"?><RunInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><instancesSet><item><instanceId>${id}</instanceId></item></instancesSet></RunInstancesResponse>`
+        }
+      },
+      'ec2:DescribeInstances': (call) => {
+        const byId = call.params['InstanceId.1']
+        if (!byId)
+          return {
+            body: '<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet/></DescribeInstancesResponse>'
+          }
+        if (!refused) {
+          refused = true
+          return {
+            status: 400,
+            body: '<Response><Errors><Error><Code>InvalidParameterValue</Code><Message>no</Message></Error></Errors></Response>'
+          }
+        }
+        return { body: instanceXml(byId) }
+      },
+      'ec2:DescribeAddresses': (call) =>
+        call.params['Filter.1.Name']
+          ? {
+              body: '<?xml version="1.0" encoding="UTF-8"?><DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet/></DescribeAddressesResponse>'
+            }
+          : {
+              body: `<?xml version="1.0" encoding="UTF-8"?><DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><publicIp>${IP}</publicIp><allocationId>eipalloc-0ddd3030</allocationId><domain>vpc</domain><instanceId>i-0rty0001</instanceId><associationId>eipassoc-0fake02</associationId><tagSet/></item></addressesSet></DescribeAddressesResponse>`
+            },
+      'ec2:AllocateAddress': {
+        body: `<?xml version="1.0" encoding="UTF-8"?><AllocateAddressResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><publicIp>${IP}</publicIp><allocationId>eipalloc-0ddd3030</allocationId><domain>vpc</domain></AllocateAddressResponse>`
+      },
+      'ec2:AssociateAddress': {
+        body: '<?xml version="1.0" encoding="UTF-8"?><AssociateAddressResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><return>true</return><associationId>eipassoc-0fake02</associationId></AssociateAddressResponse>'
+      },
+      'ec2:CreateTags': 'ec2-ok.xml',
+      'pricing:GetProducts': 'pricing-empty.json'
+    })
+    engineDeps.configureResourceEngine({
+      lock: () => locks.memoryResourceLock(),
+      inline: true,
+      now: () => Date.parse('2026-11-29T12:00:00Z'),
+      fetch: { fetchImpl: h.fetchImpl as never },
+      notify: { notify: vi.fn(async () => null), adminBase: () => '', page: null }
+    })
+    // The machine step (instance + elastic IP; on the retry the instance op names its row, no
+    // type) runs through the real engine; the steps before it are fakes.
+    const fake = fakeCarried()
+    const carried = vi.fn(async (c: CarriedRun) =>
+      c.req.ops.some((o) => o.type === 'aws.ec2_instance' || o.type === 'aws.elastic_ip')
+        ? runCarriedChange({ ...c, pollMs: 1 })
+        : fake.fn(c)
+    )
+    const { deps } = fakes({ carried: carried as never })
+    const plan = await planLocation(input(), deps.plan as LocationPlanDeps)
+    const id = await run.startLocationBuild(plan, plan.plan_hash, ADMIN, deps)
+    await run.awaitLocationBuild(id)
+    const first = await readLocationBuild(id)
+    expect(first?.status).toBe('failed')
+    expect(h.of('RunInstances')).toHaveLength(1)
+    const firstChange = first!.made.change_ids.machine
+    const firstRow = (await store.readChange(firstChange))?.steps.find(
+      (s) => s.status === 'failed'
+    )?.resourceId
+    expect(firstRow).toBeTruthy()
+
+    await run.resumeLocationBuild(id, ADMIN, deps)
+    await run.awaitLocationBuild(id)
+    const after = await readLocationBuild(id)
+    expect([after?.error_code, after?.error_text]).toEqual([null, null])
+    expect(after?.status).toBe('ready')
+    // The step was planned again (its first change ended for good) on the first try's row: the
+    // same tag and the same client token, so EC2 answered the instance it already made.
+    expect(after?.made.change_ids.machine).not.toBe(firstChange)
+    const sent = h.of('RunInstances').map((c) => c.params.ClientToken)
+    expect(new Set(sent).size).toBe(1)
+    expect(tokens.size).toBe(1)
+    expect(after?.made.resources.instance).toBe(firstRow)
+    expect(after?.made.instance_id).toBe('i-0rty0001')
+    expect(after?.made.pending ?? {}).toEqual({})
+  })
+})
+
+describe('withoutMade', () => {
+  it('drops made parts, re-applies a pending row as a bare update, and points refs at it', async () => {
+    const { withoutMade } = await import('../../../services/hub/location/steps.js')
+    const ops = [
+      { action: 'create' as const, type: 'aws.security_group', fields: { name: 'sg' } },
+      {
+        action: 'create' as const,
+        type: 'aws.ec2_instance',
+        fields: { name: 'box', security_groups: [{ resourceId: -1 }] }
+      },
+      {
+        action: 'create' as const,
+        type: 'aws.elastic_ip',
+        fields: { instance: { resourceId: -2 } }
+      }
+    ]
+    const out = withoutMade(ops, ['sg', 'instance', 'elastic_ip'], { sg: 7 }, { instance: 10 })
+    expect(out.roles).toEqual(['instance', 'elastic_ip'])
+    expect(out.ops).toEqual([
+      { action: 'update', resourceId: 10 },
+      { action: 'create', type: 'aws.elastic_ip', fields: { instance: { resourceId: 10 } } }
+    ])
+    // Without a pending row it stays a create, and the in-change ref is renumbered.
+    expect(withoutMade(ops, ['sg', 'instance', 'elastic_ip'], { sg: 7 }).ops).toEqual([
+      {
+        action: 'create',
+        type: 'aws.ec2_instance',
+        fields: { name: 'box', security_groups: [{ resourceId: 7 }] }
+      },
+      { action: 'create', type: 'aws.elastic_ip', fields: { instance: { resourceId: -1 } } }
+    ])
   })
 })

@@ -49,6 +49,13 @@ export interface LocationMade {
    * plans only what is missing, so a later change's ops are not the plan step's own list.
    */
   change_roles?: Record<string, Array<string | null>>
+  /**
+   * By role: the resource row a create inserted whose change ended before the part was made. The
+   * provider may have made it anyway (EC2 answered RunInstances, then the wait failed), tagged
+   * with that row and created with that row's client token: a re-planned step re-applies THIS
+   * row instead of inserting a new one, so the tag lookup and the token find what was made.
+   */
+  pending?: Record<string, number>
   enrol_code_sealed?: string
   /** The shared database's master password the run made (sealed; never planned or hashed). */
   db_password_sealed?: string

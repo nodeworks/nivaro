@@ -9,7 +9,10 @@
 //            or retryably failed one — the engine's create then finds a half-made part by its Hub
 //            resource tag instead of making it twice). A change that ended for good is planned
 //            again with only the parts still missing: the parts its earlier try made are taken
-//            from that change's done steps and handed to the new ops as their resource ids.
+//            from that change's done steps and handed to the new ops as their resource ids. A
+//            create that inserted its row but did not finish (EC2 made the instance, then the
+//            wait failed) is re-applied on THAT row (`made.pending`), never planned as a new
+//            create: a new row means a new tag and a new client token, so a second instance.
 //   wait     reads the agent's certificate fingerprint from the instance console, then asks the
 //            agent's health, pinned to it, every 10 s, up to 15 minutes (AGENT_NEVER_ANSWERED,
 //            with the console's last lines and the parts made so far).
@@ -138,7 +141,10 @@ async function stepValues(ctx: LocationStepContext, key: LocationStepKey) {
   }
 }
 
-/** Records the parts change `changeId` made (its done creates) under their roles. */
+/**
+ * Records the parts change `changeId` made (its done creates) under their roles, and the rows of
+ * the creates that did not finish under `made.pending` (the step re-applies those rows).
+ */
 async function harvest(ctx: LocationStepContext, changeId: number, fallback: Array<string | null>) {
   const row = await readChange(changeId)
   const plan = row?.plan
@@ -149,11 +155,31 @@ async function harvest(ctx: LocationStepContext, changeId: number, fallback: Arr
     const src = plan.sources?.[i] ?? i
     const role = roles[src]
     const rid = st?.resourceId ?? plan.resourceIds?.[i] ?? null
-    if (!role || st?.status !== 'done' || !rid || ctx.made.resources[role]) return
-    ctx.made.resources[role] = Number(rid)
+    if (!role || !rid || ctx.made.resources[role]) return
+    if (st?.status === 'done') {
+      ctx.made.resources[role] = Number(rid)
+      if (ctx.made.pending?.[role] != null) delete ctx.made.pending[role]
+    } else if (ctx.made.pending?.[role] !== Number(rid)) {
+      ctx.made.pending = { ...(ctx.made.pending ?? {}), [role]: Number(rid) }
+    } else return
     changed = true
   })
   if (changed) await ctx.saveMade()
+}
+
+/**
+ * The pending rows (made.pending) a re-planned step may re-apply, by role: still there, not
+ * discarded, of the type the step's op makes. A row a person discarded is planned anew.
+ */
+async function retryRows(ctx: LocationStepContext, step: LocationPlanStep) {
+  const out: Record<string, number> = {}
+  for (const [j, role] of step.roles.entries()) {
+    const rid = role ? ctx.made.pending?.[role] : undefined
+    if (!role || rid == null || ctx.made.resources[role]) continue
+    const row = await readResource(Number(rid))
+    if (row && !row.deleted_at && row.type === step.ops[j]?.type) out[role] = Number(rid)
+  }
+  return out
 }
 
 const isNegRef = (v: unknown): v is { resourceId: number } =>
@@ -167,18 +193,28 @@ const isNegRef = (v: unknown): v is { resourceId: number } =>
 /**
  * The step's ops without the creates whose role is already made: a ref to a dropped create
  * becomes the made resource id; the other in-change refs are renumbered.
+ *
+ * A create whose role has a `retry` row (an earlier try's create that did not finish) becomes a
+ * bare update of that row: the engine plans it as a create from the row's own stored fields, on
+ * the same row, so the provider call carries the same Hub resource tag and the same client token
+ * as the first try (a create here would insert a new row: a second instance while the first one
+ * bills). Refs to it become that row's id.
  */
 export function withoutMade(
   ops: PlanRequestOp[],
   roles: Array<string | null>,
-  made: Record<string, number>
+  made: Record<string, number>,
+  retry: Record<string, number> = {}
 ): { ops: PlanRequestOp[]; roles: Array<string | null> } {
   const map = new Map<number, number>()
   const keep: number[] = []
   ops.forEach((_, j) => {
     const role = roles[j]
     if (role && made[role]) map.set(-(j + 1), made[role])
-    else {
+    else if (role && retry[role] && ops[j].action === 'create') {
+      keep.push(j)
+      map.set(-(j + 1), retry[role])
+    } else {
       keep.push(j)
       map.set(-(j + 1), -keep.length)
     }
@@ -193,6 +229,8 @@ export function withoutMade(
   return {
     ops: keep.map((j) => {
       const op = ops[j]
+      const again = roles[j] ? retry[roles[j] as string] : undefined
+      if (again && op.action === 'create') return { action: 'update' as const, resourceId: again }
       return op.fields ? { ...op, fields: swap(op.fields) as Record<string, unknown> } : op
     }),
     roles: keep.map((j) => roles[j])
@@ -207,7 +245,7 @@ async function awsStep(ctx: LocationStepContext, key: LocationStepKey): Promise<
   // Parts an earlier try made stay; a re-planned change makes only the rest.
   if (prior) await harvest(ctx, prior, step.roles)
   const resolved = resolveStepRefs(step.ops, await stepValues(ctx, key))
-  const left = withoutMade(resolved, step.roles, ctx.made.resources)
+  const left = withoutMade(resolved, step.roles, ctx.made.resources, await retryRows(ctx, step))
   if (!left.ops.length) {
     // An earlier try made every part but stopped before it noted the box (its address was not
     // read yet, or the Hub died): note it now, or the later steps would have no machine.

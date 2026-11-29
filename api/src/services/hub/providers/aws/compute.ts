@@ -5,7 +5,7 @@ import {
   type ProviderContext,
   ProviderError
 } from '../types.js'
-import { awsQuery, ec2TagSpec, hubTags, waitFor } from './client.js'
+import { awsQuery, ec2TagSpec, hubTags, notListedYet, waitFor } from './client.js'
 import {
   child,
   ec2Probe,
@@ -96,10 +96,24 @@ async function describeInstance(ctx: ProviderContext, id: string, region: string
   return i ? instanceMap(i, region) : null
 }
 
-async function instanceState(ctx: ProviderContext, id: string, region: string, want: string) {
+/**
+ * Waits for the instance to reach `want`. `madeAt` (the clock when RunInstances answered) marks
+ * the wait right after a create: there "not found" is EC2 not listing the new id yet
+ * (notListedYet); anywhere else the instance is gone.
+ */
+async function instanceState(
+  ctx: ProviderContext,
+  id: string,
+  region: string,
+  want: string,
+  madeAt?: number
+) {
   return waitFor(ctx, async () => {
     const o = await describeInstance(ctx, id, region)
-    if (!o) throw new ProviderError('NOT_FOUND', `Instance ${id} is gone.`)
+    if (!o) {
+      if (madeAt !== undefined) return notListedYet(ctx, madeAt, `instance ${id}`)
+      throw new ProviderError('NOT_FOUND', `Instance ${id} is gone.`)
+    }
     return o.status === want ? o : null
   })
 }
@@ -266,10 +280,13 @@ export const ec2InstanceDef: AwsTypeDef = {
       },
       { region }
     )
+    const madeAt = ctx.now().getTime()
     const id = text(child(items(r.instancesSet)[0], 'instanceId'))
     if (!id)
       throw new ProviderError('AWS_BAD_ANSWER', 'RunInstances answered no id.', { retryable: true })
-    await instanceState(ctx, id, region, 'running')
+    // A wait that ends with the instance still not running (or not listed yet) returns the id
+    // anyway: once the engine has recorded it, nothing launches a second one.
+    await instanceState(ctx, id, region, 'running', madeAt)
     return id
   },
   async update(ctx, id, region, desired, obs, changed) {
@@ -355,10 +372,14 @@ async function describeVolume(ctx: ProviderContext, id: string, region: string) 
   return v ? volumeMap(v, region) : null
 }
 
-const volumeAvailable = (ctx: ProviderContext, id: string, region: string) =>
+/** Waits for the volume to be available; `madeAt` as in instanceState (right after CreateVolume). */
+const volumeAvailable = (ctx: ProviderContext, id: string, region: string, madeAt?: number) =>
   waitFor(ctx, async () => {
     const o = await describeVolume(ctx, id, region)
-    if (!o) throw new ProviderError('NOT_FOUND', `Volume ${id} is gone.`)
+    if (!o) {
+      if (madeAt !== undefined) return notListedYet(ctx, madeAt, `volume ${id}`)
+      throw new ProviderError('NOT_FOUND', `Volume ${id} is gone.`)
+    }
     return o.status === 'available' ? o : null
   })
 
@@ -483,12 +504,13 @@ export const ebsVolumeDef: AwsTypeDef = {
       },
       { region }
     )
+    const madeAt = ctx.now().getTime()
     const id = text(child(r, 'volumeId'))
     if (!id)
       throw new ProviderError('AWS_BAD_ANSWER', 'CreateVolume answered no id.', { retryable: true })
     const inst = desired.refs.instance
     if (typeof inst === 'string' && inst) {
-      await volumeAvailable(ctx, id, region)
+      await volumeAvailable(ctx, id, region, madeAt)
       await awsQuery(
         ctx,
         'ec2',
