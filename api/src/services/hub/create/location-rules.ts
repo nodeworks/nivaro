@@ -48,9 +48,12 @@ async function zoneDomain(resourceId: unknown): Promise<string> {
 }
 
 export async function locationRulesFor(driver: DockerDriverRow): Promise<LocationRules | null> {
-  const row = (await db('nivaro_hub_drivers')
-    .where({ id: driver.id })
-    .first('location_build_id')) as { location_build_id?: unknown } | undefined
+  // Every column, not `location_build_id` by name: a database behind the migration that adds it
+  // (and the Create app tests, which build the Hub tables without it) must plan exactly as before,
+  // and a missing column simply means "not an AWS location".
+  const row = (await db('nivaro_hub_drivers').where({ id: driver.id }).first()) as
+    | { location_build_id?: unknown }
+    | undefined
   const buildId = Number(row?.location_build_id)
   if (!Number.isInteger(buildId) || buildId < 1) return null
   const build = await readLocationBuild(buildId)

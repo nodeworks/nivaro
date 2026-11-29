@@ -50,6 +50,22 @@ const FORBIDDEN: Array<[string, RegExp]> = [
   ['/secrets/create', /\/secrets\/create\b/]
 ]
 
+/**
+ * Files that may carry a FORBIDDEN text for a reviewed reason, by label. Each entry is text the API
+ * renders for something else to run, never a connection the API opens: the file must still import
+ * no network or socket module (checked below), so it cannot reach an engine itself.
+ */
+const TEXT_ONLY: Record<string, { labels: string[]; reason: string }> = {
+  // AWS deploy location: the EC2 boot script mounts the host's socket into Traefik and the Hub
+  // agent on that machine (the agent is the Engine writer there). The API only renders the text.
+  [join('services', 'hub', 'location', 'user-data.ts')]: {
+    labels: ['docker.sock'],
+    reason: 'EC2 boot script text: socket mounts for Traefik and the Hub agent on the new host'
+  }
+}
+const NETWORK_IMPORT =
+  /from\s+['"](?:node:)?(?:http|https|http2|net|tls|undici)['"]|require\(['"](?:node:)?(?:http|https|http2|net|tls)['"]\)/
+
 const WRITE_METHOD = /\bmethod\s*:\s*['"`](POST|PUT|PATCH|DELETE)['"`]/i
 /** A Docker Engine path literal (optionally versioned), or the read-only client itself. */
 const ENGINE_NEAR =
@@ -69,8 +85,9 @@ describe('hub: no Docker engine writes in the API', () => {
     const hits: string[] = []
     for (const f of files) {
       const text = readFileSync(f, 'utf8')
+      const allowed = TEXT_ONLY[relative(SRC, f)]?.labels ?? []
       for (const [label, re] of FORBIDDEN)
-        if (re.test(text)) hits.push(`${relative(SRC, f)}: ${label}`)
+        if (re.test(text) && !allowed.includes(label)) hits.push(`${relative(SRC, f)}: ${label}`)
     }
     expect(hits).toEqual([])
   })
@@ -86,6 +103,17 @@ describe('hub: no Docker engine writes in the API', () => {
       })
     }
     expect(hits).toEqual([])
+  })
+
+  it('a text-only exemption names a file that opens no connection of its own', () => {
+    for (const [rel, entry] of Object.entries(TEXT_ONLY)) {
+      const text = readFileSync(join(SRC, rel), 'utf8')
+      expect(entry.reason.length).toBeGreaterThan(0)
+      expect(NETWORK_IMPORT.test(text), rel).toBe(false)
+      // Still needed: a stale entry would hide a later, real hit in that file.
+      for (const l of entry.labels)
+        expect(FORBIDDEN.find(([label]) => label === l)?.[1].test(text), `${rel}: ${l}`).toBe(true)
+    }
   })
 
   it('services/docker-source.ts is byte-identical to main', () => {
