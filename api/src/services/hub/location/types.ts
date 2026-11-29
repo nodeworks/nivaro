@@ -1,0 +1,65 @@
+// Deploy-location build types (Add an AWS deploy location). Shared by the store, the runner and
+// the routes. Nothing secret lives in these shapes in the clear: the enrol code and the agent
+// token sit sealed inside `made`.
+
+export type LocationKind = 'build' | 'removal' | 'agent_update' | 'address_update'
+
+export type LocationStatus =
+  | 'planned'
+  | 'running'
+  | 'ready'
+  | 'failed'
+  | 'removing'
+  | 'removed'
+  | 'interrupted'
+
+export type LocationStepKey =
+  | 'network'
+  | 'edge'
+  | 'database'
+  | 'machine'
+  | 'wait'
+  | 'pin'
+  | 'enrol'
+  | 'register'
+
+export interface LocationStepState {
+  key: LocationStepKey
+  status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'
+  at: string | null
+  note: string | null
+}
+
+/** What a build made, so a resume or a removal knows what is its own. */
+export interface LocationMade {
+  /** Managed resource ids by role (nivaro_hub_resources.id). */
+  resources: Record<string, number>
+  /** Resource ids the build adopted rather than made (a removal leaves these alone). */
+  adopted: number[]
+  /** Carried change ids by step (the change engine's rows). */
+  change_ids: Record<string, number>
+  enrol_code_sealed?: string
+  token_sealed?: string
+  instance_id?: string
+  elastic_ip?: string
+  fingerprint?: string
+}
+
+export interface LocationBuildRow {
+  id: number
+  key: string
+  connection_id: number
+  kind: LocationKind
+  driver_id: number | null
+  status: LocationStatus
+  plan: unknown
+  plan_hash: string
+  made: LocationMade
+  steps: LocationStepState[]
+  error_code: string | null
+  error_text: string | null
+  heartbeat_at: Date | null
+  created_by: string | null
+  created_at: Date
+  updated_at: Date
+}

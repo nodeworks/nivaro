@@ -29,6 +29,10 @@ export interface DockerDriverConfig {
   edge_scheme?: 'https' | 'http' | null
   /** The edge's public port when it is not the scheme's default (an edge on :3280); null = 443 / 80. */
   edge_port?: number | null
+  /** Location builds: the agent's TLS certificate fingerprint (`sha256:<64 hex>`) the Hub pins. */
+  agent_fingerprint?: string | null
+  /** Location builds: IPv4 CIDRs the agent port is open to (the Hub's own addresses); max 10. */
+  hub_cidrs?: string[] | null
 }
 
 export type DockerConfigCheck =
@@ -42,8 +46,21 @@ const CONFIG_KEYS = [
   'edge_target',
   'edge_scheme',
   'edge_port',
-  'dns_zone_resource_id'
+  'dns_zone_resource_id',
+  'agent_fingerprint',
+  'hub_cidrs'
 ] as const
+
+const FINGERPRINT = /^sha256:[0-9a-f]{64}$/
+const MAX_HUB_CIDRS = 10
+
+/** `a.b.c.d/n` with every octet 0-255 and n 0-32. */
+function isIpv4Cidr(v: unknown): v is string {
+  if (typeof v !== 'string') return false
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(v)
+  if (!m) return false
+  return m.slice(1, 5).every((o) => Number(o) <= 255) && Number(m[5]) <= 32
+}
 
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
@@ -141,6 +158,24 @@ export function checkDockerConfig(
     edgePort = portRaw
   }
 
+  const fpRaw = pick('agent_fingerprint')
+  let fingerprint: string | null = null
+  if (fpRaw !== undefined && fpRaw !== null && fpRaw !== '') {
+    if (typeof fpRaw !== 'string' || !FINGERPRINT.test(fpRaw.trim().toLowerCase()))
+      return bad('Config agent_fingerprint must be sha256: followed by 64 hex characters.')
+    fingerprint = fpRaw.trim().toLowerCase()
+  }
+
+  const cidrRaw = pick('hub_cidrs')
+  let hubCidrs: string[] | null = null
+  if (cidrRaw !== undefined && cidrRaw !== null) {
+    if (!Array.isArray(cidrRaw) || cidrRaw.length > MAX_HUB_CIDRS)
+      return bad(`Config hub_cidrs must be a list of at most ${MAX_HUB_CIDRS} IPv4 CIDRs.`)
+    if (!cidrRaw.every(isIpv4Cidr))
+      return bad('Config hub_cidrs must be IPv4 CIDRs (like 203.0.113.7/32).')
+    hubCidrs = cidrRaw.length ? (cidrRaw as string[]) : null
+  }
+
   if (mode === 'automatic' && !wildcard) {
     return bad('Automatic DNS needs wildcard_domain (the domain every stack name ends with).')
   }
@@ -166,6 +201,8 @@ export function checkDockerConfig(
       edge_target: edge,
       edge_scheme: edgeScheme,
       edge_port: edgePort,
+      ...(fingerprint ? { agent_fingerprint: fingerprint } : {}),
+      ...(hubCidrs ? { hub_cidrs: hubCidrs } : {}),
       ...(mode === 'route53' || mode === 'cloudflare' ? { dns_zone_resource_id: zoneId } : {})
     }
   }
