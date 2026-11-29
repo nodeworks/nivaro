@@ -311,6 +311,24 @@ describe('POST /v1/self/update', () => {
     expect(r?.after).toBeUndefined()
   })
 
+  it('the same digest in its tagged spelling is not updated again', async () => {
+    // The boot script names `traefik:<tag>@sha256:…`; the Hub sends the canonical form.
+    const s = setup()
+    s.traefik.Spec.TaskTemplate.ContainerSpec.Image = `traefik:v3.5@sha256:${'3'.repeat(64)}`
+    const r = await s.handlers.selfUpdate?.({ traefik_image: NEW_TRAEFIK })
+    expect(r?.body).toEqual({ updating: [] })
+    expect(updates(s.fake)).toEqual([])
+  })
+
+  it('a live tagged image accepts the canonical form of a new digest in its repo', async () => {
+    const s = setup()
+    s.traefik.Spec.TaskTemplate.ContainerSpec.Image = `traefik:v3.4@sha256:${'2'.repeat(64)}`
+    const r = await s.handlers.selfUpdate?.({ traefik_image: NEW_TRAEFIK })
+    expect(r?.body).toEqual({ updating: ['traefik'] })
+    await until(() => updates(s.fake).length === 1)
+    expect(updates(s.fake)[0].body.TaskTemplate.ContainerSpec.Image).toBe(NEW_TRAEFIK)
+  })
+
   it('health answers the image Traefik runs (null when not configured)', async () => {
     const s = setup()
     const h = await s.handlers.health()

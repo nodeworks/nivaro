@@ -477,6 +477,9 @@ async function stepEnrol(ctx: LocationStepContext): Promise<string> {
   if (!code || !token)
     throw new LocationStepError('ENROL_CODE_MISSING', 'The build lost its enrol code or token.')
   try {
+    // No `files`: the Hub keeps no registry auth or company CA for agents today (only its own RDS
+    // CA), so there is nothing to hand over. When it does, send it here; the agent stores it in
+    // its state folder and reads it from there after the restart.
     await ctx.deps.agent.enrol(origin, fp, { code, token })
   } catch (e) {
     // A crash after a taken enrol: the agent now refuses a second one; the token check below

@@ -172,7 +172,9 @@ export async function planSelfUpdate(
     const image = req[target]
     if (image === undefined) continue
     const svc = await found(engine, cfg, target, image)
-    if (imageOf(svc) !== image) out.push(target)
+    // Compared by repo and digest: the boot script names `<repo>:<tag>@sha256:…` and the Hub sends
+    // the canonical `<repo>@sha256:…` of the same image, which must not restart the service.
+    if (parsePinned(imageOf(svc))?.canonical !== image) out.push(target)
   }
   return out
 }

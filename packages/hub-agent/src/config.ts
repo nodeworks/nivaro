@@ -131,6 +131,9 @@ export const MIN_TOKEN_LENGTH = 32
 export const MIN_TOKEN_DISTINCT_CHARS = 8
 export const DEFAULT_LISTEN = '127.0.0.1:7480'
 export const DEFAULT_STATE_DIR = '/var/lib/nivaro-hub-agent/state'
+/** The state-folder files enrolment writes when their own variables name no file. */
+export const ENROL_REGISTRY_AUTH = 'registry_auth.json'
+export const ENROL_CA_BUNDLE = 'ca_bundle.pem'
 export const DEFAULT_SOCKET = '/var/run/docker.sock'
 export const DEFAULT_EXTENSIONS_ROOT = '/var/lib/nivaro-hub-agent/extensions'
 /** HUB_AGENT_CA_BUNDLE_FILE size cap (a few hundred certificates). */
@@ -506,10 +509,31 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     throw new ConfigError('EXTENSIONS_ROOT_BAD')
   const extensionsShared = env.HUB_AGENT_EXTENSIONS_SHARED?.trim() === 'on'
 
+  // A machine that enrols (HUB_AGENT_ENROL_HASH set) gets its registry auth and CA bundle from
+  // the Hub at enrolment, written to the state folder unless their variables name a file. The
+  // normal start after enrolment reads them from there; a file the Hub did not send (ENOENT) is
+  // "none", while one that is there but unreadable or bad still refuses to start. A path named in
+  // the environment stays required: a missing file there is refused as before.
+  const enrolled = (name: string, set: string | undefined): string | undefined => {
+    if (set?.trim()) return set
+    if (enrolHash === undefined) return undefined
+    const file = `${stateDir}/${name}`
+    try {
+      readFile(file)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
+    }
+    return file
+  }
+
   let registryAuth: AgentConfig['registryAuth'] = null
   const docker = enrolMode
     ? undefined
-    : readJson(readFile, env.HUB_AGENT_REGISTRY_AUTH_FILE, 'REGISTRY_AUTH_BAD')
+    : readJson(
+        readFile,
+        enrolled(ENROL_REGISTRY_AUTH, env.HUB_AGENT_REGISTRY_AUTH_FILE),
+        'REGISTRY_AUTH_BAD'
+      )
   if (docker !== undefined) {
     registryAuth = parseRegistryAuth(docker)
   }
@@ -519,7 +543,9 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
   // A prefix that overlaps a deny key or deny prefix (GTK_ vs GTK_PATH) is refused outright.
   if (envPrefixes.some(operatorPrefixConflict)) throw new ConfigError('ENV_PREFIX_DENIED')
 
-  const caBundle = enrolMode ? null : readCaBundle(readFile, env.HUB_AGENT_CA_BUNDLE_FILE)
+  const caBundle = enrolMode
+    ? null
+    : readCaBundle(readFile, enrolled(ENROL_CA_BUNDLE, env.HUB_AGENT_CA_BUNDLE_FILE))
 
   // 0.2.5: where Traefik's file provider reads stack certificates. Absolute, no `.`/`..`, at
   // least two segments (never `/` or `/etc`), traefik edge only.
@@ -555,8 +581,8 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
             stateDir,
             // Where the Hub-sent files land: the settings the normal start reads, else the state folder.
             registryAuthFile:
-              env.HUB_AGENT_REGISTRY_AUTH_FILE?.trim() || `${stateDir}/registry_auth.json`,
-            caBundleFile: env.HUB_AGENT_CA_BUNDLE_FILE?.trim() || `${stateDir}/ca_bundle.pem`
+              env.HUB_AGENT_REGISTRY_AUTH_FILE?.trim() || `${stateDir}/${ENROL_REGISTRY_AUTH}`,
+            caBundleFile: env.HUB_AGENT_CA_BUNDLE_FILE?.trim() || `${stateDir}/${ENROL_CA_BUNDLE}`
           }
         }
       : {}),

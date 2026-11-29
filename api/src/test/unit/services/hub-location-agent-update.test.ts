@@ -44,9 +44,16 @@ const { AgentError, describeAgentError } = await import(
 const { defaultKeyedLock } = await import('../../../services/hub/create/store.js')
 const { checkDockerConfig } = await import('../../../services/hub/docker/driver-config.js')
 const { sealSecret } = await import('../../../services/hub/secrets.js')
-const { clearSuspension, planAgentUpdate, runAgentUpdate } = await import(
-  '../../../services/hub/location/agent-update.js'
-)
+const {
+  agentUpdateBody,
+  canonicalImage,
+  clearSuspension,
+  planAgentUpdate,
+  runAgentUpdate,
+  sameImage,
+  TARGET_AGENT_IMAGE,
+  TARGET_TRAEFIK_IMAGE
+} = await import('../../../services/hub/location/agent-update.js')
 const { LOCATION_AGENT_IMAGE, LOCATION_AGENT_VERSION, LOCATION_TRAEFIK_IMAGE } = await import(
   '../../../services/hub/location/images.js'
 )
@@ -147,10 +154,51 @@ describe('planAgentUpdate', () => {
   it('plan shows before -> after', async () => {
     h.health.mockResolvedValue(health())
     const p = await planAgentUpdate(driverId)
-    expect(p.from).toEqual({ agent: '0.2.5', traefik: OLD_TRAEFIK })
-    expect(p.to).toEqual({ agent: LOCATION_AGENT_VERSION, traefik: LOCATION_TRAEFIK_IMAGE })
+    // Both sides canonical (`<repo>@sha256:<hex>`): the tag is dropped.
+    expect(p.from).toEqual({ agent: '0.2.5', traefik: `traefik@sha256:${'1'.repeat(64)}` })
+    expect(p.to).toEqual({ agent: LOCATION_AGENT_VERSION, traefik: TARGET_TRAEFIK_IMAGE })
     expect(p.plan_hash).toMatch(/^[0-9a-f]{64}$/)
     expect((await planAgentUpdate(driverId)).plan_hash).toBe(p.plan_hash)
+  })
+
+  it('a box naming the tagged spelling of the target is up to date (plain equality holds)', async () => {
+    h.health.mockResolvedValue(current())
+    const p = await planAgentUpdate(driverId)
+    expect(p.from).toEqual(p.to)
+    const canonical = health({
+      agent_version: LOCATION_AGENT_VERSION,
+      traefik_image: TARGET_TRAEFIK_IMAGE
+    })
+    h.health.mockResolvedValue(canonical)
+    expect((await planAgentUpdate(driverId)).from).toEqual(p.to)
+  })
+})
+
+describe('image comparison', () => {
+  it('sends the canonical form of this release pins', () => {
+    expect(TARGET_AGENT_IMAGE).toBe(canonicalImage(LOCATION_AGENT_IMAGE))
+    expect(TARGET_TRAEFIK_IMAGE).toBe(canonicalImage(LOCATION_TRAEFIK_IMAGE))
+    expect(TARGET_AGENT_IMAGE).toMatch(/^nodeworks\/nivaro-hub-agent@sha256:[0-9a-f]{64}$/)
+    expect(TARGET_TRAEFIK_IMAGE).toMatch(/^traefik@sha256:[0-9a-f]{64}$/)
+    expect(agentUpdateBody({ agent: '0.0.1', traefik: null })).toEqual({
+      agent_image: TARGET_AGENT_IMAGE,
+      traefik_image: TARGET_TRAEFIK_IMAGE
+    })
+  })
+
+  it('compares by repo and digest, never by text', () => {
+    const hex = 'c'.repeat(64)
+    expect(canonicalImage(`registry.corp:5000/team/app:1.2@sha256:${hex}`)).toBe(
+      `registry.corp:5000/team/app@sha256:${hex}`
+    )
+    expect(sameImage(`traefik:v3.5@sha256:${hex}`, `traefik@sha256:${hex}`)).toBe(true)
+    expect(sameImage(`traefik@sha256:${hex}`, `traefik@sha256:${'d'.repeat(64)}`)).toBe(false)
+    expect(sameImage(`traefik@sha256:${hex}`, `other/traefik@sha256:${hex}`)).toBe(false)
+    expect(sameImage('traefik:v3.5', 'traefik:v3.5')).toBe(false)
+    expect(sameImage(null, null)).toBe(false)
+    expect(
+      agentUpdateBody({ agent: LOCATION_AGENT_VERSION, traefik: LOCATION_TRAEFIK_IMAGE })
+    ).toEqual({})
   })
 })
 
@@ -171,8 +219,8 @@ describe('runAgentUpdate', () => {
     expect(row?.status).toBe('ready')
     expect(row?.driver_id).toBe(driverId)
     expect(h.update).toHaveBeenCalledWith({
-      agent_image: LOCATION_AGENT_IMAGE,
-      traefik_image: LOCATION_TRAEFIK_IMAGE
+      agent_image: TARGET_AGENT_IMAGE,
+      traefik_image: TARGET_TRAEFIK_IMAGE
     })
     // the plan's read, the run's re-plan, then the three polls and the confirm
     expect(h.health).toHaveBeenCalledTimes(6)
@@ -267,7 +315,19 @@ describe('hardening', () => {
       .mockResolvedValueOnce(health({ agent_version: LOCATION_AGENT_VERSION }))
       .mockResolvedValue(current())
     await runAgentUpdate(driverId, hash, ACTOR, fast)
-    expect(h.update).toHaveBeenCalledWith({ traefik_image: LOCATION_TRAEFIK_IMAGE })
+    expect(h.update).toHaveBeenCalledWith({ traefik_image: TARGET_TRAEFIK_IMAGE })
+  })
+
+  it('finishes when the box reports the canonical form it was moved to', async () => {
+    const hash = await planHash()
+    h.update.mockResolvedValue({ updating: ['agent', 'traefik'] })
+    h.health
+      .mockResolvedValueOnce(health())
+      .mockResolvedValue(
+        health({ agent_version: LOCATION_AGENT_VERSION, traefik_image: TARGET_TRAEFIK_IMAGE })
+      )
+    const id = await runAgentUpdate(driverId, hash, ACTOR, fast)
+    expect((await readLocationBuild(id))?.status).toBe('ready')
   })
 
   it('refuses with NOTHING_TO_DO, and writes no row, when already current', async () => {

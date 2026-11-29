@@ -12,6 +12,11 @@
 // rolled back or took the agent down shows up in that second read. When the agent gains an
 // UpdateStatus read, the confirm step should check it instead.
 //
+// Images are sent and compared in their canonical form `<repo>@sha256:<hex>`. This release's pins
+// carry an informational tag (`traefik:v3.5@sha256:…`), which the agent's self update refuses, and
+// a box names Traefik by the tagged form it booted with until its first update moves it to the
+// canonical one. So two references are the same image when repo and digest match, never by text.
+//
 // The pin is checked on every call (agent-pinned.ts): a certificate that no longer matches fails
 // PIN_MISMATCH, which here means the box was replaced or something stands in front of it. The
 // build row fails with AGENT_FINGERPRINT_CHANGED and the driver is marked `suspended` so nothing
@@ -41,8 +46,9 @@ import {
 /**
  * What the plan shows, each side in the form the agent can actually be compared in: the agent as a
  * VERSION (health's `agent_version` against this release's LOCATION_AGENT_VERSION) and Traefik as
- * an IMAGE REF (health's `traefik_image` against LOCATION_TRAEFIK_IMAGE), because health reports
- * no Traefik version. `from.traefik` is null when the agent does not say.
+ * an IMAGE REF (health's `traefik_image` against LOCATION_TRAEFIK_IMAGE, both in the canonical
+ * `<repo>@sha256:<hex>` form), because health reports no Traefik version. `from.traefik` is null
+ * when the agent does not say, and as reported when it is not digest-pinned.
  */
 export type AgentUpdatePlan = {
   from: { agent: string; traefik: string | null }
@@ -96,19 +102,52 @@ async function locationDriver(driverId: number): Promise<LocationDriver> {
   return { driver, buildId }
 }
 
+// The agent's pinned-reference rule (packages/hub-agent/src/image-ref.ts parsePinned): a digest is
+// required; a tag is the part after the last ':' that follows the last '/' (a registry port sits
+// before it) and never decides anything.
+const PINNED_RE = /^([^@\s]+)@sha256:([a-f0-9]{64})$/
+const TAG_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
+
+/** `<repo>@sha256:<hex>` for a digest-pinned reference (tag dropped), else null. */
+export function canonicalImage(ref: string | null | undefined): string | null {
+  if (typeof ref !== 'string') return null
+  const m = PINNED_RE.exec(ref)
+  if (!m) return null
+  let repo = m[1]
+  const colon = repo.lastIndexOf(':')
+  if (colon > repo.lastIndexOf('/')) {
+    if (!TAG_RE.test(repo.slice(colon + 1))) return null
+    repo = repo.slice(0, colon)
+  }
+  return repo ? `${repo}@sha256:${m[2]}` : null
+}
+
+/** Same repo and digest. A reference that is not digest-pinned is never the same as anything. */
+export function sameImage(a: string | null | undefined, b: string | null | undefined): boolean {
+  const ca = canonicalImage(a)
+  return ca !== null && ca === canonicalImage(b)
+}
+
+/** What the agent is sent: this release's pins in the canonical form its self update takes. */
+export const TARGET_AGENT_IMAGE = canonicalImage(LOCATION_AGENT_IMAGE) ?? LOCATION_AGENT_IMAGE
+export const TARGET_TRAEFIK_IMAGE = canonicalImage(LOCATION_TRAEFIK_IMAGE) ?? LOCATION_TRAEFIK_IMAGE
+
 /** The bodies the agent needs: only the parts that are not already at the target. */
-function updateBody(from: { agent: string; traefik: string | null }) {
+export function agentUpdateBody(from: { agent: string; traefik: string | null }) {
   const body: { agent_image?: string; traefik_image?: string } = {}
-  if (from.agent !== LOCATION_AGENT_VERSION) body.agent_image = LOCATION_AGENT_IMAGE
-  if (from.traefik !== LOCATION_TRAEFIK_IMAGE) body.traefik_image = LOCATION_TRAEFIK_IMAGE
+  if (from.agent !== LOCATION_AGENT_VERSION) body.agent_image = TARGET_AGENT_IMAGE
+  if (!sameImage(from.traefik, TARGET_TRAEFIK_IMAGE)) body.traefik_image = TARGET_TRAEFIK_IMAGE
   return body
 }
 
 export async function planAgentUpdate(driverId: number): Promise<AgentUpdatePlan> {
   const { driver } = await locationDriver(driverId)
   const health = await agentHealth(driver)
-  const from = { agent: health.agent_version, traefik: health.traefik_image ?? null }
-  const to = { agent: LOCATION_AGENT_VERSION, traefik: LOCATION_TRAEFIK_IMAGE }
+  // Both sides in the canonical form, so the route's and the page's plain equality ("up to date")
+  // holds for a box still naming the tagged spelling of the same image.
+  const running = health.traefik_image ?? null
+  const from = { agent: health.agent_version, traefik: canonicalImage(running) ?? running }
+  const to = { agent: LOCATION_AGENT_VERSION, traefik: TARGET_TRAEFIK_IMAGE }
   const plan_hash = createHash('sha256')
     .update(JSON.stringify({ driver: driverId, from, to }))
     .digest('hex')
@@ -263,7 +302,7 @@ export async function runAgentUpdate(
         'STALE_PLAN',
         'The agent changed since this plan was made; plan again'
       )
-    const body = updateBody(plan.from)
+    const body = agentUpdateBody(plan.from)
     if (!Object.keys(body).length)
       throw new AgentUpdateError('NOTHING_TO_DO', 'The agent and Traefik are already up to date')
 
@@ -288,7 +327,7 @@ export async function runAgentUpdate(
     }
 
     const atTarget = (h: { agent_version: string; traefik_image?: string | null }) =>
-      h.agent_version === LOCATION_AGENT_VERSION && h.traefik_image === LOCATION_TRAEFIK_IMAGE
+      h.agent_version === LOCATION_AGENT_VERSION && sameImage(h.traefik_image, TARGET_TRAEFIK_IMAGE)
     const deadline = Date.now() + timeoutMs
     for (;;) {
       try {

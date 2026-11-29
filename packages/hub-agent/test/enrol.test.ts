@@ -130,6 +130,75 @@ describe('enrol mode config', () => {
   })
 })
 
+describe('enrol, then the restart into normal mode', () => {
+  // The user data sets only the hash, the state folder and the token file. What enrolment writes
+  // to the state folder must be what the normal start reads, and a file the Hub did not send
+  // must not keep the agent from starting (swarm would restart-loop it).
+  async function enrolWith(files?: { registry_auth?: string; ca_bundle?: string }) {
+    await start(enrolCfg())
+    const r = await call('POST', '/v1/enrol', {
+      code: CODE,
+      token: TOKEN,
+      ...(files ? { files } : {})
+    })
+    expect(r.status).toBe(200)
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0))
+  }
+
+  it('reads the registry auth and CA bundle enrolment wrote to the state folder', async () => {
+    await enrolWith({ registry_auth: REG, ca_bundle: CA })
+    const cfg = enrolCfg()
+    expect(cfg.mode).toBe('normal')
+    expect(cfg.token).toBe(TOKEN)
+    expect(cfg.registryAuth).toEqual({ 'registry.corp': 'dTpw' })
+    expect(cfg.caBundle?.pem).toContain('BEGIN CERTIFICATE')
+  })
+
+  it('starts with neither when the Hub sent no files', async () => {
+    await enrolWith()
+    const cfg = enrolCfg()
+    expect(cfg.mode).toBe('normal')
+    expect(cfg.registryAuth).toBeNull()
+    expect(cfg.caBundle).toBeNull()
+  })
+
+  it('a state-folder file that is there but bad still refuses to start', async () => {
+    await enrolWith()
+    fs.writeFileSync(path.join(state, 'registry_auth.json'), 'not json')
+    expect(() => enrolCfg()).toThrow('REGISTRY_AUTH_BAD')
+    fs.rmSync(path.join(state, 'registry_auth.json'))
+    fs.writeFileSync(path.join(state, 'ca_bundle.pem'), 'no certificate here')
+    expect(() => enrolCfg()).toThrow('CA_BUNDLE_BAD')
+  })
+
+  it('a path the environment names stays required', async () => {
+    await enrolWith()
+    expect(() => enrolCfg({ HUB_AGENT_REGISTRY_AUTH_FILE: path.join(state, 'nope.json') })).toThrow(
+      'REGISTRY_AUTH_BAD'
+    )
+    expect(() => enrolCfg({ HUB_AGENT_CA_BUNDLE_FILE: path.join(state, 'nope.pem') })).toThrow(
+      'CA_BUNDLE_BAD'
+    )
+  })
+
+  it('without an enrol hash the state folder is never read for them', () => {
+    fs.writeFileSync(path.join(state, 'token'), TOKEN)
+    fs.writeFileSync(path.join(state, 'registry_auth.json'), REG)
+    fs.writeFileSync(path.join(state, 'ca_bundle.pem'), CA)
+    const cfg = loadAgentConfig(
+      {
+        HUB_AGENT_TOKEN_FILE: path.join(state, 'token'),
+        HUB_AGENT_STATE_DIR: state,
+        HUB_AGENT_EDGE: 'publish',
+        HUB_AGENT_PUBLISH_PORTS: '3110-3119'
+      },
+      (p) => fs.readFileSync(p, 'utf8')
+    )
+    expect(cfg.registryAuth).toBeNull()
+    expect(cfg.caBundle).toBeNull()
+  })
+})
+
 describe('enrol mode server', () => {
   it('health answers mode enrol without a bearer; stack routes are 503 ENROL_PENDING', async () => {
     await start(enrolCfg())

@@ -77,7 +77,7 @@ Secrets are read from files only (`*_FILE`). All values are read once at start.
 |---|---|---|
 | `HUB_AGENT_TOKEN_FILE` | required | File with the bearer token (32+ characters, 8+ distinct). Generate it: `openssl rand -hex 32`. In enrol mode it may be missing (see Enrol mode). |
 | `HUB_AGENT_ENROL_HASH` | none | 0.2.6: 64 lower-case hex, the sha256 of a one-time enrolment code. With it and no token yet, the agent starts in enrol mode. Any other form refuses to start (`ENROL_HASH_BAD`). |
-| `HUB_AGENT_STATE_DIR` | `/var/lib/nivaro-hub-agent/state` | 0.2.6: where enrolment writes the token, the `enrolled` marker and (unless their own variables name a file) the registry auth and CA bundle. Put it on a volume so it survives restarts and self-updates. |
+| `HUB_AGENT_STATE_DIR` | `/var/lib/nivaro-hub-agent/state` | 0.2.6: where enrolment writes the token, the `enrolled` marker and (unless their own variables name a file) the registry auth (`registry_auth.json`) and CA bundle (`ca_bundle.pem`). With `HUB_AGENT_ENROL_HASH` set and those variables unset, the normal start after enrolment reads both from here; a file the Hub did not send is taken as none. Put it on a volume so it survives restarts and self-updates. |
 | `HUB_AGENT_HMAC_KEY_FILE` | the token | File with a separate key for signed values (same strength; `openssl rand -hex 32`). |
 | `HUB_AGENT_LISTEN` | `127.0.0.1:7480` | `host:port` or `[ipv6]:port`. |
 | `HUB_AGENT_TLS_CERT_FILE` / `HUB_AGENT_TLS_KEY_FILE` | none | Serve HTTPS. Both or neither. |
@@ -103,9 +103,9 @@ Secrets are read from files only (`*_FILE`). All values are read once at start.
 | `HUB_AGENT_EXTENSIONS_ROOT` | `/var/lib/nivaro-hub-agent/extensions` | Where the agent unpacks extensions (path inside the container). |
 | `HUB_AGENT_EXTENSIONS_HOST_ROOT` | the root | The same folder as the host sees it; app services bind this path. |
 | `HUB_AGENT_EXTENSIONS_SHARED` | off | `on` when the folder is shared storage every node mounts. |
-| `HUB_AGENT_REGISTRY_AUTH_FILE` | none | A docker `config.json` with `auths`, for private registries. |
+| `HUB_AGENT_REGISTRY_AUTH_FILE` | none (enrolled: `<state dir>/registry_auth.json` if there) | A docker `config.json` with `auths`, for private registries. |
 | `HUB_AGENT_ENV_PREFIXES` | none | Comma list of env key prefixes a stack may set on top of the keys Nivaro reads, such as `EFP_` or `EFP_OPS_` for the EFP extension. Each entry is upper-case segments ending with `_` (`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_$`). |
-| `HUB_AGENT_CA_BUNDLE_FILE` | none | PEM file of extra CA certificates every app service trusts (see Company CA below). Read once at start; at most 256 KB, at least one `CERTIFICATE` block and no private key, else the agent refuses to start (`CA_BUNDLE_BAD`, never printing the file). |
+| `HUB_AGENT_CA_BUNDLE_FILE` | none (enrolled: `<state dir>/ca_bundle.pem` if there) | PEM file of extra CA certificates every app service trusts (see Company CA below). Read once at start; at most 256 KB, at least one `CERTIFICATE` block and no private key, else the agent refuses to start (`CA_BUNDLE_BAD`, never printing the file). |
 | `HUB_AGENT_TRAEFIK_DYNAMIC_DIR` | none | 0.2.5, traefik edge only: the folder, as the agent's container sees it, that Traefik's file provider watches. The agent writes one `nvh-<stack>.yml` there for each stack that has its own certificate (see Stack certificates below). Absolute, at least two segments, no `.` / `..`; on the publish edge, or malformed, the agent refuses to start (`TRAEFIK_DYNAMIC_DIR_BAD`). Unset: a stack with a certificate is refused (`TLS_NOT_CONFIGURED`). |
 | `HUB_AGENT_STORAGE_PATH` | none | LOCAL volumes only: absolute path where the agent sees the node's `/var/lib/docker/volumes`, mounted READ-ONLY, for storage health (see Storage health below). Refused with NFS volume options (`STORAGE_PATH_BAD`): storage health reads `HUB_AGENT_VOLUME_EXPORT_MOUNT` there. A relative path or a `..` segment stops the agent (`STORAGE_PATH_BAD`). |
 | `HUB_AGENT_SELF_UPDATE` | off | 0.2.6: `1` mounts `POST /v1/self/update` (see Self-update); unset or `0` = the route is 404. Anything else refuses to start (`SELF_UPDATE_BAD`). |
@@ -368,6 +368,12 @@ file and no `<state dir>/enrolled` marker, the agent is in enrol mode:
 - It answers `200 {enrolled: true}` and then exits; swarm restarts it and it
   starts in normal mode with the token. A second enrolment is `409
   ALREADY_ENROLLED`.
+- In normal mode with `HUB_AGENT_ENROL_HASH` still set, an unset
+  `HUB_AGENT_REGISTRY_AUTH_FILE` / `HUB_AGENT_CA_BUNDLE_FILE` defaults to the
+  state-folder file enrolment wrote. A file that is not there (the Hub sent
+  none) means none; one that is there but bad still refuses to start
+  (`REGISTRY_AUTH_BAD`, `CA_BUNDLE_BAD`). A path the variable names stays
+  required, as without enrolment.
 - Every other route answers `503 ENROL_PENDING`.
 
 Because the token and the marker live in the state folder on a volume, a
@@ -435,7 +441,8 @@ hand-run agent keeps it off, and the route is then `404 NOT_FOUND`.
 - Traefik first: it is updated before the answer (an Engine failure answers
   `502 ENGINE_ERROR`). The agent last: the answer `202 {updating: [...]}` goes
   out first, then its own update is posted, which restarts it. An image that
-  is already running is left alone and not listed.
+  is already running (same repo and digest, also when the service names it
+  with a tag, `repo:tag@sha256:…`) is left alone and not listed.
 
 The Hub then waits for `GET /v1/health` to report the new `agent_version` with
 the same TLS fingerprint. `traefik_image` is the image Traefik's service SPEC
