@@ -33,7 +33,8 @@ import {
   ProviderError,
   type ResourceTypeSpec,
   type RiskFlag,
-  type SecretValue
+  type SecretValue,
+  typeAllowsScope
 } from '../types.js'
 import {
   type ChangeBlocker,
@@ -977,11 +978,24 @@ export async function computePlan(
           field: `${i + 1}.${r.field}`,
           message: "must point at this environment's resources, an app-level one, or a shared one"
         })
-      else if (deletedRows.has(target.id))
-        problems.push({
-          field: `${i + 1}.${r.field}`,
-          message: 'points at a resource this change deletes'
-        })
+      else {
+        // A dual-scope type's shared rows are Hub-owned (a deploy location's instances, security
+        // groups, load balancers): an owner's app plan may not attach to them. Shared-only
+        // infrastructure (networks, zones) stays referable by everyone.
+        if (scope === 'app' && target.scope === 'shared' && !actor.isAdmin) {
+          const tt = findType(target.type)?.type
+          if (tt && typeAllowsScope(tt, 'app'))
+            throw refuse(
+              'SHARED_ADMIN_ONLY',
+              'Hub-owned resources can be referenced by Hub administrators only.'
+            )
+        }
+        if (deletedRows.has(target.id))
+          problems.push({
+            field: `${i + 1}.${r.field}`,
+            message: 'points at a resource this change deletes'
+          })
+      }
     }
     storedOps.push(stored)
     work.push({

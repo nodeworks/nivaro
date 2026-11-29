@@ -91,7 +91,9 @@ function spec(
     ...(scopes ? { scopes } : {}),
     fields: [
       field('name', { required: true }),
-      field('app_ref', { kind: 'ref', refType: 'fake.solo' })
+      field('app_ref', { kind: 'ref', refType: 'fake.solo' }),
+      field('dual_ref', { kind: 'ref', refType: 'fake.dual' }),
+      field('net_ref', { kind: 'ref', refType: 'fake.net' })
     ],
     capabilities: {
       create: true,
@@ -102,7 +104,11 @@ function spec(
       tag: true
     },
     reversible: true,
-    refs: [{ field: 'app_ref', type: 'fake.solo' }],
+    refs: [
+      { field: 'app_ref', type: 'fake.solo' },
+      { field: 'dual_ref', type: 'fake.dual', required: false },
+      { field: 'net_ref', type: 'fake.net', required: false }
+    ],
     risk: () => []
   }
 }
@@ -277,6 +283,44 @@ describe('types that allow both scopes', () => {
     await expect(engine.planResourceChange(req, ADMIN)).rejects.toMatchObject({
       code: 'INVALID_FIELDS',
       message: expect.stringContaining('must point at')
+    })
+  })
+
+  describe('app plans pointing at shared rows', () => {
+    async function sharedRow(type: string, name: string) {
+      const p = await engine.planResourceChange(shared(type, name), ADMIN)
+      await engine.startResourceChange(p.changeId, { planHash: p.planHash }, ADMIN)
+      return (await db('nivaro_hub_resources').where({ type, scope: 'shared' }).first())
+        .id as number
+    }
+    const appWithRef = (field: string, resourceId: number) => ({
+      ...app('fake.dual', 'mine'),
+      ops: [
+        {
+          action: 'create' as const,
+          type: 'fake.dual',
+          fields: { name: 'mine', [field]: { resourceId } }
+        }
+      ]
+    })
+
+    it('an owner may not ref a Hub-owned (dual-scope) shared row', async () => {
+      const id = await sharedRow('fake.dual', 'hub-box')
+      await expect(
+        engine.planResourceChange(appWithRef('dual_ref', id), OWNER)
+      ).rejects.toMatchObject({ code: 'SHARED_ADMIN_ONLY' })
+    })
+
+    it('an admin may ref a Hub-owned shared row from an app plan', async () => {
+      const id = await sharedRow('fake.dual', 'hub-box')
+      const p = await engine.planResourceChange(appWithRef('dual_ref', id), ADMIN)
+      expect(p.changeId).toBeGreaterThan(0)
+    })
+
+    it('an owner may still ref shared-only infrastructure', async () => {
+      const id = await sharedRow('fake.net', 'vpc')
+      const p = await engine.planResourceChange(appWithRef('net_ref', id), OWNER)
+      expect(p.changeId).toBeGreaterThan(0)
     })
   })
 })
