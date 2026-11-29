@@ -375,6 +375,7 @@ describe('location build run', () => {
     const rds = dbStep.req.ops.find((o) => o.type === 'aws.rds_instance')!
     expect(rds.fields?.master_password).toBe(pw)
     const srv = await db('nivaro_hub_db_servers').where({ location_build_id: id }).first()
+    expect(srv.name).toContain(row!.key)
     expect(srv).toMatchObject({
       engine: 'pg',
       host: 'nvr-east-db.abc.rds.amazonaws.com',
@@ -385,6 +386,54 @@ describe('location build run', () => {
       user: 'nivaro',
       password: pw
     })
+  })
+
+  it('a machine step that applied before its address was read is noted on the retry', async () => {
+    // The elastic IP's address is not read back on the first try (AWS answered it late).
+    OBSERVED['aws.elastic_ip'] = {}
+    const { deps, carried } = fakes()
+    let first: Awaited<ReturnType<typeof started>>
+    try {
+      first = await started(input(), deps)
+    } finally {
+      OBSERVED['aws.elastic_ip'] = { public_ip: IP }
+    }
+    expect(first.row?.status).toBe('failed')
+    expect(first.row?.error_code).toBe('MACHINE_INCOMPLETE')
+    // The observer reads the address meanwhile.
+    const eip = first.row!.made.resources.elastic_ip
+    const r = await store.readResource(eip)
+    await store.updateResource(eip, {
+      observed: { ...(r?.observed as object), fields: { public_ip: IP } } as never
+    })
+    carried.calls.length = 0
+    await run.resumeLocationBuild(first.id, ADMIN, deps)
+    await run.awaitLocationBuild(first.id)
+    const after = await readLocationBuild(first.id)
+    expect(after?.status).toBe('ready')
+    expect(after?.made.elastic_ip).toBe(IP)
+    expect(after?.made.instance_id).toBeTruthy()
+    // Every part was there: nothing planned again.
+    expect(carried.calls).toHaveLength(0)
+  })
+
+  it('a refused console read fails the wait at once with its code', async () => {
+    const { deps } = fakes({
+      reads: {
+        fingerprint: vi.fn(async () => {
+          throw Object.assign(new Error('not authorized to GetConsoleOutput'), {
+            code: 'AUTH_FAILED',
+            retryable: false
+          })
+        }),
+        consoleTail: vi.fn(async () => TAIL)
+      }
+    })
+    const { row } = await started(input(), deps)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('AUTH_FAILED')
+    expect(clock).toBe(Date.parse('2026-11-29T12:00:00Z'))
+    expect(deps.agent?.enrolHealth).not.toHaveBeenCalled()
   })
 
   it('agent never answers → failed AGENT_NEVER_ANSWERED with console tail and made parts listed', async () => {

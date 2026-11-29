@@ -26,15 +26,16 @@
 import { createHash } from 'node:crypto'
 import { insertReturningId } from '../../../db/dialect/ef.js'
 import { db } from '../../../db/index.js'
-import { createServer, HubDbError } from '../db/servers.js'
+import { createServer, HubDbError, validateServerInput } from '../db/servers.js'
 import { type AgentDriver, AgentError } from '../docker/agent-client.js'
 import { checkDockerConfig, type DockerDriverConfig } from '../docker/driver-config.js'
 import type { ChangeOrigin, HubActor, PlanRequestOp } from '../providers/engine/contract.js'
 import type { CarriedRun } from '../providers/hooks/carried.js'
 import { readChange, readResource } from '../providers/store.js'
-import { openSecret, sealSecret } from '../secrets.js'
+import { openSecret } from '../secrets.js'
 import { AGENT_PORT, type LocationPlan, type LocationPlanStep, resolveStepRefs } from './plan.js'
 import type { LocationDeps } from './run.js'
+import { patchLocationBuild } from './store.js'
 import type { LocationMade, LocationStepKey } from './types.js'
 
 /** A step's refusal: a stable code, a plain message, and an optional longer note for the step. */
@@ -114,21 +115,26 @@ function enrolHashOf(made: LocationMade): string {
   return createHash('sha256').update(code, 'utf8').digest('hex')
 }
 
-/** The values the plan's cross-step placeholders take: made parts, their provider ids, secrets. */
-async function stepValues(ctx: LocationStepContext, needsHash: boolean) {
+/**
+ * The values the plan's cross-step placeholders take: made parts, their provider ids, and the
+ * secrets only the step that sends them opens (the database password, the enrol hash).
+ */
+async function stepValues(ctx: LocationStepContext, key: LocationStepKey) {
   const externalIds: Record<string, string> = {}
   for (const [role, id] of Object.entries(ctx.made.resources)) {
     const row = await readResource(Number(id))
     if (row?.external_id && !row.deleted_at) externalIds[role] = row.external_id
   }
   const secrets: Record<string, string> = {}
-  const pw = openSecret(ctx.made.db_password_sealed ?? null)
-  if (pw) secrets.db_master_password = pw
+  if (key === 'database') {
+    const pw = openSecret(ctx.made.db_password_sealed ?? null)
+    if (pw) secrets.db_master_password = pw
+  }
   return {
     resources: ctx.made.resources,
     externalIds,
     secrets,
-    ...(needsHash ? { enrolHash: enrolHashOf(ctx.made) } : {})
+    ...(key === 'machine' ? { enrolHash: enrolHashOf(ctx.made) } : {})
   }
 }
 
@@ -200,9 +206,14 @@ async function awsStep(ctx: LocationStepContext, key: LocationStepKey): Promise<
   const prior = ctx.made.change_ids[key] ?? null
   // Parts an earlier try made stay; a re-planned change makes only the rest.
   if (prior) await harvest(ctx, prior, step.roles)
-  const resolved = resolveStepRefs(step.ops, await stepValues(ctx, key === 'machine'))
+  const resolved = resolveStepRefs(step.ops, await stepValues(ctx, key))
   const left = withoutMade(resolved, step.roles, ctx.made.resources)
-  if (!left.ops.length) return 'Every part of this step is already made.'
+  if (!left.ops.length) {
+    // An earlier try made every part but stopped before it noted the box (its address was not
+    // read yet, or the Hub died): note it now, or the later steps would have no machine.
+    if (key === 'machine') await noteMachine(ctx)
+    return 'Every part of this step is already made.'
+  }
   const origin: ChangeOrigin = { kind: 'location', buildId: ctx.buildId }
   const run: CarriedRun = {
     req: { connectionId: ctx.plan.input.connection_id, scope: 'shared', ops: left.ops },
@@ -261,19 +272,27 @@ async function noteMachine(ctx: LocationStepContext): Promise<void> {
 
 const agentOriginOf = (made: LocationMade) => `https://${made.elastic_ip}:${AGENT_PORT}`
 
-function machineOf(ctx: LocationStepContext): { instanceId: string; ip: string } {
-  if (!ctx.made.instance_id || !ctx.made.elastic_ip)
-    throw new LocationStepError(
-      'MACHINE_INCOMPLETE',
-      'The machine step has not recorded the instance and its address; retry the build.'
-    )
-  return { instanceId: ctx.made.instance_id, ip: ctx.made.elastic_ip }
+/**
+ * The box: as the machine step noted it, else read again from the parts it made (a step that
+ * finished before the box was noted must never leave the build stuck).
+ */
+async function machineOf(ctx: LocationStepContext): Promise<{ instanceId: string; ip: string }> {
+  if (!ctx.made.instance_id || !ctx.made.elastic_ip) await noteMachine(ctx)
+  return { instanceId: ctx.made.instance_id as string, ip: ctx.made.elastic_ip as string }
 }
 
 const codeOf = (e: unknown) => (e as { code?: unknown } | null)?.code
 
+/** A step's sleep: stops at once when the build's lock is lost (the leg's signal). */
+async function pause(ctx: LocationStepContext, ms: number): Promise<void> {
+  const stop = () => new LocationStepError('INTERRUPTED', 'The build lock was lost.')
+  if (ctx.signal.aborted) throw stop()
+  await ctx.deps.sleep(ms)
+  if (ctx.signal.aborted) throw stop()
+}
+
 async function stepWait(ctx: LocationStepContext): Promise<string> {
-  const { instanceId } = machineOf(ctx)
+  const { instanceId } = await machineOf(ctx)
   const { region, connection_id: conn } = ctx.plan.input
   const origin = agentOriginOf(ctx.made)
   const deadline = ctx.deps.now() + ctx.deps.waitDeadlineMs
@@ -293,8 +312,15 @@ async function stepWait(ctx: LocationStepContext): Promise<string> {
     try {
       fp = await ctx.deps.reads.fingerprint(conn, region, instanceId)
     } catch (e) {
-      if (codeOf(e) === 'PIN_AMBIGUOUS')
-        throw new LocationStepError('PIN_AMBIGUOUS', (e as Error).message)
+      // Only "nothing printed yet" (and a passing hiccup AWS marks retryable) waits on; a refusal
+      // (keys, permissions, two fingerprints) fails at once with its code. run.ts scrubs the text.
+      if ((e as { retryable?: unknown } | null)?.retryable !== true) {
+        const c = codeOf(e)
+        throw new LocationStepError(
+          typeof c === 'string' ? c : 'CONSOLE_READ_FAILED',
+          `The instance console could not be read: ${e instanceof Error ? e.message : String(e)}`
+        )
+      }
     }
     if (fp) {
       ctx.made.fingerprint = fp
@@ -302,7 +328,7 @@ async function stepWait(ctx: LocationStepContext): Promise<string> {
       break
     }
     if (ctx.deps.now() >= deadline) await never()
-    await ctx.deps.sleep(POLL_MS)
+    await pause(ctx, POLL_MS)
   }
   const fp = ctx.made.fingerprint as string
   for (;;) {
@@ -314,12 +340,12 @@ async function stepWait(ctx: LocationStepContext): Promise<string> {
       if (codeOf(e) === 'PIN_MISMATCH') return 'The agent answers; its certificate is checked next.'
     }
     if (ctx.deps.now() >= deadline) await never()
-    await ctx.deps.sleep(POLL_MS)
+    await pause(ctx, POLL_MS)
   }
 }
 
 async function stepPin(ctx: LocationStepContext): Promise<string> {
-  machineOf(ctx)
+  await machineOf(ctx)
   const fp = ctx.made.fingerprint
   if (!fp) throw new LocationStepError('PIN_MISSING', 'No agent fingerprint was read; retry.')
   const origin = agentOriginOf(ctx.made)
@@ -376,7 +402,7 @@ async function driverConfig(ctx: LocationStepContext): Promise<DockerDriverConfi
 }
 
 async function stepEnrol(ctx: LocationStepContext): Promise<string> {
-  machineOf(ctx)
+  await machineOf(ctx)
   const fp = ctx.made.fingerprint as string
   const origin = agentOriginOf(ctx.made)
   const code = openSecret(ctx.made.enrol_code_sealed ?? null)
@@ -419,12 +445,12 @@ async function stepEnrol(ctx: LocationStepContext): Promise<string> {
         'ENROL_NOT_TAKEN',
         `The agent at ${origin} did not take the Hub's token within 3 minutes.`
       )
-    await ctx.deps.sleep(ENROL_POLL_MS)
+    await pause(ctx, ENROL_POLL_MS)
   }
 }
 
 async function stepRegister(ctx: LocationStepContext): Promise<string> {
-  machineOf(ctx)
+  await machineOf(ctx)
   const input = ctx.plan.input
   const config = await driverConfig(ctx)
   const notes: string[] = []
@@ -448,9 +474,7 @@ async function stepRegister(ctx: LocationStepContext): Promise<string> {
     driver = { id }
     notes.push(`Docker driver #${id} "${input.name}"`)
   }
-  await db('nivaro_hub_location_builds')
-    .where({ id: ctx.buildId })
-    .update({ driver_id: Number(driver.id), updated_at: new Date() })
+  await patchLocationBuild(ctx.buildId, { driver_id: Number(driver.id) })
 
   if (input.shared_database) {
     const rdsId = ctx.made.resources.rds_instance ?? null
@@ -477,8 +501,10 @@ async function stepRegister(ctx: LocationStepContext): Promise<string> {
       if (!password)
         throw new LocationStepError('DB_PASSWORD_MISSING', 'The build lost its database password.')
       try {
-        const srv = await createServer({
-          name: `${input.name} shared database`,
+        // Through the Databases page's own checks: the login is sealed there, and the name
+        // carries the build key, so a rebuilt location of the same display name never collides.
+        const checked = validateServerInput({
+          name: `${input.name} shared database (${input.key})`,
           engine: 'pg',
           host: '',
           port: null,
@@ -486,12 +512,12 @@ async function stepRegister(ctx: LocationStepContext): Promise<string> {
           provision_mode: 'automatic',
           ssl_mode: 'require',
           trust_server_cert: false,
-          collation: null,
-          user_host: null,
           notes: `Shared database of the AWS deploy location ${input.key}.`,
-          admin_secret: sealSecret(JSON.stringify({ user, password })) as never,
+          admin_secret: { user, password },
           resource_id: rdsId
         })
+        if (!checked.ok) throw new LocationStepError(checked.code, checked.message)
+        const srv = await createServer(checked.row)
         await db('nivaro_hub_db_servers')
           .where({ id: srv.id })
           .update({ location_build_id: ctx.buildId })

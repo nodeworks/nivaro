@@ -402,12 +402,12 @@ async function walk(
       if (state.status === 'done' || state.status === 'skipped') continue
       if (signal.aborted) throw new LocationStepError('INTERRUPTED', 'The build lock was lost.')
       current = state
-      Object.assign(state, { status: 'running', at: new Date().toISOString(), note: null })
+      Object.assign(state, { status: 'running', at: new Date(r.now()).toISOString(), note: null })
       await persist()
       const note = await LOCATION_STEPS[key](ctx)
       Object.assign(state, {
         status: 'done',
-        at: new Date().toISOString(),
+        at: new Date(r.now()).toISOString(),
         note: scrub(note, secrets, NOTE_MAX)
       })
       await persist()
@@ -427,7 +427,7 @@ async function walk(
     if (current)
       Object.assign(current, {
         status: 'failed',
-        at: new Date().toISOString(),
+        at: new Date(r.now()).toISOString(),
         note: scrub(note, secrets, NOTE_MAX)
       })
     const status: LocationStatus = lost || code === 'INTERRUPTED' ? 'interrupted' : 'failed'
