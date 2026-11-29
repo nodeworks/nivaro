@@ -992,6 +992,19 @@ export const CREATE_COPY: Record<string, Copy> = {
     title: 'The agent offers no database on the box',
     hint: 'Update the agent on this AWS location, or pick another database.'
   },
+  RDS_NOT_FOUND: { title: 'The app’s RDS server is not on record', detail: true },
+  RDS_NO_LOGIN: {
+    title: 'The Hub cannot open the planned database password',
+    hint: 'Plan the creation again so a new password is made.'
+  },
+  RDS_CA_MISSING: {
+    title: 'Give the Hub AWS’s RDS certificate bundle before using RDS on an AWS location',
+    hint: 'Set the Hub’s RDS certificate file setting to that bundle.'
+  },
+  DATABASE_RDS_CA_MISSING: { title: 'The Hub has no RDS certificate bundle to give this app' },
+  DATABASE_RDS_CA_TOO_LARGE: {
+    title: 'The RDS certificate bundle is too large to hand to the app; use the region bundle'
+  },
   RDS_NOT_OFFERED: { title: 'Its own RDS server cannot be made here', detail: true },
 
   // Phase 6 (Task 4): creation refuses an environment placed on a shared deployment.

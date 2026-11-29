@@ -1018,6 +1018,10 @@ Object.assign(BLOCKER_COPY, {
   BAD_STACK_NAME: {
     title: 'That is not a valid stack name',
     hint: 'Lower-case letters, digits and dashes.'
+  },
+  LOCATION_SUSPENDED: {
+    title: 'This deploy location is paused',
+    hint: 'Resume it under Deploy locations before placing or changing anything on it.'
   }
 } satisfies Record<string, { title: string; hint?: string }>)
 
