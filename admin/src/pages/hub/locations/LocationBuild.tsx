@@ -57,6 +57,8 @@ import {
   planHubAddressUpdate,
   planRemoval,
   RUN_KIND_WORDS,
+  refusalNames,
+  removalRefusalOf,
   replacedCidrs,
   resumeLocation,
   settleHubAddressUpdate,
@@ -462,6 +464,23 @@ function AddressBanner({ d, current }: { d: LocationDetail; current: string }) {
       )
       setPlan(null)
       void qc.invalidateQueries({ queryKey: locationKeys.all() })
+    },
+    onError: (e) => {
+      // Some changes started before one was refused: this plan is spent. Planning again covers
+      // only the ones still waiting, so the simplest next step is to plan again.
+      const det = (
+        e as { response?: { data?: { details?: { started?: unknown; already?: unknown } } } }
+      )?.response?.data?.details
+      const some =
+        (Array.isArray(det?.started) && det.started.length > 0) ||
+        (Array.isArray(det?.already) && det.already.length > 0)
+      if (!some) return
+      const d0 = locationError(e, 'Not every change started')
+      toast.error('Only some of the changes started', {
+        description: `${d0.title}. Plan the update again: the new plan covers the ones still waiting.`
+      })
+      setPlan(null)
+      void qc.invalidateQueries({ queryKey: locationKeys.all() })
     }
   })
   const blocked = plan?.changes.some((c) => c.blockers.length > 0) ?? false
@@ -568,8 +587,8 @@ function AddressBanner({ d, current }: { d: LocationDetail; current: string }) {
             {plan.skipped.length > 0 && (
               <p className='m-0 text-[12px] text-amber-800 dark:text-amber-300'>
                 {plan.skipped.length === 1
-                  ? 'One app database could not be planned: it may stop letting the Hub in.'
-                  : `${plan.skipped.length} app databases could not be planned: they may stop letting the Hub in.`}
+                  ? '1 database group could not be updated automatically.'
+                  : `${plan.skipped.length} database groups could not be updated automatically.`}
               </p>
             )}
             {start.error != null && (
@@ -753,7 +772,7 @@ function Facts({
     ['Machine', d.instance_id, true],
     ['Certificate fingerprint', d.fingerprint, true],
     ['Hub agent', versions?.agent_version ?? null, true],
-    ['Traefik', versions?.traefik_version ?? null, true],
+    ['Edge proxy', versions?.traefik_version ?? null, true],
     ['Certificates', tls],
     ['Agent port open to', d.hub_cidrs.join(', ') || null, true],
     ['Started', d.created_at ? formatRelative(d.created_at) : null]
@@ -811,8 +830,10 @@ function RemovePanel({ d, onClose }: { d: LocationDetail; onClose: () => void })
     }
   })
   const confirmId = `location-${d.id}-remove-confirm`
-  const refusal = plan.data?.refusal
+  // The plan refuses with a 409 naming what still holds the location (older shape: in its body).
+  const refusal = plan.data?.refusal ?? removalRefusalOf(plan.error)
   const copy = refusal ? LOCATION_CODE_COPY[refusal.code] : undefined
+  const holding = refusal ? refusalNames(refusal) : []
 
   return (
     <SectionCard
@@ -827,11 +848,6 @@ function RemovePanel({ d, onClose }: { d: LocationDetail; onClose: () => void })
       <div className='space-y-3 px-4 py-3'>
         {plan.isPending ? (
           <Skeleton className='h-24 w-full' />
-        ) : plan.isError ? (
-          <ErrorNotice
-            description={locationError(plan.error, 'Could not plan the removal')}
-            onRetry={() => void plan.refetch()}
-          />
         ) : refusal ? (
           <div className='rounded-md border border-red-200 bg-red-50 px-3 py-2.5 dark:border-red-900/60 dark:bg-red-950/30'>
             <p className='m-0 text-[13px] font-semibold text-red-900 dark:text-red-100'>
@@ -842,18 +858,27 @@ function RemovePanel({ d, onClose }: { d: LocationDetail; onClose: () => void })
                 {copy.hint}
               </p>
             )}
-            {refusal.environments.length + refusal.databases.length > 0 && (
-              <ul className='m-0 mt-1.5 list-disc space-y-0.5 pl-5 font-mono text-[12px] text-red-900 dark:text-red-100'>
-                {refusal.environments.map((e) => (
-                  <li key={`${e.app}/${e.env}`}>{`${e.app} / ${e.env}`}</li>
-                ))}
-                {refusal.databases.map((n) => (
+            {holding.length > 0 && (
+              <ul className='m-0 mt-1.5 list-disc space-y-0.5 pl-5 text-[12px] text-red-900 dark:text-red-100'>
+                {holding.map((n) => (
                   <li key={n}>{n}</li>
                 ))}
               </ul>
             )}
+            {refusal.code === 'LOCATION_BUSY' && refusal.changes > 0 && (
+              <p className='m-0 mt-1 text-[12px] text-red-900/90 dark:text-red-100/90'>
+                {refusal.changes === 1
+                  ? 'One of its changes is still running.'
+                  : `${refusal.changes} of its changes are still running.`}
+              </p>
+            )}
           </div>
-        ) : (
+        ) : plan.isError ? (
+          <ErrorNotice
+            description={locationError(plan.error, 'Could not plan the removal')}
+            onRetry={() => void plan.refetch()}
+          />
+        ) : !plan.data ? null : (
           <>
             <div className='overflow-hidden rounded-md border border-slate-200 dark:border-border'>
               <PartsTable parts={plan.data.parts} label='What Remove deletes' />

@@ -185,12 +185,18 @@ export interface AddressPlan {
 
 export interface RemovalPlan {
   parts: LocationPart[]
-  refusal: {
-    code: 'LOCATION_IN_USE' | 'DATABASES_ON_LOCATION' | string
-    environments: Array<{ app: string; env: string }>
-    databases: string[]
-  } | null
+  refusal: RemovalRefusal | null
   plan_hash: string
+}
+
+/** Why a location cannot be removed yet (the remove plan's 409, or a refusal in its body). */
+export interface RemovalRefusal {
+  code: 'LOCATION_IN_USE' | 'DATABASES_ON_LOCATION' | 'LOCATION_BUSY' | string
+  environments: Array<{ app: string; env: string }>
+  shared_deployments: string[]
+  databases: string[]
+  /** LOCATION_BUSY: how many of its changes still run. */
+  changes: number
 }
 
 export interface AgentUpdatePlan {
@@ -341,25 +347,35 @@ function readAddressPlan(v: unknown): AddressPlan {
   }
 }
 
+function readRefusal(code: string, v: unknown): RemovalRefusal {
+  const r = isObj(v) ? v : {}
+  return {
+    code,
+    environments: Array.isArray(r.environments)
+      ? r.environments.filter(isObj).map((e) => ({ app: str(e.app) ?? '', env: str(e.env) ?? '' }))
+      : [],
+    shared_deployments: strings(r.shared_deployments) ?? [],
+    databases: strings(r.databases) ?? [],
+    changes: Array.isArray(r.changes) ? r.changes.length : 0
+  }
+}
+
+const REMOVAL_REFUSALS = new Set(['LOCATION_IN_USE', 'DATABASES_ON_LOCATION', 'LOCATION_BUSY'])
+
+/** The remove plan's refusal: answered as a 409 with the code and its `details`. */
+export function removalRefusalOf(err: unknown): RemovalRefusal | null {
+  const body = (err as { response?: { data?: { code?: unknown; details?: unknown } } })?.response
+    ?.data
+  const code = typeof body?.code === 'string' ? body.code : ''
+  return REMOVAL_REFUSALS.has(code) ? readRefusal(code, body?.details) : null
+}
+
 function readRemovalPlan(v: unknown): RemovalPlan {
   const r = isObj(v) ? v : {}
   const ref = isObj(r.refusal) ? r.refusal : null
   return {
     parts: readParts(r.parts),
-    refusal: ref
-      ? {
-          code: str(ref.code) ?? 'LOCATION_IN_USE',
-          environments: Array.isArray(ref.environments)
-            ? ref.environments.filter(isObj).map((e) => ({
-                app: str(e.app) ?? '',
-                env: str(e.env) ?? ''
-              }))
-            : [],
-          databases: Array.isArray(ref.databases)
-            ? ref.databases.filter((d): d is string => typeof d === 'string')
-            : []
-        }
-      : null,
+    refusal: ref ? readRefusal(str(ref.code) ?? 'LOCATION_IN_USE', ref) : null,
     plan_hash: str(r.plan_hash) ?? ''
   }
 }
@@ -479,7 +495,12 @@ export const fetchLocationAgent = (driverId: number): Promise<LocationAgentCheck
     return {
       state: 'ok',
       agent_version: str(o.agent_version),
-      traefik_version: str(o.traefik_version) ?? str(o.traefik_image)
+      // Agent health says the Traefik major as a number (2 | 3); an image when it pins one.
+      traefik_version:
+        str(o.traefik_image) ??
+        (typeof o.traefik_version === 'number'
+          ? `Traefik v${o.traefik_version}`
+          : str(o.traefik_version))
     }
   })
 
@@ -619,6 +640,15 @@ export const isHalfMade = (d: Pick<LocationDetail, 'status' | 'kind' | 'parts'>)
   (d.status === 'failed' || d.status === 'interrupted') &&
   d.parts.some((p) => !p.removed && !p.adopted)
 
+/** What still holds a location, in words ("orders / prod", "shared deployment acme"). */
+export function refusalNames(r: RemovalRefusal): string[] {
+  return [
+    ...r.environments.map((e) => `${e.app} / ${e.env}`),
+    ...r.shared_deployments.map((k) => `shared deployment ${k}`),
+    ...r.databases.map((n) => `database ${n}`)
+  ]
+}
+
 /** A part's kind, by engine type. */
 export const PART_LABELS: Record<string, string> = {
   'aws.vpc': 'VPC',
@@ -739,6 +769,16 @@ export const LOCATION_CODE_COPY: Record<string, Copy> = {
     title: 'Something else is running on this location',
     hint: 'Wait for it to end, then try again.'
   },
+  DB_NEEDS_HUB_ADDRESS: {
+    title: 'Set the Hub’s address on this location before using a database on AWS'
+  },
+  ADDRESS_CHANGES_INCOMPLETE: {
+    title: 'Not every change of the address update was sent',
+    hint: 'Plan the update again and start all of its changes together.'
+  },
+  ADDRESS_UPDATE_OPEN: {
+    title: 'An address update for this location is already open — finish or wait for it'
+  },
   NOTHING_TO_DO: { title: 'The agent and Traefik are already up to date' },
   DRIVER_IN_USE: {
     title: 'A shared deployment deploys through this location',
@@ -791,16 +831,14 @@ export function locationError(err: unknown, fallback: string): ErrorDescription 
   if (!copy) return hubError(err, fallback)
   const out: ErrorDescription = { ...d, title: copy.title }
   const said = d.title !== fallback && d.title !== copy.title ? d.title : undefined
-  // DRIVER_IN_USE names the shared deployments that still deploy through the location.
-  const shared = (err as { response?: { data?: { details?: { shared?: unknown } } } })?.response
-    ?.data?.details?.shared
-  const names = Array.isArray(shared) ? shared.filter((x) => typeof x === 'string') : []
-  const hint =
-    d.code === 'DRIVER_IN_USE' && names.length
-      ? `${names.join(', ')} deploys through it. ${copy.hint ?? ''}`.trim()
-      : copy.detail
-        ? (said ?? copy.hint)
-        : copy.hint
+  // A removal refusal names what still holds the location (apps, shared deployments, databases).
+  const held = removalRefusalOf(err)
+  const names = held ? refusalNames(held) : []
+  const hint = names.length
+    ? `Still there: ${names.join(', ')}. ${copy.hint ?? ''}`.trim()
+    : copy.detail
+      ? (said ?? copy.hint)
+      : copy.hint
   if (hint) out.hint = hint
   else delete out.hint
   return out

@@ -156,14 +156,19 @@ describe('LocationBuildView', () => {
     )
   })
 
-  it('a refused removal names the apps still placed there', async () => {
+  it('a refused removal names the apps and shared deployments still placed there', async () => {
     serve({ ...FAILED, status: 'ready', driver_id: 5, error_code: null, error_text: null })
-    h.post.mockResolvedValue({
-      data: {
+    h.post.mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 409,
         data: {
-          parts: FAILED.parts,
-          refusal: { code: 'LOCATION_IN_USE', environments: [{ app: 'orders', env: 'prod' }] },
-          plan_hash: 'r'.repeat(64)
+          code: 'LOCATION_IN_USE',
+          error: 'Apps are still placed on this location (orders prod, shared deployment acme)',
+          details: {
+            environments: [{ app: 'orders', env: 'prod' }],
+            shared_deployments: ['acme']
+          }
         }
       }
     })
@@ -171,7 +176,30 @@ describe('LocationBuildView', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Remove/ }))
     expect(await screen.findByText('Apps still run on this location')).toBeTruthy()
     expect(screen.getByText('orders / prod')).toBeTruthy()
+    expect(screen.getByText('shared deployment acme')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Remove everything' })).toBeNull()
+    expect(visibleText()).not.toContain('LOCATION_IN_USE')
+  })
+
+  it('a removal refused for databases lists them', async () => {
+    serve({ ...FAILED, status: 'ready', driver_id: 5, error_code: null, error_text: null })
+    h.post.mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          code: 'DATABASES_ON_LOCATION',
+          error: 'Databases still live',
+          details: { databases: ['orders_prod'] }
+        }
+      }
+    })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: /Remove/ }))
+    expect(
+      await screen.findByText('Databases still live on its shared database server')
+    ).toBeTruthy()
+    expect(screen.getByText('database orders_prod')).toBeTruthy()
   })
 
   it('the Hub address update replaces only the old Hub address and starts every change', async () => {
@@ -242,6 +270,54 @@ describe('LocationBuildView', () => {
     )
   })
 
+  it('a partial address start closes the plan and asks to plan again', async () => {
+    serve(
+      {
+        ...FAILED,
+        status: 'ready',
+        driver_id: 5,
+        error_code: null,
+        error_text: null,
+        driver: { id: 5, name: 'East', suspended: false, hub_cidrs: ['203.0.113.7/32'] }
+      },
+      {
+        '/hub/drivers/5/agent': { agent: 'HUB_ADDRESS_CHANGED', current_address: '198.51.100.4/32' }
+      }
+    )
+    const ch = (id: number, part: string) => ({
+      part,
+      id,
+      environment_id: null,
+      plan_hash: 'd'.repeat(64),
+      plan: { ops: [{}], needsConfirm: null, needsApproval: false, blockers: [] }
+    })
+    h.post.mockImplementation((url: string) =>
+      url.endsWith('/hub-address/plan')
+        ? Promise.resolve({
+            data: { data: { changes: [ch(44, 'address'), ch(45, 'app_3')], skipped: [3] } }
+          })
+        : Promise.reject({
+            isAxiosError: true,
+            response: {
+              status: 409,
+              data: {
+                code: 'STALE_PLAN',
+                error: 'stale',
+                details: { started: [{ id: 44, status: 'applying' }], already: [] }
+              }
+            }
+          })
+    )
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: /Update the Hub address/ }))
+    expect(
+      await screen.findByText('1 database group could not be updated automatically.')
+    ).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Start all 2 changes' }))
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Planned changes' })).toBeNull())
+    expect(screen.getByRole('button', { name: /Update the Hub address/ })).toBeTruthy()
+  })
+
   it('a suspended location says so, hides Update agent and lifts on a second press', async () => {
     serve({
       ...FAILED,
@@ -278,18 +354,30 @@ describe('LocationBuildView', () => {
   })
 
   it('the build lists the runs that acted on it', async () => {
-    serve({
-      ...FAILED,
-      status: 'ready',
-      error_code: null,
-      error_text: null,
-      runs: [
-        { id: 11, kind: 'agent_update', status: 'failed', error_code: 'AGENT_FINGERPRINT_CHANGED' }
-      ]
-    })
+    serve(
+      {
+        ...FAILED,
+        status: 'ready',
+        error_code: null,
+        error_text: null,
+        driver_id: 5,
+        runs: [
+          {
+            id: 11,
+            kind: 'agent_update',
+            status: 'failed',
+            error_code: 'AGENT_FINGERPRINT_CHANGED'
+          }
+        ]
+      },
+      { '/hub/drivers/5/agent': { agent_version: '0.2.6', traefik_version: 3 } }
+    )
     mount()
     expect(await screen.findByText('Runs on this location')).toBeTruthy()
     expect(screen.getByText('Agent update')).toBeTruthy()
     expect(screen.getByText('The agent came back with another certificate')).toBeTruthy()
+    // Agent health gives the Traefik major as a number.
+    expect(await screen.findByText('Traefik v3')).toBeTruthy()
+    expect(screen.getByText('0.2.6')).toBeTruthy()
   })
 })
