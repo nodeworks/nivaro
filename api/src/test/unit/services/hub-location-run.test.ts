@@ -97,7 +97,13 @@ const planDeps = (over: Partial<LocationPlanDeps> = {}): LocationPlanDeps => ({
   readZone: vi.fn(async (id: number) =>
     id === zone ? { connectionId: conn, domain: 'apps.example.com', private: false } : null
   ),
-  readNetwork: vi.fn(async () => ({ zones: ['us-east-1a', 'us-east-1b'], subnets: [] })),
+  readNetwork: vi.fn(async () => ({
+    zones: [
+      { name: 'us-east-1a', type: 'availability-zone' },
+      { name: 'us-east-1b', type: 'availability-zone' }
+    ],
+    subnets: []
+  })),
   estimate: vi.fn(async () => ({ monthly_cents: 4200, lines: [] })),
   keyTaken: vi.fn(
     async (key: string) => !!(await db('nivaro_hub_location_builds').where({ key }).first('id'))
@@ -294,23 +300,26 @@ describe('location build run', () => {
     expect(row?.status).toBe('ready')
     expect(row?.steps.map((s) => [s.key, s.status])).toEqual([
       ['network', 'done'],
+      ['database', 'done'],
       ['machine', 'done'],
       ['wait', 'done'],
       ['pin', 'done'],
       ['enrol', 'done'],
       ['register', 'done']
     ])
-    // Each AWS step is one carried change on shared scope, carried by this build.
-    expect(carried.calls).toHaveLength(2)
+    // Each AWS step is one carried change on shared scope, carried by this build (every location
+    // keeps an RDS subnet group in its database step, shared database or not).
+    expect(carried.calls).toHaveLength(3)
     for (const c of carried.calls) {
       expect(c.origin).toEqual({ kind: 'location', buildId: id })
       expect(c.req.scope).toBe('shared')
       expect(c.confirmed).toBe(true)
     }
     const made = row!.made
-    expect(Object.keys(made.change_ids).sort()).toEqual(['machine', 'network'])
+    expect(Object.keys(made.change_ids).sort()).toEqual(['database', 'machine', 'network'])
     expect(made.resources).toMatchObject({
       vpc: expect.any(Number),
+      rds_subnet_group: expect.any(Number),
       subnet_a: expect.any(Number),
       agent_sg: expect.any(Number),
       edge_sg: expect.any(Number),
@@ -326,7 +335,7 @@ describe('location build run', () => {
     const code = openSecret(made.enrol_code_sealed as string) as string
     const token = openSecret(made.token_sealed as string) as string
     expect(code.length).toBeGreaterThanOrEqual(43)
-    const box = carried.calls[1].req.ops[0]
+    const box = carried.calls[2].req.ops[0]
     expect(String(box.fields?.user_data)).toContain(`HUB_AGENT_ENROL_HASH: "${sha256(code)}"`)
     expect(box.fields?.subnet).toEqual({ resourceId: made.resources.subnet_a })
     expect(deps.agent?.enrol).toHaveBeenCalledWith(`https://${IP}:7480`, FP, { code, token })
@@ -453,7 +462,7 @@ describe('location build run', () => {
     expect(row!.error_text!.length).toBeLessThanOrEqual(500)
     // The newest (and costliest) parts first: the box and its address.
     expect(row?.error_text).toContain(
-      `Made so far: Elastic IP nvr-${i.key}-ip, EC2 instance nvr-${i.key}, Security group`
+      `Made so far: Elastic IP nvr-${i.key}-ip, EC2 instance nvr-${i.key}, RDS subnet group`
     )
     const wait = row!.steps.find((s) => s.key === 'wait')!
     expect(wait.status).toBe('failed')

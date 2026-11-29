@@ -5,6 +5,7 @@
 // the build's start (re-plan under the start lock) and the plan route.
 import { db } from '../../../db/index.js'
 import {
+  type AwsCtx,
   availabilityZones,
   awsCtxForConnection,
   latestAl2023Ami,
@@ -31,11 +32,18 @@ function plainFields(op: LocationPlanOp): Record<string, unknown> {
   return out
 }
 
-export function defaultLocationPlanDeps(actor: HubActor): LocationPlanDeps {
+const connectionCtx = async (connectionId: number): Promise<AwsCtx> =>
+  (await awsCtxForConnection(connectionId)).ctx
+
+/** `ctxFor`: the AWS context of a connection (tests hand in a recorded-answers one). */
+export function defaultLocationPlanDeps(
+  actor: HubActor,
+  o: { ctxFor?: (connectionId: number) => Promise<AwsCtx> } = {}
+): LocationPlanDeps {
+  const ctxFor = o.ctxFor ?? connectionCtx
   return {
     async resolveAmi({ connectionId, region, arch }) {
-      const { ctx } = await awsCtxForConnection(connectionId)
-      return latestAl2023Ami(ctx, region, arch)
+      return latestAl2023Ami(await ctxFor(connectionId), region, arch)
     },
 
     async readZone(resourceId) {
@@ -49,11 +57,16 @@ export function defaultLocationPlanDeps(actor: HubActor): LocationPlanDeps {
     },
 
     async readNetwork({ connectionId, region, vpcId, subnetIds }) {
-      const { ctx } = await awsCtxForConnection(connectionId)
-      if (vpcId == null) return { zones: await availabilityZones(ctx, region), subnets: [] }
+      const ctx = await ctxFor(connectionId)
+      // Every zone with its EC2 ZoneType: the plan keeps the standard ones that are up for a new
+      // network, and judges a picked subnet by its own zone's type.
+      const all = await availabilityZones(ctx, region)
+      const zones = all.filter((z) => z.available).map((z) => ({ name: z.name, type: z.type }))
+      const typeOf = new Map(all.map((z) => [z.name, z.type]))
+      if (vpcId == null) return { zones, subnets: [] }
       const vpc = await readResource(vpcId)
       if (!vpc || vpc.deleted_at || vpc.type !== 'aws.vpc' || vpc.connection_id !== connectionId)
-        return { zones: [], subnets: [] }
+        return { zones, subnets: [] }
       const rows = (await listResources({ ids: subnetIds })).filter(
         (r) =>
           r.type === 'aws.subnet' &&
@@ -65,19 +78,19 @@ export function defaultLocationPlanDeps(actor: HubActor): LocationPlanDeps {
         vpc.external_id && ext.length
           ? await subnetsPublic(ctx, region, vpc.external_id, ext)
           : ({} as Record<string, boolean>)
-      // `public` rides along for the plan's public-subnet check.
-      const subnets: Array<{ resourceId: number; zone: string | null; public: boolean }> = rows.map(
-        (r) => {
-          const zone =
-            fieldsOf(r.observed).availability_zone ?? r.desired?.availability_zone ?? null
-          return {
-            resourceId: r.id,
-            zone: typeof zone === 'string' && zone ? zone : null,
-            public: !!(r.external_id && open[r.external_id])
-          }
+      // Public = its route table (own association, else the VPC's main one) sends 0.0.0.0/0 to an
+      // internet gateway; the zone type is EC2's for the subnet's zone (null when unknown).
+      const subnets = rows.map((r) => {
+        const raw = fieldsOf(r.observed).availability_zone ?? r.desired?.availability_zone ?? null
+        const zone = typeof raw === 'string' && raw ? raw : null
+        return {
+          resourceId: r.id,
+          zone,
+          zoneType: zone ? (typeOf.get(zone) ?? null) : null,
+          public: !!(r.external_id && open[r.external_id])
         }
-      )
-      return { zones: [], subnets }
+      })
+      return { zones, subnets }
     },
 
     async estimate(ops, at) {

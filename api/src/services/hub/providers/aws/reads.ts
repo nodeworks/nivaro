@@ -142,30 +142,38 @@ export async function partGone(
   return (await partState(ctx, region, type, externalId)).gone
 }
 
+/** One zone of a region: its name, EC2's ZoneType and whether it is up. */
+export interface AwsZone {
+  name: string
+  /** availability-zone | local-zone | wavelength-zone (EC2's ZoneType). */
+  type: string
+  available: boolean
+}
+
 /**
- * The region's standard availability zones that are up, sorted (zone type `availability-zone`:
- * never a Local or Wavelength zone, where a load balancer or RDS cannot use the subnet).
+ * Every zone of the region, opted in or not (so a picked subnet's zone type is always known),
+ * sorted by name. The caller decides which kinds it takes: a location uses standard zones only
+ * (a load balancer or RDS cannot use a Local or Wavelength zone).
  */
-export async function availabilityZones(ctx: AwsCtx, region: string): Promise<string[]> {
+export async function availabilityZones(ctx: AwsCtx, region: string): Promise<AwsZone[]> {
   const r = await awsQuery(
     ctx,
     'ec2',
     'DescribeAvailabilityZones',
-    {
-      Filter: [
-        { Name: 'zone-type', Value: ['availability-zone'] },
-        { Name: 'state', Value: ['available'] }
-      ]
-    },
+    { AllAvailabilityZones: true },
     { region }
   )
-  const out = new Set<string>()
+  const out = new Map<string, AwsZone>()
   for (const z of items(r.availabilityZoneInfo)) {
-    const type = text(child(z, 'zoneType'))
     const name = text(child(z, 'zoneName'))
-    if (name && (!type || type === 'availability-zone')) out.add(name)
+    if (!name) continue
+    out.set(name, {
+      name,
+      type: text(child(z, 'zoneType')) || 'availability-zone',
+      available: text(child(z, 'zoneState')) === 'available'
+    })
   }
-  return [...out].sort()
+  return [...out.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
 
 /**

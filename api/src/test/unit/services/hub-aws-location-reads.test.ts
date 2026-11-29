@@ -267,19 +267,18 @@ it('the AMI fixture is real-shaped JSON', () => {
 })
 
 describe('network reads for the plan', () => {
-  it('lists only standard availability zones that are up', async () => {
+  it('lists every zone with its EC2 zone type and whether it is up', async () => {
     const h = H.harness({
-      'ec2:DescribeAvailabilityZones': {
-        body: '<DescribeAvailabilityZonesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><availabilityZoneInfo><item><zoneName>us-east-1b</zoneName><zoneType>availability-zone</zoneType></item><item><zoneName>us-east-1-bos-1a</zoneName><zoneType>local-zone</zoneType></item><item><zoneName>us-east-1a</zoneName><zoneType>availability-zone</zoneType></item></availabilityZoneInfo></DescribeAvailabilityZonesResponse>'
-      }
+      'ec2:DescribeAvailabilityZones': 'ec2-describe-availability-zones.xml'
     })
     await expect(reads.availabilityZones(h.ctx, 'us-east-1')).resolves.toEqual([
-      'us-east-1a',
-      'us-east-1b'
+      { name: 'us-east-1-bos-1a', type: 'local-zone', available: true },
+      { name: 'us-east-1a', type: 'availability-zone', available: true },
+      { name: 'us-east-1b', type: 'availability-zone', available: true },
+      { name: 'us-east-1c', type: 'availability-zone', available: false }
     ])
-    const p = h.of('DescribeAvailabilityZones')[0].params
-    expect(p['Filter.1.Name']).toBe('zone-type')
-    expect(p['Filter.1.Value.1']).toBe('availability-zone')
+    // Opted-in or not, so a picked subnet's zone is always known.
+    expect(h.of('DescribeAvailabilityZones')[0].params.AllAvailabilityZones).toBe('true')
   })
 
   it('a subnet is public when its route table sends 0.0.0.0/0 to an internet gateway', async () => {
