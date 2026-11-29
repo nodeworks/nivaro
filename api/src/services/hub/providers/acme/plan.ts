@@ -228,19 +228,23 @@ function planCertificateOps(
   const notAfter = String(observed.fields.not_after ?? '')
   if (notAfter) {
     const left = daysLeft(notAfter, ctx.now())
-    if (left <= RENEW_BEFORE_DAYS)
+    if (left <= RENEW_BEFORE_DAYS) {
+      // The op is part of plan_hash, so its reason names the expiry DATE, never a count of days
+      // (or an expired / not yet expired split): a count changed at midnight and a renewal
+      // planned before it refused STALE_PLAN at start. The days left are shown by health (not
+      // hashed).
+      const ends = new Date(notAfter)
+      const on = Number.isNaN(ends.getTime()) ? notAfter : ends.toISOString().slice(0, 10)
       return [
         {
           ...base,
-          reason:
-            left < 0
-              ? `Renew ${typedName(LABEL, observed.name)}: it expired ${-left} day(s) ago.`
-              : `Renew ${typedName(LABEL, observed.name)}: it expires in ${left} day(s) (renewal starts ${RENEW_BEFORE_DAYS} days before). Same names, a fresh key.`,
+          reason: `Renew ${typedName(LABEL, observed.name)}: it ends on ${on} UTC (renewal starts ${RENEW_BEFORE_DAYS} days before). Same names, a fresh key.`,
           changes: [],
           action: 'renew',
           data: { wildcard: false, production }
         }
       ]
+    }
   }
   return []
 }
