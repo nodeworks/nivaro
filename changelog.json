@@ -1,10 +1,35 @@
 {
-  "generated_at": "2026-11-29T22:36:34.219Z",
+  "generated_at": "2026-11-29T23:55:11.134Z",
   "releases": [
+    {
+      "version": "0.3.223",
+      "tag": "v0.3.223",
+      "date": "2026-11-29T18:54:50-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "items",
+              "text": "bad conditions shape is a 400; recently edited reads skip the row goal",
+              "hash": "1ac7f0ce9"
+            },
+            {
+              "section": "Fixed",
+              "scope": "api-logger",
+              "text": "shutdown waits for a running flush before its own",
+              "hash": "e6b0224e2"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.222",
       "tag": "v0.3.222",
-      "date": "2026-11-29T17:36:06-05:00",
+      "date": "2026-11-29T17:36:34-05:00",
       "sections": [
         {
           "label": "Added",
