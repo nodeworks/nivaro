@@ -231,6 +231,41 @@ describe('stripe adapter: observe and list', () => {
     expect((await stripeAdapter.observe(ctx, PRODUCT_T, PROD))?.status).toBe('archived')
   })
 
+  it('maps a billing portal configuration, which plans an update and an archive', async () => {
+    const BPC = 'bpc_TESTportal0001'
+    const { ctx } = harness([
+      {
+        method: 'GET',
+        path: /\/billing_portal\/configurations\//,
+        body: {
+          id: BPC,
+          object: 'billing_portal.configuration',
+          livemode: false,
+          is_active: true,
+          business_profile: {
+            headline: 'Demo billing',
+            privacy_policy_url: 'https://example.com/privacy',
+            terms_of_service_url: null
+          },
+          default_return_url: 'https://example.com/account',
+          features: {
+            invoice_history: { enabled: true },
+            payment_method_update: { enabled: true },
+            customer_update: { enabled: false, allowed_updates: [] },
+            subscription_cancel: { enabled: false, mode: 'at_period_end' }
+          },
+          metadata: {}
+        }
+      }
+    ])
+    const seen = await stripeAdapter.observe(ctx, PORTAL_T, BPC)
+    expect(seen?.fields).toMatchObject({ headline: 'Demo billing', active: true })
+    expect(
+      stripeAdapter.plan(ctx, desired(PORTAL_T, { headline: 'Billing' }, BPC), seen)[0].kind
+    ).toBe('update')
+    expect(stripeAdapter.plan(ctx, null, seen)[0].kind).toBe('delete')
+  })
+
   it('list pages by starting_after and skips the other mode', async () => {
     const { ctx, calls } = harness([
       {

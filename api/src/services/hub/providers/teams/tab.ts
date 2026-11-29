@@ -181,7 +181,7 @@ export function planTab(desired: DesiredResource | null, observed: Observed | nu
   return [
     mkOp(TAB, desired, 'update', observed.externalId, `Change ${name}.`, {
       changes,
-      preconditions: preconditionsOf(changes, observed.fields)
+      preconditions: preconditionsOf(changes, observed.fields, observed.tags)
     })
   ]
 }

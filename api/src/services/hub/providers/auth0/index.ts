@@ -448,7 +448,7 @@ function diffCrud(impl: CrudType, desired: DesiredResource, observed: Observed):
 function preconditionsOf(changes: FieldChange[], observed: Observed): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const c of changes)
-    if (c.field === 'tags') out.$tags = observed.tags
+    if (c.field === 'tags') out.$tags = observed.tags ?? {}
     else out[c.field] = observed.fields[c.field]
   return out
 }

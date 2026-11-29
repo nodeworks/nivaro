@@ -101,7 +101,9 @@ function preconditionsOf(observed: Observed, changes: FieldChange[]): Record<str
   const pre: Record<string, unknown> = {}
   for (const c of changes) if (!c.secret) pre[c.field] = observed.fields[c.field] ?? null
   if (observed.version) pre.$version = observed.version
-  if (observed.status) pre.$status = observed.status
+  // A Pages site's status is its last build's ('building', 'built', 'errored'): it changes with
+  // every push, so a settings change would stop whenever a build ran in between.
+  if (observed.status && observed.type !== 'github.pages') pre.$status = observed.status
   return pre
 }
 

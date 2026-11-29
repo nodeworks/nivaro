@@ -82,11 +82,11 @@ export function diffFields(
 export function preconditionsOf(
   changes: FieldChange[],
   fields: Obj,
-  tags?: Record<string, string>
+  tags: Record<string, string>
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const c of changes)
-    if (c.field === 'tags' && tags) out.$tags = tags
+    if (c.field === 'tags') out.$tags = tags ?? {}
     else out[c.field] = fields[c.field]
   return out
 }

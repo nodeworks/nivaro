@@ -13,8 +13,14 @@ import { describe, expect, it, vi } from 'vitest'
 //
 // The samples are the observations and plan inputs the provider suites already use (recorded
 // fixtures read through each adapter's observe / list, or the test's own Observed), captured
-// into test/fixtures/hub-provider-plan-samples.json. AWS is excluded here until its branch
-// lands the same fix (kit.ts pre()); it then drops out of EXCLUDED and adds its samples.
+// into test/fixtures/hub-provider-plan-samples.json by
+// `pnpm --filter @nivaro/api run capture:plan-samples` (scripts/capture-plan-samples.mjs): rerun
+// it after adding a type or its tests. Every type that can be updated or deleted needs one.
+// It checks ONE observation shape per sample: a delete or update is planned and re-read against
+// the same Observed, so a type whose list() answers a different shape than observe() (the engine
+// may plan from one and re-read with the other) is not covered here.
+// AWS is excluded until its branch lands the same fix (kit.ts pre()); it then drops out of
+// EXCLUDED (here and in the capture script) and its samples are captured.
 
 vi.mock('../../../services/hub/providers/pricing/cache.js', () => ({
   PRICE_CACHE_MS: 7 * 24 * 3600 * 1000,
@@ -105,9 +111,15 @@ function planOrRefused(run: () => PlannedOp[]): PlannedOp[] | null {
 }
 
 describe('adapter preconditions read back from the same observation (engine keys)', () => {
-  it('every core provider but the excluded ones has samples', () => {
-    const have = new Set(samples.observations.map((s) => s.provider))
-    expect(adapters.map((a) => a.key).filter((k) => !have.has(k))).toEqual([])
+  it('every type that can be updated or deleted has a sample observation', () => {
+    const have = new Set(samples.observations.map((s) => s.observed.type))
+    const writable = adapters.flatMap((a) =>
+      a.types.filter((t) => t.capabilities.update || t.capabilities.delete).map((t) => t.key)
+    )
+    expect(
+      writable.filter((k) => !have.has(k)),
+      'add tests that observe these types, then run capture:plan-samples'
+    ).toEqual([])
     expect(samples.observations.filter((s) => EXCLUDED.has(s.provider))).toEqual([])
   })
 

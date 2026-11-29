@@ -336,6 +336,45 @@ describe('firebase observe maps provider fields', () => {
     expect(await firebaseAdapter.observe(gone.ctx, T_ANDROID, APP_ID)).toBeNull()
   })
 
+  it('maps an iOS and a web app, which plan a delete and an update', async () => {
+    const IOS = '1:123456789012:ios:abc123def456'
+    const WEB = '1:123456789012:web:abc123def456'
+    const h = harness([
+      {
+        method: 'GET',
+        path: /iosApps\/1:123456789012:ios:abc123def456$/,
+        body: {
+          name: `projects/${PROJECT}/iosApps/${IOS}`,
+          appId: IOS,
+          displayName: 'Demo iOS',
+          projectId: PROJECT,
+          bundleId: 'com.example.demo',
+          appStoreId: '',
+          state: 'ACTIVE'
+        }
+      },
+      {
+        method: 'GET',
+        path: /webApps\/1:123456789012:web:abc123def456$/,
+        body: {
+          name: `projects/${PROJECT}/webApps/${WEB}`,
+          appId: WEB,
+          displayName: 'Demo web',
+          projectId: PROJECT,
+          state: 'ACTIVE'
+        }
+      }
+    ])
+    const ios = await firebaseAdapter.observe(h.ctx, T_IOS, IOS)
+    expect(ios?.fields).toMatchObject({ bundle_id: 'com.example.demo', app_store_id: null })
+    const web = await firebaseAdapter.observe(h.ctx, T_WEB, WEB)
+    expect(web?.fields).toMatchObject({ display_name: 'Demo web', state: 'ACTIVE' })
+    expect(firebaseAdapter.plan(h.ctx, null, ios)[0].kind).toBe('delete')
+    expect(
+      firebaseAdapter.plan(h.ctx, desired(T_WEB, { display_name: 'Demo site' }, WEB), web)[0].kind
+    ).toBe('update')
+  })
+
   it('every read is inside the pinned project', async () => {
     const h = harness([])
     expect(await firebaseAdapter.observe(h.ctx, T_PROJECT, 'other-project-99')).toBeNull()

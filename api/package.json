@@ -21,6 +21,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "capture:plan-samples": "node scripts/capture-plan-samples.mjs",
     "sync:legacy-owners": "tsx extensions/efp-ops/scripts/sync-legacy-owners.ts",
     "sync:legacy-states": "tsx extensions/efp-ops/scripts/sync-legacy-states.ts",
     "sync:legacy-scopes": "tsx extensions/efp-ops/scripts/sync-legacy-scopes.ts",

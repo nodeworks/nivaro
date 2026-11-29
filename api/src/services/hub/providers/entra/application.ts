@@ -392,7 +392,7 @@ export function planRole(desired: DesiredResource | null, observed: Observed | n
       `Change ${fieldWords(spec, changes)} on ${name}.`,
       {
         changes,
-        preconditions: preconditionsOf(changes, observed.fields)
+        preconditions: preconditionsOf(changes, observed.fields, observed.tags)
       }
     )
   ]
@@ -620,7 +620,7 @@ export function planPerm(desired: DesiredResource | null, observed: Observed | n
       `Change ${fieldWords(spec, changes)} on ${name}.`,
       {
         changes,
-        preconditions: preconditionsOf(changes, observed.fields)
+        preconditions: preconditionsOf(changes, observed.fields, observed.tags)
       }
     )
   ]
