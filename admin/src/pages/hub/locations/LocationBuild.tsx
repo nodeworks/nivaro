@@ -52,6 +52,7 @@ import {
   locationStepLabel,
   locationToast,
   monthly,
+  partialStartOf,
   partLabel,
   planAgentUpdate,
   planHubAddressUpdate,
@@ -63,6 +64,7 @@ import {
   resumeLocation,
   settleHubAddressUpdate,
   startAgentUpdate,
+  startedWords,
   startHubAddressUpdate,
   startRemoval
 } from './locations-api'
@@ -445,9 +447,12 @@ function AddressBanner({ d, current }: { d: LocationDetail; current: string }) {
     onError: (e) => locationToast(e, 'Could not plan the address change')
   })
   const [typed, setTyped] = useState<Record<number, string>>({})
+  // After a refused start some changes may already run; the update stays open (a new plan is
+  // refused while it is), so Start stays here and resends the whole list.
+  const [partial, setPartial] = useState<{ started: number; already: number } | null>(null)
   const start = useMutation({
     mutationFn: async (p: AddressPlan) => {
-      await startHubAddressUpdate(
+      const sent = await startHubAddressUpdate(
         d.id,
         p.changes.map((c) => ({
           id: c.id,
@@ -455,35 +460,28 @@ function AddressBanner({ d, current }: { d: LocationDetail; current: string }) {
           ...(c.needs_confirm ? { confirm: (typed[c.id] ?? '').trim() } : {})
         }))
       )
-      return settleHubAddressUpdate(d.id)
+      const settled = await settleHubAddressUpdate(d.id)
+      return { ...sent, ...settled }
     },
-    onSuccess: ({ open }) => {
-      toast.success(
-        open ? 'Started the address update' : 'The agent port now lets the Hub in',
-        open ? { description: 'The new list is saved once every change is applied.' } : undefined
-      )
+    onSuccess: ({ started, already, open }) => {
+      toast.success(startedWords(started, already), {
+        description: open
+          ? 'The new list is saved once every change is applied.'
+          : 'The agent port now lets the Hub in.'
+      })
+      setPartial(null)
       setPlan(null)
       void qc.invalidateQueries({ queryKey: locationKeys.all() })
     },
     onError: (e) => {
-      // Some changes started before one was refused: this plan is spent. Planning again covers
-      // only the ones still waiting, so the simplest next step is to plan again.
-      const det = (
-        e as { response?: { data?: { details?: { started?: unknown; already?: unknown } } } }
-      )?.response?.data?.details
-      const some =
-        (Array.isArray(det?.started) && det.started.length > 0) ||
-        (Array.isArray(det?.already) && det.already.length > 0)
-      if (!some) return
-      const d0 = locationError(e, 'Not every change started')
-      toast.error('Only some of the changes started', {
-        description: `${d0.title}. Plan the update again: the new plan covers the ones still waiting.`
-      })
-      setPlan(null)
+      const some = partialStartOf(e)
+      if (some) setPartial(some)
       void qc.invalidateQueries({ queryKey: locationKeys.all() })
     }
   })
   const blocked = plan?.changes.some((c) => c.blockers.length > 0) ?? false
+  const staleStart = locationError(start.error, '').code === 'STALE_PLAN' && start.error != null
+  const startWords = (x: { started: number; already: number }) => startedWords(x.started, x.already)
   const confirmed =
     plan?.changes.every(
       (c) => !c.needs_confirm || (typed[c.id] ?? '').trim() === c.needs_confirm
@@ -591,21 +589,48 @@ function AddressBanner({ d, current }: { d: LocationDetail; current: string }) {
                   : `${plan.skipped.length} database groups could not be updated automatically.`}
               </p>
             )}
+            {partial && (
+              <p className='m-0 text-[12px] text-slate-700 dark:text-slate-200'>
+                {startWords(partial)}. Fix what stopped the rest, then start again: the ones already
+                started are skipped.
+              </p>
+            )}
             {start.error != null && (
               <ErrorNotice description={locationError(start.error, 'Could not start the update')} />
             )}
-            <Button
-              size='sm'
-              className='h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
-              disabled={blocked || !confirmed || start.isPending || plan.changes.length === 0}
-              onClick={() => start.mutate(plan)}
-            >
-              {start.isPending
-                ? 'Starting…'
-                : plan.changes.length === 1
-                  ? 'Start the change'
-                  : `Start all ${plan.changes.length} changes`}
-            </Button>
+            {staleStart ? (
+              // A stale change ends the update: settle closes it, and a new plan may be made.
+              <Button
+                size='sm'
+                className='h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
+                onClick={() => {
+                  void settleHubAddressUpdate(d.id)
+                    .catch(() => null)
+                    .then(() => {
+                      setPartial(null)
+                      start.reset()
+                      setPlan(null)
+                    })
+                }}
+              >
+                Plan again
+              </Button>
+            ) : (
+              <Button
+                size='sm'
+                className='h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
+                disabled={blocked || !confirmed || start.isPending || plan.changes.length === 0}
+                onClick={() => start.mutate(plan)}
+              >
+                {start.isPending
+                  ? 'Starting…'
+                  : partial
+                    ? 'Start again'
+                    : plan.changes.length === 1
+                      ? 'Start the change'
+                      : `Start all ${plan.changes.length} changes`}
+              </Button>
+            )}
           </div>
         </SectionCard>
       )}

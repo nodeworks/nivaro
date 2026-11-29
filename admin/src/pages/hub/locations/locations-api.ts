@@ -467,10 +467,36 @@ export const planHubAddressUpdate = (id: number, cidrs: string[]) =>
     .post(`/hub/locations/${id}/hub-address/plan`, { cidrs })
     .then((r) => readAddressPlan(unwrap(r.data)))
 
+/**
+ * Starts every change of the address update. Resending the whole list after a partial start is
+ * safe: changes that already left `planned` are skipped (`already`).
+ */
 export const startHubAddressUpdate = (
   id: number,
   changes: Array<{ id: number; plan_hash: string; confirm?: string }>
-) => api.post(`/hub/locations/${id}/hub-address/start`, { changes })
+) =>
+  api.post(`/hub/locations/${id}/hub-address/start`, { changes }).then((r) => {
+    const d = unwrap(r.data) as Raw | null
+    return {
+      started: Array.isArray(d?.started) ? d.started.length : 0,
+      already: Array.isArray(d?.already) ? d.already.length : 0
+    }
+  })
+
+/** "2 changes started, 1 was already started". */
+export function startedWords(started: number, already: number): string {
+  return `${started} ${started === 1 ? 'change' : 'changes'} started, ${already} ${already === 1 ? 'was' : 'were'} already started`
+}
+
+/** The counts a refused start carries in its details (some changes may have started first). */
+export function partialStartOf(err: unknown): { started: number; already: number } | null {
+  const det = (
+    err as { response?: { data?: { details?: { started?: unknown; already?: unknown } } } }
+  )?.response?.data?.details
+  const started = Array.isArray(det?.started) ? det.started.length : 0
+  const already = Array.isArray(det?.already) ? det.already.length : 0
+  return started || already ? { started, already } : null
+}
 
 /** Copies the new list into the location once every change is applied. */
 export const settleHubAddressUpdate = (id: number) =>

@@ -270,7 +270,7 @@ describe('LocationBuildView', () => {
     )
   })
 
-  it('a partial address start closes the plan and asks to plan again', async () => {
+  it('after a partial address start, Start again resends every change and settles', async () => {
     serve(
       {
         ...FAILED,
@@ -291,31 +291,49 @@ describe('LocationBuildView', () => {
       plan_hash: 'd'.repeat(64),
       plan: { ops: [{}], needsConfirm: null, needsApproval: false, blockers: [] }
     })
-    h.post.mockImplementation((url: string) =>
-      url.endsWith('/hub-address/plan')
-        ? Promise.resolve({
-            data: { data: { changes: [ch(44, 'address'), ch(45, 'app_3')], skipped: [3] } }
-          })
-        : Promise.reject({
+    let starts = 0
+    h.post.mockImplementation((url: string) => {
+      if (url.endsWith('/hub-address/plan'))
+        return Promise.resolve({
+          data: { data: { changes: [ch(44, 'address'), ch(45, 'app_3')], skipped: [3] } }
+        })
+      if (url.endsWith('/hub-address/settle'))
+        return Promise.resolve({ data: { data: { closed: 1, open: 0 } } })
+      return starts++ === 0
+        ? Promise.reject({
             isAxiosError: true,
             response: {
               status: 409,
               data: {
-                code: 'STALE_PLAN',
-                error: 'stale',
+                code: 'APPROVAL_REQUIRED',
+                error: 'needs approval',
                 details: { started: [{ id: 44, status: 'applying' }], already: [] }
               }
             }
           })
-    )
+        : Promise.resolve({
+            data: { data: { started: [{ id: 45 }], already: [{ id: 44 }], closed: 1 } }
+          })
+    })
     mount()
     fireEvent.click(await screen.findByRole('button', { name: /Update the Hub address/ }))
     expect(
       await screen.findByText('1 database group could not be updated automatically.')
     ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Start all 2 changes' }))
+    // The plan stays open with what already started; Start resends the whole list.
+    expect(await screen.findByText(/1 change started, 0 were already started/)).toBeTruthy()
+    expect(screen.getByRole('list', { name: 'Planned changes' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Start again' }))
+    await waitFor(() =>
+      expect(h.post.mock.calls.filter(([u]) => u.endsWith('/hub-address/start'))).toHaveLength(2)
+    )
+    const second = h.post.mock.calls.filter(([u]) => u.endsWith('/hub-address/start'))[1][1]
+    expect(second.changes.map((c: { id: number }) => c.id)).toEqual([44, 45])
+    await waitFor(() =>
+      expect(h.post).toHaveBeenCalledWith('/hub/locations/7/hub-address/settle', {})
+    )
     await waitFor(() => expect(screen.queryByRole('list', { name: 'Planned changes' })).toBeNull())
-    expect(screen.getByRole('button', { name: /Update the Hub address/ })).toBeTruthy()
   })
 
   it('a suspended location says so, hides Update agent and lifts on a second press', async () => {
