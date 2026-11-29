@@ -378,6 +378,1415 @@
       }
     },
     {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.acm_certificate",
+        "externalId": "arn:aws:acm:us-east-1:123456789012:certificate/0123fake",
+        "name": "example.com",
+        "fields": {
+          "region": "us-east-1",
+          "name": "example.com",
+          "domain": "example.com",
+          "alternative_names": ["www.example.com"],
+          "validation_records": [
+            { "name": "_a1.example.com", "type": "CNAME", "value": "_b1.acm-validations.aws." },
+            { "name": "_a2.example.com", "type": "CNAME", "value": "_b2.acm-validations.aws." }
+          ]
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "ISSUED"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.acm_certificate",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.budget",
+        "externalId": "shop-monthly",
+        "name": "shop-monthly",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-monthly",
+          "limit_usd": 200,
+          "app_tag": "shop",
+          "thresholds": [80, 100],
+          "topic": "arn:aws:sns:us-east-1:123456789012:shop-alerts",
+          "emails": ["fin@example.com"],
+          "forecast_alerts": true,
+          "actual_usd": 90.5,
+          "forecast_usd": 150
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.budget",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.cost_allocation_tag",
+        "externalId": "nivaro-hub:app",
+        "name": "nivaro-hub:app",
+        "fields": {
+          "region": "us-east-1",
+          "name": "nivaro-hub:app",
+          "tag_key": "nivaro-hub:app",
+          "active": true,
+          "last_used": "2026-11-25T00:00:00Z"
+        },
+        "tags": {},
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "list",
+      "observed": {
+        "type": "aws.cost_allocation_tag",
+        "externalId": "nivaro-hub:app",
+        "name": "nivaro-hub:app",
+        "fields": {
+          "region": "us-east-1",
+          "name": "nivaro-hub:app",
+          "tag_key": "nivaro-hub:app",
+          "active": true,
+          "last_used": ""
+        },
+        "tags": {},
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.cost_allocation_tag",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.domain",
+        "externalId": "example.com",
+        "name": "example.com",
+        "fields": {
+          "region": "us-east-1",
+          "name": "example.com",
+          "auto_renew": true,
+          "transfer_lock": true,
+          "nameservers": ["ns-1.awsdns-00.com", "ns-2.awsdns-01.org"],
+          "expires_at": "2026-12-26T00:00:00.000Z",
+          "registrar": "Amazon Registrar, Inc.",
+          "registrant_email": "owner@example.com"
+        },
+        "tags": {},
+        "status": "registered"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "list",
+      "observed": {
+        "type": "aws.domain",
+        "externalId": "example.com",
+        "name": "example.com",
+        "fields": {
+          "region": "us-east-1",
+          "name": "example.com",
+          "auto_renew": true,
+          "transfer_lock": true,
+          "expires_at": "2026-12-26T00:00:00.000Z"
+        },
+        "tags": {},
+        "status": "registered"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.domain",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ebs_volume",
+        "externalId": "vol-0abc7777",
+        "name": "data",
+        "fields": {
+          "region": "us-east-1",
+          "name": "data",
+          "availability_zone": "us-east-1a",
+          "size_gb": 100,
+          "volume_type": "gp3",
+          "iops": 3000,
+          "throughput": 125,
+          "encrypted": true,
+          "instance": "i-0eee5555",
+          "device": "/dev/sdf"
+        },
+        "tags": { "Name": "data" },
+        "status": "in-use"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ebs_volume",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "data",
+          "availability_zone": "us-east-1a",
+          "size_gb": 100,
+          "volume_type": "gp3",
+          "encrypted": true
+        },
+        "tags": {},
+        "type": "aws.ebs_volume",
+        "externalId": "vol-1",
+        "status": "in-use"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ec2_instance",
+        "externalId": "i-0own0001",
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "instance_type": "t3.small",
+          "image_id": "ami-0abc0001",
+          "subnet": "subnet-0fff6666",
+          "security_groups": []
+        },
+        "tags": { "nivaro-hub:resource": "13", "nivaro-hub:hub": "3faeee01669ee02e5b0eb426" },
+        "status": "running"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ec2_instance",
+        "externalId": "i-0own0003",
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "instance_type": "t3.small",
+          "image_id": "ami-0abc0001",
+          "subnet": "subnet-0fff6666",
+          "security_groups": []
+        },
+        "tags": { "nivaro-hub:resource": "19", "nivaro-hub:hub": "3faeee01669ee02e5b0eb426" },
+        "status": "running"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ec2_instance",
+        "externalId": "i-0right001",
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "instance_type": "t3.small",
+          "image_id": "ami-0abc0001",
+          "subnet": "subnet-0fff6666",
+          "security_groups": []
+        },
+        "tags": {
+          "nivaro-hub:resource": "24",
+          "nivaro-hub:hub": "3faeee01669ee02e5b0eb426",
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "dev"
+        },
+        "status": "running"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ecr_lifecycle_policy",
+        "externalId": "shop/api",
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "repository": "shop/api",
+          "policy": "{\"rules\":[{\"action\":{\"type\":\"expire\"},\"description\":\"keep 10\",\"rulePriority\":1,\"selection\":{\"countNumber\":10,\"countType\":\"imageCountMoreThan\",\"tagStatus\":\"any\"}}]}"
+        },
+        "tags": {},
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ecr_lifecycle_policy",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ecr_repository",
+        "externalId": "shop/api",
+        "name": "shop/api",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/api",
+          "scan_on_push": true,
+          "tag_immutability": true,
+          "encryption": "AES256",
+          "kms_key": "",
+          "uri": "123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/api",
+          "has_images": true
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ecr_repository",
+        "externalId": "shop/api",
+        "name": "shop/api",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/api",
+          "scan_on_push": true,
+          "tag_immutability": true,
+          "encryption": "KMS",
+          "kms_key": "arn:aws:kms:us-east-1:123456789012:key/0000fake-kms",
+          "uri": "123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/api",
+          "has_images": true
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ecr_repository",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.elastic_ip",
+        "externalId": "eipalloc-0ccc2020",
+        "name": "web-ip",
+        "fields": {
+          "region": "us-east-1",
+          "name": "web-ip",
+          "instance": "i-0eee5555",
+          "public_ip": "203.0.113.30",
+          "association_id": "eipassoc-0fake01"
+        },
+        "tags": { "Name": "web-ip" },
+        "status": "associated"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.elastic_ip",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.internet_gateway",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.listener",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2",
+        "name": "HTTPS:443",
+        "fields": {
+          "region": "us-east-1",
+          "name": "HTTPS:443",
+          "load_balancer": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop-lb/50dc6c495c0c9188",
+          "port": 443,
+          "protocol": "HTTPS",
+          "certificate": "arn:aws:acm:us-east-1:123456789012:certificate/0123fake",
+          "ssl_policy": "ELBSecurityPolicy-TLS13-1-2-2021-06",
+          "default_action": "forward",
+          "target_group": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shop-tg/73e2d6bc24d8a067"
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.listener",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "load_balancer": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop-lb/50dc6c495c0c9188",
+          "port": 443,
+          "protocol": "HTTPS",
+          "certificate": "arn:aws:acm:us-east-1:123456789012:certificate/0123fake",
+          "default_action": "forward",
+          "target_group": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shop-tg/73e2d6bc24d8a067",
+          "ssl_policy": "x"
+        },
+        "tags": {},
+        "type": "aws.listener",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.load_balancer",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop-lb/50dc6c495c0c9188",
+        "name": "shop-lb",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-lb",
+          "type": "application",
+          "scheme": "internet-facing",
+          "subnets": ["subnet-0fff6666", "subnet-0fff7777"],
+          "security_groups": ["sg-0ccc3333"],
+          "ip_address_type": "ipv4",
+          "vpc": "vpc-0aaa1111",
+          "dns_name": "shop-lb-1.us-east-1.elb.amazonaws.com",
+          "zone_id": "Z35SXDOTRQ7X7K"
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.load_balancer",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.nat_gateway",
+        "externalId": "nat-0aaa8888",
+        "name": "nat-a",
+        "fields": {
+          "region": "us-east-1",
+          "name": "nat-a",
+          "subnet": "subnet-0fff6666",
+          "elastic_ip": "eipalloc-0bbb9999",
+          "connectivity": "public",
+          "public_ip": "203.0.113.20"
+        },
+        "tags": { "Name": "nat-a" },
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.nat_gateway",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.network_acl",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.rds_instance",
+        "externalId": "shop-db",
+        "name": "shop-db",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-db",
+          "engine": "postgres",
+          "engine_version": "16.3",
+          "instance_class": "db.t3.medium",
+          "allocated_storage_gb": 100,
+          "storage_type": "gp3",
+          "multi_az": false,
+          "db_name": "shop",
+          "master_username": "shopadmin",
+          "subnet_group": "shop-subnets",
+          "parameter_group": "shop-pg",
+          "security_groups": ["sg-0ccc3333"],
+          "backup_retention_days": 7,
+          "publicly_accessible": false,
+          "deletion_protection": true,
+          "storage_encrypted": true,
+          "endpoint": "shop-db.fake.us-east-1.rds.amazonaws.com",
+          "port": 5432
+        },
+        "tags": {
+          "nivaro-hub:managed": "true",
+          "nivaro-hub:resource": "41",
+          "nivaro-hub:hub": "3faeee01669ee02e5b0eb426"
+        },
+        "status": "available",
+        "url": "arn:aws:rds:us-east-1:123456789012:db:shop-db"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.rds_instance",
+        "externalId": "shop-db",
+        "name": "shop-db",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-db",
+          "engine": "postgres",
+          "engine_version": "16.3",
+          "instance_class": "db.t3.medium",
+          "allocated_storage_gb": 100,
+          "storage_type": "gp3",
+          "multi_az": false,
+          "db_name": "shop",
+          "master_username": "shopadmin",
+          "subnet_group": "shop-subnets",
+          "parameter_group": "shop-pg",
+          "security_groups": ["sg-0ccc3333"],
+          "backup_retention_days": 7,
+          "publicly_accessible": false,
+          "deletion_protection": true,
+          "storage_encrypted": true,
+          "endpoint": "shop-db.fake.us-east-1.rds.amazonaws.com",
+          "port": 5432
+        },
+        "tags": {},
+        "status": "available",
+        "url": "arn:aws:rds:us-east-1:123456789012:db:shop-db"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.rds_instance",
+        "externalId": "shop-db",
+        "name": "shop-db",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-db",
+          "engine": "postgres",
+          "engine_version": "16.3",
+          "instance_class": "db.t3.medium",
+          "allocated_storage_gb": 100,
+          "storage_type": "gp3",
+          "multi_az": false,
+          "db_name": "shop",
+          "master_username": "shopadmin",
+          "subnet_group": "shop-subnets",
+          "parameter_group": "shop-pg",
+          "security_groups": ["sg-0ccc3333"],
+          "backup_retention_days": 7,
+          "publicly_accessible": false,
+          "deletion_protection": true,
+          "storage_encrypted": true,
+          "endpoint": "shop-db.fake.us-east-1.rds.amazonaws.com",
+          "port": 5432
+        },
+        "tags": {},
+        "status": "deleting",
+        "url": "arn:aws:rds:us-east-1:123456789012:db:shop-db"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.rds_parameter_group",
+        "externalId": "shop-pg",
+        "name": "shop-pg",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-pg",
+          "family": "postgres16",
+          "description": "Managed by Nivaro Hub",
+          "parameters": [
+            { "name": "max_connections", "value": "200", "apply_method": "pending-reboot" }
+          ]
+        },
+        "tags": {
+          "nivaro-hub:managed": "true",
+          "nivaro-hub:resource": "41",
+          "nivaro-hub:hub": "3faeee01669ee02e5b0eb426"
+        },
+        "status": "available",
+        "url": "arn:aws:rds:us-east-1:123456789012:pg:shop-pg"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.rds_parameter_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.rds_subnet_group",
+        "externalId": "shop-subnets",
+        "name": "shop-subnets",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-subnets",
+          "description": "Managed by Nivaro Hub",
+          "subnets": ["subnet-0fff6666", "subnet-0fff7777"],
+          "vpc": "vpc-0aaa1111"
+        },
+        "tags": {
+          "nivaro-hub:managed": "true",
+          "nivaro-hub:resource": "41",
+          "nivaro-hub:hub": "3faeee01669ee02e5b0eb426"
+        },
+        "status": "Complete",
+        "url": "arn:aws:rds:us-east-1:123456789012:subgrp:shop-subnets"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.rds_subnet_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.route_table",
+        "externalId": "rtb-0ccc1010",
+        "name": "public",
+        "fields": {
+          "region": "us-east-1",
+          "name": "public",
+          "vpc": "vpc-0aaa1111",
+          "internet_gateway": "igw-0ddd1111",
+          "routes": [],
+          "subnets": ["subnet-0fff6666"]
+        },
+        "tags": { "Name": "public" },
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.route_table",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.route53_record",
+        "externalId": "Z0AAA1111FAKE|www.example.com|A",
+        "name": "www.example.com",
+        "fields": {
+          "zone": "Z0AAA1111FAKE",
+          "name": "www.example.com",
+          "record_type": "A",
+          "ttl": 300,
+          "values": ["203.0.113.10"]
+        },
+        "tags": {},
+        "status": "INSYNC"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.route53_record",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": {
+          "zone": "Z0AAA1111FAKE",
+          "name": "www.example.com",
+          "record_type": "A",
+          "ttl": 300,
+          "values": ["203.0.113.10"]
+        },
+        "tags": {},
+        "type": "aws.route53_record",
+        "externalId": "Z0AAA1111FAKE|www.example.com|A"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.route53_zone",
+        "externalId": "Z0AAA1111FAKE",
+        "name": "example.com",
+        "fields": { "name": "example.com", "private": false, "record_count": 4 },
+        "tags": {},
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "list",
+      "observed": {
+        "type": "aws.route53_zone",
+        "externalId": "Z0AAA1111FAKE",
+        "name": "example.com",
+        "fields": {
+          "name": "example.com",
+          "private": false,
+          "comment": "main zone",
+          "record_count": 4
+        },
+        "tags": {},
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.route53_zone",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.s3_bucket",
+        "externalId": "shop-assets",
+        "name": "shop-assets",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-assets",
+          "block_public_access": true,
+          "versioning": true,
+          "encryption": true
+        },
+        "tags": {
+          "nivaro-hub:managed": "true",
+          "nivaro-hub:resource": "41",
+          "nivaro-hub:hub": "3faeee01669ee02e5b0eb426"
+        },
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.s3_bucket",
+        "externalId": "shop-assets",
+        "name": "shop-assets",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-assets",
+          "block_public_access": false,
+          "versioning": true,
+          "encryption": false
+        },
+        "tags": {
+          "nivaro-hub:managed": "true",
+          "nivaro-hub:resource": "41",
+          "nivaro-hub:hub": "3faeee01669ee02e5b0eb426"
+        },
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.s3_bucket",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.secret",
+        "externalId": "arn:aws:secretsmanager:us-east-1:123456789012:secret:shop/db-AbCdEf",
+        "name": "shop/db",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/db",
+          "description": "Shop database URL",
+          "kms_key": "arn:aws:kms:us-east-1:123456789012:key/0000fake-kms",
+          "recovery_window_days": 14,
+          "rotation_enabled": true,
+          "rotation_days": 30,
+          "rotation_lambda": "arn:aws:lambda:us-east-1:123456789012:function:rotate"
+        },
+        "tags": {
+          "nivaro-hub:managed": "true",
+          "nivaro-hub:resource": "41",
+          "nivaro-hub:recovery-days": "14"
+        },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.secret",
+        "externalId": "arn:aws:secretsmanager:us-east-1:123456789012:secret:shop/db-AbCdEf",
+        "name": "shop/db",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/db",
+          "description": "Shop database URL",
+          "kms_key": "",
+          "recovery_window_days": 14,
+          "rotation_enabled": false,
+          "rotation_days": 0,
+          "rotation_lambda": ""
+        },
+        "tags": {
+          "nivaro-hub:managed": "true",
+          "nivaro-hub:resource": "41",
+          "nivaro-hub:recovery-days": "14"
+        },
+        "status": "pending_deletion"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.secret",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.security_group",
+        "externalId": "sg-0ccc3333",
+        "name": "web",
+        "fields": {
+          "region": "us-east-1",
+          "name": "web",
+          "description": "Managed by Nivaro Hub",
+          "vpc": "vpc-0aaa1111",
+          "ingress": [{ "protocol": "tcp", "from_port": 443, "to_port": 443, "cidr": "0.0.0.0/0" }],
+          "egress": [{ "protocol": "-1", "cidr": "0.0.0.0/0" }]
+        },
+        "tags": { "Name": "web" },
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.security_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "web",
+          "description": "Managed by Nivaro Hub",
+          "vpc": "vpc-1",
+          "ingress": [{ "protocol": "tcp", "from_port": 443, "to_port": 443, "cidr": "0.0.0.0/0" }]
+        },
+        "tags": {},
+        "type": "aws.security_group",
+        "externalId": "sg-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ses_configuration_set",
+        "externalId": "shop-mail",
+        "name": "shop-mail",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-mail",
+          "tls_policy": "REQUIRE",
+          "sending_enabled": true,
+          "reputation_metrics": false
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ses_configuration_set",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-mail",
+          "tls_policy": "OPTIONAL",
+          "sending_enabled": true,
+          "reputation_metrics": false
+        },
+        "tags": {},
+        "type": "aws.ses_configuration_set",
+        "externalId": "shop-mail"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ses_identity",
+        "externalId": "example.com",
+        "name": "example.com",
+        "fields": {
+          "region": "us-east-1",
+          "name": "example.com",
+          "domain": "example.com",
+          "mail_from_subdomain": "mail",
+          "configuration_set": "shop-mail",
+          "dkim_records": [
+            {
+              "name": "tok1fake._domainkey.example.com",
+              "type": "CNAME",
+              "value": "tok1fake.dkim.amazonses.com"
+            },
+            {
+              "name": "tok2fake._domainkey.example.com",
+              "type": "CNAME",
+              "value": "tok2fake.dkim.amazonses.com"
+            },
+            {
+              "name": "tok3fake._domainkey.example.com",
+              "type": "CNAME",
+              "value": "tok3fake.dkim.amazonses.com"
+            }
+          ],
+          "mail_from_records": [
+            {
+              "name": "mail.example.com",
+              "type": "MX",
+              "value": "10 feedback-smtp.us-east-1.amazonses.com"
+            },
+            {
+              "name": "mail.example.com",
+              "type": "TXT",
+              "value": "\"v=spf1 include:amazonses.com ~all\""
+            }
+          ]
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ses_identity",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ses_smtp_user",
+        "externalId": "shop-smtp",
+        "name": "shop-smtp",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-smtp",
+          "identity": "example.com",
+          "key_count": 1
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.ses_smtp_user",
+        "externalId": "shop-smtp",
+        "name": "shop-smtp",
+        "fields": { "region": "us-east-1", "name": "shop-smtp", "identity": null, "key_count": 1 },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ses_smtp_user",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.sns_sms_settings",
+        "externalId": "sms:us-east-1",
+        "name": "SMS settings (us-east-1)",
+        "fields": {
+          "region": "us-east-1",
+          "name": "SMS settings (us-east-1)",
+          "monthly_spend_limit": 50,
+          "default_sender_id": "NIVARO",
+          "default_sms_type": "Transactional"
+        },
+        "tags": {},
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_sms_settings",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "monthly_spend_limit": 50,
+          "default_sender_id": "NIVARO",
+          "default_sms_type": "Transactional"
+        },
+        "tags": {},
+        "type": "aws.sns_sms_settings",
+        "externalId": "sms:us-east-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.sns_sms_user",
+        "externalId": "shop-sms",
+        "name": "shop-sms",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-sms",
+          "publish_only": false,
+          "key_count": 1
+        },
+        "tags": {
+          "nivaro-hub:managed": "true",
+          "nivaro-hub:kind": "sns_sms",
+          "nivaro-hub:resource": "41"
+        },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_sms_user",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.sns_subscription",
+        "externalId": "arn:aws:sns:us-east-1:123456789012:shop-alerts:11111111-2222-3333-4444-555555555555",
+        "name": "ops@example.com",
+        "fields": {
+          "region": "us-east-1",
+          "name": "ops@example.com",
+          "topic": "arn:aws:sns:us-east-1:123456789012:shop-alerts",
+          "protocol": "email",
+          "endpoint": "ops@example.com",
+          "status": "pending_confirmation"
+        },
+        "tags": {},
+        "status": "pending_confirmation"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "list",
+      "observed": {
+        "type": "aws.sns_subscription",
+        "externalId": "arn:aws:sns:us-east-1:123456789012:shop-alerts:11111111-2222-3333-4444-555555555555",
+        "name": "ops@example.com",
+        "fields": {
+          "region": "us-east-1",
+          "name": "ops@example.com",
+          "topic": "arn:aws:sns:us-east-1:123456789012:shop-alerts",
+          "protocol": "email",
+          "endpoint": "ops@example.com",
+          "status": "confirmed"
+        },
+        "tags": {},
+        "status": "confirmed"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_subscription",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.sns_topic",
+        "externalId": "arn:aws:sns:us-east-1:123456789012:shop-alerts",
+        "name": "shop-alerts",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-alerts",
+          "display_name": "Shop",
+          "kms_key": "",
+          "allow_budgets": true,
+          "subscriptions_confirmed": 2,
+          "arn": "arn:aws:sns:us-east-1:123456789012:shop-alerts"
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_topic",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": "shop-alerts",
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_topic",
+        "externalId": "arn:aws:sns:us-east-1:123456789012:shop-alerts"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.subnet",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "s",
+          "vpc": "vpc-1",
+          "cidr": "10.0.1.0/24",
+          "map_public_ip": false
+        },
+        "tags": {},
+        "type": "aws.subnet",
+        "externalId": "subnet-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.target_group",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shop-tg/73e2d6bc24d8a067",
+        "name": "shop-tg",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-tg",
+          "protocol": "HTTP",
+          "port": 8080,
+          "vpc": "vpc-0aaa1111",
+          "target_type": "instance",
+          "health_check_path": "/health",
+          "targets": ["i-0eee5555"]
+        },
+        "tags": { "nivaro-hub:managed": "true", "nivaro-hub:resource": "41" },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.target_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-tg",
+          "protocol": "HTTP",
+          "port": 8080,
+          "vpc": "vpc-1",
+          "target_type": "instance",
+          "health_check_path": "/health",
+          "targets": ["i-1"]
+        },
+        "tags": {},
+        "type": "aws.target_group",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shop-tg/73e2d6bc24d8a067"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
+        "type": "aws.vpc",
+        "externalId": "vpc-0aaa1111",
+        "name": "core",
+        "fields": {
+          "region": "us-east-1",
+          "name": "core",
+          "cidr": "10.0.0.0/16",
+          "enable_dns_support": true,
+          "enable_dns_hostnames": false
+        },
+        "tags": { "Name": "core", "nivaro-hub:managed": "true" },
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "list",
+      "observed": {
+        "type": "aws.vpc",
+        "externalId": "vpc-0aaa1111",
+        "name": "core",
+        "fields": { "region": "us-east-1", "name": "core", "cidr": "10.0.0.0/16" },
+        "tags": { "Name": "core", "nivaro-hub:managed": "true" },
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "list",
+      "observed": {
+        "type": "aws.vpc",
+        "externalId": "vpc-0aaa1111",
+        "name": "core",
+        "fields": { "region": "eu-west-1", "name": "core", "cidr": "10.0.0.0/16" },
+        "tags": { "Name": "core", "nivaro-hub:managed": "true" },
+        "status": "available"
+      }
+    },
+    {
       "provider": "azure",
       "source": "observe",
       "observed": {
@@ -6726,6 +8135,2692 @@
       }
     },
     {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.acm_certificate",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.acm_certificate",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.acm_certificate",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.acm_certificate",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.domain",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "example.com",
+          "auto_renew": true,
+          "transfer_lock": false,
+          "nameservers": ["ns-1.awsdns-00.com", "ns-2.awsdns-01.org"]
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "name": "example.com",
+          "auto_renew": true,
+          "transfer_lock": true,
+          "nameservers": ["ns-1.awsdns-00.com", "ns-2.awsdns-01.org"]
+        },
+        "tags": {},
+        "type": "aws.domain",
+        "externalId": "example.com"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.domain",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "example.com",
+          "auto_renew": true,
+          "transfer_lock": true,
+          "nameservers": ["ns-1.awsdns-00.com", "ns-2.awsdns-01.org"]
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "name": "example.com",
+          "auto_renew": true,
+          "transfer_lock": true,
+          "nameservers": ["ns-1.awsdns-00.com", "ns-2.awsdns-01.org"]
+        },
+        "tags": {},
+        "type": "aws.domain",
+        "externalId": "example.com"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.domain",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "example.com",
+          "auto_renew": true,
+          "transfer_lock": true,
+          "nameservers": ["ns-1.example.net", "ns-2.example.net"]
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "name": "example.com",
+          "auto_renew": true,
+          "transfer_lock": true,
+          "nameservers": ["ns-1.awsdns-00.com", "ns-2.awsdns-01.org"]
+        },
+        "tags": {},
+        "type": "aws.domain",
+        "externalId": "example.com"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ebs_volume",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ebs_volume",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ebs_volume",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ebs_volume",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ebs_volume",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "data",
+          "availability_zone": "us-east-1a",
+          "size_gb": 200,
+          "volume_type": "gp3",
+          "encrypted": true
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "data",
+          "availability_zone": "us-east-1a",
+          "size_gb": 100,
+          "volume_type": "gp3",
+          "encrypted": true
+        },
+        "tags": {},
+        "type": "aws.ebs_volume",
+        "externalId": "vol-1",
+        "status": "in-use"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ec2_instance",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ec2_instance",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ec2_instance",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "a",
+          "instance_type": "t3.small",
+          "image_id": "ami-0fake0001",
+          "user_data": "#!/bin/sh"
+        },
+        "refs": { "subnet": "subnet-1", "security_groups": ["sg-1"] },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "a",
+          "instance_type": "t3.small",
+          "image_id": "ami-0fake0001",
+          "subnet": "subnet-1",
+          "security_groups": ["sg-1"]
+        },
+        "tags": {},
+        "type": "aws.ec2_instance",
+        "externalId": "i-1",
+        "status": "running"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ec2_instance",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ec2_instance",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ecr_repository",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/api",
+          "scan_on_push": true,
+          "tag_immutability": true,
+          "encryption": "AES256"
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/api",
+          "scan_on_push": true,
+          "tag_immutability": true,
+          "encryption": "AES256",
+          "kms_key": "",
+          "has_images": true
+        },
+        "tags": {},
+        "type": "aws.ecr_repository",
+        "externalId": "shop/api"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ecr_repository",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/api",
+          "scan_on_push": false,
+          "tag_immutability": true,
+          "encryption": "AES256"
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/api",
+          "scan_on_push": true,
+          "tag_immutability": true,
+          "encryption": "AES256",
+          "kms_key": "",
+          "has_images": true
+        },
+        "tags": {},
+        "type": "aws.ecr_repository",
+        "externalId": "shop/api"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ecr_repository",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/api",
+          "scan_on_push": true,
+          "tag_immutability": true,
+          "encryption": "KMS"
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/api",
+          "scan_on_push": true,
+          "tag_immutability": true,
+          "encryption": "AES256",
+          "kms_key": "",
+          "has_images": true
+        },
+        "tags": {},
+        "type": "aws.ecr_repository",
+        "externalId": "shop/api"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.elastic_ip",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.elastic_ip",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.elastic_ip",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.elastic_ip",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.internet_gateway",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.internet_gateway",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.internet_gateway",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.internet_gateway",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.listener",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.listener",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.listener",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "port": 443, "protocol": "HTTPS" },
+        "refs": {
+          "load_balancer": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop-lb/50dc6c495c0c9188",
+          "certificate": "arn:aws:acm:us-east-1:123456789012:certificate/0123fake",
+          "target_group": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shop-tg/73e2d6bc24d8a067"
+        },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "load_balancer": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop-lb/50dc6c495c0c9188",
+          "port": 443,
+          "protocol": "HTTPS",
+          "certificate": "arn:aws:acm:us-east-1:123456789012:certificate/0123fake",
+          "default_action": "forward",
+          "target_group": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shop-tg/73e2d6bc24d8a067",
+          "ssl_policy": "x"
+        },
+        "tags": {},
+        "type": "aws.listener",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.listener",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.listener",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.load_balancer",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.load_balancer",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.load_balancer",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.load_balancer",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.nat_gateway",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.nat_gateway",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.nat_gateway",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.nat_gateway",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.network_acl",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.network_acl",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.network_acl",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.network_acl",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.rds_instance",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.rds_instance",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.rds_instance",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-db",
+          "engine": "postgres",
+          "engine_version": "16.3",
+          "instance_class": "db.t3.medium",
+          "allocated_storage_gb": 100,
+          "master_username": "shopadmin",
+          "master_password": { "fingerprint": "abc", "changed": false }
+        },
+        "refs": { "subnet_group": "shop-subnets", "security_groups": ["sg-0ccc3333"] },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-db",
+          "engine": "postgres",
+          "engine_version": "16.3",
+          "instance_class": "db.t3.medium",
+          "allocated_storage_gb": 100,
+          "master_username": "shopadmin",
+          "subnet_group": "shop-subnets",
+          "security_groups": ["sg-0ccc3333"],
+          "storage_type": "gp3",
+          "multi_az": false,
+          "backup_retention_days": 7,
+          "publicly_accessible": false,
+          "deletion_protection": true,
+          "storage_encrypted": true
+        },
+        "tags": {},
+        "type": "aws.rds_instance",
+        "externalId": "shop-db",
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.rds_instance",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-db",
+          "engine": "mysql",
+          "engine_version": "16.3",
+          "instance_class": "db.t3.medium",
+          "allocated_storage_gb": 100,
+          "master_username": "shopadmin",
+          "master_password": { "fingerprint": "abc", "changed": false }
+        },
+        "refs": { "subnet_group": "shop-subnets", "security_groups": ["sg-0ccc3333"] },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-db",
+          "engine": "postgres",
+          "engine_version": "16.3",
+          "instance_class": "db.t3.medium",
+          "allocated_storage_gb": 100,
+          "master_username": "shopadmin",
+          "subnet_group": "shop-subnets",
+          "security_groups": ["sg-0ccc3333"],
+          "storage_type": "gp3",
+          "multi_az": false,
+          "backup_retention_days": 7,
+          "publicly_accessible": false,
+          "deletion_protection": true,
+          "storage_encrypted": true
+        },
+        "tags": {},
+        "type": "aws.rds_instance",
+        "externalId": "shop-db",
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.rds_parameter_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.rds_parameter_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.rds_parameter_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.rds_parameter_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.rds_subnet_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.rds_subnet_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.rds_subnet_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.rds_subnet_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.route_table",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.route_table",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.route_table",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.route_table",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.route53_record",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.route53_record",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.route53_record",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "WWW.Example.com.",
+          "record_type": "A",
+          "ttl": 300,
+          "values": ["203.0.113.10"]
+        },
+        "refs": { "zone": "Z0AAA1111FAKE" },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "zone": "Z0AAA1111FAKE",
+          "name": "www.example.com",
+          "record_type": "A",
+          "ttl": 300,
+          "values": ["203.0.113.10"]
+        },
+        "tags": {},
+        "type": "aws.route53_record",
+        "externalId": "Z0AAA1111FAKE|www.example.com|A"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.route53_record",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.route53_record",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.route53_zone",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.route53_zone",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.route53_zone",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.route53_zone",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.s3_bucket",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.s3_bucket",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.s3_bucket",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-assets",
+          "block_public_access": true,
+          "versioning": true,
+          "encryption": true
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-assets",
+          "block_public_access": true,
+          "versioning": true,
+          "encryption": true
+        },
+        "tags": {},
+        "type": "aws.s3_bucket",
+        "externalId": "shop-assets"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.s3_bucket",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.s3_bucket",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.secret",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.secret",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.secret",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/db",
+          "description": "Shop database URL",
+          "recovery_window_days": 14,
+          "value": { "fingerprint": "fp1", "changed": false }
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop/db",
+          "description": "Shop database URL",
+          "recovery_window_days": 14
+        },
+        "tags": {},
+        "type": "aws.secret",
+        "externalId": "arn:aws:secretsmanager:us-east-1:123456789012:secret:shop/db-AbCdEf"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.secret",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.secret",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.security_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.security_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.security_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "web",
+          "description": "Managed by Nivaro Hub",
+          "ingress": [
+            { "protocol": "tcp", "from_port": 443, "cidr": "0.0.0.0/0" },
+            { "protocol": "tcp", "from_port": 22, "cidr": "10.0.0.0/8" }
+          ]
+        },
+        "refs": { "vpc": "vpc-1" },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "web",
+          "description": "Managed by Nivaro Hub",
+          "vpc": "vpc-1",
+          "ingress": [{ "protocol": "tcp", "from_port": 443, "to_port": 443, "cidr": "0.0.0.0/0" }]
+        },
+        "tags": {},
+        "type": "aws.security_group",
+        "externalId": "sg-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.security_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.security_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ses_configuration_set",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ses_configuration_set",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ses_configuration_set",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ses_configuration_set",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ses_configuration_set",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "shop-mail", "sending_enabled": false },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-mail",
+          "tls_policy": "OPTIONAL",
+          "sending_enabled": true,
+          "reputation_metrics": false
+        },
+        "tags": {},
+        "type": "aws.ses_configuration_set",
+        "externalId": "shop-mail"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ses_smtp_user",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ses_smtp_user",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ses_smtp_user",
+        "externalId": "shop-smtp",
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "shop-smtp", "rotate_outputs": true },
+        "refs": { "identity": "example.com" },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-smtp",
+          "identity": "example.com",
+          "key_count": 1
+        },
+        "tags": {},
+        "type": "aws.ses_smtp_user",
+        "externalId": "shop-smtp"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.ses_smtp_user",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.ses_smtp_user",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.sns_sms_settings",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_sms_settings",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.sns_sms_settings",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "monthly_spend_limit": 500,
+          "default_sender_id": "NIVARO",
+          "default_sms_type": "Transactional"
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "monthly_spend_limit": 50,
+          "default_sender_id": "NIVARO",
+          "default_sms_type": "Transactional"
+        },
+        "tags": {},
+        "type": "aws.sns_sms_settings",
+        "externalId": "sms:us-east-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.sns_sms_settings",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_sms_settings",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.sns_sms_user",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_sms_user",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.sns_sms_user",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_sms_user",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.sns_sms_user",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "shop-sms" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "type": "aws.sns_sms_user",
+        "externalId": "shop-sms",
+        "name": "shop-sms",
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-sms",
+          "publish_only": false,
+          "key_count": 1
+        },
+        "tags": {
+          "nivaro-hub:managed": "true",
+          "nivaro-hub:kind": "sns_sms",
+          "nivaro-hub:resource": "41"
+        },
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.sns_subscription",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "protocol": "email", "endpoint": "other@example.com" },
+        "refs": { "topic": "arn:aws:sns:us-east-1:123456789012:shop-alerts" },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "topic": "arn:aws:sns:us-east-1:123456789012:shop-alerts",
+          "protocol": "email",
+          "endpoint": "ops@example.com"
+        },
+        "tags": {},
+        "type": "aws.sns_subscription",
+        "externalId": "arn:aws:sns:us-east-1:123456789012:shop-alerts:11111111-2222-3333-4444-555555555555"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.sns_topic",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_topic",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.sns_topic",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.sns_topic",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.subnet",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.subnet",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.subnet",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "s",
+          "cidr": "10.0.1.0/24",
+          "map_public_ip": false
+        },
+        "refs": { "vpc": "vpc-1" },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "s",
+          "vpc": "vpc-1",
+          "cidr": "10.0.1.0/24",
+          "map_public_ip": false
+        },
+        "tags": {},
+        "type": "aws.subnet",
+        "externalId": "subnet-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.subnet",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "s",
+          "cidr": "10.0.1.0/24",
+          "map_public_ip": false
+        },
+        "refs": { "vpc": null },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "s",
+          "vpc": "vpc-1",
+          "cidr": "10.0.1.0/24",
+          "map_public_ip": false
+        },
+        "tags": {},
+        "type": "aws.subnet",
+        "externalId": "subnet-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.target_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.target_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.target_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.target_group",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.target_group",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-tg",
+          "protocol": "HTTP",
+          "port": 8080,
+          "target_type": "instance",
+          "health_check_path": "/health"
+        },
+        "refs": { "vpc": "vpc-1", "targets": ["i-1", "i-2"] },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "name": "shop-tg",
+          "protocol": "HTTP",
+          "port": 8080,
+          "vpc": "vpc-1",
+          "target_type": "instance",
+          "health_check_path": "/health",
+          "targets": ["i-1"]
+        },
+        "tags": {},
+        "type": "aws.target_group",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shop-tg/73e2d6bc24d8a067"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.vpc",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.vpc",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.vpc",
+        "externalId": null,
+        "scope": "shared",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "core",
+          "cidr": "10.0.0.0/16",
+          "enable_dns_support": true,
+          "enable_dns_hostnames": false
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": "core",
+        "fields": {
+          "region": "us-east-1",
+          "name": "core",
+          "cidr": "10.0.0.0/16",
+          "enable_dns_support": true,
+          "enable_dns_hostnames": false
+        },
+        "tags": {},
+        "type": "aws.vpc",
+        "externalId": "vpc-0aaa1111",
+        "status": "available"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.vpc",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": {
+          "region": "us-east-1",
+          "name": "core",
+          "cidr": "10.9.0.0/16",
+          "enable_dns_support": true,
+          "enable_dns_hostnames": false
+        },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": "core",
+        "fields": {
+          "region": "us-east-1",
+          "name": "core",
+          "cidr": "10.0.0.0/16",
+          "enable_dns_support": true,
+          "enable_dns_hostnames": false
+        },
+        "tags": {},
+        "type": "aws.vpc",
+        "externalId": "vpc-0aaa1111",
+        "status": "available"
+      }
+    },
+    {
       "provider": "azure",
       "config": {
         "tenant_id": "00000000-0000-4000-8000-0000000000aa",
@@ -7608,7 +11703,7 @@
       "provider": "dockerhub",
       "config": { "namespace": "testorg", "username": "testorg" },
       "region": null,
-      "now": "2026-11-29T23:22:06.998Z",
+      "now": "2026-11-29T23:26:06.332Z",
       "desired": {
         "resourceId": 7,
         "type": "dockerhub.repo_team_permission",
@@ -7632,7 +11727,7 @@
       "provider": "dockerhub",
       "config": { "namespace": "testorg", "username": "testorg" },
       "region": null,
-      "now": "2026-11-29T23:22:06.996Z",
+      "now": "2026-11-29T23:26:06.323Z",
       "desired": {
         "resourceId": 7,
         "type": "dockerhub.repository",
@@ -7661,7 +11756,7 @@
       "provider": "dockerhub",
       "config": { "namespace": "testorg", "username": "testorg" },
       "region": null,
-      "now": "2026-11-29T23:22:06.995Z",
+      "now": "2026-11-29T23:26:06.323Z",
       "desired": {
         "resourceId": 7,
         "type": "dockerhub.repository",
@@ -8190,7 +12285,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile", "firebase_connection_id": 1 },
       "region": null,
-      "now": "2026-11-29T23:22:05.434Z",
+      "now": "2026-11-29T23:25:59.574Z",
       "desired": {
         "resourceId": 40,
         "externalId": null,
@@ -8214,7 +12309,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile", "firebase_connection_id": 1 },
       "region": null,
-      "now": "2026-11-29T23:22:05.435Z",
+      "now": "2026-11-29T23:25:59.574Z",
       "desired": {
         "resourceId": 40,
         "externalId": null,
@@ -8242,7 +12337,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile", "firebase_connection_id": 1 },
       "region": null,
-      "now": "2026-11-29T23:22:05.439Z",
+      "now": "2026-11-29T23:25:59.576Z",
       "desired": {
         "resourceId": 40,
         "externalId": null,
@@ -8266,7 +12361,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:22:09.904Z",
+      "now": "2026-11-29T23:26:02.419Z",
       "desired": {
         "resourceId": 1,
         "externalId": "app-1:br-1",
@@ -8290,7 +12385,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:22:09.907Z",
+      "now": "2026-11-29T23:26:02.420Z",
       "desired": {
         "resourceId": 1,
         "externalId": "app-1:bld-1",
@@ -8314,7 +12409,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:22:09.906Z",
+      "now": "2026-11-29T23:26:02.419Z",
       "desired": {
         "resourceId": 1,
         "externalId": "app-1:ch-1",
@@ -8342,7 +12437,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:22:09.908Z",
+      "now": "2026-11-29T23:26:02.421Z",
       "desired": {
         "resourceId": 1,
         "externalId": null,
@@ -8366,7 +12461,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:22:09.908Z",
+      "now": "2026-11-29T23:26:02.421Z",
       "desired": {
         "resourceId": 1,
         "externalId": null,
@@ -11867,7 +15962,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:22:08.532Z",
+      "now": "2026-11-29T23:26:02.487Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.environment",
@@ -11901,7 +15996,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:22:08.532Z",
+      "now": "2026-11-29T23:26:02.488Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.environment",
@@ -11935,7 +16030,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:22:08.533Z",
+      "now": "2026-11-29T23:26:02.488Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.registry",
@@ -11972,7 +16067,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:22:08.533Z",
+      "now": "2026-11-29T23:26:02.488Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.registry",
@@ -12009,7 +16104,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:22:08.534Z",
+      "now": "2026-11-29T23:26:02.489Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.stack",
@@ -12033,7 +16128,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:22:08.536Z",
+      "now": "2026-11-29T23:26:02.489Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.stack",
@@ -12057,7 +16152,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:22:08.533Z",
+      "now": "2026-11-29T23:26:02.489Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.team_access",
@@ -12585,7 +16680,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.971Z",
+      "now": "2026-11-29T23:25:58.242Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.client_key",
@@ -12615,7 +16710,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.971Z",
+      "now": "2026-11-29T23:25:58.243Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.client_key",
@@ -12650,7 +16745,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.971Z",
+      "now": "2026-11-29T23:25:58.242Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.client_key",
@@ -12680,7 +16775,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.979Z",
+      "now": "2026-11-29T23:25:58.252Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.issue_alert",
@@ -12743,7 +16838,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.972Z",
+      "now": "2026-11-29T23:25:58.245Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.issue_alert",
@@ -12806,7 +16901,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.980Z",
+      "now": "2026-11-29T23:25:58.253Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.metric_alert",
@@ -12863,7 +16958,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.979Z",
+      "now": "2026-11-29T23:25:58.252Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.metric_alert",
@@ -12920,7 +17015,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.982Z",
+      "now": "2026-11-29T23:25:58.253Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.metric_alert",
@@ -12977,7 +17072,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.968Z",
+      "now": "2026-11-29T23:25:58.241Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.project",
@@ -13006,7 +17101,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.969Z",
+      "now": "2026-11-29T23:25:58.241Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.project",
@@ -13042,7 +17137,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.968Z",
+      "now": "2026-11-29T23:25:58.241Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.project",
@@ -13071,7 +17166,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.967Z",
+      "now": "2026-11-29T23:25:58.240Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.team",
@@ -13095,7 +17190,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:22:06.967Z",
+      "now": "2026-11-29T23:25:58.240Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.team",
@@ -13119,7 +17214,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:22:06.168Z",
+      "now": "2026-11-29T23:26:06.845Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.bookmark",
@@ -13147,7 +17242,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:22:06.168Z",
+      "now": "2026-11-29T23:26:06.844Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.bookmark",
@@ -13175,7 +17270,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:22:06.165Z",
+      "now": "2026-11-29T23:26:06.836Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel",
@@ -13210,7 +17305,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:22:06.164Z",
+      "now": "2026-11-29T23:26:06.836Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel",
@@ -13245,7 +17340,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:22:06.165Z",
+      "now": "2026-11-29T23:26:06.837Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel",
@@ -13280,7 +17375,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:22:06.167Z",
+      "now": "2026-11-29T23:26:06.843Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel_members",
@@ -13304,7 +17399,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:22:06.167Z",
+      "now": "2026-11-29T23:26:06.841Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel_members",
@@ -14395,7 +18490,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.682Z",
+      "now": "2026-11-29T23:26:02.471Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.deployment",
@@ -14425,7 +18520,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.682Z",
+      "now": "2026-11-29T23:26:02.472Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.deployment",
@@ -14455,7 +18550,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.682Z",
+      "now": "2026-11-29T23:26:02.473Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.deployment",
@@ -14485,7 +18580,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.681Z",
+      "now": "2026-11-29T23:26:02.471Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.domain",
@@ -14520,7 +18615,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.681Z",
+      "now": "2026-11-29T23:26:02.471Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.domain",
@@ -14551,7 +18646,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.679Z",
+      "now": "2026-11-29T23:26:02.470Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.env_var",
@@ -14588,7 +18683,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.679Z",
+      "now": "2026-11-29T23:26:02.470Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.env_var",
@@ -14625,7 +18720,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.678Z",
+      "now": "2026-11-29T23:26:02.469Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.env_var",
@@ -14686,7 +18781,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.677Z",
+      "now": "2026-11-29T23:26:02.469Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.project",
@@ -14725,7 +18820,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:22:07.677Z",
+      "now": "2026-11-29T23:26:02.469Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.project",

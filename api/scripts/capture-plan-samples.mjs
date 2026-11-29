@@ -19,8 +19,8 @@ import { fileURLToPath } from 'node:url'
 const API = join(dirname(fileURLToPath(import.meta.url)), '..')
 const OUT = join(API, 'src/test/fixtures/hub-provider-plan-samples.json')
 const PER_TYPE = 3
-// Keep in step with EXCLUDED in the guard test.
-const EXCLUDED = new Set(['aws'])
+// Keep in step with EXCLUDED in the guard test (empty: every core provider is sampled).
+const EXCLUDED = new Set()
 
 const dir = mkdtempSync(join(tmpdir(), 'hub-plan-samples-'))
 const rows = join(dir, 'rows.jsonl')
@@ -35,7 +35,8 @@ try {
       '--exclude',
       '**/hub-providers-preconditions.guard.test.ts',
       'src/test/unit/services/hub-provider',
-      'src/test/unit/services/hub-providers'
+      'src/test/unit/services/hub-providers',
+      'src/test/unit/services/hub-aws'
     ],
     { cwd: API, stdio: 'inherit', env: { ...process.env, HUB_PLAN_SAMPLES_OUT: rows } }
   )

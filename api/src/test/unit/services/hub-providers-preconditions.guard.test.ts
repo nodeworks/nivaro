@@ -19,8 +19,9 @@ import { describe, expect, it, vi } from 'vitest'
 // It checks ONE observation shape per sample: a delete or update is planned and re-read against
 // the same Observed, so a type whose list() answers a different shape than observe() (the engine
 // may plan from one and re-read with the other) is not covered here.
-// AWS is excluded until its branch lands the same fix (kit.ts pre()); it then drops out of
-// EXCLUDED (here and in the capture script) and its samples are captured.
+// Every core provider is covered, AWS included (its kit.ts pre() reads $status / $version since
+// 2026-11-29). EXCLUDED stays for a provider whose fix is pending on another branch: list it here
+// AND in the capture script, and only until that fix lands.
 
 vi.mock('../../../services/hub/providers/pricing/cache.js', () => ({
   PRICE_CACHE_MS: 7 * 24 * 3600 * 1000,
@@ -42,7 +43,7 @@ import type {
   ProviderAdapter
 } from '../../../services/hub/providers/types.js'
 
-const EXCLUDED = new Set(['aws'])
+const EXCLUDED = new Set<string>()
 
 interface Samples {
   observations: Array<{ provider: string; source: string; observed: Observed }>
