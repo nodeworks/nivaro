@@ -108,13 +108,15 @@ describe('console output', () => {
 describe('root volume', () => {
   const instance = () => awsProvider.types.find((t) => t.key === 'aws.ec2_instance') as any
 
-  it('declares root_volume_gb: number 8-1000, create-only, default 40', () => {
+  it('declares root_volume_gb: number 8-1000, create-only, no default (unset sends no mapping)', () => {
     const f = instance().fields.find((x: any) => x.key === 'root_volume_gb')
-    expect(f).toMatchObject({ kind: 'number', createOnly: true, default: 40, min: 8, max: 1000 })
+    expect(f).toMatchObject({ kind: 'number', createOnly: true, min: 8, max: 1000 })
+    expect(f.default).toBeUndefined()
   })
 
   const runInstances = () =>
     H.harness({
+      'ec2:DescribeImages': 'ec2-describe-images.xml',
       'ec2:DescribeInstances': [
         { file: 'ec2-describe-instances-empty.xml' },
         'ec2-describe-instances.xml'
@@ -124,7 +126,7 @@ describe('root volume', () => {
       }
     })
 
-  it('RunInstances sends the root volume mapping', async () => {
+  it('RunInstances sends the root volume mapping, on the image root device', async () => {
     const h = runInstances()
     const d = H.desired(
       'aws.ec2_instance',
@@ -134,13 +136,13 @@ describe('root volume', () => {
     const [op] = awsProvider.plan(h.ctx, d, null)
     await awsProvider.apply(h.ctx, op, d)
     const p = h.of('RunInstances')[0].params
-    expect(p['BlockDeviceMapping.1.DeviceName']).toBe('/dev/xvda')
+    expect(p['BlockDeviceMapping.1.DeviceName']).toBe('/dev/sda1')
     expect(p['BlockDeviceMapping.1.Ebs.VolumeSize']).toBe('60')
     expect(p['BlockDeviceMapping.1.Ebs.VolumeType']).toBe('gp3')
     expect(p['BlockDeviceMapping.1.Ebs.DeleteOnTermination']).toBe('true')
   })
 
-  it('an instance with no size asked for sends the 40 GB default', async () => {
+  it('an instance with no size set sends no block device mapping and reads no image', async () => {
     const h = runInstances()
     const d = H.desired(
       'aws.ec2_instance',
@@ -149,7 +151,25 @@ describe('root volume', () => {
     )
     const [op] = awsProvider.plan(h.ctx, d, null)
     await awsProvider.apply(h.ctx, op, d)
-    expect(h.of('RunInstances')[0].params['BlockDeviceMapping.1.Ebs.VolumeSize']).toBe('40')
+    const p = h.of('RunInstances')[0].params
+    expect(Object.keys(p).filter((k) => k.startsWith('BlockDeviceMapping'))).toEqual([])
+    expect(h.of('DescribeImages')).toHaveLength(0)
+  })
+
+  it('an unset size prices no root disk line', async () => {
+    const h = H.harness({
+      'pricing:GetProducts': (call) => {
+        const f: Record<string, string> = {}
+        for (const x of JSON.parse(call.body).Filters ?? []) f[x.Field] = x.Value
+        return f.productFamily === 'Storage'
+          ? 'pricing-ebs-gp3-storage.json'
+          : f.productFamily === 'Compute Instance'
+            ? 'pricing-ec2-t3-micro.json'
+            : 'pricing-empty.json'
+      }
+    })
+    const e = await ec2Estimate(h.ctx, H.desired('aws.ec2_instance', { instance_type: 't3.micro' }), null)
+    expect(e.lines.find((l) => /gp3/.test(l.label))).toBeUndefined()
   })
 
   it('estimate adds gp3 storage for the root volume; delete stays data_loss', async () => {

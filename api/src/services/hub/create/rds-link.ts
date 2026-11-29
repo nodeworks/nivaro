@@ -208,7 +208,10 @@ export function ownRdsOps(o: {
         subnet_group: { resourceId: o.net.subnetGroupId },
         security_groups: [group],
         publicly_accessible: true,
-        storage_encrypted: true
+        storage_encrypted: true,
+        // App retirement only deletes (it has no protection-off step), so this app's own RDS
+        // must not be protected; RDS takes a final snapshot on delete anyway.
+        deletion_protection: false
       }
     })
   return ops

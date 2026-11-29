@@ -145,12 +145,27 @@ async function instanceState(
   })
 }
 
-const DEFAULT_ROOT_GB = 40
-
-/** The root disk size: the field when it is a whole number in range, else the 40 GiB default. */
-function rootVolumeGb(v: unknown): number {
+/**
+ * The root disk size, only when the field is set to a whole number in range. Unset means no
+ * BlockDeviceMapping at all: the image's own root disk is used, as before the field existed.
+ */
+function rootVolumeGb(v: unknown): number | null {
+  if (v == null || v === '') return null
   const n = Number(v)
-  return Number.isInteger(n) && n >= 8 && n <= 1000 ? n : DEFAULT_ROOT_GB
+  return Number.isInteger(n) && n >= 8 && n <= 1000 ? n : null
+}
+
+/** The image's own root device name (/dev/xvda, /dev/sda1 ...), read from DescribeImages. */
+async function rootDeviceName(ctx: ProviderContext, imageId: unknown, region: string) {
+  const r = await awsQuery(ctx, 'ec2', 'DescribeImages', { ImageId: [String(imageId)] }, { region })
+  const name = text(child(items(r.imagesSet)[0], 'rootDeviceName'))
+  if (!name)
+    throw new ProviderError(
+      'AWS_IMAGE_ROOT_UNKNOWN',
+      `AWS did not say which device is the root disk of image ${String(imageId)}, so a root disk size cannot be set. Check the image id and region, or leave the root disk size empty.`,
+      { retryable: false }
+    )
+  return name
 }
 
 export const ec2InstanceDef: AwsTypeDef = {
@@ -200,10 +215,9 @@ export const ec2InstanceDef: AwsTypeDef = {
         label: 'Root disk (GiB)',
         kind: 'number',
         createOnly: true,
-        default: 40,
         min: 8,
         max: 1000,
-        help: 'The size of the gp3 root volume, set when the instance is made. It is deleted with the instance.'
+        help: 'The size of the gp3 root volume, set when the instance is made. Leave it empty to keep the image\'s own root disk. It is deleted with the instance.'
       },
       {
         key: 'user_data',
@@ -268,6 +282,10 @@ export const ec2InstanceDef: AwsTypeDef = {
     const tags = hubTags(desired.tags, desired.fields.name)
     const sgs = Array.isArray(desired.refs.security_groups) ? desired.refs.security_groups : []
     const userData = typeof desired.fields.user_data === 'string' && desired.fields.user_data
+    const rootGb = rootVolumeGb(desired.fields.root_volume_gb)
+    const deviceName = rootGb
+      ? await rootDeviceName(ctx, desired.fields.image_id, region)
+      : undefined
     const r = await awsQuery(
       ctx,
       'ec2',
@@ -281,16 +299,14 @@ export const ec2InstanceDef: AwsTypeDef = {
         SecurityGroupId: sgs.length ? sgs : undefined,
         KeyName: desired.fields.key_name || undefined,
         UserData: userData ? Buffer.from(userData).toString('base64') : undefined,
-        BlockDeviceMapping: [
-          {
-            DeviceName: '/dev/xvda',
-            Ebs: {
-              VolumeSize: rootVolumeGb(desired.fields.root_volume_gb),
-              VolumeType: 'gp3',
-              DeleteOnTermination: true
-            }
-          }
-        ],
+        BlockDeviceMapping: rootGb
+          ? [
+              {
+                DeviceName: deviceName,
+                Ebs: { VolumeSize: rootGb, VolumeType: 'gp3', DeleteOnTermination: true }
+              }
+            ]
+          : undefined,
         ClientToken: createToken(desired, op, 'nivaro-i-', { max: 64 }),
         TagSpecification: [...ec2TagSpec('instance', tags), ...ec2TagSpec('volume', tags)]
       },

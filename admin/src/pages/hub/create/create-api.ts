@@ -1005,6 +1005,10 @@ export const CREATE_COPY: Record<string, Copy> = {
   DATABASE_RDS_CA_TOO_LARGE: {
     title: 'The RDS certificate bundle is too large to hand to the app; use the region bundle'
   },
+  RDS_CA_TOO_LARGE: {
+    title: 'The RDS certificate bundle is too large to hand to the app',
+    hint: 'Point the Hub’s RDS certificate file setting at the bundle for the database’s region, then try again.'
+  },
   RDS_NOT_OFFERED: { title: 'Its own RDS server cannot be made here', detail: true },
 
   // Phase 6 (Task 4): creation refuses an environment placed on a shared deployment.

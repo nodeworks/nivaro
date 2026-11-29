@@ -656,6 +656,7 @@ describe('location build run through the engine', () => {
     const empty =
       '<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet/></DescribeInstancesResponse>'
     const h = harness({
+      'ec2:DescribeImages': 'ec2-describe-images.xml',
       'ec2:RunInstances': () => {
         instanceMade = true
         return {
@@ -753,6 +754,7 @@ describe('location build run through the engine', () => {
     const instanceXml = (id: string) =>
       `<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet><item><instancesSet><item><instanceId>${id}</instanceId><imageId>ami-0b2b2b2b</imageId><instanceState><code>16</code><name>running</name></instanceState><ipAddress>${IP}</ipAddress><instanceType>t3.medium</instanceType><subnetId>subnet-0aaa</subnetId><vpcId>vpc-0aaa</vpcId><groupSet/><tagSet><item><key>nivaro-hub:resource</key><value>${rows.get(id) ?? ''}</value></item><item><key>nivaro-hub:hub</key><value>${HUB_ID}</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`
     const h = harness({
+      'ec2:DescribeImages': 'ec2-describe-images.xml',
       'ec2:RunInstances': (call) => {
         const token = call.params.ClientToken ?? ''
         let id = token ? tokens.get(token) : undefined

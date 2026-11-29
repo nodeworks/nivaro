@@ -804,13 +804,6 @@ async function writeStackSettings(
   })
 }
 
-/**
- * Stores a validated save. SESSION_SECRET / ENCRYPTION_KEY missing from the fields come from the
- * stored row when it has them (a concurrent first save), else are generated (32 random bytes,
- * hex); the environment gets a sealed hub token when it has none. `extensionPins`, when given,
- * replaces nivaro_hub_environments.extension_pins. Two first saves at once: the second one's
- * insert hits the unique index and is retried once as an update.
- */
 /** Spec 5.10 C: the environment's database is its stack's own Postgres (db/names.ts). */
 async function hasBundledDatabase(envId: unknown): Promise<boolean> {
   const id = Number(envId)
@@ -838,6 +831,13 @@ async function hasBundledDatabase(envId: unknown): Promise<boolean> {
   )
 }
 
+/**
+ * Stores a validated save. SESSION_SECRET / ENCRYPTION_KEY missing from the fields come from the
+ * stored row when it has them (a concurrent first save), else are generated (32 random bytes,
+ * hex); the environment gets a sealed hub token when it has none. `extensionPins`, when given,
+ * replaces nivaro_hub_environments.extension_pins. Two first saves at once: the second one's
+ * insert hits the unique index and is retried once as an update.
+ */
 export async function saveStackSettings(
   envId: number,
   fields: StackSettingsFields,
