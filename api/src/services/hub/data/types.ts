@@ -74,6 +74,8 @@ export interface DataRun {
 
 export type DataCode =
   | 'NOT_FOUND'
+  /** Spec 5.10 C: the stack's own Postgres on the box — the Hub cannot copy it. */
+  | 'BUNDLED_DATABASE'
   | 'BAD_POLICY'
   | 'BAD_SCHEDULE'
   | 'BAD_TARGET'

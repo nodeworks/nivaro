@@ -172,6 +172,30 @@ export function databaseSpecOf(
   return null
 }
 
+/**
+ * Spec 5.10 A: the addresses an app's own RDS lets in on 5432 besides the location's box — the
+ * Hub's own (the location driver's `hub_cidrs`), so the Hub can create the database. Never the
+ * whole internet: a `/0` (or no address at all) is refused DB_NEEDS_HUB_ADDRESS.
+ */
+export function hubDatabaseCidrs(
+  raw: unknown
+): { ok: true; cidrs: string[] } | { ok: false; message: string } {
+  const list = Array.isArray(raw) ? raw.filter((c): c is string => typeof c === 'string') : []
+  if (!list.length)
+    return {
+      ok: false,
+      message:
+        "This deploy location does not say which address the Hub has (hub_cidrs): an own RDS instance is opened to the Hub's address only."
+    }
+  if (list.some((c) => c.trim().endsWith('/0')))
+    return {
+      ok: false,
+      message:
+        "This deploy location's agent is open to the whole internet (0.0.0.0/0): an own RDS instance is opened to the Hub's address only. Give the location the Hub's address first."
+    }
+  return { ok: true, cidrs: list.map((c) => c.trim()) }
+}
+
 /** Why a server cannot take a new database, or null. */
 export function serverProblem(s: HubDbServerRow): string | null {
   if (!PROVISION_ENGINES.includes(s.engine))
@@ -531,6 +555,8 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
   const seenPort = new Set<number>()
   /** Environments on an AWS location whose database server the location did not make. */
   const mayNotReach: string[] = []
+  /** Environments whose own RDS opens its port to the Hub's address (an exposure line). */
+  const dbOpenToHub: string[] = []
   const stackSize = dk?.settings.ok ? dk.settings.row.fields.size : 'small'
   const stackRedis = dk?.settings.ok ? dk.settings.row.fields.redis : 'bundled'
 
@@ -862,6 +888,9 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
           `RDS storage is a whole number of GiB, ${RDS_MIN_GB} to ${RDS_MAX_GB}.`,
           label
         )
+      const hubCidrs = hubDatabaseCidrs(dk?.driver?.config.hub_cidrs)
+      if (!hubCidrs.ok) block('DB_NEEDS_HUB_ADDRESS', hubCidrs.message, label)
+      else dbOpenToHub.push(label)
       if (!location?.rdsSubnetGroup)
         block(
           'RDS_NOT_OFFERED',
@@ -1134,6 +1163,14 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     for (const label of mayNotReach)
       warnings.push(
         `${label}: the database server is not one this deploy location made, so its box may not reach it. Open the server to the location's address, or the creation's database step fails.`
+      )
+  }
+
+  if (dbOpenToHub.length) {
+    warningCodes.push('DB_OPEN_TO_HUB')
+    for (const label of dbOpenToHub)
+      warnings.push(
+        `${label}: database port open to the Hub's address (and the location's box) on the app's own RDS instance, TLS required.`
       )
   }
 

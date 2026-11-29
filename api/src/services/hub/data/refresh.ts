@@ -26,6 +26,7 @@ import { type AppChannel, appChannelFor, dataPath } from './app-calls.js'
 import { backupFolder, backupInto } from './backup.js'
 import {
   appLoginOf,
+  assertNotBundled,
   type EnvData,
   envData,
   errText,
@@ -367,6 +368,9 @@ export async function planRefresh(
   if (!Number.isSafeInteger(sourceId) || sourceId < 1)
     throw new DataError('BAD_TARGET', 'source_env_id must name the environment to copy from.', 400)
   const [source, target] = await Promise.all([envData(sourceId), envData(targetEnvId)])
+  // Spec 5.10 C: a database on the box is never a refresh's source or target.
+  assertNotBundled(source)
+  assertNotBundled(target)
   const checks = refreshRefusals(source, target)
   const gate = await (deps.gate ?? readGate)()
   if (!gate.refresh_enabled)

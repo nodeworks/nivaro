@@ -6,7 +6,7 @@ import { parseObjectCounts } from '../../hub-transfer/copyable.js'
 import { environmentFromRow, readApp } from '../apps.js'
 import { listComponents } from '../components.js'
 import { connectionUrl } from '../db/connection.js'
-import { getDatabase, openDatabaseConnection } from '../db/databases.js'
+import { getDatabase, isBundledRecord, openDatabaseConnection } from '../db/databases.js'
 import { agentHealth as realAgentHealth } from '../docker/agent-client.js'
 import type { AgentHealth } from '../docker/agent-types.js'
 import { environmentNames, type StackEdge } from '../docker/render-spec.js'
@@ -1070,6 +1070,13 @@ export async function gatherMovePlanInput(
     } catch {
       ctx.failed.push("this environment's database record")
     }
+  // Spec 5.10 C: a database on the box lives and dies with the box; a move would leave it behind.
+  if (isBundledRecord(record))
+    throw new MoveError(
+      'BUNDLED_DATABASE',
+      "This environment keeps its database on the box (the stack's own Postgres): it cannot be moved. Move its data to a database server first.",
+      409
+    )
   const names = environmentNames(env)
   const others = await otherEnvironmentNames(envId)
   let appKey: string | null = null

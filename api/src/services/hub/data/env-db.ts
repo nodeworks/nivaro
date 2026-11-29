@@ -2,7 +2,7 @@ import knexFactory, { type Knex } from 'knex'
 import { db } from '../../../db/index.js'
 import { rawRows } from '../../../db/raw-rows.js'
 import { knexConfigFor } from '../db/connection.js'
-import { openDatabaseConnection } from '../db/databases.js'
+import { isBundledRecord, openDatabaseConnection } from '../db/databases.js'
 import { rememberSecrets, type Secrets, scrubText } from '../db/provision-common.js'
 import { getServerRow, type HubDbServerRow, openAdminSecret } from '../db/servers.js'
 import { HubSecretError } from '../secrets.js'
@@ -151,10 +151,23 @@ export interface ServerAccess {
 }
 
 /**
+ * Spec 5.10 C: a database on the box (the stack's own Postgres) has no server and no login the
+ * Hub could copy it with — backups, restore drills, refreshes and rehearsals refuse it.
+ */
+export function assertNotBundled(d: EnvData): void {
+  if (isBundledRecord(d.database))
+    throw new DataError(
+      'BUNDLED_DATABASE',
+      `${d.app.key}/${d.env.key} keeps its database on the box (the stack's own Postgres): the Hub has no copy of it and cannot back it up, refresh it or drill a restore.`
+    )
+}
+
+/**
  * The server login the Hub may run native copies with, or the reason it may not: no Hub
  * database record, not ready, not SQL Server, or no stored login on its server.
  */
 export function serverAccessOf(d: EnvData): ServerAccess {
+  assertNotBundled(d)
   if (d.database && d.database.status === 'ready' && d.database.engine !== 'mssql')
     throw new DataError(
       'ENGINE_NOT_SUPPORTED',
@@ -165,6 +178,7 @@ export function serverAccessOf(d: EnvData): ServerAccess {
 
 /** The server's stored login for any engine (reads only), or the reason there is none. */
 export function serverLoginOf(d: EnvData): ServerAccess {
+  assertNotBundled(d)
   if (!d.database)
     throw new DataError(
       'NO_DATABASE',

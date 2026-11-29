@@ -9,6 +9,11 @@
 // box of the location carries. The location's own shared database uses that same group as its
 // source, so an app's RDS follows the location's rule.
 //
+// Ruling (Task 18): the Hub creates the database itself, so the instance is publicly accessible
+// in the location's public subnets (its subnet group) and its group lets in only the location's
+// box and the Hub's own addresses (the driver's `hub_cidrs`, never 0.0.0.0/0); the Hub's server
+// record requires TLS.
+//
 // The instance is waited for through the engine's own observed row (nivaro_hub_resources): this
 // module never calls the AWS adapter. Each poll asks the engine to observe the row once more.
 import { db } from '../../../db/index.js'
@@ -17,6 +22,7 @@ import { readLocationBuild } from '../location/store.js'
 import type { PlanRequestOp } from '../providers/engine/contract.js'
 import { type HubResourceRow, readResource } from '../providers/store.js'
 import { openSecret, sealSecret } from '../secrets.js'
+import { hubDatabaseCidrs } from './plan.js'
 
 /** The master user of an app's own RDS (the location's shared one uses the same). */
 export const OWN_RDS_MASTER_USER = 'nivaro'
@@ -57,12 +63,16 @@ export interface LocationDbNetwork {
   subnetGroupId: number
   /** The provider id of the security group every box of the location carries. */
   boxGroupExternalId: string
+  /** The Hub's own addresses (the driver's hub_cidrs; never a /0). */
+  hubCidrs: string[]
 }
 
 /** The location network of a Docker driver an AWS location build made; throws when it has none. */
 export async function locationDbNetwork(driverId: number): Promise<LocationDbNetwork> {
-  const d = (await db('nivaro_hub_drivers').where({ id: driverId }).first('location_build_id')) as
-    | { location_build_id?: unknown }
+  const d = (await db('nivaro_hub_drivers')
+    .where({ id: driverId })
+    .first('location_build_id', 'config')) as
+    | { location_build_id?: unknown; config?: unknown }
     | undefined
   const buildId = Number(d?.location_build_id)
   const build = Number.isInteger(buildId) && buildId > 0 ? await readLocationBuild(buildId) : null
@@ -88,6 +98,15 @@ export async function locationDbNetwork(driverId: number): Promise<LocationDbNet
       'LOCATION_INCOMPLETE',
       'This deploy location does not record its network or its box security group.'
     )
+  let config: Record<string, unknown> = {}
+  try {
+    const c = typeof d?.config === 'string' ? JSON.parse(d.config) : d?.config
+    config = isRecord(c) ? c : {}
+  } catch {
+    config = {}
+  }
+  const hub = hubDatabaseCidrs(config.hub_cidrs)
+  if (!hub.ok) throw new RdsLinkError('DB_NEEDS_HUB_ADDRESS', hub.message)
   const group = await readResource(groupId)
   if (!group?.external_id || group.deleted_at)
     throw new RdsLinkError(
@@ -99,7 +118,8 @@ export async function locationDbNetwork(driverId: number): Promise<LocationDbNet
     region,
     vpcId,
     subnetGroupId,
-    boxGroupExternalId: group.external_id
+    boxGroupExternalId: group.external_id,
+    hubCidrs: hub.cidrs
   }
 }
 
@@ -130,7 +150,7 @@ export function ownRdsOps(o: {
       fields: {
         region: o.net.region,
         name: `${o.identifier}-db`,
-        description: `Nivaro Hub ${o.label} database (from the location box)`,
+        description: `Nivaro Hub ${o.label} database (from the location box and the Hub)`,
         vpc: { resourceId: o.net.vpcId },
         ingress: [
           {
@@ -138,7 +158,13 @@ export function ownRdsOps(o: {
             from_port: POSTGRES_PORT,
             to_port: POSTGRES_PORT,
             source_group: o.net.boxGroupExternalId
-          }
+          },
+          ...o.net.hubCidrs.map((cidr) => ({
+            protocol: 'tcp',
+            from_port: POSTGRES_PORT,
+            to_port: POSTGRES_PORT,
+            cidr
+          }))
         ]
       }
     })
@@ -160,7 +186,7 @@ export function ownRdsOps(o: {
         master_password: o.masterPassword,
         subnet_group: { resourceId: o.net.subnetGroupId },
         security_groups: [group],
-        publicly_accessible: false,
+        publicly_accessible: true,
         storage_encrypted: true
       }
     })

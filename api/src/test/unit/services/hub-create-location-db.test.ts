@@ -231,7 +231,8 @@ const planDriver: DockerDriverRow = {
     agent_url: 'https://agent.example.com',
     dns_mode: 'automatic',
     wildcard_domain: 'apps.example.com',
-    edge_target: null
+    edge_target: null,
+    hub_cidrs: ['203.0.113.7/32']
   },
   secret: 'enc:v1:agent-token'
 }
@@ -246,9 +247,11 @@ const location = {
 }
 
 const dockerFacts = (
-  over: { location?: typeof location | null; health?: AgentHealth } = {}
+  over: { location?: typeof location | null; health?: AgentHealth; hubCidrs?: string[] } = {}
 ): DockerCreationFacts => ({
-  driver: planDriver,
+  driver: over.hubCidrs
+    ? { ...planDriver, config: { ...planDriver.config, hub_cidrs: over.hubCidrs } }
+    : planDriver,
   health: over.health ?? health(),
   agentState: 'ok',
   imageRepo: 'nodeworks/nivaro',
@@ -356,6 +359,20 @@ describe('database choices on an AWS deploy location (plan)', () => {
     expect(d.server_name).toMatch(/^nvh-demo-staging-[0-9a-f]{6}$/)
     expect(d).toMatchObject({ database_name: 'nivaro_demo_staging', engine: 'pg' })
     expect(p.lines.join('\n')).toMatch(/own RDS instance .* billed to this app/)
+    // Ruling: the instance's port opens to the Hub's address — said on the plan.
+    expect(p.warning_codes).toContain('DB_OPEN_TO_HUB')
+    expect(p.warnings.join(' ')).toContain("database port open to the Hub's address")
+  })
+
+  it('rds_own refuses a location open to the whole internet (DB_NEEDS_HUB_ADDRESS)', () => {
+    const choice = { kind: 'rds_own', instance_class: 'db.t4g.micro', storage_gb: 20 }
+    for (const hubCidrs of [['0.0.0.0/0'], ['203.0.113.7/32', '0.0.0.0/0'], []]) {
+      const p = buildCreationPlan(
+        planInput({ database_choice: choice }),
+        planFacts(dockerFacts({ hubCidrs }))
+      )
+      expect(codes(p)).toContain('DB_NEEDS_HUB_ADDRESS')
+    }
   })
 
   it('rds_own refuses a bad class or size, and a location without a subnet group', () => {
@@ -667,7 +684,8 @@ beforeEach(async () => {
       agent_url: 'https://agent.example.com',
       dns_mode: 'automatic',
       wildcard_domain: 'apps.example.com',
-      edge_target: null
+      edge_target: null,
+      hub_cidrs: ['203.0.113.7/32', '198.51.100.0/24']
     }),
     secret: sealSecret('agent-token-0123456789abcdef-0123456789'),
     location_build_id: buildId
@@ -699,8 +717,11 @@ describe('database choices on an AWS deploy location (run)', () => {
     expect(carried[0]).toMatchObject({ connectionId: 4, scope: 'app' })
     expect(sg).toMatchObject({ action: 'create', type: 'aws.security_group' })
     const sgFields = sg.fields as Record<string, unknown>
+    // The location's box and the Hub's own addresses, never the whole internet.
     expect(sgFields.ingress).toEqual([
-      { protocol: 'tcp', from_port: 5432, to_port: 5432, source_group: 'sg-agent' }
+      { protocol: 'tcp', from_port: 5432, to_port: 5432, source_group: 'sg-agent' },
+      { protocol: 'tcp', from_port: 5432, to_port: 5432, cidr: '203.0.113.7/32' },
+      { protocol: 'tcp', from_port: 5432, to_port: 5432, cidr: '198.51.100.0/24' }
     ])
     expect(rds).toMatchObject({ action: 'create', type: 'aws.rds_instance' })
     const rdsFields = rds.fields as Record<string, unknown>
@@ -708,7 +729,7 @@ describe('database choices on an AWS deploy location (run)', () => {
       engine: 'postgres',
       instance_class: 'db.t4g.micro',
       allocated_storage_gb: 20,
-      publicly_accessible: false,
+      publicly_accessible: true,
       security_groups: [{ resourceId: -1 }]
     })
     const groupRow = await db('nivaro_hub_resources')
@@ -722,7 +743,8 @@ describe('database choices on an AWS deploy location (run)', () => {
     expect(server).toMatchObject({
       engine: 'pg',
       host: 'nvh-db.abc.us-east-1.rds.amazonaws.com',
-      provision_mode: 'automatic'
+      provision_mode: 'automatic',
+      ssl_mode: 'require'
     })
     expect(JSON.parse(openSecret(server.admin_secret) as string)).toEqual({
       user: 'nivaro',
@@ -788,5 +810,31 @@ describe('database choices on an AWS deploy location (run)', () => {
     await expect(
       R.startCreation(runInput({ database_choice: { kind: 'bundled' } }), { id: OWNER }, deps())
     ).rejects.toMatchObject({ code: 'AGENT_TOO_OLD' })
+  })
+})
+
+describe('a database on the box (C) and the Hub data features', () => {
+  it('backups, drills and refreshes refuse it with BUNDLED_DATABASE', async () => {
+    const { serverAccessOf, serverLoginOf } = await import('../../../services/hub/data/env-db.js')
+    const d = {
+      env: { id: 3, key: 'staging' },
+      app: { id: 1, key: 'demo', name: 'Demo' },
+      database: {
+        id: 5,
+        engine: 'pg',
+        host: 'demo--staging_postgres',
+        port: 5432,
+        database_name: 'bundled',
+        status: 'ready',
+        server_id: null
+      },
+      server: null
+    } as never
+    expect(() => serverAccessOf(d)).toThrowError(
+      expect.objectContaining({ code: 'BUNDLED_DATABASE' })
+    )
+    expect(() => serverLoginOf(d)).toThrowError(
+      expect.objectContaining({ code: 'BUNDLED_DATABASE' })
+    )
   })
 })
