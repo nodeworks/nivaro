@@ -6,6 +6,7 @@ import type { Knex } from 'knex'
 import { maskConnectionString, parseDbUrl, type SslMode } from '../../../db/connection-url.js'
 import { knexClientFor } from '../../../db/mysql-flavor.js'
 import { mssqlTlsOptions, sqlSslOption, type TlsSettings } from '../../../db/tls-options.js'
+import { isRdsHost, rdsCaBundle } from './rds-ca.js'
 
 export type HubDbEngine = 'mssql' | 'pg' | 'mysql2' | 'mariadb'
 export const PROVISION_ENGINES: readonly HubDbEngine[] = ['mssql', 'pg', 'mysql2', 'mariadb']
@@ -35,8 +36,22 @@ const SCHEME: Record<HubDbEngine, string> = {
   mariadb: 'mariadb'
 }
 
+/**
+ * The mode an APP is told to use. An RDS endpoint the Hub verifies with its own copy of AWS's
+ * certificate bundle (HUB_RDS_CA_FILE) is `verify-full` on the server row, but the app has no copy
+ * of that bundle and would refuse every connection: it is told `require` (TLS, which the RDS
+ * parameter group enforces with rds.force_ssl). The Hub's own connections (knexConfigFor) still
+ * verify.
+ */
+function appSslMode(c: HubDbConnection): SslMode | null {
+  if (isRdsHost(c.host) && (c.ssl_mode === 'verify-full' || c.ssl_mode === 'verify-ca'))
+    return 'require'
+  return c.ssl_mode
+}
+
 /** The connection string the app reads as DB_URL. */
-export function connectionUrl(c: HubDbConnection): string {
+export function connectionUrl(given: HubDbConnection): string {
+  const c = { ...given, ssl_mode: appSslMode(given) }
   const enc = encodeURIComponent
   const host = c.host.includes(':') && !c.host.startsWith('[') ? `[${c.host}]` : c.host
   let url = `${SCHEME[c.engine]}://${enc(c.user)}:${enc(c.password)}@${host}`
@@ -176,6 +191,22 @@ function cleanHost(v: unknown): string | null {
     : null
 }
 
+/**
+ * The TLS the Hub itself uses: the row's own, except on an RDS endpoint while the Hub holds AWS's
+ * RDS bundle — then always verify-full against that bundle (only an explicit `disable` is left
+ * alone). An RDS endpoint presents nothing but an RDS certificate, so this can only tighten a
+ * connection. Without the bundle a verify mode stays a verify mode against Node's own roots, which
+ * do not hold the RDS CAs: it fails closed rather than trusting blindly.
+ */
+function hubTls(c: { host: string; ssl_mode: SslMode | null }): {
+  ssl_mode: SslMode | null
+  ca?: string
+} {
+  if (c.ssl_mode === 'disable' || !isRdsHost(c.host)) return { ssl_mode: c.ssl_mode }
+  const ca = rdsCaBundle()
+  return ca ? { ssl_mode: 'verify-full', ca } : { ssl_mode: c.ssl_mode }
+}
+
 const CONNECT_MS = 10_000
 const STATEMENT_MS = 120_000
 
@@ -189,12 +220,16 @@ export function knexConfigFor(
 ): Knex.Config {
   const port = c.port ?? DEFAULT_PORTS[c.engine]
   const base = { ...knexClientFor(c.engine), acquireConnectionTimeout: CONNECT_MS }
+  const { ssl_mode, ca } = hubTls(c)
   if (c.engine === 'mssql') {
     // tedious always checks the host name when it checks the certificate.
-    const mode =
-      c.ssl_mode && c.trust_server_cert && c.ssl_mode !== 'disable' ? 'require' : c.ssl_mode
+    const mode = ca
+      ? 'verify-full'
+      : ssl_mode && c.trust_server_cert && ssl_mode !== 'disable'
+        ? 'require'
+        : ssl_mode
     const tls: TlsSettings = mode
-      ? { DB_SSL_MODE: mode }
+      ? { DB_SSL_MODE: mode, ...(ca ? { DB_SSL_CA: ca } : {}) }
       : { DB_ENCRYPT: true, DB_TRUST_SERVER_CERT: c.trust_server_cert }
     return {
       ...base,
@@ -214,8 +249,13 @@ export function knexConfigFor(
       }
     } as Knex.Config
   }
-  const tls: TlsSettings = c.ssl_mode ? { DB_SSL_MODE: c.ssl_mode } : { DB_ENCRYPT: false }
-  const ssl = sqlSslOption(c.engine, tls, undefined, c.host)
+  const tls: TlsSettings = ssl_mode
+    ? { DB_SSL_MODE: ssl_mode, ...(ca ? { DB_SSL_CA: ca } : {}) }
+    : { DB_ENCRYPT: false }
+  let ssl = sqlSslOption(c.engine, tls, undefined, c.host)
+  // node-postgres sends the host as the server name already; said here so the name the
+  // certificate is checked against is plainly the RDS endpoint itself.
+  if (ca && ssl && c.engine === 'pg' && !isIP(c.host)) ssl = { ...ssl, servername: c.host }
   if (c.engine === 'pg')
     return {
       ...base,

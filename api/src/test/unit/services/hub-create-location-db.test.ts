@@ -177,11 +177,13 @@ import type {
   CreationFacts,
   DockerCreationFacts
 } from '../../../services/hub/create/types.js'
+import { RDS_PG_FAMILY, RDS_PG_MAJOR } from '../../../services/hub/db/rds-ca.js'
 import type { HubDbServerRow, SealedAdminSecret } from '../../../services/hub/db/servers.js'
 import type { AgentHealth } from '../../../services/hub/docker/agent-types.js'
 import type { DockerStepOps } from '../../../services/hub/docker/run-step.js'
 import type { DockerDriverRow } from '../../../services/hub/drivers.js'
 import type { JobRunHandle } from '../../../services/job-runs.js'
+import { TEST_RDS_CA } from '../../fixtures/rds-ca.js'
 
 const KEY = 'e'.repeat(64)
 const OWNER = '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b'
@@ -243,7 +245,8 @@ const location = {
   domain: 'apps.example.com',
   connectionId: 4,
   sharedDbServerId: 7 as number | null,
-  rdsSubnetGroup: true
+  rdsSubnetGroup: true,
+  rdsCa: true
 }
 
 const dockerFacts = (
@@ -362,6 +365,28 @@ describe('database choices on an AWS deploy location (plan)', () => {
     // Ruling: the instance's port opens to the Hub's address — said on the plan.
     expect(p.warning_codes).toContain('DB_OPEN_TO_HUB')
     expect(p.warnings.join(' ')).toContain("database port open to the Hub's address")
+  })
+
+  it('rds_own and rds_shared need the RDS certificate bundle (RDS_CA_MISSING)', () => {
+    const noCa = planFacts(dockerFacts({ location: { ...location, rdsCa: false } }))
+    for (const choice of [
+      { kind: 'rds_own', instance_class: 'db.t4g.micro', storage_gb: 20 },
+      { kind: 'rds_shared' }
+    ]) {
+      const p = buildCreationPlan(planInput({ database_choice: choice }), noCa)
+      expect(codes(p)).toContain('RDS_CA_MISSING')
+      expect(p.blockers.find((b) => b.code === 'RDS_CA_MISSING')?.text).toMatch(/HUB_RDS_CA_FILE/)
+    }
+    // The shared server picked by id is the same server.
+    const byId = buildCreationPlan(planInput({ database: { server_id: 7 } }), noCa)
+    expect(codes(byId)).toContain('RDS_CA_MISSING')
+    // A database on the box or a server elsewhere does not need it.
+    expect(
+      codes(buildCreationPlan(planInput({ database_choice: { kind: 'bundled' } }), noCa))
+    ).not.toContain('RDS_CA_MISSING')
+    expect(codes(buildCreationPlan(planInput({ database: { server_id: 2 } }), noCa))).not.toContain(
+      'RDS_CA_MISSING'
+    )
   })
 
   it('rds_own refuses a location open to the whole internet (DB_NEEDS_HUB_ADDRESS)', () => {
@@ -606,9 +631,13 @@ async function startAndWait(i: CreateAppInput) {
 }
 
 let prevKey: string | undefined
+let prevCa: string | undefined
 beforeAll(async () => {
   prevKey = process.env.ENCRYPTION_KEY
   process.env.ENCRYPTION_KEY = KEY
+  // The location offers RDS only while the Hub holds the RDS certificate bundle.
+  prevCa = process.env.HUB_RDS_CA
+  process.env.HUB_RDS_CA = TEST_RDS_CA
   for (const m of migrations) await m.up(db)
   if (!(await db.schema.hasTable('nivaro_users')))
     await db.schema.createTable('nivaro_users', (t) => t.uuid('id').primary())
@@ -618,6 +647,8 @@ beforeAll(async () => {
 afterAll(async () => {
   if (prevKey === undefined) delete process.env.ENCRYPTION_KEY
   else process.env.ENCRYPTION_KEY = prevKey
+  if (prevCa === undefined) delete process.env.HUB_RDS_CA
+  else process.env.HUB_RDS_CA = prevCa
   await db.destroy()
 })
 
@@ -711,9 +742,15 @@ describe('database choices on an AWS deploy location (run)', () => {
     const view = await R.readCreation(out.environments[0].id)
     expect(view?.status).toBe('done')
 
-    // One change on the location's connection: the group (from the location box) and the RDS.
+    // One change on the location's connection: the group (from the location box), the TLS-only
+    // parameter group and the RDS.
     expect(carried).toHaveLength(1)
-    const [sg, rds] = carried[0].ops
+    const [sg, params, rds] = carried[0].ops
+    expect(params).toMatchObject({ action: 'create', type: 'aws.rds_parameter_group' })
+    expect(params.fields).toMatchObject({
+      family: RDS_PG_FAMILY,
+      parameters: [{ name: 'rds.force_ssl', value: '1', apply_method: 'immediate' }]
+    })
     expect(carried[0]).toMatchObject({ connectionId: 4, scope: 'app' })
     expect(sg).toMatchObject({ action: 'create', type: 'aws.security_group' })
     const sgFields = sg.fields as Record<string, unknown>
@@ -730,7 +767,9 @@ describe('database choices on an AWS deploy location (run)', () => {
       instance_class: 'db.t4g.micro',
       allocated_storage_gb: 20,
       publicly_accessible: true,
-      security_groups: [{ resourceId: -1 }]
+      security_groups: [{ resourceId: -1 }],
+      engine_version: RDS_PG_MAJOR,
+      parameter_group: { resourceId: -2 }
     })
     const groupRow = await db('nivaro_hub_resources')
       .where({ type: 'aws.rds_subnet_group' })
@@ -744,7 +783,8 @@ describe('database choices on an AWS deploy location (run)', () => {
       engine: 'pg',
       host: 'nvh-db.abc.us-east-1.rds.amazonaws.com',
       provision_mode: 'automatic',
-      ssl_mode: 'require'
+      // The Hub checks the RDS certificate before it sends the master login (HUB_RDS_CA_FILE).
+      ssl_mode: 'verify-full'
     })
     expect(JSON.parse(openSecret(server.admin_secret) as string)).toEqual({
       user: 'nivaro',

@@ -31,6 +31,12 @@
 // JSON of { input, ami, steps }; the estimate never enters it.
 
 import { createHash } from 'node:crypto'
+import {
+  RDS_CA_MISSING_MESSAGE,
+  RDS_PG_MAJOR,
+  rdsCaReady,
+  rdsTlsParameterGroup
+} from '../db/rds-ca.js'
 import { coversEveryone } from '../providers/cidr.js'
 import type { PlanRequestOp } from '../providers/engine/contract.js'
 import { hubImage } from '../registry.js'
@@ -130,6 +136,8 @@ export interface LocationPlanDeps {
   ): Promise<LocationPlan['estimate']>
   /** True when a location (build or driver) already uses this key. */
   keyTaken(key: string): Promise<boolean>
+  /** True when the Hub holds AWS's RDS certificate bundle (default: HUB_RDS_CA_FILE, rds-ca.ts). */
+  rdsCaReady?(): boolean
 }
 
 export type LocationPlanCode =
@@ -142,6 +150,7 @@ export type LocationPlanCode =
   | 'AMI_NOT_FOUND'
   | 'DB_NEEDS_HUB_ADDRESS'
   | 'ADDRESS_UPDATE_OPEN'
+  | 'RDS_CA_MISSING'
   | 'BAD_INPUT'
 
 export class LocationPlanError extends Error {
@@ -540,10 +549,19 @@ function buildSteps(
         ...input.hub_cidrs.map((c) => tcp(POSTGRES_PORT, c))
       ]
     })
+    // rds.force_ssl = 1: the database itself refuses a connection without TLS.
+    const params = dbs.create(
+      'rds_params',
+      'aws.rds_parameter_group',
+      rdsTlsParameterGroup(region, `${p}-db-tls`)
+    )
     dbs.create('rds_instance', 'aws.rds_instance', {
       region,
       name: `${p}-db`,
       engine: 'postgres',
+      // The parameter group's family is this major's.
+      engine_version: RDS_PG_MAJOR,
+      parameter_group: params,
       instance_class: d.instance_class,
       allocated_storage_gb: d.storage_gb,
       storage_type: 'gp3',
@@ -605,6 +623,7 @@ const LABELS: Record<string, string> = {
   'aws.listener': 'Listener',
   'aws.rds_subnet_group': 'RDS subnet group',
   'aws.rds_instance': 'RDS instance',
+  'aws.rds_parameter_group': 'RDS parameter group',
   'aws.ec2_instance': 'EC2 instance',
   'aws.elastic_ip': 'Elastic IP'
 }
@@ -650,6 +669,10 @@ export async function planLocation(
   deps: LocationPlanDeps
 ): Promise<LocationPlan> {
   const input = check(raw)
+  // The Hub signs in to the shared database with its master login over the RDS endpoint: it must
+  // be able to check that endpoint's certificate first (rds-ca.ts).
+  if (input.shared_database && !(deps.rdsCaReady ?? rdsCaReady)())
+    refuse('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE)
 
   if (await deps.keyTaken(input.key))
     refuse('KEY_TAKEN', `A deploy location already uses the key "${input.key}".`)

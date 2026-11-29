@@ -17,6 +17,7 @@
 // The instance is waited for through the engine's own observed row (nivaro_hub_resources): this
 // module never calls the AWS adapter. Each poll asks the engine to observe the row once more.
 import { db } from '../../../db/index.js'
+import { RDS_PG_MAJOR, rdsTlsParameterGroup } from '../db/rds-ca.js'
 import { createServer, type SealedAdminSecret } from '../db/servers.js'
 import { readLocationBuild } from '../location/store.js'
 import type { PlanRequestOp } from '../providers/engine/contract.js'
@@ -124,9 +125,9 @@ export async function locationDbNetwork(driverId: number): Promise<LocationDbNet
 }
 
 /**
- * The engine ops that make an app's own RDS and its security group (only the missing ones), for
- * one change on the location's connection. `at` = how many ops the change already holds before
- * these (a ref to the group made here is `-(index + 1)`).
+ * The engine ops that make an app's own RDS, its security group and its TLS-only parameter group
+ * (only the missing ones), for one change on the location's connection. `at` = how many ops the
+ * change already holds before these (a ref to a part made here is `-(index + 1)`).
  */
 export function ownRdsOps(o: {
   net: LocationDbNetwork
@@ -137,6 +138,8 @@ export function ownRdsOps(o: {
   masterPassword: string
   /** The security group an earlier try made (resource id), else null. */
   groupId: number | null
+  /** The parameter group (rds.force_ssl) an earlier try made (resource id), else null. */
+  paramGroupId?: number | null
   /** The instance an earlier try made: nothing more to plan for it. */
   haveInstance: boolean
   at: number
@@ -170,6 +173,16 @@ export function ownRdsOps(o: {
     })
     group = { resourceId: -(o.at + 1) }
   }
+  // rds.force_ssl = 1: the instance refuses any connection without TLS.
+  let params: { resourceId: number } = { resourceId: o.paramGroupId ?? 0 }
+  if (o.paramGroupId == null && !o.haveInstance) {
+    ops.push({
+      action: 'create',
+      type: 'aws.rds_parameter_group',
+      fields: rdsTlsParameterGroup(o.net.region, `${o.identifier}-tls`)
+    })
+    params = { resourceId: -(o.at + ops.length) }
+  }
   if (!o.haveInstance)
     ops.push({
       action: 'create',
@@ -178,6 +191,9 @@ export function ownRdsOps(o: {
         region: o.net.region,
         name: o.identifier,
         engine: 'postgres',
+        // The parameter group's family is this major's.
+        engine_version: RDS_PG_MAJOR,
+        parameter_group: params,
         instance_class: o.instanceClass,
         allocated_storage_gb: o.storageGb,
         storage_type: 'gp3',
@@ -266,7 +282,10 @@ export async function linkRdsAsDbServer(
     host: String(observedField(row, 'endpoint')),
     port: Number.isInteger(port) && port > 0 ? port : POSTGRES_PORT,
     provision_mode: 'automatic',
-    ssl_mode: 'require',
+    // The master login crosses the internet to a public endpoint: the Hub checks the endpoint's
+    // certificate against AWS's RDS bundle (HUB_RDS_CA_FILE, db/rds-ca.ts); the app is told
+    // `require` (db/connection.ts connectionUrl).
+    ssl_mode: 'verify-full',
     trust_server_cert: false,
     collation: null,
     user_host: null,

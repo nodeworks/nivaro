@@ -175,6 +175,8 @@ export async function stepProviders(
       storageGb: choice.storage_gb,
       masterPassword: master,
       groupId: group?.id ?? null,
+      paramGroupId:
+        rowNamed('aws.rds_parameter_group', net.connectionId, `${rdsName}-tls`)?.id ?? null,
       haveInstance: made('aws.rds_instance', net.connectionId, rdsName),
       at: (ops.get(net.connectionId) ?? []).length
     }))

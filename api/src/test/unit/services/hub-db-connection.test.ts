@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseDbUrl } from '../../../db/connection-url.js'
 import {
   connectionFromInput,
@@ -20,6 +20,7 @@ import {
   maxLoginLength,
   mysqlGrantDb
 } from '../../../services/hub/db/names.js'
+import { TEST_RDS_CA } from '../../fixtures/rds-ca.js'
 
 const CLIENT: Record<HubDbEngine, string> = {
   mssql: 'mssql',
@@ -154,6 +155,81 @@ describe('knexConfigFor', () => {
     expect(pg.connection.ssl).toBe(false)
     const ms = knexConfigFor(make('mssql', { ssl_mode: null, trust_server_cert: true })) as any
     expect(ms.connection.options).toMatchObject({ encrypt: true, trustServerCertificate: true })
+  })
+})
+
+describe('an RDS endpoint is checked against AWS RDS certificate bundle (HUB_RDS_CA)', () => {
+  const RDS = 'nvr-east-db.abc123.us-east-1.rds.amazonaws.com'
+  const saved = process.env.HUB_RDS_CA
+  beforeEach(() => {
+    process.env.HUB_RDS_CA = TEST_RDS_CA
+  })
+  afterEach(() => {
+    if (saved === undefined) delete process.env.HUB_RDS_CA
+    else process.env.HUB_RDS_CA = saved
+  })
+
+  it('pg: verify-full with the bundle as the only CA and the endpoint as the name', () => {
+    const pg = knexConfigFor(make('pg', { host: RDS, ssl_mode: 'verify-full' })) as any
+    expect(pg.connection.ssl).toMatchObject({
+      rejectUnauthorized: true,
+      ca: TEST_RDS_CA,
+      servername: RDS
+    })
+  })
+
+  it('mysql and SQL Server carry the bundle too', () => {
+    const my = knexConfigFor(make('mysql2', { host: RDS, ssl_mode: 'verify-full' })) as any
+    expect(my.connection.ssl).toMatchObject({
+      rejectUnauthorized: true,
+      ca: TEST_RDS_CA,
+      verifyIdentity: true
+    })
+    const ms = knexConfigFor(make('mssql', { host: RDS, ssl_mode: 'verify-full' })) as any
+    expect(ms.connection.options).toMatchObject({
+      encrypt: true,
+      trustServerCertificate: false,
+      cryptoCredentialsDetails: { ca: TEST_RDS_CA }
+    })
+  })
+
+  it('a weaker mode on an RDS endpoint is checked all the same while the bundle is set', () => {
+    for (const ssl_mode of ['require', 'verify-ca', null] as const) {
+      const pg = knexConfigFor(make('pg', { host: RDS, ssl_mode })) as any
+      expect(pg.connection.ssl).toMatchObject({ rejectUnauthorized: true, ca: TEST_RDS_CA })
+      expect(pg.connection.ssl.checkServerIdentity).toBeUndefined()
+    }
+    // An explicit disable stays the person's choice (force_ssl refuses it on a Hub-made RDS).
+    expect(
+      (knexConfigFor(make('pg', { host: RDS, ssl_mode: 'disable' })) as any).connection.ssl
+    ).toBe(false)
+  })
+
+  it('without the bundle, verify-full on an RDS endpoint still verifies (fails closed)', () => {
+    delete process.env.HUB_RDS_CA
+    const pg = knexConfigFor(make('pg', { host: RDS, ssl_mode: 'verify-full' })) as any
+    expect(pg.connection.ssl.rejectUnauthorized).toBe(true)
+    expect(pg.connection.ssl.ca).toBeUndefined()
+  })
+
+  it('another host never gets the bundle', () => {
+    const pg = knexConfigFor(make('pg', { ssl_mode: 'verify-full' })) as any
+    expect(pg.connection.ssl.ca).toBeUndefined()
+    const req = knexConfigFor(make('pg', { ssl_mode: 'require' })) as any
+    expect(req.connection.ssl).toEqual({ rejectUnauthorized: false })
+  })
+
+  it("the app's DB_URL asks for TLS only: the app has no copy of the Hub's bundle", () => {
+    for (const engine of ['pg', 'mysql2'] as const)
+      expect(
+        parseDbUrl(connectionUrl(make(engine, { host: RDS, ssl_mode: 'verify-full' }))).sslMode
+      ).toBe('require')
+    const ms = parseDbUrl(connectionUrl(make('mssql', { host: RDS, ssl_mode: 'verify-full' })))
+    expect(ms).toMatchObject({ sslMode: 'require', trustServerCertificate: true })
+    // Elsewhere the row's own mode goes through unchanged.
+    expect(parseDbUrl(connectionUrl(make('pg', { ssl_mode: 'verify-full' }))).sslMode).toBe(
+      'verify-full'
+    )
   })
 })
 

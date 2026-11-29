@@ -23,6 +23,7 @@ import {
   maxLoginLength
 } from '../db/names.js'
 import { isCollation, isUserHost } from '../db/provisioner.js'
+import { RDS_CA_MISSING_MESSAGE } from '../db/rds-ca.js'
 import { type HubDbServerRow, publicServer } from '../db/servers.js'
 import { edgeTlsAgentProblem, isEdgeTlsKey } from '../docker/edge-tls.js'
 import { BUNDLED_DB_AGENT_MIN_VERSION, hostnameRefusals } from '../docker/render-spec.js'
@@ -894,6 +895,7 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       const hubCidrs = hubDatabaseCidrs(dk?.driver?.config.hub_cidrs)
       if (!hubCidrs.ok) block('DB_NEEDS_HUB_ADDRESS', hubCidrs.message, label)
       else dbOpenToHub.push(label)
+      if (!location?.rdsCa) block('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE, label)
       if (!location?.rdsSubnetGroup)
         block(
           'RDS_NOT_OFFERED',
@@ -958,6 +960,8 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     // never looked up from here, whichever shape picked it.
     const shared =
       !!location?.sharedDbServerId && Number(spec.server_id) === location.sharedDbServerId
+    // The Hub signs in to the shared RDS with its master login: only with the RDS bundle.
+    if (shared && !location?.rdsCa) block('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE, label)
     return planDatabase(spec, label, appKey, envKey, namesOk, !shared)
   }
 

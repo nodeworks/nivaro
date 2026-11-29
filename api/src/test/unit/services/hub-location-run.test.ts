@@ -104,6 +104,7 @@ const planDeps = (over: Partial<LocationPlanDeps> = {}): LocationPlanDeps => ({
     ],
     subnets: []
   })),
+  rdsCaReady: vi.fn(() => true),
   estimate: vi.fn(async () => ({ monthly_cents: 4200, lines: [] })),
   keyTaken: vi.fn(
     async (key: string) => !!(await db('nivaro_hub_location_builds').where({ key }).first('id'))
@@ -389,8 +390,17 @@ describe('location build run', () => {
       engine: 'pg',
       host: 'nvr-east-db.abc.rds.amazonaws.com',
       provision_mode: 'automatic',
+      // The Hub checks the RDS certificate (HUB_RDS_CA_FILE) before it sends the master login.
+      ssl_mode: 'verify-full',
       resource_id: row!.made.resources.rds_instance
     })
+    expect(Boolean(srv.trust_server_cert)).toBe(false)
+    // The database refuses plain connections: the instance runs the force_ssl parameter group.
+    const params = dbStep.req.ops.find((o) => o.type === 'aws.rds_parameter_group')!
+    expect(params.fields?.parameters).toEqual([
+      { name: 'rds.force_ssl', value: '1', apply_method: 'immediate' }
+    ])
+    expect(rds.fields?.parameter_group).toBeTruthy()
     expect(JSON.parse(openSecret(srv.admin_secret) as string)).toEqual({
       user: 'nivaro',
       password: pw

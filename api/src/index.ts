@@ -28,6 +28,7 @@ import {
   tenantSource
 } from './services/deployment-mode.js'
 import { startDevExtensionWatch } from './services/dev-extension-watch.js'
+import { rdsCaBootWarning } from './services/hub/db/rds-ca.js'
 import { hubLinkToken } from './services/hub/mode.js'
 import { setInactivePeopleNoticeApp } from './services/inactive-people-notice.js'
 import { installProcessGuards } from './services/process-guards.js'
@@ -52,6 +53,12 @@ async function main() {
   // A HUB_URL that is set but refused counts as unset: one warning, never a refusal (P5-17).
   const hubUrlWarning = hubUrlBootWarning()
   if (hubUrlWarning) console.warn(hubUrlWarning)
+  // A HUB_RDS_CA_FILE that is not a clean certificate bundle counts as unset: one warning, and RDS
+  // on AWS deploy locations is refused (RDS_CA_MISSING) until it is fixed.
+  if (process.env.HUB === 'on') {
+    const rdsCaWarning = rdsCaBootWarning()
+    if (rdsCaWarning) console.warn(rdsCaWarning)
+  }
   // After a host reboot the database and Redis may come back after this
   // process: wait for them with backoff rather than crash-looping until the
   // orchestrator's restart budget runs out (services/boot-dependencies.ts).

@@ -1,6 +1,7 @@
 // Planning an AWS deploy location: validation, the AMI, the per-step engine ops, exposure, the
 // estimate (never hashed) and the plan hash. Every AWS read is a fake dep: no live call.
 import { describe, expect, it, vi } from 'vitest'
+import { RDS_PG_FAMILY, RDS_PG_MAJOR } from '../../../services/hub/db/rds-ca.js'
 import { detectHubAddress } from '../../../services/hub/location/hub-address.js'
 import {
   type LocationInput,
@@ -53,6 +54,7 @@ function fakeDeps(over: Partial<LocationPlanDeps> = {}): LocationPlanDeps {
       lines: [{ label: 'EC2 instance nvr-east', monthly_cents: 3000 }]
     })),
     keyTaken: vi.fn(async () => false),
+    rdsCaReady: vi.fn(() => true),
     ...over
   }
 }
@@ -290,8 +292,17 @@ describe('planLocation', () => {
     expect(types(db.ops)).toEqual([
       'aws.rds_subnet_group',
       'aws.security_group',
+      'aws.rds_parameter_group',
       'aws.rds_instance'
     ])
+    // Server-side TLS: rds.force_ssl on, in the family of the Postgres major the instance pins.
+    expect(db.ops[2].fields).toEqual({
+      region: 'us-east-1',
+      name: 'nvr-east-db-tls',
+      family: RDS_PG_FAMILY,
+      description: 'Nivaro Hub: TLS connections only',
+      parameters: [{ name: 'rds.force_ssl', value: '1', apply_method: 'immediate' }]
+    })
     expect(db.ops[1].fields?.ingress).toEqual([
       {
         protocol: 'tcp',
@@ -301,16 +312,36 @@ describe('planLocation', () => {
       },
       { protocol: 'tcp', from_port: 5432, to_port: 5432, cidr: '203.0.113.7/32' }
     ])
-    expect(db.ops[2].fields).toMatchObject({
+    expect(db.ops[3].fields).toMatchObject({
       engine: 'postgres',
+      engine_version: RDS_PG_MAJOR,
       instance_class: 'db.t4g.micro',
       allocated_storage_gb: 20,
       subnet_group: { resourceId: -1 },
       security_groups: [{ resourceId: -2 }],
+      parameter_group: { resourceId: -3 },
       publicly_accessible: true,
       master_password: { runSecret: 'db_master_password' }
     })
     expect(plan.removes).toContain('RDS instance nvr-east-db')
+    expect(plan.removes).toContain('RDS parameter group nvr-east-db-tls')
+  })
+
+  it('a shared database needs the RDS certificate bundle (RDS_CA_MISSING)', async () => {
+    const deps = fakeDeps({ rdsCaReady: vi.fn(() => false) })
+    const sharedDb = { engine: 'postgres' as const, instance_class: 'db.t4g.micro', storage_gb: 20 }
+    let message = ''
+    try {
+      await planLocation({ ...base, shared_database: sharedDb }, deps)
+    } catch (e) {
+      expect(e).toBeInstanceOf(LocationPlanError)
+      expect((e as LocationPlanError).code).toBe('RDS_CA_MISSING')
+      message = (e as Error).message
+    }
+    expect(message).toMatch(/HUB_RDS_CA_FILE/)
+    expect(deps.readNetwork).not.toHaveBeenCalled()
+    // A location without a shared database does not need it.
+    await expect(planLocation(base, deps)).resolves.toBeTruthy()
   })
 
   it("the shared database is reachable from the Hub's address only", async () => {
@@ -488,7 +519,7 @@ describe('resolveStepRefs', () => {
       'sg-0lb'
     )
     const db = resolveStepRefs(stepOf(plan, 'database')!.ops, values)
-    expect(db[2].fields?.master_password).toBe('pw-from-run')
+    expect(db[3].fields?.master_password).toBe('pw-from-run')
     expect((db[1].fields?.ingress as Array<{ source_group: string }>)[0].source_group).toBe(
       'sg-0agent'
     )

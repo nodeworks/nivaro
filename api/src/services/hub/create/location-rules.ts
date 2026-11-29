@@ -7,6 +7,7 @@
 // Spec 5.10: it also says which database choices the location offers — its shared RDS (choice B,
 // the db server row the build linked) and its RDS subnet group (choice A needs it).
 import { db } from '../../../db/index.js'
+import { rdsCaReady } from '../db/rds-ca.js'
 import type { DockerDriverRow } from '../drivers.js'
 import { readLocationBuild } from '../location/store.js'
 
@@ -23,6 +24,11 @@ export interface LocationRules {
   sharedDbServerId?: number | null
   /** The location made an RDS subnet group (choice A, an app's own RDS, needs it). */
   rdsSubnetGroup?: boolean
+  /**
+   * The Hub holds AWS's RDS certificate bundle (HUB_RDS_CA_FILE): choices A and B are refused
+   * without it (RDS_CA_MISSING), since the Hub signs in to them with the master login.
+   */
+  rdsCa?: boolean
 }
 
 const bare = (s: unknown) =>
@@ -89,6 +95,7 @@ export async function locationRulesFor(driver: DockerDriverRow): Promise<Locatio
     domain: domain || null,
     connectionId: build.connection_id,
     sharedDbServerId: server?.id == null ? null : Number(server.id),
-    rdsSubnetGroup: madeResourceId(build.made, 'rds_subnet_group') !== null
+    rdsSubnetGroup: madeResourceId(build.made, 'rds_subnet_group') !== null,
+    rdsCa: rdsCaReady()
   }
 }

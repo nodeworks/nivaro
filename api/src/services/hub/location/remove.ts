@@ -133,6 +133,8 @@ const REMOVE_ORDER: readonly string[] = [
   'target_group',
   'certificate',
   'rds_instance',
+  // The instance uses the group until it is gone.
+  'rds_params',
   'rds_subnet_group',
   // A group whose rule names another group (db → agent, edge → load balancer) goes first.
   'db_sg',
@@ -156,6 +158,7 @@ const TYPE_SLOT: Record<string, string> = {
   'aws.acm_certificate': 'certificate',
   'aws.rds_instance': 'rds_instance',
   'aws.rds_subnet_group': 'rds_subnet_group',
+  'aws.rds_parameter_group': 'rds_params',
   'aws.security_group': 'agent_sg',
   'aws.route_table': 'route_table',
   'aws.internet_gateway': 'internet_gateway',
@@ -181,6 +184,8 @@ const DEPENDENCY_CODES: ReadonlySet<string> = new Set([
   'InvalidDBInstanceStateFault',
   'InvalidDBSubnetGroupState',
   'InvalidDBSubnetGroupStateFault',
+  'InvalidDBParameterGroupState',
+  'InvalidDBParameterGroupStateFault',
   'InvalidSubnetID.InUse'
 ])
 

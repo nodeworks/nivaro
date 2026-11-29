@@ -82,6 +82,7 @@ const LABELS: Record<string, string> = {
   'aws.listener': 'Listener',
   'aws.rds_subnet_group': 'RDS subnet group',
   'aws.rds_instance': 'RDS instance',
+  'aws.rds_parameter_group': 'RDS parameter group',
   'aws.ec2_instance': 'EC2 instance',
   'aws.elastic_ip': 'Elastic IP'
 }
@@ -548,7 +549,10 @@ async function stepRegister(ctx: LocationStepContext): Promise<string> {
           port: null,
           // Provisioned with the RDS master login (spec 5.10 B: "provision mode admin").
           provision_mode: 'automatic',
-          ssl_mode: 'require',
+          // The master login crosses the internet to a public endpoint: the Hub checks the
+          // endpoint's certificate against AWS's RDS bundle (HUB_RDS_CA_FILE, db/rds-ca.ts) and
+          // apps are told `require` (db/connection.ts connectionUrl).
+          ssl_mode: 'verify-full',
           trust_server_cert: false,
           notes: `Shared database of the AWS deploy location ${input.key}.`,
           admin_secret: { user, password },
