@@ -33,13 +33,16 @@ import {
   insertLocationBuild,
   LOCATION_BUILDS,
   listLocationBuilds,
-  patchLocationBuild
+  patchLocationBuild,
+  readLocationBuild
 } from './store.js'
 import type { LocationBuildRow } from './types.js'
 
 export const LOCATION_STALE_JOB = 'hub-location-stale'
 export const LOCATION_STALE_CRON = '20 * * * *'
 export const STALE_AFTER_MS = 24 * 3_600_000
+/** A removal with no sign of life for this long has died. */
+export const REMOVAL_STUCK_MS = 2 * 3_600_000
 const NOTICE_TTL_S = 7 * 24 * 3600
 const MAX_HUB_CIDRS = 10
 
@@ -48,7 +51,9 @@ const MAX_HUB_CIDRS = 10
 export interface StaleDeps {
   now(): Date
   /** Monthly cost of the parts a build made, in cents; null when no figure is known yet. */
-  monthlyCents(build: LocationBuildRow): Promise<number | null>
+  /** Which of these resource ids are still live (no `deleted_at`): the parts that still bill. */
+  liveParts(ids: number[]): Promise<number[]>
+  monthlyCents(build: LocationBuildRow, ids: number[]): Promise<number | null>
   raise(opts: Parameters<typeof trackError>[0]): Promise<unknown>
   /** True the first time (within a week) a build is claimed: the notice goes out only then. */
   claimNotice(buildId: number): Promise<boolean>
@@ -64,8 +69,7 @@ const madeIds = (b: LocationBuildRow): number[] =>
     .map(([, id]) => Number(id))
 
 /** The newest run-rate figure of each part the build made (the Costs page's own rows). */
-async function defaultMonthlyCents(b: LocationBuildRow): Promise<number | null> {
-  const ids = madeIds(b)
+async function defaultMonthlyCents(_b: LocationBuildRow, ids: number[]): Promise<number | null> {
   if (!ids.length) return null
   try {
     const rows = (await db('nivaro_hub_cost_runrate')
@@ -87,6 +91,7 @@ async function defaultMonthlyCents(b: LocationBuildRow): Promise<number | null> 
 }
 
 async function defaultClaim(buildId: number): Promise<boolean> {
+  // Without Redis nothing is claimed, so the signal is the issue only (no Hub notice).
   const redis = getApp()?.redis as
     | { set(k: string, v: string, ...a: Array<string | number>): Promise<unknown> }
     | undefined
@@ -110,8 +115,18 @@ async function defaultNotify(n: { subject: string; message: string }): Promise<v
   } as Parameters<typeof deliverHubNotice>[1])
 }
 
+async function defaultLiveParts(ids: number[]): Promise<number[]> {
+  if (!ids.length) return []
+  const rows = (await db('nivaro_hub_resources')
+    .whereIn('id', ids)
+    .whereNull('deleted_at')
+    .select('id')) as Array<{ id: unknown }>
+  return rows.map((r) => Number(r.id))
+}
+
 const defaultStaleDeps: StaleDeps = {
   now: () => new Date(),
+  liveParts: defaultLiveParts,
   monthlyCents: defaultMonthlyCents,
   raise: (o) => trackError(o),
   claimNotice: defaultClaim,
@@ -126,17 +141,39 @@ export async function staleLocationTick(
 ): Promise<{ stale: number; notified: number }> {
   const d: StaleDeps = { ...defaultStaleDeps, ...over }
   const cutoff = d.now().getTime() - STALE_AFTER_MS
+  const removalCutoff = d.now().getTime() - REMOVAL_STUCK_MS
   let stale = 0
   let notified = 0
-  for (const b of await listLocationBuilds()) {
-    if (b.kind !== 'build' || !HALF_MADE.has(b.status)) continue
-    if (madeIds(b).length === 0) continue
-    if (b.updated_at.getTime() > cutoff) continue
+  const all = await listLocationBuilds()
+  // Which builds to flag, and whether the story is a half-made build or a removal that stopped.
+  const flagged = new Map<number, { b: LocationBuildRow; removal: boolean }>()
+  for (const b of all) {
+    if (b.kind === 'build') {
+      if (HALF_MADE.has(b.status) && b.updated_at.getTime() <= cutoff)
+        flagged.set(b.id, { b, removal: false })
+      // A removal that died leaves its build in `removing` with no heartbeat for hours.
+      else if (
+        b.status === 'removing' &&
+        b.updated_at.getTime() <= removalCutoff &&
+        (!b.heartbeat_at || b.heartbeat_at.getTime() <= removalCutoff)
+      )
+        flagged.set(b.id, { b, removal: true })
+    } else if (b.kind === 'removal' && (b.status === 'failed' || b.status === 'interrupted')) {
+      const owner = all.find((x) => x.kind === 'build' && b.key.startsWith(`${x.key}-removal-`))
+      if (owner) flagged.set(owner.id, { b: owner, removal: true })
+    }
+  }
+  for (const { b, removal } of flagged.values()) {
+    // Only parts still live at the provider bill: a removal that got far enough leaves none.
+    const live = await d.liveParts(madeIds(b))
+    if (live.length === 0) continue
     stale++
     const name = (b.plan as { input?: { name?: string } } | null)?.input?.name || b.key
-    const cents = await d.monthlyCents(b)
+    const cents = await d.monthlyCents(b, live)
     const cost = cents == null ? 'cost not yet known' : `${dollars(cents)}/month`
-    const message = `AWS location ${name} left half made: ${cost}`
+    const message = removal
+      ? `AWS location ${name} removal stopped: ${cents == null ? cost : `${dollars(cents)}/month`} still billing`
+      : `AWS location ${name} left half made: ${cost}`
     // One open issue per build: the key never changes, so every tick bumps the same issue.
     await d.raise({
       source: 'server',
@@ -145,8 +182,9 @@ export async function staleLocationTick(
       message,
       fingerprint: stableIssueKey(LOCATION_STALE_JOB, b.id),
       refreshDetails: true,
-      summary:
-        'A deploy location build stopped before it finished and the parts it made still bill. Resume the build or remove the location from the Hub.'
+      summary: removal
+        ? 'Removing a deploy location stopped before it finished and some parts it made still bill. Run the removal again from the Hub.'
+        : 'A deploy location build stopped before it finished and the parts it made still bill. Resume the build or remove the location from the Hub.'
     })
     if (await d.claimNotice(b.id)) {
       const text = hubEventText({ kind: 'location_stale', detail: cost }, { app: name, env: null })
@@ -285,29 +323,34 @@ export async function settleAddressUpdates(): Promise<number> {
     .where({ kind: 'address_update' })
     .whereIn('status', ['planned', 'running'])
     .select('id')) as Array<{ id: number }>
-  const all = await listLocationBuilds()
   let closed = 0
-  for (const { id } of rows) {
-    const b = all.find((x) => x.id === Number(id))
-    const changeId = b?.made.change_ids.address
-    if (!b || changeId == null) continue
-    const ch = (await db(RESOURCE_CHANGES).where({ id: changeId }).first('status')) as
-      | { status: string }
-      | undefined
-    if (!ch) continue
-    if (ch.status === 'applied' && b.driver_id != null) {
-      const driver = await getDriver(b.driver_id)
-      const cidrs = (b.plan as { hub_cidrs?: string[] } | null)?.hub_cidrs
-      if (driver && driver.kind === 'docker' && cidrs?.length)
-        await updateDriver(driver.id, { ...driver, config: { ...driver.config, hub_cidrs: cidrs } })
-      await patchLocationBuild(b.id, { status: 'ready' })
-      closed++
-    } else if (FAILED_CHANGE.has(ch.status)) {
-      await patchLocationBuild(b.id, { status: 'failed' })
-      closed++
-    }
-  }
+  for (const { id } of rows) if (await settleAddressUpdate(Number(id))) closed++
   return closed
+}
+
+/** One address update row (the route calls this right after a successful start). True = closed. */
+export async function settleAddressUpdate(rowId: number): Promise<boolean> {
+  const b = await readLocationBuild(rowId)
+  const changeId = b?.made.change_ids.address
+  if (!b || b.kind !== 'address_update' || !['planned', 'running'].includes(b.status)) return false
+  if (changeId == null) return false
+  const ch = (await db(RESOURCE_CHANGES).where({ id: changeId }).first('status')) as
+    | { status: string }
+    | undefined
+  if (!ch) return false
+  if (ch.status === 'applied' && b.driver_id != null) {
+    const driver = await getDriver(b.driver_id)
+    const cidrs = (b.plan as { hub_cidrs?: string[] } | null)?.hub_cidrs
+    if (driver && driver.kind === 'docker' && cidrs?.length)
+      await updateDriver(driver.id, { ...driver, config: { ...driver.config, hub_cidrs: cidrs } })
+    await patchLocationBuild(b.id, { status: 'ready' })
+    return true
+  }
+  if (FAILED_CHANGE.has(ch.status)) {
+    await patchLocationBuild(b.id, { status: 'failed' })
+    return true
+  }
+  return false
 }
 
 // ── The job ──

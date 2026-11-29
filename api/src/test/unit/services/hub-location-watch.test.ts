@@ -70,6 +70,8 @@ async function build(
   return id
 }
 
+const gone = new Set<number>()
+
 function deps() {
   const raised: Array<Record<string, unknown>> = []
   const notices: Array<{ subject: string; message: string }> = []
@@ -79,6 +81,7 @@ function deps() {
     notices,
     d: {
       now: () => NOW,
+      liveParts: async (ids: number[]) => ids.filter((i) => !gone.has(i)),
       monthlyCents: async () => 4200,
       raise: async (o: Record<string, unknown>) => {
         raised.push(o)
@@ -105,6 +108,37 @@ describe('stale location builds', () => {
   })
   beforeEach(async () => {
     await db('nivaro_hub_location_builds').delete()
+    gone.clear()
+  })
+
+  it('a removal stuck in removing for over 2 hours raises the still-billing issue', async () => {
+    await build('removing', { key: 'east', hoursOld: 3 })
+    await build('removing', { key: 'fresh', hoursOld: 1 })
+    const { raised, d } = deps()
+    await staleLocationTick(d)
+    expect(raised).toHaveLength(1)
+    expect(raised[0].message).toBe('AWS location east removal stopped: $42/month still billing')
+    expect(raised[0].refreshDetails).toBe(true)
+  })
+
+  it('a failed removal row flags its build, even when the build row reads removed', async () => {
+    await build('removed', { key: 'east', hoursOld: 1 })
+    const rid = await build('failed', { key: 'east-removal-1', hoursOld: 1 })
+    await db('nivaro_hub_location_builds').where({ id: rid }).update({ kind: 'removal' })
+    const { raised, d } = deps()
+    await staleLocationTick(d)
+    expect(raised).toHaveLength(1)
+    expect(raised[0].message).toContain('removal stopped')
+  })
+
+  it('a build whose made parts are all deleted is not flagged', async () => {
+    await build('failed', { key: 'east', hoursOld: 30 })
+    await build('removing', { key: 'west', hoursOld: 5 })
+    gone.add(11)
+    gone.add(12)
+    const { raised, d } = deps()
+    await staleLocationTick(d)
+    expect(raised).toHaveLength(0)
   })
 
   it('stale build raises one issue per build, not one per tick', async () => {
