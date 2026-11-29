@@ -305,7 +305,7 @@ describe('hub location routes', () => {
   })
 
   it('lists builds only, with driver, suspension, run-rate and the latest removal / agent update', async () => {
-    const d = await driver({ suspended: true })
+    const d = await driver({ suspended: true, hub_cidrs: ['198.51.100.9/32'] })
     const vm = await resource('aws.ec2_instance', 'nvr-east')
     await db('nivaro_hub_cost_runrate').insert([
       {
@@ -352,6 +352,9 @@ describe('hub location routes', () => {
       key: 'east',
       name: 'East',
       region: 'us-east-1',
+      tls_mode: 'letsencrypt',
+      shared_database: false,
+      hub_cidrs: ['198.51.100.9/32'],
       status: 'ready',
       suspended: true,
       driver: { id: d, name: 'East box', suspended: true },
@@ -360,6 +363,51 @@ describe('hub location routes', () => {
       removal: null
     })
     expect(res.body).not.toContain('_sealed')
+  })
+
+  it('list and detail say the TLS mode, the shared database and the current Hub address list', async () => {
+    const d = await driver({ hub_cidrs: ['192.0.2.4/32'] })
+    const id = await build({
+      driver_id: d,
+      plan: {
+        input: {
+          ...INPUT,
+          tls_mode: 'load_balancer',
+          shared_database: { engine: 'postgres', instance_class: 'db.t4g.micro', storage_gb: 20 }
+        }
+      }
+    })
+    await build({
+      key: 'east-address-1',
+      kind: 'address_update',
+      driver_id: d,
+      status: 'failed',
+      plan: { hub_cidrs: ['192.0.2.5/32'] },
+      error_code: 'STEP_FAILED'
+    })
+    const list = await app.inject({ method: 'GET', url: '/api/hub/locations', headers: asAdmin })
+    expect(list.json().data[0]).toMatchObject({
+      id,
+      tls_mode: 'load_balancer',
+      shared_database: true,
+      hub_cidrs: ['192.0.2.4/32']
+    })
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/api/hub/locations/${id}`,
+      headers: asAdmin
+    })
+    const data = detail.json().data
+    expect(data.driver.hub_cidrs).toEqual(['192.0.2.4/32'])
+    expect(data.runs).toEqual([
+      expect.objectContaining({
+        kind: 'address_update',
+        status: 'failed',
+        error_code: 'STEP_FAILED',
+        created_at: expect.any(String),
+        updated_at: expect.any(String)
+      })
+    ])
   })
 
   it('answers the Hub address', async () => {

@@ -352,7 +352,7 @@ export const HUB_ROUTES: HubRoute[] = [
   // ─── AWS deploy locations (routes/hub-locations.ts) ─────────────────────────
   r('GET', '/locations', 'Locations', 'admin', 'read', 'AWS deploy locations', {
     notes:
-      'Each build with its driver, status, suspension, monthly run-rate (newest cost sample of its live parts) and its latest removal and agent update.'
+      'Each build with its region, TLS mode, whether it has a shared database, its driver, the Hub address list the agent port is open to now, status, suspension, monthly run-rate (newest cost sample of its live parts) and its latest removal and agent update.'
   }),
   r('GET', '/locations/hub-address', 'Locations', 'admin', 'read', 'The Hub’s outgoing address', {
     notes: 'a.b.c.d/32 as AWS checkip sees the Hub, or null when it cannot be told.'

@@ -53,7 +53,8 @@ import { actorOf } from './hub-providers.js'
 /**
  * Hub deploy locations on AWS (HUB=on only, mounted by hubRoutes under /api/hub, admin only):
  *
- *   GET  /locations                            builds, their driver, status, suspension, run-rate,
+ *   GET  /locations                            builds: region, TLS mode, shared database, driver,
+ *                                              current hub_cidrs, status, suspension, run-rate,
  *                                              latest removal and agent update
  *   GET  /locations/hub-address                the Hub's outgoing address ({address} or null)
  *   POST /locations/plan                       LocationInput → LocationPlan (reads only)
@@ -645,11 +646,15 @@ async function listLocations() {
       key: b.key,
       name: input.name ?? b.key,
       region: input.region ?? null,
+      tls_mode: input.tls_mode ?? null,
+      shared_database: input.shared_database != null,
       connection_id: b.connection_id,
       status: b.status,
       error_code: b.error_code,
       suspended: driver?.suspended ?? false,
       driver: driver ? { id: driver.id, name: driver.name, suspended: driver.suspended } : null,
+      // The list the agent port is open to NOW (the driver's), not the one the build planned.
+      hub_cidrs: driver?.hub_cidrs ?? [],
       monthly_cents: runRate(parts.get(b.id) ?? []),
       removal: runSummary(runs.find((r) => r.kind === 'removal')),
       agent_update: runSummary(runs.find((r) => r.kind === 'agent_update')),
