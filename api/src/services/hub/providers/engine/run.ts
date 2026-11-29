@@ -50,6 +50,7 @@ import { engineDeps } from './deps.js'
 import { CREATE_CHANGE_TAG } from './discard.js'
 import {
   assertCarriedGrantOps,
+  assertLocationOps,
   assertMayWrite,
   assertRenewalOps,
   claimResourceChecklist,
@@ -381,6 +382,7 @@ async function judgeForRun(row: HubResourceChangeRow, actor: HubActor): Promise<
   )
   assertCarriedGrantOps(access, plan.ops, plan.resourceIds, new Set(rows.map((r) => r.id)))
   assertRenewalOps(plan.origin, plan.ops)
+  await assertLocationOps(plan.origin, plan.ops)
   // Task 11a: a carried change resumes only while its run still carries it.
   if (plan.origin)
     await judgeOrigin(plan.origin, {

@@ -415,20 +415,24 @@ export async function judgeOrigin(
     if (c.scope !== 'shared')
       throw bad("A location build changes only the Hub's own shared resources.")
     if (!c.actions.length) throw bad('A location build change must do something.')
-    const b = await locationBuildSource(Number(origin.buildId))
+    const b = await locationBuildParts(origin.buildId)
+    const ids = c.resourceIds ?? []
     if (b?.status === 'running') {
       const wrong = c.actions.find((a) => !LOCATION_BUILD_ACTIONS.includes(a))
       if (wrong) throw bad(`A running location build cannot ${wrong} resources.`)
+      // An update names a part this build made or adopted, never another shared resource.
+      const touched = new Set([...b.own, ...b.adopted])
+      if (
+        c.actions.some((a, i) => a === 'update' && (ids[i] == null || !touched.has(Number(ids[i]))))
+      )
+        throw bad('A location build updates only the parts it made or adopted.')
       return
     }
     if (b?.status === 'removing') {
       if (c.actions.some((a) => a !== 'delete'))
         throw bad('Removing a location only deletes resources.')
       // What the build made, never what it adopted (an adopted network or zone outlives it).
-      const adopted = new Set(b.made.adopted.map(Number))
-      const own = new Set(b.made_resource_ids.filter((id) => !adopted.has(id)))
-      const ids = c.resourceIds ?? []
-      if (ids.length !== c.actions.length || ids.some((x) => x == null || !own.has(Number(x))))
+      if (ids.length !== c.actions.length || ids.some((x) => x == null || !b.own.has(Number(x))))
         throw bad('Removing a location deletes only the resources its build made.')
       return
     }
@@ -591,6 +595,58 @@ export function assertRenewalOps(
       'ORIGIN_INVALID',
       'An automatic renewal only renews: this resource has other changes waiting, so a person plans them.'
     )
+}
+
+/**
+ * A location build's status and its parts: `own` = resources the build made (never one it
+ * adopted), `adopted` = resources it took over. Null for a missing build.
+ */
+async function locationBuildParts(
+  buildId: number
+): Promise<{ status: string; own: Set<number>; adopted: Set<number> } | null> {
+  const b = await locationBuildSource(Number(buildId))
+  if (!b) return null
+  const adopted = new Set(b.made.adopted.map(Number).filter(Number.isInteger))
+  const own = new Set(b.made_resource_ids.filter((id) => Number.isInteger(id) && !adopted.has(id)))
+  return { status: b.status, own, adopted }
+}
+
+/**
+ * After the adapter has planned (and again at start/resume): a location build's change does only
+ * what its build may. An adapter may plan a requested update as a `replace` (delete + make anew),
+ * so the planned ops are judged, not only the request. While running: no planned delete, and a
+ * replace only of a part the build made itself (an adopted part, or anything else, is never
+ * deleted). While removing: every op is a delete of a part the build made. ORIGIN_INVALID.
+ */
+export async function assertLocationOps(
+  origin: ChangeOrigin | null | undefined,
+  ops: ReadonlyArray<{ kind: string; resourceId: number | null }>
+): Promise<void> {
+  if (origin?.kind !== 'location') return
+  const b = await locationBuildParts(origin.buildId)
+  const own = (o: { resourceId: number | null }) =>
+    o.resourceId != null && !!b?.own.has(Number(o.resourceId))
+  const real = ops.filter((o) => o.kind !== 'noop')
+  if (b?.status === 'running') {
+    if (real.some((o) => o.kind === 'delete' || (o.kind === 'replace' && !own(o))))
+      throw refuse(
+        'ORIGIN_INVALID',
+        'A location build may re-make only the parts it made itself; this change would delete something else.'
+      )
+    return
+  }
+  if (b?.status === 'removing') {
+    if (real.some((o) => o.kind !== 'delete' || !own(o)))
+      throw refuse(
+        'ORIGIN_INVALID',
+        'Removing a location deletes only the resources its build made.'
+      )
+    return
+  }
+  throw refuse(
+    'ORIGIN_INVALID',
+    'The location build this change belongs to is not running or being removed.'
+  )
 }
 
 /**

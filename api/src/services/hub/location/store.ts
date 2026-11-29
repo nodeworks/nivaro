@@ -35,8 +35,25 @@ function parseColumn<T>(raw: unknown, fallback: T): T {
   }
 }
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  v != null && typeof v === 'object' && !Array.isArray(v)
+
+/**
+ * `made` as stored, with the three lists always their own shape: a stored null (or any other
+ * shape) reads as empty, so the change engine's origin gate never meets a TypeError.
+ */
+function normaliseMade(raw: unknown): LocationMade {
+  const m = isPlainObject(raw) ? (raw as Partial<LocationMade>) : {}
+  return {
+    ...m,
+    resources: isPlainObject(m.resources) ? (m.resources as Record<string, number>) : {},
+    adopted: Array.isArray(m.adopted) ? m.adopted : [],
+    change_ids: isPlainObject(m.change_ids) ? (m.change_ids as Record<string, number>) : {}
+  }
+}
+
 function fromRow(r: Record<string, unknown>): LocationBuildRow {
-  const made = parseColumn<Partial<LocationMade>>(r.made, {})
+  const made = parseColumn<unknown>(r.made, {})
   const steps = parseColumn<LocationStepState[]>(r.steps, [])
   return {
     id: Number(r.id),
@@ -47,7 +64,7 @@ function fromRow(r: Record<string, unknown>): LocationBuildRow {
     status: r.status as LocationBuildRow['status'],
     plan: parseColumn<unknown>(r.plan, null),
     plan_hash: String(r.plan_hash),
-    made: { resources: {}, adopted: [], change_ids: {}, ...made },
+    made: normaliseMade(made),
     steps: Array.isArray(steps) ? steps : [],
     error_code: (r.error_code as string | null) ?? null,
     error_text: (r.error_text as string | null) ?? null,

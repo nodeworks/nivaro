@@ -53,6 +53,7 @@ import { engineDeps } from './deps.js'
 import {
   type AccessAnswer,
   assertCarriedGrantOps,
+  assertLocationOps,
   assertRenewalOps,
   hubRecordBlockers,
   judgeAccess,
@@ -1292,6 +1293,8 @@ export async function computePlan(
   )
   // Task 43: a renewal carries only the adapter's renew op.
   assertRenewalOps(origin, ops)
+  // A location build's planned ops: an update planned as a replace must be the build's own part.
+  await assertLocationOps(origin, ops)
 
   // Task 33: approving a GitHub deployment is refused at plan time too (Task 11c refused it only
   // at start): no promotion origin → ORIGIN_INVALID, another GitHub environment → TARGET_MISMATCH.
