@@ -19,6 +19,7 @@
 import { createHash } from 'node:crypto'
 import { db } from '../../../db/index.js'
 import { logActivity } from '../../activity.js'
+import { defaultKeyedLock } from '../create/store.js'
 import {
   AgentError,
   agentHealth,
@@ -31,10 +32,17 @@ import {
   insertLocationBuild,
   LOCATION_BUILDS,
   listLocationBuilds,
+  locationAgentLockKey,
   patchLocationBuild,
   readLocationBuild
 } from './store.js'
 
+/**
+ * What the plan shows, each side in the form the agent can actually be compared in: the agent as a
+ * VERSION (health's `agent_version` against this release's LOCATION_AGENT_VERSION) and Traefik as
+ * an IMAGE REF (health's `traefik_image` against LOCATION_TRAEFIK_IMAGE), because health reports
+ * no Traefik version. `from.traefik` is null when the agent does not say.
+ */
 export type AgentUpdatePlan = {
   from: { agent: string; traefik: string | null }
   to: { agent: string; traefik: string }
@@ -43,6 +51,7 @@ export type AgentUpdatePlan = {
 
 export type AgentUpdateCode =
   | 'NOT_A_LOCATION'
+  | 'NOTHING_TO_DO'
   | 'STALE_PLAN'
   | 'ALREADY_RUNNING'
   | 'AGENT_TOO_OLD'
@@ -98,7 +107,7 @@ export async function planAgentUpdate(driverId: number): Promise<AgentUpdatePlan
   const { driver } = await locationDriver(driverId)
   const health = await agentHealth(driver)
   const from = { agent: health.agent_version, traefik: health.traefik_image ?? null }
-  const to = { agent: LOCATION_AGENT_IMAGE, traefik: LOCATION_TRAEFIK_IMAGE }
+  const to = { agent: LOCATION_AGENT_VERSION, traefik: LOCATION_TRAEFIK_IMAGE }
   const plan_hash = createHash('sha256')
     .update(JSON.stringify({ driver: driverId, from, to }))
     .digest('hex')
@@ -121,14 +130,36 @@ async function audit(
   }).catch(() => null)
 }
 
-/** The driver stays in the list but nothing should talk to it until a person has looked. */
-async function suspendDriver(driver: DockerDriverRow): Promise<void> {
-  await db('nivaro_hub_drivers')
-    .where({ id: driver.id })
-    .update({
-      config: JSON.stringify({ ...driver.config, suspended: true }),
-      updated_at: new Date()
-    })
+/**
+ * Sets or clears `suspended` on the driver's config. The config is read again inside the write
+ * (a run can be minutes old by now), so a change made meanwhile is never overwritten with a stale
+ * copy.
+ */
+async function setSuspended(driverId: number, value: boolean): Promise<void> {
+  await db.transaction(async (trx) => {
+    const row = (await trx('nivaro_hub_drivers').where({ id: driverId }).first('config')) as
+      | { config?: unknown }
+      | undefined
+    if (!row) return
+    const raw = row.config
+    const cfg = (typeof raw === 'string' ? JSON.parse(raw) : (raw ?? {})) as Record<string, unknown>
+    if (value) cfg.suspended = true
+    else delete cfg.suspended
+    await trx('nivaro_hub_drivers')
+      .where({ id: driverId })
+      .update({ config: JSON.stringify(cfg), updated_at: new Date() })
+  })
+}
+
+/**
+ * Lifts a suspension after a person has checked the machine (admin action; no route yet). The
+ * pinned fingerprint is not touched: if the box really was replaced, the driver's fingerprint is
+ * updated first, otherwise the next call fails the pin again. Records an audit row.
+ */
+export async function clearSuspension(driverId: number, actor: string | null): Promise<void> {
+  const { buildId } = await locationDriver(driverId)
+  await setSuspended(driverId, false)
+  await audit('hub-location-suspension-clear', actor, buildId, { driver_id: driverId })
 }
 
 /**
@@ -148,107 +179,151 @@ export async function runAgentUpdate(
   const confirmMs = wait.confirmMs ?? DEFAULT_WAIT.confirmMs
 
   const { driver, buildId: locationId } = await locationDriver(driverId)
-  const plan = await planAgentUpdate(driverId)
-  if (plan.plan_hash !== planHash)
-    throw new AgentUpdateError(
-      'STALE_PLAN',
-      'The agent changed since this plan was made; plan again'
-    )
-
   const location = await readLocationBuild(locationId)
   if (!location) throw new AgentUpdateError('NOT_A_LOCATION', 'The location build is missing')
-  const mine = (await listLocationBuilds()).filter(
-    (b) => b.driver_id === driverId && b.kind === 'agent_update'
-  )
-  if (mine.some((b) => b.status === 'running'))
+
+  const locks = defaultKeyedLock()
+  const lockKey = locationAgentLockKey(driverId)
+  const token = await locks.take(lockKey)
+  if (!token)
     throw new AgentUpdateError('ALREADY_RUNNING', 'An update is already running on this location')
-
-  const id = await insertLocationBuild({
-    key: `${location.key}-agent-${mine.length + 1}`,
-    connection_id: location.connection_id,
-    kind: 'agent_update',
-    driver_id: driverId,
-    status: 'running',
-    plan,
-    plan_hash: planHash,
-    made: { resources: {}, adopted: [], change_ids: {} },
-    steps: [],
-    created_by: actor,
-    heartbeat_at: new Date()
-  })
-  await audit('hub-location-agent-update-start', actor, id, {
-    driver_id: driverId,
-    from: plan.from
-  })
-
-  const fail = async (code: string, text: string) => {
-    await patchLocationBuild(id, {
-      status: 'failed',
-      error_code: code,
-      error_text: text.slice(0, 500)
-    })
-    await audit('hub-location-agent-update-end', actor, id, { driver_id: driverId, result: code })
-  }
-  const pinFailed = async () => {
-    await suspendDriver(driver)
-    await fail(
-      'AGENT_FINGERPRINT_CHANGED',
-      "The agent's certificate no longer matches the one the Hub pinned. The location is suspended until someone has checked the machine."
-    )
-  }
-
   try {
-    const body = updateBody(plan.from)
-    if (Object.keys(body).length) await agentSelfUpdate(driver, body)
-  } catch (err) {
-    if (err instanceof AgentError && err.code === 'PIN_MISMATCH') {
-      await pinFailed()
-      return id
+    // A `running` row whose heartbeat stopped is a run that died (a restart mid-wait): the lock is
+    // ours, so nobody is running it. A fresh one still blocks (its lock may have just lapsed).
+    const staleMs = 2 * pollMs
+    const mine = (await listLocationBuilds()).filter(
+      (b) => b.driver_id === driverId && b.kind === 'agent_update'
+    )
+    for (const b of mine.filter((r) => r.status === 'running')) {
+      const last = (b.heartbeat_at ?? b.updated_at).getTime()
+      if (Date.now() - last <= staleMs)
+        throw new AgentUpdateError(
+          'ALREADY_RUNNING',
+          'An update is already running on this location'
+        )
+      await patchLocationBuild(b.id, {
+        status: 'interrupted',
+        error_code: 'INTERRUPTED',
+        error_text: 'The update stopped before it finished; check the agent version.'
+      })
     }
-    if (err instanceof AgentError) {
-      await fail(err.code, describeAgentError(err, { location: true }))
-      return id
-    }
-    throw err
-  }
 
-  const atTarget = (h: { agent_version: string; traefik_image?: string | null }) =>
-    h.agent_version === LOCATION_AGENT_VERSION && h.traefik_image === LOCATION_TRAEFIK_IMAGE
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
+    const newRow = (status: 'running' | 'failed', plan: unknown) =>
+      insertLocationBuild({
+        key: `${location.key}-agent-${Date.now()}`,
+        connection_id: location.connection_id,
+        kind: 'agent_update',
+        driver_id: driverId,
+        status,
+        plan,
+        plan_hash: planHash,
+        made: { resources: {}, adopted: [], change_ids: {} },
+        steps: [],
+        created_by: actor,
+        heartbeat_at: new Date()
+      })
+    const pinFailed = async (id: number) => {
+      await setSuspended(driverId, true)
+      await fail(
+        id,
+        'AGENT_FINGERPRINT_CHANGED',
+        "The agent's certificate no longer matches the one the Hub pinned. The location is suspended until someone has checked the machine."
+      )
+    }
+    const fail = async (id: number, code: string, text: string) => {
+      await patchLocationBuild(id, {
+        status: 'failed',
+        error_code: code,
+        error_text: text.slice(0, 500)
+      })
+      await audit('hub-location-agent-update-end', actor, id, { driver_id: driverId, result: code })
+    }
+
+    let plan: AgentUpdatePlan
     try {
-      const h = await agentHealth(driver)
-      if (atTarget(h)) {
-        await sleep(confirmMs)
-        const again = await agentHealth(driver)
-        if (atTarget(again)) break
-      }
+      plan = await planAgentUpdate(driverId)
     } catch (err) {
       if (err instanceof AgentError && err.code === 'PIN_MISMATCH') {
-        await pinFailed()
+        const id = await newRow('failed', null)
+        await audit('hub-location-agent-update-start', actor, id, { driver_id: driverId })
+        await pinFailed(id)
         return id
       }
-      // The agent restarts itself: no answer for a while is expected.
-      if (!(err instanceof AgentError && err.code === 'AGENT_UNREACHABLE')) {
-        if (err instanceof AgentError) {
-          await fail(err.code, describeAgentError(err, { location: true }))
+      throw err
+    }
+    if (plan.plan_hash !== planHash)
+      throw new AgentUpdateError(
+        'STALE_PLAN',
+        'The agent changed since this plan was made; plan again'
+      )
+    const body = updateBody(plan.from)
+    if (!Object.keys(body).length)
+      throw new AgentUpdateError('NOTHING_TO_DO', 'The agent and Traefik are already up to date')
+
+    const id = await newRow('running', plan)
+    await audit('hub-location-agent-update-start', actor, id, {
+      driver_id: driverId,
+      from: plan.from
+    })
+
+    try {
+      await agentSelfUpdate(driver, body)
+    } catch (err) {
+      if (err instanceof AgentError && err.code === 'PIN_MISMATCH') {
+        await pinFailed(id)
+        return id
+      }
+      if (err instanceof AgentError) {
+        await fail(id, err.code, describeAgentError(err, { location: true }))
+        return id
+      }
+      throw err
+    }
+
+    const atTarget = (h: { agent_version: string; traefik_image?: string | null }) =>
+      h.agent_version === LOCATION_AGENT_VERSION && h.traefik_image === LOCATION_TRAEFIK_IMAGE
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      try {
+        const h = await agentHealth(driver)
+        if (atTarget(h)) {
+          await sleep(confirmMs)
+          if (atTarget(await agentHealth(driver))) break
+        }
+      } catch (err) {
+        if (err instanceof AgentError && err.code === 'PIN_MISMATCH') {
+          await pinFailed(id)
           return id
         }
-        throw err
+        // The agent restarts itself: no answer for a while is expected.
+        if (!(err instanceof AgentError && err.code === 'AGENT_UNREACHABLE')) {
+          if (err instanceof AgentError) {
+            await fail(id, err.code, describeAgentError(err, { location: true }))
+            return id
+          }
+          throw err
+        }
       }
+      if (Date.now() >= deadline) {
+        await fail(
+          id,
+          'AGENT_UPDATE_TIMEOUT',
+          'The agent did not come back at the new version within 5 minutes. Check the machine.'
+        )
+        return id
+      }
+      await patchLocationBuild(id, { heartbeat_at: new Date() })
+      await locks.renew(lockKey, token)
+      await sleep(pollMs)
     }
-    if (Date.now() >= deadline) {
-      await fail(
-        'AGENT_UPDATE_TIMEOUT',
-        'The agent did not come back at the new version within 5 minutes. Check the machine.'
-      )
-      return id
-    }
-    await patchLocationBuild(id, { heartbeat_at: new Date() })
-    await sleep(pollMs)
-  }
 
-  await patchLocationBuild(id, { status: 'ready', error_code: null, error_text: null })
-  await audit('hub-location-agent-update-end', actor, id, { driver_id: driverId, result: 'ready' })
-  return id
+    await patchLocationBuild(id, { status: 'ready', error_code: null, error_text: null })
+    await audit('hub-location-agent-update-end', actor, id, {
+      driver_id: driverId,
+      result: 'ready'
+    })
+    return id
+  } finally {
+    await locks.release(lockKey, token)
+  }
 }

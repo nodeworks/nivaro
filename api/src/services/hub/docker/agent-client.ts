@@ -178,6 +178,14 @@ function driverPin(driver: AgentDriver): string | null {
 async function call<T>(driver: AgentDriver, c: AgentCall, notFoundNull = false): Promise<T | null> {
   const origin = agentOrigin(driver?.config?.agent_url)
   if (!origin) throw new DriverMisconfiguredError('The Docker driver has no usable agent address.')
+  // A location whose certificate stopped matching its pin: nothing is sent until a person has
+  // looked (clearSuspension). Refused before any connection, so no token leaves the Hub.
+  if ((driver?.config as { suspended?: unknown } | undefined)?.suspended === true)
+    throw new AgentError(
+      'LOCATION_SUSPENDED',
+      0,
+      'This AWS location is suspended: its agent certificate changed. Check the machine, then lift the suspension.'
+    )
   const pin = driverPin(driver)
   const bearer = () => {
     const token = openSecret(driver.secret)

@@ -10,6 +10,8 @@ import type { LocationBuildRow, LocationMade, LocationStepState } from './types.
 export const LOCATION_BUILDS = 'nivaro_hub_location_builds'
 
 export const locationLockKey = (id: number) => `nvr:hub:location:${id}`
+/** One agent update at a time per driver (held for the whole run). */
+export const locationAgentLockKey = (driverId: number) => `nvr:hub:location-agent:${driverId}`
 export const LOCATION_START_LOCK_KEY = 'nvr:hub:location-start'
 
 export type LocationBuildInsert = Omit<

@@ -35,8 +35,9 @@ export interface DockerDriverConfig {
   hub_cidrs?: string[] | null
   /**
    * Location builds: set by the agent update when the agent's certificate stopped matching the
-   * pin. Not an editable key (the config check does not take it): the Hub writes it directly and
-   * a person re-checks the machine before clearing it.
+   * pin. Every agent call is refused while it is true (agent-client.ts); a person re-checks the
+   * machine, then clears it (clearSuspension). The config check keeps it, so an ordinary edit of
+   * the driver never lifts it.
    */
   suspended?: boolean
 }
@@ -54,7 +55,8 @@ const CONFIG_KEYS = [
   'edge_port',
   'dns_zone_resource_id',
   'agent_fingerprint',
-  'hub_cidrs'
+  'hub_cidrs',
+  'suspended'
 ] as const
 
 const FINGERPRINT = /^sha256:[0-9a-f]{64}$/
@@ -182,6 +184,10 @@ export function checkDockerConfig(
     hubCidrs = cidrRaw.length ? (cidrRaw as string[]) : null
   }
 
+  const suspendedRaw = pick('suspended')
+  if (suspendedRaw !== undefined && suspendedRaw !== null && typeof suspendedRaw !== 'boolean')
+    return bad('Config suspended must be true or false.')
+
   if (mode === 'automatic' && !wildcard) {
     return bad('Automatic DNS needs wildcard_domain (the domain every stack name ends with).')
   }
@@ -209,6 +215,7 @@ export function checkDockerConfig(
       edge_port: edgePort,
       ...(fingerprint ? { agent_fingerprint: fingerprint } : {}),
       ...(hubCidrs ? { hub_cidrs: hubCidrs } : {}),
+      ...(suspendedRaw === true ? { suspended: true } : {}),
       ...(mode === 'route53' || mode === 'cloudflare' ? { dns_zone_resource_id: zoneId } : {})
     }
   }

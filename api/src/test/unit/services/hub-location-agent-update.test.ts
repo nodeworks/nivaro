@@ -41,16 +41,22 @@ const { logActivity } = await import('../../../services/activity.js')
 const { AgentError, describeAgentError } = await import(
   '../../../services/hub/docker/agent-client.js'
 )
+const { defaultKeyedLock } = await import('../../../services/hub/create/store.js')
+const { checkDockerConfig } = await import('../../../services/hub/docker/driver-config.js')
 const { sealSecret } = await import('../../../services/hub/secrets.js')
-const { planAgentUpdate, runAgentUpdate } = await import(
+const { clearSuspension, planAgentUpdate, runAgentUpdate } = await import(
   '../../../services/hub/location/agent-update.js'
 )
 const { LOCATION_AGENT_IMAGE, LOCATION_AGENT_VERSION, LOCATION_TRAEFIK_IMAGE } = await import(
   '../../../services/hub/location/images.js'
 )
-const { insertLocationBuild, readLocationBuild } = await import(
-  '../../../services/hub/location/store.js'
-)
+const {
+  insertLocationBuild,
+  listLocationBuilds,
+  locationAgentLockKey,
+  patchLocationBuild,
+  readLocationBuild
+} = await import('../../../services/hub/location/store.js')
 
 sqliteCompat()
 process.env.ENCRYPTION_KEY = 'c'.repeat(64)
@@ -142,7 +148,7 @@ describe('planAgentUpdate', () => {
     h.health.mockResolvedValue(health())
     const p = await planAgentUpdate(driverId)
     expect(p.from).toEqual({ agent: '0.2.5', traefik: OLD_TRAEFIK })
-    expect(p.to).toEqual({ agent: LOCATION_AGENT_IMAGE, traefik: LOCATION_TRAEFIK_IMAGE })
+    expect(p.to).toEqual({ agent: LOCATION_AGENT_VERSION, traefik: LOCATION_TRAEFIK_IMAGE })
     expect(p.plan_hash).toMatch(/^[0-9a-f]{64}$/)
     expect((await planAgentUpdate(driverId)).plan_hash).toBe(p.plan_hash)
   })
@@ -161,7 +167,7 @@ describe('runAgentUpdate', () => {
     const id = await runAgentUpdate(driverId, hash, ACTOR, fast)
     const row = await readLocationBuild(id)
     expect(row?.kind).toBe('agent_update')
-    expect(row?.key).toBe('loc-a-agent-1')
+    expect(row?.key).toMatch(/^loc-a-agent-\d+$/)
     expect(row?.status).toBe('ready')
     expect(row?.driver_id).toBe(driverId)
     expect(h.update).toHaveBeenCalledWith({
@@ -221,6 +227,174 @@ describe('runAgentUpdate', () => {
     h.health.mockResolvedValue(health())
     const id = await runAgentUpdate(driverId, hash, ACTOR, { ...fast, timeoutMs: 5, pollMs: 2 })
     expect((await readLocationBuild(id))?.error_code).toBe('AGENT_UPDATE_TIMEOUT')
+  })
+})
+
+const storedConfig = async () =>
+  JSON.parse(
+    ((await db('nivaro_hub_drivers').where({ id: driverId }).first('config')) as { config: string })
+      .config
+  )
+
+describe('hardening', () => {
+  it('confirm read that fails keeps waiting, then succeeds', async () => {
+    const hash = await planHash()
+    h.update.mockResolvedValue({ updating: ['agent'] })
+    h.health
+      .mockResolvedValueOnce(health())
+      .mockResolvedValueOnce(current())
+      .mockRejectedValueOnce(new AgentError('AGENT_UNREACHABLE', 0, 'restarting'))
+      .mockResolvedValueOnce(current())
+      .mockResolvedValueOnce(current())
+    const id = await runAgentUpdate(driverId, hash, ACTOR, fast)
+    expect((await readLocationBuild(id))?.status).toBe('ready')
+  })
+
+  it('does not finish while Traefik is not at the target', async () => {
+    const hash = await planHash()
+    h.update.mockResolvedValue({ updating: ['agent'] })
+    h.health.mockResolvedValueOnce(health())
+    h.health.mockResolvedValue(health({ agent_version: LOCATION_AGENT_VERSION }))
+    const id = await runAgentUpdate(driverId, hash, ACTOR, { ...fast, timeoutMs: 5, pollMs: 2 })
+    expect((await readLocationBuild(id))?.error_code).toBe('AGENT_UPDATE_TIMEOUT')
+  })
+
+  it('sends only the images that differ', async () => {
+    h.health.mockResolvedValueOnce(health({ agent_version: LOCATION_AGENT_VERSION }))
+    const hash = (await planAgentUpdate(driverId)).plan_hash
+    h.update.mockResolvedValue({ updating: ['traefik'] })
+    h.health
+      .mockResolvedValueOnce(health({ agent_version: LOCATION_AGENT_VERSION }))
+      .mockResolvedValue(current())
+    await runAgentUpdate(driverId, hash, ACTOR, fast)
+    expect(h.update).toHaveBeenCalledWith({ traefik_image: LOCATION_TRAEFIK_IMAGE })
+  })
+
+  it('refuses with NOTHING_TO_DO, and writes no row, when already current', async () => {
+    h.health.mockResolvedValue(current())
+    const hash = (await planAgentUpdate(driverId)).plan_hash
+    await expect(runAgentUpdate(driverId, hash, ACTOR, fast)).rejects.toMatchObject({
+      code: 'NOTHING_TO_DO'
+    })
+    expect((await listLocationBuilds()).filter((b) => b.kind === 'agent_update')).toHaveLength(0)
+    expect(h.update).not.toHaveBeenCalled()
+  })
+
+  it('NOT_A_LOCATION for a driver without a build, and for an unknown driver', async () => {
+    await db('nivaro_hub_drivers').where({ id: driverId }).update({ location_build_id: null })
+    await expect(planAgentUpdate(driverId)).rejects.toMatchObject({ code: 'NOT_A_LOCATION' })
+    await expect(planAgentUpdate(99999)).rejects.toMatchObject({ code: 'NOT_A_LOCATION' })
+  })
+
+  it('ALREADY_RUNNING while the lock is held', async () => {
+    const hash = await planHash()
+    const locks = defaultKeyedLock()
+    const t = await locks.take(locationAgentLockKey(driverId))
+    h.health.mockResolvedValue(health())
+    try {
+      await expect(runAgentUpdate(driverId, hash, ACTOR, fast)).rejects.toMatchObject({
+        code: 'ALREADY_RUNNING'
+      })
+    } finally {
+      await locks.release(locationAgentLockKey(driverId), t as string)
+    }
+  })
+
+  it('ALREADY_RUNNING for a fresh running row; a dead one is marked interrupted', async () => {
+    const hash = await planHash()
+    const location = (await listLocationBuilds())[0]
+    const mk = (heartbeat: Date) =>
+      insertLocationBuild({
+        key: `loc-a-agent-old${heartbeat.getTime()}`,
+        connection_id: 4,
+        kind: 'agent_update',
+        driver_id: driverId,
+        status: 'running',
+        plan: {},
+        plan_hash: 'h'.repeat(64),
+        made: { resources: {}, adopted: [], change_ids: {} },
+        steps: [],
+        created_by: null,
+        heartbeat_at: heartbeat
+      })
+    expect(location).toBeTruthy()
+    const fresh = await mk(new Date())
+    h.health.mockResolvedValue(health())
+    await expect(
+      runAgentUpdate(driverId, hash, ACTOR, { ...fast, pollMs: 60_000 })
+    ).rejects.toMatchObject({ code: 'ALREADY_RUNNING' })
+    await patchLocationBuild(fresh, { heartbeat_at: new Date(Date.now() - 600_000) })
+    h.health.mockReset()
+    h.health.mockResolvedValueOnce(health()).mockResolvedValue(current())
+    h.update.mockResolvedValue({ updating: ['agent'] })
+    await runAgentUpdate(driverId, hash, ACTOR, fast)
+    expect((await readLocationBuild(fresh))?.status).toBe('interrupted')
+  })
+
+  it('a pin mismatch on the plan read suspends and records a failed row', async () => {
+    const hash = await planHash()
+    h.health.mockRejectedValueOnce(new AgentError('PIN_MISMATCH', 0, 'other certificate'))
+    const id = await runAgentUpdate(driverId, hash, ACTOR, fast)
+    expect((await readLocationBuild(id))?.error_code).toBe('AGENT_FINGERPRINT_CHANGED')
+    expect((await storedConfig()).suspended).toBe(true)
+  })
+
+  it('suspending keeps a change made to the config meanwhile', async () => {
+    const hash = await planHash()
+    h.health.mockResolvedValueOnce(health())
+    h.update.mockImplementationOnce(async () => {
+      const cfg = await storedConfig()
+      await db('nivaro_hub_drivers')
+        .where({ id: driverId })
+        .update({ config: JSON.stringify({ ...cfg, edge_target: 'new.example.com' }) })
+      throw new AgentError('PIN_MISMATCH', 0, 'x')
+    })
+    await runAgentUpdate(driverId, hash, ACTOR, fast)
+    const cfg = await storedConfig()
+    expect(cfg.suspended).toBe(true)
+    expect(cfg.edge_target).toBe('new.example.com')
+  })
+})
+
+describe('suspension', () => {
+  const stored = {
+    agent_url: 'https://203.0.113.9:7480',
+    dns_mode: 'manual',
+    edge_target: 'e.example.com',
+    agent_fingerprint: FP,
+    suspended: true
+  } as never
+
+  it('an ordinary edit keeps it, and it must be a boolean', () => {
+    const r = checkDockerConfig({ edge_target: 'x.example.com' }, stored)
+    expect(r.ok && r.config.suspended).toBe(true)
+    expect(checkDockerConfig({ suspended: 'yes' }, stored).ok).toBe(false)
+    const plain = checkDockerConfig({ edge_target: 'x.example.com' }, {
+      ...(stored as object),
+      suspended: undefined
+    } as never)
+    expect(plain.ok && 'suspended' in plain.config).toBe(false)
+  })
+
+  it('a suspended driver is refused before any connection', async () => {
+    await db('nivaro_hub_drivers')
+      .where({ id: driverId })
+      .update({ config: JSON.stringify(stored) })
+    await expect(planAgentUpdate(driverId)).rejects.toMatchObject({ code: 'LOCATION_SUSPENDED' })
+    expect(h.health).not.toHaveBeenCalled()
+  })
+
+  it('clearSuspension lifts it and records an audit row', async () => {
+    await db('nivaro_hub_drivers')
+      .where({ id: driverId })
+      .update({ config: JSON.stringify(stored) })
+    await clearSuspension(driverId, ACTOR)
+    expect((await storedConfig()).suspended).toBeUndefined()
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'hub-location-suspension-clear' })
+    )
+    h.health.mockResolvedValue(health())
+    await expect(planAgentUpdate(driverId)).resolves.toBeTruthy()
   })
 })
 
