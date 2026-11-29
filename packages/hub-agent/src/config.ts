@@ -114,6 +114,17 @@ export type AgentConfig = {
    * (TLS_NOT_CONFIGURED). Traefik edge only (else TRAEFIK_DYNAMIC_DIR_BAD).
    */
   traefikDynamicDir: string | null
+  /**
+   * HUB_AGENT_SELF_UPDATE=1 (0.2.6): POST /v1/self/update may move the agent's own swarm service
+   * and Traefik's to new images. Off by default (a hand-run agent keeps it off); the route is 404.
+   */
+  selfUpdate: boolean
+  /** HUB_AGENT_SELF_IMAGES: repositories (no tag, no digest) a self-update may name. */
+  selfImages: string[]
+  /** HUB_AGENT_SELF_SERVICE: the swarm service the agent itself runs as. Required with selfUpdate. */
+  selfService: string | null
+  /** HUB_AGENT_TRAEFIK_SERVICE: Traefik's swarm service (health `traefik_image`, self-update). */
+  traefikService: string | null
 }
 
 export const MIN_TOKEN_LENGTH = 32
@@ -135,6 +146,8 @@ const HOST =
 export const REPO_RE = new RegExp(`^(?:${HOST}/)?${COMPONENT}(?:/${COMPONENT})*$`)
 /** One HUB_AGENT_ENV_PREFIXES entry: upper-case segments, ends with `_` (`EFP_`, `EFP_OPS_`). */
 export const ENV_PREFIX_RE = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_$/
+/** A swarm service name as the operator gave it (Docker's own rule, at most 63 characters). */
+const SERVICE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/
 const SUFFIX_RE = /^\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/
 
 type ReadFile = (p: string) => string
@@ -515,6 +528,24 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     throw new ConfigError('TRAEFIK_DYNAMIC_DIR_BAD')
   const traefikDynamicDir = dynamicRaw ? dynamicRaw.replace(/\/+$/, '') : null
 
+  // 0.2.6 self-update: off unless exactly `1`; then the images it may name and the agent's own
+  // service are required. Traefik's service is optional (health reads its image when set).
+  const selfRaw = env.HUB_AGENT_SELF_UPDATE?.trim() ?? ''
+  if (selfRaw !== '' && selfRaw !== '0' && selfRaw !== '1') throw new ConfigError('SELF_UPDATE_BAD')
+  const selfUpdate = selfRaw === '1'
+  const selfImages = [...new Set(list(env.HUB_AGENT_SELF_IMAGES))]
+  if (selfImages.some((i) => !REPO_RE.test(i)) || (selfUpdate && selfImages.length === 0))
+    throw new ConfigError('SELF_IMAGES_BAD')
+  const selfService = env.HUB_AGENT_SELF_SERVICE?.trim() || null
+  if (selfService !== null ? !SERVICE_NAME_RE.test(selfService) : selfUpdate)
+    throw new ConfigError('SELF_SERVICE_BAD')
+  const traefikService = env.HUB_AGENT_TRAEFIK_SERVICE?.trim() || null
+  if (
+    traefikService !== null &&
+    (!SERVICE_NAME_RE.test(traefikService) || traefikService === selfService)
+  )
+    throw new ConfigError('TRAEFIK_SERVICE_BAD')
+
   return {
     mode: enrolMode ? 'enrol' : 'normal',
     ...(enrolMode && enrolHash
@@ -559,6 +590,10 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     registryAuth,
     envPrefixes,
     caBundle,
-    traefikDynamicDir
+    traefikDynamicDir,
+    selfUpdate,
+    selfImages,
+    selfService,
+    traefikService
   }
 }

@@ -278,7 +278,8 @@ export class FakeEngine implements Engine {
           return { status: r.status, body: clone(r.body) }
         },
         method,
-        path
+        path,
+        opts
       )
     } catch (err) {
       this.refused.push({ method, path, body: clone(opts.body), query: clone(opts.query) })
@@ -347,7 +348,14 @@ export class FakeEngine implements Engine {
             ? { status: 200, body: s }
             : { status: 404, body: { message: 'service not found' } }
         }
-        return { status: 200, body: [...this.services.values()] }
+        // Like Docker, a name filter matches a name's start, not the whole name.
+        const names: string[] = filters?.name ?? []
+        return {
+          status: 200,
+          body: [...this.services.values()].filter(
+            (s) => !names.length || names.some((n) => String(s.Spec.Name).startsWith(n))
+          )
+        }
       }
       case 'GET /tasks':
         return { status: 200, body: this.tasks(filters) }

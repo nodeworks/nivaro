@@ -32,6 +32,34 @@ const publishCfg: AgentConfig = loadAgentConfig(
   () => 'agent-token-0123456789-abcdefghij'
 )
 
+const SELF_ID = 'selfagent0000000000000001'
+const SELF_IMAGES = { NEW: `nodeworks/nivaro-hub-agent@sha256:${'1'.repeat(64)}` }
+/** The agent's own service as the operator deployed it: not the Hub's, not labelled managed. */
+const SELF_SPEC = () => ({
+  Name: 'nivaro-hub-agent_agent',
+  Labels: { 'com.docker.stack.namespace': 'nivaro-hub-agent' },
+  TaskTemplate: {
+    ContainerSpec: {
+      Image: `nodeworks/nivaro-hub-agent@sha256:${'0'.repeat(64)}`,
+      Mounts: [{ Type: 'bind', Source: '/var/run/docker.sock', Target: '/var/run/docker.sock' }]
+    },
+    Networks: [{ Target: 'edgeid00000000000000001' }]
+  },
+  UpdateConfig: { Parallelism: 1 }
+})
+const selfCfg: AgentConfig = loadAgentConfig(
+  {
+    HUB_AGENT_TOKEN_FILE: '/t',
+    HUB_AGENT_EDGE_NETWORK: 'edge',
+    HUB_AGENT_HOST_SUFFIXES: '.apps.corp',
+    HUB_AGENT_SELF_UPDATE: '1',
+    HUB_AGENT_SELF_IMAGES: 'nodeworks/nivaro-hub-agent,traefik',
+    HUB_AGENT_SELF_SERVICE: 'nivaro-hub-agent_agent',
+    HUB_AGENT_TRAEFIK_SERVICE: 'edge_traefik'
+  },
+  () => 'agent-token-0123456789-abcdefghij'
+)
+
 // The fake Engine: an HTTP stub on a loopback port. Never the host's real Docker socket.
 type Seen = { method: string; url: string; body: string; headers: http.IncomingHttpHeaders }
 const seen: Seen[] = []
@@ -49,6 +77,12 @@ beforeAll(async () => {
       if (req.url?.includes('/archive')) {
         res.writeHead(200, { 'content-type': 'application/x-tar' })
         res.end(Buffer.from('TARBYTES'))
+        return
+      }
+      // The agent's own service (self-update, 0.2.6): read by its full id before an update.
+      if (req.method === 'GET' && req.url === `/v1.44/services/${SELF_ID}`) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ID: SELF_ID, Version: { Index: 9 }, Spec: SELF_SPEC() }))
         return
       }
       if (req.url?.startsWith('/v1.44/services/missing')) {
@@ -274,7 +308,7 @@ describe('an image on a registry with a port', () => {
 
 describe('engine allow-list', () => {
   it('lists exactly the planned method + path pairs', () => {
-    expect(ENGINE_ALLOWED.length).toBe(24)
+    expect(ENGINE_ALLOWED.length).toBe(25)
     expect(new Set(ENGINE_ALLOWED.map(([m]) => m))).toEqual(new Set(['GET', 'POST', 'DELETE']))
   })
 
@@ -1459,5 +1493,116 @@ describe('bundled Postgres in the engine guard', () => {
         }
       })
     ).rejects.toBeInstanceOf(EngineForbiddenError)
+  })
+})
+
+describe('0.2.6: self-update in the engine guard', () => {
+  const selfBody = (over: (spec: any) => void = () => {}) => {
+    const spec: any = SELF_SPEC()
+    spec.TaskTemplate.ContainerSpec.Image = SELF_IMAGES.NEW
+    spec.UpdateConfig = { Parallelism: 1, FailureAction: 'rollback', Monitor: 60_000_000_000 }
+    over(spec)
+    return spec
+  }
+  const writes = () => seen.filter((x) => x.method !== 'GET')
+
+  it('the agent service, by full id, with an allowed pinned image, is forwarded after a read', async () => {
+    const engine = createEngine(selfCfg, transport)
+    const r = await engine.call('POST', `/services/${SELF_ID}/update`, {
+      body: selfBody(),
+      query: { version: 9 }
+    })
+    expect(r.status).toBe(200)
+    expect(seen.map((x) => `${x.method} ${x.url}`)).toEqual([
+      `GET /v1.44/services/${SELF_ID}`,
+      `POST /v1.44/services/${SELF_ID}/update?version=9`
+    ])
+  })
+
+  it.each([
+    ['another service name', (s: any) => (s.Name = 'efp_web')],
+    ['an operator service the agent was not told about', (s: any) => (s.Name = 'efp-db')],
+    ['a look-alike of the agent name', (s: any) => (s.Name = 'nivaro-hub-agent_agent-old')]
+  ])('engine refuses a service update for any other service name (%s)', async (_n, over) => {
+    const engine = createEngine(selfCfg, transport)
+    await expect(
+      engine.call('POST', `/services/${SELF_ID}/update`, {
+        body: selfBody(over),
+        query: { version: 9 }
+      })
+    ).rejects.toBeInstanceOf(EngineForbiddenError)
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it('engine refuses a self update when HUB_AGENT_SELF_UPDATE is off', async () => {
+    const engine = createEngine(cfg, transport)
+    await expect(
+      engine.call('POST', `/services/${SELF_ID}/update`, {
+        body: selfBody(),
+        query: { version: 9 }
+      })
+    ).rejects.toBeInstanceOf(EngineForbiddenError)
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it('a self update addressed by name, or by a short id, is refused', async () => {
+    const engine = createEngine(selfCfg, transport)
+    for (const target of ['nivaro-hub-agent_agent', 'selfagent', SELF_ID.toUpperCase()]) {
+      await expect(
+        engine.call('POST', `/services/${target}/update`, {
+          body: selfBody(),
+          query: { version: 9 }
+        })
+      ).rejects.toBeInstanceOf(EngineForbiddenError)
+    }
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      'a tag only',
+      (s: any) => (s.TaskTemplate.ContainerSpec.Image = 'nodeworks/nivaro-hub-agent:0.2.6')
+    ],
+    [
+      'a repo outside HUB_AGENT_SELF_IMAGES',
+      (s: any) => (s.TaskTemplate.ContainerSpec.Image = `nodeworks/nivaro@sha256:${'1'.repeat(64)}`)
+    ],
+    ['no rollback on failure', (s: any) => (s.UpdateConfig.FailureAction = 'pause')]
+  ])('the pure check refuses %s', async (_n, over) => {
+    const engine = createEngine(selfCfg, transport)
+    await expect(
+      engine.call('POST', `/services/${SELF_ID}/update`, {
+        body: selfBody(over),
+        query: { version: 9 }
+      })
+    ).rejects.toBeInstanceOf(EngineForbiddenError)
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an added privilege', (s: any) => (s.TaskTemplate.ContainerSpec.Privileges = { x: 1 })],
+    ['a changed mount', (s: any) => (s.TaskTemplate.ContainerSpec.Mounts[0].Source = '/etc')],
+    ['changed service labels', (s: any) => (s.Labels = { x: '1' })],
+    ['a new env value', (s: any) => (s.TaskTemplate.ContainerSpec.Env = ['A=1'])]
+  ])('the guard refuses a body that changes more than the image: %s', async (_n, over) => {
+    const engine = createEngine(selfCfg, transport)
+    await expect(
+      engine.call('POST', `/services/${SELF_ID}/update`, {
+        body: selfBody(over),
+        query: { version: 9 }
+      })
+    ).rejects.toBeInstanceOf(EngineForbiddenError)
+    expect(writes()).toEqual([])
+  })
+
+  it('the guard refuses when the id reads as another service', async () => {
+    const engine = createEngine(selfCfg, transport)
+    await expect(
+      engine.call('POST', `/services/${SELF_ID}/update`, {
+        body: selfBody((s) => (s.Name = 'edge_traefik')),
+        query: { version: 9 }
+      })
+    ).rejects.toBeInstanceOf(EngineForbiddenError)
+    expect(writes()).toEqual([])
   })
 })

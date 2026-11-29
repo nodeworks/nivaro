@@ -21,7 +21,15 @@ import {
 } from './enrol.js'
 import type { Log } from './log.js'
 
-export type HandlerResult = { status: number; body: unknown }
+export type HandlerResult = {
+  status: number
+  body: unknown
+  /**
+   * Runs once the answer has gone out (or the connection closed). The self-update posts the
+   * agent's own service update here: that update restarts the process that is answering.
+   */
+  after?: () => Promise<void>
+}
 
 export interface Handlers {
   health(): Promise<HandlerResult>
@@ -34,6 +42,8 @@ export interface Handlers {
   /** GET /v1/stacks/:name/leftovers?app|shared=…&environment=… */
   leftovers(name: string, q: OwnerQuery): Promise<HandlerResult>
   deleteStack(name: string, q: RemoveQuery): Promise<HandlerResult>
+  /** POST /v1/self/update (0.2.6). The route exists only with HUB_AGENT_SELF_UPDATE=1. */
+  selfUpdate?(body: unknown): Promise<HandlerResult>
 }
 
 /**
@@ -72,13 +82,27 @@ const MAX_TRACKED_ADDRESSES = 10_000
 /** Mirrors STACK_NAME_RE in names.ts (Task 2): a name the server will hand to a handler. */
 const STACK_NAME_ROUTE_RE = /^[a-z][a-z0-9-]{1,40}$/
 
-type RouteName = 'health' | 'enrol' | 'list' | 'stack' | 'restart' | 'scale' | 'leftovers'
+type RouteName =
+  | 'health'
+  | 'enrol'
+  | 'list'
+  | 'stack'
+  | 'restart'
+  | 'scale'
+  | 'leftovers'
+  | 'self-update'
 type Route = { name: RouteName; template: string; re: RegExp; methods: string[] }
 
 const ROUTES: Route[] = [
   { name: 'health', template: '/v1/health', re: /^\/v1\/health$/, methods: ['GET'] },
   { name: 'enrol', template: '/v1/enrol', re: /^\/v1\/enrol$/, methods: ['POST'] },
   { name: 'list', template: '/v1/stacks', re: /^\/v1\/stacks$/, methods: ['GET'] },
+  {
+    name: 'self-update',
+    template: '/v1/self/update',
+    re: /^\/v1\/self\/update$/,
+    methods: ['POST']
+  },
   {
     name: 'stack',
     template: '/v1/stacks/:name',
@@ -304,7 +328,10 @@ export function createServer(
       return 401
     }
 
-    if (!route || route.name === 'enrol') throw new HttpError(404, 'NOT_FOUND', 'Not found')
+    // Self-update is off unless the operator turned it on: the route does not exist then.
+    const selfUpdateOff = !(cfg.selfUpdate && handlers.selfUpdate)
+    if (!route || route.name === 'enrol' || (route.name === 'self-update' && selfUpdateOff))
+      throw new HttpError(404, 'NOT_FOUND', 'Not found')
     if (!route.methods.includes(method)) {
       res.setHeader('allow', route.methods.join(', '))
       throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed')
@@ -326,6 +353,11 @@ export function createServer(
         break
       case 'scale':
         result = await handlers.scaleStack(name as string, parseJson(bodyBytes))
+        break
+      case 'self-update':
+        result = await (handlers.selfUpdate as (b: unknown) => Promise<HandlerResult>)(
+          parseJson(bodyBytes)
+        )
         break
       case 'leftovers':
         result = await handlers.leftovers(name as string, {
@@ -354,6 +386,9 @@ export function createServer(
     if (!(Number.isInteger(result?.status) && result.status >= 200 && result.status <= 599)) {
       throw new Error('handler answered without a valid status')
     }
+    const after = result.after
+    // 'close' follows 'finish', and also comes when the caller hung up first: run it either way.
+    if (after) res.once('close', () => setImmediate(() => void after().catch(() => {})))
     send(res, result.status, result.body)
     return result.status
   }

@@ -17,9 +17,14 @@
  * networks only `nvh_` ones or the edge network, overlay only; published
  * ports only inside the configured range; a created container has no
  * HostConfig at all (it is only ever read through /archive, never started).
+ *
+ * One write reaches a service the agent did not create (0.2.6 self-update): the agent's own
+ * service or Traefik's, by full id, with only the image (pinned, from HUB_AGENT_SELF_IMAGES) and
+ * the UpdateConfig changed from the live spec.
  */
 import http from 'node:http'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { type AgentConfig, volumeOptsSafe } from './config.js'
 import { parsePinned } from './image-ref.js'
 import { LABEL_MANAGED, LABEL_NAMESPACE } from './names.js'
@@ -50,10 +55,14 @@ export const HUB_NAME_PREFIX = 'nvh_'
  * A stack name holds no `_`, so `nvh_a_X` can never belong to stack `a-b`.
  */
 const STACK_PART = '[a-z][a-z0-9-]{0,40}'
+const ROLE_PART = '(?:all|web|worker|realtime|importer|exporter|redis|postgres)'
 /** `<stack>_<role>`: every service the agent creates. */
-export const HUB_SERVICE_NAME_RE = new RegExp(
-  `^(${STACK_PART})_(all|web|worker|realtime|importer|exporter|redis|postgres)$`
-)
+export const HUB_SERVICE_NAME_RE = new RegExp(`^(${STACK_PART})_${ROLE_PART}$`)
+/**
+ * A self-update (0.2.6) names its service by full swarm id (25 lower-case base-36 characters),
+ * never by name: the Engine falls back to an id PREFIX when no service has the name asked for.
+ */
+export const SELF_UPDATE_PATH_RE = /^\/services\/([a-z0-9]{25})\/update$/
 /** `nvh_<stack>` (network) or `nvh_<stack>_<rest>` (secrets, volumes, containers). */
 export const HUB_OBJECT_NAME_RE = new RegExp(`^nvh_(${STACK_PART})(?:_[A-Za-z0-9_.@-]+)?$`)
 /** The never-started container an extension image is read from. */
@@ -132,14 +141,17 @@ export const ENGINE_RULES: ReadonlyArray<EngineRule> = Object.freeze([
   },
   { method: 'POST', re: /^\/services\/create$/, query: NO_QUERY, registryAuth: true },
   {
+    // The Hub's own services, by `<stack>_<role>` name (stacks.ts never updates by id).
     method: 'POST',
-    re: new RegExp(`^/services/${ID}/update$`),
+    re: new RegExp(`^/services/${STACK_PART}_${ROLE_PART}/update$`),
     query: Object.freeze({
       version: isVersion,
       registryAuthFrom: (v: QueryValue) => v === 'spec' || v === 'previous-spec'
     }),
     registryAuth: true
   },
+  // 0.2.6: the agent's own service or Traefik's (checkSelfUpdateBody + the ownership guard).
+  { method: 'POST', re: SELF_UPDATE_PATH_RE, query: Object.freeze({ version: isVersion }) },
   { method: 'POST', re: /^\/networks\/create$/, query: NO_QUERY },
   { method: 'POST', re: /^\/secrets\/create$/, query: NO_QUERY },
   { method: 'POST', re: /^\/volumes\/create$/, query: NO_QUERY },
@@ -451,6 +463,37 @@ function checkServiceBody(
   checkEndpoint(cfg, body.EndpointSpec)
 }
 
+/** A self-update image: exactly `<repo>@sha256:<64 hex>` (no tag) with the repo allow-listed. */
+export function selfImageAllowed(cfg: AgentConfig, image: unknown): boolean {
+  const p = parsePinned(image)
+  return !!p && p.tag === null && p.canonical === image && cfg.selfImages.includes(p.repo)
+}
+
+/**
+ * 0.2.6 self-update, the pure half: self-update on, the body names one of the two configured
+ * services, its image is allowed and a failed rollout rolls back. The ownership guard then
+ * proves the id IS that service and that nothing but the image and UpdateConfig changed.
+ */
+function checkSelfUpdateBody(cfg: AgentConfig, body: Record<string, unknown>): void {
+  if (!cfg.selfUpdate) refuse('self-update off')
+  const names = [cfg.selfService, cfg.traefikService].filter((n) => n !== null)
+  if (typeof body.Name !== 'string' || !names.includes(body.Name)) refuse('self-update service')
+  const task = body.TaskTemplate
+  if (!isPlainObject(task) || !isPlainObject(task.ContainerSpec)) refuse('self-update task')
+  if (!selfImageAllowed(cfg, task.ContainerSpec.Image)) refuse('self-update image')
+  const uc = body.UpdateConfig
+  if (!isPlainObject(uc) || uc.FailureAction !== 'rollback') refuse('self-update failure action')
+}
+
+/** A service spec without the two parts a self-update may change. */
+function withoutSelfUpdateParts(spec: Record<string, unknown>): Record<string, unknown> {
+  const out = structuredClone(spec)
+  delete out.UpdateConfig
+  const task = out.TaskTemplate
+  if (isPlainObject(task) && isPlainObject(task.ContainerSpec)) delete task.ContainerSpec.Image
+  return out
+}
+
 function checkVolumeCreate(
   cfg: AgentConfig,
   body: Record<string, unknown>,
@@ -518,7 +561,8 @@ function checkBody(
   }
   const body = opts.body
   if (!isPlainObject(body)) refuse('POST body must be an object')
-  if (p === '/services/create' || /^\/services\/[^/]+\/update$/.test(p))
+  if (SELF_UPDATE_PATH_RE.test(p)) checkSelfUpdateBody(cfg, body)
+  else if (p === '/services/create' || /^\/services\/[^/]+\/update$/.test(p))
     checkServiceBody(cfg, p, body, opts.uploadsFolder)
   else if (p === '/volumes/create') checkVolumeCreate(cfg, body, opts.uploadsFolder)
   else if (p === '/networks/create') checkNetworkCreate(body)
@@ -597,7 +641,10 @@ export type OwnershipRead = (path: string) => Promise<{ status: number; body: un
  * - DELETE /containers/<n>: an `nvh_<stack>_unpack_` name whose live labels
  *   (GET /containers/<n>/json) carry the managed label and the unpack label
  *   naming that stack — also what the start-up sweep deletes;
- * - its archive: only a container this engine created itself, still alive.
+ * - its archive: only a container this engine created itself, still alive;
+ * - a self-update (POST /services/<full id>/update, 0.2.6): GET /services/<id> must answer that
+ *   id, under the name the body gives, and the body must be that live spec with only the image
+ *   and UpdateConfig changed.
  * An object that is not there answers a plain 404 without being forwarded.
  */
 export class OwnershipGuard {
@@ -606,8 +653,27 @@ export class OwnershipGuard {
   async check(
     read: OwnershipRead,
     method: EngineMethod,
-    p: string
+    p: string,
+    opts: EngineCallOptions = {}
   ): Promise<'forward' | 'missing'> {
+    const self = SELF_UPDATE_PATH_RE.exec(p)
+    if (self && method === 'POST') {
+      const body = opts.body
+      if (!isPlainObject(body)) refuse('self-update body')
+      const r = await read(`/services/${self[1]}`)
+      if (r.status === 404) return 'missing'
+      const live = isPlainObject(r.body) ? r.body : {}
+      if (
+        r.status !== 200 ||
+        live.ID !== self[1] ||
+        !isPlainObject(live.Spec) ||
+        live.Spec.Name !== body.Name
+      )
+        refuse('self-update target')
+      if (!isDeepStrictEqual(withoutSelfUpdateParts(live.Spec), withoutSelfUpdateParts(body)))
+        refuse('self-update changes more than the image')
+      return 'forward'
+    }
     const svc = /^\/services\/([^/]+)(\/update)?$/.exec(p)
     if (svc && (method === 'DELETE' || (method === 'POST' && svc[2]))) {
       const name = svc[1]
@@ -776,7 +842,7 @@ export function createEngine(cfg: AgentConfig, transport: Transport = defaultTra
     async call<T>(method: EngineMethod, p: string, opts: EngineCallOptions = {}) {
       // The pure check first: nothing, not even the ownership read, happens for a refused call.
       checkEngineCall(cfg, method, p, opts)
-      if ((await guard.check(read, method, p)) === 'missing') {
+      if ((await guard.check(read, method, p, opts)) === 'missing') {
         return { status: 404, body: { message: 'not found' } as T }
       }
       const r = await rawCall<T>(method, p, opts)

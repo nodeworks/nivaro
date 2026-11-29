@@ -13,11 +13,12 @@ import { sweepUnpackContainers, sweepUnpackFolders } from './extensions.js'
 import { makeHandlers } from './handlers.js'
 import { createLog, type Log } from './log.js'
 import { FIXED_REPLICA_ROLES, SCALE_CAPS } from './scale.js'
+import { serviceImage } from './self-update.js'
 import { createServer, type HandlerResult, type Handlers } from './server.js'
 import { createStorageProbe, type StorageProbe, storageOptionsFrom } from './storage.js'
 import { isNfsOpts, nfsExport } from './volumes.js'
 
-export const AGENT_VERSION = '0.2.5'
+export const AGENT_VERSION = '0.2.6'
 export const MIN_ENGINE_API = [1, 44] as const
 
 export type StartResult =
@@ -137,7 +138,10 @@ export function baseHandlers(
         scale: { ...SCALE_CAPS, fixed_replica_roles: [...FIXED_REPLICA_ROLES] },
         // 0.2.5: HUB_AGENT_TRAEFIK_DYNAMIC_DIR is set, so a stack may carry its own certificate
         // (edge_tls). Never the folder's path.
-        edge_tls: cfg.edgeTls && cfg.traefikDynamicDir !== null
+        edge_tls: cfg.edgeTls && cfg.traefikDynamicDir !== null,
+        // 0.2.6: the image Traefik's service runs (HUB_AGENT_TRAEFIK_SERVICE), so the Hub can
+        // offer a Traefik update; null when not set or not found.
+        traefik_image: engine ? await serviceImage(engine, cfg.traefikService) : null
       }
     }),
     listStacks: notYet,

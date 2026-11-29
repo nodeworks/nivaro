@@ -28,9 +28,11 @@ holds the Docker socket for writes.
 - Bind a host path or device into an app service. Volume options with
   `o=bind` (also `rbind`, `remount`) or a `device` that is not an NFS export are
   refused at start.
-- Touch services, secrets or volumes it did not create. It never updates
-  Traefik's own service; in Traefik's dynamic folder it writes and deletes only
-  `nvh-<stack>.yml` files of its stacks (0.2.5).
+- Touch services, secrets or volumes it did not create. The one exception is
+  the self-update (0.2.6, off unless `HUB_AGENT_SELF_UPDATE=1`): it may change
+  the image of its own service and Traefik's, nothing else (see Self-update). In
+  Traefik's dynamic folder it writes and deletes only `nvh-<stack>.yml` files of
+  its stacks (0.2.5).
 - Print or store a token, key or registry credential. A failed start prints only
   an error code (for example `TOKEN_MISSING`).
 
@@ -73,7 +75,9 @@ Secrets are read from files only (`*_FILE`). All values are read once at start.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HUB_AGENT_TOKEN_FILE` | required | File with the bearer token (32+ characters, 8+ distinct). Generate it: `openssl rand -hex 32`. |
+| `HUB_AGENT_TOKEN_FILE` | required | File with the bearer token (32+ characters, 8+ distinct). Generate it: `openssl rand -hex 32`. In enrol mode it may be missing (see Enrol mode). |
+| `HUB_AGENT_ENROL_HASH` | none | 0.2.6: 64 lower-case hex, the sha256 of a one-time enrolment code. With it and no token yet, the agent starts in enrol mode. Any other form refuses to start (`ENROL_HASH_BAD`). |
+| `HUB_AGENT_STATE_DIR` | `/var/lib/nivaro-hub-agent/state` | 0.2.6: where enrolment writes the token, the `enrolled` marker and (unless their own variables name a file) the registry auth and CA bundle. Put it on a volume so it survives restarts and self-updates. |
 | `HUB_AGENT_HMAC_KEY_FILE` | the token | File with a separate key for signed values (same strength; `openssl rand -hex 32`). |
 | `HUB_AGENT_LISTEN` | `127.0.0.1:7480` | `host:port` or `[ipv6]:port`. |
 | `HUB_AGENT_TLS_CERT_FILE` / `HUB_AGENT_TLS_KEY_FILE` | none | Serve HTTPS. Both or neither. |
@@ -85,9 +89,12 @@ Secrets are read from files only (`*_FILE`). All values are read once at start.
 | `HUB_AGENT_TRAEFIK_VERSION` | `3` | `3` or `2`: which Traefik reads the labels. `3` sets `traefik.swarm.network` (the v3 swarm provider); `2` sets `traefik.docker.network` (the v2 docker provider in swarm mode). Any other value refuses to start (`TRAEFIK_VERSION_BAD`). |
 | `HUB_AGENT_ENTRYPOINTS` | `websecure` | Traefik entrypoints for app routers. |
 | `HUB_AGENT_CERT_RESOLVER` | none | Traefik certificate resolver for app routers. |
+| `HUB_AGENT_EDGE_TLS` | `on` | 0.2.6: `on` or `off`. `off` = a load balancer in front ends TLS (see Edge TLS off). Anything else refuses to start (`EDGE_TLS_BAD`). |
 | `HUB_AGENT_HOST_SUFFIXES` | required for traefik | Comma list such as `.apps.example.com`; an app host must end in one. |
 | `HUB_AGENT_PUBLISH_PORTS` | required for publish | Range `lo-hi` (1024-65535) the agent may publish. |
 | `HUB_AGENT_REDIS_IMAGE` | none | `<repo>[:<tag>]@sha256:<digest>` to offer a bundled Redis (the digest pins it; a tag alone is refused); omit to not offer it. |
+| `HUB_AGENT_POSTGRES_IMAGE` | none | 0.2.6: `<repo>[:<tag>]@sha256:<digest>` to offer a bundled Postgres (see Bundled Postgres). A tag alone refuses to start (`POSTGRES_IMAGE_NOT_PINNED`). Omit to not offer it. |
+| `HUB_AGENT_POSTGRES_VOLUME_DRIVER` / `HUB_AGENT_POSTGRES_VOLUME_OPTS_FILE` | as Redis's | 0.2.6: the bundled Postgres volume's own driver and options, with Redis's default rule (the uploads driver and options, except `local` with none when those mount NFS). NFS options here are refused (`PG_VOLUME_OPTS_BAD`). |
 | `HUB_AGENT_VOLUME_DRIVER` | `local` | Driver for the uploads volumes (and Redis, unless set below). `local` is per node: see the warning below. |
 | `HUB_AGENT_VOLUME_OPTS_FILE` | none | JSON object of driver options for the uploads volumes. `o=bind` and `device` (unless an NFS export) are refused. From 0.2.3 an NFS `device` is the export ROOT: each stack gets its own folder under it (see Uploads on an NFS export). `device: "nas01:/volume1"` is taken as `":/volume1"` with `addr=nas01`; an `addr=` naming another host, or NFS on the `local` driver with no device, refuses to start (`VOLUME_OPTS_BAD`). |
 | `HUB_AGENT_VOLUME_EXPORT_MOUNT` | none | 0.2.3: where the agent's own container mounts that same NFS export, so it can check and make each stack's folder before a deploy. Absolute, no `..`; only with an NFS `device` (else `VOLUME_EXPORT_MOUNT_BAD`). Without it, a stack on the export is refused (`EXPORT_MOUNT_MISSING`) and the Hub's plan says so. |
@@ -101,6 +108,10 @@ Secrets are read from files only (`*_FILE`). All values are read once at start.
 | `HUB_AGENT_CA_BUNDLE_FILE` | none | PEM file of extra CA certificates every app service trusts (see Company CA below). Read once at start; at most 256 KB, at least one `CERTIFICATE` block and no private key, else the agent refuses to start (`CA_BUNDLE_BAD`, never printing the file). |
 | `HUB_AGENT_TRAEFIK_DYNAMIC_DIR` | none | 0.2.5, traefik edge only: the folder, as the agent's container sees it, that Traefik's file provider watches. The agent writes one `nvh-<stack>.yml` there for each stack that has its own certificate (see Stack certificates below). Absolute, at least two segments, no `.` / `..`; on the publish edge, or malformed, the agent refuses to start (`TRAEFIK_DYNAMIC_DIR_BAD`). Unset: a stack with a certificate is refused (`TLS_NOT_CONFIGURED`). |
 | `HUB_AGENT_STORAGE_PATH` | none | LOCAL volumes only: absolute path where the agent sees the node's `/var/lib/docker/volumes`, mounted READ-ONLY, for storage health (see Storage health below). Refused with NFS volume options (`STORAGE_PATH_BAD`): storage health reads `HUB_AGENT_VOLUME_EXPORT_MOUNT` there. A relative path or a `..` segment stops the agent (`STORAGE_PATH_BAD`). |
+| `HUB_AGENT_SELF_UPDATE` | off | 0.2.6: `1` mounts `POST /v1/self/update` (see Self-update); unset or `0` = the route is 404. Anything else refuses to start (`SELF_UPDATE_BAD`). |
+| `HUB_AGENT_SELF_IMAGES` | none | 0.2.6: comma list of image repositories (no tag, no digest) a self-update may name, such as `nodeworks/nivaro-hub-agent,traefik`. Required with `HUB_AGENT_SELF_UPDATE=1`; empty or malformed refuses to start (`SELF_IMAGES_BAD`). |
+| `HUB_AGENT_SELF_SERVICE` | none | 0.2.6: the swarm service the agent itself runs as, such as `nivaro-hub-agent_agent`. Required with `HUB_AGENT_SELF_UPDATE=1`; missing or not a service name refuses to start (`SELF_SERVICE_BAD`). |
+| `HUB_AGENT_TRAEFIK_SERVICE` | none | 0.2.6: Traefik's swarm service. Health answers its image as `traefik_image`, and a self-update may move it. Not a service name, or the same as the agent's: `TRAEFIK_SERVICE_BAD`. |
 | `HUB_AGENT_STORAGE_WALK` | on (local), off (NFS) | `on` / `off`: whether bytes and file count under the path are walked (anything else stops the agent, `STORAGE_WALK_BAD`). Off by default on NFS: a hung mount would pin the agent's I/O threads. |
 
 ## Volumes on a swarm of more than one node
@@ -324,6 +335,104 @@ hashes do not change for stacks without one, so upgrading needs no re-apply.
 The Hub sends `edge_tls` only to a 0.2.5 agent that answers `edge_tls: true`
 (else the plan stops with `AGENT_TOO_OLD` or `EDGE_TLS_NOT_CONFIGURED`).
 
+**0.2.6 (machines the Hub builds).** Enrol mode, Edge TLS off, Bundled Postgres
+and Self-update, each below. Health answers `mode: 'enrol'` while enrolling,
+`edge_tls: false` with edge TLS off, `postgres_offered` and `traefik_image`.
+Stack hashes change only for a stack with `database: 'bundled'` or on an agent
+running with `HUB_AGENT_EDGE_TLS=off`, so upgrading needs no re-apply.
+
+## Enrol mode (0.2.6)
+
+A machine the Hub builds (an AWS deploy location) starts its agent before any
+token exists. User data sets `HUB_AGENT_ENROL_HASH` (the sha256 of a one-time
+code only the Hub knows), `HUB_AGENT_STATE_DIR` on a volume and
+`HUB_AGENT_TOKEN_FILE=<state dir>/token`. With the hash set, no readable token
+file and no `<state dir>/enrolled` marker, the agent is in enrol mode:
+
+- `GET /v1/health` needs no token and answers only `{mode: 'enrol',
+  agent_version}`: no swarm, stack or settings data.
+- `POST /v1/enrol` with `{code, token, files?: {registry_auth?, ca_bundle?}}`
+  enrols it. The code is checked against the hash (sha256, timing-safe); a
+  wrong code answers `403 ENROL_REFUSED` and counts with bad tokens (twenty in
+  60 s from one address, then `429 TOO_MANY_BAD_TOKENS`). A body without a code
+  is `400 BAD_BODY`; a weak token (the `HUB_AGENT_TOKEN_FILE` rules) `400
+  TOKEN_WEAK`; `registry_auth` (a docker `config.json` text) and `ca_bundle` (PEM
+  text) are checked like their files (`400 REGISTRY_AUTH_BAD`, `400
+  CA_BUNDLE_BAD`). Nothing is written before every check passes.
+- Files go in through a temp file and a rename: the registry auth to
+  `HUB_AGENT_REGISTRY_AUTH_FILE` (else `<state dir>/registry_auth.json`, mode
+  600), the CA bundle to `HUB_AGENT_CA_BUNDLE_FILE` (else
+  `<state dir>/ca_bundle.pem`), the token to `<state dir>/token` (600), and the
+  `enrolled` marker last, so a crash half way leaves the agent in enrol mode
+  and the Hub can send again.
+- It answers `200 {enrolled: true}` and then exits; swarm restarts it and it
+  starts in normal mode with the token. A second enrolment is `409
+  ALREADY_ENROLLED`.
+- Every other route answers `503 ENROL_PENDING`.
+
+Because the token and the marker live in the state folder on a volume, a
+restart or a self-update keeps the agent enrolled with the same token.
+
+## Edge TLS off (0.2.6)
+
+`HUB_AGENT_EDGE_TLS=off` is for a box behind a load balancer that ends TLS
+(an AWS location in load balancer mode). Traefik on the box serves plain
+http: every app router sits on the `web` entrypoint with no `tls` and no
+`certresolver` label (`HUB_AGENT_ENTRYPOINTS` and `HUB_AGENT_CERT_RESOLVER` are
+not used for routers). A stack spec carrying `edge_tls` is refused
+`TLS_NOT_CONFIGURED` (at validation and again at apply), and `GET /v1/health`
+answers `edge_tls: false`. Stack hashes change only on an agent running with it
+off. The default `on` changes nothing.
+
+## Bundled Postgres (0.2.6)
+
+With `HUB_AGENT_POSTGRES_IMAGE` set, a stack spec may carry
+`database: 'bundled'`. The agent then adds a `<stack>_postgres` service (one
+replica, stop-first so two never share the data) on its own volume
+`nvh_<stack>_pgdata` (`HUB_AGENT_POSTGRES_VOLUME_*`, never NFS), and sets the
+app's `DB_CLIENT=pg`, `DB_HOST=<stack>_postgres`, `DB_PORT=5432`,
+`DB_DATABASE=nivaro` and `DB_USER=nivaro` itself. The spec must carry the
+password as the secret `DB_PASSWORD` (`SECRET_MISSING` otherwise), which
+Postgres and the app both read; those `DB_*` keys are refused from the spec
+while it is bundled (`ENV_FORBIDDEN`). Without the image the field is refused
+(`POSTGRES_NOT_OFFERED`); `GET /v1/health` answers `postgres_offered`. Removing
+the stack removes Postgres after the app services, and its volume only with
+`remove_volumes=1`. Stacks without it keep their hash.
+
+## Self-update (0.2.6)
+
+The Hub keeps a machine it built current without SSH: it asks the agent to move
+its own swarm service, and Traefik's, to new images. Off unless the operator
+sets `HUB_AGENT_SELF_UPDATE=1` with `HUB_AGENT_SELF_IMAGES`,
+`HUB_AGENT_SELF_SERVICE` and (for Traefik) `HUB_AGENT_TRAEFIK_SERVICE`. A
+hand-run agent keeps it off, and the route is then `404 NOT_FOUND`.
+
+`POST /v1/self/update` with `{agent_image?, traefik_image?}` (at least one):
+
+- Each image must be exactly `<repo>@sha256:<64 hex>` (`400 IMAGE_NOT_PINNED`
+  for a tag, a missing digest or a tag next to a digest) with the repo in
+  `HUB_AGENT_SELF_IMAGES` (`400 IMAGE_NOT_ALLOWED`), so a stolen token cannot
+  install an arbitrary image. Any other key or value is `400
+  SELF_UPDATE_INVALID`; `traefik_image` without `HUB_AGENT_TRAEFIK_SERVICE` is
+  `400 TRAEFIK_NOT_CONFIGURED`.
+- Each service is found by its exact name in the service list (`409
+  SELF_SERVICE_NOT_FOUND` when it is not there) and updated by its full id,
+  never by name: Docker's name filter matches a name's start, and an unknown
+  name falls back to an id prefix.
+- The update keeps the live service spec and changes only the image and
+  `UpdateConfig`: `FailureAction: rollback` and a 60 s `Monitor`. A new task that
+  does not stay up (the image's healthcheck fails, the process exits) is rolled
+  back by swarm. The Engine guard re-reads the service by id first and refuses
+  a body that differs from it in anything else.
+- Traefik first: it is updated before the answer (an Engine failure answers
+  `502 ENGINE_ERROR`). The agent last: the answer `202 {updating: [...]}` goes
+  out first, then its own update is posted, which restarts it. An image that
+  is already running is left alone and not listed.
+
+The Hub then waits for `GET /v1/health` to report the new `agent_version` (and
+`traefik_image`) with the same TLS fingerprint. Keep the token, the enrol state
+and the TLS key and certificate on a volume so they survive the update.
+
 ## Stack certificates (ACME, 0.2.5)
 
 For names Traefik cannot get a certificate for on its own (DNS made by hand,
@@ -487,7 +596,10 @@ host pattern on a Traefik v2 agent before anything is applied. `ca_bundle` says
 whether `HUB_AGENT_CA_BUNDLE_FILE` is set (never its contents). From 0.2.4
 `scale` carries the bounds the scale endpoint holds every role to. From 0.2.5
 `edge_tls` says whether `HUB_AGENT_TRAEFIK_DYNAMIC_DIR` is set (never the
-path).
+path; `false` with `HUB_AGENT_EDGE_TLS=off`). From 0.2.6 `postgres_offered` says
+whether `HUB_AGENT_POSTGRES_IMAGE` is set and `traefik_image` is the image
+`HUB_AGENT_TRAEFIK_SERVICE` runs (null when not set or not found). In enrol mode
+health needs no token and answers only `{mode: 'enrol', agent_version}`.
 
 ## Storage health
 
