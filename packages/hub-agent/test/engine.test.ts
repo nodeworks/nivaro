@@ -13,6 +13,7 @@ import { nfsUploadsName } from '../src/volumes.js'
 const D = 'b'.repeat(64)
 const IMAGE = `nodeworks/nivaro@sha256:${D}`
 const REDIS = `redis@sha256:${'c'.repeat(64)}`
+const PG = `postgres:16@sha256:${'e'.repeat(64)}`
 
 const cfg: AgentConfig = loadAgentConfig(
   {
@@ -20,6 +21,7 @@ const cfg: AgentConfig = loadAgentConfig(
     HUB_AGENT_EDGE_NETWORK: 'edge',
     HUB_AGENT_HOST_SUFFIXES: '.apps.corp',
     HUB_AGENT_REDIS_IMAGE: REDIS,
+    HUB_AGENT_POSTGRES_IMAGE: PG,
     HUB_AGENT_EXTENSIONS_HOST_ROOT: '/srv/ext'
   },
   () => 'agent-token-0123456789-abcdefghij'
@@ -1425,5 +1427,37 @@ describe('0.2.3: the service User', () => {
       ).rejects.toBeInstanceOf(EngineForbiddenError)
     }
     expect(seen).toHaveLength(1)
+  })
+})
+
+describe('bundled Postgres in the engine guard', () => {
+  it('engine allows nvh_<stack>_postgres and not other names', async () => {
+    const engine = createEngine(cfg, transport)
+    const r = await engine.call('POST', '/services/create', {
+      body: { ...service({ Image: PG, Mounts: [] }), Name: 's_postgres' }
+    } as never)
+    expect(r.status).toBeLessThan(500)
+    await expect(
+      engine.call('POST', '/services/create', {
+        body: { ...service({ Image: PG, Mounts: [] }), Name: 's_mysql' }
+      } as never)
+    ).rejects.toThrow(EngineForbiddenError)
+  })
+
+  it('the pgdata volume is allowed with its own driver, never with NFS options', async () => {
+    const engine = createEngine(cfg, transport)
+    await engine.call('POST', '/volumes/create', {
+      body: { Name: 'nvh_s_pgdata', Driver: 'local', DriverOpts: {}, Labels: OWN }
+    })
+    await expect(
+      engine.call('POST', '/volumes/create', {
+        body: {
+          Name: 'nvh_s_pgdata',
+          Driver: 'local',
+          DriverOpts: { type: 'nfs', o: 'addr=h', device: ':/x' },
+          Labels: OWN
+        }
+      })
+    ).rejects.toBeInstanceOf(EngineForbiddenError)
   })
 })

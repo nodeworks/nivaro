@@ -32,6 +32,7 @@ const cfg = (over: Partial<SpecConfig> = {}): SpecConfig => ({
   hostSuffixes: ['.apps.example.com', '.apps.corp'],
   publishPorts: null,
   redisImage: `redis@${DIGEST}`,
+  postgresImage: `postgres:16@${DIGEST}`,
   ...over
 })
 
@@ -1243,5 +1244,31 @@ describe('validateStackSpec — files on an NFS export (0.2.3)', () => {
     for (const v of ['root', '0', '1000:1000', 'image', null, true]) {
       expect(codeOf({ ...base(), run_as: v }, 'run_as'), String(v)).toBe('RUN_AS_BAD')
     }
+  })
+})
+
+describe('validateStackSpec — bundled database', () => {
+  const db = (): Record<string, any> => ({ ...base(), database: 'bundled' })
+  it('accepts database bundled with a DB_PASSWORD secret and no DB_* env', () => {
+    const b = db()
+    for (const k of ['DB_CLIENT', 'DB_DATABASE', 'DB_HOST', 'DB_USER']) delete b.env[k]
+    const r = validateStackSpec(b, cfg())
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.spec.database).toBe('bundled')
+  })
+  it('bundled database without HUB_AGENT_POSTGRES_IMAGE is POSTGRES_NOT_OFFERED', () => {
+    expect(codeOf(db(), 'database', cfg({ postgresImage: null }))).toBe('POSTGRES_NOT_OFFERED')
+  })
+  it('bundled database without a DB_PASSWORD secret is SECRET_MISSING', () => {
+    const b = db()
+    delete b.secrets.DB_PASSWORD
+    expect(codeOf(b, 'secrets.DB_PASSWORD')).toBe('SECRET_MISSING')
+  })
+  it('refuses the DB_* env the agent sets itself when bundled', () => {
+    expect(codeOf(db(), 'env.DB_HOST')).toBe('ENV_FORBIDDEN')
+    expect(codeOf(db(), 'env.DB_CLIENT')).toBe('ENV_FORBIDDEN')
+  })
+  it('refuses a database value outside bundled', () => {
+    expect(codeOf({ ...base(), database: 'external' }, 'database')).toBe('REQUIRED')
   })
 })

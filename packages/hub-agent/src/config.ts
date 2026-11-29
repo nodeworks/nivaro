@@ -61,6 +61,11 @@ export type AgentConfig = {
   publishPorts: [number, number] | null
   /** `<repo>[:<tag>]@sha256:<64 hex>` or null (bundled Redis not offered). */
   redisImage: string | null
+  /**
+   * HUB_AGENT_POSTGRES_IMAGE (0.2.6, same pinned form as the Redis image): bundled Postgres for
+   * a stack with `database: 'bundled'`. null = not offered (POSTGRES_NOT_OFFERED).
+   */
+  postgresImage: string | null
   /** The uploads volumes' driver and options. An NFS `device` here is the export ROOT (0.2.3). */
   volumeDriver: string
   volumeOpts: Record<string, string>
@@ -71,6 +76,9 @@ export type AgentConfig = {
    */
   redisVolumeDriver: string
   redisVolumeOpts: Record<string, string>
+  /** HUB_AGENT_POSTGRES_VOLUME_DRIVER / _OPTS_FILE: as Redis's, NFS refused (PG_VOLUME_OPTS_BAD). */
+  pgVolumeDriver: string
+  pgVolumeOpts: Record<string, string>
   /**
    * HUB_AGENT_VOLUME_EXPORT_MOUNT (0.2.3): where the agent's own container sees the NFS export
    * root, so it can check (and make) each stack's folder before a deploy. null = not mounted:
@@ -391,6 +399,14 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     redisImage = redisRaw
   }
 
+  const pgRaw = env.HUB_AGENT_POSTGRES_IMAGE?.trim()
+  let postgresImage: string | null = null
+  if (pgRaw) {
+    const p = parsePinned(pgRaw)
+    if (!p || !REPO_RE.test(p.repo)) throw new ConfigError('POSTGRES_IMAGE_NOT_PINNED')
+    postgresImage = pgRaw
+  }
+
   const volumeDriver = env.HUB_AGENT_VOLUME_DRIVER?.trim() || 'local'
   const optsRaw = readJson(readFile, env.HUB_AGENT_VOLUME_OPTS_FILE, 'VOLUME_OPTS_BAD')
   let volumeOpts: Record<string, string> = {}
@@ -427,6 +443,29 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     }
     if (!volumeOptsSafe(opts) || isNfsOpts(opts)) throw new ConfigError('REDIS_VOLUME_OPTS_BAD')
     redis = { driver: redisDriverRaw || 'local', opts }
+  }
+
+  // Bundled Postgres (0.2.6): the same rule, its own variables.
+  let pg = redisVolumeDefault(volumeDriver, volumeOpts)
+  const pgDriverRaw = env.HUB_AGENT_POSTGRES_VOLUME_DRIVER?.trim()
+  const pgOptsRaw = readJson(
+    readFile,
+    env.HUB_AGENT_POSTGRES_VOLUME_OPTS_FILE,
+    'PG_VOLUME_OPTS_BAD'
+  )
+  if (pgDriverRaw || pgOptsRaw !== undefined) {
+    let opts: Record<string, string> = {}
+    if (pgOptsRaw !== undefined) {
+      if (
+        !isPlainObject(pgOptsRaw) ||
+        Object.values(pgOptsRaw).some((v) => typeof v !== 'string')
+      ) {
+        throw new ConfigError('PG_VOLUME_OPTS_BAD')
+      }
+      opts = pgOptsRaw as Record<string, string>
+    }
+    if (!volumeOptsSafe(opts) || isNfsOpts(opts)) throw new ConfigError('PG_VOLUME_OPTS_BAD')
+    pg = { driver: pgDriverRaw || 'local', opts }
   }
 
   // The export root as the agent sees it: only with an NFS export, absolute, no `..`.
@@ -505,10 +544,13 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     hostSuffixes,
     publishPorts,
     redisImage,
+    postgresImage,
     volumeDriver,
     volumeOpts,
     redisVolumeDriver: redis.driver,
     redisVolumeOpts: redis.opts,
+    pgVolumeDriver: pg.driver,
+    pgVolumeOpts: pg.opts,
     exportMount,
     redisPinLabel,
     extensionsRoot,

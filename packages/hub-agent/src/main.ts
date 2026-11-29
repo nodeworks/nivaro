@@ -123,6 +123,8 @@ export function baseHandlers(
         publish_ports: cfg.publishPorts,
         extensions_shared: cfg.extensionsShared,
         redis_bundled: cfg.redisImage !== null,
+        // 0.2.6: a stack may carry `database: 'bundled'` (a Postgres service of its own).
+        postgres_offered: cfg.postgresImage !== null,
         env_prefixes: cfg.envPrefixes,
         // Final review M-7: which Traefik reads the labels (HUB_AGENT_TRAEFIK_VERSION), so the
         // Hub's plans refuse a host pattern on v2 before any apply.
