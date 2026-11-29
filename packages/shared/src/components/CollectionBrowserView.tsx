@@ -173,6 +173,7 @@ import {
 } from '../lib/live-list-flow'
 import { listLoadErrorText, loadErrorStatus } from '../lib/load-error'
 import { useShownRecords } from '../lib/missed-updates'
+import { selectAllToggle, stateFilterStates } from '../lib/multi-filter-options'
 import { listTrailDetail, setTrailDetail } from '../lib/nav-trail'
 import { formatFieldNumber, numberKindOf, toFiniteNumber } from '../lib/number-format'
 import { OPEN_IN_TABS_CAP, openInTabs, openInTabsMessage } from '../lib/open-in-tabs'
@@ -2026,6 +2027,44 @@ function CellValue({
 
 // ─── Multi-select + column-filter primitives ─────────────────────────────────
 
+/** "Select all / Select none" at the top of a MultiPick list — acts on the
+ *  options shown (a search narrows it). `partial`: a server-paged list whose
+ *  first page is not every value, so the row says it picks the ones shown. */
+function SelectAllRow({
+  shown,
+  selected,
+  onChange,
+  partial
+}: {
+  shown: Array<string | number>
+  selected: Array<string | number>
+  onChange: (vals: Array<string | number>) => void
+  partial?: boolean
+}) {
+  const boxRef = useRef<HTMLInputElement>(null)
+  const { allSelected, next } = selectAllToggle(shown, selected)
+  const picked = new Set(selected.map(String))
+  const some = !allSelected && shown.some((v) => picked.has(String(v)))
+  useEffect(() => {
+    if (boxRef.current) boxRef.current.indeterminate = some
+  }, [some])
+  if (shown.length < 2) return null
+  return (
+    <label
+      data-cbv-select-all
+      className='mb-0.5 flex cursor-pointer items-center gap-1.5 rounded border-b border-slate-100 px-1.5 pb-1 pt-0.5 text-[11.5px] font-medium normal-case tracking-normal text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-800'
+    >
+      <input ref={boxRef} type='checkbox' checked={allSelected} onChange={() => onChange(next)} />
+      <span className='min-w-0 flex-1 truncate'>
+        {allSelected ? 'Select none' : partial ? 'Select all shown' : 'Select all'}
+      </span>
+      <span className='shrink-0 pl-2 text-[10.5px] tabular-nums text-slate-400 dark:text-slate-500'>
+        {shown.length.toLocaleString()}
+      </span>
+    </label>
+  )
+}
+
 export function MultiPick({
   label,
   options,
@@ -2151,30 +2190,38 @@ export function MultiPick({
             ) : shown.length === 0 ? (
               <p className='px-2 py-1 text-[11px] text-slate-400'>No options</p>
             ) : (
-              shown.slice(0, 300).map((o) => (
-                <label
-                  key={String(o.value)}
-                  className='flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 text-[11.5px] font-normal normal-case tracking-normal text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800'
-                >
-                  <input
-                    type='checkbox'
-                    checked={selSet.has(String(o.value))}
-                    onChange={() =>
-                      onChange(
-                        selSet.has(String(o.value))
-                          ? selected.filter((v) => String(v) !== String(o.value))
-                          : [...selected, o.value]
-                      )
-                    }
-                  />
-                  <span className='min-w-0 flex-1 truncate'>{o.label}</span>
-                  {o.count != null && (
-                    <span className='shrink-0 pl-2 text-[10.5px] tabular-nums text-slate-400 dark:text-slate-500'>
-                      {o.count.toLocaleString()}
-                    </span>
-                  )}
-                </label>
-              ))
+              <>
+                <SelectAllRow
+                  shown={shown.slice(0, 300).map((o) => o.value)}
+                  selected={selected}
+                  onChange={onChange}
+                  partial={!!onSearch && !q}
+                />
+                {shown.slice(0, 300).map((o) => (
+                  <label
+                    key={String(o.value)}
+                    className='flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 text-[11.5px] font-normal normal-case tracking-normal text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800'
+                  >
+                    <input
+                      type='checkbox'
+                      checked={selSet.has(String(o.value))}
+                      onChange={() =>
+                        onChange(
+                          selSet.has(String(o.value))
+                            ? selected.filter((v) => String(v) !== String(o.value))
+                            : [...selected, o.value]
+                        )
+                      }
+                    />
+                    <span className='min-w-0 flex-1 truncate'>{o.label}</span>
+                    {o.count != null && (
+                      <span className='shrink-0 pl-2 text-[10.5px] tabular-nums text-slate-400 dark:text-slate-500'>
+                        {o.count.toLocaleString()}
+                      </span>
+                    )}
+                  </label>
+                ))}
+              </>
             )}
           </div>
         </div>
@@ -6744,7 +6791,13 @@ export function CollectionBrowserView({
               comment_mode?: string | null
               to_state?: string | null
             }>
-            states?: Array<{ id: string; key: string; label: string; color?: string | null }>
+            states?: Array<{
+              id: string
+              key: string
+              label: string
+              color?: string | null
+              stage_visibility?: string | null
+            }>
           }
         }>(get(isAdmin ? `/pipelines/${templateId}` : `/pipelines/${templateId}/outline`))
         .then((r) => r.data),
@@ -11114,7 +11167,12 @@ export function CollectionBrowserView({
                               <MultiPick
                                 block
                                 label='All'
-                                options={(pipelineTemplate?.states ?? []).map((st) => ({
+                                options={stateFilterStates(
+                                  pipelineTemplate?.states ?? [],
+                                  colFilters.__state__?.kind === 'state'
+                                    ? colFilters.__state__.value
+                                    : []
+                                ).map((st) => ({
                                   value: st.key,
                                   label: st.label ?? st.key
                                 }))}

@@ -21,6 +21,8 @@ export interface OutlineStateRow {
   sort: number | null
   is_initial: boolean | number | null
   is_terminal: boolean | number | null
+  /** 'always' | 'hide_unless_active' | 'hide' — list state filters leave 'hide' steps out. */
+  stage_visibility?: string | null
 }
 
 export interface OutlineTransitionRow {
@@ -76,7 +78,8 @@ export function pipelineOutline(
       color: s.color ?? null,
       sort: s.sort ?? null,
       is_initial: bool(s.is_initial),
-      is_terminal: bool(s.is_terminal)
+      is_terminal: bool(s.is_terminal),
+      stage_visibility: s.stage_visibility ?? 'always'
     })),
     transitions: transitions
       .filter((t) => !bool(t.auto_trigger) && roleMayRun(t.required_roles, caller))

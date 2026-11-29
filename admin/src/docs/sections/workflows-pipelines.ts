@@ -65,7 +65,7 @@ export const userWorkflows: DocSection = {
         ['lock_record', 'When active, prevent editing item fields (read-only mode + amber badge).'],
         [
           'stage_visibility',
-          'always | hide_unless_active | hide — controls stage progress track display.'
+          'always | hide_unless_active | hide — controls stage progress track display. A `hide` step is also left out of the State column filter on lists and queues (unless a view already filters on it) — use it for retired steps.'
         ],
         ['sort', 'Display order in state picker and available-transitions list.']
       ]

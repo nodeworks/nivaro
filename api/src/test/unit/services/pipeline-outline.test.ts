@@ -96,7 +96,7 @@ describe('pipelineOutline', () => {
     expect(out.transitions.map((t) => t.id)).toEqual(['open', 'roleOk', 'roleNo', 'owner'])
   })
 
-  it('gives states as id/key/label/color/sort and two flags', () => {
+  it('gives states as id/key/label/color/sort, two flags and the stage visibility', () => {
     const out = pipelineOutline(STATES, [], { isAdmin: false, role: null })
     expect(out.states).toEqual([
       {
@@ -106,8 +106,17 @@ describe('pipelineOutline', () => {
         color: '#ccc',
         sort: 1,
         is_initial: true,
-        is_terminal: false
+        is_terminal: false,
+        stage_visibility: 'always'
       }
     ])
+  })
+
+  it('passes a hidden step through so list filters can leave it out', () => {
+    const out = pipelineOutline([{ ...STATES[0], stage_visibility: 'hide' }], [], {
+      isAdmin: false,
+      role: null
+    })
+    expect(out.states[0].stage_visibility).toBe('hide')
   })
 })

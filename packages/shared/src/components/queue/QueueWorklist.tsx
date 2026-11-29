@@ -2328,9 +2328,14 @@ export function QueueWorklist({
       queryKey: ['queue-collection-states', col],
       queryFn: () =>
         client
-          .request<{ data: Array<{ key: string; label: string; color: string | null }> }>(
-            get(`/queues/collection-states/${col}`)
-          )
+          .request<{
+            data: Array<{
+              key: string
+              label: string
+              color: string | null
+              stage_visibility?: string | null
+            }>
+          }>(get(`/queues/collection-states/${col}`))
           .then((r) => r.data),
       staleTime: 5 * 60 * 1000
     }))
@@ -2342,10 +2347,18 @@ export function QueueWorklist({
   const stateMetaByKey = useMemo(() => {
     // The states endpoint returns rows ordered by workflow sort — array index
     // IS the pipeline position, used to order the state chip strip.
-    const map: Record<string, { label: string; color: string | null; sort: number }> = {}
+    const map: Record<
+      string,
+      { label: string; color: string | null; sort: number; hidden?: boolean }
+    > = {}
     for (const q of stateQueries) {
       ;(q.data ?? []).forEach((st, i) => {
-        map[st.key] = { label: st.label, color: st.color, sort: i }
+        map[st.key] = {
+          label: st.label,
+          color: st.color,
+          sort: i,
+          hidden: st.stage_visibility === 'hide'
+        }
       })
     }
     return map
@@ -4333,8 +4346,11 @@ export function QueueWorklist({
       multi: true,
       // Until the rows land, the pipeline's own states (no counts yet) rather
       // than an empty list.
+      // Steps set to "Always hidden from stages" are retired — left out unless picked.
       options: statesInPipelineOrder(
-        data ? (data.available_values.state ?? []) : Object.keys(stateMetaByKey)
+        (data ? (data.available_values.state ?? []) : Object.keys(stateMetaByKey)).filter(
+          (s) => stateMetaByKey[s]?.hidden !== true || stateFilterList.includes(s)
+        )
       ).map((s) => ({
         label: stateLabel(s),
         value: s,

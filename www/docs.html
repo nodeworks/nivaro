@@ -2184,7 +2184,7 @@ x-workspace: ws-uuid-here</code></pre>
             <tbody><tr><tr><td>is_initial</td><td>This state is the starting point when workflow is started.</td></tr>
               <tr><td>is_terminal</td><td>No transitions allowed out of this state (end of workflow).</td></tr>
               <tr><td>lock_record</td><td>When active, prevent editing item fields (read-only mode + amber badge).</td></tr>
-              <tr><td>stage_visibility</td><td>always | hide_unless_active | hide — controls stage progress track display.</td></tr>
+              <tr><td>stage_visibility</td><td>always | hide_unless_active | hide — controls stage progress track display. A <code class="doc-code">hide</code> step is also left out of the State column filter on lists and queues (unless a view already filters on it) — use it for retired steps.</td></tr>
               <tr><td>sort</td><td>Display order in state picker and available-transitions list.</td></tr></tr></tbody>
           </table></div>
           <h3 class="doc-h3">Transition requirements</h3>

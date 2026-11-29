@@ -56,6 +56,12 @@ export const listEditing: DocSection = {
       ]
     },
 
+    { type: 'h2', id: 'list-editing-select-all', text: 'Select all in a column filter' },
+    {
+      type: 'p',
+      text: 'Every multi-select column filter on a list or queue starts with a Select all row. It picks every value shown — after you type in the search box, only the matches — and reads Select none once they are all picked, taking just those back out. On a filter whose values load page by page from a large related table, the row says Select all shown.'
+    },
+
     { type: 'h2', id: 'list-editing-share', text: 'Share this list' },
     {
       type: 'p',

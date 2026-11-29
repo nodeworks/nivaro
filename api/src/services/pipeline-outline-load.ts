@@ -20,7 +20,16 @@ export async function loadPipelineOutline(
       .where({ template: templateId })
       .orderBy('sort')
       .orderBy('label')
-      .select('id', 'key', 'label', 'color', 'sort', 'is_initial', 'is_terminal'),
+      .select(
+        'id',
+        'key',
+        'label',
+        'color',
+        'sort',
+        'is_initial',
+        'is_terminal',
+        'stage_visibility'
+      ),
     db('nivaro_workflow_transitions')
       .where({ template: templateId })
       .orderBy('sort')

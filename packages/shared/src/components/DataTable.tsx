@@ -18,6 +18,7 @@ import {
   parseDateFilter
 } from '../lib/date-filter'
 import { useKeepRowCheckboxFocus } from '../lib/keep-row-focus'
+import { selectAllToggle } from '../lib/multi-filter-options'
 import {
   describeNumberFilter,
   formatNumberFilter,
@@ -385,6 +386,43 @@ function FilterCombobox({
             value={search}
             onValueChange={setSearch}
           />
+          {def.multi &&
+            (() => {
+              // Acts on the options shown: cmdk narrows static lists by the
+              // same contains test, a loadOptions list is the server's answer.
+              const shown = isAsync
+                ? options
+                : options.filter((o) => !search || containsFilter(o.label, search) > 0)
+              if (shown.length < 2) return null
+              const { allSelected, next } = selectAllToggle(
+                shown.map((o) => o.value),
+                selected
+              )
+              return (
+                // A plain button, not a cmdk item: Enter keeps picking the top match.
+                <button
+                  type='button'
+                  data-filter-select-all
+                  onClick={() => {
+                    setLabelCache((prev) => {
+                      const add: Record<string, string> = {}
+                      for (const o of shown) add[o.value] = o.label
+                      return { ...prev, ...add }
+                    })
+                    onChange(next)
+                  }}
+                  className='flex w-full items-center border-b border-slate-100 px-2 py-1.5 text-left text-[12px] font-medium hover:bg-accent dark:border-border'
+                >
+                  <Check
+                    className={cn('mr-2 h-3 w-3', allSelected ? 'opacity-100' : 'opacity-0')}
+                  />
+                  <span className='flex-1'>{allSelected ? 'Select none' : 'Select all'}</span>
+                  <span className='pl-2 text-[11px] tabular-nums text-slate-400'>
+                    {shown.length.toLocaleString()}
+                  </span>
+                </button>
+              )
+            })()}
           <CommandList>
             <CommandEmpty className='py-3 text-center text-[12px] text-slate-400'>
               {loading ? 'Searching…' : 'No results'}

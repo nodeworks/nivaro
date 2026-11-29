@@ -751,7 +751,7 @@ export async function queuesRoutes(app: FastifyInstance) {
     const states = await db('nivaro_workflow_states')
       .where({ template: binding.template })
       .orderBy('sort')
-      .select('key', 'label', 'color')
+      .select('key', 'label', 'color', 'stage_visibility')
     return reply.send({ data: states })
   })
 
