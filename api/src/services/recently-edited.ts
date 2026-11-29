@@ -1,3 +1,5 @@
+import type { Knex } from 'knex'
+
 import { isMssql } from '../db/dialect.js'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
@@ -5,6 +7,7 @@ import { activityListSource } from './activity-filters.js'
 import { activityLabelsFor } from './activity-readable.js'
 import { type ActivityLabels, parseTransitionComment } from './activity-sentence.js'
 import { selectInChunks } from './db-batch.js'
+import { withoutRowGoal } from './list-row-goal.js'
 import { isInternalCollection } from './system-collections.js'
 
 /**
@@ -258,6 +261,53 @@ function titleOf(c: string): string {
     .join(' ')
 }
 
+/** One person's edit rows since `since`, newest first (the list's first read). */
+export function editRowsQuery(
+  knex: Knex,
+  mssql: boolean,
+  userId: string,
+  since: Date,
+  limit: number
+): Knex.QueryBuilder {
+  return (
+    activityListSource(knex, mssql)
+      .where('a.user', userId)
+      .where('a.timestamp', '>=', since)
+      .whereIn('a.action', [...EDIT_ACTIONS])
+      .whereNotNull('a.collection')
+      .whereNotNull('a.item')
+      // Chat and system rows never list (comments name their record): leaving them out here
+      // keeps a chatty person's 400-row window for records.
+      .whereRaw("a.collection NOT LIKE ? ESCAPE '!'", ['chat!_%'])
+      .whereRaw("a.collection NOT LIKE ? ESCAPE '!'", ['directus!_%'])
+      .where((q) =>
+        q
+          .whereRaw("a.collection NOT LIKE ? ESCAPE '!'", ['nivaro!_%'])
+          .orWhere('a.collection', 'nivaro_comments')
+      )
+      .orderBy([
+        { column: 'a.timestamp', order: 'desc' },
+        { column: 'a.id', order: 'desc' }
+      ])
+      .limit(limit)
+      .select('a.id', 'a.action', 'a.timestamp', 'a.collection', 'a.item', 'a.comment')
+  )
+}
+
+/**
+ * SQL Server: the edit-rows read runs without the row goal. With it, `TOP 400 … ORDER BY
+ * timestamp DESC, id DESC` may cache a plan that walks `ix_nivaro_activity_timestamp` (13M rows)
+ * backwards testing every row for this person, instead of seeking their own rows on
+ * `ix_nivaro_activity_user_timestamp` and sorting the few found. A person with few edits never
+ * fills the TOP, so the walk ran the whole window: prod Query Store plan 110500, avg 2.5 s,
+ * max 47 s, 1.9M reads vs 58 ms on the user index (GitLab efp-front-end#1355, 2026-11-23..25).
+ * Null = run as built (services/list-row-goal.ts explains when).
+ */
+export function editRowsWithoutRowGoal(q: Knex.QueryBuilder) {
+  const { sql, bindings } = q.toSQL()
+  return withoutRowGoal(sql, bindings)
+}
+
 export interface RecentlyEditedDeps {
   rows(userId: string, since: Date, limit: number): Promise<EditRow[]>
   deltas(activityIds: number[]): Promise<Array<{ activity: number; delta: unknown }>>
@@ -278,34 +328,11 @@ export interface RecentlyEditedDeps {
 
 export const defaultRecentlyEditedDeps: RecentlyEditedDeps = {
   async rows(userId, since, limit) {
-    return (await activityListSource(db, isMssql(db))
-      .where('a.user', userId)
-      .where('a.timestamp', '>=', since)
-      .whereIn('a.action', [...EDIT_ACTIONS])
-      .whereNotNull('a.collection')
-      .whereNotNull('a.item')
-      // Chat and system rows never list (comments name their record): leaving them out here
-      // keeps a chatty person's 400-row window for records.
-      .whereRaw("a.collection NOT LIKE ? ESCAPE '!'", ['chat!_%'])
-      .whereRaw("a.collection NOT LIKE ? ESCAPE '!'", ['directus!_%'])
-      .where((q) =>
-        q
-          .whereRaw("a.collection NOT LIKE ? ESCAPE '!'", ['nivaro!_%'])
-          .orWhere('a.collection', 'nivaro_comments')
-      )
-      .orderBy([
-        { column: 'a.timestamp', order: 'desc' },
-        { column: 'a.id', order: 'desc' }
-      ])
-      .limit(limit)
-      .select(
-        'a.id',
-        'a.action',
-        'a.timestamp',
-        'a.collection',
-        'a.item',
-        'a.comment'
-      )) as EditRow[]
+    const mssql = isMssql(db)
+    const q = editRowsQuery(db, mssql, userId, since, limit)
+    const hinted = mssql ? editRowsWithoutRowGoal(q) : null
+    if (hinted) return (await db.raw(hinted.sql, hinted.bindings as never)) as unknown as EditRow[]
+    return (await q) as EditRow[]
   },
   async deltas(ids) {
     return (await selectInChunks(ids, 500, (chunk) =>

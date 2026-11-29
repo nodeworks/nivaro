@@ -90,6 +90,7 @@ import {
   getRelations as getRegisteredRelations,
   metadataGeneration
 } from './collections.js'
+import { parseConditionsParam } from './conditions-param.js'
 import { applyCrossRecordDefaults } from './cross-record-defaults.js'
 import { JSON_LIST_MIN, whereInList } from './db-batch.js'
 import { type DerivedNote, noteDerivedCauses } from './derived-causes.js'
@@ -5342,15 +5343,9 @@ export async function readItems(
   if (!allowed) throw new ForbiddenError()
   if (noTable) throw new CollectionTableMissingError(collection)
 
-  const rawConditions = (req?.query as Record<string, string>)?.conditions
-  let conditions: Array<FilterCondition | OrCondition> | undefined
-  if (rawConditions) {
-    try {
-      conditions = JSON.parse(rawConditions) as Array<FilterCondition | OrCondition>
-    } catch {
-      conditions = undefined
-    }
-  }
+  const conditions = parseConditionsParam(
+    (req?.query as Record<string, string> | undefined)?.conditions
+  )
 
   const { fields = ['*'], filter = {}, limit = 25, offset = 0, page, search } = query
   // #2444 — a relation cell's `id _in` lookup: the id list is applied after the cache is asked
