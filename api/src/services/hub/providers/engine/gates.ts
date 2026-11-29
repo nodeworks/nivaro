@@ -6,6 +6,7 @@ import {
   checklistFor,
   checklistGate
 } from '../../changes/checklist.js'
+import { locationBuildSource } from '../../location/store.js'
 import { moveOpenRefusal } from '../../move-open.js'
 import { envPolicy } from '../../owner-access.js'
 import { archivedRefusal } from '../../releases/archived.js'
@@ -336,8 +337,13 @@ const ORIGIN_ACTIONS: Record<ChangeOrigin['kind'], readonly PlanAction[]> = {
   promotion: ['adopt', 'update'],
   creation: ['create', 'adopt', 'update'],
   retirement: ['delete'],
-  renewal: ['reapply', 'update']
+  renewal: ['reapply', 'update'],
+  // Narrowed by the build's status in judgeOrigin: running = the first three, removing = delete.
+  location: ['create', 'adopt', 'update', 'delete']
 }
+
+/** What a running location build may do to the shared resources it carries. */
+const LOCATION_BUILD_ACTIONS: readonly PlanAction[] = ['create', 'adopt', 'update']
 
 /** Task 43: the types a renewal origin may re-apply (each plans a `renew` op in its window). */
 export const RENEWABLE_TYPES: readonly string[] = Object.freeze(['acme.certificate'])
@@ -402,6 +408,31 @@ export async function judgeOrigin(
     if (!Number.isFinite(ends) || ends - now > renewDaysOf(r.desired) * 86_400_000)
       throw bad('This resource is not inside its renewal window.')
     return
+  }
+  if (origin.kind === 'location') {
+    // The Hub's own deploy-location build: Hub-owned (shared) resources only, re-read at every
+    // plan, start and resume so the exception ends with the build's running or removing state.
+    if (c.scope !== 'shared')
+      throw bad("A location build changes only the Hub's own shared resources.")
+    if (!c.actions.length) throw bad('A location build change must do something.')
+    const b = await locationBuildSource(Number(origin.buildId))
+    if (b?.status === 'running') {
+      const wrong = c.actions.find((a) => !LOCATION_BUILD_ACTIONS.includes(a))
+      if (wrong) throw bad(`A running location build cannot ${wrong} resources.`)
+      return
+    }
+    if (b?.status === 'removing') {
+      if (c.actions.some((a) => a !== 'delete'))
+        throw bad('Removing a location only deletes resources.')
+      // What the build made, never what it adopted (an adopted network or zone outlives it).
+      const adopted = new Set(b.made.adopted.map(Number))
+      const own = new Set(b.made_resource_ids.filter((id) => !adopted.has(id)))
+      const ids = c.resourceIds ?? []
+      if (ids.length !== c.actions.length || ids.some((x) => x == null || !own.has(Number(x))))
+        throw bad('Removing a location deletes only the resources its build made.')
+      return
+    }
+    throw bad('The location build this change belongs to is not running or being removed.')
   }
   if (c.scope !== 'app' || c.appId == null)
     throw bad("A change carried by a Hub run belongs to one app's resources.")

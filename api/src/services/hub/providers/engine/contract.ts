@@ -162,12 +162,18 @@ export interface StoredChangePlan {
  *               and every planned op must be the adapter's `renew` (or nothing to do). Freezes and
  *               windows apply as to any change; no production checklist (a renewal changes no
  *               names and no settings); the person it acts for is judged as usual.
+ *  - location   the Hub's own AWS deploy-location build (nivaro_hub_location_builds): shared
+ *               scope only (Hub-owned resources, admin only). While the build is `running`:
+ *               create / adopt / update only; while it is `removing`: deletes only, and only of
+ *               resources the build made (`made.resources`, never one it adopted). Any other
+ *               status, or no such build, refuses. Hub-wide freezes apply as to any shared change.
  */
 export type ChangeOrigin =
   | { kind: 'promotion'; deployId: number }
   | { kind: 'creation'; creationId: number }
   | { kind: 'retirement'; retirementId: number }
   | { kind: 'renewal'; resourceId: number }
+  | { kind: 'location'; buildId: number }
 
 /** One entry of `nivaro_hub_resource_changes.steps`, one per op (same order as plan.ops). */
 export interface ChangeStep {
