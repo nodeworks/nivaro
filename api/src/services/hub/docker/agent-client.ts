@@ -40,7 +40,7 @@ export const AGENT_TIMEOUTS = {
 } as const
 
 /** POST /v1/self/update answers at once (202); the agent restarts itself after answering. */
-const SELF_UPDATE_TIMEOUT_MS = 30_000
+export const SELF_UPDATE_TIMEOUT_MS = 30_000
 
 /** Longest answer body the client reads (a status of a large stack stays far below it). */
 const MAX_BODY_BYTES = 4 * 1024 * 1024

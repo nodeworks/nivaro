@@ -184,9 +184,18 @@ export function checkDockerConfig(
     hubCidrs = cidrRaw.length ? (cidrRaw as string[]) : null
   }
 
-  const suspendedRaw = pick('suspended')
-  if (suspendedRaw !== undefined && suspendedRaw !== null && typeof suspendedRaw !== 'boolean')
+  // `suspended` is the Hub's own: it comes only from the stored config. An edit may echo the
+  // stored value but never set or clear it (clearing is clearSuspension's, which audits it).
+  const suspendedIn = incoming.suspended
+  if (suspendedIn !== undefined && suspendedIn !== null && typeof suspendedIn !== 'boolean')
     return bad('Config suspended must be true or false.')
+  const suspended = stored?.suspended === true
+  if (suspendedIn !== undefined && suspendedIn !== null && suspendedIn !== suspended)
+    return bad(
+      suspended
+        ? 'This location is suspended. Use Lift suspension to clear it.'
+        : 'Config suspended is set by the Hub, not by an edit.'
+    )
 
   if (mode === 'automatic' && !wildcard) {
     return bad('Automatic DNS needs wildcard_domain (the domain every stack name ends with).')
@@ -215,7 +224,7 @@ export function checkDockerConfig(
       edge_port: edgePort,
       ...(fingerprint ? { agent_fingerprint: fingerprint } : {}),
       ...(hubCidrs ? { hub_cidrs: hubCidrs } : {}),
-      ...(suspendedRaw === true ? { suspended: true } : {}),
+      ...(suspended ? { suspended: true } : {}),
       ...(mode === 'route53' || mode === 'cloudflare' ? { dns_zone_resource_id: zoneId } : {})
     }
   }

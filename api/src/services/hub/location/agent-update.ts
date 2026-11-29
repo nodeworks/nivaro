@@ -24,7 +24,8 @@ import {
   AgentError,
   agentHealth,
   agentSelfUpdate,
-  describeAgentError
+  describeAgentError,
+  SELF_UPDATE_TIMEOUT_MS
 } from '../docker/agent-client.js'
 import { type DockerDriverRow, getDriver } from '../drivers.js'
 import { LOCATION_AGENT_IMAGE, LOCATION_AGENT_VERSION, LOCATION_TRAEFIK_IMAGE } from './images.js'
@@ -178,6 +179,8 @@ export async function runAgentUpdate(
   const timeoutMs = wait.timeoutMs ?? DEFAULT_WAIT.timeoutMs
   const confirmMs = wait.confirmMs ?? DEFAULT_WAIT.confirmMs
 
+  if (!/^[0-9a-f]{64}$/.test(planHash))
+    throw new AgentUpdateError('STALE_PLAN', 'That is not a plan hash; plan again')
   const { driver, buildId: locationId } = await locationDriver(driverId)
   const location = await readLocationBuild(locationId)
   if (!location) throw new AgentUpdateError('NOT_A_LOCATION', 'The location build is missing')
@@ -190,7 +193,9 @@ export async function runAgentUpdate(
   try {
     // A `running` row whose heartbeat stopped is a run that died (a restart mid-wait): the lock is
     // ours, so nobody is running it. A fresh one still blocks (its lock may have just lapsed).
-    const staleMs = 2 * pollMs
+    // It must cover the run's own quiet gaps (the update call, the confirm wait), when no
+    // heartbeat is written.
+    const staleMs = Math.max(2 * pollMs, confirmMs + SELF_UPDATE_TIMEOUT_MS + pollMs)
     const mine = (await listLocationBuilds()).filter(
       (b) => b.driver_id === driverId && b.kind === 'agent_update'
     )
@@ -244,6 +249,8 @@ export async function runAgentUpdate(
       plan = await planAgentUpdate(driverId)
     } catch (err) {
       if (err instanceof AgentError && err.code === 'PIN_MISMATCH') {
+        // Suspend first: whatever happens to the rows below, nothing else is sent to it.
+        await setSuspended(driverId, true)
         const id = await newRow('failed', null)
         await audit('hub-location-agent-update-start', actor, id, { driver_id: driverId })
         await pinFailed(id)
@@ -313,7 +320,18 @@ export async function runAgentUpdate(
         return id
       }
       await patchLocationBuild(id, { heartbeat_at: new Date() })
-      await locks.renew(lockKey, token)
+      if (!(await locks.renew(lockKey, token))) {
+        await patchLocationBuild(id, {
+          status: 'interrupted',
+          error_code: 'LOCK_LOST',
+          error_text: 'The update lost its lock; check the agent version.'
+        })
+        await audit('hub-location-agent-update-end', actor, id, {
+          driver_id: driverId,
+          result: 'LOCK_LOST'
+        })
+        return id
+      }
       await sleep(pollMs)
     }
 

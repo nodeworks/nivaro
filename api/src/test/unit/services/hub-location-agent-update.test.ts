@@ -376,6 +376,36 @@ describe('suspension', () => {
     expect(plain.ok && 'suspended' in plain.config).toBe(false)
   })
 
+  it('an edit cannot clear or set it; an echo of the stored value is accepted', () => {
+    const clear = checkDockerConfig({ suspended: false }, stored)
+    expect(clear.ok).toBe(false)
+    expect(!clear.ok && clear.message).toContain('Lift suspension')
+    const echo = checkDockerConfig({ suspended: true }, stored)
+    expect(echo.ok && echo.config.suspended).toBe(true)
+    const set = checkDockerConfig({ suspended: true }, {
+      ...(stored as object),
+      suspended: false
+    } as never)
+    expect(set.ok).toBe(false)
+  })
+
+  it('a create refuses suspended: true', () => {
+    const r = checkDockerConfig({
+      agent_url: 'https://agent.example.com',
+      dns_mode: 'manual',
+      edge_target: 'e.example.com',
+      suspended: true
+    })
+    expect(r.ok).toBe(false)
+  })
+
+  it('a malformed plan hash is refused before any row is written', async () => {
+    await expect(runAgentUpdate(driverId, 'nope', ACTOR, fast)).rejects.toMatchObject({
+      code: 'STALE_PLAN'
+    })
+    expect((await listLocationBuilds()).filter((b) => b.kind === 'agent_update')).toHaveLength(0)
+  })
+
   it('a suspended driver is refused before any connection', async () => {
     await db('nivaro_hub_drivers')
       .where({ id: driverId })
