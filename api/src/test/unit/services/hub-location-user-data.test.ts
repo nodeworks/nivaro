@@ -32,7 +32,7 @@ describe('renderUserData', () => {
 
   it('contains the enrol hash and never a token-like value', () => {
     const s = renderUserData(base)
-    expect(s).toContain(`HUB_AGENT_ENROL_HASH: ${HASH}`)
+    expect(s).toContain(`HUB_AGENT_ENROL_HASH: "${HASH}"`)
     expect(s).not.toContain('Bearer')
     const hex: string[] = s.match(/\b[0-9a-f]{64}\b/g) ?? []
     // the image digests are 64 hex too; everything else must be the one enrol hash
@@ -76,6 +76,25 @@ describe('renderUserData', () => {
   it('images are digest-pinned', () => {
     const s = renderUserData(base)
     for (const c of ['1', '2', '3', '4']) expect(s).toContain(`@sha256:${c.repeat(64)}`)
+  })
+
+  it('refuses an image that is not digest-pinned', () => {
+    for (const k of ['agentImage', 'traefikImage', 'redisImage', 'postgresImage'] as const) {
+      expect(() => renderUserData({ ...base, [k]: 'redis:7' })).toThrow()
+      expect(() => renderUserData({ ...base, [k]: 'redis@sha256:abc' })).toThrow()
+    }
+  })
+
+  it('names the edge network explicitly so stack prefixing cannot rename it', () => {
+    const s = renderUserData(base)
+    expect(s).toContain('networks:\n  edge:\n    name: edge\n    driver: overlay')
+    expect(s).toContain('attachable: true')
+  })
+
+  it('validates self images and tolerates a console write failure', () => {
+    expect(() => renderUserData({ ...base, selfImages: [] })).toThrow()
+    expect(() => renderUserData({ ...base, selfImages: ['a/../b'] })).toThrow()
+    expect(renderUserData(base)).toContain('> /dev/console || true')
   })
 
   it('same input renders the same bytes', () => {

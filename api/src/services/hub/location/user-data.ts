@@ -30,8 +30,16 @@ const STACK = 'nivaro-hub-agent'
 const RESOLVER = 'letsencrypt'
 
 const DNS_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
-const IMAGE_REF = /^[a-z0-9][a-z0-9._\-/:]*(@sha256:[0-9a-f]{64})?$/
-const REPO_REF = /^[a-z0-9][a-z0-9._\-/]*$/
+// Same shape as the agent's REPO_RE (packages/hub-agent/src/config.ts): no `..`, no empty parts.
+const COMPONENT = '[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*'
+const HOST =
+  '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?'
+const REPO_REF = new RegExp(`^(?:${HOST}/)?${COMPONENT}(?:/${COMPONENT})*$`)
+// repository, optional :tag, and a mandatory digest (the agent refuses an unpinned redis/postgres
+// image and would boot-loop, so every image here must be pinned).
+const IMAGE_REF = new RegExp(
+  `^((?:${HOST}/)?${COMPONENT}(?:/${COMPONENT})*)(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$`
+)
 const EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
 
 function bad(what: string): never {
@@ -45,8 +53,11 @@ function dnsName(v: string): string {
   return d
 }
 
+// A JSON string is a valid YAML scalar and cannot be coerced into a number or boolean.
+const q = (v: string) => JSON.stringify(v)
+
 function image(v: string, what: string): string {
-  if (!IMAGE_REF.test(v) || v.length > 300) bad(what)
+  if (!IMAGE_REF.test(v) || v.length > 300) bad(`${what} (a digest-pinned reference is required)`)
   return v
 }
 
@@ -57,6 +68,7 @@ export function renderUserData(i: LocationUserDataInput): string {
   const redisImage = image(i.redisImage, 'redis image')
   const postgresImage = image(i.postgresImage, 'postgres image')
   if (!REPO_REF.test(i.hubImageRepo)) bad('app image repository')
+  if (i.selfImages.length === 0) bad('self image list')
   const selfImages = i.selfImages.map((r) => (REPO_REF.test(r) ? r : bad('self image')))
   if (!/^[0-9a-f]{64}$/.test(i.enrolHash)) bad('enrol hash')
   if (!Number.isInteger(i.agentPort) || i.agentPort < 1 || i.agentPort > 65535) bad('agent port')
@@ -115,11 +127,11 @@ ${lb ? '' : `      - ${ACME_DIR}:/acme\n`}    networks:
       HUB_AGENT_TLS_KEY_FILE: ${STATE_DIR}/agent.key
       HUB_AGENT_TOKEN_FILE: ${STATE_DIR}/token
       HUB_AGENT_STATE_DIR: ${STATE_DIR}
-      HUB_AGENT_ENROL_HASH: ${i.enrolHash}
-      HUB_AGENT_IMAGES: ${i.hubImageRepo}
-      HUB_AGENT_HOST_SUFFIXES: .${domain}
-      HUB_AGENT_REDIS_IMAGE: ${redisImage}
-      HUB_AGENT_POSTGRES_IMAGE: ${postgresImage}
+      HUB_AGENT_ENROL_HASH: ${q(i.enrolHash)}
+      HUB_AGENT_IMAGES: ${q(i.hubImageRepo)}
+      HUB_AGENT_HOST_SUFFIXES: ${q(`.${domain}`)}
+      HUB_AGENT_REDIS_IMAGE: ${q(redisImage)}
+      HUB_AGENT_POSTGRES_IMAGE: ${q(postgresImage)}
       HUB_AGENT_EDGE: traefik
       HUB_AGENT_EDGE_NETWORK: edge
       HUB_AGENT_ENTRYPOINTS: ${lb ? 'web' : 'websecure'}
@@ -128,7 +140,7 @@ ${lb ? '' : `      - ${ACME_DIR}:/acme\n`}    networks:
 ${lb ? '' : `      HUB_AGENT_CERT_RESOLVER: ${RESOLVER}\n`}      HUB_AGENT_EXTENSIONS_ROOT: ${EXT_DIR}
       HUB_AGENT_EXTENSIONS_HOST_ROOT: ${EXT_DIR}
       HUB_AGENT_SELF_UPDATE: "1"
-      HUB_AGENT_SELF_IMAGES: ${selfImages.join(',')}
+      HUB_AGENT_SELF_IMAGES: ${q(selfImages.join(','))}
       HUB_AGENT_SELF_SERVICE: ${STACK}_agent
       HUB_AGENT_TRAEFIK_SERVICE: ${STACK}_traefik
     ports:
@@ -163,6 +175,7 @@ ${lb ? '' : `      HUB_AGENT_CERT_RESOLVER: ${RESOLVER}\n`}      HUB_AGENT_EXTEN
         delay: 5s
 networks:
   edge:
+    name: edge
     driver: overlay
     attachable: true
 `
@@ -187,7 +200,7 @@ if [ ! -s ${STATE_DIR}/agent.crt ]; then
 fi
 
 fp=$(openssl x509 -in ${STATE_DIR}/agent.crt -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr A-F a-f)
-echo "NIVARO_AGENT_FINGERPRINT=sha256:$fp" > /dev/console
+echo "NIVARO_AGENT_FINGERPRINT=sha256:$fp" > /dev/console || true
 
 cat > /root/${STACK}.yml <<'NIVARO_STACK'
 ${stack}NIVARO_STACK
