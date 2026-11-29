@@ -345,6 +345,9 @@ const ORIGIN_ACTIONS: Record<ChangeOrigin['kind'], readonly PlanAction[]> = {
 /** What a running location build may do to the shared resources it carries. */
 const LOCATION_BUILD_ACTIONS: readonly PlanAction[] = ['create', 'adopt', 'update']
 
+/** The type whose deletion protection a location removal may turn off before deleting it. */
+const LOCATION_PROTECTED_TYPE = 'aws.rds_instance'
+
 /** Task 43: the types a renewal origin may re-apply (each plans a `renew` op in its window). */
 export const RENEWABLE_TYPES: readonly string[] = Object.freeze(['acme.certificate'])
 
@@ -429,11 +432,19 @@ export async function judgeOrigin(
       return
     }
     if (b?.status === 'removing') {
-      if (c.actions.some((a) => a !== 'delete'))
-        throw bad('Removing a location only deletes resources.')
       // What the build made, never what it adopted (an adopted network or zone outlives it).
       if (ids.length !== c.actions.length || ids.some((x) => x == null || !b.own.has(Number(x))))
         throw bad('Removing a location deletes only the resources its build made.')
+      // The one update a removal makes: deletion protection off on the build's own RDS instance
+      // (on by default), so its delete can run. The planned op is judged too (assertLocationOps).
+      for (const [i, a] of c.actions.entries()) {
+        if (a === 'delete') continue
+        const keys = c.fieldKeys?.[i] ?? []
+        if (a !== 'update' || keys.length !== 1 || keys[0] !== 'deletion_protection')
+          throw bad('Removing a location only deletes resources.')
+        if ((await readResource(Number(ids[i])))?.type !== LOCATION_PROTECTED_TYPE)
+          throw bad('Removing a location only deletes resources.')
+      }
       return
     }
     throw bad('The location build this change belongs to is not running or being removed.')
@@ -616,11 +627,17 @@ async function locationBuildParts(
  * what its build may. An adapter may plan a requested update as a `replace` (delete + make anew),
  * so the planned ops are judged, not only the request. While running: no planned delete, and a
  * replace only of a part the build made itself (an adopted part, or anything else, is never
- * deleted). While removing: every op is a delete of a part the build made. ORIGIN_INVALID.
+ * deleted). While removing: every op is a delete of a part the build made, or deletion protection
+ * turned off on its own RDS instance. ORIGIN_INVALID.
  */
 export async function assertLocationOps(
   origin: ChangeOrigin | null | undefined,
-  ops: ReadonlyArray<{ kind: string; resourceId: number | null }>
+  ops: ReadonlyArray<{
+    kind: string
+    resourceId: number | null
+    type?: string
+    changes?: ReadonlyArray<{ field: string; to?: unknown }>
+  }>
 ): Promise<void> {
   if (origin?.kind !== 'location') return
   const b = await locationBuildParts(origin.buildId)
@@ -636,7 +653,14 @@ export async function assertLocationOps(
     return
   }
   if (b?.status === 'removing') {
-    if (real.some((o) => o.kind !== 'delete' || !own(o)))
+    // Deletes of made parts, or deletion protection turned OFF (and nothing else) on the build's
+    // own RDS instance.
+    const protectionOff = (o: (typeof real)[number]) =>
+      o.kind === 'update' &&
+      o.type === LOCATION_PROTECTED_TYPE &&
+      !!o.changes?.length &&
+      o.changes.every((ch) => ch.field === 'deletion_protection' && ch.to === false)
+    if (real.some((o) => !own(o) || (o.kind !== 'delete' && !protectionOff(o))))
       throw refuse(
         'ORIGIN_INVALID',
         'Removing a location deletes only the resources its build made.'

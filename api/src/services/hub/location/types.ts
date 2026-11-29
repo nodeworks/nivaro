@@ -23,8 +23,14 @@ export type LocationStepKey =
   | 'enrol'
   | 'register'
 
+/**
+ * A removal row's steps: `driver` (the Hub records: driver row, empty database servers), then one
+ * `part:<role>` per part the build made, in delete order.
+ */
+export type LocationRemovalStepKey = 'driver' | `part:${string}`
+
 export interface LocationStepState {
-  key: LocationStepKey
+  key: LocationStepKey | LocationRemovalStepKey
   status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'
   at: string | null
   note: string | null
