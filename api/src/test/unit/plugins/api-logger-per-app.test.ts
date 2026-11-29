@@ -11,12 +11,21 @@ import type { TenantRecord } from '../../../services/tenancy/types.js'
 
 const inserted = vi.hoisted(() => [] as Array<{ tenant: string; row: Record<string, unknown> }>)
 const failFor = vi.hoisted(() => new Set<string>())
+/** While set, every insert waits for it — a flush still running when the server closes. */
+const insertGate = vi.hoisted(() => ({
+  wait: null as Promise<void> | null,
+  entered: null as (() => void) | null
+}))
 
 vi.mock('../../../db/index.js', async () => {
   const { getTenantId } = await import('../../../db/tenant-context.js')
   const db = () => {
     const builder = {
       insert: async (rows: Array<Record<string, unknown>>) => {
+        if (insertGate.wait) {
+          insertGate.entered?.()
+          await insertGate.wait
+        }
         for (const row of rows) inserted.push({ tenant: getTenantId() ?? '', row })
       },
       where: () => builder,
@@ -102,6 +111,8 @@ async function server() {
 
 beforeEach(() => {
   inserted.length = 0
+  insertGate.wait = null
+  insertGate.entered = null
   for (const k of KEYS) delete process.env[k]
 })
 afterEach(() => {
@@ -212,7 +223,7 @@ describe('request log in Nivaro Cloud', () => {
     expect(listed).toHaveBeenCalledTimes(1)
   })
 
-  it('a flush started inside tenant B never writes A\'s rows into B', async () => {
+  it("a flush started inside tenant B never writes A's rows into B", async () => {
     useCloud([tenant('A'), tenant('B')])
     const a = await server()
     await a.inject({ method: 'GET', url: '/api/items/things?app=A' })
@@ -220,7 +231,32 @@ describe('request log in Nivaro Cloud', () => {
     for (let i = 0; i < 50; i++) await a.inject({ method: 'GET', url: '/api/items/things?app=B' })
     await a.close()
     expect(inserted.filter((x) => x.row.query === 'app=A').map((x) => x.tenant)).toEqual(['A'])
-    expect(inserted.filter((x) => x.row.query === 'app=B').every((x) => x.tenant === 'B')).toBe(true)
+    expect(inserted.filter((x) => x.row.query === 'app=B').every((x) => x.tenant === 'B')).toBe(
+      true
+    )
+  })
+
+  it('closing while a flush is still writing waits for it, then writes the rows logged since', async () => {
+    useCloud([tenant('A'), tenant('B')])
+    let release = () => {}
+    insertGate.wait = new Promise<void>((r) => {
+      release = r
+    })
+    const entered = new Promise<void>((r) => {
+      insertGate.entered = r
+    })
+    const a = await server()
+    // 50 rows from A: the threshold flush starts and sits in its insert.
+    for (let i = 0; i < 50; i++) await a.inject({ method: 'GET', url: '/api/items/things?app=A' })
+    await entered
+    // Logged while that flush is running — only the shutdown flush can write it.
+    await a.inject({ method: 'GET', url: '/api/items/things?app=B' })
+    // The running flush finishes only after shutdown has reached its own flush.
+    const closing = a.close()
+    setTimeout(release, 50)
+    await closing
+    expect(inserted.filter((x) => x.tenant === 'A')).toHaveLength(50)
+    expect(inserted.filter((x) => x.tenant === 'B')).toHaveLength(1)
   })
 
   it('the meta list is kept 30 s across flushes; a new tenant is read again', async () => {

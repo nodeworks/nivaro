@@ -251,6 +251,8 @@ export const apiLoggerPlugin = fp(async (app: FastifyInstance) => {
   // app are dropped. Self-hosted keeps the one '' buffer, written in the current context.
   const buffers = new Map<string, ApiLogRow[]>()
   let flushing = false
+  /** The flush in progress, so shutdown can wait for it instead of skipping its own. */
+  let inFlight: Promise<void> | null = null
 
   // The active list for a registry with no byId (Nivaro Cloud: listActive reads the meta
   // database), kept 30 s; a key missing from a list older than 5 s reads it again (a new tenant).
@@ -274,7 +276,15 @@ export const apiLoggerPlugin = fp(async (app: FastifyInstance) => {
   // writes waited in the same queue as the people they were logging (staging load
   // test 2026-10-24); the background pool is where bookkeeping belongs.
   function flush(): Promise<void> {
-    return runInBackgroundPool(() => flushNow())
+    const run = runInBackgroundPool(() => flushNow())
+    // Tracked copy never rejects (the caller still gets `run` and its error).
+    const tracked: Promise<void> = run
+      .catch(() => {})
+      .finally(() => {
+        if (inFlight === tracked) inFlight = null
+      })
+    inFlight = tracked
+    return run
   }
 
   async function flushNow(): Promise<void> {
@@ -612,7 +622,13 @@ export const apiLoggerPlugin = fp(async (app: FastifyInstance) => {
   app.addHook('onClose', async () => {
     clearInterval(timer)
     clearInterval(devPrune)
-    await flush()
+    // A flush already running (a threshold flush from the last requests) makes a new one
+    // return at once — rows logged meanwhile were lost at every shutdown. Wait for it, then
+    // flush what is left; bounded, since requests can still finish while the server drains.
+    for (let i = 0; i < 3 && (inFlight || buffers.size > 0); i++) {
+      if (inFlight) await inFlight
+      await flush()
+    }
   })
 
   app.log.info('API logger ready')
