@@ -2448,3 +2448,140 @@ export const hubCreateDocs: DocSection = {
     }
   ]
 }
+
+export const hubAwsLocationsDocs: DocSection = {
+  id: 'hub-aws-locations',
+  label: 'AWS deploy locations',
+  content: [
+    { type: 'h1', id: 'hub-aws-locations', text: 'AWS deploy locations' },
+    {
+      type: 'p',
+      text: 'Add an AWS location (Hosting → Deploy locations) builds a machine in your AWS account that the Hub can put any number of new apps on. One plan, one approval and one run make the network, the machine, the Hub agent and the Docker deploy location. Nothing is done by hand and the Hub never signs in to the machine over SSH. Create app then lists the location like any other Docker deploy location, and refuses it until its build is ready.'
+    },
+    { type: 'h2', id: 'hub-aws-locations-makes', text: 'What it makes' },
+    {
+      type: 'ul',
+      items: [
+        'A network (or an existing one you pick) with two public subnets in two availability zones, an internet gateway and a route. Every AWS location has two zones, because RDS needs them and so does a load balancer. IPv4 only.',
+        'Security groups, always new for the location: one for the machine and one for the agent port.',
+        'An EC2 machine (default t3.medium, 40 GB gp3 root disk) running the latest Amazon Linux 2023, looked up when you plan and written into the plan, so a newer image later makes the plan stale like any other change.',
+        'A fixed (elastic) address for the machine.',
+        'Traefik and the Hub agent in a single-node Docker swarm, started by the machine on first boot.',
+        'An RDS subnet group, so apps on the location can have their own managed database.',
+        'In load balancer mode: an application load balancer, a target group, a listener (443 with the certificate, 80 redirecting to 443) and one wildcard certificate in AWS Certificate Manager, validated in your Route 53 zone.',
+        'A Route 53 hosted zone you already manage is required. App names are `<app>.<domain>` records made by Create app.'
+      ]
+    },
+    { type: 'h2', id: 'hub-aws-locations-tls', text: 'The two TLS modes' },
+    {
+      type: 'table',
+      head: ['Mode','How names get a certificate', 'Cost'],
+      rows: [
+        [
+          "Let's Encrypt on Traefik",
+          "Traefik asks Let's Encrypt for each name itself (HTTP-01). Ports 80 and 443 on the machine are open to the internet.",
+          'No load balancer to pay for: only the machine, its disk and its address.'
+        ],
+        [
+          'ACM and a load balancer',
+          'One wildcard certificate (`*.<domain>` and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only. A name outside the wildcard is refused when you plan (`NAME_OUTSIDE_LOCATION_CERT`).',
+          'The load balancer adds a fixed monthly charge plus usage on top of the machine.'
+        ]
+      ]
+    },
+    {
+      type: 'p',
+      text: 'On either kind of location the location owns TLS. A Create app certificate part or an edge TLS binding is refused there (`TLS_BY_LOCATION`).'
+    },
+    { type: 'h2', id: 'hub-aws-locations-exposure', text: 'What is open to the internet' },
+    {
+      type: 'p',
+      text: "Ports 80 and 443 are open to everyone (to the load balancer in load balancer mode, to the machine in Let's Encrypt mode). The plan marks them `public_exposure`, so only an administrator can approve the run. Port 22 is never opened. The agent port is open only to the Hub's address (next section)."
+    },
+    { type: 'h2', id: 'hub-aws-locations-address', text: "The Hub's address" },
+    {
+      type: 'p',
+      text: "The Hub's own outgoing address is detected when you plan (through checkip.amazonaws.com) and filled in for you. You may edit it as a list of CIDRs. The agent port (default 7480) is opened only to that list."
+    },
+    {
+      type: 'warn',
+      text: 'Choosing "anywhere" opens the agent port to the world and makes the plan `public_exposure` (administrator only). Only the agent token and the pinned certificate then guard the agent.'
+    },
+    {
+      type: 'p',
+      text: "On every agent health check the Hub compares its current address with the saved list. If it changed, the location shows a banner \"Unreachable — the Hub's address changed\" with one action that plans the security group update as an ordinary change."
+    },
+    { type: 'h2', id: 'hub-aws-locations-trust', text: 'How the agent is enrolled and trusted' },
+    {
+      type: 'ul',
+      items: [
+        "The Hub makes a one-time enrolment code and puts only its SHA-256 hash in the machine's startup script. Anyone who reads the startup script sees a hash and a public image name, nothing usable.",
+        "On first boot the machine makes the agent's own certificate and key (the key never leaves the machine) and prints the certificate fingerprint to the serial console.",
+        'The Hub reads that fingerprint from the EC2 console output (an authenticated AWS read, which is why the key needs `ec2:GetConsoleOutput`), checks it against the certificate the agent presents, and pins it. Every later call from the Hub to the agent checks that fingerprint instead of the system trust store.',
+        'The agent starts in enrol mode, answering only health and one enrol call. The Hub sends the code and the agent token (and, when the Hub is set up for it, registry sign-in and a company CA bundle). The agent checks the hash, saves them, and turns enrolment off for good. A wrong code is refused and rate limited; a second enrolment is refused.',
+        'There is no SSH and no SSM role. If the fingerprint ever changes (for example after an update) the location stops with `AGENT_FINGERPRINT_CHANGED`; the Hub never trusts the new one on its own.'
+      ]
+    },
+    { type: 'h2', id: 'hub-aws-locations-databases', text: 'Databases for apps on the location' },
+    { type: 'p', text: 'Create app offers these database choices on an AWS location:' },
+    {
+      type: 'ul',
+      items: [
+        "Own RDS per app: Create app makes an RDS instance in the location's network, links it as a database server, and creates the app's database on it. Billed per app.",
+        'Shared RDS per location: one RDS instance for the location, built with it (billing from day one, shown on the plan). Every app gets its own database on it. Removing the location is refused while databases live on it.',
+        "On the box: a PostgreSQL container in the app's stack with a local volume. Costs nothing extra, but there are no managed backups, it is lost with the machine, and moves, backups and refresh are refused for it. Create app and the environment page say so.",
+        'An existing database server elsewhere stays allowed. The location may not be able to reach it, so Create app warns and its database check fails clearly if it cannot.'
+      ]
+    },
+    {
+      type: 'p',
+      text: "Both RDS choices accept connections only from the machine and from the Hub's address, and only over TLS. PostgreSQL is the default engine."
+    },
+    {
+      type: 'warn',
+      text: 'The RDS choices need AWS\'s RDS certificate bundle on the Hub. Download it from the AWS RDS documentation ("Using SSL/TLS to encrypt a connection") and set `HUB_RDS_CA_FILE` to the file. Without it the RDS choices are refused with `RDS_CA_MISSING`.'
+    },
+    { type: 'h2', id: 'hub-aws-locations-update', text: 'Keeping the machine current' },
+    {
+      type: 'p',
+      text: 'The location page shows the agent and Traefik versions beside the newest this Hub knows. Update agent and Update Traefik plan the change (version before and after, a short agent restart; apps keep serving through Traefik except during a Traefik update), run it, wait for the agent to report the new version with the same fingerprint, and record it in the Hub audit. Updates only accept digest-pinned images from a short allow-list set on the machine, and swarm rolls back an agent that does not come up healthy. An `AGENT_TOO_OLD` refusal on an AWS location points at this action.'
+    },
+    {
+      type: 'note',
+      text: 'The operating system installs security updates by itself and never reboots. Updates that need a reboot are a known gap: the location page says "OS updates applied automatically; reboots are not".'
+    },
+    { type: 'h2', id: 'hub-aws-locations-remove', text: 'Removing a location' },
+    {
+      type: 'ul',
+      items: [
+        'Refused while any environment is placed on the location or a shared deployment uses it (`LOCATION_IN_USE` lists them).',
+        'The removal run goes in reverse: the location row, the machine, the address, the load balancer, listener, target group and certificate, the security groups, then network parts the build made.',
+        'It never deletes what you picked (an existing network or the Route 53 zone).',
+        'The confirm screen lists every part and its monthly cost, and flags data loss for the machine (uploads and bundled Redis live on it). It finishes only when each delete re-reads and confirms gone, and it shows the monthly cost of whatever is left.',
+        'A build or removal that stops half way keeps what was made listed with its monthly cost, with Retry and Remove what was made. One stuck or failed for more than 24 hours raises a Hub alert and an issue, never silently.'
+      ]
+    },
+    { type: 'h2', id: 'hub-aws-locations-costs', text: 'Costs' },
+    {
+      type: 'p',
+      text: 'The plan shows a monthly estimate for every part and a total; approval follows the usual rules (an administrator, the auto-approve limit, and an unknown price is never auto-approved). Estimates are not part of the plan hash. The location page shows its run-rate from the Hub cost feed.'
+    },
+    { type: 'h2', id: 'hub-aws-locations-key', text: 'What the AWS key needs' },
+    {
+      type: 'p',
+      text: 'Beyond the existing AWS connection, the key needs `ssm:GetParameter` (the latest Amazon Linux image) and `ec2:GetConsoleOutput` (the agent fingerprint), plus create, describe and delete on EC2 (network, security groups, instance, address), ELB (load balancer mode), ACM (load balancer mode), RDS (subnet group, instances) and Route 53 (records in the zone).'
+    },
+    { type: 'h2', id: 'hub-aws-locations-limits', text: 'Limits' },
+    {
+      type: 'ul',
+      items: [
+        'Single node: one machine, no autoscaling, no spot instances.',
+        'No EBS backups or snapshots of the machine. Uploads and bundled Redis live on it; the Hub backup features (off by default) cover the app database only.',
+        'No reboots: operating system updates that need one wait.',
+        'IPv4 only.',
+        'One certificate per load balancer (one wildcard for the location).',
+        'Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.'
+      ]
+    }
+  ]
+}

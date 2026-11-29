@@ -349,6 +349,7 @@ import {
 } from './sections/graphql.js'
 import { helpVideosApi, helpVideosGuide, sdkHelpVideos } from './sections/help-videos.js'
 import {
+  hubAwsLocationsDocs,
   hubCreateDocs,
   hubDatabasesDocs,
   hubDockerDocs,
@@ -1254,6 +1255,7 @@ export const navSections: NavGroup[] = [
       hubVerifyDocs,
       hubChangesDocs,
       hubDockerDocs,
+      hubAwsLocationsDocs,
       hubSigninDocs,
       hubDatabasesDocs,
       hubCreateDocs,
