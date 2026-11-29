@@ -1,5 +1,6 @@
 import { type DockerDriverRow, DriverMisconfiguredError, STACK_NAME_RE } from '../drivers.js'
 import { openSecret } from '../secrets.js'
+import { type PinnedAnswer, pinHex, pinnedFetch } from './agent-pinned.js'
 import {
   AGENT_API_VERSION,
   type AgentFieldError,
@@ -23,6 +24,10 @@ import { agentOrigin } from './driver-config.js'
  * Authorization header; `redirect: 'error'`; a bounded timeout. Errors are AgentError with a
  * code, the HTTP status and the agent's field list — never the token, the URL's query or the
  * agent's body text.
+ *
+ * A driver with an `agent_fingerprint` (an agent on a machine the Hub built, with a self-signed
+ * certificate) is reached through agent-pinned.ts instead of fetch: same answer handling, but
+ * the connection trusts exactly the pinned certificate.
  */
 
 export const AGENT_TIMEOUTS = {
@@ -67,7 +72,7 @@ export class AgentError extends Error {
 /** What the client needs of a driver: its config and sealed token. */
 export type AgentDriver = Pick<DockerDriverRow, 'config' | 'secret'>
 
-type Call = {
+export type AgentCall = {
   /** For messages: what was asked ("health", "apply efp-prod"). */
   what: string
   method: 'GET' | 'PUT' | 'POST' | 'DELETE'
@@ -118,7 +123,7 @@ const isAbort = (err: unknown): boolean => {
  * counts as unreadable (undefined), as does a body that is not JSON. A timeout while reading
  * throws (the caller turns it into AGENT_UNREACHABLE).
  */
-async function readBody(res: Response): Promise<unknown> {
+async function readBody(res: Response | PinnedAnswer): Promise<unknown> {
   if (Number(res.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) {
     await res.body?.cancel().catch(() => undefined)
     return undefined
@@ -150,10 +155,56 @@ async function readBody(res: Response): Promise<unknown> {
   }
 }
 
+/**
+ * The driver's pinned certificate fingerprint (64 lower-case hex), or null when it has none. A
+ * value that is there but not a `sha256:<64 hex>` fingerprint is refused rather than ignored, so
+ * a damaged pin never quietly falls back to another kind of trust.
+ */
+function driverPin(driver: AgentDriver): string | null {
+  const raw = (driver?.config as { agent_fingerprint?: unknown } | undefined)?.agent_fingerprint
+  if (raw === undefined || raw === null || raw === '') return null
+  const pin = typeof raw === 'string' && /^sha256:[0-9a-f]{64}$/.test(raw) ? pinHex(raw) : null
+  if (!pin)
+    throw new DriverMisconfiguredError(
+      "The Docker driver's agent fingerprint is not a sha256:<64 hex> fingerprint."
+    )
+  return pin
+}
+
 /** One agent call; resolves the parsed 2xx body, or null for a 404 when `notFoundNull`. */
-async function call<T>(driver: AgentDriver, c: Call, notFoundNull = false): Promise<T | null> {
+async function call<T>(driver: AgentDriver, c: AgentCall, notFoundNull = false): Promise<T | null> {
   const origin = agentOrigin(driver?.config?.agent_url)
   if (!origin) throw new DriverMisconfiguredError('The Docker driver has no usable agent address.')
+  const pin = driverPin(driver)
+  const bearer = () => {
+    const token = openSecret(driver.secret)
+    if (!token) throw new DriverMisconfiguredError('The Docker driver has no agent token.')
+    return token
+  }
+  return agentRequest<T>({ origin, pin, bearer }, c, notFoundNull)
+}
+
+/**
+ * Where an agent call goes: the checked origin, the pinned fingerprint (null = plain fetch with
+ * normal certificate checks) and the bearer (null only for enrol-mode calls, which have none yet).
+ */
+export type AgentTarget = {
+  origin: string
+  pin: string | null
+  bearer: (() => string) | null
+}
+
+/**
+ * One agent call to a target; resolves the parsed 2xx body, or null for a 404 when
+ * `notFoundNull`. 401 and 429 read as the Hub's token being refused only when a token was sent;
+ * without one the agent's own code stands (enrol mode).
+ */
+export async function agentRequest<T>(
+  target: AgentTarget,
+  c: AgentCall,
+  notFoundNull = false
+): Promise<T | null> {
+  const { origin } = target
   const url = new URL(c.path, `${origin}/`)
   for (const [k, v] of Object.entries(c.query ?? {})) url.searchParams.set(k, v)
   const at = `the Hub agent at ${origin}`
@@ -166,27 +217,32 @@ async function call<T>(driver: AgentDriver, c: Call, notFoundNull = false): Prom
         : `${at} could not be reached for ${c.what}`
     )
 
-  let res: Response
+  let res: Response | PinnedAnswer
   try {
-    const token = openSecret(driver.secret)
-    if (!token) throw new DriverMisconfiguredError('The Docker driver has no agent token.')
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${token}`,
-      accept: 'application/json'
-    }
+    const headers: Record<string, string> = { accept: 'application/json' }
+    if (target.bearer) headers.authorization = `Bearer ${target.bearer()}`
     if (c.body !== undefined) headers['content-type'] = 'application/json'
-    res = await fetch(url, {
-      method: c.method,
-      headers,
-      body: c.body === undefined ? undefined : JSON.stringify(c.body),
-      redirect: 'error',
-      signal: AbortSignal.timeout(c.timeoutMs)
-    })
+    const body = c.body === undefined ? undefined : JSON.stringify(c.body)
+    res = target.pin
+      ? await pinnedFetch(
+          url,
+          { method: c.method, headers, body, timeoutMs: c.timeoutMs },
+          target.pin
+        )
+      : await fetch(url, {
+          method: c.method,
+          headers,
+          body,
+          redirect: 'error',
+          signal: AbortSignal.timeout(c.timeoutMs)
+        })
   } catch (err) {
-    // Our own refusals (no token, unreadable seal) pass through; they carry no token either.
+    // Our own refusals (no token, unreadable seal, a pin refusal) pass through; they carry no
+    // token either.
     const code = (err as { code?: unknown } | null)?.code
     if (
       err instanceof DriverMisconfiguredError ||
+      err instanceof AgentError ||
       (typeof code === 'string' && code.startsWith('HUB_SECRET')) ||
       code === 'HUB_NEEDS_ENCRYPTION_KEY'
     )
@@ -207,7 +263,7 @@ async function call<T>(driver: AgentDriver, c: Call, notFoundNull = false): Prom
   } catch (err) {
     throw unreachable(err, status)
   }
-  if (status === 401 || status === 429)
+  if (target.bearer && (status === 401 || status === 429))
     throw new AgentError(
       'AGENT_REFUSED',
       status,
