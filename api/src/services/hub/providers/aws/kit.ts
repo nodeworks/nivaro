@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { madeByThisHub } from '../hub-identity.js'
+import { HUB_IDENTITY_TAG, madeByThisHub } from '../hub-identity.js'
 import { fieldWords } from '../plan-words.js'
 import type { HubResourceRow } from '../store.js'
 import {
@@ -384,6 +384,14 @@ function ownEarlierCreate(found: Observed, mark: string | undefined): boolean {
   return !!mark && found.tags['nivaro-hub:resource'] === mark && madeByThisHub(found.tags)
 }
 
+/**
+ * A part with this row's resource tag but no Hub identity: made before the identity tag (maybe
+ * by this Hub, maybe by another on the account). Never re-used; a person checks it.
+ */
+export function untaggedRowPart(found: Observed, mark: string | undefined): boolean {
+  return !!mark && found.tags['nivaro-hub:resource'] === mark && !found.tags[HUB_IDENTITY_TAG]
+}
+
 const DUPLICATE =
   /^(InvalidGroup\.Duplicate|InvalidVpc\.Duplicate|.*AlreadyExists.*|.*ExistsException|BucketAlreadyOwnedByYou|Duplicate\w+)$/
 
@@ -472,7 +480,9 @@ async function applyOp(
       if (found && !ownEarlierCreate(found, mark))
         throw new ProviderError(
           'ALREADY_EXISTS',
-          `${def.spec.label} ${found.name ?? found.externalId} already exists and was not created by the Hub. Adopt it instead of creating it.`
+          untaggedRowPart(found, mark)
+            ? `A ${def.spec.label} (${found.externalId}) with this Hub row's tag but no Hub identity exists: check it, then adopt or delete it.`
+            : `${def.spec.label} ${found.name ?? found.externalId} already exists and was not created by the Hub. Adopt it instead of creating it.`
         )
       existing = found
     }

@@ -23272,6 +23272,7 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
             <li>IPv4 only.</li>
             <li>One certificate per load balancer (one wildcard for the location).</li>
             <li>Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.</li>
+            <li>Each Hub that uses one AWS account needs its own <code class="doc-code">ENCRYPTION_KEY</code>: the Hub tags its AWS parts with an identity derived from that key, and acts only on parts that carry its own.</li>
           </ul>
           <!-- /SYNC:hub-aws-locations -->
         </div>

@@ -471,15 +471,24 @@ async function rowKeys(row: HubResourceRow): Promise<{ app: string | null; env: 
  * environment's tags. They are never deleted (the row is forgotten as before), but they may bill,
  * so one system issue per part names it for a person to check at the provider.
  */
-async function flagUnproven(conn: OpenConnection, row: HubResourceRow, parts: Observed[]) {
+async function flagUnproven(
+  conn: OpenConnection,
+  row: HubResourceRow,
+  parts: Observed[],
+  /** `other_hub`: the part names another Hub (low: almost surely that Hub's own row). */
+  why: 'unproven' | 'other_hub' = 'unproven'
+) {
   try {
     const { stableIssueKey, trackError } = await import('../../../error-tracking.js')
     for (const p of parts)
       await trackError({
         source: 'server',
         route: 'hub/providers',
-        severity: 'medium',
-        message: `${conn.adapter.label} ${row.type} ${p.externalId} may still be billing: it carries the tag of Hub resource #${row.id} but not this Hub's identity, so the Hub did not delete it`,
+        severity: why === 'other_hub' ? 'low' : 'medium',
+        message:
+          why === 'other_hub'
+            ? `${conn.adapter.label} ${row.type} ${p.externalId} carries the tag of Hub resource #${row.id} and another Hub's identity: the Hub forgot its own row and left the part alone (it may be that Hub's)`
+            : `${conn.adapter.label} ${row.type} ${p.externalId} may still be billing: it carries the tag of Hub resource #${row.id} but not this Hub's identity, so the Hub did not delete it`,
         fingerprint: stableIssueKey('hub-unproven-part', conn.row.id, p.externalId),
         refreshDetails: true,
         summary:
@@ -499,9 +508,10 @@ async function flagUnproven(conn: OpenConnection, row: HubResourceRow, parts: Ob
  *
  * Only a part this Hub can prove is its own is answered: the row's resource tag and type, THIS
  * Hub's identity tag (hub-identity.ts: row ids repeat across Hubs on one account), and the row's
- * app / environment tags when the row has them. Another Hub's part is ignored. A part with the
- * resource tag but no identity (or other app / env tags) is never answered — the caller forgets
- * the row as before — and is flagged as possibly billing. Two or more of this Hub's own refuse
+ * app / environment tags when the row has them. Another Hub's part is never answered (a low note
+ * when this row is then forgotten). A part with the resource tag but no identity (or other app /
+ * env tags) is never answered — the caller forgets the row as before — and is flagged as possibly
+ * billing, also when this Hub's own part is found beside it. Two or more of this Hub's own refuse
  * AMBIGUOUS_OWN. Null when the row has an id, the adapter or type has no tag lookup (the old
  * behaviour), or nothing provable carries the tag. A provider failure throws (scrubbed): an
  * unanswered lookup must not be read as "gone".
@@ -538,17 +548,24 @@ export async function findOwnAtProvider(
         .join(', ')}): nothing was deleted. Delete the extra one at the provider, then try again.`
     )
   const unproven = tagged.filter((p) => !p.tags?.[HUB_IDENTITY_TAG] || !me)
+  const otherHubs = me
+    ? tagged.filter((p) => !!p.tags?.[HUB_IDENTITY_TAG] && p.tags[HUB_IDENTITY_TAG] !== me)
+    : []
+  let own: Observed | null = null
   if (ours.length === 1) {
     const keys = await rowKeys(row)
     const tags = ours[0].tags ?? {}
     const keysMatch =
       (keys.app == null || tags['nivaro-hub:app'] === keys.app) &&
       (keys.env == null || tags['nivaro-hub:env'] === keys.env)
-    if (keysMatch) return ours[0]
-    unproven.push(ours[0])
+    if (keysMatch) own = ours[0]
+    else unproven.push(ours[0])
   }
+  // An untagged sibling bills whether or not this Hub's own part is found beside it.
   if (unproven.length) await flagUnproven(conn, row, unproven)
-  return null
+  // The row is about to be forgotten while another Hub's part names the same number: a low note.
+  if (!own && otherHubs.length) await flagUnproven(conn, row, otherHubs, 'other_hub')
+  return own
 }
 
 /** Writes the provider id `findOwnAtProvider` found back onto the row (and what was read). */
@@ -1305,7 +1322,12 @@ export async function computePlan(
         if (hit)
           blockers.push({
             code: 'ALREADY_EXISTS',
-            message: `${w.type.label} ${hit.name ?? hit.externalId} already exists at the provider — adopt it instead of creating it.`
+            message:
+              desired.tags['nivaro-hub:resource'] &&
+              hit.tags?.['nivaro-hub:resource'] === desired.tags['nivaro-hub:resource'] &&
+              !hit.tags?.[HUB_IDENTITY_TAG]
+                ? `A ${w.type.label} (${hit.externalId}) with this Hub row's tag but no Hub identity exists: check it, then adopt or delete it.`
+                : `${w.type.label} ${hit.name ?? hit.externalId} already exists at the provider — adopt it instead of creating it.`
           })
       }
       try {

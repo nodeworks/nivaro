@@ -2475,7 +2475,7 @@ export const hubAwsLocationsDocs: DocSection = {
     { type: 'h2', id: 'hub-aws-locations-tls', text: 'The two TLS modes' },
     {
       type: 'table',
-      head: ['Mode','How names get a certificate', 'Cost'],
+      head: ['Mode', 'How names get a certificate', 'Cost'],
       rows: [
         [
           "Let's Encrypt on Traefik",
@@ -2509,7 +2509,7 @@ export const hubAwsLocationsDocs: DocSection = {
     },
     {
       type: 'p',
-      text: "On every agent health check the Hub compares its current address with the saved list. If it changed, the location shows a banner \"Unreachable — the Hub's address changed\" with one action that plans the security group update as an ordinary change. It swaps in the Hub\'s new address and keeps any other ranges you added."
+      text: 'On every agent health check the Hub compares its current address with the saved list. If it changed, the location shows a banner "Unreachable — the Hub\'s address changed" with one action that plans the security group update as an ordinary change. It swaps in the Hub\'s new address and keeps any other ranges you added.'
     },
     { type: 'h2', id: 'hub-aws-locations-trust', text: 'How the agent is enrolled and trusted' },
     {
@@ -2518,7 +2518,7 @@ export const hubAwsLocationsDocs: DocSection = {
         "The Hub makes a one-time enrolment code and puts only its SHA-256 hash in the machine's startup script. Anyone who reads the startup script sees a hash and a public image name, nothing usable.",
         "On first boot the machine makes the agent's own certificate and key (the key never leaves the machine) and prints the certificate fingerprint to the serial console.",
         'The Hub reads that fingerprint from the EC2 console output (an authenticated AWS read, which is why the key needs `ec2:GetConsoleOutput`), checks it against the certificate the agent presents, and pins it. Every later call from the Hub to the agent checks that fingerprint instead of the system trust store.',
-        'The agent starts in enrol mode, answering only health and one enrol call. The Hub sends the code and the agent token. The agent checks the hash, saves them, and turns enrolment off for good. A wrong code is refused and counts toward the agent\'s bad-token limit; a second enrolment is refused.',
+        "The agent starts in enrol mode, answering only health and one enrol call. The Hub sends the code and the agent token. The agent checks the hash, saves them, and turns enrolment off for good. A wrong code is refused and counts toward the agent's bad-token limit; a second enrolment is refused.",
         'There is no SSH and no remote-shell access; `ssm:GetParameter` only looks up the latest Amazon Linux image. The fingerprint should not change, even across updates; if it does, the location stops with `AGENT_FINGERPRINT_CHANGED`; the Hub never trusts the new one on its own.'
       ]
     },
@@ -2580,7 +2580,8 @@ export const hubAwsLocationsDocs: DocSection = {
         'No reboots: operating system updates that need one wait.',
         'IPv4 only.',
         'One certificate per load balancer (one wildcard for the location).',
-        'Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.'
+        'Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.',
+        'Each Hub that uses one AWS account needs its own `ENCRYPTION_KEY`: the Hub tags its AWS parts with an identity derived from that key, and acts only on parts that carry its own.'
       ]
     }
   ]

@@ -1,4 +1,4 @@
-import { madeByThisHub } from '../hub-identity.js'
+import { HUB_IDENTITY_TAG, hubIdentity, madeByThisHub } from '../hub-identity.js'
 import { type Observed, type ProviderContext, ProviderError } from '../types.js'
 import { awsQuery, orNull } from './client.js'
 import { type AwsListPage, ec2Page } from './kit.js'
@@ -123,11 +123,19 @@ export const listByResourceTag =
 
 /**
  * Of the live parts tagged for one row: the one THIS Hub made; two or more of this Hub's own is a
- * part made twice, which nothing may guess between (AMBIGUOUS_OWN, fail closed). With none of this
- * Hub's, the first other one: a create then refuses it as not made by this Hub (kit.ts).
+ * part made twice, which nothing may guess between (AMBIGUOUS_OWN, fail closed). A part naming
+ * ANOTHER Hub is that Hub's row with the same number (row ids are small and sequential), not a
+ * collision: it is left out, so a second Hub on the account creates its own. With none of this
+ * Hub's, the first untagged one (no Hub identity: made before the tag existed): a create then
+ * refuses it for a person to check (kit.ts).
  */
 export function pickForRow(found: Observed[]): Observed | null {
-  const ours = found.filter((o) => madeByThisHub(o.tags))
+  const me = hubIdentity()
+  const relevant = found.filter((o) => {
+    const hub = o.tags?.[HUB_IDENTITY_TAG]
+    return !hub || !me || hub === me
+  })
+  const ours = relevant.filter((o) => madeByThisHub(o.tags))
   if (ours.length > 1)
     throw new ProviderError(
       'AMBIGUOUS_OWN',
@@ -135,7 +143,7 @@ export function pickForRow(found: Observed[]): Observed | null {
         .map((o) => o.externalId)
         .join(', ')}): delete the extra one at AWS, then try again.`
     )
-  return ours[0] ?? found[0] ?? null
+  return ours[0] ?? relevant[0] ?? null
 }
 
 /** `AwsTypeDef.findExisting`: a resource a half-finished create made, by its Hub resource tag. */

@@ -252,19 +252,44 @@ describe('a create that finds a part by its resource tag', () => {
       { refs: { subnet: SUBNET, security_groups: [] } }
     )
 
-  it("re-uses only this Hub's own; another Hub's #41 is a collision, never re-used", async () => {
+  it("another Hub's #41 is not a collision: a fresh instance is made beside it", async () => {
     const other = H.harness({
-      'ec2:DescribeInstances': {
-        body: instancesXml(reservation('i-0oth0001', '41', 'running', { hub: OTHER_HUB }))
+      'ec2:DescribeInstances': (call) =>
+        call.params['InstanceId.1']
+          ? { body: instancesXml(reservation('i-0new0001', '41', 'running')) }
+          : { body: instancesXml(reservation('i-0oth0001', '41', 'running', { hub: OTHER_HUB })) },
+      'ec2:RunInstances': {
+        body: `<RunInstancesResponse ${NS}><instancesSet><item><instanceId>i-0new0001</instanceId></item></instancesSet></RunInstancesResponse>`
       }
     })
+    expect(await awsProvider.findExisting?.(other.ctx, 'aws.ec2_instance', d())).toBeNull()
     const [op] = awsProvider.plan(other.ctx, d(), null)
-    const err = await awsProvider.apply(other.ctx, op, d()).catch((e) => e)
+    const made = await awsProvider.apply(other.ctx, op, d())
+    expect(made.externalId).toBe('i-0new0001')
+    expect(other.of('RunInstances')).toHaveLength(1)
+    expect(other.of('CreateTags')).toHaveLength(0)
+  })
+
+  it('a part with the row tag but no Hub identity is refused for a person to check', async () => {
+    const legacy = H.harness({
+      'ec2:DescribeInstances': {
+        body: instancesXml(reservation('i-0legacy01', '41', 'running', { hub: null }))
+      }
+    })
+    expect(
+      (await awsProvider.findExisting?.(legacy.ctx, 'aws.ec2_instance', d()))?.externalId
+    ).toBe('i-0legacy01')
+    const [op] = awsProvider.plan(legacy.ctx, d(), null)
+    const err = await awsProvider.apply(legacy.ctx, op, d()).catch((e) => e)
     expect(err.code).toBe('ALREADY_EXISTS')
-    expect(other.of('RunInstances')).toHaveLength(0)
-    expect((await awsProvider.findExisting?.(other.ctx, 'aws.ec2_instance', d()))?.externalId).toBe(
-      'i-0oth0001'
+    expect(err.message).toMatch(
+      /\(i-0legacy01\) with this Hub row's tag but no Hub identity exists: check it, then adopt or delete it/
     )
+    expect(legacy.of('RunInstances')).toHaveLength(0)
+  })
+
+  it("re-uses this Hub's own, never another Hub's beside it", async () => {
+    const op = awsProvider.plan(H.harness({}).ctx, d(), null)[0]
 
     const mine = H.harness({
       'ec2:DescribeInstances': {
@@ -508,7 +533,31 @@ describe('a delete of a row with no provider id', () => {
     expect(ec2.terminated()).toHaveLength(0)
     expect(ec2.live.get('i-0oth0001')?.state).toBe('running')
     expect((await store.readResource(row))?.external_id).toBeNull()
-    expect(trackError).not.toHaveBeenCalled()
+    // A low note names it: this Hub forgot a row while a part with that number lives elsewhere.
+    // (plan, the start's re-plan and the run each ask: one issue, its stable key bumped).
+    const notes = trackError.mock.calls.map((c) => c[0])
+    expect(notes.length).toBeGreaterThan(0)
+    expect(new Set(notes.map((n) => n.fingerprint)).size).toBe(1)
+    expect(notes.every((n) => n.severity === 'low')).toBe(true)
+    expect(String(notes[0].message)).toMatch(/i-0oth0001 .*another Hub's identity/)
+  })
+
+  it("an untagged sibling is flagged even when this Hub's own part is found and deleted", async () => {
+    const ec2 = fakeEc2()
+    useEngine(ec2.h.fetchImpl)
+    const row = await pendingInstance()
+    ec2.live.set('i-0own0003', { row: String(row), state: 'running' })
+    ec2.live.set('i-0legacy03', { row: String(row), state: 'running', hub: null })
+    const { p, out } = await planAndStart(row)
+    expect(p.ops[0].externalId).toBe('i-0own0003')
+    expect(out.status).toBe('applied')
+    expect(ec2.terminated().map((c) => c.params['InstanceId.1'])).toEqual(['i-0own0003'])
+    expect(ec2.live.get('i-0legacy03')?.state).toBe('running')
+    const notes = trackError.mock.calls.map((c) => c[0])
+    expect(
+      notes.some((n) => String(n.message).includes('i-0legacy03') && n.severity === 'medium')
+    ).toBe(true)
+    expect(notes.some((n) => String(n.message).includes('i-0own0003'))).toBe(false)
   })
 
   it('a part with no Hub identity tag (made before it) is not deleted, but flagged as billing', async () => {
