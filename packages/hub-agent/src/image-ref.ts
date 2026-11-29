@@ -35,3 +35,21 @@ export function parsePinned(ref: unknown): PinnedImage | null {
   if (!repo) return null
   return { repo, tag, hex: m[2], canonical: `${repo}@sha256:${m[2]}` }
 }
+
+/**
+ * The repository of any image reference a live service may carry: `repo`, `repo:tag`,
+ * `repo@sha256:<hex>` or `repo:tag@sha256:<hex>` (a registry port stays part of the repo). null
+ * when it is not one of those. The self-update (0.2.6) holds a new image to the running one's repo.
+ */
+export function imageRepo(ref: unknown): string | null {
+  if (typeof ref !== 'string' || ref === '' || /\s/.test(ref)) return null
+  const at = ref.indexOf('@')
+  if (at >= 0 && !/^sha256:[a-f0-9]{64}$/.test(ref.slice(at + 1))) return null
+  let repo = at < 0 ? ref : ref.slice(0, at)
+  const colon = repo.lastIndexOf(':')
+  if (colon > repo.lastIndexOf('/')) {
+    if (!TAG_RE.test(repo.slice(colon + 1))) return null
+    repo = repo.slice(0, colon)
+  }
+  return repo || null
+}

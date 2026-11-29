@@ -26,7 +26,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { type AgentConfig, volumeOptsSafe } from './config.js'
-import { parsePinned } from './image-ref.js'
+import { imageRepo, parsePinned } from './image-ref.js'
 import { LABEL_MANAGED, LABEL_NAMESPACE } from './names.js'
 import { APP_USER, volumeAllowed } from './volumes.js'
 
@@ -63,6 +63,8 @@ export const HUB_SERVICE_NAME_RE = new RegExp(`^(${STACK_PART})_${ROLE_PART}$`)
  * never by name: the Engine falls back to an id PREFIX when no service has the name asked for.
  */
 export const SELF_UPDATE_PATH_RE = /^\/services\/([a-z0-9]{25})\/update$/
+/** How long swarm watches a self-updated task before the update counts as done: 60 s, in ns. */
+export const SELF_UPDATE_MONITOR_NS = 60_000_000_000
 /** `nvh_<stack>` (network) or `nvh_<stack>_<rest>` (secrets, volumes, containers). */
 export const HUB_OBJECT_NAME_RE = new RegExp(`^nvh_(${STACK_PART})(?:_[A-Za-z0-9_.@-]+)?$`)
 /** The never-started container an extension image is read from. */
@@ -151,7 +153,13 @@ export const ENGINE_RULES: ReadonlyArray<EngineRule> = Object.freeze([
     registryAuth: true
   },
   // 0.2.6: the agent's own service or Traefik's (checkSelfUpdateBody + the ownership guard).
-  { method: 'POST', re: SELF_UPDATE_PATH_RE, query: Object.freeze({ version: isVersion }) },
+  // X-Registry-Auth: the same credentials a stack's service update sends for a private registry.
+  {
+    method: 'POST',
+    re: SELF_UPDATE_PATH_RE,
+    query: Object.freeze({ version: isVersion }),
+    registryAuth: true
+  },
   { method: 'POST', re: /^\/networks\/create$/, query: NO_QUERY },
   { method: 'POST', re: /^\/secrets\/create$/, query: NO_QUERY },
   { method: 'POST', re: /^\/volumes\/create$/, query: NO_QUERY },
@@ -481,8 +489,24 @@ function checkSelfUpdateBody(cfg: AgentConfig, body: Record<string, unknown>): v
   const task = body.TaskTemplate
   if (!isPlainObject(task) || !isPlainObject(task.ContainerSpec)) refuse('self-update task')
   if (!selfImageAllowed(cfg, task.ContainerSpec.Image)) refuse('self-update image')
+  // Rollback that cannot be argued away: any failed task fails the update (ratio 0), watched for
+  // the full monitor window.
   const uc = body.UpdateConfig
-  if (!isPlainObject(uc) || uc.FailureAction !== 'rollback') refuse('self-update failure action')
+  if (
+    !isPlainObject(uc) ||
+    uc.FailureAction !== 'rollback' ||
+    uc.MaxFailureRatio !== 0 ||
+    uc.Monitor !== SELF_UPDATE_MONITOR_NS
+  )
+    refuse('self-update failure action')
+}
+
+/** The image a service spec names, or undefined. */
+function specImage(spec: Record<string, unknown>): unknown {
+  const task = spec.TaskTemplate
+  return isPlainObject(task) && isPlainObject(task.ContainerSpec)
+    ? task.ContainerSpec.Image
+    : undefined
 }
 
 /** A service spec without the two parts a self-update may change. */
@@ -672,6 +696,11 @@ export class OwnershipGuard {
         refuse('self-update target')
       if (!isDeepStrictEqual(withoutSelfUpdateParts(live.Spec), withoutSelfUpdateParts(body)))
         refuse('self-update changes more than the image')
+      // One allow-list serves both services: the new image must stay in the repo the service
+      // runs now, so the agent's image can never land on Traefik's service or the other way.
+      const liveRepo = imageRepo(specImage(live.Spec))
+      if (liveRepo === null || liveRepo !== parsePinned(specImage(body))?.repo)
+        refuse('self-update image repo')
       return 'forward'
     }
     const svc = /^\/services\/([^/]+)(\/update)?$/.exec(p)

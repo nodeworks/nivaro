@@ -412,7 +412,10 @@ hand-run agent keeps it off, and the route is then `404 NOT_FOUND`.
 - Each image must be exactly `<repo>@sha256:<64 hex>` (`400 IMAGE_NOT_PINNED`
   for a tag, a missing digest or a tag next to a digest) with the repo in
   `HUB_AGENT_SELF_IMAGES` (`400 IMAGE_NOT_ALLOWED`), so a stolen token cannot
-  install an arbitrary image. Any other key or value is `400
+  install an arbitrary image. The repo must also be the one the service runs
+  now (`400 IMAGE_NOT_ALLOWED` otherwise, checked again by the Engine guard):
+  one allow-list serves both services, so the agent's image can never be put
+  on Traefik's service or the other way round. Any other key or value is `400
   SELF_UPDATE_INVALID`; `traefik_image` without `HUB_AGENT_TRAEFIK_SERVICE` is
   `400 TRAEFIK_NOT_CONFIGURED`.
 - Each service is found by its exact name in the service list (`409
@@ -420,18 +423,28 @@ hand-run agent keeps it off, and the route is then `404 NOT_FOUND`.
   never by name: Docker's name filter matches a name's start, and an unknown
   name falls back to an id prefix.
 - The update keeps the live service spec and changes only the image and
-  `UpdateConfig`: `FailureAction: rollback` and a 60 s `Monitor`. A new task that
-  does not stay up (the image's healthcheck fails, the process exits) is rolled
+  `UpdateConfig`: `FailureAction: rollback`, `MaxFailureRatio: 0` and a 60 s
+  `Monitor` (the Engine guard refuses any other values). A new task that does
+  not stay up (the image's healthcheck fails, the process exits) is rolled
   back by swarm. The Engine guard re-reads the service by id first and refuses
   a body that differs from it in anything else.
+- With `HUB_AGENT_REGISTRY_AUTH_FILE` set, the update carries the same
+  `X-Registry-Auth` a stack's service update sends for that registry, so a
+  private image is pulled with those credentials; without it the swarm pulls
+  anonymously (or with the auth already stored on the service).
 - Traefik first: it is updated before the answer (an Engine failure answers
   `502 ENGINE_ERROR`). The agent last: the answer `202 {updating: [...]}` goes
   out first, then its own update is posted, which restarts it. An image that
   is already running is left alone and not listed.
 
-The Hub then waits for `GET /v1/health` to report the new `agent_version` (and
-`traefik_image`) with the same TLS fingerprint. Keep the token, the enrol state
-and the TLS key and certificate on a volume so they survive the update.
+The Hub then waits for `GET /v1/health` to report the new `agent_version` with
+the same TLS fingerprint. `traefik_image` is the image Traefik's service SPEC
+names, that is the image last asked for: it changes as soon as the update is
+posted and stays on it while swarm is still rolling out or after swarm has
+rolled a failed Traefik task back. It is no proof that Traefik runs that image;
+the Hub must also check the service's `UpdateStatus` (completed, not
+`rollback_*` or `paused`). Keep the token, the enrol state and the TLS key and
+certificate on a volume so they survive the update.
 
 ## Stack certificates (ACME, 0.2.5)
 
@@ -598,7 +611,9 @@ whether `HUB_AGENT_CA_BUNDLE_FILE` is set (never its contents). From 0.2.4
 `edge_tls` says whether `HUB_AGENT_TRAEFIK_DYNAMIC_DIR` is set (never the
 path; `false` with `HUB_AGENT_EDGE_TLS=off`). From 0.2.6 `postgres_offered` says
 whether `HUB_AGENT_POSTGRES_IMAGE` is set and `traefik_image` is the image
-`HUB_AGENT_TRAEFIK_SERVICE` runs (null when not set or not found). In enrol mode
+`HUB_AGENT_TRAEFIK_SERVICE` names in its spec (null when not set, not found or the
+Engine does not answer within 3 s; the requested image, not proof Traefik runs
+it — see Self-update). In enrol mode
 health needs no token and answers only `{mode: 'enrol', agent_version}`.
 
 ## Storage health

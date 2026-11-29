@@ -1500,7 +1500,12 @@ describe('0.2.6: self-update in the engine guard', () => {
   const selfBody = (over: (spec: any) => void = () => {}) => {
     const spec: any = SELF_SPEC()
     spec.TaskTemplate.ContainerSpec.Image = SELF_IMAGES.NEW
-    spec.UpdateConfig = { Parallelism: 1, FailureAction: 'rollback', Monitor: 60_000_000_000 }
+    spec.UpdateConfig = {
+      Parallelism: 1,
+      FailureAction: 'rollback',
+      MaxFailureRatio: 0,
+      Monitor: 60_000_000_000
+    }
     over(spec)
     return spec
   }
@@ -1567,7 +1572,11 @@ describe('0.2.6: self-update in the engine guard', () => {
       'a repo outside HUB_AGENT_SELF_IMAGES',
       (s: any) => (s.TaskTemplate.ContainerSpec.Image = `nodeworks/nivaro@sha256:${'1'.repeat(64)}`)
     ],
-    ['no rollback on failure', (s: any) => (s.UpdateConfig.FailureAction = 'pause')]
+    ['no rollback on failure', (s: any) => (s.UpdateConfig.FailureAction = 'pause')],
+    ['no MaxFailureRatio', (s: any) => delete s.UpdateConfig.MaxFailureRatio],
+    ['a tolerated failure ratio', (s: any) => (s.UpdateConfig.MaxFailureRatio = 0.5)],
+    ['a shorter monitor', (s: any) => (s.UpdateConfig.Monitor = 1_000_000_000)],
+    ['no monitor', (s: any) => delete s.UpdateConfig.Monitor]
   ])('the pure check refuses %s', async (_n, over) => {
     const engine = createEngine(selfCfg, transport)
     await expect(
@@ -1604,5 +1613,42 @@ describe('0.2.6: self-update in the engine guard', () => {
       })
     ).rejects.toBeInstanceOf(EngineForbiddenError)
     expect(writes()).toEqual([])
+  })
+})
+
+describe('0.2.6 hardening: self-update repo and registry auth', () => {
+  const body = (image: string) => {
+    const spec: any = SELF_SPEC()
+    spec.TaskTemplate.ContainerSpec.Image = image
+    spec.UpdateConfig = {
+      Parallelism: 1,
+      FailureAction: 'rollback',
+      MaxFailureRatio: 0,
+      Monitor: 60_000_000_000
+    }
+    return spec
+  }
+
+  it('the guard refuses an allowed image from another repo than the service runs (traefik onto the agent)', async () => {
+    const engine = createEngine(selfCfg, transport)
+    await expect(
+      engine.call('POST', `/services/${SELF_ID}/update`, {
+        body: body(`traefik@sha256:${'3'.repeat(64)}`),
+        query: { version: 9 }
+      })
+    ).rejects.toBeInstanceOf(EngineForbiddenError)
+    // Refused after the read, before any write.
+    expect(seen.map((x) => x.method)).toEqual(['GET'])
+  })
+
+  it('X-Registry-Auth may ride a self-update', async () => {
+    const engine = createEngine(selfCfg, transport)
+    const r = await engine.call('POST', `/services/${SELF_ID}/update`, {
+      body: body(SELF_IMAGES.NEW),
+      query: { version: 9 },
+      headers: { 'X-Registry-Auth': 'e30=' }
+    })
+    expect(r.status).toBe(200)
+    expect(seen[1].headers['x-registry-auth']).toBe('e30=')
   })
 })

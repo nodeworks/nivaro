@@ -4,24 +4,36 @@
  * only `<repo>@sha256:<64 hex>` images whose repo is in HUB_AGENT_SELF_IMAGES, so a stolen token
  * cannot install an arbitrary image.
  *
+ * The new image must also stay in the repo the service runs now: one allow-list serves both
+ * services, and this keeps the agent's image off Traefik's service and the other way round.
+ *
  * Each update keeps the live service spec and changes only the image and the UpdateConfig:
- * `FailureAction: rollback` with a 60 s monitor, so a new task that does not stay up (the image's
- * healthcheck fails, the process exits) is rolled back by swarm. Traefik goes first; the agent
+ * `FailureAction: rollback`, `MaxFailureRatio: 0` and a 60 s monitor, so a new task that does not
+ * stay up (the image's healthcheck fails, the process exits) is rolled back by swarm. A private
+ * registry gets the same X-Registry-Auth a stack's update sends (HUB_AGENT_REGISTRY_AUTH_FILE). Traefik goes first; the agent
  * goes last and only after its answer has been sent, since that update restarts this process.
  *
  * A service is found by its exact name in the service list and then addressed by its full id:
  * the Engine's name filter matches a name's start, and an unknown name falls back to an id prefix.
  */
 import type { AgentConfig } from './config.js'
-import { type Engine, SELF_UPDATE_PATH_RE, selfImageAllowed } from './engine.js'
+import {
+  type Engine,
+  SELF_UPDATE_MONITOR_NS,
+  SELF_UPDATE_PATH_RE,
+  selfImageAllowed
+} from './engine.js'
 import { engineFailed, StackError } from './errors.js'
-import { parsePinned } from './image-ref.js'
+import { registryAuthHeader } from './extensions.js'
+import { imageRepo, parsePinned } from './image-ref.js'
 
 export type SelfTarget = 'agent' | 'traefik'
 export type SelfUpdateRequest = Partial<Record<SelfTarget, string>>
 
-/** How long swarm watches a new task before it counts the update a success: 60 s, in ns. */
-export const SELF_UPDATE_MONITOR_NS = 60_000_000_000
+export { SELF_UPDATE_MONITOR_NS }
+
+/** Health's read of Traefik's service: a slow Engine must not hold the health answer. */
+export const HEALTH_READ_TIMEOUT_MS = 3_000
 
 const BODY_KEYS: Record<string, SelfTarget> = { agent_image: 'agent', traefik_image: 'traefik' }
 
@@ -35,7 +47,10 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-/** Body checks, in the order the codes are documented. Throws StackError 400. */
+/**
+ * Body checks, in the order the codes are documented. Throws StackError 400. The repo of the image
+ * a service runs now is checked where the services are read (sameRepo), before any write.
+ */
 export function validateSelfUpdate(cfg: AgentConfig, body: unknown): SelfUpdateRequest {
   const invalid = () =>
     new StackError(400, 'SELF_UPDATE_INVALID', 'Name agent_image and/or traefik_image only')
@@ -59,9 +74,14 @@ export function validateSelfUpdate(cfg: AgentConfig, body: unknown): SelfUpdateR
 }
 
 /** The service named exactly `name`, or null. Never a prefix or id-prefix match. */
-export async function findService(engine: Engine, name: string): Promise<LiveService | null> {
+export async function findService(
+  engine: Engine,
+  name: string,
+  timeoutMs?: number
+): Promise<LiveService | null> {
   const r = await engine.call<unknown>('GET', '/services', {
-    query: { filters: JSON.stringify({ name: [name] }) }
+    query: { filters: JSON.stringify({ name: [name] }) },
+    ...(timeoutMs !== undefined ? { timeoutMs } : {})
   })
   if (r.status !== 200 || !Array.isArray(r.body)) throw engineFailed()
   const hits = r.body.filter(
@@ -84,11 +104,14 @@ function imageOf(svc: LiveService): string | null {
   return typeof image === 'string' ? image : null
 }
 
-/** Health: the image Traefik's service runs, or null (not configured, not found, unreadable). */
+/**
+ * Health: the image Traefik's service spec names (the one last asked for, not proof it runs), or
+ * null (not configured, not found, unreadable, or no answer within HEALTH_READ_TIMEOUT_MS).
+ */
 export async function serviceImage(engine: Engine, name: string | null): Promise<string | null> {
   if (name === null) return null
   try {
-    const svc = await findService(engine, name)
+    const svc = await findService(engine, name, HEALTH_READ_TIMEOUT_MS)
     return svc ? imageOf(svc) : null
   } catch {
     return null
@@ -102,6 +125,7 @@ export function selfUpdateSpec(spec: Record<string, any>, image: string): Record
   next.UpdateConfig = {
     ...(isPlainObject(spec.UpdateConfig) ? spec.UpdateConfig : {}),
     FailureAction: 'rollback',
+    MaxFailureRatio: 0,
     Monitor: SELF_UPDATE_MONITOR_NS
   }
   return next
@@ -113,10 +137,24 @@ function serviceFor(cfg: AgentConfig, target: SelfTarget): string {
   return name
 }
 
-async function found(engine: Engine, cfg: AgentConfig, target: SelfTarget): Promise<LiveService> {
+/** The service, checked that `image` stays in the repo it runs now (IMAGE_NOT_ALLOWED). */
+async function found(
+  engine: Engine,
+  cfg: AgentConfig,
+  target: SelfTarget,
+  image: string
+): Promise<LiveService> {
   const svc = await findService(engine, serviceFor(cfg, target))
-  if (!svc || imageOf(svc) === null)
+  const live = svc ? imageOf(svc) : null
+  if (!svc || live === null)
     throw new StackError(409, 'SELF_SERVICE_NOT_FOUND', 'The service to update was not found')
+  const liveRepo = imageRepo(live)
+  if (liveRepo === null || liveRepo !== parsePinned(image)?.repo)
+    throw new StackError(
+      400,
+      'IMAGE_NOT_ALLOWED',
+      'The image must be from the repository the service runs now'
+    )
   return svc
 }
 
@@ -133,7 +171,7 @@ export async function planSelfUpdate(
   for (const target of ['traefik', 'agent'] as const) {
     const image = req[target]
     if (image === undefined) continue
-    const svc = await found(engine, cfg, target)
+    const svc = await found(engine, cfg, target, image)
     if (imageOf(svc) !== image) out.push(target)
   }
   return out
@@ -146,10 +184,13 @@ export async function applySelfUpdate(
   target: SelfTarget,
   image: string
 ): Promise<void> {
-  const svc = await found(engine, cfg, target)
+  const svc = await found(engine, cfg, target, image)
+  const repo = parsePinned(image)?.repo
+  const auth = repo ? registryAuthHeader(cfg, repo) : undefined
   const r = await engine.call('POST', `/services/${svc.ID}/update`, {
     body: selfUpdateSpec(svc.Spec, image),
-    query: { version: svc.Version.Index }
+    query: { version: svc.Version.Index },
+    ...(auth ? { headers: { 'X-Registry-Auth': auth } } : {})
   })
   if (r.status < 200 || r.status >= 300) throw engineFailed()
 }

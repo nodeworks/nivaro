@@ -257,6 +257,7 @@ describe('POST /v1/self/update', () => {
       Parallelism: 1,
       Order: 'stop-first',
       FailureAction: 'rollback',
+      MaxFailureRatio: 0,
       Monitor: 60_000_000_000
     }
     expect(u.body).toEqual(want)
@@ -281,6 +282,7 @@ describe('POST /v1/self/update', () => {
     expect(s.fake.service('edge_traefik')?.Spec.TaskTemplate.ContainerSpec.Image).toBe(NEW_TRAEFIK)
     expect(s.fake.service('edge_traefik')?.Spec.UpdateConfig).toEqual({
       FailureAction: 'rollback',
+      MaxFailureRatio: 0,
       Monitor: 60_000_000_000
     })
   })
@@ -318,5 +320,56 @@ describe('POST /v1/self/update', () => {
     expect(
       ((await none.handlers.health()).body as Record<string, unknown>).traefik_image
     ).toBeNull()
+  })
+
+  it('agent repo onto traefik is IMAGE_NOT_ALLOWED', async () => {
+    const s = setup()
+    const r = await s.handlers.selfUpdate?.({ traefik_image: NEW_AGENT })
+    expect(r).toMatchObject({ status: 400, body: { code: 'IMAGE_NOT_ALLOWED' } })
+    expect(updates(s.fake)).toEqual([])
+  })
+
+  it('traefik repo onto the agent is IMAGE_NOT_ALLOWED, and nothing is written', async () => {
+    const s = setup()
+    const r = await s.handlers.selfUpdate?.({
+      agent_image: NEW_TRAEFIK,
+      traefik_image: NEW_TRAEFIK
+    })
+    expect(r).toMatchObject({ status: 400, body: { code: 'IMAGE_NOT_ALLOWED' } })
+    // Both services are judged before any write: Traefik's valid update is not sent either.
+    expect(updates(s.fake)).toEqual([])
+  })
+
+  it('the agent update carries X-Registry-Auth when HUB_AGENT_REGISTRY_AUTH_FILE is set', async () => {
+    const auth = Buffer.from('robot:pa55word').toString('base64')
+    const cfg = loadAgentConfig({ ...SELF_ENV, HUB_AGENT_REGISTRY_AUTH_FILE: '/auth.json' }, (p) =>
+      p === '/auth.json' ? JSON.stringify({ auths: { 'docker.io': { auth } } }) : TOKEN
+    )
+    const fake = new FakeEngine(cfg)
+    seed(fake)
+    const handlers = makeHandlers(fake, cfg, {
+      nodeId: 'node-agent-1',
+      health: baseHandlers(cfg, { engineApi: '1.45', nodeId: 'node-agent-1' }, fake).health,
+      sleep: async () => {}
+    })
+    const r = await handlers.selfUpdate?.({ agent_image: NEW_AGENT })
+    await r?.after?.()
+    const [u] = updates(fake)
+    const header = JSON.parse(
+      Buffer.from(String(u.headers?.['X-Registry-Auth']), 'base64url').toString()
+    )
+    expect(header).toMatchObject({ username: 'robot', password: 'pa55word' })
+  })
+
+  it("health reads Traefik's service with a 3 s timeout", async () => {
+    const s = setup()
+    const seenOpts: unknown[] = []
+    const call = s.fake.call.bind(s.fake)
+    s.fake.call = (async (method: any, path: any, opts: any) => {
+      if (path === '/services') seenOpts.push(opts)
+      return call(method, path, opts)
+    }) as typeof s.fake.call
+    await s.handlers.health()
+    expect(seenOpts).toEqual([expect.objectContaining({ timeoutMs: 3000 })])
   })
 })
