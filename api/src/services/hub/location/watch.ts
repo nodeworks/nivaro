@@ -25,7 +25,11 @@ import { type DockerDriverRow, getDriver, updateDriver } from '../drivers.js'
 import { hubModeEnabled } from '../mode.js'
 import { deliverHubNotice, hubAdminRecipients, hubEventText } from '../notify-events.js'
 import { coversEveryone, parseRange } from '../providers/cidr.js'
-import { type HubActor, planResourceChange } from '../providers/engine/contract.js'
+import {
+  type HubActor,
+  type PlanRequestOp,
+  planResourceChange
+} from '../providers/engine/contract.js'
 import {
   type HubResourceRow,
   listResources,
@@ -243,16 +247,20 @@ export interface AddressUpdateDeps {
   getDriver(id: number): Promise<DockerDriverRow | null>
   actor?: HubActor
   readResource(id: number): Promise<Pick<HubResourceRow, 'id' | 'desired' | 'external_id'> | null>
-  /** App-owned security groups (made by Create app) with a 5432 rule from this agent group. */
+  /**
+   * App-owned database security groups made on this location: an app-scope group that an
+   * aws.rds_instance row attaches AND that has a 5432 rule from this agent group.
+   */
   appDatabaseGroups(
     connectionId: number,
     agentSgExternalId: string
-  ): Promise<Array<Pick<HubResourceRow, 'id' | 'desired'>>>
+  ): Promise<Array<Pick<HubResourceRow, 'id' | 'desired' | 'app_id' | 'environment_id'>>>
 }
 
 type SgRuleLike = Record<string, unknown>
 const isCidr5432 = (r: SgRuleLike): boolean =>
-  typeof r.cidr === 'string' && Number(r.from_port) === POSTGRES_PORT
+  (typeof r.cidr === 'string' || typeof r.cidr6 === 'string') &&
+  Number(r.from_port) === POSTGRES_PORT
 
 /** Keeps every rule but the 5432 ones sourced from an address, then adds the new addresses. */
 function withHubAddresses(ingress: unknown, cidrs: string[]): SgRuleLike[] {
@@ -271,8 +279,15 @@ function withHubAddresses(ingress: unknown, cidrs: string[]): SgRuleLike[] {
 }
 
 async function defaultAppDatabaseGroups(connectionId: number, agentSgExternalId: string) {
+  // A database group is one an RDS instance attaches (its security_groups refs).
+  const rds = await listResources({ connectionId, type: 'aws.rds_instance' })
+  const attached = new Set<number>()
+  for (const r of rds)
+    for (const ref of r.refs ?? [])
+      if (ref.field === 'security_groups') attached.add(ref.resourceId)
   const groups = await listResources({ connectionId, type: 'aws.security_group', scope: 'app' })
   return groups.filter((g) => {
+    if (!attached.has(g.id)) return false
     const ing = (g.desired as { ingress?: unknown } | null)?.ingress
     return (
       Array.isArray(ing) &&
@@ -293,7 +308,12 @@ export async function planHubAddressUpdate(
   driverId: number,
   cidrs: string[],
   deps: Partial<AddressUpdateDeps> = {}
-): Promise<{ changeId: number; planHash: string }> {
+): Promise<{
+  changeId: number
+  planHash: string
+  changeIds: Record<string, number>
+  skipped: number[]
+}> {
   if (!Array.isArray(cidrs) || cidrs.length === 0 || cidrs.length > MAX_HUB_CIDRS)
     throw new LocationPlanError('BAD_CIDR', `List one to ${MAX_HUB_CIDRS} IPv4 addresses.`)
   for (const c of cidrs)
@@ -314,34 +334,49 @@ export async function planHubAddressUpdate(
     throw new LocationPlanError('BAD_INPUT', 'No built AWS location belongs to this driver.')
 
   // Every database group that lets the Hub in follows the Hub's address: the location's own
-  // (replace only its address rules, keep the agent-group rule) and the app-owned ones made on
-  // this location by Create app.
+  // (shared scope, with the agent group; replace only its address rules, keep the agent-group
+  // rule) and the app-owned ones made on this location by Create app (one app-scope change per
+  // app environment: a change judges one scope). A group with no stored ingress is skipped and
+  // listed, never rewritten with only address rules.
   const read = deps.readResource ?? readResource
-  const dbOps: Array<{ action: 'update'; resourceId: number; fields: Record<string, unknown> }> = []
+  const skipped: number[] = []
+  const sharedDb: PlanRequestOp[] = []
+  const hasIngress = (d: Record<string, unknown> | null | undefined) =>
+    Array.isArray(d?.ingress) && (d?.ingress as unknown[]).length > 0
   const dbSg = source.made.resources.db_sg
   if (dbSg != null) {
     const row = await read(Number(dbSg))
-    if (row)
-      dbOps.push({
+    if (row && hasIngress(row.desired))
+      sharedDb.push({
         action: 'update',
         resourceId: row.id,
         fields: { ingress: withHubAddresses(row.desired?.ingress, cidrs) }
       })
+    else if (row) skipped.push(row.id)
   }
+  const byApp = new Map<string, { appId: number; environmentId: number; ops: PlanRequestOp[] }>()
   const agentRow = await read(Number(sg))
   if (agentRow?.external_id) {
     const apps = await (deps.appDatabaseGroups ?? defaultAppDatabaseGroups)(
       source.connection_id,
       agentRow.external_id
     )
-    for (const g of apps)
-      dbOps.push({
+    for (const g of apps) {
+      if (!hasIngress(g.desired) || g.app_id == null || g.environment_id == null) {
+        skipped.push(g.id)
+        continue
+      }
+      const k = `${g.app_id}_${g.environment_id}`
+      const slot = byApp.get(k) ?? { appId: g.app_id, environmentId: g.environment_id, ops: [] }
+      slot.ops.push({
         action: 'update',
         resourceId: g.id,
         fields: { ingress: withHubAddresses(g.desired?.ingress, cidrs) }
       })
+      byApp.set(k, slot)
+    }
   }
-  if (dbOps.length > 0 && coversEveryone(cidrs))
+  if ((sharedDb.length > 0 || byApp.size > 0) && coversEveryone(cidrs))
     throw new LocationPlanError(
       'DB_NEEDS_HUB_ADDRESS',
       'This location has a database the Hub reaches by address. Give the Hub’s own address, not the whole internet.'
@@ -369,11 +404,25 @@ export async function planHubAddressUpdate(
             }))
           }
         },
-        ...dbOps
+        ...sharedDb
       ]
     },
     actor
   )
+  const changeIds: Record<string, number> = { address: plan.changeId }
+  for (const [k, slot] of byApp) {
+    const r = await planResourceChange(
+      {
+        connectionId: source.connection_id,
+        scope: 'app',
+        appId: slot.appId,
+        environmentId: slot.environmentId,
+        ops: slot.ops
+      },
+      actor
+    )
+    changeIds[`app_${k}`] = r.changeId
+  }
   const n = all.filter((b) => b.driver_id === driverId && b.kind === 'address_update').length + 1
   await insertLocationBuild({
     key: `${source.key}-address-${n}`,
@@ -383,11 +432,11 @@ export async function planHubAddressUpdate(
     status: 'planned',
     plan: { hub_cidrs: cidrs },
     plan_hash: plan.planHash,
-    made: { resources: {}, adopted: [], change_ids: { address: plan.changeId } },
+    made: { resources: {}, adopted: [], change_ids: changeIds },
     steps: [],
     created_by: actor.id || null
   })
-  return { changeId: plan.changeId, planHash: plan.planHash }
+  return { changeId: plan.changeId, planHash: plan.planHash, changeIds, skipped }
 }
 
 const FAILED_CHANGE = new Set(['failed', 'interrupted', 'cancelled', 'declined', 'stale'])
@@ -410,23 +459,27 @@ export async function settleAddressUpdates(): Promise<number> {
 /** One address update row (the route calls this right after a successful start). True = closed. */
 export async function settleAddressUpdate(rowId: number): Promise<boolean> {
   const b = await readLocationBuild(rowId)
-  const changeId = b?.made.change_ids.address
   if (!b || b.kind !== 'address_update' || !['planned', 'running'].includes(b.status)) return false
-  if (changeId == null) return false
-  const ch = (await db(RESOURCE_CHANGES).where({ id: changeId }).first('status')) as
-    | { status: string }
-    | undefined
-  if (!ch) return false
-  if (ch.status === 'applied' && b.driver_id != null) {
+  const ids = Object.values(b.made.change_ids)
+    .filter((v) => v != null)
+    .map(Number)
+  if (ids.length === 0) return false
+  const rows = (await db(RESOURCE_CHANGES).whereIn('id', ids).select('id', 'status')) as Array<{
+    id: number
+    status: string
+  }>
+  if (rows.length < ids.length) return false
+  // One failed part fails the row; the driver's list moves only when every part is applied.
+  if (rows.some((r) => FAILED_CHANGE.has(r.status))) {
+    await patchLocationBuild(b.id, { status: 'failed' })
+    return true
+  }
+  if (rows.every((r) => r.status === 'applied') && b.driver_id != null) {
     const driver = await getDriver(b.driver_id)
     const cidrs = (b.plan as { hub_cidrs?: string[] } | null)?.hub_cidrs
     if (driver && driver.kind === 'docker' && cidrs?.length)
       await updateDriver(driver.id, { ...driver, config: { ...driver.config, hub_cidrs: cidrs } })
     await patchLocationBuild(b.id, { status: 'ready' })
-    return true
-  }
-  if (FAILED_CHANGE.has(ch.status)) {
-    await patchLocationBuild(b.id, { status: 'failed' })
     return true
   }
   return false

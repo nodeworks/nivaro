@@ -26,13 +26,33 @@ vi.mock('../../../services/hub/providers/engine/contract.js', async (orig) => ({
   planCarriedResourceChange
 }))
 
+const listResources = vi.fn()
+const readResourceMock = vi.fn()
+vi.mock('../../../services/hub/providers/store.js', async (orig) => ({
+  ...(await orig<object>()),
+  listResources,
+  readResource: readResourceMock
+}))
+const getDriverMock = vi.fn()
+const updateDriverMock = vi.fn()
+vi.mock('../../../services/hub/drivers.js', async (orig) => ({
+  ...(await orig<object>()),
+  getDriver: getDriverMock,
+  updateDriver: updateDriverMock
+}))
+
 const { db } = (await import('../../../db/index.js')) as unknown as { db: Knex }
 const { up } = await import('../../../db/migrations/587_hub_location_builds.js')
 const { insertLocationBuild, readLocationBuild } = await import(
   '../../../services/hub/location/store.js'
 )
-const { hubAddressDrift, planHubAddressUpdate, staleLocationTick, agentAddressAnswer } =
-  await import('../../../services/hub/location/watch.js')
+const {
+  hubAddressDrift,
+  planHubAddressUpdate,
+  staleLocationTick,
+  agentAddressAnswer,
+  settleAddressUpdate
+} = await import('../../../services/hub/location/watch.js')
 
 import type { DockerDriverRow } from '../../../services/hub/drivers.js'
 import type { LocationStatus } from '../../../services/hub/location/types.js'
@@ -214,6 +234,8 @@ describe('address update plan', () => {
     await db('nivaro_hub_location_builds').delete()
     planResourceChange.mockReset()
     planCarriedResourceChange.mockReset()
+    listResources.mockReset()
+    readResourceMock.mockReset()
     planResourceChange.mockResolvedValue({ changeId: 77, planHash: 'p'.repeat(64) })
   })
 
@@ -224,7 +246,7 @@ describe('address update plan', () => {
       readResource: (async () => null) as never,
       appDatabaseGroups: async () => []
     })
-    expect(r).toEqual({ changeId: 77, planHash: 'p'.repeat(64) })
+    expect(r).toMatchObject({ changeId: 77, planHash: 'p'.repeat(64) })
     expect(planCarriedResourceChange).not.toHaveBeenCalled()
     const [req, actor] = planResourceChange.mock.calls[0]
     expect(actor.isAdmin).toBe(true)
@@ -284,16 +306,134 @@ describe('address update plan', () => {
     })
   })
 
-  it('refuses 0.0.0.0/0 when a database group would be widened', async () => {
-    await build('ready', { key: 'east', hoursOld: 100, driver: 5, made: { db_sg: 13 } })
+  const AGENT = 'sg-0agent'
+  const rule = (extra: Record<string, unknown>) => ({
+    protocol: 'tcp',
+    from_port: 5432,
+    to_port: 5432,
+    ...extra
+  })
+  const appSg = (id: number, ingress: unknown[], app = 7, env = 8) => ({
+    id,
+    app_id: app,
+    environment_id: env,
+    desired: { ingress }
+  })
+
+  it('an app database group gets its own app-scope change; the location change stays shared', async () => {
+    await build('ready', { key: 'east', hoursOld: 100, driver: 5 })
+    readResourceMock.mockImplementation(async (id: number) =>
+      id === 12 ? { id: 12, external_id: AGENT, desired: null } : null
+    )
+    // sg 31 is attached to an RDS instance and has the agent rule; sg 32 has no 5432 rule from the
+    // agent group; sg 33 has the rule but no RDS instance attaches it; sg 34 has another source.
+    listResources.mockImplementation(async (f: { type: string }) =>
+      f.type === 'aws.rds_instance'
+        ? [
+            { id: 90, refs: [{ field: 'security_groups', resourceId: 31 }] },
+            { id: 91, refs: [{ field: 'security_groups', resourceId: 32 }] },
+            { id: 92, refs: [{ field: 'security_groups', resourceId: 34 }] }
+          ]
+        : [
+            appSg(31, [rule({ source_group: AGENT }), rule({ cidr: '203.0.113.7/32' })]),
+            appSg(32, [rule({ cidr: '203.0.113.7/32' })]),
+            appSg(33, [rule({ source_group: AGENT })]),
+            appSg(34, [rule({ source_group: 'sg-other' })])
+          ]
+    )
+    planResourceChange
+      .mockResolvedValueOnce({ changeId: 77, planHash: 'p'.repeat(64) })
+      .mockResolvedValueOnce({ changeId: 78, planHash: 'q'.repeat(64) })
+    const r = await planHubAddressUpdate(5, ['198.51.100.4/32'], {
+      getDriver: async () => driver({})
+    })
+    expect(planResourceChange).toHaveBeenCalledTimes(2)
+    const [shared] = planResourceChange.mock.calls[0]
+    expect(shared.scope).toBe('shared')
+    expect(shared.ops).toHaveLength(1)
+    const [appReq, actor] = planResourceChange.mock.calls[1]
+    expect(actor.isAdmin).toBe(true)
+    expect(appReq).toMatchObject({ scope: 'app', appId: 7, environmentId: 8 })
+    expect(appReq.ops).toEqual([
+      {
+        action: 'update',
+        resourceId: 31,
+        fields: {
+          ingress: [rule({ source_group: AGENT }), rule({ cidr: '198.51.100.4/32' })]
+        }
+      }
+    ])
+    expect(r.changeIds).toEqual({ address: 77, app_7_8: 78 })
+    const row = (await db('nivaro_hub_location_builds')
+      .where({ kind: 'address_update' })
+      .first()) as {
+      id: number
+    }
+    expect((await readLocationBuild(row.id, db))?.made.change_ids).toEqual({
+      address: 77,
+      app_7_8: 78
+    })
+  })
+
+  it('one app-scope change per app environment', async () => {
+    await build('ready', { key: 'east', hoursOld: 100, driver: 5 })
+    readResourceMock.mockImplementation(async (id: number) =>
+      id === 12 ? { id: 12, external_id: AGENT, desired: null } : null
+    )
+    listResources.mockImplementation(async (f: { type: string }) =>
+      f.type === 'aws.rds_instance'
+        ? [
+            { id: 90, refs: [{ field: 'security_groups', resourceId: 31 }] },
+            { id: 91, refs: [{ field: 'security_groups', resourceId: 32 }] }
+          ]
+        : [
+            appSg(31, [rule({ source_group: AGENT })], 7, 8),
+            appSg(32, [rule({ source_group: AGENT })], 7, 9)
+          ]
+    )
+    planResourceChange.mockResolvedValue({ changeId: 5, planHash: 'p'.repeat(64) })
+    await planHubAddressUpdate(5, ['198.51.100.4/32'], { getDriver: async () => driver({}) })
+    expect(planResourceChange).toHaveBeenCalledTimes(3)
+  })
+
+  it('refuses 0.0.0.0/0 when only an app group would widen', async () => {
+    await build('ready', { key: 'east', hoursOld: 100, driver: 5 })
+    readResourceMock.mockImplementation(async (id: number) =>
+      id === 12 ? { id: 12, external_id: AGENT, desired: null } : null
+    )
+    listResources.mockImplementation(async (f: { type: string }) =>
+      f.type === 'aws.rds_instance'
+        ? [{ id: 90, refs: [{ field: 'security_groups', resourceId: 31 }] }]
+        : [appSg(31, [rule({ source_group: AGENT })])]
+    )
     await expect(
-      planHubAddressUpdate(5, ['0.0.0.0/0'], {
-        getDriver: async () => driver({}),
-        readResource: (async () => ({ id: 13, desired: { ingress: [] } })) as never,
-        appDatabaseGroups: async () => []
-      })
+      planHubAddressUpdate(5, ['0.0.0.0/0'], { getDriver: async () => driver({}) })
     ).rejects.toMatchObject({ code: 'DB_NEEDS_HUB_ADDRESS' })
     expect(planResourceChange).not.toHaveBeenCalled()
+  })
+
+  it('skips a group with no stored ingress and lists it; cidr6 rules count as address rules', async () => {
+    await build('ready', { key: 'east', hoursOld: 100, driver: 5, made: { db_sg: 13 } })
+    readResourceMock.mockImplementation(async (id: number) =>
+      id === 13
+        ? { id: 13, external_id: 'sg-db', desired: { ingress: [] } }
+        : id === 12
+          ? { id: 12, external_id: AGENT, desired: null }
+          : null
+    )
+    const r = await planHubAddressUpdate(5, ['198.51.100.4/32'], {
+      getDriver: async () => driver({}),
+      appDatabaseGroups: async () => [
+        appSg(41, [rule({ source_group: AGENT }), rule({ cidr6: '2001:db8::/64' })]) as never,
+        { id: 42, app_id: 7, environment_id: 8, desired: null } as never
+      ]
+    })
+    expect(r.skipped).toEqual([13, 42])
+    const [appReq] = planResourceChange.mock.calls[1]
+    expect(appReq.ops[0].fields.ingress).toEqual([
+      rule({ source_group: AGENT }),
+      rule({ cidr: '198.51.100.4/32' })
+    ])
   })
 
   it('refuses a bad cidr list', async () => {
@@ -302,5 +442,64 @@ describe('address update plan', () => {
       planHubAddressUpdate(5, ['not-an-address'], { getDriver: async () => driver({}) })
     ).rejects.toThrow(/IPv4/)
     expect(planResourceChange).not.toHaveBeenCalled()
+  })
+})
+
+describe('address update settle', () => {
+  beforeEach(async () => {
+    await db('nivaro_hub_location_builds').delete()
+    await db.schema.dropTableIfExists('nivaro_hub_resource_changes')
+    await db.schema.createTable('nivaro_hub_resource_changes', (t) => {
+      t.integer('id').primary()
+      t.string('status')
+    })
+    getDriverMock.mockReset()
+    updateDriverMock.mockReset()
+    getDriverMock.mockResolvedValue(driver({ hub_cidrs: ['203.0.113.7/32'] }))
+  })
+
+  async function row(changeIds: Record<string, number>): Promise<number> {
+    return insertLocationBuild(
+      {
+        key: 'east-address-1',
+        connection_id: 1,
+        kind: 'address_update',
+        driver_id: 5,
+        status: 'planned',
+        plan: { hub_cidrs: ['198.51.100.4/32'] },
+        plan_hash: 'h'.repeat(64),
+        made: { resources: {}, adopted: [], change_ids: changeIds },
+        steps: [],
+        created_by: null
+      },
+      db
+    )
+  }
+  const changes = (rows: Array<[number, string]>) =>
+    db('nivaro_hub_resource_changes').insert(rows.map(([id, status]) => ({ id, status })))
+
+  it('waits for every change before the driver list moves', async () => {
+    const id = await row({ address: 1, app_7_8: 2 })
+    await changes([
+      [1, 'applied'],
+      [2, 'applying']
+    ])
+    expect(await settleAddressUpdate(id)).toBe(false)
+    expect(updateDriverMock).not.toHaveBeenCalled()
+    await db('nivaro_hub_resource_changes').where({ id: 2 }).update({ status: 'applied' })
+    expect(await settleAddressUpdate(id)).toBe(true)
+    expect(updateDriverMock).toHaveBeenCalledTimes(1)
+    expect((await readLocationBuild(id, db))?.status).toBe('ready')
+  })
+
+  it('fails the row when any change fails, leaving the driver list alone', async () => {
+    const id = await row({ address: 1, app_7_8: 2 })
+    await changes([
+      [1, 'applied'],
+      [2, 'failed']
+    ])
+    expect(await settleAddressUpdate(id)).toBe(true)
+    expect(updateDriverMock).not.toHaveBeenCalled()
+    expect((await readLocationBuild(id, db))?.status).toBe('failed')
   })
 })

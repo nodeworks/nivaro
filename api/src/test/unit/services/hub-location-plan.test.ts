@@ -337,6 +337,7 @@ describe('planLocation', () => {
   })
 
   it('a shared database with the agent port open to the world → DB_NEEDS_HUB_ADDRESS', async () => {
+    const deps = fakeDeps()
     expect(
       await refusal(
         planLocation(
@@ -345,10 +346,13 @@ describe('planLocation', () => {
             hub_cidrs: ['0.0.0.0/0'],
             shared_database: { engine: 'postgres', instance_class: 'db.t4g.micro', storage_gb: 20 }
           },
-          fakeDeps()
+          deps
         )
       )
     ).toBe('DB_NEEDS_HUB_ADDRESS')
+    // refused while validating: nothing was looked up, no step built
+    expect(deps.resolveAmi).not.toHaveBeenCalled()
+    expect(deps.readNetwork).not.toHaveBeenCalled()
     // no shared database: the agent port alone may stay open
     await expect(
       planLocation({ ...base, hub_cidrs: ['0.0.0.0/0'] }, fakeDeps())
