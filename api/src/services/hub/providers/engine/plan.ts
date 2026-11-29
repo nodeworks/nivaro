@@ -940,6 +940,12 @@ export async function computePlan(
       }
     }
     for (const p of sub) problems.push({ field: `${i + 1}.${p.field}`, message: p.message })
+    // The refs the row already stores: carried along unchanged by an update or a re-apply, they
+    // attach nothing new (an owner's change to an app RDS on an AWS location keeps its subnet
+    // group). The Hub-owned rule below judges only refs this change adds or moves.
+    const storedRefs = new Set(
+      row?.desired ? refsIn(type, row.desired).map((x) => `${x.field}\0${x.resourceId}`) : []
+    )
     // Refs: managed, same connection, the right type, this app (or shared), not being deleted.
     for (const r of refsIn(type, fields)) {
       const spec = type.fields.find((f) => f.key === r.field) as FieldSpec
@@ -983,7 +989,12 @@ export async function computePlan(
         // A dual-scope type's shared rows are Hub-owned (a deploy location's instances, security
         // groups, load balancers): an owner's app plan may not attach to them. Shared-only
         // infrastructure (networks, zones) stays referable by everyone.
-        if (scope === 'app' && target.scope === 'shared' && !actor.isAdmin) {
+        if (
+          scope === 'app' &&
+          target.scope === 'shared' &&
+          !actor.isAdmin &&
+          !storedRefs.has(`${r.field}\0${r.resourceId}`)
+        ) {
           const tt = findType(target.type)?.type
           if (tt && typeAllowsScope(tt, 'app'))
             throw refuse(

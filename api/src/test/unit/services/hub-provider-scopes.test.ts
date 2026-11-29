@@ -322,5 +322,49 @@ describe('types that allow both scopes', () => {
       const p = await engine.planResourceChange(appWithRef('net_ref', id), OWNER)
       expect(p.changeId).toBeGreaterThan(0)
     })
+
+    // An app RDS made on an AWS location points at the location's (shared, dual-scope) subnet
+    // group. Its owner may still change the RDS itself: a ref carried along unchanged from the
+    // row's stored desired value is no new attachment. Only a new or changed ref is judged.
+    async function adminAppRowWith(field: string, resourceId: number) {
+      const p = await engine.planResourceChange(appWithRef(field, resourceId), ADMIN)
+      await engine.startResourceChange(p.changeId, { planHash: p.planHash }, ADMIN)
+      return (await db('nivaro_hub_resources').where({ type: 'fake.dual', scope: 'app' }).first())
+        .id as number
+    }
+    const appUpdate = (resourceId: number, fields: Record<string, unknown>) => ({
+      ...app('fake.dual', 'mine'),
+      ops: [{ action: 'update' as const, resourceId, fields }]
+    })
+
+    it('an owner may update an app row whose stored ref is a Hub-owned shared row', async () => {
+      const group = await sharedRow('fake.dual', 'location-subnet-group')
+      const rds = await adminAppRowWith('dual_ref', group)
+      const p = await engine.planResourceChange(appUpdate(rds, { name: 'mine-bigger' }), OWNER)
+      expect(p.changeId).toBeGreaterThan(0)
+    })
+
+    it('an owner may re-apply an app row whose stored ref is a Hub-owned shared row', async () => {
+      const group = await sharedRow('fake.dual', 'location-subnet-group')
+      const rds = await adminAppRowWith('dual_ref', group)
+      const p = await engine.planResourceChange(
+        { ...app('fake.dual', 'mine'), ops: [{ action: 'reapply' as const, resourceId: rds }] },
+        OWNER
+      )
+      expect(p.changeId).toBeGreaterThan(0)
+    })
+
+    it('an owner may not move that ref to another Hub-owned shared row', async () => {
+      const group = await sharedRow('fake.dual', 'location-subnet-group')
+      const rds = await adminAppRowWith('dual_ref', group)
+      const p0 = await engine.planResourceChange(shared('fake.dual', 'other-group'), ADMIN)
+      await engine.startResourceChange(p0.changeId, { planHash: p0.planHash }, ADMIN)
+      const other = (
+        await db('nivaro_hub_resources').where({ type: 'fake.dual', name: 'other-group' }).first()
+      ).id as number
+      await expect(
+        engine.planResourceChange(appUpdate(rds, { dual_ref: { resourceId: other } }), OWNER)
+      ).rejects.toMatchObject({ code: 'SHARED_ADMIN_ONLY' })
+    })
   })
 })
