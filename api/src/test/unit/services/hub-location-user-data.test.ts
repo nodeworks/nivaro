@@ -1,0 +1,96 @@
+// Boot script for an AWS deploy location: it carries the enrol hash and no secret.
+import { describe, expect, it } from 'vitest'
+import {
+  type LocationUserDataInput,
+  renderUserData
+} from '../../../services/hub/location/user-data.js'
+
+const HASH = 'a'.repeat(64)
+const D = (c: string) => `sha256:${c.repeat(64)}`
+
+const base: LocationUserDataInput = {
+  agentImage: `nodeworks/nivaro-hub-agent@${D('1')}`,
+  traefikImage: `traefik@${D('2')}`,
+  tlsMode: 'letsencrypt',
+  acmeEmail: 'ops@example.com',
+  domain: 'apps.example.com',
+  hubImageRepo: 'nodeworks/nivaro',
+  redisImage: `redis@${D('3')}`,
+  postgresImage: `postgres@${D('4')}`,
+  enrolHash: HASH,
+  agentPort: 7480,
+  selfImages: ['nodeworks/nivaro-hub-agent', 'traefik']
+}
+
+describe('renderUserData', () => {
+  it('renders under 16 KB', () => {
+    expect(Buffer.byteLength(renderUserData(base))).toBeLessThan(16 * 1024)
+    expect(Buffer.byteLength(renderUserData({ ...base, tlsMode: 'load_balancer' }))).toBeLessThan(
+      16 * 1024
+    )
+  })
+
+  it('contains the enrol hash and never a token-like value', () => {
+    const s = renderUserData(base)
+    expect(s).toContain(`HUB_AGENT_ENROL_HASH: ${HASH}`)
+    expect(s).not.toContain('Bearer')
+    const hex: string[] = s.match(/\b[0-9a-f]{64}\b/g) ?? []
+    // the image digests are 64 hex too; everything else must be the one enrol hash
+    const others = hex.filter((h) => h !== HASH && !/^([1-4])\1{63}$/.test(h))
+    expect(others).toEqual([])
+    expect(s).toContain('HUB_AGENT_TOKEN_FILE: /var/lib/nivaro-hub-agent/state/token')
+  })
+
+  it('letsencrypt mode has the resolver and edge tls on', () => {
+    const s = renderUserData(base)
+    expect(s).toContain('HUB_AGENT_EDGE_TLS: "on"')
+    expect(s).toContain('HUB_AGENT_CERT_RESOLVER: letsencrypt')
+    expect(s).toContain('certificatesresolvers.letsencrypt.acme.httpchallenge')
+    expect(s).toContain('acme.email=ops@example.com')
+    expect(s).toContain('entrypoints.websecure.address=:443')
+  })
+
+  it('load balancer mode has edge tls off and no resolver', () => {
+    const s = renderUserData({ ...base, tlsMode: 'load_balancer', acmeEmail: null })
+    expect(s).toContain('HUB_AGENT_EDGE_TLS: "off"')
+    expect(s).not.toContain('CERT_RESOLVER')
+    expect(s).not.toContain('acme')
+    expect(s).not.toContain('websecure')
+  })
+
+  it('refuses letsencrypt without an email', () => {
+    expect(() => renderUserData({ ...base, acmeEmail: null })).toThrow()
+  })
+
+  it('prints the fingerprint line to /dev/console', () => {
+    const s = renderUserData(base)
+    expect(s).toContain('NIVARO_AGENT_FINGERPRINT=sha256:')
+    expect(s).toContain('/dev/console')
+    expect(s).toContain('openssl x509')
+    expect(s).toContain('ec_paramgen_curve:P-256')
+    expect(s.startsWith('#!/bin/bash\nset -euo pipefail')).toBe(true)
+    expect(s).toContain('dnf install -y docker dnf-automatic')
+    expect(s).toContain('docker swarm init')
+  })
+
+  it('images are digest-pinned', () => {
+    const s = renderUserData(base)
+    for (const c of ['1', '2', '3', '4']) expect(s).toContain(`@sha256:${c.repeat(64)}`)
+  })
+
+  it('same input renders the same bytes', () => {
+    expect(renderUserData({ ...base })).toBe(renderUserData({ ...base }))
+  })
+
+  it('rejects a domain that is not a DNS name', () => {
+    for (const domain of ['bad domain', 'a;rm -rf /', '', '-x.com', 'a..b', '$(id).com'])
+      expect(() => renderUserData({ ...base, domain })).toThrow()
+  })
+
+  it('rejects hostile values elsewhere', () => {
+    expect(() => renderUserData({ ...base, enrolHash: 'xyz' })).toThrow()
+    expect(() => renderUserData({ ...base, agentPort: 70000 })).toThrow()
+    expect(() => renderUserData({ ...base, agentImage: 'a b' })).toThrow()
+    expect(() => renderUserData({ ...base, acmeEmail: 'a@b.com\nx' })).toThrow()
+  })
+})
