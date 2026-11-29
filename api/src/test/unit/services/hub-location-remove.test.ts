@@ -820,6 +820,49 @@ describe('remove: waits, retries, locks and in-flight changes', () => {
     expect(b?.made.resources[`extra-${sub}`]).toBe(sub)
   })
 
+  it('a removal left removing with a stale heartbeat is resumed by a start, a fresh one is busy', async () => {
+    const vpc = await resource('aws.vpc', `vpc-${seq}`)
+    const box = await resource('aws.ec2_instance', `box-${seq}`)
+    const id = await build({ resources: { vpc, instance: box }, adopted: [] })
+    const plan = await planLocationRemoval(id)
+    const calls: Call[] = []
+    // Started, never run (as after a process died or lost its lock): the row is `removing`.
+    const removalId = await start(id, plan.plan_hash)
+    expect((await readLocationBuild(removalId))?.status).toBe('removing')
+    // Fresh: busy, for the plan and a start.
+    const busy = await planLocationRemoval(id)
+    expect(busy.refusal?.code).toBe('LOCATION_BUSY')
+    expect(await code(start(id, busy.plan_hash))).toBe('LOCATION_BUSY')
+
+    // Its first step done, then nothing for 11 minutes.
+    const row = await readLocationBuild(removalId)
+    const old = new Date(Date.now() - 11 * 60_000)
+    await db('nivaro_hub_location_builds')
+      .where({ id: removalId })
+      .update({
+        heartbeat_at: old,
+        updated_at: old,
+        steps: JSON.stringify(
+          (row?.steps ?? []).map((s, i) => (i === 0 ? { ...s, status: 'done' } : s))
+        )
+      })
+    const stale = await planLocationRemoval(id)
+    expect(stale.refusal).toBeUndefined()
+    const d = deps(calls)
+    expect(await start(id, stale.plan_hash, ADMIN, d)).toBe(removalId)
+    await runLocationRemoval(removalId, d, ADMIN)
+    expect(calls.map((c) => c.resourceId)).toEqual([box, vpc])
+    const done = await readLocationBuild(removalId)
+    expect(done?.status).toBe('removed')
+    expect(done?.steps.map((s) => s.status)).toEqual(['done', 'done', 'done'])
+    expect((await readLocationBuild(id))?.status).toBe('removed')
+    expect(
+      await db('nivaro_hub_location_builds')
+        .where({ kind: 'removal' })
+        .andWhere('key', 'like', `${(await readLocationBuild(id))?.key}-removal-%`)
+    ).toHaveLength(1)
+  })
+
   it('a lost lock stops the run without writing, and a second run resumes it', async () => {
     const vpc = await resource('aws.vpc', `vpc-${seq}`)
     const box = await resource('aws.ec2_instance', `box-${seq}`)
@@ -843,8 +886,10 @@ describe('remove: waits, retries, locks and in-flight changes', () => {
     expect(removal?.error_code).toBeNull()
     expect(removal?.steps.map((s) => s.status)).toEqual(['done', 'running', 'pending'])
     expect((await readLocationBuild(id))?.status).toBe('removing')
-    // A person cannot start a second one meanwhile.
-    expect(await code(start(id, (await planLocationRemoval(id)).plan_hash))).toBe('LOCATION_BUSY')
+    // A person cannot start a second one while its heartbeat is fresh (the plan says so too).
+    const fresh = await planLocationRemoval(id)
+    expect(fresh.refusal).toEqual({ code: 'LOCATION_BUSY', changes: [] })
+    expect(await code(start(id, fresh.plan_hash))).toBe('LOCATION_BUSY')
 
     // A second run (the watcher's) resumes the same row, done steps kept.
     const d2 = deps(calls)

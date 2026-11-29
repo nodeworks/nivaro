@@ -387,7 +387,8 @@ function stable(v: unknown): string {
 
 /** The plan and the parts behind it (start needs the parts; the route needs the plan). */
 async function planWithParts(
-  build: LocationBuildRow
+  build: LocationBuildRow,
+  now: number = Date.now()
 ): Promise<{ plan: LocationRemovalPlan; parts: Part[]; extra: number[] }> {
   const extra = await extraIds(build)
   const live = await collectParts(build, { extra })
@@ -413,7 +414,7 @@ async function planWithParts(
     extra
   })
   const busy = await inFlightChanges(build)
-  if (build.status === 'running' || busy.length)
+  if (build.status === 'running' || busy.length || (await openRemoval(build, now)).busy)
     return out({ code: 'LOCATION_BUSY', changes: busy })
   const { environments, shared } = await onLocation(build.driver_id)
   if (environments.length || shared.length)
@@ -477,11 +478,19 @@ const defaultSchedule = (run: () => Promise<void>) => {
 }
 
 /** This build's removal rows, newest first (the build id lives in the removal's plan). */
-async function removalsOf(build: LocationBuildRow): Promise<Array<{ id: number; status: string }>> {
+async function removalsOf(
+  build: LocationBuildRow
+): Promise<Array<{ id: number; status: string; beatAt: number | null }>> {
   const rows = (await db(LOCATION_BUILDS)
     .where({ kind: 'removal', connection_id: build.connection_id })
     .orderBy('id', 'desc')
-    .select('id', 'status', 'plan')) as Array<{ id: number; status: string; plan: unknown }>
+    .select('id', 'status', 'plan', 'heartbeat_at', 'updated_at')) as Array<{
+    id: number
+    status: string
+    plan: unknown
+    heartbeat_at: unknown
+    updated_at: unknown
+  }>
   return rows
     .filter((r) => {
       try {
@@ -491,7 +500,49 @@ async function removalsOf(build: LocationBuildRow): Promise<Array<{ id: number; 
         return false
       }
     })
-    .map((r) => ({ id: Number(r.id), status: String(r.status) }))
+    .map((r) => ({
+      id: Number(r.id),
+      status: String(r.status),
+      beatAt: timeOf(r.heartbeat_at) ?? timeOf(r.updated_at)
+    }))
+}
+
+/** A stored time as epoch ms (SQLite keeps a dateTime as epoch milliseconds), or null. */
+function timeOf(v: unknown): number | null {
+  if (v == null || v === '') return null
+  const t =
+    v instanceof Date
+      ? v.getTime()
+      : typeof v === 'number' || /^\d{12,}$/.test(String(v))
+        ? Number(v)
+        : Date.parse(String(v))
+  return Number.isFinite(t) ? t : null
+}
+
+/**
+ * A `removing` removal row whose heartbeat (or last write) is older than this stopped: its process
+ * died or lost the lock (which then writes nothing). Well past the 60 s renew interval and the
+ * 5-minute lock lifetime, so a live run is never taken for a stopped one.
+ */
+export const REMOVAL_STALE_MS = 10 * 60_000
+
+/**
+ * The build's newest removal when a start may resume it (failed, interrupted, or `removing` with a
+ * stale heartbeat); `busy` when a live removal runs.
+ */
+async function openRemoval(
+  build: LocationBuildRow,
+  now: number
+): Promise<{ resumable: { id: number } | null; busy: boolean }> {
+  if (build.status !== 'removing') return { resumable: null, busy: false }
+  const newest = (await removalsOf(build))[0]
+  if (!newest) return { resumable: null, busy: true }
+  const stale =
+    newest.status === 'removing' &&
+    (newest.beatAt == null || now - newest.beatAt > REMOVAL_STALE_MS)
+  if (newest.status === 'failed' || newest.status === 'interrupted' || stale)
+    return { resumable: newest, busy: false }
+  return { resumable: null, busy: true }
 }
 
 /**
@@ -524,12 +575,11 @@ export async function startLocationRemoval(
       )
     if (build.status === 'removed')
       throw new LocationRemovalError('ALREADY_REMOVED', 'This location is already removed.')
-    const newest = build.status === 'removing' ? (await removalsOf(build))[0] : undefined
-    const resumable =
-      newest && (newest.status === 'failed' || newest.status === 'interrupted') ? newest : null
-    if (build.status === 'removing' && !resumable)
+    const now = (deps.now ?? Date.now)()
+    const { resumable, busy } = await openRemoval(build, now)
+    if (busy)
       throw new LocationRemovalError('LOCATION_BUSY', 'This location is already being removed.')
-    const { plan, parts, extra } = await planWithParts(build)
+    const { plan, parts, extra } = await planWithParts(build, now)
     if (plan.plan_hash !== planHash)
       throw new LocationRemovalError(
         'STALE_PLAN',
