@@ -82,6 +82,8 @@ export type SpecConfig = {
   volumeOpts?: Record<string, string> | null
   /** 0.2.5 HUB_AGENT_TRAEFIK_DYNAMIC_DIR: set = a stack may carry `edge_tls`. */
   traefikDynamicDir?: string | null
+  /** HUB_AGENT_EDGE_TLS; false = a load balancer ends TLS, no stack certificate. Absent = true. */
+  edgeTls?: boolean
 }
 
 export type FieldCode =
@@ -698,7 +700,7 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
   if (has('edge_tls')) {
     if (sharedKey !== null) bad('edge_tls', 'TLS_NOT_FOR_SHARED')
     else if (cfg.edge !== 'traefik') bad('edge_tls', 'TLS_NEEDS_TRAEFIK')
-    else if (!cfg.traefikDynamicDir) bad('edge_tls', 'TLS_NOT_CONFIGURED')
+    else if (!cfg.traefikDynamicDir || cfg.edgeTls === false) bad('edge_tls', 'TLS_NOT_CONFIGURED')
     else {
       // Names are checked against the certificate only once every one passed (indices match).
       const namesOk = Array.isArray(body.hostnames) && hostnames.length === body.hostnames.length

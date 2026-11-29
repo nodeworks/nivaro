@@ -34,6 +34,8 @@ export type RenderConfig = {
   traefikVersion?: 2 | 3
   entrypoints: readonly string[]
   certResolver?: string | null
+  /** false = a load balancer ends TLS: plain-http routers on `web`. true when absent. */
+  edgeTls?: boolean
   extensionsShared: boolean
   extensionsHostRoot: string
   volumeDriver: string
@@ -227,7 +229,11 @@ function traefikLabels(
   // 0.2.5: with the stack's own certificate (edge_tls, served from Traefik's file provider) the
   // routers carry `tls=true` and no resolver: Traefik takes the certificate from its store by SNI.
   const resolver = fileCert ? undefined : cfg.certResolver
+  const plain = cfg.edgeTls === false
   const tls = (router: string): Record<string, string> => {
+    // Edge TLS off (HUB_AGENT_EDGE_TLS=off): the load balancer in front ends TLS, so the routers
+    // sit on the plain `web` entrypoint with no tls and no resolver.
+    if (plain) return { [`traefik.http.routers.${router}.entrypoints`]: 'web' }
     const out: Record<string, string> = {
       [`traefik.http.routers.${router}.entrypoints`]: cfg.entrypoints.join(','),
       [`traefik.http.routers.${router}.tls`]: 'true'
@@ -267,7 +273,7 @@ function traefikLabels(
       })
       // HostRegexp gives ACME no name to ask for: a wildcard certificate (DNS challenge on the
       // resolver) covers every name the pattern matches.
-      if (cfg.certResolver) out[`traefik.http.routers.${p}.tls.domains[0].main`] = pattern
+      if (cfg.certResolver && !plain) out[`traefik.http.routers.${p}.tls.domains[0].main`] = pattern
     }
     return out
   }
@@ -301,7 +307,7 @@ function traefikLabels(
         [`traefik.http.routers.${p}.service`]: r
       })
       // As the web pattern router: the wildcard name to ask the resolver for.
-      if (cfg.certResolver) out[`traefik.http.routers.${p}.tls.domains[0].main`] = pattern
+      if (cfg.certResolver && !plain) out[`traefik.http.routers.${p}.tls.domains[0].main`] = pattern
     }
     return out
   }

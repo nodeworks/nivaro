@@ -135,7 +135,7 @@ export function baseHandlers(
         scale: { ...SCALE_CAPS, fixed_replica_roles: [...FIXED_REPLICA_ROLES] },
         // 0.2.5: HUB_AGENT_TRAEFIK_DYNAMIC_DIR is set, so a stack may carry its own certificate
         // (edge_tls). Never the folder's path.
-        edge_tls: cfg.traefikDynamicDir !== null
+        edge_tls: cfg.edgeTls && cfg.traefikDynamicDir !== null
       }
     }),
     listStacks: notYet,

@@ -241,6 +241,13 @@ describe('validateStackSpec: edge_tls', () => {
     if (r.ok) expect(r.spec.edge_tls).toEqual({ cert: A.cert, key: A.key })
   })
 
+  it('edge tls off refuses a spec with edge_tls (TLS_NOT_CONFIGURED)', () => {
+    expect(validateStackSpec({ ...appSpec(), edge_tls: A }, specCfg({ edgeTls: false }))).toEqual({
+      ok: false,
+      fields: [{ field: 'edge_tls', code: 'TLS_NOT_CONFIGURED' }]
+    })
+  })
+
   it('an agent without HUB_AGENT_TRAEFIK_DYNAMIC_DIR: TLS_NOT_CONFIGURED', () => {
     for (const dir of [null, undefined, ''])
       expect(
@@ -632,6 +639,20 @@ describe('applyStack with a stack certificate', () => {
     expect((err as StackError).code).toBe('EDGE_TLS_WRITE_FAILED')
     expect((err as StackError).status).toBe(500)
     expect(String((err as Error).message)).not.toContain(DIR)
+    expect(fake.order).toEqual([])
+  })
+
+  it('edge tls off refuses TLS_NOT_CONFIGURED at apply, nothing written', async () => {
+    cfg = makeCfg({ HUB_AGENT_EDGE_TLS: 'off' })
+    fake = new OrderedEngine(cfg)
+    fs = new FakeTlsFs(fake.order)
+    let code = ''
+    try {
+      await applyStack(fake, cfg, S, appSpec({ edge_tls: A }), deps())
+    } catch (e) {
+      code = (e as StackError).code
+    }
+    expect(code).toBe('TLS_NOT_CONFIGURED')
     expect(fake.order).toEqual([])
   })
 

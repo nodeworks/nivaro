@@ -606,6 +606,21 @@ describe('parseListen', () => {
         v
       ).toBe('TRAEFIK_VERSION_BAD')
   })
+
+  it('HUB_AGENT_EDGE_TLS: on by default, off accepted, anything else EDGE_TLS_BAD', () => {
+    expect(loadAgentConfig(traefikEnv, files(baseFiles)).edgeTls).toBe(true)
+    expect(
+      loadAgentConfig({ ...traefikEnv, HUB_AGENT_EDGE_TLS: 'off' }, files(baseFiles)).edgeTls
+    ).toBe(false)
+    expect(
+      loadAgentConfig({ ...traefikEnv, HUB_AGENT_EDGE_TLS: ' ON ' }, files(baseFiles)).edgeTls
+    ).toBe(true)
+    for (const v of ['false', 'no', '1', 'tls'])
+      expect(
+        codeOf(() => loadAgentConfig({ ...traefikEnv, HUB_AGENT_EDGE_TLS: v }, files(baseFiles))),
+        v
+      ).toBe('EDGE_TLS_BAD')
+  })
 })
 
 describe('HUB_AGENT_CA_BUNDLE_FILE', () => {

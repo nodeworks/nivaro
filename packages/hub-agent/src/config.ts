@@ -50,6 +50,12 @@ export type AgentConfig = {
   traefikVersion: 2 | 3
   entrypoints: string[]
   certResolver?: string
+  /**
+   * HUB_AGENT_EDGE_TLS (on|off, default on). off = a load balancer ends TLS and Traefik on the
+   * box serves plain http: routers use entrypoint `web` with no tls/certresolver, and a stack
+   * carrying `edge_tls` is refused (TLS_NOT_CONFIGURED).
+   */
+  edgeTls: boolean
   /** Lower-case, each starting with a dot. Empty in publish mode. */
   hostSuffixes: string[]
   publishPorts: [number, number] | null
@@ -353,6 +359,9 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
   const entrypoints =
     env.HUB_AGENT_ENTRYPOINTS === undefined ? ['websecure'] : list(env.HUB_AGENT_ENTRYPOINTS)
   const certResolver = env.HUB_AGENT_CERT_RESOLVER?.trim() || undefined
+  const edgeTlsRaw = env.HUB_AGENT_EDGE_TLS?.trim().toLowerCase() || 'on'
+  if (edgeTlsRaw !== 'on' && edgeTlsRaw !== 'off') throw new ConfigError('EDGE_TLS_BAD')
+  const edgeTls = edgeTlsRaw === 'on'
   let hostSuffixes: string[] = []
   let publishPorts: AgentConfig['publishPorts'] = null
 
@@ -492,6 +501,7 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     traefikVersion,
     entrypoints,
     ...(certResolver ? { certResolver } : {}),
+    edgeTls,
     hostSuffixes,
     publishPorts,
     redisImage,

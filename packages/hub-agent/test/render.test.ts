@@ -367,6 +367,31 @@ describe('renderServices — labels', () => {
     expect(web.Labels['traefik.http.routers.nvh_web_st.entrypoints']).toBe('web,websecure')
   })
 
+  it('edge tls off renders no tls labels and entrypoint web', () => {
+    const svcs = renderServices('st', large(), cfg({ edgeTls: false }), ctx())
+    const web = byName(svcs, 'st_web')
+    const rt = byName(svcs, 'st_realtime')
+    for (const [svc, r] of [
+      [web, 'nvh_web_st'],
+      [rt, 'nvh_rt_st']
+    ] as const) {
+      expect(svc.Labels[`traefik.http.routers.${r}.entrypoints`]).toBe('web')
+      expect(svc.Labels[`traefik.http.routers.${r}.tls`]).toBeUndefined()
+      expect(svc.Labels[`traefik.http.routers.${r}.tls.certresolver`]).toBeUndefined()
+    }
+    const tlsKeys = svcs.flatMap((s) => Object.keys(s.Labels)).filter((k) => /\.tls/.test(k))
+    expect(tlsKeys).toEqual([])
+    // Still exactly one Traefik network label per service.
+    expect(
+      Object.keys(web.Labels).filter((k) => /^traefik\.(swarm|docker)\.network$/.test(k))
+    ).toHaveLength(1)
+  })
+
+  it('edge tls on (the default) keeps the tls labels', () => {
+    const web = byName(renderServices('st', large(), cfg({ edgeTls: true }), ctx()), 'st_web')
+    expect(web.Labels['traefik.http.routers.nvh_web_st.tls']).toBe('true')
+  })
+
   it('the web service claims its hostnames with the template host label, in every edge mode', () => {
     for (const edge of ['traefik', 'publish'] as const) {
       const svcs = renderServices('st', large({ publish_port: 31000 }), cfg({ edge }), ctx())

@@ -440,6 +440,8 @@ export function stackHash(spec: StackSpec, cfg: AgentConfig, nodeId: string): st
     traefikVersion: cfg.traefikVersion,
     entrypoints: cfg.entrypoints,
     certResolver: cfg.certResolver ?? null,
+    // Only when off, so a stack on an agent with TLS on keeps the hash it had before.
+    ...(cfg.edgeTls ? {} : { edgeTls: false }),
     redisImage: cfg.redisImage,
     volumeDriver: cfg.volumeDriver,
     volumeOpts: cfg.volumeOpts,
@@ -811,6 +813,12 @@ export async function applyStack(
   // hash on the service labels: no task restarts, Traefik reloads its store on the file event.
   let edgeTls: ApplyResult['edge_tls']
   if (spec.edge_tls !== undefined) {
+    if (!cfg.edgeTls)
+      throw new StackError(
+        409,
+        'TLS_NOT_CONFIGURED',
+        'This agent runs with HUB_AGENT_EDGE_TLS=off: a load balancer ends TLS, so it serves no stack certificate'
+      )
     if (!cfg.traefikDynamicDir)
       throw new StackError(
         409,
