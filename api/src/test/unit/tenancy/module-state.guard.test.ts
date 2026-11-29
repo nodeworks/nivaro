@@ -657,6 +657,8 @@ const SHARED: Record<string, string> = {
   'services/hub/create/run.ts :: launched': HUB_ONLY,
   'services/hub/create/run.ts :: live': HUB_ONLY,
   'services/hub/create/steps.ts :: syncsInFlight': HUB_ONLY,
+  'services/hub/location/run.ts :: launched': HUB_ONLY,
+  'services/hub/location/run.ts :: live': HUB_ONLY,
   'services/hub/create/store.ts :: memCancels': HUB_ONLY,
   'services/hub/db/db-lock.ts :: memLocks': HUB_ONLY,
   'services/hub/data/lock.ts :: memLocks': HUB_ONLY,

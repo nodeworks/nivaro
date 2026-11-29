@@ -1,0 +1,520 @@
+// Hub deploy location (AWS): the build's steps (spec 5.3, 5.7, 5.10 B). run.ts walks them in the
+// plan's order; each is idempotent, so a retry or a resume after a crash runs the unfinished one
+// again:
+//
+//   network, edge, database, machine
+//            one carried change each (origin `location`, shared scope, the build's own typed start
+//            covers its confirmation). The change id is kept in `made.change_ids` BEFORE the change
+//            starts, so a retry picks the same change up (runCarriedChange: resume an interrupted
+//            or retryably failed one — the engine's create then finds a half-made part by its Hub
+//            resource tag instead of making it twice). A change that ended for good is planned
+//            again with only the parts still missing: the parts its earlier try made are taken
+//            from that change's done steps and handed to the new ops as their resource ids.
+//   wait     reads the agent's certificate fingerprint from the instance console, then asks the
+//            agent's health, pinned to it, every 10 s, up to 15 minutes (AGENT_NEVER_ANSWERED,
+//            with the console's last lines and the parts made so far).
+//   pin      trust on first use, checked: the agent must present exactly the certificate its
+//            console printed (PIN_MISMATCH) and still be in enrol mode (AGENT_ALREADY_ENROLLED).
+//   enrol    hands the agent the build's token with the one-time code; done once the agent
+//            answers the token (ENROL_NOT_TAKEN after 3 minutes).
+//   register the Docker driver (pinned, its token sealed) and, with the shared database, its
+//            database server record — both tied to the build (location_build_id).
+//
+// Nothing here writes a secret in the clear: the enrol code, the token and the database password
+// are opened only for the call that needs them, and run.ts scrubs every text it stores.
+
+import { createHash } from 'node:crypto'
+import { insertReturningId } from '../../../db/dialect/ef.js'
+import { db } from '../../../db/index.js'
+import { createServer, HubDbError } from '../db/servers.js'
+import { type AgentDriver, AgentError } from '../docker/agent-client.js'
+import { checkDockerConfig, type DockerDriverConfig } from '../docker/driver-config.js'
+import type { ChangeOrigin, HubActor, PlanRequestOp } from '../providers/engine/contract.js'
+import type { CarriedRun } from '../providers/hooks/carried.js'
+import { readChange, readResource } from '../providers/store.js'
+import { openSecret, sealSecret } from '../secrets.js'
+import { AGENT_PORT, type LocationPlan, type LocationPlanStep, resolveStepRefs } from './plan.js'
+import type { LocationDeps } from './run.js'
+import type { LocationMade, LocationStepKey } from './types.js'
+
+/** A step's refusal: a stable code, a plain message, and an optional longer note for the step. */
+export class LocationStepError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly note?: string
+  ) {
+    super(message)
+    this.name = 'LocationStepError'
+  }
+}
+
+export interface LocationStepContext {
+  buildId: number
+  plan: LocationPlan
+  made: LocationMade
+  /** Writes `made` to the row now (before a change starts, after a part is known). */
+  saveMade(): Promise<void>
+  actor: HubActor
+  deps: LocationDeps
+  signal: AbortSignal
+}
+
+const POLL_MS = 10_000
+const ENROL_TAKE_MS = 3 * 60_000
+const ENROL_POLL_MS = 5_000
+/** An RDS instance can take a while; the change is waited for this long before the step stops. */
+const CHANGE_DEADLINE_MS = 60 * 60_000
+
+const LABELS: Record<string, string> = {
+  'aws.vpc': 'VPC',
+  'aws.subnet': 'Subnet',
+  'aws.internet_gateway': 'Internet gateway',
+  'aws.route_table': 'Route table',
+  'aws.security_group': 'Security group',
+  'aws.acm_certificate': 'Certificate',
+  'aws.target_group': 'Target group',
+  'aws.load_balancer': 'Load balancer',
+  'aws.listener': 'Listener',
+  'aws.rds_subnet_group': 'RDS subnet group',
+  'aws.rds_instance': 'RDS instance',
+  'aws.ec2_instance': 'EC2 instance',
+  'aws.elastic_ip': 'Elastic IP'
+}
+
+/**
+ * "Elastic IP nvr-east-ip, EC2 instance nvr-east, …": the parts the build has made so far, newest
+ * first (the box and its address lead, so a clipped message still names what costs most).
+ */
+export function madeParts(plan: LocationPlan, made: LocationMade): string[] {
+  const out: string[] = []
+  for (const s of plan.steps)
+    s.ops.forEach((op, i) => {
+      const role = s.roles[i]
+      if (!role || !made.resources[role] || !op.type) return
+      const f = op.fields ?? {}
+      const name =
+        op.type === 'aws.listener'
+          ? `port ${String(f.port)}`
+          : op.type === 'aws.acm_certificate'
+            ? String(f.domain)
+            : String(f.name)
+      out.push(`${LABELS[op.type] ?? op.type} ${name}`)
+    })
+  return out.reverse()
+}
+
+const stepOf = (plan: LocationPlan, key: LocationStepKey): LocationPlanStep | undefined =>
+  plan.steps.find((s) => s.key === key)
+
+/** SHA-256 (hex) of the build's enrol code: what the boot script carries. */
+function enrolHashOf(made: LocationMade): string {
+  const code = openSecret(made.enrol_code_sealed ?? null)
+  if (!code) throw new LocationStepError('ENROL_CODE_MISSING', 'The build lost its enrol code.')
+  return createHash('sha256').update(code, 'utf8').digest('hex')
+}
+
+/** The values the plan's cross-step placeholders take: made parts, their provider ids, secrets. */
+async function stepValues(ctx: LocationStepContext, needsHash: boolean) {
+  const externalIds: Record<string, string> = {}
+  for (const [role, id] of Object.entries(ctx.made.resources)) {
+    const row = await readResource(Number(id))
+    if (row?.external_id && !row.deleted_at) externalIds[role] = row.external_id
+  }
+  const secrets: Record<string, string> = {}
+  const pw = openSecret(ctx.made.db_password_sealed ?? null)
+  if (pw) secrets.db_master_password = pw
+  return {
+    resources: ctx.made.resources,
+    externalIds,
+    secrets,
+    ...(needsHash ? { enrolHash: enrolHashOf(ctx.made) } : {})
+  }
+}
+
+/** Records the parts change `changeId` made (its done creates) under their roles. */
+async function harvest(ctx: LocationStepContext, changeId: number, fallback: Array<string | null>) {
+  const row = await readChange(changeId)
+  const plan = row?.plan
+  if (!row || !plan) return
+  const roles = ctx.made.change_roles?.[String(changeId)] ?? fallback
+  let changed = false
+  row.steps.forEach((st, i) => {
+    const src = plan.sources?.[i] ?? i
+    const role = roles[src]
+    const rid = st?.resourceId ?? plan.resourceIds?.[i] ?? null
+    if (!role || st?.status !== 'done' || !rid || ctx.made.resources[role]) return
+    ctx.made.resources[role] = Number(rid)
+    changed = true
+  })
+  if (changed) await ctx.saveMade()
+}
+
+const isNegRef = (v: unknown): v is { resourceId: number } =>
+  !!v &&
+  typeof v === 'object' &&
+  !Array.isArray(v) &&
+  Object.keys(v).length === 1 &&
+  typeof (v as { resourceId?: unknown }).resourceId === 'number' &&
+  (v as { resourceId: number }).resourceId < 0
+
+/**
+ * The step's ops without the creates whose role is already made: a ref to a dropped create
+ * becomes the made resource id; the other in-change refs are renumbered.
+ */
+export function withoutMade(
+  ops: PlanRequestOp[],
+  roles: Array<string | null>,
+  made: Record<string, number>
+): { ops: PlanRequestOp[]; roles: Array<string | null> } {
+  const map = new Map<number, number>()
+  const keep: number[] = []
+  ops.forEach((_, j) => {
+    const role = roles[j]
+    if (role && made[role]) map.set(-(j + 1), made[role])
+    else {
+      keep.push(j)
+      map.set(-(j + 1), -keep.length)
+    }
+  })
+  const swap = (v: unknown): unknown => {
+    if (isNegRef(v)) return { resourceId: map.get(v.resourceId) ?? v.resourceId }
+    if (Array.isArray(v)) return v.map(swap)
+    if (v && typeof v === 'object')
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x)]))
+    return v
+  }
+  return {
+    ops: keep.map((j) => {
+      const op = ops[j]
+      return op.fields ? { ...op, fields: swap(op.fields) as Record<string, unknown> } : op
+    }),
+    roles: keep.map((j) => roles[j])
+  }
+}
+
+/** One AWS step: its carried change, planned (or picked up), started and waited for. */
+async function awsStep(ctx: LocationStepContext, key: LocationStepKey): Promise<string> {
+  const step = stepOf(ctx.plan, key)
+  if (!step?.ops.length) return 'Nothing to make in this step.'
+  const prior = ctx.made.change_ids[key] ?? null
+  // Parts an earlier try made stay; a re-planned change makes only the rest.
+  if (prior) await harvest(ctx, prior, step.roles)
+  const resolved = resolveStepRefs(step.ops, await stepValues(ctx, key === 'machine'))
+  const left = withoutMade(resolved, step.roles, ctx.made.resources)
+  if (!left.ops.length) return 'Every part of this step is already made.'
+  const origin: ChangeOrigin = { kind: 'location', buildId: ctx.buildId }
+  const run: CarriedRun = {
+    req: { connectionId: ctx.plan.input.connection_id, scope: 'shared', ops: left.ops },
+    actor: ctx.actor,
+    origin,
+    changeId: prior,
+    onPlanned: async (id) => {
+      ctx.made.change_ids[key] = id
+      ctx.made.change_roles = { ...(ctx.made.change_roles ?? {}), [String(id)]: left.roles }
+      await ctx.saveMade()
+    },
+    // The person started the build with its plan (every exposure listed); that start is the
+    // confirmation of each change it carries.
+    confirmed: true,
+    signal: ctx.signal,
+    sleep: ctx.deps.sleep,
+    now: ctx.deps.now,
+    deadlineMs: CHANGE_DEADLINE_MS
+  }
+  const out = await ctx.deps.carried(run)
+  if (out.changeId) await harvest(ctx, out.changeId, step.roles)
+  if (out.status === 'pending_approval')
+    throw new LocationStepError(
+      'APPROVAL_PENDING',
+      `Resource change #${out.changeId} waits for a Hub administrator's approval; retry once it is approved.`
+    )
+  if (out.status !== 'applied')
+    throw new LocationStepError(
+      out.status === 'interrupted' ? 'INTERRUPTED' : out.code,
+      `Resource change${out.changeId ? ` #${out.changeId}` : ''} did not apply: ${out.message}`
+    )
+  const missing = step.roles.filter((r): r is string => !!r && !ctx.made.resources[r])
+  if (missing.length)
+    throw new LocationStepError(
+      'PART_MISSING',
+      `Resource change #${out.changeId} applied without making: ${missing.join(', ')}.`
+    )
+  if (key === 'machine') await noteMachine(ctx)
+  return `Change #${out.changeId} applied (${left.ops.length} part${left.ops.length === 1 ? '' : 's'}).`
+}
+
+/** The instance id and its elastic IP, from the parts the machine step made. */
+async function noteMachine(ctx: LocationStepContext): Promise<void> {
+  const box = await readResource(Number(ctx.made.resources.instance))
+  const eip = await readResource(Number(ctx.made.resources.elastic_ip))
+  const ip = (eip?.observed?.fields as Record<string, unknown> | undefined)?.public_ip
+  if (!box?.external_id || typeof ip !== 'string' || !ip)
+    throw new LocationStepError(
+      'MACHINE_INCOMPLETE',
+      'The instance or its elastic IP has no address yet; retry the build.'
+    )
+  ctx.made.instance_id = box.external_id
+  ctx.made.elastic_ip = ip
+  await ctx.saveMade()
+}
+
+const agentOriginOf = (made: LocationMade) => `https://${made.elastic_ip}:${AGENT_PORT}`
+
+function machineOf(ctx: LocationStepContext): { instanceId: string; ip: string } {
+  if (!ctx.made.instance_id || !ctx.made.elastic_ip)
+    throw new LocationStepError(
+      'MACHINE_INCOMPLETE',
+      'The machine step has not recorded the instance and its address; retry the build.'
+    )
+  return { instanceId: ctx.made.instance_id, ip: ctx.made.elastic_ip }
+}
+
+const codeOf = (e: unknown) => (e as { code?: unknown } | null)?.code
+
+async function stepWait(ctx: LocationStepContext): Promise<string> {
+  const { instanceId } = machineOf(ctx)
+  const { region, connection_id: conn } = ctx.plan.input
+  const origin = agentOriginOf(ctx.made)
+  const deadline = ctx.deps.now() + ctx.deps.waitDeadlineMs
+  const never = async (): Promise<never> => {
+    const tail = await ctx.deps.reads.consoleTail(conn, region, instanceId).catch(() => '')
+    const minutes = Math.round(ctx.deps.waitDeadlineMs / 60_000)
+    const parts = madeParts(ctx.plan, ctx.made)
+    throw new LocationStepError(
+      'AGENT_NEVER_ANSWERED',
+      `The agent at ${origin} did not answer within ${minutes} minutes. Made so far: ${parts.join(', ') || 'nothing'}. Retry, or remove what was made.`,
+      `The agent at ${origin} did not answer within ${minutes} minutes.${tail ? `\nInstance console (last lines):\n${tail}` : ' The instance console is empty.'}`
+    )
+  }
+  // The certificate the agent made on first boot, as the console printed it.
+  while (!ctx.made.fingerprint) {
+    let fp: string | null = null
+    try {
+      fp = await ctx.deps.reads.fingerprint(conn, region, instanceId)
+    } catch (e) {
+      if (codeOf(e) === 'PIN_AMBIGUOUS')
+        throw new LocationStepError('PIN_AMBIGUOUS', (e as Error).message)
+    }
+    if (fp) {
+      ctx.made.fingerprint = fp
+      await ctx.saveMade()
+      break
+    }
+    if (ctx.deps.now() >= deadline) await never()
+    await ctx.deps.sleep(POLL_MS)
+  }
+  const fp = ctx.made.fingerprint as string
+  for (;;) {
+    try {
+      const h = await ctx.deps.agent.enrolHealth(origin, fp)
+      return `The agent answers (${h.mode} mode).`
+    } catch (e) {
+      // An answer with another certificate is still an answer: the pin step judges it.
+      if (codeOf(e) === 'PIN_MISMATCH') return 'The agent answers; its certificate is checked next.'
+    }
+    if (ctx.deps.now() >= deadline) await never()
+    await ctx.deps.sleep(POLL_MS)
+  }
+}
+
+async function stepPin(ctx: LocationStepContext): Promise<string> {
+  machineOf(ctx)
+  const fp = ctx.made.fingerprint
+  if (!fp) throw new LocationStepError('PIN_MISSING', 'No agent fingerprint was read; retry.')
+  const origin = agentOriginOf(ctx.made)
+  let h: { mode: 'enrol' | 'normal'; agent_version: string }
+  try {
+    // Answering at all over the pinned connection proves the agent presents that certificate.
+    h = await ctx.deps.agent.enrolHealth(origin, fp)
+  } catch (e) {
+    if (codeOf(e) === 'PIN_MISMATCH')
+      throw new LocationStepError(
+        'PIN_MISMATCH',
+        `The agent at ${origin} presented a certificate other than the one its console printed (${fp}); nothing was sent to it. Remove this location and build it again.`
+      )
+    const code = codeOf(e)
+    throw new LocationStepError(
+      typeof code === 'string' ? code : 'AGENT_UNREACHABLE',
+      `The agent at ${origin} did not answer the pinned health check.`
+    )
+  }
+  if (h.mode !== 'enrol')
+    throw new LocationStepError(
+      'AGENT_ALREADY_ENROLLED',
+      `The agent at ${origin} is already enrolled with a token this build never gave it. Remove this location and build it again.`
+    )
+  return `Pinned ${fp} (agent ${h.agent_version || 'unknown version'}).`
+}
+
+/** The driver the build registers (also the pinned, bearer-carrying agent target of enrol). */
+async function driverConfig(ctx: LocationStepContext): Promise<DockerDriverConfig> {
+  const zone = await ctx.deps.plan.readZone(ctx.plan.input.zone_resource_id)
+  if (!zone)
+    throw new LocationStepError('ZONE_NOT_MANAGED', 'The hosted zone is no longer managed.')
+  const domain = zone.domain.trim().toLowerCase().replace(/\.$/, '')
+  let edge = ctx.made.elastic_ip ?? null
+  if (ctx.plan.input.tls_mode === 'load_balancer') {
+    const lb = await readResource(Number(ctx.made.resources.load_balancer))
+    const name = (lb?.observed?.fields as Record<string, unknown> | undefined)?.dns_name
+    edge = typeof name === 'string' && name ? name : null
+    if (!edge)
+      throw new LocationStepError('EDGE_MISSING', 'The load balancer has no DNS name yet; retry.')
+  }
+  const checked = checkDockerConfig({
+    agent_url: agentOriginOf(ctx.made),
+    dns_mode: 'route53',
+    dns_zone_resource_id: ctx.plan.input.zone_resource_id,
+    wildcard_domain: domain,
+    edge_target: edge,
+    edge_scheme: 'https',
+    agent_fingerprint: ctx.made.fingerprint,
+    hub_cidrs: ctx.plan.input.hub_cidrs
+  })
+  if (!checked.ok) throw new LocationStepError(checked.code, checked.message)
+  return checked.config
+}
+
+async function stepEnrol(ctx: LocationStepContext): Promise<string> {
+  machineOf(ctx)
+  const fp = ctx.made.fingerprint as string
+  const origin = agentOriginOf(ctx.made)
+  const code = openSecret(ctx.made.enrol_code_sealed ?? null)
+  const token = openSecret(ctx.made.token_sealed ?? null)
+  if (!code || !token)
+    throw new LocationStepError('ENROL_CODE_MISSING', 'The build lost its enrol code or token.')
+  try {
+    await ctx.deps.agent.enrol(origin, fp, { code, token })
+  } catch (e) {
+    // A crash after a taken enrol: the agent now refuses a second one; the token check below
+    // tells whether it holds ours.
+    if (codeOf(e) !== 'ALREADY_ENROLLED') {
+      const c = codeOf(e)
+      throw new LocationStepError(
+        typeof c === 'string' ? c : 'ENROL_FAILED',
+        `The agent at ${origin} refused the enrolment${typeof c === 'string' ? ` (${c})` : ''}.`
+      )
+    }
+  }
+  const driver: AgentDriver = {
+    config: {
+      agent_url: origin,
+      dns_mode: 'manual',
+      wildcard_domain: null,
+      edge_target: ctx.made.elastic_ip ?? null,
+      agent_fingerprint: fp
+    },
+    secret: ctx.made.token_sealed ?? null
+  }
+  const until = ctx.deps.now() + ENROL_TAKE_MS
+  for (;;) {
+    try {
+      const h = await ctx.deps.agent.health(driver)
+      return `Enrolled; the agent answers the Hub's token (agent ${h.agent_version}).`
+    } catch (e) {
+      if (!(e instanceof AgentError) && codeOf(e) === undefined) throw e
+    }
+    if (ctx.deps.now() >= until)
+      throw new LocationStepError(
+        'ENROL_NOT_TAKEN',
+        `The agent at ${origin} did not take the Hub's token within 3 minutes.`
+      )
+    await ctx.deps.sleep(ENROL_POLL_MS)
+  }
+}
+
+async function stepRegister(ctx: LocationStepContext): Promise<string> {
+  machineOf(ctx)
+  const input = ctx.plan.input
+  const config = await driverConfig(ctx)
+  const notes: string[] = []
+  let driver = (await db('nivaro_hub_drivers')
+    .where({ location_build_id: ctx.buildId })
+    .first('id')) as { id: number } | undefined
+  if (!driver) {
+    // One insert with the build id in it: a crash can never leave a driver the retry misses.
+    const now = new Date()
+    const id = Number(
+      await insertReturningId(db, 'nivaro_hub_drivers', {
+        kind: 'docker',
+        name: input.name,
+        config: JSON.stringify(config),
+        secret: ctx.made.token_sealed ?? null,
+        location_build_id: ctx.buildId,
+        created_at: now,
+        updated_at: now
+      })
+    )
+    driver = { id }
+    notes.push(`Docker driver #${id} "${input.name}"`)
+  }
+  await db('nivaro_hub_location_builds')
+    .where({ id: ctx.buildId })
+    .update({ driver_id: Number(driver.id), updated_at: new Date() })
+
+  if (input.shared_database) {
+    const rdsId = ctx.made.resources.rds_instance ?? null
+    let have = await db('nivaro_hub_db_servers')
+      .where({ location_build_id: ctx.buildId })
+      .first('id')
+    // A server an earlier try made but did not tie to the build yet (it died in between).
+    if (!have && rdsId) {
+      const loose = await db('nivaro_hub_db_servers')
+        .where({ resource_id: rdsId })
+        .whereNull('location_build_id')
+        .first('id')
+      if (loose) {
+        await db('nivaro_hub_db_servers')
+          .where({ id: loose.id })
+          .update({ location_build_id: ctx.buildId })
+        have = loose
+      }
+    }
+    if (!have) {
+      const rds = stepOf(ctx.plan, 'database')?.ops.find((o) => o.type === 'aws.rds_instance')
+      const user = String(rds?.fields?.master_username ?? 'nivaro')
+      const password = openSecret(ctx.made.db_password_sealed ?? null)
+      if (!password)
+        throw new LocationStepError('DB_PASSWORD_MISSING', 'The build lost its database password.')
+      try {
+        const srv = await createServer({
+          name: `${input.name} shared database`,
+          engine: 'pg',
+          host: '',
+          port: null,
+          // Provisioned with the RDS master login (spec 5.10 B: "provision mode admin").
+          provision_mode: 'automatic',
+          ssl_mode: 'require',
+          trust_server_cert: false,
+          collation: null,
+          user_host: null,
+          notes: `Shared database of the AWS deploy location ${input.key}.`,
+          admin_secret: sealSecret(JSON.stringify({ user, password })) as never,
+          resource_id: rdsId
+        })
+        await db('nivaro_hub_db_servers')
+          .where({ id: srv.id })
+          .update({ location_build_id: ctx.buildId })
+        notes.push(`database server #${srv.id}`)
+      } catch (e) {
+        if (e instanceof HubDbError) throw new LocationStepError(e.code, e.message)
+        throw e
+      }
+    }
+  }
+  return notes.length ? `Registered ${notes.join(' and ')}.` : 'Already registered.'
+}
+
+export const LOCATION_STEPS: Record<
+  LocationStepKey,
+  (ctx: LocationStepContext) => Promise<string>
+> = {
+  network: (ctx) => awsStep(ctx, 'network'),
+  edge: (ctx) => awsStep(ctx, 'edge'),
+  database: (ctx) => awsStep(ctx, 'database'),
+  machine: (ctx) => awsStep(ctx, 'machine'),
+  wait: stepWait,
+  pin: stepPin,
+  enrol: stepEnrol,
+  register: stepRegister
+}

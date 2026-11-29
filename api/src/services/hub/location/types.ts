@@ -38,7 +38,14 @@ export interface LocationMade {
   adopted: number[]
   /** Carried change ids by step (the change engine's rows). */
   change_ids: Record<string, number>
+  /**
+   * By change id: the role each of that change's request ops makes (null = not a create). A retry
+   * plans only what is missing, so a later change's ops are not the plan step's own list.
+   */
+  change_roles?: Record<string, Array<string | null>>
   enrol_code_sealed?: string
+  /** The shared database's master password the run made (sealed; never planned or hashed). */
+  db_password_sealed?: string
   token_sealed?: string
   instance_id?: string
   elastic_ip?: string

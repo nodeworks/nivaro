@@ -1,0 +1,676 @@
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
+import type { Knex } from 'knex'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Add an AWS deploy location: the build run (network → edge → database → machine → wait → pin →
+// enrol → register) against real SQLite rows. The carried changes, the console reads and the agent
+// are fakes, except in the crash test, where the machine step's change runs through the real
+// engine and the real AWS adapter, answered by recorded fixtures (hub-aws-harness.ts).
+
+vi.mock('../../../db/index.js', async () => {
+  const knex = (await import('knex')).default
+  const { sqliteAfterCreate, sqliteCompat } = await import('../../../db/sqlite.js')
+  sqliteCompat()
+  const db = knex({
+    client: 'better-sqlite3',
+    connection: { filename: ':memory:' },
+    useNullAsDefault: true,
+    pool: { min: 1, max: 1, afterCreate: sqliteAfterCreate }
+  })
+  return { db, migrationsDir: '/nowhere' }
+})
+vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
+
+const { db } = (await import('../../../db/index.js')) as unknown as { db: Knex }
+const run = await import('../../../services/hub/location/run.js')
+const { planLocation } = await import('../../../services/hub/location/plan.js')
+const { readLocationBuild, insertLocationBuild } = await import(
+  '../../../services/hub/location/store.js'
+)
+const store = await import('../../../services/hub/providers/store.js')
+const registry = await import('../../../services/hub/providers/registry.js')
+const engineDeps = await import('../../../services/hub/providers/engine/deps.js')
+const locks = await import('../../../services/hub/providers/engine/locks.js')
+await import('../../../services/hub/providers/engine/plan.js')
+await import('../../../services/hub/providers/engine/run.js')
+const { runCarriedChange } = await import('../../../services/hub/providers/hooks/carried.js')
+const { awsProvider } = await import('../../../services/hub/providers/aws/adapter.js')
+const { openSecret } = await import('../../../services/hub/secrets.js')
+const { memoryKeyedLock } = await import('../../../services/hub/create/store.js')
+const { AgentError } = await import('../../../services/hub/docker/agent-client.js')
+const { harness, CONFIG, SECRETS } = await import('./hub-aws-harness.js')
+
+import type { LocationInput, LocationPlanDeps } from '../../../services/hub/location/plan.js'
+import type { LocationDeps } from '../../../services/hub/location/run.js'
+import type { HubActor } from '../../../services/hub/providers/engine/contract.js'
+import type { CarriedRun } from '../../../services/hub/providers/hooks/carried.js'
+
+const MIGRATIONS = [
+  '542_hub_tables',
+  '543_hub_promotions',
+  '544_hub_databases',
+  '545_hub_creations',
+  '546_hub_stack_settings',
+  '550_hub_oidc',
+  '551_hub_signins',
+  '552_hub_shared_deployments',
+  '553_hub_moves',
+  '555_hub_stack_files',
+  '565_hub_release_ops',
+  '566_hub_fleet',
+  '567_hub_capacity',
+  '568_hub_ops',
+  '569_hub_data',
+  '570_hub_people_owner_policy',
+  '571_hub_app_templates',
+  '573_hub_change_ops',
+  '576_hub_incidents',
+  '579_hub_lifecycle',
+  '582_hub_providers',
+  '583_hub_provider_hooks',
+  '584_hub_provider_bindings',
+  '585_hub_cost_live',
+  '586_hub_provider_costs',
+  '587_hub_location_builds'
+]
+
+const ADMIN: HubActor = {
+  id: '0a1b2c3d-0000-4000-8000-0000000000a1',
+  isAdmin: true,
+  via: 'session'
+}
+const OWNER: HubActor = {
+  id: '0a1b2c3d-0000-4000-8000-0000000000b2',
+  isAdmin: false,
+  via: 'session'
+}
+const FP = `sha256:${'ab'.repeat(32)}`
+const IP = '203.0.113.30'
+const TAIL = 'cloud-init: docker installed\nagent: listening on 7480'
+
+let conn: number
+let zone: number
+
+const planDeps = (over: Partial<LocationPlanDeps> = {}): LocationPlanDeps => ({
+  resolveAmi: vi.fn(async () => 'ami-0b2b2b2b'),
+  readZone: vi.fn(async (id: number) =>
+    id === zone ? { connectionId: conn, domain: 'apps.example.com', private: false } : null
+  ),
+  readNetwork: vi.fn(async () => ({ zones: ['us-east-1a', 'us-east-1b'], subnets: [] })),
+  estimate: vi.fn(async () => ({ monthly_cents: 4200, lines: [] })),
+  keyTaken: vi.fn(
+    async (key: string) => !!(await db('nivaro_hub_location_builds').where({ key }).first('id'))
+  ),
+  ...over
+})
+
+const input = (over: Partial<LocationInput> = {}): LocationInput => ({
+  key: `east${Math.random().toString(36).slice(2, 7)}`,
+  name: 'East',
+  connection_id: conn,
+  region: 'us-east-1',
+  network: { cidr: '10.40.0.0/16' },
+  instance_type: 't3.medium',
+  root_volume_gb: 40,
+  key_name: null,
+  zone_resource_id: zone,
+  tls_mode: 'letsencrypt',
+  acme_email: 'ops@example.com',
+  hub_cidrs: ['198.51.100.7/32'],
+  shared_database: null,
+  ...over
+})
+
+/** Observed provider fields a fake create answers, by type. */
+const OBSERVED: Record<string, Record<string, unknown>> = {
+  'aws.elastic_ip': { public_ip: IP },
+  'aws.load_balancer': { dns_name: 'nvr-east-lb-1.us-east-1.elb.amazonaws.com' },
+  'aws.rds_instance': {
+    engine: 'postgres',
+    endpoint: 'nvr-east-db.abc.rds.amazonaws.com',
+    port: 5432
+  }
+}
+let extN = 0
+
+/**
+ * A fake carried change: every create becomes a managed resource row, the change row records the
+ * op → resource mapping the way the engine does, and it ends applied. `failOn(type)` makes that
+ * type's create (and everything after it) fail for good, after the earlier creates were made.
+ */
+function fakeCarried(o: { failOn?: string | null } = {}) {
+  const calls: CarriedRun[] = []
+  const fn = vi.fn(async (c: CarriedRun) => {
+    calls.push(c)
+    if (c.changeId) {
+      const old = await store.readChange(c.changeId)
+      if (old?.status === 'applied') return { status: 'applied' as const, changeId: old.id }
+    }
+    const ids: Array<number | null> = []
+    const steps: unknown[] = []
+    let failed = false
+    for (const [i, op] of c.req.ops.entries()) {
+      if (failed) {
+        ids.push(null)
+        steps.push({ index: i, status: 'skipped', resourceId: null })
+        continue
+      }
+      if (op.action === 'create' && op.type === o.failOn) {
+        failed = true
+        o.failOn = null
+        ids.push(null)
+        steps.push({ index: i, status: 'failed', resourceId: null })
+        continue
+      }
+      if (op.action === 'create') {
+        const ext = `x-${++extN}`
+        const row = await store.insertResource({
+          connection_id: c.req.connectionId,
+          provider: 'aws',
+          type: String(op.type),
+          external_id: ext,
+          name: String(op.fields?.name ?? ''),
+          scope: 'shared',
+          desired: op.fields ?? {},
+          observed: {
+            type: String(op.type),
+            externalId: ext,
+            name: String(op.fields?.name ?? ''),
+            fields: OBSERVED[String(op.type)] ?? {},
+            tags: {}
+          } as never
+        })
+        ids.push(row.id)
+      } else ids.push(op.resourceId ?? null)
+      steps.push({ index: i, status: 'done', resourceId: ids[i] })
+    }
+    const ch = await store.insertChange({
+      connection_id: c.req.connectionId,
+      scope: 'shared',
+      status: 'applying',
+      plan: {
+        request: c.req,
+        ops: [],
+        gates: [],
+        needsConfirm: null,
+        needsApproval: false,
+        blockers: [],
+        preconditionFingerprint: '',
+        resourceIds: ids,
+        sources: c.req.ops.map((_, i) => i),
+        origin: c.origin
+      } as never,
+      plan_hash: 'h'.repeat(64),
+      steps: steps as never
+    })
+    await c.onPlanned?.(ch.id)
+    await store.updateChange(ch.id, { status: failed ? 'failed' : 'applied' })
+    return failed
+      ? {
+          status: 'failed' as const,
+          changeId: ch.id,
+          code: 'AWS_REFUSED',
+          message: 'AddressLimitExceeded'
+        }
+      : { status: 'applied' as const, changeId: ch.id }
+  })
+  return { fn, calls }
+}
+
+let clock = Date.parse('2026-11-29T12:00:00Z')
+
+function fakes(over: Partial<LocationDeps> = {}, failOn: string | null = null) {
+  const carried = fakeCarried({ failOn })
+  const deps: Partial<LocationDeps> = {
+    carried: carried.fn as never,
+    reads: {
+      fingerprint: vi.fn(async () => FP),
+      consoleTail: vi.fn(async () => TAIL)
+    },
+    agent: {
+      enrolHealth: vi.fn(async () => ({ mode: 'enrol' as const, agent_version: '0.2.6' })),
+      enrol: vi.fn(async () => undefined),
+      health: vi.fn(async () => ({ api: 1, agent_version: '0.2.6' }) as never)
+    },
+    sleep: vi.fn(async (ms: number) => {
+      clock += ms
+    }),
+    now: () => clock,
+    plan: planDeps(),
+    lock: memoryKeyedLock(),
+    startLock: memoryKeyedLock(),
+    ...over
+  }
+  return { deps, carried }
+}
+
+async function started(i: LocationInput, deps: Partial<LocationDeps>) {
+  const plan = await planLocation(i, deps.plan as LocationPlanDeps)
+  const id = await run.startLocationBuild(plan, plan.plan_hash, ADMIN, deps)
+  await run.awaitLocationBuild(id)
+  return { id, plan, row: await readLocationBuild(id) }
+}
+
+const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
+
+beforeAll(async () => {
+  process.env.ENCRYPTION_KEY = 'e'.repeat(64)
+  const dir = join(import.meta.dirname, '../../../db/migrations')
+  for (const m of MIGRATIONS) await (await import(/* @vite-ignore */ join(dir, `${m}.ts`))).up(db)
+  conn = (
+    await store.createConnection({
+      provider: 'aws',
+      name: 'AWS',
+      config: CONFIG,
+      secrets: SECRETS
+    })
+  ).id
+  zone = (
+    await store.insertResource({
+      connection_id: conn,
+      provider: 'aws',
+      type: 'aws.route53_zone',
+      external_id: 'Z0AAA1111FAKE',
+      name: 'apps.example.com',
+      scope: 'shared',
+      adopted: true
+    })
+  ).id
+})
+
+afterAll(async () => {
+  await db.destroy()
+})
+
+beforeEach(() => {
+  clock = Date.parse('2026-11-29T12:00:00Z')
+})
+
+describe('location build run', () => {
+  it('happy path reaches ready and writes the driver with the fingerprint', async () => {
+    const { deps, carried } = fakes()
+    const { id, row } = await started(input(), deps)
+    expect(row?.status).toBe('ready')
+    expect(row?.steps.map((s) => [s.key, s.status])).toEqual([
+      ['network', 'done'],
+      ['machine', 'done'],
+      ['wait', 'done'],
+      ['pin', 'done'],
+      ['enrol', 'done'],
+      ['register', 'done']
+    ])
+    // Each AWS step is one carried change on shared scope, carried by this build.
+    expect(carried.calls).toHaveLength(2)
+    for (const c of carried.calls) {
+      expect(c.origin).toEqual({ kind: 'location', buildId: id })
+      expect(c.req.scope).toBe('shared')
+      expect(c.confirmed).toBe(true)
+    }
+    const made = row!.made
+    expect(Object.keys(made.change_ids).sort()).toEqual(['machine', 'network'])
+    expect(made.resources).toMatchObject({
+      vpc: expect.any(Number),
+      subnet_a: expect.any(Number),
+      agent_sg: expect.any(Number),
+      edge_sg: expect.any(Number),
+      instance: expect.any(Number),
+      elastic_ip: expect.any(Number)
+    })
+    // The picked zone is adopted, never made.
+    expect(made.adopted).toContain(zone)
+    expect(Object.values(made.resources)).not.toContain(zone)
+    expect(made.fingerprint).toBe(FP)
+    expect(made.elastic_ip).toBe(IP)
+    // The box boots with the hash of the code the enrol step sends, and the token is the driver's.
+    const code = openSecret(made.enrol_code_sealed as string) as string
+    const token = openSecret(made.token_sealed as string) as string
+    expect(code.length).toBeGreaterThanOrEqual(43)
+    const box = carried.calls[1].req.ops[0]
+    expect(String(box.fields?.user_data)).toContain(`HUB_AGENT_ENROL_HASH: "${sha256(code)}"`)
+    expect(box.fields?.subnet).toEqual({ resourceId: made.resources.subnet_a })
+    expect(deps.agent?.enrol).toHaveBeenCalledWith(`https://${IP}:7480`, FP, { code, token })
+    const driver = await db('nivaro_hub_drivers').where({ location_build_id: id }).first()
+    expect(driver).toBeTruthy()
+    expect(row?.driver_id).toBe(Number(driver.id))
+    expect(driver.kind).toBe('docker')
+    expect(driver.name).toBe('East')
+    expect(JSON.parse(driver.config)).toMatchObject({
+      agent_url: `https://${IP}:7480`,
+      agent_fingerprint: FP,
+      dns_mode: 'route53',
+      dns_zone_resource_id: zone,
+      wildcard_domain: 'apps.example.com',
+      edge_target: IP,
+      edge_scheme: 'https',
+      hub_cidrs: ['198.51.100.7/32']
+    })
+    expect(openSecret(driver.secret)).toBe(token)
+    // Nothing secret in the stored text.
+    const raw = JSON.stringify(await db('nivaro_hub_location_builds').where({ id }).first())
+    expect(raw).not.toContain(code)
+    expect(raw).not.toContain(token)
+  })
+
+  it('load balancer mode points the names at the load balancer', async () => {
+    const { deps } = fakes()
+    const { id, row } = await started(input({ tls_mode: 'load_balancer', acme_email: null }), deps)
+    expect(row?.status).toBe('ready')
+    expect(row?.steps.map((s) => s.key)).toContain('edge')
+    const driver = await db('nivaro_hub_drivers').where({ location_build_id: id }).first()
+    expect(JSON.parse(driver.config).edge_target).toBe('nvr-east-lb-1.us-east-1.elb.amazonaws.com')
+  })
+
+  it('a shared database is registered as a database server of the location', async () => {
+    const { deps, carried } = fakes()
+    const { id, row } = await started(
+      input({
+        shared_database: { engine: 'postgres', instance_class: 'db.t4g.micro', storage_gb: 20 }
+      }),
+      deps
+    )
+    expect(row?.status).toBe('ready')
+    const pw = openSecret(row!.made.db_password_sealed as string) as string
+    const dbStep = carried.calls.find((c) => c.req.ops.some((o) => o.type === 'aws.rds_instance'))!
+    const rds = dbStep.req.ops.find((o) => o.type === 'aws.rds_instance')!
+    expect(rds.fields?.master_password).toBe(pw)
+    const srv = await db('nivaro_hub_db_servers').where({ location_build_id: id }).first()
+    expect(srv).toMatchObject({
+      engine: 'pg',
+      host: 'nvr-east-db.abc.rds.amazonaws.com',
+      provision_mode: 'automatic',
+      resource_id: row!.made.resources.rds_instance
+    })
+    expect(JSON.parse(openSecret(srv.admin_secret) as string)).toEqual({
+      user: 'nivaro',
+      password: pw
+    })
+  })
+
+  it('agent never answers → failed AGENT_NEVER_ANSWERED with console tail and made parts listed', async () => {
+    const { deps } = fakes({
+      agent: {
+        enrolHealth: vi.fn(async () => {
+          throw new AgentError('AGENT_UNREACHABLE', 0, 'no answer')
+        }),
+        enrol: vi.fn(),
+        health: vi.fn()
+      }
+    })
+    const i = input()
+    const { row } = await started(i, deps)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('AGENT_NEVER_ANSWERED')
+    expect(row!.error_text!.length).toBeLessThanOrEqual(500)
+    // The newest (and costliest) parts first: the box and its address.
+    expect(row?.error_text).toContain(
+      `Made so far: Elastic IP nvr-${i.key}-ip, EC2 instance nvr-${i.key}, Security group`
+    )
+    const wait = row!.steps.find((s) => s.key === 'wait')!
+    expect(wait.status).toBe('failed')
+    expect(wait.note).toContain(TAIL)
+    // It waited the whole 15 minutes, every 10 s, and kept what it made for Retry / Remove.
+    expect(clock - Date.parse('2026-11-29T12:00:00Z')).toBeGreaterThanOrEqual(15 * 60_000)
+    expect(row?.made.resources.instance).toBeTruthy()
+    expect(deps.agent?.enrol).not.toHaveBeenCalled()
+  })
+
+  it('console fingerprint differs from presented cert → PIN_MISMATCH, enrol never called', async () => {
+    const { deps } = fakes({
+      agent: {
+        enrolHealth: vi.fn(async () => {
+          throw new AgentError('PIN_MISMATCH', 0, 'another certificate')
+        }),
+        enrol: vi.fn(),
+        health: vi.fn()
+      }
+    })
+    const { id, row } = await started(input(), deps)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('PIN_MISMATCH')
+    expect(row?.steps.find((s) => s.key === 'pin')?.status).toBe('failed')
+    expect(deps.agent?.enrol).not.toHaveBeenCalled()
+    expect(await db('nivaro_hub_drivers').where({ location_build_id: id }).first()).toBeFalsy()
+    // The fingerprint read from the console was only ever used as the pin.
+    expect(deps.agent?.enrolHealth).toHaveBeenCalledWith(`https://${IP}:7480`, FP)
+  })
+
+  it('health already normal → AGENT_ALREADY_ENROLLED', async () => {
+    const { deps } = fakes({
+      agent: {
+        enrolHealth: vi.fn(async () => ({ mode: 'normal' as const, agent_version: '' })),
+        enrol: vi.fn(),
+        health: vi.fn()
+      }
+    })
+    const { row } = await started(input(), deps)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('AGENT_ALREADY_ENROLLED')
+    expect(deps.agent?.enrol).not.toHaveBeenCalled()
+  })
+
+  it('stale plan → STALE_PLAN, nothing made', async () => {
+    const { deps, carried } = fakes()
+    const i = input()
+    const plan = await planLocation(i, deps.plan as LocationPlanDeps)
+    await expect(run.startLocationBuild(plan, 'f'.repeat(64), ADMIN, deps)).rejects.toMatchObject({
+      code: 'STALE_PLAN'
+    })
+    // A newer AMI since the plan was shown changes the hash too.
+    const newer = { ...deps, plan: planDeps({ resolveAmi: vi.fn(async () => 'ami-0c3c3c3c') }) }
+    await expect(run.startLocationBuild(plan, plan.plan_hash, ADMIN, newer)).rejects.toMatchObject({
+      code: 'STALE_PLAN'
+    })
+    expect(await db('nivaro_hub_location_builds').where({ key: i.key }).first()).toBeFalsy()
+    expect(carried.fn).not.toHaveBeenCalled()
+  })
+
+  it('only a Hub administrator starts a build', async () => {
+    const { deps } = fakes()
+    const plan = await planLocation(input(), deps.plan as LocationPlanDeps)
+    await expect(run.startLocationBuild(plan, plan.plan_hash, OWNER, deps)).rejects.toMatchObject({
+      code: 'ADMIN_ONLY'
+    })
+  })
+
+  it('two starts at once → one runs (lock)', async () => {
+    const { deps, carried } = fakes()
+    const i = input()
+    const plan = await planLocation(i, deps.plan as LocationPlanDeps)
+    const out = await Promise.allSettled([
+      run.startLocationBuild(plan, plan.plan_hash, ADMIN, deps),
+      run.startLocationBuild(plan, plan.plan_hash, ADMIN, deps)
+    ])
+    const ok = out.filter((o) => o.status === 'fulfilled') as PromiseFulfilledResult<number>[]
+    const no = out.filter((o) => o.status === 'rejected') as PromiseRejectedResult[]
+    expect(ok).toHaveLength(1)
+    expect(no[0].reason).toMatchObject({ code: 'KEY_TAKEN' })
+    await run.awaitLocationBuild(ok[0].value)
+    expect(await db('nivaro_hub_location_builds').where({ key: i.key })).toHaveLength(1)
+
+    // Two retries of one failed build at once: one leg walks it, the other finds it taken.
+    const failing = fakes({}, 'aws.elastic_ip')
+    const { id } = await started(input(), failing.deps)
+    expect((await readLocationBuild(id))?.status).toBe('failed')
+    failing.carried.calls.length = 0
+    await Promise.allSettled([
+      run.resumeLocationBuild(id, ADMIN, failing.deps),
+      run.resumeLocationBuild(id, ADMIN, failing.deps)
+    ])
+    await run.awaitLocationBuild(id)
+    expect((await readLocationBuild(id))?.status).toBe('ready')
+    expect(failing.carried.calls).toHaveLength(1)
+    expect(carried.calls.length).toBeGreaterThan(0)
+  })
+
+  it('a retry after a failed machine step makes only what is missing', async () => {
+    const { deps, carried } = fakes({}, 'aws.elastic_ip')
+    const { id, row } = await started(input(), deps)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('AWS_REFUSED')
+    const instance = row!.made.resources.instance
+    expect(instance).toBeTruthy()
+    carried.calls.length = 0
+    await run.resumeLocationBuild(id, ADMIN, deps)
+    await run.awaitLocationBuild(id)
+    const after = await readLocationBuild(id)
+    expect(after?.status).toBe('ready')
+    // The machine step planned again (its change failed for good) with the instance it already
+    // has: one op, the elastic IP pointing at that instance — never a second instance.
+    expect(carried.calls).toHaveLength(1)
+    expect(carried.calls[0].req.ops).toEqual([
+      expect.objectContaining({
+        action: 'create',
+        type: 'aws.elastic_ip',
+        fields: expect.objectContaining({ instance: { resourceId: instance } })
+      })
+    ])
+    expect(after?.made.resources.instance).toBe(instance)
+    // The same enrol code: the box's boot script never changes on a retry.
+    expect(after?.made.enrol_code_sealed).toBe(row?.made.enrol_code_sealed)
+  })
+
+  it('boot recovery marks a dead leg interrupted', async () => {
+    const steps = ['network', 'machine', 'wait', 'pin', 'enrol', 'register'].map((key) => ({
+      key,
+      status: key === 'network' ? 'done' : key === 'machine' ? 'running' : 'pending',
+      at: null,
+      note: null
+    }))
+    const row = (key: string, heartbeat: Date) =>
+      insertLocationBuild({
+        key,
+        connection_id: conn,
+        kind: 'build',
+        driver_id: null,
+        status: 'running',
+        plan: { input: {}, steps: [] },
+        plan_hash: 'h'.repeat(64),
+        made: { resources: {}, adopted: [], change_ids: {} },
+        steps: steps as never,
+        heartbeat_at: heartbeat,
+        created_by: ADMIN.id
+      })
+    const dead = await row('dead', new Date(Date.now() - 10 * 60_000))
+    const alive = await row('alive', new Date())
+    const later = vi.fn(() => () => undefined)
+    run.recoverLocationBuildsAtBoot({ later })
+    await vi.waitFor(async () =>
+      expect((await readLocationBuild(dead))?.status).toBe('interrupted')
+    )
+    const d = await readLocationBuild(dead)
+    expect(d?.error_code).toBe('INTERRUPTED')
+    expect(d?.heartbeat_at).toBeNull()
+    expect(d?.steps.find((s) => s.key === 'machine')?.status).toBe('failed')
+    expect(d?.steps.find((s) => s.key === 'network')?.status).toBe('done')
+    // A leg with a fresh heartbeat is alive somewhere: left alone; a second pass is scheduled.
+    expect((await readLocationBuild(alive))?.status).toBe('running')
+    expect(run.locationHeartbeatFresh((await readLocationBuild(alive))!)).toBe(true)
+    expect(run.locationHeartbeatFresh(d!)).toBe(false)
+    expect(later).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('location build run through the engine', () => {
+  beforeEach(() => {
+    registry.resetProvidersForTest()
+    registry.registerProvider(awsProvider)
+    locks.resetMemoryResourceLocksForTest()
+    engineDeps.resetResourceEngineForTest()
+  })
+
+  it('retry after crash in machine step does not start a second instance', async () => {
+    let instanceMade = false
+    let crashed = false
+    let tagged = ''
+    const instanceXml = (rid: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet><item><instancesSet><item><instanceId>i-0box0001</instanceId><imageId>ami-0b2b2b2b</imageId><instanceState><code>16</code><name>running</name></instanceState><ipAddress>${IP}</ipAddress><instanceType>t3.medium</instanceType><subnetId>subnet-0aaa</subnetId><vpcId>vpc-0aaa</vpcId><groupSet><item><groupId>sg-0agent</groupId></item><item><groupId>sg-0edge</groupId></item></groupSet><tagSet><item><key>Name</key><value>nvr-east</value></item><item><key>nivaro-hub:resource</key><value>${rid}</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`
+    const empty =
+      '<?xml version="1.0" encoding="UTF-8"?><DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet/></DescribeInstancesResponse>'
+    const h = harness({
+      'ec2:RunInstances': () => {
+        instanceMade = true
+        return {
+          body: '<?xml version="1.0" encoding="UTF-8"?><RunInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><instancesSet><item><instanceId>i-0box0001</instanceId></item></instancesSet></RunInstancesResponse>'
+        }
+      },
+      'ec2:DescribeInstances': (call) => {
+        const byTag = call.params['Filter.1.Name'] === 'tag:nivaro-hub:resource'
+        if (byTag) {
+          if (!tagged) tagged = call.params['Filter.1.Value.1']
+          return { body: instanceMade ? instanceXml(tagged) : empty }
+        }
+        // The Hub dies while it waits for the new instance to run: the request never answers.
+        if (!crashed) {
+          crashed = true
+          throw new Error('the Hub process stopped')
+        }
+        return { body: instanceXml(tagged) }
+      },
+      'ec2:DescribeAddresses': (call) =>
+        call.params['Filter.1.Name']
+          ? {
+              body: '<?xml version="1.0" encoding="UTF-8"?><DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet/></DescribeAddressesResponse>'
+            }
+          : 'ec2-describe-addresses.xml',
+      'ec2:AllocateAddress': {
+        body: `<?xml version="1.0" encoding="UTF-8"?><AllocateAddressResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><publicIp>${IP}</publicIp><allocationId>eipalloc-0ccc2020</allocationId><domain>vpc</domain></AllocateAddressResponse>`
+      },
+      'ec2:AssociateAddress': {
+        body: '<?xml version="1.0" encoding="UTF-8"?><AssociateAddressResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><return>true</return><associationId>eipassoc-0fake01</associationId></AssociateAddressResponse>'
+      },
+      'ec2:CreateTags': 'ec2-ok.xml',
+      'pricing:GetProducts': 'pricing-empty.json'
+    })
+    engineDeps.configureResourceEngine({
+      lock: () => locks.memoryResourceLock(),
+      inline: true,
+      // A still clock: the instance's EC2 client token is made from the clock at plan time and is
+      // part of the plan hash, so a moving clock refuses the start STALE_PLAN (reported).
+      now: () => Date.parse('2026-11-29T12:00:00Z'),
+      fetch: { fetchImpl: h.fetchImpl as never },
+      notify: { notify: vi.fn(async () => null), adminBase: () => '', page: null }
+    })
+    // The network step's parts exist already (made by a fake); the machine step is real.
+    const fake = fakeCarried()
+    const carried = vi.fn(async (c: CarriedRun) =>
+      c.req.ops.some((o) => o.type === 'aws.ec2_instance')
+        ? runCarriedChange({ ...c, pollMs: 1 })
+        : fake.fn(c)
+    )
+    const { deps } = fakes({ carried: carried as never })
+    const i = input()
+    const plan = await planLocation(i, deps.plan as LocationPlanDeps)
+    // The fake network parts need provider ids the real adapter can send.
+    const id = await run.startLocationBuild(plan, plan.plan_hash, ADMIN, deps)
+    await run.awaitLocationBuild(id)
+    const first = await readLocationBuild(id)
+    expect(instanceMade).toBe(true)
+    // RunInstances went through; the wait for the instance never came back.
+    expect(crashed).toBe(true)
+    expect(first?.status).not.toBe('ready')
+    const changeId = first!.made.change_ids.machine
+    expect(changeId).toBeTruthy()
+    // What a killed process leaves: the build still `running` with a stale heartbeat, the change
+    // still applying. Boot recovery and the engine's own healing mark both interrupted.
+    await db('nivaro_hub_location_builds')
+      .where({ id })
+      .update({ status: 'running', heartbeat_at: new Date(Date.now() - 10 * 60_000) })
+    await store.updateChange(changeId, { status: 'interrupted' })
+    run.recoverLocationBuildsAtBoot({ later: () => () => undefined })
+    await vi.waitFor(async () => expect((await readLocationBuild(id))?.status).toBe('interrupted'))
+    await run.resumeLocationBuild(id, ADMIN, deps)
+    await run.awaitLocationBuild(id)
+    const after = await readLocationBuild(id)
+    expect(after?.error_text ?? null).toBeNull()
+    expect(after?.status).toBe('ready')
+    // One RunInstances in all: the resumed change found the instance by its Hub resource tag.
+    expect(h.of('RunInstances')).toHaveLength(1)
+    const byTag = h
+      .of('DescribeInstances')
+      .filter((c) => c.params['Filter.1.Name'] === 'tag:nivaro-hub:resource')
+    expect(byTag.length).toBeGreaterThanOrEqual(2)
+    expect(after?.made.change_ids.machine).toBe(changeId)
+    expect(after?.made.instance_id).toBe('i-0box0001')
+  })
+})

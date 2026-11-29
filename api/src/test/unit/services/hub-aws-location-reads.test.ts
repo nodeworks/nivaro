@@ -202,3 +202,37 @@ describe('ssm host', () => {
 it('the AMI fixture is real-shaped JSON', () => {
   expect(JSON.parse(fixture('ssm-get-parameter-al2023.json')).Parameter.Value).toMatch(/^ami-/)
 })
+
+describe('network reads for the plan', () => {
+  it('lists only standard availability zones that are up', async () => {
+    const h = H.harness({
+      'ec2:DescribeAvailabilityZones': {
+        body: '<DescribeAvailabilityZonesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><availabilityZoneInfo><item><zoneName>us-east-1b</zoneName><zoneType>availability-zone</zoneType></item><item><zoneName>us-east-1-bos-1a</zoneName><zoneType>local-zone</zoneType></item><item><zoneName>us-east-1a</zoneName><zoneType>availability-zone</zoneType></item></availabilityZoneInfo></DescribeAvailabilityZonesResponse>'
+      }
+    })
+    await expect(reads.availabilityZones(h.ctx, 'us-east-1')).resolves.toEqual([
+      'us-east-1a',
+      'us-east-1b'
+    ])
+    const p = h.of('DescribeAvailabilityZones')[0].params
+    expect(p['Filter.1.Name']).toBe('zone-type')
+    expect(p['Filter.1.Value.1']).toBe('availability-zone')
+  })
+
+  it('a subnet is public when its route table sends 0.0.0.0/0 to an internet gateway', async () => {
+    const h = H.harness({
+      'ec2:DescribeRouteTables': {
+        body: '<DescribeRouteTablesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><routeTableSet><item><routeSet><item><destinationCidrBlock>0.0.0.0/0</destinationCidrBlock><gatewayId>igw-01</gatewayId><state>active</state></item></routeSet><associationSet><item><subnetId>subnet-pub</subnetId><main>false</main></item></associationSet></item><item><routeSet><item><destinationCidrBlock>0.0.0.0/0</destinationCidrBlock><natGatewayId>nat-01</natGatewayId><state>active</state></item></routeSet><associationSet><item><subnetId>subnet-priv</subnetId><main>false</main></item><item><main>true</main></item></associationSet></item></routeTableSet></DescribeRouteTablesResponse>'
+      }
+    })
+    await expect(
+      reads.subnetsPublic(h.ctx, 'us-east-1', 'vpc-1', ['subnet-pub', 'subnet-priv', 'subnet-none'])
+    ).resolves.toEqual({ 'subnet-pub': true, 'subnet-priv': false, 'subnet-none': false })
+    expect(h.of('DescribeRouteTables')[0].params['Filter.1.Value.1']).toBe('vpc-1')
+    // the recorded public table answers true too
+    const f = H.harness({ 'ec2:DescribeRouteTables': 'ec2-describe-route-tables.xml' })
+    await expect(
+      reads.subnetsPublic(f.ctx, 'us-east-1', 'vpc-0aaa1111', ['subnet-0fff6666'])
+    ).resolves.toEqual({ 'subnet-0fff6666': true })
+  })
+})

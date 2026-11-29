@@ -4,7 +4,7 @@ import { getProvider } from '../registry.js'
 import { openConnectionSecrets, readConnection } from '../store.js'
 import { type ProviderContext, ProviderError } from '../types.js'
 import { awsJsonFor, awsQuery, regionsOf } from './client.js'
-import { text } from './ec2.js'
+import { child, items, text } from './ec2.js'
 
 /**
  * AWS reads the Hub's deploy-location build makes outside the change engine: the latest Amazon
@@ -94,6 +94,68 @@ export async function consoleTail(
     .slice(-Math.max(1, lines))
     .join('\n')
   return tail.length > TAIL_MAX_CHARS ? tail.slice(-TAIL_MAX_CHARS) : tail
+}
+
+/**
+ * The region's standard availability zones that are up, sorted (zone type `availability-zone`:
+ * never a Local or Wavelength zone, where a load balancer or RDS cannot use the subnet).
+ */
+export async function availabilityZones(ctx: AwsCtx, region: string): Promise<string[]> {
+  const r = await awsQuery(
+    ctx,
+    'ec2',
+    'DescribeAvailabilityZones',
+    {
+      Filter: [
+        { Name: 'zone-type', Value: ['availability-zone'] },
+        { Name: 'state', Value: ['available'] }
+      ]
+    },
+    { region }
+  )
+  const out = new Set<string>()
+  for (const z of items(r.availabilityZoneInfo)) {
+    const type = text(child(z, 'zoneType'))
+    const name = text(child(z, 'zoneName'))
+    if (name && (!type || type === 'availability-zone')) out.add(name)
+  }
+  return [...out].sort()
+}
+
+/**
+ * Per subnet (provider id): whether it is public — its route table (its own association, else the
+ * VPC's main table) routes 0.0.0.0/0 to an internet gateway. A subnet the answer does not name is
+ * not public.
+ */
+export async function subnetsPublic(
+  ctx: AwsCtx,
+  region: string,
+  vpcId: string,
+  subnetIds: string[]
+): Promise<Record<string, boolean>> {
+  const r = await awsQuery(
+    ctx,
+    'ec2',
+    'DescribeRouteTables',
+    { Filter: [{ Name: 'vpc-id', Value: [vpcId] }] },
+    { region }
+  )
+  const own = new Map<string, boolean>()
+  let main = false
+  for (const t of items(r.routeTableSet)) {
+    const open = items(child(t, 'routeSet')).some(
+      (x) =>
+        text(child(x, 'destinationCidrBlock')) === '0.0.0.0/0' &&
+        (text(child(x, 'gatewayId')) ?? '').startsWith('igw-') &&
+        text(child(x, 'state')) !== 'blackhole'
+    )
+    for (const a of items(child(t, 'associationSet'))) {
+      const subnet = text(child(a, 'subnetId'))
+      if (subnet) own.set(subnet, open)
+      if (text(child(a, 'main')) === 'true') main = open
+    }
+  }
+  return Object.fromEntries(subnetIds.map((id) => [id, own.get(id) ?? main]))
 }
 
 /**

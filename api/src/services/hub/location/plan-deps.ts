@@ -1,0 +1,120 @@
+// Hub deploy location (AWS): the plan's reads wired to the Hub (plan.ts takes them as deps). The
+// AMI, the region's availability zones and whether a picked subnet is public are AWS reads
+// (providers/aws/reads.ts); the zone and the picked network parts are the Hub's own managed
+// resource rows; the estimate is each part's engine estimate, as an administrator asks it. Used by
+// the build's start (re-plan under the start lock) and the plan route.
+import { db } from '../../../db/index.js'
+import {
+  availabilityZones,
+  awsCtxForConnection,
+  latestAl2023Ami,
+  subnetsPublic
+} from '../providers/aws/reads.js'
+import { estimateProvider } from '../providers/costs-live.js'
+import type { HubActor } from '../providers/engine/contract.js'
+import { listResources, readResource } from '../providers/store.js'
+import type { LocationPlanDeps, LocationPlanOp } from './plan.js'
+import { LOCATION_BUILDS } from './store.js'
+
+const fieldsOf = (o: unknown): Record<string, unknown> => {
+  const f = (o as { fields?: unknown } | null)?.fields
+  return f && typeof f === 'object' ? (f as Record<string, unknown>) : {}
+}
+
+/** A planned op's fields with every cross-step placeholder left out (an estimate needs none). */
+function plainFields(op: LocationPlanOp): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(op.fields ?? {})) {
+    if (v && typeof v === 'object') continue
+    out[k] = v
+  }
+  return out
+}
+
+export function defaultLocationPlanDeps(actor: HubActor): LocationPlanDeps {
+  return {
+    async resolveAmi({ connectionId, region, arch }) {
+      const { ctx } = await awsCtxForConnection(connectionId)
+      return latestAl2023Ami(ctx, region, arch)
+    },
+
+    async readZone(resourceId) {
+      const row = await readResource(resourceId)
+      if (!row || row.deleted_at || row.type !== 'aws.route53_zone' || row.scope !== 'shared')
+        return null
+      const f = fieldsOf(row.observed)
+      const domain = String(f.name ?? row.name ?? '')
+      if (!domain) return null
+      return { connectionId: row.connection_id, domain, private: f.private === true }
+    },
+
+    async readNetwork({ connectionId, region, vpcId, subnetIds }) {
+      const { ctx } = await awsCtxForConnection(connectionId)
+      if (vpcId == null) return { zones: await availabilityZones(ctx, region), subnets: [] }
+      const vpc = await readResource(vpcId)
+      if (!vpc || vpc.deleted_at || vpc.type !== 'aws.vpc' || vpc.connection_id !== connectionId)
+        return { zones: [], subnets: [] }
+      const rows = (await listResources({ ids: subnetIds })).filter(
+        (r) =>
+          r.type === 'aws.subnet' &&
+          r.connection_id === connectionId &&
+          r.refs.some((x) => x.field === 'vpc' && x.resourceId === vpcId)
+      )
+      const ext = rows.map((r) => r.external_id).filter((x): x is string => !!x)
+      const open =
+        vpc.external_id && ext.length
+          ? await subnetsPublic(ctx, region, vpc.external_id, ext)
+          : ({} as Record<string, boolean>)
+      // `public` rides along for the plan's public-subnet check.
+      const subnets: Array<{ resourceId: number; zone: string | null; public: boolean }> = rows.map(
+        (r) => {
+          const zone =
+            fieldsOf(r.observed).availability_zone ?? r.desired?.availability_zone ?? null
+          return {
+            resourceId: r.id,
+            zone: typeof zone === 'string' && zone ? zone : null,
+            public: !!(r.external_id && open[r.external_id])
+          }
+        }
+      )
+      return { zones: [], subnets }
+    },
+
+    async estimate(ops, at) {
+      const lines: Array<{ label: string; monthly_cents: number | null }> = []
+      for (const op of ops) {
+        if (op.action !== 'create' || !op.type) continue
+        const label = `${op.type} ${String(op.fields?.name ?? op.fields?.domain ?? '')}`.trim()
+        try {
+          const est = await estimateProvider(
+            {
+              connection_id: at.connectionId,
+              type: op.type,
+              desired: { region: at.region, ...plainFields(op) },
+              app_id: null
+            },
+            actor
+          )
+          lines.push({
+            label,
+            monthly_cents: est.confidence === 'unknown' ? null : est.monthlyCents
+          })
+        } catch {
+          lines.push({ label, monthly_cents: null })
+        }
+      }
+      const known = lines.filter((l) => l.monthly_cents != null)
+      return {
+        monthly_cents:
+          known.length === lines.length
+            ? known.reduce((n, l) => n + (l.monthly_cents as number), 0)
+            : null,
+        lines
+      }
+    },
+
+    async keyTaken(key) {
+      return !!(await db(LOCATION_BUILDS).where({ key }).first('id'))
+    }
+  }
+}

@@ -72,6 +72,7 @@ import {
   EnvDatabaseError
 } from '../services/hub/env-database.js'
 import { GitlabWriteError } from '../services/hub/gitlab-write.js'
+import { recoverLocationBuildsAtBoot } from '../services/hub/location/run.js'
 import { PromotionError } from '../services/hub/promote-lock.js'
 import { HUB_MASK, HubSecretError } from '../services/hub/secrets.js'
 import { templatePlanNotes, withTemplateNotes } from '../services/hub/templates/choice.js'
@@ -90,7 +91,9 @@ import { currentTenantKey } from '../services/tenant-rooms.js'
 export function hubPhase3Routes(app: FastifyInstance) {
   // Once per process start: creation legs a previous process left `running` (stale heartbeat,
   // whatever its old lock says) become `interrupted` — now and once more ~2.5 minutes later.
+  // AWS deploy-location builds the same way (location/run.ts).
   let cancelBootRecovery: (() => void) | null = null
+  let cancelLocationRecovery: (() => void) | null = null
   app.addHook('onReady', async () => {
     cancelBootRecovery = recoverCreationsAtBoot(undefined, {
       onError: (err) =>
@@ -99,9 +102,17 @@ export function hubPhase3Routes(app: FastifyInstance) {
           'hub creation recovery failed'
         )
     })
+    cancelLocationRecovery = recoverLocationBuildsAtBoot({
+      onError: (err) =>
+        app.log.warn(
+          { err: (err as Error | null)?.name ?? 'Error' },
+          'hub location build recovery failed'
+        )
+    })
   })
   app.addHook('onClose', async () => {
     cancelBootRecovery?.()
+    cancelLocationRecovery?.()
   })
   // Waiting creations (a DBA's database, a hand-made name, a busy environment) are looked at
   // again every 5 minutes; also checks waiting names no creation walks.
