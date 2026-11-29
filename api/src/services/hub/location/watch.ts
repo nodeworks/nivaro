@@ -24,11 +24,16 @@ import { getApp } from '../../io-holder.js'
 import { type DockerDriverRow, getDriver, updateDriver } from '../drivers.js'
 import { hubModeEnabled } from '../mode.js'
 import { deliverHubNotice, hubAdminRecipients, hubEventText } from '../notify-events.js'
-import { parseRange } from '../providers/cidr.js'
+import { coversEveryone, parseRange } from '../providers/cidr.js'
 import { type HubActor, planResourceChange } from '../providers/engine/contract.js'
-import { RESOURCE_CHANGES } from '../providers/store.js'
+import {
+  type HubResourceRow,
+  listResources,
+  RESOURCE_CHANGES,
+  readResource
+} from '../providers/store.js'
 import { detectHubAddress } from './hub-address.js'
-import { AGENT_PORT, ipv4Cidr, LocationPlanError } from './plan.js'
+import { AGENT_PORT, ipv4Cidr, LocationPlanError, POSTGRES_PORT } from './plan.js'
 import {
   insertLocationBuild,
   LOCATION_BUILDS,
@@ -237,6 +242,45 @@ export async function agentAddressAnswer(
 export interface AddressUpdateDeps {
   getDriver(id: number): Promise<DockerDriverRow | null>
   actor?: HubActor
+  readResource(id: number): Promise<Pick<HubResourceRow, 'id' | 'desired' | 'external_id'> | null>
+  /** App-owned security groups (made by Create app) with a 5432 rule from this agent group. */
+  appDatabaseGroups(
+    connectionId: number,
+    agentSgExternalId: string
+  ): Promise<Array<Pick<HubResourceRow, 'id' | 'desired'>>>
+}
+
+type SgRuleLike = Record<string, unknown>
+const isCidr5432 = (r: SgRuleLike): boolean =>
+  typeof r.cidr === 'string' && Number(r.from_port) === POSTGRES_PORT
+
+/** Keeps every rule but the 5432 ones sourced from an address, then adds the new addresses. */
+function withHubAddresses(ingress: unknown, cidrs: string[]): SgRuleLike[] {
+  const kept = (Array.isArray(ingress) ? (ingress as SgRuleLike[]) : []).filter(
+    (r) => !isCidr5432(r)
+  )
+  return [
+    ...kept,
+    ...cidrs.map((cidr) => ({
+      protocol: 'tcp',
+      from_port: POSTGRES_PORT,
+      to_port: POSTGRES_PORT,
+      cidr
+    }))
+  ]
+}
+
+async function defaultAppDatabaseGroups(connectionId: number, agentSgExternalId: string) {
+  const groups = await listResources({ connectionId, type: 'aws.security_group', scope: 'app' })
+  return groups.filter((g) => {
+    const ing = (g.desired as { ingress?: unknown } | null)?.ingress
+    return (
+      Array.isArray(ing) &&
+      (ing as SgRuleLike[]).some(
+        (r) => Number(r.from_port) === POSTGRES_PORT && r.source_group === agentSgExternalId
+      )
+    )
+  })
 }
 
 /**
@@ -269,6 +313,40 @@ export async function planHubAddressUpdate(
   if (!source || sg == null)
     throw new LocationPlanError('BAD_INPUT', 'No built AWS location belongs to this driver.')
 
+  // Every database group that lets the Hub in follows the Hub's address: the location's own
+  // (replace only its address rules, keep the agent-group rule) and the app-owned ones made on
+  // this location by Create app.
+  const read = deps.readResource ?? readResource
+  const dbOps: Array<{ action: 'update'; resourceId: number; fields: Record<string, unknown> }> = []
+  const dbSg = source.made.resources.db_sg
+  if (dbSg != null) {
+    const row = await read(Number(dbSg))
+    if (row)
+      dbOps.push({
+        action: 'update',
+        resourceId: row.id,
+        fields: { ingress: withHubAddresses(row.desired?.ingress, cidrs) }
+      })
+  }
+  const agentRow = await read(Number(sg))
+  if (agentRow?.external_id) {
+    const apps = await (deps.appDatabaseGroups ?? defaultAppDatabaseGroups)(
+      source.connection_id,
+      agentRow.external_id
+    )
+    for (const g of apps)
+      dbOps.push({
+        action: 'update',
+        resourceId: g.id,
+        fields: { ingress: withHubAddresses(g.desired?.ingress, cidrs) }
+      })
+  }
+  if (dbOps.length > 0 && coversEveryone(cidrs))
+    throw new LocationPlanError(
+      'DB_NEEDS_HUB_ADDRESS',
+      'This location has a database the Hub reaches by address. Give the Hub’s own address, not the whole internet.'
+    )
+
   const actor: HubActor = deps.actor ?? {
     id: source.created_by ?? '',
     isAdmin: true,
@@ -290,7 +368,8 @@ export async function planHubAddressUpdate(
               cidr: c
             }))
           }
-        }
+        },
+        ...dbOps
       ]
     },
     actor

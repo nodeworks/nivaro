@@ -43,7 +43,12 @@ const ago = (h: number) => new Date(NOW.getTime() - h * HOUR)
 
 async function build(
   status: LocationStatus,
-  o: { key: string; hoursOld: number; made?: boolean; driver?: number | null }
+  o: {
+    key: string
+    hoursOld: number
+    made?: boolean | Record<string, number>
+    driver?: number | null
+  }
 ): Promise<number> {
   const id = await insertLocationBuild(
     {
@@ -55,7 +60,10 @@ async function build(
       plan: {},
       plan_hash: 'h'.repeat(64),
       made: {
-        resources: o.made === false ? {} : { vpc: 11, agent_sg: 12 },
+        resources:
+          o.made === false
+            ? {}
+            : { vpc: 11, agent_sg: 12, ...(typeof o.made === 'object' ? o.made : {}) },
         adopted: [],
         change_ids: {}
       },
@@ -212,7 +220,9 @@ describe('address update plan', () => {
   it("address update plan changes only the agent group's ingress", async () => {
     await build('ready', { key: 'east', hoursOld: 100, driver: 5 })
     const r = await planHubAddressUpdate(5, ['198.51.100.4/32'], {
-      getDriver: async () => driver({ hub_cidrs: ['203.0.113.7/32'] })
+      getDriver: async () => driver({ hub_cidrs: ['203.0.113.7/32'] }),
+      readResource: (async () => null) as never,
+      appDatabaseGroups: async () => []
     })
     expect(r).toEqual({ changeId: 77, planHash: 'p'.repeat(64) })
     expect(planCarriedResourceChange).not.toHaveBeenCalled()
@@ -237,6 +247,53 @@ describe('address update plan', () => {
     expect(row?.made.change_ids).toEqual({ address: 77 })
     expect(row?.status).toBe('planned')
     expect(row?.driver_id).toBe(5)
+  })
+
+  it("also rewrites the location database group's address rules, keeping the agent-group rule", async () => {
+    await build('ready', { key: 'east', hoursOld: 100, driver: 5, made: { db_sg: 13 } })
+    const agentRule = { protocol: 'tcp', from_port: 5432, to_port: 5432, source_group: 'sg-0agent' }
+    const readResource = vi.fn(async (id: number) =>
+      id === 13
+        ? {
+            id: 13,
+            desired: {
+              ingress: [
+                agentRule,
+                { protocol: 'tcp', from_port: 5432, to_port: 5432, cidr: '203.0.113.7/32' }
+              ]
+            }
+          }
+        : null
+    )
+    await planHubAddressUpdate(5, ['198.51.100.4/32'], {
+      getDriver: async () => driver({}),
+      readResource: readResource as never,
+      appDatabaseGroups: async () => []
+    })
+    const [req] = planResourceChange.mock.calls[0]
+    expect(req.ops).toHaveLength(2)
+    expect(req.ops[1]).toEqual({
+      action: 'update',
+      resourceId: 13,
+      fields: {
+        ingress: [
+          agentRule,
+          { protocol: 'tcp', from_port: 5432, to_port: 5432, cidr: '198.51.100.4/32' }
+        ]
+      }
+    })
+  })
+
+  it('refuses 0.0.0.0/0 when a database group would be widened', async () => {
+    await build('ready', { key: 'east', hoursOld: 100, driver: 5, made: { db_sg: 13 } })
+    await expect(
+      planHubAddressUpdate(5, ['0.0.0.0/0'], {
+        getDriver: async () => driver({}),
+        readResource: (async () => ({ id: 13, desired: { ingress: [] } })) as never,
+        appDatabaseGroups: async () => []
+      })
+    ).rejects.toMatchObject({ code: 'DB_NEEDS_HUB_ADDRESS' })
+    expect(planResourceChange).not.toHaveBeenCalled()
   })
 
   it('refuses a bad cidr list', async () => {

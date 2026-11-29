@@ -140,6 +140,7 @@ export type LocationPlanCode =
   | 'KEY_TAKEN'
   | 'AGENT_VERSION_UNKNOWN'
   | 'AMI_NOT_FOUND'
+  | 'DB_NEEDS_HUB_ADDRESS'
   | 'BAD_INPUT'
 
 export class LocationPlanError extends Error {
@@ -153,7 +154,7 @@ export class LocationPlanError extends Error {
 }
 
 export const AGENT_PORT = 7480
-const POSTGRES_PORT = 5432
+export const POSTGRES_PORT = 5432
 const DB_MASTER_USER = 'nivaro'
 /** Placeholder enrol hash in a planned boot script; the run swaps in the real one. */
 export const PLAN_ENROL_HASH = '0'.repeat(64)
@@ -270,6 +271,13 @@ function check(input: LocationInput): LocationInput {
     if (!Number.isInteger(d.storage_gb) || d.storage_gb < 20 || d.storage_gb > 65536)
       refuse('BAD_INPUT', 'The shared database needs 20–65536 GB of storage.')
     db = { engine: 'postgres', instance_class: d.instance_class, storage_gb: d.storage_gb }
+    // The Hub makes each app's database by connecting to this server, so the server answers the
+    // Hub's address only. "Anywhere" would put a database on the open internet.
+    if (coversEveryone(input.hub_cidrs))
+      refuse(
+        'DB_NEEDS_HUB_ADDRESS',
+        'The shared database is open to the Hub’s address only. Give the Hub’s own address, not the whole internet.'
+      )
   }
 
   const agentVersion = input.agent_version ?? LOCATION_AGENT_VERSION
@@ -523,9 +531,13 @@ function buildSteps(
     const sg = dbs.create('db_sg', 'aws.security_group', {
       region,
       name: `${p}-db`,
-      description: 'Nivaro Hub shared database (from the location box)',
+      description: 'Nivaro Hub shared database (from the location box and the Hub)',
       vpc: vpcLater,
-      ingress: [tcp(POSTGRES_PORT, net.ref('agent_sg', 'external_id'))]
+      // The box (agent group) and the Hub's address: the Hub creates each app's database here.
+      ingress: [
+        tcp(POSTGRES_PORT, net.ref('agent_sg', 'external_id')),
+        ...input.hub_cidrs.map((c) => tcp(POSTGRES_PORT, c))
+      ]
     })
     dbs.create('rds_instance', 'aws.rds_instance', {
       region,
@@ -539,7 +551,7 @@ function buildSteps(
       master_password: { runSecret: 'db_master_password' },
       subnet_group: group,
       security_groups: [sg],
-      publicly_accessible: false,
+      publicly_accessible: true,
       storage_encrypted: true
     })
   }
@@ -576,6 +588,7 @@ function exposureOf(input: LocationInput): string[] {
       : 'edge 80/443 open to the world'
   ]
   if (coversEveryone(input.hub_cidrs)) out.push('agent port open to the world')
+  if (input.shared_database) out.push("database port open to the Hub's address")
   return out
 }
 

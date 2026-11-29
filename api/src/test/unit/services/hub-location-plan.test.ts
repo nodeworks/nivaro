@@ -298,7 +298,8 @@ describe('planLocation', () => {
         from_port: 5432,
         to_port: 5432,
         source_group: { fromStep: 'network', key: 'agent_sg', as: 'external_id' }
-      }
+      },
+      { protocol: 'tcp', from_port: 5432, to_port: 5432, cidr: '203.0.113.7/32' }
     ])
     expect(db.ops[2].fields).toMatchObject({
       engine: 'postgres',
@@ -306,10 +307,57 @@ describe('planLocation', () => {
       allocated_storage_gb: 20,
       subnet_group: { resourceId: -1 },
       security_groups: [{ resourceId: -2 }],
-      publicly_accessible: false,
+      publicly_accessible: true,
       master_password: { runSecret: 'db_master_password' }
     })
     expect(plan.removes).toContain('RDS instance nvr-east-db')
+  })
+
+  it("the shared database is reachable from the Hub's address only", async () => {
+    const plan = await planLocation(
+      {
+        ...base,
+        hub_cidrs: ['198.51.100.4/32', '203.0.113.9/32'],
+        shared_database: { engine: 'postgres', instance_class: 'db.t4g.micro', storage_gb: 20 }
+      },
+      fakeDeps()
+    )
+    const sg = stepOf(plan, 'database')!.ops[1]
+    expect(sg.fields?.ingress).toEqual([
+      {
+        protocol: 'tcp',
+        from_port: 5432,
+        to_port: 5432,
+        source_group: { fromStep: 'network', key: 'agent_sg', as: 'external_id' }
+      },
+      { protocol: 'tcp', from_port: 5432, to_port: 5432, cidr: '198.51.100.4/32' },
+      { protocol: 'tcp', from_port: 5432, to_port: 5432, cidr: '203.0.113.9/32' }
+    ])
+    expect(plan.exposure).toContain("database port open to the Hub's address")
+  })
+
+  it('a shared database with the agent port open to the world → DB_NEEDS_HUB_ADDRESS', async () => {
+    expect(
+      await refusal(
+        planLocation(
+          {
+            ...base,
+            hub_cidrs: ['0.0.0.0/0'],
+            shared_database: { engine: 'postgres', instance_class: 'db.t4g.micro', storage_gb: 20 }
+          },
+          fakeDeps()
+        )
+      )
+    ).toBe('DB_NEEDS_HUB_ADDRESS')
+    // no shared database: the agent port alone may stay open
+    await expect(
+      planLocation({ ...base, hub_cidrs: ['0.0.0.0/0'] }, fakeDeps())
+    ).resolves.toBeTruthy()
+  })
+
+  it('no shared database → no database exposure line', async () => {
+    const plan = await planLocation(base, fakeDeps())
+    expect(plan.exposure.join()).not.toMatch(/database/)
   })
 
   it('hub_cidrs 0.0.0.0/0 → agent port exposure listed', async () => {
