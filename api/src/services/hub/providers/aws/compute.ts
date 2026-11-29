@@ -21,6 +21,7 @@ import {
   type AwsListPage,
   type AwsTypeDef,
   cap,
+  createToken,
   ec2Page,
   nameField,
   observed,
@@ -233,10 +234,6 @@ export const ec2InstanceDef: AwsTypeDef = {
     }
     return null
   },
-  opData: (ctx, desired, _o, kind) =>
-    kind === 'create' || kind === 'replace'
-      ? { clientToken: `nivaro-i-${desired?.resourceId ?? 'x'}-${ctx.now().getTime()}` }
-      : {},
   async create(ctx, desired, region, op) {
     const tags = hubTags(desired.tags, desired.fields.name)
     const sgs = Array.isArray(desired.refs.security_groups) ? desired.refs.security_groups : []
@@ -264,7 +261,7 @@ export const ec2InstanceDef: AwsTypeDef = {
             }
           }
         ],
-        ClientToken: String(op.data?.clientToken ?? '').slice(0, 64) || undefined,
+        ClientToken: createToken(desired, op, 'nivaro-i-', { max: 64 }),
         TagSpecification: [...ec2TagSpec('instance', tags), ...ec2TagSpec('volume', tags)]
       },
       { region }
@@ -468,10 +465,6 @@ export const ebsVolumeDef: AwsTypeDef = {
     return { items: out, next: ec2Page(text(r.nextToken)) }
   },
   findExisting: findByResourceTag('DescribeVolumes', 'volumeSet', volumeMap),
-  opData: (ctx, desired, _o, kind) =>
-    kind === 'create' || kind === 'replace'
-      ? { clientToken: `nivaro-v-${desired?.resourceId ?? 'x'}-${ctx.now().getTime()}` }
-      : {},
   async create(ctx, desired, region, op) {
     const f = desired.fields
     const r = await awsQuery(
@@ -485,7 +478,7 @@ export const ebsVolumeDef: AwsTypeDef = {
         Iops: f.iops || undefined,
         Throughput: f.throughput || undefined,
         Encrypted: f.encrypted ?? true,
-        ClientToken: String(op.data?.clientToken ?? '').slice(0, 64) || undefined,
+        ClientToken: createToken(desired, op, 'nivaro-v-', { max: 64 }),
         TagSpecification: ec2TagSpec('volume', hubTags(desired.tags, f.name))
       },
       { region }

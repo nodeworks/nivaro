@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { fieldWords } from '../plan-words.js'
 import type { HubResourceRow } from '../store.js'
 import {
@@ -116,7 +117,11 @@ export interface AwsTypeDef {
   checkPlan?(desired: DesiredResource, observed: Observed | null, ctx: ProviderContext): void
   /** The desired fields as they are compared with `observed` (drop what the provider does not echo). */
   normalize?(fields: Record<string, unknown>): Record<string, unknown>
-  /** Plan-time data stored on the op and handed back to apply (client tokens, snapshot names). */
+  /**
+   * Plan-time data stored on the op and handed back to apply. It is part of the plan hash, so it
+   * comes from the plan's own inputs only, never the clock (a clock value made every START refuse
+   * STALE_PLAN). Create idempotency tokens are made at apply time instead: `createToken`.
+   */
   opData?(
     ctx: ProviderContext,
     desired: DesiredResource | null,
@@ -144,6 +149,46 @@ function canon(v: unknown): string {
     return x
   }
   return JSON.stringify(norm(v) ?? null)
+}
+
+/**
+ * The idempotency token one create sends (EC2 RunInstances / CreateVolume / CreateNatGateway
+ * ClientToken, ACM IdempotencyToken), made at APPLY time so it is never part of the plan hash.
+ *
+ * Built only from stable inputs: the Hub resource row (inserted before the provider call, so a
+ * resumed create sees the same row), the provider id it last named (a re-create of a resource that
+ * vanished, or a replace, must not get back what an earlier create made: AWS keeps a token for a
+ * while after the resource is gone) and a hash of the desired fields and refs (secret values by
+ * fingerprint only). Same create replayed = same token, so AWS answers the resource it already
+ * made instead of launching a second one; two resources = two tokens.
+ *
+ * A token an older plan stored on the op (`op.data.clientToken`) is honoured, so a change planned
+ * before this rule resumes with the token its first attempt sent. With no row (never the case in
+ * the engine) no token is sent at all: a shared token could hand one resource another's.
+ */
+export function createToken(
+  desired: DesiredResource,
+  op: PlannedOp,
+  prefix: string,
+  opts: { max: number; alnum?: boolean }
+): string | undefined {
+  const stored = op.data?.clientToken
+  if (typeof stored === 'string' && stored) return stored.slice(0, opts.max)
+  const row = desired.resourceId
+  if (row == null || !Number.isInteger(row) || row <= 0) return undefined
+  const fields: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(desired.fields)) {
+    const fp = (v as { fingerprint?: unknown } | null)?.fingerprint
+    fields[k] = v && typeof v === 'object' && typeof fp === 'string' ? { fingerprint: fp } : v
+  }
+  const hash = createHash('sha256')
+    .update(
+      canon({ type: desired.type, was: desired.externalId ?? null, fields, refs: desired.refs })
+    )
+    .digest('hex')
+  const head = `${prefix}${row}`
+  if (opts.alnum) return `${head}${hash}`.replace(/[^A-Za-z0-9]/g, '').slice(0, opts.max)
+  return `${head}-${hash.slice(0, 16)}`.slice(0, opts.max)
 }
 
 const isEmpty = (v: unknown) =>

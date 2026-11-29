@@ -314,12 +314,6 @@ export const rdsInstanceDef: AwsTypeDef = {
   },
   findExisting: (ctx, desired, region) =>
     describeInstance(ctx, String(desired.fields.name), region),
-  opData: (ctx, desired, obs, kind) =>
-    kind === 'delete' || kind === 'replace'
-      ? {
-          finalSnapshot: `nivaro-final-${obs?.externalId ?? desired?.fields.name}-${stamp(ctx.now())}`
-        }
-      : {},
   async create(ctx, desired, region) {
     const f = desired.fields
     const password = secretPlain(desired, 'master_password')
@@ -399,6 +393,8 @@ export const rdsInstanceDef: AwsTypeDef = {
     }
   },
   async remove(ctx, id, region, op) {
+    // The final snapshot is named at apply time: a clock value on the planned op is part of the
+    // plan hash and made every START refuse STALE_PLAN. A name an older plan stored is kept.
     const final = String(op.data?.finalSnapshot ?? `nivaro-final-${id}-${stamp(ctx.now())}`)
     await awsQuery(
       ctx,

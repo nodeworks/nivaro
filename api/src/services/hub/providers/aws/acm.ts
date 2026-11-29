@@ -1,6 +1,14 @@
 import { type Observed, type ProviderContext, ProviderError } from '../types.js'
 import { awsJson, hubTags, keyValueTags, orNull, waitFor } from './client.js'
-import { type AwsListPage, type AwsTypeDef, cap, observed, regionField, riskOf } from './kit.js'
+import {
+  type AwsListPage,
+  type AwsTypeDef,
+  cap,
+  createToken,
+  observed,
+  regionField,
+  riskOf
+} from './kit.js'
 import { acmEstimate } from './pricing.js'
 import { changeRecords, normName, type RecordSet } from './route53.js'
 
@@ -146,14 +154,6 @@ export const acmCertificateDef: AwsTypeDef = {
     }
     return { items: out, next: (r.NextToken as string | undefined) ?? null }
   },
-  opData: (ctx, desired, _o, kind) =>
-    kind === 'create' || kind === 'replace'
-      ? {
-          clientToken: `nivaro${desired?.resourceId ?? 0}${ctx.now().getTime()}`
-            .replace(/[^A-Za-z0-9]/g, '')
-            .slice(0, 32)
-        }
-      : {},
   async create(ctx, desired, region, op) {
     const f = desired.fields
     const names = Array.isArray(f.alternative_names) ? (f.alternative_names as string[]) : []
@@ -164,7 +164,7 @@ export const acmCertificateDef: AwsTypeDef = {
         DomainName: f.domain,
         SubjectAlternativeNames: names.length ? names : undefined,
         ValidationMethod: 'DNS',
-        IdempotencyToken: String(op.data?.clientToken ?? '').slice(0, 32) || undefined,
+        IdempotencyToken: createToken(desired, op, 'nivaro', { max: 32, alnum: true }),
         Tags: keyValueTags(hubTags(desired.tags))
       },
       { region }

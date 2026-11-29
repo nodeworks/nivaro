@@ -314,7 +314,8 @@ describe('aws data+edge plan and risk', () => {
     expect(pub.risk).toContain('public_exposure')
     const del = awsProvider.plan(ctx, null, rdsObs)[0]
     expect(del.risk.sort()).toEqual(['data_loss', 'destructive'])
-    expect(del.data?.finalSnapshot).toBe('nivaro-final-shop-db-202611261200')
+    // Named at apply time (DeleteDBInstance below): a clock value on the op broke the plan hash.
+    expect(del.data?.finalSnapshot).toBeUndefined()
     expect(() =>
       awsProvider.plan(
         ctx,

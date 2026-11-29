@@ -14,7 +14,15 @@ import {
   tagsOf,
   text
 } from './ec2.js'
-import { type AwsTypeDef, cap, nameField, observed, regionField, riskOf } from './kit.js'
+import {
+  type AwsTypeDef,
+  cap,
+  createToken,
+  nameField,
+  observed,
+  regionField,
+  riskOf
+} from './kit.js'
 import { eipEstimate, natEstimate } from './pricing.js'
 import type { XmlValue } from './xml.js'
 
@@ -566,10 +574,6 @@ export const natGatewayDef: AwsTypeDef = {
   },
   list: describeLister('DescribeNatGateways', 'natGatewaySet', natMap),
   findExisting: findByResourceTag('DescribeNatGateways', 'natGatewaySet', natMap),
-  opData: (ctx, desired, _o, kind) =>
-    kind === 'create' || kind === 'replace'
-      ? { clientToken: `nivaro-nat-${desired?.resourceId ?? 'x'}-${ctx.now().getTime()}` }
-      : {},
   async create(ctx, desired, region, op) {
     const connectivity = String(desired.fields.connectivity ?? 'public')
     const alloc = desired.refs.elastic_ip
@@ -580,7 +584,7 @@ export const natGatewayDef: AwsTypeDef = {
         SubnetId: refOne(desired, 'subnet'),
         AllocationId: connectivity === 'public' && typeof alloc === 'string' ? alloc : undefined,
         ConnectivityType: connectivity,
-        ClientToken: String(op.data?.clientToken ?? '').slice(0, 64) || undefined,
+        ClientToken: createToken(desired, op, 'nivaro-nat-', { max: 64 }),
         TagSpecification: ec2TagSpec('natgateway', hubTags(desired.tags, desired.fields.name))
       },
       region,
