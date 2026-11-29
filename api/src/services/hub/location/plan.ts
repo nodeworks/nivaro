@@ -553,7 +553,12 @@ function buildSteps(
     const params = dbs.create(
       'rds_params',
       'aws.rds_parameter_group',
-      rdsTlsParameterGroup(region, `${p}-db-tls`)
+      rdsTlsParameterGroup({
+        region,
+        name: `${p}-db-tls`,
+        engine: 'postgres',
+        major: RDS_PG_MAJOR
+      })
     )
     dbs.create('rds_instance', 'aws.rds_instance', {
       region,

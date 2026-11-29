@@ -32,7 +32,8 @@ import {
   connectionFromInput,
   connectionUrl,
   type HubDbConnection,
-  type HubDbEngine
+  type HubDbEngine,
+  stackCaFor
 } from './connection.js'
 import { withDbLock } from './db-lock.js'
 import { BUNDLED_DB_NAME, BUNDLED_DB_NOTE, generatePassword, isBundledRecord } from './names.js'
@@ -1229,4 +1230,22 @@ export async function openDatabaseConnection(id: number): Promise<HubDbConnectio
   }
   if (!stored) throw new HubDbError('NO_CONNECTION', 'No connection is saved for this database.')
   return plainConnection(stored)
+}
+
+/**
+ * The CA an app stack needs for this database (the DB_SSL_CA stack secret): a verify row on an RDS
+ * endpoint gets AWS's RDS bundle (connection.ts stackCaFor). null = none needed. Refused
+ * RDS_CA_MISSING / RDS_CA_TOO_LARGE when one is needed and cannot be given: the app's verify-full
+ * DB_URL would refuse every connection. Runner only.
+ */
+export async function openDatabaseStackCa(id: number): Promise<string | null> {
+  const r = stackCaFor(await openDatabaseConnection(id))
+  if (!r) return null
+  if ('ca' in r) return r.ca
+  throw new HubDbError(
+    r.problem,
+    r.problem === 'RDS_CA_MISSING'
+      ? "Set HUB_RDS_CA_FILE to AWS's RDS certificate bundle: the app checks its database's certificate with it."
+      : "AWS's RDS certificate bundle is larger than a stack secret and has no certificate for this database's region: point HUB_RDS_CA_FILE at the region's own bundle."
+  )
 }

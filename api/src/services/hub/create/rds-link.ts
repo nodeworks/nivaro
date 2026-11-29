@@ -179,7 +179,12 @@ export function ownRdsOps(o: {
     ops.push({
       action: 'create',
       type: 'aws.rds_parameter_group',
-      fields: rdsTlsParameterGroup(o.net.region, `${o.identifier}-tls`)
+      fields: rdsTlsParameterGroup({
+        region: o.net.region,
+        name: `${o.identifier}-tls`,
+        engine: 'postgres',
+        major: RDS_PG_MAJOR
+      })
     })
     params = { resourceId: -(o.at + ops.length) }
   }

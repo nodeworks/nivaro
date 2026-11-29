@@ -797,6 +797,13 @@ describe('database choices on an AWS deploy location (run)', () => {
       status: 'ready'
     })
     expect(fake.databases.has('nivaro_demo_staging')).toBe(true)
+    // The app checks the certificate too: verify-full in its DB_URL, the bundle as DB_SSL_CA.
+    const { openDatabaseStackCa, openDatabaseWire } = await import(
+      '../../../services/hub/db/databases.js'
+    )
+    const dbId = Number(view?.database?.id)
+    expect((await openDatabaseWire(dbId)).connection).toContain('sslmode=verify-full')
+    expect(await openDatabaseStackCa(dbId)).toBe(TEST_RDS_CA)
     // The secret never reaches the creation row's own text.
     const row = JSON.stringify(await db('nivaro_hub_creations').first())
     expect(row.includes(String(rdsFields.master_password))).toBe(false)

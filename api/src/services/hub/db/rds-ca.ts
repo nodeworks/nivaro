@@ -3,15 +3,19 @@
 // endpoints are public: "require" alone would hand it to anyone in the middle).
 //
 // The setting is HUB_RDS_CA_FILE = the path of the bundle PEM (AWS publishes it as
-// global-bundle.pem). The process-wide _FILE convention (env-files.ts) reads that file into
-// HUB_RDS_CA before config loads; HUB_RDS_CA may also hold the PEM text, or a path, itself. The
+// global-bundle.pem); HUB_RDS_CA may hold the PEM text, or a path, instead (it wins). The
 // bundle is public (not a secret) but it decides whom the Hub trusts, so it is checked once:
 // CERTIFICATE blocks only, no private key, at most 512 KB, every certificate parses. A bad one
 // counts as unset, with one boot warning — never a boot refusal.
 //
-// Which connections use it is decided by the server's HOST, not a stored flag: an RDS endpoint
-// (*.rds.amazonaws.com) can only ever present an RDS certificate, a row copied anywhere keeps its
-// host, and no schema change is needed. See connection.ts knexConfigFor.
+// Which connections use it: a server row that ASKS for verification (verify-ca / verify-full) on
+// an RDS endpoint (*.rds.amazonaws.com, never an RDS Proxy endpoint, whose certificate comes from
+// ACM). The host carries it, so a row copied anywhere keeps it and no schema change is needed;
+// `require` / unset rows are untouched. The Hub's own connections (connection.ts knexConfigFor)
+// and the app stacks the Hub deploys (stackRdsCa → the DB_SSL_CA stack secret) both get it.
+//
+// HUB_RDS_CA_FILE is read here, not by the process-wide _FILE loader (env-files.ts skips it): an
+// unreadable file is a warning, never a stopped boot.
 //
 // Leaf module (fs + crypto only): connection.ts and the planners import it.
 import { X509Certificate } from 'node:crypto'
@@ -96,25 +100,88 @@ export function rdsCaBootWarning(env: NodeJS.ProcessEnv = process.env): string |
   return `HUB_RDS_CA_FILE is not used: ${r.problem}. RDS on AWS deploy locations is refused until it names AWS's RDS certificate bundle.`
 }
 
-/** An RDS endpoint: <id>.<hash>.<region>.rds.amazonaws.com (or .com.cn in the China regions). */
+const RDS_SUFFIX = /\.rds\.amazonaws\.com(\.cn)?$/i
+
+/**
+ * An RDS endpoint: <id>.<hash>.<region>.rds.amazonaws.com (or .com.cn in the China regions). An
+ * RDS Proxy endpoint (<name>.proxy-<hash>.<region>.rds.amazonaws.com) is not: its certificate is
+ * an ACM one, which the RDS bundle does not hold.
+ */
 export function isRdsHost(host: string): boolean {
-  return /\.rds\.amazonaws\.com(\.cn)?$/i.test(host.trim().replace(/\.$/, ''))
+  const h = host.trim().replace(/\.$/, '')
+  if (!RDS_SUFFIX.test(h)) return false
+  return !h.split('.').some((label) => /^proxy-/i.test(label))
 }
 
-// Server-side TLS: every RDS the Hub makes for a location runs this Postgres major with
-// rds.force_ssl = 1, so no client (the Hub, an app, anyone the security group lets in) can sign in
-// without TLS. The family must match the instance's major version, so the instance pins it too.
-export const RDS_PG_MAJOR = '17'
-export const RDS_PG_FAMILY = `postgres${RDS_PG_MAJOR}`
+/** The region an RDS endpoint names (the label before `rds`), or null. */
+export function rdsRegionOf(host: string): string | null {
+  const labels = host.trim().replace(/\.$/, '').toLowerCase().split('.')
+  const at = labels.lastIndexOf('rds')
+  return at > 0 ? labels[at - 1] : null
+}
 
-/** The fields of the `aws.rds_parameter_group` that turns rds.force_ssl on. */
-export function rdsTlsParameterGroup(region: string, name: string): Record<string, unknown> {
+/** What an app stack may carry as one secret (the Hub agent's MAX_SECRET_BYTES). */
+export const STACK_CA_MAX_BYTES = 65536
+
+/**
+ * The CA an app stack gets for an RDS endpoint: the whole bundle when it fits one stack secret,
+ * else the certificates naming the endpoint's region (AWS's global bundle is larger than a
+ * secret; every current RDS CA names its region). `missing` = no usable bundle; `too_large` =
+ * nothing for that region fits (point HUB_RDS_CA_FILE at the region's own bundle).
+ */
+export function stackRdsCa(
+  host: string
+): { ok: true; pem: string } | { ok: false; why: 'missing' | 'too_large' } {
+  const pem = rdsCaBundle()
+  if (!pem) return { ok: false, why: 'missing' }
+  if (Buffer.byteLength(pem, 'utf8') <= STACK_CA_MAX_BYTES) return { ok: true, pem }
+  const region = rdsRegionOf(host)
+  const mine = region
+    ? [...pem.matchAll(BLOCK)]
+        .map((m) => m[0])
+        .filter((b) => {
+          try {
+            return new X509Certificate(b).subject.toLowerCase().includes(region)
+          } catch {
+            return false
+          }
+        })
+    : []
+  const out = mine.join('\n')
+  return mine.length && Buffer.byteLength(out, 'utf8') <= STACK_CA_MAX_BYTES
+    ? { ok: true, pem: out }
+    : { ok: false, why: 'too_large' }
+}
+
+// Server-side TLS: every RDS the Hub makes for a location runs this Postgres major with TLS forced
+// by its parameter group, so no client (the Hub, an app, anyone the security group lets in) can
+// sign in without TLS. The family is the engine plus the major the instance pins (the instance's
+// `engine_version` = that major; the adapter matches it against the running 17.x).
+export const RDS_PG_MAJOR = '17'
+export const RDS_PG_FAMILY = rdsFamily('postgres', RDS_PG_MAJOR)
+
+/** An RDS parameter group family: the engine and its major (postgres17, mysql8.0, mariadb10.11). */
+export function rdsFamily(engine: 'postgres' | 'mysql' | 'mariadb', major: string): string {
+  return `${engine}${major}`
+}
+
+/** The fields of the `aws.rds_parameter_group` that refuses plain connections for that engine. */
+export function rdsTlsParameterGroup(o: {
+  region: string
+  name: string
+  engine: 'postgres' | 'mysql' | 'mariadb'
+  major: string
+}): Record<string, unknown> {
+  // Both are dynamic: they apply without a reboot.
+  const param =
+    o.engine === 'postgres'
+      ? { name: 'rds.force_ssl', value: '1', apply_method: 'immediate' }
+      : { name: 'require_secure_transport', value: '1', apply_method: 'immediate' }
   return {
-    region,
-    name,
-    family: RDS_PG_FAMILY,
+    region: o.region,
+    name: o.name,
+    family: rdsFamily(o.engine, o.major),
     description: 'Nivaro Hub: TLS connections only',
-    // rds.force_ssl is dynamic on Postgres: it applies without a reboot.
-    parameters: [{ name: 'rds.force_ssl', value: '1', apply_method: 'immediate' }]
+    parameters: [param]
   }
 }

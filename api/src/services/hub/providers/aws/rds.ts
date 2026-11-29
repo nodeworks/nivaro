@@ -181,7 +181,8 @@ export const rdsInstanceDef: AwsTypeDef = {
           (v) => ({ value: v, label: v })
         )
       },
-      { key: 'engine_version', label: 'Engine version', kind: 'string' },
+      // A major alone ('17') is the running 17.x: no drift, no ModifyDBInstance for it.
+      { key: 'engine_version', label: 'Engine version', kind: 'string', versionPrefix: true },
       {
         key: 'instance_class',
         label: 'Instance class',

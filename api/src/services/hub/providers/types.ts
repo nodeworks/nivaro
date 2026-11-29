@@ -178,6 +178,18 @@ export interface FieldSpec {
    * drift never runs it again. (An op may also list such fields in `data.$oneShot`.)
    */
   trigger?: boolean
+  /**
+   * A version string: a desired value naming only its leading parts (Postgres `17`, MySQL `8.0`)
+   * matches a provider value that starts with it (`17.4`, `8.0.39`). Drift and plans both honour
+   * it, so a major the Hub pins never reads as a change once the provider picks the minor.
+   */
+  versionPrefix?: boolean
+}
+
+/** `want` equals `have`, or names its leading dot-separated parts (17 ⊂ 17.4, never 1 ⊂ 17.4). */
+export function versionPrefixMatches(want: unknown, have: unknown): boolean {
+  if (typeof want !== 'string' || typeof have !== 'string' || !want) return false
+  return have === want || have.startsWith(`${want}.`)
 }
 
 export interface ResourceCapabilities {

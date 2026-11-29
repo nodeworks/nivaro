@@ -73,7 +73,10 @@ export const HUB_DB_CODES = [
   // Task 11a (Hub providers): a server linked to a managed RDS instance
   'BAD_RESOURCE',
   // Spec 5.10 C: `bundled` names a stack's own Postgres on the box, never a real database
-  'NAME_RESERVED'
+  'NAME_RESERVED',
+  // AWS's RDS certificate bundle (HUB_RDS_CA_FILE) an app stack needs for a verify-full RDS row
+  'RDS_CA_MISSING',
+  'RDS_CA_TOO_LARGE'
 ] as const
 
 export type HubDbCode = (typeof HUB_DB_CODES)[number]

@@ -18,7 +18,8 @@ import {
   ProviderError,
   type ResourceTypeSpec,
   type RiskFlag,
-  type SnapshotRef
+  type SnapshotRef,
+  versionPrefixMatches
 } from '../types.js'
 import { regionsOf, resolveRegion } from './client.js'
 
@@ -298,7 +299,12 @@ export function planFor(
     // An unresolved ref (parent not created yet) counts as a change unless nothing is set.
     if (want === null) {
       if (isEmpty(have)) continue
-    } else if (sameValue(want, have) || (isEmpty(want) && isEmpty(have))) continue
+    } else if (
+      sameValue(want, have) ||
+      (isEmpty(want) && isEmpty(have)) ||
+      (f.versionPrefix && versionPrefixMatches(want, have))
+    )
+      continue
     changes.push({ field: f.key, from: have, to: want })
     if (f.replaceOnChange || f.createOnly) replace = true
   }

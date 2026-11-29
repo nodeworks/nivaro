@@ -8,7 +8,8 @@ import {
   type HubDbEngine,
   knexConfigFor,
   PROVISION_ENGINES,
-  scrubDbError
+  scrubDbError,
+  stackCaFor
 } from '../../../services/hub/db/connection.js'
 import {
   defaultDatabaseName,
@@ -193,16 +194,31 @@ describe('an RDS endpoint is checked against AWS RDS certificate bundle (HUB_RDS
     })
   })
 
-  it('a weaker mode on an RDS endpoint is checked all the same while the bundle is set', () => {
-    for (const ssl_mode of ['require', 'verify-ca', null] as const) {
-      const pg = knexConfigFor(make('pg', { host: RDS, ssl_mode })) as any
-      expect(pg.connection.ssl).toMatchObject({ rejectUnauthorized: true, ca: TEST_RDS_CA })
-      expect(pg.connection.ssl.checkServerIdentity).toBeUndefined()
-    }
-    // An explicit disable stays the person's choice (force_ssl refuses it on a Hub-made RDS).
+  it('require, unset, disable and trusted rows are exactly as before while the bundle is set', () => {
+    process.env.HUB_RDS_CA = TEST_RDS_CA
+    const req = knexConfigFor(make('pg', { host: RDS, ssl_mode: 'require' })) as any
+    expect(req.connection.ssl).toEqual({ rejectUnauthorized: false })
+    expect((knexConfigFor(make('pg', { host: RDS, ssl_mode: null })) as any).connection.ssl).toBe(
+      false
+    )
     expect(
       (knexConfigFor(make('pg', { host: RDS, ssl_mode: 'disable' })) as any).connection.ssl
     ).toBe(false)
+    const ms = knexConfigFor(
+      make('mssql', { host: RDS, ssl_mode: 'verify-full', trust_server_cert: true })
+    ) as any
+    expect(ms.connection.options.trustServerCertificate).toBe(true)
+    expect(ms.connection.options.cryptoCredentialsDetails).toBeUndefined()
+    // verify-ca asks for verification too: the bundle, any host name.
+    const ca = knexConfigFor(make('pg', { host: RDS, ssl_mode: 'verify-ca' })) as any
+    expect(ca.connection.ssl).toMatchObject({ rejectUnauthorized: true, ca: TEST_RDS_CA })
+  })
+
+  it('an RDS Proxy endpoint never gets the bundle', () => {
+    const proxy = 'app.proxy-abc123.us-east-1.rds.amazonaws.com'
+    const pg = knexConfigFor(make('pg', { host: proxy, ssl_mode: 'verify-full' })) as any
+    expect(pg.connection.ssl.ca).toBeUndefined()
+    expect(stackCaFor({ host: proxy, ssl_mode: 'verify-full' })).toBeNull()
   })
 
   it('without the bundle, verify-full on an RDS endpoint still verifies (fails closed)', () => {
@@ -219,17 +235,31 @@ describe('an RDS endpoint is checked against AWS RDS certificate bundle (HUB_RDS
     expect(req.connection.ssl).toEqual({ rejectUnauthorized: false })
   })
 
-  it("the app's DB_URL asks for TLS only: the app has no copy of the Hub's bundle", () => {
+  it("the app's DB_URL keeps verify-full; the stack carries the bundle", () => {
     for (const engine of ['pg', 'mysql2'] as const)
       expect(
         parseDbUrl(connectionUrl(make(engine, { host: RDS, ssl_mode: 'verify-full' }))).sslMode
-      ).toBe('require')
-    const ms = parseDbUrl(connectionUrl(make('mssql', { host: RDS, ssl_mode: 'verify-full' })))
-    expect(ms).toMatchObject({ sslMode: 'require', trustServerCertificate: true })
-    // Elsewhere the row's own mode goes through unchanged.
-    expect(parseDbUrl(connectionUrl(make('pg', { ssl_mode: 'verify-full' }))).sslMode).toBe(
-      'verify-full'
-    )
+      ).toBe('verify-full')
+    expect(stackCaFor({ host: RDS, ssl_mode: 'verify-full' })).toEqual({ ca: TEST_RDS_CA })
+    // Not needed for a require row or another host; refused without a bundle.
+    expect(stackCaFor({ host: RDS, ssl_mode: 'require' })).toBeNull()
+    expect(stackCaFor({ host: 'db.example.com', ssl_mode: 'verify-full' })).toBeNull()
+    delete process.env.HUB_RDS_CA
+    expect(stackCaFor({ host: RDS, ssl_mode: 'verify-full' })).toEqual({
+      problem: 'RDS_CA_MISSING'
+    })
+  })
+
+  it('a SQL Server verify row is never told to trust the certificate', () => {
+    for (const trust_server_cert of [false, true]) {
+      const ms = parseDbUrl(
+        connectionUrl(make('mssql', { host: RDS, ssl_mode: 'verify-full', trust_server_cert }))
+      )
+      expect(ms.trustServerCertificate).toBe(false)
+      expect(ms.sslMode).toBe('verify-full')
+    }
+    const req = parseDbUrl(connectionUrl(make('mssql', { ssl_mode: 'require' })))
+    expect(req.trustServerCertificate).toBe(true)
   })
 })
 

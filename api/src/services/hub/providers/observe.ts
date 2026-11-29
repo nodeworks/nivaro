@@ -29,7 +29,8 @@ import {
   ProviderError,
   type ResourceScope,
   type ResourceTypeSpec,
-  typeAllowsScope
+  typeAllowsScope,
+  versionPrefixMatches
 } from './types.js'
 
 /**
@@ -162,6 +163,7 @@ export function driftFields(
     const nd = normalize(spec, d, resolve)
     const no = normalize(spec, o, resolve)
     if (nd === SKIP || no === SKIP) continue
+    if (spec.versionPrefix && versionPrefixMatches(nd, no)) continue
     if (canonical(nd) !== canonical(no)) out.push(spec.key)
   }
   return out

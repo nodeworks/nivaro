@@ -19,6 +19,13 @@ describe('loadEnvFiles (#1084)', () => {
     expect(r.errors).toEqual([])
   })
 
+  it('leaves HUB_RDS_CA_FILE to its own reader: an unreadable one never stops the boot', () => {
+    const env: NodeJS.ProcessEnv = { HUB_RDS_CA_FILE: '/nonexistent/rds-bundle.pem' }
+    const r = loadEnvFiles(env, { secretsDir: null })
+    expect(r.errors).toEqual([])
+    expect(env.HUB_RDS_CA).toBeUndefined()
+  })
+
   it('refuses X and X_FILE both set', () => {
     const d = dir({ pw: 'a' })
     const env: NodeJS.ProcessEnv = { DB_PASSWORD: 'b', DB_PASSWORD_FILE: join(d, 'pw') }
