@@ -1348,6 +1348,8 @@ describe('secrets', () => {
     expect(out.status).toBe('failed')
     const ch = await store.readChange(p.changeId)
     expect(ch?.steps[0].error?.message).toContain(HUB_MASK)
+    // The provider's own code is kept beside the generic one (a location removal reads it).
+    expect(ch?.steps[0].error).toMatchObject({ code: 'PROVIDER_ERROR', providerCode: 'BAD_TOKEN' })
     expect(JSON.stringify(ch)).not.toContain(SECRET)
     expect(JSON.stringify(ch)).not.toContain('test-secret-connection-key')
     const all = vi

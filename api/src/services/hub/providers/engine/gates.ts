@@ -660,6 +660,24 @@ export async function assertLocationOps(
       o.type === LOCATION_PROTECTED_TYPE &&
       !!o.changes?.length &&
       o.changes.every((ch) => ch.field === 'deletion_protection' && ch.to === false)
+    // The protection update planned with other fields (drift at AWS, or a stored desired value
+    // that differs): say which, so a person can settle them first.
+    const drifted = real.find(
+      (o) =>
+        own(o) &&
+        o.kind === 'update' &&
+        o.type === LOCATION_PROTECTED_TYPE &&
+        !!o.changes?.some((ch) => ch.field === 'deletion_protection' && ch.to === false) &&
+        !protectionOff(o)
+    )
+    if (drifted)
+      throw refuse(
+        'ORIGIN_INVALID',
+        `The RDS instance has other changes waiting (${(drifted.changes ?? [])
+          .filter((ch) => ch.field !== 'deletion_protection')
+          .map((ch) => ch.field)
+          .join(', ')}): settle them before removing the location.`
+      )
     if (real.some((o) => !own(o) || (o.kind !== 'delete' && !protectionOff(o))))
       throw refuse(
         'ORIGIN_INVALID',

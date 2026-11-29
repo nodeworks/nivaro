@@ -26,6 +26,7 @@ const migrations = [
   await import('../../../db/migrations/542_hub_tables.js'),
   await import('../../../db/migrations/543_hub_promotions.js'),
   await import('../../../db/migrations/544_hub_databases.js'),
+  await import('../../../db/migrations/552_hub_shared_deployments.js'),
   await import('../../../db/migrations/582_hub_providers.js'),
   await import('../../../db/migrations/585_hub_cost_live.js'),
   await import('../../../db/migrations/587_hub_location_builds.js')
@@ -204,16 +205,33 @@ function fakeEngine(calls: Call[], over: Over = () => null) {
 }
 
 const lock = memoryKeyedLock()
-const deps = (calls: Call[], over?: Over) => ({
+type Deps = NonNullable<Parameters<typeof runLocationRemoval>[1]>
+/** Every AWS read answers "gone"; nothing sleeps. */
+const deps = (calls: Call[], over?: Over, extra: Partial<Deps> = {}): Deps => ({
   runCarried: fakeEngine(calls, over),
   lock,
-  schedule: () => undefined
+  schedule: () => undefined,
+  partState: async () => ({ gone: true, status: null }),
+  failureCode: async () => null,
+  sleep: async () => undefined,
+  ...extra
 })
 
-async function removeAll(buildId: number, calls: Call[], over?: Over): Promise<number> {
+/** Starts a removal with the build's key typed as the confirmation. */
+async function start(id: number, hash: string, actor = ADMIN, d: Deps = deps([])) {
+  const key = (await readLocationBuild(id))?.key ?? ''
+  return startLocationRemoval(id, hash, actor, key, d)
+}
+
+async function removeAll(
+  buildId: number,
+  calls: Call[],
+  over?: Over,
+  extra: Partial<Deps> = {}
+): Promise<number> {
   const plan = await planLocationRemoval(buildId)
-  const d = deps(calls, over)
-  const removalId = await startLocationRemoval(buildId, plan.plan_hash, ADMIN, d)
+  const d = deps(calls, over, extra)
+  const removalId = await start(buildId, plan.plan_hash, ADMIN, d)
   await runLocationRemoval(removalId, d, ADMIN)
   return removalId
 }
@@ -256,9 +274,7 @@ describe('remove an AWS deploy location', () => {
       environments: [{ app: `shop${seq}`, env: 'prod' }]
     })
     const calls: Call[] = []
-    expect(await code(startLocationRemoval(id, plan.plan_hash, ADMIN, deps(calls)))).toBe(
-      'LOCATION_IN_USE'
-    )
+    expect(await code(start(id, plan.plan_hash, ADMIN, deps(calls)))).toBe('LOCATION_IN_USE')
     expect(calls).toEqual([])
     expect((await readLocationBuild(id))?.status).toBe('ready')
     expect(await db('nivaro_hub_drivers').where({ id: d }).first()).toBeTruthy()
@@ -283,9 +299,7 @@ describe('remove an AWS deploy location', () => {
     })
     const plan = await planLocationRemoval(id)
     expect(plan.refusal).toEqual({ code: 'DATABASES_ON_LOCATION', databases: ['shop_prod'] })
-    expect(await code(startLocationRemoval(id, plan.plan_hash, ADMIN, deps([])))).toBe(
-      'DATABASES_ON_LOCATION'
-    )
+    expect(await code(start(id, plan.plan_hash, ADMIN, deps([])))).toBe('DATABASES_ON_LOCATION')
   })
 
   it('deletes in reverse order', async () => {
@@ -462,11 +476,9 @@ describe('remove an AWS deploy location', () => {
     // Retry: the same removal row, its done step kept.
     const plan = await planLocationRemoval(id)
     const d = deps(calls)
-    expect(await startLocationRemoval(id, plan.plan_hash, ADMIN, d)).toBe(removalId)
+    expect(await start(id, plan.plan_hash, ADMIN, d)).toBe(removalId)
     // Busy while that retry is open.
-    expect(await code(startLocationRemoval(id, plan.plan_hash, ADMIN, deps([])))).toBe(
-      'LOCATION_BUSY'
-    )
+    expect(await code(start(id, plan.plan_hash, ADMIN, deps([])))).toBe('LOCATION_BUSY')
     await runLocationRemoval(removalId, d, ADMIN)
     expect(calls.map((c) => c.resourceId)).toEqual([agent, vpc])
     expect((await readLocationBuild(removalId))?.status).toBe('removed')
@@ -482,15 +494,13 @@ describe('remove an AWS deploy location', () => {
     const vpc = await resource('aws.vpc', `vpc-${seq}`)
     const id = await build({ resources: { vpc }, adopted: [] })
     const plan = await planLocationRemoval(id)
-    expect(await code(startLocationRemoval(id, 'x'.repeat(64), ADMIN, deps([])))).toBe('STALE_PLAN')
-    expect(
-      await code(startLocationRemoval(id, plan.plan_hash, { ...ADMIN, isAdmin: false }, deps([])))
-    ).toBe('ADMIN_ONLY')
+    expect(await code(start(id, 'x'.repeat(64), ADMIN, deps([])))).toBe('STALE_PLAN')
+    expect(await code(start(id, plan.plan_hash, { ...ADMIN, isAdmin: false }, deps([])))).toBe(
+      'ADMIN_ONLY'
+    )
     const running = await build({ resources: {}, adopted: [] }, { status: 'running' })
     const p2 = await planLocationRemoval(running)
-    expect(await code(startLocationRemoval(running, p2.plan_hash, ADMIN, deps([])))).toBe(
-      'LOCATION_BUSY'
-    )
+    expect(await code(start(running, p2.plan_hash, ADMIN, deps([])))).toBe('LOCATION_BUSY')
     expect(await code(planLocationRemoval(987_654))).toBe('NOT_FOUND')
     expect(LocationRemovalError).toBeTypeOf('function')
   })
@@ -550,11 +560,294 @@ describe('removing: turning off RDS deletion protection', () => {
     ]
     for (const o of refusedOps)
       expect(await code(assertLocationOps(origin, [o]))).toBe('ORIGIN_INVALID')
+    // Drift planned beside the protection update is named, so a person can settle it.
+    await expect(assertLocationOps(origin, [refusedOps[1]])).rejects.toThrow(/multi_az/)
 
     // A running build never gets this exception's delete side, and a ready one nothing.
     await db('nivaro_hub_location_builds').where({ id }).update({ status: 'ready' })
     expect(await code(judgeOrigin(origin, req(rds, ['deletion_protection'])))).toBe(
       'ORIGIN_INVALID'
     )
+  })
+})
+
+describe('remove: waits, retries, locks and in-flight changes', () => {
+  const insertId = async (table: string, row: Record<string, unknown>) => {
+    const [r] = await db(table).insert(row).returning('id')
+    return Number(typeof r === 'object' ? (r as { id: number }).id : r)
+  }
+
+  it('refuses while a shared deployment is on the location, with or without apps', async () => {
+    const { id, d } = await fullLocation()
+    const sharedId = await insertId('nivaro_hub_shared_deployments', {
+      key: `pool${seq}`,
+      name: 'Pool',
+      driver_id: d,
+      link_url: 'https://pool.example.com',
+      status: 'active'
+    })
+    // No app on it yet: it still holds the driver.
+    expect((await planLocationRemoval(id)).refusal).toEqual({
+      code: 'LOCATION_IN_USE',
+      environments: [],
+      shared_deployments: [`pool${seq}`]
+    })
+    // An app placed through a `shared` placement (no driver_id on the placement).
+    const appId = await insertId('nivaro_hub_apps', { key: `crm${seq}`, name: 'CRM' })
+    const placementId = await insertId('nivaro_hub_placements', {
+      kind: 'shared',
+      driver_id: null,
+      shared_deployment_id: sharedId,
+      target: '{}'
+    })
+    await db('nivaro_hub_environments').insert({
+      app_id: appId,
+      key: 'test',
+      base_url: 'https://crm.example.com',
+      placement_id: placementId
+    })
+    const plan = await planLocationRemoval(id)
+    expect(plan.refusal).toEqual({
+      code: 'LOCATION_IN_USE',
+      environments: [{ app: `crm${seq}`, env: 'test' }],
+      shared_deployments: [`pool${seq}`]
+    })
+    expect(await code(start(id, plan.plan_hash))).toBe('LOCATION_IN_USE')
+    // A retired shared deployment holds nothing.
+    await db('nivaro_hub_shared_deployments').where({ id: sharedId }).update({ status: 'retired' })
+    expect((await planLocationRemoval(id)).refusal).toBeUndefined()
+  })
+
+  it('waits until each part is gone at AWS before the next delete', async () => {
+    const t = seq
+    const vpc = await resource('aws.vpc', `vpc-${t}`)
+    const agent = await resource('aws.security_group', `agent-${t}`)
+    const box = await resource('aws.ec2_instance', `box-${t}`)
+    const id = await build({ resources: { vpc, agent_sg: agent, instance: box }, adopted: [] })
+    const events: string[] = []
+    let boxReads = 0
+    const sleeps: number[] = []
+    await removeAll(
+      id,
+      [],
+      (c) => {
+        events.push(`${c.action}:${c.resourceId}`)
+        return null
+      },
+      {
+        sleep: async (ms) => {
+          sleeps.push(ms)
+        },
+        partState: async ({ externalId, region }) => {
+          events.push(`read:${externalId}`)
+          expect(region).toBe('us-east-1')
+          if (externalId === `ext-box-${t}` && ++boxReads < 3)
+            return { gone: false, status: 'shutting-down' }
+          return { gone: true, status: null }
+        }
+      }
+    )
+    expect(events).toEqual([
+      `delete:${box}`,
+      `read:ext-box-${t}`,
+      `read:ext-box-${t}`,
+      `read:ext-box-${t}`,
+      `delete:${agent}`,
+      `read:ext-agent-${t}`,
+      `delete:${vpc}`,
+      `read:ext-vpc-${t}`
+    ])
+    expect(sleeps).toEqual([15_000, 15_000])
+    expect((await readLocationBuild(id))?.status).toBe('removed')
+  })
+
+  it('tries a delete again while AWS says something still depends on the part', async () => {
+    const agent = await resource('aws.security_group', `agent-${seq}`)
+    const id = await build({ resources: { agent_sg: agent }, adopted: [] })
+    let tries = 0
+    const sleeps: number[] = []
+    const calls: Call[] = []
+    await removeAll(
+      id,
+      calls,
+      () =>
+        ++tries === 1
+          ? {
+              status: 'failed',
+              changeId: 501,
+              code: 'PROVIDER_ERROR',
+              message: 'resource has a dependent object'
+            }
+          : null,
+      {
+        failureCode: async (changeId) => (changeId === 501 ? 'DependencyViolation' : null),
+        sleep: async (ms) => {
+          sleeps.push(ms)
+        }
+      }
+    )
+    expect(tries).toBe(2)
+    expect(calls.map((c) => c.resourceId)).toEqual([agent])
+    expect(sleeps).toEqual([15_000])
+    expect((await readLocationBuild(id))?.status).toBe('removed')
+  })
+
+  it('stops retrying a dependency refusal at the part deadline', async () => {
+    const agent = await resource('aws.security_group', `agent-${seq}`)
+    const id = await build({ resources: { agent_sg: agent }, adopted: [] })
+    let clock = 0
+    const removalId = await removeAll(
+      id,
+      [],
+      () => ({ status: 'failed', changeId: 502, code: 'PROVIDER_ERROR', message: 'in use' }),
+      {
+        failureCode: async () => 'DependencyViolation',
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms
+        }
+      }
+    )
+    const removal = await readLocationBuild(removalId)
+    expect(removal?.status).toBe('failed')
+    expect(removal?.error_code).toBe('PROVIDER_ERROR')
+    // 20 minutes of 15-second waits, then the refusal stands.
+    expect(clock).toBeGreaterThanOrEqual(20 * 60_000)
+    expect((await readLocationBuild(id))?.status).toBe('removing')
+  })
+
+  it('waits for the RDS instance to be available again after turning protection off', async () => {
+    const rds = await resource('aws.rds_instance', `rds-${seq}`, {
+      observed: { deletion_protection: true }
+    })
+    const id = await build({ resources: { rds_instance: rds }, adopted: [] })
+    const events: string[] = []
+    const states: Array<{ gone: boolean; status: string | null }> = [
+      { gone: false, status: 'modifying' },
+      { gone: false, status: 'available' },
+      { gone: false, status: 'deleting' },
+      { gone: true, status: null }
+    ]
+    await removeAll(
+      id,
+      [],
+      (c) => {
+        events.push(c.action)
+        return null
+      },
+      {
+        partState: async () => {
+          const s = states.shift() ?? { gone: true, status: null }
+          events.push(`read:${s.status ?? 'gone'}`)
+          return s
+        }
+      }
+    )
+    expect(events).toEqual([
+      'update',
+      'read:modifying',
+      'read:available',
+      'delete',
+      'read:deleting',
+      'read:gone'
+    ])
+    expect((await readLocationBuild(id))?.status).toBe('removed')
+  })
+
+  it('gives up waiting for a part after its deadline (PART_WAIT_TIMEOUT)', async () => {
+    const box = await resource('aws.ec2_instance', `box-${seq}`)
+    const id = await build({ resources: { instance: box }, adopted: [] })
+    let clock = 0
+    const removalId = await removeAll(id, [], undefined, {
+      partState: async () => ({ gone: false, status: 'shutting-down' }),
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      }
+    })
+    const removal = await readLocationBuild(removalId)
+    expect(removal?.status).toBe('failed')
+    expect(removal?.error_code).toBe('PART_WAIT_TIMEOUT')
+    expect((await readLocationBuild(id))?.status).toBe('removing')
+  })
+
+  it('asks for the location key typed', async () => {
+    const vpc = await resource('aws.vpc', `vpc-${seq}`)
+    const id = await build({ resources: { vpc }, adopted: [] })
+    const plan = await planLocationRemoval(id)
+    expect(await code(startLocationRemoval(id, plan.plan_hash, ADMIN, 'nope', deps([])))).toBe(
+      'CONFIRM_REQUIRED'
+    )
+    expect((await readLocationBuild(id))?.status).toBe('ready')
+  })
+
+  it('refuses while a build change is in flight, and removes what a build change made', async () => {
+    const vpc = await resource('aws.vpc', `vpc-${seq}`)
+    // A subnet a build change made, never recorded under a role.
+    const sub = await resource('aws.subnet', `sub-${seq}`)
+    const changeId = await insertId('nivaro_hub_resource_changes', {
+      connection_id: CONN,
+      scope: 'shared',
+      status: 'applying',
+      run_key: 'run-1',
+      plan: JSON.stringify({ ops: [{ kind: 'create', type: 'aws.subnet' }] }),
+      steps: JSON.stringify([{ index: 0, status: 'done', resourceId: sub }])
+    })
+    const id = await build({ resources: { vpc }, adopted: [] })
+    await db('nivaro_hub_location_builds')
+      .where({ id })
+      .update({
+        made: JSON.stringify({ resources: { vpc }, adopted: [], change_ids: { network: changeId } })
+      })
+    const busy = await planLocationRemoval(id)
+    expect(busy.refusal).toEqual({ code: 'LOCATION_BUSY', changes: [changeId] })
+    expect(await code(start(id, busy.plan_hash))).toBe('LOCATION_BUSY')
+    // A planned change a run already took counts too.
+    await db('nivaro_hub_resource_changes').where({ id: changeId }).update({ status: 'planned' })
+    expect((await planLocationRemoval(id)).refusal?.code).toBe('LOCATION_BUSY')
+
+    await db('nivaro_hub_resource_changes')
+      .where({ id: changeId })
+      .update({ status: 'applied', run_key: null })
+    const plan = await planLocationRemoval(id)
+    expect(plan.refusal).toBeUndefined()
+    expect(plan.parts.map((p) => p.resource_id)).toEqual([sub, vpc])
+    const calls: Call[] = []
+    await removeAll(id, calls)
+    expect(calls.map((c) => c.resourceId)).toEqual([sub, vpc])
+    const b = await readLocationBuild(id)
+    expect(b?.status).toBe('removed')
+    expect(b?.made.resources[`extra-${sub}`]).toBe(sub)
+  })
+
+  it('a lost lock stops the run as interrupted, and starting again resumes it', async () => {
+    const vpc = await resource('aws.vpc', `vpc-${seq}`)
+    const box = await resource('aws.ec2_instance', `box-${seq}`)
+    const id = await build({ resources: { vpc, instance: box }, adopted: [] })
+    const base = memoryKeyedLock()
+    const losing = { ...base, renew: async () => false }
+    const plan = await planLocationRemoval(id)
+    const calls: Call[] = []
+    const d = deps(calls, undefined, {
+      lock: losing,
+      heartbeatMs: 1,
+      sleep: () => new Promise<void>((r) => setTimeout(r, 5)),
+      partState: async () => ({ gone: false, status: 'shutting-down' })
+    })
+    const removalId = await start(id, plan.plan_hash, ADMIN, d)
+    await runLocationRemoval(removalId, d, ADMIN)
+    const removal = await readLocationBuild(removalId)
+    expect(removal?.status).toBe('interrupted')
+    expect(removal?.error_code).toBe('LOCK_LOST')
+    expect(removal?.steps.map((s) => s.status)).toEqual(['done', 'pending', 'pending'])
+    expect((await readLocationBuild(id))?.status).toBe('removing')
+
+    // Started again: the same removal row, done steps kept.
+    const again = await planLocationRemoval(id)
+    const d2 = deps(calls)
+    expect(await start(id, again.plan_hash, ADMIN, d2)).toBe(removalId)
+    await runLocationRemoval(removalId, d2, ADMIN)
+    expect((await readLocationBuild(removalId))?.status).toBe('removed')
+    expect((await readLocationBuild(id))?.status).toBe('removed')
   })
 })

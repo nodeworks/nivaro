@@ -3,13 +3,14 @@ import { ensureCoreProviders } from '../index.js'
 import { getProvider } from '../registry.js'
 import { openConnectionSecrets, readConnection } from '../store.js'
 import { type ProviderContext, ProviderError } from '../types.js'
-import { awsJsonFor, awsQuery, regionsOf } from './client.js'
+import { awsJsonFor, awsQuery, isNotFound, regionsOf } from './client.js'
 import { child, items, text } from './ec2.js'
 
 /**
  * AWS reads the Hub's deploy-location build makes outside the change engine: the latest Amazon
  * Linux 2023 image (public SSM parameter), the agent fingerprint a new instance prints to its
- * console, and a scrubbed console tail for the run's timeline. Called only from
+ * console, a scrubbed console tail for the run's timeline, and (removal) whether a part is gone
+ * at AWS or back to a state another call can use. Called only from
  * `services/hub/location/*`; every provider text that reaches a person is scrubbed, then clipped.
  */
 
@@ -94,6 +95,51 @@ export async function consoleTail(
     .slice(-Math.max(1, lines))
     .join('\n')
   return tail.length > TAIL_MAX_CHARS ? tail.slice(-TAIL_MAX_CHARS) : tail
+}
+
+/** Provider states after which a part bills nothing and blocks nothing (EC2, NAT, volumes). */
+const GONE_STATES: ReadonlySet<string> = new Set(['terminated', 'deleted'])
+
+export interface PartState {
+  gone: boolean
+  /** The provider lifecycle state while it is still there ('shutting-down', 'deleting'…). */
+  status: string | null
+}
+
+/**
+ * One part as AWS has it now, read with the type's own describe: gone when AWS no longer lists it
+ * (not found) or lists it in a terminal state. A delete call returns while AWS is still deleting
+ * (TerminateInstances, DeleteLoadBalancer, DeleteDBInstance), so a removal reads this before it
+ * deletes what depended on the part.
+ */
+export async function partState(
+  ctx: AwsCtx,
+  region: string,
+  type: string,
+  externalId: string
+): Promise<PartState> {
+  ensureCoreProviders()
+  const adapter = getProvider('aws')
+  if (!adapter) throw new ProviderError('UNKNOWN_TYPE', 'The AWS provider is not available.')
+  let o: Awaited<ReturnType<typeof adapter.observe>>
+  try {
+    o = await adapter.observe({ ...ctx, region }, type, externalId)
+  } catch (e) {
+    if (isNotFound(e)) return { gone: true, status: null }
+    throw e
+  }
+  const status = o?.status ? String(o.status).toLowerCase() : null
+  return { gone: !o || (status != null && GONE_STATES.has(status)), status }
+}
+
+/** True once AWS no longer has the part (not found, or terminated / deleted). */
+export async function partGone(
+  ctx: AwsCtx,
+  region: string,
+  type: string,
+  externalId: string
+): Promise<boolean> {
+  return (await partState(ctx, region, type, externalId)).gone
 }
 
 /**

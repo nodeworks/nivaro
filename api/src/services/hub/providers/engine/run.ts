@@ -956,7 +956,10 @@ async function execute(changeId: number, runKey: string, hold: ResourceHold): Pr
           code: f.code,
           message: f.message,
           retryable: f.details?.retryable === true,
-          ...(typeof f.details?.status === 'number' ? { status: f.details.status } : {})
+          ...(typeof f.details?.status === 'number' ? { status: f.details.status } : {}),
+          ...(typeof f.details?.provider_code === 'string'
+            ? { providerCode: f.details.provider_code.slice(0, 64) }
+            : {})
         })
       }
       if (!result?.ok) {

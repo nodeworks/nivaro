@@ -199,6 +199,69 @@ describe('ssm host', () => {
   })
 })
 
+describe('part gone at AWS (location removal)', () => {
+  const ec2With = (state: string) =>
+    fixture('ec2-describe-instances.xml').replace(
+      '<code>16</code><name>running</name>',
+      `<code>0</code><name>${state}</name>`
+    )
+  const rdsWith = (status: string) =>
+    fixture('rds-describe-instances.xml').replace(
+      /<DBInstanceStatus>[a-z-]+</,
+      `<DBInstanceStatus>${status}<`
+    )
+
+  it('an instance is gone only once terminated or no longer listed', async () => {
+    const shutting = H.harness({ 'ec2:DescribeInstances': { body: ec2With('shutting-down') } })
+    await expect(
+      reads.partState(shutting.ctx, 'eu-west-1', 'aws.ec2_instance', 'i-0eee5555')
+    ).resolves.toEqual({ gone: false, status: 'shutting-down' })
+    expect(shutting.of('DescribeInstances')[0].params['InstanceId.1']).toBe('i-0eee5555')
+
+    const terminated = H.harness({ 'ec2:DescribeInstances': { body: ec2With('terminated') } })
+    await expect(
+      reads.partGone(terminated.ctx, 'us-east-1', 'aws.ec2_instance', 'i-0eee5555')
+    ).resolves.toBe(true)
+    const listedNoMore = H.harness({ 'ec2:DescribeInstances': 'ec2-describe-instances-empty.xml' })
+    await expect(
+      reads.partGone(listedNoMore.ctx, 'us-east-1', 'aws.ec2_instance', 'i-0eee5555')
+    ).resolves.toBe(true)
+  })
+
+  it('an RDS instance reports its status while deleting, and gone once not found', async () => {
+    const tags = { 'rds:ListTagsForResource': 'rds-list-tags-empty.xml' }
+    const available = H.harness({
+      'rds:DescribeDBInstances': 'rds-describe-instances.xml',
+      ...tags
+    })
+    await expect(
+      reads.partState(available.ctx, 'us-east-1', 'aws.rds_instance', 'shop-db')
+    ).resolves.toEqual({ gone: false, status: 'available' })
+    const deleting = H.harness({
+      'rds:DescribeDBInstances': { body: rdsWith('deleting') },
+      ...tags
+    })
+    await expect(
+      reads.partGone(deleting.ctx, 'us-east-1', 'aws.rds_instance', 'shop-db')
+    ).resolves.toBe(false)
+    const gone = H.harness({
+      'rds:DescribeDBInstances': { status: 404, file: 'rds-error-notfound.xml' }
+    })
+    await expect(
+      reads.partState(gone.ctx, 'us-east-1', 'aws.rds_instance', 'shop-db')
+    ).resolves.toEqual({ gone: true, status: null })
+  })
+
+  it('a read AWS refuses is not taken as gone', async () => {
+    const denied = H.harness({
+      'rds:DescribeDBInstances': { status: 403, file: 'rds-error-denied.xml' }
+    })
+    await expect(
+      reads.partGone(denied.ctx, 'us-east-1', 'aws.rds_instance', 'shop-db')
+    ).rejects.toBeTruthy()
+  })
+})
+
 it('the AMI fixture is real-shaped JSON', () => {
   expect(JSON.parse(fixture('ssm-get-parameter-al2023.json')).Parameter.Value).toMatch(/^ami-/)
 })

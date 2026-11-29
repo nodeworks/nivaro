@@ -1,6 +1,7 @@
 // Remove an AWS deploy location (spec 5.9). The plan lists every part the build made, with its
-// monthly cost from the cost feed, and refuses while an environment is placed on the location
-// (LOCATION_IN_USE) or a database lives on its shared database server (DATABASES_ON_LOCATION).
+// monthly cost from the cost feed, and refuses while an environment or a shared deployment is
+// placed on the location (LOCATION_IN_USE), a database lives on its shared database server
+// (DATABASES_ON_LOCATION), or a change of the build is still in flight (LOCATION_BUSY).
 //
 // The run is a removal row (kind `removal`, key `<build key>-removal-<n>`) that carries the steps;
 // the BUILD row turns `removing` for the run, because the change engine's origin gate reads the
@@ -11,7 +12,18 @@
 // IP, listeners, load balancer, target group, certificate, RDS instance, RDS subnet group,
 // security groups, then the network the build made. A Route 53 zone is never deleted (picked, not
 // made). A part that is already gone (row deleted, or gone at AWS: the engine plans "already
-// gone" and forgets it) counts as removed. Done means every part's row has `deleted_at` set.
+// gone" and forgets it) counts as removed.
+//
+// AWS answers a delete while it is still deleting (TerminateInstances, DeleteLoadBalancer,
+// DeleteDBInstance), so after each delete the run reads the part at AWS until it is gone before
+// the next one; a delete AWS refuses because something still depends on the part
+// (DependencyViolation and the like) is tried again until the part's deadline. Done means every
+// part's row has `deleted_at` set.
+//
+// While a step runs, a timer renews the build's lock and the heartbeat (removal row
+// `heartbeat_at`, build row `updated_at`) every minute; a lost lock stops the run as
+// `interrupted` (LOCK_LOST) at the next safe point. A failed or interrupted removal leaves the
+// build `removing`; starting again resumes the same removal row.
 import { createHash } from 'node:crypto'
 import { db } from '../../../db/index.js'
 import { defaultKeyedLock, type KeyedLock } from '../create/store.js'
@@ -24,7 +36,7 @@ import {
   hubActorForUser,
   runCarriedChange
 } from '../providers/hooks/carried.js'
-import { type HubResourceRow, listResources, readResource } from '../providers/store.js'
+import { type HubResourceRow, listResources, readChange, readResource } from '../providers/store.js'
 import {
   insertLocationBuild,
   LOCATION_BUILDS,
@@ -32,11 +44,12 @@ import {
   patchLocationBuild,
   readLocationBuild
 } from './store.js'
-import type { LocationBuildRow, LocationMade, LocationStepState } from './types.js'
+import type { LocationBuildRow, LocationStepState } from './types.js'
 
 export type LocationRemovalCode =
   | 'NOT_FOUND'
   | 'ADMIN_ONLY'
+  | 'CONFIRM_REQUIRED'
   | 'LOCATION_BUSY'
   | 'ALREADY_REMOVED'
   | 'STALE_PLAN'
@@ -62,13 +75,26 @@ export interface LocationRemovalPart {
 }
 
 export type LocationRemovalRefusal =
-  | { code: 'LOCATION_IN_USE'; environments: Array<{ app: string; env: string }> }
+  | {
+      code: 'LOCATION_IN_USE'
+      environments: Array<{ app: string; env: string }>
+      /** Shared deployments (not retired) on the location, with or without environments. */
+      shared_deployments?: string[]
+    }
   | { code: 'DATABASES_ON_LOCATION'; databases: string[] }
+  /** The build is running, or one of its changes is still in flight (ids). */
+  | { code: 'LOCATION_BUSY'; changes: number[] }
 
 export interface LocationRemovalPlan {
   parts: LocationRemovalPart[]
   refusal?: LocationRemovalRefusal
   plan_hash: string
+}
+
+/** A part as AWS has it now (providers/aws/reads.ts partState). */
+export interface RemovalPartState {
+  gone: boolean
+  status: string | null
 }
 
 export interface LocationRemovalDeps {
@@ -77,6 +103,23 @@ export interface LocationRemovalDeps {
   lock?: KeyedLock
   /** How the run is started after the removal row exists (default: in the background). */
   schedule?: (run: () => Promise<void>) => void
+  /** One part at AWS (default: partState over the connection's context). */
+  partState?: (a: {
+    connectionId: number
+    region: string
+    type: string
+    externalId: string
+  }) => Promise<RemovalPartState>
+  /** The provider's own error code of a failed change (default: read from the change row). */
+  failureCode?: (changeId: number) => Promise<string | null>
+  sleep?: (ms: number) => Promise<void>
+  now?: () => number
+  /** How often a wait reads AWS again (default 15 s). */
+  pollMs?: number
+  /** How long one wait on one part may take (default 20 minutes). */
+  partDeadlineMs?: number
+  /** How often the lock and heartbeat are renewed while a step runs (default 60 s). */
+  heartbeatMs?: number
 }
 
 /** Delete order by role (made.resources keys): what points at something goes before it. */
@@ -102,27 +145,54 @@ const REMOVE_ORDER: readonly string[] = [
   'vpc'
 ]
 
+/** Where a part with no known role (made by a build change, not recorded by role) goes. */
+const TYPE_SLOT: Record<string, string> = {
+  'aws.ec2_instance': 'instance',
+  'aws.elastic_ip': 'elastic_ip',
+  'aws.listener': 'listener_http',
+  'aws.load_balancer': 'load_balancer',
+  'aws.target_group': 'target_group',
+  'aws.acm_certificate': 'certificate',
+  'aws.rds_instance': 'rds_instance',
+  'aws.rds_subnet_group': 'rds_subnet_group',
+  'aws.security_group': 'agent_sg',
+  'aws.route_table': 'route_table',
+  'aws.internet_gateway': 'internet_gateway',
+  'aws.subnet': 'subnet_a',
+  'aws.vpc': 'vpc'
+}
+
 /** Picked by the person, never made by a build: a removal never deletes one. */
 const NEVER_DELETED_TYPES: ReadonlySet<string> = new Set(['aws.route53_zone'])
 
 const RDS_TYPE = 'aws.rds_instance'
 
-interface OwnPart {
+/**
+ * AWS refusals that mean "something still depends on this part" (an ENI the load balancer has not
+ * let go yet, an instance still shutting down, a group a rule still names): wait and try again.
+ */
+const DEPENDENCY_CODES: ReadonlySet<string> = new Set([
+  'DependencyViolation',
+  'InvalidGroup.InUse',
+  'ResourceInUse',
+  'ResourceInUseException',
+  'InvalidDBInstanceState',
+  'InvalidDBInstanceStateFault',
+  'InvalidDBSubnetGroupState',
+  'InvalidDBSubnetGroupStateFault',
+  'InvalidSubnetID.InUse'
+])
+
+/** A change still doing something: the removal waits for it. */
+const IN_FLIGHT: ReadonlySet<string> = new Set(['applying', 'pending_approval', 'interrupted'])
+
+/** Prefix of a part found only through a build change (not under a role in `made.resources`). */
+const EXTRA_ROLE = 'extra-'
+
+interface Part {
   role: string
   resourceId: number
-}
-
-/**
- * The parts this build made (never one it adopted), in delete order. A role this file does not
- * know goes first, so a part a later build step adds is never left behind its network.
- */
-function ownParts(made: LocationMade): OwnPart[] {
-  const adopted = new Set(made.adopted.map(Number))
-  const rank = (role: string) => REMOVE_ORDER.indexOf(role)
-  return Object.entries(made.resources)
-    .map(([role, id]) => ({ role, resourceId: Number(id) }))
-    .filter((p) => Number.isInteger(p.resourceId) && !adopted.has(p.resourceId))
-    .sort((a, b) => rank(a.role) - rank(b.role) || a.role.localeCompare(b.role))
+  row: HubResourceRow
 }
 
 async function readBuild(buildId: number): Promise<LocationBuildRow> {
@@ -131,21 +201,80 @@ async function readBuild(buildId: number): Promise<LocationBuildRow> {
   return b
 }
 
-/** The live parts to delete, with their rows (gone rows and the zone left out). */
-async function liveParts(
-  build: LocationBuildRow
-): Promise<Array<OwnPart & { row: HubResourceRow }>> {
-  const own = ownParts(build.made)
-  if (!own.length) return []
-  const rows = await listResources({ ids: own.map((p) => p.resourceId), includeDeleted: true })
+const intIds = (xs: unknown[]) => xs.map(Number).filter((x) => Number.isInteger(x) && x > 0)
+
+/** The build's changes (made.change_ids), read once. */
+async function buildChanges(build: LocationBuildRow) {
+  const ids = [...new Set(intIds(Object.values(build.made.change_ids)))]
+  const rows = await Promise.all(ids.map((id) => readChange(id)))
+  return rows.filter((r): r is NonNullable<typeof r> => !!r)
+}
+
+/** Changes of the build still in flight (a planned one counts once a run took it). */
+async function inFlightChanges(build: LocationBuildRow): Promise<number[]> {
+  return (await buildChanges(build))
+    .filter((c) => IN_FLIGHT.has(c.status) || (c.status === 'planned' && !!c.run_key))
+    .map((c) => c.id)
+}
+
+/**
+ * Resources the build's changes made (a create or replace step that ran) but `made.resources`
+ * does not name: a run that stopped between the change and recording it still made them.
+ */
+async function extraIds(build: LocationBuildRow): Promise<number[]> {
+  const known = new Set(intIds([...Object.values(build.made.resources), ...build.made.adopted]))
+  const out = new Set<number>()
+  for (const c of await buildChanges(build))
+    for (const s of c.steps) {
+      const kind = c.plan?.ops?.[s.index]?.kind
+      if (s.status !== 'done' || s.resourceId == null) continue
+      if (kind !== 'create' && kind !== 'replace') continue
+      if (!known.has(Number(s.resourceId))) out.add(Number(s.resourceId))
+    }
+  return [...out]
+}
+
+/**
+ * The parts this build made (never one it adopted), in delete order, with their rows. `extra`
+ * adds parts found through the build's changes. Gone rows and the zone are left out unless
+ * `withGone`. A part of a type this file does not know goes first, so nothing is left behind its
+ * network.
+ */
+async function collectParts(
+  build: LocationBuildRow,
+  o: { extra?: number[]; withGone?: boolean } = {}
+): Promise<Part[]> {
+  const adopted = new Set(intIds(build.made.adopted))
+  const named = Object.entries(build.made.resources)
+    .map(([role, id]) => ({ role, resourceId: Number(id) }))
+    .filter((p) => Number.isInteger(p.resourceId) && !adopted.has(p.resourceId))
+  const all = [
+    ...named,
+    ...(o.extra ?? []).map((id) => ({ role: `${EXTRA_ROLE}${id}`, resourceId: id }))
+  ]
+  if (!all.length) return []
+  const rows = await listResources({ ids: all.map((p) => p.resourceId), includeDeleted: true })
   const byId = new Map(rows.map((r) => [r.id, r]))
-  const out: Array<OwnPart & { row: HubResourceRow }> = []
-  for (const p of own) {
+  const rank = (p: Part) => {
+    const at = REMOVE_ORDER.indexOf(p.role)
+    return at >= 0 ? at : REMOVE_ORDER.indexOf(TYPE_SLOT[p.row.type] ?? '')
+  }
+  const out: Part[] = []
+  for (const p of all) {
     const row = byId.get(p.resourceId)
-    if (!row || row.deleted_at || NEVER_DELETED_TYPES.has(row.type)) continue
+    if (!row || NEVER_DELETED_TYPES.has(row.type)) continue
+    if (row.deleted_at && !o.withGone) continue
     out.push({ ...p, row })
   }
-  return out
+  return out.sort((a, b) => rank(a) - rank(b) || a.role.localeCompare(b.role))
+}
+
+/**
+ * The parts the build made that are still there (resource rows without `deleted_at`; the zone
+ * and anything adopted are never counted): what a failed or stopped removal left behind.
+ */
+export async function locationPartsLeft(buildId: number): Promise<HubResourceRow[]> {
+  return (await collectParts(await readBuild(buildId))).map((p) => p.row)
 }
 
 /** The newest run-rate sample per resource, or null (no feed yet, or an unreadable table). */
@@ -171,25 +300,61 @@ async function monthlyCents(ids: number[]): Promise<Map<number, number>> {
   return out
 }
 
-/** Environments placed on the location's driver (as deleteDriver judges IN_USE). */
-async function placedEnvironments(
+type EnvRef = { app: string; env: string }
+
+/**
+ * What still runs on the location's driver: environments placed on it (through a placement or a
+ * component, as deleteDriver judges IN_USE), and shared deployments on it that are not retired
+ * (their apps reach it through placements of kind `shared`, so they are listed too, and a shared
+ * deployment with no app yet still holds the driver).
+ */
+async function onLocation(
   driverId: number | null
-): Promise<Array<{ app: string; env: string }>> {
-  if (driverId == null) return []
-  const viaPlacement = (await db('nivaro_hub_placements as p')
-    .join('nivaro_hub_environments as e', 'e.placement_id', 'p.id')
-    .join('nivaro_hub_apps as a', 'a.id', 'e.app_id')
-    .where('p.driver_id', driverId)
-    .select('a.key as app', 'e.key as env')) as Array<{ app: string; env: string }>
-  const viaComponent = (await db('nivaro_hub_components as c')
-    .join('nivaro_hub_environments as e', 'e.placement_id', 'c.placement_id')
-    .join('nivaro_hub_apps as a', 'a.id', 'e.app_id')
-    .where('c.driver_id', driverId)
-    .select('a.key as app', 'e.key as env')) as Array<{ app: string; env: string }>
-  const seen = new Map<string, { app: string; env: string }>()
-  for (const r of [...viaPlacement, ...viaComponent])
-    seen.set(`${r.app}\0${r.env}`, { app: String(r.app), env: String(r.env) })
-  return [...seen.values()].sort((a, b) => a.app.localeCompare(b.app) || a.env.localeCompare(b.env))
+): Promise<{ environments: EnvRef[]; shared: string[] }> {
+  if (driverId == null) return { environments: [], shared: [] }
+  const envSelect = ['a.key as app', 'e.key as env']
+  const rows: EnvRef[] = [
+    ...((await db('nivaro_hub_placements as p')
+      .join('nivaro_hub_environments as e', 'e.placement_id', 'p.id')
+      .join('nivaro_hub_apps as a', 'a.id', 'e.app_id')
+      .where('p.driver_id', driverId)
+      .select(envSelect)) as EnvRef[]),
+    ...((await db('nivaro_hub_components as c')
+      .join('nivaro_hub_environments as e', 'e.placement_id', 'c.placement_id')
+      .join('nivaro_hub_apps as a', 'a.id', 'e.app_id')
+      .where('c.driver_id', driverId)
+      .select(envSelect)) as EnvRef[])
+  ]
+  let shared: Array<{ id: number; key: string }> = []
+  if (await db.schema.hasTable('nivaro_hub_shared_deployments')) {
+    shared = (await db('nivaro_hub_shared_deployments')
+      .where({ driver_id: driverId })
+      .whereNot({ status: 'retired' })
+      .orderBy('key')
+      .select('id', 'key')) as Array<{ id: number; key: string }>
+    if (
+      shared.length &&
+      (await db.schema.hasColumn('nivaro_hub_placements', 'shared_deployment_id'))
+    )
+      rows.push(
+        ...((await db('nivaro_hub_placements as p')
+          .join('nivaro_hub_environments as e', 'e.placement_id', 'p.id')
+          .join('nivaro_hub_apps as a', 'a.id', 'e.app_id')
+          .whereIn(
+            'p.shared_deployment_id',
+            shared.map((s) => s.id)
+          )
+          .select(envSelect)) as EnvRef[])
+      )
+  }
+  const seen = new Map<string, EnvRef>()
+  for (const r of rows) seen.set(`${r.app}\0${r.env}`, { app: String(r.app), env: String(r.env) })
+  return {
+    environments: [...seen.values()].sort(
+      (a, b) => a.app.localeCompare(b.app) || a.env.localeCompare(b.env)
+    ),
+    shared: shared.map((s) => String(s.key))
+  }
 }
 
 /** Database servers the build linked (its shared RDS), and the databases still on them. */
@@ -220,10 +385,12 @@ function stable(v: unknown): string {
   return JSON.stringify(v ?? null)
 }
 
-/** What a removal of this build would delete. Reads only; the cost never enters the hash. */
-export async function planLocationRemoval(buildId: number): Promise<LocationRemovalPlan> {
-  const build = await readBuild(buildId)
-  const live = await liveParts(build)
+/** The plan and the parts behind it (start needs the parts; the route needs the plan). */
+async function planWithParts(
+  build: LocationBuildRow
+): Promise<{ plan: LocationRemovalPlan; parts: Part[]; extra: number[] }> {
+  const extra = await extraIds(build)
+  const live = await collectParts(build, { extra })
   const cents = await monthlyCents(live.map((p) => p.resourceId))
   const parts: LocationRemovalPart[] = live.map((p) => ({
     resource_id: p.resourceId,
@@ -240,13 +407,29 @@ export async function planLocationRemoval(buildId: number): Promise<LocationRemo
       })
     )
     .digest('hex')
-  const environments = await placedEnvironments(build.driver_id)
-  if (environments.length)
-    return { parts, plan_hash, refusal: { code: 'LOCATION_IN_USE', environments } }
+  const out = (refusal?: LocationRemovalRefusal) => ({
+    plan: refusal ? { parts, plan_hash, refusal } : { parts, plan_hash },
+    parts: live,
+    extra
+  })
+  const busy = await inFlightChanges(build)
+  if (build.status === 'running' || busy.length)
+    return out({ code: 'LOCATION_BUSY', changes: busy })
+  const { environments, shared } = await onLocation(build.driver_id)
+  if (environments.length || shared.length)
+    return out({
+      code: 'LOCATION_IN_USE',
+      environments,
+      ...(shared.length ? { shared_deployments: shared } : {})
+    })
   const { databases } = await locationServers(build.id)
-  if (databases.length)
-    return { parts, plan_hash, refusal: { code: 'DATABASES_ON_LOCATION', databases } }
-  return { parts, plan_hash }
+  if (databases.length) return out({ code: 'DATABASES_ON_LOCATION', databases })
+  return out()
+}
+
+/** What a removal of this build would delete. Reads only; the cost never enters the hash. */
+export async function planLocationRemoval(buildId: number): Promise<LocationRemovalPlan> {
+  return (await planWithParts(await readBuild(buildId))).plan
 }
 
 /** The removal row's plan: which build, and the parts by role in delete order. */
@@ -263,12 +446,25 @@ const step = (key: LocationStepState['key']): LocationStepState => ({
 })
 
 function refusalError(r: LocationRemovalRefusal): LocationRemovalError {
-  if (r.code === 'LOCATION_IN_USE')
+  if (r.code === 'LOCATION_BUSY')
+    return new LocationRemovalError(
+      'LOCATION_BUSY',
+      r.changes.length
+        ? 'A change of this location is still running; wait for it to end.'
+        : 'This location is still being built; stop the build first.',
+      { changes: r.changes }
+    )
+  if (r.code === 'LOCATION_IN_USE') {
+    const names = [
+      ...r.environments.map((e) => `${e.app} ${e.env}`),
+      ...(r.shared_deployments ?? []).map((k) => `shared deployment ${k}`)
+    ]
     return new LocationRemovalError(
       'LOCATION_IN_USE',
-      `Apps are still placed on this location (${r.environments.map((e) => `${e.app} ${e.env}`).join(', ')}): move or remove them first.`,
-      { environments: r.environments }
+      `Apps are still placed on this location (${names.join(', ')}): move or remove them first.`,
+      { environments: r.environments, shared_deployments: r.shared_deployments ?? [] }
     )
+  }
   return new LocationRemovalError(
     'DATABASES_ON_LOCATION',
     `Databases still live on this location's database server (${r.databases.join(', ')}): move or drop them first.`,
@@ -299,26 +495,16 @@ async function removalsOf(build: LocationBuildRow): Promise<Array<{ id: number; 
 }
 
 /**
- * The parts the build made that are still there (resource rows without `deleted_at`; the zone
- * and anything adopted are never counted): what a failed or stopped removal left behind.
- */
-export async function locationPartsLeft(buildId: number): Promise<HubResourceRow[]> {
-  const build = await readBuild(buildId)
-  const own = ownParts(build.made).map((p) => p.resourceId)
-  return (own.length ? await listResources({ ids: own }) : []).filter(
-    (r) => !NEVER_DELETED_TYPES.has(r.type)
-  )
-}
-
-/**
- * Starts the removal the person confirmed (`planHash` from planLocationRemoval): a new removal
- * row, the build turned `removing`, the run scheduled. Returns the removal row's id. A build left
- * `removing` by a failed removal retries THAT removal row (its done steps stay done).
+ * Starts the removal the person confirmed: `planHash` from planLocationRemoval and `confirm` the
+ * location's key typed (it stands in for the typed confirmation each delete with data loss would
+ * ask for). A new removal row, the build turned `removing`, the run scheduled; returns the removal
+ * row's id. A build left `removing` by a failed or interrupted removal resumes THAT row.
  */
 export async function startLocationRemoval(
   buildId: number,
   planHash: string,
   actor: HubActor,
+  confirm: string,
   deps: LocationRemovalDeps = {}
 ): Promise<number> {
   if (actor.via === 'mcp' || actor.via === 'view_as' || !actor.isAdmin)
@@ -331,65 +517,72 @@ export async function startLocationRemoval(
   let removalId: number | null = null
   try {
     const build = await readBuild(buildId)
+    if (confirm !== build.key)
+      throw new LocationRemovalError(
+        'CONFIRM_REQUIRED',
+        `Type the location key (${build.key}) to remove it and everything it made at AWS. This cannot be undone.`
+      )
     if (build.status === 'removed')
       throw new LocationRemovalError('ALREADY_REMOVED', 'This location is already removed.')
-    const failed =
-      build.status === 'removing'
-        ? (await removalsOf(build)).find((r, i) => i === 0 && r.status === 'failed')
-        : undefined
-    if (build.status === 'running' || (build.status === 'removing' && !failed))
-      throw new LocationRemovalError(
-        'LOCATION_BUSY',
-        build.status === 'running'
-          ? 'This location is still being built; stop the build first.'
-          : 'This location is already being removed.'
-      )
-    const plan = await planLocationRemoval(build.id)
+    const newest = build.status === 'removing' ? (await removalsOf(build))[0] : undefined
+    const resumable =
+      newest && (newest.status === 'failed' || newest.status === 'interrupted') ? newest : null
+    if (build.status === 'removing' && !resumable)
+      throw new LocationRemovalError('LOCATION_BUSY', 'This location is already being removed.')
+    const { plan, parts, extra } = await planWithParts(build)
     if (plan.plan_hash !== planHash)
       throw new LocationRemovalError(
         'STALE_PLAN',
         'The location changed since this removal was planned; plan it again.'
       )
     if (plan.refusal) throw refusalError(plan.refusal)
-    if (failed) {
-      // Retry: the same removal row, its failed step pending again.
-      const prior = await readLocationBuild(failed.id)
-      await patchLocationBuild(failed.id, {
+    // Parts found through the build's changes join `made.resources`: the origin gate deletes only
+    // what the build made, and what is left (locationPartsLeft) reads from there.
+    if (extra.length)
+      await patchLocationBuild(build.id, {
+        made: {
+          ...build.made,
+          resources: {
+            ...build.made.resources,
+            ...Object.fromEntries(extra.map((id) => [`${EXTRA_ROLE}${id}`, id]))
+          }
+        }
+      })
+    if (resumable) {
+      // Retry: the same removal row, its unfinished steps pending again, new parts added.
+      const prior = await readLocationBuild(resumable.id)
+      const steps = (prior?.steps ?? []).map((s) =>
+        s.status === 'done' ? s : { ...s, status: 'pending' as const }
+      )
+      const record = (prior?.plan ?? { build_id: build.id, parts: [] }) as RemovalPlanRecord
+      const have = new Set(record.parts.map((p) => p.resource_id))
+      const added = parts.filter((p) => !have.has(p.resourceId))
+      await patchLocationBuild(resumable.id, {
         status: 'removing',
         error_code: null,
         error_text: null,
-        steps: (prior?.steps ?? []).map((s) =>
-          s.status === 'done' ? s : { ...s, status: 'pending' as const }
-        )
+        plan: { ...record, parts: [...record.parts, ...added.map(recordPart)] },
+        steps: [...steps, ...added.map((p) => step(`part:${p.role}`))]
       })
       await patchLocationBuild(build.id, {})
-      removalId = failed.id
-      return removalId
+      removalId = resumable.id
+    } else {
+      const record: RemovalPlanRecord = { build_id: build.id, parts: parts.map(recordPart) }
+      const suffix = `-removal-${(await removalsOf(build)).length + 1}`
+      removalId = await insertLocationBuild({
+        key: `${build.key.slice(0, 64 - suffix.length)}${suffix}`,
+        connection_id: build.connection_id,
+        kind: 'removal',
+        driver_id: build.driver_id,
+        status: 'removing',
+        plan: record,
+        plan_hash: plan.plan_hash,
+        made: { resources: {}, adopted: [], change_ids: {} },
+        steps: [step('driver'), ...record.parts.map((p) => step(`part:${p.role}`))],
+        created_by: actor.id
+      })
+      await patchLocationBuild(build.id, { status: 'removing', error_code: null, error_text: null })
     }
-    const live = await liveParts(build)
-    const record: RemovalPlanRecord = {
-      build_id: build.id,
-      parts: live.map((p) => ({
-        role: p.role,
-        resource_id: p.resourceId,
-        type: p.row.type,
-        name: p.row.name ?? p.role
-      }))
-    }
-    const suffix = `-removal-${(await removalsOf(build)).length + 1}`
-    removalId = await insertLocationBuild({
-      key: `${build.key.slice(0, 64 - suffix.length)}${suffix}`,
-      connection_id: build.connection_id,
-      kind: 'removal',
-      driver_id: build.driver_id,
-      status: 'removing',
-      plan: record,
-      plan_hash: plan.plan_hash,
-      made: { resources: {}, adopted: [], change_ids: {} },
-      steps: [step('driver'), ...record.parts.map((p) => step(`part:${p.role}`))],
-      created_by: actor.id
-    })
-    await patchLocationBuild(build.id, { status: 'removing', error_code: null, error_text: null })
   } finally {
     await lock.release(lockKey, token)
     if (removalId != null) {
@@ -400,16 +593,60 @@ export async function startLocationRemoval(
   return removalId as number
 }
 
+const recordPart = (p: Part) => ({
+  role: p.role,
+  resource_id: p.resourceId,
+  type: p.row.type,
+  name: p.row.name ?? p.role
+})
+
 class StepFailure extends Error {
   constructor(
     readonly code: string,
-    message: string
+    message: string,
+    /** `interrupted` = the run stopped (lost lock); the removal resumes, nothing was refused. */
+    readonly outcome: 'failed' | 'interrupted' = 'failed'
   ) {
     super(message)
   }
 }
 
 const clip = (s: string, n = 500) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
+
+const defaultSleep = (ms: number) =>
+  new Promise<void>((r) => {
+    const t = setTimeout(r, ms)
+    t.unref?.()
+  })
+
+/** The AWS answer to "is this part gone", over the connection's own context. */
+function defaultPartState(): NonNullable<LocationRemovalDeps['partState']> {
+  const ctxs = new Map<number, Promise<unknown>>()
+  return async ({ connectionId, region, type, externalId }) => {
+    const reads = await import('../providers/aws/reads.js')
+    if (!ctxs.has(connectionId)) ctxs.set(connectionId, reads.awsCtxForConnection(connectionId))
+    const { ctx } = (await ctxs.get(connectionId)) as Awaited<
+      ReturnType<typeof reads.awsCtxForConnection>
+    >
+    return reads.partState(ctx, region, type, externalId)
+  }
+}
+
+/** The provider's code on the failed step of a change (`providerCode`, engine/run.ts). */
+async function defaultFailureCode(changeId: number): Promise<string | null> {
+  const c = await readChange(changeId)
+  const failed = c ? [...c.steps].reverse().find((s) => s.status === 'failed') : undefined
+  return failed?.error?.providerCode ?? null
+}
+
+/** The part's region: as AWS reported it, as it was asked for, else the location's. */
+function regionOf(row: HubResourceRow, build: LocationBuildRow): string {
+  const r =
+    row.observed?.fields?.region ??
+    row.desired?.region ??
+    (build.plan as { region?: unknown } | null)?.region
+  return typeof r === 'string' ? r : ''
+}
 
 /**
  * Runs (or picks up) a removal: each step in order, skipping the ones already done, under the
@@ -421,139 +658,223 @@ export async function runLocationRemoval(
   deps: LocationRemovalDeps = {},
   actorIn?: HubActor
 ): Promise<void> {
-  const removal = await readLocationBuild(Number(removalId))
-  if (removal?.kind !== 'removal' || removal.status !== 'removing') return
-  const record = removal.plan as RemovalPlanRecord
-  const buildId = Number(record?.build_id)
+  // Only the build id is read before the lock (it never changes); everything else after.
+  const first = await readLocationBuild(Number(removalId))
+  if (first?.kind !== 'removal') return
+  const buildId = Number((first.plan as RemovalPlanRecord | null)?.build_id)
   const lock = deps.lock ?? defaultKeyedLock()
   const lockKey = locationLockKey(buildId)
   const token = await lock.take(lockKey)
   if (!token) return
+  const sleep = deps.sleep ?? defaultSleep
+  const now = deps.now ?? Date.now
+  const pollMs = deps.pollMs ?? 15_000
+  const deadlineMs = deps.partDeadlineMs ?? 20 * 60_000
   const runCarried = deps.runCarried ?? runCarriedChange
-  const steps = removal.steps.map((s) => ({ ...s }))
-  const changeIds: Record<string, number> = { ...removal.made.change_ids }
-  // Every save also touches the BUILD row (updated_at): a removal whose process died shows as a
-  // build `removing` with a stale updated_at, which the watcher looks for.
-  const save = async (extra: Parameters<typeof patchLocationBuild>[1] = {}) => {
-    await patchLocationBuild(removal.id, {
-      steps,
-      made: { ...removal.made, change_ids: changeIds },
-      heartbeat_at: new Date(),
-      ...extra
-    })
-    await patchLocationBuild(buildId, {})
-  }
+  const partStateOf = deps.partState ?? defaultPartState()
+  const failureCode = deps.failureCode ?? defaultFailureCode
+  let lost = false
+  let timer: ReturnType<typeof setInterval> | null = null
+  const removal = await readLocationBuild(first.id)
   try {
-    const build = await readBuild(buildId)
-    const actor = actorIn ?? (await hubActorForUser(removal.created_by))
-    if (!actor) throw new StepFailure('ADMIN_ONLY', 'The person who started this removal is gone.')
-
-    /** One carried change on one part; its id is remembered under `key` for a resume. */
-    const carry = (key: string, op: CarriedRun['req']['ops'][number]) =>
-      runCarried({
-        req: { connectionId: build.connection_id, scope: 'shared', ops: [op] },
-        actor,
-        origin: { kind: 'location', buildId: build.id },
-        changeId: changeIds[key] ?? null,
-        onPlanned: async (id) => {
-          changeIds[key] = id
-          await save()
-        },
-        // The person confirmed this removal's plan, which lists every part (the typed
-        // confirmation of a delete with data loss is that one).
-        confirmed: true
+    if (removal?.kind !== 'removal' || removal.status !== 'removing') return
+    const record = removal.plan as RemovalPlanRecord
+    const steps = removal.steps.map((s) => ({ ...s }))
+    const changeIds: Record<string, number> = { ...removal.made.change_ids }
+    const beat = async () => {
+      await patchLocationBuild(removal.id, { heartbeat_at: new Date() })
+      // The build row too: a removal whose process died shows as a build `removing` with a stale
+      // updated_at, which the watcher looks for.
+      await patchLocationBuild(buildId, {})
+    }
+    const save = async (extra: Parameters<typeof patchLocationBuild>[1] = {}) => {
+      await patchLocationBuild(removal.id, {
+        steps,
+        made: { ...removal.made, change_ids: changeIds },
+        heartbeat_at: new Date(),
+        ...extra
       })
-
-    const gone = async (id: number) => {
-      const row = await readResource(id)
-      return !row || !!row.deleted_at
+      await patchLocationBuild(buildId, {})
     }
-
-    /** A change that did not apply, as the step's failure. */
-    const failureOf = (out: Exclude<CarriedOutcome, { status: 'applied' }>) =>
-      out.status === 'pending_approval'
-        ? new StepFailure('PENDING_APPROVAL', 'The change waits for a Hub administrator.')
-        : new StepFailure(out.code, out.message)
-
-    const removePart = async (role: string, resourceId: number) => {
-      const row = await readResource(resourceId)
-      if (!row || row.deleted_at) return 'already gone'
-      if (NEVER_DELETED_TYPES.has(row.type)) return 'kept (picked, not made)'
-      if (row.type === RDS_TYPE && row.observed?.fields?.deletion_protection !== false) {
-        const off = await carry(`${role}:protection`, {
-          action: 'update',
-          resourceId,
-          fields: { deletion_protection: false }
-        })
-        if (off.status !== 'applied') {
-          if (await gone(resourceId)) return 'already gone'
-          throw failureOf(off)
-        }
-      }
-      const out = await carry(role, { action: 'delete', resourceId })
-      if (await gone(resourceId)) return out.status === 'applied' ? 'deleted' : 'already gone'
-      if (out.status === 'applied')
+    /** A safe point: stop here when the lock was lost. */
+    const checkpoint = () => {
+      if (lost)
         throw new StepFailure(
-          'PART_REMAINS',
-          `${row.name ?? role} is still there after its delete.`
+          'LOCK_LOST',
+          'The removal lost its lock and stopped; start it again to resume.',
+          'interrupted'
         )
-      throw failureOf(out)
     }
+    timer = setInterval(() => {
+      void (async () => {
+        if (!(await lock.renew(lockKey, token).catch(() => false))) lost = true
+        else await beat().catch(() => undefined)
+      })()
+    }, deps.heartbeatMs ?? 60_000)
+    timer.unref?.()
 
-    for (const s of steps) {
-      if (s.status === 'done') continue
-      s.status = 'running'
-      s.at = new Date().toISOString()
-      await save()
-      await lock.renew(lockKey, token)
-      try {
-        if (s.key === 'driver') {
-          if (build.driver_id != null) {
-            const r = await deleteDriver(build.driver_id)
-            if (!r.ok && r.code !== 'NOT_FOUND')
-              throw new StepFailure(
-                'LOCATION_IN_USE',
-                'Something still uses this location: move it before removing.'
-              )
-          }
-          for (const id of (await locationServers(build.id)).ids) {
-            const r = await deleteServer(id)
-            if (!r.ok && r.code !== 'NOT_FOUND')
-              throw new StepFailure(
-                'DATABASES_ON_LOCATION',
-                "Databases still live on this location's database server."
-              )
-          }
-          s.note = 'Hub records removed'
-        } else {
-          const role = String(s.key).slice('part:'.length)
-          const id = Number(build.made.resources[role])
-          s.note = Number.isInteger(id) ? await removePart(role, id) : 'already gone'
+    try {
+      const build = await readBuild(buildId)
+      const actor = actorIn ?? (await hubActorForUser(removal.created_by))
+      if (!actor)
+        throw new StepFailure('ADMIN_ONLY', 'The person who started this removal is gone.')
+
+      /** One carried change on one part; its id is remembered under `key` for a resume. */
+      const carry = (key: string, op: CarriedRun['req']['ops'][number]) =>
+        runCarried({
+          req: { connectionId: build.connection_id, scope: 'shared', ops: [op] },
+          actor,
+          origin: { kind: 'location', buildId: build.id },
+          changeId: changeIds[key] ?? null,
+          onPlanned: async (id) => {
+            changeIds[key] = id
+            await save()
+          },
+          // The person typed the location key for this removal (startLocationRemoval).
+          confirmed: true
+        })
+
+      /** Polls `ready` every pollMs until it answers true; PART_WAIT_TIMEOUT past the deadline. */
+      const waitUntil = async (ready: () => Promise<boolean>, what: string) => {
+        const until = now() + deadlineMs
+        for (;;) {
+          if (await ready()) return
+          if (now() >= until)
+            throw new StepFailure(
+              'PART_WAIT_TIMEOUT',
+              `${what} took longer than ${Math.round(deadlineMs / 60_000)} minutes; start the removal again to keep waiting.`
+            )
+          await sleep(pollMs)
+          checkpoint()
         }
-        s.status = 'done'
-        await save()
-      } catch (e) {
-        s.status = 'failed'
-        s.note = clip(e instanceof Error ? e.message : String(e))
-        throw e
       }
-    }
 
-    // Done = nothing the build made is left at AWS (each delete re-read its row above).
-    const left = await locationPartsLeft(build.id)
-    if (left.length)
-      throw new StepFailure(
-        'PARTS_REMAIN',
-        `Parts are still there: ${left.map((r) => r.name ?? r.id).join(', ')}.`
-      )
-    await save({ status: 'removed', error_code: null, error_text: null })
-    await patchLocationBuild(build.id, { status: 'removed' })
-  } catch (e) {
-    const code = e instanceof StepFailure ? e.code : 'REMOVAL_FAILED'
-    const text = clip(e instanceof Error ? e.message : String(e))
-    // The build stays `removing` (what is left: locationPartsLeft); a retry resumes this row.
-    await save({ status: 'failed', error_code: code, error_text: text })
+      const rowGone = async (id: number) => {
+        const row = await readResource(id)
+        return !row || !!row.deleted_at
+      }
+
+      /** A change that did not apply, as the step's failure. */
+      const failureOf = (out: Exclude<CarriedOutcome, { status: 'applied' }>) =>
+        out.status === 'pending_approval'
+          ? new StepFailure('PENDING_APPROVAL', 'The change waits for a Hub administrator.')
+          : new StepFailure(out.code, out.message)
+
+      const removePart = async (role: string, resourceId: number) => {
+        const row = await readResource(resourceId)
+        if (!row || row.deleted_at) return 'already gone'
+        if (NEVER_DELETED_TYPES.has(row.type)) return 'kept (picked, not made)'
+        const ext = row.external_id
+        const region = regionOf(row, build)
+        const atAws = () =>
+          ext
+            ? partStateOf({
+                connectionId: build.connection_id,
+                region,
+                type: row.type,
+                externalId: ext
+              })
+            : Promise.resolve({ gone: true, status: null })
+        const label = row.name ?? role
+
+        if (row.type === RDS_TYPE && row.observed?.fields?.deletion_protection !== false) {
+          const off = await carry(`${role}:protection`, {
+            action: 'update',
+            resourceId,
+            fields: { deletion_protection: false }
+          })
+          if (off.status !== 'applied') {
+            if (await rowGone(resourceId)) return 'already gone'
+            throw failureOf(off)
+          }
+          // RDS refuses a delete while it is still modifying (a part gone meanwhile is deleted
+          // below as "already gone").
+          await waitUntil(async () => {
+            const s = await atAws()
+            return s.gone || s.status === 'available'
+          }, `${label} turning off deletion protection`)
+        }
+
+        // The delete, tried again while AWS says something still depends on the part.
+        const until = now() + deadlineMs
+        for (;;) {
+          checkpoint()
+          const out = await carry(role, { action: 'delete', resourceId })
+          if (await rowGone(resourceId)) break
+          if (out.status === 'applied')
+            throw new StepFailure('PART_REMAINS', `${label} is still there after its delete.`)
+          const provider =
+            out.status === 'failed' && out.changeId ? await failureCode(out.changeId) : null
+          if (!provider || !DEPENDENCY_CODES.has(provider) || now() >= until) throw failureOf(out)
+          await sleep(pollMs)
+        }
+        // AWS answered while still deleting: the next part may depend on this one being gone.
+        await waitUntil(async () => (await atAws()).gone, `${label} being deleted at AWS`)
+        return 'deleted'
+      }
+
+      for (const s of steps) {
+        if (s.status === 'done') continue
+        checkpoint()
+        s.status = 'running'
+        s.at = new Date(now()).toISOString()
+        await save()
+        try {
+          if (s.key === 'driver') {
+            if (build.driver_id != null) {
+              const r = await deleteDriver(build.driver_id)
+              if (!r.ok && r.code !== 'NOT_FOUND')
+                throw new StepFailure(
+                  'LOCATION_IN_USE',
+                  'Something still uses this location: move it before removing.'
+                )
+            }
+            for (const id of (await locationServers(build.id)).ids) {
+              const r = await deleteServer(id)
+              if (!r.ok && r.code !== 'NOT_FOUND')
+                throw new StepFailure(
+                  'DATABASES_ON_LOCATION',
+                  "Databases still live on this location's database server."
+                )
+            }
+            s.note = 'Hub records removed'
+          } else {
+            const role = String(s.key).slice('part:'.length)
+            const part = record.parts.find((p) => p.role === role)
+            const id = Number(part?.resource_id ?? build.made.resources[role])
+            s.note = Number.isInteger(id) ? await removePart(role, id) : 'already gone'
+          }
+          s.status = 'done'
+          await save()
+        } catch (e) {
+          s.status = e instanceof StepFailure && e.outcome === 'interrupted' ? 'pending' : 'failed'
+          s.note = clip(e instanceof Error ? e.message : String(e))
+          throw e
+        }
+      }
+
+      // Done = nothing the build made is left (each delete re-read its row and AWS above).
+      const left = await locationPartsLeft(build.id)
+      if (left.length)
+        throw new StepFailure(
+          'PARTS_REMAIN',
+          `Parts are still there: ${left.map((r) => r.name ?? r.id).join(', ')}.`
+        )
+      // The build first: once it is `removed`, no carried change of it is accepted any more.
+      await patchLocationBuild(build.id, { status: 'removed' })
+      await save({ status: 'removed', error_code: null, error_text: null })
+    } catch (e) {
+      const stop = e instanceof StepFailure ? e : null
+      const text = clip(e instanceof Error ? e.message : String(e))
+      // The build stays `removing` (what is left: locationPartsLeft); starting again resumes.
+      await save({
+        status: stop?.outcome ?? 'failed',
+        error_code: stop?.code ?? 'REMOVAL_FAILED',
+        error_text: text
+      })
+    }
   } finally {
+    if (timer) clearInterval(timer)
     await lock.release(lockKey, token)
   }
 }

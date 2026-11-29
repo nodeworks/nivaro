@@ -357,6 +357,11 @@ export interface OpError {
   message: string
   retryable: boolean
   status?: number
+  /**
+   * The provider's own error code when the engine's `code` is the generic PROVIDER_ERROR (AWS
+   * `DependencyViolation`): a location removal waits and retries on a dependency error.
+   */
+  providerCode?: string
 }
 
 export interface OpResult {
