@@ -1,10 +1,35 @@
 {
-  "generated_at": "2026-11-29T21:09:49.311Z",
+  "generated_at": "2026-11-29T22:36:34.219Z",
   "releases": [
+    {
+      "version": "0.3.222",
+      "tag": "v0.3.222",
+      "date": "2026-11-29T17:36:06-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "item-edit",
+              "text": "membership tables take a third scope column",
+              "hash": "11783837c"
+            },
+            {
+              "section": "Added",
+              "scope": "lists",
+              "text": "text follows column width; resizable line-grid columns",
+              "hash": "b11b3db0a"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.221",
       "tag": "v0.3.221",
-      "date": "2026-11-29T16:09:03-05:00",
+      "date": "2026-11-29T16:09:49-05:00",
       "sections": [
         {
           "label": "Added",
