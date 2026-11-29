@@ -21,6 +21,18 @@ export class ConfigError extends Error {
 }
 
 export type AgentConfig = {
+  /**
+   * `enrol` (HUB_AGENT_ENROL_HASH set, no token file yet): the agent answers only health and
+   * POST /v1/enrol until the Hub hands it a token once. Everything else is `normal`.
+   */
+  mode: 'normal' | 'enrol'
+  /** Enrol mode only: sha256 of the one-time code, the state folder and where the files go. */
+  enrol?: {
+    hash: string
+    stateDir: string
+    registryAuthFile: string
+    caBundleFile: string
+  }
   token: string
   hmacKey: string
   listen: string
@@ -93,6 +105,7 @@ export type AgentConfig = {
 export const MIN_TOKEN_LENGTH = 32
 export const MIN_TOKEN_DISTINCT_CHARS = 8
 export const DEFAULT_LISTEN = '127.0.0.1:7480'
+export const DEFAULT_STATE_DIR = '/var/lib/nivaro-hub-agent/state'
 export const DEFAULT_SOCKET = '/var/run/docker.sock'
 export const DEFAULT_EXTENSIONS_ROOT = '/var/lib/nivaro-hub-agent/extensions'
 /** HUB_AGENT_CA_BUNDLE_FILE size cap (a few hundred certificates). */
@@ -142,6 +155,15 @@ function readJson(readFile: ReadFile, path: string | undefined, code: string): u
   }
 }
 
+function fileExists(readFile: ReadFile, path: string): boolean {
+  try {
+    readFile(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
@@ -162,7 +184,7 @@ function extensionRootOk(v: string): boolean {
   )
 }
 
-function strongEnough(secret: string): boolean {
+export function strongEnough(secret: string): boolean {
   return secret.length >= MIN_TOKEN_LENGTH && new Set(secret).size >= MIN_TOKEN_DISTINCT_CHARS
 }
 
@@ -242,6 +264,11 @@ function readCaBundle(readFile: ReadFile, path: string | undefined): AgentConfig
   } catch {
     throw new ConfigError('CA_BUNDLE_BAD')
   }
+  return parseCaBundle(raw)
+}
+
+/** The CA_BUNDLE_BAD rules on text already in hand (also used when enrolment hands one over). */
+export function parseCaBundle(raw: unknown): NonNullable<AgentConfig['caBundle']> {
   if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > CA_BUNDLE_MAX_BYTES)
     throw new ConfigError('CA_BUNDLE_BAD')
   const pem = `${raw.trim()}\n`
@@ -249,13 +276,42 @@ function readCaBundle(readFile: ReadFile, path: string | undefined): AgentConfig
   return { pem, sha256: createHash('sha256').update(pem).digest('hex') }
 }
 
-export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): AgentConfig {
-  const token = readTrimmed(readFile, env.HUB_AGENT_TOKEN_FILE, 'TOKEN_MISSING')
-  if (!token || token.length < MIN_TOKEN_LENGTH) throw new ConfigError('TOKEN_MISSING')
-  if (!strongEnough(token)) throw new ConfigError('TOKEN_WEAK')
+/** The REGISTRY_AUTH_BAD shape check (docker config.json `auths`) on parsed JSON. */
+export function parseRegistryAuth(docker: unknown): Record<string, string> {
+  if (!isPlainObject(docker) || !isPlainObject(docker.auths))
+    throw new ConfigError('REGISTRY_AUTH_BAD')
+  const out: Record<string, string> = {}
+  for (const [registry, entry] of Object.entries(docker.auths)) {
+    if (!isPlainObject(entry) || typeof entry.auth !== 'string' || !entry.auth) {
+      throw new ConfigError('REGISTRY_AUTH_BAD')
+    }
+    out[registry] = entry.auth
+  }
+  return out
+}
 
-  let hmacKey = token
-  if (env.HUB_AGENT_HMAC_KEY_FILE?.trim()) {
+export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): AgentConfig {
+  // Enrol mode (a machine the Hub built): a hash of the one-time code, no token file yet and no
+  // `enrolled` marker. The Hub sends the token once; after that the service restarts into normal.
+  const enrolHash = env.HUB_AGENT_ENROL_HASH?.trim() || undefined
+  if (enrolHash !== undefined && !/^[0-9a-f]{64}$/.test(enrolHash))
+    throw new ConfigError('ENROL_HASH_BAD')
+  const stateDir = (env.HUB_AGENT_STATE_DIR?.trim() || DEFAULT_STATE_DIR).replace(/\/+$/, '')
+  let token: string | undefined
+  try {
+    token = readTrimmed(readFile, env.HUB_AGENT_TOKEN_FILE, 'TOKEN_MISSING')
+  } catch (err) {
+    if (!(enrolHash && err instanceof ConfigError)) throw err
+  }
+  const enrolMode =
+    enrolHash !== undefined && !token && !fileExists(readFile, `${stateDir}/enrolled`)
+  if (!enrolMode) {
+    if (!token || token.length < MIN_TOKEN_LENGTH) throw new ConfigError('TOKEN_MISSING')
+    if (!strongEnough(token)) throw new ConfigError('TOKEN_WEAK')
+  }
+
+  let hmacKey = token ?? ''
+  if (!enrolMode && env.HUB_AGENT_HMAC_KEY_FILE?.trim()) {
     const k = readTrimmed(readFile, env.HUB_AGENT_HMAC_KEY_FILE, 'HMAC_KEY_BAD')
     if (!k || !strongEnough(k)) throw new ConfigError('HMAC_KEY_BAD')
     hmacKey = k
@@ -390,17 +446,11 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
   const extensionsShared = env.HUB_AGENT_EXTENSIONS_SHARED?.trim() === 'on'
 
   let registryAuth: AgentConfig['registryAuth'] = null
-  const docker = readJson(readFile, env.HUB_AGENT_REGISTRY_AUTH_FILE, 'REGISTRY_AUTH_BAD')
+  const docker = enrolMode
+    ? undefined
+    : readJson(readFile, env.HUB_AGENT_REGISTRY_AUTH_FILE, 'REGISTRY_AUTH_BAD')
   if (docker !== undefined) {
-    if (!isPlainObject(docker) || !isPlainObject(docker.auths))
-      throw new ConfigError('REGISTRY_AUTH_BAD')
-    registryAuth = {}
-    for (const [registry, entry] of Object.entries(docker.auths)) {
-      if (!isPlainObject(entry) || typeof entry.auth !== 'string' || !entry.auth) {
-        throw new ConfigError('REGISTRY_AUTH_BAD')
-      }
-      registryAuth[registry] = entry.auth
-    }
+    registryAuth = parseRegistryAuth(docker)
   }
 
   const envPrefixes = [...new Set(list(env.HUB_AGENT_ENV_PREFIXES))]
@@ -408,7 +458,7 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
   // A prefix that overlaps a deny key or deny prefix (GTK_ vs GTK_PATH) is refused outright.
   if (envPrefixes.some(operatorPrefixConflict)) throw new ConfigError('ENV_PREFIX_DENIED')
 
-  const caBundle = readCaBundle(readFile, env.HUB_AGENT_CA_BUNDLE_FILE)
+  const caBundle = enrolMode ? null : readCaBundle(readFile, env.HUB_AGENT_CA_BUNDLE_FILE)
 
   // 0.2.5: where Traefik's file provider reads stack certificates. Absolute, no `.`/`..`, at
   // least two segments (never `/` or `/etc`), traefik edge only.
@@ -418,7 +468,20 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
   const traefikDynamicDir = dynamicRaw ? dynamicRaw.replace(/\/+$/, '') : null
 
   return {
-    token,
+    mode: enrolMode ? 'enrol' : 'normal',
+    ...(enrolMode && enrolHash
+      ? {
+          enrol: {
+            hash: enrolHash,
+            stateDir,
+            // Where the Hub-sent files land: the settings the normal start reads, else the state folder.
+            registryAuthFile:
+              env.HUB_AGENT_REGISTRY_AUTH_FILE?.trim() || `${stateDir}/registry_auth.json`,
+            caBundleFile: env.HUB_AGENT_CA_BUNDLE_FILE?.trim() || `${stateDir}/ca_bundle.pem`
+          }
+        }
+      : {}),
+    token: token ?? '',
     hmacKey,
     listen,
     ...(tls ? { tls } : {}),

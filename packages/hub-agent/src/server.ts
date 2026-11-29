@@ -11,6 +11,14 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import https from 'node:https'
 import type { AgentConfig } from './config.js'
+import {
+  checkEnrolCode,
+  type EnrolBody,
+  EnrolError,
+  type EnrolFs,
+  realEnrolFs,
+  writeEnrolment
+} from './enrol.js'
 import type { Log } from './log.js'
 
 export type HandlerResult = { status: number; body: unknown }
@@ -44,7 +52,15 @@ export type RemoveQuery = OwnerQuery & {
   removeVolumes: boolean
 }
 
-export type ServerDeps = { now?: () => number; log?: Log }
+export type ServerDeps = {
+  now?: () => number
+  log?: Log
+  /**
+   * Enrol mode (cfg.mode === 'enrol') only. `exit` runs after a successful enrolment's answer has
+   * been sent, so the service restarts into normal mode; injectable so tests never end the runner.
+   */
+  enrol?: { agentVersion: string; exit?: (code: number) => void; fs?: EnrolFs }
+}
 
 export const BODY_LIMIT_BYTES = 1024 * 1024
 /** Past this much, an over-limit body is not drained any more: the connection is cut. */
@@ -56,11 +72,12 @@ const MAX_TRACKED_ADDRESSES = 10_000
 /** Mirrors STACK_NAME_RE in names.ts (Task 2): a name the server will hand to a handler. */
 const STACK_NAME_ROUTE_RE = /^[a-z][a-z0-9-]{1,40}$/
 
-type RouteName = 'health' | 'list' | 'stack' | 'restart' | 'scale' | 'leftovers'
+type RouteName = 'health' | 'enrol' | 'list' | 'stack' | 'restart' | 'scale' | 'leftovers'
 type Route = { name: RouteName; template: string; re: RegExp; methods: string[] }
 
 const ROUTES: Route[] = [
   { name: 'health', template: '/v1/health', re: /^\/v1\/health$/, methods: ['GET'] },
+  { name: 'enrol', template: '/v1/enrol', re: /^\/v1\/enrol$/, methods: ['POST'] },
   { name: 'list', template: '/v1/stacks', re: /^\/v1\/stacks$/, methods: ['GET'] },
   {
     name: 'stack',
@@ -198,6 +215,60 @@ export function createServer(
     return timingSafeEqual(sha256(m ? m[1] : ''), tokenDigest) && !!m
   }
 
+  /**
+   * Enrol mode: no bearer exists yet. Health reveals nothing but the mode and version; POST
+   * /v1/enrol takes the one-time code (wrong codes share the bad-token limiter); every other
+   * route is 503 ENROL_PENDING.
+   */
+  async function handleEnrol(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    routeName: RouteName | null,
+    method: string
+  ): Promise<number> {
+    const enrol = cfg.enrol
+    if (!enrol) throw new HttpError(500, 'INTERNAL', 'Internal error')
+    if (routeName === 'health' && method === 'GET') {
+      send(res, 200, { mode: 'enrol', agent_version: deps.enrol?.agentVersion ?? '' })
+      return 200
+    }
+    if (routeName !== 'enrol') {
+      send(res, 503, { error: 'Waiting for enrolment', code: 'ENROL_PENDING' })
+      return 503
+    }
+    if (method !== 'POST') {
+      res.setHeader('allow', 'POST')
+      throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed')
+    }
+    const fs = deps.enrol?.fs ?? realEnrolFs
+    const address = clientAddress(req)
+    const t = now()
+    if (recentBad(address, t).length >= BAD_TOKEN_LIMIT) {
+      send(res, 429, { error: 'Too many bad codes', code: 'TOO_MANY_BAD_TOKENS' }, true)
+      return 429
+    }
+    const body = parseJson(await readBody(req)) as Partial<EnrolBody> | null
+    if (!body || typeof body !== 'object' || typeof body.code !== 'string')
+      throw new HttpError(400, 'BAD_BODY', 'Body must carry a code and a token')
+    if (fs.exists(`${enrol.stateDir}/enrolled`))
+      throw new HttpError(409, 'ALREADY_ENROLLED', 'This agent is already enrolled')
+    if (!checkEnrolCode(body.code, enrol.hash)) {
+      noteBad(address, t)
+      throw new HttpError(403, 'ENROL_REFUSED', 'Enrolment refused')
+    }
+    try {
+      writeEnrolment(enrol, body as EnrolBody, fs)
+    } catch (err) {
+      if (err instanceof EnrolError) throw new HttpError(err.status, err.code, 'Enrolment refused')
+      throw err
+    }
+    // Answer first, then leave: swarm restarts the service and it loads normal mode.
+    const exit = deps.enrol?.exit ?? ((c: number) => process.exit(c))
+    res.once('finish', () => setImmediate(() => exit(0)))
+    send(res, 200, { enrolled: true })
+    return 200
+  }
+
   async function handle(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -215,6 +286,8 @@ export function createServer(
     ctx.route = route?.template ?? 'unknown'
     ctx.stack = name
 
+    if (cfg.mode === 'enrol') return handleEnrol(req, res, route?.name ?? null, method)
+
     // Authentication comes before routing.
     // The token is checked first, so only bad tokens count and the right token is
     // never locked out: behind the swarm routing mesh every caller can share one
@@ -231,7 +304,7 @@ export function createServer(
       return 401
     }
 
-    if (!route) throw new HttpError(404, 'NOT_FOUND', 'Not found')
+    if (!route || route.name === 'enrol') throw new HttpError(404, 'NOT_FOUND', 'Not found')
     if (!route.methods.includes(method)) {
       res.setHeader('allow', route.methods.join(', '))
       throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed')

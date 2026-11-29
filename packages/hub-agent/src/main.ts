@@ -153,6 +153,8 @@ export async function startAgent(opts: {
   readFile: (p: string) => string
   transport?: Transport
   log?: Log
+  /** Enrol mode: what to do after a successful enrolment has been answered (default: exit). */
+  exit?: (code: number) => void
   makeHandlers?: (
     cfg: AgentConfig,
     engine: Engine,
@@ -167,19 +169,45 @@ export async function startAgent(opts: {
     if (err instanceof ConfigError) return { ok: false, code: err.code }
     return { ok: false, code: 'CONFIG_ERROR' }
   }
-  const storageOpts = storageOptionsFrom(opts.env, cfg.volumeOpts)
+  // Enrol mode answers only health and POST /v1/enrol, so it needs no Engine facts; the box's
+  // swarm may not even be up yet when the Hub first asks.
+  const enrolling = cfg.mode === 'enrol'
+  const storageOpts = enrolling
+    ? ({ ok: true, value: { path: null, walk: false, kind: 'local' } } as const)
+    : storageOptionsFrom(opts.env, cfg.volumeOpts)
   if (!storageOpts.ok) return { ok: false, code: storageOpts.code }
   const storage = createStorageProbe(storageOpts.value)
   const engine = createEngine(cfg, opts.transport)
-  const checked = await checkEngine(engine)
-  if (!checked.ok) return checked
-  const handlers = (opts.makeHandlers ?? ((c, e, f, st) => baseHandlers(c, f, e, st)))(
-    cfg,
-    engine,
-    checked.facts,
-    storage
-  )
-  const server = createServer(cfg, handlers, { log: opts.log })
+  let handlers: Handlers
+  if (enrolling) {
+    const pending = async (): Promise<HandlerResult> => ({
+      status: 503,
+      body: { error: 'Waiting for enrolment', code: 'ENROL_PENDING' }
+    })
+    handlers = {
+      health: pending,
+      listStacks: pending,
+      getStack: pending,
+      putStack: pending,
+      restartStack: pending,
+      scaleStack: pending,
+      leftovers: pending,
+      deleteStack: pending
+    }
+  } else {
+    const checked = await checkEngine(engine)
+    if (!checked.ok) return checked
+    handlers = (opts.makeHandlers ?? ((c, e, f, st) => baseHandlers(c, f, e, st)))(
+      cfg,
+      engine,
+      checked.facts,
+      storage
+    )
+  }
+  const server = createServer(cfg, handlers, {
+    log: opts.log,
+    enrol: { agentVersion: AGENT_VERSION, exit: opts.exit }
+  })
   const { host, port } = parseListen(cfg.listen)
   try {
     await new Promise<void>((resolve, reject) => {
@@ -214,8 +242,10 @@ async function run(): Promise<void> {
     process.exit(1)
   }
   // Unpack containers a crash left behind (never started; labelled; checked live before delete).
-  void sweepUnpackContainers(r.engine, log)
-  void sweepUnpackFolders(r.cfg, log)
+  if (r.cfg.mode === 'normal') {
+    void sweepUnpackContainers(r.engine, log)
+    void sweepUnpackFolders(r.cfg, log)
+  }
   log({
     t: new Date().toISOString(),
     level: 'info',
