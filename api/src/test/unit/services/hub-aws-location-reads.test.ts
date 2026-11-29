@@ -1,0 +1,204 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fixture } from './hub-aws-harness.js'
+
+// Hub AWS deploy location, Task 6: the reads a location build makes (latest AL2023 image from
+// SSM, the agent fingerprint and the console tail from GetConsoleOutput), the root volume size on
+// aws.ec2_instance and the SSM host in the connection's allowed hosts. Recorded AWS answers only.
+
+vi.mock('../../../services/hub/providers/pricing/cache.js', () => ({
+  PRICE_CACHE_MS: 7 * 24 * 3600 * 1000,
+  readCachedPrice: vi.fn(async () => null),
+  writeCachedPrice: vi.fn(async () => undefined)
+}))
+
+const { awsProvider } = await import('../../../services/hub/providers/aws/adapter.js')
+const { awsConnection } = await import('../../../services/hub/providers/aws/client.js')
+const registry = await import('../../../services/hub/providers/registry.js')
+const reads = await import('../../../services/hub/providers/aws/reads.js')
+const { ec2Estimate } = await import('../../../services/hub/providers/aws/pricing.js')
+const H = await import('./hub-aws-harness.js')
+
+registry.resetProvidersForTest()
+registry.registerProvider(awsProvider)
+
+const FP = `sha256:${'ab12cd34'.repeat(8)}`
+const consoleOf = (text: string) =>
+  `<GetConsoleOutputResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r</requestId><instanceId>i-1</instanceId><timestamp>2026-11-29T12:00:00.000Z</timestamp><output>${Buffer.from(text).toString('base64')}</output></GetConsoleOutputResponse>`
+
+beforeEach(() => vi.clearAllMocks())
+
+describe('latest AL2023 image', () => {
+  it('resolves the AL2023 AMI for x86_64 and arm64 parameter names', async () => {
+    const h = H.harness({ 'ssm:GetParameter': 'ssm-get-parameter-al2023.json' })
+    await expect(reads.latestAl2023Ami(h.ctx, 'us-east-1', 'x86_64')).resolves.toBe(
+      'ami-0a1b2c3d4e5f60718'
+    )
+    await reads.latestAl2023Ami(h.ctx, 'us-east-1', 'arm64')
+    const names = h.of('GetParameter').map((c) => JSON.parse(c.body).Name)
+    expect(names).toEqual([
+      '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64',
+      '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64'
+    ])
+    expect(h.of('GetParameter')[0].headers['x-amz-target']).toBe('AmazonSSM.GetParameter')
+  })
+
+  it('answers AMI_NOT_FOUND when the value is not an image id', async () => {
+    const h = H.harness({ 'ssm:GetParameter': { body: '{"Parameter":{"Value":"nope"}}' } })
+    await expect(reads.latestAl2023Ami(h.ctx, 'us-east-1', 'x86_64')).rejects.toMatchObject({
+      code: 'AMI_NOT_FOUND'
+    })
+  })
+})
+
+describe('console output', () => {
+  it('fingerprint read from console output', async () => {
+    const h = H.harness({ 'ec2:GetConsoleOutput': 'ec2-console-output.xml' })
+    await expect(
+      reads.instanceFingerprint(h.ctx, 'us-east-1', 'i-0123456789abcdef0')
+    ).resolves.toBe(FP)
+    expect(h.of('GetConsoleOutput')[0].params).toMatchObject({
+      InstanceId: 'i-0123456789abcdef0',
+      Latest: 'true'
+    })
+  })
+
+  it('no fingerprint line → null', async () => {
+    const h = H.harness({ 'ec2:GetConsoleOutput': 'ec2-console-output-none.xml' })
+    await expect(reads.instanceFingerprint(h.ctx, 'us-east-1', 'i-1')).resolves.toBeNull()
+  })
+
+  it('two different fingerprints → PIN_AMBIGUOUS, the same one twice is fine', async () => {
+    const other = `sha256:${'0f'.repeat(32)}`
+    const two = H.harness({
+      'ec2:GetConsoleOutput': {
+        body: consoleOf(`NIVARO_AGENT_FINGERPRINT=${FP}\nNIVARO_AGENT_FINGERPRINT=${other}\n`)
+      }
+    })
+    await expect(reads.instanceFingerprint(two.ctx, 'us-east-1', 'i-1')).rejects.toMatchObject({
+      code: 'PIN_AMBIGUOUS'
+    })
+    const same = H.harness({
+      'ec2:GetConsoleOutput': {
+        body: consoleOf(`NIVARO_AGENT_FINGERPRINT=${FP}\nNIVARO_AGENT_FINGERPRINT=${FP}\n`)
+      }
+    })
+    await expect(reads.instanceFingerprint(same.ctx, 'us-east-1', 'i-1')).resolves.toBe(FP)
+  })
+
+  it('ignores a malformed fingerprint line', async () => {
+    const h = H.harness({
+      'ec2:GetConsoleOutput': {
+        body: consoleOf('NIVARO_AGENT_FINGERPRINT=sha256:XYZ\nNIVARO_AGENT_FINGERPRINT=md5:ab\n')
+      }
+    })
+    await expect(reads.instanceFingerprint(h.ctx, 'us-east-1', 'i-1')).resolves.toBeNull()
+  })
+
+  it('console tail is scrubbed and at most 40 lines', async () => {
+    const h = H.harness({ 'ec2:GetConsoleOutput': 'ec2-console-output.xml' })
+    const tail = await reads.consoleTail(h.ctx, 'us-east-1', 'i-0123456789abcdef0')
+    expect(tail.split('\n').length).toBeLessThanOrEqual(40)
+    expect(tail).not.toContain('test-secret-access-key-0001')
+    expect(tail).toContain('leaked')
+    const short = await reads.consoleTail(h.ctx, 'us-east-1', 'i-0123456789abcdef0', 5)
+    expect(short.split('\n')).toHaveLength(5)
+  })
+})
+
+describe('root volume', () => {
+  const instance = () => awsProvider.types.find((t) => t.key === 'aws.ec2_instance') as any
+
+  it('declares root_volume_gb: number 8-1000, create-only, default 40', () => {
+    const f = instance().fields.find((x: any) => x.key === 'root_volume_gb')
+    expect(f).toMatchObject({ kind: 'number', createOnly: true, default: 40, min: 8, max: 1000 })
+  })
+
+  const runInstances = () =>
+    H.harness({
+      'ec2:DescribeInstances': [
+        { file: 'ec2-describe-instances-empty.xml' },
+        'ec2-describe-instances.xml'
+      ],
+      'ec2:RunInstances': {
+        body: '<RunInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><instancesSet><item><instanceId>i-0eee5555</instanceId></item></instancesSet></RunInstancesResponse>'
+      }
+    })
+
+  it('RunInstances sends the root volume mapping', async () => {
+    const h = runInstances()
+    const d = H.desired(
+      'aws.ec2_instance',
+      { name: 'app-1', instance_type: 't3.small', image_id: 'ami-0fake0001', root_volume_gb: 60 },
+      { refs: { subnet: 'subnet-0fff6666', security_groups: ['sg-0ccc3333'] } }
+    )
+    const [op] = awsProvider.plan(h.ctx, d, null)
+    await awsProvider.apply(h.ctx, op, d)
+    const p = h.of('RunInstances')[0].params
+    expect(p['BlockDeviceMapping.1.DeviceName']).toBe('/dev/xvda')
+    expect(p['BlockDeviceMapping.1.Ebs.VolumeSize']).toBe('60')
+    expect(p['BlockDeviceMapping.1.Ebs.VolumeType']).toBe('gp3')
+    expect(p['BlockDeviceMapping.1.Ebs.DeleteOnTermination']).toBe('true')
+  })
+
+  it('an instance with no size asked for sends the 40 GB default', async () => {
+    const h = runInstances()
+    const d = H.desired(
+      'aws.ec2_instance',
+      { name: 'app-1', instance_type: 't3.small', image_id: 'ami-0fake0001' },
+      { refs: { subnet: 'subnet-0fff6666' } }
+    )
+    const [op] = awsProvider.plan(h.ctx, d, null)
+    await awsProvider.apply(h.ctx, op, d)
+    expect(h.of('RunInstances')[0].params['BlockDeviceMapping.1.Ebs.VolumeSize']).toBe('40')
+  })
+
+  it('estimate adds gp3 storage for the root volume; delete stays data_loss', async () => {
+    const h = H.harness({
+      'pricing:GetProducts': (call) => {
+        const f: Record<string, string> = {}
+        for (const x of JSON.parse(call.body).Filters ?? []) f[x.Field] = x.Value
+        return f.productFamily === 'Storage'
+          ? 'pricing-ebs-gp3-storage.json'
+          : f.productFamily === 'Compute Instance'
+            ? 'pricing-ec2-t3-micro.json'
+            : 'pricing-empty.json'
+      }
+    })
+    const e = await ec2Estimate(
+      h.ctx,
+      H.desired('aws.ec2_instance', { instance_type: 't3.micro', root_volume_gb: 40 }),
+      null
+    )
+    const line = e.lines.find((l) => /gp3/.test(l.label))
+    expect(line).toMatchObject({ qty: 40, unit: 'GB-month' })
+    expect(e.monthlyCents).toBe(e.lines.reduce((n, l) => n + l.monthlyCents, 0))
+    const risk = instance().risk(
+      {
+        kind: 'delete',
+        type: 'aws.ec2_instance',
+        resourceId: 41,
+        externalId: 'i-1',
+        reason: 'x',
+        changes: [],
+        preconditions: {},
+        risk: [],
+        data: {}
+      },
+      null
+    )
+    expect(risk).toContain('data_loss')
+  })
+})
+
+describe('ssm host', () => {
+  it("ssm host is in the connection's hosts for allowed regions only", () => {
+    const hosts = awsConnection.hosts(H.CONFIG)
+    expect(hosts).toContain('ssm.us-east-1.amazonaws.com')
+    expect(hosts).toContain('ssm.eu-west-1.amazonaws.com')
+    expect(hosts.filter((x) => x.startsWith('ssm.'))).toHaveLength(2)
+  })
+})
+
+it('the AMI fixture is real-shaped JSON', () => {
+  expect(JSON.parse(fixture('ssm-get-parameter-al2023.json')).Parameter.Value).toMatch(/^ami-/)
+})

@@ -103,6 +103,14 @@ async function instanceState(ctx: ProviderContext, id: string, region: string, w
   })
 }
 
+const DEFAULT_ROOT_GB = 40
+
+/** The root disk size: the field when it is a whole number in range, else the 40 GiB default. */
+function rootVolumeGb(v: unknown): number {
+  const n = Number(v)
+  return Number.isInteger(n) && n >= 8 && n <= 1000 ? n : DEFAULT_ROOT_GB
+}
+
 export const ec2InstanceDef: AwsTypeDef = {
   spec: {
     key: 'aws.ec2_instance',
@@ -146,6 +154,16 @@ export const ec2InstanceDef: AwsTypeDef = {
         replaceOnChange: true
       },
       {
+        key: 'root_volume_gb',
+        label: 'Root disk (GiB)',
+        kind: 'number',
+        createOnly: true,
+        default: 40,
+        min: 8,
+        max: 1000,
+        help: 'The size of the gp3 root volume, set when the instance is made. It is deleted with the instance.'
+      },
+      {
         key: 'user_data',
         label: 'User data',
         kind: 'string',
@@ -179,7 +197,8 @@ export const ec2InstanceDef: AwsTypeDef = {
   },
   probe: ec2Probe('DescribeInstances'),
   normalize: (f) => {
-    const { user_data: _omit, ...rest } = f
+    // Neither is read back from EC2 on the instance itself (the root disk is its own volume).
+    const { user_data: _omit, root_volume_gb: _root, ...rest } = f
     return rest
   },
   observe: (ctx, id, region) => describeInstance(ctx, id, region),
@@ -235,6 +254,16 @@ export const ec2InstanceDef: AwsTypeDef = {
         SecurityGroupId: sgs.length ? sgs : undefined,
         KeyName: desired.fields.key_name || undefined,
         UserData: userData ? Buffer.from(userData).toString('base64') : undefined,
+        BlockDeviceMapping: [
+          {
+            DeviceName: '/dev/xvda',
+            Ebs: {
+              VolumeSize: rootVolumeGb(desired.fields.root_volume_gb),
+              VolumeType: 'gp3',
+              DeleteOnTermination: true
+            }
+          }
+        ],
         ClientToken: String(op.data?.clientToken ?? '').slice(0, 64) || undefined,
         TagSpecification: [...ec2TagSpec('instance', tags), ...ec2TagSpec('volume', tags)]
       },

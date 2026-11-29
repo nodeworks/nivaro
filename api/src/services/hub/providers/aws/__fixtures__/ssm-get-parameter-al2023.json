@@ -1,0 +1,11 @@
+{
+  "Parameter": {
+    "Name": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
+    "Type": "String",
+    "Value": "ami-0a1b2c3d4e5f60718",
+    "Version": 84,
+    "LastModifiedDate": 1764000000.0,
+    "ARN": "arn:aws:ssm:us-east-1::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
+    "DataType": "text"
+  }
+}

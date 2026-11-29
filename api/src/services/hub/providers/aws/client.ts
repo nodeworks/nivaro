@@ -85,6 +85,7 @@ export type AwsService =
   | 'ce'
   | 'budgets'
   | 'route53domains'
+  | 'ssm'
 
 const SIGN_NAME: Record<AwsService, string> = {
   ec2: 'ec2',
@@ -103,7 +104,8 @@ const SIGN_NAME: Record<AwsService, string> = {
   sns: 'sns',
   ce: 'ce',
   budgets: 'budgets',
-  route53domains: 'route53domains'
+  route53domains: 'route53domains',
+  ssm: 'ssm'
 }
 // Host label before `.<region>.amazonaws.com` (ECR's is `api.ecr`, SES v2's is `email`).
 const HOST_PREFIX: Record<AwsService, string> = {
@@ -226,7 +228,9 @@ export const awsConnection: ConnectionSpec = {
         'ecr',
         'secretsmanager',
         'ses',
-        'sns'
+        'sns',
+        // The location build reads the latest Amazon Linux image from the public SSM parameters.
+        'ssm'
       ] as AwsService[])
         out.add(awsHost(s, r))
     return [...out]
@@ -537,15 +541,16 @@ export async function awsQuery(
 
 // ── JSON 1.1 services (ACM, ECR, Secrets Manager) ──
 
-const JSON_TARGET: Record<'acm' | 'ecr' | 'secretsmanager', string> = {
+const JSON_TARGET: Record<'acm' | 'ecr' | 'secretsmanager' | 'ssm', string> = {
   acm: 'CertificateManager',
   ecr: 'AmazonEC2ContainerRegistry_V20150921',
-  secretsmanager: 'secretsmanager'
+  secretsmanager: 'secretsmanager',
+  ssm: 'AmazonSSM'
 }
 
 export async function awsJsonFor(
   ctx: ProviderContext,
-  service: 'acm' | 'ecr' | 'secretsmanager',
+  service: 'acm' | 'ecr' | 'secretsmanager' | 'ssm',
   target: string,
   body: Record<string, unknown>,
   opts: QueryOptions = {}

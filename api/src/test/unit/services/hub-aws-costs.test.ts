@@ -130,10 +130,12 @@ describe('estimate from recorded price list answer', () => {
     expect(e).toMatchObject({
       basis: 'price_list',
       confidence: 'list_price',
-      monthlyCents: 759,
       priceAsOf: '2026-11-20'
     })
-    expect(e.lines).toHaveLength(1)
+    // The compute hours, plus the 40 GiB gp3 root disk a planned instance carries by default.
+    expect(e.lines).toHaveLength(2)
+    expect(e.lines[0].monthlyCents).toBe(759)
+    expect(e.lines[1].label).toContain('root disk')
     expect(sumLines(e)).toBe(e.monthlyCents)
     expect(e.note).toContain('none is assumed')
   })
@@ -354,7 +356,8 @@ describe('prices that cannot be had', () => {
       want('aws.ec2_instance', { instance_type: 't3.micro' }),
       null
     )
-    expect(e.monthlyCents).toBe(759)
+    // 759 of compute + the default 40 GiB root disk at the bundled 8 cents per GB-month.
+    expect(e.monthlyCents).toBe(759 + 40 * 8)
     expect(e.priceAsOf).toBe(P.AWS_PRICES_AS_OF)
     expect(e.note).toContain(P.AWS_PRICES_AS_OF)
     // The bundled table holds us-east-1 only: another region has no figure at all.

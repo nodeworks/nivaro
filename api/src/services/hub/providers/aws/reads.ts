@@ -1,0 +1,125 @@
+import { makeProviderContext } from '../context.js'
+import { ensureCoreProviders } from '../index.js'
+import { getProvider } from '../registry.js'
+import { openConnectionSecrets, readConnection } from '../store.js'
+import { type ProviderContext, ProviderError } from '../types.js'
+import { awsJsonFor, awsQuery, regionsOf } from './client.js'
+import { text } from './ec2.js'
+
+/**
+ * AWS reads the Hub's deploy-location build makes outside the change engine: the latest Amazon
+ * Linux 2023 image (public SSM parameter), the agent fingerprint a new instance prints to its
+ * console, and a scrubbed console tail for the run's timeline. Called only from
+ * `services/hub/location/*`; every provider text that reaches a person is scrubbed, then clipped.
+ */
+
+export type AwsCtx = ProviderContext
+export type AwsConfig = Record<string, unknown>
+
+const AMI_PARAMETER = '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default'
+const AMI_RE = /^ami-[0-9a-f]{8,}$/
+const FINGERPRINT_LINE = /^NIVARO_AGENT_FINGERPRINT=(sha256:[0-9a-f]{64})\s*$/
+// Enough for 40 lines of kernel and cloud-init output; a longer tail is cut from the front.
+const TAIL_MAX_CHARS = 4000
+
+/** The current AL2023 image id in `region` for the CPU family (`arm64` = Graviton). */
+export async function latestAl2023Ami(
+  ctx: AwsCtx,
+  region: string,
+  arch: 'x86_64' | 'arm64'
+): Promise<string> {
+  const r = await awsJsonFor(
+    ctx,
+    'ssm',
+    'GetParameter',
+    { Name: `${AMI_PARAMETER}-${arch}` },
+    { region }
+  )
+  const value = r.Parameter?.Value
+  if (typeof value !== 'string' || !AMI_RE.test(value))
+    throw new ProviderError(
+      'AMI_NOT_FOUND',
+      `AWS lists no current Amazon Linux 2023 image for ${arch} in ${region}.`
+    )
+  return value
+}
+
+/** The newest console text EC2 holds for the instance (decoded), or '' when it has none yet. */
+async function consoleText(ctx: AwsCtx, region: string, instanceId: string): Promise<string> {
+  const r = await awsQuery(
+    ctx,
+    'ec2',
+    'GetConsoleOutput',
+    { InstanceId: instanceId, Latest: true },
+    { region }
+  )
+  const b64 = text(r.output)
+  return b64 ? Buffer.from(b64, 'base64').toString('utf8') : ''
+}
+
+/**
+ * The agent's certificate fingerprint, from the single `NIVARO_AGENT_FINGERPRINT=sha256:<hex>`
+ * line its first boot prints. null while there is none; two different values mean the console
+ * cannot be trusted to name one agent, so the caller must not pin either.
+ */
+export async function instanceFingerprint(
+  ctx: AwsCtx,
+  region: string,
+  instanceId: string
+): Promise<string | null> {
+  const found = new Set<string>()
+  for (const line of (await consoleText(ctx, region, instanceId)).split(/\r?\n/)) {
+    const m = FINGERPRINT_LINE.exec(line.trim())
+    if (m) found.add(m[1])
+  }
+  if (found.size > 1)
+    throw new ProviderError(
+      'PIN_AMBIGUOUS',
+      'The instance console shows more than one agent fingerprint, so none was trusted.'
+    )
+  return [...found][0] ?? null
+}
+
+/** The last `lines` lines of the console, with the connection's secrets masked before any clip. */
+export async function consoleTail(
+  ctx: AwsCtx,
+  region: string,
+  instanceId: string,
+  lines = 40
+): Promise<string> {
+  const scrubbed = ctx.scrub(await consoleText(ctx, region, instanceId))
+  const tail = scrubbed
+    .replace(/\r?\n$/, '')
+    .split(/\r?\n/)
+    .slice(-Math.max(1, lines))
+    .join('\n')
+  return tail.length > TAIL_MAX_CHARS ? tail.slice(-TAIL_MAX_CHARS) : tail
+}
+
+/**
+ * A context for one stored AWS connection, built the way `observe.ts` builds it (the adapter,
+ * the connection's config and opened secrets, its first allowed region).
+ */
+export async function awsCtxForConnection(
+  connectionId: number
+): Promise<{ ctx: AwsCtx; config: AwsConfig }> {
+  const row = await readConnection(connectionId)
+  if (row?.provider !== 'aws')
+    throw new ProviderError('CONNECTION_NOT_FOUND', 'The AWS connection is gone.')
+  ensureCoreProviders()
+  const adapter = getProvider('aws')
+  if (!adapter) throw new ProviderError('UNKNOWN_TYPE', 'The AWS provider is not available.')
+  const config = row.config as AwsConfig
+  const region =
+    typeof config.region === 'string' && config.region
+      ? config.region
+      : (regionsOf(config)[0] ?? null)
+  const ctx = makeProviderContext({
+    adapter,
+    connectionId: row.id,
+    config,
+    secrets: await openConnectionSecrets(row),
+    region
+  })
+  return { ctx, config }
+}

@@ -49,7 +49,8 @@ const PREFIX: Record<string, string> = {
   sns: 'sns',
   ce: 'ce',
   budgets: 'budgets',
-  route53domains: 'route53domains'
+  route53domains: 'route53domains',
+  ssm: 'ssm'
 }
 
 export const CONFIG = {
@@ -88,6 +89,7 @@ export function harness(
       service === 'pricing' ||
       service === 'ecr' ||
       service === 'secretsmanager' ||
+      service === 'ssm' ||
       service === 'ce' ||
       service === 'budgets' ||
       service === 'route53domains'
