@@ -361,7 +361,7 @@ import { RowPresence } from './RowPresence'
 import { TableSkeletonRows } from './Skeletons'
 import { SlowNoticeView } from './SlowNotice'
 import { SendViewButton } from './send-view/SendViewButton'
-import { TipLayer } from './TipLayer'
+import { TipLayer, useOverflowTip } from './TipLayer'
 import { UnseenDot } from './UnseenDot'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import { SimpleSelect, SimpleSelectXs } from './ui/SimpleSelect'
@@ -1918,6 +1918,17 @@ function isMachineValue(field: string): boolean {
   return field === 'id' || /(^|_)id$/i.test(field) || /(^|_)uuid$/i.test(field)
 }
 
+/** A text cell that shows its full value on hover whenever the column cuts it
+ *  off — at any column width, not only past a fixed length. */
+function OverflowTipText({ text, className }: { text: string; className?: string }) {
+  const ref = useOverflowTip<HTMLSpanElement>(text)
+  return (
+    <span ref={ref} className={className}>
+      {text}
+    </span>
+  )
+}
+
 function CellValue({
   collection,
   field,
@@ -1990,19 +2001,17 @@ function CellValue({
     // Long text (names, descriptions) ellipses at a sane width — the full
     // value rides the hover tooltip instead of stretching the column.
     return (
-      <span
+      <OverflowTipText
+        text={value}
         className={cn(
-          'block max-w-[240px] truncate text-[12px] text-slate-700 dark:text-slate-200',
+          'block max-w-[var(--cbv-cell-max,240px)] truncate text-[12px] text-slate-700 dark:text-slate-200',
           isMachineValue(field) && 'font-mono',
           // An id cell opens the record. Underline it so that is legible
           // before you click rather than after.
           isMachineValue(field) &&
             'underline decoration-slate-300 decoration-dotted underline-offset-2 group-hover:decoration-nvr-cyan dark:decoration-slate-600'
         )}
-        data-tip={value.length > 28 ? value : undefined}
-      >
-        {value}
-      </span>
+      />
     )
   }
   if (typeof value === 'object') {
@@ -8594,7 +8603,7 @@ export function CollectionBrowserView({
     const onMove = (e: PointerEvent) => {
       const r = resizeRef.current
       if (!r) return
-      const w = Math.max(60, Math.min(640, r.startW + (e.clientX - r.startX)))
+      const w = Math.max(60, Math.min(1200, r.startW + (e.clientX - r.startX)))
       setColumnWidths((prev) => ({ ...prev, [r.key]: w }))
     }
     const onUp = () => {
@@ -8624,7 +8633,12 @@ export function CollectionBrowserView({
       onPointerDown={(e) => {
         e.preventDefault()
         e.stopPropagation()
-        resizeRef.current = { key, startX: e.clientX, startW: columnWidths[key] ?? 140 }
+        // Start from the width the column really has: a guessed 140 against a
+        // 240 px column made the first part of every drag do nothing.
+        const cell = (e.currentTarget as HTMLElement).closest('th')
+        const startW =
+          columnWidths[key] ?? (cell ? Math.round(cell.getBoundingClientRect().width) : 140)
+        resizeRef.current = { key, startX: e.clientX, startW }
         document.body.style.cursor = 'col-resize'
       }}
       onDoubleClick={(e) => {
@@ -8636,9 +8650,17 @@ export function CollectionBrowserView({
       className='absolute right-0 top-0 h-full w-1.5 cursor-col-resize opacity-0 transition-opacity hover:bg-nvr-cyan/40 hover:opacity-100 group-hover/hcell:opacity-60'
     />
   )
+  // A set width also sets --cbv-cell-max (the width less the cell's px-3
+  // padding): text cells cap at it instead of their fixed 240/260 px, so
+  // wider shows more of the text and narrower can actually shrink the column.
   const widthStyle = (key: string): React.CSSProperties | undefined =>
     columnWidths[key]
-      ? { width: columnWidths[key], minWidth: columnWidths[key], maxWidth: columnWidths[key] }
+      ? ({
+          width: columnWidths[key],
+          minWidth: columnWidths[key],
+          maxWidth: columnWidths[key],
+          '--cbv-cell-max': `${Math.max(36, columnWidths[key] - 24)}px`
+        } as React.CSSProperties)
       : undefined
 
   const pinButton = (key: string) => {
@@ -11891,7 +11913,7 @@ export function CollectionBrowserView({
                             return (
                               <td
                                 key={key}
-                                style={pinStyle(key)}
+                                style={{ ...widthStyle(key), ...pinStyle(key) }}
                                 onContextMenu={(e) => {
                                   e.preventDefault()
                                   setCellMenu({
@@ -11956,7 +11978,7 @@ export function CollectionBrowserView({
                                           ])
                                         }}
                                         data-tip={resolvedFor(id, key) ?? undefined}
-                                        className='block max-w-[260px] truncate text-left text-[12px] font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-[#0284c7] hover:decoration-[#0284c7] dark:text-slate-200 dark:decoration-slate-600 dark:hover:text-[#38bdf8]'
+                                        className='block max-w-[var(--cbv-cell-max,260px)] truncate text-left text-[12px] font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-[#0284c7] hover:decoration-[#0284c7] dark:text-slate-200 dark:decoration-slate-600 dark:hover:text-[#38bdf8]'
                                       >
                                         {columnFormats[key]?.type === 'count' && isFilesCol(key)
                                           ? '📎 '
@@ -11965,7 +11987,7 @@ export function CollectionBrowserView({
                                       </button>
                                     ) : (
                                       <span
-                                        className='block max-w-[260px] truncate text-[12px] text-slate-700 dark:text-slate-200'
+                                        className='block max-w-[var(--cbv-cell-max,260px)] truncate text-[12px] text-slate-700 dark:text-slate-200'
                                         data-tip={resolvedFor(id, key) ?? undefined}
                                       >
                                         {resolvedFor(id, key) != null ? (

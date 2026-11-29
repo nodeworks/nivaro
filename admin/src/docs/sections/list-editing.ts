@@ -56,6 +56,12 @@ export const listEditing: DocSection = {
       ]
     },
 
+    { type: 'h2', id: 'list-editing-column-widths', text: 'Column widths and long text' },
+    {
+      type: 'p',
+      text: 'Drag the right edge of any column header on a list to make it wider or narrower — the text in that column follows the width, so widening a column shows more of a long name. On a record’s line grid (for example a workflow’s lines) the column headers have the same handle: drag to resize, double-click to go back to the shared width, or focus the handle and use ←/→. Line-grid widths are remembered per grid in this browser, and a grid whose sized columns no longer fit scrolls sideways. Hovering text that a column cuts off shows the whole value.'
+    },
+
     { type: 'h2', id: 'list-editing-select-all', text: 'Select all in a column filter' },
     {
       type: 'p',

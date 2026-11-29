@@ -35,6 +35,8 @@ import {
   ChangeReasonDialog,
   changeReasonChallenge
 } from './ChangeReasonDialog'
+import { gridMinWidth, useGridColumnWidths } from './grid-column-widths'
+import { OverflowCellText } from './OverflowCellText'
 
 /** A per-row consistency check: when `when` matches, `expect` must too.
  *  Ops: eq | neq | in | null | nnull; values compared as strings (ids for M2O). */
@@ -1800,6 +1802,8 @@ export function InlineTableField({
   }, [splitHeight, splitHeightKey])
   const splitDragRef = useRef<{ startY: number; startH: number } | null>(null)
   const tableWrapRef = useRef<HTMLDivElement | null>(null)
+  // Columns a person dragged wider or narrower, kept per grid in this browser.
+  const gridCols = useGridColumnWidths(`${relatedCollection}:${parentFieldKey ?? manyField}`)
   // Assigned below once the row helpers exist (they sit past the loading
   // early-return); the key listener reads the latest through the ref.
   const moveSelectionRef = useRef<(delta: 1 | -1) => Promise<void>>(async () => {})
@@ -7167,9 +7171,9 @@ export function InlineTableField({
                 title: String(val)
               })
             }}
-            className='block max-w-full truncate text-left underline decoration-slate-300 decoration-dotted underline-offset-2 hover:text-[#172940] hover:decoration-nvr-cyan dark:hover:text-nvr-cyan'
+            className='block max-w-full text-left underline decoration-slate-300 decoration-dotted underline-offset-2 hover:text-[#172940] hover:decoration-nvr-cyan dark:hover:text-nvr-cyan'
           >
-            {String(val)}
+            <OverflowCellText text={String(val)} />
           </button>
         )
       }
@@ -7196,13 +7200,13 @@ export function InlineTableField({
                 title: display ?? String(val)
               })
             }}
-            className='block max-w-full truncate text-left underline decoration-slate-300 decoration-dotted underline-offset-2 hover:text-[#172940] hover:decoration-nvr-cyan dark:hover:text-nvr-cyan'
+            className='block max-w-full text-left underline decoration-slate-300 decoration-dotted underline-offset-2 hover:text-[#172940] hover:decoration-nvr-cyan dark:hover:text-nvr-cyan'
           >
-            {display ?? String(val)}
+            <OverflowCellText text={display ?? String(val)} />
           </button>
         )
       } else {
-        inner = <span className='block truncate'>{display ?? String(val)}</span>
+        inner = <OverflowCellText text={display ?? String(val)} />
       }
       return isStaleVal ? <StaleValueFlag>{inner}</StaleValueFlag> : inner
     }
@@ -7212,7 +7216,7 @@ export function InlineTableField({
       )
     if (col.type === 'datetime' || col.type === 'date') {
       try {
-        return <span className='block truncate'>{toLocalDateString(val)}</span>
+        return <OverflowCellText text={toLocalDateString(val)} />
       } catch {
         /* fall */
       }
@@ -7284,7 +7288,7 @@ export function InlineTableField({
         }
       }
     }
-    return <span className='block truncate'>{String(val)}</span>
+    return <OverflowCellText text={String(val)} />
   }
 
   // Live rows per drawer relation — feeds the panel strip's rollup/formula
@@ -7339,6 +7343,16 @@ export function InlineTableField({
   // Selection column renders only on the record's own rows (never in the
   // addendum view, which draws its own cells) — and it counts here.
   const selectColOn = selectMode && activeView === 'original' && !readOnly
+  // Fixed columns: select 28, reorder 24, # 32, status 80, actions 80.
+  const sizedGridMin = gridMinWidth(
+    effectiveCols.map((c) => c.field),
+    gridCols.widths,
+    (selectColOn ? 28 : 0) +
+      (enableReorder && (rowOrderField || isNew || isPendingMode) ? 24 : 0) +
+      (showLineNumbers ? 32 : 0) +
+      (isNew || isPendingMode ? 80 : 0) +
+      80
+  )
   const nestedColSpan =
     (selectColOn ? 1 : 0) +
     (enableReorder && (rowOrderField || isNew || isPendingMode) ? 1 : 0) +
@@ -9218,7 +9232,7 @@ export function InlineTableField({
           isPrefilling
             ? 'hidden'
             : // A phone scrolls the grid sideways instead of squeezing every column to a sliver.
-              `relative rounded-lg border border-slate-200 text-[12px]${freezeFirstColumn ? ' overflow-x-auto' : ' max-sm:overflow-x-auto'}`
+              `relative rounded-lg border border-slate-200 text-[12px]${freezeFirstColumn || sizedGridMin != null ? ' overflow-x-auto' : ' max-sm:overflow-x-auto'}`
         }
       >
         {reordering && (
@@ -9238,7 +9252,11 @@ export function InlineTableField({
           }
           // Phone floor: ~6.5rem per data column plus the fixed ones (select, #, status, actions).
           style={
-            { '--nvr-grid-min': `${effectiveCols.length * 104 + 200}px` } as React.CSSProperties
+            {
+              '--nvr-grid-min': `${effectiveCols.length * 104 + 200}px`,
+              // Sized columns: the table grows past its box and the grid scrolls sideways.
+              ...(sizedGridMin != null ? { minWidth: sizedGridMin } : {})
+            } as React.CSSProperties
           }
         >
           <thead className='bg-slate-50 border-b border-slate-200 [&>tr>th:first-child]:rounded-tl-lg [&>tr>th:last-child]:rounded-tr-lg'>
@@ -9267,15 +9285,47 @@ export function InlineTableField({
                   Status
                 </th>
               )}
-              {effectiveCols.map((c) => (
-                <th
-                  key={c.field}
-                  data-tip={c.label ?? titleCase(c.field)}
-                  className='truncate px-3 py-2 text-left font-medium text-slate-500 text-[11px]'
-                >
-                  {c.label ?? titleCase(c.field)}
-                </th>
-              ))}
+              {effectiveCols.map((c) => {
+                const label = c.label ?? titleCase(c.field)
+                const w = gridCols.widths[c.field]
+                return (
+                  <th
+                    key={c.field}
+                    style={w ? { width: w } : undefined}
+                    className='group/gh relative px-3 py-2 text-left text-[11px] font-medium text-slate-500'
+                  >
+                    <OverflowCellText text={label} />
+                    {/* biome-ignore lint/a11y/useSemanticElements: a column resize grip, not a section divider */}
+                    <span
+                      role='separator'
+                      aria-orientation='vertical'
+                      aria-label={`Resize ${label} column`}
+                      aria-valuenow={w ?? 0}
+                      aria-valuemin={0}
+                      aria-valuemax={1200}
+                      tabIndex={0}
+                      data-grid-col-resize={c.field}
+                      data-tip='Drag to resize · double-click to reset'
+                      onPointerDown={(e) => gridCols.startResize(c.field, e)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation()
+                        gridCols.resetWidth(c.field)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+                        e.preventDefault()
+                        const th = (e.currentTarget as HTMLElement).closest('th')
+                        gridCols.nudge(
+                          c.field,
+                          e.key === 'ArrowRight' ? 16 : -16,
+                          th ? th.getBoundingClientRect().width : 160
+                        )
+                      }}
+                      className='absolute -right-px top-0 z-[1] h-full w-2 cursor-col-resize touch-none select-none border-r-2 border-transparent hover:border-nvr-cyan/60 focus-visible:border-nvr-cyan focus-visible:outline-none group-hover/gh:border-slate-300 dark:group-hover/gh:border-slate-600'
+                    />
+                  </th>
+                )
+              })}
               <th className='w-20' />
             </tr>
           </thead>
