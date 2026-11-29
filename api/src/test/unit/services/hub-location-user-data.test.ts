@@ -112,4 +112,12 @@ describe('renderUserData', () => {
     expect(() => renderUserData({ ...base, agentImage: 'a b' })).toThrow()
     expect(() => renderUserData({ ...base, acmeEmail: 'a@b.com\nx' })).toThrow()
   })
+
+  it('Traefik answers /ping on the web entrypoint in both modes (target group health)', () => {
+    for (const tlsMode of ['letsencrypt', 'load_balancer'] as const) {
+      const s = renderUserData({ ...base, tlsMode })
+      expect(s).toContain('      - --ping=true\n')
+      expect(s).toContain('      - --ping.entryPoint=web\n')
+    }
+  })
 })

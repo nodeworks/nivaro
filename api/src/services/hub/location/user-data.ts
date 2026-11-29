@@ -83,6 +83,10 @@ export function renderUserData(i: LocationUserDataInput): string {
     '--providers.swarm.exposedbydefault=false',
     '--providers.swarm.network=edge',
     '--entrypoints.web.address=:80',
+    // Health answer for the load balancer's target group (any other path on an unknown host is a
+    // 404, which would leave the only target unhealthy). Harmless in letsencrypt mode.
+    '--ping=true',
+    '--ping.entryPoint=web',
     ...(lb
       ? []
       : [

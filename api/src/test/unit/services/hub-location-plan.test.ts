@@ -13,6 +13,25 @@ import {
 
 const ZONE = 7
 
+// Existing subnets of VPC 11: 21/23 public in 1a, 22 public in 1b, 24 private in 1c,
+// 25 public in a Local Zone.
+const std = (resourceId: number, zone: string, pub = true) => ({
+  resourceId,
+  zone,
+  zoneType: 'availability-zone',
+  public: pub
+})
+const SUBNETS: Record<
+  number,
+  { resourceId: number; zone: string | null; zoneType: string | null; public: boolean }
+> = {
+  21: std(21, 'us-east-1a'),
+  22: std(22, 'us-east-1b'),
+  23: std(23, 'us-east-1a'),
+  24: std(24, 'us-east-1c', false),
+  25: { resourceId: 25, zone: 'us-east-1-bos-1a', zoneType: 'local-zone', public: true }
+}
+
 function fakeDeps(over: Partial<LocationPlanDeps> = {}): LocationPlanDeps {
   return {
     resolveAmi: vi.fn(async ({ arch }) => (arch === 'arm64' ? 'ami-0a1a1a1a' : 'ami-0b2b2b2b')),
@@ -20,11 +39,14 @@ function fakeDeps(over: Partial<LocationPlanDeps> = {}): LocationPlanDeps {
       id === ZONE ? { connectionId: 1, domain: 'apps.example.com', private: false } : null
     ),
     readNetwork: vi.fn(async ({ subnetIds }) => ({
-      zones: ['us-east-1a', 'us-east-1b', 'us-east-1c'],
-      subnets: subnetIds.map((id: number) => ({
-        resourceId: id,
-        zone: id === 21 ? 'us-east-1a' : id === 22 ? 'us-east-1b' : 'us-east-1a'
-      }))
+      // A Local Zone sorts first: the plan must skip it for a new network.
+      zones: [
+        { name: 'us-east-1-bos-1a', type: 'local-zone' },
+        { name: 'us-east-1c', type: 'availability-zone' },
+        { name: 'us-east-1a', type: 'availability-zone' },
+        { name: 'us-east-1b', type: 'availability-zone' }
+      ],
+      subnets: subnetIds.flatMap((id: number) => (SUBNETS[id] ? [SUBNETS[id]] : []))
     })),
     estimate: vi.fn(async () => ({
       monthly_cents: 4200,
@@ -71,6 +93,7 @@ describe('planLocation', () => {
     const plan = await planLocation(base, fakeDeps())
     expect(plan.steps.map((s) => s.key)).toEqual([
       'network',
+      'database',
       'machine',
       'wait',
       'pin',
@@ -89,6 +112,15 @@ describe('planLocation', () => {
     expect(new Set(subnets.map((o) => o.fields?.availability_zone)).size).toBe(2)
     expect(subnets.every((o) => o.fields?.map_public_ip === true)).toBe(true)
     expect(subnets.map((o) => o.fields?.cidr)).toEqual(['10.40.0.0/24', '10.40.1.0/24'])
+    // standard zones only (the Local Zone that sorts first is skipped)
+    expect(subnets.map((o) => o.fields?.availability_zone)).toEqual(['us-east-1a', 'us-east-1b'])
+    // every location has the RDS subnet group over its two subnets (Create app's own RDS uses it)
+    const db = stepOf(plan, 'database')!
+    expect(types(db.ops)).toEqual(['aws.rds_subnet_group'])
+    expect(db.ops[0].fields?.subnets).toEqual([
+      { fromStep: 'network', key: 'subnet_a' },
+      { fromStep: 'network', key: 'subnet_b' }
+    ])
     // the edge group is open to the world on 80/443, the agent group only to the Hub
     const edge = net.ops.find((o) => o.fields?.name === 'nvr-east-edge')!
     expect(edge.fields?.ingress).toEqual([
@@ -127,7 +159,14 @@ describe('planLocation', () => {
       fakeDeps()
     )
     const edge = stepOf(plan, 'edge')!
-    expect(plan.steps.map((s) => s.key).slice(0, 3)).toEqual(['network', 'edge', 'machine'])
+    expect(plan.steps.map((s) => s.key).slice(0, 4)).toEqual([
+      'network',
+      'edge',
+      'database',
+      'machine'
+    ])
+    // the target group checks Traefik's ping, not / (a 404 on an unknown host)
+    expect(edge.ops[1].fields?.health_check_path).toBe('/ping')
     expect(types(edge.ops)).toEqual([
       'aws.acm_certificate',
       'aws.target_group',
@@ -190,7 +229,12 @@ describe('planLocation', () => {
         planLocation({ ...input, network: { vpc_id: 11, subnet_ids: [21, 23] } }, fakeDeps())
       )
     ).toBe('LB_NEEDS_TWO_ZONES')
-    // the shared database needs two zones too, whatever the TLS mode
+    // every location needs two zones, whatever the TLS mode and with or without a database
+    expect(
+      await refusal(
+        planLocation({ ...base, network: { vpc_id: 11, subnet_ids: [21] } }, fakeDeps())
+      )
+    ).toBe('LB_NEEDS_TWO_ZONES')
     expect(
       await refusal(
         planLocation(
@@ -210,6 +254,27 @@ describe('planLocation', () => {
     )
     expect(types(stepOf(ok, 'network')!.ops)).toEqual(['aws.security_group', 'aws.security_group'])
     expect(stepOf(ok, 'network')!.ops[0].fields?.vpc).toEqual({ resourceId: 11 })
+    // a load balancer and the subnet group take one subnet per zone; the box the first picked
+    const three = await planLocation(
+      { ...input, network: { vpc_id: 11, subnet_ids: [21, 23, 22] } },
+      fakeDeps()
+    )
+    const lb = stepOf(three, 'edge')!.ops.find((o) => o.type === 'aws.load_balancer')!
+    expect(lb.fields?.subnets).toEqual([{ resourceId: 21 }, { resourceId: 22 }])
+    expect(stepOf(three, 'database')!.ops[0].fields?.subnets).toEqual([
+      { resourceId: 21 },
+      { resourceId: 22 }
+    ])
+    expect(stepOf(three, 'machine')!.ops[0].fields?.subnet).toEqual({ resourceId: 21 })
+  })
+
+  it('a picked subnet that is not public, or not in a standard zone → BAD_INPUT', async () => {
+    const at = (subnet_ids: number[]) =>
+      planLocation({ ...base, network: { vpc_id: 11, subnet_ids } }, fakeDeps())
+    expect(await refusal(at([21, 24]))).toBe('BAD_INPUT')
+    expect(await refusal(at([21, 25]))).toBe('BAD_INPUT')
+    expect(await refusal(at([21, 99]))).toBe('BAD_INPUT')
+    await expect(at([21, 22])).resolves.toBeTruthy()
   })
 
   it('shared database adds rds subnet group + rds instance in the database step', async () => {
@@ -223,11 +288,11 @@ describe('planLocation', () => {
     expect(plan.steps.map((s) => s.key).slice(0, 3)).toEqual(['network', 'database', 'machine'])
     const db = stepOf(plan, 'database')!
     expect(types(db.ops)).toEqual([
-      'aws.security_group',
       'aws.rds_subnet_group',
+      'aws.security_group',
       'aws.rds_instance'
     ])
-    expect(db.ops[0].fields?.ingress).toEqual([
+    expect(db.ops[1].fields?.ingress).toEqual([
       {
         protocol: 'tcp',
         from_port: 5432,
@@ -239,8 +304,8 @@ describe('planLocation', () => {
       engine: 'postgres',
       instance_class: 'db.t4g.micro',
       allocated_storage_gb: 20,
-      subnet_group: { resourceId: -2 },
-      security_groups: [{ resourceId: -1 }],
+      subnet_group: { resourceId: -1 },
+      security_groups: [{ resourceId: -2 }],
       publicly_accessible: false,
       master_password: { runSecret: 'db_master_password' }
     })
@@ -322,6 +387,7 @@ describe('planLocation', () => {
     expect(await refusal(planLocation(base, fakeDeps({ keyTaken: vi.fn(async () => true) })))).toBe(
       'KEY_TAKEN'
     )
+    expect(await refusal(planLocation({ ...base, key: 'east--1' }, fakeDeps()))).toBe('BAD_INPUT')
     expect(await refusal(planLocation({ ...base, agent_version: '0.1.0' }, fakeDeps()))).toBe(
       'AGENT_VERSION_UNKNOWN'
     )
@@ -371,7 +437,7 @@ describe('resolveStepRefs', () => {
     )
     const db = resolveStepRefs(stepOf(plan, 'database')!.ops, values)
     expect(db[2].fields?.master_password).toBe('pw-from-run')
-    expect((db[0].fields?.ingress as Array<{ source_group: string }>)[0].source_group).toBe(
+    expect((db[1].fields?.ingress as Array<{ source_group: string }>)[0].source_group).toBe(
       'sg-0agent'
     )
     const machine = resolveStepRefs(stepOf(plan, 'machine')!.ops, values)

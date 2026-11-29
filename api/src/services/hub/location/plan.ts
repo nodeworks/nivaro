@@ -1,4 +1,4 @@
-// Hub deploy location (AWS): the plan (spec 5.2–5.5, 5.10 B, 5.11). Checks what the person picked,
+// Hub deploy location (AWS): the plan (spec 5.2–5.5, 5.10, 5.11). Checks what the person picked,
 // resolves the AMI, and builds, step by step, the engine ops the run (Task 12) carries as one
 // change per step:
 //
@@ -7,7 +7,9 @@
 //             (agent group, and the edge group — or, in load balancer mode, the load balancer's);
 //   edge      load balancer mode only: wildcard certificate, target group, load balancer, the 443
 //             and 80 → 443 listeners, and the box's edge group (port 80 from the load balancer);
-//   database  shared database only (choice B): its security group, RDS subnet group, RDS instance;
+//   database  always the RDS subnet group over the location's two subnets (apps that pick their
+//             own RDS, choice A, use it); with a shared database (choice B) also its security
+//             group and the RDS instance;
 //   machine   the instance with its boot script, its elastic IP, and (load balancer mode) the
 //             instance registered in the target group;
 //   wait, pin, enrol, register   no AWS writes (empty op lists, kept so the run knows its steps).
@@ -101,16 +103,26 @@ export interface LocationPlanDeps {
     resourceId: number
   ): Promise<{ connectionId: number; domain: string; private: boolean } | null>
   /**
-   * The region's availability zones (for a new network) and, for an existing one, each picked
-   * subnet's zone (null when unknown). A subnet that is not a managed subnet of that VPC on this
-   * connection is left out.
+   * The region's zones with their type (for a new network) and, for an existing one, each picked
+   * subnet's zone, zone type and whether it is public (its route table sends 0.0.0.0/0 to an
+   * internet gateway). A subnet that is not a managed subnet of that VPC on this connection is
+   * left out.
    */
   readNetwork(a: {
     connectionId: number
     region: string
     vpcId: number | null
     subnetIds: number[]
-  }): Promise<{ zones: string[]; subnets: Array<{ resourceId: number; zone: string | null }> }>
+  }): Promise<{
+    /** `type` as EC2 DescribeAvailabilityZones' ZoneType: availability-zone | local-zone | … */
+    zones: Array<{ name: string; type: string }>
+    subnets: Array<{
+      resourceId: number
+      zone: string | null
+      zoneType: string | null
+      public: boolean
+    }>
+  }>
   /** Monthly estimate of the ops (the engine's per-type estimate()); never hashed. */
   estimate(
     ops: LocationPlanOp[],
@@ -146,6 +158,7 @@ const DB_MASTER_USER = 'nivaro'
 /** Placeholder enrol hash in a planned boot script; the run swaps in the real one. */
 export const PLAN_ENROL_HASH = '0'.repeat(64)
 const MAX_HUB_CIDRS = 10
+const STANDARD_ZONE = 'availability-zone'
 
 function refuse(code: LocationPlanCode, message: string): never {
   throw new LocationPlanError(code, message)
@@ -191,10 +204,11 @@ export function archOf(instanceType: string): 'x86_64' | 'arm64' {
 }
 
 function check(input: LocationInput): LocationInput {
-  if (typeof input.key !== 'string' || !KEY.test(input.key))
+  // No `--`: AWS refuses consecutive hyphens in an RDS identifier (nvr-<key>-…).
+  if (typeof input.key !== 'string' || !KEY.test(input.key) || input.key.includes('--'))
     refuse(
       'BAD_INPUT',
-      'The key must be 2–24 lower-case letters, digits and dashes, starting with a letter.'
+      'The key must be 2–24 lower-case letters, digits and single dashes, starting with a letter.'
     )
   const name = typeof input.name === 'string' ? input.name.trim() : ''
   if (!name || name.length > 80)
@@ -351,7 +365,9 @@ function buildSteps(
   input: LocationInput,
   ami: string,
   domain: string,
-  zones: string[]
+  zones: string[],
+  /** Existing network: one picked subnet per zone (a load balancer takes at most one per zone). */
+  perZone: number[]
 ): LocationPlanStep[] {
   const region = input.region
   const p = `nvr-${input.key}`
@@ -365,10 +381,12 @@ function buildSteps(
   let vpc: StepRef | { resourceId: number }
   let vpcLater: StepRef | { resourceId: number }
   let subnets: Array<StepRef | { resourceId: number }>
+  let zoneSubnets: Array<StepRef | { resourceId: number }>
   if (input.network.vpc_id != null) {
     vpc = { resourceId: input.network.vpc_id }
     vpcLater = vpc
     subnets = (input.network.subnet_ids ?? []).map((id) => ({ resourceId: id }))
+    zoneSubnets = perZone.map((id) => ({ resourceId: id }))
   } else {
     const [base, prefix] = ipv4Cidr(input.network.cidr) as [number, number]
     // Two /24s when the block is that wide, else its two halves; the rest stays free for later.
@@ -412,6 +430,7 @@ function buildSteps(
     vpc = v
     vpcLater = net.ref('vpc')
     subnets = [net.ref('subnet_a'), net.ref('subnet_b')]
+    zoneSubnets = subnets
   }
   net.create('agent_sg', 'aws.security_group', {
     region,
@@ -447,14 +466,16 @@ function buildSteps(
       protocol: 'HTTP',
       port: 80,
       vpc: vpcLater,
-      target_type: 'instance'
+      target_type: 'instance',
+      // Traefik's ping (user data): any other path on an unknown host is a 404 = unhealthy.
+      health_check_path: '/ping'
     })
     const balancer = edge.create('load_balancer', 'aws.load_balancer', {
       region,
       name: `${p}-lb`,
       type: 'application',
       scheme: 'internet-facing',
-      subnets,
+      subnets: zoneSubnets,
       security_groups: [net.ref('lb_sg')],
       ip_address_type: 'ipv4'
     })
@@ -487,10 +508,17 @@ function buildSteps(
     targetGroup = edge.ref('target_group')
   } else edgeSg = net.ref('edge_sg')
 
-  // database (shared RDS, choice B)
+  // database: the subnet group every location has (RDS needs subnets in two zones), and the
+  // shared database when picked.
+  const dbs = new StepBuilder('database')
+  const group = dbs.create('rds_subnet_group', 'aws.rds_subnet_group', {
+    region,
+    name: `${p}-rds`,
+    description: 'Nivaro Hub location databases',
+    subnets: zoneSubnets
+  })
   if (input.shared_database) {
     const d = input.shared_database
-    const dbs = new StepBuilder('database')
     // The box reaches the database as a member of its agent group (every box carries it).
     const sg = dbs.create('db_sg', 'aws.security_group', {
       region,
@@ -498,11 +526,6 @@ function buildSteps(
       description: 'Nivaro Hub shared database (from the location box)',
       vpc: vpcLater,
       ingress: [tcp(POSTGRES_PORT, net.ref('agent_sg', 'external_id'))]
-    })
-    const group = dbs.create('rds_subnet_group', 'aws.rds_subnet_group', {
-      region,
-      name: `${p}-db`,
-      subnets
     })
     dbs.create('rds_instance', 'aws.rds_instance', {
       region,
@@ -519,8 +542,8 @@ function buildSteps(
       publicly_accessible: false,
       storage_encrypted: true
     })
-    steps.push(dbs.done())
   }
+  steps.push(dbs.done())
 
   // machine
   const m = new StepBuilder('machine')
@@ -613,7 +636,6 @@ export async function planLocation(
   deps: LocationPlanDeps
 ): Promise<LocationPlan> {
   const input = check(raw)
-  const lb = input.tls_mode === 'load_balancer'
 
   if (await deps.keyTaken(input.key))
     refuse('KEY_TAKEN', `A deploy location already uses the key "${input.key}".`)
@@ -625,31 +647,48 @@ export async function planLocation(
     refuse('ZONE_NOT_MANAGED', 'The hosted zone must be managed on the same AWS connection.')
   const domain = zone.domain.trim().toLowerCase().replace(/\.$/, '')
 
-  // Zones: a new network takes the region's first two; an existing one must already span two
-  // when a load balancer or the shared database (RDS) needs them (an AWS rule for both).
+  // Zones: every location spans two standard availability zones (a load balancer and RDS both
+  // need it, and Create app's own-RDS choice uses the location's subnet group). A new network
+  // takes the region's first two; an existing one must already have public subnets in two.
   const existing = input.network.vpc_id != null
+  const picked = existing ? (input.network.subnet_ids ?? []) : []
   const seen = await deps.readNetwork({
     connectionId: input.connection_id,
     region: input.region,
     vpcId: existing ? (input.network.vpc_id as number) : null,
-    subnetIds: existing ? (input.network.subnet_ids ?? []) : []
+    subnetIds: picked
   })
-  const needTwo = lb || !!input.shared_database
   let zones: string[] = []
+  const perZone: number[] = []
   if (existing) {
-    const known = new Map(seen.subnets.map((s) => [s.resourceId, s.zone]))
-    const missing = (input.network.subnet_ids ?? []).filter((id) => !known.has(id))
+    const known = new Map(seen.subnets.map((s) => [s.resourceId, s]))
+    const missing = picked.filter((id) => !known.has(id))
     if (missing.length)
       refuse('BAD_INPUT', `Subnet ${missing.join(', ')} is not a managed subnet of that VPC.`)
-    const distinct = new Set((input.network.subnet_ids ?? []).map((id) => known.get(id)))
-    distinct.delete(null)
-    if (needTwo && distinct.size < 2)
+    const used = new Set<string>()
+    for (const id of picked) {
+      const sub = known.get(id) as (typeof seen.subnets)[number]
+      if (!sub.public)
+        refuse('BAD_INPUT', `Subnet ${id} is not public (no route to an internet gateway).`)
+      if (sub.zoneType !== STANDARD_ZONE || !sub.zone)
+        refuse(
+          'BAD_INPUT',
+          `Subnet ${id} is not in a standard availability zone (Local and Wavelength zones are not supported).`
+        )
+      if (!used.has(sub.zone as string)) {
+        used.add(sub.zone as string)
+        perZone.push(id)
+      }
+    }
+    if (perZone.length < 2)
       refuse(
         'LB_NEEDS_TWO_ZONES',
-        `${lb ? 'A load balancer' : 'The shared database'} needs public subnets in two availability zones.`
+        'A location needs public subnets in two availability zones (load balancer and databases).'
       )
   } else {
-    zones = [...new Set(seen.zones)].sort().slice(0, 2)
+    zones = [...new Set(seen.zones.filter((z) => z.type === STANDARD_ZONE).map((z) => z.name))]
+      .sort()
+      .slice(0, 2)
     if (zones.length < 2)
       refuse('LB_NEEDS_TWO_ZONES', `${input.region} has fewer than two availability zones here.`)
   }
@@ -662,7 +701,7 @@ export async function planLocation(
   if (typeof ami !== 'string' || !AMI.test(ami))
     refuse('AMI_NOT_FOUND', 'No Amazon Linux 2023 image was found for that region.')
 
-  const steps = buildSteps(input, ami, domain, zones)
+  const steps = buildSteps(input, ami, domain, zones, perZone)
   const estimate = await deps.estimate(
     steps.flatMap((s) => s.ops),
     { connectionId: input.connection_id, region: input.region }
