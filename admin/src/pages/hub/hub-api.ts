@@ -1119,6 +1119,19 @@ Object.assign(BLOCKER_COPY, {
     hint: 'A relative path such as directus-uploads: letters, digits, . _ - per part, no .. .'
   },
   BAD_RUN_AS: { title: 'Pick the image default or uid 1000' },
+  // The pinned connection to an AWS location's agent (its certificate fingerprint).
+  PIN_INVALID: {
+    title: 'The stored agent certificate fingerprint is not valid',
+    hint: 'Open the location’s build page under Deploy locations; remove and build it again if it stays.'
+  },
+  PIN_NEEDS_HTTPS: {
+    title: 'A pinned Hub agent must be reached over https',
+    hint: 'The agent address of an AWS location starts with https://.'
+  },
+  PIN_MISMATCH: {
+    title: 'The agent showed another certificate than the one the Hub pinned',
+    hint: 'The Hub did not trust it. Check the machine; remove and build the location again if it stays.'
+  },
   AGENT_TOO_OLD: {
     title: 'The Hub agent is too old for this',
     hint: 'Update the agent (nodeworks/nivaro-hub-agent) to the version the message names.'
@@ -1299,7 +1312,11 @@ export const AGENT_FIELD_COPY: Record<string, string> = {
   TLS_NOT_FOR_SHARED: 'A bound certificate is for a dedicated stack, not a shared deployment.',
   TLS_NEEDS_TRAEFIK: 'A bound certificate needs the stack published through Traefik.',
   TLS_NOT_CONFIGURED:
-    'The agent has no Traefik certificate folder set, so it cannot hand the certificate to Traefik.'
+    'The agent has no Traefik certificate folder set, so it cannot hand the certificate to Traefik.',
+  // Agent 0.2.6 (AWS deploy locations): a database container on the box.
+  POSTGRES_NOT_OFFERED:
+    'A database on the box is asked for, but the agent has no PostgreSQL image set: update the agent on this location.',
+  SECRET_MISSING: 'The database on the box needs its password, and the stack has none.'
 }
 
 /** A Hub deploy row's kind in words (history): `move` = "Moved", `shared` = "Shared upgrade". */

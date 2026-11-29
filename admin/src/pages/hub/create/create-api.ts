@@ -152,6 +152,13 @@ export type CreateTargetInput =
   | { kind: 'shared'; shared_id: number; pool_max?: number }
   | { kind: 'github'; id: number }
 
+/** Where an environment's database lives on an AWS deploy location (api create/types.ts). */
+export type DatabaseChoice =
+  | { kind: 'rds_own'; instance_class: string; storage_gb: number }
+  | { kind: 'rds_shared' }
+  | { kind: 'bundled' }
+  | { kind: 'server'; db_server_id: number }
+
 export interface CreateAppInput {
   key: string
   name: string
@@ -173,9 +180,16 @@ export interface CreateAppInput {
     hostname?: string | null
     /** Docker, published-port edge only. */
     publish_port?: number | null
-    database:
+    /**
+     * The server (and the names) or recorded database it goes on. With a `database_choice` other
+     * than a server it is optional and only names are read.
+     */
+    database?:
       | { server_id: number; database_name?: string; login_name?: string }
       | { database_id: number }
+      | { database_name?: string; login_name?: string }
+    /** AWS deploy location only (spec 5.10): where the database lives; absent = `database`. */
+    database_choice?: DatabaseChoice
     /** Task 11: provider parts made for this environment (≤ 6). */
     providers?: Array<{ connection_id: number; type: string; fields?: Record<string, unknown> }>
   }>
@@ -202,7 +216,8 @@ export interface CreationPlanEnvironment {
   stack?: { size: string; redis: string; publish_port: number | null }
   pool_max?: number
   database: {
-    mode: 'automatic' | 'manual' | 'existing'
+    /** rds = an RDS server on an AWS location; bundled = a database container on the box. */
+    mode: 'automatic' | 'manual' | 'existing' | 'rds' | 'bundled'
     server_name: string | null
     database_name: string
     login_name: string | null
@@ -217,6 +232,8 @@ export interface CreationPlan {
   lines: string[]
   /** Things to know that do not stop the creation (an existing database with a Nivaro install). */
   warnings?: string[]
+  /** The codes of the warnings that have one (DB_MAY_NOT_REACH, DB_OPEN_TO_HUB), once each. */
+  warning_codes?: string[]
   app: { key: string; name: string; project_path: string }
   target?: { kind: CreationKind; name: string | null }
   environments: CreationPlanEnvironment[]
@@ -933,12 +950,59 @@ export const CREATE_COPY: Record<string, Copy> = {
     hint: 'Let the creation finish, or cancel it, then try again.'
   },
 
+  // An AWS deploy location (spec 5.4, 5.10): what Create app checks on one.
+  LOCATION_NOT_READY: {
+    title: 'That AWS deploy location is not ready',
+    hint: 'Its build has not finished. Open it under Deploy locations to retry or remove it.'
+  },
+  TLS_BY_LOCATION: {
+    title: 'The AWS location already gives every name a certificate',
+    hint: 'Remove the TLS certificate part: Traefik or the location’s load balancer looks after certificates there.'
+  },
+  NAME_OUTSIDE_LOCATION_CERT: {
+    title: 'The hostname is outside the location’s certificate',
+    detail: true
+  },
+  NO_SHARED_DATABASE: {
+    title: 'This location has no shared database',
+    hint: 'Pick its own RDS, on the box, or a database server.'
+  },
+  DB_MAY_NOT_REACH: {
+    title: 'This location may not be able to reach that database server',
+    hint: 'The creation’s database check fails clearly if it cannot.'
+  },
+  DB_OPEN_TO_HUB: { title: 'The database port is open to the Hub’s address only' },
+  DB_NEEDS_HUB_ADDRESS: {
+    title: 'Set the Hub’s address on this location before using a database on AWS',
+    hint: 'Open the location under Deploy locations and set who may reach the agent.'
+  },
+  BUNDLED_DATABASE: {
+    title: 'This app’s database is on the box; copy and backup features don’t apply'
+  },
+  AGENT_TOO_OLD: {
+    title: 'The agent on that location is too old for this',
+    hint: 'Update the agent on this AWS location (its page under Deploy locations), then plan again.'
+  },
+  BAD_DATABASE_CHOICE: { title: 'That database choice is not valid', detail: true },
+  DATABASE_CHOICE_NOT_OFFERED: {
+    title: 'That database choice is only for AWS deploy locations',
+    detail: true
+  },
+  POSTGRES_NOT_OFFERED: {
+    title: 'The agent offers no database on the box',
+    hint: 'Update the agent on this AWS location, or pick another database.'
+  },
+  RDS_NOT_OFFERED: { title: 'Its own RDS server cannot be made here', detail: true },
+
   // Phase 6 (Task 4): creation refuses an environment placed on a shared deployment.
   SHARED_PLACEMENT: {
     title: 'This environment runs on a shared deployment',
     hint: 'A shared deployment runs the app for it, so there is nothing to create. Place it with Place on shared deployment… instead.'
   }
 }
+
+/** A plan warning code in plain words (the warnings list under the preview). */
+export const warningWords = (code: string): string | null => copyFor(code)?.title ?? null
 
 /**
  * Plain-words copy for a code, or undefined when no screen knows it. A database code a creation

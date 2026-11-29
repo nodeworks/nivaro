@@ -1,0 +1,187 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+// An AWS deploy location's build page: a stopped build lists what it made and what that costs,
+// offers Retry and Remove, Remove asks for the typed key, the Hub-address banner plans the fix,
+// and every error reads in plain words.
+
+const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
+
+vi.mock('@/lib/api', () => ({
+  api: {
+    get: (url: string, config?: unknown) => h.get(url, config),
+    post: (url: string, body?: unknown) => h.post(url, body),
+    patch: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn()
+  }
+}))
+
+const { LocationBuildView } = await import('./LocationBuild')
+
+const step = (key: string, status: string) => ({ key, status, at: null, note: null })
+
+const FAILED = {
+  id: 7,
+  key: 'nv-east',
+  kind: 'build',
+  status: 'failed',
+  driver_id: null,
+  connection_id: 4,
+  plan: {
+    input: {
+      key: 'nv-east',
+      name: 'East (AWS)',
+      region: 'us-east-1',
+      tls_mode: 'letsencrypt',
+      hub_cidrs: ['203.0.113.7/32']
+    },
+    steps: []
+  },
+  made: { resources: { vpc: 31, instance: 35 }, adopted: [], change_ids: {} },
+  steps: [
+    step('network', 'done'),
+    step('machine', 'done'),
+    step('wait', 'failed'),
+    step('pin', 'pending'),
+    step('enrol', 'pending'),
+    step('register', 'pending')
+  ],
+  error_code: 'AGENT_NEVER_ANSWERED',
+  error_text: 'cloud-init: docker: command not found',
+  parts: [
+    { resource_id: 31, type: 'aws.vpc', name: 'nv-east-vpc', monthly_cents: 0 },
+    { resource_id: 35, type: 'aws.ec2_instance', name: 'nv-east', monthly_cents: 3047 },
+    { resource_id: 36, type: 'aws.elastic_ip', name: 'nv-east-ip', monthly_cents: 365 }
+  ],
+  created_at: '2026-11-28T10:00:00Z',
+  updated_at: '2026-11-28T10:20:00Z'
+}
+
+function mount(id = 7) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[`/hub/drivers/aws/${id}`]}>
+        <Routes>
+          <Route path='/hub/drivers/aws/:id' element={<LocationBuildView id={id} />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+}
+
+function visibleText() {
+  const copy = document.body.cloneNode(true) as HTMLElement
+  for (const d of copy.querySelectorAll('[data-error-details]')) d.remove()
+  return copy.textContent ?? ''
+}
+
+function serve(row: unknown, extra: Record<string, unknown> = {}) {
+  h.get.mockImplementation((url: string) => {
+    if (url === `/hub/locations/${(row as { id: number }).id}`)
+      return Promise.resolve({ data: { data: row } })
+    if (url in extra) return Promise.resolve({ data: { data: extra[url] } })
+    return Promise.reject({ response: { status: 404, data: { code: 'NOT_FOUND' } } })
+  })
+}
+
+afterEach(() => vi.clearAllMocks())
+
+describe('LocationBuildView', () => {
+  it('failed build shows Retry and Remove and the made parts', async () => {
+    serve(FAILED)
+    h.post.mockResolvedValue({ data: {} })
+    mount()
+    expect(await screen.findByText('East (AWS)')).toBeTruthy()
+    const parts = screen.getByRole('table', { name: 'What this location made' })
+    expect(within(parts).getByText('nv-east-ip')).toBeTruthy()
+    expect(within(parts).getByText('$30.47')).toBeTruthy()
+    expect(within(parts).getByText('$34.12')).toBeTruthy()
+    expect(
+      screen.getByText('This location is half made and costs about $34.12 a month')
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Remove what was made/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(h.post).toHaveBeenCalledWith('/hub/locations/7/resume', {}))
+  })
+
+  it('errors go through describeError (no raw code text)', async () => {
+    serve(FAILED)
+    mount()
+    expect(await screen.findByText('The new machine never answered')).toBeTruthy()
+    // The scrubbed console tail is shown as what the machine said, never as the error's title.
+    expect(screen.getByText(/docker: command not found/)).toBeTruthy()
+    expect(visibleText()).not.toContain('AGENT_NEVER_ANSWERED')
+  })
+
+  it('remove needs the typed key', async () => {
+    serve(FAILED)
+    h.post.mockImplementation((url: string) =>
+      url.endsWith('/remove/plan')
+        ? Promise.resolve({
+            data: { data: { parts: FAILED.parts, plan_hash: 'r'.repeat(64) } }
+          })
+        : Promise.resolve({ data: { data: { id: 8 } } })
+    )
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: /Remove what was made/ }))
+    const box = await screen.findByLabelText(
+      'Type nv-east to remove this location and everything it made'
+    )
+    const go = screen.getByRole('button', { name: 'Remove everything' })
+    expect((go as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(box, { target: { value: 'nv-wes' } })
+    expect((go as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(box, { target: { value: 'nv-east' } })
+    expect((go as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(go)
+    await waitFor(() =>
+      expect(h.post).toHaveBeenCalledWith('/hub/locations/7/remove', {
+        plan_hash: 'r'.repeat(64),
+        confirm: 'nv-east'
+      })
+    )
+  })
+
+  it('a refused removal names the apps still placed there', async () => {
+    serve({ ...FAILED, status: 'ready', driver_id: 5, error_code: null, error_text: null })
+    h.post.mockResolvedValue({
+      data: {
+        data: {
+          parts: FAILED.parts,
+          refusal: { code: 'LOCATION_IN_USE', environments: [{ app: 'orders', env: 'prod' }] },
+          plan_hash: 'r'.repeat(64)
+        }
+      }
+    })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: /Remove/ }))
+    expect(await screen.findByText('Apps still run on this location')).toBeTruthy()
+    expect(screen.getByText('orders / prod')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Remove everything' })).toBeNull()
+  })
+
+  it('the Hub address banner plans the agent port change', async () => {
+    serve(
+      { ...FAILED, status: 'ready', driver_id: 5, error_code: null, error_text: null },
+      {
+        '/hub/drivers/5/agent': {
+          agent: 'HUB_ADDRESS_CHANGED',
+          current_address: '198.51.100.4/32'
+        }
+      }
+    )
+    h.post.mockResolvedValue({ data: { data: { change_id: 44, plan_hash: 'c'.repeat(64) } } })
+    mount()
+    expect(await screen.findByText('Unreachable — the Hub’s address changed')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Update the Hub address/ }))
+    await waitFor(() =>
+      expect(h.post).toHaveBeenCalledWith('/hub/locations/7/hub-address/plan', {
+        cidrs: ['198.51.100.4/32']
+      })
+    )
+  })
+})
