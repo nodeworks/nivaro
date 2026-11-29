@@ -1,4 +1,4 @@
-import { ErrorNotice, QueryErrorState } from '@nivaro/shared'
+import { ConfirmButton, ErrorNotice, QueryErrorState } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -9,35 +9,42 @@ import {
   Cloud,
   Loader2,
   RotateCcw,
+  ShieldAlert,
   Trash2,
   Unplug,
   X
 } from 'lucide-react'
 import { useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { HubRunTimeline } from '@/components/hub-brand/HubRunTimeline'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAuth } from '@/lib/auth'
 import { useGoBack } from '@/lib/nav'
 import { cn, formatRelative } from '@/lib/utils'
 import { dangerArmed, ghostButton, SectionCard, ToneChip } from '../hub-parts'
-import { LinkedChange } from '../providers/ChangeView'
 import {
   ADDRESS_BANNER,
+  type AddressPlan,
+  addressPartWords,
   fetchLocation,
   fetchLocationAgent,
+  guessOldHubAddress,
   halfMadeWords,
   isHalfMade,
   isLiveLocation,
   LOCATION_CODE_COPY,
   LOCATION_STATUS_TONE,
   LOCATION_STEP_ORDER,
+  type LocationAgentCheck,
   type LocationDetail,
   type LocationPart,
+  type LocationRun,
   type LocationStepState,
+  liftSuspension,
   locationError,
   locationKeys,
   locationRunError,
@@ -49,8 +56,12 @@ import {
   planAgentUpdate,
   planHubAddressUpdate,
   planRemoval,
+  RUN_KIND_WORDS,
+  replacedCidrs,
   resumeLocation,
+  settleHubAddressUpdate,
   startAgentUpdate,
+  startHubAddressUpdate,
   startRemoval
 } from './locations-api'
 
@@ -138,6 +149,11 @@ function Heading({ d }: { d: LocationDetail }) {
       <ToneChip tone={LOCATION_STATUS_TONE[d.status] ?? 'neutral'}>
         {locationStatusWords(d.status, d.kind)}
       </ToneChip>
+      {d.suspended && (
+        <ToneChip tone='down' icon={ShieldAlert}>
+          Suspended
+        </ToneChip>
+      )}
       <span className='font-mono text-[12px] text-slate-500 dark:text-muted-foreground'>
         AWS · {d.key}
         {d.region ? ` · ${d.region}` : ''}
@@ -155,11 +171,27 @@ function Body({ d }: { d: LocationDetail }) {
     onSuccess: refresh,
     onError: (e) => locationToast(e, 'Could not retry')
   })
+  const lift = useMutation({
+    mutationFn: () => liftSuspension(d.id),
+    onSuccess: () => {
+      toast.success('The Hub trusts this agent again')
+      refresh()
+    },
+    onError: (e) => locationToast(e, 'Could not lift the suspension')
+  })
   const stopped = d.status === 'failed' || d.status === 'interrupted'
   const half = isHalfMade(d)
   const canRetry = stopped && (d.kind === 'build' || d.kind === 'removal')
   const canRemove = d.kind === 'build' && (stopped || d.status === 'ready')
   const ready = d.kind === 'build' && d.status === 'ready' && d.driver_id != null
+  // The agent check: its versions for the details, or that the Hub's address left the list.
+  const agent = useQuery({
+    queryKey: locationKeys.agent(d.driver_id ?? 0),
+    queryFn: () => fetchLocationAgent(d.driver_id as number),
+    enabled: ready,
+    retry: false,
+    staleTime: 60_000
+  })
 
   return (
     <div className='max-w-[880px] space-y-4'>
@@ -169,7 +201,34 @@ function Body({ d }: { d: LocationDetail }) {
           made deletes every part listed below.
         </Banner>
       )}
-      {ready && <AddressBanner d={d} />}
+      {d.suspended && (
+        <Banner
+          tone='down'
+          icon={ShieldAlert}
+          title='Suspended — the Hub stopped trusting this agent'
+          action={
+            <ConfirmButton
+              title='Lift suspension'
+              confirmLabel='Lift it now?'
+              className={cn(
+                ghostButton,
+                'border border-red-300 bg-white dark:border-red-900/60 dark:bg-transparent'
+              )}
+              armedClassName={dangerArmed}
+              disabled={lift.isPending}
+              onConfirm={() => lift.mutate()}
+            >
+              Lift suspension
+            </ConfirmButton>
+          }
+        >
+          Its certificate changed after an agent update, so nothing deploys there and Update agent
+          is off. Check the machine first; lift the suspension only when you know why it changed.
+        </Banner>
+      )}
+      {ready && agent.data?.state === 'address_changed' && (
+        <AddressBanner d={d} current={agent.data.current_address} />
+      )}
 
       {(canRetry || canRemove || ready) && (
         <div className='flex flex-wrap items-center gap-2'>
@@ -184,7 +243,7 @@ function Body({ d }: { d: LocationDetail }) {
               Retry
             </Button>
           )}
-          {ready && (
+          {ready && !d.suspended && (
             <button
               type='button'
               aria-pressed={panel === 'agent'}
@@ -212,8 +271,9 @@ function Body({ d }: { d: LocationDetail }) {
       )}
 
       {panel === 'remove' && <RemovePanel d={d} onClose={() => setPanel(null)} />}
-      {panel === 'agent' && <AgentUpdatePanel d={d} onClose={() => setPanel(null)} />}
-      <LinkedChange isAdmin />
+      {panel === 'agent' && !d.suspended && (
+        <AgentUpdatePanel d={d} onClose={() => setPanel(null)} />
+      )}
 
       {d.error_code && <RunError d={d} />}
 
@@ -241,6 +301,7 @@ function Body({ d }: { d: LocationDetail }) {
             }))}
           />
           <Steps steps={stepsOf(d)} stopped={stopped} />
+          {d.runs.length > 0 && <Runs runs={d.runs} />}
         </div>
       </SectionCard>
 
@@ -255,7 +316,45 @@ function Body({ d }: { d: LocationDetail }) {
         {d.parts.length > 0 && <PartsTable parts={d.parts} label='What this location made' />}
       </SectionCard>
 
-      <Facts d={d} />
+      <Facts d={d} versions={agent.data?.state === 'ok' ? agent.data : null} />
+    </div>
+  )
+}
+
+/** Removals, agent updates and address updates that acted on this location. */
+function Runs({ runs }: { runs: LocationRun[] }) {
+  return (
+    <div className='border-t border-slate-100 pt-3 dark:border-border/60'>
+      <h4 className='m-0 mb-1.5 text-[12px] font-medium text-slate-700 dark:text-foreground'>
+        Runs on this location
+      </h4>
+      <ul className='m-0 list-none space-y-0.5 p-0'>
+        {runs.map((r) => (
+          <li key={r.id}>
+            <Link
+              to={`/hub/drivers/aws/${r.id}`}
+              className='flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-[12px] hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50'
+            >
+              <span className='font-medium text-slate-800 dark:text-foreground'>
+                {RUN_KIND_WORDS[r.kind] ?? r.kind}
+              </span>
+              <ToneChip compact tone={LOCATION_STATUS_TONE[r.status] ?? 'neutral'}>
+                {locationStatusWords(r.status, r.kind)}
+              </ToneChip>
+              {r.error_code && (
+                <span className='text-slate-600 dark:text-slate-300'>
+                  {locationRunError(r.error_code, null).title}
+                </span>
+              )}
+              {(r.updated_at ?? r.created_at) && (
+                <span className='ml-auto text-slate-500 dark:text-muted-foreground'>
+                  {formatRelative((r.updated_at ?? r.created_at) as string)}
+                </span>
+              )}
+            </Link>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }
@@ -315,7 +414,7 @@ function Banner({
           {title}
         </p>
         {children && (
-          <p className='m-0 mt-0.5 text-[12px] text-slate-700 dark:text-slate-200'>{children}</p>
+          <div className='mt-0.5 text-[12px] text-slate-700 dark:text-slate-200'>{children}</div>
         )}
       </div>
       {action}
@@ -323,52 +422,175 @@ function Banner({
   )
 }
 
-/** The agent cannot be reached because the Hub's address left the agent port's list. */
-function AddressBanner({ d }: { d: LocationDetail }) {
-  const driverId = d.driver_id as number
-  const [, setParams] = useSearchParams()
-  const agent = useQuery({
-    queryKey: locationKeys.agent(driverId),
-    queryFn: () => fetchLocationAgent(driverId),
-    retry: false,
-    staleTime: 60_000
+/**
+ * The agent cannot be reached because the Hub's address left the agent port's list. The update
+ * REPLACES the list: it drops the old Hub address (guessed; the person may change which) and adds
+ * the current one, keeping every other range (an office, a VPN).
+ */
+function AddressBanner({ d, current }: { d: LocationDetail; current: string }) {
+  const qc = useQueryClient()
+  const list = d.hub_cidrs
+  const [replace, setReplace] = useState<string[]>(() => {
+    const old = guessOldHubAddress(list, d.plan?.input?.hub_cidrs ?? [])
+    return old ? [old] : []
   })
-  const plan = useMutation({
-    mutationFn: (current: string) => planHubAddressUpdate(d.id, [current]),
-    onSuccess: ({ change_id }) =>
-      setParams(
-        (prev) => {
-          const next = new URLSearchParams(prev)
-          next.set('change', String(change_id))
-          return next
-        },
-        { replace: true }
-      ),
+  const next = replacedCidrs(list, replace, current)
+  const kept = list.filter((c) => !replace.includes(c))
+  const [plan, setPlan] = useState<AddressPlan | null>(null)
+  const planning = useMutation({
+    mutationFn: () => planHubAddressUpdate(d.id, next),
+    onSuccess: setPlan,
     onError: (e) => locationToast(e, 'Could not plan the address change')
   })
-  if (agent.data?.state !== 'address_changed') return null
-  const current = agent.data.current_address
+  const [typed, setTyped] = useState<Record<number, string>>({})
+  const start = useMutation({
+    mutationFn: async (p: AddressPlan) => {
+      await startHubAddressUpdate(
+        d.id,
+        p.changes.map((c) => ({
+          id: c.id,
+          plan_hash: c.plan_hash,
+          ...(c.needs_confirm ? { confirm: (typed[c.id] ?? '').trim() } : {})
+        }))
+      )
+      return settleHubAddressUpdate(d.id)
+    },
+    onSuccess: ({ open }) => {
+      toast.success(
+        open ? 'Started the address update' : 'The agent port now lets the Hub in',
+        open ? { description: 'The new list is saved once every change is applied.' } : undefined
+      )
+      setPlan(null)
+      void qc.invalidateQueries({ queryKey: locationKeys.all() })
+    }
+  })
+  const blocked = plan?.changes.some((c) => c.blockers.length > 0) ?? false
+  const confirmed =
+    plan?.changes.every(
+      (c) => !c.needs_confirm || (typed[c.id] ?? '').trim() === c.needs_confirm
+    ) ?? false
+
   return (
-    <Banner
-      tone='down'
-      icon={Unplug}
-      title={ADDRESS_BANNER}
-      action={
-        <Button
-          size='sm'
-          className='h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
-          disabled={plan.isPending}
-          onClick={() => plan.mutate(current)}
+    <div className='space-y-3'>
+      <Banner tone='down' icon={Unplug} title={ADDRESS_BANNER}>
+        <p className='m-0'>
+          The Hub now reaches the internet from <span className='font-mono'>{current}</span>, which
+          the agent port does not let in.
+        </p>
+        <p className='m-0 mt-1'>
+          Replaces{' '}
+          <span className='font-mono'>{replace.length ? replace.join(', ') : 'nothing'}</span> with{' '}
+          <span className='font-mono'>{current}</span>; keeps{' '}
+          <span className='font-mono'>{kept.length ? kept.join(', ') : 'nothing else'}</span>.
+        </p>
+        {list.length > 1 && (
+          <fieldset className='m-0 mt-2 space-y-1 border-0 p-0'>
+            <legend className='mb-1 p-0 text-[12px] font-medium'>Replace which?</legend>
+            {list.map((c) => {
+              const cid = `location-${d.id}-replace-${c}`
+              return (
+                <label key={c} htmlFor={cid} className='flex items-center gap-2'>
+                  <Checkbox
+                    id={cid}
+                    checked={replace.includes(c)}
+                    onCheckedChange={(v) => {
+                      setPlan(null)
+                      setReplace((r) => (v === true ? [...r, c] : r.filter((x) => x !== c)))
+                    }}
+                  />
+                  <span className='font-mono'>{c}</span>
+                </label>
+              )
+            })}
+          </fieldset>
+        )}
+        {!plan && (
+          <Button
+            size='sm'
+            className='mt-2 h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
+            disabled={planning.isPending}
+            onClick={() => planning.mutate()}
+          >
+            {planning.isPending ? 'Planning…' : 'Update the Hub address'}
+          </Button>
+        )}
+      </Banner>
+      {plan && (
+        <SectionCard
+          title='The address update'
+          description={`${plan.changes.length} ${plan.changes.length === 1 ? 'change' : 'changes'}, started together. The agent port list becomes ${next.join(', ')}.`}
+          actions={
+            <button type='button' className={ghostButton} onClick={() => setPlan(null)}>
+              <X className='h-3.5 w-3.5' aria-hidden /> Close
+            </button>
+          }
         >
-          {plan.isPending ? 'Planning…' : 'Update the Hub address'}
-        </Button>
-      }
-    >
-      The Hub now reaches the internet from <span className='font-mono'>{current}</span>, and the
-      agent port lets in only{' '}
-      <span className='font-mono'>{d.hub_cidrs.join(', ') || 'the old address'}</span>. The update
-      is planned as a change you check and start.
-    </Banner>
+          <div className='space-y-3 px-4 py-3'>
+            <ul aria-label='Planned changes' className='m-0 list-none space-y-2 p-0'>
+              {plan.changes.map((c) => (
+                <li
+                  key={c.id}
+                  className='rounded-md border border-slate-200 px-3 py-2 dark:border-border'
+                >
+                  <p className='m-0 text-[12.5px] font-medium text-slate-900 dark:text-foreground'>
+                    {addressPartWords(c)}
+                  </p>
+                  <p className='m-0 text-[11.5px] text-slate-500 dark:text-muted-foreground'>
+                    Change {c.id} · {c.ops} {c.ops === 1 ? 'step' : 'steps'}
+                    {c.needs_approval ? ' · waits for an administrator’s approval' : ''}
+                  </p>
+                  {c.blockers.map((b) => (
+                    <p key={b.code} className='m-0 mt-1 text-[12px] text-red-700 dark:text-red-300'>
+                      {locationRunError(b.code, b.message).title}
+                    </p>
+                  ))}
+                  {c.needs_confirm && (
+                    <div className='mt-2 space-y-1'>
+                      <label
+                        htmlFor={`address-confirm-${c.id}`}
+                        className='block text-[12px] text-slate-700 dark:text-foreground'
+                      >
+                        Type <code className='font-mono'>{c.needs_confirm}</code> to start it
+                      </label>
+                      <Input
+                        id={`address-confirm-${c.id}`}
+                        value={typed[c.id] ?? ''}
+                        onChange={(e) => setTyped((t) => ({ ...t, [c.id]: e.target.value }))}
+                        autoComplete='off'
+                        spellCheck={false}
+                        className='h-8 max-w-[320px] font-mono text-[13px]'
+                      />
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {plan.skipped.length > 0 && (
+              <p className='m-0 text-[12px] text-amber-800 dark:text-amber-300'>
+                {plan.skipped.length === 1
+                  ? 'One app database could not be planned: it may stop letting the Hub in.'
+                  : `${plan.skipped.length} app databases could not be planned: they may stop letting the Hub in.`}
+              </p>
+            )}
+            {start.error != null && (
+              <ErrorNotice description={locationError(start.error, 'Could not start the update')} />
+            )}
+            <Button
+              size='sm'
+              className='h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
+              disabled={blocked || !confirmed || start.isPending || plan.changes.length === 0}
+              onClick={() => start.mutate(plan)}
+            >
+              {start.isPending
+                ? 'Starting…'
+                : plan.changes.length === 1
+                  ? 'Start the change'
+                  : `Start all ${plan.changes.length} changes`}
+            </Button>
+          </div>
+        </SectionCard>
+      )}
+    </div>
   )
 }
 
@@ -512,7 +734,14 @@ function PartsTable({ parts, label }: { parts: LocationPart[]; label: string }) 
   )
 }
 
-function Facts({ d }: { d: LocationDetail }) {
+function Facts({
+  d,
+  versions
+}: {
+  d: LocationDetail
+  /** What the agent reports about itself (null until checked, or when it does not answer). */
+  versions: Extract<LocationAgentCheck, { state: 'ok' }> | null
+}) {
   const tls =
     d.tls_mode === 'load_balancer'
       ? 'AWS load balancer'
@@ -523,6 +752,8 @@ function Facts({ d }: { d: LocationDetail }) {
     ['Agent address', d.agent_url ?? d.elastic_ip, true],
     ['Machine', d.instance_id, true],
     ['Certificate fingerprint', d.fingerprint, true],
+    ['Hub agent', versions?.agent_version ?? null, true],
+    ['Traefik', versions?.traefik_version ?? null, true],
     ['Certificates', tls],
     ['Agent port open to', d.hub_cidrs.join(', ') || null, true],
     ['Started', d.created_at ? formatRelative(d.created_at) : null]

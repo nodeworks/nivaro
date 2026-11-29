@@ -80,6 +80,8 @@ export const BUNDLED_DB_WARNING = 'On the box — no managed backups'
 interface EnvDraft {
   key: string
   dbMode: DbMode
+  /** The person picked the database choice (else an AWS location starts on its own RDS). */
+  dbChosen: boolean
   serverId: string
   /** Its own RDS server: instance class and storage. */
   rdsClass: string
@@ -97,6 +99,7 @@ interface EnvDraft {
 const emptyEnv = (key: string): EnvDraft => ({
   key,
   dbMode: 'server',
+  dbChosen: false,
   serverId: '',
   rdsClass: 'db.t4g.micro',
   rdsStorage: '20',
@@ -117,6 +120,8 @@ let secretSeq = 1
 
 /** The mode an environment really uses: an AWS-only choice falls back off such a location. */
 function effectiveDbMode(e: EnvDraft, location: { shared_database: boolean } | null): DbMode {
+  // On an AWS location the default is the location's own choice, not a server elsewhere.
+  if (location && !e.dbChosen) return 'rds_own'
   return AWS_ONLY_DB.has(e.dbMode) &&
     (!location || (e.dbMode === 'rds_shared' && !location.shared_database))
     ? 'server'
@@ -1263,7 +1268,7 @@ export function HubCreateApp({
                     <Field id={id('dbmode')} label='Database'>
                       <SimpleSelect
                         value={mode}
-                        onChange={(v) => setEnv(i, { dbMode: v as DbMode })}
+                        onChange={(v) => setEnv(i, { dbMode: v as DbMode, dbChosen: true })}
                         options={dbModeOptions}
                         ariaLabel={`Database for environment ${i + 1}`}
                         className='h-8 text-[13px]'

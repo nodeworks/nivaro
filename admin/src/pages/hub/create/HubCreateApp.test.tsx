@@ -492,6 +492,8 @@ describe('HubCreateApp', () => {
       'A database server elsewhere',
       'A database the Hub already has'
     ])
+    // An AWS location starts on its own RDS, not on a server elsewhere.
+    expect(first.value).toBe('rds_own')
     fireEvent.change(first, { target: { value: 'bundled' } })
     expect(screen.getByText(/On the box — no managed backups/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Database for environment 2'), {

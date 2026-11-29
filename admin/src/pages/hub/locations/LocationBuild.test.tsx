@@ -54,7 +54,16 @@ const FAILED = {
   parts: [
     { resource_id: 31, type: 'aws.vpc', name: 'nv-east-vpc', monthly_cents: 0 },
     { resource_id: 35, type: 'aws.ec2_instance', name: 'nv-east', monthly_cents: 3047 },
-    { resource_id: 36, type: 'aws.elastic_ip', name: 'nv-east-ip', monthly_cents: 365 }
+    { resource_id: 36, type: 'aws.elastic_ip', name: 'nv-east-ip', monthly_cents: 365 },
+    // Deleted by hand at AWS: gone, and no longer in the total.
+    {
+      role: 'route_table',
+      resource_id: 37,
+      type: 'aws.route_table',
+      name: 'nv-east-rt',
+      deleted: true,
+      monthly_cents: 900
+    }
   ],
   created_at: '2026-11-28T10:00:00Z',
   updated_at: '2026-11-28T10:20:00Z'
@@ -100,6 +109,7 @@ describe('LocationBuildView', () => {
     expect(within(parts).getByText('nv-east-ip')).toBeTruthy()
     expect(within(parts).getByText('$30.47')).toBeTruthy()
     expect(within(parts).getByText('$34.12')).toBeTruthy()
+    expect(within(parts).getByText('· gone')).toBeTruthy()
     expect(
       screen.getByText('This location is half made and costs about $34.12 a month')
     ).toBeTruthy()
@@ -164,9 +174,21 @@ describe('LocationBuildView', () => {
     expect(screen.queryByRole('button', { name: 'Remove everything' })).toBeNull()
   })
 
-  it('the Hub address banner plans the agent port change', async () => {
+  it('the Hub address update replaces only the old Hub address and starts every change', async () => {
     serve(
-      { ...FAILED, status: 'ready', driver_id: 5, error_code: null, error_text: null },
+      {
+        ...FAILED,
+        status: 'ready',
+        driver_id: 5,
+        error_code: null,
+        error_text: null,
+        driver: {
+          id: 5,
+          name: 'East',
+          suspended: false,
+          hub_cidrs: ['203.0.113.7/32', '192.0.2.0/24']
+        }
+      },
       {
         '/hub/drivers/5/agent': {
           agent: 'HUB_ADDRESS_CHANGED',
@@ -174,14 +196,100 @@ describe('LocationBuildView', () => {
         }
       }
     )
-    h.post.mockResolvedValue({ data: { data: { change_id: 44, plan_hash: 'c'.repeat(64) } } })
+    const change = (id: number, part: string, env: number | null) => ({
+      part,
+      id,
+      environment_id: env,
+      plan_hash: String(id).repeat(32).slice(0, 64),
+      plan: { ops: [{}], gates: [], needsConfirm: null, needsApproval: false, blockers: [] }
+    })
+    h.post.mockImplementation((url: string) =>
+      url.endsWith('/hub-address/plan')
+        ? Promise.resolve({
+            data: {
+              data: { changes: [change(44, 'address', null), change(45, 'app_3', 12)], skipped: [] }
+            }
+          })
+        : url.endsWith('/hub-address/settle')
+          ? Promise.resolve({ data: { data: { closed: 0, open: 1 } } })
+          : Promise.resolve({ data: { data: { started: [], closed: 0 } } })
+    )
     mount()
     expect(await screen.findByText('Unreachable — the Hub’s address changed')).toBeTruthy()
+    expect(document.body.textContent).toContain(
+      'Replaces 203.0.113.7/32 with 198.51.100.4/32; keeps 192.0.2.0/24.'
+    )
     fireEvent.click(screen.getByRole('button', { name: /Update the Hub address/ }))
     await waitFor(() =>
       expect(h.post).toHaveBeenCalledWith('/hub/locations/7/hub-address/plan', {
-        cidrs: ['198.51.100.4/32']
+        cidrs: ['192.0.2.0/24', '198.51.100.4/32']
       })
     )
+    const list = await screen.findByRole('list', { name: 'Planned changes' })
+    expect(within(list).getByText('The location’s agent port')).toBeTruthy()
+    expect(within(list).getByText(/An app’s database access/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Start all 2 changes' }))
+    await waitFor(() =>
+      expect(h.post).toHaveBeenCalledWith('/hub/locations/7/hub-address/start', {
+        changes: [
+          { id: 44, plan_hash: change(44, '', null).plan_hash },
+          { id: 45, plan_hash: change(45, '', null).plan_hash }
+        ]
+      })
+    )
+    await waitFor(() =>
+      expect(h.post).toHaveBeenCalledWith('/hub/locations/7/hub-address/settle', {})
+    )
+  })
+
+  it('a suspended location says so, hides Update agent and lifts on a second press', async () => {
+    serve({
+      ...FAILED,
+      status: 'ready',
+      driver_id: 5,
+      error_code: null,
+      error_text: null,
+      suspended: true,
+      driver: { id: 5, name: 'East', suspended: true, hub_cidrs: [] }
+    })
+    h.post.mockResolvedValue({ data: { data: { suspended: false } } })
+    mount()
+    expect(await screen.findByText('Suspended — the Hub stopped trusting this agent')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Update agent' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Lift suspension' }))
+    expect(h.post).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Lift it now/ }))
+    await waitFor(() => expect(h.post).toHaveBeenCalledWith('/hub/locations/7/lift-suspension', {}))
+  })
+
+  it('a removal names its steps in words and the build lists its runs', async () => {
+    serve({
+      ...FAILED,
+      id: 9,
+      kind: 'removal',
+      status: 'removing',
+      error_code: null,
+      error_text: null,
+      steps: [step('driver', 'done'), step('part:instance', 'running')]
+    })
+    mount(9)
+    expect(await screen.findByText(/Retire the deploy location/)).toBeTruthy()
+    expect(screen.getAllByText(/Delete the machine/).length).toBeGreaterThan(0)
+  })
+
+  it('the build lists the runs that acted on it', async () => {
+    serve({
+      ...FAILED,
+      status: 'ready',
+      error_code: null,
+      error_text: null,
+      runs: [
+        { id: 11, kind: 'agent_update', status: 'failed', error_code: 'AGENT_FINGERPRINT_CHANGED' }
+      ]
+    })
+    mount()
+    expect(await screen.findByText('Runs on this location')).toBeTruthy()
+    expect(screen.getByText('Agent update')).toBeTruthy()
+    expect(screen.getByText('The agent came back with another certificate')).toBeTruthy()
   })
 })

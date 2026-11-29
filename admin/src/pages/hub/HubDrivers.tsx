@@ -116,6 +116,18 @@ function DriversAdmin() {
             </>
           }
         />
+        {locations.isError && (
+          <p className='m-0 border-b border-slate-200 px-3 py-2 text-[11px] text-slate-500 dark:border-border dark:text-muted-foreground'>
+            Could not read the AWS locations, so their badges are missing.{' '}
+            <button
+              type='button'
+              className='font-medium text-sky-700 hover:underline dark:text-nvr-cyan'
+              onClick={() => void locations.refetch()}
+            >
+              Try again
+            </button>
+          </p>
+        )}
         {unfinished.length > 0 && <UnfinishedBuilds builds={unfinished} />}
         {drivers.isPending ? (
           <div className='space-y-2 p-3'>
@@ -157,13 +169,19 @@ function DriversAdmin() {
                         <ToneChip
                           compact
                           tone={
-                            aws.status === 'ready' ? 'neutral' : LOCATION_STATUS_TONE[aws.status]
+                            aws.suspended
+                              ? 'down'
+                              : aws.status === 'ready'
+                                ? 'neutral'
+                                : LOCATION_STATUS_TONE[aws.status]
                           }
                           tip='Made by an AWS location build'
                         >
-                          {aws.status === 'ready'
-                            ? 'AWS'
-                            : `AWS · ${locationStatusWords(aws.status)}`}
+                          {aws.suspended
+                            ? 'AWS · suspended'
+                            : aws.status === 'ready'
+                              ? 'AWS'
+                              : `AWS · ${locationStatusWords(aws.status)}`}
                         </ToneChip>
                       )}
                     </span>

@@ -18,7 +18,12 @@ import {
   segmentButton,
   segmentGroup
 } from '../hub-parts'
-import { fetchConnections, providerKeys } from '../providers/providers-api'
+import {
+  fetchConnections,
+  fetchResources,
+  type HubResource,
+  providerKeys
+} from '../providers/providers-api'
 import { ConnectionPicker, ManagedResourcePicker } from '../providers/ResourcePickers'
 import {
   exposureWords,
@@ -75,10 +80,13 @@ export default function AddAwsLocation() {
           </p>
         ) : plan ? (
           <PlanReview
+            // A new plan (after STALE_PLAN → Plan again) is a new review: its Start starts fresh.
+            key={plan.plan_hash}
             plan={plan}
             onBack={() => setPlan(null)}
             onReplan={replan}
             replanning={planning.isPending}
+            replanError={planning.error}
           />
         ) : (
           <LocationForm
@@ -264,6 +272,17 @@ function LocationForm({
   const twoZones = d.tlsMode === 'load_balancer' || d.sharedDb
   const id = (f: string) => `aws-location-${f}`
   const byConnection = d.connectionId ? { connection: d.connectionId } : {}
+  // Subnets of the picked VPC only: by the Hub's own ref, or by the VPC id AWS reports.
+  const vpcs = useQuery({
+    queryKey: providerKeys.resources({ ...byConnection, type: 'aws.vpc' }),
+    queryFn: () => fetchResources({ ...byConnection, type: 'aws.vpc' }),
+    enabled: d.networkMode === 'existing'
+  })
+  const vpcExternal = vpcs.data?.find((v) => v.id === d.vpcId)?.external_id ?? null
+  const inVpc = (r: HubResource) =>
+    d.vpcId != null &&
+    (r.refs?.some((x) => x.field === 'vpc' && x.resourceId === d.vpcId) ||
+      (!!vpcExternal && r.observed?.fields?.vpc === vpcExternal))
 
   return (
     <div className='max-w-[880px] space-y-4'>
@@ -396,7 +415,7 @@ function LocationForm({
                     id={id('vpc')}
                     type='aws.vpc'
                     value={d.vpcId}
-                    onChange={(v) => onChange({ vpcId: v })}
+                    onChange={(v) => onChange({ vpcId: v, subnetA: null, subnetB: null })}
                     filter={byConnection}
                     placeholder='Pick a VPC'
                   />
@@ -409,6 +428,7 @@ function LocationForm({
                   value={d.subnetA}
                   onChange={(v) => onChange({ subnetA: v })}
                   filter={byConnection}
+                  where={inVpc}
                   placeholder='Pick a subnet'
                 />
               </Field>
@@ -424,6 +444,7 @@ function LocationForm({
                   value={d.subnetB}
                   onChange={(v) => onChange({ subnetB: v })}
                   filter={byConnection}
+                  where={inVpc}
                   placeholder='Pick a subnet'
                   allowNone={twoZones ? undefined : 'None'}
                 />
@@ -723,13 +744,16 @@ export function PlanReview({
   plan,
   onBack,
   onReplan,
-  replanning
+  replanning,
+  replanError
 }: {
   plan: LocationPlan
   onBack: () => void
   /** Plan again with the same form (after the plan went stale). */
   onReplan?: () => void
   replanning?: boolean
+  /** Planning again failed (the review stays on the older plan). */
+  replanError?: unknown
 }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -833,7 +857,15 @@ export function PlanReview({
         </ul>
       </SectionCard>
 
-      {failure && <ErrorNotice description={failure} action={null} />}
+      {failure && !(replanError != null && failure.code === 'STALE_PLAN') && (
+        <ErrorNotice description={failure} action={null} />
+      )}
+      {replanError != null && (
+        <ErrorNotice
+          description={locationError(replanError, 'Could not plan the location again')}
+          action={null}
+        />
+      )}
 
       <div className='flex flex-wrap items-center gap-2'>
         {failure?.code === 'STALE_PLAN' && onReplan ? (

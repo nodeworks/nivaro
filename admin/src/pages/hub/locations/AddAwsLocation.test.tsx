@@ -24,9 +24,24 @@ vi.mock('@/lib/api', () => ({
   }
 }))
 
-const { PlanReview, locationDraftErrors, locationInputOf, EMPTY_LOCATION_DRAFT } = await import(
-  './AddAwsLocation'
-)
+// The pickers are Radix popovers: plain inputs stand in for them on the whole-page test.
+vi.mock('../providers/ResourcePickers', () => ({
+  ConnectionPicker: ({ id, onChange }: { id: string; onChange: (v: number) => void }) => (
+    <input id={id} onChange={(e) => onChange(Number(e.target.value))} />
+  ),
+  ManagedResourcePicker: ({ id, onChange }: { id: string; onChange: (v: number) => void }) => (
+    <input id={id} onChange={(e) => onChange(Number(e.target.value))} />
+  )
+}))
+vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: { id: 'u1', is_admin: true } }) }))
+
+const {
+  default: AddAwsLocation,
+  PlanReview,
+  locationDraftErrors,
+  locationInputOf,
+  EMPTY_LOCATION_DRAFT
+} = await import('./AddAwsLocation')
 
 const op = (type: string, name: string) => ({ action: 'create', type, fields: { name } })
 
@@ -144,6 +159,58 @@ describe('PlanReview', () => {
     expect(await screen.findByText('The plan changed since you read it')).toBeTruthy()
     expect(visibleText()).not.toContain('STALE_PLAN')
     expect(visibleText()).not.toContain('plan_hash mismatch')
+  })
+})
+
+describe('the whole page', () => {
+  it('STALE_PLAN → Plan again → Start sends the new hash', async () => {
+    h.get.mockImplementation((url: string) =>
+      url === '/hub/locations/hub-address'
+        ? Promise.resolve({ data: { data: { address: '203.0.113.7/32' } } })
+        : Promise.resolve({ data: { data: [] } })
+    )
+    const fresh = { ...PLAN, plan_hash: 'b'.repeat(64) }
+    let plans = 0
+    let starts = 0
+    h.post.mockImplementation((url: string) => {
+      if (url === '/hub/locations/plan')
+        return Promise.resolve({ data: { data: plans++ === 0 ? PLAN : fresh } })
+      if (url === '/hub/locations')
+        return starts++ === 0
+          ? Promise.reject({
+              isAxiosError: true,
+              response: { status: 409, data: { code: 'STALE_PLAN', error: 'stale' } }
+            })
+          : Promise.resolve({ data: { data: { id: 21 } } })
+      return Promise.reject(new Error(url))
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <AddAwsLocation />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'East (AWS)' } })
+    fireEvent.change(screen.getByLabelText('Key'), { target: { value: 'nv-east' } })
+    fireEvent.change(screen.getByLabelText('AWS connection'), { target: { value: '4' } })
+    fireEvent.change(screen.getByLabelText('Region'), { target: { value: 'us-east-1' } })
+    fireEvent.change(screen.getByLabelText('Hosted zone'), { target: { value: '9' } })
+    await waitFor(() =>
+      expect((screen.getByLabelText('Address ranges') as HTMLInputElement).value).toBe(
+        '203.0.113.7/32'
+      )
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Start building' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Plan again' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Start building' }))
+    await waitFor(() =>
+      expect(h.navigate).toHaveBeenCalledWith('/hub/drivers/aws/21', { replace: true })
+    )
+    const starts_ = h.post.mock.calls.filter(([u]) => u === '/hub/locations')
+    expect(starts_.map(([, b]) => b.plan_hash)).toEqual([PLAN.plan_hash, fresh.plan_hash])
   })
 })
 

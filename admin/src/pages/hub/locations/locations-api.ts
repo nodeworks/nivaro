@@ -104,6 +104,8 @@ export interface LocationPlan {
 /** A part a build made (or would remove), with what it costs a month. */
 export interface LocationPart {
   resource_id: number
+  /** What the part is to the location (vpc, instance, agent_sg…); null when not said. */
+  role: string | null
   type: string
   name: string
   monthly_cents: number | null
@@ -125,6 +127,13 @@ export interface LocationSummary {
   tls_mode: 'letsencrypt' | 'load_balancer' | null
   /** The build made a shared RDS server for its apps (database choice B). */
   shared_database: boolean
+  /**
+   * The Hub stopped trusting the agent (its certificate changed after an update): nothing deploys
+   * there until a person checked the machine and lifts it.
+   */
+  suspended: boolean
+  /** The ranges the agent port is open to now (the driver's list, not the planned one). */
+  hub_cidrs: string[]
   monthly_cents: number | null
   error_code: string | null
   created_at: string | null
@@ -140,8 +149,38 @@ export interface LocationDetail extends LocationSummary {
   elastic_ip: string | null
   fingerprint: string | null
   agent_url: string | null
-  hub_cidrs: string[]
   heartbeat_at: string | null
+  /** The runs that acted on this location: removals, agent and address updates (newest first). */
+  runs: LocationRun[]
+}
+
+export interface LocationRun {
+  id: number
+  kind: LocationKind
+  status: LocationStatus
+  error_code: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+/** One planned change of a Hub-address update (the location's own, or an app database's). */
+export interface AddressChange {
+  /** 'address' = the location's agent group; 'app_<n>' = one app environment's database group. */
+  part: string
+  id: number
+  environment_id: number | null
+  plan_hash: string
+  /** The name to type before it starts, when the engine asks for one. */
+  needs_confirm: string | null
+  needs_approval: boolean
+  blockers: Array<{ code: string; message: string }>
+  ops: number
+}
+
+export interface AddressPlan {
+  changes: AddressChange[]
+  /** App environments whose database group could not be planned (their ids). */
+  skipped: number[]
 }
 
 export interface RemovalPlan {
@@ -176,6 +215,8 @@ const num = (v: unknown): number | null =>
     : typeof v === 'string' && v.trim() && Number.isFinite(Number(v))
       ? Number(v)
       : null
+const strings = (v: unknown): string[] | null =>
+  Array.isArray(v) ? v.filter((x): x is string => !!str(x)) : null
 const unwrap = (body: unknown): unknown => (isObj(body) && 'data' in body ? body.data : body)
 
 /** The plan's input, wherever the row carries it (`input`, or `plan.input`). */
@@ -191,10 +232,12 @@ function readPart(v: unknown): LocationPart | null {
   if (id == null) return null
   return {
     resource_id: id,
+    role: str(v.role),
     type: str(v.type) ?? '',
-    name: str(v.name) ?? str(v.external_id) ?? `#${id}`,
+    name:
+      str(v.name) ?? str(v.external_id) ?? (str(v.role) ? roleWords(v.role as string) : `#${id}`),
     monthly_cents: num(v.monthly_cents),
-    removed: !!(v.removed || v.deleted_at || v.gone),
+    removed: !!(v.deleted || v.removed || v.deleted_at || v.gone),
     adopted: !!v.adopted
   }
 }
@@ -224,6 +267,8 @@ export function readSummary(v: unknown): LocationSummary {
           ? 'letsencrypt'
           : null,
     shared_database: !!(r.shared_database ?? input.shared_database),
+    suspended: !!(r.suspended ?? driver?.suspended),
+    hub_cidrs: strings(r.hub_cidrs) ?? strings(driver?.hub_cidrs) ?? strings(input.hub_cidrs) ?? [],
     monthly_cents: num(r.monthly_cents ?? r.run_rate_cents),
     error_code: str(r.error_code),
     created_at: str(r.created_at),
@@ -235,7 +280,6 @@ export function readDetail(v: unknown): LocationDetail {
   const r = isObj(v) ? v : {}
   const made = isObj(r.made) ? r.made : {}
   const plan = isObj(r.plan) ? (r.plan as unknown as LocationPlan) : null
-  const input = inputOf(r)
   const parts = readParts(r.parts)
   const summary = readSummary(r)
   const sum = parts.filter((p) => !p.removed)
@@ -255,8 +299,45 @@ export function readDetail(v: unknown): LocationDetail {
     elastic_ip: str(made.elastic_ip),
     fingerprint: str(made.fingerprint),
     agent_url: str(r.agent_url) ?? str(isObj(r.driver) ? r.driver.agent_url : null),
-    hub_cidrs: Array.isArray(input.hub_cidrs) ? input.hub_cidrs.filter((c) => !!str(c)) : [],
-    heartbeat_at: str(r.heartbeat_at)
+    heartbeat_at: str(r.heartbeat_at),
+    runs: Array.isArray(r.runs)
+      ? r.runs.filter(isObj).map((x) => ({
+          id: num(x.id) ?? 0,
+          kind: (str(x.kind) as LocationKind | null) ?? 'build',
+          status: (str(x.status) as LocationStatus | null) ?? 'planned',
+          error_code: str(x.error_code),
+          created_at: str(x.created_at),
+          updated_at: str(x.updated_at)
+        }))
+      : []
+  }
+}
+
+function readAddressPlan(v: unknown): AddressPlan {
+  const r = isObj(v) ? v : {}
+  const changes = Array.isArray(r.changes) ? r.changes.filter(isObj) : []
+  return {
+    changes: changes.map((c) => {
+      const plan = isObj(c.plan) ? c.plan : {}
+      return {
+        part: str(c.part) ?? 'address',
+        id: num(c.id) ?? 0,
+        environment_id: num(c.environment_id),
+        plan_hash: str(c.plan_hash) ?? '',
+        needs_confirm: str(plan.needsConfirm),
+        needs_approval: !!plan.needsApproval,
+        blockers: Array.isArray(plan.blockers)
+          ? plan.blockers.filter(isObj).map((b) => ({
+              code: str(b.code) ?? '',
+              message: str(b.message) ?? ''
+            }))
+          : [],
+        ops: Array.isArray(plan.ops) ? plan.ops.length : 0
+      }
+    }),
+    skipped: Array.isArray(r.skipped)
+      ? r.skipped.map(num).filter((n): n is number => n != null)
+      : []
   }
 }
 
@@ -361,12 +442,29 @@ export const planAgentUpdate = (id: number) =>
 export const startAgentUpdate = (id: number, planHash: string) =>
   api.post(`/hub/locations/${id}/agent-update`, { plan_hash: planHash })
 
-/** Plans the agent group's new ingress; the change then starts on the normal change view. */
+/**
+ * Plans the new agent port list: the location's own change plus one per app environment whose
+ * database lets the Hub in. Every one must be started (`startHubAddressUpdate`).
+ */
 export const planHubAddressUpdate = (id: number, cidrs: string[]) =>
-  api.post(`/hub/locations/${id}/hub-address/plan`, { cidrs }).then((r) => {
+  api
+    .post(`/hub/locations/${id}/hub-address/plan`, { cidrs })
+    .then((r) => readAddressPlan(unwrap(r.data)))
+
+export const startHubAddressUpdate = (
+  id: number,
+  changes: Array<{ id: number; plan_hash: string; confirm?: string }>
+) => api.post(`/hub/locations/${id}/hub-address/start`, { changes })
+
+/** Copies the new list into the location once every change is applied. */
+export const settleHubAddressUpdate = (id: number) =>
+  api.post(`/hub/locations/${id}/hub-address/settle`, {}).then((r) => {
     const d = unwrap(r.data) as Raw | null
-    return { change_id: num(d?.change_id) ?? 0, plan_hash: str(d?.plan_hash) ?? '' }
+    return { closed: num(d?.closed) ?? 0, open: num(d?.open) ?? 0 }
   })
+
+/** After a person checked the machine: trust the agent again. */
+export const liftSuspension = (id: number) => api.post(`/hub/locations/${id}/lift-suspension`, {})
 
 /**
  * The driver's agent check, read as a location's: the agent's versions, or that the Hub's own
@@ -381,7 +479,7 @@ export const fetchLocationAgent = (driverId: number): Promise<LocationAgentCheck
     return {
       state: 'ok',
       agent_version: str(o.agent_version),
-      traefik_version: str(o.traefik_version)
+      traefik_version: str(o.traefik_version) ?? str(o.traefik_image)
     }
   })
 
@@ -411,8 +509,72 @@ export const LOCATION_STEP_LABELS: Record<LocationStepKey, string> = {
   register: 'Save the deploy location'
 }
 
-export const locationStepLabel = (k: string) =>
-  (LOCATION_STEP_LABELS as Record<string, string>)[k] ?? k
+/** A part by its role in the location ("the machine", "the agent's security group"). */
+const ROLE_WORDS: Record<string, string> = {
+  vpc: 'the VPC',
+  subnet_a: 'the first subnet',
+  subnet_b: 'the second subnet',
+  internet_gateway: 'the internet gateway',
+  route_table: 'the route table',
+  agent_sg: 'the agent’s security group',
+  edge_sg: 'the edge security group',
+  lb_sg: 'the load balancer’s security group',
+  db_sg: 'the database’s security group',
+  certificate: 'the certificate',
+  target_group: 'the target group',
+  load_balancer: 'the load balancer',
+  listener_https: 'the HTTPS listener',
+  listener_http: 'the HTTP listener',
+  rds_subnet_group: 'the RDS subnet group',
+  rds_instance: 'the shared RDS server',
+  instance: 'the machine',
+  elastic_ip: 'the elastic IP'
+}
+
+export const roleWords = (role: string) => ROLE_WORDS[role] ?? role.replace(/_/g, ' ')
+
+/** A step's label: build steps, and a removal's `driver` and `part:<role>` steps. */
+export function locationStepLabel(k: string): string {
+  if (k === 'driver') return 'Retire the deploy location'
+  if (k.startsWith('part:')) {
+    const w = roleWords(k.slice(5))
+    return `Delete ${w}`
+  }
+  return (LOCATION_STEP_LABELS as Record<string, string>)[k] ?? k
+}
+
+export const RUN_KIND_WORDS: Record<LocationKind, string> = {
+  build: 'Build',
+  removal: 'Removal',
+  agent_update: 'Agent update',
+  address_update: 'Hub address update'
+}
+
+/** An address-update change's part, in words. */
+export const addressPartWords = (c: Pick<AddressChange, 'part' | 'environment_id'>) =>
+  c.part === 'address'
+    ? 'The location’s agent port'
+    : `An app’s database access${c.environment_id != null ? ` (environment ${c.environment_id})` : ''}`
+
+/**
+ * The new agent port list: every range kept except the ones being replaced, plus the Hub's
+ * current address (never twice).
+ */
+export function replacedCidrs(list: string[], replace: string[], current: string): string[] {
+  const drop = new Set(replace)
+  return [...new Set([...list.filter((c) => !drop.has(c)), current])]
+}
+
+/**
+ * Which of the listed ranges was the Hub's own address: the first range the build planned (the
+ * form pre-fills the Hub's address there) when it is still listed, else the only /32. Null = the
+ * page cannot tell, and the person picks.
+ */
+export function guessOldHubAddress(list: string[], planned: string[]): string | null {
+  if (planned[0] && list.includes(planned[0]) && planned[0] !== '0.0.0.0/0') return planned[0]
+  const singles = list.filter((c) => c.endsWith('/32'))
+  return singles.length === 1 ? singles[0] : null
+}
 
 export function locationStatusWords(s: LocationStatus, kind: LocationKind = 'build'): string {
   if (kind === 'removal')
@@ -573,7 +735,45 @@ export const LOCATION_CODE_COPY: Record<string, Copy> = {
     title: ADDRESS_BANNER,
     hint: 'Update the Hub address: the agent port then opens to the new one.'
   },
-  LOCK_BUSY: { title: 'Something else is running on this location', hint: 'Wait for it to end.' }
+  LOCATION_BUSY: {
+    title: 'Something else is running on this location',
+    hint: 'Wait for it to end, then try again.'
+  },
+  NOTHING_TO_DO: { title: 'The agent and Traefik are already up to date' },
+  DRIVER_IN_USE: {
+    title: 'A shared deployment deploys through this location',
+    hint: 'Point it at another deploy location, or retire it, first.'
+  },
+  ALREADY_REMOVED: { title: 'This location is already removed' },
+  ALREADY_RUNNING: { title: 'This already runs', hint: 'Wait for it to end.' },
+  NOT_A_LOCATION: {
+    title: 'This location has no deploy driver yet',
+    hint: 'Let the build finish first.'
+  },
+  NOT_RESUMABLE: {
+    title: 'This run cannot be retried',
+    hint: 'Only a stopped or interrupted run picks up again.'
+  },
+  PIN_AMBIGUOUS: {
+    title: 'The machine reported more than one agent certificate',
+    hint: 'The Hub did not enrol it. Remove what was made and build again.'
+  },
+  PIN_MISSING: {
+    title: 'The agent’s certificate was not pinned',
+    hint: 'Retry; if it stays, remove what was made and build again.'
+  },
+  EDGE_MISSING: {
+    title: 'The location’s edge address is missing',
+    hint: 'Retry: the step reads it again from what was made.'
+  },
+  DB_PASSWORD_MISSING: {
+    title: 'The shared database’s password is missing',
+    hint: 'Remove what was made and build again.'
+  },
+  ENROL_CODE_MISSING: {
+    title: 'The enrolment code is missing',
+    hint: 'Remove what was made and build again.'
+  }
 }
 
 const copyOf = (code: string | null | undefined): Copy | undefined =>
@@ -586,11 +786,21 @@ const copyOf = (code: string | null | undefined): Copy | undefined =>
 /** describeError with the location's refusals in plain words (then the Hub's own). */
 export function locationError(err: unknown, fallback: string): ErrorDescription {
   const d = describeError(err, fallback)
-  const copy = LOCATION_CODE_COPY[d.code ?? '']
+  const copy =
+    LOCATION_CODE_COPY[d.code ?? ''] ?? (PROVIDER_CODE_COPY[d.code ?? ''] as Copy | undefined)
   if (!copy) return hubError(err, fallback)
   const out: ErrorDescription = { ...d, title: copy.title }
   const said = d.title !== fallback && d.title !== copy.title ? d.title : undefined
-  const hint = copy.detail ? (said ?? copy.hint) : copy.hint
+  // DRIVER_IN_USE names the shared deployments that still deploy through the location.
+  const shared = (err as { response?: { data?: { details?: { shared?: unknown } } } })?.response
+    ?.data?.details?.shared
+  const names = Array.isArray(shared) ? shared.filter((x) => typeof x === 'string') : []
+  const hint =
+    d.code === 'DRIVER_IN_USE' && names.length
+      ? `${names.join(', ')} deploys through it. ${copy.hint ?? ''}`.trim()
+      : copy.detail
+        ? (said ?? copy.hint)
+        : copy.hint
   if (hint) out.hint = hint
   else delete out.hint
   return out

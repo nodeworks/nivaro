@@ -58,7 +58,8 @@ export function ManagedResourcePicker({
   filter = {},
   placeholder = 'Pick a managed resource',
   allowNone,
-  typeLabels
+  typeLabels,
+  where
 }: {
   id: string
   /**
@@ -74,12 +75,14 @@ export function ManagedResourcePicker({
   placeholder?: string
   /** Adds a "None" choice that clears the value. */
   allowNone?: string
+  /** Narrows the list further than the API filter can (e.g. subnets of one VPC). */
+  where?: (r: HubResource) => boolean
 }) {
   const types = typeof type === 'string' ? [type] : [...type]
   const f: ResourceFilter = types.length === 1 ? { ...filter, type: types[0] } : { ...filter }
   const q = useQuery({ queryKey: providerKeys.resources(f), queryFn: () => fetchResources(f) })
   const live = (q.data ?? []).filter(
-    (r) => !r.deleted_at && !!r.external_id && types.includes(r.type)
+    (r) => !r.deleted_at && !!r.external_id && types.includes(r.type) && (!where || where(r))
   )
   const options = [
     ...(allowNone ? [{ value: '', label: allowNone }] : []),
