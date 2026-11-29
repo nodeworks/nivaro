@@ -71,7 +71,9 @@ export const HUB_DB_CODES = [
   // A SQLite app's database (0.3.215): a file its shared deployment keeps
   'SQLITE_FILE',
   // Task 11a (Hub providers): a server linked to a managed RDS instance
-  'BAD_RESOURCE'
+  'BAD_RESOURCE',
+  // Spec 5.10 C: `bundled` names a stack's own Postgres on the box, never a real database
+  'NAME_RESERVED'
 ] as const
 
 export type HubDbCode = (typeof HUB_DB_CODES)[number]

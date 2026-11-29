@@ -401,6 +401,10 @@ export const DB_CODE_COPY: Record<string, { title: string; hint?: string }> = {
     'The Hub may not drop this database',
     'It drops only a database it made itself on an automatic server. Detach it instead.'
   ),
+  NAME_RESERVED: copy(
+    'That name is kept for databases on the box',
+    'The Hub calls a stack’s own Postgres “bundled”. Pick another name for this database.'
+  ),
   BAD_RESOURCE: copy(
     'That RDS instance cannot be this server',
     'Pick an RDS instance the Hub manages that has an address already, of the same engine as the server.'

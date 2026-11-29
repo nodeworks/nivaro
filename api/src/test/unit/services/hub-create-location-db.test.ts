@@ -826,7 +826,10 @@ describe('a database on the box (C) and the Hub data features', () => {
         port: 5432,
         database_name: 'bundled',
         status: 'ready',
-        server_id: null
+        server_id: null,
+        connection: null,
+        created_by_hub: true,
+        adopted: false
       },
       server: null
     } as never
@@ -836,5 +839,83 @@ describe('a database on the box (C) and the Hub data features', () => {
     expect(() => serverLoginOf(d)).toThrowError(
       expect.objectContaining({ code: 'BUNDLED_DATABASE' })
     )
+  })
+})
+
+describe('a database on the box: telling it apart, and what it refuses (round 2)', () => {
+  const real = {
+    engine: 'pg',
+    server_id: null,
+    database_name: 'bundled',
+    connection: null,
+    created_by_hub: true,
+    adopted: false
+  }
+
+  it('only the shape recordBundledDatabase writes counts as bundled', async () => {
+    const { isBundledRecord } = await import('../../../services/hub/db/databases.js')
+    expect(isBundledRecord(real)).toBe(true)
+    // An adopted database with no matching server is a real database, whatever its name.
+    const adopted = { ...real, connection: 'enc:v1:sealed', created_by_hub: false, adopted: true }
+    expect(isBundledRecord({ ...adopted, database_name: 'shop' })).toBe(false)
+    expect(isBundledRecord(adopted)).toBe(false)
+    expect(isBundledRecord({ ...real, connection: 'enc:v1:sealed' })).toBe(false)
+    expect(isBundledRecord({ ...real, created_by_hub: false })).toBe(false)
+  })
+
+  it('a real database may not be named bundled (NAME_RESERVED)', async () => {
+    const { adoptDatabase, recordDatabase } = await import('../../../services/hub/db/databases.js')
+    await expect(
+      adoptDatabase(
+        {
+          engine: 'pg',
+          host: 'pg1.example.com',
+          port: 5432,
+          database: 'bundled',
+          user: 'app',
+          password: 'App-passw0rd-long'
+        },
+        OWNER
+      )
+    ).rejects.toMatchObject({ code: 'NAME_RESERVED' })
+    const server = await db('nivaro_hub_db_servers').where({ id: sharedServerId }).first()
+    await expect(
+      recordDatabase({
+        server: { ...server, admin_secret: server.admin_secret } as never,
+        database_name: 'bundled',
+        login_name: 'app_login',
+        by: OWNER
+      })
+    ).rejects.toMatchObject({ code: 'NAME_RESERVED' })
+    const p = buildCreationPlan(
+      planInput({ database: { server_id: 2, database_name: 'bundled' } }),
+      planFacts(dockerFacts({ location: null }))
+    )
+    expect(codes(p)).toContain('DATABASE_NAME_INVALID')
+  })
+
+  it('refreshes, moves and DB_PASSWORD edits refuse a stack with its own Postgres', async () => {
+    const out = await startAndWait(runInput({ database_choice: { kind: 'bundled' } }))
+    const envId = out.environments[0].id
+    const { planRefresh } = await import('../../../services/hub/data/refresh.js')
+    await expect(planRefresh(envId, { source_env_id: envId })).rejects.toMatchObject({
+      code: 'BUNDLED_DATABASE'
+    })
+    const { gatherMovePlanInput } = await import('../../../services/hub/move/gather.js')
+    await expect(
+      gatherMovePlanInput(envId, { kind: 'shared', shared_id: 1 } as never)
+    ).rejects.toMatchObject({ code: 'BUNDLED_DATABASE' })
+
+    const { validateStackSettings } = await import('../../../services/hub/docker/stack-settings.js')
+    const { HUB_MASK } = await import('../../../services/hub/secrets.js')
+    const existing = await readStackSettings(envId)
+    const ctx = { driver: planDriver.config, env: { id: envId } as never }
+    for (const value of ['a-new-password-0123456789', '', null])
+      expect(
+        await validateStackSettings({ secrets: { DB_PASSWORD: value } }, existing, ctx)
+      ).toMatchObject({ ok: false, code: 'BUNDLED_DB_PASSWORD' })
+    expect(
+      await validateStackSettings({ secrets: { DB_PASSWORD: HUB_MASK } }, existing, ctx)
+    ).toMatchObject({ ok: true })
   })
 })

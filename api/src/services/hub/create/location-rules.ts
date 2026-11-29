@@ -56,6 +56,15 @@ async function zoneDomain(resourceId: unknown): Promise<string> {
   return bare(observed ?? r.name)
 }
 
+/** The resource id a location build made for a role (`made.resources`), or null. */
+export function madeResourceId(
+  made: { resources?: Record<string, unknown> } | null | undefined,
+  role: string
+): number | null {
+  const n = Number(made?.resources?.[role])
+  return Number.isSafeInteger(n) && n > 0 ? n : null
+}
+
 export async function locationRulesFor(driver: DockerDriverRow): Promise<LocationRules | null> {
   // Every column, not `location_build_id` by name: a database behind the migration that adds it
   // (and the Create app tests, which build the Hub tables without it) must plan exactly as before,
@@ -80,6 +89,6 @@ export async function locationRulesFor(driver: DockerDriverRow): Promise<Locatio
     domain: domain || null,
     connectionId: build.connection_id,
     sharedDbServerId: server?.id == null ? null : Number(server.id),
-    rdsSubnetGroup: Number.isInteger(build.made.resources?.rds_subnet_group)
+    rdsSubnetGroup: madeResourceId(build.made, 'rds_subnet_group') !== null
   }
 }

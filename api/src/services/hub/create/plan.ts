@@ -123,6 +123,9 @@ export function plannedDatabaseNames(
 
 /** Why a database name may not be used (as data), or null. */
 export function databaseNameProblem(engine: HubDbEngine, name: string): string | null {
+  // Spec 5.10 C: the record name of a stack's own Postgres on the box, never a real database.
+  if (name.toLowerCase() === BUNDLED_DB_NAME)
+    return `"${BUNDLED_DB_NAME}" is kept for a database on the box: pick another name.`
   if (!isDbIdentifier(name))
     return `"${cut(name, 40)}" is not a database name the Hub accepts (lower-case letters, digits and _, 2–63, starting with a letter).`
   if (isReservedDbName(engine, name)) return `"${name}" is a reserved name.`
@@ -951,7 +954,11 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     // A server the location did not make: the location's box may not reach it (a warning only;
     // the creation's database check then fails clearly when it cannot).
     if (location && Number(spec.server_id) !== location.sharedDbServerId) mayNotReach.push(label)
-    return planDatabase(spec, label, appKey, envKey, namesOk, choice?.kind !== 'rds_shared')
+    // The location's own shared server takes connections from its box (and the Hub's address):
+    // never looked up from here, whichever shape picked it.
+    const shared =
+      !!location?.sharedDbServerId && Number(spec.server_id) === location.sharedDbServerId
+    return planDatabase(spec, label, appKey, envKey, namesOk, !shared)
   }
 
   function planDatabase(

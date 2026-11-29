@@ -35,7 +35,7 @@ import {
   type HubDbEngine
 } from './connection.js'
 import { withDbLock } from './db-lock.js'
-import { BUNDLED_DB_NAME, BUNDLED_DB_NOTE, generatePassword } from './names.js'
+import { BUNDLED_DB_NAME, BUNDLED_DB_NOTE, generatePassword, isBundledRecord } from './names.js'
 import { assertDbName, assertLoginName, run } from './provision-common.js'
 import {
   type DbCheck,
@@ -79,13 +79,17 @@ export const isSqliteRecord = (r: { engine: string } | null | undefined): boolea
  * app at the service and the password is the stack secret DB_PASSWORD. The Hub never connects to
  * it. No managed backups: it lives and dies with the box.
  */
-export { BUNDLED_DB_NAME, BUNDLED_DB_NOTE }
+export { BUNDLED_DB_NAME, BUNDLED_DB_NOTE, isBundledRecord }
 
-/** Is this record a stack's bundled Postgres (no server, name `bundled`, not SQLite)? */
-export const isBundledRecord = (
-  r: { engine: string; server_id: number | null; database_name: string } | null | undefined
-): boolean =>
-  !!r && r.server_id == null && r.engine !== 'sqlite' && r.database_name === BUNDLED_DB_NAME
+/** Refuses the name a stack's own Postgres is recorded under, for a real database. */
+function refuseBundledName(name: string): void {
+  if (name.trim().toLowerCase() === BUNDLED_DB_NAME)
+    throw new HubDbError(
+      'NAME_RESERVED',
+      'The name "bundled" is kept for a stack\'s own Postgres on the box: pick another name.',
+      400
+    )
+}
 
 /** `dropping` = fenced by a delete-with-drop: never attached, never opened. */
 export type HubDatabaseStatus = 'requested' | 'creating' | 'ready' | 'failed' | 'dropping'
@@ -488,6 +492,7 @@ export async function recordDatabase(o: {
   trx?: Knex
 }): Promise<HubDatabase> {
   const { server } = o
+  refuseBundledName(o.database_name)
   try {
     assertDbName(server.engine, o.database_name)
   } catch {
@@ -895,6 +900,7 @@ export async function checkDatabaseIdentity(
  */
 export async function adoptDatabase(input: unknown, by: string | null): Promise<HubDatabase> {
   const conn = parseConnection(input)
+  refuseBundledName(conn.database)
   await refuseDuplicate(conn, null, null, db)
   const { check, identity } = await runCheck(conn)
   if (check.state !== 'empty' && check.state !== 'nivaro')

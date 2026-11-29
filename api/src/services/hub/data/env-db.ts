@@ -57,6 +57,10 @@ export interface EnvData {
     database_name: string
     status: string
     server_id: number | null
+    /** Spec 5.10 C: what tells a stack's own Postgres apart (isBundledRecord); never opened. */
+    connection?: string | null
+    created_by_hub?: boolean
+    adopted?: boolean
   } | null
   server: HubDbServerRow | null
 }
@@ -127,7 +131,11 @@ export async function envData(envId: number): Promise<EnvData> {
         port: r.port == null ? null : Number(r.port),
         database_name: String(r.database_name),
         status: String(r.status),
-        server_id: r.server_id == null ? null : Number(r.server_id)
+        server_id: r.server_id == null ? null : Number(r.server_id),
+        // Only whether one is stored (isBundledRecord); the sealed value never leaves here.
+        connection: r.connection == null ? null : 'stored',
+        created_by_hub: r.created_by_hub === true || Number(r.created_by_hub) === 1,
+        adopted: r.adopted === true || Number(r.adopted) === 1
       }
       if (database.server_id !== null) server = await getServerRow(database.server_id)
     }
@@ -155,7 +163,16 @@ export interface ServerAccess {
  * Hub could copy it with — backups, restore drills, refreshes and rehearsals refuse it.
  */
 export function assertNotBundled(d: EnvData): void {
-  if (isBundledRecord(d.database))
+  const x = d.database
+  if (
+    x &&
+    isBundledRecord({
+      ...x,
+      connection: x.connection ?? null,
+      created_by_hub: x.created_by_hub === true,
+      adopted: x.adopted === true
+    })
+  )
     throw new DataError(
       'BUNDLED_DATABASE',
       `${d.app.key}/${d.env.key} keeps its database on the box (the stack's own Postgres): the Hub has no copy of it and cannot back it up, refresh it or drill a restore.`

@@ -22,6 +22,7 @@ import { readLocationBuild } from '../location/store.js'
 import type { PlanRequestOp } from '../providers/engine/contract.js'
 import { type HubResourceRow, readResource } from '../providers/store.js'
 import { openSecret, sealSecret } from '../secrets.js'
+import { madeResourceId } from './location-rules.js'
 import { hubDatabaseCidrs } from './plan.js'
 
 /** The master user of an app's own RDS (the location's shared one uses the same). */
@@ -83,17 +84,16 @@ export async function locationDbNetwork(driverId: number): Promise<LocationDbNet
     )
   const input = isRecord(build.plan) && isRecord(build.plan.input) ? build.plan.input : {}
   const network = isRecord(input.network) ? input.network : {}
-  const res = build.made.resources
-  const vpcId = Number(res.vpc ?? network.vpc_id)
-  const subnetGroupId = Number(res.rds_subnet_group)
-  const groupId = Number(res.agent_sg)
+  const vpcId = madeResourceId(build.made, 'vpc') ?? Number(network.vpc_id)
+  const subnetGroupId = madeResourceId(build.made, 'rds_subnet_group')
+  const groupId = madeResourceId(build.made, 'agent_sg')
   const region = typeof input.region === 'string' ? input.region : ''
-  if (!Number.isInteger(subnetGroupId) || subnetGroupId < 1)
+  if (subnetGroupId === null)
     throw new RdsLinkError(
       'RDS_NOT_OFFERED',
       'This deploy location has no RDS subnet group: rebuild it, or pick another database.'
     )
-  if (!Number.isInteger(vpcId) || vpcId < 1 || !Number.isInteger(groupId) || !region)
+  if (!Number.isSafeInteger(vpcId) || vpcId < 1 || groupId === null || !region)
     throw new RdsLinkError(
       'LOCATION_INCOMPLETE',
       'This deploy location does not record its network or its box security group.'

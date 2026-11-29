@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { sessionSecretProblem } from '../../../auth/secret-policy.js'
 import { db } from '../../../db/index.js'
 import { parseJson } from '../../pipeline-engine.js'
+import { isBundledRecord } from '../db/names.js'
 import type { Validation } from '../drivers.js'
 import { hubTokenColumns } from '../link-token.js'
 import type { HubEnvironmentRow } from '../promote-types.js'
@@ -594,6 +595,20 @@ export async function validateStackSettings(
     if (bad) return bad
   }
 
+  // Spec 5.10 C: on a stack with its own Postgres DB_PASSWORD is the database's password, made
+  // by Create app; a new value or a clear would lock the app out of its data.
+  if (
+    isPlainObject(b.secrets) &&
+    Object.hasOwn(b.secrets, 'DB_PASSWORD') &&
+    b.secrets.DB_PASSWORD !== HUB_MASK &&
+    (await hasBundledDatabase(ctx.env?.id))
+  )
+    return fail(
+      'BUNDLED_DB_PASSWORD',
+      "DB_PASSWORD is the password of this stack's own Postgres on the box: it cannot be changed or cleared here.",
+      named('secret', 'DB_PASSWORD')
+    )
+
   // Secrets: merged per key; the column is sealed again only when secrets were sent.
   let sealed = existing?.secrets ?? null
   let secretKeys: string[]
@@ -796,6 +811,33 @@ async function writeStackSettings(
  * replaces nivaro_hub_environments.extension_pins. Two first saves at once: the second one's
  * insert hits the unique index and is retried once as an update.
  */
+/** Spec 5.10 C: the environment's database is its stack's own Postgres (db/names.ts). */
+async function hasBundledDatabase(envId: unknown): Promise<boolean> {
+  const id = Number(envId)
+  if (!Number.isSafeInteger(id) || id < 1) return false
+  const env = (await db(ENVS).where({ id }).first('db_ref')) as { db_ref?: unknown } | undefined
+  const m = /^hub-db:(\d+)$/.exec(String(env?.db_ref ?? ''))
+  if (!m) return false
+  const r = (await db('nivaro_hub_databases')
+    .where({ id: Number(m[1]) })
+    .first('engine', 'server_id', 'database_name', 'connection', 'created_by_hub', 'adopted')) as
+    | Record<string, unknown>
+    | undefined
+  const yes = (v: unknown) => v === true || Number(v) === 1
+  return isBundledRecord(
+    r
+      ? {
+          engine: String(r.engine),
+          server_id: r.server_id == null ? null : Number(r.server_id),
+          database_name: String(r.database_name),
+          connection: (r.connection as string | null) ?? null,
+          created_by_hub: yes(r.created_by_hub),
+          adopted: yes(r.adopted)
+        }
+      : null
+  )
+}
+
 export async function saveStackSettings(
   envId: number,
   fields: StackSettingsFields,

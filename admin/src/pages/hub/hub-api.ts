@@ -1147,6 +1147,10 @@ Object.assign(BLOCKER_COPY, {
     title: 'The certificate names a host outside this environment',
     hint: 'A certificate may name only this environment’s own hosts (no other names, wildcards or IP addresses). Order one for exactly its names.'
   },
+  BUNDLED_DB_PASSWORD: {
+    title: 'This password belongs to the database on the box',
+    hint: 'The stack’s own Postgres was made with it. Leave DB_PASSWORD as it is.'
+  },
   EDGE_TLS_BINDING_ONLY: {
     title: 'The edge certificate is set by its ACME binding only',
     hint: 'Bind an ACME certificate of this environment to the stack instead of typing a value.'
