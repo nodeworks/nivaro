@@ -1,0 +1,452 @@
+// Planning an AWS deploy location: validation, the AMI, the per-step engine ops, exposure, the
+// estimate (never hashed) and the plan hash. Every AWS read is a fake dep: no live call.
+import { describe, expect, it, vi } from 'vitest'
+import { detectHubAddress } from '../../../services/hub/location/hub-address.js'
+import {
+  type LocationInput,
+  type LocationPlanDeps,
+  LocationPlanError,
+  PLAN_ENROL_HASH,
+  planLocation,
+  resolveStepRefs
+} from '../../../services/hub/location/plan.js'
+
+const ZONE = 7
+
+function fakeDeps(over: Partial<LocationPlanDeps> = {}): LocationPlanDeps {
+  return {
+    resolveAmi: vi.fn(async ({ arch }) => (arch === 'arm64' ? 'ami-0a1a1a1a' : 'ami-0b2b2b2b')),
+    readZone: vi.fn(async (id: number) =>
+      id === ZONE ? { connectionId: 1, domain: 'apps.example.com', private: false } : null
+    ),
+    readNetwork: vi.fn(async ({ subnetIds }) => ({
+      zones: ['us-east-1a', 'us-east-1b', 'us-east-1c'],
+      subnets: subnetIds.map((id: number) => ({
+        resourceId: id,
+        zone: id === 21 ? 'us-east-1a' : id === 22 ? 'us-east-1b' : 'us-east-1a'
+      }))
+    })),
+    estimate: vi.fn(async () => ({
+      monthly_cents: 4200,
+      lines: [{ label: 'EC2 instance nvr-east', monthly_cents: 3000 }]
+    })),
+    keyTaken: vi.fn(async () => false),
+    ...over
+  }
+}
+
+const base: LocationInput = {
+  key: 'east',
+  name: 'East',
+  connection_id: 1,
+  region: 'us-east-1',
+  network: { cidr: '10.40.0.0/16' },
+  instance_type: 't3.medium',
+  root_volume_gb: 40,
+  key_name: null,
+  zone_resource_id: ZONE,
+  tls_mode: 'letsencrypt',
+  acme_email: 'ops@example.com',
+  hub_cidrs: ['203.0.113.7/32'],
+  shared_database: null
+}
+
+const stepOf = (plan: Awaited<ReturnType<typeof planLocation>>, key: string) =>
+  plan.steps.find((s) => s.key === key)
+const types = (ops: Array<{ type?: string; action: string }>) =>
+  ops.filter((o) => o.action === 'create').map((o) => o.type)
+
+async function refusal(p: Promise<unknown>): Promise<string> {
+  try {
+    await p
+  } catch (e) {
+    expect(e).toBeInstanceOf(LocationPlanError)
+    return (e as LocationPlanError).code
+  }
+  throw new Error('expected a refusal')
+}
+
+describe('planLocation', () => {
+  it('letsencrypt plan with a new network has vpc, 2 subnets, gateway, 2 security groups, instance, elastic ip', async () => {
+    const plan = await planLocation(base, fakeDeps())
+    expect(plan.steps.map((s) => s.key)).toEqual([
+      'network',
+      'machine',
+      'wait',
+      'pin',
+      'enrol',
+      'register'
+    ])
+    const net = stepOf(plan, 'network')!
+    const made = types(net.ops)
+    expect(made.filter((t) => t === 'aws.vpc')).toHaveLength(1)
+    expect(made.filter((t) => t === 'aws.subnet')).toHaveLength(2)
+    expect(made).toContain('aws.internet_gateway')
+    expect(made).toContain('aws.route_table')
+    expect(made.filter((t) => t === 'aws.security_group')).toHaveLength(2)
+    // two public subnets in two different zones
+    const subnets = net.ops.filter((o) => o.type === 'aws.subnet')
+    expect(new Set(subnets.map((o) => o.fields?.availability_zone)).size).toBe(2)
+    expect(subnets.every((o) => o.fields?.map_public_ip === true)).toBe(true)
+    expect(subnets.map((o) => o.fields?.cidr)).toEqual(['10.40.0.0/24', '10.40.1.0/24'])
+    // the edge group is open to the world on 80/443, the agent group only to the Hub
+    const edge = net.ops.find((o) => o.fields?.name === 'nvr-east-edge')!
+    expect(edge.fields?.ingress).toEqual([
+      { protocol: 'tcp', from_port: 80, to_port: 80, cidr: '0.0.0.0/0' },
+      { protocol: 'tcp', from_port: 443, to_port: 443, cidr: '0.0.0.0/0' }
+    ])
+    const agent = net.ops.find((o) => o.fields?.name === 'nvr-east-agent')!
+    expect(agent.fields?.ingress).toEqual([
+      { protocol: 'tcp', from_port: 7480, to_port: 7480, cidr: '203.0.113.7/32' }
+    ])
+    const machine = stepOf(plan, 'machine')!
+    expect(types(machine.ops)).toEqual(['aws.ec2_instance', 'aws.elastic_ip'])
+    const box = machine.ops[0]
+    expect(box.fields).toMatchObject({
+      instance_type: 't3.medium',
+      image_id: 'ami-0b2b2b2b',
+      root_volume_gb: 40,
+      subnet: { fromStep: 'network', key: 'subnet_a' }
+    })
+    expect(box.fields?.security_groups).toEqual([
+      { fromStep: 'network', key: 'agent_sg' },
+      { fromStep: 'network', key: 'edge_sg' }
+    ])
+    expect(String(box.fields?.user_data)).toContain(`HUB_AGENT_ENROL_HASH: "${PLAN_ENROL_HASH}"`)
+    expect(machine.ops[1].fields?.instance).toEqual({ resourceId: -1 })
+    expect(plan.exposure).toEqual(['edge 80/443 open to the world'])
+    expect(plan.ami).toBe('ami-0b2b2b2b')
+    expect(plan.plan_hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(plan.removes).toContain('EC2 instance nvr-east')
+    expect(plan.removes.some((r) => /route 53|zone/i.test(r))).toBe(false)
+  })
+
+  it('load balancer plan adds certificate (*.domain + domain), target group, load balancer, listener', async () => {
+    const plan = await planLocation(
+      { ...base, tls_mode: 'load_balancer', acme_email: null },
+      fakeDeps()
+    )
+    const edge = stepOf(plan, 'edge')!
+    expect(plan.steps.map((s) => s.key).slice(0, 3)).toEqual(['network', 'edge', 'machine'])
+    expect(types(edge.ops)).toEqual([
+      'aws.acm_certificate',
+      'aws.target_group',
+      'aws.load_balancer',
+      'aws.listener',
+      'aws.listener',
+      'aws.security_group'
+    ])
+    expect(edge.ops[0].fields).toMatchObject({
+      domain: '*.apps.example.com',
+      alternative_names: ['apps.example.com'],
+      zone: { resourceId: ZONE }
+    })
+    expect(edge.ops[2].fields?.subnets).toEqual([
+      { fromStep: 'network', key: 'subnet_a' },
+      { fromStep: 'network', key: 'subnet_b' }
+    ])
+    expect(edge.ops[3].fields).toMatchObject({
+      port: 443,
+      protocol: 'HTTPS',
+      certificate: { resourceId: -1 },
+      target_group: { resourceId: -2 },
+      load_balancer: { resourceId: -3 }
+    })
+    expect(edge.ops[4].fields).toMatchObject({ port: 80, default_action: 'redirect_https' })
+    // the box's edge group takes port 80 from the load balancer's group only
+    expect(edge.ops[5].fields?.ingress).toEqual([
+      {
+        protocol: 'tcp',
+        from_port: 80,
+        to_port: 80,
+        source_group: { fromStep: 'network', key: 'lb_sg', as: 'external_id' }
+      }
+    ])
+    // the load balancer's group is the one open to the world
+    const lbSg = stepOf(plan, 'network')!.ops.find((o) => o.fields?.name === 'nvr-east-lb')!
+    expect(lbSg.fields?.ingress).toHaveLength(2)
+    // the machine step registers the instance in the target group
+    const machine = stepOf(plan, 'machine')!
+    const reg = machine.ops.find((o) => o.action === 'update')!
+    expect(reg.resourceId).toEqual({ fromStep: 'edge', key: 'target_group' })
+    expect(reg.fields).toEqual({ targets: [{ resourceId: -1 }] })
+    expect(machine.ops[0].fields?.security_groups).toContainEqual({
+      fromStep: 'edge',
+      key: 'edge_sg'
+    })
+    expect(plan.exposure).toEqual(['load balancer 80/443 open to the world'])
+  })
+
+  it('one subnet with load balancer → LB_NEEDS_TWO_ZONES', async () => {
+    const input: LocationInput = {
+      ...base,
+      tls_mode: 'load_balancer',
+      network: { vpc_id: 11, subnet_ids: [21] }
+    }
+    expect(await refusal(planLocation(input, fakeDeps()))).toBe('LB_NEEDS_TWO_ZONES')
+    // two subnets in the same zone is still one zone
+    expect(
+      await refusal(
+        planLocation({ ...input, network: { vpc_id: 11, subnet_ids: [21, 23] } }, fakeDeps())
+      )
+    ).toBe('LB_NEEDS_TWO_ZONES')
+    // the shared database needs two zones too, whatever the TLS mode
+    expect(
+      await refusal(
+        planLocation(
+          {
+            ...base,
+            network: { vpc_id: 11, subnet_ids: [21] },
+            shared_database: { engine: 'postgres', instance_class: 'db.t4g.micro', storage_gb: 20 }
+          },
+          fakeDeps()
+        )
+      )
+    ).toBe('LB_NEEDS_TWO_ZONES')
+    // two zones pass, and an existing network makes no network parts
+    const ok = await planLocation(
+      { ...input, network: { vpc_id: 11, subnet_ids: [21, 22] } },
+      fakeDeps()
+    )
+    expect(types(stepOf(ok, 'network')!.ops)).toEqual(['aws.security_group', 'aws.security_group'])
+    expect(stepOf(ok, 'network')!.ops[0].fields?.vpc).toEqual({ resourceId: 11 })
+  })
+
+  it('shared database adds rds subnet group + rds instance in the database step', async () => {
+    const plan = await planLocation(
+      {
+        ...base,
+        shared_database: { engine: 'postgres', instance_class: 'db.t4g.micro', storage_gb: 20 }
+      },
+      fakeDeps()
+    )
+    expect(plan.steps.map((s) => s.key).slice(0, 3)).toEqual(['network', 'database', 'machine'])
+    const db = stepOf(plan, 'database')!
+    expect(types(db.ops)).toEqual([
+      'aws.security_group',
+      'aws.rds_subnet_group',
+      'aws.rds_instance'
+    ])
+    expect(db.ops[0].fields?.ingress).toEqual([
+      {
+        protocol: 'tcp',
+        from_port: 5432,
+        to_port: 5432,
+        source_group: { fromStep: 'network', key: 'agent_sg', as: 'external_id' }
+      }
+    ])
+    expect(db.ops[2].fields).toMatchObject({
+      engine: 'postgres',
+      instance_class: 'db.t4g.micro',
+      allocated_storage_gb: 20,
+      subnet_group: { resourceId: -2 },
+      security_groups: [{ resourceId: -1 }],
+      publicly_accessible: false,
+      master_password: { runSecret: 'db_master_password' }
+    })
+    expect(plan.removes).toContain('RDS instance nvr-east-db')
+  })
+
+  it('hub_cidrs 0.0.0.0/0 → agent port exposure listed', async () => {
+    const plan = await planLocation({ ...base, hub_cidrs: ['0.0.0.0/0'] }, fakeDeps())
+    expect(plan.exposure).toEqual(['edge 80/443 open to the world', 'agent port open to the world'])
+  })
+
+  it('estimate change does not change plan_hash', async () => {
+    const a = await planLocation(base, fakeDeps())
+    const b = await planLocation(
+      base,
+      fakeDeps({ estimate: vi.fn(async () => ({ monthly_cents: 99_999, lines: [] })) })
+    )
+    expect(b.estimate.monthly_cents).toBe(99_999)
+    expect(a.estimate.monthly_cents).toBe(4200)
+    expect(b.plan_hash).toBe(a.plan_hash)
+  })
+
+  it('newer AMI changes plan_hash', async () => {
+    const a = await planLocation(base, fakeDeps())
+    const b = await planLocation(base, fakeDeps({ resolveAmi: vi.fn(async () => 'ami-0c3c3c3c') }))
+    expect(b.ami).toBe('ami-0c3c3c3c')
+    expect(b.plan_hash).not.toBe(a.plan_hash)
+  })
+
+  it('arm64 instance type resolves the arm64 AMI', async () => {
+    const deps = fakeDeps()
+    const plan = await planLocation({ ...base, instance_type: 't4g.medium' }, deps)
+    expect(deps.resolveAmi).toHaveBeenCalledWith({
+      connectionId: 1,
+      region: 'us-east-1',
+      arch: 'arm64'
+    })
+    expect(plan.ami).toBe('ami-0a1a1a1a')
+    for (const t of ['m7gd.large', 'c7gn.xlarge', 'a1.large']) {
+      const d = fakeDeps()
+      await planLocation({ ...base, instance_type: t }, d)
+      expect(d.resolveAmi).toHaveBeenCalledWith(expect.objectContaining({ arch: 'arm64' }))
+    }
+    for (const t of ['t3.medium', 'g5.xlarge', 'g4dn.xlarge']) {
+      const d = fakeDeps()
+      await planLocation({ ...base, instance_type: t }, d)
+      expect(d.resolveAmi).toHaveBeenCalledWith(expect.objectContaining({ arch: 'x86_64' }))
+    }
+  })
+
+  it('refuses bad input with its code', async () => {
+    expect(await refusal(planLocation({ ...base, instance_type: 'big' }, fakeDeps()))).toBe(
+      'BAD_INSTANCE_TYPE'
+    )
+    expect(await refusal(planLocation({ ...base, hub_cidrs: ['203.0.113.7'] }, fakeDeps()))).toBe(
+      'BAD_CIDR'
+    )
+    expect(await refusal(planLocation({ ...base, hub_cidrs: [] }, fakeDeps()))).toBe('BAD_CIDR')
+    expect(
+      await refusal(planLocation({ ...base, network: { cidr: '10.40.0.0/8' } }, fakeDeps()))
+    ).toBe('BAD_CIDR')
+    expect(await refusal(planLocation({ ...base, zone_resource_id: 99 }, fakeDeps()))).toBe(
+      'ZONE_NOT_MANAGED'
+    )
+    expect(
+      await refusal(
+        planLocation(
+          base,
+          fakeDeps({
+            readZone: vi.fn(async () => ({
+              connectionId: 2,
+              domain: 'x.example.com',
+              private: false
+            }))
+          })
+        )
+      )
+    ).toBe('ZONE_NOT_MANAGED')
+    expect(await refusal(planLocation(base, fakeDeps({ keyTaken: vi.fn(async () => true) })))).toBe(
+      'KEY_TAKEN'
+    )
+    expect(await refusal(planLocation({ ...base, agent_version: '0.1.0' }, fakeDeps()))).toBe(
+      'AGENT_VERSION_UNKNOWN'
+    )
+  })
+
+  it('the same input plans the same hash (a re-plan at start matches)', async () => {
+    const a = await planLocation(base, fakeDeps())
+    const b = await planLocation({ ...base }, fakeDeps())
+    expect(b.plan_hash).toBe(a.plan_hash)
+    const c = await planLocation({ ...base, root_volume_gb: 60 }, fakeDeps())
+    expect(c.plan_hash).not.toBe(a.plan_hash)
+  })
+})
+
+describe('resolveStepRefs', () => {
+  it('swaps step refs, provider ids, run secrets and the enrol hash; keeps in-change refs', async () => {
+    const plan = await planLocation(
+      {
+        ...base,
+        tls_mode: 'load_balancer',
+        acme_email: null,
+        shared_database: { engine: 'postgres', instance_class: 'db.t4g.micro', storage_gb: 20 }
+      },
+      fakeDeps()
+    )
+    const values = {
+      resources: {
+        vpc: 1,
+        subnet_a: 2,
+        subnet_b: 3,
+        internet_gateway: 4,
+        route_table: 5,
+        agent_sg: 6,
+        lb_sg: 7,
+        target_group: 9,
+        edge_sg: 12
+      },
+      externalIds: { lb_sg: 'sg-0lb', agent_sg: 'sg-0agent' },
+      secrets: { db_master_password: 'pw-from-run' },
+      enrolHash: 'e'.repeat(64)
+    }
+    const edge = resolveStepRefs(stepOf(plan, 'edge')!.ops, values)
+    expect(edge[2].fields?.subnets).toEqual([{ resourceId: 2 }, { resourceId: 3 }])
+    expect(edge[3].fields?.certificate).toEqual({ resourceId: -1 })
+    expect((edge[5].fields?.ingress as Array<{ source_group: string }>)[0].source_group).toBe(
+      'sg-0lb'
+    )
+    const db = resolveStepRefs(stepOf(plan, 'database')!.ops, values)
+    expect(db[2].fields?.master_password).toBe('pw-from-run')
+    expect((db[0].fields?.ingress as Array<{ source_group: string }>)[0].source_group).toBe(
+      'sg-0agent'
+    )
+    const machine = resolveStepRefs(stepOf(plan, 'machine')!.ops, values)
+    expect(machine[0].fields?.security_groups).toEqual([{ resourceId: 6 }, { resourceId: 12 }])
+    expect(machine.find((o) => o.action === 'update')?.resourceId).toBe(9)
+    const ud = String(machine[0].fields?.user_data)
+    expect(ud).toContain(`HUB_AGENT_ENROL_HASH: "${'e'.repeat(64)}"`)
+    expect(ud).not.toContain(PLAN_ENROL_HASH)
+    // the plan itself is untouched
+    expect(String(stepOf(plan, 'machine')!.ops[0].fields?.user_data)).toContain(PLAN_ENROL_HASH)
+  })
+
+  it('refuses a ref the earlier steps did not make, and a box without its enrol hash', async () => {
+    const plan = await planLocation(base, fakeDeps())
+    const machine = stepOf(plan, 'machine')!.ops
+    expect(() =>
+      resolveStepRefs(machine, { resources: { subnet_a: 2 }, enrolHash: 'e'.repeat(64) })
+    ).toThrow(/agent_sg/)
+    expect(() =>
+      resolveStepRefs(machine, { resources: { subnet_a: 2, agent_sg: 6, edge_sg: 7 } })
+    ).toThrow(/enrol hash/)
+  })
+
+  it('every cross-step ref names a role an earlier step makes', async () => {
+    const plan = await planLocation(
+      {
+        ...base,
+        tls_mode: 'load_balancer',
+        acme_email: null,
+        shared_database: { engine: 'postgres', instance_class: 'db.t4g.micro', storage_gb: 20 }
+      },
+      fakeDeps()
+    )
+    const made = new Map<string, string>()
+    const seen: Array<{ step: string; ref: { fromStep: string; key: string } }> = []
+    const walk = (step: string, v: unknown) => {
+      if (Array.isArray(v)) for (const x of v) walk(step, x)
+      else if (v && typeof v === 'object') {
+        const o = v as Record<string, unknown>
+        if (typeof o.fromStep === 'string') seen.push({ step, ref: o as never })
+        else for (const x of Object.values(o)) walk(step, x)
+      }
+    }
+    for (const s of plan.steps) {
+      for (const op of s.ops) walk(s.key, { r: op.resourceId, f: op.fields })
+      s.roles.forEach((r) => {
+        if (r) made.set(r, s.key)
+      })
+    }
+    expect(seen.length).toBeGreaterThan(0)
+    const order = plan.steps.map((s) => s.key)
+    for (const { step, ref } of seen) {
+      expect(made.get(ref.key)).toBe(ref.fromStep)
+      expect(order.indexOf(ref.fromStep as never)).toBeLessThan(order.indexOf(step as never))
+    }
+  })
+})
+
+describe('detectHubAddress', () => {
+  const answer = (body: string, status = 200) =>
+    vi.fn(async () => new Response(body, { status })) as unknown as typeof fetch
+
+  it('detectHubAddress parses checkip text and refuses non-IPv4', async () => {
+    const f = answer('198.51.100.23\n')
+    expect(await detectHubAddress(f as never)).toBe('198.51.100.23/32')
+    expect((f as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(
+      'https://checkip.amazonaws.com'
+    )
+    expect(await detectHubAddress(answer('2001:db8::1') as never)).toBeNull()
+    expect(await detectHubAddress(answer('999.1.1.1') as never)).toBeNull()
+    expect(await detectHubAddress(answer('<html>hello</html>') as never)).toBeNull()
+    expect(await detectHubAddress(answer('198.51.100.23', 503) as never)).toBeNull()
+    const broken = vi.fn(async () => {
+      throw new Error('offline')
+    })
+    expect(await detectHubAddress(broken as never)).toBeNull()
+  })
+})
