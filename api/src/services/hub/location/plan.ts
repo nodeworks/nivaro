@@ -176,7 +176,7 @@ const KEY_PAIR = /^[A-Za-z0-9._ -]{1,255}$/
 const AMI = /^ami-[0-9a-f]+$/
 
 /** IPv4 `a.b.c.d/n` as [network number, prefix]; null when it is not one or has host bits set. */
-function ipv4Cidr(v: unknown): [number, number] | null {
+export function ipv4Cidr(v: unknown): [number, number] | null {
   if (typeof v !== 'string') return null
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(v)
   if (!m) return null
