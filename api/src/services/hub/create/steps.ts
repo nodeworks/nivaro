@@ -23,13 +23,19 @@ import { getApp } from '../../io-holder.js'
 import { createComponent, listComponents, readComponent } from '../components.js'
 import { connectionUrl, type HubDbEngine } from '../db/connection.js'
 import {
+  attachDatabase,
+  BUNDLED_DB_NOTE,
   checkDatabase,
+  dbRef,
   getDatabase,
   type HubDatabase,
+  isBundledRecord,
   openDatabaseConnection,
-  provisionDatabase
+  provisionDatabase,
+  recordDatabase
 } from '../db/databases.js'
 import { generateHexSecret } from '../db/names.js'
+import { getServerRow } from '../db/servers.js'
 import {
   createDriver,
   createPlacement,
@@ -79,6 +85,7 @@ import { hasKeyNotInstalledLine, KEY_NOT_INSTALLED } from './key-marker.js'
 import type { requestFirstAdmin } from './link-client.js'
 import type { checkName } from './name-check.js'
 import { stepProviders } from './provider-step.js'
+import { linkRdsAsDbServer, RdsLinkError } from './rds-link.js'
 import {
   appMade,
   CREATE_LOCK_RENEW_MS,
@@ -280,7 +287,11 @@ function manualWaitNote(d: HubDatabase): string {
 }
 
 export async function stepDatabase(ctx: BaseStepContext): Promise<StepResult> {
+  // Spec 5.10 A: the app's own RDS (the providers step made it): linked, then recorded here.
+  if (!dbIdOf(ctx) && ctx.made.planned?.database_choice?.kind === 'rds_own')
+    await recordOnOwnRds(ctx)
   const d = await databaseOf(ctx)
+  if (isBundledRecord(d)) return done(`${BUNDLED_DB_NOTE}: the stack runs its own Postgres.`)
   if (d.status === 'ready') return done(`${d.database_name} is ready.`)
   if (d.created_by_hub && !d.adopted) {
     const made = await provisionDatabase(d.id, (line) => ctx.log(line))
@@ -288,6 +299,46 @@ export async function stepDatabase(ctx: BaseStepContext): Promise<StepResult> {
   }
   if (isManual(d)) return { status: 'waiting', on: 'database', note: manualWaitNote(d) }
   throw new StepFailure('DATABASE_NOT_READY', `${d.database_name} is ${d.status}, not ready.`)
+}
+
+/**
+ * Spec 5.10 A: waits for the app's own RDS instance, links it as a database server and records
+ * the environment's database on it (attached in the same transaction, so a retry finds it by the
+ * environment's db_ref); provisionDatabase then creates it like on any automatic server.
+ */
+async function recordOnOwnRds(ctx: BaseStepContext): Promise<void> {
+  const choice = ctx.made.planned?.database_choice
+  if (choice?.kind !== 'rds_own') return
+  const resourceId = ctx.made.rds_resource_id
+  if (!resourceId)
+    throw new StepFailure(
+      'RDS_NOT_FOUND',
+      "The app's RDS instance is not made yet: retry the creation from its providers step."
+    )
+  let serverId: number
+  try {
+    serverId = await linkRdsAsDbServer(resourceId, ctx.app.id, { sleep: ctx.deps.sleep })
+  } catch (e) {
+    if (e instanceof RdsLinkError) throw new StepFailure(e.code, e.message)
+    throw e
+  }
+  const server = await getServerRow(serverId)
+  if (!server) throw new StepFailure('RDS_NOT_FOUND', "The RDS instance's server record is gone.")
+  ctx.log(`database: RDS instance linked as server ${server.name}`)
+  const rec = await db.transaction(async (trx) => {
+    const r = await recordDatabase({
+      server,
+      database_name: choice.database_name,
+      login_name: choice.login_name,
+      by: ctx.creation.started_by,
+      trx
+    })
+    await attachDatabase(r.id, ctx.env.id, trx)
+    return r
+  })
+  ctx.env.db_ref = dbRef(rec.id)
+  ctx.made.database_id = rec.id
+  await ctx.saveMade()
 }
 
 /**

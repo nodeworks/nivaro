@@ -84,7 +84,26 @@ export interface CreationMade {
       secrets: string | null
       extension_pins: Record<string, string>
     }
+    /**
+     * Spec 5.10: where the database lives when it is not a row recorded at the start. `rds_own` =
+     * the providers step makes the app's own RDS instance (its master password sealed here, so a
+     * retry plans the same one), then the database step links it as a server and creates
+     * `database_name` / `login_name` on it. `bundled` = a Postgres service in the stack (its row is
+     * recorded at the start; DB_PASSWORD is a stack secret). Never answered.
+     */
+    database_choice?:
+      | {
+          kind: 'rds_own'
+          instance_class: string
+          storage_gb: number
+          database_name: string
+          login_name: string
+          master_password_sealed: string
+        }
+      | { kind: 'bundled' }
   }
+  /** Spec 5.10 A: the app's own RDS instance (nivaro_hub_resources id) the providers step made. */
+  rds_resource_id?: number
   /**
    * The operator said the app's deploy key and key.conf are installed on the swarm manager
    * (app-level: one key per app). Cleared (null) when a deploy is refused with
@@ -162,20 +181,27 @@ export function creationKind(made: CreationMade | null | undefined): CreationKin
   return k === 'docker' || k === 'shared' || k === 'github' ? k : 'gitlab'
 }
 
-/** Every step pending, in the kind's order. */
-export function freshSteps(kind: CreationKind = 'gitlab'): CreationStepState[] {
-  return stepOrderFor(kind).map((key) => ({ key, status: 'pending', at: null, note: null }))
+/** The steps of this creation, in order: its kind's, providers first for the app's own RDS. */
+export function creationStepOrder(made: CreationMade | null | undefined) {
+  return stepOrderFor(creationKind(made), {
+    providersFirst: made?.planned?.database_choice?.kind === 'rds_own'
+  })
 }
 
-/** The stored step list, completed / reordered to the kind's order (an unknown entry is dropped). */
-function normaliseSteps(raw: unknown, kind: CreationKind): CreationStepState[] {
+/** Every step pending, in the creation's order. */
+export function freshSteps(made: CreationMade | null = null): CreationStepState[] {
+  return creationStepOrder(made).map((key) => ({ key, status: 'pending', at: null, note: null }))
+}
+
+/** The stored step list, completed / reordered to the creation's order (unknown entries dropped). */
+function normaliseSteps(raw: unknown, made: CreationMade): CreationStepState[] {
   const list = parseObj<unknown[]>(raw, [])
   const byKey = new Map<string, CreationStepState>()
   if (Array.isArray(list))
     for (const s of list)
       if (s && typeof s === 'object' && typeof (s as CreationStepState).key === 'string')
         byKey.set((s as CreationStepState).key, s as CreationStepState)
-  return stepOrderFor(kind).map(
+  return creationStepOrder(made).map(
     (key) => byKey.get(key) ?? { key, status: 'pending', at: null, note: null }
   )
 }
@@ -189,7 +215,7 @@ export function creationFromRow(r: Record<string, unknown>): CreationRow {
     status: String(r.status) as CreationStatus,
     step: (r.step as CreationStepKey | null) ?? null,
     waiting_for: (r.waiting_for as CreationWait | null) ?? null,
-    steps: normaliseSteps(r.steps, creationKind(made)),
+    steps: normaliseSteps(r.steps, made),
     made,
     error: (r.error as string | null) ?? null,
     version: String(r.version ?? ''),
@@ -260,7 +286,7 @@ export async function insertCreation(
       status: 'queued',
       step: null,
       waiting_for: null,
-      steps: JSON.stringify(freshSteps(creationKind(o.made))),
+      steps: JSON.stringify(freshSteps(o.made)),
       made: JSON.stringify(o.made),
       error: null,
       version: o.version,

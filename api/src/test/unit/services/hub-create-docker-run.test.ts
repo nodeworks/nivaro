@@ -86,7 +86,9 @@ const migrations = await Promise.all([
   import('../../../db/migrations/552_hub_shared_deployments.js'),
   import('../../../db/migrations/553_hub_moves.js'),
   // Hub enhancement 24: the Docker creation's last step reads its template install row.
-  import('../../../db/migrations/571_hub_app_templates.js')
+  import('../../../db/migrations/571_hub_app_templates.js'),
+  // AWS deploy locations: gather reads nivaro_hub_drivers.location_build_id (location-rules.ts).
+  import('../../../db/migrations/587_hub_location_builds.js')
 ])
 const R = await import('../../../services/hub/create/run.js')
 const store = await import('../../../services/hub/create/store.js')

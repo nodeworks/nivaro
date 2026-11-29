@@ -26,11 +26,17 @@
 // The parts' field values may hold secrets (an RDS master password): the request's list is sealed
 // at the start (`made.planned.providers_sealed`) and opened only here, for the call that plans the
 // change — the engine seals new secret values in its own envelope.
+//
+// Spec 5.10 A: on an AWS deploy location an environment whose database choice is `rds_own` gets
+// the app's own RDS instance and its security group (rds-link.ts ownRdsOps) in the change on the
+// location's connection; this step then runs BEFORE the database step, which links the instance
+// as a server and creates the database on it. The instance's id is kept in `made.rds_resource_id`.
 
 import type { HubActor, PlanRequest, PlanRequestOp } from '../providers/engine/contract.js'
 import { hubActorForUser, runCarriedChange } from '../providers/hooks/carried.js'
 import { type HubResourceRow, listResources, readConnection } from '../providers/store.js'
 import { openSecret } from '../secrets.js'
+import { rdsIdentifier } from './app-config.js'
 import {
   isManagedDnsMode,
   MANAGED_DNS,
@@ -50,8 +56,9 @@ import {
   partName,
   providerPartsOf
 } from './provider-parts.js'
+import { locationDbNetwork, ownRdsOps, RdsLinkError } from './rds-link.js'
 import type { BaseStepContext, StepResult } from './steps.js'
-import { StepFailure } from './steps.js'
+import { StepFailure, secret } from './steps.js'
 
 /** The naming config of the creation's driver / target (dns mode, zone, edge). */
 export interface ProviderNaming {
@@ -139,10 +146,44 @@ export async function stepProviders(
     const op = recordOp(zone.zoneResourceId, host, naming.edge, mode)
     if (!made(String(op.type), zone.connectionId, op.fields?.name)) add(zone.connectionId, op)
   }
+  // Spec 5.10 A: the app's own RDS instance in the location's network (last in its change, so the
+  // refs inside it are counted from what the change already holds).
+  const choice = planned?.database_choice
+  let rdsName: string | null = null
+  let rdsConn = 0
+  if (choice?.kind === 'rds_own') {
+    const driverId = ctx.made.target?.kind === 'docker' ? ctx.made.target.driver_id : 0
+    let net: Awaited<ReturnType<typeof locationDbNetwork>>
+    try {
+      net = await locationDbNetwork(driverId)
+    } catch (e) {
+      if (e instanceof RdsLinkError) throw new StepFailure(e.code, e.message)
+      throw e
+    }
+    rdsName = rdsIdentifier(ctx.app.key, ctx.env.key)
+    rdsConn = net.connectionId
+    const group = rowNamed('aws.security_group', net.connectionId, `${rdsName}-db`)
+    const master = openSecret(choice.master_password_sealed)
+    if (!master)
+      throw new StepFailure('RDS_NO_LOGIN', 'The planned master password cannot be opened.')
+    secret(ctx, master)
+    for (const op of ownRdsOps({
+      net,
+      identifier: rdsName,
+      label: `${ctx.app.key}/${ctx.env.key}`,
+      instanceClass: choice.instance_class,
+      storageGb: choice.storage_gb,
+      masterPassword: master,
+      groupId: group?.id ?? null,
+      haveInstance: made('aws.rds_instance', net.connectionId, rdsName),
+      at: (ops.get(net.connectionId) ?? []).length
+    }))
+      add(net.connectionId, op)
+  }
   const bindsSomething = parts.some(
     (p) => PART_BINDINGS[p.type]?.length || partBindings(p.type).length
   )
-  if (!ops.size && !bindsSomething)
+  if (!ops.size && !bindsSomething && !rdsName)
     return { status: 'done', note: 'No provider parts for this environment.' }
 
   const actor = await hubActorForUser(ctx.creation.started_by)
@@ -185,6 +226,7 @@ export async function stepProviders(
     done.push(`#${out.changeId}`)
   }
   if (done.length) ctx.log(`provider parts: changes ${done.join(', ')} applied`)
+  if (rdsName) await keepOwnRds(ctx, rdsConn, rdsName)
   const bound = parts.some((p) => PART_BINDINGS[p.type]?.length)
     ? await bindParts(ctx, parts, actor)
     : 0
@@ -195,6 +237,27 @@ export async function stepProviders(
     status: 'done',
     note: `${[...ops.values()].flat().length} provider part(s) made${done.length ? ` (changes ${done.join(', ')})` : ''}${bound ? `; ${bound} value(s) bound to the stack` : ''}.`
   }
+}
+
+/** Spec 5.10 A: keeps the app's RDS instance id for the database step (made.rds_resource_id). */
+async function keepOwnRds(ctx: BaseStepContext, conn: number, name: string): Promise<void> {
+  const rows = await listResources({ appId: ctx.app.id, environmentId: ctx.env.id })
+  const row = rows.find(
+    (r) =>
+      r.type === 'aws.rds_instance' &&
+      r.connection_id === conn &&
+      (r.name === name || r.desired?.name === name)
+  )
+  if (!row)
+    throw new StepFailure(
+      'PROVIDER_CHANGE_FAILED',
+      "The app's RDS instance is not on record after its change: retry the step."
+    )
+  if (ctx.made.rds_resource_id !== row.id) {
+    ctx.made.rds_resource_id = row.id
+    await ctx.saveMade()
+  }
+  ctx.log(`provider parts: RDS instance ${name} made (resource ${row.id})`)
 }
 
 /**

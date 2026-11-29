@@ -49,6 +49,12 @@ export interface StackSpec {
    * `hostnames: []` only with a pattern (ruling B5); app owners may send `[]` (no router).
    */
   host_pattern?: string
+  /**
+   * Agent 0.2.6 (spec 5.10 C): `bundled` = a Postgres service in this stack; the agent sets the
+   * app's DB_CLIENT / DB_HOST / DB_PORT / DB_DATABASE / DB_USER and the spec carries DB_PASSWORD
+   * as a secret.
+   */
+  database?: 'bundled'
   /** Agent 0.2.3: an EXISTING folder under the agent's NFS export used as-is for uploads. */
   uploads_folder?: string
   /** Agent 0.2.3: STORAGE_LOCAL_ROOT = `/app/uploads/<files_subfolder>`. */
@@ -81,6 +87,8 @@ export interface AgentHealth {
   publish_ports: [number, number] | null
   extensions_shared: boolean
   redis_bundled: boolean
+  /** 0.2.6: HUB_AGENT_POSTGRES_IMAGE is set (a stack may run `database: 'bundled'`). */
+  postgres_offered?: boolean
   /**
    * HUB_AGENT_ENV_PREFIXES (ruling P4-23): env key prefixes a stack may set on top of the Nivaro
    * app's known config keys. Absent on an agent before P4-23 = none.

@@ -3,6 +3,9 @@
 // `location_build_id`; the build row says whether it is ready and how TLS is done (the plan's
 // `input.tls_mode`), and the driver's own config names the domain every app name must sit under.
 // Null = not an AWS location (a plain Docker driver is never judged here).
+//
+// Spec 5.10: it also says which database choices the location offers — its shared RDS (choice B,
+// the db server row the build linked) and its RDS subnet group (choice A needs it).
 import { db } from '../../../db/index.js'
 import type { DockerDriverRow } from '../drivers.js'
 import { readLocationBuild } from '../location/store.js'
@@ -14,6 +17,12 @@ export interface LocationRules {
   tlsMode: 'letsencrypt' | 'load_balancer'
   /** The domain app names must end with (no leading dot, lower case); null when unknown. */
   domain: string | null
+  /** The AWS connection the location was built with (its app RDS parts are made on it). */
+  connectionId?: number | null
+  /** The database server the location's shared RDS is linked as (choice B); null = none. */
+  sharedDbServerId?: number | null
+  /** The location made an RDS subnet group (choice A, an app's own RDS, needs it). */
+  rdsSubnetGroup?: boolean
 }
 
 const bare = (s: unknown) =>
@@ -61,9 +70,16 @@ export async function locationRulesFor(driver: DockerDriverRow): Promise<Locatio
   const input = isRecord(build.plan) && isRecord(build.plan.input) ? build.plan.input : {}
   const domain =
     bare(driver.config.wildcard_domain) || (await zoneDomain(driver.config.dns_zone_resource_id))
+  const server = (await db('nivaro_hub_db_servers')
+    .where({ location_build_id: buildId })
+    .orderBy('id')
+    .first('id')) as { id?: unknown } | undefined
   return {
     buildStatus: build.status,
     tlsMode: input.tls_mode === 'load_balancer' ? 'load_balancer' : 'letsencrypt',
-    domain: domain || null
+    domain: domain || null,
+    connectionId: build.connection_id,
+    sharedDbServerId: server?.id == null ? null : Number(server.id),
+    rdsSubnetGroup: Number.isInteger(build.made.resources?.rds_subnet_group)
   }
 }

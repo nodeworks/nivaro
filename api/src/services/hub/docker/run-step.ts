@@ -146,7 +146,9 @@ export interface DockerOpsDeps {
 
 /** Opens a database record for the run; its errors become PromotionErrors with their code. */
 async function openDatabaseRecord(id: number): Promise<DatabaseRecordEnv> {
-  const { openDatabaseWire } = await import('../db/databases.js')
+  const { getDatabase, isBundledRecord, openDatabaseWire } = await import('../db/databases.js')
+  // Spec 5.10 C: the stack's own Postgres has no connection to open (the agent wires it).
+  if (isBundledRecord(await getDatabase(id))) return { client: 'pg', url: '', bundled: true }
   const w = await openDatabaseWire(id)
   // Hub gap sqlite: a SQLite record names its file; the stack keeps it in the app's own folder
   // (prepareStackSpec places it).

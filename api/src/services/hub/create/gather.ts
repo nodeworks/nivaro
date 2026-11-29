@@ -33,6 +33,7 @@ import { projectExists as gitlabProjectExists } from './gitlab-provision.js'
 import { locationRulesFor } from './location-rules.js'
 import {
   databaseNameProblem,
+  databaseSpecOf,
   MAX_CREATE_ENVIRONMENTS,
   plannedDatabaseNames,
   serverProblem,
@@ -45,6 +46,7 @@ import {
   creationKindOf,
   type DockerCreationFacts,
   type DockerStackInput,
+  databaseChoiceOf,
   githubTargetIdOf,
   gitlabTargetIdOf,
   type SharedCreationFacts
@@ -163,7 +165,10 @@ export async function gatherCreationFacts(
   const servers: Record<number, HubDbServerRow> = {}
   const existing: Record<number, HubDatabase> = {}
   for (const e of envs) {
-    const d = (e?.database ?? {}) as Record<string, unknown>
+    // Spec 5.10: a database choice names its server (or none yet); the location's shared server
+    // is read once the location is known (below).
+    const d = databaseSpecOf(e, i, null)
+    if (!d) continue
     if (d.database_id !== undefined) {
       const id = Number(d.database_id)
       if (Number.isInteger(id) && id > 0 && !existing[id]) {
@@ -213,8 +218,8 @@ export async function gatherCreationFacts(
   const probes = new Map<string, { server: HubDbServerRow; name: string }>()
   if (keyOk)
     for (const e of envs) {
-      const d = (e?.database ?? {}) as Record<string, unknown>
-      if (d.database_id !== undefined) continue
+      const d = databaseSpecOf(e, i, null)
+      if (!d || d.database_id !== undefined) continue
       const server = servers[Number(d.server_id)]
       const envKey = str(e?.key)
       if (!server) continue
@@ -264,6 +269,18 @@ export async function gatherCreationFacts(
     kind === 'docker' ? gatherDocker(i, keyOk ? key : null, envs, deps, ms) : undefined,
     kind === 'shared' ? gatherShared(i) : undefined
   ])
+
+  // Spec 5.10 B: the location's shared RDS, linked as a server by the location build. It is not
+  // probed: it takes connections from the location's box only (the database step says so).
+  const sharedDb = docker?.location?.sharedDbServerId ?? null
+  if (
+    sharedDb &&
+    !servers[sharedDb] &&
+    envs.some((e) => databaseChoiceOf(e, i)?.kind === 'rds_shared')
+  ) {
+    const row = await getServerRow(sharedDb)
+    if (row) servers[sharedDb] = row
+  }
 
   // Task 11a: a route53 target / Docker driver names a hosted zone the Hub manages.
   const naming =

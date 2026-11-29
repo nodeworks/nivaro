@@ -286,6 +286,12 @@ export interface DatabaseRecordEnv {
   /** Hub gap sqlite: a SQLite record's file inside the container (the app's own app-db folder of
    *  the uploads volume); DB_DATABASE, and no DB_URL. */
   file?: string
+  /**
+   * Spec 5.10 C: the stack's own Postgres service (agent 0.2.6, StackSpec `database: 'bundled'`).
+   * The agent sets DB_CLIENT / DB_HOST / DB_PORT / DB_DATABASE / DB_USER itself; the stack only
+   * carries DB_PASSWORD, as a secret from its stack secrets.
+   */
+  bundled?: boolean
 }
 
 /** Where a SQLite app's file sits in a Docker stack (the uploads volume, its own folder). */
@@ -319,6 +325,11 @@ export function databaseEnvFor(
     return {
       env: { DB_CLIENT: 'sqlite', DB_DATABASE: record.file, DB_SQLITE_MISSING: 'refuse' },
       secrets: {}
+    }
+  if (record?.bundled)
+    return {
+      env: {},
+      secrets: secrets.DB_PASSWORD !== undefined ? { DB_PASSWORD: secrets.DB_PASSWORD } : {}
     }
   if (record) return { env: { DB_CLIENT: record.client }, secrets: { DB_URL: record.url } }
   const out: DatabaseEnv = { env: {}, secrets: {} }

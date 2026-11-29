@@ -7,6 +7,11 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto'
 import type { HubDbEngine } from './connection.js'
 
+/** Spec 5.10 C: the record name of a stack's own Postgres on the box (databases.ts). */
+export const BUNDLED_DB_NAME = 'bundled'
+/** What the Hub says about such a database wherever it shows it. */
+export const BUNDLED_DB_NOTE = 'On the box — no managed backups'
+
 const IDENTIFIER = /^[a-z][a-z0-9_]{1,62}$/
 
 export function isDbIdentifier(v: unknown): v is string {
