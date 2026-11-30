@@ -108,6 +108,8 @@ export interface JourneyRun {
   steps: StepResult[]
   shots: number
   blocked_hosts: string[]
+  /** Chromium's own sandbox: on, off (--no-sandbox inside the isolated runner), null = not started. */
+  sandbox: 'on' | 'off' | null
   ms: number | null
   failed_step: number | null
   reason: string | null

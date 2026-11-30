@@ -94,6 +94,7 @@ const run = {
   ],
   shots: 1,
   blocked_hosts: ['fonts.example.net'],
+  sandbox: 'off',
   ms: 11200,
   failed_step: 3,
   reason: 'Step 3 of 3 (Wait for “Projects”): “Projects” did not show in 10 s — 2 passed before it',
@@ -166,6 +167,7 @@ describe('JourneysCard', () => {
     const img = screen.getByAltText('Page at step Wait for “Projects”') as HTMLImageElement
     expect(img.getAttribute('src')).toBe('/api/hub/journey-runs/41/screenshots/0')
     expect(screen.getByText(/fonts.example.net/)).toBeTruthy()
+    expect(screen.getByText(/without its own sandbox/)).toBeTruthy()
   })
 
   it('owners see no add, run or edit controls', async () => {

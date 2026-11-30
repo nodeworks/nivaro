@@ -550,6 +550,13 @@ function RunDetail({ run: r }: { run: JourneyRun }) {
           ))}
         </div>
       )}
+      {r.sandbox && (
+        <p className='m-0 text-[11px] text-slate-500 dark:text-muted-foreground'>
+          {r.sandbox === 'on'
+            ? 'Browser ran in its own sandbox, in a separate process with no Hub secrets.'
+            : 'Browser ran without its own sandbox (this server cannot give it one), in a separate process with no Hub secrets.'}
+        </p>
+      )}
       {r.blocked_hosts.length > 0 && (
         <p className='m-0 text-[11px] text-slate-500 dark:text-muted-foreground'>
           Blocked requests to other sites: {r.blocked_hosts.join(', ')}

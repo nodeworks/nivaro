@@ -161,10 +161,23 @@ export const hubJourneysDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'In the Hub’s own process, only where the Hub image has Chromium (the full image). A Hub process without one never takes a run; a run nobody took within 10 minutes is settled Not judged (“No Hub process with a browser picked this run up”). Never on the render peer.',
-        'Each run gets its own browser with a fresh profile folder, removed afterwards. Pop-ups are closed, dialogs dismissed, service workers bypassed.',
-        'The network is the environment’s own address only: the browser resolves the environment’s host to the one address the Hub’s address guard checked (private addresses need `SSRF_ALLOW_HOSTS` on the Hub, as for http smoke checks) and no other name at all; requests to other sites are blocked and listed on the run.',
-        'Sign in asks the app over the hub link (`POST /api/hub-link/verify/browser-key`, on a shared deployment `/api/hub-deployment/verify/apps/:id/browser-key`, app 0.3.226+) for a temporary READ-ONLY key for its smoke account: 5 minutes, at most 10 live at once (JOURNEY_KEYS_BUSY), ended when the run ends. The Hub keeps it in memory only and adds it only to requests to the environment’s address; it is never stored, logged or shown.'
+        'Never in the Hub process. Each run starts one child process of its own with an EMPTY environment (only HOME and TMPDIR): no database, Redis, `ENCRYPTION_KEY`, session secret or sealed secret is reachable from it. It is handed only the origin, the pinned address, the steps, the time limit and — for a journey that signs in — the run’s short-lived key, and answers with step results and pictures, which the Hub re-checks (fixed shapes, clipped texts, JPEG only) before storing anything.',
+        'Chromium runs with its own sandbox wherever the server allows it (not root; on Linux, user namespaces on). Otherwise — or when a sandboxed start fails — it runs with `--no-sandbox`, only inside that isolated child; each run shows which. (The PDF renderer always runs without the sandbox; journeys never run with less than it.)',
+        'Only where the Hub image has Chromium (the full image). A Hub process without one never takes a run; a run nobody took within 10 minutes is settled Not judged. Never on the render peer.',
+        'Hard time limit: the journey’s own limit (10–120 s) inside the child, and the Hub stops the child 20 s after it (SIGTERM, then SIGKILL of the child and of the browser’s process group).',
+        'Each run gets a fresh browser profile, removed afterwards. Pop-ups are closed, dialogs dismissed, service workers bypassed.',
+        'The network is the environment’s own address only: the browser resolves the environment’s host to the one address the Hub’s address guard checked (private addresses need `SSRF_ALLOW_HOSTS` on the Hub, as for http smoke checks) and no other name at all; requests to other sites are blocked and listed on the run.'
+      ]
+    },
+    { type: 'h2', id: 'hub-journeys-key', text: 'How a journey signs in' },
+    {
+      type: 'ul',
+      items: [
+        'Sign in asks the app over the hub link (`POST /api/hub-link/verify/browser-key {ttl_seconds}`, on a shared deployment `/api/hub-deployment/verify/apps/:id/browser-key`, app 0.3.226+) for a temporary key for its read-only smoke account.',
+        'The key is bound tightly: read scope, the journey’s time limit plus 20 s (never more than 150 s), usable only from the address the Hub called from (IPv4), 600 requests a minute, and only for the app’s screens and their reads — export, file downloads, GraphQL, MCP, every write (bulk and batch too), credential routes and the Hub links answer 403 JOURNEY_KEY_REFUSED.',
+        'At most 10 live at once per app (429 JOURNEY_KEYS_BUSY), counted and created under one lock. The Hub mints it, hands it to the run’s child only, never stores or logs it, and ends it as soon as the run is over — passed, failed or stopped.',
+        'On a Hub shared deployment the app must allow it first: an administrator of the app turns on `PUT /api/hub-journeys/consent {enabled: true}` (logged; `GET` shows who and when). Until then every key is refused (403 JOURNEYS_NOT_ALLOWED) and journeys that sign in are Not judged. A dedicated app needs no consent (its operator gave the Hub its token).',
+        'Browsers do not carry the key in a cookie: the smoke account never holds a session (every sign-in path refuses it), so the key rides only on the run’s own requests to the environment’s address.'
       ]
     },
     { type: 'h2', id: 'hub-journeys-production', text: 'Production journeys only look' },
