@@ -70,6 +70,7 @@ export * from './sections/hub-providers-redis.js'
 export * from './sections/hub-providers-teams.js'
 export * from './sections/hub-providers-twilio.js'
 export * from './sections/hub-providers-wave2.js'
+export * from './sections/hub-recovery.js'
 export * from './sections/hub-releases.js'
 export * from './sections/hub-scale.js'
 export * from './sections/hub-security.js'
@@ -416,6 +417,7 @@ import { hubProvidersTwilioDocs } from './sections/hub-providers-twilio.js'
 import { hubProvidersOutputsDocs, hubProvidersRulesDocs } from './sections/hub-providers-wave2.js'
 import { hubProvidersWave2HooksDocs } from './sections/hub-providers-wave2-hooks.js'
 import { hubProvidersWave3Docs } from './sections/hub-providers-wave3.js'
+import { hubRecoveryDocs } from './sections/hub-recovery.js'
 import { hubReleasesDocs } from './sections/hub-releases.js'
 import { hubScaleDocs } from './sections/hub-scale.js'
 import { hubSecurityDocs } from './sections/hub-security.js'
@@ -1270,6 +1272,7 @@ export const navSections: NavGroup[] = [
       hubSecretsDocs,
       hubStorageDocs,
       hubDataDocs,
+      hubRecoveryDocs,
       hubConfigDocs,
       hubApiDocs,
       hubTemplatesDocs,
