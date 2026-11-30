@@ -1,6 +1,7 @@
 import { db } from '../../../db/index.js'
 import { hubPublicOrigin } from '../../deployment-mode.js'
 import { environmentFromRow, type HubApp, readApp } from '../apps.js'
+import type { LocationZoneFacts } from '../create/location-rules.js'
 import { type DockerDriverRow, getDriver, getPlacement, STACK_NAME_RE } from '../drivers.js'
 import { markNameServing, markWaitingForName } from '../name-check.js'
 import { readServedField, type ServedField } from '../promote-gather.js'
@@ -116,17 +117,12 @@ export interface AgentOps {
 }
 
 /**
- * Full domains: the EXACT zone list an AWS deploy location's agent must hold, the zones the
- * names of every environment on the driver use plus `names`; null = not a location. Throws
- * (ZoneListError) when it cannot be made. Loaded on call (create/ imports this module's
- * neighbours).
+ * Full domains: what an AWS deploy location says about its zones (its rules and the names in
+ * use on it). Loaded on call (create/ imports this module's neighbours).
  */
-async function defaultLocationZones(
-  driver: DockerDriverRow,
-  names: readonly string[]
-): Promise<string[] | null> {
-  const { locationZonesInUse } = await import('../create/location-rules.js')
-  return locationZonesInUse(driver, names)
+async function defaultLocationZoneFacts(driver: DockerDriverRow): Promise<LocationZoneFacts> {
+  const { locationZoneFacts } = await import('../create/location-rules.js')
+  return locationZoneFacts(driver)
 }
 
 export interface DockerOpsDeps {
@@ -143,10 +139,10 @@ export interface DockerOpsDeps {
   /** Every name the OTHER Hub environments claim (HOSTNAME_TAKEN). */
   otherEnvironmentNames?: (envId: number) => Promise<Set<string>>
   /**
-   * Full domains: the exact zone list a location's agent must hold (default location-rules.ts
-   * locationZonesInUse); null = not a location; throws when it cannot be made.
+   * Full domains: the location's rules and the names in use on it (default location-rules.ts
+   * locationZoneFacts); `location: false` = not a location, a null part = that read failed.
    */
-  locationZones?: (driver: DockerDriverRow, names: readonly string[]) => Promise<string[] | null>
+  locationZoneFacts?: (driver: DockerDriverRow) => Promise<LocationZoneFacts>
   /** The Hub's own origin; default deployment-mode.ts hubPublicOrigin() (ruling X-5). */
   hubPublicUrl?: () => string | null
   /**
@@ -345,23 +341,24 @@ export async function prepareStackSpec(
   const taken = await (deps.otherEnvironmentNames ?? otherEnvironmentNames)(envId)
   // Full domains: an AWS location's agent that takes the Hub's zones (0.2.7, `hub_zones` is a
   // list) may route the location's domain and its connection's managed public zones.
-  // Full domains: a location agent that takes the Hub's zones (0.2.7) gets the exact list the
-  // names on the location use. A list that cannot be made stops here: nothing is sent.
+  // Full domains: a location agent that takes the Hub's zones (0.2.7). The exact list the names
+  // on the location use is sent when it can be made whole; otherwise nothing is sent and this
+  // stack goes on only when the agent already routes its own names (agentZonePlan).
   let zones: string[] | null = null
+  let zonesToSend: string[] | null = null
   if (Array.isArray(health.hub_zones)) {
     const edge = health.edge === 'publish' ? 'publish' : 'traefik'
-    try {
-      zones = await (deps.locationZones ?? defaultLocationZones)(driver, [
-        ...stackHostnames(env, edge),
-        ...redirectHostnames(env, edge)
-      ])
-    } catch (err) {
-      throw new PromotionError(
-        'ZONES_UNKNOWN',
-        err instanceof Error && err.message
-          ? err.message
-          : "The Hub could not make the location agent's zone list: nothing was sent. Retry."
+    const facts = await (deps.locationZoneFacts ?? defaultLocationZoneFacts)(driver)
+    if (facts.location) {
+      const { agentZonePlan } = await import('../create/location-rules.js')
+      const plan = agentZonePlan(
+        facts,
+        [...stackHostnames(env, edge), ...redirectHostnames(env, edge)],
+        { hostSuffixes: health.host_suffixes ?? [], zones: health.hub_zones }
       )
+      if (plan.problem) throw new PromotionError(plan.problem.code, plan.problem.message)
+      zones = plan.zones
+      zonesToSend = plan.send
     }
   }
   const problems = fitProblems(
@@ -450,18 +447,14 @@ export async function prepareStackSpec(
   } catch (err) {
     throw asPromotionError(err, { stack: want.name })
   }
-  // Full domains: before the spec goes out, the agent gets the EXACT list of the location's
-  // zones (its domain and its connection's managed public zones), replacing what it held: a zone
-  // the Hub no longer manages is taken away. Only a list that differs makes a call.
-  if (zones) {
-    const wantZones = [...new Set(zones)].sort()
-    const have = [...new Set(health.hub_zones ?? [])].sort()
-    if (wantZones.join(',') !== have.join(',')) {
-      try {
-        await agent.agentSetZones(driver, wantZones)
-      } catch (err) {
-        throw asPromotionError(err, { stack: want.name })
-      }
+  // Full domains: before the spec goes out, the agent gets the EXACT list of zones the names on
+  // the location use, replacing what it held (a zone nobody uses any more is taken away). Only a
+  // whole list that differs makes a call.
+  if (zonesToSend) {
+    try {
+      await agent.agentSetZones(driver, zonesToSend)
+    } catch (err) {
+      throw asPromotionError(err, { stack: want.name })
     }
   }
   return { env, app, driver, origin, health, row, spec }

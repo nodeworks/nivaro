@@ -365,14 +365,10 @@ describe('Create app with full domains', () => {
     expect(codes(buildCreationPlan(input('x.apps.example.com'), facts(dockerFacts(busy))))).toEqual(
       []
     )
-    expect(
-      codes(
-        buildCreationPlan(
-          input('x.apps.example.com'),
-          facts(dockerFacts({ ...le, driverNames: null }))
-        )
-      )
-    ).toContain('ZONES_UNKNOWN')
+    // The names in use could not be read: refused only when this creation's names need a zone.
+    const unread = facts(dockerFacts({ ...le, driverNames: null }))
+    expect(codes(buildCreationPlan(input('nivaro.dev'), unread))).toContain('ZONES_UNKNOWN')
+    expect(codes(buildCreationPlan(input('x.apps.example.com'), unread))).toEqual([])
   })
 
   it('load balancer mode re-uses a certificate the location already has', () => {

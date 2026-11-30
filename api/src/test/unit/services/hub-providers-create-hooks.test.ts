@@ -592,7 +592,14 @@ describe('Full domains on an AWS deploy location', () => {
 
   it('the zone list is exactly the zones the names on the location use', async () => {
     const { buildId } = await location()
-    const { locationZonesInUse } = await import('../../../services/hub/create/location-rules.js')
+    const { agentZonePlan, locationZoneFacts } = await import(
+      '../../../services/hub/create/location-rules.js'
+    )
+    const sendFor = async (names: string[]) => {
+      const facts = await locationZoneFacts(driver)
+      if (!facts.location) throw new Error('not a location')
+      return agentZonePlan(facts, names, { hostSuffixes: ['.apps.example.com'], zones: [] })
+    }
     for (const [id, name] of [
       ['Z21', 'nivaro.dev'],
       ['Z22', 'other.org'],
@@ -657,20 +664,38 @@ describe('Full domains on an AWS deploy location', () => {
         base_url: 'https://x.apps.example.com',
         extra_hostnames: JSON.stringify(['www.other.org']),
         placement_id: placement
+      }),
+      // Retired environments (suspended, archived) keep their placement but serve nothing:
+      // their names are left out (an unknown name there blocks nothing).
+      await insertId('nivaro_hub_environments', {
+        app_id: appId,
+        key: 'z-gone',
+        position: 7,
+        status: 'suspended',
+        base_url: 'https://shop.nowhere.io',
+        placement_id: placement
+      }),
+      await insertId('nivaro_hub_environments', {
+        app_id: appId,
+        key: 'z-old',
+        position: 8,
+        status: 'archived',
+        base_url: 'https://old.unused.net',
+        placement_id: placement
       })
     ]
     try {
-      // The union of what the names use: never every managed zone (unused.net stays out).
-      expect(await locationZonesInUse(driver)).toEqual(['nivaro.dev', 'other.org'])
-      expect(await locationZonesInUse(driver, ['apps.example.com'])).toEqual([
+      // The union of what the live names use: never every managed zone (unused.net stays out).
+      expect((await sendFor([])).send).toEqual(['nivaro.dev', 'other.org'])
+      expect((await sendFor(['apps.example.com'])).send).toEqual([
         'apps.example.com',
         'nivaro.dev',
         'other.org'
       ])
-      // A name in no zone: no list at all (never a shrunken one).
-      await expect(locationZonesInUse(driver, ['shop.nowhere.io'])).rejects.toMatchObject({
-        code: 'ZONES_UNKNOWN'
-      })
+      // This stack's name in no zone, not held: nothing is sent and the deploy stops.
+      const unknown = await sendFor(['shop.nowhere.io'])
+      expect(unknown.send).toBeNull()
+      expect(unknown.problem?.code).toBe('ZONES_UNKNOWN')
     } finally {
       await db('nivaro_hub_environments').whereIn('id', envs).del()
     }

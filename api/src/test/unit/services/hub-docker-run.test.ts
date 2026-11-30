@@ -993,9 +993,14 @@ describe('prepareStackSpec (restart, ruling P4-16)', () => {
   })
 
   it('full domains: extra names redirect, and a location agent gets the exact zone list first', async () => {
+    const before = await db('nivaro_hub_environments').where({ id: 2 }).first()
     await db('nivaro_hub_environments')
       .where({ id: 2 })
-      .update({ extra_hostnames: JSON.stringify(['www.nivaro.dev']) })
+      .update({
+        base_url: 'https://acme.apps.example.com',
+        hostnames: '[]',
+        extra_hostnames: JSON.stringify(['www.nivaro.dev'])
+      })
     const want = {
       name: 'acme-prod',
       driverId: 3,
@@ -1003,8 +1008,25 @@ describe('prepareStackSpec (restart, ruling P4-16)', () => {
       image: IMAGE,
       extensions: { 'efp-ops': STG_PIN }
     }
+    const rules = {
+      buildStatus: 'ready',
+      tlsMode: 'letsencrypt' as const,
+      domain: 'apps.example.com',
+      zones: [
+        { resourceId: 1, name: 'example.com' },
+        { resourceId: 2, name: 'nivaro.dev' }
+      ]
+    }
+    type Facts = Awaited<
+      ReturnType<NonNullable<Parameters<typeof RS.prepareStackSpec>[2]>['locationZoneFacts'] & {}>
+    >
+    const located = (onDriver: Array<{ envId: number; names: string[] }> | null = []): Facts => ({
+      location: true,
+      rules,
+      onDriver
+    })
     const zonesSent: string[][] = []
-    const prepare = (over: Partial<AgentHealth>, zones: string[] | null) => {
+    const prepare = (over: Partial<AgentHealth>, facts: Facts) => {
       const a = fakeAgent(['converged'], () => health(over))
       return RS.prepareStackSpec(2, want, {
         agent: {
@@ -1014,65 +1036,101 @@ describe('prepareStackSpec (restart, ruling P4-16)', () => {
             return { zones: z }
           }
         } as never,
-        locationZones: async () => zones
+        locationZoneFacts: async () => facts
       })
     }
     try {
       // A plain Docker driver: the extra name must be one the agent routes itself.
-      await expect(prepare({ agent_version: '0.2.7' }, null)).rejects.toMatchObject({
+      await expect(prepare({ agent_version: '0.2.7' }, { location: false })).rejects.toMatchObject({
         code: 'HOSTNAME_NOT_ALLOWED'
       })
-      // An agent before 0.2.7 cannot redirect.
+      // An agent before 0.2.7 cannot redirect (and nothing is sent before the spec renders).
       await expect(
-        prepare({ agent_version: '0.2.6', hub_zones: [] }, ['apps.example.com', 'nivaro.dev'])
+        prepare({ agent_version: '0.2.6', hub_zones: [] }, located())
       ).rejects.toMatchObject({ code: 'AGENT_TOO_OLD' })
       expect(zonesSent).toEqual([])
-      // A location agent that takes zones: told nivaro.dev once, then the spec redirects.
-      const p = await prepare({ agent_version: '0.2.7', hub_zones: ['apps.example.com'] }, [
-        'apps.example.com',
-        'nivaro.dev'
-      ])
+      // A location agent that takes zones gets the exact list the names use: nivaro.dev (the
+      // names under the location's domain are its own host suffix), replacing what it held.
+      const p = await prepare(
+        { agent_version: '0.2.7', hub_zones: ['apps.example.com'] },
+        located()
+      )
       expect(p.spec.redirect_hostnames).toEqual(['www.nivaro.dev'])
-      expect(zonesSent).toEqual([['apps.example.com', 'nivaro.dev']])
-      await prepare({ agent_version: '0.2.7', hub_zones: ['apps.example.com', 'nivaro.dev'] }, [
-        'apps.example.com',
-        'nivaro.dev'
-      ])
+      expect(zonesSent).toEqual([['nivaro.dev']])
+      await prepare({ agent_version: '0.2.7', hub_zones: ['nivaro.dev'] }, located())
       expect(zonesSent).toHaveLength(1)
-      // A zone the Hub no longer manages is taken away: the exact list replaces the agent's.
+      // Another live environment's zone is kept; a zone nobody uses any more is taken away.
       await prepare(
-        {
-          agent_version: '0.2.7',
-          hub_zones: ['apps.example.com', 'nivaro.dev', 'old.example.org']
-        },
-        ['apps.example.com', 'nivaro.dev']
+        { agent_version: '0.2.7', hub_zones: ['nivaro.dev', 'old.example.org'] },
+        located([{ envId: 77, names: ['shop.example.com'] }])
       )
-      expect(zonesSent).toEqual([
-        ['apps.example.com', 'nivaro.dev'],
-        ['apps.example.com', 'nivaro.dev']
-      ])
-      // A zone list that cannot be made (a failed read, a name in no zone) sends nothing.
-      const a = fakeAgent(['converged'], () =>
-        health({ agent_version: '0.2.7', hub_zones: ['apps.example.com'] })
-      )
+      expect(zonesSent).toEqual([['nivaro.dev'], ['example.com', 'nivaro.dev']])
+
+      // The list cannot be made whole: nothing is sent, and the stack goes on only when the
+      // agent already routes its own names.
+      const unrelated = located([{ envId: 78, names: ['shop.nowhere.io'] }])
+      const held = await prepare({ agent_version: '0.2.7', hub_zones: ['nivaro.dev'] }, unrelated)
+      expect(held.spec.redirect_hostnames).toEqual(['www.nivaro.dev'])
+      const failedRead: Facts = { location: true, rules: null, onDriver: null }
+      await prepare({ agent_version: '0.2.7', hub_zones: ['nivaro.dev'] }, failedRead)
+      expect(zonesSent).toHaveLength(2)
+      // ... but this stack's own name in a zone the agent does not hold stops it.
       await expect(
-        RS.prepareStackSpec(2, want, {
-          agent: {
-            ...a.agent,
-            agentSetZones: async (_d: unknown, z: string[]) => {
-              zonesSent.push(z)
-              return { zones: z }
-            }
-          } as never,
-          locationZones: async () => {
-            throw new Error('The Hub could not read the zones: nothing was sent to the agent.')
-          }
-        })
+        prepare({ agent_version: '0.2.7', hub_zones: ['example.com'] }, failedRead)
+      ).rejects.toMatchObject({ code: 'ZONES_UNKNOWN' })
+      await expect(
+        prepare(
+          { agent_version: '0.2.7', hub_zones: [] },
+          { location: true, rules: { ...rules, zones: [] }, onDriver: [] }
+        )
       ).rejects.toMatchObject({ code: 'ZONES_UNKNOWN' })
       expect(zonesSent).toHaveLength(2)
-      expect(a.calls).toEqual(['health'])
-    } finally {
+
+      // A domain-only app deploys whatever an unrelated environment's trouble.
       await db('nivaro_hub_environments').where({ id: 2 }).update({ extra_hostnames: null })
+      const plain = await prepare({ agent_version: '0.2.7', hub_zones: [] }, unrelated)
+      expect(plain.spec.redirect_hostnames).toBeUndefined()
+      await prepare({ agent_version: '0.2.7', hub_zones: [] }, failedRead)
+      expect(zonesSent).toHaveLength(2)
+    } finally {
+      await db('nivaro_hub_environments').where({ id: 2 }).update({
+        base_url: before.base_url,
+        hostnames: before.hostnames,
+        extra_hostnames: null
+      })
+    }
+  })
+
+  it('full domains: the plan and the deploy count the same zones', async () => {
+    const { agentZonePlan } = await import('../../../services/hub/create/location-rules.js')
+    const { locationZoneCount, MAX_LOCATION_ZONES } = await import(
+      '../../../services/hub/create/extra-names.js'
+    )
+    const zones = Array.from({ length: 22 }, (_, i) => ({ resourceId: i + 1, name: `z${i}.dev` }))
+    const rules = {
+      buildStatus: 'ready',
+      tlsMode: 'letsencrypt' as const,
+      domain: 'apps.example.com',
+      zones
+    }
+    // 19 environments in 19 zones, one more whose hostname is in a 20th (hostnames count too).
+    const onDriver = [
+      ...zones.slice(0, 19).map((z, i) => ({ envId: 100 + i, names: [`www.${z.name}`] })),
+      { envId: 200, names: ['x.apps.example.com', 'alias.z19.dev'] }
+    ]
+    for (const [mine, ok] of [
+      [['shop.z3.dev'], true],
+      [['apps.example.com'], false],
+      [['shop.z20.dev', 'www.shop.z20.dev'], false]
+    ] as const) {
+      const count = locationZoneCount(rules, onDriver, mine)
+      const plan = agentZonePlan({ location: true, rules, onDriver }, mine, {
+        hostSuffixes: ['.apps.example.com'],
+        zones: []
+      })
+      expect(count.zones.length <= MAX_LOCATION_ZONES, mine.join()).toBe(ok)
+      expect(plan.send !== null, mine.join()).toBe(ok)
+      if (!ok) expect(plan.problem?.code).toBe('ZONES_TOO_MANY')
     }
   })
 

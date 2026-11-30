@@ -88,11 +88,12 @@ export interface StackGatherDeps {
    */
   hubUrlWarning?(): string | null
   /**
-   * Full domains: the exact zone list an AWS deploy location's agent must hold (the zones the
-   * names on the location use, plus `names`); null = not a location; throws when it cannot be
-   * made. Default location-rules.ts locationZonesInUse.
+   * Full domains: an AWS deploy location's rules and the names in use on it (default
+   * location-rules.ts locationZoneFacts); `location: false` = not a location.
    */
-  locationZones?(driver: DockerDriverRow, names: readonly string[]): Promise<string[] | null>
+  locationZoneFacts?(
+    driver: DockerDriverRow
+  ): Promise<import('../create/location-rules.js').LocationZoneFacts>
 }
 
 /** The database record an environment's db_ref names, read masked (no connection opened). */
@@ -415,19 +416,18 @@ export async function gatherStackFacts(
     const names = [...stackHostnames(env, edge), ...redirectHostnames(env, edge)]
     let zones: string[] | null = null
     let zoneProblem: string | null = null
-    if (Array.isArray(health.hub_zones))
-      try {
-        zones = await (
-          deps.locationZones ??
-          (async (d: DockerDriverRow, n: readonly string[]) =>
-            (await import('../create/location-rules.js')).locationZonesInUse(d, n))
-        )(driver, names)
-      } catch (err) {
-        zoneProblem =
-          err instanceof Error && err.message
-            ? err.message
-            : "The Hub could not make the location agent's zone list."
+    if (Array.isArray(health.hub_zones)) {
+      const rules = await import('../create/location-rules.js')
+      const facts = await (deps.locationZoneFacts ?? rules.locationZoneFacts)(driver)
+      if (facts.location) {
+        const plan = rules.agentZonePlan(facts, names, {
+          hostSuffixes: health.host_suffixes ?? [],
+          zones: health.hub_zones
+        })
+        zones = plan.zones
+        zoneProblem = plan.problem?.message ?? null
       }
+    }
     const refusals = hostnameRefusals(names, driver.config, {
       taken,
       hostSuffixes: edge === 'traefik' ? health.host_suffixes : undefined,

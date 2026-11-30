@@ -916,10 +916,15 @@ describe('full domains: an environment edit judges its extra names like Create a
       // The other.org certificate is gone now.
       vi.mocked(locationRulesFor).mockResolvedValue(lb as never)
       const id = env.json().data.id as number
+      // Sent again unchanged (the form sends every field): not judged again.
       const keep = await req('PATCH', `/hub/environments/${id}`, asAdmin, {
         extra_hostnames: ['www.other.org']
       })
-      expect([keep.statusCode, keep.json().code]).toEqual([409, 'DOMAIN_NEEDS_CERT'])
+      expect(keep.statusCode).toBe(200)
+      const more = await req('PATCH', `/hub/environments/${id}`, asAdmin, {
+        extra_hostnames: ['www.other.org', 'shop.other.org']
+      })
+      expect([more.statusCode, more.json().code]).toEqual([409, 'DOMAIN_NEEDS_CERT'])
       const cleared = await req('PATCH', `/hub/environments/${id}`, asAdmin, {
         extra_hostnames: null
       })
@@ -948,27 +953,87 @@ describe('full domains: an environment edit judges its extra names like Create a
     }
   })
 
-  it('a base host another environment uses is HOSTNAME_TAKEN (POST and PATCH)', async () => {
+  it('on a Docker driver a base host another environment uses is HOSTNAME_TAKEN (POST and PATCH)', async () => {
+    const ids = async (rows: Promise<unknown>) =>
+      ((await rows) as Array<{ id: number } | number>).map((x) =>
+        typeof x === 'object' ? x.id : x
+      )
+    const [driver] = await ids(
+      db('nivaro_hub_drivers')
+        .insert({ kind: 'docker', name: 'plain', config: '{}' })
+        .returning('id')
+    )
+    const placements: number[] = []
+    for (let i = 0; i < 2; i++)
+      placements.push(
+        (
+          await ids(
+            db('nivaro_hub_placements')
+              .insert({ kind: 'dedicated', driver_id: driver, target: '{}' })
+              .returning('id')
+          )
+        )[0]
+      )
+    try {
+      const a = await createApp('shop')
+      const first = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'prod',
+        base_url: 'https://shop.example.com',
+        placement_id: placements[0]
+      })
+      expect(first.statusCode).toBe(200)
+      const again = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'stage',
+        base_url: 'https://shop.example.com',
+        placement_id: placements[1]
+      })
+      expect([again.statusCode, again.json().code]).toEqual([409, 'HOSTNAME_TAKEN'])
+      const stage = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'stage',
+        base_url: 'https://stage.example.com',
+        placement_id: placements[1]
+      })
+      expect(stage.statusCode).toBe(200)
+      const id = stage.json().data.id as number
+      const moved = await req('PATCH', `/hub/environments/${id}`, asAdmin, {
+        base_url: 'https://shop.example.com'
+      })
+      expect([moved.statusCode, moved.json().code]).toEqual([409, 'HOSTNAME_TAKEN'])
+      // The admin form sends base_url unchanged with every save: a key rename passes.
+      const renamed = await req('PATCH', `/hub/environments/${id}`, asAdmin, {
+        key: 'staging',
+        base_url: 'https://stage.example.com'
+      })
+      expect(renamed.statusCode).toBe(200)
+      // Hostnames are names too.
+      const hosts = await req('PATCH', `/hub/environments/${id}`, asAdmin, {
+        hostnames: ['shop.example.com']
+      })
+      expect([hosts.statusCode, hosts.json().code]).toEqual([409, 'HOSTNAME_TAKEN'])
+    } finally {
+      await db('nivaro_hub_drivers').del()
+    }
+  })
+
+  it('a GitLab environment keeps its old rules: a shared host and a key rename still pass', async () => {
     const a = await createApp('shop')
     const first = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
       key: 'prod',
       base_url: 'https://shop.example.com'
     })
     expect(first.statusCode).toBe(200)
-    const again = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+    // No Docker placement (a GitLab target): the same host is not refused, as before.
+    const twin = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
       key: 'stage',
       base_url: 'https://shop.example.com'
     })
-    expect([again.statusCode, again.json().code]).toEqual([409, 'HOSTNAME_TAKEN'])
-    const stage = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
-      key: 'stage',
-      base_url: 'https://stage.example.com'
-    })
-    expect(stage.statusCode).toBe(200)
-    const moved = await req('PATCH', `/hub/environments/${stage.json().data.id}`, asAdmin, {
+    expect(twin.statusCode).toBe(200)
+    const renamed = await req('PATCH', `/hub/environments/${twin.json().data.id}`, asAdmin, {
+      key: 'staging',
       base_url: 'https://shop.example.com'
     })
-    expect([moved.statusCode, moved.json().code]).toEqual([409, 'HOSTNAME_TAKEN'])
+    expect(renamed.statusCode).toBe(200)
+    expect(renamed.json().data.key).toBe('staging')
   })
 
   it('a move onto a load-balancer location is judged (placement only)', async () => {

@@ -676,7 +676,12 @@ function environmentRoutes(app: FastifyInstance) {
           typeof patch.extra_hostnames === 'string'
             ? (JSON.parse(patch.extra_hostnames) as string[])
             : [],
-        namesChanged: true
+        changed: {
+          base: true,
+          hostnames: true,
+          extras: true,
+          placement: patch.placement_id != null
+        }
       })
       if (refused) return fail(reply, refused.status, refused.code, refused.message)
     }
@@ -728,6 +733,10 @@ function environmentRoutes(app: FastifyInstance) {
           return []
         }
       }
+      const same = (a: string[], b: string[]) =>
+        a.map((x) => x.toLowerCase()).join(',') === b.map((x) => x.toLowerCase()).join(',')
+      const stripped = (u: unknown) => String(u ?? '').replace(/\/+$/, '')
+      const placementBefore = current.placement_id == null ? null : Number(current.placement_id)
       const { environmentNamesRefusal } = await import('../services/hub/create/env-names.js')
       const refused = await environmentNamesRefusal({
         envId: id,
@@ -743,14 +752,19 @@ function environmentRoutes(app: FastifyInstance) {
         extras: list(
           patch.extra_hostnames !== undefined ? patch.extra_hostnames : current.extra_hostnames
         ),
-        // A move (placement) or new hostnames is judged too: the names meet new rules there.
-        namesChanged:
-          patch.extra_hostnames !== undefined ||
-          patch.base_url !== undefined ||
-          patch.hostnames !== undefined ||
-          (patch.placement_id !== undefined &&
-            (patch.placement_id ?? null) !==
-              (current.placement_id == null ? null : Number(current.placement_id)))
+        // Only what really changes is judged (the admin form always sends base_url); a move
+        // (placement) judges every name against the rules there.
+        changed: {
+          base:
+            patch.base_url !== undefined && stripped(patch.base_url) !== stripped(current.base_url),
+          hostnames:
+            patch.hostnames !== undefined && !same(list(patch.hostnames), list(current.hostnames)),
+          extras:
+            patch.extra_hostnames !== undefined &&
+            !same(list(patch.extra_hostnames), list(current.extra_hostnames)),
+          placement:
+            patch.placement_id !== undefined && (patch.placement_id ?? null) !== placementBefore
+        }
       })
       if (refused) return fail(reply, refused.status, refused.code, refused.message)
     }

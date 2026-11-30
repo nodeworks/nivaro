@@ -17,7 +17,12 @@ import { db } from '../../../db/index.js'
 import { rdsCaReady } from '../db/rds-ca.js'
 import type { DockerDriverRow } from '../drivers.js'
 import { readLocationBuild } from '../location/store.js'
-import { type NameZone, zonesForNames } from './extra-names.js'
+import {
+  locationZoneCount,
+  MAX_LOCATION_ZONES,
+  type NameZone,
+  namesNotHeld
+} from './extra-names.js'
 
 export interface LocationRules {
   /** The location build's status ('ready' is the only one apps may be created on). */
@@ -59,11 +64,6 @@ export interface LocationRules {
    * refuses ZONES_UNKNOWN); absent = none (a hand-built rule in tests).
    */
   driverNames?: Array<{ envId: number; names: string[] }> | null
-}
-
-/** The agent's zone list could not be made (a read failed, or a name is in no zone). */
-export class ZoneListError extends Error {
-  readonly code = 'ZONES_UNKNOWN'
 }
 
 /** made.resources roles of a domain's certificate and of its listener certificate. */
@@ -206,9 +206,13 @@ const nameList = (raw: unknown): string[] => {
   }
 }
 
+/** Environment states that serve nothing any more (a retirement's suspended and archived). */
+const RETIRED_STATES = ['archived', 'suspended']
+
 /**
- * Every environment placed on a driver and the names it uses: its base_url host, its hostnames
- * and its extra names, lower case. Throws when the read fails (callers never guess a list).
+ * Every live environment placed on a driver and the names it uses: its base_url host, its
+ * hostnames and its extra names, lower case. A retired environment (suspended or archived, or
+ * of an archived app) is left out. Throws when the read fails (callers never guess a list).
  */
 export async function namesOnDriver(
   driverId: number
@@ -217,48 +221,117 @@ export async function namesOnDriver(
   const rows = (await db('nivaro_hub_placements as p')
     .join('nivaro_hub_environments as e', 'e.placement_id', 'p.id')
     .where('p.driver_id', driverId)
+    .whereNotIn('e.status', RETIRED_STATES)
     .select('e.*')) as Array<Record<string, unknown>>
-  return rows.map((r) => {
-    const names = new Set<string>()
-    try {
-      const base = new URL(String(r.base_url)).hostname.toLowerCase()
-      if (base) names.add(base)
-    } catch {
-      // no base host
-    }
-    for (const h of [...nameList(r.hostnames), ...nameList(r.extra_hostnames)])
-      if (h.trim()) names.add(h.trim().toLowerCase())
-    return { envId: Number(r.id), names: [...names] }
-  })
+  // An archived app's environments serve nothing either (migration 579 adds archived_at).
+  let archivedApps = new Set<number>()
+  if (rows.length && (await db.schema.hasColumn('nivaro_hub_apps', 'archived_at'))) {
+    const ids = [...new Set(rows.map((r) => Number(r.app_id)))]
+    archivedApps = new Set(
+      (
+        (await db('nivaro_hub_apps')
+          .whereIn('id', ids)
+          .whereNotNull('archived_at')
+          .select('id')) as Array<{ id: unknown }>
+      ).map((a) => Number(a.id))
+    )
+  }
+  return rows
+    .filter((r) => !archivedApps.has(Number(r.app_id)))
+    .map((r) => {
+      const names = new Set<string>()
+      try {
+        const base = new URL(String(r.base_url)).hostname.toLowerCase()
+        if (base) names.add(base)
+      } catch {
+        // no base host
+      }
+      for (const h of [...nameList(r.hostnames), ...nameList(r.extra_hostnames)])
+        if (h.trim()) names.add(h.trim().toLowerCase())
+      return { envId: Number(r.id), names: [...names] }
+    })
 }
 
 /**
- * The EXACT zone list a location's agent must hold (PUT /v1/self/zones): the zones the names of
- * every environment on the driver use (plus `names`, the stack being deployed), never every
- * managed zone. Null = not an AWS location. Throws ZoneListError when a read fails or a name is
- * in no zone the location can use: nothing is sent then (a shrunken list would take names away).
+ * What a location says about its zones at deploy time: its rules and the names in use on it.
+ * `location: false` = the driver is not an AWS location; `rules` / `onDriver` null = that read
+ * failed.
  */
-export async function locationZonesInUse(
-  driver: DockerDriverRow,
-  names: readonly string[] = []
-): Promise<string[] | null> {
+export type LocationZoneFacts =
+  | { location: false }
+  | {
+      location: true
+      rules: LocationRules | null
+      onDriver: Array<{ envId: number; names: string[] }> | null
+    }
+
+export async function locationZoneFacts(driver: DockerDriverRow): Promise<LocationZoneFacts> {
   let rules: LocationRules | null
-  let onDriver: Array<{ envId: number; names: string[] }>
   try {
     rules = await locationRulesFor(driver)
-    if (!rules) return null
-    onDriver = await namesOnDriver(driver.id)
+    if (!rules) return { location: false }
   } catch {
-    throw new ZoneListError(
-      "The Hub could not read the location's zones or the names in use on it: nothing was sent to the agent. Retry."
-    )
+    return { location: true, rules: null, onDriver: null }
   }
-  const used = zonesForNames([...onDriver.flatMap((e) => e.names), ...names], rules)
-  if (used.unknown.length)
-    throw new ZoneListError(
-      `${used.unknown.slice(0, 5).join(', ')} ${used.unknown.length === 1 ? 'is' : 'are'} in no Route 53 zone the Hub manages for this location: nothing was sent to the agent. Adopt the zone (or change the name), then retry.`
-    )
-  return used.zones
+  const onDriver = await namesOnDriver(driver.id).catch(() => null)
+  return { location: true, rules, onDriver }
+}
+
+/** What a deploy does about the agent's zones (agentZonePlan). */
+export interface AgentZonePlan {
+  /** The EXACT list to send (PUT /v1/self/zones); null = send nothing this time. */
+  send: string[] | null
+  /** The zones this stack's names are judged against (what the agent will hold). */
+  zones: string[]
+  /** Why this deploy cannot go on (its OWN names need a zone that cannot be had); null = fine. */
+  problem: { code: 'ZONES_UNKNOWN' | 'ZONES_TOO_MANY'; message: string } | null
+}
+
+/**
+ * The zone decision of one deploy on a location whose agent takes zones. The exact list is the
+ * zones every live environment on the driver uses (locationZoneCount, the plan's own count), sent
+ * only when it can be made whole: every read worked, no name is in an unknown zone and it holds at
+ * most MAX_LOCATION_ZONES. Otherwise nothing is sent (a shrunken list would take names away) and
+ * this stack goes on only when the agent already routes every one of ITS names (host suffixes or
+ * the zones it holds): an unrelated environment's trouble never stops it.
+ */
+export function agentZonePlan(
+  facts: Extract<LocationZoneFacts, { location: true }>,
+  names: readonly string[],
+  held: { hostSuffixes: readonly string[]; zones: readonly string[] }
+): AgentZonePlan {
+  const have = [...new Set(held.zones)].sort()
+  let why: string
+  let code: 'ZONES_UNKNOWN' | 'ZONES_TOO_MANY' = 'ZONES_UNKNOWN'
+  if (!facts.rules || !facts.onDriver)
+    why = "The Hub could not read the location's zones or the names in use on it"
+  else {
+    const c = locationZoneCount(facts.rules, facts.onDriver, names)
+    if (c.unknownMine.length)
+      why = `${c.unknownMine.slice(0, 5).join(', ')} ${c.unknownMine.length === 1 ? 'is' : 'are'} in no Route 53 zone the Hub manages for this location`
+    else if (c.unknownOthers.length)
+      why = `${c.unknownOthers.slice(0, 5).join(', ')} (another environment on the location) ${c.unknownOthers.length === 1 ? 'is' : 'are'} in no Route 53 zone the Hub manages`
+    else if (c.zones.length > MAX_LOCATION_ZONES) {
+      code = 'ZONES_TOO_MANY'
+      why = `The apps on the location use ${c.zones.length} DNS zones; its agent takes at most ${MAX_LOCATION_ZONES}`
+    } else
+      return {
+        send: c.zones.join(',') === have.join(',') ? null : c.zones,
+        zones: c.zones,
+        problem: null
+      }
+  }
+  const missing = namesNotHeld(names, held.hostSuffixes, have)
+  return {
+    send: null,
+    zones: have,
+    problem: missing.length
+      ? {
+          code,
+          message: `${why}: nothing was sent to the agent, and it does not route ${missing.slice(0, 5).join(', ')} yet. Adopt the zone (or change the name), then retry.`
+        }
+      : null
+  }
 }
 
 export async function locationRulesFor(driver: DockerDriverRow): Promise<LocationRules | null> {

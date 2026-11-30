@@ -187,3 +187,55 @@ export function zonesForNames(
   }
   return { zones: [...zones].sort(), unknown }
 }
+
+export interface LocationZoneCount {
+  /** The zones the known names use: other environments' and `mine`, sorted. */
+  zones: string[]
+  /** `mine` names in no zone the location can use. */
+  unknownMine: string[]
+  /** Other environments' names in no zone the location can use (left out of `zones`). */
+  unknownOthers: string[]
+}
+
+/**
+ * THE zone count of a location, the same at plan time (Create app, environment edits) and at
+ * deploy time: every name of every environment on the driver (base host, hostnames, extra names)
+ * except `excludeEnvId`'s (an edit counts its new names in place of its old ones), plus `mine`,
+ * mapped to the zone each needs (zonesForNames). Unknown names count in no zone either way.
+ */
+export function locationZoneCount(
+  loc: Pick<LocationNaming, 'domain' | 'zones'>,
+  driverNames: ReadonlyArray<{ envId: number; names: readonly string[] }>,
+  mine: readonly string[],
+  excludeEnvId: number | null = null
+): LocationZoneCount {
+  const others = zonesForNames(
+    driverNames.filter((e) => e.envId !== excludeEnvId).flatMap((e) => e.names),
+    loc
+  )
+  const own = zonesForNames(mine, loc)
+  return {
+    zones: [...new Set([...others.zones, ...own.zones])].sort(),
+    unknownMine: own.unknown,
+    unknownOthers: others.unknown.filter((n) => !own.unknown.includes(n))
+  }
+}
+
+/**
+ * The names the agent cannot route with what it holds now: neither under one of its host
+ * suffixes nor equal to or under one of the zones it was told.
+ */
+export function namesNotHeld(
+  names: readonly string[],
+  hostSuffixes: readonly string[],
+  held: readonly string[]
+): string[] {
+  return names.filter((raw) => {
+    const n = raw.trim().toLowerCase()
+    const underSuffix = hostSuffixes.some((s) => {
+      const suffix = s.startsWith('.') ? s.toLowerCase() : `.${s.toLowerCase()}`
+      return suffix.length > 1 && n.length > suffix.length && n.endsWith(suffix)
+    })
+    return !underSuffix && !held.some((z) => inDomain(n, z.toLowerCase()))
+  })
+}
