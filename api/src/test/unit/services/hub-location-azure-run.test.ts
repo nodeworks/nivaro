@@ -390,6 +390,30 @@ describe('Azure location build run', () => {
     expect(raw).not.toContain(password)
   })
 
+  it('a boot script that stopped fails the wait step at once, with the console tail', async () => {
+    const { ProviderError } = await import('../../../services/hub/providers/types.js')
+    const { deps } = fakes()
+    deps.reads = {
+      ...(deps.reads as LocationDeps['reads']),
+      fingerprint: vi.fn(async () => {
+        throw new ProviderError(
+          'BOOT_SCRIPT_FAILED',
+          "The machine's boot script stopped at line 6 before the agent started."
+        )
+      }),
+      consoleTail: vi.fn(async () => 'E: Could not get lock\nNIVARO_BOOT_FAILED=line 6')
+    }
+    const before = clock
+    const { row } = await started(input(), deps)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('BOOT_SCRIPT_FAILED')
+    const wait = row?.steps.find((s) => s.key === 'wait')
+    expect(wait?.status).toBe('failed')
+    expect(wait?.note).toContain('NIVARO_BOOT_FAILED=line 6')
+    // No waiting out the 15-minute deadline.
+    expect(clock - before).toBeLessThan(60_000)
+  })
+
   it('a key the person gave is used as is, and no throwaway one is made', async () => {
     const SSH =
       'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ops@example'

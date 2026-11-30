@@ -208,6 +208,16 @@ const DB_SIZES: SimpleSelectOption[] = [
   { value: 'Standard_D2ds_v5', label: 'D2ds v5 · 2 vCPU, 8 GiB' }
 ]
 
+/** Azure Database for PostgreSQL's fixed storage sizes (GiB). */
+export const AZURE_DB_STORAGE: SimpleSelectOption[] = [
+  32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384
+].map((g) => ({ value: String(g), label: g >= 1024 ? `${g / 1024} TiB` : `${g} GiB` }))
+
+const AZURE_PG_OPTIONS: SimpleSelectOption[] = ['16', '15', '14'].map((v) => ({
+  value: v,
+  label: `PostgreSQL ${v}`
+}))
+
 const PG_OPTIONS: SimpleSelectOption[] = ['17', '16', '15', '14'].map((v) => ({
   value: v,
   label: `PostgreSQL ${v}`
@@ -258,7 +268,10 @@ export function azureDraftErrors(d: AzureDraft): Record<string, string> {
         : cidrList(d.hubCidrs).every((c) => isCidr(c))
           ? ''
           : 'Write each range as a.b.c.d/nn',
-    dbStorage: azureDb && !wholeIn(d.dbStorage, 32, 16384) ? 'From 32 to 16384 GiB' : '',
+    dbStorage:
+      azureDb && !AZURE_DB_STORAGE.some((o) => o.value === d.dbStorage.trim())
+        ? 'Pick one of Azure’s sizes'
+        : '',
     neonConnection: neonDb && !d.neonConnectionId ? 'Pick the Neon connection' : '',
     neonRegion:
       neonDb && d.region.trim() && !NEON_AZURE_REGIONS[d.region.trim()]
@@ -613,20 +626,21 @@ function AzureForm({
                     triggerProps={{ id: id('db-size') }}
                   />
                 </Field>
-                <Field id={id('db-storage')} label='Storage (GiB)' error={show('dbStorage')}>
-                  <Input
-                    id={id('db-storage')}
+                <Field id={id('db-storage')} label='Storage' error={show('dbStorage')}>
+                  <SimpleSelect
                     value={d.dbStorage}
-                    onChange={(e) => onChange({ dbStorage: e.target.value })}
-                    inputMode='numeric'
+                    onChange={(v) => onChange({ dbStorage: v })}
+                    options={AZURE_DB_STORAGE}
+                    ariaLabel='Database storage'
                     className='h-8 font-mono text-[13px] tabular-nums'
+                    triggerProps={{ id: id('db-storage') }}
                   />
                 </Field>
                 <Field id={id('db-pg')} label='PostgreSQL'>
                   <SimpleSelect
                     value={d.dbPg}
                     onChange={(v) => onChange({ dbPg: v })}
-                    options={PG_OPTIONS}
+                    options={AZURE_PG_OPTIONS}
                     ariaLabel='PostgreSQL version'
                     className='h-8 text-[13px]'
                     triggerProps={{ id: id('db-pg') }}

@@ -396,7 +396,8 @@ export async function planHubAddressUpdate(
     const skipped: number[] = []
     const pg = source.made.resources.postgres_server
     if (pg != null) {
-      if (coversEveryone(cidrs))
+      // A range from 0.0.0.0 would read as "every Azure service" in the database firewall.
+      if (coversEveryone(cidrs) || cidrs.some((c) => ipv4Cidr(c)?.[0] === 0))
         throw new LocationPlanError(
           'DB_NEEDS_HUB_ADDRESS',
           'This location has a database the Hub reaches by address. Give the Hub’s own address, not the whole internet.'

@@ -67,7 +67,12 @@ const DB_LOGIN = 'nivaro'
 const ADMIN_USER = 'nivaro'
 const MAX_HUB_CIDRS = 10
 const NEON_PG_VERSIONS = ['14', '15', '16', '17']
-const AZURE_PG_VERSIONS = ['14', '15', '16', '17']
+// The versions the flexible-server API version the Hub calls (2024-08-01) takes.
+const AZURE_PG_VERSIONS = ['14', '15', '16']
+/** The storage sizes Azure Database for PostgreSQL flexible server takes, in GiB. */
+export const AZURE_PG_STORAGE_GB: readonly number[] = [
+  32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384
+]
 const PG_DEFAULT = '16'
 const NEON_PG_DEFAULT = '17'
 
@@ -98,6 +103,9 @@ export function pgTierOf(sku: string): 'Burstable' | 'GeneralPurpose' | 'MemoryO
   const fam = /^Standard_([A-Z])/.exec(sku)?.[1]
   return fam === 'B' ? 'Burstable' : fam === 'E' ? 'MemoryOptimized' : 'GeneralPurpose'
 }
+
+/** A CIDR whose first address is 0.0.0.0 (Azure's "every Azure service" in a firewall rule). */
+export const startsAtZero = (cidr: string) => ipv4Cidr(cidr)?.[0] === 0
 
 /** `a.b.c.d/n` as its first and last address. */
 function rangeOf(cidr: string): { start: string; end: string } {
@@ -196,8 +204,11 @@ function check(input: LocationInput): LocationInput {
     if (d.engine !== 'postgres') refuse('BAD_INPUT', 'The shared database engine is PostgreSQL.')
     const sku = d.sku_name == null || d.sku_name === '' ? AZURE_DB_DEFAULT_SKU : String(d.sku_name)
     if (!SIZE.test(sku)) refuse('BAD_INSTANCE_TYPE', `"${sku}" is not a PostgreSQL size.`)
-    if (!Number.isInteger(d.storage_gb) || d.storage_gb < 32 || d.storage_gb > 16384)
-      refuse('BAD_INPUT', 'The shared database needs 32–16384 GiB of storage.')
+    if (!AZURE_PG_STORAGE_GB.includes(d.storage_gb))
+      refuse(
+        'BAD_INPUT',
+        `Azure Database for PostgreSQL takes ${AZURE_PG_STORAGE_GB.join(', ')} GiB of storage.`
+      )
     const pg = d.pg_version == null || d.pg_version === '' ? PG_DEFAULT : String(d.pg_version)
     if (!AZURE_PG_VERSIONS.includes(pg))
       refuse(
@@ -213,7 +224,9 @@ function check(input: LocationInput): LocationInput {
     }
     // The Hub makes each app's database by connecting to this server: its firewall lets in the
     // Hub's own address only, never the whole internet.
-    if (coversEveryone(input.hub_cidrs))
+    // A range starting at 0.0.0.0 becomes a firewall rule from 0.0.0.0, which Azure reads as
+    // "every Azure service, of any customer".
+    if (coversEveryone(input.hub_cidrs) || input.hub_cidrs.some(startsAtZero))
       refuse(
         'DB_NEEDS_HUB_ADDRESS',
         'The shared database is open to the Hub’s address only. Give the Hub’s own address, not the whole internet.'

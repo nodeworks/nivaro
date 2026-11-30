@@ -29,7 +29,7 @@ export const hubAzureLocationsDocs: DocSection = {
     { type: 'h2', id: 'hub-azure-locations-trust', text: 'How the agent is enrolled and trusted' },
     {
       type: 'p',
-      text: 'As on AWS: the boot script holds only the hash of a one-time enrol code; the machine makes the agent’s certificate itself and prints its fingerprint to the serial console. The Hub reads that line from the VM’s boot diagnostics log (a short-lived link Azure hands out; nothing of the Hub is sent to storage), pins it, enrols the agent with its token, and saves the deploy location. Two different fingerprints in the log stop the build (`PIN_AMBIGUOUS`).'
+      text: 'As on AWS: the boot script holds only the hash of a one-time enrol code; the machine makes the agent’s certificate itself and prints its fingerprint to the serial console. The Hub reads that line from the VM’s boot diagnostics log (a short-lived link Azure hands out; nothing of the Hub is sent to storage), pins it, enrols the agent with its token, and saves the deploy location. Two different fingerprints in the log stop the build (`PIN_AMBIGUOUS`). If the boot script itself stops (it waits up to 10 minutes for Ubuntu’s own first-boot updates to let go of the package lock), it prints a marker and the build stops at once with the console’s last lines (`BOOT_SCRIPT_FAILED`) instead of waiting out its 15 minutes.'
     },
     {
       type: 'p',
@@ -39,7 +39,7 @@ export const hubAzureLocationsDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'Azure Database for PostgreSQL (flexible server, Burstable Standard_B1ms by default): made after the machine, with its firewall letting in only the machine’s public IP and the Hub’s addresses, TLS always required. It is linked as the location’s database server; the Hub makes each app’s database on it. The Hub’s addresses must be its own, not the whole internet (`DB_NEEDS_HUB_ADDRESS`).',
+        'Azure Database for PostgreSQL (flexible server, Burstable Standard_B1ms by default, PostgreSQL 14–16, storage one of Azure’s fixed sizes from 32 GiB to 16 TiB): made after the machine, with its firewall letting in only the machine’s public IP and the Hub’s addresses, TLS always required. It is linked as the location’s database server; the Hub makes each app’s database on it. The Hub’s addresses must be its own, not the whole internet (`DB_NEEDS_HUB_ADDRESS`).',
         'Neon: one Neon project in the Neon region of the Azure region (eastus2, westus3 or germanywestcentral; elsewhere `NEON_REGION_UNAVAILABLE`).',
         'Or none: apps then use a database on the machine, or a server elsewhere.'
       ]

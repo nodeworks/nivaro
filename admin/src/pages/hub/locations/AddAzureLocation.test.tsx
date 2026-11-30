@@ -152,6 +152,11 @@ describe('the Azure form', () => {
       storage_gb: 32,
       pg_version: '16'
     })
+    // Only Azure's fixed storage sizes.
+    expect(azureDraftErrors({ ...azureDb, anywhere: false, dbStorage: '50' }).dbStorage).toBe(
+      'Pick one of Azure’s sizes'
+    )
+    expect(azureDraftErrors({ ...azureDb, anywhere: false, dbStorage: '128' }).dbStorage).toBe('')
     const neon = { ...filled, sharedDb: true, dbProvider: 'neon' as const, neonConnectionId: 8 }
     expect(azureDraftErrors(neon).neonRegion).toMatch(/Neon has no region in westeurope/)
     expect(azureDraftErrors({ ...neon, region: 'eastus2' }).neonRegion).toBe('')

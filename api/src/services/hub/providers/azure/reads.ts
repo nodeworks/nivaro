@@ -20,6 +20,7 @@ import { INFRA_API, parseInfraId } from './infra.js'
 export const UBUNTU_PUBLISHER = 'Canonical'
 export const UBUNTU_OFFER = 'ubuntu-24_04-lts'
 const FINGERPRINT_LINE = /^NIVARO_AGENT_FINGERPRINT=(sha256:[0-9a-f]{64})\s*$/
+const FAILED_LINE = /^NIVARO_BOOT_FAILED=line (\d{1,6})\s*$/
 const TAIL_MAX_CHARS = 4000
 /** A terminal colour/cursor code (ESC [ … letter), built without a literal control character. */
 const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g')
@@ -117,17 +118,23 @@ async function consoleText(ctx: ProviderContext, vmId: string): Promise<string> 
  */
 export async function vmFingerprint(ctx: ProviderContext, vmId: string): Promise<string | null> {
   const found = new Set<string>()
+  let failedAt: string | null = null
   for (const line of (await consoleText(ctx, vmId)).split(/\r?\n/)) {
     // The serial log may carry a terminal's carriage returns or escape codes before the line.
     const clean = line.replace(ANSI_ESCAPE, '').trim()
     const m = FINGERPRINT_LINE.exec(clean)
     if (m) found.add(m[1])
+    const f = FAILED_LINE.exec(clean)
+    if (f) failedAt = `The machine's boot script stopped at line ${f[1]} before the agent started.`
   }
   if (found.size > 1)
     throw new ProviderError(
       'PIN_AMBIGUOUS',
       'The VM console shows more than one agent fingerprint, so none was trusted.'
     )
+  // The boot script stopped before it printed one (location/user-data.ts BOOT_FAILED_MARKER):
+  // nothing more will come, so the build stops now instead of waiting out its deadline.
+  if (!found.size && failedAt) throw new ProviderError('BOOT_SCRIPT_FAILED', failedAt)
   return [...found][0] ?? null
 }
 

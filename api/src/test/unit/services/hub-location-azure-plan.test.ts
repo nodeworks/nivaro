@@ -120,7 +120,9 @@ describe('planLocation (Azure)', () => {
     // No key given: the run makes a throwaway one (never planned).
     expect(vm.ssh_public_key).toEqual({ runSecret: 'ssh_public_key' })
     // Ubuntu: apt, the reboot marker, the fingerprint to the serial port.
-    expect(vm.user_data).toContain('apt-get install -y docker.io')
+    expect(vm.user_data).toContain('apt-get -o DPkg::Lock::Timeout=600 install -y docker.io')
+    // A failing command prints the marker the wait step stops on.
+    expect(vm.user_data).toContain(`trap 'echo "NIVARO_BOOT_FAILED=line $LINENO" > /dev/console`)
     expect(vm.user_data).toContain('/var/run/reboot-required')
     expect(vm.user_data).toContain('/dev/ttyS0')
     expect(vm.user_data).toContain(`HUB_AGENT_ENROL_HASH: "${PLAN_ENROL_HASH}"`)
@@ -250,6 +252,45 @@ describe('planLocation (Azure)', () => {
       [{ zone_resource_id: 99 }, 'ZONE_NOT_MANAGED'],
       [{ connection_id: 4 }, 'BAD_INPUT'],
       [{ network: { cidr: '100.64.0.0/16' } }, 'ADDRESS_POOL_OVERLAP'],
+      // Only Azure's fixed storage sizes, and the versions the API takes.
+      [
+        {
+          shared_database: {
+            engine: 'postgres',
+            provider: 'azure',
+            sku_name: 'Standard_B1ms',
+            storage_gb: 50,
+            pg_version: '16'
+          }
+        },
+        'BAD_INPUT'
+      ],
+      [
+        {
+          shared_database: {
+            engine: 'postgres',
+            provider: 'azure',
+            sku_name: 'Standard_B1ms',
+            storage_gb: 64,
+            pg_version: '17'
+          }
+        },
+        'BAD_INPUT'
+      ],
+      // A Hub range starting at 0.0.0.0 would be Azure's "every Azure service" rule.
+      [
+        {
+          hub_cidrs: ['0.0.0.0/32'],
+          shared_database: {
+            engine: 'postgres',
+            provider: 'azure',
+            sku_name: 'Standard_B1ms',
+            storage_gb: 32,
+            pg_version: '16'
+          }
+        },
+        'DB_NEEDS_HUB_ADDRESS'
+      ],
       [
         {
           hub_cidrs: ['0.0.0.0/0'],

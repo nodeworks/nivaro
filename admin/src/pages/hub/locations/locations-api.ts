@@ -973,6 +973,10 @@ export const LOCATION_CODE_COPY: Record<string, Copy> = {
     title: 'That subscription is not on the connection’s list',
     hint: 'Add it to the Azure connection under Outside accounts, or pick one it lists.'
   },
+  BOOT_SCRIPT_FAILED: {
+    title: 'The machine’s setup stopped before the agent started',
+    hint: 'The step shows the machine console’s last lines. Remove what was made, then build again.'
+  },
   IMAGE_NOT_FOUND: {
     title: 'No Ubuntu 24.04 image was found in that region',
     hint: 'Check the region name (like westeurope), or pick another region.'

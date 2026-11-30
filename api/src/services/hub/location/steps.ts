@@ -486,6 +486,18 @@ async function stepWait(ctx: LocationStepContext): Promise<string> {
       // (keys, permissions, two fingerprints) fails at once with its code. run.ts scrubs the text.
       if ((e as { retryable?: unknown } | null)?.retryable !== true) {
         const c = codeOf(e)
+        // The boot script printed its failure marker (Azure): stop now, with the console tail.
+        if (c === 'BOOT_SCRIPT_FAILED') {
+          const tail = await ctx.deps.reads
+            .consoleTail(conn, region, instanceId, providerOf(ctx.plan))
+            .catch(() => '')
+          const parts = madeParts(ctx.plan, ctx.made)
+          throw new LocationStepError(
+            'BOOT_SCRIPT_FAILED',
+            `${e instanceof Error ? e.message : 'The boot script failed.'} Made so far: ${parts.join(', ') || 'nothing'}. Check the console below, then remove what was made and build again.`,
+            `${e instanceof Error ? e.message : 'The boot script failed.'}${tail ? `\nMachine console (last lines):\n${tail}` : ''}`
+          )
+        }
         throw new LocationStepError(
           typeof c === 'string' ? c : 'CONSOLE_READ_FAILED',
           `The instance console could not be read: ${e instanceof Error ? e.message : String(e)}`

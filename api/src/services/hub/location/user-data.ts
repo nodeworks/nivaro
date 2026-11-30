@@ -247,6 +247,17 @@ printf '[Service]\\nExecStartPost=-/usr/local/sbin/nivaro-host-status\\n' > /etc
   ]
 ].reduce((t, [from, to]) => swapOnce(t, from, to), HOST_UNITS)
 
+/**
+ * Ubuntu (Azure): a command that fails stops the script (set -e), and the trap first prints
+ * `NIVARO_BOOT_FAILED=<line>` to the serial console, so the build's wait step stops at once with
+ * the console's last lines (BOOT_SCRIPT_FAILED) instead of waiting out its deadline while the
+ * machine bills. The line number is the only value in it.
+ */
+export const BOOT_FAILED_MARKER = 'NIVARO_BOOT_FAILED'
+const UBUNTU_FAIL_MARKER = `trap 'echo "${BOOT_FAILED_MARKER}=line $LINENO" > /dev/console || true; echo "${BOOT_FAILED_MARKER}=line $LINENO" > /dev/ttyS0 || true' ERR
+
+`
+
 /** The package and update setup for each OS (before the host units). */
 const PACKAGES = {
   al2023: `mkdir -p /etc/dnf/vars
@@ -266,8 +277,10 @@ done
 systemctl enable --now dnf-automatic-install.timer
 `,
   ubuntu: `export DEBIAN_FRONTEND=noninteractive
-apt-get update -y
-apt-get install -y docker.io openssl unattended-upgrades
+# A fresh Ubuntu image runs apt-daily / unattended-upgrades in its first minutes: wait for their
+# dpkg lock (up to 10 minutes) instead of failing on it.
+apt-get -o DPkg::Lock::Timeout=600 update -y
+apt-get -o DPkg::Lock::Timeout=600 install -y docker.io openssl unattended-upgrades
 # Security updates every day (Ubuntu's default origins), never a reboot by itself.
 cat > /etc/apt/apt.conf.d/52nivaro-upgrades <<'NIVARO_APT'
 APT::Periodic::Update-Package-Lists "1";
@@ -422,7 +435,7 @@ networks:
   return `#!/bin/bash
 set -euo pipefail
 
-${PACKAGES[os]}${os === 'ubuntu' ? HOST_UNITS_UBUNTU : HOST_UNITS}# Docker's bridges outside the VPC blocks and the trusted ranges (DOCKER_ADDRESS_RANGE).
+${os === 'ubuntu' ? UBUNTU_FAIL_MARKER : ''}${PACKAGES[os]}${os === 'ubuntu' ? HOST_UNITS_UBUNTU : HOST_UNITS}# Docker's bridges outside the VPC blocks and the trusted ranges (DOCKER_ADDRESS_RANGE).
 mkdir -p /etc/docker
 cat > /etc/docker/daemon.json <<'NIVARO_DOCKER'
 {"bip": "${DOCKER_BRIDGE_IP}", "default-address-pools": [{"base": "${DOCKER_BRIDGE_POOL}", "size": ${POOL_MASK}}]}
