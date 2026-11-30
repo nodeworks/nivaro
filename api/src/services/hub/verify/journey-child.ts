@@ -1,5 +1,5 @@
 import { type ChildProcess, type SpawnOptions, spawn } from 'node:child_process'
-import { chown, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chown, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -21,6 +21,10 @@ import { type JourneyStep, stepWords } from './journey-steps.js'
  *    journey signs in) and answers one result line. The answer is untrusted (a compromised
  *    renderer could shape it): parseChildResult re-checks every field, caps the pictures (count,
  *    size, JPEG header) and the output (MAX_OUTPUT_BYTES).
+ *  - Chromium's sandbox: the namespace sandbox where user namespaces work, else the SUID helper the
+ *    full image installs (SUID_SANDBOX_PATH, handed to the child as CHROME_DEVEL_SANDBOX; the run
+ *    records `suid-sandbox`) — Docker's default seccomp blocks user namespaces, the helper does not
+ *    need them and works as uid 1000.
  *  - Chromium's sandbox is REQUIRED (fail closed): a run whose sandbox does not start ends
  *    unverified with JOURNEY_SANDBOX_UNAVAILABLE and the page tells the operator what to do. Only
  *    when the operator sets HUB_JOURNEYS_UNSANDBOXED=on (documented as reduced isolation) does the
@@ -44,10 +48,79 @@ export const MAX_OUTPUT_BYTES = 120 * 1024 * 1024
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff])
 
-/** The child's whole environment: no variable of the Hub's own. */
-export function childEnv(): Record<string, string> {
+/**
+ * The child's whole environment: no variable of the Hub's own. With Chromium's SUID sandbox helper
+ * (`helper`), CHROME_DEVEL_SANDBOX points Chromium at it — for journeys only; the PDF/PNG renderer
+ * never sets it.
+ */
+export function childEnv(helper: string | null = null): Record<string, string> {
   const tmp = tmpdir()
-  return { HOME: tmp, TMPDIR: tmp }
+  return { HOME: tmp, TMPDIR: tmp, ...(helper ? { CHROME_DEVEL_SANDBOX: helper } : {}) }
+}
+
+/**
+ * Where the full image installs Chromium's SUID sandbox helper (Dockerfile.release, os-full):
+ * root-owned, mode 4755. It gives Chromium its sandbox under Docker's default seccomp profile
+ * (which blocks the user namespaces the namespace sandbox needs) and when the Hub runs as uid 1000.
+ */
+export const SUID_SANDBOX_PATH = '/usr/local/lib/nivaro/chrome-sandbox'
+
+type StatLike = { uid: number; mode: number; isFile(): boolean }
+
+/** The SUID helper's path when it is usable — a file, owned by root, setuid, executable — else null. */
+export function suidSandboxHelper(
+  o: { path?: string; stat?: (path: string) => StatLike | null } = {}
+): string | null {
+  const path = o.path ?? SUID_SANDBOX_PATH
+  const stat =
+    o.stat ??
+    ((p: string) => {
+      try {
+        return statSync(p)
+      } catch {
+        return null
+      }
+    })
+  const st = stat(path)
+  if (!st?.isFile() || st.uid !== 0) return null
+  // setuid bit and executable by others (the child may run as uid 1000 or nobody).
+  if ((st.mode & 0o4000) === 0 || (st.mode & 0o001) === 0) return null
+  return path
+}
+
+export type SandboxKind = 'namespace' | 'suid'
+
+/**
+ * Which Chromium sandbox the child can have (null = none): never as root; elsewhere than Linux the
+ * platform's own (`namespace`); on Linux the SUID helper when user namespaces are off or a seccomp
+ * filter is active (Docker's default profile blocks them), else the namespace sandbox when user
+ * namespaces are on, else none.
+ */
+export function sandboxPlan(
+  o: {
+    uid?: number | null
+    platform?: string
+    read?: (path: string) => string | null
+    helper?: string | null
+  } = {}
+): SandboxKind | null {
+  const uid = o.uid !== undefined ? o.uid : (process.getuid?.() ?? null)
+  if (uid === 0) return null
+  const platform = o.platform ?? process.platform
+  if (platform !== 'linux') return 'namespace'
+  const read = o.read ?? readTrimmed
+  const nsOff = sandboxChoice({ uid, platform, read }) === 'off'
+  const seccompFilter = /^Seccomp:\s*2\b/m.test(read('/proc/self/status') ?? '')
+  if (o.helper && (nsOff || seccompFilter)) return 'suid'
+  return nsOff ? null : 'namespace'
+}
+
+function readTrimmed(p: string): string | null {
+  try {
+    return readFileSync(p, 'utf8').trim()
+  } catch {
+    return null
+  }
 }
 
 /** The uid the child runs as: `nobody` when the Hub runs as root, else the Hub's own (null). */
@@ -86,15 +159,7 @@ export function sandboxChoice(
   if (uid === 0) return 'off'
   const platform = o.platform ?? process.platform
   if (platform !== 'linux') return 'try'
-  const read =
-    o.read ??
-    ((p: string) => {
-      try {
-        return readFileSync(p, 'utf8').trim()
-      } catch {
-        return null
-      }
-    })
+  const read = o.read ?? readTrimmed
   if (read('/proc/sys/kernel/unprivileged_userns_clone') === '0') return 'off'
   if (read('/proc/sys/user/max_user_namespaces') === '0') return 'off'
   return 'try'
@@ -192,7 +257,7 @@ export function parseChildResult(raw: unknown, steps: JourneyStep[]): ChildResul
   return {
     outcome,
     shots,
-    sandbox: r?.sandbox === 'on' ? 'on' : 'off',
+    sandbox: r?.sandbox === 'on' ? 'on' : r?.sandbox === 'suid-sandbox' ? 'suid-sandbox' : 'off',
     code: r?.code === 'JOURNEY_SANDBOX_UNAVAILABLE' ? 'JOURNEY_SANDBOX_UNAVAILABLE' : null
   }
 }
@@ -254,7 +319,7 @@ export function runJourneyIsolated(
     let child: ChildProcess
     try {
       child = start(command.cmd, command.args, {
-        env: childEnv(),
+        env: childEnv(job.sandbox_kind === 'suid' ? job.sandbox_helper : null),
         stdio: ['pipe', 'pipe', 'ignore'],
         detached: process.platform !== 'win32',
         windowsHide: true,
@@ -341,8 +406,12 @@ export function runJourneyIsolated(
 
 export interface Isolation {
   executablePath: string
-  /** What the platform can give the child (sandboxChoice, for the child's own uid). */
+  /** What the platform can give the child (sandboxPlan, for the child's own uid). */
   choice: 'try' | 'off'
+  /** Which sandbox: the namespace one, the SUID helper, or none. */
+  kind: SandboxKind | null
+  /** The SUID helper's path when the image has a usable one. */
+  helper: string | null
   /** The job's mode, or null = journeys refused here (no sandbox, no operator opt-in). */
   sandbox: ChildJob['sandbox'] | null
   unsandboxedAllowed: boolean
@@ -362,11 +431,15 @@ export async function journeyIsolation(): Promise<Isolation | null> {
     process.env.PUPPETEER_EXECUTABLE_PATH?.trim() || (await puppeteer.executablePath())
   if (!executablePath || !existsSync(executablePath)) return null
   const uid = childUid()
-  const choice = sandboxChoice({ uid: uid ?? process.getuid?.() ?? null })
+  const helper = suidSandboxHelper()
+  const kind = sandboxPlan({ uid: uid ?? process.getuid?.() ?? null, helper })
+  const choice = kind ? 'try' : 'off'
   const allowed = unsandboxedAllowed()
   return {
     executablePath,
     choice,
+    kind,
+    helper: kind === 'suid' ? helper : null,
     sandbox: sandboxMode(choice, allowed),
     unsandboxedAllowed: allowed,
     runsAs: uid != null ? 'nobody' : 'hub'

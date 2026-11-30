@@ -122,7 +122,14 @@ function inProcess(launch: LaunchJourneyBrowser) {
   const fn = vi.fn(async (job: import('../../../services/hub/verify/journeys.js').IsolatedJob) => {
     jobs.push(job)
     const result = await runChildJob(
-      { ...job, executable_path: '/fake/chrome', sandbox: 'require', profile_dir: null },
+      {
+        ...job,
+        executable_path: '/fake/chrome',
+        sandbox: 'require',
+        sandbox_kind: 'namespace',
+        sandbox_helper: null,
+        profile_dir: null
+      },
       async (o) => launch(o)
     )
     // What the parent stores: real JPEG bytes.

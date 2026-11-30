@@ -587,7 +587,9 @@ function RunDetail({ run: r }: { run: JourneyRun }) {
         <p className='m-0 text-[11px] text-slate-500 dark:text-muted-foreground'>
           {r.sandbox === 'on'
             ? 'Browser ran in its own sandbox, in a separate process with no Hub secrets.'
-            : 'Reduced isolation: the browser ran without its own sandbox (the operator allowed it with HUB_JOURNEYS_UNSANDBOXED=on), in a separate process with no Hub secrets.'}
+            : r.sandbox === 'suid-sandbox'
+              ? 'Browser ran in Chromium’s sandbox (through the image’s sandbox helper), in a separate process with no Hub secrets.'
+              : 'Reduced isolation: the browser ran without its own sandbox (the operator allowed it with HUB_JOURNEYS_UNSANDBOXED=on), in a separate process with no Hub secrets.'}
         </p>
       )}
       {r.blocked_hosts.length > 0 && (

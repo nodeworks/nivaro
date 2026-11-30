@@ -1,5 +1,8 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromiumArgs } from '../../../services/hub/verify/journey-browser.js'
@@ -8,8 +11,11 @@ import {
   childUid,
   parseChildResult,
   runJourneyIsolated,
+  SUID_SANDBOX_PATH,
   sandboxChoice,
   sandboxMode,
+  sandboxPlan,
+  suidSandboxHelper,
   unsandboxedAllowed
 } from '../../../services/hub/verify/journey-child.js'
 import {
@@ -47,6 +53,8 @@ function job(over: Partial<ChildJob> = {}): ChildJob {
     max_seconds: 30,
     executable_path: '/fake/chrome',
     sandbox: 'require',
+    sandbox_kind: 'namespace',
+    sandbox_helper: null,
     profile_dir: null,
     read_only: false,
     key: KEY,
@@ -125,6 +133,8 @@ describe('journey child: environment and job', () => {
         'profile_dir',
         'read_only',
         'sandbox',
+        'sandbox_helper',
+        'sandbox_kind',
         'steps',
         'viewport'
       ].sort()
@@ -377,5 +387,110 @@ describe('journey child: the parent passes no secret', () => {
     const run = await runJourneyIsolated(job(), { spawn: spy, command: { cmd: 'x', args: [] } })
     expect(spy).toHaveBeenCalledTimes(1)
     expect(run.problem).toBe('the journey runner gave no answer')
+  })
+})
+
+describe('journey child: Chromium’s SUID sandbox helper (the full image)', () => {
+  const st = (uid: number, mode: number, file = true) => ({ uid, mode, isFile: () => file })
+
+  it('picks the helper only when it is a root-owned setuid executable at the fixed path', () => {
+    expect(SUID_SANDBOX_PATH).toBe('/usr/local/lib/nivaro/chrome-sandbox')
+    const seen: string[] = []
+    const at = (s: ReturnType<typeof st> | null) => (p: string) => {
+      seen.push(p)
+      return s
+    }
+    expect(suidSandboxHelper({ stat: at(st(0, 0o104755)) })).toBe(SUID_SANDBOX_PATH)
+    expect(seen).toEqual([SUID_SANDBOX_PATH])
+    expect(suidSandboxHelper({ stat: at(st(1000, 0o104755)) })).toBeNull()
+    expect(suidSandboxHelper({ stat: at(st(0, 0o100755)) })).toBeNull()
+    expect(suidSandboxHelper({ stat: at(st(0, 0o104750)) })).toBeNull()
+    expect(suidSandboxHelper({ stat: at(st(0, 0o104755, false)) })).toBeNull()
+    expect(suidSandboxHelper({ stat: at(null) })).toBeNull()
+  })
+
+  it('a real file the Hub user owns is never taken for the helper', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'journey-suid-'))
+    const f = join(dir, 'chrome-sandbox')
+    writeFileSync(f, '#!/bin/sh\n')
+    chmodSync(f, 0o4755)
+    try {
+      // Not root-owned (this test does not run as root): refused, through the real stat.
+      expect(suidSandboxHelper({ path: f })).toBe(process.getuid?.() === 0 ? f : null)
+      expect(suidSandboxHelper({ path: join(dir, 'missing') })).toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('uses the helper under a seccomp filter or without user namespaces, never as root', () => {
+    const linux =
+      (status: string, userns = '1') =>
+      (p: string) =>
+        p === '/proc/self/status'
+          ? status
+          : p.endsWith('unprivileged_userns_clone') || p.endsWith('max_user_namespaces')
+            ? userns
+            : null
+    const docker = 'Name:\tnode\nSeccomp:\t2\nSeccomp_filters:\t1'
+    const bare = 'Name:\tnode\nSeccomp:\t0'
+    const helper = SUID_SANDBOX_PATH
+    // Docker's default seccomp: user namespaces are blocked even where the sysctl says yes.
+    expect(sandboxPlan({ uid: 1000, platform: 'linux', read: linux(docker), helper })).toBe('suid')
+    expect(sandboxPlan({ uid: 1000, platform: 'linux', read: linux(bare, '0'), helper })).toBe(
+      'suid'
+    )
+    expect(sandboxPlan({ uid: 1000, platform: 'linux', read: linux(bare), helper })).toBe(
+      'namespace'
+    )
+    // No helper: the namespace sandbox when namespaces are on (a start under seccomp then fails
+    // closed: JOURNEY_SANDBOX_UNAVAILABLE), none when they are off.
+    expect(sandboxPlan({ uid: 1000, platform: 'linux', read: linux(docker), helper: null })).toBe(
+      'namespace'
+    )
+    expect(
+      sandboxPlan({ uid: 1000, platform: 'linux', read: linux(bare, '0'), helper: null })
+    ).toBeNull()
+    expect(sandboxPlan({ uid: 0, platform: 'linux', read: linux(docker), helper })).toBeNull()
+    expect(sandboxPlan({ uid: 501, platform: 'darwin', helper: null })).toBe('namespace')
+  })
+
+  it('points only the journey child at the helper', async () => {
+    expect(childEnv()).not.toHaveProperty('CHROME_DEVEL_SANDBOX')
+    expect(childEnv(SUID_SANDBOX_PATH).CHROME_DEVEL_SANDBOX).toBe(SUID_SANDBOX_PATH)
+    const envs: Array<Record<string, string> | undefined> = []
+    const fakeSpawn = (_c: string, _a: string[], opts: SpawnOptions) => {
+      envs.push(opts.env as Record<string, string> | undefined)
+      const child = new EventEmitter() as ChildProcess
+      const input = new PassThrough()
+      input.on('finish', () => setImmediate(() => child.emit('close', 0)))
+      Object.assign(child, { stdin: input, stdout: new PassThrough() })
+      return child
+    }
+    const cmd = { cmd: 'x', args: [] }
+    await runJourneyIsolated(job({ sandbox_kind: 'suid', sandbox_helper: SUID_SANDBOX_PATH }), {
+      spawn: fakeSpawn,
+      command: cmd,
+      uid: null
+    })
+    await runJourneyIsolated(job({ sandbox_kind: 'namespace', sandbox_helper: null }), {
+      spawn: fakeSpawn,
+      command: cmd,
+      uid: null
+    })
+    expect(envs[0]?.CHROME_DEVEL_SANDBOX).toBe(SUID_SANDBOX_PATH)
+    expect(envs[1]).not.toHaveProperty('CHROME_DEVEL_SANDBOX')
+  })
+
+  it('records suid-sandbox when the sandboxed start ran through the helper', async () => {
+    const seen = { bearer: null as string | null }
+    const out = await runChildJob(
+      job({ sandbox_kind: 'suid', sandbox_helper: SUID_SANDBOX_PATH }),
+      async (o) => (o.sandbox ? fakeBrowser(seen) : null)
+    )
+    expect(out.sandbox).toBe('suid-sandbox')
+    expect(parseChildResult({ ...out, outcome: out.outcome }, job().steps)?.sandbox).toBe(
+      'suid-sandbox'
+    )
   })
 })

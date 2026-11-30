@@ -204,6 +204,24 @@ RUN corepack enable pnpm
 # (help-video probes, remuxes, conversions, renders). ~800 MB of the image.
 FROM os-slim AS os-full
 RUN apk add --no-cache chromium nss freetype harfbuzz ttf-freefont ffmpeg
+# Hub browser journeys: Chromium's SUID sandbox helper, root-owned mode 4755 at a fixed path
+# (api/src/services/hub/verify/journey-child.ts SUID_SANDBOX_PATH). Only the isolated journey
+# child points Chromium at it (CHROME_DEVEL_SANDBOX); the PDF/PNG renderer is unchanged. It gives
+# Chromium its sandbox under Docker's default seccomp profile (which blocks user namespaces) and
+# when the process runs as uid 1000. When the chromium package ships no helper, nothing is
+# installed and journeys fall back to JOURNEY_SANDBOX_UNAVAILABLE / HUB_JOURNEYS_UNSANDBOXED=on.
+RUN for f in /usr/lib/chromium/chrome-sandbox /usr/lib/chromium/chrome_sandbox; do \
+      if [ -f "$f" ]; then \
+        mkdir -p /usr/local/lib/nivaro \
+        && install -o root -g root -m 4755 "$f" /usr/local/lib/nivaro/chrome-sandbox \
+        && break; \
+      fi; \
+    done; \
+    if [ -f /usr/local/lib/nivaro/chrome-sandbox ]; then \
+      echo "journeys: Chromium SUID sandbox helper installed"; \
+    else \
+      echo "journeys: chromium ships no SUID sandbox helper (journeys need user namespaces or HUB_JOURNEYS_UNSANDBOXED=on)"; \
+    fi
 
 # ─── Stage 7a: slim runner — `--target runner-slim`, nodeworks/nivaro:<v>-slim
 # No Chromium, no ffmpeg (#2789). Everything that needs them goes to the

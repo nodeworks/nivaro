@@ -112,7 +112,7 @@ export interface JourneyRun {
   shots: number
   blocked_hosts: string[]
   /** Chromium's own sandbox for this run: on, off (--no-sandbox inside the isolated child), null = not started. */
-  sandbox: 'on' | 'off' | null
+  sandbox: 'on' | 'suid-sandbox' | 'off' | null
   /** A fixed code when the run could not go ahead (JOURNEY_SANDBOX_UNAVAILABLE, JOURNEY_KEY_UNBINDABLE…). */
   code: string | null
   ms: number | null
@@ -206,7 +206,10 @@ export function journeyRunFromRow(r: Record<string, unknown>): JourneyRun {
     steps: parse<StepResult[]>(r.steps, []),
     shots: parse<string[]>(r.shots, []).length,
     blocked_hosts: parse<string[]>(r.blocked_hosts, []),
-    sandbox: r.sandbox === 'on' ? 'on' : r.sandbox === 'off' ? 'off' : null,
+    sandbox:
+      r.sandbox === 'on' || r.sandbox === 'suid-sandbox' || r.sandbox === 'off'
+        ? (r.sandbox as 'on' | 'suid-sandbox' | 'off')
+        : null,
     code: str(r.code),
     ms: num(r.ms),
     failed_step: num(r.failed_step),
@@ -771,7 +774,10 @@ export interface JourneyRunDeps extends AlertDeps {
 }
 
 /** A job as the Hub hands it over: the child adds the Chromium path and the sandbox choice. */
-export type IsolatedJob = Omit<ChildJob, 'executable_path' | 'sandbox' | 'profile_dir'>
+export type IsolatedJob = Omit<
+  ChildJob,
+  'executable_path' | 'sandbox' | 'sandbox_kind' | 'sandbox_helper' | 'profile_dir'
+>
 export type IsolateFn = ((job: IsolatedJob) => Promise<IsolatedRun>) & {
   /** Set when journeys may not run here at all (no Chromium sandbox, no operator opt-in). */
   refusal?: { code: string; message: string } | null
@@ -789,7 +795,13 @@ export async function localIsolate(): Promise<IsolateFn | null> {
   const mode = iso.sandbox
   const fn: IsolateFn = (job) =>
     mode
-      ? runJourneyIsolated({ ...job, executable_path: iso.executablePath, sandbox: mode })
+      ? runJourneyIsolated({
+          ...job,
+          executable_path: iso.executablePath,
+          sandbox: mode,
+          sandbox_kind: iso.kind,
+          sandbox_helper: iso.helper
+        })
       : Promise.resolve({ result: null, problem: SANDBOX_REFUSAL, killed: false })
   fn.refusal = mode ? null : { code: SANDBOX_UNAVAILABLE, message: SANDBOX_REFUSAL }
   return fn
@@ -916,7 +928,7 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
   const key = await envKey(run.environment_id)
 
   let outcome: JourneyOutcome
-  let sandbox: 'on' | 'off' | null = null
+  let sandbox: 'on' | 'suid-sandbox' | 'off' | null = null
   let code: string | null = null
   const early = (reason: string): JourneyOutcome => ({
     status: 'unverified',

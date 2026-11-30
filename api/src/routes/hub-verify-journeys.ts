@@ -115,11 +115,13 @@ async function browserState(): Promise<{
   available: boolean
   sandbox: 'required' | 'refused' | 'unsandboxed_allowed'
   runs_as: 'nobody' | 'hub' | null
+  /** namespace = Chromium's own; suid = the image's SUID helper; null = none here. */
+  kind: 'namespace' | 'suid' | null
 }> {
   try {
     const { journeyIsolation } = await import('../services/hub/verify/journey-child.js')
     const iso = await journeyIsolation()
-    if (!iso) return { available: false, sandbox: 'required', runs_as: null }
+    if (!iso) return { available: false, sandbox: 'required', runs_as: null, kind: null }
     return {
       available: true,
       sandbox: !iso.sandbox
@@ -127,10 +129,11 @@ async function browserState(): Promise<{
         : iso.unsandboxedAllowed
           ? 'unsandboxed_allowed'
           : 'required',
-      runs_as: iso.runsAs
+      runs_as: iso.runsAs,
+      kind: iso.kind
     }
   } catch {
-    return { available: false, sandbox: 'required', runs_as: null }
+    return { available: false, sandbox: 'required', runs_as: null, kind: null }
   }
 }
 

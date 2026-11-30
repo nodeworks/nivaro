@@ -70,7 +70,7 @@ export async function up(knex: Knex): Promise<void> {
       longText(t, knex, 'steps').nullable()
       longText(t, knex, 'shots').nullable()
       t.string('blocked_hosts', 1200).nullable()
-      t.string('sandbox', 8).nullable()
+      t.string('sandbox', 16).nullable()
       t.string('code', 48).nullable()
       t.integer('ms').nullable()
       t.integer('failed_step').nullable()

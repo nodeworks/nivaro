@@ -110,7 +110,7 @@ export interface JourneyRun {
   shots: number
   blocked_hosts: string[]
   /** Chromium's own sandbox: on, off (--no-sandbox inside the isolated runner), null = not started. */
-  sandbox: 'on' | 'off' | null
+  sandbox: 'on' | 'suid-sandbox' | 'off' | null
   /** JOURNEY_SANDBOX_UNAVAILABLE, JOURNEY_KEY_UNBINDABLE, JOURNEYS_NOT_ALLOWED … or null. */
   code: string | null
   ms: number | null
@@ -144,6 +144,7 @@ export interface BrowserState {
   /** required = sandbox or nothing (default); refused = no sandbox here and no opt-in; unsandboxed_allowed = operator opt-in. */
   sandbox: 'required' | 'refused' | 'unsandboxed_allowed'
   runs_as: 'nobody' | 'hub' | null
+  kind?: 'namespace' | 'suid' | null
 }
 
 export interface EnvJourneys {

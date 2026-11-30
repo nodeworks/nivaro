@@ -34,6 +34,10 @@ export interface ChildJob {
    * off      = --no-sandbox straight away (same opt-in; the platform cannot give a sandbox).
    */
   sandbox: 'require' | 'fallback' | 'off'
+  /** Which sandbox a sandboxed start gets: the namespace one, or the SUID helper (null = none). */
+  sandbox_kind: 'namespace' | 'suid' | null
+  /** The SUID helper's path (the parent hands it to Chromium as CHROME_DEVEL_SANDBOX). */
+  sandbox_helper: string | null
   /** The run's browser profile folder (made, and removed after a kill, by the parent). */
   profile_dir: string | null
   /** Production and not marked writes allowed: the browser sends no write request at all. */
@@ -46,7 +50,8 @@ export interface ChildResult {
   outcome: JourneyOutcome
   /** base64 JPEG, index = the outcome's picture index. */
   shots: string[]
-  sandbox: 'on' | 'off'
+  /** on = the namespace / platform sandbox; suid-sandbox = Chromium's SUID helper; off = --no-sandbox. */
+  sandbox: 'on' | 'suid-sandbox' | 'off'
   /** A fixed code when the run could not start the way it must (JOURNEY_SANDBOX_UNAVAILABLE). */
   code: string | null
 }
@@ -78,6 +83,10 @@ export function parseJob(raw: string): ChildJob | null {
       max_seconds: max,
       executable_path: String(j.executable_path ?? ''),
       sandbox: j.sandbox === 'fallback' ? 'fallback' : j.sandbox === 'off' ? 'off' : 'require',
+      sandbox_kind:
+        j.sandbox_kind === 'suid' ? 'suid' : j.sandbox_kind === 'namespace' ? 'namespace' : null,
+      sandbox_helper:
+        typeof j.sandbox_helper === 'string' && j.sandbox_helper ? j.sandbox_helper : null,
       profile_dir: typeof j.profile_dir === 'string' && j.profile_dir ? j.profile_dir : null,
       read_only: j.read_only !== false,
       key: typeof j.key === 'string' && /^nvk_[a-f0-9]{32}$/.test(j.key) ? j.key : null,
@@ -95,7 +104,7 @@ export async function runChildJob(
   report: (line: Record<string, unknown>) => void = () => undefined
 ): Promise<ChildResult> {
   const shots: string[] = []
-  let mode: 'on' | 'off' = 'off'
+  let mode: ChildResult['sandbox'] = 'off'
   let sandboxRefused = false
   const outcome = await runJourney(
     {
@@ -121,7 +130,7 @@ export async function runChildJob(
             sandboxed = null
           }
           if (sandboxed) {
-            mode = 'on'
+            mode = job.sandbox_kind === 'suid' ? 'suid-sandbox' : 'on'
             return sandboxed
           }
           if (job.sandbox === 'require') {
