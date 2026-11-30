@@ -1,7 +1,7 @@
 import knexFactory, { type Knex } from 'knex'
 import { db } from '../../../db/index.js'
 import { rawRows } from '../../../db/raw-rows.js'
-import { knexConfigFor } from '../db/connection.js'
+import { type HubDbConnection, knexConfigFor } from '../db/connection.js'
 import { isBundledRecord, openDatabaseConnection } from '../db/databases.js'
 import { rememberSecrets, type Secrets, scrubText } from '../db/provision-common.js'
 import { getServerRow, type HubDbServerRow, openAdminSecret } from '../db/servers.js'
@@ -294,4 +294,36 @@ export function errText(err: unknown): string {
       .join(' | ')
       .slice(0, 400)
   return String((err as { message?: unknown })?.message ?? err).slice(0, 400)
+}
+
+/** Opens a connection ON one database with a login (hubx neon: the keep set on Postgres). */
+export type DatabaseOpener = <T>(
+  conn: HubDbConnection,
+  fn: (exec: SqlExec) => Promise<T>
+) => Promise<T>
+
+/**
+ * hubx neon: runs `fn` with an exec on the app's own database, signed in with its own login (it
+ * owns the tables a keep set reads and writes). One connection, scrubbed errors, closed in
+ * finally; the provisioning connection's statement timeout (a keep set is small).
+ */
+export const withDatabaseExec: DatabaseOpener = async (conn, fn) => {
+  const secrets: Secrets = { passwords: [conn.password], logins: [conn.user] }
+  let k: Knex | null = null
+  try {
+    k = knexFactory(knexConfigFor(conn))
+    rememberSecrets(k, secrets)
+    const kk = k
+    const exec: SqlExec = async (sql, bindings = []) => {
+      const text = bindings.length ? sql : sql.replace(/\?/g, '\\?')
+      try {
+        return rawRows<Record<string, unknown>>(await kk.raw(text, bindings as Knex.RawBinding[]))
+      } catch (err) {
+        throw new Error(scrubText(err, secrets))
+      }
+    }
+    return await fn(exec)
+  } finally {
+    if (k) await k.destroy().catch(() => undefined)
+  }
 }

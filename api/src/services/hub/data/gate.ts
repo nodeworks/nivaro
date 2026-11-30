@@ -17,12 +17,15 @@ export interface DataGate {
   refresh_enabled: boolean
   drill_enabled: boolean
   rehearsal_enabled: boolean
+  /** hubx neon: point-in-time restores (they switch a live environment, production included). */
+  restore_enabled: boolean
 }
 
 export const GATE_OFF: DataGate = {
   refresh_enabled: false,
   drill_enabled: false,
-  rehearsal_enabled: false
+  rehearsal_enabled: false,
+  restore_enabled: false
 }
 
 export const GATE_WARNING =
@@ -37,7 +40,8 @@ export async function readGate(): Promise<DataGate> {
     return {
       refresh_enabled: v.refresh_enabled === true,
       drill_enabled: v.drill_enabled === true,
-      rehearsal_enabled: v.rehearsal_enabled === true
+      rehearsal_enabled: v.rehearsal_enabled === true,
+      restore_enabled: v.restore_enabled === true
     }
   } catch {
     return { ...GATE_OFF }
@@ -79,7 +83,8 @@ export async function saveGate(
 const WORDS: Record<keyof DataGate, string> = {
   refresh_enabled: 'Refreshes',
   drill_enabled: 'Restore drills',
-  rehearsal_enabled: 'Move rehearsals'
+  rehearsal_enabled: 'Move rehearsals',
+  restore_enabled: 'Point-in-time restores'
 }
 
 /** Refuses (409 FEATURE_OFF) unless the switch is on. */

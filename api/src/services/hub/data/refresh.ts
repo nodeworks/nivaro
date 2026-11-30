@@ -24,6 +24,7 @@ import { openSecret, sealSecret } from '../secrets.js'
 import { deploymentClient } from '../shared/deployment-client.js'
 import { type AppChannel, appChannelFor, dataPath } from './app-calls.js'
 import { backupFolder, backupInto } from './backup.js'
+import { readDbShape } from './db-shape.js'
 import {
   appLoginOf,
   assertNotBundled,
@@ -37,6 +38,7 @@ import {
   withServerExec
 } from './env-db.js'
 import { assertGate, type DataGate, readGate } from './gate.js'
+import type { InstantDeps, InstantPlan } from './instant-refresh.js'
 import {
   backupFileName,
   databaseFilesSql,
@@ -160,9 +162,16 @@ export interface RefreshPlan {
   /** What a person types to start: the pinned target database's name. */
   confirm: string | null
   plan_hash: string
+  /**
+   * hubx neon: how the copy is made — `neon_branch` (instant refresh, instant-refresh.ts) or
+   * `copy` (BACKUP / RESTORE on SQL Server, this file); `method_reason` says why an instant
+   * refresh did not apply. Absent on plans made before.
+   */
+  method?: 'copy' | 'neon_branch'
+  method_reason?: string | null
 }
 
-export interface RefreshDeps extends RunnerDeps {
+export interface RefreshDeps extends RunnerDeps, Omit<InstantDeps, keyof RunnerDeps> {
   opener?: ServerOpener
   channel?: (envId: number) => Promise<AppChannel>
   promoteLock?: PromoteLock
@@ -341,7 +350,7 @@ const sameIdentity = (a: DbIdentity | null | undefined, b: DbIdentity | null | u
   !!a && !!b && a.database_id === b.database_id && a.create_date === b.create_date
 
 /** What the target app answers on refresh-keeps: its keep entries and what it says it is. */
-async function targetAnswer(
+export async function targetAnswer(
   ch: AppChannel
 ): Promise<{ keeps: unknown; environment: string | null } | null> {
   try {
@@ -371,6 +380,34 @@ export async function planRefresh(
   // Spec 5.10 C: a database on the box is never a refresh's source or target.
   assertNotBundled(source)
   assertNotBundled(target)
+  // hubx neon: both on Neon branches of one project the Hub manages → an instant refresh.
+  const instant = await import('./instant-refresh.js')
+  const shape = deps.shape ?? readDbShape
+  const fit = instant.instantFit(
+    await shape(source).catch(() => ({
+      kind: 'none' as const,
+      why: 'The source’s database could not be read.'
+    })),
+    await shape(target).catch(() => ({
+      kind: 'none' as const,
+      why: 'The target’s database could not be read.'
+    })),
+    target.env.id,
+    target.app.id
+  )
+  if (fit.fits) return instant.planInstantRefresh(source, target, fit, body, deps)
+  const copyPlan = await planCopyRefresh(source, target, sourceId, targetEnvId, body, deps)
+  return { ...copyPlan, method: 'copy', method_reason: fit.why }
+}
+
+async function planCopyRefresh(
+  source: EnvData,
+  target: EnvData,
+  sourceId: number,
+  targetEnvId: number,
+  body: Record<string, unknown>,
+  deps: RefreshDeps
+): Promise<RefreshPlan> {
   const checks = refreshRefusals(source, target)
   const gate = await (deps.gate ?? readGate)()
   if (!gate.refresh_enabled)
@@ -525,7 +562,7 @@ export async function planRefresh(
  * the run (`prior`: on a dedicated app whether maintenance was already on; on a shared app the
  * environment's listed status). The prior state is recorded once, never overwritten by a resume.
  */
-async function setMaintenance(
+export async function setMaintenance(
   ch: AppChannel,
   envId: number,
   on: boolean,
@@ -977,6 +1014,10 @@ export async function startRefresh(
       `Type the target database name (${plan.confirm}) to start.`,
       400
     )
+  if (plan.method === 'neon_branch') {
+    const { startInstantRefresh } = await import('./instant-refresh.js')
+    return startInstantRefresh(plan as InstantPlan, by, deps)
+  }
   const t = await targetsFor(plan, await keepEntries(targetEnvId, deps))
   const lock = deps.promoteLock ?? defaultPromoteLock()
   return withEnvLocks(lock, [targetEnvId, plan.source.env_id], async (release) =>
@@ -1016,6 +1057,10 @@ export async function resumeRefresh(runId: number, deps: RefreshDeps = {}): Prom
   if (!run) throw new DataError('NOT_FOUND', 'No such refresh.', 404)
   const why = resumeRefusal(run)
   if (why) throw new DataError('NOT_RESUMABLE', why)
+  if (run.plan?.method === 'neon_branch') {
+    const { resumeInstantRefresh } = await import('./instant-refresh.js')
+    return resumeInstantRefresh(run, deps)
+  }
   await assertGate('refresh_enabled', deps.gate ? await deps.gate() : undefined)
   const plan = run.plan as unknown as RefreshPlan & { entries?: string[] }
   const [source, target] = await Promise.all([
@@ -1076,6 +1121,27 @@ export async function newestRefreshRun(envId: number): Promise<DataRun | null> {
   return r ? runFromRow(r) : null
 }
 
+/** Whether an instant refresh (hubx neon) can still be rolled back, and why not. */
+export function instantRollbackRefusal(
+  run: DataRun,
+  now = new Date(),
+  newest: Pick<DataRun, 'id'> | null = null
+): string | null {
+  if (run.kind !== 'refresh' || run.plan?.method !== 'neon_branch')
+    return 'Only an instant refresh rolls back this way.'
+  if (run.status === 'running' || run.status === 'waiting') return 'The refresh is still running.'
+  if (newest && newest.id !== run.id)
+    return 'A newer refresh or rollback ran on this environment since: only the newest can be rolled back.'
+  const art = run.artifact ?? {}
+  if (art.rolled_back_at) return 'This refresh was already rolled back.'
+  if (art.retired_at) return 'Its old database is gone: the window ended.'
+  if ((art.switch as { deploy_id?: unknown } | undefined)?.deploy_id == null)
+    return 'The target was never switched: nothing to roll back (abandon the run instead).'
+  if (!run.expires_at || Date.parse(run.expires_at) < now.getTime())
+    return 'The rollback window has ended.'
+  return null
+}
+
 /** Whether a refresh can still be rolled back, and why not. */
 export function rollbackRefusal(
   run: DataRun,
@@ -1083,6 +1149,7 @@ export function rollbackRefusal(
   newest: Pick<DataRun, 'id'> | null = null
 ): string | null {
   if (run.kind !== 'refresh') return 'Only a refresh can be rolled back.'
+  if (run.plan?.method === 'neon_branch') return instantRollbackRefusal(run, now, newest)
   if (run.status === 'running' || run.status === 'waiting') return 'The refresh is still running.'
   if (newest && newest.id !== run.id)
     return 'A newer refresh or rollback ran on this environment since: only the newest can be rolled back.'
@@ -1217,6 +1284,10 @@ export async function startRefreshRollback(
 ): Promise<number> {
   const run = await readRun(refreshRunId)
   if (!run) throw new DataError('NOT_FOUND', 'No such refresh.', 404)
+  if (run.plan?.method === 'neon_branch') {
+    const { startInstantRollback } = await import('./instant-refresh.js')
+    return startInstantRollback(run, body, by, deps)
+  }
   const why = rollbackRefusal(run, new Date(), await newestRefreshRun(run.environment_id))
   if (why)
     throw new DataError(
@@ -1261,6 +1332,10 @@ export async function resumeRefreshRollback(runId: number, deps: RefreshDeps = {
   if (rb?.kind !== 'refresh_rollback') throw new DataError('NOT_FOUND', 'No such rollback.', 404)
   if (rb.status !== 'interrupted' && rb.status !== 'failed')
     throw new DataError('NOT_RESUMABLE', 'Only an interrupted or failed rollback can be resumed.')
+  if (rb.plan?.method === 'neon_branch') {
+    const { resumeInstantRollback } = await import('./instant-refresh.js')
+    return resumeInstantRollback(rb, deps)
+  }
   const refreshRun = await readRun(Number(rb.plan?.refresh_run))
   if (!refreshRun)
     throw new DataError('NOT_FOUND', 'The refresh this rollback undoes is gone.', 404)
@@ -1285,8 +1360,13 @@ export async function resumeRefreshRollback(runId: number, deps: RefreshDeps = {
  */
 export async function expireRefresh(
   run: DataRun,
-  deps: { opener?: ServerOpener } = {}
+  deps: { opener?: ServerOpener } & InstantDeps = {}
 ): Promise<void> {
+  if (run.plan?.method === 'neon_branch') {
+    const { retireInstant } = await import('./instant-refresh.js')
+    await retireInstant(run, null, deps)
+    return
+  }
   const file = typeof run.artifact?.rollback_file === 'string' ? run.artifact.rollback_file : null
   let note: string | null = null
   if (file && !run.artifact?.rollback_deleted_at) {
@@ -1324,7 +1404,9 @@ export async function abandonRun(
 ): Promise<DataRun> {
   const run = await readRun(runId)
   if (!run) throw new DataError('NOT_FOUND', 'No such run.', 404)
-  const ok = run.status === 'interrupted' || (run.kind === 'refresh' && run.status === 'failed')
+  const ok =
+    run.status === 'interrupted' ||
+    ((run.kind === 'refresh' || run.kind === 'pitr') && run.status === 'failed')
   if (!ok)
     throw new DataError(
       'RUN_ENDED',
@@ -1334,7 +1416,10 @@ export async function abandonRun(
   if (typeof confirm !== 'string' || confirm.trim() !== want)
     throw new DataError('CONFIRM_MISMATCH', `Type ${want} to abandon this run.`, 400)
   const art = run.artifact ?? {}
-  if (run.kind === 'refresh' && !art.restore_started_at) {
+  if ((run.kind === 'refresh' && run.plan?.method === 'neon_branch') || run.kind === 'pitr') {
+    const { abandonInstant } = await import('./instant-refresh.js')
+    await abandonInstant(run, deps)
+  } else if (run.kind === 'refresh' && !art.restore_started_at) {
     const took = run.steps.find((s) => s.key === 'maintenance_on')
     if (took && took.state !== 'pending') {
       const ch = await (deps.channel ?? appChannelFor)(run.environment_id)
@@ -1362,5 +1447,12 @@ export function abandonConfirm(run: Pick<DataRun, 'kind' | 'id' | 'plan'>): stri
   const p = (run.plan ?? {}) as { target?: { database?: unknown }; database?: unknown }
   if (run.kind === 'refresh') return String(p.target?.database ?? run.id)
   if (run.kind === 'refresh_rollback') return String(p.database ?? run.id)
+  // hubx neon: a restore (and its rollback) is confirmed by the environment key.
+  if (run.kind === 'pitr') {
+    const e = (run.plan as { confirm?: unknown } | null)?.confirm
+    return String(e ?? run.id)
+  }
+  if (run.kind === 'pitr_rollback')
+    return String((run.plan as { environment?: unknown } | null)?.environment ?? run.id)
   return String(run.id)
 }

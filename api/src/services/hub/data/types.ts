@@ -18,7 +18,10 @@ export const DATA_RUN_KINDS = [
   'restore_drill',
   'refresh',
   'refresh_rollback',
-  'rehearsal'
+  'rehearsal',
+  // hubx neon: point-in-time restore (Neon branch at a time, RDS restore into a new instance)
+  'pitr',
+  'pitr_rollback'
 ] as const
 export type DataRunKind = (typeof DATA_RUN_KINDS)[number]
 
@@ -114,6 +117,14 @@ export type DataCode =
   | 'TARGET_UNVERIFIED'
   | 'ENV_ARCHIVED'
   | 'NOT_NEWEST'
+  // hubx neon: instant refresh on Neon and point-in-time restore
+  | 'SWITCH_UNSUPPORTED'
+  | 'NOT_RESTORABLE'
+  | 'TIME_OUT_OF_RANGE'
+  | 'REASON_REQUIRED'
+  | 'CHANGE_FAILED'
+  | 'COPY_UNREACHABLE'
+  | 'SWITCH_FAILED'
 
 export class DataError extends Error {
   code: DataCode

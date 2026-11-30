@@ -1489,8 +1489,52 @@ export const HUB_ROUTES: HubRoute[] = [
     {
       body: {
         source_env_id: n('The environment to copy from', { required: true }),
-        transfer_path: s('Optional transfer path')
+        transfer_path: s('Optional transfer path'),
+        at: s(
+          'Instant refresh on Neon only: branch from the source as it was at this time (ISO UTC)'
+        )
+      },
+      notes:
+        'The plan says how the copy is made: `method` neon_branch (instant: a Neon branch of the source, then a switch) or copy (BACKUP / RESTORE), and `method_reason` why an instant refresh did not apply.'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/data/restore/plan',
+    'Data care',
+    'admin',
+    'plan',
+    'Plan a point-in-time restore of this environment’s database (a Neon branch at that time, or an RDS restore into a new instance)',
+    { body: { at: s('The time to restore to (ISO UTC)', { required: true }) } }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/data/restore',
+    'Data care',
+    'admin',
+    'write',
+    'Start a point-in-time restore planned with restore/plan (switches the environment to the restored copy; answers 202 with the run id)',
+    {
+      sensitive: true,
+      accepted: true,
+      body: {
+        at: s('The time to restore to (ISO UTC)', { required: true }),
+        plan_hash: s('The plan_hash from restore/plan', { required: true }),
+        confirm: s('Type the environment key', { required: true }),
+        reason: s('Why (required for production, at least 8 characters)')
       }
+    }
+  ),
+  r(
+    'POST',
+    '/data/runs/:id/retire',
+    'Data care',
+    'admin',
+    'write',
+    'Remove the old copy of an instant refresh or a restore now (ends its rollback window)',
+    {
+      body: { confirm: s('Type the environment key', { required: true }) },
+      sensitive: true
     }
   ),
   r(
@@ -1567,7 +1611,7 @@ export const HUB_ROUTES: HubRoute[] = [
     'Data care',
     'admin',
     'write',
-    'Resume an interrupted refresh or refresh rollback',
+    'Resume an interrupted refresh, restore or rollback',
     { accepted: true, notes: 'Any other kind of run answers 409 NOT_RESUMABLE.' }
   ),
   r(
@@ -1576,9 +1620,13 @@ export const HUB_ROUTES: HubRoute[] = [
     'Data care',
     'admin',
     'write',
-    'Roll a refresh back, within its rollback window',
+    'Roll a refresh or a restore back, within its rollback window',
     {
-      body: { confirm: s('Typed confirmation naming the database', { required: true }) },
+      body: {
+        confirm: s('Typed confirmation: the database (refresh) or the environment key (restore)', {
+          required: true
+        })
+      },
       sensitive: true,
       accepted: true
     }
@@ -1601,7 +1649,7 @@ export const HUB_ROUTES: HubRoute[] = [
     'Data care',
     'admin',
     'read',
-    'The switches that allow refreshes, drills and rehearsals (all off by default)'
+    'The switches that allow refreshes, drills, rehearsals and restores (all off by default)'
   ),
   r(
     'PUT',
@@ -1609,12 +1657,13 @@ export const HUB_ROUTES: HubRoute[] = [
     'Data care',
     'admin',
     'write',
-    'Turn refreshes, drills and rehearsals on or off',
+    'Turn refreshes, drills, rehearsals and restores on or off',
     {
       body: {
         refresh_enabled: b(),
         drill_enabled: b(),
-        rehearsal_enabled: b()
+        rehearsal_enabled: b(),
+        restore_enabled: b()
       },
       sensitive: true
     }
