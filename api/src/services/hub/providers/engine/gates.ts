@@ -361,7 +361,17 @@ async function dataRunIsRollbackLike(runId: number): Promise<boolean> {
 }
 
 /** The data run kinds that may carry provider changes (services/hub/data). */
-const DATA_ORIGIN_RUNS: readonly string[] = ['refresh', 'refresh_rollback', 'pitr', 'pitr_rollback']
+const DATA_ORIGIN_RUNS: readonly string[] = [
+  'refresh',
+  'refresh_rollback',
+  'pitr',
+  'pitr_rollback',
+  // hubx failover: standby set up / re-seed / removal, failover, drill
+  'standby',
+  'standby_remove',
+  'failover',
+  'failover_drill'
+]
 
 function idList(v: unknown): Set<number> {
   const out = new Set<number>()
@@ -409,6 +419,9 @@ async function judgeDataOrigin(
   }
   const made = idList((art.made as { resources?: unknown } | undefined)?.resources)
   const retire = idList((art.retire as { resources?: unknown } | undefined)?.resources)
+  // hubx failover (ruling F6): resources Hub code listed for an UPDATE only (the replica it
+  // promotes, the names it points elsewhere, the login it locks out) — never a delete.
+  const touch = idList((art.touch as { resources?: unknown } | undefined)?.resources)
   const ids = c.resourceIds ?? []
   const isListed = (i: number) =>
     ids[i] != null && (made.has(Number(ids[i])) || retire.has(Number(ids[i])))
@@ -426,7 +439,10 @@ async function judgeDataOrigin(
       throw bad('The data run this change belongs to is not running.')
     if (c.environmentId == null)
       throw bad("A data run makes resources only in its own environment's scope.")
-    if (a === 'update' && (ids[i] == null || !made.has(Number(ids[i]))))
+    if (
+      a === 'update' &&
+      (ids[i] == null || (!made.has(Number(ids[i])) && !touch.has(Number(ids[i]))))
+    )
       throw bad('A data run updates only the resources it made or adopted.')
   }
 }
@@ -462,9 +478,11 @@ export async function copySourceRefusal(o: {
   /** The project row a primary-branch copy reads (a data run may declare it). */
   let projectRow: number | null = null
   if (o.type === 'aws.rds_instance') {
-    const v = o.fields.restore_from
+    // hubx failover: a read replica (`replica_of`) copies its source in full, like a restore.
+    const replica = o.fields.replica_of
+    const v = replica != null && replica !== '' ? replica : o.fields.restore_from
     if (v == null || v === '') return null
-    field = 'restore_from'
+    field = replica != null && replica !== '' ? 'replica_of' : 'restore_from'
     const id =
       typeof v === 'object' && v !== null
         ? Number((v as { resourceId?: unknown }).resourceId)

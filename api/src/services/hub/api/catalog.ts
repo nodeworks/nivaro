@@ -1805,7 +1805,8 @@ export const HUB_ROUTES: HubRoute[] = [
         refresh_enabled: b(),
         drill_enabled: b(),
         rehearsal_enabled: b(),
-        restore_enabled: b()
+        restore_enabled: b(),
+        failover_enabled: b('Standbys, failovers and failover drills')
       },
       sensitive: true
     }
@@ -1824,6 +1825,160 @@ export const HUB_ROUTES: HubRoute[] = [
       },
       sensitive: true,
       notes: 'Refused for anything that counts as production (PRODUCTION_TARGET).'
+    }
+  ),
+  // ─── Failover (routes/hub-failover.ts, hubx idea 13) ────────────────────────
+  r(
+    'GET',
+    '/environments/:envId/failover',
+    'Failover',
+    'admin',
+    'read',
+    'An environment’s standby, its runs, its names and the locations a standby may use'
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/standby/plan',
+    'Failover',
+    'admin',
+    'read',
+    'Plan a standby in a second deploy location (or a re-seed after a failover)',
+    {
+      body: {
+        driver_id: n('The standby location’s Docker driver'),
+        stack: s('Standby stack name (default: the primary’s)'),
+        lower_ttl: n('TTL (s) for the environment’s names; null = leave them'),
+        drill_every_days: n('Drill reminder cadence (7–365); null = none'),
+        reseed: b('Re-seed the old side after a failover')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/standby',
+    'Failover',
+    'admin',
+    'write',
+    'Set up (or re-seed) the standby: stack at 0 replicas, a database replica, short TTLs',
+    {
+      body: {
+        driver_id: n('As planned'),
+        stack: s('As planned'),
+        lower_ttl: n('As planned'),
+        drill_every_days: n('As planned'),
+        reseed: b('As planned'),
+        plan_hash: s('The plan’s hash', { required: true }),
+        confirm: s('The environment key', { required: true })
+      },
+      accepted: true,
+      sensitive: true
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/standby/remove/plan',
+    'Failover',
+    'admin',
+    'read',
+    'Plan removing the standby'
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/standby/remove',
+    'Failover',
+    'admin',
+    'write',
+    'Remove the standby (its stack, its replica, its placement)',
+    {
+      body: {
+        plan_hash: s('The plan’s hash', { required: true }),
+        confirm: s('The environment key', { required: true })
+      },
+      accepted: true,
+      sensitive: true
+    }
+  ),
+  r(
+    'PUT',
+    '/environments/:envId/failover/drill-schedule',
+    'Failover',
+    'admin',
+    'write',
+    'Set how often a failover drill is due (the reminder)',
+    { body: { drill_every_days: n('7–365, or null for no reminder') } }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/plan',
+    'Failover',
+    'admin',
+    'read',
+    'Plan a failover (or a drill): data-loss window, downtime, DNS TTL, checks',
+    {
+      body: {
+        primary_gone: b('The primary location is lost and cannot be fenced'),
+        drill: b('A drill (non-production only)')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover',
+    'Failover',
+    'admin',
+    'write',
+    'Fail the environment over to its standby (fence, promote, switch, names, smoke)',
+    {
+      body: {
+        plan_hash: s('The plan’s hash', { required: true }),
+        confirm: s('The environment key', { required: true }),
+        primary_gone: b('As planned'),
+        gone_confirm: s('“the primary is gone” when primary_gone'),
+        drill: b('As planned')
+      },
+      accepted: true,
+      sensitive: true,
+      notes:
+        'The primary is fenced first; a primary that cannot be fenced stops the run (FENCE_UNPROVEN) unless primary_gone was planned and typed.'
+    }
+  ),
+  r(
+    'PUT',
+    '/environments/:envId/failover/schedule',
+    'Failover',
+    'admin',
+    'write',
+    'Schedule a planned failover (a switch back) for a time in a window',
+    {
+      body: {
+        at: s('UTC time, a minute to 90 days ahead', { required: true }),
+        confirm: s('The environment key', { required: true })
+      },
+      sensitive: true
+    }
+  ),
+  r(
+    'DELETE',
+    '/environments/:envId/failover/schedule',
+    'Failover',
+    'admin',
+    'write',
+    'Cancel a scheduled failover'
+  ),
+  r(
+    'POST',
+    '/failover/runs/:id/resume',
+    'Failover',
+    'admin',
+    'write',
+    'Resume a standby, removal or failover run that stopped',
+    {
+      body: {
+        primary_gone: b('Take the “primary is gone” path at the fence (never on a drill)'),
+        gone_confirm: s('“the primary is gone”')
+      },
+      accepted: true,
+      sensitive: true
     }
   ),
   // ─── Config promotion (routes/hub-config.ts, idea 30) ───────────────────────
