@@ -662,6 +662,7 @@
           <a class="docs-nav-item" data-section="hub-aws-locations" href="#hub-aws-locations">AWS deploy locations</a>
           <a class="docs-nav-item" data-section="hub-signin" href="#hub-signin">Sign-in via the Hub</a>
           <a class="docs-nav-item" data-section="hub-databases" href="#hub-databases">Hub databases</a>
+          <a class="docs-nav-item" data-section="hub-data" href="#hub-data">Backups, refreshes and rehearsals</a>
           <a class="docs-nav-item" data-section="hub-create-app" href="#hub-create-app">Creating apps from the Hub</a>
           <a class="docs-nav-item" data-section="hub-shared" href="#hub-shared">Shared deployments</a>
           <a class="docs-nav-item" data-section="hub-moves" href="#hub-moves">Moving an environment</a>
@@ -23592,6 +23593,17 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
               <tr><td><code class="doc-code">HUB_ERROR</code></td><td>500. The Hub could not do that; see the server log.</td></tr></tr></tbody>
           </table></div>
           <!-- /SYNC:hub-databases -->
+        </div>
+
+        <div class="doc-section" id="s-hub-data" data-toc='[{"id":"hub-data","label":"Backups, refreshes and rehearsals"},{"id":"hub-data-instant","label":"Instant refresh on Neon"},{"id":"hub-data-pitr","label":"Restoring to a point in time"}]'>
+          <!-- SYNC:hub-data -->
+          <h1 class="doc-h1" id="hub-data">Backups, refreshes and rehearsals</h1>
+          <p class="doc-p">Apps → Backups &amp; data looks after each environment’s data: backups, restore drills, refreshes of a lower environment from a higher one (instant on Neon), point-in-time restores and move rehearsals.</p>
+          <h3 class="doc-h3" id="hub-data-instant">Instant refresh on Neon</h3>
+          <p class="doc-p">When both databases live on Neon branches the Hub manages in one project, a refresh makes a Neon branch of the source instead of a backup and a restore, then switches the target to it; the old branch is kept for 24 hours.</p>
+          <h2 class="doc-h2" id="hub-data-pitr">Restoring to a point in time</h2>
+          <p class="doc-p">Brings an environment’s database (a Neon branch or an RDS instance the Hub manages) back to a moment you pick, as a new copy the environment switches to; Roll back switches back within 24 hours.</p>
+          <!-- /SYNC:hub-data -->
         </div>
 
         <div class="doc-section" id="s-hub-create-app" data-toc='[{"id":"hub-create-app","label":"Creating apps from the Hub"},{"id":"hub-create-targets","label":"Targets: where new apps go"},{"id":"hub-create-template","label":"The deploy repository template"},{"id":"hub-create-host","label":"Host prerequisites"},{"id":"hub-create-form","label":"What you enter"},{"id":"hub-create-steps","label":"The steps"},{"id":"hub-create-docker","label":"Creating on Docker or on a shared deployment"},{"id":"hub-create-docker-stack","label":"Docker: the Hub agent deploys the stack"},{"id":"hub-create-shared","label":"Shared: placed on a shared deployment"},{"id":"hub-create-waits","label":"Waits"},{"id":"hub-create-waits-operator","label":"Waiting for the deploy key"},{"id":"hub-create-waits-name","label":"Manual names: the ticket"},{"id":"hub-create-admin","label":"The first administrator"},{"id":"hub-create-control","label":"Retry, check, cancel and delete"},{"id":"hub-create-routes","label":"Routes"},{"id":"hub-create-blockers","label":"Blocker codes"}]'>
