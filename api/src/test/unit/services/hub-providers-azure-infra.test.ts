@@ -382,6 +382,38 @@ describe('azure infra: the VM', () => {
   })
 })
 
+describe('azure infra: observing every type', () => {
+  it('reads each recorded part as its own type (and plans no change against the same values)', async () => {
+    const cases: Array<[string, string, string, RegExp]> = [
+      ['azure.virtual_network', VNET, 'infra-vnet', /virtualNetworks\/nvr-west-vnet$/],
+      ['azure.subnet', SUBNET, 'infra-subnet', /subnets\/nvr-west-box$/],
+      ['azure.network_security_group', NSG, 'infra-nsg', /networkSecurityGroups\/nvr-west-nsg$/],
+      ['azure.public_ip', PIP, 'infra-pip', /publicIPAddresses\/nvr-west-ip$/],
+      ['azure.network_interface', NIC, 'infra-nic', /networkInterfaces\/nvr-west-nic$/],
+      ['azure.virtual_machine', VM, 'infra-vm', /virtualMachines\/nvr-west$/],
+      ['azure.postgres_server', PG, 'infra-postgres', /flexibleServers\/nvr-west-db-1a2b3c$/],
+      ['azure.dns_zone', ZONE, 'infra-dns-zone', /dnsZones\/apps\.example\.org$/],
+      [
+        'azure.dns_record',
+        `${ZONE}/A/shop`,
+        'infra-dns-record',
+        /dnsZones\/apps\.example\.org\/A\/shop$/
+      ]
+    ]
+    for (const [type, id, fixture, path] of cases) {
+      const { ctx } = harness([{ method: 'GET', path, body: fx(fixture) }])
+      const seen = await azureAdapter.observe(ctx, type, id)
+      expect(seen?.type).toBe(type)
+      expect(seen?.externalId).toBe(id)
+      // A delete of it plans as a delete of that part.
+      const [del] = azureAdapter.plan(ctx, null, seen)
+      expect(del.kind).toBe('delete')
+      const [same] = azureAdapter.plan(ctx, desired(type, { ...seen?.fields }, {}, {}, id), seen)
+      expect(same.kind).toBe('noop')
+    }
+  })
+})
+
 describe('azure infra: network', () => {
   it('reads a network security group’s allow rules as ingress (Internet and * = everyone) and plans no change for the same rules in another order', async () => {
     const { ctx } = harness([
