@@ -161,6 +161,7 @@ import { useServerFeatures } from '@/lib/useServerFeatures'
 import { useSettings } from '@/lib/useSettings'
 import { useUiPermissions } from '@/lib/useUiPermissions'
 import { cn } from '@/lib/utils'
+import { HubDrBanner } from '@/pages/hub/recovery/HubDrBanner'
 import { FavoritePinButton, FavoritesPanel, PanelLink, useNavFavorites } from './FavoritesNav'
 import { NavCustomizePanel } from './NavCustomize'
 import { NavFind } from './NavFind'
@@ -780,6 +781,8 @@ export function AppLayout() {
           </NivaroProvider>
           <IncidentBannerHost />
           <DrillBannerHost />
+          {/* Hub recovery: a standby or fenced Hub says so on every page (pages/hub/recovery). */}
+          <HubDrBanner enabled={serverFeatures.has('hub')} />
           {/* Realtime idea 24 — "Sharing with … · Stop" while a support screen share runs. */}
           <ScreenShareHost runtime={screenShareRuntime} />
           {/* Standalone Hub: a top bar with the Hub sections and the fleet strip replace the

@@ -198,6 +198,7 @@ const SCREENS: Record<string, Screens> = {
     storage: lazy(() => import('@/pages/hub/ops/HubStorage')),
     secrets: lazy(() => import('@/pages/hub/ops/HubSecrets')),
     data: lazy(() => import('@/pages/hub/data/HubData')),
+    recovery: lazy(() => import('@/pages/hub/recovery/HubRecovery')),
     fleet: lazy(() => import('@/pages/hub/fleet/HubFleet')),
     audit: lazy(() => import('@/pages/hub/fleet/HubAudit')),
     health: lazy(() => import('@/pages/hub/insight/HubHealth')),

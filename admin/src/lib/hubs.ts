@@ -263,6 +263,14 @@ export const APPS_HUB: HubDef = {
       hint: 'Backups, restore drills and refreshes, per environment.',
       keywords: 'backup restore drill refresh copy production to staging rehearsal data'
     },
+    {
+      path: 'recovery',
+      adminOnly: true,
+      label: 'Hub recovery',
+      hint: 'The Hub’s own backups, its standby and the steps to bring the Hub back.',
+      keywords:
+        'disaster recovery dr standby failover promote fence self-backup hub backup rpo rto runbook'
+    },
     // ── Domains, DNS and certificates ──
     {
       path: 'domains',
@@ -402,7 +410,7 @@ export const APPS_HUB: HubDef = {
       key: 'databases',
       label: 'Databases',
       title: 'Databases and caches',
-      tabs: ['databases', 'data']
+      tabs: ['databases', 'data', 'recovery']
     },
     {
       key: 'domains',
