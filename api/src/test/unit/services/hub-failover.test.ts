@@ -1313,6 +1313,34 @@ describe('fence proof and the way back', () => {
     expect(p.checks.find((c) => c.id === 'rebooting')?.state).toBe('fail')
   })
 
+  it('a set up never adopts a placement by name (another environment’s standby keeps its own)', async () => {
+    // Another environment's standby placement on the same driver with the same stack name,
+    // which no environment row points at.
+    await db('nivaro_hub_placements').insert({
+      id: 130,
+      kind: 'dedicated',
+      driver_id: DRIVER_B,
+      target: JSON.stringify({ stack: 'shop-staging' })
+    })
+    await db('nivaro_hub_standbys').insert({
+      environment_id: QA,
+      app_id: 2,
+      status: 'ready',
+      db_kind: 'rds_replica',
+      placement_id: 130,
+      driver_id: DRIVER_B,
+      stack: 'shop-staging'
+    })
+    const runId = await setUpStandby(STG)
+    const mine = (await readStandby(STG))?.placement_id
+    expect(mine).not.toBe(130)
+    expect((await readRun(runId))?.artifact).toMatchObject({
+      placement_id: mine,
+      placement_made: true
+    })
+    expect((await readStandby(QA))?.placement_id).toBe(130)
+  })
+
   it('a second start never resets the first one’s claim (compare-and-set)', async () => {
     await setUpStandby(STG)
     const p = await plan.planFailover(STG, {}, deps())

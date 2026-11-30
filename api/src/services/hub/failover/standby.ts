@@ -301,22 +301,24 @@ function standbyBody(
         }
       }
       if (Number(art.placement_id)) return `Placement ${art.placement_id} recorded.`
-      // A placement an interrupted try made (no environment on it) is taken, never a second one.
-      const { createPlacement, getPlacement } = await import('../drivers.js')
-      const rows = (await db('nivaro_hub_placements')
-        .where({ kind: 'dedicated', driver_id: driverId })
-        .select('id')) as Array<{ id: number }>
-      for (const r of rows) {
-        const pl = await getPlacement(Number(r.id))
-        if (pl?.kind !== 'dedicated' || pl.target.stack !== stack) continue
-        const used = await db('nivaro_hub_environments').where({ placement_id: pl.id }).first('id')
-        if (used) continue
-        await save({ placement_id: pl.id })
-        await patchStandby(envId, { placement_id: pl.id, driver_id: driverId, stack })
-        return `Placement ${pl.id} on the standby location (stack ${stack}) is taken.`
-      }
-      const p = await createPlacement({ kind: 'dedicated', driver_id: driverId, target: { stack } })
-      await save({ placement_id: p.id })
+      // Never adopted by name (security review: another environment's standby placement, or one
+      // an open move uses, may carry the same driver and stack). The placement is created AND its
+      // id written into this run's state in one transaction, so a resume re-uses exactly the one
+      // this run made, and a crash never leaves one the run does not know about.
+      const { createPlacement } = await import('../drivers.js')
+      const made = await db.transaction(async (trx) => {
+        const p = await createPlacement(
+          { kind: 'dedicated', driver_id: driverId, target: { stack } },
+          trx
+        )
+        const next = { ...art, placement_id: p.id, placement_made: true }
+        await trx('nivaro_hub_data_runs')
+          .where({ id: ctx.id })
+          .update({ artifact: JSON.stringify(next), heartbeat_at: new Date() })
+        return p
+      })
+      Object.assign(art, { placement_id: made.id, placement_made: true })
+      const p = made
       await patchStandby(envId, { placement_id: p.id, driver_id: driverId, stack })
       return `Placement ${p.id} recorded on the standby location (stack ${stack}).`
     })
