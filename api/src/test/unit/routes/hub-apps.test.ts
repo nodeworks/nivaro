@@ -958,6 +958,7 @@ describe('full domains: an environment edit judges its extra names like Create a
       ((await rows) as Array<{ id: number } | number>).map((x) =>
         typeof x === 'object' ? x.id : x
       )
+    // lint-traps-ok: ids() above already turns each returned row into its id
     const [driver] = await ids(
       db('nivaro_hub_drivers')
         .insert({ kind: 'docker', name: 'plain', config: '{}' })
