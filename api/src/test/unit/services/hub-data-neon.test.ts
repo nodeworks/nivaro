@@ -42,7 +42,10 @@ const { readRun, patchRun } = await import('../../../services/hub/data/runs.js')
 const refresh = await import('../../../services/hub/data/refresh.js')
 const instant = await import('../../../services/hub/data/instant-refresh.js')
 const pitr = await import('../../../services/hub/data/pitr.js')
-const { judgeOrigin } = await import('../../../services/hub/providers/engine/gates.js')
+const { copySourceRefusal, judgeOrigin } = await import(
+  '../../../services/hub/providers/engine/gates.js'
+)
+const { hubIdentity } = await import('../../../services/hub/providers/hub-identity.js')
 const store = await import('../../../services/hub/providers/store.js')
 const { createConnection, insertResource, readResource } = store
 
@@ -392,6 +395,8 @@ beforeAll(async () => {
           endpoint: 'shop-dev-db.rds.test',
           port: 5432
         }),
+        // This Hub's own part (the restore refuses any other).
+        tags: { 'nivaro-hub:hub': String(hubIdentity()), 'nivaro-hub:app': 'shop' },
         status: 'available'
       }
     })
@@ -691,6 +696,57 @@ describe('change engine: a data run carries only its own changes', () => {
       judge(id, { actions: ['update'], resourceIds: [502], fieldKeys: [['instance_class']] })
     ).rejects.toMatchObject({ code: 'ORIGIN_INVALID' })
   })
+  it('a copy reads only this environment’s own database, or the source a data run declared', async () => {
+    const rows = new Map((await store.listResources({})).map((r) => [r.id, r] as const))
+    const neonPeers = await store.listResources({ connectionId: conn })
+    const awsPeers = await store.listResources({ type: 'aws.rds_instance' })
+    const rds = (envId: number, appId = 2, origin: any = null, source = rdsRow) =>
+      copySourceRefusal({
+        type: 'aws.rds_instance',
+        fields: { restore_from: { resourceId: source } },
+        rowsById: rows,
+        peers: awsPeers,
+        appId,
+        envId,
+        origin
+      })
+    const branch = (parent: string, envId: number, origin: any = null) =>
+      copySourceRefusal({
+        type: 'neon.branch',
+        fields: { project: { resourceId: project }, name: 'x', ...(parent ? { parent } : {}) },
+        rowsById: rows,
+        peers: neonPeers,
+        appId: 2,
+        envId,
+        origin
+      })
+    // Own instance: fine. Another environment's, another app's, an unmanaged one: refused.
+    expect(await rds(21)).toBeNull()
+    expect((await rds(22))?.message).toMatch(/another app or environment/)
+    expect((await rds(21, 9))?.message).toMatch(/another app or environment/)
+    expect((await rds(21, 2, null, 99999))?.message).toMatch(/RDS instance the Hub manages/)
+    expect((await rds(21, 2, null, subnetRow))?.message).toMatch(/RDS instance the Hub manages/)
+    // Neon: a parent of this environment is fine; production's branch from staging is not;
+    // an unmanaged parent never; empty = the primary (production's here).
+    expect(await branch('br-stg', 22)).toBeNull()
+    expect((await branch('br-prod', 22))?.message).toMatch(/another app or environment/)
+    expect((await branch('br-nobody', 22))?.message).toMatch(/branch the Hub manages/)
+    expect((await branch('', 22))?.message).toMatch(/another app or environment/)
+    // A data run of this environment that declared production's branch as its source may copy it.
+    const [runId] = (await db('nivaro_hub_data_runs').insert({
+      kind: 'refresh',
+      environment_id: 22,
+      status: 'running',
+      steps: '[]',
+      started_via: 'person',
+      plan: JSON.stringify({ copy_source_row: prodBranch })
+    })) as number[]
+    expect(await branch('br-prod', 22, { kind: 'data', runId })).toBeNull()
+    expect((await branch('br-prod', 21, { kind: 'data', runId }))?.message).toMatch(/another/)
+    // …but not some other source than the one it declared.
+    expect((await rds(22, 2, { kind: 'data', runId }))?.message).toMatch(/another/)
+  })
+
   it('refuses a run kind that carries no provider changes', async () => {
     const [id] = (await db('nivaro_hub_data_runs').insert({
       kind: 'db_backup',
@@ -1092,7 +1148,7 @@ describe('point-in-time restore', () => {
     expect(create).toMatchObject({ action: 'create', type: 'aws.rds_instance' })
     expect(create.fields).toMatchObject({
       name: `shop-dev-db-r${runId}`,
-      restore_from: 'shop-dev-db',
+      restore_from: { resourceId: rdsRow },
       restore_time: plan.at,
       subnet_group: { resourceId: subnetRow },
       deletion_protection: true,

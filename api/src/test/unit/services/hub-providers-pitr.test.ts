@@ -261,12 +261,13 @@ describe('aws: RDS restore to a point in time into a new instance', () => {
     storage_type: 'gp3',
     master_username: 'shopadmin',
     master_password: { fingerprint: 'f', changed: true, plain: 'test-secret-master-1' },
-    restore_from: 'shop-db'
+    restore_from: { resourceId: 5 }
   }
   const refs = {
     subnet_group: 'shop-subnets',
     security_groups: ['sg-0ccc3333'],
-    parameter_group: 'shop-pg'
+    parameter_group: 'shop-pg',
+    restore_from: 'shop-db'
   }
   const create: PlannedOp = {
     kind: 'create',
@@ -339,11 +340,46 @@ describe('aws: RDS restore to a point in time into a new instance', () => {
       .apply(
         bad.ctx,
         create,
-        awsDesired('aws.rds_instance', { ...base, restore_from: 'shop-db-r41' }, { refs })
+        awsDesired('aws.rds_instance', base, { refs: { ...refs, restore_from: 'shop-db-r41' } })
       )
       .catch((e) => e)
     expect(e2.code).toBe('INVALID_FIELDS')
     expect(bad.of('RestoreDBInstanceToPointInTime')).toHaveLength(0)
+  })
+
+  it('refuses a source that is missing, not this Hub’s, or another app’s — before any AWS write', async () => {
+    const tries: Array<[unknown, string]> = [
+      [{ status: 404, file: 'rds-error-notfound.xml' }, 'does not exist'],
+      ['rds-describe-instances.xml', 'not made by this Hub'],
+      ['rds-describe-instances.xml', 'another app']
+    ]
+    for (const [i, [describe, words]] of tries.entries()) {
+      const h = awsHarness({
+        'rds:DescribeDBInstances': [
+          { status: 404, file: 'rds-error-notfound.xml' },
+          describe as never
+        ],
+        'rds:ListTagsForResource':
+          i === 1 ? 'rds-list-tags-empty.xml' : 'rds-list-tags-other-app.xml',
+        'rds:RestoreDBInstanceToPointInTime': 'rds-restore-pitr.xml'
+      })
+      const err = await awsProvider
+        .apply(h.ctx, create, awsDesired('aws.rds_instance', base, { refs }))
+        .catch((e) => e)
+      expect(err.code).toBe('RESTORE_SOURCE_NOT_OWNED')
+      expect(err.message).toContain(words)
+      expect(h.of('RestoreDBInstanceToPointInTime')).toHaveLength(0)
+    }
+  })
+
+  it('declares the source a ref to a managed instance (never free text)', () => {
+    const t = awsProvider.types.find((x) => x.key === 'aws.rds_instance')!
+    expect(t.fields.find((f) => f.key === 'restore_from')).toMatchObject({
+      kind: 'ref',
+      refType: 'aws.rds_instance',
+      createOnly: true
+    })
+    expect(t.refs.find((r) => r.field === 'restore_from')?.required).toBe(false)
   })
 
   it('an instance’s observed restore window: its latest restorable time and when it was made', async () => {

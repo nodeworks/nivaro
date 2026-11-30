@@ -419,6 +419,98 @@ async function judgeDataOrigin(
   }
 }
 
+/**
+ * hubx neon (security): a create that COPIES a database — an RDS instance restored from another
+ * (`restore_from`) or a Neon branch made from a parent — reads everything in its source. The
+ * source must be a managed resource of the same connection, app AND environment as the change
+ * (production restores only itself), or the source a Hub data run carrying the change declared
+ * in its own stored plan (`copy_source_row`, written by Hub code; never a request field). A Neon
+ * parent is resolved to its managed branch row (empty = the project's primary branch); a parent
+ * the Hub does not manage is refused. A branch of a project made in the same change has no data.
+ */
+export async function copySourceRefusal(o: {
+  type: string
+  fields: Record<string, unknown>
+  rowsById: Map<number, HubResourceRow>
+  peers: HubResourceRow[]
+  appId: number | null
+  envId: number | null
+  origin: ChangeOrigin | null
+}): Promise<{ field: string; message: string } | null> {
+  let field: string
+  let source: HubResourceRow | null = null
+  /** The project row a primary-branch copy reads (a data run may declare it). */
+  let projectRow: number | null = null
+  if (o.type === 'aws.rds_instance') {
+    const v = o.fields.restore_from
+    if (v == null || v === '') return null
+    field = 'restore_from'
+    const id =
+      typeof v === 'object' && v !== null
+        ? Number((v as { resourceId?: unknown }).resourceId)
+        : Number.NaN
+    source = Number.isSafeInteger(id) && id > 0 ? (o.rowsById.get(id) ?? null) : null
+    if (source?.type !== 'aws.rds_instance' || source.deleted_at)
+      return { field, message: 'must point at an RDS instance the Hub manages' }
+  } else if (o.type === 'neon.branch') {
+    field = 'parent'
+    const p = o.fields.project
+    const pid =
+      typeof p === 'object' && p !== null
+        ? Number((p as { resourceId?: unknown }).resourceId)
+        : Number.NaN
+    if (!Number.isSafeInteger(pid) || pid < 0) return null // a project made in this change
+    const project = o.rowsById.get(pid)
+    if (!project?.external_id)
+      return { field: 'project', message: 'must be a Neon project the Hub manages' }
+    projectRow = project.id
+    const prefix = `${project.external_id}/`
+    const branches = o.peers.filter(
+      (r) =>
+        r.type === 'neon.branch' && !r.deleted_at && String(r.external_id ?? '').startsWith(prefix)
+    )
+    const parent = typeof o.fields.parent === 'string' ? o.fields.parent.trim() : ''
+    source = parent
+      ? (branches.find((r) => r.external_id === `${prefix}${parent}`) ??
+        branches.find((r) => r.observed?.fields?.name === parent) ??
+        null)
+      : (branches.find((r) => r.observed?.fields?.default === true) ?? null)
+  } else return null
+  const own =
+    !!source &&
+    o.envId != null &&
+    source.scope === 'app' &&
+    source.app_id === o.appId &&
+    source.environment_id === o.envId
+  if (own) return null
+  if (o.origin?.kind === 'data') {
+    const r = (await db('nivaro_hub_data_runs')
+      .where({ id: Number(o.origin.runId) })
+      .first('plan', 'environment_id')) as { plan: unknown; environment_id: unknown } | undefined
+    let declared: number | null = null
+    try {
+      const plan = typeof r?.plan === 'string' ? JSON.parse(r.plan) : r?.plan
+      const n = Number((plan as { copy_source_row?: unknown } | null)?.copy_source_row)
+      declared = Number.isSafeInteger(n) && n > 0 ? n : null
+    } catch {
+      declared = null
+    }
+    if (
+      declared != null &&
+      Number(r?.environment_id) === o.envId &&
+      (source?.id === declared ||
+        (o.type === 'neon.branch' && !o.fields.parent && projectRow === declared))
+    )
+      return null
+  }
+  return {
+    field,
+    message: source
+      ? 'copies a database of another app or environment: a copy may only read this environment’s own database'
+      : 'must name a branch the Hub manages in this environment (empty = the project’s primary branch)'
+  }
+}
+
 /** What a running location build may do to the shared resources it carries. */
 const LOCATION_BUILD_ACTIONS: readonly PlanAction[] = ['create', 'adopt', 'update']
 

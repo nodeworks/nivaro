@@ -689,7 +689,9 @@ export async function startInstantRefresh(
       plan: {
         ...plan,
         entries: c.entries.map((e) => e.id),
-        fit: c.fit
+        fit: c.fit,
+        // The one source the engine lets this run's changes copy (gates.ts copySourceRefusal).
+        copy_source_row: c.fit.source.branch.row_id ?? c.fit.source.project.row_id
       } as unknown as Record<string, unknown>,
       planHash: plan.plan_hash,
       by,

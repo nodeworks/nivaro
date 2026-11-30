@@ -273,7 +273,7 @@ export async function rdsRestoreFields(
     publicly_accessible: pick('publicly_accessible') === true,
     deletion_protection: true,
     storage_encrypted: pick('storage_encrypted') !== false,
-    restore_from: shape.instance.identifier,
+    restore_from: { resourceId: shape.instance.row_id },
     ...(at ? { restore_time: at } : {})
   }
   for (const k of ['engine', 'instance_class', 'allocated_storage_gb', 'master_username'])
@@ -396,6 +396,15 @@ export async function planRestore(
       'x'
     )
     if ('problem' in probe) checks.push({ id: 'rds_parts', state: 'fail', text: probe.problem })
+    // RDS checks the source's tags before it restores (aws/rds.ts): say so on the plan first.
+    const { madeByThisHub } = await import('../providers/hub-identity.js')
+    const live = await (await import('../providers/store.js')).readResource(shape.instance.row_id)
+    if (!madeByThisHub(live?.observed?.tags ?? {}))
+      checks.push({
+        id: 'not_hub_made',
+        state: 'fail',
+        text: `${shape.instance.identifier} was not made by this Hub (it carries no Hub identity tag): the Hub restores only instances it made.`
+      })
     const server = d.server
     if (!server?.admin_secret)
       checks.push({
@@ -754,7 +763,13 @@ export async function startRestore(
       environmentId: envId,
       envIds: [envId],
       steps: plan.provider === 'rds' ? PITR_RDS_STEPS : PITR_NEON_STEPS,
-      plan: { ...plan, reason } as unknown as Record<string, unknown>,
+      // copy_source_row: the one source the engine lets this run's changes copy (gates.ts
+      // copySourceRefusal): the environment's own branch / project / instance, pinned here.
+      plan: {
+        ...plan,
+        reason,
+        copy_source_row: plan.pins.resource_row
+      } as unknown as Record<string, unknown>,
       planHash: plan.plan_hash,
       by,
       deps,

@@ -1,3 +1,4 @@
+import { madeByThisHub } from '../hub-identity.js'
 import {
   type DesiredResource,
   type FieldSpec,
@@ -265,10 +266,10 @@ export const rdsInstanceDef: AwsTypeDef = {
       {
         key: 'restore_from',
         label: 'Restore from instance',
-        kind: 'string',
+        kind: 'ref',
+        refType: 'aws.rds_instance',
         createOnly: true,
-        pattern: '^[a-zA-Z][a-zA-Z0-9-]{0,62}$',
-        help: 'Point-in-time restore: the RDS instance this one is a copy of (as it was at the restore time).'
+        help: 'Point-in-time restore: the RDS instance this one is a copy of (as it was at the restore time). Only this environment’s own instance: the engine checks it.'
       },
       {
         key: 'restore_time',
@@ -294,7 +295,9 @@ export const rdsInstanceDef: AwsTypeDef = {
     refs: [
       { field: 'subnet_group', type: 'aws.rds_subnet_group' },
       { field: 'parameter_group', type: 'aws.rds_parameter_group', required: false },
-      { field: 'security_groups', type: 'aws.security_group', required: false }
+      { field: 'security_groups', type: 'aws.security_group', required: false },
+      // A restore's source: never required (the old instance may go while the copy lives on).
+      { field: 'restore_from', type: 'aws.rds_instance', required: false }
     ],
     risk: riskOf((op, d) => {
       const out: Array<'cost' | 'public_exposure' | 'data_loss' | 'downtime'> = []
@@ -352,7 +355,7 @@ export const rdsInstanceDef: AwsTypeDef = {
     describeInstance(ctx, String(desired.fields.name), region),
   async create(ctx, desired, region) {
     const f = desired.fields
-    if (typeof f.restore_from === 'string' && f.restore_from)
+    if (f.restore_from != null && f.restore_from !== '')
       return restoreInstance(ctx, desired, region)
     const password = secretPlain(desired, 'master_password')
     if (!password)
@@ -467,12 +470,31 @@ async function restoreInstance(
 ): Promise<string> {
   const f = desired.fields
   const id = String(f.name)
-  const from = String(f.restore_from)
+  const from = idOf(
+    typeof desired.refs.restore_from === 'string' ? desired.refs.restore_from : null,
+    'The instance to restore from'
+  )
   const at = typeof f.restore_time === 'string' && f.restore_time ? f.restore_time : null
   if (at && (!RESTORE_TIME.test(at) || !Number.isFinite(Date.parse(at))))
     throw new ProviderError('INVALID_FIELDS', 'The restore time must be a UTC time.')
   if (from === id)
     throw new ProviderError('INVALID_FIELDS', 'An instance cannot be restored over itself.')
+  // The copy reads its source in full: it must be this Hub's own part, and when the source names
+  // an app and an environment they must be the copy's own. The engine judged the Hub rows
+  // (gates.ts copySourceRefusal); this is AWS's own word on the instance, read before any write.
+  const source = await describeInstance(ctx, from, region)
+  const st = source?.tags ?? {}
+  const mine = rdsTags(desired)
+  const notOwned = (why: string) =>
+    new ProviderError(
+      'RESTORE_SOURCE_NOT_OWNED',
+      `The instance to restore from ${why}: nothing was restored.`
+    )
+  if (!source) throw notOwned('does not exist in this account and region')
+  if (!madeByThisHub(st)) throw notOwned('was not made by this Hub (no Hub identity tag)')
+  for (const k of ['nivaro-hub:app', 'nivaro-hub:env'])
+    if (st[k] !== undefined && st[k] !== mine[k])
+      throw notOwned(`belongs to another ${k.endsWith('app') ? 'app' : 'environment'}`)
   await awsQuery(
     ctx,
     'rds',
