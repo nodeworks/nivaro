@@ -162,7 +162,12 @@ beforeAll(async () => {
     actions: 'promote',
     position: 0
   })
-  await db('nivaro_hub_regions').insert({ key: 'east', name: 'East', cost_percent: 110, position: 0 })
+  await db('nivaro_hub_regions').insert({
+    key: 'east',
+    name: 'East',
+    cost_percent: 110,
+    position: 0
+  })
   await db('nivaro_hub_rollback_rules').insert({
     environment_id: prodId,
     enabled: true,
@@ -185,7 +190,10 @@ beforeAll(async () => {
     name: 'acme-deploy',
     scope: 'app',
     app_id: appId,
-    desired: JSON.stringify({ name: 'acme-deploy', ci_token: { $sealed: sealSecret('x'), fingerprint: 'ab' } })
+    desired: JSON.stringify({
+      name: 'acme-deploy',
+      ci_token: { $sealed: sealSecret('x'), fingerprint: 'ab' }
+    })
   })
   await db('nivaro_hub_status_pages').insert({
     name: 'Public',
@@ -252,7 +260,14 @@ describe('export', () => {
 
   it('never exports a secret or a sealed value', async () => {
     const all = [...(await exportFiles()).values()].join('\n')
-    for (const secret of [HUB_TOKEN, DRIVER_TOKEN, CONN_TOKEN, STATUS_HASH, 'cfg-pass', 'raw-in-config'])
+    for (const secret of [
+      HUB_TOKEN,
+      DRIVER_TOKEN,
+      CONN_TOKEN,
+      STATUS_HASH,
+      'cfg-pass',
+      'raw-in-config'
+    ])
       expect(all).not.toContain(secret)
     expect(all).not.toContain('enc:')
     expect(all).not.toContain('$sealed')
@@ -263,7 +278,9 @@ describe('export', () => {
 
   it('names a duplicated natural key "(2)" and marks both ambiguous', async () => {
     const live = await liveObjects()
-    const names = live.objects.filter((o) => o.kind === 'deploy_window' && o.app == null).map((o) => o.name)
+    const names = live.objects
+      .filter((o) => o.kind === 'deploy_window' && o.app == null)
+      .map((o) => o.name)
     expect(names.sort()).toEqual(['Night', 'Night (2)'])
     expect(live.ambiguous.size).toBe(2)
   })
@@ -296,7 +313,10 @@ describe('plan', () => {
 
   it('adds a new object, with defaults for left-out fields', async () => {
     const plan = await planOf((f) =>
-      f.set('regions.yaml', `${f.get('regions.yaml')}`.replace('regions:', 'regions:\n  west:\n    name: West'))
+      f.set(
+        'regions.yaml',
+        `${f.get('regions.yaml')}`.replace('regions:', 'regions:\n  west:\n    name: West')
+      )
     )
     const op = plan.ops.find((o) => o.kind === 'region' && o.name === 'west')
     expect(op?.action).toBe('create')
@@ -313,7 +333,9 @@ describe('plan', () => {
   })
 
   it('refuses a secret value in the repository without ever repeating it', async () => {
-    const plan = await planOf((f) => swap(f, 'apps/acme.yaml', 'hub_token: set', 'hub_token: pasted-real-token-123'))
+    const plan = await planOf((f) =>
+      swap(f, 'apps/acme.yaml', 'hub_token: set', 'hub_token: pasted-real-token-123')
+    )
     const r = plan.refusals.find((x) => x.code === 'SECRET_IN_REPO')
     expect(r).toBeTruthy()
     expect(JSON.stringify(plan)).not.toContain('pasted-real-token-123')
@@ -334,12 +356,16 @@ describe('plan', () => {
   })
 
   it('refuses changing one of two objects with the same name', async () => {
-    const plan = await planOf((f) => swap(f, 'deploy-windows.yaml', 'time_zone: UTC', 'time_zone: Europe/Paris'))
+    const plan = await planOf((f) =>
+      swap(f, 'deploy-windows.yaml', 'time_zone: UTC', 'time_zone: Europe/Paris')
+    )
     expect(plan.refusals.some((r) => r.code === 'AMBIGUOUS_NAME')).toBe(true)
   })
 
   it('shows read-only kinds as differences, never as changes to apply', async () => {
-    const plan = await planOf((f) => swap(f, 'read-only/drivers.yaml', 'kind: docker', 'kind: gitlab'))
+    const plan = await planOf((f) =>
+      swap(f, 'read-only/drivers.yaml', 'kind: docker', 'kind: gitlab')
+    )
     const op = plan.ops.find((o) => o.kind === 'driver')
     expect(op?.action).toBe('read_only')
     expect(plan.counts.update).toBe(0)
@@ -370,7 +396,10 @@ describe('plan', () => {
       allowDelete: ['app', 'environment'],
       source: { ref: null, sha: null, files: 0 }
     })
-    expect(plan.ops.map((o) => `${o.action}:${o.kind}`)).toEqual(['delete:environment', 'delete:app'])
+    expect(plan.ops.map((o) => `${o.action}:${o.kind}`)).toEqual([
+      'delete:environment',
+      'delete:app'
+    ])
   })
 })
 
@@ -396,7 +425,12 @@ describe('commit actions', () => {
 })
 
 describe('auto-apply safety, judged on each diff', () => {
-  const refs = { apps: new Set<string>(), envs: new Set<string>(), people: new Set<string>(), hosts: new Map() }
+  const refs = {
+    apps: new Set<string>(),
+    envs: new Set<string>(),
+    people: new Set<string>(),
+    hosts: new Map()
+  }
   const freeze = (starts: string, ends: string, extra: Record<string, unknown> = {}) => ({
     recurrence: 'none',
     starts_at: starts,
@@ -406,7 +440,11 @@ describe('auto-apply safety, judged on each diff', () => {
     time_zone: null,
     ...extra
   })
-  const planOf = (repo: Array<Record<string, unknown>>, live: Array<Record<string, unknown>>, allowDelete: string[] = []) =>
+  const planOf = (
+    repo: Array<Record<string, unknown>>,
+    live: Array<Record<string, unknown>>,
+    allowDelete: string[] = []
+  ) =>
     diffPlan({
       repo: repo as never,
       repoRefusals: [],
@@ -423,25 +461,50 @@ describe('auto-apply safety, judged on each diff', () => {
     expect(planOf([F(base)], []).ops[0].safe).toBe(true)
     const wider = freeze('2027-01-09T00:00:00.000Z', '2027-01-21T00:00:00.000Z')
     expect(planOf([F(wider)], [F(base)]).ops[0].safe).toBe(true)
-    const shorter = planOf([F(freeze('2027-01-11T00:00:00.000Z', '2027-01-20T00:00:00.000Z'))], [F(base)]).ops[0]
+    const shorter = planOf(
+      [F(freeze('2027-01-11T00:00:00.000Z', '2027-01-20T00:00:00.000Z'))],
+      [F(base)]
+    ).ops[0]
     expect(shorter.safe).toBe(false)
     expect(shorter.confirm_why).toBeTruthy()
-    const monthly = freeze('', '', { recurrence: 'month_end', days_before: 2, days_after: 1, time_zone: 'UTC' })
+    const monthly = freeze('', '', {
+      recurrence: 'month_end',
+      days_before: 2,
+      days_after: 1,
+      time_zone: 'UTC'
+    })
     expect(planOf([F({ ...monthly, days_before: 3 })], [F(monthly)]).ops[0].safe).toBe(true)
     expect(planOf([F({ ...monthly, days_after: 0 })], [F(monthly)]).ops[0].safe).toBe(false)
-    expect(planOf([F({ ...monthly, time_zone: 'Asia/Tokyo' })], [F(monthly)]).ops[0].safe).toBe(false)
+    expect(planOf([F({ ...monthly, time_zone: 'Asia/Tokyo' })], [F(monthly)]).ops[0].safe).toBe(
+      false
+    )
     const del = planOf([], [F(base)], ['freeze']).ops[0]
     expect(del.action).toBe('delete')
     expect(del.safe).toBe(false)
   })
 
   it('a region change is safe, its delete is not; gates are never safe', () => {
-    const R = (name: string) => ({ kind: 'region', app: null, name: 'east', data: { name, note: null, cost_percent: 100, position: 0 } })
+    const R = (name: string) => ({
+      kind: 'region',
+      app: null,
+      name: 'east',
+      data: { name, note: null, cost_percent: 100, position: 0 }
+    })
     expect(planOf([R('East 2')], [R('East')]).ops[0].safe).toBe(true)
     expect(planOf([], [R('East')], ['region']).ops[0].safe).toBe(false)
-    const W = (enabled: boolean) => ({ kind: 'deploy_window', app: null, name: 'W', data: { enabled } })
+    const W = (enabled: boolean) => ({
+      kind: 'deploy_window',
+      app: null,
+      name: 'W',
+      data: { enabled }
+    })
     expect(planOf([W(true)], [W(false)]).ops[0].safe).toBe(false)
-    const RB = (approval: boolean) => ({ kind: 'runbook', app: null, name: 'rb', data: { name: 'Rb', approval } })
+    const RB = (approval: boolean) => ({
+      kind: 'runbook',
+      app: null,
+      name: 'rb',
+      data: { name: 'Rb', approval }
+    })
     expect(planOf([RB(false)], [RB(true)]).ops[0].safe).toBe(false)
   })
 })

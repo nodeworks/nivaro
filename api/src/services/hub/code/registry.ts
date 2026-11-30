@@ -48,9 +48,9 @@ export function kindOf(key: string): KindDef | undefined {
 }
 
 /** Kinds an admin may let auto-apply change. */
-export const SAFE_KINDS: readonly string[] = KINDS.filter(
-  (k) => k.safe && k.mode === 'apply'
-).map((k) => k.key)
+export const SAFE_KINDS: readonly string[] = KINDS.filter((k) => k.safe && k.mode === 'apply').map(
+  (k) => k.key
+)
 
 /** Kinds that have a delete at all (an admin still has to allow it per kind). */
 export const DELETABLE_KINDS: readonly string[] = KINDS.filter(
@@ -63,7 +63,12 @@ export function kindsCatalog() {
     key: k.key,
     label: k.label,
     section: k.section,
-    file: k.scope === 'hub' ? k.file : k.scope === 'app' ? 'apps/<app>.yaml' : `apps/<app>.yaml, ${k.file}`,
+    file:
+      k.scope === 'hub'
+        ? k.file
+        : k.scope === 'app'
+          ? 'apps/<app>.yaml'
+          : `apps/<app>.yaml, ${k.file}`,
     mode: k.mode,
     read_only_why: k.readOnlyWhy ?? null,
     safe: k.safe && k.mode === 'apply',

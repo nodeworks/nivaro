@@ -43,7 +43,9 @@ export function redisCodeLock(redis: PromoteRedis): CodeLock {
     },
     async renew(token) {
       try {
-        return Number(await redis.eval(RENEW_SCRIPT, 1, CODE_LOCK_KEY, token, CODE_LOCK_TTL_MS)) === 1
+        return (
+          Number(await redis.eval(RENEW_SCRIPT, 1, CODE_LOCK_KEY, token, CODE_LOCK_TTL_MS)) === 1
+        )
       } catch {
         return true
       }

@@ -62,9 +62,7 @@ export async function loadNames(): Promise<LiveNames> {
       rowsOf('nivaro_hub_environments'),
       (async () => {
         try {
-          return (await db('nivaro_users').select('id', 'email')) as Array<
-            Record<string, unknown>
-          >
+          return (await db('nivaro_users').select('id', 'email')) as Array<Record<string, unknown>>
         } catch {
           return []
         }

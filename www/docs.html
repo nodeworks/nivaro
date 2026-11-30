@@ -681,6 +681,7 @@
           <a class="docs-nav-item" data-section="hub-insight" href="#hub-insight">Health, usage, dependencies and Ask the Hub</a>
           <a class="docs-nav-item" data-section="hub-incidents" href="#hub-incidents">Hub incidents, on-call and status pages</a>
           <a class="docs-nav-item" data-section="hub-runbooks" href="#hub-runbooks">Hub runbooks and the incident copilot</a>
+          <a class="docs-nav-item" data-section="hub-code" href="#hub-code">Hub as code</a>
           <a class="docs-nav-item" data-section="hub-providers" href="#hub-providers">Hub: outside services (connections, resources, changes)</a>
           <a class="docs-nav-item" data-section="hub-providers-outputs" href="#hub-providers-outputs">Hub: outputs, bindings and notify routes</a>
           <a class="docs-nav-item" data-section="hub-providers-rules" href="#hub-providers-rules">Hub: rules you meet in a plan</a>
@@ -24967,6 +24968,50 @@ curl -X POST -H "Authorization: Bearer nvk_…" -H "Content-Type: application/js
             <li>API: every route is in the Hub API reference (group Runbooks; Likely cause under Incidents). Connected apps and assistants may plan but never start, approve or cancel.</li>
           </ul>
           <!-- /SYNC:hub-runbooks -->
+        </div>
+
+        <div class="doc-section" id="s-hub-code" data-toc='[{"id":"hub-code","label":"Hub as code"},{"id":"hub-code-files","label":"What the repository holds"},{"id":"hub-code-plan","label":"The plan"},{"id":"hub-code-apply","label":"Applying"},{"id":"hub-code-auto","label":"Auto-apply"},{"id":"hub-code-setup","label":"Setting it up"},{"id":"hub-code-ops","label":"For operators"}]'>
+          <!-- SYNC:hub-code -->
+          <h1 class="doc-h1" id="hub-code">Hub as code</h1>
+          <p class="doc-p">Keep the Hub’s own setup in a Git repository: export it, review changes as GitLab merge requests (the Hub comments the plan), and apply a merged change from the Hub. Screen: People and access → Hub as code (<code class="doc-code">/hub/as-code</code>), administrators only. Hub mode only (HUB=on).</p>
+          <h2 class="doc-h2" id="hub-code-files">What the repository holds</h2>
+          <p class="doc-p">One YAML file per app (<code class="doc-code">apps/&lt;app&gt;.yaml</code>: the app, its owners, its environments and everything that belongs to it) and one per Hub-wide kind (<code class="doc-code">regions.yaml</code>, <code class="doc-code">runbooks.yaml</code>, <code class="doc-code">deploy-windows.yaml</code>, <code class="doc-code">freezes.yaml</code>). Keys are sorted, so exporting an unchanged Hub twice gives identical files. Things are named, never numbered: app and environment keys, names, region keys, people by email (a person without one as <code class="doc-code">id:&lt;uuid&gt;</code>).</p>
+          <div class="doc-table-wrap"><table class="doc-table"><thead><tr><th>Kind</th><th>File</th><th>From the repository</th></tr></thead><tbody>
+            <tr><td>App (name, sign-in mode, extensions, owners, owner policy)</td><td>apps/&lt;app&gt;.yaml</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>Environment (address, host names, version pin, production, first placement)</td><td>apps/&lt;app&gt;.yaml</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>Deploy window, freeze</td><td>apps/&lt;app&gt;.yaml or the Hub-wide file</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>Pre-deploy checklist item, automatic rollback rule, smoke checks</td><td>apps/&lt;app&gt;.yaml</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>On-call rota, cost budget</td><td>apps/&lt;app&gt;.yaml</td><td>Applied</td></tr>
+            <tr><td>Region, runbook</td><td>regions.yaml, runbooks.yaml</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>Deploy locations, outside accounts, resources, status pages, notify routes</td><td>read-only/*.yaml</td><td>Read-only: shown for review and drift, never changed</td></tr>
+          </tbody></table></div>
+          <div class="doc-note">Secrets are never written to the repository. A secret field says <code class="doc-code">set</code> or <code class="doc-code">not set</code>, and applying never changes it. A file that holds a value there instead is refused (and the value is never repeated in the plan) — remove it from the branch’s history too.</div>
+          <h2 class="doc-h2" id="hub-code-plan">The plan</h2>
+          <ul class="doc-ul">
+            <li>Each object is matched by its name: added, changed (each field before → after), deleted, only in the Hub (left alone) or a read-only difference.</li>
+            <li>Something in the Hub that is not in the repository is left alone unless an administrator allowed deletes for its kind.</li>
+            <li>Refused, and nothing is applied until fixed: an unknown file, section or field, a wrong type, a secret value, a person who is not an active Hub account, a Docker host the Hub does not have, a read-only field changed (an archived app or environment), and moving an environment (only its first placement on a Docker host comes from the repository; anything else is a Move in the Hub).</li>
+            <li>Two things with the same name in the Hub (two windows called “Night”) are exported as “Night” and “Night (2)” and cannot be changed from the repository until one is renamed.</li>
+          </ul>
+          <h2 class="doc-h2" id="hub-code-apply">Applying</h2>
+          <p class="doc-p">A merge into the branch is planned at once (webhook) or within ten minutes (the Hub reads the branch head). Hub administrators are told; one of them opens the plan and types the first 7 characters of the commit. The Hub plans again first (409 STALE_PLAN when the Hub changed since), then makes each change through the same route its own page uses, as that person — so freezes, deploy windows, admin-only actions, open moves and running stacks refuse exactly as they would on the page. The first refusal stops the apply there, with the page’s own words; changes already made stay, and the next plan shows what is left. One apply runs at a time.</p>
+          <p class="doc-p">Every apply is in the Hub audit log with its commit (Hub as code: apply started / finished), beside each change’s own entry.</p>
+          <h2 class="doc-h2" id="hub-code-auto">Auto-apply</h2>
+          <p class="doc-p">Off by default. An administrator picks the kinds it may change and gives the Hub an API key with the hub:write scope (kept sealed, never shown again); every change still goes through the routes and the credential gate, and the audit names the key. Only changes that cannot loosen a control qualify: a new freeze, a freeze made longer, a region edit. A shorter or moved freeze, any delete, and every change to deploy windows, checklists, runbooks, rollback rules, smoke checks, rotas, budgets, apps and environments always wait for a person — the plan says why.</p>
+          <h2 class="doc-h2" id="hub-code-setup">Setting it up</h2>
+          <ul class="doc-ul">
+            <li>Settings: reach GitLab through a GitLab outside account or a GitLab target (its token is used, never copied), then the project, the branch (default main) and the folder (default hub).</li>
+            <li>Export to Git: one commit on a new branch hub/export-&lt;time&gt; and a merge request; straight to the branch when the repository is empty. Nothing changed = no commit.</li>
+            <li>GitLab webhook: make a webhook secret (shown once), then add a webhook in the project for merge request and push events with the address shown and that secret. The Hub reads the merge request and the branch head from GitLab itself; a delivery only says where to look. Failed secrets are limited per address and deliveries per minute.</li>
+            <li>Drift: Compare now shows how the branch head and the live Hub differ.</li>
+          </ul>
+          <h2 class="doc-h2" id="hub-code-ops">For operators</h2>
+          <ul class="doc-ul">
+            <li>Tables: nivaro_hub_code_runs (exports, plans, applies with their plan, steps and commit), nivaro_hub_code_events (webhook deliveries and posted comments). Settings in nivaro_extension_settings (nivaro-hub / code_sync and code_state).</li>
+            <li>Scheduled job hub-code-poll every 10 minutes (deployed Hubs only).</li>
+            <li>API: every route is in the Hub API reference (group Hub as code); writes need hub:write on an API key and are never open to connected apps. Webhook: POST /api/hub/code/webhook with X-Gitlab-Token.</li>
+          </ul>
+          <!-- /SYNC:hub-code -->
         </div>
 
         <div class="doc-section" id="s-hub-providers" data-toc='[{"id":"hub-providers","label":"Outside services — Hub mode only"},{"id":"hub-providers-connections","label":"Connections"},{"id":"hub-providers-resources","label":"Resources, scope and drift"},{"id":"hub-providers-unadopt","label":"Stop managing an adopted resource"},{"id":"hub-providers-flow","label":"The change flow"}]'>

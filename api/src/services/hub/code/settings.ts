@@ -41,7 +41,12 @@ export interface CodeState {
   main_sha: string | null
   main_seen_at: string | null
   /** The newest drift check: counts and when (the page reads the full list live). */
-  drift: { sha: string | null; checked_at: string; counts: Record<string, number>; error?: string } | null
+  drift: {
+    sha: string | null
+    checked_at: string
+    counts: Record<string, number>
+    error?: string
+  } | null
   last_webhook_at: string | null
 }
 
@@ -164,9 +169,9 @@ export async function saveSettings(
   }
   if (next.source && next.source_id) {
     if (next.source === 'connection') {
-      const c = (await db('nivaro_hub_connections').where({ id: next.source_id }).first('provider')) as
-        | { provider: string }
-        | undefined
+      const c = (await db('nivaro_hub_connections')
+        .where({ id: next.source_id })
+        .first('provider')) as { provider: string } | undefined
       if (!c || c.provider !== 'gitlab')
         throw new CodeError('BAD_SOURCE', 'source_id names no GitLab connection.')
     } else {
@@ -179,7 +184,10 @@ export async function saveSettings(
   if (body.project !== undefined) {
     const p = typeof body.project === 'string' ? body.project.trim() : ''
     if (p && !PROJECT_RE.test(p))
-      throw new CodeError('BAD_PROJECT', 'project is the GitLab project path (group/name) or its id.')
+      throw new CodeError(
+        'BAD_PROJECT',
+        'project is the GitLab project path (group/name) or its id.'
+      )
     next.project = p
   }
   if (body.branch !== undefined) {
@@ -191,21 +199,30 @@ export async function saveSettings(
   if (body.folder !== undefined) {
     const f = typeof body.folder === 'string' ? body.folder.trim().replace(/^\/+|\/+$/g, '') : ''
     if (!FOLDER_RE.test(f))
-      throw new CodeError('BAD_FOLDER', 'folder is a folder in the repository (letters, digits, _ -, up to 5 levels).')
+      throw new CodeError(
+        'BAD_FOLDER',
+        'folder is a folder in the repository (letters, digits, _ -, up to 5 levels).'
+      )
     next.folder = f
   }
   if (body.allow_delete !== undefined) {
     const list = strList(body.allow_delete)
     const bad = list.find((k) => !DELETABLE_KINDS.includes(k))
     if (!Array.isArray(body.allow_delete) || bad)
-      throw new CodeError('BAD_KINDS', `allow_delete lists kinds that can be deleted (${DELETABLE_KINDS.join(', ')}).`)
+      throw new CodeError(
+        'BAD_KINDS',
+        `allow_delete lists kinds that can be deleted (${DELETABLE_KINDS.join(', ')}).`
+      )
     next.allow_delete = [...new Set(list)].sort()
   }
   if (body.auto_apply_kinds !== undefined) {
     const list = strList(body.auto_apply_kinds)
     const bad = list.find((k) => !SAFE_KINDS.includes(k))
     if (!Array.isArray(body.auto_apply_kinds) || bad)
-      throw new CodeError('BAD_KINDS', `auto_apply_kinds lists safe kinds only (${SAFE_KINDS.join(', ')}).`)
+      throw new CodeError(
+        'BAD_KINDS',
+        `auto_apply_kinds lists safe kinds only (${SAFE_KINDS.join(', ')}).`
+      )
     next.auto_apply_kinds = [...new Set(list)].sort()
   }
   if (body.auto_apply_key !== undefined) {

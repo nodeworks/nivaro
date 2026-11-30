@@ -95,8 +95,7 @@ const RUNBOOK_FIELDS: Record<string, FieldSpec> = {
 
 async function runbookBody(o: CodeObject, r: Resolver): Promise<Record<string, unknown>> {
   const { app, environment, ...rest } = o.data
-  const appId =
-    typeof app === 'string' ? need(await r.appId(app), `The app ${app}`) : null
+  const appId = typeof app === 'string' ? need(await r.appId(app), `The app ${app}`) : null
   const envId =
     typeof app === 'string' && typeof environment === 'string'
       ? need(await r.envId(app, environment), `The environment ${app}/${environment}`)

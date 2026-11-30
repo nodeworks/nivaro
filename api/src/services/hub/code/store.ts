@@ -85,8 +85,7 @@ export function runFromRow(r: Record<string, unknown>): CodeRun {
   }
 }
 
-const uuidOrNull = (v: string | null | undefined) =>
-  v && /^[0-9a-f-]{36}$/i.test(v) ? v : null
+const uuidOrNull = (v: string | null | undefined) => (v && /^[0-9a-f-]{36}$/i.test(v) ? v : null)
 
 export async function insertRun(r: {
   kind: RunKind

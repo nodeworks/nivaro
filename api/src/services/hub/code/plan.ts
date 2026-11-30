@@ -71,8 +71,7 @@ export function diffPlan(input: DiffInput): CodePlan {
   const ops: PlanOp[] = []
   let unchanged = 0
 
-  const refuse = (id: string, code: string, message: string) =>
-    refusals.push({ id, code, message })
+  const refuse = (id: string, code: string, message: string) => refusals.push({ id, code, message })
 
   const knownRef = (ref: { type: string; value: string; app?: string }): boolean => {
     switch (ref.type) {
@@ -151,7 +150,11 @@ export function diffPlan(input: DiffInput): CodePlan {
     if (after.app && kind.key !== 'app' && !input.refs.apps.has(after.app))
       refuse(id, 'UNKNOWN_REF', `${label}: no app ${after.app} in the Hub or the repository.`)
     for (const ref of kind.refs?.(after) ?? []) {
-      if (ref.type === 'driver' && op.action === 'update' && !changes.some((c) => c.field === ref.field))
+      if (
+        ref.type === 'driver' &&
+        op.action === 'update' &&
+        !changes.some((c) => c.field === ref.field)
+      )
         continue
       if (!knownRef(ref))
         refuse(
@@ -174,8 +177,7 @@ export function diffPlan(input: DiffInput): CodePlan {
     if (repoById.has(id)) continue
     const kind = kindOf(before.kind)
     if (!kind) continue
-    const deletes =
-      kind.mode === 'apply' && kind.deletable && input.allowDelete.includes(kind.key)
+    const deletes = kind.mode === 'apply' && kind.deletable && input.allowDelete.includes(kind.key)
     ops.push({
       id,
       kind: kind.key,
@@ -190,7 +192,11 @@ export function diffPlan(input: DiffInput): CodePlan {
     })
     if (deletes) judgeSafe(ops[ops.length - 1])
     if (deletes && input.ambiguous.has(id))
-      refuse(id, 'AMBIGUOUS_NAME', `${labelOf(before)}: the Hub holds more than one with this name.`)
+      refuse(
+        id,
+        'AMBIGUOUS_NAME',
+        `${labelOf(before)}: the Hub holds more than one with this name.`
+      )
   }
 
   const order = (o: PlanOp) => kindOf(o.kind)?.order ?? 99
@@ -206,13 +212,20 @@ export function diffPlan(input: DiffInput): CodePlan {
 
   const counts = { create: 0, update: 0, delete: 0, not_in_repo: 0, read_only: 0, unchanged }
   for (const o of ops) counts[o.action]++
-  const applied = ops.filter((o) => o.action === 'create' || o.action === 'update' || o.action === 'delete')
+  const applied = ops.filter(
+    (o) => o.action === 'create' || o.action === 'update' || o.action === 'delete'
+  )
   const hash = createHash('sha256')
     .update(
       JSON.stringify(
         canon({
           sha: input.source.sha,
-          ops: applied.map((o) => ({ id: o.id, action: o.action, after: o.after, before: o.before })),
+          ops: applied.map((o) => ({
+            id: o.id,
+            action: o.action,
+            after: o.after,
+            before: o.before
+          })),
           refusals: refusals.map((r) => `${r.code}:${r.id ?? r.file ?? ''}`)
         })
       )
@@ -296,10 +309,15 @@ export function planMarkdown(plan: CodePlan, opts: { hubUrl?: string | null } = 
     '',
     `${c.create} to add · ${c.update} to change · ${c.delete} to delete · ${c.unchanged} unchanged` +
       (c.not_in_repo ? ` · ${c.not_in_repo} in the Hub but not here (left alone)` : '') +
-      (c.read_only ? ` · ${c.read_only} read-only difference${c.read_only === 1 ? '' : 's'} (never applied)` : '')
+      (c.read_only
+        ? ` · ${c.read_only} read-only difference${c.read_only === 1 ? '' : 's'} (never applied)`
+        : '')
   ]
   if (plan.refusals.length) {
-    lines.push('', `**Refused (${plan.refusals.length}) — nothing is applied until these are fixed:**`)
+    lines.push(
+      '',
+      `**Refused (${plan.refusals.length}) — nothing is applied until these are fixed:**`
+    )
     for (const r of plan.refusals.slice(0, 50)) lines.push(`- ${cell(r.message)}`)
     if (plan.refusals.length > 50) lines.push(`- … and ${plan.refusals.length - 50} more`)
   }
@@ -325,7 +343,8 @@ export function planMarkdown(plan: CodePlan, opts: { hubUrl?: string | null } = 
             : ''
       lines.push(`| ${verbs[o.action]} | ${cell(o.label)} | ${cell(ch)} |`)
     }
-    if (plan.ops.length > shown.length) lines.push(`| | … ${plan.ops.length - shown.length} more | |`)
+    if (plan.ops.length > shown.length)
+      lines.push(`| | … ${plan.ops.length - shown.length} more | |`)
   }
   lines.push(
     '',

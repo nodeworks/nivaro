@@ -109,7 +109,8 @@ const fakeGit: CodeGit = {
     return out
   },
   async commit(o) {
-    const from = repo.branches.get(o.branch) ?? (o.startBranch ? repo.branches.get(o.startBranch) : '')
+    const from =
+      repo.branches.get(o.branch) ?? (o.startBranch ? repo.branches.get(o.startBranch) : '')
     const next = new Map(repo.commits.get(from ?? '') ?? new Map())
     for (const a of o.actions) {
       if (a.action === 'delete') next.delete(a.path)
@@ -131,7 +132,13 @@ const fakeGit: CodeGit = {
   async mergeRequest(iid) {
     const mr = repo.mrs.find((m) => m.iid === iid)
     return mr
-      ? { iid, state: 'opened', target_branch: mr.target, sha: repo.branches.get(mr.source) ?? '', web_url: null }
+      ? {
+          iid,
+          state: 'opened',
+          target_branch: mr.target,
+          sha: repo.branches.get(mr.source) ?? '',
+          web_url: null
+        }
       : null
   }
 }
@@ -277,7 +284,11 @@ describe('settings and webhook secret', () => {
   })
 
   it('saves where the repository is, and refuses a source that is not GitLab', async () => {
-    const bad = await inject('PUT', '/code/settings', { source: 'connection', source_id: 999, project: 'ops/hub-setup' })
+    const bad = await inject('PUT', '/code/settings', {
+      source: 'connection',
+      source_id: 999,
+      project: 'ops/hub-setup'
+    })
     expect(bad.json().code).toBe('BAD_SOURCE')
     const res = await inject('PUT', '/code/settings', {
       source: 'connection',
@@ -287,7 +298,11 @@ describe('settings and webhook secret', () => {
       folder: 'hub'
     })
     expect(res.statusCode).toBe(200)
-    expect(res.json().data.settings).toMatchObject({ configured: true, branch: 'main', folder: 'hub' })
+    expect(res.json().data.settings).toMatchObject({
+      configured: true,
+      branch: 'main',
+      folder: 'hub'
+    })
     expect(audits.rows.map((r) => r.action)).toContain('hub-code-settings')
   })
 
@@ -314,7 +329,9 @@ describe('export to Git', () => {
     expect(res.statusCode).toBe(200)
     expect(res.json().data.mr).toBeNull()
     const main = repo.commits.get(repo.branches.get('main') as string) as Map<string, string>
-    expect([...main.keys()]).toEqual(expect.arrayContaining(['hub/apps/acme.yaml', 'hub/README.md']))
+    expect([...main.keys()]).toEqual(
+      expect.arrayContaining(['hub/apps/acme.yaml', 'hub/README.md'])
+    )
     expect(audits.rows.find((r) => r.action === 'hub-code-export')?.comment).toContain('"sha"')
   })
 
@@ -347,7 +364,10 @@ describe('plan, confirm, apply', () => {
     const run = planned.json().data.run
     expect(run.status).toBe('planned')
     expect(run.plan.counts.create).toBe(1)
-    const wrong = await inject('POST', `/code/runs/${run.id}/start`, { confirm: 'nope', plan_hash: run.plan_hash })
+    const wrong = await inject('POST', `/code/runs/${run.id}/start`, {
+      confirm: 'nope',
+      plan_hash: run.plan_hash
+    })
     expect(wrong.json().code).toBe('CONFIRM_REQUIRED')
     const started = await inject('POST', `/code/runs/${run.id}/start`, {
       confirm: run.source_sha.slice(0, 7),
@@ -362,7 +382,11 @@ describe('plan, confirm, apply', () => {
     // The route's own audit row + the apply's, with the commit.
     const actions = audits.rows.map((r) => r.action)
     expect(actions).toEqual(
-      expect.arrayContaining(['hub-code-apply-start', 'hub-deploy-window-create', 'hub-code-apply-end'])
+      expect.arrayContaining([
+        'hub-code-apply-start',
+        'hub-deploy-window-create',
+        'hub-code-apply-end'
+      ])
     )
     expect(String(audits.rows.find((r) => r.action === 'hub-code-apply-end')?.comment)).toContain(
       run.source_sha
@@ -398,8 +422,14 @@ describe('plan, confirm, apply', () => {
       path: string
       content: string
     }>
-    await pushMain('freezes.yaml', () => exportNow.find((f) => f.path === 'freezes.yaml')?.content ?? '')
-    await pushMain('regions.yaml', () => exportNow.find((f) => f.path === 'regions.yaml')?.content ?? '')
+    await pushMain(
+      'freezes.yaml',
+      () => exportNow.find((f) => f.path === 'freezes.yaml')?.content ?? ''
+    )
+    await pushMain(
+      'regions.yaml',
+      () => exportNow.find((f) => f.path === 'regions.yaml')?.content ?? ''
+    )
     await pushMain('apps/acme.yaml', (t) =>
       t.replace('placement: null', 'placement:\n      host: dock-1\n      stack: acme-prod')
     )
@@ -453,12 +483,24 @@ describe('webhook', () => {
       branch: 'feature',
       startBranch: 'main',
       message: 'x',
-      actions: [{ action: 'update', path: 'hub/regions.yaml', content: 'version: 1\nregions:\n  east:\n    name: East Coast\n' }]
+      actions: [
+        {
+          action: 'update',
+          path: 'hub/regions.yaml',
+          content: 'version: 1\nregions:\n  east:\n    name: East Coast\n'
+        }
+      ]
     })
     repo.mrs.push({ iid: 7, source: 'feature', target: 'main', title: 't' })
     const body = {
       object_kind: 'merge_request',
-      object_attributes: { iid: 7, action: 'open', state: 'opened', target_branch: 'main', last_commit: { id: sha } }
+      object_attributes: {
+        iid: 7,
+        action: 'open',
+        state: 'opened',
+        target_branch: 'main',
+        last_commit: { id: sha }
+      }
     }
     const res = await hook({ 'x-gitlab-token': secret, 'x-gitlab-event-uuid': 'u-1' }, body)
     expect(res.statusCode).toBe(200)
@@ -471,7 +513,10 @@ describe('webhook', () => {
   })
 
   it('records a pending apply on a push to the branch and tells the admins', async () => {
-    const sha = await pushMain('regions.yaml', () => 'version: 1\nregions:\n  east:\n    name: East Two\n')
+    const sha = await pushMain(
+      'regions.yaml',
+      () => 'version: 1\nregions:\n  east:\n    name: East Two\n'
+    )
     const res = await hook(
       { 'x-gitlab-token': secret, 'x-gitlab-event-uuid': 'u-2' },
       { object_kind: 'push', ref: 'refs/heads/main', after: sha }
@@ -497,8 +542,14 @@ describe('webhook', () => {
       path: string
       content: string
     }>
-    await pushMain('apps/acme.yaml', () => live.find((f) => f.path === 'apps/acme.yaml')?.content ?? '')
-    const sha = await pushMain('regions.yaml', () => 'version: 1\nregions:\n  east:\n    name: East Three\n')
+    await pushMain(
+      'apps/acme.yaml',
+      () => live.find((f) => f.path === 'apps/acme.yaml')?.content ?? ''
+    )
+    const sha = await pushMain(
+      'regions.yaml',
+      () => 'version: 1\nregions:\n  east:\n    name: East Three\n'
+    )
     await hook(
       { 'x-gitlab-token': secret, 'x-gitlab-event-uuid': 'u-3' },
       { object_kind: 'push', ref: 'refs/heads/main', after: sha }
@@ -511,7 +562,9 @@ describe('webhook', () => {
   })
 
   it('never auto-applies a merge that touches a kind it was not given', async () => {
-    const sha = await pushMain('apps/acme.yaml', (t) => t.replace(/name: .*\n/, 'name: Acme Again\n'))
+    const sha = await pushMain('apps/acme.yaml', (t) =>
+      t.replace(/name: .*\n/, 'name: Acme Again\n')
+    )
     await hook(
       { 'x-gitlab-token': secret, 'x-gitlab-event-uuid': 'u-4' },
       { object_kind: 'push', ref: 'refs/heads/main', after: sha }

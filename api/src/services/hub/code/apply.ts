@@ -121,7 +121,9 @@ export async function executeApply(
           status = null
         }
         const ok = status != null && status < 400
-        const code = ok ? null : words(json?.code, 64) ?? (status == null ? 'CALL_FAILED' : `HTTP_${status}`)
+        const code = ok
+          ? null
+          : (words(json?.code, 64) ?? (status == null ? 'CALL_FAILED' : `HTTP_${status}`))
         const message = ok
           ? null
           : (words(json?.error) ?? words(json?.message) ?? 'The Hub refused this step.')

@@ -129,7 +129,9 @@ export const appKind: KindDef = {
     const key = after.app as string
     const d = after.data
     const steps: StepBuilder[] = []
-    const plain = changed.filter((f) => ['name', 'signin_mode', 'adopted', 'extensions'].includes(f))
+    const plain = changed.filter((f) =>
+      ['name', 'signin_mode', 'adopted', 'extensions'].includes(f)
+    )
     if (plain.length)
       steps.push(async (r) => ({
         method: 'PATCH',
@@ -263,7 +265,8 @@ export const environmentKind: KindDef = {
   refs(o) {
     const p = o.data.placement as Record<string, unknown> | null
     const out: CodeRef[] = []
-    if (p && typeof p.host === 'string') out.push({ type: 'driver', value: p.host, field: 'placement' })
+    if (p && typeof p.host === 'string')
+      out.push({ type: 'driver', value: p.host, field: 'placement' })
     return out
   },
   changeRefusal(op) {
@@ -374,7 +377,12 @@ function rowCalls(
     need(await r.rowId(kind, o.app, o.name), `${label} ${where(o)}`)
   return {
     create: (o) => [
-      async (r) => ({ method: 'POST', path: base, body: await body(o, r), what: `Add ${label.toLowerCase()} ${where(o)}` })
+      async (r) => ({
+        method: 'POST',
+        path: base,
+        body: await body(o, r),
+        what: `Add ${label.toLowerCase()} ${where(o)}`
+      })
     ],
     update: (after) => [
       async (r) => ({
@@ -502,8 +510,7 @@ export const freezeKind: KindDef = {
  */
 export function freezeLoosens(op: PlanOp): string | null {
   if (op.action === 'create') return null
-  if (op.action !== 'update' || !op.before || !op.after)
-    return 'Removing a freeze lifts a gate.'
+  if (op.action !== 'update' || !op.before || !op.after) return 'Removing a freeze lifts a gate.'
   const b = op.before
   const a = op.after
   if (a.recurrence !== b.recurrence) return 'The freeze changes its kind of window.'
@@ -515,7 +522,8 @@ export function freezeLoosens(op: PlanOp): string | null {
     return null
   }
   const n = (v: unknown) => (typeof v === 'number' ? v : 0)
-  if ((a.time_zone ?? null) !== (b.time_zone ?? null)) return 'The freeze moves to another time zone.'
+  if ((a.time_zone ?? null) !== (b.time_zone ?? null))
+    return 'The freeze moves to another time zone.'
   if (n(a.days_before) < n(b.days_before) || n(a.days_after) < n(b.days_after))
     return 'The freeze would cover fewer days than it does now.'
   return null
@@ -554,7 +562,9 @@ export const checklistKind: KindDef = {
           name: String(i.text ?? ''),
           data: {
             environment:
-              i.environment_id == null ? null : (names.envs.get(Number(i.environment_id))?.key ?? null),
+              i.environment_id == null
+                ? null
+                : (names.envs.get(Number(i.environment_id))?.key ?? null),
             help: i.help == null || i.help === '' ? null : String(i.help),
             required: i.required == null ? true : truthy(i.required),
             tick_by: i.tick_by === 'admin' || i.tick_by === 'people' ? i.tick_by : 'owner',
@@ -581,7 +591,8 @@ export const checklistKind: KindDef = {
     const d = o.data
     return {
       app_id: await appIdOf(r, app),
-      environment_id: typeof d.environment === 'string' ? await envIdOf(r, app, d.environment) : null,
+      environment_id:
+        typeof d.environment === 'string' ? await envIdOf(r, app, d.environment) : null,
       text: o.name,
       help: d.help,
       required: d.required,

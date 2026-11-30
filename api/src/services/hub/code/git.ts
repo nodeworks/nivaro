@@ -59,7 +59,11 @@ const obj = (v: unknown): Record<string, unknown> =>
 /** The GitLab context the settings point at (token opened only here, never stored). */
 export async function codeGitCtx(s: CodeSettings): Promise<GitCtx> {
   if (!configured(s))
-    throw new CodeError('NOT_SET_UP', 'Hub as code is not set up: choose the repository first.', 409)
+    throw new CodeError(
+      'NOT_SET_UP',
+      'Hub as code is not set up: choose the repository first.',
+      409
+    )
   if (s.source === 'target') {
     const row = await getTargetRow(Number(s.source_id))
     if (!row) throw new CodeError('BAD_SOURCE', 'The GitLab target is gone.', 409)
@@ -87,7 +91,8 @@ export async function codeGitCtx(s: CodeSettings): Promise<GitCtx> {
     config = {}
   }
   const api = connectionApi(config)
-  if (!api) throw new CodeError('BAD_SOURCE', `The connection ${c.name} has no GitLab address.`, 409)
+  if (!api)
+    throw new CodeError('BAD_SOURCE', `The connection ${c.name} has no GitLab address.`, 409)
   const { openConnectionSecrets } = await import('../providers/store.js')
   let token: string | undefined
   try {
@@ -95,7 +100,8 @@ export async function codeGitCtx(s: CodeSettings): Promise<GitCtx> {
   } catch {
     token = undefined
   }
-  if (!token) throw new CodeError('NO_TOKEN', `The connection ${c.name} has no readable token.`, 409)
+  if (!token)
+    throw new CodeError('NO_TOKEN', `The connection ${c.name} has no readable token.`, 409)
   return {
     provider: 'gitlab',
     base: api.replace(/\/+$/, '').replace(/\/api\/v4$/, ''),
@@ -158,7 +164,10 @@ export function gitlabCodeGit(ctx: GitCtx): CodeGit {
         }
       })
       const sha = String(obj(res.body).id ?? '')
-      if (!sha) throw new GitlabWriteError('GITLAB_BAD_ANSWER', 'GitLab named no commit', { step: 'codeCommit' })
+      if (!sha)
+        throw new GitlabWriteError('GITLAB_BAD_ANSWER', 'GitLab named no commit', {
+          step: 'codeCommit'
+        })
       return sha
     },
     async openMergeRequest(o) {

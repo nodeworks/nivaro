@@ -36,7 +36,9 @@ export function labelOf(o: Pick<CodeObject, 'kind' | 'app' | 'name'>): string {
   if (o.kind === 'app') return `App ${o.name}`
   if (k?.shape === 'env') return `${label} of ${o.app}/${o.name}`
   if (k?.shape === 'single') return `${label} of ${o.app}`
-  return o.app ? `${label} “${o.name}” (${o.app})` : `${label} “${o.name}”${k?.scope === 'both' ? ' (Hub-wide)' : ''}`
+  return o.app
+    ? `${label} “${o.name}” (${o.app})`
+    : `${label} “${o.name}”${k?.scope === 'both' ? ' (Hub-wide)' : ''}`
 }
 
 export function fileOf(kind: KindDef, app: string | null): string {
@@ -107,7 +109,8 @@ export function renderFiles(objects: CodeObject[]): Map<string, string> {
     }
   }
   const out = new Map<string, string>()
-  for (const path of [...docs.keys()].sort()) out.set(path, dump(docs.get(path) as Record<string, unknown>))
+  for (const path of [...docs.keys()].sort())
+    out.set(path, dump(docs.get(path) as Record<string, unknown>))
   out.set('README.md', README)
   return out
 }
@@ -278,7 +281,11 @@ export function parseFiles(files: Map<string, string>): {
       const add = (name: string, raw: unknown) => {
         const where = `${path} ${section}${kind.shape === 'single' ? '' : ` → ${name}`}`
         if (!name.trim() || name.length > 500) {
-          refusals.push({ file: path, code: 'BAD_NAME', message: `${where}: a name is 1–500 characters.` })
+          refusals.push({
+            file: path,
+            code: 'BAD_NAME',
+            message: `${where}: a name is 1–500 characters.`
+          })
           return
         }
         const data = parseData(kind, raw, where, refusals, path)

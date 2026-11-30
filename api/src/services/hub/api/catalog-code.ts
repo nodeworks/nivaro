@@ -32,10 +32,17 @@ const PLAN_NOTE =
   'A plan lists, per object (natural keys: app key, environment key, names, emails), add / change / delete / not in the repository (left alone) / read-only difference, with every refusal; a plan with a refusal is never applied. Secrets are never read from the repository.'
 
 export const CODE_ROUTES: HubRoute[] = [
-  r('GET', '/code/settings', 'admin', 'read', 'Hub as code settings, kinds and repository choices', {
-    notes:
-      'The auto-apply key and the webhook secret are answered as `set` only. Lists the GitLab connections and targets a repository may be reached through.'
-  }),
+  r(
+    'GET',
+    '/code/settings',
+    'admin',
+    'read',
+    'Hub as code settings, kinds and repository choices',
+    {
+      notes:
+        'The auto-apply key and the webhook secret are answered as `set` only. Lists the GitLab connections and targets a repository may be reached through.'
+    }
+  ),
   r('PUT', '/code/settings', 'admin', 'write', 'Save Hub as code settings', {
     body: {
       source: s('connection | target', { enum: ['connection', 'target'] }),
@@ -70,16 +77,30 @@ export const CODE_ROUTES: HubRoute[] = [
   }),
   r('POST', '/code/preview/plan', 'admin', 'plan', 'Plan pasted files (nothing stored)', {
     notes: PLAN_NOTE,
-    body: { files: list('object', '{path (inside the folder), content}', ) }
+    body: { files: list('object', '{path (inside the folder), content}') }
   }),
   r('POST', '/code/drift/plan', 'admin', 'plan', 'Compare the branch head with the live Hub now'),
-  r('GET', '/code/status', 'admin', 'read', 'Settings, branch head seen, drift, runs, webhook deliveries', {
-    notes: 'This read also heals: an apply whose server stopped is marked interrupted (idempotent).'
-  }),
+  r(
+    'GET',
+    '/code/status',
+    'admin',
+    'read',
+    'Settings, branch head seen, drift, runs, webhook deliveries',
+    {
+      notes:
+        'This read also heals: an apply whose server stopped is marked interrupted (idempotent).'
+    }
+  ),
   r('GET', '/code/runs', 'admin', 'read', 'Exports, plans and applies, newest first', {
     query: { kind: s('export | apply'), limit: n('At most 100') }
   }),
-  r('GET', '/code/runs/:id', 'admin', 'read', 'One run with its plan, steps and the plan as Markdown'),
+  r(
+    'GET',
+    '/code/runs/:id',
+    'admin',
+    'read',
+    'One run with its plan, steps and the plan as Markdown'
+  ),
   r('POST', '/code/runs/:id/start', 'admin', 'write', 'Apply a planned commit', {
     sensitive: true,
     accepted: true,
@@ -91,9 +112,17 @@ export const CODE_ROUTES: HubRoute[] = [
     }
   }),
   r('POST', '/code/runs/:id/cancel', 'admin', 'write', 'Cancel a planned apply'),
-  r('POST', '/code/merge-requests/:iid/comment', 'admin', 'write', 'Post the plan on a merge request', {
-    notes: 'Once per merge request head commit (a second post of the same commit answers duplicate).'
-  }),
+  r(
+    'POST',
+    '/code/merge-requests/:iid/comment',
+    'admin',
+    'write',
+    'Post the plan on a merge request',
+    {
+      notes:
+        'Once per merge request head commit (a second post of the same commit answers duplicate).'
+    }
+  ),
   r('POST', '/code/webhook', 'machine', 'write', 'GitLab webhook (merge request + push events)', {
     notes:
       'X-Gitlab-Token checked against the stored secret in constant time; failed tries budgeted per address (429), accepted deliveries capped per minute, deduped on X-Gitlab-Event-UUID. A merge request into the branch gets the plan as a comment; a push to the branch records a pending apply.'

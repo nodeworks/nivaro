@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { adminBaseUrl } from '../admin-base.js'
-import { runInBackgroundPool } from '../db/pool-context.js'
 import { db } from '../db/index.js'
+import { runInBackgroundPool } from '../db/pool-context.js'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { hubScopeLevel } from '../services/hub/api/scopes.js'
@@ -212,7 +212,8 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
     }).catch(() => null)
 
   function refusal(reply: FastifyReply, err: unknown) {
-    if (err instanceof CodeError) return fail(reply, err.status, err.code, err.message, err.extra ?? {})
+    if (err instanceof CodeError)
+      return fail(reply, err.status, err.code, err.message, err.extra ?? {})
     if (err instanceof CodeLockError) return fail(reply, 503, err.code, err.message)
     if (err instanceof GitlabWriteError)
       return fail(reply, 502, err.code, `GitLab: ${err.message}`, { step: err.step })
@@ -282,7 +283,11 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
     })
     if (!moved) {
       await l.release(token)
-      throw new CodeError('NOT_PLANNED', 'This plan was started, cancelled or replaced meanwhile.', 409)
+      throw new CodeError(
+        'NOT_PLANNED',
+        'This plan was started, cancelled or replaced meanwhile.',
+        409
+      )
     }
     const started = (await readRun(run.id)) as CodeRun
     await audit(
@@ -437,7 +442,8 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
       const saved = await saveSettings(b, userId(req), async (key) => {
         const res = await keyCaller(key)('GET', '/code/whoami')
         if (res.status === 401) return 'That API key is not valid.'
-        if (res.status === 403) return 'That API key does not belong to a Hub administrator, or lacks hub:read.'
+        if (res.status === 403)
+          return 'That API key does not belong to a Hub administrator, or lacks hub:read.'
         const d = (res.json?.data ?? {}) as Record<string, unknown>
         if (res.status !== 200 || d.admin !== true)
           return 'That API key does not belong to a Hub administrator.'
@@ -448,7 +454,10 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
         userId(req),
         'hub-code-settings',
         null,
-        { fields: Object.keys(b).filter((k) => k !== 'auto_apply_key'), key_changed: 'auto_apply_key' in b },
+        {
+          fields: Object.keys(b).filter((k) => k !== 'auto_apply_key'),
+          key_changed: 'auto_apply_key' in b
+        },
         req
       )
       return { data: { settings: publicSettings(saved) } }
@@ -498,7 +507,11 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
         })
         return { data: { run: await readRun(id), changed: 0, mr: null } }
       }
-      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-')
+      const stamp = new Date()
+        .toISOString()
+        .replace(/[-:]/g, '')
+        .replace(/\..*$/, '')
+        .replace('T', '-')
       const message = `Hub setup exported from the Hub (${actions.length} file${actions.length === 1 ? '' : 's'})`
       let branch = s.branch
       let mr: { iid: number; web_url: string | null } | null = null
@@ -555,7 +568,8 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
       const plan = await planAt(s, git, sha, ref)
       const id = await insertRun({
         kind: 'apply',
-        status: plan.counts.create + plan.counts.update + plan.counts.delete ? 'planned' : 'unchanged',
+        status:
+          plan.counts.create + plan.counts.update + plan.counts.delete ? 'planned' : 'unchanged',
         trigger: 'manual',
         source_ref: ref,
         source_sha: sha,
@@ -584,7 +598,12 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
       const path = typeof f?.path === 'string' ? f.path.trim().replace(/^\/+/, '') : ''
       const content = typeof f?.content === 'string' ? f.content : null
       if (!path || path.length > 300 || path.includes('..') || content == null)
-        return fail(reply, 400, 'BAD_FILES', 'Each file has a path (inside the folder) and content.')
+        return fail(
+          reply,
+          400,
+          'BAD_FILES',
+          'Each file has a path (inside the folder) and content.'
+        )
       if (Buffer.byteLength(content) > MAX_FILE_BYTES)
         return fail(reply, 400, 'FILE_TOO_BIG', `${path} is larger than 1 MB.`)
       files.set(path, content)
@@ -657,7 +676,9 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
     if (run.status !== 'planned')
       return fail(reply, 409, 'NOT_PLANNED', `This plan is ${run.status}; plan again.`)
     const b = body(req)
-    const short = String(run.source_sha ?? '').slice(0, SHORT).toLowerCase()
+    const short = String(run.source_sha ?? '')
+      .slice(0, SHORT)
+      .toLowerCase()
     if (typeof b.confirm !== 'string' || b.confirm.trim().toLowerCase() !== short)
       return fail(reply, 400, 'CONFIRM_REQUIRED', `Type ${short} (the commit) to apply it.`)
     if (typeof b.plan_hash !== 'string' || b.plan_hash !== run.plan_hash)
@@ -711,8 +732,16 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
         const mr = await git.mergeRequest(iid)
         if (!mr || !mr.sha) return fail(reply, 404, 'NOT_FOUND', `No merge request !${iid}.`)
         const out = await commentPlan(s, git, iid, mr.sha)
-        await audit(userId(req), 'hub-code-comment', iid, { mr_iid: iid, sha: mr.sha, posted: out.posted }, req)
-        return { data: { posted: out.posted, duplicate: out.duplicate, counts: out.plan?.counts ?? null } }
+        await audit(
+          userId(req),
+          'hub-code-comment',
+          iid,
+          { mr_iid: iid, sha: mr.sha, posted: out.posted },
+          req
+        )
+        return {
+          data: { posted: out.posted, duplicate: out.duplicate, counts: out.plan?.counts ?? null }
+        }
       } catch (err) {
         return refusal(reply, err)
       }
@@ -730,7 +759,14 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
         const raw = req.headers['x-gitlab-token']
         const token = (Array.isArray(raw) ? raw[0] : raw)?.trim() || undefined
         if (!configured(s) || !webhookTokenOk(s, token)) {
-          if (await overBudget(redis(), `rl:hook:hub-code:${req.ip}`, HOOK_FAILURES_MAX, HOOK_FAILURE_WINDOW_S)) {
+          if (
+            await overBudget(
+              redis(),
+              `rl:hook:hub-code:${req.ip}`,
+              HOOK_FAILURES_MAX,
+              HOOK_FAILURE_WINDOW_S
+            )
+          ) {
             reply.header('Retry-After', String(HOOK_FAILURE_WINDOW_S))
             return reply.code(429).send({ error: 'Too Many Requests' })
           }
@@ -757,8 +793,17 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
       const sha = String(b.object_kind === 'push' ? (b.after ?? '') : (lastCommit.id ?? ''))
       const uuid =
         head('x-gitlab-event-uuid').slice(0, 80) ||
-        createHash('sha256').update(`${kind}|${String(attrs.iid ?? '')}|${sha}|${String(attrs.action ?? '')}`).digest('hex')
-      if (!(await noteEvent({ kind: 'webhook', uuid: `hook:${uuid}`, sha: SHA_RE.test(sha) ? sha : null, mr_iid: Number(attrs.iid) || null })))
+        createHash('sha256')
+          .update(`${kind}|${String(attrs.iid ?? '')}|${sha}|${String(attrs.action ?? '')}`)
+          .digest('hex')
+      if (
+        !(await noteEvent({
+          kind: 'webhook',
+          uuid: `hook:${uuid}`,
+          sha: SHA_RE.test(sha) ? sha : null,
+          mr_iid: Number(attrs.iid) || null
+        }))
+      )
         return reply.send({ ok: true, duplicate: true })
       await patchState({ last_webhook_at: new Date().toISOString() })
       const work = async () => {
@@ -776,7 +821,12 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
               // commit are read from GitLab (a forged delivery cannot pick what gets planned).
               const git = await gitOf(s)
               const mr = await git.mergeRequest(iid)
-              if (mr && mr.state === 'opened' && mr.target_branch === s.branch && SHA_RE.test(mr.sha)) {
+              if (
+                mr &&
+                mr.state === 'opened' &&
+                mr.target_branch === s.branch &&
+                SHA_RE.test(mr.sha)
+              ) {
                 const out = await commentPlan(s, git, iid, mr.sha.toLowerCase())
                 outcome = out.posted ? 'commented' : 'duplicate'
               }
