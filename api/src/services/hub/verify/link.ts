@@ -84,10 +84,13 @@ function codeOf(body: unknown): string | null {
   return typeof c === 'string' && CODE_RE.test(c) ? c : null
 }
 
-/** One verify call for one environment (`sub` = run | extensions | queries). Never throws; a run passes its own timeout (verify-limits hubReadTimeoutMs). */
+/** What a verify call may ask: the smoke reads, the query check, the extension inventory, and a browser journey's sign-in key (made / ended). */
+export type VerifySub = 'run' | 'extensions' | 'queries' | 'browser-key' | 'browser-key/end'
+
+/** One verify call for one environment. Never throws; a run passes its own timeout (verify-limits hubReadTimeoutMs). */
 export async function callVerify(
   env: VerifyEnvTarget,
-  sub: 'run' | 'extensions' | 'queries',
+  sub: VerifySub,
   body?: unknown,
   deps: VerifyLinkDeps = {}
 ): Promise<VerifyLinkResult> {

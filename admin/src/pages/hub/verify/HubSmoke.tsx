@@ -25,6 +25,7 @@ import {
   SectionCard,
   ToneChip
 } from '../hub-parts'
+import { JourneysCard } from './HubJourneys'
 import {
   type CheckKind,
   deleteSuite,
@@ -45,7 +46,8 @@ import {
 
 /**
  * Smoke checks (Apps hub tab): per environment, the checks the Hub runs after every promotion,
- * rollback, Apply now, move and shared upgrade — and their runs. Owners read their apps; only
+ * rollback, Apply now, move and shared upgrade — and their runs — plus its browser journeys
+ * (HubJourneys.tsx; `?journey=<id>&jrun=<id>` opens one journey run). Owners read their apps; only
  * administrators change or run a suite. `?env=<id>&run=<id>` opens one (the failure notice does).
  */
 
@@ -92,6 +94,8 @@ export default function HubSmoke() {
     const next = new URLSearchParams(params)
     next.set('env', String(id))
     next.delete('run')
+    next.delete('journey')
+    next.delete('jrun')
     setParams(next, { replace: true })
   }
   return (
@@ -148,6 +152,8 @@ export default function HubSmoke() {
               data={q.data}
               isAdmin={isAdmin}
               openRun={Number(params.get('run')) || null}
+              openJourney={Number(params.get('journey')) || null}
+              openJourneyRun={Number(params.get('jrun')) || null}
             />
           ) : q.data ? (
             <p className='m-0 text-[13px] text-slate-500 dark:text-muted-foreground'>
@@ -232,12 +238,16 @@ function EnvDetail({
   envId,
   data,
   isAdmin,
-  openRun
+  openRun,
+  openJourney,
+  openJourneyRun
 }: {
   envId: number
   data: SmokeOverview
   isAdmin: boolean
   openRun: number | null
+  openJourney: number | null
+  openJourneyRun: number | null
 }) {
   const env = data.environments.find((e) => e.id === envId)
   const qc = useQueryClient()
@@ -304,6 +314,13 @@ function EnvDetail({
             longestRun={q.data.longest_run_seconds}
           />
           <RunsCard runs={q.data.runs} openRun={openRun} />
+          <JourneysCard
+            envId={envId}
+            isAdmin={isAdmin}
+            linked={env.linked}
+            openJourney={openJourney}
+            openRun={openJourneyRun}
+          />
         </>
       )}
     </div>

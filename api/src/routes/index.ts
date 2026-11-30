@@ -178,6 +178,7 @@ import { hubFleetRoutes } from './hub-fleet.js'
 import { hubIncidentRoutes } from './hub-incidents.js'
 import { hubInsightRoutes } from './hub-insight.js'
 import { hubInsightDeploymentRoutes, hubInsightLinkRoutes } from './hub-insight-link.js'
+import { hubJourneyConsentRoutes } from './hub-journey-consent.js'
 import { hubLifecycleRoutes } from './hub-lifecycle.js'
 import { hubLinkRoutes } from './hub-link.js'
 import { hubDeploymentBannerRoutes, hubLinkBannerRoutes } from './hub-link-banner.js'
@@ -196,6 +197,7 @@ import { hubSwitcherRoutes } from './hub-switcher.js'
 import { hubTemplateRoutes } from './hub-templates.js'
 import { hubTransferRoutes } from './hub-transfer.js'
 import { hubVerifyRoutes } from './hub-verify.js'
+import { hubVerifyJourneyRoutes } from './hub-verify-journeys.js'
 import { hubVerifyDeploymentRoutes, hubVerifyLinkRoutes } from './hub-verify-link.js'
 import { ideasRoutes } from './ideas.js'
 import { importTemplatesRoutes } from './import-templates.js'
@@ -537,6 +539,8 @@ export async function registerRoutes(app: FastifyInstance) {
   // Hub verification (smoke reads as the app's service identity, extension inventory).
   await app.register(hubVerifyLinkRoutes, { prefix: '/hub-link' })
   await app.register(hubVerifyDeploymentRoutes, { prefix: '/hub-deployment' })
+  // Hub browser journeys: this app's own consent (needed on a Hub shared deployment).
+  await app.register(hubJourneyConsentRoutes, { prefix: '/hub-journeys' })
   // Hub app cloning (enhancement 46): the structure export over the hub / deployment link.
   await app.register(hubLinkCloneRoutes, { prefix: '/hub-link' })
   await app.register(hubDeploymentCloneRoutes, { prefix: '/hub-deployment' })
@@ -579,6 +583,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(hubInsightRoutes, { prefix: '/hub' })
   // Hub verification: post-deploy smoke checks, extension version manager (HUB=on only).
   await app.register(hubVerifyRoutes, { prefix: '/hub' })
+  // Hub browser journeys: scripted UI walks after deploys and on a schedule (HUB=on only).
+  await app.register(hubVerifyJourneyRoutes, { prefix: '/hub' })
   // Hub app lifecycle: cloning an app's structure, the retirement wizard.
   await app.register(hubLifecycleRoutes, { prefix: '/hub' })
   // Hub phase 7 (app side): GET /api/hub-switcher + readiness `hub-signin`; 404 without the link.

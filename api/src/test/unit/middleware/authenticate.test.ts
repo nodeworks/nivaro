@@ -37,6 +37,16 @@ describe('cidrMatch', () => {
   it('returns false for out-of-range prefix length', () => {
     expect(cidrMatch('10.0.0.1', '10.0.0.0/33')).toBe(false)
   })
+
+  it('matches IPv6 addresses and ranges, never across families', () => {
+    expect(cidrMatch('2001:db8::5', '2001:db8::5/128')).toBe(true)
+    expect(cidrMatch('2001:db8::5', '2001:db8::6/128')).toBe(false)
+    expect(cidrMatch('2001:db8:0:1::9', '2001:db8::/48')).toBe(true)
+    expect(cidrMatch('2001:db9::1', '2001:db8::/48')).toBe(false)
+    expect(cidrMatch('10.0.0.1', '2001:db8::/32')).toBe(false)
+    expect(cidrMatch('2001:db8::1', '10.0.0.0/8')).toBe(false)
+    expect(cidrMatch('::ffff:10.0.0.1', '10.0.0.0/8')).toBe(true)
+  })
 })
 
 // ─── authenticate middleware (DB-mocked) ──────────────────────────────────────

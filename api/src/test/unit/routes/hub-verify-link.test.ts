@@ -399,3 +399,197 @@ describe('hub link: verify', () => {
     extensionRegistry.delete('cloud-billing')
   })
 })
+
+describe('hub link: browser journey keys', () => {
+  it('mints a short read-only key for the smoke identity and ends only that kind of key', async () => {
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: { ttl_seconds: 60 }
+    })
+    expect(r.statusCode).toBe(200)
+    const { key, expires_at } = r.json() as { key: string; expires_at: string }
+    expect(key).toMatch(/^nvk_[a-f0-9]{32}$/)
+    // Bound: the lifetime the run asked for, the Hub's own address, a request budget.
+    const ttl = Date.parse(expires_at) - Date.now()
+    expect(ttl).toBeGreaterThan(55_000)
+    expect(ttl).toBeLessThanOrEqual(60_000)
+    const row = (await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).first()) as
+      | Record<string, unknown>
+      | undefined
+    expect(row).toBeTruthy()
+    expect(JSON.parse(String(row?.scopes))).toEqual([{ collection: '*', actions: ['read'] }])
+    expect(JSON.parse(String(row?.ip_allowlist))).toEqual(['127.0.0.1/32'])
+    expect(Number(row?.rate_limit_per_minute)).toBe(600)
+    // The same read-only service identity the smoke reads use, never a person.
+    const user = (await db('nivaro_users').where({ id: row?.user }).first()) as Record<
+      string,
+      unknown
+    >
+    expect(user.account_kind).toBe('hub_smoke')
+    expect(r.body).not.toContain(String(row?.key_hash))
+
+    // Ending another key (a smoke read key, a person's key) never touches it.
+    await db('nivaro_api_keys').insert({
+      name: 'Person key',
+      key_hash: 'x'.repeat(64),
+      user: 'HUMAN-1',
+      expires_at: new Date(Date.now() + 60_000)
+    })
+    const bad = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key/end',
+      headers: auth,
+      payload: { key: 'nope' }
+    })
+    expect(bad.statusCode).toBe(400)
+    const done = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key/end',
+      headers: auth,
+      payload: { key }
+    })
+    expect(done.json()).toEqual({ ended: true })
+    expect(await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).first()).toBeFalsy()
+    expect(await db('nivaro_api_keys').where({ name: 'Person key' }).first()).toBeTruthy()
+    await db('nivaro_api_keys').where({ name: 'Person key' }).delete()
+  })
+
+  it('refuses a new key while too many are live, and sweeps expired ones', async () => {
+    for (let i = 0; i < verify.MAX_LIVE_BROWSER_KEYS; i++) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/hub-link/verify/browser-key',
+        headers: auth,
+        payload: {}
+      })
+      expect(r.statusCode).toBe(200)
+    }
+    const busy = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: {}
+    })
+    expect(busy.statusCode).toBe(429)
+    expect(busy.json().code).toBe('JOURNEY_KEYS_BUSY')
+    await db('nivaro_api_keys')
+      .where({ name: verify.BROWSER_KEY_NAME })
+      .update({ expires_at: new Date(Date.now() - 1000) })
+    const again = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: {}
+    })
+    expect(again.statusCode).toBe(200)
+    const left = await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).select('id')
+    expect(left.length).toBe(1)
+  })
+})
+
+describe('hub link: browser journey key binding', () => {
+  it('never lives longer than 150 s, whatever is asked', async () => {
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: { ttl_seconds: 99999 }
+    })
+    const ttl = Date.parse((r.json() as { expires_at: string }).expires_at) - Date.now()
+    expect(ttl).toBeLessThanOrEqual(150_000)
+    expect(ttl).toBeGreaterThan(140_000)
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+  })
+
+  it('counts and inserts under one lock: 15 mints at once never pass the cap of 10', async () => {
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+    const results = await Promise.allSettled(
+      Array.from({ length: 15 }, () => verify.mintBrowserKey({ ip: '10.0.0.9' }))
+    )
+    const ok = results.filter((r) => r.status === 'fulfilled').length
+    const busy = results.filter(
+      (r) => r.status === 'rejected' && (r.reason as { code?: string }).code === 'JOURNEY_KEYS_BUSY'
+    ).length
+    expect(ok).toBe(verify.MAX_LIVE_BROWSER_KEYS)
+    expect(busy).toBe(5)
+    const live = await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).select('id')
+    expect(live).toHaveLength(verify.MAX_LIVE_BROWSER_KEYS)
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+  })
+
+  it('on a shared deployment, refuses until the app allowed journeys', async () => {
+    await expect(
+      verify.mintBrowserKey({ needsConsent: true, ip: '10.0.0.7' })
+    ).rejects.toMatchObject({
+      code: 'JOURNEYS_NOT_ALLOWED',
+      status: 403
+    })
+    await verify.setBrowserJourneysAllowed(true, 'ADMIN-1')
+    expect((await verify.browserJourneysAllowed()).enabled).toBe(true)
+    const k = await verify.mintBrowserKey({ needsConsent: true, ip: '10.0.0.7' })
+    expect(k.key).toMatch(/^nvk_/)
+    await verify.setBrowserJourneysAllowed(false, 'ADMIN-1')
+    await expect(
+      verify.mintBrowserKey({ needsConsent: true, ip: '10.0.0.7' })
+    ).rejects.toMatchObject({
+      code: 'JOURNEYS_NOT_ALLOWED'
+    })
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+  })
+})
+
+describe('hub link: a journey key is never minted unbound', () => {
+  const keyRow = async () =>
+    (await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).first()) as
+      | Record<string, unknown>
+      | undefined
+
+  it('binds an IPv6 caller to its /128', async () => {
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: {},
+      remoteAddress: '2001:db8::5'
+    })
+    expect(r.statusCode).toBe(200)
+    expect(JSON.parse(String((await keyRow())?.ip_allowlist))).toEqual(['2001:db8::5/128'])
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+  })
+
+  it('refuses a proxy the app does not trust, private or public (409 JOURNEY_KEY_UNBINDABLE)', async () => {
+    for (const remoteAddress of ['10.0.0.3', '198.51.100.7']) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/hub-link/verify/browser-key',
+        headers: { ...auth, 'x-forwarded-for': '203.0.113.9' },
+        payload: {},
+        remoteAddress
+      })
+      expect(r.statusCode, remoteAddress).toBe(409)
+      expect(r.json().code).toBe('JOURNEY_KEY_UNBINDABLE')
+    }
+    expect(await keyRow()).toBeFalsy()
+  })
+
+  it('binds to the app’s HUB_EGRESS_IPS when set, and refuses a caller outside it', async () => {
+    const egress = ['203.0.113.0/28', '2001:db8::/48']
+    const k = await verify.mintBrowserKey({ ip: '203.0.113.4', egress })
+    expect(k.key).toMatch(/^nvk_/)
+    expect(JSON.parse(String((await keyRow())?.ip_allowlist))).toEqual(egress)
+    await expect(verify.mintBrowserKey({ ip: '198.51.100.7', egress })).rejects.toMatchObject({
+      code: 'JOURNEY_KEY_UNBINDABLE'
+    })
+    // Read from the app's own environment when not passed.
+    process.env.HUB_EGRESS_IPS = '192.0.2.0/24'
+    await expect(verify.mintBrowserKey({ ip: '10.9.9.9' })).rejects.toMatchObject({
+      code: 'JOURNEY_KEY_UNBINDABLE'
+    })
+    delete process.env.HUB_EGRESS_IPS
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+  })
+})

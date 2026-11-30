@@ -434,7 +434,7 @@ import { hubScaleDocs } from './sections/hub-scale.js'
 import { hubSecurityDocs } from './sections/hub-security.js'
 import { hubMovesDocs, hubSharedDocs } from './sections/hub-shared.js'
 import { hubMcpDocs, hubTemplatesDocs } from './sections/hub-templates.js'
-import { hubVerifyDocs } from './sections/hub-verify.js'
+import { hubJourneysDocs, hubVerifyDocs } from './sections/hub-verify.js'
 import { ideasDocs } from './sections/ideas.js'
 import { importTemplatesGuide } from './sections/import-templates.js'
 import { infrastructureDocs } from './sections/infrastructure.js'
@@ -1266,6 +1266,7 @@ export const navSections: NavGroup[] = [
       hubPromotionsDocs,
       hubReleasesDocs,
       hubVerifyDocs,
+      hubJourneysDocs,
       hubChangesDocs,
       hubDockerDocs,
       hubAwsLocationsDocs,

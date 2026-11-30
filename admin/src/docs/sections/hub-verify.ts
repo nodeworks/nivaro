@@ -104,3 +104,149 @@ export const hubVerifyDocs: DocSection = {
     }
   ]
 }
+
+export const hubJourneysDocs: DocSection = {
+  id: 'hub-journeys',
+  label: 'Hub browser journeys',
+  content: [
+    { type: 'h1', id: 'hub-journeys', text: 'Hub browser journeys' },
+    {
+      type: 'p',
+      text: 'A browser journey is a short walk through an environment’s screens in a real headless browser: open a page, sign in as the environment’s Hub smoke account, click a button, wait for a heading, check the address, keep a picture. Smoke checks prove that addresses answer; a journey proves that people can get through the screens. Journeys live on the Smoke checks tab (`/hub/smoke`, card Browser journeys), at most 5 per environment. Hub administrators add, edit, run and remove them; an app’s owners read their own apps’ journeys, runs and pictures.'
+    },
+    { type: 'h2', id: 'hub-journeys-steps', text: 'Steps' },
+    {
+      type: 'p',
+      text: 'Up to 25 steps of a closed list of kinds. Every field is plain text; the Hub builds every element lookup itself from a role and a name, a visible text or a field label — never a selector, a script or an address on another site. A journey starts with Go to (or Sign in, then Go to). Each step waits up to 10 s by default (0.5–30 s per step).'
+    },
+    {
+      type: 'table',
+      head: ['Step', 'What it does'],
+      rows: [
+        [
+          'Go to',
+          'Opens a path on the environment’s own address. An answer of 400 or more fails the step.'
+        ],
+        [
+          'Sign in',
+          'From here on the browser is the environment’s Hub smoke account (the read-only service account smoke reads use): it reads everything and changes nothing.'
+        ],
+        [
+          'Click',
+          'Clicks an element by its role (button, link, tab, menu item, checkbox, radio, option, switch, row, cell, heading, combobox) and its name, or by the text it shows.'
+        ],
+        ['Fill a field', 'Types a text into the field with that label (or placeholder).'],
+        ['Submit', 'Presses Enter in the field with that label, or in the field that has focus.'],
+        ['Wait for text', 'Waits until the page shows a text.'],
+        ['Expect text', 'The page shows a text now — or, with Must not show, does not.'],
+        ['Expect address', 'The address is, starts with, or contains a path on the environment.'],
+        ['Take a picture', 'Keeps a picture of the page with the run.']
+      ]
+    },
+    {
+      type: 'warn',
+      text: 'Text typed into a step is stored with the journey and shown in run logs. Never put a password or a secret in a step: the only sign-in a journey has is the Sign in step.'
+    },
+    { type: 'h2', id: 'hub-journeys-runs', text: 'When it runs' },
+    {
+      type: 'ul',
+      items: [
+        'After deploys (on by default): after every promotion, rollback, Apply now, extension deploy, move, shared upgrade and serving resource change of the environment that finished after the journey was saved (at most 6 hours back), `Wait after the deploy` seconds later — the same events smoke runs follow.',
+        'On a schedule: every 5–1440 minutes as synthetic monitoring. Saving a schedule the Hub cannot keep is refused (409 JOURNEY_SCHEDULE_FULL): every enabled schedule’s time limit over its interval, added up across the Hub, stays under half the browsers it runs at once.',
+        'A scheduled slot that cannot run is said, never hidden: when the run before is still waiting or running, or no Hub process with a free browser took it within 10 minutes, the slot is recorded Missed and the app’s people are told once (again only after a scheduled run passed).',
+        'Run now (administrators; one waiting or running run per journey, else 409 JOURNEY_RUN_BUSY).',
+        'The `hub-verify-journeys` job (every minute, one Hub process) queues and runs them two at a time — at most 2 journeys at once across the whole Hub, the limit kept inside the claim itself — each with a hard time limit (10–120 s, default 60) after which its browser is killed and the remaining steps are Not run. Runs and their pictures are kept 30 days.'
+      ]
+    },
+    { type: 'h2', id: 'hub-journeys-browser', text: 'Where the browser runs' },
+    {
+      type: 'ul',
+      items: [
+        'Never in the Hub process. Each run starts one child process of its own with an EMPTY environment (only HOME and TMPDIR): no database, Redis, `ENCRYPTION_KEY`, session secret or sealed secret is handed to it, and it imports nothing from the API. It is handed only the origin, the pinned address, the steps, the time limit and — for a journey that signs in — the run’s short-lived key. Its answer is re-checked (step names and kinds come from the Hub’s own copy, texts are plain and clipped, pictures JPEG only) before anything is stored.',
+        'Chromium’s own sandbox is REQUIRED. The full image installs Chromium’s SUID sandbox helper (root-owned, mode 4755, at `/usr/local/lib/nivaro/chrome-sandbox`) and hands it to the journey child only (`CHROME_DEVEL_SANDBOX`; the PDF/PNG renderer is unchanged): it gives Chromium its sandbox under Docker’s default seccomp profile, which blocks user namespaces, and when the Hub runs as uid 1000 — each such run shows `suid-sandbox`. Elsewhere Chromium uses its namespace sandbox. Where neither can start (no helper — a slim image or a non-Docker host — and user namespaces blocked, or the Hub runs as root without a separate user), journeys do not run: each run is Not judged with JOURNEY_SANDBOX_UNAVAILABLE and the Smoke checks page says what the operator can do — run the Hub as a non-root user with user namespaces allowed (for example a seccomp profile that permits them), or set `HUB_JOURNEYS_UNSANDBOXED=on`.',
+        '`HUB_JOURNEYS_UNSANDBOXED=on` is REDUCED ISOLATION: Chromium then runs with `--no-sandbox` inside the isolated child, and each run shows it. A Hub running as root starts the child as `nobody` (it cannot read the Hub’s settings or root-only secret files); a Hub running as an ordinary user cannot switch user, so the child runs as that same user — a browser exploit could then read the Hub’s own process settings. Turn it on only for apps whose pages you trust.',
+        'Only where the Hub image has Chromium (the full image). A Hub process without one never takes a run. Never on the render peer.',
+        'Hard time limit: the journey’s own limit (10–120 s) inside the child, and the Hub stops the child 20 s after it (SIGTERM, then SIGKILL of the child and of the browser’s process group). The Hub makes each run’s browser profile and removes it afterwards, killed runs included.',
+        'Pop-ups are closed, dialogs dismissed, service workers bypassed, downloads refused, and WebRTC sends no UDP.',
+        'The network is the environment’s own address only: the browser resolves the environment’s host to the one address the Hub’s address guard checked (private addresses need `SSRF_ALLOW_HOSTS` on the Hub, as for http smoke checks) and no other name at all; requests to other sites are blocked and listed on the run.'
+      ]
+    },
+    { type: 'h2', id: 'hub-journeys-key', text: 'How a journey signs in' },
+    {
+      type: 'ul',
+      items: [
+        'Sign in asks the app over the hub link (`POST /api/hub-link/verify/browser-key {ttl_seconds}`, on a shared deployment `/api/hub-deployment/verify/apps/:id/browser-key`, app 0.3.226+) for a temporary key for its read-only smoke account.',
+        'The key is bound to the Hub’s address — the caller’s own (IPv4 /32 or IPv6 /128), or, when the app’s operator sets `HUB_EGRESS_IPS` (a comma list of IPv4/IPv6 addresses or CIDRs the Hub calls from), exactly those entries, and then the caller must be one of them; an address the Hub sends is never trusted on its own. A request carrying an X-Forwarded-For the app does not trust (TRUST_PROXY unset), whatever the proxy’s range, is refused (409 JOURNEY_KEY_UNBINDABLE) — a key is never minted without an address.',
+        'It lives the journey’s time limit plus 20 s (never more than 150 s), reads only, 600 requests a minute, and works only on an ALLOW-list: the plain GET reads a signed-in screen makes (the shell, collections and records, layouts, field rules, presence, notifications, pipelines, comments, history, dashboards, queues, search) and a few read POSTs. Everything else answers 403 JOURNEY_KEY_REFUSED — GraphQL, MCP, files, export, every write, stream and socket tickets, huddle tokens, credential and Hub-link routes, and any route added later. A socket cannot sign in with it.',
+        'At most 10 live at once per app (429 JOURNEY_KEYS_BUSY), counted and created under one lock. The Hub mints it, hands it to the run’s child only, never stores or logs it, and ends it as soon as the run is over — passed, failed or stopped.',
+        'On a Hub shared deployment the app must allow it first: an administrator of the app, signed in on their own browser session (never an API key, run-as, View-as, an MCP call or a connected app — 403 OWN_SESSION_ONLY), turns on `PUT /api/hub-journeys/consent {enabled: true}` (logged; `GET` shows who and when). Until then every key is refused (403 JOURNEYS_NOT_ALLOWED). A dedicated app needs no consent (its operator gave the Hub its token).',
+        'The key is not turned into a browser session: the smoke account never holds a session (every sign-in path refuses it), so the key rides only on the run’s own requests to the environment’s address.'
+      ]
+    },
+    { type: 'h2', id: 'hub-journeys-production', text: 'Production journeys only look' },
+    {
+      type: 'p',
+      text: 'On a production environment a journey may not type or submit: a journey with a Fill a field or Submit step is refused (409 JOURNEY_WRITES_ON_PRODUCTION) unless an administrator marks it Allow typing and submitting with a reason of at least 10 characters (kept with who and when, and in the activity log). The same rule is judged again before every run — an environment that became production refuses such a run (Not judged). An unmarked production journey’s browser also sends no write request at all (anything but GET, and a few read POSTs, is blocked and listed on the run) — public forms and beacons included, which no key guards. Either way the smoke account cannot change data.'
+    },
+    { type: 'h2', id: 'hub-journeys-failure', text: 'When a journey fails' },
+    {
+      type: 'table',
+      head: ['Outcome', 'Meaning', 'What happens'],
+      rows: [
+        ['Passed', 'Every step passed.', 'Nothing.'],
+        [
+          'Failed',
+          'A step failed on the app’s own answer: an error status, an element or text not there in time, a text that should not be there, a wrong address, the time limit.',
+          'After a deploy: as for smoke checks — a notice to Hub administrators and the app’s owners (urgent on production), and with “let the rollback rule roll back” a failed run after a promotion is a breach for the automatic rollback rule. Scheduled: counts towards a streak (below).'
+        ],
+        [
+          'Not judged',
+          'The Hub could not judge the app: no browser, no sandbox (JOURNEY_SANDBOX_UNAVAILABLE), no link, the key refused or unbindable, the address refused, the app unreachable, a production refusal, the Hub stopped.',
+          'The people are told after a deploy; nothing is rolled back; a scheduled run neither adds to nor ends a streak.'
+        ],
+        [
+          'Missed',
+          'A scheduled slot that did not run (the run before was still going, or no browser was free in time).',
+          'Told once per run of misses; never counted as passed or failed.'
+        ]
+      ]
+    },
+    {
+      type: 'p',
+      text: 'Scheduled failures: after `alert_after` failed scheduled runs in a row (1–10, default 2) the journey’s alert fires once: tell the app’s people, page the person on call (the app’s rota; without one, a notice), or open an incident (sev3, sev2 on production, no freeze, pages on call; one open incident per journey — later streaks add a note to it). The next pass closes the journey’s pages, notes the incident and says it recovered; incidents are never resolved automatically.'
+    },
+    { type: 'h2', id: 'hub-journeys-results', text: 'Runs and trend' },
+    {
+      type: 'p',
+      text: 'Each journey shows its last 30 runs as marks (green passed, red failed, amber not judged, grey missed; each opens its run), the pass rate over 24 hours and 7 days (only passed and failed runs count) and the median and slowest time of passed runs. A run lists every step with its time and result, the pictures it kept (one at the failed step, one per Take a picture step), whether the browser had its sandbox, and the sites and writes it blocked. Pictures and results show what the smoke account sees — it reads every collection — and the app’s owners on the Hub see them too. Pictures are served only by `GET /api/hub/journey-runs/:id/screenshots/:n` to people who may read the app.'
+    },
+    { type: 'h3', id: 'hub-journeys-routes', text: 'Routes' },
+    {
+      type: 'table',
+      head: ['Route', 'Who', 'What'],
+      rows: [
+        [
+          'GET /api/hub/verify/journeys',
+          'Admins, owners',
+          'Every journey you may see, with its trend'
+        ],
+        [
+          'GET /api/hub/environments/:envId/journeys',
+          'Admins, owners',
+          'An environment’s journeys, trends and recent runs'
+        ],
+        ['POST /api/hub/environments/:envId/journeys', 'Admins', 'Add a journey'],
+        ['PUT /api/hub/journeys/:id', 'Admins', 'Save a journey (the whole journey)'],
+        ['DELETE /api/hub/journeys/:id', 'Admins', 'Remove it with its runs and pictures'],
+        ['POST /api/hub/journeys/:id/run', 'Admins', 'Run it now (202)'],
+        ['GET /api/hub/journeys/:id/runs', 'Admins, owners', 'Its recent runs'],
+        ['GET /api/hub/journey-runs/:id', 'Admins, owners', 'One run, step by step'],
+        [
+          'GET /api/hub/journey-runs/:id/screenshots/:n',
+          'Admins, owners',
+          'One picture (image/jpeg)'
+        ]
+      ]
+    }
+  ]
+}

@@ -3341,6 +3341,98 @@ export const HUB_ROUTES: HubRoute[] = [
     { accepted: true, notes: '409 NO_SUITE when the environment has none.' }
   ),
   r('GET', '/smoke-runs/:id', 'Verification', 'owner', 'read', 'One smoke run, check by check'),
+  // ─── Browser journeys (routes/hub-verify-journeys.ts) ────────────────────────────
+  r(
+    'GET',
+    '/verify/journeys',
+    'Verification',
+    'owner',
+    'read',
+    'Every browser journey the caller may see, with its trend (pass rate, times, last 30 runs)'
+  ),
+  r(
+    'GET',
+    '/environments/:envId/journeys',
+    'Verification',
+    'owner',
+    'read',
+    'An environment’s browser journeys, their trends and recent runs'
+  ),
+  r(
+    'POST',
+    '/environments/:envId/journeys',
+    'Verification',
+    'admin',
+    'write',
+    'Add a browser journey to an environment',
+    {
+      body: {
+        name: s('Up to 120 characters', { required: true }),
+        steps: list(
+          'object',
+          'Up to 25: kind goto|sign_in|click|fill|submit|wait_text|expect_text|expect_url|screenshot with path, target {by role|text|label, role, name}, value, text, absent, match, label, timeout_ms'
+        ),
+        enabled: b('false switches the journey off'),
+        viewport: s('desktop or phone', { enum: ['desktop', 'phone'] }),
+        max_seconds: n('10–120, the whole run’s time limit (default 60)'),
+        after_deploys: b('Run after every deploy, move and shared upgrade (default true)'),
+        settle_seconds: n('0–600, wait after a deploy finished (default 30)'),
+        schedule_minutes: n('5–1440, also run every N minutes; empty = no schedule'),
+        on_fail: s('After a deploy: notify or rollback', { enum: ['notify', 'rollback'] }),
+        alert: s('Scheduled failures: notify, page or incident', {
+          enum: ['notify', 'page', 'incident']
+        }),
+        alert_after: n('1–10 failed scheduled runs in a row before the alert (default 2)'),
+        writes_allowed: b('Production only: allow fill and submit steps'),
+        writes_reason: s('Why (at least 10 characters) when writes_allowed')
+      },
+      notes:
+        '409 JOURNEY_LIMIT past 5 per environment; 409 JOURNEY_WRITES_ON_PRODUCTION for a fill or submit step on production without writes_allowed; 409 JOURNEY_SCHEDULE_FULL when the Hub cannot keep the schedule.'
+    }
+  ),
+  r('PUT', '/journeys/:id', 'Verification', 'admin', 'write', 'Save a browser journey', {
+    notes: 'Same body as adding one; the whole journey is replaced.'
+  }),
+  r(
+    'DELETE',
+    '/journeys/:id',
+    'Verification',
+    'admin',
+    'write',
+    'Remove a browser journey with its runs and pictures'
+  ),
+  r('POST', '/journeys/:id/run', 'Verification', 'admin', 'write', 'Run a browser journey now', {
+    accepted: true,
+    notes:
+      'Runs where this Hub has a browser with Chromium’s sandbox (or HUB_JOURNEYS_UNSANDBOXED=on); otherwise the run is settled unverified (JOURNEY_SANDBOX_UNAVAILABLE). 409 JOURNEY_RUN_BUSY while one is waiting or running.'
+  }),
+  r(
+    'GET',
+    '/journeys/:id/runs',
+    'Verification',
+    'owner',
+    'read',
+    'A browser journey’s recent runs',
+    {
+      query: { limit: n('At most 200 (default 30)') }
+    }
+  ),
+  r(
+    'GET',
+    '/journey-runs/:id',
+    'Verification',
+    'owner',
+    'read',
+    'One browser journey run, step by step'
+  ),
+  r(
+    'GET',
+    '/journey-runs/:id/screenshots/:n',
+    'Verification',
+    'owner',
+    'read',
+    'One picture a browser journey run kept (image/jpeg)'
+  ),
   r(
     'GET',
     '/verify/extensions',
