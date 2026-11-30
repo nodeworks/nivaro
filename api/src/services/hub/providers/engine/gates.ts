@@ -254,9 +254,10 @@ export async function judgeChangeGates(o: ChangeGateInput): Promise<ChangeGateAn
   const appIds = o.appId != null ? [o.appId] : []
   const envOpt = o.environmentId != null ? { envId: o.environmentId } : {}
   let frozen: Awaited<ReturnType<typeof freezeRefusal>>
-  if (origin?.kind === 'promotion') {
+  if (origin?.kind === 'promotion' || origin?.kind === 'data') {
     // The promotion judged its freezes and windows (a rollback is exempt from freezes); only a
-    // retired app is refused here, as the promotion's own start refuses it.
+    // retired app is refused here, as the promotion's own start refuses it. A Hub data run (an
+    // instant refresh or a point-in-time restore) is treated like a rollback the same way.
     frozen = await archivedRefusal({ appIds, envId: o.environmentId ?? null })
   } else if (origin?.kind === 'retirement') {
     // As the retirement's own steps: action `retire` (no ENV_ARCHIVED), its own freeze left out.
@@ -276,7 +277,9 @@ export async function judgeChangeGates(o: ChangeGateInput): Promise<ChangeGateAn
       message:
         origin?.kind === 'promotion'
           ? 'Part of a promotion: its freezes and deploy windows were judged when it started.'
-          : 'No freeze or closed deploy window.'
+          : origin?.kind === 'data'
+            ? 'Part of a data run (a refresh or a restore): treated like a rollback, so freezes and deploy windows do not stop it.'
+            : 'No freeze or closed deploy window.'
     })
 
   let checklist = false
@@ -340,7 +343,80 @@ const ORIGIN_ACTIONS: Record<ChangeOrigin['kind'], readonly PlanAction[]> = {
   retirement: ['delete'],
   renewal: ['reapply', 'update'],
   // Narrowed by the build's status in judgeOrigin: running = the first three, removing = delete.
-  location: ['create', 'adopt', 'update', 'delete']
+  location: ['create', 'adopt', 'update', 'delete'],
+  // Narrowed in judgeOrigin: writes only while the run runs, deletes only of what it listed.
+  data: ['create', 'adopt', 'update', 'delete']
+}
+
+/** The data run kinds that may carry provider changes (services/hub/data). */
+const DATA_ORIGIN_RUNS: readonly string[] = ['refresh', 'refresh_rollback', 'pitr', 'pitr_rollback']
+
+function idList(v: unknown): Set<number> {
+  const out = new Set<number>()
+  if (Array.isArray(v)) for (const x of v) if (Number.isSafeInteger(Number(x))) out.add(Number(x))
+  return out
+}
+
+/**
+ * hubx neon: what a data run may do to its app's resources. The run's own row decides, re-read at
+ * every plan, start and resume: writes (create / adopt / update) only while it is `running` and
+ * only on this environment, an update only of a resource the run made or adopted (`made`), a
+ * delete only of a resource the run listed (`made` or `retire`), also after it ended.
+ */
+async function judgeDataOrigin(
+  runId: number,
+  c: {
+    appId: number | null
+    environmentId: number | null
+    actions: PlanAction[]
+    resourceIds?: ReadonlyArray<number | null | undefined>
+    fieldKeys?: ReadonlyArray<string[]>
+  },
+  bad: (message: string) => ResourceChangeError
+): Promise<void> {
+  const r = (await db('nivaro_hub_data_runs')
+    .where({ id: Number(runId) })
+    .first('id', 'kind', 'status', 'environment_id', 'artifact')) as
+    | Record<string, unknown>
+    | undefined
+  if (!r || !DATA_ORIGIN_RUNS.includes(String(r.kind)))
+    throw bad('The data run this change belongs to is gone.')
+  const env = (await db('nivaro_hub_environments')
+    .where({ id: Number(r.environment_id) })
+    .first('app_id')) as { app_id: unknown } | undefined
+  if (!env || Number(env.app_id) !== Number(c.appId))
+    throw bad("A data run changes only its own app's resources.")
+  if (c.environmentId != null && Number(c.environmentId) !== Number(r.environment_id))
+    throw bad('A data run changes only its own environment.')
+  let art: Record<string, unknown> = {}
+  try {
+    const raw = typeof r.artifact === 'string' ? JSON.parse(r.artifact) : r.artifact
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) art = raw as Record<string, unknown>
+  } catch {
+    art = {}
+  }
+  const made = idList((art.made as { resources?: unknown } | undefined)?.resources)
+  const retire = idList((art.retire as { resources?: unknown } | undefined)?.resources)
+  const ids = c.resourceIds ?? []
+  const isListed = (i: number) =>
+    ids[i] != null && (made.has(Number(ids[i])) || retire.has(Number(ids[i])))
+  for (const [i, a] of c.actions.entries()) {
+    if (a === 'delete') {
+      if (!isListed(i)) throw bad('A data run deletes only the resources it listed.')
+      continue
+    }
+    // The one update a removal needs: deletion protection off on an RDS instance it deletes next
+    // (the planned op is judged too: rds is the only type with that field).
+    const keys = c.fieldKeys?.[i] ?? []
+    if (a === 'update' && keys.length === 1 && keys[0] === 'deletion_protection' && isListed(i))
+      continue
+    if (String(r.status) !== 'running')
+      throw bad('The data run this change belongs to is not running.')
+    if (c.environmentId == null)
+      throw bad("A data run makes resources only in its own environment's scope.")
+    if (a === 'update' && (ids[i] == null || !made.has(Number(ids[i]))))
+      throw bad('A data run updates only the resources it made or adopted.')
+  }
 }
 
 /** What a running location build may do to the shared resources it carries. */
@@ -481,6 +557,10 @@ export async function judgeOrigin(
         (c.environmentId == null ? null : Number(c.environmentId))
     )
       throw bad('The resource this renewal is for is not a renewable resource of this app.')
+    return
+  }
+  if (origin.kind === 'data') {
+    await judgeDataOrigin(origin.runId, c, bad)
     return
   }
   if (origin.kind === 'promotion') {

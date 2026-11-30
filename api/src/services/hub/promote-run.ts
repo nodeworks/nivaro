@@ -1259,6 +1259,13 @@ export async function startPromotion(
      * typed reason, services/hub/changes/emergency.ts). Freezes and checklists still apply.
      */
     outsideWindow?: { reason: string }
+    /**
+     * hubx neon: an Apply now that switches the environment to another database record for a
+     * Hub data run (an instant refresh, a point-in-time restore or the rollback of one). Treated
+     * like a rollback: freeze windows and deploy windows do not stop it (Apply now never needs a
+     * checklist); an archived app, an open move or creation still refuse. Hub code only.
+     */
+    freezeExempt?: 'data'
   },
   deps: StartDeps = defaultStartDeps()
 ): Promise<{ deployId: number; jobRunId: number | null }> {
@@ -1283,7 +1290,7 @@ export async function startPromotion(
   }
   // Release operations: a freeze window stops promotions and Apply now. A rollback is judged
   // after gather (only one to an OLDER version than the running one is exempt).
-  if (req.kind !== 'rollback') {
+  if (req.kind !== 'rollback' && !(req.freezeExempt === 'data' && req.apply === true)) {
     const frozen = await freezeRefusal({
       appIds: [Number(env.app_id)],
       action: req.apply === true ? 'apply' : 'promote',
@@ -1536,6 +1543,8 @@ export async function startStackApply(
     user: { id: string } | null
     hooks?: StartHooks
     outsideWindow?: { reason: string }
+    /** hubx neon: a Hub data run's database switch (see startPromotion). */
+    freezeExempt?: 'data'
   },
   deps: StartDeps = defaultStartDeps()
 ): Promise<{ deployId: number; jobRunId: number | null }> {
@@ -1559,7 +1568,8 @@ export async function startStackApply(
       user: req.user,
       apply: true,
       ...(req.hooks ? { hooks: req.hooks } : {}),
-      ...(req.outsideWindow ? { outsideWindow: req.outsideWindow } : {})
+      ...(req.outsideWindow ? { outsideWindow: req.outsideWindow } : {}),
+      ...(req.freezeExempt ? { freezeExempt: req.freezeExempt } : {})
     },
     deps
   )
