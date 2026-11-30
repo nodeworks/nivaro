@@ -52,7 +52,7 @@ export const CHECKLIST = [
   {
     key: 'outside_systems',
     label:
-      'No change is half-way on GitLab or a provider account the old Hub was driving (or you accept finishing it by hand).'
+      'No change is half-way on GitLab, a provider account or an app the old Hub was driving — a deploy, an extension promotion, a config promotion to an app (or you accept finishing it by hand).'
   }
 ] as const
 

@@ -15,6 +15,11 @@ import { isAbsolute, relative, resolve } from 'node:path'
  *   HUB_DR_TOKEN           ≥ 32 characters, the same on the primary and its standby: on the
  *                          primary it opens the feed, the fence and the peer question; on the
  *                          standby it is what it sends
+ *   HUB_DR_PEER            on the primary (optional): its standby's https origin. The peer
+ *                          question goes there with a plain authenticated fetch (an address the
+ *                          operator set, private networks included). Unset: the origin the
+ *                          standby names when it pulls is used, through the SSRF guard (a private
+ *                          address then needs SSRF_ALLOW_HOSTS)
  */
 
 export const MIN_KEY_CHARS = 32
@@ -97,6 +102,25 @@ export function standbySource(env: NodeJS.ProcessEnv = process.env): StandbySour
         'HUB_STANDBY must be the primary Hub’s https origin (no path, query or user), or an absolute folder.'
     }
   return { kind: 'origin', origin: u.origin }
+}
+
+/** HUB_DR_PEER: the standby's origin the operator set on the primary, or null. */
+export function drPeer(env: NodeJS.ProcessEnv = process.env): string | null {
+  return cleanPeerOrigin(env.HUB_DR_PEER, env)
+}
+
+/**
+ * Origins the OPERATOR configured (HUB_STANDBY on a standby or a promoted one, HUB_DR_PEER on a
+ * primary): reached with a plain authenticated fetch. Any other origin was learned from a
+ * request and goes through the SSRF guard.
+ */
+export function operatorOrigins(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const out = new Set<string>()
+  const s = standbySource(env)
+  if (s?.kind === 'origin') out.add(s.origin)
+  const p = drPeer(env)
+  if (p) out.add(p)
+  return out
 }
 
 /** A peer origin another Hub told us about (the standby that pulls): same rules, https only. */

@@ -76,6 +76,8 @@ async function coreSchema(k: Knex) {
     t.string('name')
     t.string('key_hash').notNullable().unique()
     t.uuid('user')
+    t.boolean('is_active').notNullable().defaultTo(true)
+    t.dateTime('expires_at').nullable()
   })
   await k.schema.createTable('nivaro_settings', (t) => {
     t.increments('id')
@@ -1179,5 +1181,77 @@ describe('review 2: restore liveness and scrubbed errors', () => {
     for (let i = 0; i < standby.DR_FAIL_ALERT; i++)
       expect((await standby.syncStandby({ env, lock: memoryDrLock })).state).toBe('failed')
     expect((await state.readState()).fail_streak).toBe(standby.DR_FAIL_ALERT)
+  })
+})
+
+describe('re-review: the peer check reaches the operator’s own address; kept credentials are revoked', () => {
+  it('a private-address peer the operator configured is asked with a plain fetch', async () => {
+    roleCache.setHubDrRole('primary')
+    await state.patchState({ epoch: 1, peer_origin: null })
+    const seen: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      seen.push(url)
+      return Response.json({ role: 'standby', epoch: 1 })
+    })
+    try {
+      const env = { ...process.env, HUB_DR_PEER: 'https://10.20.30.40' }
+      expect(await peer.peerCheck({ env })).toBe('ok')
+      expect(seen).toEqual(['https://10.20.30.40/api/hub/dr/peer'])
+      expect((await state.readState()).peer_error).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a private address only LEARNED from a pull is refused by the SSRF guard, and the error is kept', async () => {
+    roleCache.setHubDrRole('primary')
+    await state.patchState({ epoch: 1, peer_origin: 'https://10.20.30.41' })
+    const seen: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      seen.push(url)
+      return Response.json({ role: 'standby', epoch: 1 })
+    })
+    try {
+      const env = { ...process.env }
+      delete env.HUB_DR_PEER
+      delete env.SSRF_ALLOW_HOSTS
+      expect(await peer.peerCheck({ env })).toBe('unreachable')
+      expect(seen).toEqual([])
+      expect((await state.readState()).peer_error).toMatch(/10\.20\.30\.41/)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a local-only API key another row points at is revoked, never kept live', async () => {
+    const { payload } = await dump.exportHub(db, { epoch: 1 })
+    const p = dump.parsePayload(payload)
+    const standbyDb = await newStandbyDb()
+    try {
+      await standbyDb.schema.createTable('nivaro_api_key_uses', (t) => {
+        t.increments('id')
+        t.integer('key').notNullable().references('id').inTable('nivaro_api_keys')
+      })
+      await standbyDb('nivaro_users').insert({
+        id: '44444444-4444-4444-8444-444444444444',
+        email: 'local@x.example.com'
+      })
+      await standbyDb('nivaro_api_keys').insert({
+        id: 91,
+        name: 'local',
+        key_hash: 'hash-local-live',
+        user: '44444444-4444-4444-8444-444444444444'
+      })
+      await standbyDb('nivaro_api_key_uses').insert({ key: 91 })
+      const report = await dump.restorePayload(standbyDb, p)
+      const k = await standbyDb('nivaro_api_keys').where({ id: 91 }).first()
+      expect(k.key_hash).toBe('__dr_revoked_91')
+      expect(k.is_active).toBe(false)
+      expect(report.skipped).toEqual(
+        expect.arrayContaining([expect.objectContaining({ table: 'nivaro_api_keys', id: '91' })])
+      )
+    } finally {
+      await standbyDb.destroy()
+    }
   })
 })

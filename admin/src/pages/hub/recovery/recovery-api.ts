@@ -77,6 +77,11 @@ export interface DrOverview {
     role: string | null
     epoch: number | null
     restored: string | null
+    checked_at: string | null
+    /** The last peer question failed: why (shown on the recovery page). */
+    error: string | null
+    /** HUB_DR_PEER on this Hub, when set. */
+    configured: string | null
   }
   standby: {
     restored_name: string | null

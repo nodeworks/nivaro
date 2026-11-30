@@ -8,6 +8,7 @@ import {
   tablesForGroups
 } from '../../config-promote-groups.js'
 import type { ChecklistClaim } from '../changes/checklist.js'
+import { hubDrRunsStopped } from '../dr/role-cache.js'
 import { type HubEvent, notifyHubEvent } from '../notify-events.js'
 import {
   defaultPromoteLock,
@@ -655,8 +656,17 @@ function checkConfirm(needed: boolean, confirm: unknown, key: string) {
     throw new ConfigPromotionError('CONFIRM_REQUIRED', `Type ${key} to confirm`, 400)
 }
 
-/** The environment lock (holder `config`), renewed every minute while `fn` runs. */
-async function withEnvLock<T>(lock: PromoteLock, envId: number, fn: () => Promise<T>): Promise<T> {
+/**
+ * The environment lock (holder `config`), renewed every minute while `fn` runs. `fn` gets
+ * `lost()`: true once a renewal answered lost (another holder, or this Hub fenced — Hub disaster
+ * recovery) or this Hub is no longer primary. It is checked right before each app call, so a
+ * fenced Hub never sends the apply / undo.
+ */
+async function withEnvLock<T>(
+  lock: PromoteLock,
+  envId: number,
+  fn: (lost: () => boolean) => Promise<T>
+): Promise<T> {
   const token = await lock.take(envId, 'config')
   if (!token) {
     let holder = null
@@ -671,16 +681,24 @@ async function withEnvLock<T>(lock: PromoteLock, envId: number, fn: () => Promis
     })
     throw new ConfigPromotionError(r.code, r.message, 409)
   }
+  let lostLock = false
   const timer = setInterval(() => {
-    void Promise.resolve(lock.renew(envId, token)).catch(() => undefined)
+    void Promise.resolve(lock.renew(envId, token))
+      .then((ok) => {
+        if (ok === false) lostLock = true
+      })
+      .catch(() => undefined)
   }, LOCK_RENEW_MS)
   try {
-    return await fn()
+    return await fn(() => lostLock || hubDrRunsStopped())
   } finally {
     clearInterval(timer)
     await lock.release(envId, token)
   }
 }
+
+const LOCK_LOST_MESSAGE =
+  'The Hub lost this environment’s lock (or was fenced by another Hub) before the change was sent: nothing was written. Plan and apply again.'
 
 function summaryOf(out: Record<string, unknown> | null) {
   const result = (out?.result ?? {}) as Record<string, unknown>
@@ -827,7 +845,7 @@ export async function applyPromotion(
     )
   const where = `${n.app} · ${targetKey}`
   const plan = p.plan
-  return withEnvLock(x.lock, p.target_environment_id, async () => {
+  return withEnvLock(x.lock, p.target_environment_id, async (lost) => {
     // Under the lock: a move or a freeze created a moment ago is seen.
     for (const gate of [
       () => x.moveOpen(p.target_environment_id),
@@ -889,6 +907,7 @@ export async function applyPromotion(
         const snap = snapshotBody(
           (await src.call('snapshot', { tables: p.tables })) as Record<string, unknown> | null
         )
+        if (lost()) throw new ConfigPromotionError('LOCK_LOST', LOCK_LOST_MESSAGE, 409)
         sentAt = x.now()
         out = (await dst.call('apply', {
           ...snap,
@@ -1196,7 +1215,7 @@ export async function applyUndo(i: UndoInput, deps: ConfigDeps = {}): Promise<Co
   // Every undo is typed (it writes to the target whatever its tier) — never only on production.
   checkConfirm(true, i.confirm, targetKey)
   const where = `${n.app} · ${targetKey}`
-  return withEnvLock(x.lock, p.target_environment_id, async () => {
+  return withEnvLock(x.lock, p.target_environment_id, async (lost) => {
     // Freezes and deploy windows never stop an undo; an open move does (checked under the lock).
     const moving = await x.moveOpen(p.target_environment_id)
     if (moving) throw refusal(moving)
@@ -1213,6 +1232,7 @@ export async function applyUndo(i: UndoInput, deps: ConfigDeps = {}): Promise<Co
     const stopBeat = hubHeartbeat(p.id, x.now)
     try {
       const ch = await x.channel(p.target_environment_id)
+      if (lost()) throw new ConfigPromotionError('LOCK_LOST', LOCK_LOST_MESSAGE, 409)
       const out = (await ch.call('undo', {
         mode: 'apply',
         run_key: p.run_key,

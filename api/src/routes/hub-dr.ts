@@ -6,7 +6,13 @@ import { ownSession } from '../services/hub/changes/emergency.js'
 import { nextRunAfter } from '../services/hub/data/policy.js'
 import { startSelfBackup } from '../services/hub/dr/backup.js'
 import { startDrill, sweepDrillScratch } from '../services/hub/dr/drill.js'
-import { backupKeyProblem, drToken, selfBackupDirs, standbySource } from '../services/hub/dr/env.js'
+import {
+  backupKeyProblem,
+  drPeer,
+  drToken,
+  selfBackupDirs,
+  standbySource
+} from '../services/hub/dr/env.js'
 import { refusalOf } from '../services/hub/dr/guard.js'
 import {
   bearerOk,
@@ -171,7 +177,10 @@ export async function drOverview(now = new Date()) {
       seen_at: state.peer_seen_at,
       role: state.peer_role,
       epoch: state.peer_epoch,
-      restored: state.peer_restored
+      restored: state.peer_restored,
+      checked_at: state.peer_checked_at,
+      error: state.peer_error,
+      configured: drPeer() ?? null
     },
     standby:
       role === 'standby' || state.restored_name

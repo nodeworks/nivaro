@@ -455,6 +455,21 @@ export async function referencingColumns(
   }))
 }
 
+/**
+ * Credential tables: a local-only row kept because another row points at it is REVOKED (the
+ * columns that make it usable are cleared or expired), never left live.
+ */
+const CREDENTIAL_REVOKE: Record<
+  string,
+  (cols: Set<string>, id: string) => Record<string, unknown>
+> = {
+  nivaro_api_keys: (cols, id) => ({
+    key_hash: `__dr_revoked_${id}`,
+    ...(cols.has('is_active') ? { is_active: false } : {}),
+    ...(cols.has('expires_at') ? { expires_at: new Date(0) } : {})
+  })
+}
+
 /** Of `ids`, those some row of another table still points at (through `refs`). */
 async function stillReferenced(
   trx: Knex.Transaction,
@@ -559,6 +574,14 @@ async function pruneTable(
           trx(table)
             .where({ id })
             .update({ name: `Standby-local role ${LOCAL_TAG(id)}` })
+        )
+      // A credential is never kept LIVE: a key revoked on the primary must not open the standby.
+      const revoke = CREDENTIAL_REVOKE[table]
+      if (revoke)
+        await dbStep(table, 'revoking a kept local credential', () =>
+          trx(table)
+            .where({ [k]: id })
+            .update(revoke(cols, id))
         )
     }
     if (free.length) {

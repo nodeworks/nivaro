@@ -713,6 +713,10 @@ export const CREATE_COPY: Record<string, Copy> = {
     title: 'The Hub could not take its lock',
     hint: 'Redis may be down. Try again shortly.'
   },
+  LOCK_LOST: {
+    title: 'This Hub is no longer the primary',
+    hint: 'Another Hub took over (or this one is not yet sure of its role), so the step stopped. See Hub recovery.'
+  },
   STEP_FAILED: { title: 'A creation step failed', hint: 'Open Details for what happened.' },
   HUB_ERROR: {
     title: 'The Hub could not do that',

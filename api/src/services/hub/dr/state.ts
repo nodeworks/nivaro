@@ -52,6 +52,8 @@ export interface DrState {
   fail_streak: number
   split_brain_at: string | null
   split_brain_note: string | null
+  peer_checked_at: string | null
+  peer_error: string | null
 }
 
 const iso = (v: unknown): string | null => {
@@ -91,7 +93,9 @@ function fromRow(r: Record<string, unknown> | undefined): DrState {
     held_note: str(r?.held_note),
     fail_streak: num(r?.fail_streak) ?? 0,
     split_brain_at: iso(r?.split_brain_at),
-    split_brain_note: str(r?.split_brain_note)
+    split_brain_note: str(r?.split_brain_note),
+    peer_checked_at: iso(r?.peer_checked_at),
+    peer_error: str(r?.peer_error)
   }
 }
 

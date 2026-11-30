@@ -431,6 +431,14 @@ function Readiness({ v }: { v: DrOverview }) {
   ]
   if (v.env.standby_problem)
     items.push({ ok: false, label: 'HUB_STANDBY', hint: v.env.standby_problem })
+  if (v.peer.origin || v.peer.configured)
+    items.push({
+      ok: !v.peer.error,
+      label: 'Peer check',
+      hint: v.peer.error
+        ? `The other Hub could not be asked: ${v.peer.error}`
+        : `${v.peer.configured ?? v.peer.origin} answers${v.peer.checked_at ? ` (asked ${ago(v.peer.checked_at)})` : ''}.`
+    })
   if (items.every((i) => i.ok)) return null
   return (
     <SectionCard
@@ -1153,7 +1161,7 @@ function Runbook({ v }: { v: DrOverview }) {
       'Check each interrupted run where it ran (a stack, GitLab, a provider): the old Hub may have finished it. Resume or abandon each, look at Releases and Scaling for schedules that came due, then Release the hold.',
       `Point the Hub’s name (${host}) at this Hub: DNS or the proxy route. Apps sign in through it again within a minute of the name moving.`,
       'At the next deploy of this Hub, remove HUB_STANDBY. Leave HUB_BACKUP_KEY, HUB_DR_TOKEN and ENCRYPTION_KEY as they are.',
-      'Bring the old machine back only as a standby of this one: deploy it with HUB_STANDBY set to this Hub’s address and an empty database.'
+      'Bring the old machine back only as a standby of this one: deploy it with HUB_STANDBY set to this Hub’s address and an empty database, then set HUB_DR_PEER on this Hub to its address so the peer check keeps working on a private network.'
     ],
     rebuild: [
       'Deploy a new Hub at the same version as the lost one, with its own empty database and Redis, HUB=on, and the SAME ENCRYPTION_KEY and HUB_BACKUP_KEY. Without either key the backups cannot be used.',
@@ -1168,7 +1176,7 @@ function Runbook({ v }: { v: DrOverview }) {
       'On the primary: set HUB_BACKUP_KEY (32+ characters) and keep a copy of it, and of ENCRYPTION_KEY, somewhere outside the Hub.',
       'Choose where backups go below: a folder under HUB_SELF_BACKUP_DIRS on storage that outlives this host, or an S3 bucket. Turn on the schedule and the drill.',
       'Press Back up now, then Drill now, and check both pass.',
-      'Set HUB_DR_TOKEN (32+ characters) on the primary.',
+      'Set HUB_DR_TOKEN (32+ characters) on the primary, and HUB_DR_PEER to the standby’s own address (its PUBLIC_URL origin): the primary asks it every minute whether another Hub took over. Without HUB_DR_PEER the primary uses the address the standby names, and a private address then also needs SSRF_ALLOW_HOSTS.',
       `Deploy a second Hub in another place: HUB=on, its own empty database and Redis, the same ENCRYPTION_KEY, HUB_BACKUP_KEY and HUB_DR_TOKEN, HUB_URL=https://${host}, PUBLIC_URL set to its own address, and HUB_STANDBY set to the primary’s address.`,
       'Within a minute it shows here as a standby that pulled; on its own Hub recovery page it shows the copy it restored.',
       'Upgrade the standby together with the primary: a standby refuses a backup made by a different Hub version.'

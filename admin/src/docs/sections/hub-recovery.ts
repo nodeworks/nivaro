@@ -80,7 +80,7 @@ export const hubRecoveryDocs: DocSection = {
     },
     {
       type: 'p',
-      text: 'Self-fence: a primary that has seen a standby pull asks it every minute (`GET /api/hub/dr/peer`). When the standby answers “primary” with a higher epoch — the old primary came back after a network split — it fences itself at once. The other way round, a new primary that finds its peer answering “primary” with a LOWER epoch (the old Hub restarted after a down promotion) raises a critical issue and a banner and tells it to fence itself, every minute until it does; the same epoch on both (two standbys promoted) is an issue and a banner for a person to settle. A fenced Hub is used again by redeploying it as a standby of the new primary; Lift the fence (typed confirm, own session) is only for a fence put on by mistake.'
+      text: 'Self-fence: a primary asks its standby every minute (`GET /api/hub/dr/peer`) at `HUB_DR_PEER`, or else at the address the standby named when it pulled (through the SSRF guard); a new primary asks the old one at its own `HUB_STANDBY` address. Config promotions, extension promotions and certificate runs stop before their next outside call too. When the standby answers “primary” with a higher epoch — the old primary came back after a network split — it fences itself at once. The other way round, a new primary that finds its peer answering “primary” with a LOWER epoch (the old Hub restarted after a down promotion) raises a critical issue and a banner and tells it to fence itself, every minute until it does; the same epoch on both (two standbys promoted) is an issue and a banner for a person to settle. A fenced Hub is used again by redeploying it as a standby of the new primary; Lift the fence (typed confirm, own session) is only for a fence put on by mistake.'
     },
     {
       type: 'p',
@@ -114,6 +114,11 @@ export const hubRecoveryDocs: DocSection = {
           '`HUB_DR_TOKEN`',
           'primary and standby',
           '≥ 32 characters, the same on both: opens the feed, the fence and the peer question. Unset = those routes answer 404.'
+        ],
+        [
+          '`HUB_DR_PEER`',
+          'primary (recommended)',
+          'The standby’s https origin. The peer question (self-fence, split-brain watch) goes there with a plain authenticated fetch, private networks included. Unset: the origin the standby names when it pulls is used through the SSRF guard, so a private address also needs `SSRF_ALLOW_HOSTS`. The last failed question is shown on Hub recovery.'
         ],
         [
           '`HUB_STANDBY`',

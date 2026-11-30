@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { safeFetch } from '../../../lib/ssrf.js'
 import { NIVARO_VERSION } from '../../../version.js'
-import { cleanPeerOrigin, drToken } from './env.js'
+import { cleanPeerOrigin, drPeer, drToken, operatorOrigins } from './env.js'
 import { countOpenRuns, type OpenRunCount } from './open-runs.js'
 import { hubDrRoleSync } from './role-cache.js'
 import { createRun, newestBackup, patchRun, readRun } from './runs.js'
@@ -208,23 +208,44 @@ export async function peerCheck(
   const env = deps.env ?? process.env
   const token = drToken(env)
   const state = await readState()
-  if (!token || !state.peer_origin) return 'no_peer'
-  const call = deps.fetch ?? guardedFetch
+  // The operator's own HUB_DR_PEER wins over an origin a pull named.
+  const origin = drPeer(env) ?? state.peer_origin
+  if (!token || !origin) return 'no_peer'
+  if (origin !== state.peer_origin) state.peer_origin = origin
+  // An address the operator configured (HUB_STANDBY, HUB_DR_PEER) is fetched plainly, like the
+  // feed pull — private networks included; only a LEARNED address goes through the SSRF guard.
+  const call =
+    deps.fetch ?? (operatorOrigins(env).has(origin) ? (fetch as PeerFetch) : guardedFetch)
+  const failed = async (why: string) => {
+    await patchState({
+      peer_checked_at: new Date().toISOString(),
+      peer_error: `${origin}: ${why}`.slice(0, 500)
+    }).catch(() => undefined)
+    return 'unreachable' as const
+  }
   let body: { role?: unknown; epoch?: unknown } | null = null
   try {
-    const res = await call(`${state.peer_origin}/api/hub/dr/peer`, {
+    const res = await call(`${origin}/api/hub/dr/peer`, {
       headers: { Authorization: `Bearer ${token}` },
       redirect: 'error',
       signal: AbortSignal.timeout(5_000)
     })
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined)
-      return 'unreachable'
+      return failed(`answered ${res.status}`)
     }
     body = (await res.json()) as { role?: unknown; epoch?: unknown }
-  } catch {
-    return 'unreachable'
+  } catch (e) {
+    const msg = String((e as Error)?.message ?? 'no answer')
+    return failed(
+      /private|internal|not allowed|blocked|SSRF/i.test(msg)
+        ? 'a private address the SSRF guard refuses — set HUB_DR_PEER to it (or list it in SSRF_ALLOW_HOSTS)'
+        : `no answer (${(e as Error)?.name ?? 'error'})`
+    )
   }
+  await patchState({ peer_checked_at: new Date().toISOString(), peer_error: null }).catch(
+    () => undefined
+  )
   const epoch = Number(body?.epoch)
   await patchState({
     peer_role: typeof body?.role === 'string' ? body.role.slice(0, 16) : null,

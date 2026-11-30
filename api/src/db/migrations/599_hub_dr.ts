@@ -68,6 +68,9 @@ export async function up(knex: Knex): Promise<void> {
       // A peer answered "primary" with a lower epoch (split brain): issue + banner, fence retried.
       t.dateTime('split_brain_at').nullable()
       t.string('split_brain_note', 500).nullable()
+      // The last peer question (self-fence / split-brain watch): when, and why it failed.
+      t.dateTime('peer_checked_at').nullable()
+      t.string('peer_error', 500).nullable()
       t.dateTime('updated_at').nullable().defaultTo(utcNow(knex))
     })
   }

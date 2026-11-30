@@ -22,6 +22,11 @@ export const OPEN_RUNS: ReadonlyArray<{ table: string; open: readonly string[]; 
   { table: 'nivaro_hub_shared_deploys', open: ['running'], label: 'shared upgrades' },
   { table: 'nivaro_hub_scale_runs', open: ['running'], label: 'scaling runs' },
   { table: 'nivaro_hub_config_promotions', open: ['applying'], label: 'config promotions' },
+  {
+    table: 'nivaro_hub_extension_promotions',
+    open: ['starting', 'deploying'],
+    label: 'extension promotions'
+  },
   { table: 'nivaro_hub_resource_changes', open: ['applying'], label: 'provider changes' },
   { table: 'nivaro_hub_data_runs', open: ['running', 'waiting'], label: 'data runs' }
 ]
