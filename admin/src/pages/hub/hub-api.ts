@@ -1338,6 +1338,11 @@ Object.assign(BLOCKER_COPY, {
     title: 'A move of this environment is open',
     hint: 'Resume it or roll it back first: open Move… on that environment in the Apps hub.'
   },
+  // hubx failover: a failover stopped half-way holds the environment (re-review R1).
+  FAILOVER_OPEN: {
+    title: 'A failover of this environment is open',
+    hint: 'Resume it or abandon it first, from the Standby and failover card on Backups & data.'
+  },
   ENVIRONMENT_BUSY: {
     title: 'Another action holds this environment',
     hint: 'Try again in a moment.'

@@ -19,13 +19,16 @@ export interface DataGate {
   rehearsal_enabled: boolean
   /** hubx neon: point-in-time restores (they switch a live environment, production included). */
   restore_enabled: boolean
+  /** hubx failover: standbys, failovers and drills (they switch a live environment's home). */
+  failover_enabled?: boolean
 }
 
 export const GATE_OFF: DataGate = {
   refresh_enabled: false,
   drill_enabled: false,
   rehearsal_enabled: false,
-  restore_enabled: false
+  restore_enabled: false,
+  failover_enabled: false
 }
 
 export const GATE_WARNING =
@@ -41,7 +44,8 @@ export async function readGate(): Promise<DataGate> {
       refresh_enabled: v.refresh_enabled === true,
       drill_enabled: v.drill_enabled === true,
       rehearsal_enabled: v.rehearsal_enabled === true,
-      restore_enabled: v.restore_enabled === true
+      restore_enabled: v.restore_enabled === true,
+      failover_enabled: v.failover_enabled === true
     }
   } catch {
     return { ...GATE_OFF }
@@ -84,7 +88,8 @@ const WORDS: Record<keyof DataGate, string> = {
   refresh_enabled: 'Refreshes',
   drill_enabled: 'Restore drills',
   rehearsal_enabled: 'Move rehearsals',
-  restore_enabled: 'Point-in-time restores'
+  restore_enabled: 'Point-in-time restores',
+  failover_enabled: 'Standbys and failovers'
 }
 
 /** Refuses (409 FEATURE_OFF) unless the switch is on. */

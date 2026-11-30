@@ -7,7 +7,7 @@ import {
   ProviderError,
   type SecretValue
 } from '../types.js'
-import { awsQuery, hubTags, keyValueTags, orNull, waitFor } from './client.js'
+import { awsPresignedQuery, awsQuery, hubTags, keyValueTags, orNull, waitFor } from './client.js'
 import {
   type AwsListPage,
   type AwsTypeDef,
@@ -136,7 +136,10 @@ async function instanceFromNode(
       port: num(c(c(v, 'Endpoint'), 'Port')),
       // Point-in-time restore window (Hub data): the newest restorable time and when it was made.
       latest_restorable_time: t(c(v, 'LatestRestorableTime')) || undefined,
-      created_time: t(c(v, 'InstanceCreateTime')) || undefined
+      created_time: t(c(v, 'InstanceCreateTime')) || undefined,
+      // hubx failover: a read replica names its source (an ARN when it is in another region).
+      read_replica: t(c(v, 'ReadReplicaSourceDBInstanceIdentifier')) !== '',
+      replica_source: t(c(v, 'ReadReplicaSourceDBInstanceIdentifier')) || undefined
     },
     tags,
     t(c(v, 'DBInstanceStatus'))
@@ -279,6 +282,36 @@ export const rdsInstanceDef: AwsTypeDef = {
         pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$',
         help: 'A UTC time inside the source’s backup retention. Empty = the latest restorable time.'
       },
+      {
+        key: 'replica_of',
+        label: 'Read replica of',
+        kind: 'ref',
+        refType: 'aws.rds_instance',
+        createOnly: true,
+        help: 'Failover standby: this instance is a read replica of that one (in this region or another). Only this environment’s own instance: the engine checks it.'
+      },
+      {
+        key: 'replica_source_region',
+        label: 'Source region',
+        kind: 'string',
+        createOnly: true,
+        pattern: '^[a-z]{2}(-[a-z]+)+-\\d$',
+        help: 'The region of the instance this replica copies, when it is not this one.'
+      },
+      {
+        key: 'kms_key_id',
+        label: 'KMS key (replica region)',
+        kind: 'string',
+        createOnly: true,
+        help: 'An encrypted replica in another region needs a key there; empty = the RDS key of that region (alias/aws/rds).'
+      },
+      {
+        key: 'read_replica',
+        label: 'Read replica',
+        kind: 'boolean',
+        help: 'Turning it off PROMOTES the replica to a standalone instance (it stops copying its source). It cannot be turned back on.'
+      },
+      { key: 'replica_source', label: 'Replica of', kind: 'string', readOnly: true },
       { key: 'endpoint', label: 'Endpoint', kind: 'string', readOnly: true },
       { key: 'port', label: 'Port', kind: 'number', readOnly: true },
       {
@@ -297,7 +330,9 @@ export const rdsInstanceDef: AwsTypeDef = {
       { field: 'parameter_group', type: 'aws.rds_parameter_group', required: false },
       { field: 'security_groups', type: 'aws.security_group', required: false },
       // A restore's source: never required (the old instance may go while the copy lives on).
-      { field: 'restore_from', type: 'aws.rds_instance', required: false }
+      { field: 'restore_from', type: 'aws.rds_instance', required: false },
+      // A replica's source: never required (a promoted replica outlives a lost primary).
+      { field: 'replica_of', type: 'aws.rds_instance', required: false }
     ],
     risk: riskOf((op, d) => {
       const out: Array<'cost' | 'public_exposure' | 'data_loss' | 'downtime'> = []
@@ -317,6 +352,9 @@ export const rdsInstanceDef: AwsTypeDef = {
         out.push('downtime', 'cost')
       if (op.kind === 'update' && op.changes.some((x) => x.field === 'multi_az' && x.to === true))
         out.push('cost')
+      // A promotion reboots the replica and ends its copying for good.
+      if (op.kind === 'update' && op.changes.some((x) => x.field === 'read_replica'))
+        out.push('downtime')
       return out
     }),
     costClass: () => 'monthly'
@@ -333,6 +371,23 @@ export const rdsInstanceDef: AwsTypeDef = {
       throw new ProviderError(
         'STORAGE_SHRINK_REFUSED',
         `Database storage cannot shrink (${have} GiB to ${want} GiB).`
+      )
+    // hubx failover: a standalone instance never becomes a replica again (make a new one).
+    if (obs && obs.fields.read_replica !== true && desired.fields.read_replica === true)
+      throw new ProviderError(
+        'REPLICA_ONE_WAY',
+        'A standalone instance cannot become a read replica: make a new replica instead.'
+      )
+    if (
+      !obs &&
+      desired.fields.replica_of != null &&
+      desired.fields.replica_of !== '' &&
+      desired.fields.restore_from != null &&
+      desired.fields.restore_from !== ''
+    )
+      throw new ProviderError(
+        'INVALID_FIELDS',
+        'An instance is either a read replica or a point-in-time restore, not both.'
       )
   },
   observe: (ctx, id, region) => describeInstance(ctx, id, region),
@@ -357,6 +412,7 @@ export const rdsInstanceDef: AwsTypeDef = {
     const f = desired.fields
     if (f.restore_from != null && f.restore_from !== '')
       return restoreInstance(ctx, desired, region)
+    if (f.replica_of != null && f.replica_of !== '') return createReplica(ctx, desired, region)
     const password = secretPlain(desired, 'master_password')
     if (!password)
       throw new ProviderError(
@@ -398,6 +454,22 @@ export const rdsInstanceDef: AwsTypeDef = {
     return id
   },
   async update(ctx, id, region, desired, obs, changed) {
+    // hubx failover: a replica turned off is PROMOTED first (it keeps its backups' retention).
+    if (
+      changed.has('read_replica') &&
+      desired.fields.read_replica === false &&
+      obs.fields.read_replica === true
+    )
+      await awsQuery(
+        ctx,
+        'rds',
+        'PromoteReadReplica',
+        {
+          DBInstanceIdentifier: id,
+          BackupRetentionPeriod: desired.fields.backup_retention_days ?? 7
+        },
+        { region }
+      )
     const params: Record<string, unknown> = { DBInstanceIdentifier: id, ApplyImmediately: true }
     for (const [field, param] of MODIFIABLE)
       if (changed.has(field)) params[param] = desired.fields[field]
@@ -519,6 +591,106 @@ async function restoreInstance(
     },
     { region }
   )
+  return id
+}
+
+/**
+ * hubx failover: a READ REPLICA of `replica_of` (CreateDBInstanceReadReplica). The source may be
+ * in another region (`replica_source_region`): it is named by its ARN, and an encrypted source
+ * needs a KMS key in this region (`kms_key_id`, default the region's RDS key) and a presigned
+ * request for the source region (`PreSignedUrl`), which RDS replays there. The engine, size of
+ * storage, encryption and master login come from the source; the network, class and protection
+ * from the desired fields. Like a restore, the source must be this Hub's own part and, when it
+ * names an app and an environment, the replica's own (AWS's word, read before any write).
+ */
+async function createReplica(
+  ctx: ProviderContext,
+  desired: DesiredResource,
+  region: string
+): Promise<string> {
+  const f = desired.fields
+  const id = String(f.name)
+  const from = idOf(
+    typeof desired.refs.replica_of === 'string' ? desired.refs.replica_of : null,
+    'The instance to copy'
+  )
+  const sourceRegion =
+    typeof f.replica_source_region === 'string' && f.replica_source_region
+      ? f.replica_source_region
+      : region
+  if (from === id && sourceRegion === region)
+    throw new ProviderError('INVALID_FIELDS', 'An instance cannot be a replica of itself.')
+  const source = await describeInstance(ctx, from, sourceRegion)
+  const st = source?.tags ?? {}
+  const mine = rdsTags(desired)
+  const notOwned = (why: string) =>
+    new ProviderError(
+      'REPLICA_SOURCE_NOT_OWNED',
+      `The instance to copy ${why}: no replica was made.`
+    )
+  if (!source) throw notOwned(`does not exist in this account in ${sourceRegion}`)
+  // Fail closed (security review): the Hub identity AND this replica's own app and environment
+  // tags must all be PRESENT on the source and equal — an untagged instance is never copied.
+  if (!madeByThisHub(st)) throw notOwned('was not made by this Hub (no Hub identity tag)')
+  for (const k of ['nivaro-hub:app', 'nivaro-hub:env']) {
+    if (!mine[k]) throw notOwned(`cannot be judged (this replica carries no ${k} tag)`)
+    if (st[k] !== mine[k])
+      throw notOwned(
+        st[k] === undefined
+          ? `carries no ${k.endsWith('app') ? 'app' : 'environment'} tag`
+          : `belongs to another ${k.endsWith('app') ? 'app' : 'environment'}`
+      )
+  }
+  // The instance RDS described must be the one the engine judged, in the region it judged:
+  // its ARN names that region and that identifier.
+  const sourceArn = source.url ?? ''
+  const arn = /^arn:aws[a-z-]*:rds:([a-z0-9-]+):\d{12}:db:(.+)$/.exec(sourceArn)
+  if (source.externalId !== from || !arn || arn[1] !== sourceRegion || arn[2] !== from)
+    throw notOwned('is not the instance the plan named (its ARN names another instance or region)')
+  if (source.fields.read_replica === true)
+    throw new ProviderError(
+      'INVALID_FIELDS',
+      'The instance to copy is itself a read replica: copy its source instead.'
+    )
+  const crossRegion = sourceRegion !== region
+  const encrypted = source.fields.storage_encrypted === true
+  const kms = typeof f.kms_key_id === 'string' && f.kms_key_id ? f.kms_key_id : 'alias/aws/rds'
+  const params: Record<string, unknown> = {
+    DBInstanceIdentifier: id,
+    SourceDBInstanceIdentifier: crossRegion ? sourceArn : from,
+    DBInstanceClass: f.instance_class,
+    StorageType: f.storage_type ?? undefined,
+    MultiAZ: f.multi_az ?? false,
+    DBSubnetGroupName: crossRegion
+      ? idOf(desired.refs.subnet_group, 'The subnet group')
+      : typeof desired.refs.subnet_group === 'string'
+        ? desired.refs.subnet_group
+        : undefined,
+    DBParameterGroupName:
+      typeof desired.refs.parameter_group === 'string' ? desired.refs.parameter_group : undefined,
+    VpcSecurityGroupIds: ids(desired.refs.security_groups).length
+      ? ids(desired.refs.security_groups)
+      : undefined,
+    PubliclyAccessible: f.publicly_accessible ?? false,
+    DeletionProtection: f.deletion_protection ?? true,
+    Tags: keyValueTags(rdsTags(desired))
+  }
+  if (crossRegion && encrypted) {
+    params.KmsKeyId = kms
+    params.PreSignedUrl = await awsPresignedQuery(
+      ctx,
+      'rds',
+      'CreateDBInstanceReadReplica',
+      {
+        DBInstanceIdentifier: id,
+        SourceDBInstanceIdentifier: sourceArn,
+        KmsKeyId: kms,
+        DestinationRegion: region
+      },
+      sourceRegion
+    )
+  }
+  await awsQuery(ctx, 'rds', 'CreateDBInstanceReadReplica', params, { region })
   return id
 }
 

@@ -43,7 +43,7 @@ export interface OpenMove {
 }
 
 export interface MoveOpenRefusal {
-  code: 'MOVE_OPEN'
+  code: 'MOVE_OPEN' | 'FAILOVER_OPEN'
   status: 409
   message: string
   move_id: number
@@ -109,11 +109,54 @@ export function moveOpenMessage(m: OpenMove): string {
   return `The move of ${m.label} (move ${m.id}) is ${state}: resume it or roll it back first.`
 }
 
-/** The refusal for an open move that touches the target, or null when none. */
+/**
+ * The refusal for an open move that touches the target, or null when none. hubx failover
+ * (re-review R1): an open FAILOVER of one of the environments (its standby `failing_over`, a run
+ * stopped half-way included) refuses the same actions with FAILOVER_OPEN — every promotion,
+ * rollback, Apply now, train, schedule, stack action and provider change asks here — except the
+ * failover's own run and abandon (failover/run-context.ts).
+ */
 export async function moveOpenRefusal(
   target: { envIds?: number[]; sharedId?: number | null },
   k: Knex = db
 ): Promise<MoveOpenRefusal | null> {
   const m = await openMoveFor(target, k)
-  return m ? { code: 'MOVE_OPEN', status: 409, message: moveOpenMessage(m), move_id: m.id } : null
+  if (m) return { code: 'MOVE_OPEN', status: 409, message: moveOpenMessage(m), move_id: m.id }
+  return failoverOpenRefusal(target.envIds ?? [], k)
+}
+
+/** FAILOVER_OPEN for an environment whose failover is open (not inside its own run), or null. */
+export async function failoverOpenRefusal(
+  envIds: number[],
+  k: Knex = db
+): Promise<MoveOpenRefusal | null> {
+  const ids = envIds.filter((n) => Number.isInteger(n) && n > 0)
+  if (!ids.length) return null
+  const { currentFailoverRun } = await import('./failover/run-context.js')
+  const own = currentFailoverRun()
+  let row: { environment_id: unknown; last_failover_run_id: unknown } | undefined
+  try {
+    if (!(await k.schema.hasTable('nivaro_hub_standbys'))) return null
+    const q = k('nivaro_hub_standbys')
+      .whereIn('environment_id', ids)
+      .where({ status: 'failing_over' })
+    if (own != null) q.whereNot({ environment_id: own })
+    row = (await q.first('environment_id', 'last_failover_run_id')) as typeof row
+  } catch {
+    // Fails closed: a table that cannot be read is an open failover.
+    return {
+      code: 'FAILOVER_OPEN',
+      status: 409,
+      message: 'The Hub could not tell whether a failover of this environment is open — try again.',
+      move_id: 0
+    }
+  }
+  if (!row) return null
+  const runId = Number(row.last_failover_run_id) || 0
+  return {
+    code: 'FAILOVER_OPEN',
+    status: 409,
+    message: `A failover of this environment${runId ? ` (run ${runId})` : ''} is open: resume it or abandon it from its Standby and failover card first.`,
+    move_id: runId
+  }
 }

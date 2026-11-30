@@ -149,7 +149,7 @@ export const hubDataDocs: DocSection = {
       rows: [
         [
           '`GET` · `PUT /api/hub/data/switches`',
-          '`{refresh_enabled, drill_enabled, rehearsal_enabled, restore_enabled}` (all off by default).'
+          '`{refresh_enabled, drill_enabled, rehearsal_enabled, restore_enabled, failover_enabled}` (all off by default).'
         ],
         [
           '`PUT /api/hub/environments/:id/data/refresh-target`',

@@ -21,7 +21,12 @@ export const DATA_RUN_KINDS = [
   'rehearsal',
   // hubx neon: point-in-time restore (Neon branch at a time, RDS restore into a new instance)
   'pitr',
-  'pitr_rollback'
+  'pitr_rollback',
+  // hubx failover: standby set up / re-seed, standby removal, failover (or switch back), drill
+  'standby',
+  'standby_remove',
+  'failover',
+  'failover_drill'
 ] as const
 export type DataRunKind = (typeof DATA_RUN_KINDS)[number]
 
@@ -126,6 +131,24 @@ export type DataCode =
   | 'COPY_UNREACHABLE'
   | 'SWITCH_FAILED'
   | 'SWITCH_UNCONFIRMED'
+  // hubx failover
+  | 'NO_STANDBY'
+  | 'STANDBY_EXISTS'
+  | 'STANDBY_NOT_READY'
+  | 'STANDBY_UNSUPPORTED'
+  | 'STANDBY_NO_DB_NETWORK'
+  | 'FENCE_UNPROVEN'
+  | 'GONE_CONFIRM'
+  | 'DRILL_PRODUCTION'
+  | 'NOT_FAILED_OVER'
+  | 'LOCATION_REBOOTING'
+  | 'AGENT_TOO_OLD'
+  | 'CATCH_UP_TIMEOUT'
+  | 'LOSS_CONFIRM'
+  | 'NEON_SESSIONS_LEFT'
+  | 'NOT_ABANDONABLE'
+  | 'FENCE_LOST'
+  | 'OWN_SESSION_ONLY'
 
 export class DataError extends Error {
   code: DataCode

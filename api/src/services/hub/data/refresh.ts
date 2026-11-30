@@ -1408,6 +1408,13 @@ export async function abandonRun(
 ): Promise<DataRun> {
   const run = await readRun(runId)
   if (!run) throw new DataError('NOT_FOUND', 'No such run.', 404)
+  // hubx failover: these follow their own rules (abandon only before the promote / switch, the
+  // primary redeployed, maintenance lifted): the Standby and failover card's Resume / Abandon.
+  if (['standby', 'standby_remove', 'failover', 'failover_drill'].includes(run.kind))
+    throw new DataError(
+      'NOT_ABANDONABLE',
+      'Standby and failover runs are resumed or abandoned from the environment’s Standby and failover card (POST /failover/runs/:id/resume or /abandon), which follow the failover’s own rules.'
+    )
   const ok =
     run.status === 'interrupted' ||
     ((run.kind === 'refresh' || run.kind === 'pitr') && run.status === 'failed')

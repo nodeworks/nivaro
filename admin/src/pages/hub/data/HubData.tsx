@@ -48,6 +48,7 @@ import {
   useDataEnvs,
   useEnvData
 } from './data-api'
+import { FailoverCard } from './FailoverCard'
 
 /**
  * Data (Apps hub tab, administrators): per environment, the Hub's database backups (SQL
@@ -223,7 +224,8 @@ const SWITCHES: Array<{ key: keyof DataGate; label: string }> = [
   { key: 'refresh_enabled', label: 'Refreshes' },
   { key: 'drill_enabled', label: 'Restore drills' },
   { key: 'rehearsal_enabled', label: 'Move rehearsals' },
-  { key: 'restore_enabled', label: 'Point-in-time restores' }
+  { key: 'restore_enabled', label: 'Point-in-time restores' },
+  { key: 'failover_enabled', label: 'Standbys and failovers' }
 ]
 
 /**
@@ -338,6 +340,7 @@ function EnvDataPanel({ envId }: { envId: number }) {
       <PolicyCard v={v} />
       <RefreshCard v={v} />
       <RestoreCard v={v} />
+      <FailoverCard envId={envId} production={v.environment.production} />
       <RehearsalCard v={v} />
       <RunsCard envId={envId} />
     </div>
