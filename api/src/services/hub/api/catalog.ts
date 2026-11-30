@@ -1841,7 +1841,7 @@ export const HUB_ROUTES: HubRoute[] = [
     '/environments/:envId/failover/standby/plan',
     'Failover',
     'admin',
-    'read',
+    'plan',
     'Plan a standby in a second deploy location (or a re-seed after a failover)',
     {
       body: {
@@ -1879,7 +1879,7 @@ export const HUB_ROUTES: HubRoute[] = [
     '/environments/:envId/failover/standby/remove/plan',
     'Failover',
     'admin',
-    'read',
+    'plan',
     'Plan removing the standby'
   ),
   r(
@@ -1912,7 +1912,7 @@ export const HUB_ROUTES: HubRoute[] = [
     '/environments/:envId/failover/plan',
     'Failover',
     'admin',
-    'read',
+    'plan',
     'Plan a failover (or a drill): data-loss window, downtime, DNS TTL, checks',
     {
       body: {

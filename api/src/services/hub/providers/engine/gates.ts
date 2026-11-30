@@ -477,6 +477,8 @@ export async function copySourceRefusal(o: {
   let source: HubResourceRow | null = null
   /** The project row a primary-branch copy reads (a data run may declare it). */
   let projectRow: number | null = null
+  /** hubx failover: a replica's source region that disagrees with the judged row's. */
+  let regionRefusal: { field: string; message: string } | null = null
   if (o.type === 'aws.rds_instance') {
     // hubx failover: a read replica (`replica_of`) copies its source in full, like a restore.
     const replica = o.fields.replica_of
@@ -490,6 +492,32 @@ export async function copySourceRefusal(o: {
     source = Number.isSafeInteger(id) && id > 0 ? (o.rowsById.get(id) ?? null) : null
     if (source?.type !== 'aws.rds_instance' || source.deleted_at)
       return { field, message: 'must point at an RDS instance the Hub manages' }
+    // hubx failover (security review): the region the adapter reads the source in is the region
+    // of the row judged here — `replica_source_region` (or, unset, the replica's own region) must
+    // equal it; a source whose region the Hub does not know is refused.
+    if (field === 'replica_of') {
+      const sf = (source.observed?.fields ?? {}) as Record<string, unknown>
+      const sd = (source.desired ?? {}) as Record<string, unknown>
+      const rowRegion =
+        typeof sf.region === 'string' && sf.region
+          ? sf.region
+          : typeof sd.region === 'string' && sd.region
+            ? sd.region
+            : null
+      const asked =
+        typeof o.fields.replica_source_region === 'string' && o.fields.replica_source_region
+          ? o.fields.replica_source_region
+          : typeof o.fields.region === 'string'
+            ? o.fields.region
+            : null
+      if (!rowRegion || asked !== rowRegion)
+        regionRefusal = {
+          field: 'replica_source_region',
+          message: rowRegion
+            ? `must be ${rowRegion}, the region of the instance it copies`
+            : 'cannot be judged: the Hub does not know the region of the instance to copy'
+        }
+    }
   } else if (o.type === 'neon.branch' && o.resetOf) {
     if (o.fields.resetFromParent !== true) return null
     field = 'resetFromParent'
@@ -532,7 +560,7 @@ export async function copySourceRefusal(o: {
     source.scope === 'app' &&
     source.app_id === o.appId &&
     source.environment_id === o.envId
-  if (own) return null
+  if (own) return regionRefusal
   if (o.origin?.kind === 'data') {
     const r = (await db('nivaro_hub_data_runs')
       .where({ id: Number(o.origin.runId) })

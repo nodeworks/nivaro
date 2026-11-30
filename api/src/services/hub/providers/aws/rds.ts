@@ -309,7 +309,6 @@ export const rdsInstanceDef: AwsTypeDef = {
         key: 'read_replica',
         label: 'Read replica',
         kind: 'boolean',
-        default: false,
         help: 'Turning it off PROMOTES the replica to a standalone instance (it stops copying its source). It cannot be turned back on.'
       },
       { key: 'replica_source', label: 'Replica of', kind: 'string', readOnly: true },
@@ -630,19 +629,30 @@ async function createReplica(
       `The instance to copy ${why}: no replica was made.`
     )
   if (!source) throw notOwned(`does not exist in this account in ${sourceRegion}`)
+  // Fail closed (security review): the Hub identity AND this replica's own app and environment
+  // tags must all be PRESENT on the source and equal — an untagged instance is never copied.
   if (!madeByThisHub(st)) throw notOwned('was not made by this Hub (no Hub identity tag)')
-  for (const k of ['nivaro-hub:app', 'nivaro-hub:env'])
-    if (st[k] !== undefined && st[k] !== mine[k])
-      throw notOwned(`belongs to another ${k.endsWith('app') ? 'app' : 'environment'}`)
+  for (const k of ['nivaro-hub:app', 'nivaro-hub:env']) {
+    if (!mine[k]) throw notOwned(`cannot be judged (this replica carries no ${k} tag)`)
+    if (st[k] !== mine[k])
+      throw notOwned(
+        st[k] === undefined
+          ? `carries no ${k.endsWith('app') ? 'app' : 'environment'} tag`
+          : `belongs to another ${k.endsWith('app') ? 'app' : 'environment'}`
+      )
+  }
+  // The instance RDS described must be the one the engine judged, in the region it judged:
+  // its ARN names that region and that identifier.
+  const sourceArn = source.url ?? ''
+  const arn = /^arn:aws[a-z-]*:rds:([a-z0-9-]+):\d{12}:db:(.+)$/.exec(sourceArn)
+  if (source.externalId !== from || !arn || arn[1] !== sourceRegion || arn[2] !== from)
+    throw notOwned('is not the instance the plan named (its ARN names another instance or region)')
   if (source.fields.read_replica === true)
     throw new ProviderError(
       'INVALID_FIELDS',
       'The instance to copy is itself a read replica: copy its source instead.'
     )
   const crossRegion = sourceRegion !== region
-  const sourceArn = source.url ?? ''
-  if (crossRegion && !sourceArn.startsWith('arn:'))
-    throw new ProviderError('REF_UNRESOLVED', 'RDS did not say the source instance’s ARN.')
   const encrypted = source.fields.storage_encrypted === true
   const kms = typeof f.kms_key_id === 'string' && f.kms_key_id ? f.kms_key_id : 'alias/aws/rds'
   const params: Record<string, unknown> = {

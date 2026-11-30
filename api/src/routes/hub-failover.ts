@@ -16,11 +16,7 @@ import {
   startStandby
 } from '../services/hub/failover/standby.js'
 import { patchStandby, readStandby } from '../services/hub/failover/store.js'
-import {
-  FAILOVER_TICK_CRON,
-  FAILOVER_TICK_JOB,
-  failoverTick
-} from '../services/hub/failover/watch.js'
+import { FAILOVER_TICK_CRON, failoverTick } from '../services/hub/failover/watch.js'
 
 /**
  * hubx failover (idea 13), mounted under /api/hub by hub.ts (HUB=on only). Every route is a Hub
@@ -305,7 +301,7 @@ export function hubFailoverRoutes(app: FastifyInstance) {
 
   if (app.cron) {
     app.cron.schedule(
-      FAILOVER_TICK_JOB,
+      'hub-failover-tick',
       FAILOVER_TICK_CRON,
       async () => {
         const r = await failoverTick()

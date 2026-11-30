@@ -700,7 +700,7 @@ describe('change engine: what a failover run may touch', () => {
     const ask = (envId: number) =>
       copySourceRefusal({
         type: 'aws.rds_instance',
-        fields: { replica_of: { resourceId: rdsRow } },
+        fields: { replica_of: { resourceId: rdsRow }, region: 'us-east-1' },
         rowsById: rows,
         peers,
         appId: 2,
@@ -709,6 +709,23 @@ describe('change engine: what a failover run may touch', () => {
       })
     expect(await ask(STG)).toBeNull()
     expect((await ask(PROD))?.field).toBe('replica_of')
+    // The source region is the judged row's: another one, or none for a cross-region copy, is refused.
+    const askRegion = (fields: Record<string, unknown>) =>
+      copySourceRefusal({
+        type: 'aws.rds_instance',
+        fields: { replica_of: { resourceId: rdsRow }, ...fields },
+        rowsById: rows,
+        peers,
+        appId: 2,
+        envId: STG,
+        origin: null
+      })
+    expect(await askRegion({ region: 'eu-west-1', replica_source_region: 'us-east-1' })).toBeNull()
+    expect(await askRegion({ region: 'us-east-1' })).toBeNull()
+    expect(
+      (await askRegion({ region: 'eu-west-1', replica_source_region: 'ap-south-1' }))?.message
+    ).toMatch(/must be us-east-1/)
+    expect((await askRegion({ region: 'eu-west-1' }))?.field).toBe('replica_source_region')
   })
 })
 

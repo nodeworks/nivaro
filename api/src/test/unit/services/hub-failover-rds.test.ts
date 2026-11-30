@@ -131,6 +131,58 @@ describe('aws: RDS read replica (failover standby)', () => {
     expect(h.of('CreateDBInstanceReadReplica')).toHaveLength(0)
   })
 
+  // Security review: fail closed before ANY write.
+  const refused = async (
+    handlers: Record<string, unknown>,
+    fields: Record<string, unknown> = {}
+  ) => {
+    const h = harness({
+      'rds:CreateDBInstanceReadReplica': 'rds-create-replica.xml',
+      ...(handlers as Record<string, any>)
+    })
+    await expect(
+      awsProvider.apply(
+        h.ctx,
+        create,
+        desired('aws.rds_instance', { ...base, ...fields }, { refs })
+      )
+    ).rejects.toMatchObject({ code: 'REPLICA_SOURCE_NOT_OWNED' })
+    expect(h.of('CreateDBInstanceReadReplica')).toHaveLength(0)
+  }
+
+  it('refuses an untagged source (Hub identity but no app / environment tag)', async () => {
+    await refused({
+      'rds:DescribeDBInstances': [
+        { status: 404, file: 'rds-error-notfound.xml' },
+        'rds-describe-instances.xml'
+      ],
+      'rds:ListTagsForResource': 'rds-list-tags.xml'
+    })
+  })
+
+  it('refuses when the described instance is not the one named (ARN mismatch)', async () => {
+    await refused({
+      'rds:DescribeDBInstances': [
+        { status: 404, file: 'rds-error-notfound.xml' },
+        'rds-describe-replica.xml'
+      ],
+      'rds:ListTagsForResource': 'rds-list-tags-app.xml'
+    })
+  })
+
+  it('refuses a source whose ARN names another region than the one asked', async () => {
+    await refused(
+      {
+        'rds:DescribeDBInstances': (c: { params: Record<string, string> }) =>
+          c.params.DBInstanceIdentifier === 'shop-db'
+            ? { file: 'rds-describe-instances.xml' }
+            : { status: 404, file: 'rds-error-notfound.xml' },
+        'rds:ListTagsForResource': 'rds-list-tags-app.xml'
+      },
+      { region: 'us-east-1', replica_source_region: 'eu-west-1' }
+    )
+  })
+
   it('observes a replica: read_replica true, its source named', async () => {
     const h = harness({
       'rds:DescribeDBInstances': 'rds-describe-replica.xml',
