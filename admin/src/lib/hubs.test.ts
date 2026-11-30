@@ -36,7 +36,7 @@ describe('hub registry', () => {
       ['Messaging', ['messaging', 'on-call']],
       ['Monitoring', ['fleet', 'health', 'issues', 'incidents', 'status', 'security', 'ask']],
       ['Costs', ['costs']],
-      ['Access', ['people', 'signin', 'access', 'secrets', 'connections', 'audit']]
+      ['Access', ['people', 'signin', 'access', 'secrets', 'connections', 'audit', 'as-code']]
     ])
     const grouped = APPS_HUB.groups?.flatMap((g) => g.tabs) ?? []
     expect(grouped).toEqual(APPS_HUB.tabs.map((t) => t.path))
@@ -119,7 +119,8 @@ describe('hub registry', () => {
       'people',
       'secrets',
       'connections',
-      'audit'
+      'audit',
+      'as-code'
     ])
     expect(hubPageForEveryone('/hub/databases')).toBe(true)
     expect(hubPageForEveryone('/hub/data')).toBe(false)
