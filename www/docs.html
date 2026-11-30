@@ -655,6 +655,7 @@
           <a class="docs-nav-item" data-section="hub-promotions" href="#hub-promotions">Hub promotions</a>
           <a class="docs-nav-item" data-section="hub-releases" href="#hub-releases">Hub release operations</a>
           <a class="docs-nav-item" data-section="hub-verify" href="#hub-verify">Hub smoke checks and extension versions</a>
+          <a class="docs-nav-item" data-section="hub-journeys" href="#hub-journeys">Hub browser journeys</a>
           <a class="docs-nav-item" data-section="hub-lifecycle" href="#hub-lifecycle">Hub app cloning and retirement</a>
           <a class="docs-nav-item" data-section="hub-changes" href="#hub-changes">Hub change calendar, deploy windows and checklists</a>
           <a class="docs-nav-item" data-section="hub-config" href="#hub-config">Config promotion</a>
@@ -22876,6 +22877,66 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
             <li>Refused on a shared deployment (EXTENSION_ON_SHARED: its pins are the deployment’s, changed with an upgrade), while a move or an app creation of the environment is open (MOVE_OPEN, CREATION_OPEN), in a freeze window (FROZEN) and while the environment deploys (LOCKED). The plan shows each of these before you start.</li>
           </ul>
           <!-- /SYNC:hub-verify -->
+        </div>
+        <div class="doc-section" id="s-hub-journeys" data-toc='[{"id":"hub-journeys","label":"Hub browser journeys"},{"id":"hub-journeys-steps","label":"Steps"},{"id":"hub-journeys-runs","label":"When it runs"},{"id":"hub-journeys-browser","label":"Where the browser runs"},{"id":"hub-journeys-production","label":"Production journeys only look"},{"id":"hub-journeys-failure","label":"When a journey fails"},{"id":"hub-journeys-results","label":"Runs and trend"},{"id":"hub-journeys-routes","label":"Routes"}]'>
+          <!-- SYNC:hub-journeys -->
+          <h1 class="doc-h1" id="hub-journeys">Hub browser journeys</h1>
+          <p class="doc-p">A browser journey is a short walk through an environment’s screens in a real headless browser: open a page, sign in as the environment’s Hub smoke account, click a button, wait for a heading, check the address, keep a picture. Smoke checks prove that addresses answer; a journey proves that people can get through the screens. Journeys live on the Smoke checks tab (<code class="doc-code">/hub/smoke</code>, card Browser journeys), at most 5 per environment. Hub administrators add, edit, run and remove them; an app’s owners read their own apps’ journeys, runs and pictures.</p>
+          <h2 class="doc-h2" id="hub-journeys-steps">Steps</h2>
+          <p class="doc-p">Up to 25 steps of a closed list of kinds. Every field is plain text; the Hub builds every element lookup itself from a role and a name, a visible text or a field label — never a selector, a script or an address on another site. A journey starts with Go to (or Sign in, then Go to). Each step waits up to 10 s by default (0.5–30 s per step).</p>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>Step</th><th>What it does</th></tr></thead>
+            <tbody><tr><tr><td>Go to</td><td>Opens a path on the environment’s own address. An answer of 400 or more fails the step.</td></tr>
+              <tr><td>Sign in</td><td>From here on the browser is the environment’s Hub smoke account (the read-only service account smoke reads use): it reads everything and changes nothing.</td></tr>
+              <tr><td>Click</td><td>Clicks an element by its role (button, link, tab, menu item, checkbox, radio, option, switch, row, cell, heading, combobox) and its name, or by the text it shows.</td></tr>
+              <tr><td>Fill a field</td><td>Types a text into the field with that label (or placeholder).</td></tr>
+              <tr><td>Submit</td><td>Presses Enter in the field with that label, or in the field that has focus.</td></tr>
+              <tr><td>Wait for text</td><td>Waits until the page shows a text.</td></tr>
+              <tr><td>Expect text</td><td>The page shows a text now — or, with Must not show, does not.</td></tr>
+              <tr><td>Expect address</td><td>The address is, starts with, or contains a path on the environment.</td></tr>
+              <tr><td>Take a picture</td><td>Keeps a picture of the page with the run.</td></tr></tr></tbody>
+          </table></div>
+          <div class="doc-note doc-warn">Text typed into a step is stored with the journey and shown in run logs. Never put a password or a secret in a step: the only sign-in a journey has is the Sign in step.</div>
+          <h2 class="doc-h2" id="hub-journeys-runs">When it runs</h2>
+          <ul class="doc-ul">
+            <li>After deploys (on by default): after every promotion, rollback, Apply now, extension deploy, move, shared upgrade and serving resource change of the environment that finished after the journey was saved (at most 6 hours back), <code class="doc-code">Wait after the deploy</code> seconds later — the same events smoke runs follow.</li>
+            <li>On a schedule: every 5–1440 minutes as synthetic monitoring. A journey with a run still waiting or running skips a slot, so runs never pile up.</li>
+            <li>Run now (administrators).</li>
+            <li>The <code class="doc-code">hub-verify-journeys</code> job (every minute, one Hub process) queues and runs them: at most 2 journeys at once across the Hub, each with a hard time limit (10–120 s, default 60) after which its browser is killed and the remaining steps are Not run. Runs and their pictures are kept 30 days.</li>
+          </ul>
+          <h2 class="doc-h2" id="hub-journeys-browser">Where the browser runs</h2>
+          <ul class="doc-ul">
+            <li>In the Hub’s own process, only where the Hub image has Chromium (the full image). A Hub process without one never takes a run; a run nobody took within 10 minutes is settled Not judged (“No Hub process with a browser picked this run up”). Never on the render peer.</li>
+            <li>Each run gets its own browser with a fresh profile folder, removed afterwards. Pop-ups are closed, dialogs dismissed, service workers bypassed.</li>
+            <li>The network is the environment’s own address only: the browser resolves the environment’s host to the one address the Hub’s address guard checked (private addresses need <code class="doc-code">SSRF_ALLOW_HOSTS</code> on the Hub, as for http smoke checks) and no other name at all; requests to other sites are blocked and listed on the run.</li>
+            <li>Sign in asks the app over the hub link (<code class="doc-code">POST /api/hub-link/verify/browser-key</code>, on a shared deployment <code class="doc-code">/api/hub-deployment/verify/apps/:id/browser-key</code>, app 0.3.226+) for a temporary READ-ONLY key for its smoke account: 5 minutes, at most 10 live at once (JOURNEY_KEYS_BUSY), ended when the run ends. The Hub keeps it in memory only and adds it only to requests to the environment’s address; it is never stored, logged or shown.</li>
+          </ul>
+          <h2 class="doc-h2" id="hub-journeys-production">Production journeys only look</h2>
+          <p class="doc-p">On a production environment a journey may not type or submit: a journey with a Fill a field or Submit step is refused (409 JOURNEY_WRITES_ON_PRODUCTION) unless an administrator marks it Allow typing and submitting with a reason of at least 10 characters (kept with who and when, and in the activity log). The same rule is judged again before every run — an environment that became production refuses such a run (Not judged). Either way the smoke account cannot change data.</p>
+          <h2 class="doc-h2" id="hub-journeys-failure">When a journey fails</h2>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>Outcome</th><th>Meaning</th><th>What happens</th></tr></thead>
+            <tbody><tr><tr><td>Passed</td><td>Every step passed.</td><td>Nothing.</td></tr>
+              <tr><td>Failed</td><td>A step failed on the app’s own answer: an error status, an element or text not there in time, a text that should not be there, a wrong address, the time limit.</td><td>After a deploy: as for smoke checks — a notice to Hub administrators and the app’s owners (urgent on production), and with “let the rollback rule roll back” a failed run after a promotion is a breach for the automatic rollback rule. Scheduled: counts towards a streak (below).</td></tr>
+              <tr><td>Not judged</td><td>The Hub could not judge the app: no browser, no link, the key refused, the address refused, the app unreachable, a production refusal, the Hub stopped.</td><td>The people are told after a deploy; nothing is rolled back; a scheduled run neither adds to nor ends a streak.</td></tr></tr></tbody>
+          </table></div>
+          <p class="doc-p">Scheduled failures: after <code class="doc-code">alert_after</code> failed scheduled runs in a row (1–10, default 2) the journey’s alert fires once: tell the app’s people, page the person on call (the app’s rota; without one, a notice), or open an incident (sev3, sev2 on production, no freeze, pages on call; one open incident per journey — later streaks add a note to it). The next pass closes the journey’s pages, notes the incident and says it recovered; incidents are never resolved automatically.</p>
+          <h2 class="doc-h2" id="hub-journeys-results">Runs and trend</h2>
+          <p class="doc-p">Each journey shows its last 30 runs as marks (green passed, red failed, amber not judged; each opens its run), the pass rate over 24 hours and 7 days (not-judged runs left out) and the median and slowest time of passed runs. A run lists every step with its time and result, the pictures it kept (one at the failed step, one per Take a picture step) and the sites it blocked. Pictures are served only by <code class="doc-code">GET /api/hub/journey-runs/:id/screenshots/:n</code> to people who may read the app.</p>
+          <h3 class="doc-h3" id="hub-journeys-routes">Routes</h3>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>Route</th><th>Who</th><th>What</th></tr></thead>
+            <tbody><tr><tr><td>GET /api/hub/verify/journeys</td><td>Admins, owners</td><td>Every journey you may see, with its trend</td></tr>
+              <tr><td>GET /api/hub/environments/:envId/journeys</td><td>Admins, owners</td><td>An environment’s journeys, trends and recent runs</td></tr>
+              <tr><td>POST /api/hub/environments/:envId/journeys</td><td>Admins</td><td>Add a journey</td></tr>
+              <tr><td>PUT /api/hub/journeys/:id</td><td>Admins</td><td>Save a journey (the whole journey)</td></tr>
+              <tr><td>DELETE /api/hub/journeys/:id</td><td>Admins</td><td>Remove it with its runs and pictures</td></tr>
+              <tr><td>POST /api/hub/journeys/:id/run</td><td>Admins</td><td>Run it now (202)</td></tr>
+              <tr><td>GET /api/hub/journeys/:id/runs</td><td>Admins, owners</td><td>Its recent runs</td></tr>
+              <tr><td>GET /api/hub/journey-runs/:id</td><td>Admins, owners</td><td>One run, step by step</td></tr>
+              <tr><td>GET /api/hub/journey-runs/:id/screenshots/:n</td><td>Admins, owners</td><td>One picture (image/jpeg)</td></tr></tr></tbody>
+          </table></div>
+          <!-- /SYNC:hub-journeys -->
         </div>
         <div class="doc-section" id="s-hub-lifecycle" data-toc='[{"id":"hub-lifecycle","label":"Hub app cloning and retirement"},{"id":"hub-lifecycle-clone","label":"Copying an app’s structure"},{"id":"hub-lifecycle-retire","label":"Retiring an app"},{"id":"hub-lifecycle-routes","label":"Routes"}]'>
           <!-- SYNC:hub-lifecycle -->
