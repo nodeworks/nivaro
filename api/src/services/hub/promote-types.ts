@@ -141,6 +141,14 @@ export interface StackFacts {
   } | null
   agentOrigin: string | null
   /**
+   * #15: a promotion of a stack whose settings name a private image repository (not the Hub
+   * image): the version tag's digest read from that registry with the driver's credentials
+   * (null = the tag is not there), or why it could not be read. Absent = the Hub image.
+   */
+  privateImage?: { digest: string | null; error: string | null }
+  /** #15: the image is outside the driver's private-registry list (IMAGE_NOT_IN_REGISTRY_LIST). */
+  registryProblem?: { code: 'IMAGE_NOT_IN_REGISTRY_LIST' | 'AGENT_TOO_OLD'; text: string } | null
+  /**
    * Phase 6 (Task 5): what the plan should say but never blocks on — HUB_URL_PROBLEM when the
    * Hub's own HUB_URL is ignored (the stack then gets PUBLIC_URL's origin). Absent when none.
    */
@@ -261,9 +269,13 @@ export type PromotionBlockerCode =
   | 'NO_DRIVER'
   // phase 4 (stack components)
   | 'AGENT_UNREACHABLE'
+  /** #15: private registry images need Hub agent 0.2.8 (pull credentials, the image list). */
+  | 'AGENT_TOO_OLD'
   | 'AGENT_REFUSED'
   | 'AGENT_INCOMPATIBLE'
   | 'IMAGE_NOT_ALLOWED'
+  /** #15: the stack's private image is not on the driver's private-registry list. */
+  | 'IMAGE_NOT_IN_REGISTRY_LIST'
   | 'EXTENSION_NOT_ALLOWED'
   | 'EXTENSION_UNPINNED'
   | 'STACK_SETTINGS_MISSING'

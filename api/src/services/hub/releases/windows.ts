@@ -228,7 +228,8 @@ export const WINDOW_ACTION_WORDS: Partial<Record<FrozenAction, string>> = {
   config_promote: 'Config promotions',
   extension_promote: 'Extension promotions',
   retire: 'Retirements',
-  resource_change: 'Resource changes'
+  resource_change: 'Resource changes',
+  reboot: 'Host reboots'
 }
 
 const utcWords = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`

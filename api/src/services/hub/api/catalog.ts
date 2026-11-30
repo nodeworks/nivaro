@@ -486,6 +486,148 @@ export const HUB_ROUTES: HubRoute[] = [
       notes: 'After a person has checked the machine whose agent certificate stopped matching.'
     }
   ),
+  r(
+    'POST',
+    '/locations/:id/host/check',
+    'Locations',
+    'admin',
+    'write',
+    'Read the machine’s reboot status now',
+    {
+      notes:
+        'Asks the agent (0.2.8) for the host status and keeps it with the location (reboot needed since when). The job hub-location-reboot reads it every 15 minutes too.'
+    }
+  ),
+  r(
+    'PUT',
+    '/locations/:id/upkeep',
+    'Locations',
+    'admin',
+    'write',
+    'Set automatic reboots and the maintenance window',
+    {
+      notes:
+        'Automatic reboots need the location’s own window (400 WINDOW_REQUIRED). window null clears it; without one a manual reboot is judged by each affected environment’s deploy windows.',
+      body: {
+        auto_reboot: b('Reboot by itself inside the window when the machine needs it'),
+        window: o('{ranges: [{days: 1–7, from: HH:MM, to: HH:MM}], time_zone} or null')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/reboot/plan',
+    'Locations',
+    'admin',
+    'plan',
+    'Plan a reboot of the location’s machine',
+    {
+      notes:
+        'Answers the host status, environments and apps on the machine, how many people are told, the expected downtime, the window and its next opening, the smoke suites that run afterwards, blockers (FROZEN, INCIDENT_OPEN, AGENT_TOO_OLD, HOST_STATUS_UNSUPPORTED, ALREADY_RUNNING, LOCATION_SUSPENDED) and plan_hash.'
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/reboot',
+    'Locations',
+    'admin',
+    'write',
+    'Reboot the location’s machine',
+    {
+      sensitive: true,
+      accepted: true,
+      notes:
+        'Runs in the background (notify, banner, reboot, wait for a new boot with the same pinned certificate, stacks healthy, smoke, banner cleared); the location page shows the reboot row. A closed window needs outside_window_reason from an administrator on their own session (409 OUTSIDE_WINDOW otherwise); FROZEN and INCIDENT_OPEN are never overridable. 409 STALE_PLAN when the machine changed since the plan.',
+      body: {
+        plan_hash: s('plan_hash of the reboot plan', { required: true }),
+        outside_window_reason: s('Why it cannot wait for the window (10–500 characters)')
+      }
+    }
+  ),
+
+  // ─── Private registries ─────────────────────────────────────────────────────
+  r(
+    'GET',
+    '/drivers/:id/registries',
+    'Drivers',
+    'admin',
+    'read',
+    'A Docker driver’s private registries',
+    { notes: 'Secrets are never answered: secret_set says whether one is stored.' }
+  ),
+  r(
+    'POST',
+    '/drivers/:id/registries',
+    'Drivers',
+    'admin',
+    'write',
+    'Add a private registry to a Docker driver',
+    {
+      sensitive: true,
+      notes:
+        'Kinds: basic (user + token, a GitLab deploy token too), ecr (the Hub refreshes an ECR token with the AWS connection), none (public, allow-list only). Repositories: whole repositories or prefixes ending in / on that registry. A box the Hub built is sent the new list at once (agent_synced).',
+      body: {
+        registry: s('Registry host, such as registry.example.com', { required: true }),
+        kind: s('basic, ecr or none', { enum: ['basic', 'ecr', 'none'], required: true }),
+        username: s('User name (basic)'),
+        secret: secret('Token or password (basic; write-only)'),
+        repositories: list('string', 'Repositories or prefixes ending in / this driver may run'),
+        connection_id: n('AWS connection (ecr)')
+      }
+    }
+  ),
+  r(
+    'PATCH',
+    '/drivers/:id/registries/:rid',
+    'Drivers',
+    'admin',
+    'write',
+    'Change a private registry',
+    {
+      sensitive: true,
+      notes: 'An empty or missing secret keeps the stored one. The host cannot change.',
+      body: {
+        kind: s('basic, ecr or none', { enum: ['basic', 'ecr', 'none'] }),
+        username: s('User name (basic)'),
+        secret: secret('Token or password (basic; write-only)'),
+        repositories: list('string', 'Repositories or prefixes ending in /'),
+        connection_id: n('AWS connection (ecr)')
+      }
+    }
+  ),
+  r(
+    'DELETE',
+    '/drivers/:id/registries/:rid',
+    'Drivers',
+    'admin',
+    'write',
+    'Remove a private registry',
+    { sensitive: true }
+  ),
+  r(
+    'POST',
+    '/drivers/:id/registries/:rid/check',
+    'Drivers',
+    'admin',
+    'write',
+    'Sign in to a private registry now',
+    {
+      notes: 'Answers {result: ok | refused | unreachable | bad_answer}; stored as the last check.'
+    }
+  ),
+  r(
+    'PUT',
+    '/environments/:envId/stack/image',
+    'Stacks',
+    'admin',
+    'write',
+    'Run a private image repository',
+    {
+      notes:
+        'The repository must be on the Docker driver’s private-registry list (409 IMAGE_NOT_IN_REGISTRY_LIST); null or the Hub image = the Hub image. Nothing is deployed: the next promotion reads the version’s digest from that registry.',
+      body: { image_repository: s('registry.example.com/group/app, or null') }
+    }
+  ),
 
   // ─── Docker stacks ──────────────────────────────────────────────────────────
   r(

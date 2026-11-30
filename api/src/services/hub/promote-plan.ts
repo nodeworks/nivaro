@@ -121,7 +121,12 @@ export function buildPromotionPlan(input: PlanInput): PromotionPlan {
             `${target.key} is the first environment — there is nothing to promote from`
           )
         // phase 4: in place of PREVIOUS_NEVER_RAN (a missing digest says IMAGE_MISSING below).
-        else if (input.digest && !(input.registryVersions ?? []).includes(version))
+        // #15: a first environment on a private image is judged by that registry (stackBlockers).
+        else if (
+          input.digest &&
+          !(input.registryVersions ?? []).includes(version) &&
+          !components.every((c) => c.kind === 'stack' && input.stacks?.[c.position]?.privateImage)
+        )
           block(
             'IMAGE_MISSING',
             input.registryError
@@ -182,7 +187,12 @@ export function buildPromotionPlan(input: PlanInput): PromotionPlan {
 
   // A rollback redeploys recorded builds and never pins: the registry does not matter to it
   // (a stack rollback deploys the recorded image digest, P4-29; so does Apply now, P4-30).
-  if (kind === 'promote' && !input.apply && (hasApi || hasStack)) {
+  // #15: a stack on a private image reads its own digest (stackBlockers); Docker Hub matters only
+  // to an api component or a stack on the Hub image.
+  const needsHubImage =
+    hasApi ||
+    components.some((c) => c.kind === 'stack' && !input.stacks?.[c.position]?.privateImage)
+  if (kind === 'promote' && !input.apply && needsHubImage) {
     if (!input.digest) block('IMAGE_MISSING', `the image for ${version} is not on the registry`)
     else if (input.digest === 'present')
       block(
@@ -603,9 +613,14 @@ function stackStepFor(c: HubComponent, input: PlanInput): PromotionStep {
       image:
         input.kind === 'rollback' || input.apply
           ? (f?.deployedImage ?? '')
-          : realDigest(input.digest) && f
-            ? `${f.imageRepo}@${input.digest}`
-            : '',
+          : f?.privateImage
+            ? // #15: the stack's private repository, pinned by the digest read there.
+              realDigest(f.privateImage.digest)
+              ? `${f.imageRepo}@${f.privateImage.digest}`
+              : ''
+            : realDigest(input.digest) && f
+              ? `${f.imageRepo}@${input.digest}`
+              : '',
       size: f?.size ?? 'small',
       extensions: { ...(f?.extensions ?? {}) },
       agentOrigin: f?.agentOrigin ?? ''
@@ -652,6 +667,15 @@ function stackBlockers(
       block('AGENT_REFUSED', `${at} refused the Hub — check the driver's agent token`)
     else if (f.agent === 'incompatible')
       block('AGENT_INCOMPATIBLE', `${at} speaks another agent API than this Hub`)
+    // #15: a private image: on the driver's list, and its version there with a digest.
+    if (f.registryProblem) block(f.registryProblem.code, `${c.name}: ${f.registryProblem.text}`)
+    if (f.privateImage && !realDigest(f.privateImage.digest))
+      block(
+        'IMAGE_MISSING',
+        f.privateImage.error
+          ? `${c.name}: ${f.privateImage.error}`
+          : `${c.name}: ${version} is not on ${f.imageRepo}`
+      )
     if (f.agent === 'ok') {
       if (!f.imageAllowed)
         block('IMAGE_NOT_ALLOWED', `${at} does not allow the image ${f.imageRepo}`)

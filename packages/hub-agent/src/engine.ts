@@ -26,6 +26,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { type AgentConfig, volumeOptsSafe } from './config.js'
+import { repoAllowed } from './hub-images.js'
 import { imageRepo, parsePinned } from './image-ref.js'
 import { LABEL_MANAGED, LABEL_NAMESPACE } from './names.js'
 import { APP_USER, volumeAllowed } from './volumes.js'
@@ -292,7 +293,8 @@ function allowedImage(cfg: AgentConfig, image: unknown): boolean {
   if (cfg.redisImage && image === cfg.redisImage) return true
   if (cfg.postgresImage && image === cfg.postgresImage) return true
   const p = parsePinned(image)
-  return !!p && cfg.images.includes(p.repo)
+  // 0.2.8: the operator's HUB_AGENT_IMAGES, or the Hub's list on a box it built.
+  return !!p && repoAllowed(cfg, p.repo)
 }
 
 function hubName(v: unknown): boolean {

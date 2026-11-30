@@ -384,7 +384,7 @@ describe('PUT /v1/self/zones (0.2.7)', () => {
     const h = (await s.handlers.health()).body as Record<string, unknown>
     expect(h.hub_zones).toEqual(['nivaro.dev'])
     expect(h.redirects).toBe(true)
-    expect(h.agent_version).toBe('0.2.7')
+    expect(h.agent_version).toBe('0.2.8')
   })
 
   it('replaces the list (temp file renamed, 0600) and a spec may then use the names', async () => {

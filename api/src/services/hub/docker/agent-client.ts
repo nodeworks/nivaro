@@ -12,7 +12,8 @@ import {
   type StackScaleChange,
   type StackScaleResult,
   type StackSpec,
-  type StackStatus
+  type StackStatus,
+  type StackSummary
 } from './agent-types.js'
 import { agentOrigin } from './driver-config.js'
 
@@ -83,7 +84,18 @@ export type AgentCall = {
   query?: Record<string, string>
   body?: unknown
   timeoutMs: number
+  /**
+   * Agent 0.2.8: the X-Hub-Pull-Auth value of a stack write (private-registry credentials for
+   * that request only, services/hub/registries/pull-auth.ts). Never logged or put in a message.
+   */
+  pullAuth?: string
 }
+
+/** Agent 0.2.8: the request header that carries pull credentials (see AgentCall.pullAuth). */
+export const PULL_AUTH_HEADER = 'x-hub-pull-auth'
+
+/** Options of a stack write (apply, restart, scale). */
+export type StackWriteOptions = { pullAuth?: string | null }
 
 function stackPath(name: string): string {
   if (typeof name !== 'string' || !STACK_NAME_RE.test(name))
@@ -233,6 +245,7 @@ export async function agentRequest<T>(
     const headers: Record<string, string> = { accept: 'application/json' }
     if (target.bearer) headers.authorization = `Bearer ${target.bearer()}`
     if (c.body !== undefined) headers['content-type'] = 'application/json'
+    if (c.pullAuth) headers[PULL_AUTH_HEADER] = c.pullAuth
     const body = c.body === undefined ? undefined : JSON.stringify(c.body)
     res = target.pin
       ? await pinnedFetch(
@@ -362,14 +375,16 @@ export async function agentLeftovers(
 export async function agentApply(
   driver: AgentDriver,
   name: string,
-  spec: StackSpec
+  spec: StackSpec,
+  opts: StackWriteOptions = {}
 ): Promise<StackApplyResult> {
   return (await call<StackApplyResult>(driver, {
     what: `apply ${name}`,
     method: 'PUT',
     path: stackPath(name),
     body: spec,
-    timeoutMs: AGENT_TIMEOUTS.apply
+    timeoutMs: AGENT_TIMEOUTS.apply,
+    ...(opts.pullAuth ? { pullAuth: opts.pullAuth } : {})
   })) as StackApplyResult
 }
 
@@ -381,14 +396,16 @@ export async function agentApply(
 export async function agentRestart(
   driver: AgentDriver,
   name: string,
-  spec: StackSpec
+  spec: StackSpec,
+  opts: StackWriteOptions = {}
 ): Promise<StackRestartResult> {
   return (await call<StackRestartResult>(driver, {
     what: `restart ${name}`,
     method: 'POST',
     path: `${stackPath(name)}/restart`,
     body: spec,
-    timeoutMs: AGENT_TIMEOUTS.restart
+    timeoutMs: AGENT_TIMEOUTS.restart,
+    ...(opts.pullAuth ? { pullAuth: opts.pullAuth } : {})
   })) as StackRestartResult
 }
 
@@ -402,15 +419,85 @@ export async function agentScale(
   driver: AgentDriver,
   name: string,
   spec: StackSpec,
-  roles: StackScaleChange[]
+  roles: StackScaleChange[],
+  opts: StackWriteOptions = {}
 ): Promise<StackScaleResult> {
   return (await call<StackScaleResult>(driver, {
     what: `scale ${name}`,
     method: 'POST',
     path: `${stackPath(name)}/scale`,
     body: { spec, roles },
-    timeoutMs: AGENT_TIMEOUTS.scale
+    timeoutMs: AGENT_TIMEOUTS.scale,
+    ...(opts.pullAuth ? { pullAuth: opts.pullAuth } : {})
   })) as StackScaleResult
+}
+
+/** `GET /v1/stacks` (10 s): every stack the agent manages on the swarm. */
+export async function agentListStacks(driver: AgentDriver): Promise<StackSummary[]> {
+  const r = (await call<{ data?: unknown }>(driver, {
+    what: 'the stack list',
+    method: 'GET',
+    path: '/v1/stacks',
+    timeoutMs: AGENT_TIMEOUTS.stack
+  })) as { data?: unknown }
+  if (!Array.isArray(r.data))
+    throw new AgentError('AGENT_INCOMPATIBLE', 200, 'The Hub agent answered no stack list')
+  return r.data as StackSummary[]
+}
+
+/**
+ * `POST /v1/host/reboot` (30 s, agent 0.2.8 with HUB_AGENT_HOST_DIR): asks the host to reboot,
+ * compare-and-set on the boot id health reported. Answers 202 at once; the box goes away a moment
+ * later. A 404 (an older agent, or no host folder) reads as AGENT_TOO_OLD.
+ */
+export async function agentHostReboot(
+  driver: AgentDriver,
+  bootId: string
+): Promise<{ rebooting: true; boot_id: string }> {
+  try {
+    return (await call<{ rebooting: true; boot_id: string }>(driver, {
+      what: 'the host reboot',
+      method: 'POST',
+      path: '/v1/host/reboot',
+      body: { confirm: 'reboot', boot_id: bootId },
+      timeoutMs: SELF_UPDATE_TIMEOUT_MS
+    })) as { rebooting: true; boot_id: string }
+  } catch (err) {
+    if (err instanceof AgentError && err.status === 404)
+      throw new AgentError(
+        'AGENT_TOO_OLD',
+        404,
+        'The Hub agent cannot reboot its host (agent 0.2.8 or newer on a box built with host reboots is needed)'
+      )
+    throw err
+  }
+}
+
+/**
+ * `PUT /v1/self/images` (agent 0.2.8, a box the Hub built): replaces the image repositories the
+ * Hub adds beside the agent's own HUB_AGENT_IMAGES. A 404 reads as AGENT_TOO_OLD.
+ */
+export async function agentSetImages(
+  driver: AgentDriver,
+  images: string[]
+): Promise<{ images: string[] }> {
+  try {
+    return (await call<{ images: string[] }>(driver, {
+      what: 'the agent image list',
+      method: 'PUT',
+      path: '/v1/self/images',
+      body: { images },
+      timeoutMs: SELF_UPDATE_TIMEOUT_MS
+    })) as { images: string[] }
+  } catch (err) {
+    if (err instanceof AgentError && err.status === 404)
+      throw new AgentError(
+        'AGENT_TOO_OLD',
+        404,
+        'The Hub agent cannot take a private image list (agent 0.2.8 or newer on a box the Hub built is needed)'
+      )
+    throw err
+  }
 }
 
 /**

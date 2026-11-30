@@ -791,6 +791,38 @@ export const hubDockerDocs: DocSection = {
       type: 'p',
       text: 'The driver form shows what the agent reports (`GET /api/hub/drivers/:id/agent`, administrators only): its version, edge mode, allowed images, host suffixes and publish ports. A bad driver config answers 400 `BAD_CONFIG`, an unknown driver 404 `NOT_FOUND`, and a driver that is not a Docker one 409 `NOT_DOCKER`.'
     },
+    { type: 'h3', id: 'hub-docker-registries', text: 'Private registries' },
+    {
+      type: 'p',
+      text: 'A Docker driver can run app images from private registries (Hub agent 0.2.8). On the driver form, Private registries → Add registry: the registry host, how the Hub signs in, and the repositories this driver may run. Then the stack panel’s Image (or Create app’s Image repository) names a repository on that list, such as `registry.example.com/group/app`; the next promotion reads the version’s digest from that registry and pins `registry.example.com/group/app@sha256:…`.'
+    },
+    {
+      type: 'table',
+      head: ['Sign-in', 'What the Hub keeps and does'],
+      rows: [
+        [
+          'User name and token',
+          'Any registry, a GitLab container registry too: a deploy token with `read_registry` (user `gitlab+deploy-token-…`). The token is stored sealed and never shown again.'
+        ],
+        [
+          'Amazon ECR',
+          'The Hub asks ECR for a 12-hour sign-in token with the AWS connection you pick (it needs `ecr:GetAuthorizationToken`) and keeps it sealed until an hour before it expires. Nothing long-lived goes to the machine. The host is `<account>.dkr.ecr.<region>.amazonaws.com`.'
+        ],
+        ['Public', 'No sign-in: the allow-list only.']
+      ]
+    },
+    {
+      type: 'ul',
+      items: [
+        'Each line of the list is a whole repository (`registry.example.com/group/app`) or everything under a path, ending in `/` (`registry.example.com/group/`). A Docker Hub entry is a whole repository such as `acme/app`; a Docker Hub path is never allowed.',
+        'An image outside the list is refused before anything is sent: `IMAGE_NOT_IN_REGISTRY_LIST` in the plan and again before the deploy. The Hub image and images the agent’s own `HUB_AGENT_IMAGES` lists always pass.',
+        'The credentials go to the agent only with the deploy, restart or scale that pulls (the `X-Hub-Pull-Auth` header), for the registries of that request’s images. The agent uses them for that request and never writes them down; swarm keeps them with the service in its encrypted store so it can pull again.',
+        'On an AWS location the Hub also tells the machine the list (the agent’s own list there names only the Hub image); a hand-run agent must list the repositories in its `HUB_AGENT_IMAGES` itself (`IMAGE_NOT_ALLOWED` otherwise).',
+        'Check signs in to the registry now and shows the result. A registry on a private address needs `SSRF_ALLOW_HOSTS` on the Hub. The Hub sends its token only to the registry’s own host (and the fixed sign-in hosts of Docker Hub and GitLab, `registry.<host>` → `<host>`): a sign-in address anywhere else is refused.',
+        'Signing in and the location list need Hub agent 0.2.8 on the driver; an older agent is refused in the plan with `AGENT_TOO_OLD` (update the agent) rather than failing at the pull.',
+        'Shared deployments and moves keep the Hub image for now.'
+      ]
+    },
     { type: 'h2', id: 'hub-docker-dns', text: 'DNS modes and waiting for a name' },
     {
       type: 'ul',
@@ -1107,6 +1139,16 @@ export const hubDockerDocs: DocSection = {
           '`GET`, `PUT /api/hub/environments/:envId/stack/settings`',
           'Admin; GET also owner on non-production',
           'Read and save the stack settings (owners read them, secrets masked). A refusal answers 400 with `code` and, for a setting, `field`.'
+        ],
+        [
+          '`PUT /api/hub/environments/:envId/stack/image`',
+          'Admin',
+          '`{image_repository}`: a private repository on the driver’s list (409 `IMAGE_NOT_IN_REGISTRY_LIST`), or null for the Hub image. Nothing deploys.'
+        ],
+        [
+          '`GET`, `POST /api/hub/drivers/:id/registries`; `PATCH`, `DELETE …/:rid`; `POST …/:rid/check`',
+          'Admin',
+          'The driver’s private registries (the token is write-only: `secret_set`), and a sign-in check. A change is sent at once to an AWS location’s agent (`agent_synced`).'
         ],
         [
           '`POST /api/hub/environments/:envId/stack/restart`',
@@ -2595,7 +2637,25 @@ export const hubAwsLocationsDocs: DocSection = {
     },
     {
       type: 'note',
-      text: 'The operating system installs security updates by itself and never reboots: dnf follows the newest Amazon Linux 2023 release (otherwise Amazon Linux 2023 stays on the release of its image, which gets no new fixes) and `dnf-automatic` installs the security updates of that release every day. Updates that need a reboot are a known gap: the location page says "OS updates applied automatically; reboots are not".'
+      text: 'The operating system installs security updates by itself: dnf follows the newest Amazon Linux 2023 release (otherwise Amazon Linux 2023 stays on the release of its image, which gets no new fixes) and `dnf-automatic` installs the security updates of that release every day. It never reboots by itself; a kernel update waits for a reboot the Hub plans (below).'
+    },
+    { type: 'h2', id: 'hub-aws-locations-reboot', text: 'Machine updates and reboots' },
+    {
+      type: 'p',
+      text: 'A location built with Hub agent 0.2.8 reports whether its machine needs a reboot. The location page’s Machine updates card says "Reboot needed since …" with the running and the next kernel, keeps the location’s maintenance window and its automatic reboot switch, and plans a reboot. The machine is asked every 15 minutes (job `hub-location-reboot`) and on Check now.'
+    },
+    {
+      type: 'ul',
+      items: [
+        'How the machine is asked: two small fixed units the boot script installs on the host. A timer writes the reboot status into a folder the agent reads (`dnf needs-restarting -r`, the kernels, since when); a path unit reboots the machine once when the agent writes a request that names the current boot. The agent never runs anything on the host and gets no new access to Docker.',
+        'The plan lists the apps and environments on the machine (its own stacks and shared deployments), how many people are told, the expected downtime (about 3 to 5 minutes), the window and its next opening, and the smoke suites that run afterwards.',
+        'Window: the location’s own maintenance window when it has one, else the deploy windows of every app on the machine. Outside it only an administrator on their own session can start, with a typed reason (10 to 500 characters); the reason goes into the Hub audit and the app owners are told.',
+        'Never during a freeze (`FROZEN`) or an open incident (`INCIDENT_OPEN`) on an app on the machine: neither can be overridden. Never while a deploy, Apply now, move, scale run, app creation or shared upgrade is running there (`RUN_IN_PROGRESS`); and while a reboot runs, those refuse to write to the machine (`LOCATION_REBOOTING`). The agent itself refuses a reboot while it is changing a stack (`AGENT_BUSY`) and never queues one.',
+        'The run: tell the owners and Hub administrators, show a maintenance banner on each app, ask the agent to reboot, wait for it to answer with a new boot over the same pinned certificate, wait until every stack runs all its replicas, run the smoke checks, take the banners down. A different certificate suspends the location (`AGENT_FINGERPRINT_CHANGED`). It fails `REBOOT_TIMEOUT` when the machine is not back within 15 minutes, `STACKS_UNHEALTHY` when a stack that was healthy before is not back within 10 minutes (one already degraded before the reboot is not held against it) and `SMOKE_FAILED` when a smoke check fails; the banners come down in every case. When the agent’s answer to the reboot call is lost, the run still waits for a new boot rather than assuming nothing happened.',
+        'A reboot whose Hub process stopped mid-run is closed by the next reboot of that location or the 15-minute job: marked interrupted, its banners taken down and the Hub administrators told.',
+        'Automatic reboot (off by default) needs the location’s own window: inside it, when the machine says a reboot is needed, nothing refuses it and the machine did not reboot in the last 6 hours, the Hub reboots it without a person. It never starts outside the window.',
+        'A location built before agent 0.2.8 has no host units: its Machine updates card says reboots are not available (`HOST_STATUS_UNSUPPORTED`), even after its agent is updated. Replace the location to get them.'
+      ]
     },
     { type: 'h2', id: 'hub-aws-locations-remove', text: 'Removing a location' },
     {
@@ -2624,10 +2684,10 @@ export const hubAwsLocationsDocs: DocSection = {
       items: [
         'Single node: one machine, no autoscaling, no spot instances.',
         'No EBS backups or snapshots of the machine. Uploads and bundled Redis live on it; the Hub backup features (off by default) cover app databases on RDS or elsewhere; they are refused for the on-the-machine database.',
-        'No reboots: operating system updates that need one wait.',
+        'Reboots are planned by the Hub (Machine updates); there is no live patching, and the apps on the machine are down while it restarts.',
         'IPv4 only.',
         'Docker on the machine keeps 100.64.0.0/15 for its own networks (swarm overlays in 100.64.0.0/16, bridges in 100.65.0.0/16), so no app container ever holds an address in your network or one Traefik trusts. A network, or a load balancer subnet, that overlaps it is refused when you plan (`ADDRESS_POOL_OVERLAP`).',
-        'No registry login and no company CA on the machine: the Hub stores neither registry pull credentials nor a company CA bundle, so enrolment sends none. App images must be pullable without credentials (a public registry, or one the machine reaches without a login), and no company CA bundle is installed for the apps (an app cannot verify a service whose certificate a company CA signs).',
+        'Private app images come through the driver’s Private registries (Docker driver and Hub agent → Private registries): the credentials stay sealed on the Hub and reach the machine only with the deploy that pulls. No company CA bundle is installed for the apps (an app cannot verify a service whose certificate a company CA signs).',
         'One wildcard certificate per domain on the load balancer: the location’s own, plus one per other domain its apps use (full domains). ALB takes up to 25 certificates per listener.',
         'Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.',
         'A location key is never reused, even after its location is removed: the plan refuses it (`KEY_TAKEN`) and says a removed location used it.',

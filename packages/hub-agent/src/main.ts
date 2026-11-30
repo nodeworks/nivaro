@@ -11,6 +11,7 @@ import { type AgentConfig, ConfigError, loadAgentConfig, parseListen } from './c
 import { createEngine, type Engine, EngineError, type Transport } from './engine.js'
 import { sweepUnpackContainers, sweepUnpackFolders } from './extensions.js'
 import { makeHandlers } from './handlers.js'
+import { type HostDeps, hostReport } from './host.js'
 import { createLog, type Log } from './log.js'
 import { FIXED_REPLICA_ROLES, SCALE_CAPS } from './scale.js'
 import { serviceImage } from './self-update.js'
@@ -18,7 +19,7 @@ import { createServer, type HandlerResult, type Handlers } from './server.js'
 import { createStorageProbe, type StorageProbe, storageOptionsFrom } from './storage.js'
 import { isNfsOpts, nfsExport } from './volumes.js'
 
-export const AGENT_VERSION = '0.2.7'
+export const AGENT_VERSION = '0.2.8'
 export const MIN_ENGINE_API = [1, 44] as const
 
 export type StartResult =
@@ -74,7 +75,9 @@ export function baseHandlers(
   engine?: Engine,
   // Enhancement 20: volume storage health (storage.ts), read-only; startAgent builds it from
   // the checked settings. Absent = not configured.
-  storage: StorageProbe = createStorageProbe({ path: null, walk: false, kind: 'local' })
+  storage: StorageProbe = createStorageProbe({ path: null, walk: false, kind: 'local' }),
+  /** 0.2.8: the host upkeep folder's file access, clock and boot id (tests). */
+  hostDeps?: HostDeps
 ): Handlers {
   // P4-33: the node count, read live from GET /info (no new Engine path), cached briefly.
   // null = not read. With more than one node, `local` volumes are per node.
@@ -145,7 +148,13 @@ export function baseHandlers(
         // 0.2.7: a stack may carry `redirect_hostnames`; on a box the Hub built (self-update on)
         // the zones the Hub declared (PUT /v1/self/zones), else null (the route does not exist).
         redirects: true,
-        hub_zones: cfg.hubZonesFile ? [...cfg.hubZones] : null
+        hub_zones: cfg.hubZonesFile ? [...cfg.hubZones] : null,
+        // 0.2.8: on a box the Hub built, the repositories the Hub added beside `images` (PUT
+        // /v1/self/images), else null; stack writes take X-Hub-Pull-Auth; and, with
+        // HUB_AGENT_HOST_DIR, the host's reboot status (else null: no POST /v1/host/reboot).
+        hub_images: cfg.hubImagesFile ? [...cfg.hubImages] : null,
+        pull_auth: true,
+        host: cfg.hostDir ? hostReport(cfg.hostDir, hostDeps) : null
       }
     }),
     listStacks: notYet,

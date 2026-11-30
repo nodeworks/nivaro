@@ -7,6 +7,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { HUB_IMAGES_FILE, readHubImages } from './hub-images.js'
 import { parsePinned } from './image-ref.js'
 import { operatorPrefixConflict } from './spec.js'
 import { isNfsOpts, nfsExport, PIN_LABEL_PART_RE, redisVolumeDefault } from './volumes.js'
@@ -133,6 +134,19 @@ export type AgentConfig = {
   hubZonesFile: string | null
   /** 0.2.7: the zones the Hub declared (names in or under them may be routed). Mutable. */
   hubZones: string[]
+  /**
+   * 0.2.8: the file that keeps the Hub's image list (hub-images.ts), `<state dir>/hub-images.json`;
+   * set only with self-update on (a box the Hub built). null = PUT /v1/self/images does not exist.
+   */
+  hubImagesFile: string | null
+  /** 0.2.8: repositories (or `host/path/` prefixes) the Hub added beside `images`. Mutable. */
+  hubImages: string[]
+  /**
+   * 0.2.8 HUB_AGENT_HOST_DIR: the folder shared with the host's upkeep units (host.ts): health
+   * reads the host's reboot status there and POST /v1/host/reboot writes its request there.
+   * null = not set (a hand-run agent): health answers `host: null`, the route is 404.
+   */
+  hostDir: string | null
 }
 
 export const MIN_TOKEN_LENGTH = 32
@@ -583,6 +597,14 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
   // 0.2.7: the Hub's zones live beside the token on a box the Hub built (self-update on).
   const hubZonesFile = selfUpdate && !enrolMode ? `${stateDir}/${HUB_ZONES_FILE}` : null
   const hubZones = hubZonesFile ? readHubZones(readFile, hubZonesFile) : []
+  // 0.2.8: the Hub's image list, the same way (a box the Hub built only).
+  const hubImagesFile = selfUpdate && !enrolMode ? `${stateDir}/${HUB_IMAGES_FILE}` : null
+  const hubImages = hubImagesFile ? readHubImages(readFile, hubImagesFile) : []
+
+  // 0.2.8: the host upkeep folder. Absolute, no `.`/`..`, at least two segments.
+  const hostDirRaw = env.HUB_AGENT_HOST_DIR?.trim() || null
+  if (hostDirRaw !== null && !extensionRootOk(hostDirRaw)) throw new ConfigError('HOST_DIR_BAD')
+  const hostDir = hostDirRaw ? hostDirRaw.replace(/\/+$/, '') : null
 
   return {
     mode: enrolMode ? 'enrol' : 'normal',
@@ -634,6 +656,9 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     selfService,
     traefikService,
     hubZonesFile,
-    hubZones
+    hubZones,
+    hubImagesFile,
+    hubImages,
+    hostDir
   }
 }

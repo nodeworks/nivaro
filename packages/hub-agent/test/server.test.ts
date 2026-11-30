@@ -156,7 +156,7 @@ describe('the version the agent reports', () => {
         'utf8'
       )
     ) as { version: string }
-    expect(AGENT_VERSION).toBe('0.2.7')
+    expect(AGENT_VERSION).toBe('0.2.8')
     expect(pkg.version).toBe(AGENT_VERSION)
   })
 })

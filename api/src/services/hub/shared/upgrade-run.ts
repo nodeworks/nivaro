@@ -777,6 +777,16 @@ async function runUpgrade(c: RunCtx, deps: SharedRunDeps): Promise<void> {
     await step('apply', `2. apply ${stackName} through the agent`)
     await checkpoint()
     let specHash: string
+    {
+      // Hub agent 0.2.8: never write to a machine that is rebooting for updates.
+      const { rebootLiveOn } = await import('../location/reboot-live.js')
+      if (await rebootLiveOn(driver.id))
+        throw new Stop(
+          'failed',
+          'LOCATION_REBOOTING',
+          'The machine of this deploy location is rebooting for updates: try again once it is back (a few minutes).'
+        )
+    }
     try {
       specHash = (await (deps.agentApply ?? agentApply)(driver, stackName, spec)).spec_hash
     } catch (err) {

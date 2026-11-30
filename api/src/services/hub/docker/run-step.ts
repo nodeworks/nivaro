@@ -17,6 +17,7 @@ import {
   AgentError,
   agentApply,
   agentHealth,
+  type agentSetImages,
   agentSetZones,
   agentStack,
   describeAgentError
@@ -114,6 +115,8 @@ export interface AgentOps {
   agentApply: typeof agentApply
   /** Full domains (agent 0.2.7): tells a box the Hub built which zones it may route. */
   agentSetZones: typeof agentSetZones
+  /** #15 (agent 0.2.8): tells a box the Hub built the driver's private image list. */
+  agentSetImages?: typeof agentSetImages
 }
 
 /**
@@ -226,6 +229,11 @@ export interface PreparedStack {
   row: StackSettingsRow
   /** Plain-text secrets inside: send it to the agent, never log or store it. */
   spec: StackSpec
+  /**
+   * #15 (agent 0.2.8): the X-Hub-Pull-Auth value for this spec's private images, or null. Opened
+   * credentials inside: send it with THIS agent write only, never log or store it.
+   */
+  pullAuth: string | null
 }
 
 /** Repository of a `<repo>@sha256:…` pin. */
@@ -242,17 +250,19 @@ function fitProblems(
   health: AgentHealth,
   row: StackSettingsRow,
   taken: Set<string>,
-  zones?: readonly string[]
+  zones?: readonly string[],
+  /** #15: the agent's own list, or (a box the Hub built) the driver's private-registry list. */
+  allowed: (repo: string) => boolean = (repo) =>
+    (Array.isArray(health.images) ? health.images : []).includes(repo)
 ): Array<{ code: string; text: string }> {
   const out: Array<{ code: string; text: string }> = []
-  const images = Array.isArray(health.images) ? health.images : []
-  if (!images.includes(repoOf(want.image)))
+  if (!allowed(repoOf(want.image)))
     out.push({
       code: 'IMAGE_NOT_ALLOWED',
       text: `the agent no longer allows ${repoOf(want.image)}`
     })
   for (const [id, pin] of Object.entries(want.extensions).sort(([a], [b]) => a.localeCompare(b)))
-    if (!images.includes(repoOf(pin)))
+    if (!allowed(repoOf(pin)))
       out.push({
         code: 'EXTENSION_NOT_ALLOWED',
         text: `the agent no longer allows extension ${id} (${repoOf(pin)})`
@@ -329,6 +339,17 @@ export async function prepareStackSpec(
       `The driver now points at the agent at ${origin}, not ${want.agentOrigin} as planned — plan again`
     )
 
+  // Hub agent 0.2.8: never write to a machine that is rebooting for updates.
+  {
+    const { rebootLiveOn } = await import('../location/reboot-live.js')
+    if (await rebootLiveOn(driver.id))
+      throw new PromotionError(
+        'LOCATION_REBOOTING',
+        'The machine of this deploy location is rebooting for updates: try again once it is back (a few minutes).',
+        409
+      )
+  }
+
   const row = await readStackSettings(envId)
   if (!row) throw new PromotionError('STACK_SETTINGS_MISSING', `${env.key} has no stack settings`)
 
@@ -361,6 +382,23 @@ export async function prepareStackSpec(
       zonesToSend = plan.send
     }
   }
+  // #15: private registry images. The Hub's list on the driver judges an image neither the Hub
+  // image nor on the agent's own list (IMAGE_NOT_IN_REGISTRY_LIST); a box the Hub built is told
+  // the driver's list before the spec goes out; the pull credentials ride this one write.
+  const { listRegistries } = await import('../registries/store.js')
+  const { registryRefusal } = await import('../registries/allow.js')
+  const { agentTakesRepo, pullAuthFor, syncAgentImages, PullAuthError } = await import(
+    '../registries/pull-auth.js'
+  )
+  const { hubImage } = await import('../registry.js')
+  const registryRows = await listRegistries(driver.id)
+  const refusedImage = registryRefusal(registryRows, want.image, hubImage(), health.images ?? [])
+  if (refusedImage) throw new PromotionError(refusedImage.code, refusedImage.message, 409)
+  try {
+    await syncAgentImages(driver, health, registryRows, deps.agent?.agentSetImages)
+  } catch (err) {
+    throw asPromotionError(err, { stack: want.name })
+  }
   const problems = fitProblems(
     { ...want, extensions },
     env,
@@ -368,7 +406,8 @@ export async function prepareStackSpec(
     health,
     row,
     taken,
-    zones ?? undefined
+    zones ?? undefined,
+    (repo) => agentTakesRepo(health, registryRows, repo)
   )
   if (problems.length)
     throw new PromotionError(
@@ -457,7 +496,23 @@ export async function prepareStackSpec(
       throw asPromotionError(err, { stack: want.name })
     }
   }
-  return { env, app, driver, origin, health, row, spec }
+  let pullAuth: string | null = null
+  try {
+    pullAuth = await pullAuthFor(driver.id, [want.image, ...Object.values(extensions)], {
+      rows: registryRows
+    })
+  } catch (err) {
+    if (err instanceof PullAuthError) throw new PromotionError(err.code, err.message, 409)
+    throw err
+  }
+  // An agent before 0.2.8 ignores the pull credentials: refuse rather than fail at the pull.
+  if (pullAuth && health.pull_auth !== true)
+    throw new PromotionError(
+      'AGENT_TOO_OLD',
+      `Signing in to a private registry needs Hub agent 0.2.8 or later (this one runs ${health.agent_version ?? 'an unknown version'}): update the agent first.`,
+      409
+    )
+  return { env, app, driver, origin, health, row, spec, pullAuth }
 }
 
 // ── the step ─────────────────────────────────────────────────────────────────────────────────
@@ -594,7 +649,7 @@ export function defaultDockerOps(deps: DockerOpsDeps = {}): DockerStepOps {
 
     let applied: Awaited<ReturnType<AgentOps['agentApply']>>
     try {
-      applied = await agent.agentApply(p.driver, st.name, p.spec)
+      applied = await agent.agentApply(p.driver, st.name, p.spec, { pullAuth: p.pullAuth })
     } catch (err) {
       throw asPromotionError(err, { stack: st.name, hostnames: p.spec.hostnames })
     }

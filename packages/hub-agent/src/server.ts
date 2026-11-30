@@ -20,6 +20,7 @@ import {
   writeEnrolment
 } from './enrol.js'
 import type { Log } from './log.js'
+import { PULL_AUTH_HEADER, type PullAuth, PullAuthError, parsePullAuth } from './pull-auth.js'
 
 export type HandlerResult = {
   status: number
@@ -31,14 +32,20 @@ export type HandlerResult = {
   after?: () => Promise<void>
 }
 
+/**
+ * 0.2.8: what a stack write carries besides its body — the private-registry credentials of the
+ * X-Hub-Pull-Auth header (pull-auth.ts), for that request only. Never logged.
+ */
+export type WriteOptions = { pullAuth: PullAuth | null }
+
 export interface Handlers {
   health(): Promise<HandlerResult>
   listStacks(): Promise<HandlerResult>
   getStack(name: string, q: { expect: string | null }): Promise<HandlerResult>
-  putStack(name: string, body: unknown): Promise<HandlerResult>
-  restartStack(name: string, body: unknown): Promise<HandlerResult>
+  putStack(name: string, body: unknown, opts?: WriteOptions): Promise<HandlerResult>
+  restartStack(name: string, body: unknown, opts?: WriteOptions): Promise<HandlerResult>
   /** POST /v1/stacks/:name/scale (0.2.4): replicas and limits of roles the stack runs. */
-  scaleStack(name: string, body: unknown): Promise<HandlerResult>
+  scaleStack(name: string, body: unknown, opts?: WriteOptions): Promise<HandlerResult>
   /** GET /v1/stacks/:name/leftovers?app|shared=…&environment=… */
   leftovers(name: string, q: OwnerQuery): Promise<HandlerResult>
   deleteStack(name: string, q: RemoveQuery): Promise<HandlerResult>
@@ -46,6 +53,10 @@ export interface Handlers {
   selfUpdate?(body: unknown): Promise<HandlerResult>
   /** PUT /v1/self/zones (0.2.7). Exists only with self-update on (cfg.hubZonesFile set). */
   setZones?(body: unknown): Promise<HandlerResult>
+  /** PUT /v1/self/images (0.2.8). Exists only with self-update on (cfg.hubImagesFile set). */
+  setImages?(body: unknown): Promise<HandlerResult>
+  /** POST /v1/host/reboot (0.2.8). Exists only with HUB_AGENT_HOST_DIR (cfg.hostDir set). */
+  rebootHost?(body: unknown): Promise<HandlerResult>
 }
 
 /**
@@ -94,6 +105,8 @@ type RouteName =
   | 'leftovers'
   | 'self-update'
   | 'self-zones'
+  | 'self-images'
+  | 'host-reboot'
 type Route = { name: RouteName; template: string; re: RegExp; methods: string[] }
 
 const ROUTES: Route[] = [
@@ -111,6 +124,18 @@ const ROUTES: Route[] = [
     template: '/v1/self/zones',
     re: /^\/v1\/self\/zones$/,
     methods: ['PUT']
+  },
+  {
+    name: 'self-images',
+    template: '/v1/self/images',
+    re: /^\/v1\/self\/images$/,
+    methods: ['PUT']
+  },
+  {
+    name: 'host-reboot',
+    template: '/v1/host/reboot',
+    re: /^\/v1\/host\/reboot$/,
+    methods: ['POST']
   },
   {
     name: 'stack',
@@ -341,11 +366,16 @@ export function createServer(
     const selfUpdateOff = !(cfg.selfUpdate && handlers.selfUpdate)
     // 0.2.7: the Hub's zones exist only where self-update does (a box the Hub built).
     const zonesOff = !(cfg.selfUpdate && cfg.hubZonesFile && handlers.setZones)
+    // 0.2.8: the Hub's image list, the same way; the host reboot only with HUB_AGENT_HOST_DIR.
+    const imagesOff = !(cfg.selfUpdate && cfg.hubImagesFile && handlers.setImages)
+    const rebootOff = !(cfg.hostDir && handlers.rebootHost)
     if (
       !route ||
       route.name === 'enrol' ||
       (route.name === 'self-update' && selfUpdateOff) ||
-      (route.name === 'self-zones' && zonesOff)
+      (route.name === 'self-zones' && zonesOff) ||
+      (route.name === 'self-images' && imagesOff) ||
+      (route.name === 'host-reboot' && rebootOff)
     )
       throw new HttpError(404, 'NOT_FOUND', 'Not found')
     if (!route.methods.includes(method)) {
@@ -356,6 +386,22 @@ export function createServer(
       throw new HttpError(400, 'STACK_NAME_INVALID', 'Invalid stack name')
 
     const bodyBytes = await readBody(req)
+    // 0.2.8: a stack write may carry private-registry credentials for its own pulls. A bad header refuses the request, naming no value.
+    let write: WriteOptions = { pullAuth: null }
+    if (
+      route.name === 'restart' ||
+      route.name === 'scale' ||
+      (route.name === 'stack' && method === 'PUT')
+    ) {
+      try {
+        write = { pullAuth: parsePullAuth(req.headers[PULL_AUTH_HEADER]) }
+      } catch (err) {
+        if (err instanceof PullAuthError)
+          throw new HttpError(400, 'PULL_AUTH_INVALID', 'The pull credentials are not valid')
+        throw err
+      }
+    }
+
     let result: HandlerResult
     switch (route.name) {
       case 'health':
@@ -365,10 +411,10 @@ export function createServer(
         result = await handlers.listStacks()
         break
       case 'restart':
-        result = await handlers.restartStack(name as string, parseJson(bodyBytes))
+        result = await handlers.restartStack(name as string, parseJson(bodyBytes), write)
         break
       case 'scale':
-        result = await handlers.scaleStack(name as string, parseJson(bodyBytes))
+        result = await handlers.scaleStack(name as string, parseJson(bodyBytes), write)
         break
       case 'self-update':
         result = await (handlers.selfUpdate as (b: unknown) => Promise<HandlerResult>)(
@@ -377,6 +423,16 @@ export function createServer(
         break
       case 'self-zones':
         result = await (handlers.setZones as (b: unknown) => Promise<HandlerResult>)(
+          parseJson(bodyBytes)
+        )
+        break
+      case 'self-images':
+        result = await (handlers.setImages as (b: unknown) => Promise<HandlerResult>)(
+          parseJson(bodyBytes)
+        )
+        break
+      case 'host-reboot':
+        result = await (handlers.rebootHost as (b: unknown) => Promise<HandlerResult>)(
           parseJson(bodyBytes)
         )
         break
@@ -392,7 +448,7 @@ export function createServer(
         if (method === 'GET') {
           result = await handlers.getStack(stack, { expect: search.get('expect') })
         } else if (method === 'PUT') {
-          result = await handlers.putStack(stack, parseJson(bodyBytes))
+          result = await handlers.putStack(stack, parseJson(bodyBytes), write)
         } else {
           result = await handlers.deleteStack(stack, {
             confirm: search.get('confirm'),

@@ -112,6 +112,7 @@ import { hubLocationRoutes } from './hub-locations.js'
 import { hubMoveRoutes } from './hub-move.js'
 import { hubPeopleRoutes } from './hub-people.js'
 import { hubPlacementRoutes } from './hub-placement.js'
+import { hubRegistryRoutes } from './hub-registries.js'
 import { hubReleaseRoutes } from './hub-releases.js'
 import { hubScaleRoutes } from './hub-scale.js'
 import { hubSecurityRoutes } from './hub-security.js'
@@ -146,7 +147,8 @@ export async function hubRoutes(app: FastifyInstance) {
   deployRoutes(app)
   promotionRoutes(app)
   hubDockerRoutes(app) // phase 4
-  hubLocationRoutes(app) // AWS deploy locations: build, remove, agent update, Hub address
+  hubLocationRoutes(app) // AWS deploy locations: build, remove, agent update, Hub address, reboots
+  hubRegistryRoutes(app) // private registry images per Docker driver (#15, agent 0.2.8)
   hubPhase3Routes(app)
   hubSharedRoutes(app) // phase 6
   app.register(hubSharedTenantsRoutes) // phase 6: GET /shared/:key/tenants (deployment bearer)

@@ -130,6 +130,30 @@ export interface AgentHealth {
    * has no such route (hand-run); absent = an older agent.
    */
   hub_zones?: string[] | null
+  /**
+   * Agent 0.2.8, a box the Hub built: the image repositories (or `host/path/` prefixes) the Hub
+   * added beside `images` (PUT /v1/self/images). null = no such route (hand-run); absent = older.
+   */
+  hub_images?: string[] | null
+  /** Agent 0.2.8: stack writes take X-Hub-Pull-Auth (pull credentials per request). */
+  pull_auth?: boolean
+  /** Agent 0.2.8 with HUB_AGENT_HOST_DIR: the host's reboot status. null = none; absent = older. */
+  host?: AgentHostStatus | null
+}
+
+/** Agent 0.2.8 `GET /v1/health` `host` (packages/hub-agent/src/host.ts HostReport). */
+export interface AgentHostStatus {
+  /** ok | pending (no status yet: a box built before 0.2.8) | unreadable | stale. */
+  state: 'ok' | 'pending' | 'unreadable' | 'stale'
+  reboot_required: boolean | null
+  reboot_required_since: string | null
+  running_kernel: string
+  installed_kernel: string | null
+  /** The boot the agent runs in, read by the agent itself (a new one = the box rebooted). */
+  boot_id: string | null
+  booted_at: string | null
+  checked_at: string | null
+  reboot_requested_at: string | null
 }
 
 /** Agent 0.2.4 (`GET /v1/health` `scale`). */

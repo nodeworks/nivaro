@@ -26,6 +26,7 @@ import { useAuth } from '@/lib/auth'
 import { useGoBack } from '@/lib/nav'
 import { cn, formatRelative } from '@/lib/utils'
 import { dangerArmed, ghostButton, SectionCard, ToneChip } from '../hub-parts'
+import { MachineUpdatesCard } from './LocationUpkeep'
 import {
   ADDRESS_BANNER,
   type AddressPlan,
@@ -57,6 +58,7 @@ import {
   planAgentUpdate,
   planHubAddressUpdate,
   planRemoval,
+  REBOOT_STEP_ORDER,
   RUN_KIND_WORDS,
   refusalNames,
   removalRefusalOf,
@@ -148,7 +150,13 @@ function Heading({ d }: { d: LocationDetail }) {
     <div className='mt-1 flex flex-wrap items-center gap-x-3 gap-y-1'>
       <h1 className='m-0 flex min-w-0 items-center gap-2 text-[18px] font-semibold tracking-[-0.015em] text-slate-900 dark:text-foreground'>
         <Cloud className='h-4 w-4 shrink-0 text-slate-500 dark:text-muted-foreground' aria-hidden />
-        <span className='truncate'>{d.kind === 'removal' ? `Removing ${d.name}` : d.name}</span>
+        <span className='truncate'>
+          {d.kind === 'removal'
+            ? `Removing ${d.name}`
+            : d.kind === 'reboot'
+              ? `Reboot of ${d.name}`
+              : d.name}
+        </span>
       </h1>
       <ToneChip tone={LOCATION_STATUS_TONE[d.status] ?? 'neutral'}>
         {locationStatusWords(d.status, d.kind)}
@@ -281,8 +289,10 @@ function Body({ d }: { d: LocationDetail }) {
 
       {d.error_code && <RunError d={d} />}
 
+      {ready && !d.suspended && <MachineUpdatesCard d={d} />}
+
       <SectionCard
-        title={d.kind === 'removal' ? 'Removal' : 'Build'}
+        title={d.kind === 'removal' ? 'Removal' : d.kind === 'reboot' ? 'Reboot' : 'Build'}
         description={
           d.updated_at
             ? `${locationStatusWords(d.status, d.kind)} · ${formatRelative(d.updated_at)}`
@@ -291,7 +301,7 @@ function Body({ d }: { d: LocationDetail }) {
       >
         <div className='space-y-3 px-4 py-3'>
           <HubRunTimeline
-            what={d.kind === 'removal' ? 'Removal' : 'Build'}
+            what={d.kind === 'removal' ? 'Removal' : d.kind === 'reboot' ? 'Reboot' : 'Build'}
             live={isLiveLocation(d.status)}
             steps={stepsOf(d).map((s) => ({
               key: s.key,
@@ -309,16 +319,18 @@ function Body({ d }: { d: LocationDetail }) {
         </div>
       </SectionCard>
 
-      <SectionCard
-        title='What it made'
-        description={
-          d.parts.length
-            ? 'Every AWS part this location holds, with what it costs a month.'
-            : 'Nothing yet.'
-        }
-      >
-        {d.parts.length > 0 && <PartsTable parts={d.parts} label='What this location made' />}
-      </SectionCard>
+      {d.kind !== 'reboot' && (
+        <SectionCard
+          title='What it made'
+          description={
+            d.parts.length
+              ? 'Every AWS part this location holds, with what it costs a month.'
+              : 'Nothing yet.'
+          }
+        >
+          {d.parts.length > 0 && <PartsTable parts={d.parts} label='What this location made' />}
+        </SectionCard>
+      )}
 
       <Facts d={d} versions={agent.data?.state === 'ok' ? agent.data : null} />
     </div>
@@ -366,7 +378,8 @@ function Runs({ runs }: { runs: LocationRun[] }) {
 function stepsOf(d: LocationDetail): LocationStepState[] {
   if (d.steps.length) return d.steps
   const planned = d.plan?.steps?.map((s) => s.key)
-  return (planned?.length ? planned : LOCATION_STEP_ORDER).map((key) => ({
+  const order = d.kind === 'reboot' ? REBOOT_STEP_ORDER : LOCATION_STEP_ORDER
+  return (planned?.length ? planned : order).map((key) => ({
     key,
     status: 'pending' as const,
     at: null,
@@ -809,7 +822,7 @@ function Facts({
       title='Details'
       description={
         d.kind === 'build' && d.status === 'ready'
-          ? 'OS updates applied automatically; reboots are not.'
+          ? 'Security updates install by themselves; reboots follow Machine updates above.'
           : undefined
       }
     >

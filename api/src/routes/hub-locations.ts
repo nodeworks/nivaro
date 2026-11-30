@@ -4,6 +4,7 @@ import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { selectInChunks } from '../services/db-batch.js'
 import { idParam } from '../services/hub/apps.js'
+import { OutsideWindowError, outsideWindowOf } from '../services/hub/changes/emergency.js'
 import {
   AgentError,
   describeAgentError,
@@ -23,6 +24,7 @@ import {
   planLocation
 } from '../services/hub/location/plan.js'
 import { defaultLocationPlanDeps } from '../services/hub/location/plan-deps.js'
+import { planReboot, RebootError, startReboot } from '../services/hub/location/reboot.js'
 import {
   LocationRemovalError,
   planLocationRemoval,
@@ -41,6 +43,14 @@ import {
   readLocationBuild
 } from '../services/hub/location/store.js'
 import type { LocationBuildRow, LocationMade } from '../services/hub/location/types.js'
+import {
+  type LocationUpkeep,
+  listUpkeep,
+  noteHostStatus,
+  readUpkeep,
+  saveUpkeepSettings,
+  UpkeepError
+} from '../services/hub/location/upkeep.js'
 import { planHubAddressUpdate, settleAddressUpdate } from '../services/hub/location/watch.js'
 import {
   ResourceChangeError,
@@ -83,6 +93,14 @@ import { actorOf } from './hub-providers.js'
  *   POST /locations/:id/hub-address/settle     copies the new list into the driver once every change
  *                                              is applied (else the hourly job does)
  *   POST /locations/:id/lift-suspension        after a person checked the machine (audited)
+ *   POST /locations/:id/host/check             reads the machine's reboot status now (agent 0.2.8)
+ *   PUT  /locations/:id/upkeep                 {auto_reboot?, window?: {ranges, time_zone} | null}
+ *                                              (WINDOW_REQUIRED: automatic reboots need a window)
+ *   POST /locations/:id/reboot/plan            affected apps, owners told, downtime, window, refusals
+ *   POST /locations/:id/reboot                 {plan_hash, outside_window_reason?} → 202 {id}; a
+ *                                              closed window needs the reason (an administrator on
+ *                                              their own session, 10–500 characters); FROZEN and
+ *                                              INCIDENT_OPEN are never overridable
  *
  * Every refusal is a code and the service's own text; a provider's or the agent's raw text is never
  * answered (the agent's goes through describeAgentError, a provider failure answers its code only).
@@ -367,6 +385,70 @@ export function hubLocationRoutes(app: FastifyInstance) {
     })
   )
 
+  app.post('/locations/:id/host/check', { preHandler: requireAdmin }, async (req, reply) =>
+    guarded(reply, async () => {
+      const build = await buildOf(req)
+      if (!build) return notFound(reply)
+      if (build.driver_id == null) return notALocation(reply)
+      const { getDriver } = await import('../services/hub/drivers.js')
+      const { agentHealth } = await import('../services/hub/docker/agent-client.js')
+      const driver = await getDriver(build.driver_id)
+      if (driver?.kind !== 'docker') return notALocation(reply)
+      const health = await agentHealth(driver)
+      await noteHostStatus(driver.id, health.host ?? null)
+      return { data: upkeepOut(await readUpkeep(driver.id)) }
+    })
+  )
+
+  app.put('/locations/:id/upkeep', { preHandler: requireAdmin }, async (req, reply) =>
+    guarded(reply, async () => {
+      const build = await buildOf(req)
+      if (!build) return notFound(reply)
+      if (build.driver_id == null) return notALocation(reply)
+      const b = plainObject(req.body) ?? {}
+      const saved = await saveUpkeepSettings(
+        build.driver_id,
+        { auto_reboot: b.auto_reboot, window: b.window },
+        userId(req) || null
+      )
+      await audit(req, 'hub-location-upkeep', build.id, {
+        auto_reboot: saved.auto_reboot,
+        window: saved.window
+      })
+      return { data: upkeepOut(saved) }
+    })
+  )
+
+  app.post('/locations/:id/reboot/plan', { preHandler: requireAdmin }, async (req, reply) =>
+    guarded(reply, async () => {
+      const build = await buildOf(req)
+      if (!build) return notFound(reply)
+      if (build.driver_id == null) return notALocation(reply)
+      return { data: await planReboot(build.id) }
+    })
+  )
+
+  app.post('/locations/:id/reboot', { preHandler: requireAdmin }, async (req, reply) =>
+    guarded(reply, async () => {
+      const build = await buildOf(req)
+      if (!build) return notFound(reply)
+      if (build.driver_id == null) return notALocation(reply)
+      const b = plainObject(req.body) ?? {}
+      const planHash = hashOf(b.plan_hash)
+      if (!planHash) return fail(reply, 400, 'BAD_INPUT', 'Send the reboot plan_hash.')
+      // A closed window: only an administrator on their own session, with a typed reason. The
+      // freezes and open incidents still refuse (startReboot).
+      const outside = outsideWindowOf(req, b)
+      const started = await startReboot(build.id, planHash, userId(req) || null, {
+        reason: outside?.reason ?? null
+      })
+      void started.done.catch((err) =>
+        req.log.warn({ err: (err as Error | null)?.name ?? 'Error' }, 'hub location reboot run')
+      )
+      return reply.code(202).send({ data: { id: started.id } })
+    })
+  )
+
   app.post('/locations/:id/lift-suspension', { preHandler: requireAdmin }, async (req, reply) =>
     guarded(reply, async () => {
       const build = await buildOf(req)
@@ -460,6 +542,9 @@ function refusal(reply: FastifyReply, err: unknown) {
     return fail(reply, status, err.code, err.message, err.details)
   }
   if (err instanceof AgentUpdateError) return fail(reply, 409, err.code, err.message)
+  if (err instanceof RebootError) return fail(reply, err.status, err.code, err.message, err.details)
+  if (err instanceof UpkeepError) return fail(reply, 400, err.code, err.message)
+  if (err instanceof OutsideWindowError) return fail(reply, err.status, err.code, err.message)
   if (err instanceof AgentError) {
     const status = err.code === 'AGENT_UNREACHABLE' || err.status >= 500 ? 502 : 409
     return fail(reply, status, err.code, describeAgentError(err, { location: true }))
@@ -639,7 +724,7 @@ function runsOf(build: LocationBuildRow, all: LocationBuildRow[]): LocationBuild
       ((r.kind === 'removal' && removalBuildId(r) === build.id) ||
         (build.driver_id != null &&
           r.driver_id === build.driver_id &&
-          (r.kind === 'agent_update' || r.kind === 'address_update')))
+          (r.kind === 'agent_update' || r.kind === 'address_update' || r.kind === 'reboot')))
   )
 }
 
@@ -663,6 +748,7 @@ async function listLocations() {
     builds.map((b) => b.driver_id).filter((d): d is number => d != null)
   )
   const parts = await partsOf(builds)
+  const upkeepBy = new Map((await listUpkeep()).map((u) => [u.driver_id, u]))
   // Full domains: the managed public zones of each connection (Create app's zone-aware hint).
   const { managedPublicZones } = await import('../services/hub/create/location-rules.js')
   const zonesBy = new Map<number, string[]>()
@@ -702,11 +788,27 @@ async function listLocations() {
       monthly_cents: runRate(parts.get(b.id) ?? []),
       removal: runSummary(runs.find((r) => r.kind === 'removal')),
       agent_update: runSummary(runs.find((r) => r.kind === 'agent_update')),
+      reboot: runSummary(runs.find((r) => r.kind === 'reboot')),
+      upkeep:
+        b.driver_id == null ? null : upkeepOut(upkeepBy.get(b.driver_id) ?? null, b.driver_id),
       created_by: b.created_by,
       created_at: b.created_at,
       updated_at: b.updated_at
     }
   })
+}
+
+/** A location's upkeep as the page reads it (cached host status, window, switch). */
+function upkeepOut(u: LocationUpkeep | null, driverId?: number) {
+  return {
+    driver_id: u?.driver_id ?? driverId ?? null,
+    auto_reboot: u?.auto_reboot ?? false,
+    window: u?.window ?? null,
+    window_invalid: u?.window_invalid ?? null,
+    host: u?.host ?? null,
+    host_checked_at: u?.host_checked_at ?? null,
+    reboot_needed_since: u?.reboot_needed_since ?? null
+  }
 }
 
 async function detailOf(row: LocationBuildRow) {
@@ -720,6 +822,10 @@ async function detailOf(row: LocationBuildRow) {
     driver,
     parts,
     monthly_cents: runRate(parts),
-    runs: row.kind === 'build' ? runsOf(row, all).map(runSummary) : []
+    runs: row.kind === 'build' ? runsOf(row, all).map(runSummary) : [],
+    upkeep:
+      row.kind === 'build' && row.driver_id != null
+        ? upkeepOut(await readUpkeep(row.driver_id))
+        : null
   })
 }

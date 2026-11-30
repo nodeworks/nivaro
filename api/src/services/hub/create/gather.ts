@@ -22,6 +22,7 @@ import { agentEnvPrefixes } from '../docker/stack-env.js'
 import { validateStackSettings } from '../docker/stack-settings.js'
 import { type DockerDriverRow, getDriver } from '../drivers.js'
 import type { HubEnvironmentRow } from '../promote-types.js'
+import { isRepositoryEntry } from '../registries/allow.js'
 import { hubImage, imageDigest } from '../registry.js'
 import { HUB_MASK, sealSecret } from '../secrets.js'
 import { lastRoutedNames, sharedPoolUsed } from '../shared/place.js'
@@ -58,6 +59,8 @@ export interface GatherCreationDeps {
   /** Where HUB_URL / ADMIN_URL / PUBLIC_URL are read (default process.env). */
   env?: NodeJS.ProcessEnv
   imageDigest?: (image: string, tag: string) => Promise<string | 'present' | null>
+  /** #15: a private repository's digest for a version tag (default registries/digest.ts). */
+  privateDigest?: (driverId: number, repo: string, version: string) => Promise<string | null>
   projectExists?: (target: HubTargetRow, path: string) => Promise<boolean>
   databaseExists?: (server: HubDbServerRow, name: string) => Promise<boolean>
   encryptionKey?: () => boolean
@@ -259,8 +262,21 @@ export async function gatherCreationFacts(
   })()
 
   const version = str(i.version)
+  // #15: a Docker creation may run a private image repository: its version's digest is read from
+  // that registry with the driver's credentials, never from Docker Hub.
+  const privRepo = kind === 'docker' ? privateRepoOf(i) : null
   const digestLook = async (tag: string): Promise<string | 'present' | null> => {
     try {
+      if (privRepo) {
+        const driverId = Number((i.target as { driver_id?: unknown } | undefined)?.driver_id)
+        const read =
+          deps.privateDigest ??
+          (async (d: number, r: string, v: string) => {
+            const { driverImageDigest } = await import('../registries/digest.js')
+            return driverImageDigest(d, r, v)
+          })
+        return await bounded(() => read(driverId, privRepo, tag), ms)
+      }
       return await bounded(() => (deps.imageDigest ?? imageDigest)(hubImage(), tag), ms)
     } catch {
       return null
@@ -371,6 +387,16 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
  * names its other placements deploy, and the stack settings checked as a Stack panel save is —
  * the agent's HUB_AGENT_ENV_PREFIXES included. Every agent look is bounded; none throws.
  */
+/** #15: the request's private image repository (a whole repository, not the Hub image), or null. */
+export function privateRepoOf(i: Partial<CreateAppInput>): string | null {
+  const t = (isObj(i.target) ? i.target : {}) as { stack?: unknown }
+  const st = (isObj(t.stack) ? t.stack : {}) as DockerStackInput
+  const raw =
+    typeof st.image_repository === 'string' ? st.image_repository.trim().toLowerCase() : ''
+  if (!raw || raw === hubImage() || raw.endsWith('/') || !isRepositoryEntry(raw)) return null
+  return raw
+}
+
 async function gatherDocker(
   i: Partial<CreateAppInput>,
   key: string | null,
@@ -388,7 +414,7 @@ async function gatherDocker(
     driver,
     health: null,
     agentState: 'not_asked',
-    imageRepo: hubImage(),
+    imageRepo: privateRepoOf(i) ?? hubImage(),
     stacks: {},
     placementStacks: [],
     settings: { ok: false, code: 'BAD_TARGET', message: 'Pick the Docker driver.' },
@@ -407,6 +433,24 @@ async function gatherDocker(
     out.agentState = 'ok'
   } catch (err) {
     out.agentState = agentStateOf(err)
+  }
+
+  // #15: the image against the driver's private-registry list and what the agent takes.
+  {
+    const { listRegistries } = await import('../registries/store.js')
+    const { registryRefusal } = await import('../registries/allow.js')
+    const { agentPullProblem, agentTakesRepo } = await import('../registries/pull-auth.js')
+    const rows = await listRegistries(driver.id).catch(() => [])
+    out.registryProblem =
+      registryRefusal(rows, out.imageRepo, hubImage(), out.health?.images ?? [])?.message ?? null
+    if (out.health) {
+      out.imageAllowed = agentTakesRepo(out.health, rows, out.imageRepo)
+      const pins = isObj(stack.extension_pins) ? Object.values(stack.extension_pins) : []
+      out.pullAgentProblem = agentPullProblem(out.health, rows, [
+        out.imageRepo,
+        ...pins.filter((p): p is string => typeof p === 'string')
+      ])
+    }
   }
 
   const placements = (await db('nivaro_hub_placements')

@@ -144,6 +144,8 @@ export interface DockerStackInput {
   settings?: Record<string, string>
   secrets?: Record<string, string>
   extension_pins?: Record<string, string>
+  /** Hub agent 0.2.8: a private image repository on the driver's list (absent = the Hub image). */
+  image_repository?: string
 }
 
 export type CreateTargetInput =
@@ -888,6 +890,14 @@ export const CREATE_COPY: Record<string, Copy> = {
   IMAGE_NOT_ALLOWED: {
     title: "The agent's image list does not allow Nivaro",
     hint: 'Add the image repository to HUB_AGENT_IMAGES on the agent.'
+  },
+  IMAGE_NOT_IN_REGISTRY_LIST: {
+    title: 'That image is not on the driver’s private registries',
+    hint: 'Add the repository under Private registries on the Docker driver, or leave Image repository empty for the Hub image.'
+  },
+  BAD_IMAGE_REPOSITORY: {
+    title: 'The image repository is not valid',
+    hint: 'One repository such as registry.example.com/group/app, without a tag or digest.'
   },
   EXTENSION_NOT_ALLOWED: { title: 'An extension is not allowed there', detail: true },
   BAD_EXTENSIONS: { title: 'The extensions are not a list of ids' },
