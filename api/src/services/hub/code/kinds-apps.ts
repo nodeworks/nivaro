@@ -18,7 +18,7 @@ import {
   truthy
 } from './kind.js'
 import { type LiveNames, personRef, rowsOf } from './refs.js'
-import type { CodeObject, FieldSpec, Resolver } from './types.js'
+import type { CodeObject, FieldSpec, PlanOp, Resolver } from './types.js'
 
 /**
  * The app-scoped kinds of Hub as code: the app itself (and its owners), its environments (and
@@ -408,7 +408,9 @@ export const deployWindowKind: KindDef = {
   file: 'deploy-windows.yaml',
   shape: 'map',
   mode: 'apply',
-  safe: true,
+  // Any window change can widen when an app may deploy (a new window opens time; a disabled
+  // one can leave an app ungoverned): always the typed confirm.
+  safe: false,
   deletable: true,
   order: 30,
   fields: WINDOW_FIELDS,
@@ -454,6 +456,7 @@ export const freezeKind: KindDef = {
   safe: true,
   deletable: true,
   order: 31,
+  loosens: freezeLoosens,
   fields: {
     recurrence: { type: 'string', default: 'none' },
     starts_at: { type: 'string', nullable: true },
@@ -492,6 +495,32 @@ export const freezeKind: KindDef = {
   }))
 }
 
+/**
+ * Auto-apply only TIGHTENS a freeze: a new freeze, or one whose window now covers at least what
+ * it covered (earlier start and later end; month-end: at least as many days either side in the
+ * same zone). Anything else (shorter, moved, another recurrence, deleted) loosens a gate.
+ */
+export function freezeLoosens(op: PlanOp): string | null {
+  if (op.action === 'create') return null
+  if (op.action !== 'update' || !op.before || !op.after)
+    return 'Removing a freeze lifts a gate.'
+  const b = op.before
+  const a = op.after
+  if (a.recurrence !== b.recurrence) return 'The freeze changes its kind of window.'
+  if (a.recurrence === 'none') {
+    const t = (v: unknown) => (typeof v === 'string' ? Date.parse(v) : Number.NaN)
+    const [as, ae, bs, be] = [t(a.starts_at), t(a.ends_at), t(b.starts_at), t(b.ends_at)]
+    if ([as, ae, bs, be].some(Number.isNaN) || as > bs || ae < be)
+      return 'The freeze would cover less time than it does now.'
+    return null
+  }
+  const n = (v: unknown) => (typeof v === 'number' ? v : 0)
+  if ((a.time_zone ?? null) !== (b.time_zone ?? null)) return 'The freeze moves to another time zone.'
+  if (n(a.days_before) < n(b.days_before) || n(a.days_after) < n(b.days_after))
+    return 'The freeze would cover fewer days than it does now.'
+  return null
+}
+
 // ─── Pre-deploy checklist items ─────────────────────────────────────────────────────────
 
 export const checklistKind: KindDef = {
@@ -501,7 +530,8 @@ export const checklistKind: KindDef = {
   scope: 'app',
   shape: 'map',
   mode: 'apply',
-  safe: true,
+  // Who may tick, required and actions are a gate: always the typed confirm.
+  safe: false,
   deletable: true,
   order: 32,
   fields: {

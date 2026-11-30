@@ -55,6 +55,11 @@ export interface KindDef {
   /** Live objects of this kind (natural keys, no ids, no secrets). */
   live(names: LiveNames): Promise<CodeObject[]>
   refs?(o: CodeObject): CodeRef[]
+  /**
+   * Safe kinds only: why this change LOOSENS a control (so auto-apply must not make it), else
+   * null. A delete is never auto-applied whatever this says.
+   */
+  loosens?(op: PlanOp): string | null
   /** A change the repository may not make (beyond read-only fields): the refusal, else null. */
   changeRefusal?(op: PlanOp): string | null
   create?(o: CodeObject): StepBuilder[]

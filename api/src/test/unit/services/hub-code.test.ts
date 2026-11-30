@@ -395,4 +395,53 @@ describe('commit actions', () => {
   })
 })
 
-export { prodId }
+describe('auto-apply safety, judged on each diff', () => {
+  const refs = { apps: new Set<string>(), envs: new Set<string>(), people: new Set<string>(), hosts: new Map() }
+  const freeze = (starts: string, ends: string, extra: Record<string, unknown> = {}) => ({
+    recurrence: 'none',
+    starts_at: starts,
+    ends_at: ends,
+    days_before: null,
+    days_after: null,
+    time_zone: null,
+    ...extra
+  })
+  const planOf = (repo: Array<Record<string, unknown>>, live: Array<Record<string, unknown>>, allowDelete: string[] = []) =>
+    diffPlan({
+      repo: repo as never,
+      repoRefusals: [],
+      live: live as never,
+      ambiguous: new Set(),
+      refs,
+      allowDelete,
+      source: { ref: null, sha: null, files: 0 }
+    })
+  const F = (data: Record<string, unknown>) => ({ kind: 'freeze', app: null, name: 'Q', data })
+
+  it('a new or wider freeze is safe; a shorter, moved or deleted one is not', () => {
+    const base = freeze('2027-01-10T00:00:00.000Z', '2027-01-20T00:00:00.000Z')
+    expect(planOf([F(base)], []).ops[0].safe).toBe(true)
+    const wider = freeze('2027-01-09T00:00:00.000Z', '2027-01-21T00:00:00.000Z')
+    expect(planOf([F(wider)], [F(base)]).ops[0].safe).toBe(true)
+    const shorter = planOf([F(freeze('2027-01-11T00:00:00.000Z', '2027-01-20T00:00:00.000Z'))], [F(base)]).ops[0]
+    expect(shorter.safe).toBe(false)
+    expect(shorter.confirm_why).toBeTruthy()
+    const monthly = freeze('', '', { recurrence: 'month_end', days_before: 2, days_after: 1, time_zone: 'UTC' })
+    expect(planOf([F({ ...monthly, days_before: 3 })], [F(monthly)]).ops[0].safe).toBe(true)
+    expect(planOf([F({ ...monthly, days_after: 0 })], [F(monthly)]).ops[0].safe).toBe(false)
+    expect(planOf([F({ ...monthly, time_zone: 'Asia/Tokyo' })], [F(monthly)]).ops[0].safe).toBe(false)
+    const del = planOf([], [F(base)], ['freeze']).ops[0]
+    expect(del.action).toBe('delete')
+    expect(del.safe).toBe(false)
+  })
+
+  it('a region change is safe, its delete is not; gates are never safe', () => {
+    const R = (name: string) => ({ kind: 'region', app: null, name: 'east', data: { name, note: null, cost_percent: 100, position: 0 } })
+    expect(planOf([R('East 2')], [R('East')]).ops[0].safe).toBe(true)
+    expect(planOf([], [R('East')], ['region']).ops[0].safe).toBe(false)
+    const W = (enabled: boolean) => ({ kind: 'deploy_window', app: null, name: 'W', data: { enabled } })
+    expect(planOf([W(true)], [W(false)]).ops[0].safe).toBe(false)
+    const RB = (approval: boolean) => ({ kind: 'runbook', app: null, name: 'rb', data: { name: 'Rb', approval } })
+    expect(planOf([RB(false)], [RB(true)]).ops[0].safe).toBe(false)
+  })
+})

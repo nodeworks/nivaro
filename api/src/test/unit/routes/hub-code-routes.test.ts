@@ -486,7 +486,7 @@ describe('webhook', () => {
   it('auto-applies a merge of allowed safe kinds with the auto-apply key', async () => {
     const save = await inject('PUT', '/code/settings', {
       auto_apply: true,
-      auto_apply_kinds: ['region', 'deploy_window'],
+      auto_apply_kinds: ['region', 'freeze'],
       auto_apply_key: `nvk_${'k'.repeat(32)}`
     })
     expect(save.statusCode).toBe(200)
@@ -518,5 +518,108 @@ describe('webhook', () => {
     )
     const run = await db('nivaro_hub_code_runs').where({ source_sha: sha }).first()
     expect(run.status).toBe('planned')
+  })
+})
+
+describe('auto-apply only tightens, and the webhook never trusts its payload', () => {
+  const hook = (uuid: string, payload: unknown) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/hub/code/webhook',
+      headers: { 'x-gitlab-token': secret, 'x-gitlab-event-uuid': uuid },
+      payload: payload as never
+    })
+  const level = async () => {
+    const live = (await inject('GET', '/code/files')).json().data.files as Array<{
+      path: string
+      content: string
+    }>
+    for (const f of live) if (f.path !== 'README.md') await pushMain(f.path, () => f.content)
+  }
+  const freezeYaml = (starts: string, ends: string) =>
+    `version: 1\nfreezes:\n  Quarter end:\n    starts_at: ${starts}\n    ends_at: ${ends}\n`
+
+  it('refuses gates as auto-apply kinds: runbooks, checklist items, deploy windows', async () => {
+    for (const k of ['runbook', 'checklist_item', 'deploy_window', 'app'])
+      expect((await inject('PUT', '/code/settings', { auto_apply_kinds: [k] })).json().code).toBe(
+        'BAD_KINDS'
+      )
+  })
+
+  it('auto-applies a new freeze (it tightens) but waits for a person when one is shortened', async () => {
+    await level()
+    const made = await pushMain('freezes.yaml', () =>
+      freezeYaml('2027-03-25T00:00:00.000Z', '2027-04-02T00:00:00.000Z')
+    )
+    await hook('t-1', { object_kind: 'push', ref: 'refs/heads/main', after: made })
+    expect((await db('nivaro_hub_code_runs').where({ source_sha: made }).first()).status).toBe(
+      'applied'
+    )
+    expect(await db('nivaro_hub_freezes').where({ name: 'Quarter end' }).first()).toBeTruthy()
+
+    const shorter = await pushMain('freezes.yaml', () =>
+      freezeYaml('2027-03-28T00:00:00.000Z', '2027-04-02T00:00:00.000Z')
+    )
+    await hook('t-2', { object_kind: 'push', ref: 'refs/heads/main', after: shorter })
+    const run = await db('nivaro_hub_code_runs').where({ source_sha: shorter }).first()
+    expect(run.status).toBe('planned')
+    const op = JSON.parse(run.plan).ops.find((o: { kind: string }) => o.kind === 'freeze')
+    expect(op.safe).toBe(false)
+    expect(op.confirm_why).toContain('less time')
+    expect(notices.some((n) => n.subject.includes('waiting to be applied'))).toBe(true)
+  })
+
+  it('plans the branch head GitLab answers, never a forged push sha', async () => {
+    const real = await pushMain(
+      'regions.yaml',
+      () => 'version: 1\nregions:\n  east:\n    name: East Four\n'
+    )
+    const forged = 'f'.repeat(40)
+    await hook('t-3', { object_kind: 'push', ref: 'refs/heads/main', after: forged })
+    expect(await db('nivaro_hub_code_runs').where({ source_sha: forged }).first()).toBeUndefined()
+    expect(await db('nivaro_hub_code_runs').where({ source_sha: real }).first()).toBeTruthy()
+  })
+
+  it('comments the plan of the merge request’s own head, never a forged one', async () => {
+    const real = await fakeGit.commit({
+      branch: 'feature-2',
+      startBranch: 'main',
+      message: 'x',
+      actions: [
+        {
+          action: 'update',
+          path: 'hub/regions.yaml',
+          content: 'version: 1\nregions:\n  east:\n    name: East Five\n'
+        }
+      ]
+    })
+    repo.mrs.push({ iid: 9, source: 'feature-2', target: 'main', title: 't' })
+    const forged = 'e'.repeat(40)
+    await hook('t-4', {
+      object_kind: 'merge_request',
+      object_attributes: {
+        iid: 9,
+        action: 'update',
+        state: 'opened',
+        target_branch: 'main',
+        last_commit: { id: forged }
+      }
+    })
+    const note = repo.comments.find((c) => c.iid === 9)
+    expect(note?.body).toContain(real.slice(0, 7))
+    expect(note?.body).not.toContain(forged.slice(0, 7))
+    // A merge request into another branch (as GitLab says) is not planned, whatever the payload.
+    repo.mrs.push({ iid: 10, source: 'feature-2', target: 'release', title: 't' })
+    await hook('t-5', {
+      object_kind: 'merge_request',
+      object_attributes: {
+        iid: 10,
+        action: 'open',
+        state: 'opened',
+        target_branch: 'main',
+        last_commit: { id: real }
+      }
+    })
+    expect(repo.comments.some((c) => c.iid === 10)).toBe(false)
   })
 })

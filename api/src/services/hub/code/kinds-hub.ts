@@ -112,7 +112,8 @@ export const runbookKind: KindDef = {
   file: 'runbooks.yaml',
   shape: 'map',
   mode: 'apply',
-  safe: true,
+  // Steps, audience and approval are who-may-do-what: always the typed confirm.
+  safe: false,
   deletable: true,
   order: 40,
   fields: RUNBOOK_FIELDS,

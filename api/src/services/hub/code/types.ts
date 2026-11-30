@@ -60,8 +60,10 @@ export interface PlanOp {
   after: Record<string, unknown> | null
   /** The live values (update / delete / not_in_repo), null otherwise. */
   before: Record<string, unknown> | null
-  /** Its kind may be applied without the typed confirm when auto-apply allows it. */
+  /** This change may be applied without the typed confirm when auto-apply allows its kind. */
   safe: boolean
+  /** Why it always needs the typed confirm (it loosens a control), when its kind is safe. */
+  confirm_why?: string | null
 }
 
 export interface PlanRefusal {

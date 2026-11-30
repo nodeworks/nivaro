@@ -45,6 +45,24 @@ function changesOf(kindKey: string, before: CodeObject, after: CodeObject): Fiel
   return out
 }
 
+/**
+ * Auto-apply rule: a change is safe only when its kind is safe AND it does not loosen a control
+ * (the kind's `loosens` on this diff); a delete never is. Everything else needs the typed confirm.
+ */
+function judgeSafe(op: PlanOp): void {
+  const kind = kindOf(op.kind)
+  if (!kind?.safe || kind.mode !== 'apply') {
+    op.safe = false
+    return
+  }
+  const why =
+    op.action === 'delete'
+      ? 'A delete always needs a person to confirm it.'
+      : (kind.loosens?.(op) ?? null)
+  op.safe = !why
+  if (why) op.confirm_why = why
+}
+
 /** The pure diff (tests drive it directly; buildPlan feeds it the live Hub). */
 export function diffPlan(input: DiffInput): CodePlan {
   const refusals: PlanRefusal[] = [...input.repoRefusals]
@@ -120,8 +138,9 @@ export function diffPlan(input: DiffInput): CodePlan {
       changes,
       after: after.data,
       before: before?.data ?? null,
-      safe: kind.safe
+      safe: false
     }
+    judgeSafe(op)
     ops.push(op)
     if (input.ambiguous.has(id))
       refuse(
@@ -167,8 +186,9 @@ export function diffPlan(input: DiffInput): CodePlan {
       changes: [],
       after: null,
       before: before.data,
-      safe: kind.safe
+      safe: false
     })
+    if (deletes) judgeSafe(ops[ops.length - 1])
     if (deletes && input.ambiguous.has(id))
       refuse(id, 'AMBIGUOUS_NAME', `${labelOf(before)}: the Hub holds more than one with this name.`)
   }

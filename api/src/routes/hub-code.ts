@@ -355,7 +355,12 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
       !!key &&
       !plan.refusals.length &&
       plan.kinds.length > 0 &&
-      plan.kinds.every((k) => s.auto_apply_kinds.includes(k))
+      plan.kinds.every((k) => s.auto_apply_kinds.includes(k)) &&
+      // Each change judged on its own diff: one that loosens a control (or deletes) always
+      // waits for a person's typed confirm.
+      plan.ops.every(
+        (o) => !(o.action === 'create' || o.action === 'update' || o.action === 'delete') || o.safe
+      )
     if (auto && key) {
       const run = (await readRun(id)) as CodeRun
       try {
@@ -685,6 +690,7 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
   // ─── Merge requests ────────────────────────────────────────────────────────
 
   async function commentPlan(s: CodeSettings, git: CodeGit, iid: number, sha: string) {
+    // The sha is GitLab's own answer for the merge request (mergeRequest), never a payload's.
     if (!(await noteEvent({ kind: 'comment', uuid: `comment:${iid}:${sha}`, mr_iid: iid, sha })))
       return { posted: false, duplicate: true, plan: null as CodePlan | null }
     const plan = await planAt(s, git, sha, `!${iid}`)
@@ -762,19 +768,27 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
             const iid = Number(attrs.iid)
             const action = String(attrs.action ?? '')
             if (
-              String(attrs.target_branch ?? '') === s.branch &&
-              attrs.state === 'opened' &&
               ['open', 'reopen', 'update'].includes(action) &&
               Number.isSafeInteger(iid) &&
-              SHA_RE.test(sha)
+              iid > 0
             ) {
-              const out = await commentPlan(s, await gitOf(s), iid, sha.toLowerCase())
-              outcome = out.posted ? 'commented' : 'duplicate'
+              // The payload only says which merge request to look at: its target, state and head
+              // commit are read from GitLab (a forged delivery cannot pick what gets planned).
+              const git = await gitOf(s)
+              const mr = await git.mergeRequest(iid)
+              if (mr && mr.state === 'opened' && mr.target_branch === s.branch && SHA_RE.test(mr.sha)) {
+                const out = await commentPlan(s, git, iid, mr.sha.toLowerCase())
+                outcome = out.posted ? 'commented' : 'duplicate'
+              }
             }
           } else if (b.object_kind === 'push') {
-            if (String(b.ref ?? '') === `refs/heads/${s.branch}` && SHA_RE.test(sha) && !/^0+$/.test(sha)) {
-              await onBranchMoved(s, sha.toLowerCase(), 'webhook')
-              outcome = 'planned'
+            if (String(b.ref ?? '') === `refs/heads/${s.branch}`) {
+              // The branch head is read from GitLab; the payload's `after` is never trusted.
+              const head = (await (await gitOf(s)).head(s.branch)).toLowerCase()
+              if (SHA_RE.test(head)) {
+                await onBranchMoved(s, head, 'webhook')
+                outcome = head === sha.toLowerCase() ? 'planned' : 'planned-head'
+              }
             }
           }
         } catch (err) {
