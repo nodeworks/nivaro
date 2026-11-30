@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { SimpleSelect, type SimpleSelectOption } from '@/components/ui/simple-select'
 import { useAuth } from '@/lib/auth'
 import { useGoBack } from '@/lib/nav'
 import { cn } from '@/lib/utils'
@@ -460,12 +461,13 @@ function LocationForm({
       >
         <div className='grid grid-cols-1 gap-4 p-4 sm:grid-cols-3'>
           <Field id={id('type')} label='Instance type' error={show('instanceType')}>
-            <Input
-              id={id('type')}
+            <SimpleSelect
               value={d.instanceType}
-              onChange={(e) => onChange({ instanceType: e.target.value })}
-              spellCheck={false}
+              onChange={(v) => onChange({ instanceType: v })}
+              options={instanceTypeOptions(d.instanceType)}
+              ariaLabel='Instance type'
               className='h-8 font-mono text-[13px]'
+              triggerProps={{ id: id('type') }}
             />
           </Field>
           <Field id={id('disk')} label='Disk (GB)' error={show('rootGb')}>
@@ -695,6 +697,51 @@ function ExposureNote({ lines }: { lines: string[] }) {
       </ul>
     </div>
   )
+}
+
+/**
+ * The machine sizes a location offers: current (Nitro) x86 types only. The Hub reads a new box's
+ * console the way only Nitro types allow, and the agent image is built for x86, so Graviton (arm)
+ * types stay out until it ships for arm too. Sizes are AWS's published vCPU and memory.
+ */
+export const INSTANCE_TYPES: SimpleSelectOption[] = [
+  { value: 't3.small', label: 't3.small · 2 vCPU, 2 GiB', group: 'Burstable (small apps)' },
+  { value: 't3.medium', label: 't3.medium · 2 vCPU, 4 GiB', group: 'Burstable (small apps)' },
+  { value: 't3.large', label: 't3.large · 2 vCPU, 8 GiB', group: 'Burstable (small apps)' },
+  { value: 't3.xlarge', label: 't3.xlarge · 4 vCPU, 16 GiB', group: 'Burstable (small apps)' },
+  {
+    value: 't3a.medium',
+    label: 't3a.medium · 2 vCPU, 4 GiB (AMD)',
+    group: 'Burstable (small apps)'
+  },
+  { value: 't3a.large', label: 't3a.large · 2 vCPU, 8 GiB (AMD)', group: 'Burstable (small apps)' },
+  {
+    value: 'm7i.large',
+    label: 'm7i.large · 2 vCPU, 8 GiB',
+    group: 'General purpose (steady load)'
+  },
+  {
+    value: 'm7i.xlarge',
+    label: 'm7i.xlarge · 4 vCPU, 16 GiB',
+    group: 'General purpose (steady load)'
+  },
+  {
+    value: 'm7i.2xlarge',
+    label: 'm7i.2xlarge · 8 vCPU, 32 GiB',
+    group: 'General purpose (steady load)'
+  },
+  { value: 'c7i.large', label: 'c7i.large · 2 vCPU, 4 GiB', group: 'Compute heavy' },
+  { value: 'c7i.xlarge', label: 'c7i.xlarge · 4 vCPU, 8 GiB', group: 'Compute heavy' },
+  { value: 'r7i.large', label: 'r7i.large · 2 vCPU, 16 GiB', group: 'Memory heavy' },
+  { value: 'r7i.xlarge', label: 'r7i.xlarge · 4 vCPU, 32 GiB', group: 'Memory heavy' }
+]
+
+/** The list, plus the current value when it is not in it (a plan made before), so it still shows. */
+export function instanceTypeOptions(current: string): SimpleSelectOption[] {
+  const v = current.trim()
+  return !v || INSTANCE_TYPES.some((o) => o.value === v)
+    ? INSTANCE_TYPES
+    : [{ value: v, label: v }, ...INSTANCE_TYPES]
 }
 
 /** Why the priced plan cannot be built yet (the release has no image digests): Start stays off. */

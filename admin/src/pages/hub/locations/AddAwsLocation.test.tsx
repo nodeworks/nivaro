@@ -40,7 +40,9 @@ const {
   PlanReview,
   locationDraftErrors,
   locationInputOf,
-  EMPTY_LOCATION_DRAFT
+  EMPTY_LOCATION_DRAFT,
+  INSTANCE_TYPES,
+  instanceTypeOptions
 } = await import('./AddAwsLocation')
 
 const op = (type: string, name: string) => ({ action: 'create', type, fields: { name } })
@@ -270,5 +272,23 @@ describe('the form', () => {
   it('anywhere opens the agent port to 0.0.0.0/0', () => {
     expect(locationInputOf({ ...filled, anywhere: true }).hub_cidrs).toEqual(['0.0.0.0/0'])
     expect(locationDraftErrors({ ...filled, hubCidrs: '203.0.113.7' }).hubCidrs).toBeTruthy()
+  })
+})
+
+describe('instance type dropdown', () => {
+  it('offers current x86 Nitro types only, with the default among them', () => {
+    const values = INSTANCE_TYPES.map((o) => o.value)
+    expect(values).toContain(EMPTY_LOCATION_DRAFT.instanceType)
+    // no Graviton (the agent image is x86) and no Xen-era families (the console read needs Nitro)
+    for (const v of values) {
+      expect(v).not.toMatch(/^[a-z]+\d+[a-z]*g[a-z]*\./)
+      expect(v).not.toMatch(/^(t2|m4|c4|r4|m3|c3)\./)
+    }
+    expect(new Set(values).size).toBe(values.length)
+  })
+
+  it('keeps a value that is not in the list so it still shows', () => {
+    expect(instanceTypeOptions('t3.medium')).toBe(INSTANCE_TYPES)
+    expect(instanceTypeOptions('m6i.large')[0]).toEqual({ value: 'm6i.large', label: 'm6i.large' })
   })
 })
