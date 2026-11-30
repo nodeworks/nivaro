@@ -40,6 +40,7 @@ import {
   segmentButton,
   segmentGroup
 } from '../hub-parts'
+import { IncidentOps } from './IncidentOps'
 import {
   ackIncident,
   addNote,
@@ -655,6 +656,8 @@ function IncidentBody({ inc }: { inc: IncidentDetail }) {
         </dl>
       </section>
 
+      <IncidentOps inc={inc} />
+
       {open && inc.can_write && <BannerCard inc={inc} onDone={refresh} />}
       {open && inc.can_write && (
         <ResolveCard
@@ -752,7 +755,8 @@ const EVENT_WORDS: Record<string, string> = {
   escalated: 'Escalated',
   acknowledged: 'Acknowledged',
   resolved: 'Resolved',
-  postmortem: 'Post-mortem'
+  postmortem: 'Post-mortem',
+  runbook: 'Runbook'
 }
 
 function Meta({ label, children }: { label: string; children: React.ReactNode }) {
