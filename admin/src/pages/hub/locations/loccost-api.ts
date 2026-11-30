@@ -111,6 +111,8 @@ export interface MachineFrame {
 
 export interface ResizePlan extends MachineFrame {
   target: TargetKind
+  /** The machine is stopped at this type already: the run only starts it. */
+  start_only?: boolean
   from_type: string
   to_type: string
   downtime: { min_minutes: number; max_minutes: number }
@@ -122,6 +124,11 @@ export interface ReplacePlan extends MachineFrame {
   from: { instance_type: string; market: 'spot' | 'on_demand' }
   to: { instance_type: string; market: 'spot' | 'on_demand' }
   recovery: boolean
+  /** This release's agent (what the new box boots) and the one the location was built with. */
+  agent_version: string
+  agent_was: string | null
+  /** The old box as AWS has it now. */
+  machine_now: string
   data_lost: Array<{ app: string; key: string }>
   shared_deployments: string[]
   downtime: { min_minutes: number; max_minutes: number }

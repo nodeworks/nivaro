@@ -241,6 +241,8 @@ export interface SharedCreationFacts {
   poolUsed: number
   /** Explicit names the deployment's newest successful run routed (beside its pattern). */
   routed: string[]
+  /** loccost: the deployment's stack runs on this spot location (no production there). */
+  spotLocation?: string
 }
 
 export interface CreationBlocker {

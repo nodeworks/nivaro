@@ -1,21 +1,31 @@
 // Hub deploy location (AWS), spot machines (Hub program 2, loccost): which locations run on spot,
-// and the one rule that keeps production off them, judged in both directions:
+// and the ONE rule that keeps production off them.
 //
-//   - a spot machine is never planned for a location that carries production (machine-replace.ts
-//     refuses SPOT_PRODUCTION at plan and at start);
-//   - nothing production is placed on a spot location afterwards: environment create / update
-//     (its placement or its production flag), a placement's driver change, Create app onto a
-//     location, a move or a host move onto it, an environment placed on a shared deployment whose
-//     stack runs there (each caller asks `spotPlacementRefusal`).
+// `spotProductionRefusal(appId, change)` judges a whole app as it will be after a write: THE
+// production rule (owner-access.ts productionMap — a flag, a production word in the key, the
+// app's own report, anything after the first production environment, and the last environment
+// unless marked "not production") is computed over every environment of the app with the write
+// applied, and any environment that would then sit on a spot location AND count as production
+// refuses the write. A write to a SIBLING can flip an environment on spot to production (a flag
+// set on an earlier one, the last one deleted or archived, a reorder), so every environment write
+// is judged this way, never only the one being written.
 //
-// "Production" is THE production rule (owner-access.ts productionMap): a flag, a production word
-// in the key, the app's own report, anything after the first production environment, and the
-// last environment of an app unless an administrator marked it "not production". The automatic
-// part can change without anyone placing anything (a newer environment added before it): the spot
-// watch (spot-watch.ts) flags that on the location as `production_on_spot`.
+// Callers (every path that places an environment or changes what counts as production):
+// environment create / update / delete and the production flag (routes/hub.ts, hub-people.ts),
+// a placement's driver change, the move service (planFor + startMove: the route, capacity
+// rebalance and any later caller), placing on a shared deployment (shared/place.ts), a host
+// placement (placement/regions.ts), and Create app (create/plan.ts, for a Docker location and a
+// shared deployment whose stack runs on one). A spot machine is never planned for a location that
+// carries production (machine-replace.ts). The spot watch flags anything that slips through.
 import type { Knex } from 'knex'
 import { db } from '../../../db/index.js'
-import { type EnvOrder, isProductionEnv, reportedEnvironment } from '../owner-access.js'
+import {
+  appEnvironments,
+  type EnvOrder,
+  flagOf,
+  productionMap,
+  reportedEnvironment
+} from '../owner-access.js'
 import { LOCATION_BUILDS } from './store.js'
 
 export const SPOT_PRODUCTION = 'SPOT_PRODUCTION'
@@ -43,8 +53,9 @@ export function planIsSpot(plan: unknown): boolean {
 }
 
 /**
- * The spot location a driver belongs to, or null (not a location, removed, or on demand). Reads
- * the build row the driver names; an unreadable table answers null (nothing to refuse).
+ * The spot location a driver belongs to, or null (not a location, removed, or on demand). A
+ * location whose machine is being REPLACED by a spot one counts as spot already (the new box may
+ * be live before the build's record follows it). An unreadable table answers null.
  */
 export async function spotLocationOfDriver(
   driverId: number | null | undefined,
@@ -53,18 +64,27 @@ export async function spotLocationOfDriver(
   if (driverId == null || !Number.isInteger(Number(driverId))) return null
   try {
     const rows = (await k(LOCATION_BUILDS)
-      .where({ driver_id: Number(driverId), kind: 'build' })
+      .where({ driver_id: Number(driverId) })
+      .whereIn('kind', ['build', 'machine_replace'])
       .whereNot({ status: 'removed' })
-      .select('id', 'key', 'plan')) as Array<{ id: number; key: string; plan: unknown }>
-    for (const r of rows) {
-      const plan = parse(r.plan)
-      if (planIsSpot(plan))
-        return {
-          buildId: Number(r.id),
-          key: String(r.key),
-          name: String((plan?.input as { name?: unknown } | undefined)?.name ?? r.key)
-        }
-    }
+      .select('id', 'key', 'kind', 'status', 'plan')) as Array<{
+      id: number
+      key: string
+      kind: string
+      status: string
+      plan: unknown
+    }>
+    const build = rows.find((r) => r.kind === 'build')
+    if (!build) return null
+    const plan = parse(build.plan)
+    const name = String((plan?.input as { name?: unknown } | undefined)?.name ?? build.key)
+    const replacing = rows.some(
+      (r) =>
+        r.kind === 'machine_replace' &&
+        r.status === 'running' &&
+        (parse(r.plan)?.to as { market?: unknown } | undefined)?.market === 'spot'
+    )
+    if (planIsSpot(plan) || replacing) return { buildId: Number(build.id), key: build.key, name }
   } catch {
     return null
   }
@@ -75,104 +95,6 @@ export async function spotLocationOfDriver(
 export function spotProductionMessage(location: string, envs: string[]): string {
   const which = envs.length ? ` (${envs.join(', ')})` : ''
   return `Deploy location ${location} runs on a spot machine, which AWS may stop at any time, so it never carries production${which}. Place production on an on-demand location, or mark the environment "not production" if it is not.`
-}
-
-/** The environments of one app as the production rule reads them (archived ones included). */
-async function appEnvs(appId: number, k: Knex): Promise<EnvOrder[]> {
-  const rows = (await k('nivaro_hub_environments')
-    .where({ app_id: appId })
-    .select('id', 'key', 'position', 'status', 'production')) as Array<Record<string, unknown>>
-  return rows.map((e) => ({
-    id: Number(e.id),
-    key: String(e.key),
-    position: Number(e.position ?? 0),
-    status: e.status == null ? null : String(e.status),
-    production:
-      e.production === true || e.production === 1 || e.production === '1'
-        ? true
-        : e.production === false || e.production === 0 || e.production === '0'
-          ? false
-          : null
-  }))
-}
-
-/**
- * Whether this environment counts as production, as it WILL be after the write being judged
- * (`next` = the fields the write sets; an environment not yet written has id <= 0). Fails closed:
- * an unreadable app counts as production.
- */
-export async function wouldBeProduction(
-  env: { id: number; app_id: number; key: string; position?: number | null },
-  next: { production?: boolean | null; status?: string | null } = {},
-  k: Knex = db
-): Promise<boolean> {
-  try {
-    const all = await appEnvs(Number(env.app_id), k)
-    // The app's own report only ever adds production (bounded, null when unknown).
-    for (const e of all) e.reported = await reportedEnvironment(e.id).catch(() => null)
-    const have = all.find((e) => e.id === env.id)
-    const me: EnvOrder = {
-      id: env.id > 0 ? env.id : -1,
-      key: env.key,
-      position: Number(env.position ?? have?.position ?? Number.MAX_SAFE_INTEGER),
-      status: next.status !== undefined ? next.status : (have?.status ?? null),
-      production: next.production !== undefined ? next.production : (have?.production ?? null)
-    }
-    return isProductionEnv(me, all)
-  } catch {
-    return true
-  }
-}
-
-/**
- * The refusal for placing these environments on this driver (null = allowed): the driver belongs
- * to a spot location and one of them counts as production. `envs` carry what the write will set.
- */
-export async function spotPlacementRefusal(
-  driverId: number | null | undefined,
-  envs: Array<{
-    id: number
-    app_id: number
-    key: string
-    position?: number | null
-    production?: boolean | null
-  }>,
-  k: Knex = db
-): Promise<SpotRefusal | null> {
-  const spot = await spotLocationOfDriver(driverId, k)
-  if (!spot || !envs.length) return null
-  const hits: string[] = []
-  for (const e of envs)
-    if (
-      await wouldBeProduction(e, e.production !== undefined ? { production: e.production } : {}, k)
-    )
-      hits.push(e.key)
-  if (!hits.length) return null
-  return {
-    status: 409,
-    code: SPOT_PRODUCTION,
-    message: spotProductionMessage(spot.name, hits)
-  }
-}
-
-/**
- * The environments on a driver as the placement code knows them: dedicated placements on it and
- * shared deployments whose stack runs on it. Used by the refusal of a placement's driver change
- * and of placing on a shared deployment.
- */
-export async function environmentsOfPlacement(
-  placementId: number,
-  k: Knex = db
-): Promise<Array<{ id: number; app_id: number; key: string; position: number }>> {
-  const rows = (await k('nivaro_hub_environments')
-    .where({ placement_id: placementId })
-    .select('id', 'app_id', 'key', 'position')) as Array<Record<string, unknown>>
-  return rows.map((r) => ({
-    id: Number(r.id),
-    app_id: Number(r.app_id),
-    key: String(r.key),
-    position: Number(r.position ?? 0)
-  }))
 }
 
 /** The driver a shared deployment's stack runs on (null = none or no such deployment). */
@@ -205,22 +127,100 @@ export async function placementDriver(
   return p.driver_id == null || Number(p.driver_id) <= 0 ? null : Number(p.driver_id)
 }
 
-/** One environment as the refusal reads it (null = no such environment). */
-async function envFacts(
-  envId: number,
-  k: Knex = db
-): Promise<{ id: number; app_id: number; key: string; position: number } | null> {
-  const r = (await k('nivaro_hub_environments')
-    .where({ id: envId })
-    .first('id', 'app_id', 'key', 'position')) as Record<string, unknown> | undefined
-  return r
-    ? {
-        id: Number(r.id),
-        app_id: Number(r.app_id),
-        key: String(r.key),
-        position: Number(r.position ?? 0)
+/**
+ * One write to an app's environments, as the refusal applies it: an environment written (a new
+ * one has `id` <= 0; only the fields the write sets), or one removed.
+ */
+export type EnvWrite =
+  | {
+      env: {
+        id: number
+        key?: string
+        position?: number | null
+        status?: string | null
+        production?: boolean | null
+        /** The placement it will name (undefined = unchanged). */
+        placement_id?: number | null
+        /** Or the driver it will run on directly (a move / host placement before its row exists). */
+        driver_id?: number | null
       }
-    : null
+    }
+  | { remove: number }
+
+type Judged = EnvOrder & { placement_id: number | null; driver_id?: number | null }
+
+/**
+ * THE one spot check: the app with `writes` applied, judged by the production rule; an
+ * environment that would then count as production on a spot location refuses (null = allowed).
+ * Fails closed: an app that cannot be read refuses only when one of its environments is on spot.
+ */
+export async function spotProductionRefusal(
+  appId: number,
+  writes: EnvWrite[],
+  k: Knex = db
+): Promise<SpotRefusal | null> {
+  const base = await appEnvironments(Number(appId))
+  const placements = (await k('nivaro_hub_environments')
+    .where({ app_id: Number(appId) })
+    .select('id', 'placement_id')) as Array<{ id: number; placement_id: number | null }>
+  const placeOf = new Map(placements.map((p) => [Number(p.id), p.placement_id]))
+  let list: Judged[] = base.map((e) => ({
+    ...e,
+    placement_id: placeOf.get(e.id) == null ? null : Number(placeOf.get(e.id))
+  }))
+  for (const w of writes) {
+    if ('remove' in w) {
+      list = list.filter((e) => e.id !== Number(w.remove))
+      continue
+    }
+    const x = w.env
+    const id = x.id > 0 ? Number(x.id) : -1 - list.filter((e) => e.id < 0).length
+    const have = list.find((e) => e.id === id)
+    const next: Judged = {
+      id,
+      key: x.key ?? have?.key ?? '',
+      position:
+        x.position != null
+          ? Number(x.position)
+          : (have?.position ?? Math.max(0, ...list.map((e) => e.position + 1))),
+      status: x.status !== undefined ? x.status : (have?.status ?? null),
+      production: x.production !== undefined ? flagOf(x.production) : (have?.production ?? null),
+      placement_id: x.placement_id !== undefined ? x.placement_id : (have?.placement_id ?? null),
+      ...(x.driver_id !== undefined ? { driver_id: x.driver_id } : {})
+    }
+    list = have ? list.map((e) => (e.id === id ? next : e)) : [...list, next]
+  }
+  // Which environments sit on a spot location after the write.
+  const onSpot = new Map<number, string>()
+  for (const e of list) {
+    if (String(e.status ?? '').toLowerCase() === 'archived') continue
+    const driverId =
+      e.driver_id !== undefined ? e.driver_id : await placementDriver(e.placement_id, k)
+    const spot = await spotLocationOfDriver(driverId, k)
+    if (spot) onSpot.set(e.id, spot.name)
+  }
+  if (!onSpot.size) return null
+  for (const e of list) if (e.id > 0) e.reported = await reportedEnvironment(e.id).catch(() => null)
+  const prod = productionMap(list)
+  const hits = list.filter((e) => onSpot.has(e.id) && prod.get(e.id) !== false)
+  if (!hits.length) return null
+  const location = onSpot.get(hits[0].id) as string
+  return {
+    status: 409,
+    code: SPOT_PRODUCTION,
+    message: spotProductionMessage(
+      location,
+      hits.map((e) => e.key)
+    )
+  }
+}
+
+/** The app of an environment (null = none). */
+async function appOf(envId: number, k: Knex = db): Promise<number | null> {
+  const r = (await k('nivaro_hub_environments').where({ id: envId }).first('app_id')) as
+    | { app_id: number }
+    | undefined
+  return r ? Number(r.app_id) : null
 }
 
 /** The refusal for putting environment `envId` onto `driverId` (null = allowed). */
@@ -230,13 +230,15 @@ export async function spotEnvironmentRefusal(
   k: Knex = db
 ): Promise<SpotRefusal | null> {
   if (driverId == null) return null
-  const env = await envFacts(envId, k)
-  return env ? spotPlacementRefusal(driverId, [env], k) : null
+  const appId = await appOf(envId, k)
+  return appId == null
+    ? null
+    : spotProductionRefusal(appId, [{ env: { id: envId, driver_id: driverId } }], k)
 }
 
 /**
  * A move's target ({kind: 'shared', shared_id} | {kind: 'dedicated', placement_id}, as the move
- * routes take it): the refusal for moving a production environment onto a spot location.
+ * service takes it): the refusal for moving a production environment onto a spot location.
  */
 export async function spotMoveRefusal(envId: number, to: unknown): Promise<SpotRefusal | null> {
   const t = (to && typeof to === 'object' ? to : {}) as Record<string, unknown>
@@ -247,4 +249,25 @@ export async function spotMoveRefusal(envId: number, to: unknown): Promise<SpotR
         ? await placementDriver(Number(t.placement_id))
         : null
   return spotEnvironmentRefusal(envId, driverId)
+}
+
+/** A placement's driver change: every live environment naming it, judged on the new driver. */
+export async function spotPlacementDriverRefusal(
+  placementId: number,
+  driverId: number | null,
+  k: Knex = db
+): Promise<SpotRefusal | null> {
+  const rows = (await k('nivaro_hub_environments')
+    .where({ placement_id: placementId })
+    .where((q) => q.whereNull('status').orWhereNot('status', 'archived'))
+    .select('id', 'app_id')) as Array<{ id: number; app_id: number }>
+  for (const r of rows) {
+    const refused = await spotProductionRefusal(
+      Number(r.app_id),
+      [{ env: { id: Number(r.id), driver_id: driverId } }],
+      k
+    )
+    if (refused) return refused
+  }
+  return null
 }

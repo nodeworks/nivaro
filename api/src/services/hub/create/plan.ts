@@ -927,7 +927,10 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
   // loccost: a spot location (AWS may stop its machine) never carries production. Judged with
   // THE production rule over the new app's environments (the last one counts as production
   // unless it is marked "not production").
-  if (targetOk && location?.spot && planned.length) {
+  const spotName = location?.spot
+    ? (dk?.driver?.name ?? 'this location')
+    : (facts.shared?.spotLocation ?? null)
+  if (targetOk && spotName && planned.length) {
     const prod = productionMap(
       planned.map((p, i) => ({
         id: -(i + 1),
@@ -937,8 +940,7 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       }))
     )
     const hits = planned.filter((_, i) => prod.get(-(i + 1)) !== false).map((p) => p.key)
-    if (hits.length)
-      block('SPOT_PRODUCTION', spotProductionMessage(dk?.driver?.name ?? 'this location', hits))
+    if (hits.length) block('SPOT_PRODUCTION', spotProductionMessage(spotName, hits))
   }
 
   // Full domains: the agent holds at most MAX_LOCATION_ZONES zones, the ones the names of every

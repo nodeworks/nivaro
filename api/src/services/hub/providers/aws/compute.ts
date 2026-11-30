@@ -90,6 +90,8 @@ function instanceMap(i: XmlValue, region: string): Observed | null {
       key_name: text(child(i, 'keyName')) || undefined,
       private_ip: text(child(i, 'privateIpAddress')) || undefined,
       public_ip: text(child(i, 'ipAddress')) || undefined,
+      // Whether the box runs (or is starting): a desired `running: true` starts a stopped one.
+      running: state === 'running' || state === 'pending',
       // Spot (Hub program 2, loccost): only a spot instance reports these, so an on-demand one
       // reads exactly as before (no market field: no drift against a desired value without it).
       ...(text(child(i, 'instanceLifecycle')) === 'spot'
@@ -262,12 +264,19 @@ export const ec2InstanceDef: AwsTypeDef = {
       },
       { key: 'private_ip', label: 'Private address', kind: 'string', readOnly: true },
       { key: 'public_ip', label: 'Public address', kind: 'string', readOnly: true },
+      {
+        key: 'running',
+        label: 'Running',
+        kind: 'boolean',
+        help: 'On = started, off = stopped. A resize sets it on so a retried type change always ends with the instance started.'
+      },
       { key: 'spot_request', label: 'Spot request', kind: 'string', readOnly: true },
       { key: 'state_reason', label: 'Why it is in this state', kind: 'string', readOnly: true }
     ],
     estimate: ec2Estimate,
     capabilities: cap(),
-    reversible: (f) => f === 'instance_type' || f === 'security_groups' || f === 'name',
+    reversible: (f) =>
+      f === 'instance_type' || f === 'security_groups' || f === 'name' || f === 'running',
     refs: [
       { field: 'subnet', type: 'aws.subnet' },
       { field: 'security_groups', type: 'aws.security_group', required: false }
@@ -277,9 +286,9 @@ export const ec2InstanceDef: AwsTypeDef = {
       const type = op.changes.find((c) => c.field === 'instance_type')
       if (op.kind === 'create' || op.kind === 'replace') {
         if (instanceCost(d?.fields.instance_type) === 'monthly') out.push('cost')
-      } else if (op.kind === 'update' && type) {
+      } else if (op.kind === 'update' && (type || op.changes.some((c) => c.field === 'running'))) {
         out.push('downtime')
-        if (instanceCost(type.to) === 'monthly' && instanceCost(type.from) === 'none')
+        if (type && instanceCost(type.to) === 'monthly' && instanceCost(type.from) === 'none')
           out.push('cost')
       }
       if (op.kind === 'delete' || op.kind === 'replace') out.push('data_loss')
@@ -384,6 +393,7 @@ export const ec2InstanceDef: AwsTypeDef = {
         { region }
       )
     }
+    let started = false
     if (changed.has('instance_type') && desired.fields.instance_type !== obs.fields.instance_type) {
       const wasRunning = obs.status === 'running'
       if (obs.status !== 'stopped') {
@@ -400,7 +410,20 @@ export const ec2InstanceDef: AwsTypeDef = {
         { InstanceId: id, InstanceType: { Value: desired.fields.instance_type } },
         { region }
       )
-      if (wasRunning) await awsQuery(ctx, 'ec2', 'StartInstances', { InstanceId: [id] }, { region })
+      // `running: true` asks for a started box whatever the box was when this try began: a retry
+      // after a stop that timed out finds it stopped and must still start it (loccost).
+      if (wasRunning || desired.fields.running === true) {
+        await awsQuery(ctx, 'ec2', 'StartInstances', { InstanceId: [id] }, { region })
+        started = true
+      }
+    }
+    // `running` on its own (the type is already right): a retry after a start that failed.
+    if (changed.has('running') && !started) {
+      const want = desired.fields.running
+      if (want === true && obs.status !== 'running' && obs.status !== 'pending')
+        await awsQuery(ctx, 'ec2', 'StartInstances', { InstanceId: [id] }, { region })
+      if (want === false && (obs.status === 'running' || obs.status === 'pending'))
+        await awsQuery(ctx, 'ec2', 'StopInstances', { InstanceId: [id] }, { region })
     }
   },
   async remove(ctx, id, region) {

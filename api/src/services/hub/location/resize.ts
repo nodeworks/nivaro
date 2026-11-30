@@ -26,6 +26,7 @@ import {
   hubActorForUser,
   runCarriedChange
 } from '../providers/hooks/carried.js'
+import { type InstanceSeen, readInstanceLive } from './machine-facts.js'
 import {
   auditMachine,
   type MachineBlocker,
@@ -73,6 +74,8 @@ const RDS_CLASS = /^db\.[a-z0-9]+\.[a-z0-9]+$/
 
 export interface ResizePlan extends MachineFrame {
   target: TargetKind
+  /** The machine is stopped at its new type already: the run only starts it. */
+  start_only: boolean
   resource_id: number
   from_type: string
   to_type: string
@@ -95,6 +98,12 @@ export interface ResizeDeps extends MachineDeps, Partial<MachineRunHooks> {
   heartbeatMs?: number
   bootTimeoutMs?: number
   stacksTimeoutMs?: number
+  /** The box as AWS has it now, by instance id (null = gone). */
+  readInstance?: (
+    connectionId: number,
+    region: string,
+    externalId: string
+  ) => Promise<InstanceSeen | null>
   /** The stacks healthy now (default: the agent, as reboots read them). */
   healthyStacks?: (driver: DockerDriverRow) => Promise<string[] | null>
 }
@@ -144,7 +153,22 @@ export async function planResize(
         ? `"${to}" is not an EC2 instance type.`
         : `"${to}" is not an RDS instance class.`
     )
-  if (to === t.type) throw new MachineRunError('SAME_MACHINE', 409, `It already runs ${to}.`)
+  // The same type is a plan only to START a machine a resize left stopped (the way back from a
+  // type change whose start failed): the change then only sets it running.
+  let startOnly = false
+  if (to === t.type) {
+    const seen =
+      target === 'machine' && build.made.instance_id
+        ? await (deps.readInstance ?? readInstanceLive)(
+            build.connection_id,
+            String(inputOf(build).region ?? ''),
+            build.made.instance_id
+          ).catch(() => null)
+        : null
+    if (!seen || !['stopped', 'stopping'].includes(seen.status.toLowerCase()))
+      throw new MachineRunError('SAME_MACHINE', 409, `It already runs ${to}.`)
+    startOnly = true
+  }
   const frame = await machineFrame(build, driver, deps)
   const blockers: MachineBlocker[] = [...frame.blockers]
   if (target === 'machine') {
@@ -176,6 +200,7 @@ export async function planResize(
     ).catch(() => null)
   const plan_hash = machinePlanHash(frame, {
     kind: 'resize',
+    start_only: startOnly,
     target,
     resource: t.resourceId,
     from: t.type,
@@ -185,6 +210,7 @@ export async function planResize(
     ...frame,
     blockers,
     target,
+    start_only: startOnly,
     resource_id: t.resourceId,
     from_type: t.type,
     to_type: to,
@@ -339,8 +365,15 @@ async function runResize(
     `Planned maintenance: this app restarts in the next few minutes and is unavailable for about ${plan.downtime.min_minutes}–${plan.downtime.max_minutes} minutes.`
   )
 
-  // The type change: one ordinary shared change for the person who started it.
+  // The type change: one carried change with the location origin on this row, whose only part is
+  // the machine (or the RDS server): the location gate allows nothing else. A machine's change
+  // also asks it to be RUNNING, so a retried change (a stop that timed out, a start that failed)
+  // always ends with the box started.
   await r.step('resize', 'running')
+  const role = plan.target === 'machine' ? 'instance' : 'rds_instance'
+  await patchLocationBuild(id, {
+    made: { resources: { [role]: plan.resource_id }, adopted: [], change_ids: {} }
+  })
   const out = await (deps.carried ?? runCarriedChange)({
     req: {
       connectionId: build.connection_id,
@@ -351,17 +384,21 @@ async function runResize(
           resourceId: plan.resource_id,
           fields:
             plan.target === 'machine'
-              ? { instance_type: plan.to_type }
+              ? { instance_type: plan.to_type, running: true }
               : { instance_class: plan.to_type }
         }
       ]
     },
     actor,
-    origin: null,
+    origin: { kind: 'location', buildId: id },
     confirmed: true,
     onPlanned: async (changeId) => {
       await patchLocationBuild(id, {
-        made: { resources: {}, adopted: [], change_ids: { resize: changeId } }
+        made: {
+          resources: { [role]: plan.resource_id },
+          adopted: [],
+          change_ids: { resize: changeId }
+        }
       })
     },
     now: hooks.now,
@@ -384,6 +421,22 @@ async function runResize(
   // The box answers again over the SAME pinned certificate (the pin is checked on every call).
   if (plan.target === 'machine') {
     await r.step('wait', 'running')
+    // A box the change left stopped never answers: say so at once, with the way back.
+    const seen = build.made.instance_id
+      ? await (deps.readInstance ?? readInstanceLive)(
+          build.connection_id,
+          String(inputOf(build).region ?? ''),
+          build.made.instance_id
+        ).catch(() => null)
+      : null
+    if (seen && ['stopped', 'stopping'].includes(seen.status.toLowerCase())) {
+      await r.step('wait', 'failed', 'stopped')
+      return r.finish(
+        'failed',
+        'MACHINE_STOPPED',
+        `The machine is stopped at ${plan.to_type}. Start it: plan the resize to ${plan.to_type} again (it only starts the machine), or set Running on its instance in the Hub.`
+      )
+    }
     const health = deps.health ?? agentHealth
     const deadline = hooks.now() + (deps.bootTimeoutMs ?? 15 * 60_000)
     for (;;) {

@@ -535,3 +535,46 @@ describe('shared creation plan', () => {
     ])
   })
 })
+
+describe('spot locations take no production (loccost)', () => {
+  const sf = (over: Partial<SharedCreationFacts> = {}) =>
+    facts({ kind: 'shared', docker: undefined, digest: null, shared: sharedFacts(over) })
+
+  it('a shared deployment whose stack runs on a spot location refuses production', () => {
+    const p = buildCreationPlan(sharedInput(), sf({ spotLocation: 'East box' }))
+    expect(codes(p)).toContain('SPOT_PRODUCTION')
+    // Every environment marked "not production": allowed, and the flag rides the plan.
+    const ok = buildCreationPlan(
+      sharedInput({
+        environments: [
+          { key: 'staging', database: { server_id: 2 }, production: false },
+          { key: 'qa', database: { server_id: 2 }, production: false }
+        ]
+      }),
+      sf({ spotLocation: 'East box' })
+    )
+    expect(codes(ok)).not.toContain('SPOT_PRODUCTION')
+    expect(ok.environments.map((e) => e.production)).toEqual([false, false])
+    expect(codes(buildCreationPlan(sharedInput(), sf()))).not.toContain('SPOT_PRODUCTION')
+  })
+
+  it('a Docker deploy location on spot refuses production', () => {
+    const loc = {
+      buildStatus: 'ready',
+      tlsMode: 'letsencrypt' as const,
+      domain: 'apps.example.com',
+      spot: true
+    }
+    expect(
+      codes(buildCreationPlan(input(), facts({ docker: dockerFacts({ location: loc }) })))
+    ).toContain('SPOT_PRODUCTION')
+    expect(
+      codes(
+        buildCreationPlan(
+          input(),
+          facts({ docker: dockerFacts({ location: { ...loc, spot: false } }) })
+        )
+      )
+    ).not.toContain('SPOT_PRODUCTION')
+  })
+})

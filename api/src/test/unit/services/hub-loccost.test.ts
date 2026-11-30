@@ -23,6 +23,15 @@ const { up: up582 } = await import('../../../db/migrations/582_hub_providers.js'
 const { up: up583 } = await import('../../../db/migrations/583_hub_provider_hooks.js')
 const { up: up587 } = await import('../../../db/migrations/587_hub_location_builds.js')
 const { up: up591 } = await import('../../../db/migrations/591_hub_upkeep_registries.js')
+const { up: up552 } = await import('../../../db/migrations/552_hub_shared_deployments.js')
+const { up: up553 } = await import('../../../db/migrations/553_hub_moves.js')
+const { rebootLiveOn } = await import('../../../services/hub/location/reboot-live.js')
+const { assertLocationOps, judgeOrigin } = await import(
+  '../../../services/hub/providers/engine/gates.js'
+)
+const { planFor } = await import('../../../services/hub/move/run.js')
+const { placeEnvironment } = await import('../../../services/hub/placement/regions.js')
+const { placeOnShared } = await import('../../../services/hub/shared/place.js')
 const { up: up596, down: down596 } = await import('../../../db/migrations/596_hub_location_cost.js')
 const { sqliteAfterCreate, sqliteCompat } = await import('../../../db/sqlite.js')
 const { AgentError } = await import('../../../services/hub/docker/agent-client.js')
@@ -68,6 +77,8 @@ beforeAll(async () => {
   await up583(db)
   await up587(db)
   await up591(db)
+  await up552(db)
+  await up553(db)
   await up596(db)
 })
 afterAll(async () => {
@@ -116,8 +127,10 @@ async function seed(market: 'spot' | null) {
         name: 'East box',
         region: 'us-east-1',
         instance_type: 't3.medium',
-        agent_version: '0.2.8',
+        agent_version: '0.2.6',
         connection_id: 4,
+        tls_mode: 'letsencrypt',
+        acme_email: 'ops@example.com',
         ...(market ? { market } : {})
       },
       steps: [
@@ -165,6 +178,7 @@ async function seed(market: 'spot' | null) {
     config: JSON.stringify({
       agent_url: 'https://198.51.100.7:7480',
       agent_fingerprint: FP_OLD,
+      wildcard_domain: 'apps.example.com',
       suspended: true
     }),
     secret: null,
@@ -214,80 +228,7 @@ describe('migration 596', () => {
   })
 })
 
-describe('spot refusals, both directions', () => {
-  beforeEach(() => seed('spot'))
-
-  it('a spot location is known by its driver', async () => {
-    expect(await spot.spotLocationOfDriver(driverId)).toMatchObject({
-      buildId,
-      name: 'East box'
-    })
-    await db('nivaro_hub_location_builds')
-      .where({ id: buildId })
-      .update({ plan: JSON.stringify({ input: { name: 'East box' } }) })
-    expect(await spot.spotLocationOfDriver(driverId)).toBeNull()
-  })
-
-  it('placing production on a spot location is refused; "not production" is allowed', async () => {
-    const prod = (await db('nivaro_hub_environments').where({ key: 'prod' }).first('id')).id
-    const refused = await spot.spotEnvironmentRefusal(prod, driverId)
-    expect(refused).toMatchObject({ status: 409, code: 'SPOT_PRODUCTION' })
-    expect(refused?.message).toContain('prod')
-    expect(await spot.spotEnvironmentRefusal(devEnv, driverId)).toBeNull()
-    // Turning the dev environment's flag to production (or back to automatic) is refused too.
-    expect(
-      await spot.spotPlacementRefusal(driverId, [
-        { id: devEnv, app_id: appId, key: 'dev', position: 0, production: true }
-      ])
-    ).toMatchObject({ code: 'SPOT_PRODUCTION' })
-    // A move onto the spot placement.
-    const placement = (await db('nivaro_hub_placements').first('id')).id
-    expect(
-      await spot.spotMoveRefusal(prod, { kind: 'dedicated', placement_id: placement })
-    ).toMatchObject({
-      code: 'SPOT_PRODUCTION'
-    })
-  })
-
-  it('an on-demand location never refuses', async () => {
-    await seed(null)
-    const prod = (await db('nivaro_hub_environments').where({ key: 'prod' }).first('id')).id
-    expect(await spot.spotEnvironmentRefusal(prod, driverId)).toBeNull()
-  })
-
-  it('planning a spot machine for a location that carries production is refused', async () => {
-    await seed(null)
-    // Make the dev environment count as production (flag back to automatic, last of its own).
-    await db('nivaro_hub_environments').where({ key: 'prod' }).del()
-    await db('nivaro_hub_environments').where({ id: devEnv }).update({ production: null })
-    const plan = await replace.planReplaceMachine(
-      buildId,
-      { market: 'spot' },
-      {
-        ...frameFakes,
-        planDeps: { resolveAmi: async () => 'ami-0new', spotPrice: async () => 0.0125 },
-        price: async () => 3037,
-        unreleasedImages: () => []
-      }
-    )
-    expect(plan.blockers[0]).toMatchObject({ code: 'SPOT_PRODUCTION' })
-    expect(plan.blockers[0].message).toContain('acme/dev')
-    // On demand, the same location plans fine (the suspension aside).
-    const od = await replace.planReplaceMachine(
-      buildId,
-      {},
-      {
-        ...frameFakes,
-        planDeps: { resolveAmi: async () => 'ami-0new' },
-        price: async () => 3037,
-        unreleasedImages: () => []
-      }
-    )
-    expect(od.blockers.map((b) => b.code)).toEqual(['LOCATION_SUSPENDED'])
-  })
-})
-
-describe('spot watch → degraded → Retry machine', () => {
+describe('spot watch', () => {
   beforeEach(() => seed('spot'))
 
   it('an interruption marks the location degraded and tells people once; back tells again', async () => {
@@ -347,9 +288,167 @@ describe('spot watch → degraded → Retry machine', () => {
     expect(notices).toEqual(['Production on spot deploy location East box'])
     expect((await watch.readSpotRow(buildId))?.production_on_spot).toBe(true)
   })
+})
 
-  it('Retry machine on an interrupted location: a new machine, re-pinned, stacks applied', async () => {
-    // The spot watch said interrupted: the closed window and the suspension do not hold it back.
+describe('spot refusals: the one check, from every service entry', () => {
+  beforeEach(() => seed('spot'))
+
+  const prodId = async () =>
+    (await db('nivaro_hub_environments').where({ key: 'prod' }).first('id')).id as number
+
+  it('a spot location is known by its driver (and while a spot machine replaces it)', async () => {
+    expect(await spot.spotLocationOfDriver(driverId)).toMatchObject({ buildId, name: 'East box' })
+    await db('nivaro_hub_location_builds')
+      .where({ id: buildId })
+      .update({ plan: JSON.stringify({ input: { name: 'East box' } }) })
+    expect(await spot.spotLocationOfDriver(driverId)).toBeNull()
+    await insertLocationBuild({
+      key: 'east-machine-1',
+      connection_id: 4,
+      kind: 'machine_replace',
+      driver_id: driverId,
+      status: 'running',
+      plan: { to: { instance_type: 't3.medium', market: 'spot' } },
+      plan_hash: 'h'.repeat(64),
+      made: { resources: {}, adopted: [], change_ids: {} },
+      steps: [],
+      created_by: null
+    })
+    expect(await spot.spotLocationOfDriver(driverId)).toMatchObject({ buildId })
+  })
+
+  it('judges the whole app: the written one, a sibling flag, a delete', async () => {
+    const prod = await prodId()
+    expect(await spot.spotEnvironmentRefusal(prod, driverId)).toMatchObject({
+      status: 409,
+      code: 'SPOT_PRODUCTION'
+    })
+    expect(await spot.spotEnvironmentRefusal(devEnv, driverId)).toBeNull()
+    // dev flag back to automatic, prod still after it: dev is not production; deleting prod
+    // makes dev the last one: production on spot.
+    await db('nivaro_hub_environments').where({ id: devEnv }).update({ production: null })
+    expect(await spot.spotProductionRefusal(appId, [])).toBeNull()
+    expect(await spot.spotProductionRefusal(appId, [{ remove: prod }])).toMatchObject({
+      code: 'SPOT_PRODUCTION'
+    })
+    // A new environment flagged production placed BEFORE dev makes dev "onward".
+    expect(
+      await spot.spotProductionRefusal(appId, [
+        { env: { id: -1, key: 'live-eu', position: -1, production: true } }
+      ])
+    ).toMatchObject({ code: 'SPOT_PRODUCTION' })
+    // An archived environment never counts.
+    await db('nivaro_hub_environments').where({ id: devEnv }).update({ status: 'archived' })
+    expect(await spot.spotProductionRefusal(appId, [{ remove: prod }])).toBeNull()
+  })
+
+  it('the move service refuses (the route, rebalance and every caller go through it)', async () => {
+    const placement = (await db('nivaro_hub_placements').first('id')).id
+    await expect(
+      planFor(await prodId(), { kind: 'dedicated', placement_id: placement })
+    ).rejects.toMatchObject({ code: 'SPOT_PRODUCTION' })
+  })
+
+  it('a host placement and a shared placement refuse', async () => {
+    await expect(placeEnvironment(await prodId(), driverId, 'acme-prod')).rejects.toMatchObject({
+      code: 'SPOT_PRODUCTION'
+    })
+    const [sharedId] = (await db('nivaro_hub_shared_deployments').insert({
+      key: 'pool-a',
+      name: 'Pool A',
+      mode: 'docker',
+      driver_id: driverId,
+      link_url: 'https://pool-a.example.com',
+      status: 'active'
+    })) as number[]
+    await expect(
+      placeOnShared(
+        await prodId(),
+        { shared_id: sharedId, database_id: 1, first_admin: { email: 'ada@example.com' } },
+        ACTOR
+      )
+    ).rejects.toMatchObject({ code: 'SPOT_PRODUCTION' })
+  })
+
+  it('an on-demand location never refuses', async () => {
+    await seed(null)
+    expect(await spot.spotEnvironmentRefusal(await prodId(), driverId)).toBeNull()
+  })
+})
+
+// ── Retry machine ──
+
+type Seen = {
+  status: string
+  reason: string | null
+  spot_request: string | null
+  public_ip: string | null
+}
+
+function replaceDeps(o: {
+  boxes: Record<string, Seen | null>
+  requests?: Record<string, string | null>
+  carried?: (run: { req: { ops: unknown[] }; origin: unknown }, n: number) => unknown
+  deployStatus?: string
+  notices?: string[]
+  applied?: Array<{ envId: number; liveRow: number | null }>
+  calls?: Array<{ ops: unknown[]; origin: unknown }>
+  newBox?: () => number
+  enrol?: () => Promise<unknown>
+}) {
+  let t = NOW
+  let n = 0
+  return {
+    ...frameFakes,
+    now: () => t,
+    sleep: async (ms: number) => {
+      t += ms
+    },
+    pollMs: 1000,
+    planDeps: { resolveAmi: async () => 'ami-0new', spotPrice: async () => 0.0125 },
+    price: async () => 3037,
+    unreleasedImages: () => [],
+    actorFor: async () => ({ id: ACTOR, isAdmin: true, via: 'session' as const }),
+    readInstance: async (_c: number, _r: string, ext: string) => o.boxes[ext] ?? null,
+    spotRequest: async (_c: number, _r: string, id: string) => o.requests?.[id] ?? null,
+    carried: async (run: { req: { ops: unknown[] }; origin: unknown }) => {
+      n++
+      o.calls?.push({ ops: run.req.ops, origin: run.origin })
+      return (o.carried?.(run, n) as never) ?? { status: 'applied' as const, changeId: n }
+    },
+    createdBy: async () => (o.newBox ? o.newBox() : null),
+    banner: async (_e: unknown, b: Record<string, unknown>) =>
+      'clear' in b ? ('cleared' as const) : ('shown' as const),
+    notify: (async (_p: unknown, x: { subject: string }) => {
+      o.notices?.push(x.subject)
+      return 1
+    }) as never,
+    // The real gate a stack write meets (docker/run-step.ts): this run must not hold it back.
+    applyStack: async (envId: number) => {
+      o.applied?.push({ envId, liveRow: await rebootLiveOn(driverId) })
+      return 99
+    },
+    deployStatus: async () => o.deployStatus ?? 'success',
+    location: {
+      reads: {
+        fingerprint: async () => FP_NEW,
+        consoleTail: async () => '',
+        certificateStatus: async () => null
+      },
+      agent: {
+        enrolHealth: async () => ({ mode: 'enrol', agent_version: '0.2.8' }),
+        enrol: async () => (o.enrol ? o.enrol() : { ok: true }),
+        health: async () => ({ agent_version: '0.2.8' })
+      } as never
+    }
+  }
+}
+
+describe('Retry machine', () => {
+  beforeEach(() => seed('spot'))
+
+  async function interrupted() {
+    // The watch's row alone proves nothing: the plan reads the box live.
     await db('nivaro_hub_location_spot').insert({
       build_id: buildId,
       driver_id: driverId,
@@ -362,53 +461,87 @@ describe('spot watch → degraded → Retry machine', () => {
       { window: { ranges: [{ days: [7], from: '02:00', to: '04:00' }], time_zone: 'UTC' } },
       ACTOR
     )
-    const carriedCalls: Array<{ ops: unknown[] }> = []
+  }
+
+  it('recovery comes from the live box only, never from the watch row or a manual stop', async () => {
+    await interrupted()
+    const byHand = await replace.planReplaceMachine(
+      buildId,
+      {},
+      replaceDeps({
+        boxes: {
+          'i-old': {
+            status: 'stopped',
+            reason: 'Client.UserInitiatedShutdown',
+            spot_request: 'sir-1',
+            public_ip: null
+          }
+        }
+      }) as never
+    )
+    expect(byHand.recovery).toBe(false)
+    expect(byHand.blockers.map((b) => b.code)).toContain('OUTSIDE_WINDOW')
+    const back = await replace.planReplaceMachine(
+      buildId,
+      {},
+      replaceDeps({
+        boxes: {
+          'i-old': { status: 'running', reason: null, spot_request: 'sir-1', public_ip: null }
+        }
+      }) as never
+    )
+    expect(back.recovery).toBe(false)
+    const aws = await replace.planReplaceMachine(
+      buildId,
+      {},
+      replaceDeps({
+        boxes: {
+          'i-old': {
+            status: 'stopped',
+            reason: 'Server.SpotInstanceShutdown',
+            spot_request: 'sir-1',
+            public_ip: null
+          }
+        }
+      }) as never
+    )
+    expect(aws.recovery).toBe(true)
+    expect(aws.blockers).toEqual([])
+    // The new box boots this release's agent; the location was built with 0.2.6.
+    expect(aws.agent_version).not.toBe('0.2.6')
+    expect(aws.agent_was).toBe('0.2.6')
+    expect(aws.plan_hash).not.toBe(byHand.plan_hash)
+  })
+
+  it('proves the new box first, moves the address, proves the old one gone, applies the stacks', async () => {
+    await interrupted()
     const newBox = await resource('aws.ec2_instance', 'i-new', 'nvr-east')
-    const applied: number[] = []
+    const calls: Array<{ ops: unknown[]; origin: unknown }> = []
+    const applied: Array<{ envId: number; liveRow: number | null }> = []
     const notices: string[] = []
-    let t = NOW
-    const deps = {
-      ...frameFakes,
-      now: () => t,
-      sleep: async (ms: number) => {
-        t += ms
+    const boxes: Record<string, Seen | null> = {
+      'i-old': {
+        status: 'stopped',
+        reason: 'Server.SpotInstanceShutdown',
+        spot_request: 'sir-1',
+        public_ip: null
       },
-      planDeps: { resolveAmi: async () => 'ami-0new', spotPrice: async () => 0.0125 },
-      price: async () => 3037,
-      unreleasedImages: () => [],
-      actorFor: async () => ({ id: ACTOR, isAdmin: true, via: 'session' as const }),
-      carried: async (run: { req: { ops: unknown[] } }) => {
-        carriedCalls.push({ ops: run.req.ops })
-        return { status: 'applied' as const, changeId: carriedCalls.length }
-      },
-      createdBy: async () => newBox,
-      banner: async (_e: unknown, b: Record<string, unknown>) =>
-        'clear' in b ? ('cleared' as const) : ('shown' as const),
-      notify: (async (_p: unknown, n: { subject: string }) => {
-        notices.push(n.subject)
-        return 1
-      }) as never,
-      applyStack: async (envId: number) => {
-        applied.push(envId)
-        return 99
-      },
-      location: {
-        reads: {
-          fingerprint: async () => FP_NEW,
-          consoleTail: async () => '',
-          certificateStatus: async () => null
-        },
-        agent: {
-          enrolHealth: async () => ({ mode: 'enrol', agent_version: '0.2.8' }),
-          enrol: async () => ({ ok: true }),
-          health: async () => ({ agent_version: '0.2.8' })
-        } as never
-      }
+      'i-new': { status: 'running', reason: null, spot_request: null, public_ip: '203.0.113.9' }
     }
+    const deps = replaceDeps({
+      boxes,
+      requests: { 'sir-1': 'cancelled' },
+      calls,
+      applied,
+      notices,
+      newBox: () => newBox,
+      carried: (_run, n) => {
+        // The retire change terminates the old box.
+        if (n === 3) boxes['i-old'] = null
+        return undefined
+      }
+    })
     const plan = await replace.planReplaceMachine(buildId, { market: 'on_demand' }, deps as never)
-    expect(plan.recovery).toBe(true)
-    expect(plan.blockers).toEqual([])
-    expect(plan.to).toEqual({ instance_type: 't3.medium', market: 'on_demand' })
     await expect(
       replace.startReplaceMachine(
         buildId,
@@ -419,6 +552,24 @@ describe('spot watch → degraded → Retry machine', () => {
         deps as never
       )
     ).rejects.toMatchObject({ code: 'CONFIRM_REQUIRED' })
+    // Change the box between plan and start: the live read moves the hash (STALE_PLAN).
+    boxes['i-old'] = { status: 'running', reason: null, spot_request: 'sir-1', public_ip: null }
+    await expect(
+      replace.startReplaceMachine(
+        buildId,
+        { market: 'on_demand' },
+        plan.plan_hash,
+        'east',
+        ACTOR,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: 'STALE_PLAN' })
+    boxes['i-old'] = {
+      status: 'stopped',
+      reason: 'Server.SpotInstanceShutdown',
+      spot_request: 'sir-1',
+      public_ip: null
+    }
     const started = await replace.startReplaceMachine(
       buildId,
       { market: 'on_demand' },
@@ -429,48 +580,233 @@ describe('spot watch → degraded → Retry machine', () => {
     )
     await started.done
     const row = await readLocationBuild(started.id)
-    expect(row?.status).toBe('ready')
     expect(row?.error_code).toBeNull()
+    expect(row?.status).toBe('ready')
     expect(row?.steps.map((s) => `${s.key}:${s.status}`)).toEqual([
       'notify:done',
       'banner:done',
       'machine:done',
-      'retire:done',
       'wait:done',
       'pin:done',
       'enrol:done',
+      'move:done',
+      'retire:done',
       'repin:done',
       'stacks:done',
       'banner_clear:done'
     ])
-    // The machine change: a new on-demand instance from the build's own op, the address moved.
-    const [machineOps, retireOps] = carriedCalls.map((c) => c.ops) as Array<
+    // Every write is carried with the location origin on the run's own row.
+    expect(calls.map((c) => c.origin)).toEqual([
+      { kind: 'location', buildId: started.id },
+      { kind: 'location', buildId: started.id },
+      { kind: 'location', buildId: started.id }
+    ])
+    const [machineOps, moveOps, retireOps] = calls.map((c) => c.ops) as Array<
       Array<Record<string, unknown>>
     >
-    expect(machineOps[0]).toMatchObject({
-      action: 'create',
-      type: 'aws.ec2_instance',
-      fields: { instance_type: 't3.medium', image_id: 'ami-0new', subnet: { resourceId: 21 } }
+    const f = machineOps[0].fields as Record<string, unknown>
+    expect(machineOps[0]).toMatchObject({ action: 'create', type: 'aws.ec2_instance' })
+    expect(f).toMatchObject({
+      instance_type: 't3.medium',
+      image_id: 'ami-0new',
+      subnet: { resourceId: 21 }
     })
-    expect((machineOps[0].fields as Record<string, unknown>).market).toBeUndefined()
-    expect(machineOps[1]).toEqual({
-      action: 'update',
-      resourceId: eipId,
-      fields: { instance: { resourceId: -1 } }
-    })
+    expect(f.market).toBeUndefined()
+    // The new box boots this release's agent with a real enrol hash, not the build's own script.
+    expect(String(f.user_data)).not.toContain('0'.repeat(64))
+    expect(String(f.user_data)).toMatch(/HUB_AGENT_ENROL_HASH: "[0-9a-f]{64}"/)
+    expect(moveOps).toEqual([
+      { action: 'update', resourceId: eipId, fields: { instance: { resourceId: newBox } } }
+    ])
     expect(retireOps).toEqual([{ action: 'delete', resourceId: instanceId }])
-    // The driver pins the new machine, the suspension is lifted, the build follows it.
+    // Apply now ran with no live machine run holding stack writes back (H1).
+    expect(applied).toEqual([{ envId: devEnv, liveRow: null }])
     const drv = await db('nivaro_hub_drivers').where({ id: driverId }).first()
     expect(JSON.parse(drv.config)).toMatchObject({ agent_fingerprint: FP_NEW, suspended: false })
-    expect(drv.secret).toBe(row?.made.token_sealed)
     const build = await readLocationBuild(buildId)
     expect(build?.made.resources.instance).toBe(newBox)
     expect(build?.made.instance_id).toBe('i-new')
-    expect(build?.made.fingerprint).toBe(FP_NEW)
-    expect((build?.plan as { input: { market?: string } }).input.market).toBeUndefined()
-    expect((await watch.readSpotRow(buildId))?.state).toBe('running')
-    expect(applied).toEqual([devEnv])
+    expect((build?.plan as { input: { agent_version: string } }).input.agent_version).not.toBe(
+      '0.2.6'
+    )
     expect(notices).toContain('Deploy location East box has a new machine')
+  })
+
+  it('an old box that cannot be proven gone stops the run before any stack (never two writers)', async () => {
+    const newBox = await resource('aws.ec2_instance', 'i-new', 'nvr-east')
+    const applied: Array<{ envId: number; liveRow: number | null }> = []
+    const deps = replaceDeps({
+      boxes: {
+        'i-old': { status: 'running', reason: null, spot_request: 'sir-1', public_ip: null },
+        'i-new': { status: 'running', reason: null, spot_request: null, public_ip: '203.0.113.9' }
+      },
+      applied,
+      newBox: () => newBox,
+      carried: (_run, n) =>
+        n === 3
+          ? { status: 'failed', changeId: 3, code: 'THROTTLED', message: 'slow down' }
+          : undefined
+    })
+    await db('nivaro_hub_drivers')
+      .where({ id: driverId })
+      .update({
+        config: JSON.stringify({ agent_fingerprint: FP_OLD, wildcard_domain: 'apps.example.com' })
+      })
+    const plan = await replace.planReplaceMachine(buildId, { market: 'on_demand' }, deps as never)
+    expect(plan.blockers).toEqual([])
+    const started = await replace.startReplaceMachine(
+      buildId,
+      { market: 'on_demand' },
+      plan.plan_hash,
+      'east',
+      ACTOR,
+      deps as never
+    )
+    await started.done
+    const row = await readLocationBuild(started.id)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('OLD_MACHINE_LIVE')
+    expect(applied).toEqual([])
+    // The driver still pins the old box: nothing was handed to the new one.
+    const drv = await db('nivaro_hub_drivers').where({ id: driverId }).first()
+    expect(JSON.parse(drv.config).agent_fingerprint).toBe(FP_OLD)
+  })
+
+  it('a planned replacement whose new box never enrols leaves the old box serving', async () => {
+    const newBox = await resource('aws.ec2_instance', 'i-new', 'nvr-east')
+    const calls: Array<{ ops: unknown[]; origin: unknown }> = []
+    const deps = replaceDeps({
+      boxes: {
+        'i-old': { status: 'running', reason: null, spot_request: 'sir-1', public_ip: null },
+        'i-new': { status: 'running', reason: null, spot_request: null, public_ip: '203.0.113.9' }
+      },
+      calls,
+      newBox: () => newBox,
+      enrol: async () => {
+        throw Object.assign(new Error('refused'), { code: 'ENROL_FAILED' })
+      }
+    })
+    await db('nivaro_hub_drivers')
+      .where({ id: driverId })
+      .update({
+        config: JSON.stringify({ agent_fingerprint: FP_OLD, wildcard_domain: 'apps.example.com' })
+      })
+    const plan = await replace.planReplaceMachine(
+      buildId,
+      { instance_type: 't3.large' },
+      deps as never
+    )
+    const started = await replace.startReplaceMachine(
+      buildId,
+      { instance_type: 't3.large' },
+      plan.plan_hash,
+      'east',
+      ACTOR,
+      deps as never
+    )
+    await started.done
+    expect((await readLocationBuild(started.id))?.error_code).toBe('ENROL_FAILED')
+    // Only the new box was made: no address move, no retire.
+    expect(calls).toHaveLength(1)
+  })
+
+  it('a stack whose Apply now fails ends the run failed, not ready', async () => {
+    await interrupted()
+    const newBox = await resource('aws.ec2_instance', 'i-new', 'nvr-east')
+    const boxes: Record<string, Seen | null> = {
+      'i-old': null,
+      'i-new': { status: 'running', reason: null, spot_request: null, public_ip: '203.0.113.9' }
+    }
+    const deps = replaceDeps({ boxes, newBox: () => newBox, deployStatus: 'failed' })
+    const plan = await replace.planReplaceMachine(buildId, {}, deps as never)
+    const started = await replace.startReplaceMachine(
+      buildId,
+      {},
+      plan.plan_hash,
+      'east',
+      ACTOR,
+      deps as never
+    )
+    await started.done
+    const row = await readLocationBuild(started.id)
+    expect(row?.status).toBe('failed')
+    expect(row?.error_code).toBe('STACKS_FAILED')
+  })
+})
+
+describe('the location gate for machine runs', () => {
+  beforeEach(() => seed(null))
+
+  it('a machine run changes only its own parts, the way its kind may', async () => {
+    const id = await insertLocationBuild({
+      key: 'east-machine-9',
+      connection_id: 4,
+      kind: 'machine_replace',
+      driver_id: driverId,
+      status: 'running',
+      plan: {},
+      plan_hash: 'h'.repeat(64),
+      made: { resources: { elastic_ip: eipId, retire_1: instanceId }, adopted: [], change_ids: {} },
+      steps: [],
+      created_by: null
+    })
+    const origin = { kind: 'location' as const, buildId: id }
+    const base = { scope: 'shared' as const, appId: null, environmentId: null }
+    await expect(
+      judgeOrigin(origin, {
+        ...base,
+        actions: ['update'],
+        resourceIds: [eipId],
+        fieldKeys: [['instance']]
+      })
+    ).resolves.toBeUndefined()
+    await expect(
+      judgeOrigin(origin, {
+        ...base,
+        actions: ['update'],
+        resourceIds: [eipId],
+        fieldKeys: [['name']]
+      })
+    ).rejects.toMatchObject({ code: 'ORIGIN_INVALID' })
+    await expect(
+      judgeOrigin(origin, { ...base, actions: ['delete'], resourceIds: [999], fieldKeys: [[]] })
+    ).rejects.toMatchObject({ code: 'ORIGIN_INVALID' })
+    await expect(
+      assertLocationOps(origin, [{ kind: 'create', resourceId: null, type: 'aws.vpc' }])
+    ).rejects.toMatchObject({ code: 'ORIGIN_INVALID' })
+    await expect(
+      assertLocationOps(origin, [{ kind: 'replace', resourceId: eipId, type: 'aws.elastic_ip' }])
+    ).rejects.toMatchObject({ code: 'ORIGIN_INVALID' })
+    await expect(
+      assertLocationOps(origin, [
+        { kind: 'delete', resourceId: instanceId, type: 'aws.ec2_instance' },
+        {
+          kind: 'update',
+          resourceId: eipId,
+          type: 'aws.elastic_ip',
+          changes: [{ field: 'instance' }]
+        }
+      ])
+    ).resolves.toBeUndefined()
+    // A resize row may never delete.
+    const r = await insertLocationBuild({
+      key: 'east-resize-9',
+      connection_id: 4,
+      kind: 'resize',
+      driver_id: driverId,
+      status: 'running',
+      plan: {},
+      plan_hash: 'h'.repeat(64),
+      made: { resources: { instance: instanceId }, adopted: [], change_ids: {} },
+      steps: [],
+      created_by: null
+    })
+    await expect(
+      judgeOrigin(
+        { kind: 'location', buildId: r },
+        { ...base, actions: ['delete'], resourceIds: [instanceId], fieldKeys: [[]] }
+      )
+    ).rejects.toMatchObject({ code: 'ORIGIN_INVALID' })
   })
 })
 
@@ -480,13 +816,21 @@ describe('resize: the plan gates and the run', () => {
     ...frameFakes,
     price: async (_k: string, type: string) => (type === 't3.small' ? 1518 : 3037),
     healthyStacks: async () => ['acme-dev'],
+    readInstance: async () => ({
+      status: 'running',
+      reason: null,
+      spot_request: null,
+      public_ip: null
+    }),
     ...over
   })
-
-  it('only inside the window, never during a freeze or an incident', async () => {
-    await db('nivaro_hub_drivers')
+  const unsuspend = () =>
+    db('nivaro_hub_drivers')
       .where({ id: driverId })
       .update({ config: JSON.stringify({ agent_fingerprint: FP_OLD }) })
+
+  it('only inside the window, never during a freeze or an incident', async () => {
+    await unsuspend()
     let plan = await resize.planResize(
       buildId,
       { target: 'machine', to_type: 't3.small' },
@@ -500,7 +844,6 @@ describe('resize: the plan gates and the run', () => {
       downtime: { min_minutes: 3, max_minutes: 6 },
       blockers: []
     })
-    // Sundays 02:00–04:00 UTC: closed on a Monday at noon — no override exists.
     await upkeep.saveUpkeepSettings(
       driverId,
       { window: { ranges: [{ days: [7], from: '02:00', to: '04:00' }], time_zone: 'UTC' } },
@@ -533,7 +876,7 @@ describe('resize: the plan gates and the run', () => {
     expect(plan.blockers.map((b) => b.code)).toEqual(['FROZEN', 'INCIDENT_OPEN'])
   })
 
-  it('refuses a spot machine, another CPU kind and the same type', async () => {
+  it('refuses a spot machine, another CPU kind and the same type of a running box', async () => {
     await seed('spot')
     let plan = await resize.planResize(
       buildId,
@@ -556,30 +899,14 @@ describe('resize: the plan gates and the run', () => {
     ).rejects.toMatchObject({ code: 'NO_DATABASE' })
   })
 
-  it('runs the type change, waits for the same pinned agent and follows the new type', async () => {
-    await db('nivaro_hub_drivers')
-      .where({ id: driverId })
-      .update({ config: JSON.stringify({ agent_fingerprint: FP_OLD }) })
+  const runDeps = (over: Record<string, unknown> = {}) => {
     let t = NOW
-    const ops: unknown[] = []
-    let calls = 0
-    const deps = base({
+    return base({
       now: () => t,
       sleep: async (ms: number) => {
         t += ms
       },
       actorFor: async () => ({ id: ACTOR, isAdmin: true, via: 'session' as const }),
-      carried: async (run: { req: { ops: unknown[] }; origin: unknown }) => {
-        ops.push(...run.req.ops)
-        expect(run.origin).toBeNull()
-        return { status: 'applied' as const, changeId: 7 }
-      },
-      // Down twice while it restarts, then it answers over the pinned certificate.
-      health: async () => {
-        calls++
-        if (calls < 3) throw new AgentError('AGENT_UNREACHABLE', 0, 'down')
-        return {}
-      },
       listStacks: async () => [{ name: 'acme-dev' }],
       stack: async (_d: unknown, name: string) => ({
         name,
@@ -589,7 +916,25 @@ describe('resize: the plan gates and the run', () => {
       smoke: async () => null,
       banner: async (_e: unknown, b: Record<string, unknown>) =>
         'clear' in b ? 'cleared' : 'shown',
-      notify: async () => 1
+      notify: async () => 1,
+      ...over
+    })
+  }
+
+  it('carries the type change on the location gate, asks for a running box, follows the type', async () => {
+    await unsuspend()
+    const changes: Array<{ ops: unknown[]; origin: unknown }> = []
+    let calls = 0
+    const deps = runDeps({
+      carried: async (run: { req: { ops: unknown[] }; origin: unknown }) => {
+        changes.push({ ops: run.req.ops, origin: run.origin })
+        return { status: 'applied' as const, changeId: 7 }
+      },
+      health: async () => {
+        calls++
+        if (calls < 3) throw new AgentError('AGENT_UNREACHABLE', 0, 'down')
+        return {}
+      }
     })
     const plan = await resize.planResize(
       buildId,
@@ -604,10 +949,18 @@ describe('resize: the plan gates and the run', () => {
       deps as never
     )
     await started.done
-    const row = await readLocationBuild(started.id)
-    expect(row?.status).toBe('ready')
-    expect(ops).toEqual([
-      { action: 'update', resourceId: instanceId, fields: { instance_type: 't3.small' } }
+    expect((await readLocationBuild(started.id))?.status).toBe('ready')
+    expect(changes).toEqual([
+      {
+        ops: [
+          {
+            action: 'update',
+            resourceId: instanceId,
+            fields: { instance_type: 't3.small', running: true }
+          }
+        ],
+        origin: { kind: 'location', buildId: started.id }
+      }
     ])
     const build = await readLocationBuild(buildId)
     expect((build?.plan as { input: { instance_type: string } }).input.instance_type).toBe(
@@ -615,18 +968,48 @@ describe('resize: the plan gates and the run', () => {
     )
   })
 
+  it('a box left stopped fails MACHINE_STOPPED at once; planning the same type then only starts it', async () => {
+    await unsuspend()
+    const stopped = async () => ({
+      status: 'stopped',
+      reason: 'Client.UserInitiatedShutdown',
+      spot_request: null,
+      public_ip: null
+    })
+    const deps = runDeps({
+      carried: async () => ({ status: 'applied' as const, changeId: 8 }),
+      readInstance: stopped
+    })
+    const plan = await resize.planResize(
+      buildId,
+      { target: 'machine', to_type: 't3.small' },
+      deps as never
+    )
+    const started = await resize.startResize(
+      buildId,
+      { target: 'machine', to_type: 't3.small' },
+      plan.plan_hash,
+      ACTOR,
+      deps as never
+    )
+    await started.done
+    expect((await readLocationBuild(started.id))?.error_code).toBe('MACHINE_STOPPED')
+    // The type followed; planning it again is the Start action.
+    const again = await resize.planResize(
+      buildId,
+      { target: 'machine', to_type: 't3.small' },
+      deps as never
+    )
+    expect(again.start_only).toBe(true)
+  })
+
   it('another certificate after the restart suspends the location', async () => {
-    await db('nivaro_hub_drivers')
-      .where({ id: driverId })
-      .update({ config: JSON.stringify({ agent_fingerprint: FP_OLD }) })
-    const deps = base({
-      actorFor: async () => ({ id: ACTOR, isAdmin: true, via: 'session' as const }),
+    await unsuspend()
+    const deps = runDeps({
       carried: async () => ({ status: 'applied' as const, changeId: 8 }),
       health: async () => {
         throw new AgentError('PIN_MISMATCH', 0, 'pin')
-      },
-      banner: async () => 'shown',
-      notify: async () => 1
+      }
     })
     const plan = await resize.planResize(
       buildId,

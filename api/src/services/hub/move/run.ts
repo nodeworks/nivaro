@@ -371,6 +371,7 @@ export async function startMove(
   if (env.placement_id == null)
     throw new MoveError('NO_PLACEMENT', 'The environment has no placement to move from.')
   const fromPlacementId = Number(env.placement_id)
+  await refuseSpotProduction(envId, body.to)
 
   const open = await openMoveOf(envId)
   if (open)
@@ -2417,6 +2418,16 @@ export async function setMoveChecklist(
 }
 
 /** The plan for a move (POST /move/plan). */
+/**
+ * loccost: production never moves onto a spot location (services/hub/location/spot.ts). In the
+ * service, so the route, capacity rebalance and every later caller are judged alike.
+ */
+async function refuseSpotProduction(envId: number, to: unknown): Promise<void> {
+  const { spotMoveRefusal } = await import('../location/spot.js')
+  const refused = await spotMoveRefusal(envId, to)
+  if (refused) throw new MoveError(refused.code, refused.message, refused.status)
+}
+
 export async function planFor(
   envId: number,
   rawTo: unknown,
@@ -2433,6 +2444,7 @@ export async function planFor(
   }
   const env = await db(ENVS).where({ id: envId }).first('id')
   if (!env) throw new MoveError('NOT_FOUND', 'No such environment.', 404)
+  await refuseSpotProduction(envId, to)
   try {
     return await e.planner(envId, to)
   } catch (err) {

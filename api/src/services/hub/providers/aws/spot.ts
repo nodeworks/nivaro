@@ -51,3 +51,29 @@ export async function spotPriceHourly(
   }))
   return averageNewestSpotPrice(rows)
 }
+
+/**
+ * The state of a spot request (open | active | closed | cancelled | failed), or null when AWS no
+ * longer lists it (a cancelled request disappears after a while).
+ */
+export async function spotRequestState(
+  ctx: AwsCtx,
+  region: string,
+  requestId: string
+): Promise<string | null> {
+  try {
+    const r = await awsQuery(
+      ctx,
+      'ec2',
+      'DescribeSpotInstanceRequests',
+      { SpotInstanceRequestId: [requestId] },
+      { region }
+    )
+    const item = items(r.spotInstanceRequestSet)[0]
+    return item ? text(child(item, 'state')) || null : null
+  } catch (e) {
+    if (/InvalidSpotInstanceRequestID/.test(String((e as { code?: unknown })?.code ?? '')))
+      return null
+    throw e
+  }
+}

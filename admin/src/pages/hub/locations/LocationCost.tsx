@@ -68,10 +68,11 @@ export const REPLACE_STEP_ORDER: LocationStepKey[] = [
   'notify',
   'banner',
   'machine',
-  'retire',
   'wait',
   'pin',
   'enrol',
+  'move',
+  'retire',
   'repin',
   'stacks',
   'banner_clear'
@@ -596,15 +597,22 @@ function ResizePanel({
         />
       ) : !p ? null : (
         <>
-          <p className='m-0 text-[12.5px] text-slate-700 dark:text-slate-200'>
-            <span className='font-mono'>{p.from_type}</span> →{' '}
-            <span className='font-mono'>{p.to_type}</span>. Every app on this location is
-            unavailable for about {p.downtime.min_minutes}–{p.downtime.max_minutes} minutes
-            {target === 'machine'
-              ? ' while the machine stops, changes and starts again; the Hub checks it comes back as the same machine.'
-              : ' while AWS changes the database.'}{' '}
-            {moneyLine(p.monthly_cents_now, p.monthly_cents_after)}
-          </p>
+          {p.start_only ? (
+            <p className='m-0 text-[12.5px] text-slate-700 dark:text-slate-200'>
+              The machine is stopped at <span className='font-mono'>{p.to_type}</span>. This only
+              starts it again; the Hub checks it comes back as the same machine.
+            </p>
+          ) : (
+            <p className='m-0 text-[12.5px] text-slate-700 dark:text-slate-200'>
+              <span className='font-mono'>{p.from_type}</span> →{' '}
+              <span className='font-mono'>{p.to_type}</span>. Every app on this location is
+              unavailable for about {p.downtime.min_minutes}–{p.downtime.max_minutes} minutes
+              {target === 'machine'
+                ? ' while the machine stops, changes and starts again; the Hub checks it comes back as the same machine.'
+                : ' while AWS changes the database.'}{' '}
+              {moneyLine(p.monthly_cents_now, p.monthly_cents_after)}
+            </p>
+          )}
           <FrameFacts p={p} what='change' />
           {go.error != null && (
             <ErrorNotice description={locationError(go.error, 'Could not start the change')} />
@@ -727,10 +735,13 @@ function MachinePanel({
             {p.recovery ? 'AWS stopped the spot machine: this is the way back now. ' : ''}A new{' '}
             <span className='font-mono'>{p.to.instance_type}</span> (
             {p.to.market === 'spot' ? 'spot' : 'on demand'}) replaces{' '}
-            <span className='font-mono'>{p.from.instance_type}</span>. It keeps the location’s
-            address; the Hub pins and enrols it like a new location, removes the old machine and
-            applies every stack again. Apps are unavailable for about {p.downtime.min_minutes}–
-            {p.downtime.max_minutes} minutes.{' '}
+            <span className='font-mono'>{p.from.instance_type}</span> (now {p.machine_now}), with
+            agent {p.agent_version}
+            {p.agent_was && p.agent_was !== p.agent_version ? ` (built with ${p.agent_was})` : ''}.
+            The Hub proves the new machine first — pinned and enrolled like a new location — then
+            moves the location’s address to it, removes the old machine and makes sure it is gone,
+            and applies every stack again, waiting for each. Apps are unavailable for about{' '}
+            {p.downtime.min_minutes}–{p.downtime.max_minutes} minutes.{' '}
             {p.monthly_cents_now != null && p.monthly_cents_after != null
               ? `${cents(p.monthly_cents_now)} → about ${cents(p.monthly_cents_after)} a month.`
               : ''}

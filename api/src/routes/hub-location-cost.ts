@@ -107,6 +107,7 @@ export function hubLocationCostRoutes(app: FastifyInstance) {
       const build = await buildOf(req)
       if (!build) return notFound(reply)
       const b = body(req)
+      if (!ownTarget(build, b)) return notFound(reply)
       const row = await dismissSuggestion({
         target_kind: b.target_kind,
         target_id: b.target_id,
@@ -130,6 +131,7 @@ export function hubLocationCostRoutes(app: FastifyInstance) {
       const build = await buildOf(req)
       if (!build) return notFound(reply)
       const b = body(req)
+      if (!ownTarget(build, b)) return notFound(reply)
       const restored = await restoreSuggestion({
         target_kind: b.target_kind,
         target_id: b.target_id,
@@ -209,6 +211,18 @@ async function buildOf(req: FastifyRequest): Promise<LocationBuildRow | null> {
   if (id === null) return null
   const b = await readLocationBuild(id)
   return b && b.kind === 'build' ? b : null
+}
+
+/** The suggestion's target is this location's own machine or shared RDS. */
+function ownTarget(build: LocationBuildRow, b: Body): boolean {
+  const id = Number(b.target_id)
+  const want =
+    b.target_kind === 'machine'
+      ? build.made.resources.instance
+      : b.target_kind === 'database'
+        ? build.made.resources.rds_instance
+        : undefined
+  return Number.isInteger(id) && want != null && Number(want) === id
 }
 
 /** A resize / machine replacement row as answered: no sealed value, no plan internals. */

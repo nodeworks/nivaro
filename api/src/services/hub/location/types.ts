@@ -59,6 +59,7 @@ export type LocationMachineStepKey =
   | 'wait'
   | 'pin'
   | 'enrol'
+  | 'move'
   | 'repin'
   | 'stacks'
   | 'smoke'
@@ -98,6 +99,8 @@ export interface LocationMade {
   instance_id?: string
   elastic_ip?: string
   fingerprint?: string
+  /** loccost: a machine run is done with the box and only re-applies stacks (reboot-live.ts). */
+  machine_done?: boolean
 }
 
 export interface LocationBuildRow {

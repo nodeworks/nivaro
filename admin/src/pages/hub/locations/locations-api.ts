@@ -58,6 +58,7 @@ export type LocationStepKey =
   // A resize's and a new machine's steps (loccost).
   | 'resize'
   | 'retire'
+  | 'move'
   | 'repin'
 
 /** A reboot row's steps in run order. */
@@ -758,6 +759,7 @@ export const LOCATION_STEP_LABELS: Record<LocationStepKey, string> = {
   banner_clear: 'Take the banner down',
   resize: 'Change the type',
   retire: 'Remove the old machine',
+  move: 'Move the address to the new machine',
   repin: 'Pin the new machine'
 }
 

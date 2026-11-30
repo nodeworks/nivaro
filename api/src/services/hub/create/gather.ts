@@ -532,9 +532,11 @@ async function gatherShared(i: Partial<CreateAppInput>): Promise<SharedCreationF
   const id = Number(t.shared_id)
   const deployment = Number.isInteger(id) && id > 0 ? await getShared(id) : null
   if (!deployment) return { deployment: null, poolUsed: 0, routed: [] }
-  const [poolUsed, routed] = await Promise.all([
+  const [poolUsed, routed, spot] = await Promise.all([
     sharedPoolUsed(deployment.id),
-    deployment.mode === 'docker' ? lastRoutedNames(deployment.id) : Promise.resolve([])
+    deployment.mode === 'docker' ? lastRoutedNames(deployment.id) : Promise.resolve([]),
+    // loccost: a shared deployment whose stack runs on a spot location takes no production.
+    import('../location/spot.js').then((m) => m.spotLocationOfDriver(deployment.driver_id))
   ])
-  return { deployment, poolUsed, routed }
+  return { deployment, poolUsed, routed, ...(spot ? { spotLocation: spot.name } : {}) }
 }

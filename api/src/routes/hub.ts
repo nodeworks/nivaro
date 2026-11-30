@@ -634,21 +634,16 @@ async function placementRefusal(
 }
 
 /**
- * loccost: the refusal for an environment that would count as production on a spot location
- * (null = allowed). `production` = the flag the write sets (undefined = unchanged).
+ * loccost: the app as it will be after an environment write, judged by THE production rule; an
+ * environment that would count as production on a spot location refuses (services/hub/location/
+ * spot.ts — a sibling write can flip one too, so the whole app is judged).
  */
 async function spotEnvRefusal(
-  placementId: number | null | undefined,
-  env: { id: number; app_id: number; key: string; position?: number | null },
-  production: boolean | null | undefined
+  appId: number,
+  writes: import('../services/hub/location/spot.js').EnvWrite[]
 ) {
-  if (placementId == null) return null
-  const { placementDriver, spotPlacementRefusal } = await import('../services/hub/location/spot.js')
-  const driverId = await placementDriver(placementId)
-  if (driverId == null) return null
-  return spotPlacementRefusal(driverId, [
-    { ...env, ...(production !== undefined ? { production } : {}) }
-  ])
+  const { spotProductionRefusal } = await import('../services/hub/location/spot.js')
+  return spotProductionRefusal(appId, writes)
 }
 
 /** Phase 6: the kind of placement `id` (null = none, or no such placement). */
@@ -678,11 +673,16 @@ function environmentRoutes(app: FastifyInstance) {
     if (refused) return fail(reply, refused.status, refused.code, refused.error)
     {
       // loccost: production never lands on a spot location (spot.ts).
-      const spot = await spotEnvRefusal(
-        patch.placement_id as number | null | undefined,
-        { id: -1, app_id: appId, key: String(patch.key), position: patch.position as number },
-        patch.production as boolean | null | undefined
-      )
+      const spot = await spotEnvRefusal(appId, [
+        {
+          env: {
+            id: -1,
+            key: String(patch.key),
+            ...(patch.position !== undefined ? { position: patch.position as number } : {}),
+            placement_id: (patch.placement_id as number | null | undefined) ?? null
+          }
+        }
+      ])
       if (spot) return fail(reply, spot.status, spot.code, spot.message)
     }
     // Phase 6: an environment reaches a shared deployment only through place-shared (or a move).
@@ -866,26 +866,23 @@ function environmentRoutes(app: FastifyInstance) {
     if (refused) return fail(reply, refused.status, refused.code, refused.error)
     if (
       patch.placement_id !== undefined ||
-      patch.production !== undefined ||
       patch.position !== undefined ||
       patch.key !== undefined
     ) {
-      // loccost: the environment as it will be (its placement, flag, key, position) never counts
-      // as production on a spot location (spot.ts).
-      const spot = await spotEnvRefusal(
-        patch.placement_id !== undefined
-          ? (patch.placement_id as number | null)
-          : current.placement_id == null
-            ? null
-            : Number(current.placement_id),
+      // loccost: the app as it will be (this environment's placement, key, position) never puts
+      // production on a spot location (spot.ts).
+      const spot = await spotEnvRefusal(Number(current.app_id), [
         {
-          id,
-          app_id: Number(current.app_id),
-          key: String(patch.key ?? current.key),
-          position: (patch.position ?? current.position) as number
-        },
-        patch.production as boolean | null | undefined
-      )
+          env: {
+            id,
+            ...(patch.key !== undefined ? { key: String(patch.key) } : {}),
+            ...(patch.position !== undefined ? { position: patch.position as number } : {}),
+            ...(patch.placement_id !== undefined
+              ? { placement_id: patch.placement_id as number | null }
+              : {})
+          }
+        }
+      ])
       if (spot) return fail(reply, spot.status, spot.code, spot.message)
     }
     if (await linkTokenInUse(sent, id))
@@ -947,6 +944,11 @@ function environmentRoutes(app: FastifyInstance) {
       // environment and its placements to resume or roll back.
       const open = await moveOpenRefusal({ envIds: [id] })
       if (open) return fail(reply, open.status, open.code, open.message)
+      {
+        // loccost: deleting one can make another, on a spot location, the app's last (production).
+        const spot = await spotEnvRefusal(Number(current.app_id), [{ remove: id }])
+        if (spot) return fail(reply, spot.status, spot.code, spot.message)
+      }
       let stackRefusal: DeleteRefusal | null
       try {
         stackRefusal = await dockerEnvironmentDeleteRefusal(id)
@@ -1202,13 +1204,8 @@ function placementRoutes(app: FastifyInstance) {
       const mixed = await placementDriverRefusal(id, checked.row.driver_id)
       if (mixed) return fail(reply, mixed.status, mixed.code, mixed.message)
       // loccost: production never lands on a spot location (spot.ts).
-      const { environmentsOfPlacement, spotPlacementRefusal } = await import(
-        '../services/hub/location/spot.js'
-      )
-      const spot = await spotPlacementRefusal(
-        checked.row.driver_id,
-        await environmentsOfPlacement(id)
-      )
+      const { spotPlacementDriverRefusal } = await import('../services/hub/location/spot.js')
+      const spot = await spotPlacementDriverRefusal(id, checked.row.driver_id)
       if (spot) return fail(reply, spot.status, spot.code, spot.message)
     }
     // P4-31: the Hub finds a running stack through this placement's driver and stack name.

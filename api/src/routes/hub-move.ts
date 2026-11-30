@@ -134,10 +134,6 @@ export function hubMoveRoutes(app: FastifyInstance) {
     const envId = envParam(req)
     if (envId === null) return refuse(reply, 404, 'NOT_FOUND', 'No such environment.')
     return guarded(reply, async () => {
-      // loccost: production never moves onto a spot location.
-      const { spotMoveRefusal } = await import('../services/hub/location/spot.js')
-      const spot = await spotMoveRefusal(envId, body(req).to)
-      if (spot) return refuse(reply, spot.status, spot.code, spot.message)
       const plan = await planFor(envId, body(req).to)
       // Task 44a: where it runs now → the target, at the chargeback rates (not in the plan hash).
       const cost = await moveCost(envId, body(req).to).catch(() => null)
@@ -173,12 +169,6 @@ export function hubMoveRoutes(app: FastifyInstance) {
         : false
     const frozen = await environmentFreezeRefusal(envId, 'move', { skipWindows: !!outside })
     if (frozen) return refuse(reply, frozen.status, frozen.code, frozen.message)
-    {
-      // loccost: production never moves onto a spot location.
-      const { spotMoveRefusal } = await import('../services/hub/location/spot.js')
-      const spot = await spotMoveRefusal(envId, body(req).to)
-      if (spot) return refuse(reply, spot.status, spot.code, spot.message)
-    }
     return guarded(reply, async () => {
       // A production move needs its pre-deploy checklist ticked (services/hub/changes).
       const out = await startWithChecklist(
