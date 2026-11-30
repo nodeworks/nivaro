@@ -970,6 +970,14 @@ export const CREATE_COPY: Record<string, Copy> = {
   // Full domains: extra names that redirect to the main name, and other domains' certificates.
   BAD_EXTRA_NAMES: { title: 'An extra name is not one the Hub takes', detail: true },
   EXTRA_NAMES_UNSUPPORTED: { title: 'Extra names cannot redirect here', detail: true },
+  SHARED_ADMIN_ONLY: {
+    title: 'Only a Hub administrator can add that domain’s certificate',
+    detail: true
+  },
+  DOMAIN_NEEDS_CERT: {
+    title: 'That domain has no certificate on the location’s load balancer yet',
+    hint: 'Add the first name in this domain through Create app, which makes its certificate.'
+  },
   CERTIFICATE_NOT_ISSUED: {
     title: 'AWS has not issued the certificate for that domain yet',
     detail: true

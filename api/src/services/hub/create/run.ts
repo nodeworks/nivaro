@@ -272,7 +272,18 @@ export async function startCreation(
 ): Promise<{ app_id: number; environments: Array<{ id: number; key: string }> }> {
   const r = resolve(deps)
   const out = await withStartLock(r, async () => {
-    const facts = await gatherCreationFacts(input, r.gather)
+    // Full domains: a location certificate for another domain is a Hub administrator's part.
+    let actorIsAdmin = r.gather?.actorIsAdmin
+    if (actorIsAdmin === undefined) {
+      const { hubActorForUser } = await import('../providers/hooks/carried.js')
+      actorIsAdmin = await hubActorForUser(user.id)
+        .then((a) => (a ? a.isAdmin : undefined))
+        .catch(() => undefined)
+    }
+    const facts = await gatherCreationFacts(input, {
+      ...r.gather,
+      ...(actorIsAdmin !== undefined ? { actorIsAdmin } : {})
+    })
     const plan = buildCreationPlan(input, facts)
     if (!plan.ok)
       throw new CreationError(plan.blockers[0].code, plan.blockers[0].text, 409, plan.blockers)

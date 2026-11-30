@@ -177,6 +177,8 @@ export interface CreationFacts {
   encryptionKey: boolean
   /** The origin apps are told as HUB_URL: deployment-mode.ts hubPublicOrigin() (ruling X-5). */
   hubUrl: string | null
+  /** Full domains: the person planning is a Hub administrator; absent = not known. */
+  actorIsAdmin?: boolean
   /** Where the input sends the app (creationKindOf; the planner reads the input itself). */
   kind?: CreationKind
   docker?: DockerCreationFacts

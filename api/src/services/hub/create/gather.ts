@@ -70,6 +70,11 @@ export interface GatherCreationDeps {
   /** Docker creations: the agent's health and stacks (default: the agent client). */
   agentHealth?: (driver: DockerDriverRow) => Promise<AgentHealth>
   agentStack?: (driver: DockerDriverRow, name: string) => Promise<StackStatus | null>
+  /**
+   * Full domains: the person planning is a Hub administrator (a deploy location's certificate
+   * for another domain is a shared part). Absent = unknown (the engine still judges it).
+   */
+  actorIsAdmin?: boolean
 }
 
 class Unreachable extends Error {}
@@ -316,6 +321,7 @@ export async function gatherCreationFacts(
     existing,
     recordedNames,
     takenHostnames: [...hosts],
+    ...(deps.actorIsAdmin !== undefined ? { actorIsAdmin: deps.actorIsAdmin } : {}),
     takenStackNames: [...stacks],
     serverHas,
     projectExists,

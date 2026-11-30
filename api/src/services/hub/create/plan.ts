@@ -902,6 +902,13 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     })
   })
 
+  // Full domains: another domain's certificate on the location is a shared part, made by Hub
+  // administrators only: say so before anything is made (the engine refuses it at run time too).
+  if (locationCerts.length && facts.actorIsAdmin === false)
+    block(
+      'SHARED_ADMIN_ONLY',
+      `${locationCerts.map((c) => c.domain).join(', ')} ${locationCerts.length === 1 ? 'needs' : 'need'} a certificate on the location's load balancer, a shared part only a Hub administrator makes: ask one to create this app, or to add the first name in that domain.`
+    )
   // A zone apex cannot be a CNAME: behind a load balancer it is an alias record to it.
   if (location?.tlsMode === 'load_balancer' && apexNames.length && !location.loadBalancer)
     for (const a of apexNames)

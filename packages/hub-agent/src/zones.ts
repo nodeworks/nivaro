@@ -16,13 +16,35 @@ export const MAX_HUB_ZONES = 20
 
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
+/**
+ * Shared hosting and public-suffix-like domains a zone may never be (nor sit under): a zone here
+ * would let one token route names of other people's services or of a whole country domain.
+ */
+export const DENIED_ZONES: readonly string[] = Object.freeze([
+  'amazonaws.com',
+  'elb.amazonaws.com',
+  'cloudfront.net',
+  'awsglobalaccelerator.com',
+  'elasticbeanstalk.com',
+  'co.uk',
+  'org.uk',
+  'com.au',
+  'co.nz',
+  'co.jp',
+  'com.br'
+])
+
 function isZoneName(z: string): boolean {
   if (z.length > 253) return false
   const labels = z.split('.')
-  return labels.length >= 2 && labels.every((l) => DNS_LABEL_RE.test(l))
+  if (labels.length < 2 || !labels.every((l) => DNS_LABEL_RE.test(l))) return false
+  return !DENIED_ZONES.some((d) => z === d || z.endsWith(`.${d}`))
 }
 
-/** The list as given: lower-case DNS names of ≥ 2 labels, at most 20, each once; else null. */
+/**
+ * The list as given: lower-case DNS names of ≥ 2 labels, none on DENIED_ZONES (or under one), at
+ * most 20, each once; else null.
+ */
 export function parseHubZones(raw: unknown): string[] | null {
   if (!Array.isArray(raw) || raw.length > MAX_HUB_ZONES) return null
   const out: string[] = []

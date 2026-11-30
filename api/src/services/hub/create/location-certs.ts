@@ -13,16 +13,27 @@
 // domain is refused (engine/gates.ts hubRecordBlockers, SHARED_IN_USE).
 //
 // A retry picks every change up where it stopped (`made.location_cert_changes`): a certificate
-// recorded on the build is never asked for twice.
+// recorded on the build is never asked for twice while its resource row is live. A recorded part
+// that was deleted since (or a listener certificate that names another certificate) is made
+// again. The decision "is there one, else make one" and its role write run under a per-location
+// lock (`nvr:hub:location-cert:<build id>`, the creation's keyed lock: Redis in production), so
+// two creations at once never both ask ACM for the same domain.
 
 import { patchLocationBuild, readLocationBuild } from '../location/store.js'
 import type { HubActor } from '../providers/engine/contract.js'
 import type { CarriedOutcome, CarriedRun } from '../providers/hooks/carried.js'
-import { readChange, readResource } from '../providers/store.js'
+import { type HubResourceRow, readChange, readResource } from '../providers/store.js'
 import { inDomain, locationNameVerdict, zoneOf } from './extra-names.js'
 import { domainCertRole, type LocationRules, listenerCertRole } from './location-rules.js'
 import type { BaseStepContext } from './steps.js'
 import { StepFailure } from './steps.js'
+import type { KeyedLock } from './store.js'
+
+/** One creation at a time decides (and makes) a location's certificate for a domain. */
+export const locationCertLockKey = (buildId: number) => `nvr:hub:location-cert:${buildId}`
+/** How long a creation waits for another one's certificate decision (default 10 minutes). */
+const LOCK_WAIT_MS = 10 * 60_000
+const LOCK_POLL_MS = 2_000
 
 /** ACM states a certificate never leaves for ISSUED: waiting longer cannot help. */
 const CERT_DEAD_STATES: ReadonlySet<string> = new Set([
@@ -42,7 +53,12 @@ export interface LocationCertDeps {
   /** How long one certificate may take to be issued (default 30 minutes). */
   issueDeadlineMs?: number
   pollMs?: number
+  /** The per-location lock (default the step's keyed lock, ctx.deps.repoLock). */
+  lock?: KeyedLock
+  lockWaitMs?: number
 }
+
+const live = (r: HubResourceRow | null): r is HubResourceRow => !!r && !r.deleted_at
 
 /** The domains (other than the location's own) whose certificate the listener still needs. */
 export function domainsNeedingCerts(names: readonly string[], loc: LocationRules): string[] {
@@ -81,46 +97,91 @@ export async function ensureLocationCerts(
   const record = ctx.made
   const changes: Record<string, number> = { ...(record.location_cert_changes ?? {}) }
 
-  /** Runs one shared change for a part and records the resource it made on the build. */
-  const make = async (key: string, role: string, op: CarriedRun['req']['ops'][number]) => {
-    const build = await readLocationBuild(buildId)
-    const have = Number(build?.made.resources[role])
-    if (Number.isInteger(have) && have > 0) return have
-    const out = await deps.runCarried({
-      req: { connectionId: conn, scope: 'shared', ops: [op] },
-      actor,
-      origin: null,
-      changeId: changes[key] ?? null,
-      onPlanned: async (id) => {
-        changes[key] = id
-        record.location_cert_changes = { ...changes }
-        await ctx.saveMade()
-      },
-      ...(ctx.signal ? { signal: ctx.signal } : {}),
-      sleep: deps.sleep
-    })
-    if (out.status !== 'applied')
-      throw new StepFailure(
-        out.status === 'blocked' ? out.code : 'PROVIDER_CHANGE_FAILED',
-        out.status === 'pending_approval'
-          ? `Resource change #${out.changeId} waits for a Hub administrator's approval; retry once it is approved.`
-          : `Resource change${out.changeId ? ` #${out.changeId}` : ''} did not apply: ${out.message}`
-      )
-    const row = await readChange(out.changeId)
-    const id = Number(row?.steps.find((s) => s.resourceId != null)?.resourceId)
-    if (!Number.isInteger(id) || id < 1)
-      throw new StepFailure(
-        'PROVIDER_CHANGE_FAILED',
-        `Resource change #${out.changeId} made no part on record: retry the step.`
-      )
-    // Kept on the build: the location's own part from now on (its page, its removal).
-    const fresh = await readLocationBuild(buildId)
-    if (fresh)
-      await patchLocationBuild(buildId, {
-        made: { ...fresh.made, resources: { ...fresh.made.resources, [role]: id } }
-      })
-    return id
+  const lock = deps.lock ?? ctx.deps.repoLock
+  /** Runs `fn` holding the location's certificate lock (waits for another creation's). */
+  const locked = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const key = locationCertLockKey(buildId)
+    const until = deps.now() + (deps.lockWaitMs ?? LOCK_WAIT_MS)
+    let token = await lock.take(key)
+    while (!token) {
+      if (deps.now() > until || ctx.signal?.aborted)
+        throw new StepFailure(
+          'LOCK_UNAVAILABLE',
+          'Another creation is making a certificate on this deploy location: retry in a few minutes.'
+        )
+      await deps.sleep(LOCK_POLL_MS)
+      token = await lock.take(key)
+    }
+    try {
+      return await fn()
+    } finally {
+      await lock.release(key, token)
+    }
   }
+
+  /**
+   * Runs one shared change for a part and records the resource it made on the build, unless the
+   * build already holds a live part for the role that `fits` (a listener certificate must name
+   * the certificate in use). Under the location's lock.
+   */
+  const make = (
+    key: string,
+    role: string,
+    op: CarriedRun['req']['ops'][number],
+    fits: (row: HubResourceRow) => boolean = () => true
+  ) =>
+    locked(async () => {
+      const build = await readLocationBuild(buildId)
+      const have = Number(build?.made.resources[role])
+      if (Number.isInteger(have) && have > 0) {
+        const row = await readResource(have)
+        if (live(row) && fits(row)) return have
+      }
+      // A change of an earlier try is picked up only while what it made is still there.
+      let changeId: number | null = changes[key] ?? null
+      if (changeId != null) {
+        const prior = await readChange(changeId)
+        const madeId = Number(prior?.steps.find((x) => x.resourceId != null)?.resourceId)
+        if (prior?.status === 'applied') {
+          const row = madeId > 0 ? await readResource(madeId) : null
+          if (!live(row) || !fits(row)) changeId = null
+        }
+      }
+      const out = await deps.runCarried({
+        req: { connectionId: conn, scope: 'shared', ops: [op] },
+        actor,
+        origin: null,
+        changeId,
+        onPlanned: async (id) => {
+          changes[key] = id
+          record.location_cert_changes = { ...changes }
+          await ctx.saveMade()
+        },
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        sleep: deps.sleep
+      })
+      if (out.status !== 'applied')
+        throw new StepFailure(
+          out.status === 'blocked' ? out.code : 'PROVIDER_CHANGE_FAILED',
+          out.status === 'pending_approval'
+            ? `Resource change #${out.changeId} waits for a Hub administrator's approval; retry once it is approved.`
+            : `Resource change${out.changeId ? ` #${out.changeId}` : ''} did not apply: ${out.message}`
+        )
+      const row = await readChange(out.changeId)
+      const id = Number(row?.steps.find((x) => x.resourceId != null)?.resourceId)
+      if (!Number.isInteger(id) || id < 1)
+        throw new StepFailure(
+          'PROVIDER_CHANGE_FAILED',
+          `Resource change #${out.changeId} made no part on record: retry the step.`
+        )
+      // Kept on the build: the location's own part from now on (its page, its removal).
+      const fresh = await readLocationBuild(buildId)
+      if (fresh)
+        await patchLocationBuild(buildId, {
+          made: { ...fresh.made, resources: { ...fresh.made.resources, [role]: id } }
+        })
+      return id
+    })
 
   for (const domain of domains) {
     const zone = zoneOf(domain, loc.zones ?? [])
@@ -168,15 +229,20 @@ export async function ensureLocationCerts(
         )
       await deps.sleep(deps.pollMs ?? 15_000)
     }
-    await make(`listener:${domain}`, listenerCertRole(domain), {
-      action: 'create',
-      type: 'aws.listener_certificate',
-      fields: {
-        region,
-        listener: { resourceId: loc.httpsListenerId },
-        certificate: { resourceId: certId }
-      }
-    })
+    await make(
+      `listener:${domain}`,
+      listenerCertRole(domain),
+      {
+        action: 'create',
+        type: 'aws.listener_certificate',
+        fields: {
+          region,
+          listener: { resourceId: loc.httpsListenerId },
+          certificate: { resourceId: certId }
+        }
+      },
+      (row) => row.refs.some((r) => r.resourceId === certId)
+    )
     ctx.log(`location certificate for ${domain} on the load balancer`)
   }
   return domains

@@ -127,7 +127,8 @@ export async function managedPublicZones(connectionId: number): Promise<NameZone
   for (const r of rows) {
     const o = parse(r.observed)
     const f = o && isRecord(o.fields) ? o.fields : null
-    if (f?.private === true) continue
+    // Public only when the observation says so: a zone not read yet is never offered.
+    if (f?.private !== false) continue
     const name = bare(f?.name ?? o?.name ?? r.name)
     if (name && !out.some((z) => z.name === name)) out.push({ resourceId: Number(r.id), name })
   }
@@ -147,6 +148,42 @@ async function observedFields(id: number | null): Promise<Record<string, unknown
   } catch {
     return null
   }
+}
+
+/** Which of these resource rows are live (not deleted). A read that fails = none. */
+export async function liveResourceIds(ids: number[]): Promise<Set<number>> {
+  const want = [...new Set(ids.filter((x) => Number.isInteger(x) && x > 0))]
+  if (!want.length) return new Set()
+  try {
+    const rows = (await db('nivaro_hub_resources')
+      .whereIn('id', want)
+      .whereNull('deleted_at')
+      .select('id')) as Array<{ id: unknown }>
+    return new Set(rows.map((r) => Number(r.id)))
+  } catch {
+    return new Set()
+  }
+}
+
+/**
+ * Load balancer mode: the other domains whose certificate AND listener certificate the build
+ * recorded and whose resource rows are still live. A deleted part no longer covers its domain
+ * (the next creation that needs it makes it again).
+ */
+export async function liveCertDomains(resources: Record<string, unknown>): Promise<string[]> {
+  const byDomain = new Map<string, { cert: number; listener: number }>()
+  for (const [role, raw] of Object.entries(resources)) {
+    const m = /^(domain_cert|listener_cert):(.+)$/.exec(role)
+    if (!m) continue
+    const d = byDomain.get(m[2]) ?? { cert: 0, listener: 0 }
+    if (m[1] === 'domain_cert') d.cert = Number(raw)
+    else d.listener = Number(raw)
+    byDomain.set(m[2], d)
+  }
+  const live = await liveResourceIds([...byDomain.values()].flatMap((d) => [d.cert, d.listener]))
+  return [...byDomain.entries()]
+    .filter(([, d]) => live.has(d.cert) && live.has(d.listener))
+    .map(([domain]) => domain)
 }
 
 /**
@@ -183,12 +220,7 @@ export async function locationRulesFor(driver: DockerDriverRow): Promise<Locatio
   const zoneId = Number(driver.config.dns_zone_resource_id)
   const balancer = lb ? await observedFields(madeResourceId(build.made, 'load_balancer')) : null
   const certDomains = lb
-    ? [
-        ...(domain ? [domain] : []),
-        ...Object.keys(build.made.resources)
-          .filter((k) => k.startsWith('listener_cert:'))
-          .map((k) => k.slice('listener_cert:'.length))
-      ]
+    ? [...(domain ? [domain] : []), ...(await liveCertDomains(build.made.resources))]
     : []
   return {
     buildStatus: build.status,

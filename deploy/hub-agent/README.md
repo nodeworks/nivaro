@@ -363,7 +363,10 @@ join `nivaro.hub.hosts`. Health answers `redirects: true`.
 ## Hub zones (0.2.7)
 
 On a machine the Hub built (`HUB_AGENT_SELF_UPDATE=1`), `PUT /v1/self/zones`
-with `{zones: [...]}` (at most 20 lower-case DNS names of two labels or more)
+with `{zones: [...]}` (at most 20 lower-case DNS names of two labels or more,
+none of them a shared-hosting or public-suffix-like domain nor under one:
+`amazonaws.com`, `elb.amazonaws.com`, `cloudfront.net`, `awsglobalaccelerator.com`,
+`elasticbeanstalk.com`, `co.uk`, `org.uk`, `com.au`, `co.nz`, `co.jp`, `com.br`)
 replaces the zones the Hub manages for the box: a name equal to a zone or under
 it may be routed beside `HUB_AGENT_HOST_SUFFIXES` (the bare domain, a name in
 another hosted zone). The list is written to `<HUB_AGENT_STATE_DIR>/hub-zones.json`

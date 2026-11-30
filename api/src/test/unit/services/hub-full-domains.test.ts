@@ -341,6 +341,15 @@ describe('Create app with full domains', () => {
     expect(text).toContain("an alias A record to the location's load balancer")
   })
 
+  it('load balancer mode: a new domain certificate is refused early for a non-administrator', () => {
+    const asOwner = { ...facts(dockerFacts(lb)), actorIsAdmin: false }
+    expect(codes(buildCreationPlan(input('nivaro.dev'), asOwner))).toContain('SHARED_ADMIN_ONLY')
+    // Not known (an older caller): the engine judges it at run time.
+    expect(codes(buildCreationPlan(input('nivaro.dev'), facts(dockerFacts(lb))))).toEqual([])
+    // A name under the location's own domain needs no new certificate.
+    expect(codes(buildCreationPlan(input('x.apps.example.com'), asOwner))).toEqual([])
+  })
+
   it('load balancer mode re-uses a certificate the location already has', () => {
     const p = buildCreationPlan(
       input('nivaro.dev'),

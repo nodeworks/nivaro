@@ -2523,17 +2523,17 @@ export const hubAwsLocationsDocs: DocSection = {
         ],
         [
           'Certificates, load balancer mode',
-          'A name in another domain needs that domain’s certificate on the load balancer: the Hub asks ACM for one (`*.<domain>` and `<domain>`, validated in its zone), waits until AWS issues it (up to 30 minutes, else `CERTIFICATE_NOT_ISSUED`; Retry waits again) and adds it to the HTTPS listener as an extra certificate. It is a shared part of the location: made once per domain, re-used by later apps, shown on the location’s page with its cost (public ACM certificates are free), made by Hub administrators only (`SHARED_ADMIN_ONLY`), never deleted while an app on the location uses a name in that domain (`SHARED_IN_USE`) and removed with the location.'
+          'A name in another domain needs that domain’s certificate on the load balancer: the Hub asks ACM for one (`*.<domain>` and `<domain>`, validated in its zone), waits until AWS issues it (up to 30 minutes, else `CERTIFICATE_NOT_ISSUED`; Retry waits again) and adds it to the HTTPS listener as an extra certificate. It is a shared part of the location: made once per domain, re-used by later apps, shown on the location’s page with its cost (public ACM certificates are free), made by Hub administrators only (`SHARED_ADMIN_ONLY`, said when you plan), never deleted while an app on the location uses a name in that domain (`SHARED_IN_USE`) and removed with the location.'
         ],
         [
           'The agent',
-          'Redirects and names outside the agent’s own domain need Hub agent 0.2.7 (`AGENT_TOO_OLD` on an older one: use Update agent on the location’s page). Before it deploys, the Hub tells the agent which zones it may route (`PUT /v1/self/zones`, only on a machine the Hub built). A single name under the location’s domain still works on 0.2.6.'
+          'Redirects and names outside the agent’s own domain need Hub agent 0.2.7 (`AGENT_TOO_OLD` on an older one: use Update agent on the location’s page). Before it deploys, the Hub sends the agent the exact list of zones it may route (`PUT /v1/self/zones`, only on a machine the Hub built): the location’s domain and the managed public zones of its connection, at most 20, replacing the agent’s list, so a zone the Hub stops managing is taken away. The agent never takes a shared-hosting or public-suffix-like zone (`amazonaws.com`, `cloudfront.net`, `co.uk` and similar). A single name under the location’s domain still works on 0.2.6.'
         ]
       ]
     },
     {
       type: 'p',
-      text: 'Extra names work on any Docker deploy location with Traefik in front and an https main name on port 443, not only on AWS: there they sit under the driver’s own domain, one label deep. A published-port edge, a stack certificate binding, a GitLab or GitHub target and a shared deployment refuse them (`EXTRA_NAMES_UNSUPPORTED`). Extra names added later on the edit form take effect when the stack is applied; their DNS records are made by Create app only, so point a later name at the same edge yourself (or add its record on the app’s Resources).'
+      text: 'Extra names work on any Docker deploy location with Traefik in front and an https main name on port 443, not only on AWS: there they sit under the driver’s own domain, one label deep. A published-port edge, a stack certificate binding, a GitLab or GitHub target and a shared deployment refuse them (`EXTRA_NAMES_UNSUPPORTED`). Extra names added later on the edit form are judged like Create app’s (zones, depth, names already in use, the Hub’s own names) and take effect when the stack is applied. Behind a load balancer an edit only takes a name in a domain that already has its certificate: the first name in a new domain goes through Create app, which makes it (`DOMAIN_NEEDS_CERT`). Their DNS records are made by Create app only, so point a later name at the same edge yourself (or add its record on the app’s Resources).'
     },
     { type: 'h2', id: 'hub-aws-locations-exposure', text: 'What is open to the internet' },
     {

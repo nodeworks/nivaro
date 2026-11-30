@@ -1064,7 +1064,7 @@ function EditEnvironment({
       <Field
         id={`${idPrefix}-extra`}
         label='Extra names (redirect to the main name)'
-        hint={`Up to ${MAX_EXTRA_NAMES}, separated by commas. Each answers 301 to the address over https, path kept, once the stack is applied (Hub agent 0.2.7, Traefik). On an AWS deploy location a name may sit under its domain or in another public Route 53 zone the Hub manages there. Point each name's DNS at the same edge.`}
+        hint={`Up to ${MAX_EXTRA_NAMES}, separated by commas. Each answers 301 to the address over https, path kept, once the stack is applied (Hub agent 0.2.7, Traefik). On an AWS deploy location a name may sit under its domain or in another public Route 53 zone the Hub manages there; behind a load balancer only in a domain that already has its certificate (add the first name in a new domain through Create app).`}
         error={extrasError || null}
       >
         <Input
@@ -1077,6 +1077,13 @@ function EditEnvironment({
           spellCheck={false}
         />
       </Field>
+      <p
+        id={`${idPrefix}-extra-dns`}
+        className='-mt-1 m-0 text-[12px] text-amber-800 dark:text-amber-300'
+      >
+        The Hub makes no DNS record for a name added here: point each one at this environment's edge
+        yourself (or add its record on the app's Resources).
+      </p>
       <div className='flex items-center gap-2'>
         <Button
           size='sm'

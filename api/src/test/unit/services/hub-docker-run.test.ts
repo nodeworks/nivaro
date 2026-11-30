@@ -992,7 +992,7 @@ describe('prepareStackSpec (restart, ruling P4-16)', () => {
     })
   })
 
-  it('full domains: extra names redirect, and a location agent learns the zones first', async () => {
+  it('full domains: extra names redirect, and a location agent gets the exact zone list first', async () => {
     await db('nivaro_hub_environments')
       .where({ id: 2 })
       .update({ extra_hostnames: JSON.stringify(['www.nivaro.dev']) })
@@ -1039,6 +1039,15 @@ describe('prepareStackSpec (restart, ruling P4-16)', () => {
         'nivaro.dev'
       ])
       expect(zonesSent).toHaveLength(1)
+      // A zone the Hub no longer manages is taken away: the exact list replaces the agent's.
+      await prepare(
+        { agent_version: '0.2.7', hub_zones: ['apps.example.com', 'nivaro.dev', 'old.example.org'] },
+        ['apps.example.com', 'nivaro.dev']
+      )
+      expect(zonesSent).toEqual([
+        ['apps.example.com', 'nivaro.dev'],
+        ['apps.example.com', 'nivaro.dev']
+      ])
     } finally {
       await db('nivaro_hub_environments').where({ id: 2 }).update({ extra_hostnames: null })
     }

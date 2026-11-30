@@ -41,6 +41,11 @@ vi.mock('../../../middleware/authenticate.js', () => {
   return { requireAuth: vi.fn(sign), requireAdmin: vi.fn(admin), authenticate: vi.fn(sign) }
 })
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
+// Full domains: what an AWS deploy location says about names, set per test.
+vi.mock('../../../services/hub/create/location-rules.js', async (orig) => ({
+  ...((await orig()) as object),
+  locationRulesFor: vi.fn(async () => null)
+}))
 
 const { db } = (await import('../../../db/index.js')) as unknown as { db: Knex }
 const { up } = await import('../../../db/migrations/542_hub_tables.js')
@@ -52,6 +57,8 @@ const { up: up545 } = await import('../../../db/migrations/545_hub_creations.js'
 const { up: up546 } = await import('../../../db/migrations/546_hub_stack_settings.js')
 const { up: up550 } = await import('../../../db/migrations/550_hub_oidc.js')
 const { up: up551 } = await import('../../../db/migrations/551_hub_signins.js')
+const { up: up588 } = await import('../../../db/migrations/588_hub_extra_hostnames.js')
+const { locationRulesFor } = await import('../../../services/hub/create/location-rules.js')
 const { logActivity } = await import('../../../services/activity.js')
 const { hubRoutes } = await import('../../../routes/hub.js')
 const { setAppRef } = await import('../../../services/io-holder.js')
@@ -82,6 +89,7 @@ beforeAll(async () => {
   await up546(db)
   await up550(db)
   await up551(db)
+  await up588(db)
   await db.schema.createTable('nivaro_users', (t) => {
     t.uuid('id').primary()
     t.string('first_name')
@@ -786,5 +794,107 @@ describe('hub mode off', () => {
         (await off.inject({ method, url, headers: asAdmin })).statusCode
       ]).toEqual([method, url, 404])
     await off.close()
+  })
+})
+
+describe('full domains: an environment edit judges its extra names like Create app', () => {
+  const lb = {
+    buildStatus: 'ready',
+    tlsMode: 'load_balancer' as const,
+    domain: 'apps.example.com',
+    zones: [
+      { resourceId: 31, name: 'example.com' },
+      { resourceId: 32, name: 'nivaro.dev' },
+      { resourceId: 33, name: 'other.org' }
+    ],
+    certDomains: ['apps.example.com', 'nivaro.dev']
+  }
+
+  async function onLocation() {
+    const [driver] = (await db('nivaro_hub_drivers')
+      .insert({ kind: 'docker', name: 'aws-east', config: '{}' })
+      .returning('id')
+      .then((r) => r.map((x: { id: number } | number) => (typeof x === 'object' ? x.id : x)))) as [
+      number
+    ]
+    const [placement] = (await db('nivaro_hub_placements')
+      .insert({ kind: 'dedicated', driver_id: driver, target: '{}' })
+      .returning('id')
+      .then((r) => r.map((x: { id: number } | number) => (typeof x === 'object' ? x.id : x)))) as [
+      number
+    ]
+    vi.mocked(locationRulesFor).mockResolvedValue(lb as never)
+    return placement
+  }
+
+  it('POST: own name, another environment and the Hub itself are refused; a good list is kept', async () => {
+    const prevHubUrl = process.env.HUB_URL
+    process.env.HUB_URL = 'https://hub.example.com'
+    try {
+      const a = await createApp('shop')
+      const first = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'prod',
+        base_url: 'https://shop.example.com',
+        extra_hostnames: ['www.shop.example.com']
+      })
+      expect(first.statusCode).toBe(200)
+      expect(first.json().data.extra_hostnames).toEqual(['www.shop.example.com'])
+      const mine = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'stage',
+        base_url: 'https://stage.example.com',
+        extra_hostnames: ['stage.example.com']
+      })
+      expect([mine.statusCode, mine.json().code]).toEqual([400, 'BAD_EXTRA_NAMES'])
+      const other = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'stage',
+        base_url: 'https://stage.example.com',
+        extra_hostnames: ['www.shop.example.com']
+      })
+      expect([other.statusCode, other.json().code]).toEqual([409, 'HOSTNAME_TAKEN'])
+      const hub = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'stage',
+        base_url: 'https://stage.example.com',
+        extra_hostnames: ['hub.example.com']
+      })
+      expect([hub.statusCode, hub.json().code]).toEqual([409, 'HOSTNAME_TAKEN'])
+    } finally {
+      if (prevHubUrl === undefined) delete process.env.HUB_URL
+      else process.env.HUB_URL = prevHubUrl
+    }
+  })
+
+  it('PATCH on a load-balancer location: zone, depth and a domain with no certificate yet', async () => {
+    const placement = await onLocation()
+    try {
+      const a = await createApp('shop')
+      const env = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'prod',
+        base_url: 'https://nivaro.dev',
+        placement_id: placement
+      })
+      expect(env.statusCode).toBe(200)
+      const id = env.json().data.id as number
+      const patch = (extra: string[]) =>
+        req('PATCH', `/hub/environments/${id}`, asAdmin, { extra_hostnames: extra })
+      const outside = await patch(['www.elsewhere.io'])
+      expect([outside.statusCode, outside.json().code]).toEqual([400, 'HOSTNAME_NOT_ALLOWED'])
+      expect(outside.json().error).toContain('nivaro.dev')
+      const deep = await patch(['a.b.nivaro.dev'])
+      expect([deep.statusCode, deep.json().code]).toEqual([400, 'NAME_OUTSIDE_LOCATION_CERT'])
+      const noCert = await patch(['www.other.org'])
+      expect([noCert.statusCode, noCert.json().code]).toEqual([409, 'DOMAIN_NEEDS_CERT'])
+      expect(noCert.json().error).toMatch(/Create app/)
+      const ok = await patch(['www.nivaro.dev', 'x.apps.example.com'])
+      expect(ok.statusCode).toBe(200)
+      expect(ok.json().data.extra_hostnames).toEqual(['www.nivaro.dev', 'x.apps.example.com'])
+      // A new main name outside the location's zones is refused too.
+      const moved = await req('PATCH', `/hub/environments/${id}`, asAdmin, {
+        base_url: 'https://shop.elsewhere.io'
+      })
+      expect([moved.statusCode, moved.json().code]).toEqual([400, 'HOSTNAME_NOT_ALLOWED'])
+    } finally {
+      vi.mocked(locationRulesFor).mockResolvedValue(null)
+      await db('nivaro_hub_drivers').del()
+    }
   })
 })

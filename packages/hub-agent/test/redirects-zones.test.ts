@@ -247,6 +247,20 @@ describe('zones file', () => {
     expect(parseHubZones(Array.from({ length: 21 }, (_, i) => `z${i}.com`))).toBeNull()
   })
 
+  it('refuses shared-hosting and public-suffix-like zones, and names under them', () => {
+    for (const z of [
+      'amazonaws.com',
+      'elb.amazonaws.com',
+      'us-east-1.elb.amazonaws.com',
+      'cloudfront.net',
+      'd111.cloudfront.net',
+      'co.uk'
+    ])
+      expect(parseHubZones(['nivaro.dev', z]), z).toBeNull()
+    expect(parseHubZones(['shop.co.uk.example.com'])).toEqual(['shop.co.uk.example.com'])
+    expect(readHubZones(() => '["cloudfront.net"]', '/x')).toEqual([])
+  })
+
   it('an unreadable or bad file is no zones', () => {
     expect(readHubZones(() => '["nivaro.dev"]', '/x')).toEqual(['nivaro.dev'])
     expect(readHubZones(() => 'not json', '/x')).toEqual([])
@@ -308,7 +322,11 @@ async function listen(cfg: AgentConfig, handlers: Handlers) {
   port = (server.address() as AddressInfo).port
 }
 
-function put(path: string, json: unknown): Promise<{ status: number; body: any }> {
+function put(
+  path: string,
+  json: unknown,
+  token: string | null = TOKEN
+): Promise<{ status: number; body: any }> {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(JSON.stringify(json))
     const r = http.request(
@@ -318,7 +336,7 @@ function put(path: string, json: unknown): Promise<{ status: number; body: any }
         method: 'PUT',
         path,
         headers: {
-          authorization: `Bearer ${TOKEN}`,
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
           'content-type': 'application/json',
           'content-length': payload.length
         }
@@ -337,6 +355,17 @@ function put(path: string, json: unknown): Promise<{ status: number; body: any }
 }
 
 describe('PUT /v1/self/zones (0.2.7)', () => {
+  it('answers 401 without the token, and writes nothing', async () => {
+    const s = setup(SELF_ENV)
+    await listen(s.cfg, s.handlers)
+    expect((await put('/v1/self/zones', { zones: ['nivaro.dev'] }, null)).status).toBe(401)
+    expect((await put('/v1/self/zones', { zones: ['nivaro.dev'] }, 'x'.repeat(40))).status).toBe(
+      401
+    )
+    expect(s.writes).toEqual([])
+    expect(s.cfg.hubZones).toEqual([])
+  })
+
   it('a hand-run agent (self-update off) has no route and reads no file', async () => {
     const { HUB_AGENT_SELF_UPDATE: _o, ...env } = SELF_ENV
     const s = setup(env, '["nivaro.dev"]')

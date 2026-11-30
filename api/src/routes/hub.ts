@@ -662,6 +662,19 @@ function environmentRoutes(app: FastifyInstance) {
       )
     if (await linkTokenInUse(incoming.token, null))
       return fail(reply, 409, 'TOKEN_IN_USE', 'Another environment already uses this hub token')
+    // Full domains: a new environment's extra names are judged the way Create app judges them.
+    if (typeof patch.extra_hostnames === 'string') {
+      const { environmentNamesRefusal } = await import('../services/hub/create/env-names.js')
+      const refused = await environmentNamesRefusal({
+        envId: null,
+        placementId: (patch.placement_id as number | null | undefined) ?? null,
+        baseUrl: String(patch.base_url),
+        hostnames: [],
+        extras: JSON.parse(patch.extra_hostnames) as string[],
+        namesChanged: true
+      })
+      if (refused) return fail(reply, refused.status, refused.code, refused.message)
+    }
     return guarded(reply, async () => {
       // Ruling X-4: sealed with its app-link lookup, through the one helper.
       const token = hubTokenColumns(typeof incoming.token === 'string' ? incoming.token : null)
@@ -700,32 +713,31 @@ function environmentRoutes(app: FastifyInstance) {
     const checked = environmentPatch(b, false)
     if ('error' in checked) return fail(reply, 400, checked.code, checked.error)
     const { patch } = checked
-    // Full domains: an extra name is none of the environment's own names, and no other
-    // environment's (base host, hostnames or extra names).
-    if (typeof patch.extra_hostnames === 'string') {
-      const extras = JSON.parse(patch.extra_hostnames) as string[]
-      const { environmentNames } = await import('../services/hub/docker/render-spec.js')
-      const own = environmentNames(
-        environmentFromRow({ ...current, ...patch, extra_hostnames: null })
-      )
-      const mine = extras.find((x) => own.includes(x))
-      if (mine)
-        return fail(
-          reply,
-          400,
-          'BAD_EXTRA_NAMES',
-          `${mine} is already one of this environment's own names: list only names that redirect to it.`
-        )
-      const { otherEnvironmentNames } = await import('../services/hub/docker/stack-settings.js')
-      const others = await otherEnvironmentNames(id)
-      const taken = extras.find((x) => others.has(x))
-      if (taken)
-        return fail(
-          reply,
-          409,
-          'HOSTNAME_TAKEN',
-          `${taken} already belongs to another Hub environment.`
-        )
+    // Full domains: the names are judged the way Create app judges them (env-names.ts).
+    {
+      const list = (v: unknown): string[] => {
+        try {
+          const x = typeof v === 'string' ? JSON.parse(v) : v
+          return Array.isArray(x) ? x.filter((h): h is string => typeof h === 'string') : []
+        } catch {
+          return []
+        }
+      }
+      const { environmentNamesRefusal } = await import('../services/hub/create/env-names.js')
+      const refused = await environmentNamesRefusal({
+        envId: id,
+        placementId:
+          patch.placement_id !== undefined
+            ? ((patch.placement_id as number | null) ?? null)
+            : current.placement_id == null
+              ? null
+              : Number(current.placement_id),
+        baseUrl: String(patch.base_url ?? current.base_url),
+        hostnames: list(patch.hostnames ?? current.hostnames),
+        extras: list(patch.extra_hostnames ?? current.extra_hostnames),
+        namesChanged: patch.extra_hostnames !== undefined || patch.base_url !== undefined
+      })
+      if (refused) return fail(reply, refused.status, refused.code, refused.message)
     }
     // Final review moves I-2 (P6-37): an open move (an interrupted one holds no lock) relies on
     // the environment's placement, stack and names staying as it found them.

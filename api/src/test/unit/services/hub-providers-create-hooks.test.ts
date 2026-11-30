@@ -523,7 +523,96 @@ describe('Full domains on an AWS deploy location', () => {
     const msgs = await locationCertsInUse([9001])
     expect(msgs).toHaveLength(1)
     expect(msgs[0]).toContain('nivaro.dev')
+    // A read that fails refuses (fail closed), never lets the delete through.
+    await db.schema.renameTable('nivaro_hub_placements', 'nivaro_hub_placements_away')
+    try {
+      const failed = await locationCertsInUse([9001])
+      expect(failed).toHaveLength(1)
+      expect(failed[0]).toMatch(/could not read/)
+    } finally {
+      await db.schema.renameTable('nivaro_hub_placements_away', 'nivaro_hub_placements')
+    }
     await db('nivaro_hub_environments').where({ id: env2 }).del()
+  })
+
+  it('a deleted certificate no longer counts: the next creation makes it again', async () => {
+    const { rules, buildId, readLocationBuild } = await location()
+    const { liveCertDomains } = await import('../../../services/hub/create/location-rules.js')
+    const ctx = stepCtx({ planned: { hostname: 'nivaro.dev' } })
+    const naming = {
+      dns_mode: 'route53',
+      dns_zone_resource_id: zoneRow,
+      wildcard_domain: 'apps.example.com',
+      edge: LB.dnsName,
+      location: async () => rules,
+      certDeps: { certificateStatus: async () => 'ISSUED' }
+    }
+    expect((await stepProviders(ctx, naming)).status).toBe('done')
+    const first = (await readLocationBuild(buildId))?.made.resources ?? {}
+    expect(await liveCertDomains(first)).toEqual(['nivaro.dev'])
+    // Someone deleted both parts since (their rows carry deleted_at).
+    await db('nivaro_hub_resources')
+      .whereIn('id', [
+        Number(first['domain_cert:nivaro.dev']),
+        Number(first['listener_cert:nivaro.dev'])
+      ])
+      .update({ deleted_at: new Date().toISOString() })
+    expect(await liveCertDomains(first)).toEqual([])
+    world.calls.length = 0
+    expect((await stepProviders(ctx, naming)).status).toBe('done')
+    expect(world.calls.map((c) => [c.kind, c.type])).toEqual([
+      ['create', 'aws.acm_certificate'],
+      ['create', 'aws.listener_certificate']
+    ])
+    const again = (await readLocationBuild(buildId))?.made.resources ?? {}
+    expect(again['domain_cert:nivaro.dev']).not.toBe(first['domain_cert:nivaro.dev'])
+    expect(again['listener_cert:nivaro.dev']).not.toBe(first['listener_cert:nivaro.dev'])
+    expect(await liveCertDomains(again)).toEqual(['nivaro.dev'])
+  })
+
+  it('only a zone observed as public is offered (unread or private zones are not)', async () => {
+    const { managedPublicZones } = await import('../../../services/hub/create/location-rules.js')
+    const zone = (id: string, name: string, fields: Record<string, unknown>) =>
+      store.insertResource({
+        connection_id: conn.aws,
+        provider: 'aws',
+        type: 'aws.route53_zone',
+        external_id: id,
+        name,
+        scope: 'shared',
+        observed: { type: 'aws.route53_zone', externalId: id, name, fields, tags: {} },
+        adopted: true
+      } as never)
+    await zone('Z7', 'public.dev', { name: 'public.dev', private: false })
+    await zone('Z8', 'inside.corp', { name: 'inside.corp', private: true })
+    // zoneRow (example.com) was adopted before its fields were read: no `private` yet.
+    expect((await managedPublicZones(conn.aws)).map((z) => z.name)).toEqual(['public.dev'])
+  })
+
+  it('waits for another creation deciding the same location certificate', async () => {
+    const { rules } = await location()
+    const { ensureLocationCerts } = await import('../../../services/hub/create/location-certs.js')
+    const ctx = stepCtx({})
+    const held = { take: async () => null, renew: async () => true, release: async () => {} }
+    let t = 0
+    await expect(
+      ensureLocationCerts(
+        ctx,
+        rules,
+        ['www.nivaro.dev'],
+        { id: ADMIN_ID, isAdmin: true, via: 'session' },
+        {
+          runCarried: vi.fn(),
+          certificateStatus: async () => 'ISSUED',
+          sleep: async () => {
+            t += 5_000
+          },
+          now: () => t,
+          lock: held,
+          lockWaitMs: 20_000
+        }
+      )
+    ).rejects.toMatchObject({ code: 'LOCK_UNAVAILABLE' })
   })
 })
 

@@ -427,19 +427,15 @@ export async function prepareStackSpec(
   } catch (err) {
     throw asPromotionError(err, { stack: want.name })
   }
-  // Full domains: before the spec goes out, the agent learns the zones its names need (the bare
-  // domain, a name in another zone). Idempotent; only what is missing makes a call.
+  // Full domains: before the spec goes out, the agent gets the EXACT list of the location's
+  // zones (its domain and its connection's managed public zones), replacing what it held: a zone
+  // the Hub no longer manages is taken away. Only a list that differs makes a call.
   if (zones) {
-    const { zonesNeeded } = await import('../create/extra-names.js')
-    const have = health.hub_zones ?? []
-    const need = zonesNeeded(
-      [...spec.hostnames, ...(spec.redirect_hostnames ?? [])],
-      health.host_suffixes ?? [],
-      zones
-    )
-    if (need.some((z) => !have.includes(z))) {
+    const wantZones = [...new Set(zones)].sort()
+    const have = [...new Set(health.hub_zones ?? [])].sort()
+    if (wantZones.join(',') !== have.join(',')) {
       try {
-        await agent.agentSetZones(driver, [...new Set([...have, ...need])].sort())
+        await agent.agentSetZones(driver, wantZones)
       } catch (err) {
         throw asPromotionError(err, { stack: want.name })
       }

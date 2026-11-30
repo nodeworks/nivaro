@@ -850,7 +850,10 @@ function creationRoutes(app: FastifyInstance) {
     guarded(reply, async () => {
       const input = body(req) as unknown as CreateAppInput
       // A preview: the browser sends masks for secrets, which count as given here.
-      const plan = buildCreationPlan(input, await gatherCreationFacts(input, { preview: true }))
+      const plan = buildCreationPlan(
+        input,
+        await gatherCreationFacts(input, { preview: true, actorIsAdmin: !!req.isAdmin })
+      )
       return { data: withTemplateNotes(plan, await templatePlanNotes(input)) }
     })
   )

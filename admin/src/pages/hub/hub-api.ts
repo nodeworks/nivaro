@@ -1175,6 +1175,14 @@ Object.assign(BLOCKER_COPY, {
     title: 'Extra names cannot redirect here',
     hint: 'They need a Docker deploy location with Traefik in front, an https main name on port 443 and no bound stack certificate.'
   },
+  DOMAIN_NEEDS_CERT: {
+    title: 'That domain has no certificate on the location’s load balancer yet',
+    hint: 'Add the first name in this domain through Create app, which makes its certificate.'
+  },
+  NAME_OUTSIDE_LOCATION_CERT: {
+    title: 'The name is outside the location’s certificates',
+    hint: 'Behind the load balancer a name sits at most one label under its certificate’s domain (www.example.com, not a.b.example.com).'
+  },
   ZONES_INVALID: {
     title: 'The Hub agent refused the list of domains',
     hint: 'Update the agent on this AWS location, then apply again.'
