@@ -1,10 +1,11 @@
 import { type ConfigSnapshot, hashRow, type SnapshotRow } from '../config-inventory.js'
 import type { EnvKeepEntry } from '../env-refresh/registry.js'
-import { FORM_OWN_CONDITIONS } from './config-promote-export.js'
+import { COLUMN_RULES, FORM_OWN_CONDITIONS } from './config-promote-export.js'
 import {
   atPath,
   exportStepOptions,
   mergeOwn,
+  mergeOwnConfig,
   newInboundAuth,
   parseJsonObject,
   stepTop,
@@ -317,4 +318,124 @@ export function applyFormKeeps(p: Prepared, live: ConfigSnapshot['tables']): Pre
     forms[key] = rehash({ ...row.data, conditions: JSON.stringify({ ...incoming, ...keep }) })
   }
   return p
+}
+
+export interface ConfigKeepResult {
+  /** A column whose address / secret the target has none of its own for, and that cannot be
+   *  switched off: TARGET_VALUE_NEEDED (nothing is written). */
+  refusals: Array<{
+    code: string
+    table: string
+    key: string
+    label: string | null
+    reason: string
+  }>
+  /** Per row: the paths the source took off (they stay as set here), for the plan. */
+  stripped: Array<{ key: string; label: string | null; paths: string[] }>
+}
+
+const MOVES = 'nivaro_workflow_transitions'
+
+function parseJsonValue(v: unknown): unknown {
+  if (typeof v !== 'string') return v
+  try {
+    return JSON.parse(v)
+  } catch {
+    return null
+  }
+}
+
+function valueNeeded(
+  table: string,
+  key: string,
+  label: string | null,
+  column: string,
+  paths: string[]
+) {
+  return {
+    code: 'TARGET_VALUE_NEEDED',
+    table,
+    key,
+    label,
+    reason: `${column} › ${paths.slice(0, 5).join(', ')} is an address or secret the Hub never carries, and this environment has none of its own there. Set it here first, then plan again`
+  }
+}
+
+/**
+ * Forms and pipelines (hubx cfg), the same parity as flow steps: every JSON column the export
+ * filter stripped (rule `rules` / `form_conditions`: addresses, headers, secrets) gets the
+ * TARGET's own values back at the same path (mergeOwnConfig). A stripped path the target has no
+ * value for:
+ *  - in a move's `actions`: that action arrives switched off (`disabled: true`, which the
+ *    transition runner skips), named in `needs_setup` and `switched_off`;
+ *  - anywhere else: TARGET_VALUE_NEEDED — the plan refuses rather than write half a setting.
+ * `stripped` = per table, per TARGET row key, the `<column>.<path>` list the source reported.
+ * Mutates `p`. Pure.
+ */
+export function applyConfigJsonKeeps(
+  p: Prepared,
+  live: ConfigSnapshot['tables'],
+  stripped: Record<string, Record<string, string[]>>,
+  label: (table: string, data: Record<string, unknown>) => string | null
+): ConfigKeepResult {
+  const out: ConfigKeepResult = { refusals: [], stripped: [] }
+  for (const [table, rows] of Object.entries(p.tables)) {
+    const cols = Object.entries(COLUMN_RULES[table] ?? {})
+      .filter(([, r]) => r === 'rules' || r === 'form_conditions')
+      .map(([c]) => c)
+    if (!cols.length) continue
+    for (const [key, row] of Object.entries(rows)) {
+      const own = live[table]?.[key]?.data
+      const data = { ...row.data }
+      const paths = stripped[table]?.[key] ?? []
+      const name = label(table, data) ?? (own ? label(table, own) : null)
+      let changed = false
+      for (const c of cols) {
+        if (!(c in data)) continue
+        if (own && own[c] != null) {
+          const merged = mergeOwnConfig(data[c], own[c])
+          if (merged !== data[c]) {
+            data[c] = merged
+            changed = true
+          }
+        }
+        const mine = paths.filter((x) => x.startsWith(`${c}.`)).map((x) => x.slice(c.length + 1))
+        if (!mine.length) continue
+        const value = parseJsonValue(data[c])
+        const missing = mine.filter(
+          (x) => x.startsWith('(') || value == null || atPath(value, x) === undefined
+        )
+        if (!missing.length) continue
+        // A move's action without its address / secret here: that action arrives switched off.
+        const offs = new Map<number, string[]>()
+        if (table === MOVES && c === 'actions' && Array.isArray(value))
+          for (const x of missing) {
+            const [head, ...rest] = x.split('.')
+            const i = Number(head)
+            if (!rest.length || !Number.isInteger(i) || !value[i] || typeof value[i] !== 'object')
+              continue
+            offs.set(i, [...(offs.get(i) ?? []), rest.join('.')])
+          }
+        if (offs.size && Array.isArray(value)) {
+          for (const [i, what] of offs) {
+            const a = value[i] as Record<string, unknown>
+            value[i] = { ...a, disabled: true }
+            p.needs_setup.push({
+              flow: null,
+              step: name,
+              reason: `Action ${i + 1}${typeof a.type === 'string' ? ` (${a.type})` : ''} needs this environment's ${what.join(', ')}: set ${what.length === 1 ? 'it' : 'them'} on this move, then turn the action on`
+            })
+          }
+          data[c] = JSON.stringify(value)
+          changed = true
+          p.switched_off.push({ table, key, label: name })
+        }
+        const loose = missing.filter((x) => !offs.has(Number(x.split('.')[0])))
+        if (loose.length) out.refusals.push(valueNeeded(table, key, name, c, loose))
+      }
+      if (paths.length) out.stripped.push({ key, label: name, paths: paths.slice(0, 50) })
+      if (changed) rows[key] = rehash(data)
+    }
+  }
+  return out
 }

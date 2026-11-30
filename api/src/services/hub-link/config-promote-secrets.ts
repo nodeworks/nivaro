@@ -87,25 +87,63 @@ export function parseJsonObject(v: unknown): Record<string, unknown> | null {
  * Every secret key, secret container, outbound key and embedded secret taken off, through every
  * nested object and array. `found` collects the dotted paths taken off.
  */
-export function deepStrip(v: unknown, path: string[] = [], found: string[] = []): unknown {
+export function deepStrip(
+  v: unknown,
+  path: string[] = [],
+  found: string[] = [],
+  taken: (k: string) => boolean = isTakenOffKey
+): unknown {
   if (Array.isArray(v))
     return v.map((x, i) => {
       if (isEmbeddedSecret(x)) {
         found.push([...path, String(i)].join('.'))
         return null
       }
-      return deepStrip(x, [...path, String(i)], found)
+      return deepStrip(x, [...path, String(i)], found, taken)
     })
   if (!isObj(v)) return v
   const out: Record<string, unknown> = {}
   for (const [k, x] of Object.entries(v)) {
-    if (isTakenOffKey(k) || isEmbeddedSecret(x)) {
+    if (taken(k) || isEmbeddedSecret(x)) {
       found.push([...path, k].join('.'))
       continue
     }
-    out[k] = deepStrip(x, [...path, k], found)
+    out[k] = deepStrip(x, [...path, k], found, taken)
   }
   return out
+}
+
+/**
+ * Forms and pipelines (hubx cfg): the same taken-off keys, except a bare `key` — in form and
+ * pipeline JSON it names a section, a step or a rule, never a credential.
+ */
+export function isConfigTakenOffKey(k: string): boolean {
+  return k.toLowerCase() !== 'key' && isTakenOffKey(k)
+}
+
+/**
+ * A form / pipeline JSON column as it leaves the source: every outbound key (URLs, endpoints,
+ * hosts, headers, auth, webhook), secret key, secret container and embedded secret taken off at
+ * every depth; `found` gets the dotted paths. Not JSON = dropped (cannot be vouched for).
+ */
+export function stripConfigJson(v: unknown, found: string[] = []): unknown {
+  if (v === null || v === undefined) return v
+  if (typeof v !== 'string') return deepStrip(v, [], found, isConfigTakenOffKey)
+  const t = v.trim()
+  if (!t) return v
+  if (t[0] !== '{' && t[0] !== '[') {
+    if (isEmbeddedSecret(t)) {
+      found.push('(value)')
+      return null
+    }
+    return v
+  }
+  try {
+    return JSON.stringify(deepStrip(JSON.parse(t), [], found, isConfigTakenOffKey))
+  } catch {
+    found.push('(unreadable JSON)')
+    return null
+  }
 }
 
 /** The value at a dotted path (undefined when it is not there). */
@@ -197,20 +235,48 @@ function ownElement(x: unknown, i: number, own: unknown[]): unknown {
   return own[i]
 }
 
-function mergeNested(incoming: unknown, own: unknown): unknown {
+function mergeNested(
+  incoming: unknown,
+  own: unknown,
+  taken: (k: string) => boolean = isTakenOffKey
+): unknown {
   if (Array.isArray(incoming) && Array.isArray(own))
     return incoming.map((x, i) => {
       const mine = ownElement(x, i, own)
-      return x === null && isEmbeddedSecret(mine) ? mine : mergeNested(x, mine)
+      return x === null && isEmbeddedSecret(mine) ? mine : mergeNested(x, mine, taken)
     })
   if (!isObj(incoming) || !isObj(own)) return incoming
   const out: Record<string, unknown> = { ...incoming }
   for (const [k, x] of Object.entries(own)) {
-    if (isTakenOffKey(k)) out[k] = x
+    if (taken(k)) out[k] = x
     else if (isEmbeddedSecret(x) && !(k in out)) out[k] = x
-    else if (k in out) out[k] = mergeNested(out[k], x)
+    else if (k in out) out[k] = mergeNested(out[k], x, taken)
   }
   return out
+}
+
+/**
+ * Forms and pipelines, target side: the incoming (stripped) JSON — object OR array — with the
+ * TARGET's own taken-off values (addresses, headers, secrets) put back at the same path. `own`
+ * missing or unreadable = nothing to put back. Answers JSON text (or the value as it came).
+ */
+export function mergeOwnConfig(incoming: unknown, own: unknown): unknown {
+  if (incoming === null || incoming === undefined) return incoming
+  const parse = (v: unknown): unknown => {
+    if (typeof v !== 'string') return v
+    try {
+      return JSON.parse(v)
+    } catch {
+      return undefined
+    }
+  }
+  const inc = parse(incoming)
+  if (!inc || typeof inc !== 'object') return incoming
+  const mine = parse(own)
+  if (!mine || typeof mine !== 'object') return incoming
+  const merged = mergeNested(inc, mine, isConfigTakenOffKey)
+  if (JSON.stringify(merged) === JSON.stringify(inc)) return incoming
+  return typeof incoming === 'string' ? JSON.stringify(merged) : merged
 }
 
 /**

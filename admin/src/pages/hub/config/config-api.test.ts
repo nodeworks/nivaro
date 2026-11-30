@@ -29,6 +29,8 @@ describe('config promotion copy', () => {
       'NOT_UNDOABLE',
       'ROW_UNMATCHED',
       'REF_UNMAPPED',
+      'IN_USE',
+      'TARGET_VALUE_NEEDED',
       'NOT_NEWEST',
       'INTERRUPTED',
       'UNDO_ADMIN_SESSION_ONLY',
@@ -60,6 +62,8 @@ describe('config promotion copy', () => {
     expect(shownValue(false)).toBe('false')
     expect(shownValue({ a: 1 })).toBe('{"a":1}')
     expect(tableWords('nivaro_payload_template_versions')).toBe('payload template versions')
+    expect(tableWords('nivaro_workflow_transitions')).toBe('pipeline moves')
+    expect(tableWords('nivaro_layout_field_assignments')).toBe('form fields')
   })
 })
 

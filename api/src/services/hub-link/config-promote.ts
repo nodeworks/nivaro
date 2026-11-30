@@ -34,6 +34,7 @@ import {
 import { exportTable } from './config-promote-export.js'
 import { pipelineFlags } from './config-promote-flags.js'
 import {
+  applyConfigJsonKeeps,
   applyFlowKeeps,
   applyFormKeeps,
   applyTargetKeeps,
@@ -68,6 +69,7 @@ import {
 import {
   exportStepOptions,
   exportTriggerOptions,
+  stripConfigJson,
   stripJsonColumn
 } from './config-promote-secrets.js'
 import { READABLE_TABLES, rowTitle, showField } from './config-promote-show.js'
@@ -573,6 +575,22 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
     }),
     live
   )
+  // Forms and pipelines: addresses and secrets the source took off come back from the target's
+  // own rows; a move's action that has none here arrives switched off; anything else refuses.
+  const strippedConfig: Record<string, Record<string, string[]>> = {}
+  for (const [t, byKey] of Object.entries(req.stripped)) {
+    if (t === 'nivaro_flow_operations') continue
+    const ids = mapped.ids[t]
+    if (!ids) continue
+    for (const [srcId, paths] of Object.entries(byKey)) {
+      const id = ids.get(srcId)
+      if (id) strippedConfig[t] = { ...(strippedConfig[t] ?? {}), [id]: paths }
+    }
+  }
+  const configKeeps = applyConfigJsonKeeps(prepared, live, strippedConfig, (t, d) =>
+    rowTitle(t, d, { incoming: prepared.tables, live, names: mapped.names })
+  )
+  if (configKeeps.refusals.length) throw refusalError(configKeeps.refusals)
   const warnings: string[] = []
   const newGroups = mapped.inserted.nivaro_pipeline_owner_groups?.size ?? 0
   if (newGroups)
@@ -591,13 +609,16 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
     ...renameSuspects(mapped.tables, live, mapped.inserted.nivaro_flows),
     ...pipelineFlags(mapped.tables, live, mapped.inserted)
   ]
-  const stripped_steps = Object.entries(stripped).map(([key, paths]) => ({
-    key,
-    label:
-      nameOf(prepared.tables.nivaro_flow_operations?.[key]?.data) ??
-      nameOf(live.nivaro_flow_operations?.[key]?.data),
-    paths: paths.slice(0, 50)
-  }))
+  const stripped_steps = [
+    ...Object.entries(stripped).map(([key, paths]) => ({
+      key,
+      label:
+        nameOf(prepared.tables.nivaro_flow_operations?.[key]?.data) ??
+        nameOf(live.nivaro_flow_operations?.[key]?.data),
+      paths: paths.slice(0, 50)
+    })),
+    ...configKeeps.stripped
+  ]
   const ref = `hub:${req.run_key}:${createHash('sha256')
     .update(
       JSON.stringify([
@@ -726,8 +747,8 @@ export function maskPreview(
               showField(
                 t.table,
                 f.field,
-                r.op === 'insert' ? null : stripJsonColumn(now?.[f.field]),
-                r.op === 'delete' ? null : stripJsonColumn(after?.[f.field]),
+                r.op === 'insert' ? null : stripConfigJson(now?.[f.field]),
+                r.op === 'delete' ? null : stripConfigJson(after?.[f.field]),
                 ctx,
                 r.op
               )

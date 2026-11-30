@@ -189,6 +189,28 @@ const PLAIN: Record<string, string[]> = {
   projects: ['id', 'name', 'zone', 'reviewer']
 }
 const j = (v: unknown) => JSON.stringify(v)
+// A move's action that calls out: its address, headers and token are this environment's own.
+const SOURCE_ACTIONS = [
+  { type: 'create_record', target_collection: 'zones', id: 'a1b2c3d4' },
+  {
+    type: 'erp_submit',
+    endpoint_path: '/orders',
+    webhook_url: 'https://src-partner.example/hook?k=SRC-URL-SECRET',
+    headers: { Authorization: 'Bearer SRCTOKEN12345' },
+    token: 'SRC-TOKEN-SECRET'
+  }
+]
+const TARGET_ACTIONS = [
+  { type: 'create_record', target_collection: 'zones', id: 'a1b2c3d4' },
+  {
+    type: 'erp_submit',
+    endpoint_path: '/old-orders',
+    webhook_url: 'https://tgt-partner.example/hook',
+    headers: { Authorization: 'Bearer TGTTOKEN98765' },
+    token: 'TGT-TOKEN'
+  }
+]
+const SOURCE_SECRETS = ['SRC-URL-SECRET', 'SRCTOKEN12345', 'SRC-TOKEN-SECRET', 'src-partner']
 const parsed = (v: unknown) => JSON.parse(String(v))
 
 async function wipe() {
@@ -255,7 +277,7 @@ async function seedSource() {
     required_roles: j(['00000000-0000-4000-8000-0000000000a2']),
     require_owner: '1',
     open_when: j([{ field: 'reviewer', op: 'eq', value: '00000000-0000-4000-8000-0000000000b1' }]),
-    actions: j([{ type: 'create_record', target_collection: 'zones', id: 'a1b2c3d4' }])
+    actions: j(SOURCE_ACTIONS)
   })
   await db('nivaro_workflow_bindings').insert({
     id: '1',
@@ -432,6 +454,18 @@ describe('the source names what its forms and pipelines reference', () => {
     expect(source.refs.record).toEqual({ 'zones:9': 'zones:FRE', 'zones:4': 'zones:Zone 1' })
   })
 
+  it('a move’s action leaves without its address, headers or token; the paths are reported', () => {
+    const move = source.snapshot.tables.nivaro_workflow_transitions.X1.data
+    expect(parsed(move.actions)[1]).toEqual({ type: 'erp_submit', endpoint_path: '/orders' })
+    const all = JSON.stringify(source)
+    for (const s of SOURCE_SECRETS) expect(all).not.toContain(s)
+    expect(source.stripped.nivaro_workflow_transitions.X1.sort()).toEqual([
+      'actions.1.headers',
+      'actions.1.token',
+      'actions.1.webhook_url'
+    ])
+  })
+
   it('a form’s pinned test records and audit columns never leave', () => {
     const form = source.snapshot.tables.nivaro_collection_layouts['1'].data
     expect(parsed(form.conditions)).toEqual({
@@ -472,6 +506,15 @@ describe('the target plans, applies and undoes forms and pipelines', () => {
     // The pinned test records are the target's own: never in the diff.
     expect(form?.fields.map((f) => f.field)).toContain('conditions › phone_of')
     expect(form?.fields.some((f) => f.field.includes('testing'))).toBe(false)
+    expect(plan.needs_setup).toContainEqual({
+      flow: null,
+      step: 'Project approval: Draft → Review (Submit)',
+      reason:
+        "Action 2 (erp_submit) needs this environment's headers, token, webhook_url: set them on this move, then turn the action on"
+    })
+    expect(plan.switched_off).toContainEqual(
+      expect.objectContaining({ table: 'nivaro_workflow_transitions' })
+    )
     const fresh = plan.warnings.find((w) => w.includes('owner group'))
     expect(fresh).toMatch(/1 owner group is new here/)
   })
@@ -501,6 +544,13 @@ describe('the target plans, applies and undoes forms and pipelines', () => {
     ])
     // A rule's own id (a JSON node key) is carried as it is.
     expect(parsed(tr.actions)[0].id).toBe('a1b2c3d4')
+    // The calling action has no address or token of its own here: it arrives switched off.
+    expect(parsed(tr.actions)[1]).toEqual({
+      type: 'erp_submit',
+      endpoint_path: '/orders',
+      disabled: true
+    })
+    for (const s of SOURCE_SECRETS) expect(JSON.stringify(tr)).not.toContain(s)
     expect(parsed(review.skip_criteria).conditions[0].value).toBe(19)
     const binding = await db('nivaro_workflow_bindings').where({ id: '5' }).first()
     expect(binding.auto_start_state).toBe('S-t-draft')
@@ -574,6 +624,61 @@ describe('the target plans, applies and undoes forms and pipelines', () => {
       before.field
     )
     expect(await db('nivaro_collection_layouts').where({ id: '11' }).first()).toBeUndefined()
+  })
+})
+
+describe('a move the target already has keeps its own address and secrets', () => {
+  it('apply puts the target’s own values back (the source’s never arrive) and undo restores the row', async () => {
+    await wipe()
+    await seedTarget()
+    await db('nivaro_workflow_states').insert({
+      id: 'S-t-review',
+      template: 'T-t',
+      key: 'review',
+      label: 'Review'
+    })
+    await db('nivaro_workflow_transitions').insert({
+      id: 'X-t',
+      template: 'T-t',
+      from_state: 'S-t-draft',
+      to_state: 'S-t-review',
+      label: 'Submit',
+      actions: j(TARGET_ACTIONS)
+    })
+    const before = await db('nivaro_workflow_transitions').where({ id: 'X-t' }).first()
+    const run = 'run-key-forms-own-values-1'
+    const p = await T.planPromotion(bodyFor({ run_key: run }))
+    expect(p.needs_setup.filter((n) => n.flow === null)).toEqual([])
+    expect(JSON.stringify(p)).not.toContain('TGTTOKEN98765')
+    for (const s of SOURCE_SECRETS) expect(JSON.stringify(p)).not.toContain(s)
+    expect(p.stripped_steps).toContainEqual(
+      expect.objectContaining({ key: 'X-t', label: 'Project approval: Draft → Review (Submit)' })
+    )
+    await T.applyPromotion({
+      ...bodyFor({ run_key: run }),
+      plan_hash: p.preview.plan_hash,
+      engine_hash: p.engine_hash,
+      procs_hash: procsRef([])
+    })
+    const after = await db('nivaro_workflow_transitions').where({ id: 'X-t' }).first()
+    expect(parsed(after.actions)[1]).toEqual({
+      type: 'erp_submit',
+      endpoint_path: '/orders',
+      webhook_url: 'https://tgt-partner.example/hook',
+      headers: { Authorization: 'Bearer TGTTOKEN98765' },
+      token: 'TGT-TOKEN'
+    })
+    for (const s of SOURCE_SECRETS)
+      expect(JSON.stringify(await db('nivaro_workflow_transitions').select())).not.toContain(s)
+    const pv = await T.undoPromotion({ run_key: run, mode: 'preview' })
+    await T.undoPromotion({
+      run_key: run,
+      mode: 'apply',
+      plan_hash: pv.preview?.plan_hash,
+      engine_hash: pv.engine_hash,
+      procs_hash: pv.procs_hash
+    })
+    expect(await db('nivaro_workflow_transitions').where({ id: 'X-t' }).first()).toEqual(before)
   })
 })
 

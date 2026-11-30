@@ -1,6 +1,10 @@
 import { hashRow, type SnapshotRow } from '../config-inventory.js'
 import { SETTINGS_PROMOTED } from '../config-promote-groups.js'
-import { exportStepOptions, exportTriggerOptions } from './config-promote-secrets.js'
+import {
+  exportStepOptions,
+  exportTriggerOptions,
+  stripConfigJson
+} from './config-promote-secrets.js'
 
 /**
  * Hub config promotion — the export filter: what each promotable column becomes when it leaves
@@ -19,7 +23,11 @@ import { exportStepOptions, exportTriggerOptions } from './config-promote-secret
  *   template  a payload body / lookup template: placeholders name body secrets, values never in it
  *   policy    permission JSON (filters by field name): carried as written
  *   settings  only SETTINGS_PROMOTED columns (no secrets, no ids)
- *   rules     form / pipeline JSON: carried, every id in it mapped by the reference walker
+ *   rules     form / pipeline JSON: every outbound key (URLs, endpoints, hosts, headers, auth,
+ *             webhook), secret key and embedded secret taken off at every depth, exactly like
+ *             flow step options (the paths are reported as `stripped`, `<column>.<path>`; the
+ *             target puts its own values back — config-promote-keeps applyConfigJsonKeeps);
+ *             what is left is carried with every id mapped by the reference walker
  *             (config-promote-json); an id it cannot map refuses the plan
  *   form_conditions  a form's `conditions`: as `rules`, minus this environment's own parts
  *             (FORM_OWN_CONDITIONS: pinned test records, a running A/B test, an edit freeze),
@@ -402,8 +410,12 @@ export function exportTable(table: string, rows: Record<string, SnapshotRow>): E
         data[c] = e.options
         if (e.stripped.length) stripped[key] = e.stripped
       } else if (rule === 'trigger') data[c] = exportTriggerOptions(v)
-      else if (rule === 'form_conditions') data[c] = exportFormConditions(v)
-      else data[c] = v
+      else if (rule === 'rules' || rule === 'form_conditions') {
+        const found: string[] = []
+        data[c] = stripConfigJson(rule === 'form_conditions' ? exportFormConditions(v) : v, found)
+        if (found.length)
+          stripped[key] = [...(stripped[key] ?? []), ...found.map((f) => `${c}.${f}`)]
+      } else data[c] = v
     }
     out[key] = { hash: hashRow(data), data }
   }

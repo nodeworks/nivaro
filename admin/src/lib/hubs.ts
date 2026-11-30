@@ -190,7 +190,8 @@ export const APPS_HUB: HubDef = {
       adminOnly: true,
       label: 'Config promotion',
       hint: 'Move configuration from one environment of an app to another, with undo.',
-      keywords: 'configuration promote layouts flows roles settings copy between environments'
+      keywords:
+        'configuration promote layouts forms pipelines owner groups flows roles settings copy between environments'
     },
     {
       path: 'code',

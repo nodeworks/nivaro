@@ -277,6 +277,11 @@ export function walkConfigJson(
           continue
         }
       }
+      // `roles: [{id, name}]`: the id of an object under a reference key IS that reference.
+      if (kind && ck === 'id' && isLiteral(x)) {
+        out[ck] = mapLiterals(x, kind, ctx, p, null)
+        continue
+      }
       if ((Array.isArray(x) || (x && typeof x === 'object')) && ctx.rel.isCollection(ck)) {
         out[ck] = walkConfigJson(x, { ...ctx, collections: [ck] }, p, ck, depth + 1)
         continue

@@ -273,6 +273,14 @@ const COPY: Record<string, { title: string; hint?: string; serverHint?: boolean 
     title: 'Some references point at things the target does not have',
     hint: 'Create them on the target with the same name (or set the value on the target), then plan again.'
   },
+  TARGET_VALUE_NEEDED: {
+    title: 'A setting needs an address or secret only the target can have',
+    hint: 'Addresses, headers and secrets never travel. Set the value named below on the target, then plan again.'
+  },
+  IN_USE: {
+    title: 'Records on the target still use what this would remove',
+    hint: 'Turn off “Also remove rows the source no longer has”, or move those records to another step on the target first, then plan again.'
+  },
   PROC_IMPORT_OWNED: {
     title: 'A procedure belongs to an import on the target',
     hint: 'Its import definition writes it there; leave managed procedures out or change the import.'
@@ -353,7 +361,22 @@ export function shownValue(v: unknown): string {
   }
 }
 
-/** `nivaro_payload_template_versions` → "payload template versions". */
+/** Form and pipeline tables in the words their pages use. */
+const TABLE_WORDS: Record<string, string> = {
+  nivaro_collection_layouts: 'forms',
+  nivaro_field_groups: 'form sections',
+  nivaro_layout_field_assignments: 'form fields',
+  nivaro_layout_section_links: 'linked library sections',
+  nivaro_layout_templates: 'form and section templates',
+  nivaro_workflow_templates: 'pipelines',
+  nivaro_workflow_states: 'pipeline steps',
+  nivaro_workflow_transitions: 'pipeline moves',
+  nivaro_workflow_bindings: 'pipeline collections',
+  nivaro_pipeline_owner_dimensions: 'owner matrix dimensions',
+  nivaro_pipeline_owner_groups: 'owner groups'
+}
+
+/** `nivaro_payload_template_versions` → "payload template versions"; forms and pipelines by name. */
 export function tableWords(table: string): string {
-  return table.replace(/^nivaro_/, '').replace(/_/g, ' ')
+  return TABLE_WORDS[table] ?? table.replace(/^nivaro_/, '').replace(/_/g, ' ')
 }

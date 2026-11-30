@@ -15,7 +15,11 @@ import {
   walkConfigJson,
   walkFieldMap
 } from '../../../services/hub-link/config-promote-json.js'
-import { applyFormKeeps, type Prepared } from '../../../services/hub-link/config-promote-keeps.js'
+import {
+  applyConfigJsonKeeps,
+  applyFormKeeps,
+  type Prepared
+} from '../../../services/hub-link/config-promote-keeps.js'
 import {
   DUPLICATE,
   mapToTarget,
@@ -201,6 +205,12 @@ describe('the reference walker', () => {
     ])
   })
 
+  it('the id of an object under a reference key is that reference (never a node id)', () => {
+    const r = collect({ roles: [{ id: R1, name: 'Editor' }] }, [])
+    expect(r.seen.map(([k, id]) => `${k}:${id}`)).toEqual([`role:${R1}`])
+    expect(r.out).toEqual({ roles: [{ id: `${R1}*`, name: 'Editor' }] })
+  })
+
   it('a payload template key is checked, never rewritten; templates and words are left alone', () => {
     const r = collect(
       [{ type: 'erp_submit', payload_template_key: 'order_v2', external_api: 7 }],
@@ -296,6 +306,95 @@ describe('export filter and what the target keeps', () => {
       freeze: { until: 'x' }
     })
     expect(p.tables.nivaro_collection_layouts['11'].data.conditions).toBeNull()
+  })
+})
+
+describe('addresses and secrets in form / pipeline JSON (parity with flow steps)', () => {
+  const prep = (tables: Prepared['tables']): Prepared => ({
+    tables,
+    refused: [],
+    kept: [],
+    held: [],
+    switched_off: [],
+    needs_setup: []
+  })
+
+  it('the export filter takes them off at any depth and reports the paths; a bare key stays', () => {
+    const e = exportTable('nivaro_field_groups', {
+      1: row({
+        id: 1,
+        swap_config: j({ key: 'main', source: { url: 'https://x.example', api_key: 'K1' } }),
+        visible_when: j([{ field: 'note', value: 'Bearer abcdefgh12345678' }])
+      })
+    })
+    expect(P(e.rows['1'].data.swap_config)).toEqual({ key: 'main', source: {} })
+    expect(P(e.rows['1'].data.visible_when)).toEqual([{ field: 'note' }])
+    expect(e.stripped['1'].sort()).toEqual([
+      'swap_config.source.api_key',
+      'swap_config.source.url',
+      'visible_when.0.value'
+    ])
+  })
+
+  it('a value the target has none of its own for refuses (TARGET_VALUE_NEEDED), except a move’s action, which switches off', () => {
+    const p = prep({
+      nivaro_field_groups: rows({ id: 5, swap_config: j({ key: 'main', source: {} }) }),
+      nivaro_workflow_transitions: rows({
+        id: 'm',
+        actions: j([{ type: 'erp_submit', endpoint_path: '/x' }])
+      })
+    })
+    const r = applyConfigJsonKeeps(
+      p,
+      {},
+      {
+        nivaro_field_groups: { 5: ['swap_config.source.url'] },
+        nivaro_workflow_transitions: { m: ['actions.0.webhook_url'] }
+      },
+      (t) => t
+    )
+    expect(r.refusals).toEqual([
+      expect.objectContaining({
+        code: 'TARGET_VALUE_NEEDED',
+        table: 'nivaro_field_groups',
+        key: '5',
+        reason: expect.stringMatching(/^swap_config › source\.url is an address or secret/)
+      })
+    ])
+    expect(P(p.tables.nivaro_workflow_transitions.m.data.actions)[0].disabled).toBe(true)
+    expect(p.needs_setup[0].reason).toMatch(
+      /^Action 1 \(erp_submit\) needs this environment's webhook_url/
+    )
+  })
+
+  it('a matched row gets the target’s own values back at the same path', () => {
+    const p = prep({
+      nivaro_workflow_transitions: rows({
+        id: 'm',
+        actions: j([{ type: 'erp_submit', endpoint_path: '/new' }])
+      })
+    })
+    const r = applyConfigJsonKeeps(
+      p,
+      {
+        nivaro_workflow_transitions: rows({
+          id: 'm',
+          actions: j([
+            { type: 'erp_submit', endpoint_path: '/old', webhook_url: 'https://mine', token: 'T' }
+          ])
+        })
+      },
+      { nivaro_workflow_transitions: { m: ['actions.0.webhook_url', 'actions.0.token'] } },
+      () => 'Move'
+    )
+    expect(r.refusals).toEqual([])
+    expect(P(p.tables.nivaro_workflow_transitions.m.data.actions)).toEqual([
+      { type: 'erp_submit', endpoint_path: '/new', webhook_url: 'https://mine', token: 'T' }
+    ])
+    expect(r.stripped).toEqual([
+      { key: 'm', label: 'Move', paths: ['actions.0.webhook_url', 'actions.0.token'] }
+    ])
+    expect(p.needs_setup).toEqual([])
   })
 })
 
