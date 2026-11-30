@@ -10,7 +10,7 @@ import {
 } from './actions.js'
 import { defaultRunbookLock, RUNBOOK_LOCK_RENEW_MS, type RunbookLock } from './lock.js'
 import { RunbookError } from './plan.js'
-import { patchRun, RUNS, type RunRow, readRun, type StepResult } from './store.js'
+import { patchRun, RUNS, type RunRow, readRun, START_LOG_MAX, type StepResult } from './store.js'
 
 /**
  * The runbook runner (Hub program 2, idea #18). Steps run in order, each through its action's
@@ -43,6 +43,8 @@ export interface RunnerDeps {
   audit?: (a: { action: string; user: string; item: string; comment: string }) => Promise<void>
   /** The incident timeline write (tests: a spy). */
   event?: (incidentId: number, text: string, userId: string | null) => Promise<void>
+  /** Where an unexpected error goes (the server log); people only ever see fixed words. */
+  log?: (err: unknown, where: string) => void
 }
 
 const defaultAudit: NonNullable<RunnerDeps['audit']> = async (a) => {
@@ -98,6 +100,9 @@ export async function claimRun(
       status: 'running',
       started_by: userId || null,
       started_at: run.started_at ? new Date(run.started_at) : new Date(now),
+      // Every start and resume counts for the cooldown and the hourly cap.
+      last_started_at: new Date(now),
+      start_log: [...run.start_log, new Date(now).toISOString()].slice(-START_LOG_MAX),
       heartbeat_at: new Date(now),
       finished_at: null,
       error_code: null,
@@ -168,23 +173,52 @@ export async function executeRun(
       await say(`Runbook “${run.runbook_name}” resumed on ${envKey} at step ${run.step_index + 1}`)
     for (let i = run.step_index; i < run.plan.length; i++) {
       if (await cancelled()) {
-        final = 'cancelled'
+        if (lost) {
+          final = 'failed'
+          failCode = 'LOCK_LOST'
+          failText =
+            'The Hub lost this run’s hold on the environment; nothing more was started. Resume it once nothing else runs here.'
+        } else final = 'cancelled'
         for (let k = i; k < steps.length; k++)
           if (steps[k].state === 'pending') steps[k] = { ...steps[k], state: 'skipped' }
         break
       }
       const p = run.plan[i]
       const action = ACTIONS[p.action]
+      // A step the person may not run and the runbook lets skip (an owner's smoke check).
+      if (p.skip) {
+        steps[i] = {
+          index: i,
+          state: 'skipped',
+          started_at: null,
+          finished_at: nowIso(now()),
+          message:
+            p.access === 'admin'
+              ? 'Skipped: only a Hub administrator may run this step.'
+              : 'Skipped: only an administrator or an owner of this app may run this step.'
+        }
+        await patchRun(runId, { steps, step_index: i + 1 })
+        await audit({
+          action: 'hub-runbook-step',
+          user: userId,
+          item: String(runId),
+          comment: `${run.runbook_name} · ${envKey} · step ${i + 1} ${p.text}: skipped (not allowed for this person)`
+        })
+        continue
+      }
       steps[i] = { index: i, state: 'running', started_at: nowIso(now()), finished_at: null }
       await patchRun(runId, { steps, step_index: i, heartbeat_at: new Date(now()) })
       let out: StepOutcome
       try {
         out = await action.run(p.args, ctx, deps.call, opts)
       } catch (err) {
+        // Fixed words for people; the error itself goes to the server log only.
+        deps.log?.(err, `runbook ${runId} step ${i + 1}`)
         out = {
           ok: false,
           code: 'STEP_ERROR',
-          message: `The step failed: ${String((err as Error)?.message ?? err).slice(0, 300)}`
+          message:
+            'The step stopped on an unexpected error in the Hub. Look at the action’s own page, then resume or cancel.'
         }
       }
       steps[i] = {
@@ -225,9 +259,10 @@ export async function executeRun(
       }
     }
   } catch (err) {
+    deps.log?.(err, `runbook ${runId}`)
     final = 'failed'
     failCode = 'RUNNER_ERROR'
-    failText = String((err as Error)?.message ?? err).slice(0, 1000)
+    failText = 'The runbook stopped on an unexpected error in the Hub. Resume or cancel it.'
   } finally {
     clearInterval(beat)
     await patchRun(
@@ -257,9 +292,19 @@ export async function executeRun(
   return run
 }
 
+/** How long an approved request may wait for its start; an older one needs a fresh approval. */
+export const APPROVAL_TTL_MS = 60 * 60_000
+/** How long a request waits for someone to approve it before it lapses. */
+export const REQUEST_TTL_MS = 24 * 3_600_000
+/** How long a failed or interrupted run stays resumable; after that it can only be cancelled. */
+export const RESUME_WINDOW_MS = 2 * 3_600_000
+
 /**
- * Runs whose process went away: `running` / `cancelling` with a heartbeat older than
- * HEARTBEAT_STALE_MS and no lock held on their environment → `interrupted`.
+ * Brings stored runs up to date on every read (idempotent, compare-and-set on status):
+ *  - `running` / `cancelling` with a heartbeat older than HEARTBEAT_STALE_MS and no lock held on
+ *    their environment → `interrupted` (stopped at now) / `cancelled`;
+ *  - `awaiting_approval` older than REQUEST_TTL_MS and `approved` older than APPROVAL_TTL_MS →
+ *    `expired` (a fresh request is needed).
  */
 export async function healInterrupted(
   rows: RunRow[],
@@ -268,6 +313,27 @@ export async function healInterrupted(
 ): Promise<number> {
   let n = 0
   for (const r of rows) {
+    if (r.status === 'awaiting_approval' || r.status === 'approved') {
+      const since = r.status === 'approved' ? r.approved_at : r.requested_at
+      const ttl = r.status === 'approved' ? APPROVAL_TTL_MS : REQUEST_TTL_MS
+      if (since && now - Date.parse(since) > ttl) {
+        const ok = await patchRun(
+          r.id,
+          {
+            status: 'expired',
+            finished_at: new Date(now),
+            error_code: r.status === 'approved' ? 'APPROVAL_EXPIRED' : 'REQUEST_EXPIRED',
+            error:
+              r.status === 'approved'
+                ? 'The approval ran out before the run was started; ask again.'
+                : 'Nobody approved it in time; ask again.'
+          },
+          [r.status]
+        )
+        if (ok) n++
+      }
+      continue
+    }
     if (r.status !== 'running' && r.status !== 'cancelling') continue
     const hb = r.heartbeat_at ? Date.parse(r.heartbeat_at) : 0
     if (now - hb < HEARTBEAT_STALE_MS) continue
@@ -277,16 +343,25 @@ export async function healInterrupted(
       {
         status: r.status === 'cancelling' ? 'cancelled' : 'interrupted',
         heartbeat_at: null,
+        // When it stopped: the resume window counts from here.
+        finished_at: new Date(now),
         error_code: r.status === 'cancelling' ? null : 'INTERRUPTED',
         error:
           r.status === 'cancelling'
             ? null
-            : 'The Hub process running this stopped; Resume continues at the unfinished step.',
-        ...(r.status === 'cancelling' ? { finished_at: new Date(now) } : {})
+            : 'The Hub process running this stopped; Resume continues at the unfinished step.'
       },
       ['running', 'cancelling']
     )
     if (ok) n++
   }
   return n
+}
+
+/** Until when a failed or interrupted run may be resumed (null: not resumable at all). */
+export function resumableUntil(r: Pick<RunRow, 'status' | 'finished_at'>): string | null {
+  if (r.status !== 'failed' && r.status !== 'interrupted') return null
+  const at = r.finished_at ? Date.parse(r.finished_at) : Number.NaN
+  if (Number.isNaN(at)) return null
+  return new Date(at + RESUME_WINDOW_MS).toISOString()
 }

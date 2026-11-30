@@ -7,7 +7,7 @@ import {
   rankCandidates,
   scoreOf
 } from '../../../services/hub/incident/copilot.js'
-import { ACTIONS, checkArg } from '../../../services/hub/runbooks/actions.js'
+import { ACTIONS, checkArg, waitFor } from '../../../services/hub/runbooks/actions.js'
 import { BUILTIN_RUNBOOKS } from '../../../services/hub/runbooks/library.js'
 import { planHashOf } from '../../../services/hub/runbooks/plan.js'
 import {
@@ -251,5 +251,24 @@ describe('copilot scoring', () => {
     expect(out[0].environment_key).toBe('production')
     expect(out[0].evidence.join(' ')).toMatch(/40 errors\/min/)
     expect(out[0].evidence.join(' ')).toMatch(/CPU 95/)
+  })
+})
+
+describe('waiting on a run a step started', () => {
+  it('stops at once when the person\u2019s sign-in ended (401), never polling to the time limit', async () => {
+    let polls = 0
+    const out = await waitFor(
+      async () => {
+        polls++
+        return { status: 401, json: { error: 'Unauthorized' } }
+      },
+      '/promotions/5',
+      () => null,
+      { sleep: async () => undefined, now: () => 0, cancelled: async () => false, pollMs: 0 },
+      'The rollback',
+      { kind: 'deploy', id: 5 }
+    )
+    expect(polls).toBe(1)
+    expect(out).toMatchObject({ ok: false, code: 'SIGNED_OUT', ref: { kind: 'deploy', id: 5 } })
   })
 })

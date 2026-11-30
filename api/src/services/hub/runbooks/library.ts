@@ -4,7 +4,8 @@ import type { RunbookDef, StepDef } from './validate.js'
  * The built-in runbook library (Hub program 2, idea #18): always present on every app, read-only
  * (an administrator copies one to change it). Audience administrators + owners + on-call; every
  * step still meets its own action's rules as the person (an owner cannot scale, an on-call person
- * who owns nothing can run only what the route lets them). No approval; 5 minutes between starts
+ * who owns nothing can run only what the route lets them). The smoke check after a restart,
+ * rollback or apply is skipped for someone who may not run it (smokeAfter). No approval; 5 minutes between starts
  * on one environment, at most 6 an hour.
  */
 
@@ -16,6 +17,18 @@ const step = (
   action,
   args,
   on_fail
+})
+
+/**
+ * The smoke checks after a restart / rollback / apply: administrators only (POST …/smoke/run is
+ * hubRequireAdmin), so an owner or on-call person runs the rest and this step is skipped for them
+ * (the plan says so). A failure goes on: the action before it already happened.
+ */
+const smokeAfter = (): StepDef => ({
+  action: 'smoke',
+  args: {},
+  on_fail: 'continue',
+  if_not_allowed: 'skip'
 })
 
 function builtin(
@@ -49,13 +62,13 @@ export const BUILTIN_RUNBOOKS: readonly RunbookDef[] = [
     'restart',
     'Restart the stack',
     'Restarts every service of the environment with the same version and settings, then runs its smoke checks.',
-    [step('restart_stack'), step('wait', { minutes: 1 }), step('smoke')]
+    [step('restart_stack'), step('wait', { minutes: 1 }), smokeAfter()]
   ),
   builtin(
     'rollback-verify',
     'Roll back and check',
     'Rolls the environment back (to the previous version unless you pick one) and runs its smoke checks.',
-    [step('rollback', { version: { param: 'version' } }), step('smoke')],
+    [step('rollback', { version: { param: 'version' } }), smokeAfter()],
     [
       {
         name: 'version',
@@ -71,7 +84,7 @@ export const BUILTIN_RUNBOOKS: readonly RunbookDef[] = [
     'reapply',
     'Apply the saved settings again',
     'Re-deploys the running version with the saved settings and extension pins (Apply now), then runs the smoke checks.',
-    [step('apply_now'), step('smoke')]
+    [step('apply_now'), smokeAfter()]
   ),
   builtin(
     'scale-web',

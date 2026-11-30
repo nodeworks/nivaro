@@ -15,7 +15,8 @@ import { longText } from '../portable-ddl.js'
  *                             cooldown, max starts per hour, enabled, rev (compare-and-set)
  *  - nivaro_hub_runbook_runs  one row per run: the resolved plan + plan_hash, the incident it was
  *                             started from, approval (requested / approved / declined), the
- *                             runner's heartbeat and every step's outcome (JSON) — never a
+ *                             runner's heartbeat and every step's outcome (JSON), every start
+ *                             and resume (start_log, for the cooldown and hourly cap) — never a
  *                             credential
  */
 export async function up(knex: Knex): Promise<void> {
@@ -69,6 +70,8 @@ export async function up(knex: Knex): Promise<void> {
       t.string('decision_note', 500).nullable()
       t.uuid('started_by').nullable()
       t.dateTime('started_at').nullable()
+      t.dateTime('last_started_at').nullable()
+      longText(t, knex, 'start_log').nullable()
       t.dateTime('finished_at').nullable()
       t.dateTime('heartbeat_at').nullable()
       t.dateTime('created_at').nullable().defaultTo(utcNow(knex))
@@ -76,6 +79,7 @@ export async function up(knex: Knex): Promise<void> {
       t.index(['environment_id', 'id'], 'ix_nivaro_hub_runbook_runs_env')
       t.index(['incident_id'], 'ix_nivaro_hub_runbook_runs_incident')
       t.index(['status'], 'ix_nivaro_hub_runbook_runs_status')
+      t.index(['environment_id', 'last_started_at'], 'ix_nivaro_hub_runbook_runs_starts')
     })
   }
 }

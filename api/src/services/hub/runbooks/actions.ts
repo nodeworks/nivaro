@@ -162,7 +162,16 @@ export async function waitFor(
     if (okStatus(a.status)) {
       const out = judge(dataOf(a))
       if (out) return { ...out, ref, ...(link ? { link } : {}) }
-    } else if (a.status === 404 || a.status === 403) return { ...refusalOf(a, what), ref }
+    } else if (a.status === 401)
+      // The person's sign-in ended (or was revoked) mid-run: stop at once, never poll to the end.
+      return {
+        ok: false,
+        code: 'SIGNED_OUT',
+        message: `Your sign-in ended while waiting; ${what} goes on by itself. Sign in and resume or cancel.`,
+        ref,
+        ...(link ? { link } : {})
+      }
+    else if (a.status === 404 || a.status === 403) return { ...refusalOf(a, what), ref }
     if (await o.cancelled())
       return {
         ok: false,
@@ -363,10 +372,19 @@ export const ACTIONS: Record<ActionKey, ActionDef> = {
             .join('; ')
             .slice(0, 400)}`
         }
+      const warnings = (Array.isArray(plan.warnings) ? (plan.warnings as unknown[]) : [])
+        .map((w) =>
+          str(
+            (w as { text?: unknown; message?: unknown }).text ??
+              (w as { message?: unknown }).message
+          )
+        )
+        .filter(Boolean)
       const a = await call('POST', `${base}/runs`, {
         roles,
         plan_hash: plan.plan_hash,
-        ...(plan.confirm ? { confirm: str(plan.confirm) } : {})
+        // The key the person typed for the runbook, never the value the server expects back.
+        ...(plan.confirm ? { confirm: ctx.confirm } : {})
       })
       if (!okStatus(a.status)) return refusalOf(a, 'The scale change was refused.')
       const id = num(dataOf(a).run_id)
@@ -377,7 +395,13 @@ export const ACTIONS: Record<ActionKey, ActionDef> = {
         (d) => {
           const s = str(d.status)
           if (s === 'running' || s === '') return null
-          if (s === 'success') return { ok: true, message: 'Scale change finished.' }
+          if (s === 'success')
+            return {
+              ok: true,
+              message: warnings.length
+                ? `Scale change finished. Notes: ${warnings.join('; ').slice(0, 400)}`
+                : 'Scale change finished.'
+            }
           return {
             ok: false,
             code: `SCALE_${s.toUpperCase()}`,

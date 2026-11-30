@@ -2580,14 +2580,31 @@ export const HUB_ROUTES: HubRoute[] = [
   ),
   r(
     'POST',
+    '/runbook-runs/:id/resume/plan',
+    'Runbooks',
+    'owner',
+    'plan',
+    'What Resume would run, as you (steps left, blockers, plan_hash)',
+    {
+      notes:
+        'Refused NOT_RESUMABLE, RESUME_EXPIRED (2 hours after it stopped) or RESUME_STALE (the runbook was edited).'
+    }
+  ),
+  r(
+    'POST',
     '/runbook-runs/:id/resume',
     'Runbooks',
     'owner',
     'write',
     'Resume an interrupted or failed run',
     {
-      body: { confirm: s('The environment key', { required: true }) },
-      sensitive: true
+      body: {
+        confirm: s('The environment key', { required: true }),
+        plan_hash: s('plan_hash of the resume plan shown', { required: true })
+      },
+      sensitive: true,
+      notes:
+        'Every check a start has (switched off, cooldown and hourly cap, steps you may not run). A runbook with approval goes back to awaiting_approval for a fresh approval.'
     }
   ),
   r(
@@ -2598,7 +2615,8 @@ export const HUB_ROUTES: HubRoute[] = [
     'write',
     'Cancel a run (or a request)',
     {
-      notes: 'A deploy or scale a step already started goes on by itself.'
+      notes:
+        'Also closes a failed or interrupted run. A deploy or scale a step already started goes on by itself.'
     }
   ),
   r(
@@ -2610,7 +2628,7 @@ export const HUB_ROUTES: HubRoute[] = [
     'Ask the environment to drop its cached configuration',
     {
       notes:
-        'Over the hub link (app 0.3.226 or later); 409 CACHES_TOO_OLD / CACHES_NO_LINK, 502 when the app did not answer.'
+        'At most once a minute per environment (429 CACHES_RECENTLY_CLEARED). Over the hub link (app 0.3.226 or later); 409 CACHES_TOO_OLD / CACHES_NO_LINK, 502 when the app did not answer.'
     }
   ),
   r(

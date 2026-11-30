@@ -44,6 +44,12 @@ export interface StepDef {
   args: Record<string, Binding>
   /** `stop` (default): the runbook stops at a failed step; `continue`: it goes on. */
   on_fail: 'stop' | 'continue'
+  /**
+   * `skip`: a person who may not run this step (an owner, for an administrators-only action) runs
+   * the rest and this step is skipped for them, said so in the plan; default `block` (the plan
+   * refuses RUNBOOK_STEP_NOT_ALLOWED).
+   */
+  if_not_allowed?: 'block' | 'skip'
 }
 
 export interface RunbookDef {
@@ -172,7 +178,12 @@ function validateStep(raw: unknown, i: number, params: ParamDef[]): StepDef | { 
     if ('error' in c) return { error: `steps[${i}] (${action.label}): ${c.error}` }
     args[spec.name] = c.value
   }
-  return { action: raw.action, args, on_fail: raw.on_fail === 'continue' ? 'continue' : 'stop' }
+  return {
+    action: raw.action,
+    args,
+    on_fail: raw.on_fail === 'continue' ? 'continue' : 'stop',
+    ...(raw.if_not_allowed === 'skip' ? { if_not_allowed: 'skip' as const } : {})
+  }
 }
 
 /** A runbook an administrator saves. `keyOptional` for a PATCH that keeps the stored key. */

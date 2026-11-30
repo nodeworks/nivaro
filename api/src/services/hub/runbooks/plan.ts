@@ -37,6 +37,22 @@ export interface PlanStep extends PlannedStep {
   why: string | null
 }
 
+/** Whether the person may run every step that does not skip itself for them. */
+export async function canRunRunbook(
+  rb: RunbookDef,
+  appId: number,
+  v: Viewer,
+  deps: PlanDeps = {}
+): Promise<boolean> {
+  if (!rb.enabled) return false
+  if (!(await audienceOf(rb, appId, v, deps)).length) return false
+  for (const s of rb.steps) {
+    if (s.if_not_allowed === 'skip') continue
+    if (!(await mayRun(ACTIONS[s.action].access, appId, v, deps))) return false
+  }
+  return true
+}
+
 export interface RunbookPlan {
   runbook: { key: string; name: string; rev: number; builtin: boolean; description: string | null }
   app_id: number
@@ -137,6 +153,8 @@ export interface PlanInput {
   environmentId: number
   incidentId: number | null
   params: unknown
+  /** Resume: plan (and hash) only the steps from this index on; the ones before already ran. */
+  from?: number
 }
 
 /**
@@ -196,24 +214,29 @@ export async function planRunbook(
   }
 
   const steps: PlanStep[] = []
-  for (let i = 0; i < rb.steps.length; i++) {
+  const from = Math.max(0, Math.min(input.from ?? 0, rb.steps.length))
+  for (let i = from; i < rb.steps.length; i++) {
     const s = rb.steps[i]
     const action = ACTIONS[s.action]
     let args = stepArgs(s, values)
     let why: string | null = null
     if ('error' in args) throw new RunbookError(400, 'BAD_PARAMS', String(args.error))
     const allowed = await mayRun(action.access, appId, viewer, deps)
+    const skip = !allowed && s.if_not_allowed === 'skip'
     if (!allowed)
-      why =
-        action.access === 'admin'
+      why = skip
+        ? action.access === 'admin'
+          ? 'Skipped for you: only a Hub administrator may do this.'
+          : 'Skipped for you: only an administrator or an owner of this app may do this.'
+        : action.access === 'admin'
           ? 'Only a Hub administrator may do this.'
           : 'Only an administrator or an owner of this app may do this.'
-    if (action.incident === 'required' && incidentId == null)
+    if (action.incident === 'required' && incidentId == null && !skip)
       blockers.push({
         code: 'NEEDS_INCIDENT',
         text: `${action.label}: start this from an incident.`
       })
-    if (action.docker && !docker)
+    if (action.docker && !docker && !skip)
       blockers.push({
         code: 'NOT_DOCKER',
         text: `${action.label}: ${env.key} has no Docker stack.`
@@ -231,11 +254,12 @@ export async function planRunbook(
       args: args as Record<string, ArgValue>,
       on_fail: s.on_fail,
       access: action.access,
+      ...(skip ? { skip: true } : {}),
       allowed,
       why
     })
   }
-  const notAllowed = steps.filter((s) => !s.allowed)
+  const notAllowed = steps.filter((s) => !s.allowed && !s.skip)
   if (notAllowed.length)
     blockers.push({
       code: 'RUNBOOK_STEP_NOT_ALLOWED',

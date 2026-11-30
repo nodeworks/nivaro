@@ -43,6 +43,8 @@ export interface PlannedStep {
   args: Record<string, ArgValue>
   on_fail: 'stop' | 'continue'
   access: 'admin' | 'owner'
+  /** The person who planned it may not run this step and the runbook lets it be skipped. */
+  skip?: boolean
 }
 
 export interface StepResult {
@@ -81,6 +83,10 @@ export interface RunRow {
   decision_note: string | null
   started_by: string | null
   started_at: string | null
+  /** The newest start or resume. */
+  last_started_at: string | null
+  /** Every start and resume (UTC ISO), newest last, at most START_LOG_MAX. */
+  start_log: string[]
   finished_at: string | null
   heartbeat_at: string | null
   created_at: string | null
@@ -221,6 +227,8 @@ export function runFromRow(r: Record<string, unknown>): RunRow {
     decision_note: (r.decision_note as string | null) ?? null,
     started_by: (r.started_by as string | null) ?? null,
     started_at: iso(r.started_at),
+    last_started_at: iso(r.last_started_at),
+    start_log: jsonOf<string[]>(r.start_log, []),
     finished_at: iso(r.finished_at),
     heartbeat_at: iso(r.heartbeat_at),
     created_at: iso(r.created_at)
@@ -253,7 +261,7 @@ export async function patchRun(
   expect?: readonly RunStatus[]
 ): Promise<boolean> {
   const row: Record<string, unknown> = { ...patch, updated_at: new Date() }
-  for (const k of ['steps', 'plan', 'params'])
+  for (const k of ['steps', 'plan', 'params', 'start_log'])
     if (k in row && typeof row[k] !== 'string') row[k] = JSON.stringify(row[k])
   const q = db(RUNS).where({ id })
   if (expect) q.whereIn('status', [...expect])
@@ -275,7 +283,12 @@ export async function listRuns(o: {
   return ((await q) as Array<Record<string, unknown>>).map(runFromRow)
 }
 
-/** Starts of one runbook on one environment since `since` (cooldown + hourly cap). */
+export const START_LOG_MAX = 50
+
+/**
+ * Starts AND resumes of one runbook on one environment since `since`, newest first (cooldown +
+ * hourly cap): every run whose newest start is in the window, each start of its log counted.
+ */
 export async function startsSince(
   runbookKey: string,
   environmentId: number,
@@ -283,12 +296,33 @@ export async function startsSince(
 ): Promise<Date[]> {
   const rows = (await db(RUNS)
     .where({ runbook_key: runbookKey, environment_id: environmentId })
-    .whereNotNull('started_at')
-    .where('started_at', '>=', since)
-    .orderBy('started_at', 'desc')
-    .limit(100)
-    .select('started_at')) as Array<{ started_at: unknown }>
-  return rows.map((r) => new Date(iso(r.started_at) ?? 0))
+    .whereNotNull('last_started_at')
+    .where('last_started_at', '>=', since)
+    .limit(200)
+    .select('last_started_at', 'start_log')) as Array<Record<string, unknown>>
+  const out: Date[] = []
+  for (const r of rows) {
+    const log = jsonOf<string[]>(r.start_log, [])
+    const times = log.length ? log : [iso(r.last_started_at) ?? '']
+    for (const t of times) {
+      const d = new Date(t)
+      if (!Number.isNaN(d.getTime()) && d.getTime() >= since.getTime()) out.push(d)
+    }
+  }
+  return out.sort((a, b) => b.getTime() - a.getTime())
+}
+
+/** The open request (waiting for or holding an approval) for one runbook on one environment. */
+export async function openRequestOf(
+  runbookKey: string,
+  environmentId: number
+): Promise<RunRow | null> {
+  const r = (await db(RUNS)
+    .where({ runbook_key: runbookKey, environment_id: environmentId })
+    .whereIn('status', ['awaiting_approval', 'approved'])
+    .orderBy('id', 'desc')
+    .first()) as Record<string, unknown> | undefined
+  return r ? runFromRow(r) : null
 }
 
 /** The environment's run that is live now (running / cancelling), if any. */

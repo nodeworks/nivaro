@@ -25,10 +25,13 @@ vi.mock('../../../middleware/authenticate.js', () => {
     user?: unknown
     isAdmin?: boolean
   }) => {
-    const id = req.headers['x-user']
+    // x-user (direct calls), or `Authorization: Bearer test:<id>[:admin]` — the only identity an
+    // in-process step call (injectFetch) carries forward.
+    const bearer = /^Bearer test:([^:]+)(:admin)?$/.exec(req.headers.authorization ?? '')
+    const id = req.headers['x-user'] ?? bearer?.[1]
     if (!id) throw Object.assign(new Error('Unauthorized'), { statusCode: 401 })
     req.user = { id, status: 'active' }
-    req.isAdmin = req.headers['x-admin'] === '1'
+    req.isAdmin = req.headers['x-admin'] === '1' || !!bearer?.[2]
   }
   const admin = async (req: Parameters<typeof sign>[0]) => {
     await sign(req)
@@ -127,6 +130,7 @@ const fakeCallAs = (req: FastifyRequest): HubCall => {
 
 let app: FastifyInstance
 let clock = Date.now()
+const throttled = new Set<number>()
 let prevHub: string | undefined
 let appId: number
 let prod: number
@@ -177,7 +181,12 @@ beforeAll(async () => {
     pollMs: 0,
     lock: memoryRunbookLock,
     planDeps: { isDocker: async () => true },
-    copilotAi: { ai: null }
+    copilotAi: { ai: null },
+    cacheThrottle: async (envId: number) => {
+      if (throttled.has(envId)) return false
+      throttled.add(envId)
+      return true
+    }
   })
   await app.ready()
 })
@@ -189,6 +198,7 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
+  throttled.clear()
   calls.length = 0
   audits.length = 0
   delivered.length = 0
@@ -280,16 +290,60 @@ describe('planning', () => {
   })
 
   it('marks the steps an owner may not run and blocks the start', async () => {
-    const r = await plan(asOwner, 'builtin-restart')
+    await db('nivaro_hub_runbooks').insert({
+      key: 'scale-only',
+      name: 'Scale web',
+      steps: JSON.stringify([
+        { action: 'restart_stack', args: {}, on_fail: 'stop' },
+        { action: 'scale_role', args: { role: 'web', replicas: 2 }, on_fail: 'stop' }
+      ]),
+      params: '[]',
+      audience: JSON.stringify(['owners', 'admins']),
+      approval: false,
+      cooldown_minutes: 0,
+      max_per_hour: 10,
+      enabled: true,
+      rev: 1
+    })
+    const r = await plan(asOwner, 'scale-only')
     expect(r.statusCode).toBe(200)
     const p = r.json().data
-    expect(p.steps.map((s: { allowed: boolean }) => s.allowed)).toEqual([true, true, false])
+    expect(p.steps.map((s: { allowed: boolean }) => s.allowed)).toEqual([true, false])
     expect(p.blockers.map((b: { code: string }) => b.code)).toContain('RUNBOOK_STEP_NOT_ALLOWED')
     expect(p.confirm).toBe('production')
-    const s = await start(asOwner, 'builtin-restart')
+    const s = await start(asOwner, 'scale-only')
     expect(s.statusCode).toBe(409)
     expect(s.json().code).toBe('RUNBOOK_STEP_NOT_ALLOWED')
     expect(calls.filter((c) => c.method !== 'GET')).toEqual([])
+  })
+
+  it('an owner runs the built-ins: the administrators-only smoke check is skipped for them', async () => {
+    for (const key of ['builtin-restart', 'builtin-rollback-verify', 'builtin-reapply']) {
+      const p = (await plan(asOwner, key)).json().data
+      expect(p.blockers, key).toEqual([])
+      expect(p.steps.at(-1)).toMatchObject({ action: 'smoke', allowed: false, skip: true })
+    }
+    const list = (
+      await app.inject({
+        method: 'GET',
+        url: `/hub/environments/${prod}/runbooks`,
+        headers: asOwner
+      })
+    ).json().data as Array<{ key: string; can_run: boolean }>
+    expect(list.find((r) => r.key === 'builtin-rollback-verify')?.can_run).toBe(true)
+    expect(list.find((r) => r.key === 'builtin-scale-web')?.can_run).toBe(false)
+    const r = await start(asOwner, 'builtin-restart')
+    expect(r.statusCode).toBe(202)
+    const run = (
+      await app.inject({
+        method: 'GET',
+        url: `/hub/runbook-runs/${r.json().data.id}`,
+        headers: asOwner
+      })
+    ).json().data
+    expect(run.status).toBe('succeeded')
+    expect(run.steps.map((s: { state: string }) => s.state)).toEqual(['done', 'done', 'skipped'])
+    expect(calls.some((c) => c.path.endsWith('/smoke/run'))).toBe(false)
   })
 
   it('resolves "previous" to a concrete version as the person, and it enters the hash', async () => {
@@ -765,5 +819,341 @@ describe('incident copilot AI summary', () => {
     const msg = (seen[0].messages as Array<{ content: string }>)[0].content
     expect(JSON.parse(msg)).toHaveProperty('untrusted_data')
     expect(seen[0].tools).toBeUndefined()
+  })
+})
+
+// ─── Resume, cancel, heal, approval lifetimes (review fixes) ────────────────────
+
+const defineRunbook = async (key: string, over: Record<string, unknown> = {}) =>
+  db('nivaro_hub_runbooks').insert({
+    key,
+    name: key,
+    steps: JSON.stringify([{ action: 'restart_stack', args: {}, on_fail: 'stop' }]),
+    params: '[]',
+    audience: JSON.stringify(['admins', 'owners']),
+    approval: false,
+    cooldown_minutes: 0,
+    max_per_hour: 10,
+    enabled: true,
+    rev: 1,
+    ...over
+  })
+
+const refuseRestartOnce = () => {
+  let n = 0
+  responder = (c) =>
+    c.path.endsWith('/stack/restart') && n++ === 0
+      ? { status: 502, json: { error: 'The agent did not answer', code: 'AGENT_UNREACHABLE' } }
+      : undefined
+}
+
+const runOf = async (id: number, headers: Record<string, string> = asAdmin) =>
+  (await app.inject({ method: 'GET', url: `/hub/runbook-runs/${id}`, headers })).json().data
+
+const resume = async (id: number, headers: Record<string, string> = asAdmin) => {
+  const p = await app.inject({
+    method: 'POST',
+    url: `/hub/runbook-runs/${id}/resume/plan`,
+    headers
+  })
+  if (p.statusCode !== 200) return p
+  const plan = p.json().data.plan
+  return app.inject({
+    method: 'POST',
+    url: `/hub/runbook-runs/${id}/resume`,
+    headers,
+    payload: { confirm: plan.confirm, plan_hash: plan.plan_hash }
+  })
+}
+
+describe('resume', () => {
+  it('re-plans the steps left as the resumer, bound to that plan, and counts as a start', async () => {
+    await defineRunbook('flaky')
+    refuseRestartOnce()
+    const id = (await start(asAdmin, 'flaky')).json().data.id
+    expect((await runOf(id)).status).toBe('failed')
+    const p = await app.inject({
+      method: 'POST',
+      url: `/hub/runbook-runs/${id}/resume/plan`,
+      headers: asAdmin
+    })
+    expect(p.json().data.plan.steps.map((s: { index: number }) => s.index)).toEqual([0])
+    expect(p.json().data.resumable_until).toBeTruthy()
+    const stale = await app.inject({
+      method: 'POST',
+      url: `/hub/runbook-runs/${id}/resume`,
+      headers: asAdmin,
+      payload: { confirm: 'production', plan_hash: 'nope' }
+    })
+    expect(stale.json().code).toBe('STALE_PLAN')
+    const r = await resume(id)
+    expect(r.statusCode).toBe(202)
+    const run = await runOf(id)
+    expect(run.status).toBe('succeeded')
+    expect(run.start_log).toHaveLength(2)
+    expect(audits.map((a) => a.action)).toContain('hub-runbook-resume')
+  })
+
+  it('honours the runbook switched off, an edit since, the hourly cap and the time limit', async () => {
+    await defineRunbook('flaky', { max_per_hour: 2 })
+    responder = (c) =>
+      c.path.endsWith('/stack/restart')
+        ? { status: 502, json: { error: 'The agent did not answer', code: 'AGENT_UNREACHABLE' } }
+        : undefined
+    const id = (await start(asAdmin, 'flaky')).json().data.id
+    // The second start of the hour (fails again); the cap then refuses a third.
+    expect((await resume(id)).statusCode).toBe(202)
+    expect((await resume(id)).json().code).toBe('RUNBOOK_RATE_LIMITED')
+    await db('nivaro_hub_runbooks')
+      .where({ key: 'flaky' })
+      .update({ max_per_hour: 10, enabled: false })
+    expect((await resume(id)).json().code).toBe('RUNBOOK_DISABLED')
+    await db('nivaro_hub_runbooks').where({ key: 'flaky' }).update({ enabled: true, rev: 2 })
+    expect((await resume(id)).json().code).toBe('RESUME_STALE')
+    await db('nivaro_hub_runbooks').where({ key: 'flaky' }).update({ rev: 1 })
+    await db('nivaro_hub_runbook_runs')
+      .where({ id })
+      .update({ finished_at: new Date(Date.now() - 3 * 3_600_000) })
+    expect((await resume(id)).json().code).toBe('RESUME_EXPIRED')
+  })
+
+  it('a runbook with approval needs a fresh approval to resume', async () => {
+    await defineRunbook('flaky-approved', { approval: true })
+    refuseRestartOnce()
+    const id = (await start(asOwner, 'flaky-approved')).json().data.id
+    await app.inject({ method: 'POST', url: `/hub/runbook-runs/${id}/approve`, headers: asOwner2 })
+    await app.inject({
+      method: 'POST',
+      url: `/hub/runbook-runs/${id}/start`,
+      headers: asOwner,
+      payload: { confirm: 'production' }
+    })
+    expect((await runOf(id)).status).toBe('failed')
+    // Even the approver alone cannot push it through again: it asks for a new approval.
+    const r = await resume(id, asOwner2)
+    expect(r.statusCode).toBe(202)
+    const run = await runOf(id)
+    expect(run.status).toBe('awaiting_approval')
+    expect(run.requested_by).toBe(OWNER2)
+    expect(run.approved_by).toBeNull()
+    expect(calls.filter((c) => c.path.endsWith('/stack/restart'))).toHaveLength(1)
+  })
+
+  it('cancel closes a failed run (its error kept), which is then no longer resumable', async () => {
+    await defineRunbook('flaky')
+    refuseRestartOnce()
+    const id = (await start(asAdmin, 'flaky')).json().data.id
+    const c = await app.inject({
+      method: 'POST',
+      url: `/hub/runbook-runs/${id}/cancel`,
+      headers: asOwner
+    })
+    expect(c.statusCode).toBe(200)
+    const run = c.json().data
+    expect(run.status).toBe('cancelled')
+    expect(run.error_code).toBe('AGENT_UNREACHABLE')
+    expect((await resume(id)).json().code).toBe('NOT_RESUMABLE')
+  })
+})
+
+describe('heal and approval lifetimes', () => {
+  beforeEach(async () => {
+    await defineRunbook('flush', {
+      approval: true,
+      steps: JSON.stringify([{ action: 'clear_caches', args: {}, on_fail: 'stop' }])
+    })
+  })
+
+  it('a run whose process went away shows interrupted; a stale request expires', async () => {
+    const base = {
+      runbook_key: 'flush',
+      runbook_name: 'flush',
+      runbook_rev: 1,
+      app_id: appId,
+      environment_id: prod,
+      plan: '[]',
+      steps: '[]',
+      params: '{}'
+    }
+    const a = idOf(
+      await db('nivaro_hub_runbook_runs')
+        .insert({ ...base, status: 'running', heartbeat_at: new Date(Date.now() - 10 * 60_000) })
+        .returning('id')
+    )
+    const b = idOf(
+      await db('nivaro_hub_runbook_runs')
+        .insert({
+          ...base,
+          status: 'awaiting_approval',
+          requested_by: OWNER,
+          requested_at: new Date(Date.now() - 25 * 3_600_000)
+        })
+        .returning('id')
+    )
+    const healed = await runOf(a)
+    expect(healed.status).toBe('interrupted')
+    expect(healed.resumable_until).toBeTruthy()
+    const lapsed = await runOf(b)
+    expect(lapsed.status).toBe('expired')
+    expect(lapsed.error_code).toBe('REQUEST_EXPIRED')
+  })
+
+  it('one open request at a time; an approval runs out; a demoted approver no longer counts', async () => {
+    const first = await start(asOwner, 'flush')
+    expect(first.statusCode).toBe(202)
+    const second = await start(asOwner, 'flush')
+    expect(second.json().code).toBe('RUNBOOK_REQUEST_OPEN')
+    const id = first.json().data.id
+    await app.inject({ method: 'POST', url: `/hub/runbook-runs/${id}/approve`, headers: asOwner2 })
+    // The approver stops owning the app: the approval no longer counts.
+    await db('nivaro_hub_app_owners').where({ app_id: appId, user_id: OWNER2 }).del()
+    const gone = await app.inject({
+      method: 'POST',
+      url: `/hub/runbook-runs/${id}/start`,
+      headers: asOwner,
+      payload: { confirm: 'production' }
+    })
+    expect(gone.json().code).toBe('APPROVER_NO_LONGER_ALLOWED')
+    await db('nivaro_hub_app_owners').insert({ app_id: appId, user_id: OWNER2 })
+    await db('nivaro_hub_runbook_runs')
+      .where({ id })
+      .update({ approved_at: new Date(Date.now() - 2 * 3_600_000) })
+    const late = await app.inject({
+      method: 'POST',
+      url: `/hub/runbook-runs/${id}/start`,
+      headers: asOwner,
+      payload: { confirm: 'production' }
+    })
+    expect(late.json().code).toBe('APPROVAL_EXPIRED')
+    expect((await runOf(id, asOwner)).status).toBe('expired')
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([])
+  })
+})
+
+describe('caches/clear', () => {
+  it('at most once a minute per environment, every call audited', async () => {
+    const first = await app.inject({
+      method: 'POST',
+      url: `/hub/environments/${prod}/caches/clear`,
+      headers: asOwner
+    })
+    // No hub link on this test environment: refused by the app side, but the slot is taken.
+    expect(first.json().code).toBe('CACHES_NO_LINK')
+    const again = await app.inject({
+      method: 'POST',
+      url: `/hub/environments/${prod}/caches/clear`,
+      headers: asOwner
+    })
+    expect(again.statusCode).toBe(429)
+    expect(again.json().code).toBe('CACHES_RECENTLY_CLEARED')
+    expect(audits.filter((a) => a.action === 'hub-caches-clear').map((a) => a.comment)).toEqual([
+      'production: no_link',
+      'production: refused, cleared less than a minute ago'
+    ])
+  })
+})
+
+// ─── The real in-process path: steps reach the Hub's own routes as the person ───
+
+describe('steps through the real in-process call (injectFetch)', () => {
+  const MCP_INNER = 'x-nivaro-mcp-inner'
+  const seen: Array<{ authorization?: string; inner?: string; user: string }> = []
+  let real: FastifyInstance
+  let dropDuringWait = false
+
+  beforeAll(async () => {
+    real = Fastify()
+    await real.register(hubRunbookRoutes, {
+      prefix: '/hub',
+      awaitRuns: true,
+      sleep: async (ms: number) => {
+        clock += ms
+        if (dropDuringWait) await db('nivaro_hub_app_owners').where({ user_id: OWNER }).del()
+      },
+      now: () => clock,
+      pollMs: 0,
+      lock: memoryRunbookLock,
+      planDeps: { isDocker: async () => true }
+    })
+    // The restart button's route as the Hub has it: the caller must own the app (else 404).
+    const { requireAuth } = await import('../../../middleware/authenticate.js')
+    const { isAppOwner } = await import('../../../services/hub/apps.js')
+    await real.register(
+      async (f) => {
+        f.post(
+          '/environments/:envId/stack/restart',
+          { preHandler: requireAuth },
+          async (req, reply) => {
+            const u = req.user as unknown as { id: string }
+            seen.push({
+              authorization: req.headers.authorization,
+              inner: req.headers[MCP_INNER] as string | undefined,
+              user: u.id
+            })
+            const env = (await db('nivaro_hub_environments')
+              .where({ id: Number((req.params as { envId: string }).envId) })
+              .first('app_id')) as { app_id: number } | undefined
+            if (!env || !(await isAppOwner(Number(env.app_id), u.id)))
+              return reply.code(404).send({ error: 'Not found', code: 'NOT_FOUND' })
+            return { data: {} }
+          }
+        )
+      },
+      { prefix: '/hub' }
+    )
+    await real.ready()
+  })
+  afterAll(async () => {
+    await real.close()
+  })
+  beforeEach(async () => {
+    seen.length = 0
+    dropDuringWait = false
+    await defineRunbook('wait-restart', {
+      steps: JSON.stringify([
+        { action: 'wait', args: { minutes: 1 }, on_fail: 'stop' },
+        { action: 'restart_stack', args: {}, on_fail: 'stop' }
+      ])
+    })
+  })
+
+  const startReal = async () => {
+    const auth = { authorization: `Bearer test:${OWNER}` }
+    const p = (
+      await real.inject({
+        method: 'POST',
+        url: `/hub/environments/${prod}/runbooks/wait-restart/plan`,
+        headers: auth,
+        payload: {}
+      })
+    ).json().data
+    const r = await real.inject({
+      method: 'POST',
+      url: `/hub/environments/${prod}/runbooks/wait-restart/runs`,
+      headers: auth,
+      payload: { confirm: p.confirm, plan_hash: p.plan_hash }
+    })
+    return (
+      await real.inject({
+        method: 'GET',
+        url: `/hub/runbook-runs/${r.json().data.id}`,
+        headers: asAdmin
+      })
+    ).json().data
+  }
+
+  it('carries the person’s own credential and no assistant marker', async () => {
+    const run = await startReal()
+    expect(run.status).toBe('succeeded')
+    expect(seen).toEqual([{ authorization: `Bearer test:${OWNER}`, inner: undefined, user: OWNER }])
+  })
+
+  it('a person who loses the app mid-run is refused by the route itself; the run stops', async () => {
+    dropDuringWait = true
+    const run = await startReal()
+    expect(run.status).toBe('failed')
+    expect(run.steps[1]).toMatchObject({ state: 'failed', code: 'NOT_FOUND' })
+    expect(seen).toHaveLength(1)
+    expect(seen[0].user).toBe(OWNER)
   })
 })

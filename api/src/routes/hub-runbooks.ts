@@ -3,7 +3,7 @@ import { db } from '../db/index.js'
 import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { idParam, isAppOwner, readApp } from '../services/hub/apps.js'
-import { likelyCause } from '../services/hub/incident/copilot.js'
+import { type LikelyCause, likelyCause } from '../services/hub/incident/copilot.js'
 import { CopilotAiError, summarizeCause } from '../services/hub/incident/copilot-ai.js'
 import { onCallAt } from '../services/hub/incident/rota.js'
 import {
@@ -22,22 +22,37 @@ import {
   type CacheCallDeps,
   clearAppCaches
 } from '../services/hub/runbooks/cache-call.js'
+import {
+  type CacheClearThrottle,
+  defaultCacheThrottle
+} from '../services/hub/runbooks/cache-throttle.js'
 import { defaultRunbookLock, type RunbookLock } from '../services/hub/runbooks/lock.js'
 import {
   audienceOf,
+  canRunRunbook,
   type PlanDeps,
+  type PlanStep,
   planRunbook,
   RunbookError,
   type RunbookPlan,
   type Viewer
 } from '../services/hub/runbooks/plan.js'
-import { claimRun, executeRun, healInterrupted } from '../services/hub/runbooks/run.js'
+import {
+  APPROVAL_TTL_MS,
+  claimRun,
+  executeRun,
+  healInterrupted,
+  RESUME_WINDOW_MS,
+  resumableUntil
+} from '../services/hub/runbooks/run.js'
 import {
   deleteRunbook,
   insertRun,
   insertRunbook,
   listRunbooks,
   listRuns,
+  openRequestOf,
+  type PlannedStep,
   patchRun,
   RUNBOOKS,
   RUNS,
@@ -68,8 +83,6 @@ import { BUILTIN_PREFIX, validateRunbook } from '../services/hub/runbooks/valida
  * The app side of the one new action (clear caches) is routes/hub-link-caches.ts.
  */
 
-export const APPROVAL_TTL_MS = 60 * 60_000
-
 type Body = Record<string, unknown>
 
 function body(req: FastifyRequest): Body {
@@ -97,6 +110,8 @@ export interface RunbookRouteOpts {
   lock?: RunbookLock
   planDeps?: PlanDeps
   cacheDeps?: CacheCallDeps
+  /** Tests: the once-a-minute slot of caches/clear (default Redis, else this process). */
+  cacheThrottle?: CacheClearThrottle
   /** Tests: the AI client for the copilot summary (null = AI off). */
   copilotAi?: Parameters<typeof summarizeCause>[2]
 }
@@ -171,6 +186,22 @@ async function readableRun(req: FastifyRequest): Promise<RunRow | null> {
   return null
 }
 
+/** A plan's steps as a run row keeps them (who-may-run marks dropped, the skip mark kept). */
+function storedSteps(steps: PlanStep[]): PlannedStep[] {
+  return steps.map(({ allowed: _a, why: _w, ...s }) => s)
+}
+
+/** Whether a person is an active Hub administrator now (the approver re-check at start). */
+async function isHubAdmin(uid: string): Promise<boolean> {
+  const r = (await db('nivaro_users as u')
+    .join('nivaro_roles as r', 'r.id', 'u.role')
+    .where('u.id', uid)
+    .where('u.status', 'active')
+    .first('r.admin_access')) as { admin_access: unknown } | undefined
+  const v = r?.admin_access
+  return v === true || v === 1 || v === '1'
+}
+
 function refusal(reply: FastifyReply, err: unknown) {
   if (err instanceof RunbookError)
     return fail(reply, err.status, err.code, err.message, err.extra ?? {})
@@ -202,7 +233,8 @@ async function withNames(runs: RunRow[]) {
     approval_expires_at:
       r.status === 'approved' && r.approved_at
         ? new Date(Date.parse(r.approved_at) + APPROVAL_TTL_MS).toISOString()
-        : null
+        : null,
+    resumable_until: resumableUntil(r)
   }))
 }
 
@@ -238,6 +270,7 @@ export async function hubRunbookRoutes(
       lock: lock(),
       ...(opts.sleep ? { sleep: opts.sleep } : {}),
       ...(opts.now ? { now: opts.now } : {}),
+      log: (err, where) => req.log.warn({ err }, `hub runbook: ${where}`),
       ...(opts.pollMs != null ? { pollMs: opts.pollMs } : {})
     }).catch((err) => {
       req.log.warn({ err, run: run.id }, 'hub runbook run failed')
@@ -303,6 +336,13 @@ export async function hubRunbookRoutes(
     if ('error' in v) return fail(reply, 400, 'BAD_RUNBOOK', v.error)
     if (v.app_id != null && !(await readApp(v.app_id)))
       return fail(reply, 400, 'BAD_RUNBOOK', 'app_id names no app')
+    if (v.environment_id != null) {
+      const env = (await db('nivaro_hub_environments')
+        .where({ id: v.environment_id })
+        .first('app_id')) as { app_id: number } | undefined
+      if (!env || Number(env.app_id) !== v.app_id)
+        return fail(reply, 400, 'BAD_RUNBOOK', 'environment_id is not an environment of that app')
+    }
     const rev = Number(b.rev)
     if (!Number.isInteger(rev))
       return fail(reply, 400, 'BAD_RUNBOOK', 'rev (the revision you edited) is required')
@@ -364,7 +404,8 @@ export async function hubRunbookRoutes(
         audience: rb.audience,
         params: rb.params,
         steps: rb.steps.map((s) => ({ action: s.action, label: ACTIONS[s.action].label })),
-        can_run: as.length > 0,
+        // In the audience AND allowed every step that does not skip itself for this person.
+        can_run: as.length > 0 && (await canRunRunbook(rb, env.app_id, v, opts.planDeps)),
         // Admin-only steps an owner cannot run (the plan says it too).
         admin_steps: rb.steps.filter((s) => ACTIONS[s.action].access === 'admin').length
       })
@@ -451,7 +492,7 @@ export async function hubRunbookRoutes(
           environment_id: plan.environment.id,
           incident_id: plan.incident_id,
           params: plan.params,
-          plan: plan.steps.map(({ allowed: _a, why: _w, ...s }) => s),
+          plan: storedSteps(plan.steps),
           plan_hash: plan.plan_hash,
           steps: [],
           step_index: 0,
@@ -459,6 +500,16 @@ export async function hubRunbookRoutes(
           requested_at: new Date()
         }
         if (plan.approval) {
+          // One open request per runbook and environment (no pile of requests, no notice flood).
+          const open = await openRequestOf(plan.runbook.key, plan.environment.id)
+          if (open)
+            return fail(
+              reply,
+              409,
+              'RUNBOOK_REQUEST_OPEN',
+              `${plan.runbook.name} already has a request open on ${env.key} (run #${open.id}).`,
+              { run_id: open.id }
+            )
           const id = await insertRun({ ...base, status: 'awaiting_approval' })
           await audit(req, 'hub-runbook-approval-request', id, `${plan.runbook.name} · ${env.key}`)
           const to = await approversFor(plan, userId(req), rb?.audience ?? [])
@@ -556,13 +607,14 @@ export async function hubRunbookRoutes(
         runbook: rb,
         environmentId: run.environment_id,
         incidentId: run.incident_id,
-        params: run.params
+        params: run.params,
+        from: run.step_index
       },
       viewerOf(req),
       callAs(req),
       opts.planDeps
     )
-    if (plan.plan_hash !== run.plan_hash)
+    if (plan.plan_hash !== run.plan_hash || plan.runbook.rev !== run.runbook_rev)
       throw new RunbookError(
         409,
         'APPROVAL_STALE',
@@ -581,7 +633,7 @@ export async function hubRunbookRoutes(
     try {
       // The approver must be in the audience and allowed to run every step of THIS plan.
       const plan = await replanStored(req, run)
-      const notAllowed = plan.steps.filter((s) => !s.allowed)
+      const notAllowed = plan.steps.filter((s) => !s.allowed && !s.skip)
       if (notAllowed.length)
         return fail(
           reply,
@@ -675,10 +727,26 @@ export async function hubRunbookRoutes(
     if (run.requested_by?.toLowerCase() !== userId(req).toLowerCase())
       return fail(reply, 403, 'NOT_REQUESTER', 'The person who asked for this run starts it.')
     if (!run.approved_at || Date.now() - Date.parse(run.approved_at) > APPROVAL_TTL_MS) {
-      await patchRun(run.id, { status: 'expired', finished_at: new Date() }, ['approved'])
+      await patchRun(
+        run.id,
+        { status: 'expired', finished_at: new Date(), error_code: 'APPROVAL_EXPIRED' },
+        ['approved']
+      )
       return fail(reply, 409, 'APPROVAL_EXPIRED', 'The approval ran out; ask again.')
     }
     try {
+      // The approval still counts only while its approver may still approve it.
+      const rb = await readRunbook(run.runbook_key)
+      const approver = run.approved_by
+        ? { userId: run.approved_by, isAdmin: await isHubAdmin(run.approved_by) }
+        : null
+      if (!rb || !approver || !(await canRunRunbook(rb, run.app_id, approver, opts.planDeps)))
+        return fail(
+          reply,
+          409,
+          'APPROVER_NO_LONGER_ALLOWED',
+          'The person who approved this may no longer run it; ask again.'
+        )
       const plan = await replanStored(req, run)
       if (body(req).confirm !== plan.confirm)
         return fail(
@@ -705,48 +773,160 @@ export async function hubRunbookRoutes(
     }
   })
 
-  /** Resumes an interrupted or failed run at its unfinished step, as whoever resumes it. */
+  /**
+   * A failed or interrupted run re-planned for the person who would resume it: only the steps
+   * from where it stopped, against the runbook as it is NOW (refused RESUME_STALE when it was
+   * edited since), with every check a start has (switched off, cooldown and hourly cap — a resume
+   * counts as a start —, steps the person may not run, a run already live, a resolved incident).
+   * Resumable for RESUME_WINDOW_MS after it stopped; then it can only be cancelled.
+   */
+  const resumePlan = async (req: FastifyRequest, run: RunRow): Promise<RunbookPlan> => {
+    const until = resumableUntil(run)
+    if (!until)
+      throw new RunbookError(
+        409,
+        'NOT_RESUMABLE',
+        'Only an interrupted or failed run can be resumed.'
+      )
+    if (Date.parse(until) < Date.now())
+      throw new RunbookError(
+        409,
+        'RESUME_EXPIRED',
+        `This run stopped more than ${RESUME_WINDOW_MS / 3_600_000} hours ago; cancel it and start the runbook again.`
+      )
+    const rb = await readRunbook(run.runbook_key)
+    if (!rb) throw new RunbookError(409, 'RUNBOOK_GONE', 'That runbook was deleted.')
+    if (rb.rev !== run.runbook_rev)
+      throw new RunbookError(
+        409,
+        'RESUME_STALE',
+        'The runbook was changed since this run started; cancel it and start the runbook again.'
+      )
+    return planRunbook(
+      {
+        runbook: rb,
+        environmentId: run.environment_id,
+        incidentId: run.incident_id,
+        params: run.params,
+        from: run.step_index
+      },
+      viewerOf(req),
+      callAs(req),
+      opts.planDeps
+    )
+  }
+
+  /** What Resume would run, as the caller: the steps left, blockers, plan_hash, the key to type. */
+  app.post('/runbook-runs/:id/resume/plan', { preHandler: requireAuth }, async (req, reply) => {
+    let run = await readableRun(req)
+    if (!run) return notFound(reply)
+    if (await healInterrupted([run], lock())) run = (await readRun(run.id)) as RunRow
+    try {
+      const plan = await resumePlan(req, run)
+      return { data: { plan, resumable_until: resumableUntil(run) } }
+    } catch (err) {
+      return refusal(reply, err)
+    }
+  })
+
+  /**
+   * Resumes a failed or interrupted run at its unfinished step, as whoever resumes it, bound to
+   * the resume plan they were shown (plan_hash). A runbook with approval needs a FRESH approval:
+   * the run goes back to `awaiting_approval` with the resumer as the requester (the old approval
+   * was used by the start).
+   */
   app.post('/runbook-runs/:id/resume', { preHandler: requireAuth }, async (req, reply) => {
     let run = await readableRun(req)
     if (!run) return notFound(reply)
     if (await healInterrupted([run], lock())) run = (await readRun(run.id)) as RunRow
-    if (run.status !== 'interrupted' && run.status !== 'failed')
-      return fail(reply, 409, 'NOT_RESUMABLE', 'Only an interrupted or failed run can be resumed.')
-    const rb = await readRunbook(run.runbook_key)
-    if (!rb) return fail(reply, 409, 'RUNBOOK_GONE', 'That runbook was deleted.')
-    const v = viewerOf(req)
-    if (!(await audienceOf(rb, run.app_id, v, opts.planDeps)).length)
-      return fail(reply, 403, 'RUNBOOK_NOT_FOR_YOU', `${rb.name} is not one you may run.`)
-    // Every step left must be one this person may run (the step routes would refuse anyway).
-    const left = run.plan.slice(run.step_index)
-    const owner = v.isAdmin || (await isAppOwner(run.app_id, v.userId))
-    if (left.some((s) => (s.access === 'admin' ? !v.isAdmin : !owner)))
-      return fail(
-        reply,
-        403,
-        'RUNBOOK_STEP_NOT_ALLOWED',
-        'You may not run every step that is left.'
-      )
-    const env = (await db('nivaro_hub_environments')
-      .where({ id: run.environment_id })
-      .first('key')) as { key: string } | undefined
-    if (!env) return notFound(reply)
-    if (body(req).confirm !== env.key)
-      return fail(reply, 400, 'CONFIRM_REQUIRED', `Type the environment key (${env.key}) to resume`)
-    if (run.incident_id != null) {
-      const inc = await readIncident(run.incident_id)
-      if (inc?.status !== 'open')
-        return fail(reply, 409, 'INCIDENT_RESOLVED', 'That incident is resolved.')
-    }
+    const b = body(req)
     try {
-      const token = await claimRun(run, ['interrupted', 'failed'], userId(req), lock())
+      const plan = await resumePlan(req, run)
+      if (b.confirm !== plan.confirm)
+        return fail(
+          reply,
+          400,
+          'CONFIRM_REQUIRED',
+          `Type the environment key (${plan.confirm}) to resume`
+        )
+      if (typeof b.plan_hash !== 'string' || b.plan_hash !== plan.plan_hash)
+        return fail(
+          reply,
+          409,
+          'STALE_PLAN',
+          'Something changed since you looked at the resume plan; look at it again.',
+          { plan }
+        )
+      if (plan.blockers.length)
+        return fail(reply, 409, plan.blockers[0].code, plan.blockers[0].text, {
+          blockers: plan.blockers
+        })
+      const merged = [...run.plan.slice(0, run.step_index), ...storedSteps(plan.steps)]
+      const from = [run.status]
+      if (plan.approval) {
+        const open = await openRequestOf(run.runbook_key, run.environment_id)
+        if (open && open.id !== run.id)
+          return fail(
+            reply,
+            409,
+            'RUNBOOK_REQUEST_OPEN',
+            `${run.runbook_name} already has a request open here (run #${open.id}).`,
+            { run_id: open.id }
+          )
+        const ok = await patchRun(
+          run.id,
+          {
+            status: 'awaiting_approval',
+            plan: merged,
+            plan_hash: plan.plan_hash,
+            requested_by: userId(req) || null,
+            requested_at: new Date(),
+            approved_by: null,
+            approved_at: null,
+            declined_by: null,
+            decision_note: null,
+            error_code: null,
+            error: null,
+            finished_at: null
+          },
+          from
+        )
+        if (!ok)
+          return fail(reply, 409, 'RUN_CHANGED', 'The run changed meanwhile; look at it again.')
+        await audit(
+          req,
+          'hub-runbook-approval-request',
+          run.id,
+          `${run.runbook_name} · ${plan.environment.key} (resume at step ${run.step_index + 1})`
+        )
+        const rb = await readRunbook(run.runbook_key)
+        await deliverHubNotice(await approversFor(plan, userId(req), rb?.audience ?? []), {
+          subject: `Approve a runbook again: ${run.runbook_name} on ${plan.environment.key}`,
+          message: plan.steps
+            .map((s) => `${s.index + 1}. ${s.text}`)
+            .join('\n')
+            .slice(0, 900),
+          path: `/hub/runbooks?run=${run.id}`,
+          urgent: run.incident_id != null,
+          source: { kind: 'hub-runbook', label: 'approval', id: run.id },
+          why: 'You may approve runbooks for this app.',
+          action: 'review'
+        }).catch(() => 0)
+        return reply
+          .code(202)
+          .send({ data: (await withNames([(await readRun(run.id)) as RunRow]))[0] })
+      }
+      if (!(await patchRun(run.id, { plan: merged, plan_hash: plan.plan_hash }, from)))
+        return fail(reply, 409, 'RUN_CHANGED', 'The run changed meanwhile; look at it again.')
+      const fresh = (await readRun(run.id)) as RunRow
+      const token = await claimRun(fresh, from, userId(req), lock())
       await audit(
         req,
         'hub-runbook-resume',
         run.id,
-        `${run.runbook_name} · ${env.key} at step ${run.step_index + 1}`
+        `${run.runbook_name} · ${plan.environment.key} at step ${run.step_index + 1}`
       )
-      await launch(run, token, req, env.key)
+      await launch(fresh, token, req, plan.environment.key)
       return reply
         .code(202)
         .send({ data: (await withNames([(await readRun(run.id)) as RunRow]))[0] })
@@ -773,10 +953,13 @@ export async function hubRunbookRoutes(
     else if (
       run.status === 'awaiting_approval' ||
       run.status === 'approved' ||
-      run.status === 'interrupted'
+      run.status === 'interrupted' ||
+      run.status === 'failed'
     )
+      // A failed run keeps its error_code / error: cancelling only closes it (no more Resume).
       ok = await patchRun(run.id, { status: 'cancelled', finished_at: new Date() }, [run.status])
-    if (!ok) return fail(reply, 409, 'NOT_CANCELLABLE', 'This run is not running or waiting.')
+    if (!ok)
+      return fail(reply, 409, 'NOT_CANCELLABLE', 'This run is not running, waiting or stopped.')
     await audit(req, 'hub-runbook-cancel', run.id, run.runbook_name)
     return { data: (await withNames([(await readRun(run.id)) as RunRow]))[0] }
   })
@@ -794,6 +977,24 @@ export async function hubRunbookRoutes(
             | undefined)
     if (!env || (!req.isAdmin && !(await isAppOwner(Number(env.app_id), userId(req)))))
       return notFound(reply)
+    // At most once a minute per environment, however it is asked (each call cools every process).
+    if (!(await (opts.cacheThrottle ?? defaultCacheThrottle())(Number(env.id)))) {
+      await logActivity({
+        action: 'hub-caches-clear',
+        user: userId(req),
+        collection: 'nivaro_hub_environments',
+        item: String(env.id),
+        comment: `${String(env.key)}: refused, cleared less than a minute ago`,
+        req
+      })
+      return reply
+        .code(429)
+        .header('Retry-After', '60')
+        .send({
+          error: `${String(env.key)} dropped its cached configuration less than a minute ago; wait a minute.`,
+          code: 'CACHES_RECENTLY_CLEARED'
+        })
+    }
     const state = await clearAppCaches(
       {
         id: Number(env.id),
@@ -832,10 +1033,34 @@ export async function hubRunbookRoutes(
     return null
   }
 
+  /**
+   * The likely cause as THIS person may act on it: a runbook suggestion stays only when they may
+   * run that runbook here (audience + every step that does not skip itself for them); otherwise it
+   * becomes a link to the app.
+   */
+  const causeFor = async (
+    req: FastifyRequest,
+    inc: { id: number; app_id: number; environment_id: number | null; opened_at: string }
+  ): Promise<LikelyCause> => {
+    const cause = await likelyCause(inc)
+    const v = viewerOf(req)
+    const can = new Map<string, boolean>()
+    for (const c of cause.candidates) {
+      const key = c.suggestion?.runbook?.key
+      if (!key) continue
+      if (!can.has(key)) {
+        const rb = await readRunbook(key)
+        can.set(key, !!rb && (await canRunRunbook(rb, inc.app_id, v, opts.planDeps)))
+      }
+      if (!can.get(key)) c.suggestion = { label: 'Look at the app', link: `/hub?app=${inc.app_id}` }
+    }
+    return cause
+  }
+
   app.get('/incidents/:id/likely-cause', { preHandler: requireAuth }, async (req, reply) => {
     const inc = await readableIncident(req)
     if (!inc) return notFound(reply)
-    return { data: { ...(await likelyCause(inc)), ai_available: await aiAvailable() } }
+    return { data: { ...(await causeFor(req, inc)), ai_available: await aiAvailable() } }
   })
 
   const aiAvailable = async (): Promise<boolean> => {
@@ -863,7 +1088,7 @@ export async function hubRunbookRoutes(
         )
       const inc = await readableIncident(req)
       if (!inc) return notFound(reply)
-      const cause = await likelyCause(inc)
+      const cause = await causeFor(req, inc)
       const envKey =
         inc.environment_id != null
           ? ((
