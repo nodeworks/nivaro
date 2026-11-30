@@ -1,4 +1,5 @@
 import { type DataTag, useQuery } from '@tanstack/react-query'
+import { CircleDollarSign } from 'lucide-react'
 import { Link } from 'react-router'
 import { api } from '@/lib/api'
 import { useServerFeatures } from '@/lib/useServerFeatures'
@@ -26,6 +27,8 @@ export interface FleetStripEntry {
 interface FleetStripAnswer {
   entries: FleetStripEntry[]
   truncated: boolean
+  /** Apps at or over budget and open unusual costs the caller may see (null = not read). */
+  costs?: { over_budget: number; anomalies: number } | null
 }
 
 export const fleetStripKey = () =>
@@ -127,7 +130,32 @@ export function HubFleetStrip() {
           {q.data?.truncated && <li className='shrink-0'>and more</li>}
         </ul>
       )}
+      <CostBadge costs={q.data?.costs ?? null} />
     </div>
+  )
+}
+
+/** "1 over budget · 2 unusual costs" at the strip's end, only while there is something. */
+export function CostBadge({ costs }: { costs: FleetStripAnswer['costs'] | null }) {
+  if (!costs || (!costs.over_budget && !costs.anomalies)) return null
+  const parts = [
+    costs.over_budget ? `${costs.over_budget} over budget` : null,
+    costs.anomalies ? `${costs.anomalies} unusual cost${costs.anomalies === 1 ? '' : 's'}` : null
+  ].filter(Boolean)
+  const words = parts.join(' · ')
+  const over = costs.over_budget > 0
+  return (
+    <Link
+      to={costs.anomalies && !over ? '/hub/costs#anomalies' : '/hub/costs'}
+      data-tip={`Costs: ${words}`}
+      aria-label={`Costs: ${words}`}
+      className='hub-fact ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded px-1.5 tabular-nums hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan sm:h-6'
+      style={{ color: over ? 'var(--hub-down-on-chrome)' : 'var(--hub-warn-on-chrome)' }}
+    >
+      <CircleDollarSign className='h-3.5 w-3.5' aria-hidden />
+      <span className='hidden sm:inline'>{words}</span>
+      <span className='sm:hidden'>{(costs.over_budget || 0) + (costs.anomalies || 0)}</span>
+    </Link>
   )
 }
 

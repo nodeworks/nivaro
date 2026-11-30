@@ -1,0 +1,17 @@
+{
+  "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.Network/publicIPAddresses/nvr-west-ip",
+  "name": "nvr-west-ip",
+  "location": "westeurope",
+  "tags": {
+    "nivaro-hub-resource": "41",
+    "nivaro-hub-managed": "true"
+  },
+  "sku": {
+    "name": "Standard"
+  },
+  "properties": {
+    "provisioningState": "Succeeded",
+    "publicIPAllocationMethod": "Static",
+    "ipAddress": "203.0.113.44"
+  }
+}

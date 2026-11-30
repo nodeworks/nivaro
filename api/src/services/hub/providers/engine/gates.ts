@@ -254,9 +254,14 @@ export async function judgeChangeGates(o: ChangeGateInput): Promise<ChangeGateAn
   const appIds = o.appId != null ? [o.appId] : []
   const envOpt = o.environmentId != null ? { envId: o.environmentId } : {}
   let frozen: Awaited<ReturnType<typeof freezeRefusal>>
-  if (origin?.kind === 'promotion') {
+  if (
+    origin?.kind === 'promotion' ||
+    (origin?.kind === 'data' && (await dataRunIsRollbackLike(origin.runId)))
+  ) {
     // The promotion judged its freezes and windows (a rollback is exempt from freezes); only a
-    // retired app is refused here, as the promotion's own start refuses it.
+    // retired app is refused here, as the promotion's own start refuses it. A Hub point-in-time
+    // restore and a refresh / restore rollback are treated like a rollback the same way; an
+    // instant refresh is not (it is judged below like any change).
     frozen = await archivedRefusal({ appIds, envId: o.environmentId ?? null })
   } else if (origin?.kind === 'retirement') {
     // As the retirement's own steps: action `retire` (no ENV_ARCHIVED), its own freeze left out.
@@ -276,7 +281,9 @@ export async function judgeChangeGates(o: ChangeGateInput): Promise<ChangeGateAn
       message:
         origin?.kind === 'promotion'
           ? 'Part of a promotion: its freezes and deploy windows were judged when it started.'
-          : 'No freeze or closed deploy window.'
+          : origin?.kind === 'data'
+            ? 'Part of a data run: a restore or a rollback is treated like a rollback; anything else was judged against freezes and deploy windows.'
+            : 'No freeze or closed deploy window.'
     })
 
   let checklist = false
@@ -340,7 +347,249 @@ const ORIGIN_ACTIONS: Record<ChangeOrigin['kind'], readonly PlanAction[]> = {
   retirement: ['delete'],
   renewal: ['reapply', 'update'],
   // Narrowed by the build's status in judgeOrigin: running = the first three, removing = delete.
-  location: ['create', 'adopt', 'update', 'delete']
+  location: ['create', 'adopt', 'update', 'delete'],
+  // Narrowed in judgeOrigin: writes only while the run runs, deletes only of what it listed.
+  data: ['create', 'adopt', 'update', 'delete']
+}
+
+/** A restore, its rollback or a refresh rollback (freeze-exempt like a rollback); not a refresh. */
+async function dataRunIsRollbackLike(runId: number): Promise<boolean> {
+  const r = (await db('nivaro_hub_data_runs')
+    .where({ id: Number(runId) })
+    .first('kind')) as { kind: string } | undefined
+  return !!r && ['pitr', 'pitr_rollback', 'refresh_rollback'].includes(String(r.kind))
+}
+
+/** The data run kinds that may carry provider changes (services/hub/data). */
+const DATA_ORIGIN_RUNS: readonly string[] = [
+  'refresh',
+  'refresh_rollback',
+  'pitr',
+  'pitr_rollback',
+  // hubx failover: standby set up / re-seed / removal, failover, drill
+  'standby',
+  'standby_remove',
+  'failover',
+  'failover_drill'
+]
+
+function idList(v: unknown): Set<number> {
+  const out = new Set<number>()
+  if (Array.isArray(v)) for (const x of v) if (Number.isSafeInteger(Number(x))) out.add(Number(x))
+  return out
+}
+
+/**
+ * hubx neon: what a data run may do to its app's resources. The run's own row decides, re-read at
+ * every plan, start and resume: writes (create / adopt / update) only while it is `running` and
+ * only on this environment, an update only of a resource the run made or adopted (`made`), a
+ * delete only of a resource the run listed (`made` or `retire`), also after it ended.
+ */
+async function judgeDataOrigin(
+  runId: number,
+  c: {
+    appId: number | null
+    environmentId: number | null
+    actions: PlanAction[]
+    resourceIds?: ReadonlyArray<number | null | undefined>
+    fieldKeys?: ReadonlyArray<string[]>
+  },
+  bad: (message: string) => ResourceChangeError
+): Promise<void> {
+  const r = (await db('nivaro_hub_data_runs')
+    .where({ id: Number(runId) })
+    .first('id', 'kind', 'status', 'environment_id', 'artifact')) as
+    | Record<string, unknown>
+    | undefined
+  if (!r || !DATA_ORIGIN_RUNS.includes(String(r.kind)))
+    throw bad('The data run this change belongs to is gone.')
+  const env = (await db('nivaro_hub_environments')
+    .where({ id: Number(r.environment_id) })
+    .first('app_id')) as { app_id: unknown } | undefined
+  if (!env || Number(env.app_id) !== Number(c.appId))
+    throw bad("A data run changes only its own app's resources.")
+  if (c.environmentId != null && Number(c.environmentId) !== Number(r.environment_id))
+    throw bad('A data run changes only its own environment.')
+  let art: Record<string, unknown> = {}
+  try {
+    const raw = typeof r.artifact === 'string' ? JSON.parse(r.artifact) : r.artifact
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) art = raw as Record<string, unknown>
+  } catch {
+    art = {}
+  }
+  const made = idList((art.made as { resources?: unknown } | undefined)?.resources)
+  const retire = idList((art.retire as { resources?: unknown } | undefined)?.resources)
+  // hubx failover (ruling F6): resources Hub code listed for an UPDATE only (the replica it
+  // promotes, the names it points elsewhere, the login it locks out) — never a delete.
+  const touch = idList((art.touch as { resources?: unknown } | undefined)?.resources)
+  const ids = c.resourceIds ?? []
+  const isListed = (i: number) =>
+    ids[i] != null && (made.has(Number(ids[i])) || retire.has(Number(ids[i])))
+  for (const [i, a] of c.actions.entries()) {
+    if (a === 'delete') {
+      if (!isListed(i)) throw bad('A data run deletes only the resources it listed.')
+      continue
+    }
+    // The one update a removal needs: deletion protection off on an RDS instance it deletes next
+    // (the planned op is judged too: rds is the only type with that field).
+    const keys = c.fieldKeys?.[i] ?? []
+    if (a === 'update' && keys.length === 1 && keys[0] === 'deletion_protection' && isListed(i))
+      continue
+    if (String(r.status) !== 'running')
+      throw bad('The data run this change belongs to is not running.')
+    if (c.environmentId == null)
+      throw bad("A data run makes resources only in its own environment's scope.")
+    if (
+      a === 'update' &&
+      (ids[i] == null || (!made.has(Number(ids[i])) && !touch.has(Number(ids[i]))))
+    )
+      throw bad('A data run updates only the resources it made or adopted.')
+  }
+}
+
+/**
+ * hubx neon (security): a create that COPIES a database — an RDS instance restored from another
+ * (`restore_from`) or a Neon branch made from a parent — reads everything in its source. The
+ * source must be a managed resource of the same connection, app AND environment as the change
+ * (production restores only itself), or the source a Hub data run carrying the change declared
+ * in its own stored plan (`copy_source_row`, written by Hub code; never a request field). A Neon
+ * parent is resolved to its managed branch row (empty = the project's primary branch); a parent
+ * the Hub does not manage is refused. A branch of a project made in the same change has no data.
+ */
+export async function copySourceRefusal(o: {
+  type: string
+  fields: Record<string, unknown>
+  rowsById: Map<number, HubResourceRow>
+  peers: HubResourceRow[]
+  appId: number | null
+  envId: number | null
+  origin: ChangeOrigin | null
+  /**
+   * Review: an UPDATE that copies another branch's data into this one — a branch's
+   * `resetFromParent` — is judged too: the branch row being reset (its Neon parent is the source).
+   */
+  resetOf?: HubResourceRow | null
+}): Promise<{ field: string; message: string } | null> {
+  // Only a create copies an RDS instance (restore_from is create-only); an update of a restored
+  // instance (deletion protection, size) copies nothing.
+  if (o.resetOf && o.type !== 'neon.branch') return null
+  let field: string
+  let source: HubResourceRow | null = null
+  /** The project row a primary-branch copy reads (a data run may declare it). */
+  let projectRow: number | null = null
+  /** hubx failover: a replica's source region that disagrees with the judged row's. */
+  let regionRefusal: { field: string; message: string } | null = null
+  if (o.type === 'aws.rds_instance') {
+    // hubx failover: a read replica (`replica_of`) copies its source in full, like a restore.
+    const replica = o.fields.replica_of
+    const v = replica != null && replica !== '' ? replica : o.fields.restore_from
+    if (v == null || v === '') return null
+    field = replica != null && replica !== '' ? 'replica_of' : 'restore_from'
+    const id =
+      typeof v === 'object' && v !== null
+        ? Number((v as { resourceId?: unknown }).resourceId)
+        : Number.NaN
+    source = Number.isSafeInteger(id) && id > 0 ? (o.rowsById.get(id) ?? null) : null
+    if (source?.type !== 'aws.rds_instance' || source.deleted_at)
+      return { field, message: 'must point at an RDS instance the Hub manages' }
+    // hubx failover (security review): the region the adapter reads the source in is the region
+    // of the row judged here — `replica_source_region` (or, unset, the replica's own region) must
+    // equal it; a source whose region the Hub does not know is refused.
+    if (field === 'replica_of') {
+      const sf = (source.observed?.fields ?? {}) as Record<string, unknown>
+      const sd = (source.desired ?? {}) as Record<string, unknown>
+      const rowRegion =
+        typeof sf.region === 'string' && sf.region
+          ? sf.region
+          : typeof sd.region === 'string' && sd.region
+            ? sd.region
+            : null
+      const asked =
+        typeof o.fields.replica_source_region === 'string' && o.fields.replica_source_region
+          ? o.fields.replica_source_region
+          : typeof o.fields.region === 'string'
+            ? o.fields.region
+            : null
+      if (!rowRegion || asked !== rowRegion)
+        regionRefusal = {
+          field: 'replica_source_region',
+          message: rowRegion
+            ? `must be ${rowRegion}, the region of the instance it copies`
+            : 'cannot be judged: the Hub does not know the region of the instance to copy'
+        }
+    }
+  } else if (o.type === 'neon.branch' && o.resetOf) {
+    if (o.fields.resetFromParent !== true) return null
+    field = 'resetFromParent'
+    const row = o.resetOf
+    const [proj] = String(row.external_id ?? '').split('/')
+    const parent = row.observed?.fields?.parent
+    if (typeof parent !== 'string' || !parent || !proj)
+      return { field, message: 'resets from a parent branch the Hub does not know' }
+    source =
+      o.peers.find(
+        (r) => r.type === 'neon.branch' && !r.deleted_at && r.external_id === `${proj}/${parent}`
+      ) ?? null
+  } else if (o.type === 'neon.branch') {
+    field = 'parent'
+    const p = o.fields.project
+    const pid =
+      typeof p === 'object' && p !== null
+        ? Number((p as { resourceId?: unknown }).resourceId)
+        : Number.NaN
+    if (!Number.isSafeInteger(pid) || pid < 0) return null // a project made in this change
+    const project = o.rowsById.get(pid)
+    if (!project?.external_id)
+      return { field: 'project', message: 'must be a Neon project the Hub manages' }
+    projectRow = project.id
+    const prefix = `${project.external_id}/`
+    const branches = o.peers.filter(
+      (r) =>
+        r.type === 'neon.branch' && !r.deleted_at && String(r.external_id ?? '').startsWith(prefix)
+    )
+    const parent = typeof o.fields.parent === 'string' ? o.fields.parent.trim() : ''
+    source = parent
+      ? (branches.find((r) => r.external_id === `${prefix}${parent}`) ??
+        branches.find((r) => r.observed?.fields?.name === parent) ??
+        null)
+      : (branches.find((r) => r.observed?.fields?.default === true) ?? null)
+  } else return null
+  const own =
+    !!source &&
+    o.envId != null &&
+    source.scope === 'app' &&
+    source.app_id === o.appId &&
+    source.environment_id === o.envId
+  if (own) return regionRefusal
+  if (o.origin?.kind === 'data') {
+    const r = (await db('nivaro_hub_data_runs')
+      .where({ id: Number(o.origin.runId) })
+      .first('plan', 'environment_id')) as { plan: unknown; environment_id: unknown } | undefined
+    let declared: number | null = null
+    try {
+      const plan = typeof r?.plan === 'string' ? JSON.parse(r.plan) : r?.plan
+      const n = Number((plan as { copy_source_row?: unknown } | null)?.copy_source_row)
+      declared = Number.isSafeInteger(n) && n > 0 ? n : null
+    } catch {
+      declared = null
+    }
+    // An RDS restore copies a WHOLE instance: only ever the environment's own (no declared
+    // exception — review). A Neon branch may copy the source a refresh declared.
+    if (
+      o.type === 'neon.branch' &&
+      declared != null &&
+      Number(r?.environment_id) === o.envId &&
+      (source?.id === declared ||
+        (o.type === 'neon.branch' && !o.fields.parent && projectRow === declared))
+    )
+      return null
+  }
+  return {
+    field,
+    message: source
+      ? 'copies a database of another app or environment: a copy may only read this environment’s own database'
+      : 'must name a branch the Hub manages in this environment (empty = the project’s primary branch)'
+  }
 }
 
 /** What a running location build may do to the shared resources it carries. */
@@ -421,6 +670,30 @@ export async function judgeOrigin(
     if (!c.actions.length) throw bad('A location build change must do something.')
     const b = await locationBuildParts(origin.buildId)
     const ids = c.resourceIds ?? []
+    if (b && MACHINE_RUN_KINDS.has(b.kind)) {
+      if (b.status !== 'running')
+        throw bad('The machine run this change belongs to is not running.')
+      const fields = MACHINE_RUN_FIELDS[b.kind] ?? []
+      for (const [i, a] of c.actions.entries()) {
+        if (a === 'create' && b.kind === 'machine_replace') continue
+        if (
+          a === 'delete' &&
+          b.kind === 'machine_replace' &&
+          ids[i] != null &&
+          b.own.has(Number(ids[i]))
+        )
+          continue
+        if (
+          a === 'update' &&
+          ids[i] != null &&
+          b.own.has(Number(ids[i])) &&
+          (c.fieldKeys?.[i] ?? []).every((k) => fields.includes(k))
+        )
+          continue
+        throw bad('A machine run changes only its own machine, address and target group.')
+      }
+      return
+    }
     if (b?.status === 'running') {
       const wrong = c.actions.find((a) => !LOCATION_BUILD_ACTIONS.includes(a))
       if (wrong) throw bad(`A running location build cannot ${wrong} resources.`)
@@ -481,6 +754,10 @@ export async function judgeOrigin(
         (c.environmentId == null ? null : Number(c.environmentId))
     )
       throw bad('The resource this renewal is for is not a renewable resource of this app.')
+    return
+  }
+  if (origin.kind === 'data') {
+    await judgeDataOrigin(origin.runId, c, bad)
     return
   }
   if (origin.kind === 'promotion') {
@@ -555,9 +832,16 @@ export async function hubRecordBlockers(
   if (certs.length)
     for (const message of await locationCertsInUse(certs.map((r) => r.id)))
       out.push({ code: 'SHARED_IN_USE', message })
-  // Tasks 33 / 43: a Neon branch or an Azure SQL server / database may be a database server too.
+  // Tasks 33 / 43: a Neon branch or project, or an Azure SQL server / database may be a database
+  // server too (LINKABLE_SERVER_TYPES).
   const rds = deleted.filter((r) =>
-    ['aws.rds_instance', 'neon.branch', 'azure.sql_server', 'azure.sql_database'].includes(r.type)
+    [
+      'aws.rds_instance',
+      'neon.branch',
+      'neon.project',
+      'azure.sql_server',
+      'azure.sql_database'
+    ].includes(r.type)
   )
   if (!rds.length) return out
   try {
@@ -623,13 +907,36 @@ export function assertRenewalOps(
  */
 async function locationBuildParts(
   buildId: number
-): Promise<{ status: string; own: Set<number>; adopted: Set<number> } | null> {
+): Promise<{ status: string; kind: string; own: Set<number>; adopted: Set<number> } | null> {
   const b = await locationBuildSource(Number(buildId))
   if (!b) return null
   const adopted = new Set(b.made.adopted.map(Number).filter(Number.isInteger))
   const own = new Set(b.made_resource_ids.filter((id) => Number.isInteger(id) && !adopted.has(id)))
-  return { status: b.status, own, adopted }
+  return { status: b.status, kind: b.kind, own, adopted }
 }
+
+/**
+ * loccost: what a running machine run (a resize, or a new machine) may do through the location
+ * origin. Its row's `made.resources` lists exactly the parts it may touch at that step.
+ *   resize          update its one instance (instance_type, running) or RDS (instance_class)
+ *   machine_replace create a new aws.ec2_instance; update the location's elastic IP (instance) or
+ *                   target group (targets); delete an instance listed as its own (the old box)
+ * Nothing else: never a replace, never another type, never a part not listed.
+ */
+const MACHINE_RUN_KINDS: ReadonlySet<string> = new Set(['resize', 'machine_replace'])
+const MACHINE_RUN_FIELDS: Record<string, readonly string[]> = {
+  resize: ['instance_type', 'instance_class', 'running'],
+  machine_replace: ['instance', 'targets']
+}
+const MACHINE_RUN_TYPES: Record<string, { create: string[]; update: string[]; delete: string[] }> =
+  {
+    resize: { create: [], update: ['aws.ec2_instance', 'aws.rds_instance'], delete: [] },
+    machine_replace: {
+      create: ['aws.ec2_instance'],
+      update: ['aws.elastic_ip', 'aws.target_group'],
+      delete: ['aws.ec2_instance']
+    }
+  }
 
 /**
  * After the adapter has planned (and again at start/resume): a location build's change does only
@@ -653,6 +960,27 @@ export async function assertLocationOps(
   const own = (o: { resourceId: number | null }) =>
     o.resourceId != null && !!b?.own.has(Number(o.resourceId))
   const real = ops.filter((o) => o.kind !== 'noop')
+  if (b && MACHINE_RUN_KINDS.has(b.kind)) {
+    // The planned ops (an adapter may plan an update as a replace): only the machine run's own.
+    const allow = MACHINE_RUN_TYPES[b.kind]
+    const fields = MACHINE_RUN_FIELDS[b.kind] ?? []
+    const ok = (o: (typeof real)[number]) =>
+      o.kind === 'create'
+        ? allow.create.includes(String(o.type))
+        : o.kind === 'delete'
+          ? allow.delete.includes(String(o.type)) && own(o)
+          : o.kind === 'update'
+            ? allow.update.includes(String(o.type)) &&
+              own(o) &&
+              (o.changes ?? []).every((ch) => fields.includes(ch.field))
+            : false
+    if (b.status !== 'running' || !real.every(ok))
+      throw refuse(
+        'ORIGIN_INVALID',
+        'A machine run changes only its own machine, address and target group; this change would do more.'
+      )
+    return
+  }
   if (b?.status === 'running') {
     if (real.some((o) => o.kind === 'delete' || (o.kind === 'replace' && !own(o))))
       throw refuse(

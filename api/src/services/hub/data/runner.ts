@@ -39,6 +39,11 @@ export interface RunCtx {
   step(key: string, fn: () => Promise<StepOutcome | string | undefined>): Promise<void>
   patch(p: Omit<RunPatch, 'steps' | 'status' | 'finished'>): Promise<void>
   log(msg: string): void
+  /**
+   * hubx failover (move invariant R3-I-3): renews every data lock this run holds NOW and answers
+   * whether it still holds them all — called right before an irreversible action.
+   */
+  stillHeld(): Promise<boolean>
 }
 
 export interface RunBodyResult {
@@ -135,6 +140,11 @@ async function execute(runId: number, initial: DataStep[], b: Begin, held: Map<n
     },
     log(msg) {
       logger()?.info?.({ data_run: runId }, msg)
+    },
+    async stillHeld() {
+      if (lost) return false
+      for (const [e, t] of held) if (!(await lock.renew(e, t))) lost = true
+      return !lost
     }
   }
   let failed = false

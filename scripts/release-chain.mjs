@@ -22,6 +22,14 @@
  *   … --with-sdk / --with-react / --with-mcp / --no-react   override change detection
  *   … --skip-verify         stop after the pushes
  *   … --skip-tests          skip the unit-suite gate in preflight (emergency only)
+ *   … --checks-only         run the preflight checks (typecheck, traps, tests) and
+ *                           remember the content they passed on, then stop — a
+ *                           release of the same content later skips them
+ *   … --recheck             run typecheck + tests even if this exact content passed
+ *   … --serial-tests        one suite at a time (default: api beside the rest)
+ *   … --through production  once staging passed its gate, promote the same version to
+ *                           production (scripts/promote-production.mjs --go, with the
+ *                           Environments registry's GitLab token) — a hotfix in one run
  *
  * Stages, in order: preflight → release → publish → artifacts → frontends →
  * deployments → verify. Each stage checks the thing the next one depends on
@@ -50,6 +58,15 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  contentKey,
+  passedBefore,
+  readPasses,
+  recordPass,
+  runOutcome,
+  testLanes,
+  writePasses
+} from './release-chain-lib.mjs'
 import { apiBase, curlRequest, READINESS_PATH, readinessSnapshot, runGate } from './release-gate.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -135,15 +152,35 @@ function shAsync(cmd, args, { cwd = ROOT, quiet = false, allowFail = false, env 
  * the log).
  */
 const SKIP_TESTS = flag('skip-tests')
+const CHECKS_ONLY = flag('checks-only')
+const RECHECK = flag('recheck')
+const SERIAL_TESTS = flag('serial-tests')
+const THROUGH = opt('through', null)
+if (THROUGH !== null && THROUGH !== 'production') {
+  console.log(`\n### FAILED before starting: --through takes "production" (got ${THROUGH})\n`)
+  process.exit(1)
+}
+/**
+ * Side by side (api in its own lane beside the jsdom suites, see testLanes), each lane gets about
+ * half the cores: two suites each asking for every core starve one another into timeouts.
+ */
+const WORKERS = SERIAL_TESTS ? [] : ['--maxWorkers=50%']
 const TEST_SUITES = [
   // one retry: a real failure fails twice; a timing flake under a busy laptop does not
-  { name: 'api', cwd: 'api', cmd: 'npx', args: ['vitest', 'run', '--retry=1'] },
-  { name: 'admin', cwd: 'admin', cmd: 'npx', args: ['vitest', 'run'] },
+  { name: 'api', cwd: 'api', cmd: 'npx', args: ['vitest', 'run', '--retry=1', ...WORKERS] },
+  { name: 'admin', cwd: 'admin', cmd: 'npx', args: ['vitest', 'run', '--retry=1', ...WORKERS] },
   {
     name: 'packages/shared',
     cwd: 'packages/shared',
     cmd: 'npx',
-    args: ['vitest', 'run', '--retry=2', '--exclude', 'src/components/CollectionBrowserView.totals-views.test.tsx']
+    args: [
+      'vitest',
+      'run',
+      '--retry=2',
+      ...WORKERS,
+      '--exclude',
+      'src/components/CollectionBrowserView.totals-views.test.tsx'
+    ]
   },
   { name: 'packages/react', cwd: '.', cmd: 'pnpm', args: ['--filter', '@nivaro/react', 'test'] },
   { name: 'packages/extension-kit', cwd: '.', cmd: 'pnpm', args: ['--filter', '@nivaro/extension-kit', 'test'] },
@@ -175,8 +212,9 @@ async function runTestGate() {
       throw new StageError(`build ${pkg}: ${err.message}`)
     })
   }
-  // One suite at a time: run side by side on a laptop, slow component tests time out and fail
-  // for no reason (25 false failures in one try) — a gate that cries wolf gets skipped.
+  // Two lanes (testLanes): api — node, the longest — beside the jsdom suites, which run one at a
+  // time in their lane: two jsdom suites side by side time out slow component tests (25 false
+  // failures in one try) — a gate that cries wolf gets skipped. --serial-tests = one lane.
   const one = async (s) => {
     const t = Date.now()
     log(`tests ${s.name}`)
@@ -189,9 +227,17 @@ async function runTestGate() {
     const files = failingTestFiles(res.out)
     return `${s.name}: ${files.length ? files.join(', ') : 'failed (see the log above)'}`
   }
-  const results = []
-  for (const s of TEST_SUITES) results.push(await one(s))
-  const failed = results.filter(Boolean)
+  const lanes = testLanes(TEST_SUITES, { serial: SERIAL_TESTS })
+  const started = Date.now()
+  const laneResults = await Promise.all(
+    lanes.map(async (lane) => {
+      const out = []
+      for (const s of lane) out.push(await one(s))
+      return out
+    })
+  )
+  log(`tests: ${lanes.length} lane(s), ${Math.round((Date.now() - started) / 1000)} s`)
+  const failed = laneResults.flat().filter(Boolean)
   if (failed.length) {
     throw new StageError(
       `tests failed — fix before releasing (CI would fail the same way):\n    ${failed.join('\n    ')}`
@@ -338,6 +384,12 @@ function plan(cfg, ch) {
     if (fe) add('verify', `${v.name}: poll ${v.url} until it reports the pushed ${fe} commit for 150 s (past the portal's own deploy gate, so a rollback there fails the release)`)
   }
   if (!cfg.path) add('frontends', 'no release-chain.config.json — the chain stops after artifacts')
+  if (THROUGH === 'production') {
+    add(
+      'verify',
+      'then production: scripts/promote-production.mjs --version <this release> --go — plan check, push (the point of no return), API deploy (canary + migrations + gated roll), portal, public URLs'
+    )
+  }
   return { lines, wantSdk, wantReact, wantKit, wantMcp }
 }
 
@@ -364,8 +416,21 @@ async function waitForWorkflow(stage, repo, workflow, tag, accept) {
   if (!id) throw new StageError(`no ${workflow} run for ${tag} after 5 minutes — did the tag reach ${repo}?`)
   log(`watching ${workflow} run ${id}`)
   emit(stage, 'progress', `watching ${workflow} run ${id}`)
-  const res = await shAsync('gh', ['run', 'watch', '-R', repo, id, '--exit-status'], { quiet: true, allowFail: true })
-  if (res.ok) return
+  // `gh run watch` can give up early — non-zero within a second while the run is still building
+  // (0.3.225, 2026-11-30). Its exit code is only a hint: the run's own status decides, and while
+  // that still reads running the watch starts again (up to 90 minutes).
+  const deadline = Date.now() + 90 * 60_000
+  let outcome = 'unknown'
+  for (;;) {
+    const res = await shAsync('gh', ['run', 'watch', '-R', repo, id, '--exit-status'], { quiet: true, allowFail: true })
+    if (res.ok) return
+    const view = sh('gh', ['run', 'view', '-R', repo, id, '--json', 'status,conclusion'], { quiet: true, allowFail: true })
+    outcome = view.ok ? runOutcome(view.stdout) : 'unknown'
+    if (outcome === 'success') return
+    if (outcome === 'failed' || Date.now() > deadline) break
+    log(`${workflow} run ${id} is still ${outcome} — the watch ended early; watching again`)
+    await sleep(10_000)
+  }
   // A registry can accept the package and still fail the run ("cannot publish
   // over previously staged version"). The artifact is the truth, not the run.
   if (accept && (await accept())) {
@@ -417,6 +482,9 @@ function gateToken(v, base) {
     return null
   }
 }
+
+/** The contents typecheck + tests passed on (release-chain-lib contentKey → steps). */
+const CHECKS_PASSED = resolve(ROOT, '.release-runs', 'checks-passed.json')
 
 /** Where the pre-deploy readiness snapshot lives, so a resume can use it. */
 const GATE_BEFORE = resolve(ROOT, '.release-runs', 'gate-before.json')
@@ -525,8 +593,8 @@ async function main() {
       })}`
     )
   }
-  if (!GO) return
-  if (ch.commits === 0 && !ch.headTag.startsWith('v')) throw new StageError('nothing to release')
+  if (!GO && !CHECKS_ONLY) return
+  if (!CHECKS_ONLY && ch.commits === 0 && !ch.headTag.startsWith('v')) throw new StageError('nothing to release')
 
   const startAt = FROM ? STAGES.indexOf(FROM) : 0
   if (startAt < 0) throw new StageError(`--from must be one of ${STAGES.join(', ')}`)
@@ -538,6 +606,21 @@ async function main() {
       emit('preflight', 'start')
       if (git(['rev-parse', '--abbrev-ref', 'HEAD']) !== 'main') throw new StageError('not on main')
       sh('gh', ['auth', 'status'], { quiet: true })
+      // The bytes the checks run on, as one id (contentKey). The same content passing typecheck +
+      // tests earlier (a --checks-only run before the release, or a release that died later)
+      // needs no second ten-minute run: same input, same answer.
+      const key = contentKey(ROOT)
+      const passes = readPasses(CHECKS_PASSED)
+      const cached = !RECHECK && !SKIP_TESTS && passedBefore(passes, key, ['typecheck', 'tests'])
+      if (cached) {
+        const rec = passes[key]
+        log(`typecheck + tests already passed on this exact content (${key.slice(0, 12)}, ${rec.at}) — not run again (--recheck runs them)`)
+      }
+      const remember = (steps) => {
+        // Only when nothing changed while the checks ran: what passed is what gets recorded.
+        if (!key || contentKey(ROOT) !== key) return
+        writePasses(CHECKS_PASSED, recordPass(readPasses(CHECKS_PASSED), key, steps, { head: git(['rev-parse', 'HEAD']) }))
+      }
       // admin resolves @nivaro/shared through its BUILT dist (package.json
       // "types"), so shared builds first — `tsc` there emits and typechecks in
       // one pass; a dist older than the shared source fails admin with
@@ -545,30 +628,33 @@ async function main() {
       // api resolves @nivaro/extension-kit the same way (its dist), so a kit
       // whose source gained members fails api the same way unless it builds
       // first.
-      log('typecheck packages/extension-kit (build)')
-      await shAsync('npx', ['tsc'], { cwd: resolve(ROOT, 'packages/extension-kit'), quiet: true }).catch(
-        (err) => {
-          throw new StageError(`typecheck packages/extension-kit: ${err.message}`)
-        }
-      )
-      log('typecheck packages/shared (build)')
-      await shAsync('npx', ['tsc'], { cwd: resolve(ROOT, 'packages/shared'), quiet: true }).catch((err) => {
-        throw new StageError(`typecheck packages/shared: ${err.message}`)
-      })
-      const dirs = ['api', 'admin']
-      for (const dir of dirs) log(`typecheck ${dir}`)
-      const typecheck = Promise.all(
-        dirs.map((dir) =>
-          shAsync('npx', ['tsc', '--noEmit'], {
-            cwd: resolve(ROOT, dir),
-            quiet: true,
-            // the API typecheck needs ~4.3 GB — past Node's default heap (2026-11-19)
-            env: { NODE_OPTIONS: '--max-old-space-size=8192' }
-          }).catch((err) => {
-            throw new StageError(`typecheck ${dir}: ${err.message}`)
-          })
+      const typecheckAll = async () => {
+        log('typecheck packages/extension-kit (build)')
+        await shAsync('npx', ['tsc'], { cwd: resolve(ROOT, 'packages/extension-kit'), quiet: true }).catch(
+          (err) => {
+            throw new StageError(`typecheck packages/extension-kit: ${err.message}`)
+          }
         )
-      )
+        log('typecheck packages/shared (build)')
+        await shAsync('npx', ['tsc'], { cwd: resolve(ROOT, 'packages/shared'), quiet: true }).catch((err) => {
+          throw new StageError(`typecheck packages/shared: ${err.message}`)
+        })
+        const dirs = ['api', 'admin']
+        for (const dir of dirs) log(`typecheck ${dir}`)
+        await Promise.all(
+          dirs.map((dir) =>
+            shAsync('npx', ['tsc', '--noEmit'], {
+              cwd: resolve(ROOT, dir),
+              quiet: true,
+              // the API typecheck needs ~4.3 GB — past Node's default heap (2026-11-19)
+              env: { NODE_OPTIONS: '--max-old-space-size=8192' }
+            }).catch((err) => {
+              throw new StageError(`typecheck ${dir}: ${err.message}`)
+            })
+          )
+        )
+      }
+      const typecheck = cached ? Promise.resolve() : typecheckAll()
       // Nothing below reads what the api/admin typecheck produces, so it runs
       // beside it instead of after it (~25 s of a ~68 s preflight).
       // Known traps (#727) and T-SQL migrations with no dialect guard (#757):
@@ -597,9 +683,17 @@ async function main() {
         report('src/scripts/partners-check.ts', 'partners check')
       ])
       await Promise.all([typecheck, traps])
+      if (!cached) remember(['typecheck'])
       for (const line of await reports) log(line)
-      await runTestGate()
+      if (!cached) {
+        await runTestGate()
+        if (!SKIP_TESTS) remember(['typecheck', 'tests'])
+      }
       emit('preflight', 'ok')
+      if (CHECKS_ONLY) {
+        console.log(`\n### DONE — checks passed${key ? ` on ${key.slice(0, 12)}` : ''}; a release of this exact content skips them\n`)
+        return
+      }
     } else emit('preflight', 'skip', `resumed from ${FROM}`)
 
     if (runs('release') && !ch.headTag.startsWith('v')) {
@@ -852,11 +946,43 @@ async function main() {
       emit('verify', 'ok')
     } else if (flag('skip-verify')) emit('verify', 'skip', '--skip-verify')
     else emit('verify', 'skip', `resumed from ${FROM}`)
-    console.log(`\n### DONE — nivaro ${V}\n`)
+
+    // --through production: the same version, verified on staging just now, goes on to
+    // production through the promotion script (its own checks: image digest, staging answers
+    // this version, migrations listed). Never after --skip-verify — production only follows a
+    // staging that passed its gate.
+    if (THROUGH === 'production') {
+      if (flag('skip-verify')) throw new StageError('--through production needs the staging gate; drop --skip-verify')
+      currentStage = 'verify'
+      emit('verify', 'progress', `production: promoting ${V}`)
+      log(`production: promoting ${V} (scripts/promote-production.mjs --go)`)
+      // Streamed straight into this log (the promotion takes minutes; a buffered child would
+      // leave the log silent until it ended). Its exit code is the verdict.
+      const code = await new Promise((done) => {
+        const child = spawn(
+          resolve(ROOT, 'api', 'node_modules', '.bin', 'tsx'),
+          [resolve(ROOT, 'scripts', 'promote-with-registry-token.mts'), '--version', V, '--go'],
+          { cwd: resolve(ROOT, 'api'), stdio: ['ignore', 'inherit', 'inherit'] }
+        )
+        child.on('error', () => done(1))
+        child.on('close', (c) => done(c ?? 1))
+      })
+      if (code !== 0) {
+        currentStage = 'production'
+        throw new StageError(
+          `staging is on ${V}; production was not promoted — read the promotion output above, then: node scripts/promote-production.mjs --version ${V} --go`
+        )
+      }
+      emit('verify', 'progress', `production: on ${V}`)
+    }
+    console.log(`\n### DONE — nivaro ${V}${THROUGH === 'production' ? ' (staging + production)' : ''}\n`)
   } catch (err) {
-    emit(currentStage, 'fail', err instanceof Error ? err.message : String(err))
+    // A production failure is reported under verify (the card's stages); its resume is the
+    // promotion itself — the release up to staging is done.
+    const atProduction = currentStage === 'production'
+    emit(atProduction ? 'verify' : currentStage, 'fail', err instanceof Error ? err.message : String(err))
     console.log(`\n### FAILED at ${currentStage}: ${err instanceof Error ? err.message : err}`)
-    console.log(`    fix it, then: node scripts/release-chain.mjs --go --from ${currentStage}\n`)
+    if (!atProduction) console.log(`    fix it, then: node scripts/release-chain.mjs --go --from ${currentStage}\n`)
     // Exit outright: a background wait (the image watch runs while the
     // frontends pin) would otherwise keep a failed chain alive for minutes.
     process.exit(1)

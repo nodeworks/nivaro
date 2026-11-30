@@ -35,6 +35,15 @@ export interface LocationRules {
   connectionId?: number | null
   /** The database server the location's shared RDS is linked as (choice B); null = none. */
   sharedDbServerId?: number | null
+  /** The shared database is a Neon project (no RDS certificate bundle needed to reach it). */
+  sharedDbNeon?: boolean
+  /**
+   * The shared database's certificate chains to public roots (Azure Database for PostgreSQL on an
+   * Azure location): like Neon, it needs no RDS certificate bundle.
+   */
+  sharedDbPublicTls?: boolean
+  /** The cloud the location runs on (absent = aws). */
+  provider?: 'aws' | 'azure'
   /** The location made an RDS subnet group (choice A, an app's own RDS, needs it). */
   rdsSubnetGroup?: boolean
   /**
@@ -64,6 +73,11 @@ export interface LocationRules {
    * refuses ZONES_UNKNOWN); absent = none (a hand-built rule in tests).
    */
   driverNames?: Array<{ envId: number; names: string[] }> | null
+  /**
+   * loccost: the location's machine runs on spot (AWS may stop it): no environment created here
+   * may count as production (spot.ts).
+   */
+  spot?: boolean
 }
 
 /** made.resources roles of a domain's certificate and of its listener certificate. */
@@ -123,12 +137,16 @@ const parse = (raw: unknown): Record<string, unknown> | null => {
  * The managed PUBLIC Route 53 zones on a connection: live `aws.route53_zone` rows (made or
  * adopted, shared scope) whose observation does not say private. A read that fails = none.
  */
-export async function managedPublicZones(connectionId: number): Promise<NameZone[]> {
+export async function managedPublicZones(
+  connectionId: number,
+  /** The zone type: Route 53 for an AWS location, Azure DNS for an Azure one. */
+  zoneType = 'aws.route53_zone'
+): Promise<NameZone[]> {
   if (!Number.isInteger(connectionId) || connectionId < 1) return []
   let rows: Array<Record<string, unknown>> = []
   try {
     rows = (await db('nivaro_hub_resources')
-      .where({ connection_id: connectionId, type: 'aws.route53_zone', scope: 'shared' })
+      .where({ connection_id: connectionId, type: zoneType, scope: 'shared' })
       .whereNull('deleted_at')
       .select('id', 'name', 'observed')) as Array<Record<string, unknown>>
   } catch {
@@ -358,17 +376,28 @@ export async function locationRulesFor(driver: DockerDriverRow): Promise<Locatio
   const certDomains = lb
     ? [...(domain ? [domain] : []), ...(await liveCertDomains(build.made.resources))]
     : []
+  // An Azure location: its names live in Azure DNS zones on its connection, and its shared
+  // database (Azure Database for PostgreSQL) chains to public roots.
+  const azure = isRecord(build.plan) && build.plan.provider === 'azure'
+  const azureDb =
+    azure && isRecord(input.shared_database) && input.shared_database.provider === 'azure'
   return {
+    ...(azure ? { provider: 'azure' as const, sharedDbPublicTls: azureDb } : {}),
     buildStatus: build.status,
     tlsMode: lb ? 'load_balancer' : 'letsencrypt',
     domain: domain || null,
     connectionId: build.connection_id,
     sharedDbServerId: server?.id == null ? null : Number(server.id),
+    sharedDbNeon: isRecord(input.shared_database) && input.shared_database.provider === 'neon',
+    ...(input.market === 'spot' ? { spot: true } : {}),
     rdsSubnetGroup: madeResourceId(build.made, 'rds_subnet_group') !== null,
     rdsCa: rdsCaReady(),
     buildId,
     region: typeof input.region === 'string' ? input.region : null,
-    zones: await managedPublicZones(build.connection_id),
+    zones: await managedPublicZones(
+      build.connection_id,
+      azure ? 'azure.dns_zone' : 'aws.route53_zone'
+    ),
     zoneResourceId: Number.isInteger(zoneId) && zoneId > 0 ? zoneId : null,
     loadBalancer:
       balancer && typeof balancer.dns_name === 'string' && typeof balancer.zone_id === 'string'

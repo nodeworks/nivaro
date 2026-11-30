@@ -87,6 +87,44 @@ dev machines only.
 internal paths from every commit with git-filter-repo, redacts leaked strings
 from historical blobs, verifies the result with full-history leak greps, and
 (with `--push <git-url>`) force-pushes branches + tags to the public remote.
+Stripping and redacting run as ONE filter-repo pass. The full-history leak scan
+remembers every blob it has already found clean (by blob id, under
+`$MIRROR_CACHE_DIR`, default `~/.cache/nivaro-mirror`, one list per term/pattern
+set), so a release reads only the blobs it added; a leak writes nothing to that
+list. The mirror build went from ~93 s to ~58 s.
+
+## Making a release faster
+
+A release used to rerun every check it had just passed. The chain now:
+
+- **Remembers what passed.** Before typecheck and the unit suites, the chain
+  takes a fingerprint of the exact content they run on (tracked files with
+  their working-tree edits, untracked files, and the gitignored
+  `api/extensions` the api suite also runs, minus `node_modules`/`dist`) and
+  skips both when that content already passed (`.release-runs/checks-passed.json`,
+  newest 20). Seed it before releasing with
+  `node scripts/release-chain.mjs --checks-only` — it runs the preflight checks,
+  records the pass and stops; the release of the same content then goes straight
+  to tagging. A change anywhere (even an uncommitted one) means a full run.
+  `--recheck` forces it. A pass is recorded only if nothing changed while the
+  checks ran.
+- **Runs the suites in two lanes.** api beside the jsdom suites (admin →
+  shared → packages, one at a time), each vitest capped at half the cores:
+  ~490 s instead of ~600 s on a 10-core laptop, all green. `--serial-tests` puts
+  them back in one lane.
+- **Trusts the run, not the watcher.** `gh run watch` sometimes returns
+  non-zero within a second while the image is still building (0.3.225 failed
+  that way); the chain now reads the run's own status and watches again while
+  it is running.
+- **Goes on to production in one run.** `--through production` promotes the
+  version to production once staging passed its gate — the same
+  `scripts/promote-production.mjs --go` the card runs, started through
+  `scripts/promote-with-registry-token.mts`, which reads the GitLab token from
+  the Environments registry in-process (never in argv or the log). A
+  production failure ends `### FAILED at production`; staging stays released,
+  and the promotion is resumed by itself
+  (`node scripts/promote-production.mjs --version <v> --go`). The push is the
+  point of no return.
 Commit your work first (the mirror reflects committed history only), then
 rerun it for every publish.
 

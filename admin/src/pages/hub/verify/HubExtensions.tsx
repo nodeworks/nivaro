@@ -432,7 +432,8 @@ const PROMO_WORDS: Record<string, string> = {
   deploying: 'Deploying',
   done: 'Deployed',
   failed: 'Failed',
-  committed: 'Pin committed'
+  committed: 'Pin committed',
+  interrupted: 'Interrupted (Hub promotion)'
 }
 
 function HistoryCard({ rows, apps }: { rows: ExtensionPromotion[]; apps: AppMatrix[] }) {

@@ -1,0 +1,4 @@
+{
+  "consoleScreenshotBlobUri": "https://md-test01.blob.core.windows.net/screen/shot.bmp?sv=2020&sig=test-sas-signature-screen",
+  "serialConsoleLogBlobUri": "https://md-test01.blob.core.windows.net/log/serial.log?sv=2020&sig=test-sas-signature-log"
+}

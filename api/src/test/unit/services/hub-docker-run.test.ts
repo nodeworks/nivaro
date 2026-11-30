@@ -916,6 +916,93 @@ describe('prepareStackSpec (restart, ruling P4-16)', () => {
     expect(a.calls).toEqual(['health'])
   })
 
+  it('#15: a private image needs the driver list; its pull credentials ride the write', async () => {
+    const m591 = await import('../../../db/migrations/591_hub_upkeep_registries.js')
+    await m591.up(db)
+    const reg = await import('../../../services/hub/registries/store.js')
+    await db('nivaro_hub_registry_credentials').del()
+    const want = {
+      name: 'acme-prod',
+      driverId: 3,
+      version: '0.3.10',
+      image: `registry.example.com/group/app@${DIGEST}`,
+      extensions: { 'efp-ops': STG_PIN }
+    }
+    const sent: string[][] = []
+    const prepare = (hub_images: string[] | null, pull_auth = true) => {
+      const a = fakeAgent(['converged'], () => health({ hub_images, pull_auth }))
+      const agent = {
+        ...a.agent,
+        agentSetImages: async (_d: unknown, images: string[]) => {
+          sent.push(images)
+          return { images }
+        }
+      }
+      return RS.prepareStackSpec(2, want, { agent: agent as never })
+    }
+    // Not on the driver's list: refused before anything is sent.
+    await expect(prepare([])).rejects.toMatchObject({ code: 'IMAGE_NOT_IN_REGISTRY_LIST' })
+    expect(sent).toEqual([])
+    await reg.createRegistry(
+      3,
+      {
+        registry: 'registry.example.com',
+        kind: 'basic',
+        username: 'gitlab+deploy-token-4',
+        secret: 'deploy-token-secret',
+        repositories: ['registry.example.com/group/']
+      },
+      null
+    )
+    // A hand-run agent that does not list it itself: the agent's limits refuse it.
+    await expect(prepare(null)).rejects.toMatchObject({ code: 'IMAGE_NOT_ALLOWED' })
+    // An agent before 0.2.8 would ignore the credentials: refused, never a failed pull.
+    await expect(prepare([], false)).rejects.toMatchObject({ code: 'AGENT_TOO_OLD' })
+    sent.length = 0
+    // A box the Hub built: told the list first, then the spec, with the credential for that write.
+    const p = await prepare([])
+    expect(sent).toEqual([['registry.example.com/group/']])
+    expect(p.spec.image).toBe(want.image)
+    expect(JSON.parse(Buffer.from(String(p.pullAuth), 'base64url').toString())).toEqual({
+      'registry.example.com': { username: 'gitlab+deploy-token-4', password: 'deploy-token-secret' }
+    })
+    expect(JSON.stringify(p.spec)).not.toContain('deploy-token-secret')
+    await db('nivaro_hub_registry_credentials').del()
+  })
+
+  it('nothing is written to a machine while a reboot of it runs (LOCATION_REBOOTING)', async () => {
+    const m587 = await import('../../../db/migrations/587_hub_location_builds.js')
+    await m587.up(db)
+    await db('nivaro_hub_location_builds').insert({
+      key: 'reboot-live-test',
+      connection_id: 1,
+      kind: 'reboot',
+      driver_id: 3,
+      status: 'running',
+      plan: '{}',
+      plan_hash: 'x'.repeat(64),
+      made: '{}',
+      steps: '[]',
+      heartbeat_at: new Date()
+    })
+    const a = fakeAgent(['converged'])
+    await expect(
+      RS.prepareStackSpec(
+        2,
+        {
+          name: 'acme-prod',
+          driverId: 3,
+          version: '0.3.10',
+          image: IMAGE,
+          extensions: { 'efp-ops': STG_PIN }
+        },
+        { agent: a.agent as never }
+      )
+    ).rejects.toMatchObject({ code: 'LOCATION_REBOOTING' })
+    expect(a.calls).toEqual([])
+    await db('nivaro_hub_location_builds').where({ key: 'reboot-live-test' }).del()
+  })
+
   it('controller ruling: a large stack renders the exporter only when the agent reports 0.2.2+', async () => {
     await db('nivaro_hub_stack_settings').where({ environment_id: 2 }).update({ size: 'large' })
     const roles = async (agent_version: string) => {

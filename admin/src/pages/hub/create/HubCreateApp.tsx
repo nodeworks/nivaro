@@ -126,9 +126,16 @@ interface SecretDraft {
 let secretSeq = 1
 
 /** The mode an environment really uses: an AWS-only choice falls back off such a location. */
-function effectiveDbMode(e: EnvDraft, location: { shared_database: boolean } | null): DbMode {
-  // On an AWS location the default is the location's own choice, not a server elsewhere.
-  if (location && !e.dbChosen) return 'rds_own'
+function effectiveDbMode(
+  e: EnvDraft,
+  location: { shared_database: boolean; provider?: 'aws' | 'azure' } | null
+): DbMode {
+  const azure = location?.provider === 'azure'
+  // On a location the default is the location's own choice, not a server elsewhere: an AWS
+  // location's own RDS; an Azure one's shared server, else a database on the box.
+  if (location && !e.dbChosen)
+    return azure ? (location.shared_database ? 'rds_shared' : 'bundled') : 'rds_own'
+  if (azure && e.dbMode === 'rds_own') return location.shared_database ? 'rds_shared' : 'bundled'
   return AWS_ONLY_DB.has(e.dbMode) &&
     (!location || (e.dbMode === 'rds_shared' && !location.shared_database))
     ? 'server'
@@ -191,11 +198,30 @@ const DB_MODE_OPTIONS = [
   { value: 'existing', label: 'A database the Hub already has' }
 ]
 
-/** On an AWS deploy location: its own choices first, then a server elsewhere. */
-function awsDbModeOptions(sharedDatabase: boolean) {
+/**
+ * On an AWS or Azure deploy location: its own choices first, then a server elsewhere. An Azure
+ * location offers no own-RDS choice (its shared PostgreSQL server or Neon project instead).
+ */
+function awsDbModeOptions(
+  sharedDatabase: boolean,
+  provider: 'rds' | 'neon' | 'azure' | null = 'rds',
+  cloud: 'aws' | 'azure' = 'aws'
+) {
   return [
-    { value: 'rds_own', label: 'Its own RDS server' },
-    ...(sharedDatabase ? [{ value: 'rds_shared', label: 'The location’s shared RDS server' }] : []),
+    ...(cloud === 'azure' ? [] : [{ value: 'rds_own', label: 'Its own RDS server' }]),
+    ...(sharedDatabase
+      ? [
+          {
+            value: 'rds_shared',
+            label:
+              provider === 'neon'
+                ? 'The location’s shared Neon database'
+                : provider === 'azure'
+                  ? 'The location’s shared PostgreSQL server'
+                  : 'The location’s shared RDS server'
+          }
+        ]
+      : []),
     { value: 'bundled', label: 'On the box' },
     { value: 'server', label: 'A database server elsewhere' },
     { value: 'existing', label: 'A database the Hub already has' }
@@ -211,13 +237,25 @@ const DB_MODE_WORDS: Record<string, string> = {
 }
 
 /** What a database choice on an AWS deploy location means, under the picker. */
-function DbChoiceNote({ mode, location }: { mode: DbMode; location: string }) {
+function DbChoiceNote({
+  mode,
+  location,
+  sharedProvider = 'rds'
+}: {
+  mode: DbMode
+  location: string
+  sharedProvider?: 'rds' | 'neon' | 'azure' | null
+}) {
   const warn = mode === 'bundled' || mode === 'server' || mode === 'existing'
   const words =
     mode === 'rds_own'
       ? `An RDS PostgreSQL server for this environment alone, in ${location}’s network. Billed every month; the Hub links it as a database server once it is up.`
       : mode === 'rds_shared'
-        ? `A database of its own on ${location}’s shared RDS server.`
+        ? sharedProvider === 'neon'
+          ? `A database of its own in ${location}’s shared Neon project.`
+          : sharedProvider === 'azure'
+            ? `A database of its own on ${location}’s shared Azure PostgreSQL server.`
+            : `A database of its own on ${location}’s shared RDS server.`
         : mode === 'bundled'
           ? `${BUNDLED_DB_WARNING}. A PostgreSQL container on the machine: about $0 a month, but it goes with the machine, and the Hub’s backups (off until turned on) are its only copy.`
           : `This location may not be able to reach that database server: ${location} may not reach a server outside its network. The creation’s database check stops with a clear message if it cannot.`
@@ -272,6 +310,7 @@ export function HubCreateApp({
   const [redis, setRedis] = useState('bundled')
   const [settingsText, setSettingsText] = useState('')
   const [pinsText, setPinsText] = useState('')
+  const [imageRepo, setImageRepo] = useState('')
   const [secrets, setSecrets] = useState<SecretDraft[]>([])
   const [poolMax, setPoolMax] = useState('')
   const [extensionsText, setExtensionsText] = useState('')
@@ -335,7 +374,8 @@ export function HubCreateApp({
           secrets: Object.fromEntries(
             secrets.filter((s) => s.key.trim()).map((s) => [s.key.trim(), s.value])
           ),
-          extension_pins: pinsMap ?? {}
+          extension_pins: pinsMap ?? {},
+          ...(imageRepo.trim() ? { image_repository: imageRepo.trim().toLowerCase() } : {})
         }
       }
     if (kind === 'shared')
@@ -346,7 +386,19 @@ export function HubCreateApp({
       }
     if (kind === 'github') return { kind, id: Number(targetId) || 0 }
     return { kind: 'gitlab', id: Number(targetId) || 0 }
-  }, [kind, driverId, sharedId, targetId, size, redis, settingsMap, secrets, pinsMap, poolMax])
+  }, [
+    kind,
+    driverId,
+    sharedId,
+    targetId,
+    size,
+    redis,
+    settingsMap,
+    secrets,
+    pinsMap,
+    poolMax,
+    imageRepo
+  ])
   const { entraEnvs, entraEverywhere, omitSignin } = signinRule({
     kind,
     envParts: envs.map((e) => e.parts),
@@ -661,7 +713,11 @@ export function HubCreateApp({
 
   const freeDatabases = (databases.data ?? []).filter((d) => !d.environment)
   const dbModeOptions = awsLocation
-    ? awsDbModeOptions(awsLocation.shared_database)
+    ? awsDbModeOptions(
+        awsLocation.shared_database,
+        awsLocation.shared_database_provider,
+        awsLocation.provider
+      )
     : DB_MODE_OPTIONS
   const serverOptions = [
     { value: '', label: 'Pick a server' },
@@ -979,6 +1035,20 @@ export function HubCreateApp({
                   spellCheck={false}
                   placeholder='MAIL_FROM=orders@example.com'
                   className='w-full rounded-md border border-input bg-background px-2 py-1.5 font-mono text-[12px]'
+                />
+              </Field>
+              <Field
+                id='hub-create-image'
+                label='Image repository (optional)'
+                hint='A private repository on this driver’s list of private registries, such as registry.example.com/group/app. Empty = the Hub image.'
+              >
+                <Input
+                  id='hub-create-image'
+                  value={imageRepo}
+                  onChange={(e) => touch(setImageRepo)(e.target.value)}
+                  spellCheck={false}
+                  placeholder='registry.example.com/group/app'
+                  className='h-8 font-mono text-[12px]'
                 />
               </Field>
               <Field
@@ -1347,7 +1417,13 @@ export function HubCreateApp({
                     ) : (
                       <div aria-hidden className='hidden sm:block' />
                     )}
-                    {awsLocation && <DbChoiceNote mode={mode} location={awsLocation.name} />}
+                    {awsLocation && (
+                      <DbChoiceNote
+                        mode={mode}
+                        location={awsLocation.name}
+                        sharedProvider={awsLocation.shared_database_provider}
+                      />
+                    )}
                     {(mode === 'server' || mode === 'rds_own' || mode === 'rds_shared') && (
                       <>
                         <Field id={id('dbname')} label='Database name (optional)'>

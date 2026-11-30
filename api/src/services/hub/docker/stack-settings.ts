@@ -73,6 +73,11 @@ export interface StackSettingsRow {
   secrets: string | null
   /** Always set by stackSettingsFromRow; absent (= all default) in hand-built rows. */
   files?: StackFiles
+  /**
+   * #15 (migration 591): the repository this stack runs instead of the Hub image, from a private
+   * registry on the driver's list (setStackImageRepository). null / absent = the Hub image.
+   */
+  image_repository?: string | null
 }
 
 /**
@@ -100,6 +105,8 @@ export interface PublicStackSettings {
   /** Set when the stored secrets cannot be opened (wrong ENCRYPTION_KEY): keys unknown. */
   secrets_error?: string
   files: StackFiles
+  /** #15: the private image repository the stack runs; null = the Hub image. */
+  image_repository: string | null
 }
 
 const TABLE = 'nivaro_hub_stack_settings'
@@ -179,7 +186,9 @@ export function stackSettingsFromRow(r: Record<string, unknown>): StackSettingsR
     publish_port: r.publish_port == null ? null : Number(r.publish_port),
     settings: stringMap(r.settings),
     secrets: r.secrets == null || r.secrets === '' ? null : String(r.secrets),
-    files: filesFromRow(r)
+    files: filesFromRow(r),
+    image_repository:
+      typeof r.image_repository === 'string' && r.image_repository ? r.image_repository : null
   }
 }
 
@@ -234,7 +243,8 @@ export function publicStackSettings(row: StackSettingsRow | null): PublicStackSe
     publish_port: row.publish_port,
     settings: { ...row.settings },
     secrets: {},
-    files: { ...(row.files ?? DEFAULT_STACK_FILES) }
+    files: { ...(row.files ?? DEFAULT_STACK_FILES) },
+    image_repository: row.image_repository ?? null
   }
   try {
     for (const k of Object.keys(openSealedMap(row.secrets)).sort()) out.secrets[k] = HUB_MASK
@@ -862,6 +872,23 @@ export async function saveStackSettings(
   const saved = await readStackSettings(envId)
   if (!saved) throw new Error('stack settings vanished after save')
   return saved
+}
+
+/**
+ * #15: sets (or clears, null) the repository the environment's stack runs instead of the Hub
+ * image. Judged by the caller against the driver's private-registry list; nothing is deployed
+ * (the next promotion resolves its version there). False when the environment has no stack
+ * settings yet or the column is not there (an install behind migration 591).
+ */
+export async function setStackImageRepository(
+  envId: number,
+  repository: string | null
+): Promise<boolean> {
+  if (!(await db.schema.hasColumn(TABLE, 'image_repository'))) return false
+  const n = await db(TABLE)
+    .where({ environment_id: envId })
+    .update({ image_repository: repository, updated_at: new Date() })
+  return n > 0
 }
 
 /**

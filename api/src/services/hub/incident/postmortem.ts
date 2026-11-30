@@ -122,7 +122,8 @@ const EVENT_WORDS: Record<string, string> = {
   escalated: 'Escalated',
   changed: 'Changed',
   note: 'Note',
-  postmortem: 'Post-mortem'
+  postmortem: 'Post-mortem',
+  runbook: 'Runbook'
 }
 
 /** The draft timeline from what was read (pure, oldest first, at most MAX_TIMELINE). */

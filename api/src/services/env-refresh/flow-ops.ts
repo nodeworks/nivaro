@@ -15,6 +15,7 @@ import { SECRET_NAME_RE } from '../secret-columns.js'
 import {
   type ApplyResult,
   keyOf,
+  qcol,
   qtable,
   type SavedEntry,
   type SqlRunner,
@@ -68,10 +69,12 @@ const stepKey = (r: Record<string, unknown>) => {
 }
 
 async function readSteps(sql: SqlRunner, db: string) {
+  const d = sql.dialect ?? 'mssql'
+  const c = (x: string) => qcol(x, d)
   return sql.raw(
-    `SELECT o.[id] AS id, f.[name] AS flow_name, o.[key] AS op_key, o.[name] AS op_name, o.[options] AS options
-       FROM ${qtable(db, 'nivaro_flow_operations')} o
-       JOIN ${qtable(db, 'nivaro_flows')} f ON f.[id] = o.[flow]`
+    `SELECT o.${c('id')} AS id, f.${c('name')} AS flow_name, o.${c('key')} AS op_key, o.${c('name')} AS op_name, o.${c('options')} AS options
+       FROM ${qtable(db, 'nivaro_flow_operations', d)} o
+       JOIN ${qtable(db, 'nivaro_flows', d)} f ON f.${c('id')} = o.${c('flow')}`
   )
 }
 
@@ -142,7 +145,7 @@ export async function applyFlowOps(
     }
     try {
       await sql.raw(
-        `UPDATE ${qtable(db, 'nivaro_flow_operations')} SET [options] = ? WHERE [id] = ?`,
+        `UPDATE ${qtable(db, 'nivaro_flow_operations', sql.dialect)} SET ${qcol('options', sql.dialect)} = ? WHERE ${qcol('id', sql.dialect)} = ?`,
         [mergeOutbound(s.options, ob), s.id]
       )
       r.written++

@@ -45,6 +45,7 @@ export function AppShortcuts({
       links: [
         { to: `/hub/releases${byApp}`, label: 'Releases' },
         { to: `/hub/smoke${byEnv}`, label: 'Smoke checks' },
+        { to: `/hub/runbooks${byApp}${env ? `&env=${env.id}` : ''}`, label: 'Runbooks' },
         { to: `/hub/config${byApp}`, label: 'Config promotion' }
       ]
     },

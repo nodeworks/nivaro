@@ -154,7 +154,7 @@ export function validateServerInput(
     if (typeof resRaw !== 'number' || !Number.isSafeInteger(resRaw) || resRaw < 1)
       return fail(
         'BAD_RESOURCE',
-        'resource_id must name a managed RDS instance or Neon branch, or be null.'
+        'resource_id must name a managed RDS instance or Neon branch or project, or be null.'
       )
     resource_id = resRaw
   }
@@ -277,9 +277,35 @@ export function validateServerInput(
 export const LINKABLE_SERVER_TYPES: readonly string[] = Object.freeze([
   'aws.rds_instance',
   'neon.branch',
+  // A Neon project: its primary branch (an AWS deploy location's shared database).
+  'neon.project',
   'azure.sql_server',
-  'azure.sql_database'
+  'azure.sql_database',
+  // An Azure deploy location's shared database (Azure Database for PostgreSQL flexible server).
+  'azure.postgres_server'
 ])
+
+/**
+ * An Azure Database for PostgreSQL link: PostgreSQL, so the server's engine must be pg
+ * (ENGINE_MISMATCH); an empty host comes from the server's observed `fqdn`. Port 5432.
+ */
+function resolveAzurePostgres(f: ServerFields, fields: Record<string, unknown>): ServerFields {
+  if (f.engine !== 'pg')
+    throw new HubDbError(
+      'ENGINE_MISMATCH',
+      'Azure Database for PostgreSQL runs PostgreSQL: this server’s engine must be PostgreSQL.',
+      400
+    )
+  if (f.host) return { ...f, port: f.port ?? 5432 }
+  const fqdn = typeof fields.fqdn === 'string' ? cleanHost(fields.fqdn) : null
+  if (!fqdn)
+    throw new HubDbError(
+      'BAD_RESOURCE',
+      'That PostgreSQL server has no address yet (it may still be starting): try again when it is available, or enter the host.',
+      400
+    )
+  return { ...f, host: fqdn, port: f.port ?? 5432 }
+}
 
 /**
  * Task 43: an Azure SQL link. Azure SQL is SQL Server: the server's engine must be mssql
@@ -357,12 +383,14 @@ export async function resolveServerResource(f: ServerFields): Promise<ServerFiel
     .whereNull('deleted_at')
     .first('id', 'type', 'observed')) as Record<string, unknown> | undefined
   // Task 33: a Neon branch (Postgres; its pooled host is the branch's `host` output).
-  if (r && String(r.type) === NEON_BRANCH) return resolveNeonBranch(f, Number(r.id))
+  // A Neon project links through its primary branch's outputs (same `host` output).
+  if (r && (String(r.type) === NEON_BRANCH || String(r.type) === NEON_PROJECT))
+    return resolveNeonBranch(f, Number(r.id))
   const type = String(r?.type ?? '')
   if (!r || !LINKABLE_SERVER_TYPES.includes(type))
     throw new HubDbError(
       'BAD_RESOURCE',
-      'That is not an RDS instance, Neon branch or Azure SQL server or database the Hub manages.',
+      'That is not an RDS instance, Neon branch or project, or Azure SQL server or database the Hub manages.',
       400
     )
   let observed: { fields?: Record<string, unknown> } | null = null
@@ -371,6 +399,7 @@ export async function resolveServerResource(f: ServerFields): Promise<ServerFiel
   } catch {
     observed = null
   }
+  if (type === 'azure.postgres_server') return resolveAzurePostgres(f, observed?.fields ?? {})
   if (type !== 'aws.rds_instance') return resolveAzureServer(f, type, observed?.fields ?? {})
   const fields = observed?.fields ?? {}
   const engine = engineOfRds(fields.engine)
@@ -393,6 +422,7 @@ export async function resolveServerResource(f: ServerFields): Promise<ServerFiel
 }
 
 const NEON_BRANCH = 'neon.branch'
+const NEON_PROJECT = 'neon.project'
 
 /**
  * Task 33: a server that is a managed Neon branch. Neon is Postgres only (ENGINE_MISMATCH) and

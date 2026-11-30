@@ -144,6 +144,8 @@ export interface DockerStackInput {
   settings?: Record<string, string>
   secrets?: Record<string, string>
   extension_pins?: Record<string, string>
+  /** Hub agent 0.2.8: a private image repository on the driver's list (absent = the Hub image). */
+  image_repository?: string
 }
 
 export type CreateTargetInput =
@@ -593,6 +595,12 @@ type Copy = {
  * services/hub/db/codes.ts and fails on a code with no copy in either table.
  */
 export const CREATE_COPY: Record<string, Copy> = {
+  // loccost: a spot deploy location takes no production environment.
+  SPOT_PRODUCTION: {
+    title: 'A spot location never carries production',
+    hint: 'AWS may stop a spot machine at any time. Use an on-demand location, or mark the environment “not production” if it is not.',
+    detail: true
+  },
   // Plan blockers (the plan's own text is shown with them)
   BAD_KEY: {
     title: 'The app key is not valid',
@@ -712,6 +720,10 @@ export const CREATE_COPY: Record<string, Copy> = {
   LOCK_UNAVAILABLE: {
     title: 'The Hub could not take its lock',
     hint: 'Redis may be down. Try again shortly.'
+  },
+  LOCK_LOST: {
+    title: 'This Hub is no longer the primary',
+    hint: 'Another Hub took over (or this one is not yet sure of its role), so the step stopped. See Hub recovery.'
   },
   STEP_FAILED: { title: 'A creation step failed', hint: 'Open Details for what happened.' },
   HUB_ERROR: {
@@ -888,6 +900,14 @@ export const CREATE_COPY: Record<string, Copy> = {
   IMAGE_NOT_ALLOWED: {
     title: "The agent's image list does not allow Nivaro",
     hint: 'Add the image repository to HUB_AGENT_IMAGES on the agent.'
+  },
+  IMAGE_NOT_IN_REGISTRY_LIST: {
+    title: 'That image is not on the driver’s private registries',
+    hint: 'Add the repository under Private registries on the Docker driver, or leave Image repository empty for the Hub image.'
+  },
+  BAD_IMAGE_REPOSITORY: {
+    title: 'The image repository is not valid',
+    hint: 'One repository such as registry.example.com/group/app, without a tag or digest.'
   },
   EXTENSION_NOT_ALLOWED: { title: 'An extension is not allowed there', detail: true },
   BAD_EXTENSIONS: { title: 'The extensions are not a list of ids' },

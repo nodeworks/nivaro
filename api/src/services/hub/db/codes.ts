@@ -47,6 +47,8 @@ export const HUB_DB_CODES = [
   'NOT_WAITING',
   'NO_CONNECTION',
   'DATABASE_DROPPING',
+  // hubx neon (migration 590): a data run keeps the record for its rollback window
+  'HELD_FOR_ROLLBACK',
   'PROVISION_RUNNING',
   'LOCK_UNAVAILABLE',
   'STATE_CHANGED',

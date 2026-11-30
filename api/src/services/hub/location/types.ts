@@ -2,7 +2,15 @@
 // the routes. Nothing secret lives in these shapes in the clear: the enrol code and the agent
 // token sit sealed inside `made`.
 
-export type LocationKind = 'build' | 'removal' | 'agent_update' | 'address_update'
+export type LocationKind =
+  | 'build'
+  | 'removal'
+  | 'agent_update'
+  | 'address_update'
+  | 'reboot'
+  // loccost: a machine type change (resize.ts) and Retry machine (machine-replace.ts).
+  | 'resize'
+  | 'machine_replace'
 
 export type LocationStatus =
   | 'planned'
@@ -17,6 +25,8 @@ export type LocationStepKey =
   | 'network'
   | 'edge'
   | 'database'
+  // A Neon shared database: the Neon project, on the Neon connection (plan step connection_id).
+  | 'neon_database'
   | 'machine'
   | 'wait'
   | 'pin'
@@ -29,8 +39,34 @@ export type LocationStepKey =
  */
 export type LocationRemovalStepKey = 'driver' | `part:${string}`
 
+/** A reboot row's steps (Hub agent 0.2.8, reboot.ts), in run order. */
+export type LocationRebootStepKey =
+  | 'notify'
+  | 'banner'
+  | 'reboot'
+  | 'wait'
+  | 'stacks'
+  | 'smoke'
+  | 'banner_clear'
+
+/** A resize or a machine replacement's steps (loccost: resize.ts, machine-replace.ts). */
+export type LocationMachineStepKey =
+  | 'notify'
+  | 'banner'
+  | 'resize'
+  | 'machine'
+  | 'retire'
+  | 'wait'
+  | 'pin'
+  | 'enrol'
+  | 'move'
+  | 'repin'
+  | 'stacks'
+  | 'smoke'
+  | 'banner_clear'
+
 export interface LocationStepState {
-  key: LocationStepKey | LocationRemovalStepKey
+  key: LocationStepKey | LocationRemovalStepKey | LocationRebootStepKey | LocationMachineStepKey
   status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'
   at: string | null
   note: string | null
@@ -60,9 +96,18 @@ export interface LocationMade {
   /** The shared database's master password the run made (sealed; never planned or hashed). */
   db_password_sealed?: string
   token_sealed?: string
+  /**
+   * Azure: the throwaway OpenSSH public key the VM was made with when the person gave none
+   * (public; its private half was never kept).
+   */
+  ssh_public_key?: string
+  /** AWS: the EC2 instance id; Azure: the VM's ARM id. */
   instance_id?: string
+  /** The box's public address (AWS: its elastic IP; Azure: its public IP). */
   elastic_ip?: string
   fingerprint?: string
+  /** loccost: a machine run is done with the box and only re-applies stacks (reboot-live.ts). */
+  machine_done?: boolean
 }
 
 export interface LocationBuildRow {

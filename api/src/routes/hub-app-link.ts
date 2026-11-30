@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { failedAuthLimiter, windowLimiter } from '../lib/auth-fail-limiter.js'
 import { noteClientCredentialAccepted } from '../lib/client-credential.js'
+import { drMachineGate } from '../services/hub/dr/guard.js'
 import { environmentForLinkToken } from '../services/hub/link-token.js'
 import { hubModeEnabled } from '../services/hub/mode.js'
 import { identityKeys, pruneSignins, recordSignin, switcherFor } from '../services/hub/signins.js'
@@ -90,6 +91,8 @@ export function newIdentityCounterKey(envId: number, now = new Date()): string {
 
 export async function hubAppLinkRoutes(app: FastifyInstance) {
   if (!hubModeEnabled()) return
+  // Hub disaster recovery: a standby or fenced Hub never answers apps (services/hub/dr/guard.ts).
+  app.addHook('onRequest', drMachineGate)
 
   const addressFails = failedAuthLimiter(FAILS_PER_ADDRESS)
   const tokenFails = failedAuthLimiter(FAILS_PER_TOKEN)

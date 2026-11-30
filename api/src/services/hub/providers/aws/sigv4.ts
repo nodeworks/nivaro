@@ -127,3 +127,42 @@ export function signAwsRequest(
   out.authorization = `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
   return out
 }
+
+/**
+ * hubx failover: a presigned GET URL (signature in the query string, `X-Amz-SignedHeaders=host`,
+ * payload = the empty body). RDS needs one as `PreSignedUrl` when it makes an ENCRYPTED read
+ * replica in another region: a CreateDBInstanceReadReplica request signed for the SOURCE region,
+ * which RDS replays there on the caller's behalf. Never logged.
+ */
+export function presignAwsUrl(
+  req: { url: string; service: string; region: string; expiresSeconds?: number },
+  creds: AwsCredentials,
+  now: Date = new Date()
+): string {
+  const url = new URL(req.url)
+  const date = amzDate(now)
+  const day = date.slice(0, 8)
+  const scope = `${day}/${req.region}/${req.service}/aws4_request`
+  url.searchParams.set('X-Amz-Algorithm', 'AWS4-HMAC-SHA256')
+  url.searchParams.set('X-Amz-Credential', `${creds.accessKeyId}/${scope}`)
+  url.searchParams.set('X-Amz-Date', date)
+  url.searchParams.set('X-Amz-Expires', String(req.expiresSeconds ?? 3600))
+  url.searchParams.set('X-Amz-SignedHeaders', 'host')
+  if (creds.sessionToken) url.searchParams.set('X-Amz-Security-Token', creds.sessionToken)
+  const canonicalRequest = [
+    'GET',
+    canonicalPath(url.pathname, req.service),
+    canonicalQuery(url),
+    `host:${url.host}\n`,
+    'host',
+    sha256Hex('')
+  ].join('\n')
+  const stringToSign = ['AWS4-HMAC-SHA256', date, scope, sha256Hex(canonicalRequest)].join('\n')
+  const kDate = hmac(`AWS4${creds.secretAccessKey}`, day)
+  const kRegion = hmac(kDate, req.region)
+  const kService = hmac(kRegion, req.service)
+  const kSigning = hmac(kService, 'aws4_request')
+  const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
+  // The signed query is the canonical one: send exactly that.
+  return `${url.origin}${url.pathname}?${canonicalQuery(url)}&X-Amz-Signature=${signature}`
+}

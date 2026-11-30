@@ -90,6 +90,8 @@ const POLL_MISSES = 3
 export interface CurrentSpec {
   driver: DockerDriverRow
   spec: StackSpec
+  /** #15: the private-registry credentials for this spec's images (one agent write), or null. */
+  pullAuth?: string | null
 }
 
 export interface RunDeps extends PlanDeps {
@@ -164,7 +166,7 @@ export async function renderCurrentSpec(t: ScaleTarget, shape: ScaleShape): Prom
         },
         { scale: shape }
       )
-      return { driver: prepared.driver, spec: prepared.spec }
+      return { driver: prepared.driver, spec: prepared.spec, pullAuth: prepared.pullAuth }
     } catch (err) {
       if (err instanceof PromotionError) throw new Stop('failed', err.code, err.message)
       throw err
@@ -178,6 +180,16 @@ export async function renderCurrentSpec(t: ScaleTarget, shape: ScaleShape): Prom
   const driver = await getDriver(shared.driver_id)
   if (driver?.kind !== 'docker')
     throw new Stop('failed', 'NO_DRIVER', 'The shared deployment names no Docker driver.')
+  {
+    // Hub agent 0.2.8: never write to a machine that is rebooting for updates.
+    const { rebootLiveOn } = await import('../location/reboot-live.js')
+    if (await rebootLiveOn(driver.id))
+      throw new Stop(
+        'failed',
+        'LOCATION_REBOOTING',
+        'The machine of this deploy location is rebooting for updates: try again once it is back (a few minutes).'
+      )
+  }
   const recorded = await recordedImage(shared.id, shared.version_pin)
   if (!recorded || !PIN_RE.test(recorded.image))
     throw new Stop(
@@ -497,7 +509,8 @@ async function execute(runId: number, held: Held, deps: RunDeps): Promise<void> 
                 current.driver,
                 stack,
                 current.spec,
-                sendChanges
+                sendChanges,
+                { pullAuth: current.pullAuth ?? null }
               )
             ).spec_hash
           } catch (err) {
@@ -636,7 +649,15 @@ async function revertStep(
   const changes = changesBetween(step.to, prev)
   if (!changes.length) return true
   const current = await (deps.renderCurrent ?? renderCurrentSpec)(t, shapeFromFigures(step.to))
-  const back = await (deps.agentScale ?? agentScale)(current.driver, t.stack, current.spec, changes)
+  const back = await (deps.agentScale ?? agentScale)(
+    current.driver,
+    t.stack,
+    current.spec,
+    changes,
+    {
+      pullAuth: current.pullAuth ?? null
+    }
+  )
   await settle(current.driver, t.stack, back.spec_hash, deps, () => true)
   return true
 }

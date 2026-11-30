@@ -147,6 +147,117 @@ export interface CostBudget {
   last_alert_pct: number | null
   updated_by: string | null
   updated_at: string | null
+  /** Cost watch: which alerts this budget sends (forecast by default). */
+  alerts?: BudgetAlerts
+  /** Percentages of the budget that alert, ascending (80, 100 by default). */
+  thresholds?: number[]
+  /** Page on-call at the highest threshold. */
+  page_on_top?: boolean
+  forecast_pct?: number | null
+  actual_pct?: number | null
+  checked_at?: string | null
+}
+
+export type BudgetAlerts = 'off' | 'forecast' | 'actual' | 'both'
+
+export interface BudgetBody {
+  monthly_cents: number
+  auto_approve_under_cents: number | null
+  alerts?: BudgetAlerts
+  thresholds?: number[]
+  page_on_top?: boolean
+}
+
+// ─── Cost watch: forecast, anomalies, alerts sent ───────────────────────────
+
+export type ForecastBasis = 'billed' | 'mixed' | 'estimate'
+export type ForecastConfidence = 'high' | 'medium' | 'low'
+
+export interface ForecastFigures {
+  billedCents: number
+  estimatedCents: number
+  monthToDateCents: number
+  restCents: number
+  forecastCents: number
+  basis: ForecastBasis
+  confidence: ForecastConfidence
+}
+
+export interface ForecastRow extends ForecastFigures {
+  key: string
+  label: string
+  budgetCents?: number | null
+  forecastPct?: number | null
+  actualPct?: number | null
+  appId?: number | null
+}
+
+export interface CostForecast {
+  month: string
+  currency: string
+  elapsedPct: number
+  daysLeft: number
+  sampledAt: string | null
+  fresh: boolean
+  billedThrough: string | null
+  totals: ForecastFigures
+  byApp: ForecastRow[]
+  byEnvironment: ForecastRow[]
+  byDepartment: ForecastRow[]
+  byProvider: ForecastRow[]
+  byConnection: ForecastRow[]
+  otherCurrencyRows: number
+  /** Billed this month with nothing running behind it: counted to date, never projected. */
+  notProjectedCents?: number
+}
+
+export type AnomalyStatus = 'open' | 'dismissed' | 'snoozed' | 'ended'
+
+export interface CostAnomaly {
+  id: number
+  subject_key: string
+  scope: 'resource' | 'app'
+  app_id: number | null
+  environment_id: number | null
+  resource_id: number | null
+  label: string
+  first_day: string
+  day: string
+  kind: 'spike' | 'new_spend'
+  basis: 'billed' | 'estimate' | 'mixed'
+  day_cents: number
+  baseline_cents: number
+  change_pct: number | null
+  currency: string
+  explanation: string
+  status: AnomalyStatus
+  snoozed_until: string | null
+  note: string | null
+  decided_by: string | null
+  decided_at: string | null
+}
+
+export interface SentAlert {
+  id: number
+  app_id: number
+  month: string
+  kind: 'forecast' | 'actual'
+  pct: number
+  value_cents: number
+  budget_cents: number
+  currency: string
+  paged: boolean
+  sent_at: string | null
+}
+
+export interface CostWatchRun {
+  day: string
+  subjects: number
+  flagged: number
+  updated: number
+  reopened: number
+  ended: number
+  notices: number
 }
 
 export interface CostSettings {
@@ -161,7 +272,11 @@ export const costKeys = {
     ['hub-costs', 'live', appId, envId] as const,
   budget: (appId: number) => ['hub-costs', 'budget', appId] as const,
   settings: () => ['hub-costs', 'settings'] as const,
-  estimate: (what: string, body: unknown) => ['hub-costs', 'estimate', what, body] as const
+  estimate: (what: string, body: unknown) => ['hub-costs', 'estimate', what, body] as const,
+  forecast: (appId: number | null) => ['hub-costs', 'forecast', appId] as const,
+  anomalies: (appId: number | null, status: string) =>
+    ['hub-costs', 'anomalies', appId, status] as const,
+  alerts: (appId: number | null) => ['hub-costs', 'alerts', appId] as const
 }
 
 const data = <T>(r: { data: { data: T } }) => r.data.data
@@ -177,10 +292,52 @@ export const fetchLiveCosts = (appId: number | null, envId: number | null = null
 export const fetchBudget = (appId: number) =>
   api.get<{ data: CostBudget }>(`/hub/apps/${appId}/cost-budget`).then(data)
 
-export const saveBudget = (
-  appId: number,
-  body: { monthly_cents: number; auto_approve_under_cents: number | null }
-) => api.put<{ data: CostBudget }>(`/hub/apps/${appId}/cost-budget`, body).then(data)
+export const saveBudget = (appId: number, body: BudgetBody) =>
+  api.put<{ data: CostBudget }>(`/hub/apps/${appId}/cost-budget`, body).then(data)
+
+const appQuery = (appId: number | null, extra: Record<string, string> = {}) => {
+  const q = new URLSearchParams(extra)
+  if (appId != null) q.set('app_id', String(appId))
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}
+
+export const fetchForecast = (appId: number | null) =>
+  api.get<{ data: CostForecast }>(`/hub/costs/forecast${appQuery(appId)}`).then(data)
+
+export const fetchAnomalies = (appId: number | null, status = 'active') =>
+  api
+    .get<{ data: CostAnomaly[] }>(
+      `/hub/costs/anomalies${appQuery(appId, status === 'active' ? {} : { status })}`
+    )
+    .then(data)
+
+export const fetchSentAlerts = (appId: number | null) =>
+  api.get<{ data: SentAlert[] }>(`/hub/costs/alerts${appQuery(appId)}`).then(data)
+
+export const decideAnomaly = (
+  id: number,
+  action: 'dismiss' | 'snooze' | 'reopen',
+  body: { note?: string; days?: number }
+) => api.post<{ data: CostAnomaly }>(`/hub/costs/anomalies/${id}/${action}`, body).then(data)
+
+export const checkAnomaliesNow = () =>
+  api.post<{ data: CostWatchRun }>('/hub/costs/anomalies/check', {}).then(data)
+
+export const BASIS_WORDS: Record<ForecastBasis, { label: string; hint: string }> = {
+  billed: { label: 'Billed', hint: 'What the provider billed so far this month.' },
+  mixed: {
+    label: 'Billed + estimate',
+    hint: 'Billed through the provider’s last reported day, the Hub’s estimate since.'
+  },
+  estimate: { label: 'Estimate', hint: 'The Hub’s own estimate; no bill reported yet.' }
+}
+
+export const CONFIDENCE_WORDS: Record<ForecastConfidence, string> = {
+  high: 'Mostly billed, or priced exactly, and the month is well under way.',
+  medium: 'Rests on list prices, usage that varies, or an average of the billed days.',
+  low: 'Little to go on yet: early in the month, or nothing prices it.'
+}
 
 export const fetchCostSettings = () =>
   api.get<{ data: CostSettings }>('/hub/costs/settings').then(data)

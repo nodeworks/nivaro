@@ -167,6 +167,9 @@ export function exemptFromLimits(req: {
   // A Hub shared deployment's processes polling their tenant list (routes/hub-shared-tenants.ts,
   // phase 6): bearer-only, with its own failed-token brake; only where the Hub serves it.
   if (/^\/api\/hub\/shared\/[^/?]+\/tenants([?]|$)/.test(url) && hubModeEnabled()) return true
+  // Hub as code's GitLab webhook (routes/hub-code.ts): secret header, its own failed-token
+  // brake and a per-minute cap on accepted deliveries; GitLab sends from one shared address.
+  if (url.startsWith('/api/hub/code/webhook') && hubModeEnabled()) return true
   // The Nivaro Hub's OpenID discovery document and public key set: cacheable public reads.
   if (/^\/api\/hub\/oidc\/(\.well-known\/|jwks([/?]|$))/.test(url)) return true
   // The file source: one lower environment's server on behalf of its readers; it has its own

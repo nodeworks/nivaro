@@ -63,6 +63,10 @@ export type RunTrigger =
   | 'manual'
   /** Task 11a: a provider resource change that touched a part the environment serves. */
   | 'resource'
+  /** Hub agent 0.2.8: the deploy location's machine was rebooted. */
+  | 'reboot'
+  /** hubx failover: the environment failed over to its standby location (or switched back). */
+  | 'failover'
 /** `unverified`: checks failed only because they could not be judged — told, never rolled back. */
 export type RunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'unverified'
 
@@ -567,9 +571,11 @@ const TRIGGER_WORDS: Record<RunTrigger, string> = {
   apply: 'Apply now',
   extension: 'an extension deploy',
   move: 'the move',
+  failover: 'the failover',
   upgrade: 'the shared deployment’s upgrade',
   manual: 'a run by hand',
-  resource: 'a resource change'
+  resource: 'a resource change',
+  reboot: 'a host reboot'
 }
 
 /** Claims one queued run (queued → running) and runs it. False when someone else had it. */

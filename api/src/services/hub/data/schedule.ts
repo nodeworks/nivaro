@@ -55,13 +55,27 @@ export async function healOne(
   opener: ServerOpener,
   deps: { purge?: typeof purgeRehearsalFiles } = {}
 ): Promise<void> {
-  if (run.kind === 'refresh' || run.kind === 'refresh_rollback') {
+  if (
+    [
+      'refresh',
+      'refresh_rollback',
+      'pitr',
+      'pitr_rollback',
+      // hubx failover: these resume where they stopped (a half-done failover is never failed)
+      'standby',
+      'standby_remove',
+      'failover',
+      'failover_drill'
+    ].includes(run.kind)
+  ) {
     await patchRun(run.id, {
       status: 'interrupted',
       error:
-        run.kind === 'refresh'
+        run.kind === 'refresh' || run.kind === 'pitr'
           ? 'The Hub process running this stopped: Resume continues it, Roll back undoes it, or abandon it.'
-          : 'The Hub process running this stopped: Resume continues the rollback.'
+          : run.kind.startsWith('standby') || run.kind.startsWith('failover')
+            ? 'The Hub process running this stopped: Resume continues it from the step it was on.'
+            : 'The Hub process running this stopped: Resume continues the rollback.'
     })
     return
   }
@@ -121,7 +135,10 @@ export async function dataTick(deps: TickDeps = {}): Promise<TickReport> {
     report.healed.push(run.id)
   }
   for (const run of await expiredRollbacks(now)) {
-    await expireRefresh(run, { opener }).catch(() => undefined)
+    if (run.kind === 'pitr') {
+      const { retireRestore } = await import('./pitr.js')
+      await retireRestore(run, null).catch(() => undefined)
+    } else await expireRefresh(run, { opener }).catch(() => undefined)
     report.expired.push(run.id)
   }
   const starters = {

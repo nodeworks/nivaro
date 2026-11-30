@@ -264,6 +264,32 @@ describe('Docker creation plan', () => {
       ).toContain(code)
   })
 
+  it('#15: a private image repository: on the driver list, taken by the agent, its own digest', () => {
+    const priv = (over: Partial<DockerCreationFacts>, f: Partial<CreationFacts> = {}) =>
+      buildCreationPlan(
+        input(),
+        facts({
+          docker: dockerFacts({
+            imageRepo: 'registry.example.com/group/app',
+            imageAllowed: true,
+            registryProblem: null,
+            ...over
+          }),
+          ...f
+        })
+      )
+    expect(codes(priv({}))).not.toContain('IMAGE_NOT_ALLOWED')
+    expect(codes(priv({ registryProblem: 'not on the list' }))).toContain(
+      'IMAGE_NOT_IN_REGISTRY_LIST'
+    )
+    expect(codes(priv({ imageAllowed: false }))).toContain('IMAGE_NOT_ALLOWED')
+    expect(codes(priv({ pullAgentProblem: 'needs Hub agent 0.2.8' }))).toContain('AGENT_TOO_OLD')
+    const missing = priv({}, { digest: null })
+    expect(missing.blockers.find((b) => b.code === 'IMAGE_MISSING')?.text).toContain(
+      'registry.example.com/group/app'
+    )
+  })
+
   it('respects the image allow-list for Nivaro and the extensions', () => {
     const noImage = facts({ docker: dockerFacts({ health: health({ images: ['other/repo'] }) }) })
     expect(codes(buildCreationPlan(input(), noImage))).toContain('IMAGE_NOT_ALLOWED')
@@ -507,5 +533,48 @@ describe('shared creation plan', () => {
     expect(codes(buildCreationPlan(i, { ...sf(), existing: { 40: held } }))).toEqual([
       'DATABASE_HOLDS_NIVARO'
     ])
+  })
+})
+
+describe('spot locations take no production (loccost)', () => {
+  const sf = (over: Partial<SharedCreationFacts> = {}) =>
+    facts({ kind: 'shared', docker: undefined, digest: null, shared: sharedFacts(over) })
+
+  it('a shared deployment whose stack runs on a spot location refuses production', () => {
+    const p = buildCreationPlan(sharedInput(), sf({ spotLocation: 'East box' }))
+    expect(codes(p)).toContain('SPOT_PRODUCTION')
+    // Every environment marked "not production": allowed, and the flag rides the plan.
+    const ok = buildCreationPlan(
+      sharedInput({
+        environments: [
+          { key: 'staging', database: { server_id: 2 }, production: false },
+          { key: 'qa', database: { server_id: 2 }, production: false }
+        ]
+      }),
+      sf({ spotLocation: 'East box' })
+    )
+    expect(codes(ok)).not.toContain('SPOT_PRODUCTION')
+    expect(ok.environments.map((e) => e.production)).toEqual([false, false])
+    expect(codes(buildCreationPlan(sharedInput(), sf()))).not.toContain('SPOT_PRODUCTION')
+  })
+
+  it('a Docker deploy location on spot refuses production', () => {
+    const loc = {
+      buildStatus: 'ready',
+      tlsMode: 'letsencrypt' as const,
+      domain: 'apps.example.com',
+      spot: true
+    }
+    expect(
+      codes(buildCreationPlan(input(), facts({ docker: dockerFacts({ location: loc }) })))
+    ).toContain('SPOT_PRODUCTION')
+    expect(
+      codes(
+        buildCreationPlan(
+          input(),
+          facts({ docker: dockerFacts({ location: { ...loc, spot: false } }) })
+        )
+      )
+    ).not.toContain('SPOT_PRODUCTION')
   })
 })

@@ -12,8 +12,11 @@
 //             balancer, the 443 and 80 → 443 listeners, and the box's edge group (port 80 from the
 //             load balancer);
 //   database  always the RDS subnet group over the location's two subnets (apps that pick their
-//             own RDS, choice A, use it); with a shared database (choice B) also its security
+//             own RDS, choice A, use it); with a shared RDS database (choice B) also its security
 //             group and the RDS instance;
+//   neon_database  a shared Neon database (choice B on Neon) only: one Neon project, made on the
+//             Neon connection the person picked (the step's own `connection_id`), in the Neon
+//             region of the location's AWS region;
 //   machine   the instance with its boot script, its elastic IP, and (load balancer mode) the
 //             instance registered in the target group;
 //   wait, pin, enrol, register   no AWS writes (empty op lists, kept so the run knows its steps).
@@ -43,6 +46,7 @@ import {
 } from '../db/rds-ca.js'
 import { coversEveryone } from '../providers/cidr.js'
 import type { PlanRequestOp } from '../providers/engine/contract.js'
+import { NEON_REGIONS } from '../providers/neon/index.js'
 import { hubImage } from '../registry.js'
 import {
   LOCATION_AGENT_IMAGES,
@@ -53,33 +57,95 @@ import {
   LOCATION_TRAEFIK_IMAGE,
   unreleasedLocationImages
 } from './images.js'
+import { type SpotSaving, spotSaving } from './spot-price.js'
 import type { LocationStepKey } from './types.js'
 import { cidrsOverlap, DOCKER_ADDRESS_RANGE, renderUserData } from './user-data.js'
 
 // ── Input and output ──
 
 export type LocationInput = {
+  /** The cloud the location is built on; absent = AWS (every AWS field below as it was). */
+  provider?: 'azure'
   key: string
   name: string
   connection_id: number
+  /** Azure: the subscription (one of the connection's) the location's parts are made in. */
+  subscription_id?: string
   region: string
   /** Existing: vpc_id + subnet_ids (managed resource ids). New: cidr of the VPC to make. */
   network: { vpc_id?: number; subnet_ids?: number[]; cidr?: string }
   instance_type: string
   root_volume_gb: number
   key_name?: string | null
-  /** The managed aws.route53_zone resource the location's names live in. */
+  /**
+   * Azure: an OpenSSH public key for break-glass sign-in (port 22 is never opened); null = the
+   * build makes a throwaway one and never keeps its private half.
+   */
+  ssh_public_key?: string | null
+  /** The managed aws.route53_zone (Azure: azure.dns_zone) resource the names live in. */
   zone_resource_id: number
   tls_mode: 'letsencrypt' | 'load_balancer'
   acme_email?: string | null
   /** IPv4 CIDRs the agent port is open to; ['0.0.0.0/0'] = anywhere (public_exposure). */
   hub_cidrs: string[]
-  shared_database?: { engine: 'postgres'; instance_class: string; storage_gb: number } | null
+  shared_database?: SharedDatabase | null
   agent_version?: string
+  /**
+   * 'spot' = the box runs on EC2 spot capacity (persistent request, stops when interrupted;
+   * spot.ts). Absent = on demand, so a plan without it hashes exactly as before. Never for
+   * production: refused wherever a production environment would land on it (spot.ts).
+   */
+  market?: 'spot'
 }
 
-/** A part an earlier step made, by its role. */
-export type StepRef = { fromStep: LocationStepKey; key: string; as?: 'external_id' }
+/**
+ * The location's shared database. RDS (no `provider`, the original form: an RDS PostgreSQL
+ * server in the location's own network) or Neon (a Neon project on a Neon connection, in the
+ * Neon region of the location's AWS region).
+ */
+export type SharedDatabase =
+  | { engine: 'postgres'; provider?: 'rds'; instance_class: string; storage_gb: number }
+  | { engine: 'postgres'; provider: 'neon'; connection_id: number; pg_version: string }
+  /** An Azure location's Azure Database for PostgreSQL flexible server. */
+  | {
+      engine: 'postgres'
+      provider: 'azure'
+      sku_name: string
+      storage_gb: number
+      pg_version: string
+    }
+
+/** True for the Neon form of a shared database. */
+export const isNeonDb = (
+  d: SharedDatabase | null | undefined
+): d is Extract<SharedDatabase, { provider: 'neon' }> => d?.provider === 'neon'
+
+/** True for the RDS form of a shared database. */
+export const isRdsDb = (
+  d: SharedDatabase | null | undefined
+): d is Extract<SharedDatabase, { instance_class: string }> =>
+  !!d && (d.provider == null || d.provider === 'rds')
+
+/** True for an Azure location's PostgreSQL flexible server. */
+export const isAzureDb = (
+  d: SharedDatabase | null | undefined
+): d is Extract<SharedDatabase, { provider: 'azure' }> => d?.provider === 'azure'
+
+/** The Neon region a location in this AWS region uses; null when Neon serves none there. */
+export function neonRegionFor(awsRegion: string): string | null {
+  const r = `aws-${awsRegion}`
+  return NEON_REGIONS.includes(r) ? r : null
+}
+
+const NEON_PG_VERSIONS = ['14', '15', '16', '17']
+const NEON_PG_DEFAULT = '17'
+
+/**
+ * A part an earlier step made, by its role: its resource id; `external_id` = its provider id;
+ * `address` = the public IPv4 address it reports (an Azure public IP: the database firewall
+ * names the box).
+ */
+export type StepRef = { fromStep: LocationStepKey; key: string; as?: 'external_id' | 'address' }
 
 /** An engine op whose resourceId may still be a cross-step placeholder. */
 export type LocationPlanOp = Omit<PlanRequestOp, 'resourceId'> & {
@@ -91,10 +157,17 @@ export interface LocationPlanStep {
   ops: LocationPlanOp[]
   /** Parallel to ops: the role a create makes (what later steps and `made.resources` call it). */
   roles: Array<string | null>
+  /** The connection this step's change runs on; unset = the location's AWS connection. */
+  connection_id?: number
+  /** The region its parts are priced in; unset = the location's AWS region. */
+  region?: string
 }
 
 export type LocationPlan = {
+  /** The cloud; absent = AWS. Never hashed on its own (the input carries it). */
+  provider?: 'azure'
   input: LocationInput
+  /** The machine image: an AMI id on AWS, `publisher:offer:sku:version` on Azure. */
   ami: string
   steps: LocationPlanStep[]
   exposure: string[]
@@ -109,12 +182,19 @@ export type LocationPlan = {
    * the page shows them beside the estimate. Never hashed.
    */
   blockers: Array<{ code: LocationPlanCode; message: string }>
+  /** A spot machine: the expected price and the saving against on demand (spot.ts). Never hashed. */
+  spot?: SpotSaving
   plan_hash: string
 }
 
 export interface LocationPlanDeps {
   /** Latest Amazon Linux 2023 image id for the architecture (SSM public parameter). */
   resolveAmi(a: { connectionId: number; region: string; arch: 'x86_64' | 'arm64' }): Promise<string>
+  /**
+   * A Neon connection the Hub may make a project on: null when there is no such connection, it
+   * is not a Neon one, or it is disabled.
+   */
+  readNeonConnection?(connectionId: number): Promise<{ id: number; name: string } | null>
   /** A managed aws.route53_zone row; null when there is no such live managed zone. */
   readZone(
     resourceId: number
@@ -158,6 +238,29 @@ export interface LocationPlanDeps {
   rdsCaReady?(): boolean
   /** The image refs still pinned to a placeholder digest (default: images.ts). */
   unreleasedImages?(refs: readonly string[]): string[]
+  /**
+   * The spot price of an instance type in the region, in US dollars an hour (the newest Linux/UNIX
+   * price per zone, averaged); null when AWS gave none. Read only for a spot plan.
+   */
+  spotPrice?(a: {
+    connectionId: number
+    region: string
+    instanceType: string
+  }): Promise<number | null>
+  // ── Azure locations (azure-plan.ts); unused for AWS ──
+  /** The newest Ubuntu 24.04 LTS image reference in the region (publisher:offer:sku:version). */
+  resolveImage?(a: {
+    connectionId: number
+    subscriptionId: string
+    region: string
+    arch: 'x64' | 'arm64'
+  }): Promise<string>
+  /** A live Azure connection and its subscriptions; null when it is not one or is disabled. */
+  readAzureConnection?(connectionId: number): Promise<{ subscriptions: string[] } | null>
+  /** A managed azure.dns_zone row; null when there is no such live managed zone. */
+  readAzureZone?(
+    resourceId: number
+  ): Promise<{ connectionId: number; domain: string; private: boolean } | null>
 }
 
 export type LocationPlanCode =
@@ -172,8 +275,12 @@ export type LocationPlanCode =
   | 'ADDRESS_UPDATE_OPEN'
   | 'RDS_CA_MISSING'
   | 'IMAGES_NOT_RELEASED'
+  | 'NEON_REGION_UNAVAILABLE'
+  | 'NEON_CONNECTION_UNUSABLE'
   | 'INSTANCE_NOT_NITRO'
   | 'ADDRESS_POOL_OVERLAP'
+  | 'IMAGE_NOT_FOUND'
+  | 'SUBSCRIPTION_NOT_ALLOWED'
   | 'BAD_INPUT'
 
 export class LocationPlanError extends Error {
@@ -361,8 +468,20 @@ function check(input: LocationInput): LocationInput {
   }
 
   let db: LocationInput['shared_database'] = null
-  if (input.shared_database) {
+  if (isNeonDb(input.shared_database)) {
     const d = input.shared_database
+    if (d.engine !== 'postgres') refuse('BAD_INPUT', 'The shared database engine is PostgreSQL.')
+    if (!Number.isInteger(d.connection_id) || d.connection_id < 1)
+      refuse('BAD_INPUT', 'Pick the Neon connection the shared database is made on.')
+    const pg = d.pg_version == null || d.pg_version === '' ? NEON_PG_DEFAULT : String(d.pg_version)
+    if (!NEON_PG_VERSIONS.includes(pg))
+      refuse('BAD_INPUT', `Neon runs PostgreSQL ${NEON_PG_VERSIONS.join(', ')}.`)
+    // Neon is reached over the internet with a password over TLS: no Hub-address rule here.
+    db = { engine: 'postgres', provider: 'neon', connection_id: d.connection_id, pg_version: pg }
+  } else if (input.shared_database) {
+    const d = input.shared_database
+    if (d.provider != null && d.provider !== 'rds')
+      refuse('BAD_INPUT', 'The shared database is made on RDS or Neon.')
     if (d.engine !== 'postgres') refuse('BAD_INPUT', 'The shared database engine is PostgreSQL.')
     if (typeof d.instance_class !== 'string' || !DB_CLASS.test(d.instance_class))
       refuse('BAD_INSTANCE_TYPE', `"${String(d.instance_class)}" is not an RDS instance class.`)
@@ -385,6 +504,9 @@ function check(input: LocationInput): LocationInput {
       `This Hub has no pinned image for agent ${agentVersion} (it ships ${LOCATION_AGENT_VERSION}).`
     )
 
+  if (input.market != null && input.market !== 'spot')
+    refuse('BAD_INPUT', 'The machine runs on demand (leave the market out) or on spot.')
+
   // The normalised input: what the plan (and its hash) is made of.
   return {
     key: input.key,
@@ -400,7 +522,9 @@ function check(input: LocationInput): LocationInput {
     acme_email: input.tls_mode === 'letsencrypt' ? acme : null,
     hub_cidrs: [...input.hub_cidrs],
     shared_database: db,
-    agent_version: agentVersion
+    agent_version: agentVersion,
+    // Only when spot: an on-demand plan's input (and so its hash) is the one it always was.
+    ...(input.market === 'spot' ? { market: 'spot' as const } : {})
   }
 }
 
@@ -458,6 +582,9 @@ export function locationUserDataInput(
   trusted: string[] = []
 ): Parameters<typeof renderUserData>[0] {
   return {
+    // Azure boxes run Ubuntu (apt); AWS ones Amazon Linux 2023 (the key is left out for AWS, so
+    // the AWS boot script and its plan hash stay exactly as they were).
+    ...(input.provider === 'azure' ? { os: 'ubuntu' as const } : {}),
     agentImage: LOCATION_AGENT_IMAGES[input.agent_version ?? LOCATION_AGENT_VERSION] as string,
     traefikImage: LOCATION_TRAEFIK_IMAGE,
     tlsMode: input.tls_mode,
@@ -474,7 +601,7 @@ export function locationUserDataInput(
 }
 
 /** The plan's image refs: what the box boots (agent, Traefik) and what apps on it pull. */
-function planImages(input: LocationInput): string[] {
+export function planImages(input: LocationInput): string[] {
   return [
     LOCATION_AGENT_IMAGES[input.agent_version ?? LOCATION_AGENT_VERSION] as string,
     LOCATION_TRAEFIK_IMAGE,
@@ -641,7 +768,7 @@ function buildSteps(
     description: 'Nivaro Hub location databases',
     subnets: zoneSubnets
   })
-  if (input.shared_database) {
+  if (isRdsDb(input.shared_database)) {
     const d = input.shared_database
     // The box reaches the database as a member of its agent group (every box carries it).
     const sg = dbs.create('db_sg', 'aws.security_group', {
@@ -687,6 +814,19 @@ function buildSteps(
   }
   steps.push(dbs.done())
 
+  // neon_database: the Neon project, on its own connection, in the matching Neon region.
+  if (isNeonDb(input.shared_database)) {
+    const d = input.shared_database
+    const neonRegion = neonRegionFor(region) as string
+    const neon = new StepBuilder('neon_database')
+    neon.create('neon_project', 'neon.project', {
+      name: `${p}-db`,
+      region: neonRegion,
+      pgVersion: d.pg_version
+    })
+    steps.push({ ...neon.done(), connection_id: d.connection_id, region: neonRegion })
+  }
+
   // machine
   const m = new StepBuilder('machine')
   const box = m.create('instance', 'aws.ec2_instance', {
@@ -698,6 +838,7 @@ function buildSteps(
     security_groups: [agentSg, edgeSg],
     ...(input.key_name ? { key_name: input.key_name } : {}),
     root_volume_gb: input.root_volume_gb,
+    ...(input.market === 'spot' ? { market: 'spot' } : {}),
     user_data: renderUserData(locationUserDataInput(input, domain, PLAN_ENROL_HASH, trusted))
   })
   m.create('elastic_ip', 'aws.elastic_ip', { region, name: `${p}-ip`, instance: box })
@@ -718,11 +859,21 @@ function exposureOf(input: LocationInput): string[] {
       : 'edge 80/443 open to the world'
   ]
   if (coversEveryone(input.hub_cidrs)) out.push('agent port open to the world')
-  if (input.shared_database) out.push("database port open to the Hub's address")
+  if (isRdsDb(input.shared_database)) out.push("database port open to the Hub's address")
+  if (isNeonDb(input.shared_database))
+    out.push('Neon database reachable over the internet (password + TLS)')
   return out
 }
 
-const LABELS: Record<string, string> = {
+export const LABELS: Record<string, string> = {
+  'azure.resource_group': 'Resource group',
+  'azure.virtual_network': 'Virtual network',
+  'azure.subnet': 'Subnet',
+  'azure.network_security_group': 'Network security group',
+  'azure.public_ip': 'Public IP',
+  'azure.network_interface': 'Network interface',
+  'azure.virtual_machine': 'Virtual machine',
+  'azure.postgres_server': 'PostgreSQL server',
   'aws.vpc': 'VPC',
   'aws.subnet': 'Subnet',
   'aws.internet_gateway': 'Internet gateway',
@@ -737,11 +888,12 @@ const LABELS: Record<string, string> = {
   'aws.rds_instance': 'RDS instance',
   'aws.rds_parameter_group': 'RDS parameter group',
   'aws.ec2_instance': 'EC2 instance',
-  'aws.elastic_ip': 'Elastic IP'
+  'aws.elastic_ip': 'Elastic IP',
+  'neon.project': 'Neon project'
 }
 
 /** What Remove deletes: every part the build makes (never an adopted network, never the zone). */
-function removesOf(steps: LocationPlanStep[]): string[] {
+export function removesOf(steps: LocationPlanStep[]): string[] {
   const out: string[] = []
   for (const s of steps)
     for (const op of s.ops) {
@@ -759,7 +911,7 @@ function removesOf(steps: LocationPlanStep[]): string[] {
 }
 
 /** Stable JSON: object keys sorted, undefined left out. */
-function stable(v: unknown): string {
+export function stable(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`
   if (v && typeof v === 'object')
     return `{${Object.entries(v as Record<string, unknown>)
@@ -780,6 +932,11 @@ export async function planLocation(
   raw: LocationInput,
   deps: LocationPlanDeps
 ): Promise<LocationPlan> {
+  // An Azure location: its own checks and parts (azure-plan.ts), the same plan shape.
+  if (raw && typeof raw === 'object' && raw.provider === 'azure') {
+    const { planAzureLocation } = await import('./azure-plan.js')
+    return planAzureLocation(raw, deps)
+  }
   const input = check(raw)
   // Placeholder digests (images.ts) until the release sets them: a box built now could not pull
   // its agent and would bill until removed. The plan is still made and priced, so a person can see
@@ -795,8 +952,27 @@ export async function planLocation(
     : []
   // The Hub signs in to the shared database with its master login over the RDS endpoint: it must
   // be able to check that endpoint's certificate first (rds-ca.ts).
-  if (input.shared_database && !(deps.rdsCaReady ?? rdsCaReady)())
+  if (isRdsDb(input.shared_database) && !(deps.rdsCaReady ?? rdsCaReady)())
     refuse('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE)
+  if (isNeonDb(input.shared_database)) {
+    if (!neonRegionFor(input.region))
+      refuse(
+        'NEON_REGION_UNAVAILABLE',
+        `Neon has no region in ${input.region}. Pick RDS for the shared database, or a location region Neon serves (${NEON_REGIONS.filter(
+          (r) => r.startsWith('aws-')
+        )
+          .map((r) => r.slice(4))
+          .join(', ')}).`
+      )
+    const conn = deps.readNeonConnection
+      ? await deps.readNeonConnection(input.shared_database.connection_id)
+      : null
+    if (!conn)
+      refuse(
+        'NEON_CONNECTION_UNUSABLE',
+        'Pick a Neon connection that is turned on (Hub → Outside accounts).'
+      )
+  }
 
   const taken = await deps.keyTaken(input.key)
   if (taken) refuse('KEY_TAKEN', keyTakenMessage(input.key, taken))
@@ -895,10 +1071,26 @@ export async function planLocation(
     refuse('AMI_NOT_FOUND', 'No Amazon Linux 2023 image was found for that region.')
 
   const steps = buildSteps(input, ami, domain, zones, perZone, trusted)
-  const estimate = await deps.estimate(
-    steps.flatMap((s) => s.ops),
-    { connectionId: input.connection_id, region: input.region }
-  )
+  const estimate = await estimateSteps(steps, input, deps)
+  const spot =
+    input.market === 'spot'
+      ? await spotSaving(input, {
+          onDemandMonthlyCents: async () =>
+            (
+              await deps.estimate(
+                [
+                  {
+                    action: 'create',
+                    type: 'aws.ec2_instance',
+                    fields: { name: `nvr-${input.key}`, instance_type: input.instance_type }
+                  }
+                ],
+                { connectionId: input.connection_id, region: input.region }
+              )
+            ).monthly_cents,
+          spotPrice: deps.spotPrice
+        })
+      : undefined
   return {
     input,
     ami,
@@ -907,8 +1099,38 @@ export async function planLocation(
     estimate,
     removes: removesOf(steps),
     blockers,
+    ...(spot ? { spot } : {}),
     plan_hash: locationPlanHash(input, ami, steps)
   }
+}
+
+/**
+ * The estimate of every step, each priced on its own connection and region (a Neon step on the
+ * Neon connection): one estimate per connection, merged in step order.
+ */
+export async function estimateSteps(
+  steps: LocationPlanStep[],
+  input: LocationInput,
+  deps: LocationPlanDeps
+): Promise<LocationPlan['estimate']> {
+  const groups: Array<{ connectionId: number; region: string; ops: LocationPlanOp[] }> = []
+  for (const s of steps) {
+    const connectionId = s.connection_id ?? input.connection_id
+    const region = s.region ?? input.region
+    const last = groups[groups.length - 1]
+    if (last && last.connectionId === connectionId && last.region === region)
+      last.ops.push(...s.ops)
+    else groups.push({ connectionId, region, ops: [...s.ops] })
+  }
+  const lines: LocationPlan['estimate']['lines'] = []
+  let total: number | null = 0
+  for (const g of groups) {
+    if (!g.ops.some((o) => o.action === 'create')) continue
+    const e = await deps.estimate(g.ops, { connectionId: g.connectionId, region: g.region })
+    lines.push(...e.lines)
+    total = total == null || e.monthly_cents == null ? null : total + e.monthly_cents
+  }
+  return { monthly_cents: total, lines }
 }
 
 // ── For the run ──
@@ -920,6 +1142,8 @@ export interface StepValues {
   externalIds?: Record<string, string>
   /** Values the run makes and never plans (by runSecret name). */
   secrets?: Record<string, string>
+  /** Public IPv4 addresses by role, for `as: 'address'` refs (an Azure public IP's). */
+  addresses?: Record<string, string>
   /** The SHA-256 of this build's enrol code (hex); required for a step whose ops boot a box. */
   enrolHash?: string
 }
@@ -938,6 +1162,14 @@ function swap(v: unknown, values: StepValues): unknown {
       if (!id)
         throw new Error(`location step ref: the ${key} id from ${String(o.fromStep)} is missing`)
       return id
+    }
+    if (o.as === 'address') {
+      const ip = values.addresses?.[key]
+      if (!ip)
+        throw new Error(
+          `location step ref: the ${key} address from ${String(o.fromStep)} is missing`
+        )
+      return ip
     }
     const id = values.resources[key]
     if (!Number.isInteger(id) || id <= 0)

@@ -25,6 +25,13 @@ vi.mock('@/lib/api', () => ({
   }
 }))
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: h.user }) }))
+// The budget editor's on-call switch measures itself inside a form (Radix); jsdom has no observer.
+if (!(globalThis as { ResizeObserver?: unknown }).ResizeObserver)
+  (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
 
 const { caveats, cents, isEstimate, signedCents, trafficWords, unitPrice, withoutSecrets } =
   await import('./cost-api')
@@ -431,6 +438,31 @@ describe('Costs → Now', () => {
     updated_by: null,
     updated_at: null
   }
+  const zero = {
+    billedCents: 0,
+    estimatedCents: 0,
+    monthToDateCents: 0,
+    restCents: 0,
+    forecastCents: 0,
+    basis: 'estimate',
+    confidence: 'low'
+  }
+  const emptyForecast = {
+    month: '2026-11',
+    currency: 'USD',
+    elapsedPct: 50,
+    daysLeft: 15,
+    sampledAt: null,
+    fresh: false,
+    billedThrough: null,
+    totals: zero,
+    byApp: [],
+    byEnvironment: [],
+    byDepartment: [],
+    byProvider: [],
+    byConnection: [],
+    otherCurrencyRows: 0
+  }
   const routes = (url: string) => {
     if (url.startsWith('/hub/costs/live')) return { data: { data: live } }
     if (url === '/hub/apps')
@@ -439,6 +471,10 @@ describe('Costs → Now', () => {
     if (url === '/hub/costs/settings')
       return { data: { data: { cost_auto_approve_under_cents: 2000 } } }
     if (url === '/hub/provider-types') return { data: { data: { providers: [] } } }
+    // Cost watch (idea 16): nothing billed or unusual in these tests.
+    if (url.startsWith('/hub/costs/forecast')) return { data: { data: emptyForecast } }
+    if (url.startsWith('/hub/costs/anomalies')) return { data: { data: [] } }
+    if (url.startsWith('/hub/costs/alerts')) return { data: { data: [] } }
     throw new Error(`unexpected ${url}`)
   }
 
@@ -546,7 +582,10 @@ describe('Costs → Now', () => {
     await waitFor(() =>
       expect(h.put).toHaveBeenCalledWith('/hub/apps/1/cost-budget', {
         monthly_cents: 30000,
-        auto_approve_under_cents: null
+        auto_approve_under_cents: null,
+        alerts: 'forecast',
+        thresholds: [80, 100],
+        page_on_top: false
       })
     )
     const auto = admin.getByLabelText(/Approve without asking under/)

@@ -58,6 +58,7 @@ import {
   assertCarriedGrantOps,
   assertLocationOps,
   assertRenewalOps,
+  copySourceRefusal,
   hubRecordBlockers,
   judgeAccess,
   judgeChangeGates,
@@ -1170,6 +1171,21 @@ export async function computePlan(
             message: 'points at a resource this change deletes'
           })
       }
+    }
+    // hubx neon: a copy of a database (an RDS restore, a Neon branch) only of this environment's
+    // own database, or of the source a Hub data run declared (never what a request names).
+    if ((action === 'create' || (action === 'update' && row)) && fields) {
+      const why = await copySourceRefusal({
+        resetOf: action === 'update' ? row : null,
+        type: type.key,
+        fields,
+        rowsById,
+        peers,
+        appId: access.app?.id ?? null,
+        envId: access.env?.id ?? null,
+        origin: opts.origin ?? null
+      })
+      if (why) problems.push({ field: `${i + 1}.${why.field}`, message: why.message })
     }
     storedOps.push(stored)
     work.push({

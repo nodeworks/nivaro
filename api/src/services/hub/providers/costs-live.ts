@@ -6,7 +6,6 @@ import type { StackRole, StackRoleName } from '../docker/agent-types.js'
 import { readStackSettings } from '../docker/stack-settings.js'
 import { STACK_SIZES, STACK_TEMPLATES, type StackSize } from '../docker/templates.js'
 import { hubModeEnabled } from '../mode.js'
-import { deliverHubNotice, hubEventRecipients } from '../notify-events.js'
 import {
   chargebackReport,
   databaseBytes,
@@ -28,16 +27,7 @@ import {
   regionFor,
   withDefaults
 } from './engine/plan.js'
-import {
-  COST_BUDGETS,
-  costsLiveDeps,
-  estimateResource,
-  isCostedType,
-  listBudgets,
-  type OverBudgetNotice,
-  opCostOf,
-  trafficFor
-} from './estimate.js'
+import { costsLiveDeps, estimateResource, isCostedType, opCostOf, trafficFor } from './estimate.js'
 import { effectiveRates, PROVIDER_COSTS } from './pricing/index.js'
 import { findType } from './registry.js'
 import { listResources, readResource } from './store.js'
@@ -63,8 +53,9 @@ import type {
  *  - Month to date = Σ (row's monthly figure × one sample interval / the month's length) over
  *    the month's rows: a missed tick counts nothing (a gap, never a guess). Forecast = month to
  *    date + the newest run-rate for what is left of the month.
- *  - Budgets: forecast ≥ 80 % / ≥ 100 % of an app's monthly budget alerts once per threshold
- *    per month (last_alert_month + last_alert_pct), the higher threshold only when both crossed.
+ *  - Budgets: checked after every tick by cost-budget-alerts.ts (cost watch, idea 16): each
+ *    budget's thresholds against the billed-aware forecast and month so far, once per threshold
+ *    per month (nivaro_hub_cost_alerts), the highest only when several are crossed at once.
  */
 
 export const RUNRATE = 'nivaro_hub_cost_runrate'
@@ -73,7 +64,6 @@ export const RUNRATE_KEEP_DAYS = 400
 export const SAMPLE_MS = 15 * 60_000
 
 const ENVS = 'nivaro_hub_environments'
-const APPS = 'nivaro_hub_apps'
 const PLACEMENTS = 'nivaro_hub_placements'
 const SHARED = 'nivaro_hub_shared_deployments'
 
@@ -998,8 +988,6 @@ async function billedSoFar(f: LiveFilter, start: Date, now: Date): Promise<LiveC
 
 // ── Budgets ──
 
-const monthKey = (now: Date) => now.toISOString().slice(0, 7)
-
 /** The threshold to alert now (80 | 100), or null (nothing new crossed this month). */
 export function budgetThreshold(
   forecastCents: number,
@@ -1015,83 +1003,13 @@ export function budgetThreshold(
   return crossed > sent ? crossed : null
 }
 
-async function defaultOverBudget(p: OverBudgetNotice): Promise<void> {
-  const money = (c: number) => `${(c / 100).toFixed(2)} ${p.currency}`
-  await deliverHubNotice(await hubEventRecipients(p.appId), {
-    subject: `${p.appKey}: forecast at ${p.pct}% of its budget`,
-    message: `This month's forecast is ${money(p.forecastCents)} against a budget of ${money(p.budgetCents)} (${p.month}).`,
-    path: `/hub/costs?app=${p.appId}`,
-    urgent: p.pct >= 100,
-    source: { kind: 'hub-cost-budget', label: p.appKey, id: p.appId },
-    why: 'You are a Hub administrator or an owner of this app.'
-  })
-  // Task 13: the app's and the Hub's notify routes for this event (Slack, Teams, email, SMS…).
-  const { notifyHub } = await import('./notify.js')
-  void notifyHub('cost.over_budget', {
-    appId: p.appId,
-    title: `${p.appKey}: forecast at ${p.pct}% of its budget`,
-    body: `This month's forecast is ${money(p.forecastCents)} against a budget of ${money(p.budgetCents)} (${p.month}).`,
-    link: `/hub/costs?app=${p.appId}`,
-    severity: p.pct >= 100 ? 'critical' : 'warning',
-    dedupKey: `cost:${p.appId}:${p.month}:${p.pct}`
-  })
-}
-
-/** Checks every budget against its app's forecast; answers how many alerts went out. */
+/**
+ * Checks every budget against its app's forecast and month so far; answers how many alerts went
+ * out. Since the cost watch (idea 16, migration 592) the thresholds, kinds (forecast / actual),
+ * the once-per-threshold claim and the on-call page live in cost-budget-alerts.ts; the forecast
+ * there blends what the providers billed with the run-rate (cost-forecast.ts).
+ */
 export async function checkBudgets(now: Date): Promise<number> {
-  const budgets = (await listBudgets()).filter((b) => b.monthly_cents > 0)
-  if (!budgets.length) return 0
-  const month = monthKey(now)
-  const live = await liveCosts({ appIds: budgets.map((b) => b.app_id) }, now)
-  const byApp = new Map(live.byApp.map((a) => [a.app_id, a]))
-  const keys = new Map(
-    (
-      (await db(APPS)
-        .whereIn(
-          'id',
-          budgets.map((b) => b.app_id)
-        )
-        .select('id', 'key')) as Array<Record<string, unknown>>
-    ).map((a) => [Number(a.id), String(a.key)])
-  )
-  let sent = 0
-  for (const b of budgets) {
-    const forecast = byApp.get(b.app_id)?.forecastCents ?? 0
-    const pct = budgetThreshold(
-      forecast,
-      b.monthly_cents,
-      { month: b.last_alert_month, pct: b.last_alert_pct },
-      month
-    )
-    if (!pct) continue
-    // Claim the threshold first (compare-and-set), so two ticks never both alert.
-    const claimed = await db(COST_BUDGETS)
-      .where({ app_id: b.app_id })
-      .where((w) => {
-        if (b.last_alert_month == null) w.whereNull('last_alert_month')
-        else w.where('last_alert_month', b.last_alert_month)
-      })
-      .where((w) => {
-        if (b.last_alert_pct == null) w.whereNull('last_alert_pct')
-        else w.where('last_alert_pct', b.last_alert_pct)
-      })
-      .update({ last_alert_month: month, last_alert_pct: pct })
-    if (!claimed) continue
-    const notice: OverBudgetNotice = {
-      appId: b.app_id,
-      appKey: keys.get(b.app_id) ?? `app ${b.app_id}`,
-      pct,
-      forecastCents: forecast,
-      budgetCents: b.monthly_cents,
-      currency: live.currency,
-      month
-    }
-    try {
-      await (costsLiveDeps().notifyOverBudget ?? defaultOverBudget)(notice)
-    } catch {
-      /* the threshold stays claimed: one alert per threshold per month, never a storm */
-    }
-    sent++
-  }
-  return sent
+  const { checkBudgetAlerts } = await import('./cost-budget-alerts.js')
+  return checkBudgetAlerts(now)
 }

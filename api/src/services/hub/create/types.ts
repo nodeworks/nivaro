@@ -37,6 +37,12 @@ export interface DockerStackInput {
    * stack (DatabaseChoice `bundled`; AWS deploy locations only, agent 0.2.6).
    */
   database?: 'bundled'
+  /**
+   * #15 (Hub agent 0.2.8): a private image repository the stacks run instead of the Hub image,
+   * such as `registry.example.com/group/app`. Must be on the driver's private-registry list; the
+   * version's digest is read from that registry. Absent = the Hub image.
+   */
+  image_repository?: string
 }
 
 /**
@@ -142,6 +148,12 @@ export interface CreateAppInput {
     /** Spec 5.10: where the database lives (absent = `database` decides). */
     database_choice?: DatabaseChoice
     /**
+     * loccost: the admin's production flag written with the environment (true / false; absent =
+     * automatic). `false` is how an app is created on a spot deploy location, which never
+     * carries production.
+     */
+    production?: boolean | null
+    /**
      * Task 11a: parts the Hub makes for this environment through a provider connection (a Vercel
      * project, an Auth0 application, a Route 53 record, an RDS instance) — provider-step.ts.
      * Field values may hold a secret: the list is sealed at the start, never answered.
@@ -201,8 +213,14 @@ export interface DockerCreationFacts {
   /** GET /v1/health; null when the agent did not answer (agentState says how). */
   health: AgentHealth | null
   agentState: 'ok' | 'unreachable' | 'refused' | 'incompatible' | 'not_asked'
-  /** The repository the stack runs (hubImage()). */
+  /** The repository the stack runs (hubImage(), or #15 the request's private repository). */
   imageRepo: string
+  /** #15: whether the agent takes imageRepo (its own list, or the driver's on a box the Hub built). */
+  imageAllowed?: boolean
+  /** #15: the private repository is not on the driver's private-registry list (the sentence). */
+  registryProblem?: string | null
+  /** #15: the agent is older than 0.2.8 and these private images need it (the sentence). */
+  pullAgentProblem?: string | null
   /** Planned stack name → what the agent holds under it ('none' = free). */
   stacks: Record<string, 'none' | 'hub' | 'other' | 'unknown'>
   /** Stack names other placements of this driver deploy. */
@@ -223,6 +241,8 @@ export interface SharedCreationFacts {
   poolUsed: number
   /** Explicit names the deployment's newest successful run routed (beside its pattern). */
   routed: string[]
+  /** loccost: the deployment's stack runs on this spot location (no production there). */
+  spotLocation?: string
 }
 
 export interface CreationBlocker {
@@ -261,6 +281,8 @@ export interface CreationPlanEnvironment {
   source_branch: string
   /** The swarm stack (`<app>--<env>`, hashed past 40 characters); null when the keys are bad. */
   stack_name: string | null
+  /** loccost: the production flag the environment is created with (absent = automatic). */
+  production?: boolean
   /** Docker: the stack's size and Redis mode, and its published port on a publish edge. */
   stack?: { size: string; redis: string; publish_port: number | null }
   /** Task 11a: the provider parts the providers step makes (types and connections only). */

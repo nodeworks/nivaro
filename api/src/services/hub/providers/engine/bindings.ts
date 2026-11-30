@@ -169,7 +169,9 @@ export async function plainOutput(resourceId: number, key: string): Promise<stri
 /**
  * The ONE other reader of a stored secret output: a provider adapter that carries a credential to
  * another provider itself (the Expo adapter uploads a Firebase FCM key to EAS), because bindings
- * reach only stack settings, stack secrets and app settings. The caller names the resource it
+ * reach only stack settings, stack secrets and app settings. Also the AWS deploy location's
+ * register step (location/steps.ts), which hands its Neon project's owner login to the Hub
+ * database server record it makes (sealed there as that server's admin login). The caller names the resource it
  * expects (provider + type) and the key must be a declared output of that type; anything else
  * answers null. The value goes straight into one outbound call and nowhere else: never into
  * observed, desired, steps, errors or logs (the caller scrubs it from anything it rethrows).

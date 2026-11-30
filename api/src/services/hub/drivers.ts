@@ -487,6 +487,10 @@ export async function deleteDriver(
     : undefined
   if (sharedUser) return { ok: false, code: 'DRIVER_IN_USE', shared: String(sharedUser.key) }
   const regionTable = await db.schema.hasTable('nivaro_hub_region_drivers')
+  // Hub agent 0.2.8 (migration 591): the driver's sealed registry credentials and upkeep row.
+  const ownRows = ['nivaro_hub_registry_credentials', 'nivaro_hub_location_upkeep']
+  const ownTables: string[] = []
+  for (const t of ownRows) if (await db.schema.hasTable(t)) ownTables.push(t)
   return db.transaction(async (trx) => {
     if (!(await trx('nivaro_hub_drivers').where({ id }).first('id')))
       return { ok: false, code: 'NOT_FOUND' as const }
@@ -508,6 +512,7 @@ export async function deleteDriver(
     await trx('nivaro_hub_placements').where({ driver_id: id }).del()
     // Hub placement (review L6): the host leaves its region with it.
     if (regionTable) await trx('nivaro_hub_region_drivers').where({ driver_id: id }).del()
+    for (const t of ownTables) await trx(t).where({ driver_id: id }).del()
     await trx('nivaro_hub_drivers').where({ id }).del()
     return { ok: true as const }
   })

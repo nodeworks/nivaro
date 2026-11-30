@@ -1,5 +1,7 @@
 import { type ConfigSnapshot, hashRow, type SnapshotRow } from '../config-inventory.js'
 import type { EnvKeepEntry } from '../env-refresh/registry.js'
+import { COLUMN_RULES, FORM_OWN_CONDITIONS } from './config-promote-export.js'
+import { restoreOwnPaths } from './config-promote-form-secrets.js'
 import {
   atPath,
   exportStepOptions,
@@ -285,10 +287,145 @@ export function applyFlowKeeps(
       flows[key] = rehash(data)
     }
   // A step that needs setup in a flow the promotion does not carry: switch that flow off too.
+  // (forms: applyFormKeeps below)
   for (const flowId of offFlows.keys()) {
     if (flows?.[flowId] || !liveFlows[flowId]) continue
     const data = { ...liveFlows[flowId].data, status: 'inactive' }
     p.tables[FLOWS] = { ...(p.tables[FLOWS] ?? {}), [flowId]: rehash(data) }
   }
   return p
+}
+
+const FORMS = 'nivaro_collection_layouts'
+
+/**
+ * Forms (hubx cfg): the parts of a form's `conditions` that belong to this environment — pinned
+ * test records, a running A/B test, an edit freeze (FORM_OWN_CONDITIONS) — are the target's own.
+ * The source sent none (export filter); a matched form gets the target's back, a new form has
+ * none. `live` = the target's rows. Mutates and answers `p`. Pure.
+ */
+export function applyFormKeeps(p: Prepared, live: ConfigSnapshot['tables']): Prepared {
+  const forms = p.tables[FORMS]
+  if (!forms) return p
+  const liveForms = live[FORMS] ?? {}
+  for (const [key, row] of Object.entries(forms)) {
+    const own = parseJsonObject(liveForms[key]?.data.conditions)
+    if (!own || !('conditions' in row.data)) continue
+    const keep: Record<string, unknown> = {}
+    for (const k of FORM_OWN_CONDITIONS) if (k in own) keep[k] = own[k]
+    if (!Object.keys(keep).length) continue
+    const incoming = parseJsonObject(row.data.conditions) ?? {}
+    forms[key] = rehash({ ...row.data, conditions: JSON.stringify({ ...incoming, ...keep }) })
+  }
+  return p
+}
+
+export interface ConfigKeepResult {
+  /** Per row: the paths the source took off (they stay as set here), for the plan. */
+  stripped: Array<{ key: string; label: string | null; paths: string[] }>
+}
+
+const MOVES = 'nivaro_workflow_transitions'
+
+function parseJsonValue(v: unknown): unknown {
+  if (typeof v !== 'string') return v
+  try {
+    return JSON.parse(v)
+  } catch {
+    return null
+  }
+}
+
+/** A move's action left without its own values here: its index → the missing parts. */
+function actionOffs(table: string, column: string, value: unknown, missing: string[]) {
+  const offs = new Map<number, string[]>()
+  const rest: string[] = []
+  for (const m of missing) {
+    const [head, ...tail] = m.split('.')
+    const i = Number(head)
+    const action =
+      table === MOVES && column === 'actions' && Array.isArray(value) && tail.length
+        ? value[i]
+        : undefined
+    if (Number.isInteger(i) && action && typeof action === 'object')
+      offs.set(i, [...(offs.get(i) ?? []), tail.join('.')])
+    else rest.push(m)
+  }
+  return { offs, rest }
+}
+
+/**
+ * Forms and pipelines (hubx cfg): the addresses and secrets the source took off
+ * (config-promote-form-secrets) come back from the TARGET's own row — ONLY at the paths the source
+ * reported, and inside a list only from the element that is the same thing (a move's action by
+ * what it is and where it goes, never by position). What the target has none of its own for:
+ *  - a move's action: arrives switched off (`disabled: true`, which the transition runner skips),
+ *    named in `needs_setup` and `switched_off` — never borrowing another action's values;
+ *  - any other part (or a whole text column): arrives empty, named in `needs_setup`.
+ * `stripped` = per table, per TARGET row key, the `<column>.<path>` (or `<column>`) list.
+ * Mutates `p`. Pure.
+ */
+export function applyConfigJsonKeeps(
+  p: Prepared,
+  live: ConfigSnapshot['tables'],
+  stripped: Record<string, Record<string, string[]>>,
+  label: (table: string, data: Record<string, unknown>) => string | null
+): ConfigKeepResult {
+  const out: ConfigKeepResult = { stripped: [] }
+  for (const [table, byKey] of Object.entries(stripped)) {
+    const rows = p.tables[table]
+    if (!rows) continue
+    for (const [key, paths] of Object.entries(byKey)) {
+      const row = rows[key]
+      if (!row || !paths.length) continue
+      const own = live[table]?.[key]?.data
+      const data = { ...row.data }
+      const name = label(table, data) ?? (own ? label(table, own) : null)
+      const byCol = new Map<string, string[]>()
+      for (const x of paths) {
+        const dot = x.indexOf('.')
+        const c = dot < 0 ? x : x.slice(0, dot)
+        byCol.set(c, [...(byCol.get(c) ?? []), dot < 0 ? '' : x.slice(dot + 1)])
+      }
+      for (const [c, subs] of byCol) {
+        if (!COLUMN_RULES[table]?.[c]) continue
+        // A whole text column taken off: the target's own value, if it has one.
+        if (subs.some((s) => s === '' || s.startsWith('('))) {
+          if (own && own[c] != null) data[c] = own[c]
+          else
+            p.needs_setup.push({
+              flow: null,
+              step: name,
+              reason: `${c} held an address or a secret, which never travels: set it here`
+            })
+          continue
+        }
+        const r = restoreOwnPaths(c, parseJsonValue(data[c]), parseJsonValue(own?.[c]), subs)
+        let value = r.value
+        const { offs, rest } = actionOffs(table, c, value, r.missing)
+        if (offs.size && Array.isArray(value)) {
+          value = value.map((a, i) => (offs.has(i) ? { ...(a as object), disabled: true } : a))
+          for (const [i, what] of offs) {
+            const a = (value as Array<Record<string, unknown>>)[i]
+            p.needs_setup.push({
+              flow: null,
+              step: name,
+              reason: `Action ${i + 1}${typeof a.type === 'string' ? ` (${a.type})` : ''} needs this environment's own ${what.join(', ')}: set ${what.length === 1 ? 'it' : 'them'} on this move, then turn the action on`
+            })
+          }
+          p.switched_off.push({ table, key, label: name })
+        }
+        if (rest.length)
+          p.needs_setup.push({
+            flow: null,
+            step: name,
+            reason: `${c} › ${rest.slice(0, 5).join(', ')} held an address or a secret, which never travels, and this environment has none of its own there: set it here`
+          })
+        data[c] = value == null || typeof data[c] !== 'string' ? value : JSON.stringify(value)
+      }
+      out.stripped.push({ key, label: name, paths: paths.slice(0, 50) })
+      rows[key] = rehash(data)
+    }
+  }
+  return out
 }

@@ -19,7 +19,9 @@
  *           reference; the gate refuses every write to connected apps anyway.
  */
 
+import { CODE_ROUTES } from './catalog-code.js'
 import { COST_ROUTES } from './catalog-costs.js'
+import { DR_ROUTES } from './catalog-dr.js'
 import { LIFECYCLE_ROUTES } from './catalog-lifecycle.js'
 import { PROVIDER_ROUTES } from './catalog-providers.js'
 
@@ -484,6 +486,278 @@ export const HUB_ROUTES: HubRoute[] = [
     {
       sensitive: true,
       notes: 'After a person has checked the machine whose agent certificate stopped matching.'
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/host/check',
+    'Locations',
+    'admin',
+    'write',
+    'Read the machine’s reboot status now',
+    {
+      notes:
+        'Asks the agent (0.2.8) for the host status and keeps it with the location (reboot needed since when). The job hub-location-reboot reads it every 15 minutes too.'
+    }
+  ),
+  r(
+    'PUT',
+    '/locations/:id/upkeep',
+    'Locations',
+    'admin',
+    'write',
+    'Set automatic reboots and the maintenance window',
+    {
+      notes:
+        'Automatic reboots need the location’s own window (400 WINDOW_REQUIRED). window null clears it; without one a manual reboot is judged by each affected environment’s deploy windows.',
+      body: {
+        auto_reboot: b('Reboot by itself inside the window when the machine needs it'),
+        window: o('{ranges: [{days: 1–7, from: HH:MM, to: HH:MM}], time_zone} or null')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/reboot/plan',
+    'Locations',
+    'admin',
+    'plan',
+    'Plan a reboot of the location’s machine',
+    {
+      notes:
+        'Answers the host status, environments and apps on the machine, how many people are told, the expected downtime, the window and its next opening, the smoke suites that run afterwards, blockers (FROZEN, INCIDENT_OPEN, AGENT_TOO_OLD, HOST_STATUS_UNSUPPORTED, ALREADY_RUNNING, LOCATION_SUSPENDED) and plan_hash.'
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/reboot',
+    'Locations',
+    'admin',
+    'write',
+    'Reboot the location’s machine',
+    {
+      sensitive: true,
+      accepted: true,
+      notes:
+        'Runs in the background (notify, banner, reboot, wait for a new boot with the same pinned certificate, stacks healthy, smoke, banner cleared); the location page shows the reboot row. A closed window needs outside_window_reason from an administrator on their own session (409 OUTSIDE_WINDOW otherwise); FROZEN and INCIDENT_OPEN are never overridable. 409 STALE_PLAN when the machine changed since the plan.',
+      body: {
+        plan_hash: s('plan_hash of the reboot plan', { required: true }),
+        outside_window_reason: s('Why it cannot wait for the window (10–500 characters)')
+      }
+    }
+  ),
+
+  // ─── Cheaper location machines (loccost: spot, right-sizing) ───────────────
+  r(
+    'GET',
+    '/locations/cost',
+    'Locations',
+    'admin',
+    'read',
+    'Spot state and right-size suggestions of every location',
+    {
+      notes:
+        'Per location: whether its machine runs on spot, the spot watch’s state (interrupted = degraded), whether an environment on a spot location now counts as production, and how many right-size suggestions it has with their combined monthly saving.'
+    }
+  ),
+  r(
+    'GET',
+    '/locations/:id/cost',
+    'Locations',
+    'admin',
+    'read',
+    'Spot state and right-sizing of one location',
+    {
+      notes:
+        'The spot watch row, the right-size picture of the machine and the shared RDS (evidence: days of figures, p95 CPU and memory; suggestions with the saving; dismissed ones), and the last resize and new-machine runs. Suggestions need at least 14 days of figures.'
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/rightsizing/dismiss',
+    'Locations',
+    'admin',
+    'write',
+    'Dismiss a right-size suggestion',
+    {
+      notes: 'Hides one suggestion of one machine or database for some days, or for good.',
+      body: {
+        target_kind: s('machine | database', { required: true }),
+        target_id: n('The machine’s or database’s resource id', { required: true }),
+        suggestion: s('The suggestion id, like smaller:t3.small', { required: true }),
+        days: n('1–365; absent = for good'),
+        note: s('Why (up to 500 characters)')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/rightsizing/restore',
+    'Locations',
+    'admin',
+    'write',
+    'Bring a dismissed right-size suggestion back',
+    {
+      body: {
+        target_kind: s('machine | database', { required: true }),
+        target_id: n('The machine’s or database’s resource id', { required: true }),
+        suggestion: s('The suggestion id', { required: true })
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/resize/plan',
+    'Locations',
+    'admin',
+    'plan',
+    'Plan a type change of the location’s machine or shared database',
+    {
+      notes:
+        'Answers from → to, the downtime, the environments and apps, who is told, the window, the price now and after, and blockers (OUTSIDE_WINDOW — never overridable for a resize —, FROZEN, INCIDENT_OPEN, SPOT_TYPE_FIXED, BAD_TYPE for another CPU kind, RUN_IN_PROGRESS, ALREADY_RUNNING, LOCATION_SUSPENDED) and plan_hash.',
+      body: {
+        target: s('machine | database', { required: true }),
+        to_type: s('The new EC2 instance type or RDS class', { required: true })
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/resize',
+    'Locations',
+    'admin',
+    'write',
+    'Change the type of the location’s machine or shared database',
+    {
+      sensitive: true,
+      accepted: true,
+      notes:
+        'Runs in the background (notify, banner, the type change through the change engine, the agent answers with the same pinned certificate, stacks healthy, smoke, banner cleared). Only inside the window. 409 STALE_PLAN when the location changed since the plan.',
+      body: {
+        target: s('machine | database', { required: true }),
+        to_type: s('The new type, as planned', { required: true }),
+        plan_hash: s('plan_hash of the resize plan', { required: true })
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/machine/plan',
+    'Locations',
+    'admin',
+    'plan',
+    'Plan a new machine for the location (Retry machine)',
+    {
+      notes:
+        'Answers the new type and market, the image, what is lost (data kept only on the old machine), the environments, the price now and after (and the spot saving), and blockers (SPOT_PRODUCTION, IMAGES_NOT_RELEASED and the window, freeze and incident rules — which a location whose spot machine AWS stopped skips) and plan_hash.',
+      body: {
+        instance_type: s('The new EC2 instance type (absent = as now)'),
+        market: s('spot | on_demand (absent = as now)')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/machine',
+    'Locations',
+    'admin',
+    'write',
+    'Give the location a new machine (Retry machine)',
+    {
+      sensitive: true,
+      accepted: true,
+      notes:
+        'Runs in the background: the new machine is made, the elastic IP moves to it, the old one is removed (its spot request cancelled), the new agent is pinned and enrolled like a build’s, the driver follows it and every dedicated stack is applied again. 400 CONFIRM_REQUIRED without the location key.',
+      body: {
+        instance_type: s('As planned'),
+        market: s('As planned'),
+        plan_hash: s('plan_hash of the machine plan', { required: true }),
+        confirm: s('The location key', { required: true })
+      }
+    }
+  ),
+
+  // ─── Private registries ─────────────────────────────────────────────────────
+  r(
+    'GET',
+    '/drivers/:id/registries',
+    'Drivers',
+    'admin',
+    'read',
+    'A Docker driver’s private registries',
+    { notes: 'Secrets are never answered: secret_set says whether one is stored.' }
+  ),
+  r(
+    'POST',
+    '/drivers/:id/registries',
+    'Drivers',
+    'admin',
+    'write',
+    'Add a private registry to a Docker driver',
+    {
+      sensitive: true,
+      notes:
+        'Kinds: basic (user + token, a GitLab deploy token too), ecr (the Hub refreshes an ECR token with the AWS connection), none (public, allow-list only). Repositories: whole repositories or prefixes ending in / on that registry. A box the Hub built is sent the new list at once (agent_synced).',
+      body: {
+        registry: s('Registry host, such as registry.example.com', { required: true }),
+        kind: s('basic, ecr or none', { enum: ['basic', 'ecr', 'none'], required: true }),
+        username: s('User name (basic)'),
+        secret: secret('Token or password (basic; write-only)'),
+        repositories: list('string', 'Repositories or prefixes ending in / this driver may run'),
+        connection_id: n('AWS connection (ecr)')
+      }
+    }
+  ),
+  r(
+    'PATCH',
+    '/drivers/:id/registries/:rid',
+    'Drivers',
+    'admin',
+    'write',
+    'Change a private registry',
+    {
+      sensitive: true,
+      notes: 'An empty or missing secret keeps the stored one. The host cannot change.',
+      body: {
+        kind: s('basic, ecr or none', { enum: ['basic', 'ecr', 'none'] }),
+        username: s('User name (basic)'),
+        secret: secret('Token or password (basic; write-only)'),
+        repositories: list('string', 'Repositories or prefixes ending in /'),
+        connection_id: n('AWS connection (ecr)')
+      }
+    }
+  ),
+  r(
+    'DELETE',
+    '/drivers/:id/registries/:rid',
+    'Drivers',
+    'admin',
+    'write',
+    'Remove a private registry',
+    { sensitive: true }
+  ),
+  r(
+    'POST',
+    '/drivers/:id/registries/:rid/check',
+    'Drivers',
+    'admin',
+    'write',
+    'Sign in to a private registry now',
+    {
+      notes: 'Answers {result: ok | refused | unreachable | bad_answer}; stored as the last check.'
+    }
+  ),
+  r(
+    'PUT',
+    '/environments/:envId/stack/image',
+    'Stacks',
+    'admin',
+    'write',
+    'Run a private image repository',
+    {
+      notes:
+        'The repository must be on the Docker driver’s private-registry list (409 IMAGE_NOT_IN_REGISTRY_LIST); null or the Hub image = the Hub image. Nothing is deployed: the next promotion reads the version’s digest from that registry.',
+      body: { image_repository: s('registry.example.com/group/app, or null') }
     }
   ),
 
@@ -1489,8 +1763,52 @@ export const HUB_ROUTES: HubRoute[] = [
     {
       body: {
         source_env_id: n('The environment to copy from', { required: true }),
-        transfer_path: s('Optional transfer path')
+        transfer_path: s('Optional transfer path'),
+        at: s(
+          'Instant refresh on Neon only: branch from the source as it was at this time (ISO UTC)'
+        )
+      },
+      notes:
+        'The plan says how the copy is made: `method` neon_branch (instant: a Neon branch of the source, then a switch) or copy (BACKUP / RESTORE), and `method_reason` why an instant refresh did not apply.'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/data/restore/plan',
+    'Data care',
+    'admin',
+    'plan',
+    'Plan a point-in-time restore of this environment’s database (a Neon branch at that time, or an RDS restore into a new instance)',
+    { body: { at: s('The time to restore to (ISO UTC)', { required: true }) } }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/data/restore',
+    'Data care',
+    'admin',
+    'write',
+    'Start a point-in-time restore planned with restore/plan (switches the environment to the restored copy; answers 202 with the run id)',
+    {
+      sensitive: true,
+      accepted: true,
+      body: {
+        at: s('The time to restore to (ISO UTC)', { required: true }),
+        plan_hash: s('The plan_hash from restore/plan', { required: true }),
+        confirm: s('Type the environment key', { required: true }),
+        reason: s('Why (required for production, at least 8 characters)')
       }
+    }
+  ),
+  r(
+    'POST',
+    '/data/runs/:id/retire',
+    'Data care',
+    'admin',
+    'write',
+    'Remove the old copy of an instant refresh or a restore now (ends its rollback window)',
+    {
+      body: { confirm: s('Type the environment key', { required: true }) },
+      sensitive: true
     }
   ),
   r(
@@ -1567,7 +1885,7 @@ export const HUB_ROUTES: HubRoute[] = [
     'Data care',
     'admin',
     'write',
-    'Resume an interrupted refresh or refresh rollback',
+    'Resume an interrupted refresh, restore or rollback',
     { accepted: true, notes: 'Any other kind of run answers 409 NOT_RESUMABLE.' }
   ),
   r(
@@ -1576,9 +1894,13 @@ export const HUB_ROUTES: HubRoute[] = [
     'Data care',
     'admin',
     'write',
-    'Roll a refresh back, within its rollback window',
+    'Roll a refresh or a restore back, within its rollback window',
     {
-      body: { confirm: s('Typed confirmation naming the database', { required: true }) },
+      body: {
+        confirm: s('Typed confirmation: the database (refresh) or the environment key (restore)', {
+          required: true
+        })
+      },
       sensitive: true,
       accepted: true
     }
@@ -1601,7 +1923,7 @@ export const HUB_ROUTES: HubRoute[] = [
     'Data care',
     'admin',
     'read',
-    'The switches that allow refreshes, drills and rehearsals (all off by default)'
+    'The switches that allow refreshes, drills, rehearsals and restores (all off by default)'
   ),
   r(
     'PUT',
@@ -1609,12 +1931,14 @@ export const HUB_ROUTES: HubRoute[] = [
     'Data care',
     'admin',
     'write',
-    'Turn refreshes, drills and rehearsals on or off',
+    'Turn refreshes, drills, rehearsals and restores on or off',
     {
       body: {
         refresh_enabled: b(),
         drill_enabled: b(),
-        rehearsal_enabled: b()
+        rehearsal_enabled: b(),
+        restore_enabled: b(),
+        failover_enabled: b('Standbys, failovers and failover drills')
       },
       sensitive: true
     }
@@ -1633,6 +1957,210 @@ export const HUB_ROUTES: HubRoute[] = [
       },
       sensitive: true,
       notes: 'Refused for anything that counts as production (PRODUCTION_TARGET).'
+    }
+  ),
+  // ─── Failover (routes/hub-failover.ts, hubx idea 13) ────────────────────────
+  r(
+    'GET',
+    '/environments/:envId/failover',
+    'Failover',
+    'admin',
+    'read',
+    'An environment’s standby, its runs, its names and the locations a standby may use'
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/standby/plan',
+    'Failover',
+    'admin',
+    'plan',
+    'Plan a standby in a second deploy location (or a re-seed after a failover)',
+    {
+      body: {
+        driver_id: n('The standby location’s Docker driver'),
+        stack: s('Standby stack name (default: the primary’s)'),
+        lower_ttl: n('TTL (s) for the environment’s names; null = leave them'),
+        drill_every_days: n('Drill reminder cadence (7–365); null = none'),
+        reseed: b('Re-seed the old side after a failover')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/standby',
+    'Failover',
+    'admin',
+    'write',
+    'Set up (or re-seed) the standby: stack at 0 replicas, a database replica, short TTLs',
+    {
+      body: {
+        driver_id: n('As planned'),
+        stack: s('As planned'),
+        lower_ttl: n('As planned'),
+        drill_every_days: n('As planned'),
+        reseed: b('As planned'),
+        plan_hash: s('The plan’s hash', { required: true }),
+        confirm: s('The environment key', { required: true })
+      },
+      accepted: true,
+      sensitive: true
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/standby/remove/plan',
+    'Failover',
+    'admin',
+    'plan',
+    'Plan removing the standby'
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/standby/remove',
+    'Failover',
+    'admin',
+    'write',
+    'Remove the standby (its stack, its replica, its placement)',
+    {
+      body: {
+        plan_hash: s('The plan’s hash', { required: true }),
+        confirm: s('The environment key', { required: true })
+      },
+      accepted: true,
+      sensitive: true
+    }
+  ),
+  r(
+    'PUT',
+    '/environments/:envId/failover/drill-schedule',
+    'Failover',
+    'admin',
+    'write',
+    'Set how often a failover drill is due (the reminder)',
+    { body: { drill_every_days: n('7–365, or null for no reminder') } }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/plan',
+    'Failover',
+    'admin',
+    'plan',
+    'Plan a failover (or a drill): data-loss window, downtime, DNS TTL, checks',
+    {
+      body: {
+        primary_gone: b('The primary location is lost and cannot be fenced'),
+        drill: b('A drill (non-production only)')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover',
+    'Failover',
+    'admin',
+    'write',
+    'Fail the environment over to its standby (fence, promote, switch, names, smoke)',
+    {
+      body: {
+        plan_hash: s('The plan’s hash', { required: true }),
+        confirm: s('The environment key', { required: true }),
+        primary_gone: b('As planned'),
+        gone_confirm: s('“the primary is gone” when primary_gone'),
+        reason: s('Why the primary is gone (8+ characters; own browser session only)'),
+        drill: b('As planned')
+      },
+      accepted: true,
+      sensitive: true,
+      notes:
+        'The primary is fenced first; a primary that cannot be fenced stops the run (FENCE_UNPROVEN) unless primary_gone was planned and typed.'
+    }
+  ),
+  r(
+    'PUT',
+    '/environments/:envId/failover/schedule',
+    'Failover',
+    'admin',
+    'write',
+    'Schedule a planned failover (a switch back) for a time in a window',
+    {
+      body: {
+        at: s('UTC time, a minute to 90 days ahead', { required: true }),
+        confirm: s('The environment key', { required: true })
+      },
+      sensitive: true
+    }
+  ),
+  r(
+    'DELETE',
+    '/environments/:envId/failover/schedule',
+    'Failover',
+    'admin',
+    'write',
+    'Cancel a scheduled failover'
+  ),
+  r(
+    'POST',
+    '/failover/runs/:id/resume',
+    'Failover',
+    'admin',
+    'write',
+    'Resume a standby, removal or failover run that stopped',
+    {
+      body: {
+        primary_gone: b('Take the “primary is gone” path at the fence (never on a drill)'),
+        gone_confirm: s('“the primary is gone”'),
+        reason: s('Why the primary is gone (8+ characters, kept with the run)'),
+        accept_loss: b('Promote although the replica did not prove it caught up'),
+        loss_confirm: s('“promote anyway”'),
+        accept_loss_minutes: n(
+          'Minutes of writes accepted to lose (1+); refused when the measured lag is more'
+        ),
+        accept_unknown_loss: b(
+          'Accept a loss the Hub cannot measure (replication stopped, no figure)'
+        )
+      },
+      accepted: true,
+      sensitive: true,
+      notes:
+        'Planned again first (PLAN_CHANGED before the promote). primary_gone and accept_loss need an administrator on their own browser session (403 OWN_SESSION_ONLY).'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/old-database/remove/plan',
+    'Failover',
+    'admin',
+    'plan',
+    'Plan deleting the database a failover left on the old side (its cost shows)'
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/old-database/remove',
+    'Failover',
+    'admin',
+    'write',
+    'Delete the database a failover left behind (protection off, final snapshot)',
+    {
+      body: {
+        plan_hash: s('The plan’s hash', { required: true }),
+        confirm: s('The environment key', { required: true })
+      },
+      accepted: true,
+      sensitive: true
+    }
+  ),
+  r(
+    'POST',
+    '/failover/runs/:id/abandon',
+    'Failover',
+    'admin',
+    'write',
+    'Abandon a failover stopped before its promote: the primary comes back, maintenance is lifted',
+    {
+      body: { confirm: s('The environment key', { required: true }) },
+      accepted: true,
+      sensitive: true,
+      notes: 'A run past its promote, lock-out or switch answers 409 NOT_ABANDONABLE.'
     }
   ),
   // ─── Config promotion (routes/hub-config.ts, idea 30) ───────────────────────
@@ -2429,6 +2957,232 @@ export const HUB_ROUTES: HubRoute[] = [
   r('GET', '/incidents/:id/postmortem.pdf', 'Incidents', 'owner', 'read', 'Post-mortem as PDF', {
     notes: '503 when the server has no Chromium and no render peer.'
   }),
+  // ─── Runbooks + incident copilot (routes/hub-runbooks.ts) ───
+  r(
+    'GET',
+    '/runbooks',
+    'Runbooks',
+    'admin',
+    'read',
+    'Every runbook (built-ins + defined) and the actions',
+    {
+      response: '{runbooks, actions}'
+    }
+  ),
+  r('GET', '/runbooks/actions', 'Runbooks', 'owner', 'read', 'The actions a runbook step may use'),
+  r('POST', '/runbooks', 'Runbooks', 'admin', 'write', 'Define a runbook', {
+    body: {
+      key: s('lower-case-key (not builtin-…)', { required: true }),
+      name: s('Name', { required: true }),
+      description: s(),
+      app_id: n('One app (empty = every app)'),
+      environment_id: n('One environment of that app (empty = any)'),
+      params: list(
+        'object',
+        'Typed parameters: {name, label, type int|text|choice|version, required, min, max, options, default}'
+      ),
+      steps: list('object', 'Steps: {action, args (a value or {param}), on_fail stop|continue}'),
+      audience: list('string', 'admins, owners, on_call'),
+      approval: b('A second person approves each run'),
+      cooldown_minutes: n('Minutes between starts on one environment (default 5)'),
+      max_per_hour: n('Starts per hour on one environment (default 6)'),
+      enabled: b()
+    },
+    notes:
+      'Steps are actions the Hub already performs (restart, Apply now, rollback, scale, freeze, banner, smoke, hub token rotation, clear caches, resume a data run, wait) — never a shell or SQL step.'
+  }),
+  r('PUT', '/runbooks/:key', 'Runbooks', 'admin', 'write', 'Change a defined runbook', {
+    body: { rev: n('The revision you edited', { required: true }) },
+    notes:
+      'Same body as POST. 409 RUNBOOK_STALE when someone saved it since; built-ins are read-only (409 RUNBOOK_BUILTIN).'
+  }),
+  r('DELETE', '/runbooks/:key', 'Runbooks', 'admin', 'write', 'Delete a defined runbook'),
+  r(
+    'GET',
+    '/environments/:envId/runbooks',
+    'Runbooks',
+    'owner',
+    'read',
+    'The runbooks for one environment',
+    {
+      notes:
+        'Admins, the app’s owners and the person on call for the app now; each says whether the caller may run it.'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/runbooks/:key/plan',
+    'Runbooks',
+    'owner',
+    'plan',
+    'Plan a runbook on one environment',
+    {
+      body: {
+        params: o('Parameter values'),
+        incident_id: n('The incident it is started from')
+      },
+      notes:
+        'Resolves every step as you ("previous version" → a version), says which steps you may not run, blockers, approval, cooldown, plan_hash and the key to type.'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/runbooks/:key/runs',
+    'Runbooks',
+    'owner',
+    'write',
+    'Start (or ask approval for) a runbook',
+    {
+      body: {
+        params: o('Parameter values'),
+        incident_id: n('The incident it is started from'),
+        plan_hash: s('plan_hash of the plan shown', { required: true }),
+        confirm: s('The environment key', { required: true })
+      },
+      sensitive: true,
+      notes:
+        'Re-planned at start (409 STALE_PLAN). Every step runs through its action’s own Hub route as you, so freezes, deploy windows, open moves and checklists refuse it there. A runbook with approval answers 202 awaiting_approval.'
+    }
+  ),
+  r(
+    'GET',
+    '/environments/:envId/runbook-runs',
+    'Runbooks',
+    'owner',
+    'read',
+    'Runbook runs on one environment',
+    {
+      notes: HEALS
+    }
+  ),
+  r(
+    'GET',
+    '/runbook-runs',
+    'Runbooks',
+    'owner',
+    'read',
+    'Recent runbook runs (owners: their apps)',
+    {
+      query: { status: s('One status') },
+      notes: HEALS
+    }
+  ),
+  r('GET', '/runbook-runs/:id', 'Runbooks', 'owner', 'read', 'One runbook run with every step', {
+    notes: HEALS
+  }),
+  r(
+    'GET',
+    '/incidents/:id/runbook-runs',
+    'Runbooks',
+    'owner',
+    'read',
+    'Runbooks run from an incident'
+  ),
+  r('POST', '/runbook-runs/:id/approve', 'Runbooks', 'owner', 'write', 'Approve a runbook run', {
+    body: { note: s() },
+    notes: 'Someone in the audience who may run every step, never the requester (403 APPROVE_OWN).'
+  }),
+  r(
+    'POST',
+    '/runbook-runs/:id/decline',
+    'Runbooks',
+    'owner',
+    'write',
+    'Decline (or withdraw your own request)',
+    {
+      body: { note: s() }
+    }
+  ),
+  r(
+    'POST',
+    '/runbook-runs/:id/start',
+    'Runbooks',
+    'owner',
+    'write',
+    'Start an approved run (the requester)',
+    {
+      body: { confirm: s('The environment key', { required: true }) },
+      sensitive: true,
+      notes: 'Within 60 minutes of the approval; re-planned (409 APPROVAL_STALE when it moved).'
+    }
+  ),
+  r(
+    'POST',
+    '/runbook-runs/:id/resume/plan',
+    'Runbooks',
+    'owner',
+    'plan',
+    'What Resume would run, as you (steps left, blockers, plan_hash)',
+    {
+      notes:
+        'Refused NOT_RESUMABLE, RESUME_EXPIRED (2 hours after it stopped) or RESUME_STALE (the runbook was edited).'
+    }
+  ),
+  r(
+    'POST',
+    '/runbook-runs/:id/resume',
+    'Runbooks',
+    'owner',
+    'write',
+    'Resume an interrupted or failed run',
+    {
+      body: {
+        confirm: s('The environment key', { required: true }),
+        plan_hash: s('plan_hash of the resume plan shown', { required: true })
+      },
+      sensitive: true,
+      notes:
+        'Every check a start has (switched off, cooldown and hourly cap, steps you may not run). A runbook with approval goes back to awaiting_approval for a fresh approval.'
+    }
+  ),
+  r(
+    'POST',
+    '/runbook-runs/:id/cancel',
+    'Runbooks',
+    'owner',
+    'write',
+    'Cancel a run (or a request)',
+    {
+      notes:
+        'Also closes a failed or interrupted run. A deploy or scale a step already started goes on by itself.'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/caches/clear',
+    'Runbooks',
+    'owner',
+    'write',
+    'Ask the environment to drop its cached configuration',
+    {
+      notes:
+        'At most once a minute per environment (429 CACHES_RECENTLY_CLEARED). Over the hub link (app 0.3.226 or later); 409 CACHES_TOO_OLD / CACHES_NO_LINK, 502 when the app did not answer.'
+    }
+  ),
+  r(
+    'GET',
+    '/incidents/:id/likely-cause',
+    'Incidents',
+    'owner',
+    'read',
+    'Likely cause: what changed before the incident, scored',
+    {
+      notes:
+        'Deterministic: deploys, rollbacks, shared upgrades, config promotions, moves, scale runs, resource changes and drift, certificate / DNS trouble, failing connections, new error groups, capacity spikes, failed smoke runs in the 6 hours before. Suggestions are proposals only.'
+    }
+  ),
+  r(
+    'POST',
+    '/incidents/:id/likely-cause/summary',
+    'Incidents',
+    'owner',
+    'write',
+    'AI summary of the likely cause (labelled)',
+    {
+      notes:
+        'Optional, read-only (no tools). Only in a person’s own browser session (403 ASK_OWN_SESSION); 503 AI_NOT_CONFIGURED when AI is off.'
+    }
+  ),
   r(
     'GET',
     '/on-call',
@@ -3138,7 +3892,9 @@ export const HUB_ROUTES: HubRoute[] = [
   // ─── App lifecycle: cloning, retirement (routes/hub-lifecycle.ts) ─────────────────────
   ...LIFECYCLE_ROUTES,
   ...PROVIDER_ROUTES,
-  ...COST_ROUTES
+  ...COST_ROUTES,
+  ...CODE_ROUTES,
+  ...DR_ROUTES
 ]
 
 /** Fastify's template for a request (`/api/hub/apps/:id`) → its catalog entry, else null. */

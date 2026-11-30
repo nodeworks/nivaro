@@ -51,13 +51,17 @@ export * from './sections/hub.js'
 export * from './sections/hub-api.js'
 export * from './sections/hub-capacity.js'
 export * from './sections/hub-changes.js'
+export * from './sections/hub-code.js'
 export * from './sections/hub-config.js'
+export * from './sections/hub-cost-watch.js'
 export * from './sections/hub-costs-live.js'
 export * from './sections/hub-data.js'
+export * from './sections/hub-failover.js'
 export * from './sections/hub-fleet.js'
 export * from './sections/hub-incidents.js'
 export * from './sections/hub-insight.js'
 export * from './sections/hub-lifecycle.js'
+export * from './sections/hub-location-cost.js'
 export * from './sections/hub-ops.js'
 export * from './sections/hub-people.js'
 export * from './sections/hub-placement.js'
@@ -70,7 +74,9 @@ export * from './sections/hub-providers-redis.js'
 export * from './sections/hub-providers-teams.js'
 export * from './sections/hub-providers-twilio.js'
 export * from './sections/hub-providers-wave2.js'
+export * from './sections/hub-recovery.js'
 export * from './sections/hub-releases.js'
+export * from './sections/hub-runbooks.js'
 export * from './sections/hub-scale.js'
 export * from './sections/hub-security.js'
 export * from './sections/hub-shared.js'
@@ -359,15 +365,20 @@ import {
   hubSigninDocs
 } from './sections/hub.js'
 import { hubApiDocs, sdkHubDocs } from './sections/hub-api.js'
+import { hubAzureLocationsDocs } from './sections/hub-azure-locations.js'
 import { hubCapacityDocs } from './sections/hub-capacity.js'
 import { hubChangesDocs } from './sections/hub-changes.js'
+import { hubCodeDocs } from './sections/hub-code.js'
 import { hubConfigDocs } from './sections/hub-config.js'
+import { hubCostWatchDocs } from './sections/hub-cost-watch.js'
 import { hubCostsLiveDocs } from './sections/hub-costs-live.js'
 import { hubDataDocs } from './sections/hub-data.js'
+import { hubFailoverDocs } from './sections/hub-failover.js'
 import { hubFleetDocs } from './sections/hub-fleet.js'
 import { hubIncidentsDocs } from './sections/hub-incidents.js'
 import { hubInsightDocs } from './sections/hub-insight.js'
 import { hubLifecycleDocs } from './sections/hub-lifecycle.js'
+import { hubLocationCostDocs } from './sections/hub-location-cost.js'
 import { hubIssuesDocs, hubSecretsDocs, hubStorageDocs } from './sections/hub-ops.js'
 import { hubPeopleDocs } from './sections/hub-people.js'
 import { hubPlacementDocs } from './sections/hub-placement.js'
@@ -416,7 +427,9 @@ import { hubProvidersTwilioDocs } from './sections/hub-providers-twilio.js'
 import { hubProvidersOutputsDocs, hubProvidersRulesDocs } from './sections/hub-providers-wave2.js'
 import { hubProvidersWave2HooksDocs } from './sections/hub-providers-wave2-hooks.js'
 import { hubProvidersWave3Docs } from './sections/hub-providers-wave3.js'
+import { hubRecoveryDocs } from './sections/hub-recovery.js'
 import { hubReleasesDocs } from './sections/hub-releases.js'
+import { hubRunbooksDocs } from './sections/hub-runbooks.js'
 import { hubScaleDocs } from './sections/hub-scale.js'
 import { hubSecurityDocs } from './sections/hub-security.js'
 import { hubMovesDocs, hubSharedDocs } from './sections/hub-shared.js'
@@ -1257,6 +1270,7 @@ export const navSections: NavGroup[] = [
       hubChangesDocs,
       hubDockerDocs,
       hubAwsLocationsDocs,
+      hubAzureLocationsDocs,
       hubSigninDocs,
       hubDatabasesDocs,
       hubCreateDocs,
@@ -1267,10 +1281,14 @@ export const navSections: NavGroup[] = [
       hubScaleDocs,
       hubPlacementDocs,
       hubCostsLiveDocs,
+      hubCostWatchDocs,
+      hubLocationCostDocs,
       hubIssuesDocs,
       hubSecretsDocs,
       hubStorageDocs,
       hubDataDocs,
+      hubFailoverDocs,
+      hubRecoveryDocs,
       hubConfigDocs,
       hubApiDocs,
       hubTemplatesDocs,
@@ -1278,6 +1296,8 @@ export const navSections: NavGroup[] = [
       hubFleetDocs,
       hubInsightDocs,
       hubIncidentsDocs,
+      hubRunbooksDocs,
+      hubCodeDocs,
       hubPeopleDocs,
       hubSecurityDocs,
       hubProvidersDocs,

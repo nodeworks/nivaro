@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { failedAuthLimiter } from '../lib/auth-fail-limiter.js'
+import { drMachineGate } from '../services/hub/dr/guard.js'
 import { hubModeEnabled } from '../services/hub/mode.js'
 import {
   noteObservedVersion,
@@ -56,6 +57,8 @@ function headerText(v: unknown): string | null {
 
 export async function hubSharedTenantsRoutes(app: FastifyInstance) {
   if (!hubModeEnabled()) return
+  // Hub disaster recovery: a standby or fenced Hub never answers apps (services/hub/dr/guard.ts).
+  app.addHook('onRequest', drMachineGate)
   const authFails = failedAuthLimiter()
 
   app.get('/shared/:key/tenants', async (req, reply) => {

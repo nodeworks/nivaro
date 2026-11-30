@@ -317,13 +317,14 @@ function adapters() {
       { refs: [{ field: 'zone', type: 'cloudflare.zone', required: true }] }
     )
   ])
+  const neonOutputs = [
+    { key: 'host', label: 'Host', secret: false },
+    { key: 'user', label: 'User', secret: false },
+    { key: 'password', label: 'Password', secret: true }
+  ]
   const neon = w.adapter('neon', [
-    spec('neon.branch', [f('name')], {
-      outputs: [
-        { key: 'host', label: 'Host', secret: false },
-        { key: 'password', label: 'Password', secret: true }
-      ]
-    })
+    spec('neon.branch', [f('name')], { outputs: neonOutputs }),
+    spec('neon.project', [f('name')], { outputs: neonOutputs })
   ])
   const aws = w.adapter('aws', [spec('aws.ecr_repository', [f('name')])])
   return [sentry, entra, mail, chat, cloudflare, neon, aws]
@@ -812,6 +813,54 @@ describe('cloudflare DNS, Neon database servers, ECR scan findings', () => {
     ).rejects.toMatchObject({ code: 'BAD_SSL' })
     // A secret output is never handed out this way.
     expect(await bindings.plainOutput(branch, 'password')).toBeNull()
+  })
+
+  it('a database server may be a Neon project (its primary branch): host from its output', async () => {
+    const servers = await import('../../../services/hub/db/servers.js')
+    const project = await resource('neon', 'neon.project', 'proj-2')
+    await bindings.storeOutputs(project, {
+      host: 'ep-cool-2-pooler.us-east-1.aws.neon.tech',
+      user: 'neondb_owner',
+      password: 'test-secret-neon-project-password'
+    })
+    expect(servers.LINKABLE_SERVER_TYPES).toContain('neon.project')
+    const base = {
+      name: 'neon project',
+      engine: 'pg',
+      host: '',
+      port: null,
+      provision_mode: 'automatic',
+      ssl_mode: 'verify-full',
+      trust_server_cert: false,
+      collation: null,
+      user_host: null,
+      notes: null,
+      admin_secret: null,
+      resource_id: project
+    } as never
+    expect(await servers.resolveServerResource(base)).toMatchObject({
+      host: 'ep-cool-2-pooler.us-east-1.aws.neon.tech',
+      port: 5432,
+      ssl_mode: 'verify-full'
+    })
+    await expect(
+      servers.resolveServerResource({ ...(base as object), engine: 'mssql' } as never)
+    ).rejects.toMatchObject({ code: 'ENGINE_MISMATCH' })
+    // The location's register step reads the login; only for the type it names.
+    expect(
+      await bindings.openOutputForCredentialLink(project, {
+        provider: 'neon',
+        type: 'neon.project',
+        key: 'password'
+      })
+    ).toBe('test-secret-neon-project-password')
+    expect(
+      await bindings.openOutputForCredentialLink(project, {
+        provider: 'neon',
+        type: 'neon.branch',
+        key: 'password'
+      })
+    ).toBeNull()
   })
 
   it('ECR findings: the reader’s repositories only, counts or a scrubbed reason', async () => {

@@ -94,6 +94,10 @@ export interface StackGatherDeps {
   locationZoneFacts?(
     driver: DockerDriverRow
   ): Promise<import('../create/location-rules.js').LocationZoneFacts>
+  /** #15: the driver's private-registry rows (default registries/store.ts listRegistries). */
+  registries?(driverId: number): Promise<import('../registries/store.js').RegistryRow[]>
+  /** #15: a private repository's digest for a version tag (default registries/digest.ts). */
+  privateDigest?(driverId: number, repo: string, version: string): Promise<string | null>
 }
 
 /** The database record an environment's db_ref names, read masked (no connection opened). */
@@ -333,7 +337,16 @@ export async function gatherStackFacts(
   ])
   const extensions = ext.pins
   // A rollback runs the recorded image (its repository too, even if HUB_IMAGE changed since).
-  const imageRepo = deployedImage ? deployedImage.slice(0, deployedImage.indexOf('@')) : hubImage()
+  // #15: a promotion runs the stack's private image repository when its settings name one.
+  const privateRepo =
+    !deployedImage && row?.image_repository && row.image_repository !== hubImage()
+      ? row.image_repository
+      : null
+  const imageRepo = deployedImage
+    ? deployedImage.slice(0, deployedImage.indexOf('@'))
+    : (privateRepo ?? hubImage())
+  const { listRegistries } = await import('../registries/store.js')
+  const registryRows = await (deps.registries ?? listRegistries)(driver.id).catch(() => [])
 
   const masked = publicStackSettings(row)
   const record = deps.databaseRecord ? await deps.databaseRecord(env.id) : null
@@ -386,6 +399,25 @@ export async function gatherStackFacts(
     agentOrigin: agentOrigin(driver.config?.agent_url)
   }
 
+  // #15: a promotion to a private image reads the version's digest there (with the driver's
+  // credentials), never on Docker Hub.
+  if (privateRepo && kind === 'promote' && !apply && versionOk) {
+    try {
+      const read =
+        deps.privateDigest ??
+        (async (d: number, r: string, v: string) => {
+          const { driverImageDigest } = await import('../registries/digest.js')
+          return driverImageDigest(d, r, v)
+        })
+      facts.privateImage = { digest: await read(driver.id, privateRepo, version), error: null }
+    } catch (err) {
+      facts.privateImage = {
+        digest: null,
+        error: (err as Error | null)?.message?.slice(0, 300) ?? 'the registry could not be read'
+      }
+    }
+  }
+
   let health: AgentHealth | null = null
   try {
     health = await deps.agentHealth(driver)
@@ -395,13 +427,26 @@ export async function gatherStackFacts(
   }
 
   if (health) {
-    const images = Array.isArray(health.images) ? health.images : []
+    const { agentPullProblem, agentTakesRepo } = await import('../registries/pull-auth.js')
+    const { registryRefusal } = await import('../registries/allow.js')
+    const takes = (repo: string) => agentTakesRepo(health as AgentHealth, registryRows, repo)
     facts.edge = health.edge === 'publish' ? 'publish' : 'traefik'
-    facts.imageAllowed = images.includes(imageRepo)
+    facts.imageAllowed = takes(imageRepo)
     facts.disallowedExtensions = Object.entries(extensions)
-      .filter(([, pin]) => !images.includes(pin.slice(0, pin.indexOf('@'))))
+      .filter(([, pin]) => !takes(pin.slice(0, pin.indexOf('@'))))
       .map(([id]) => id)
       .sort()
+    const refused = registryRefusal(registryRows, imageRepo, hubImage(), health.images ?? [])
+    // An agent before 0.2.8 cannot sign in or take the list: "update the agent".
+    const tooOld = agentPullProblem(health, registryRows, [
+      imageRepo,
+      ...Object.values(extensions).map((pin) => pin.slice(0, pin.indexOf('@')))
+    ])
+    facts.registryProblem = refused
+      ? { code: refused.code, text: refused.message }
+      : tooOld
+        ? { code: 'AGENT_TOO_OLD', text: tooOld }
+        : null
     facts.publishPortProblem = publishPortProblem(health, row)
   }
 

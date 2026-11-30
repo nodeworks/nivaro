@@ -17,6 +17,18 @@ import {
   subscriptionsOf
 } from './client.js'
 import { azureCosts } from './costs.js'
+import {
+  applyInfra,
+  findExistingInfra,
+  findOwnInfra,
+  healthInfra,
+  isInfraType,
+  listInfra,
+  observeInfra,
+  planInfra
+} from './infra.js'
+import { AZURE_INFRA_BUNDLED, azureInfraPriceApi } from './infra-pricing.js'
+import { INFRA_SPECS } from './infra-specs.js'
 import { AZURE_BUNDLED, azurePriceApi } from './pricing.js'
 import {
   applyAzure,
@@ -39,7 +51,10 @@ import { AZURE_SPECS } from './specs.js'
  * azure.sql_database (list-price estimate from the Azure Retail Prices API), azure.sql_private_endpoint
  * (read and adopt) and azure.budget (an alert crossing its threshold sends `cost.over_budget`).
  * `costs()` answers Cost Management rows grouped by resource id and the `nivaro-hub-app` tag for
- * Task 34's cost feed. More Azure services land in this adapter later.
+ * Task 34's cost feed. Hub program 2 (idea #11) adds the infrastructure of an Azure deploy
+ * location (infra.ts: virtual network, subnet, network security group, public IP, network
+ * interface, Linux VM, PostgreSQL flexible server) and Azure DNS zones and records (Create app's
+ * `azure_dns` names).
  */
 
 const PERMISSIONS = [
@@ -47,6 +62,11 @@ const PERMISSIONS = [
   { type: 'azure.sql_server', need: 'SQL Server Contributor (Microsoft.Sql/servers/*)' },
   { type: 'azure.sql_database', need: 'SQL DB Contributor (Microsoft.Sql/servers/databases/*)' },
   { type: 'azure.budget', need: 'Cost Management Contributor (budgets)' },
+  {
+    type: 'azure.virtual_machine',
+    need: 'Network Contributor + Virtual Machine Contributor (deploy locations)'
+  },
+  { type: 'azure.dns_zone', need: 'DNS Zone Contributor (azure_dns names)' },
   { type: '*', need: 'Cost Management Reader (cost feed)' }
 ]
 
@@ -78,9 +98,12 @@ export const azureAdapter: AzureAdapter = {
       return [...new Set(problems)]
     }
   },
-  types: AZURE_SPECS,
-  bundledPrices: AZURE_BUNDLED,
-  priceApi: azurePriceApi,
+  types: [...AZURE_SPECS, ...INFRA_SPECS],
+  bundledPrices: { ...AZURE_BUNDLED, items: { ...AZURE_BUNDLED.items, ...AZURE_INFRA_BUNDLED } },
+  priceApi: (ctx, skuKey, region) =>
+    skuKey.startsWith('sql:')
+      ? azurePriceApi(ctx, skuKey, region)
+      : azureInfraPriceApi(ctx, skuKey, region),
 
   async testConnection(ctx): Promise<ConnectionTest> {
     const subs = subscriptionsOf(ctx.config)
@@ -149,13 +172,26 @@ export const azureAdapter: AzureAdapter = {
     }
   },
 
-  observe: (ctx, type, externalId) => observeAzure(ctx, type, externalId),
-  list: (ctx, type) => listAzure(ctx, type),
-  plan: (_ctx, desired, observed) => planAzure(desired, observed),
-  apply: (ctx, op, desired) => applyAzure(ctx, op, desired),
+  observe: (ctx, type, externalId) =>
+    isInfraType(type) ? observeInfra(ctx, type, externalId) : observeAzure(ctx, type, externalId),
+  list: (ctx, type) => (isInfraType(type) ? listInfra(ctx, type) : listAzure(ctx, type)),
+  plan: (_ctx, desired, observed) =>
+    isInfraType(desired?.type ?? observed?.type ?? '')
+      ? planInfra(desired, observed)
+      : planAzure(desired, observed),
+  apply: (ctx, op, desired) =>
+    isInfraType(op.type) ? applyInfra(ctx, op, desired) : applyAzure(ctx, op, desired),
+  findOwn: (ctx, type, resourceId) =>
+    isInfraType(type) ? findOwnInfra(ctx, type, resourceId) : Promise.resolve([]),
   snapshot: (ctx, type, externalId) => snapshotDatabase(ctx, type, externalId),
-  health: (ctx, type, externalId, resource) => healthAzure(ctx, type, externalId, resource),
-  findExisting: (ctx, type, desired) => findExistingAzure(ctx, type, desired),
+  health: (ctx, type, externalId, resource) =>
+    isInfraType(type)
+      ? healthInfra(ctx, type, externalId)
+      : healthAzure(ctx, type, externalId, resource),
+  findExisting: (ctx, type, desired) =>
+    isInfraType(type)
+      ? findExistingInfra(ctx, type, desired)
+      : findExistingAzure(ctx, type, desired),
   readOutputs: (ctx, type, externalId) => readOutputsAzure(ctx, type, externalId),
   costs: (ctx, range) => azureCosts(ctx, range)
 }

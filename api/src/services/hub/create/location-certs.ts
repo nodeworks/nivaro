@@ -19,6 +19,7 @@
 // lock (`nvr:hub:location-cert:<build id>`, the creation's keyed lock: Redis in production), so
 // two creations at once never both ask ACM for the same domain.
 
+import { hubDrRunsStopped } from '../dr/role-cache.js'
 import { patchLocationBuild, readLocationBuild } from '../location/store.js'
 import type { HubActor } from '../providers/engine/contract.js'
 import type { CarriedOutcome, CarriedRun } from '../providers/hooks/carried.js'
@@ -101,7 +102,7 @@ export async function ensureLocationCerts(
 
   const lock = deps.lock ?? ctx.deps.repoLock
   /** Runs `fn` holding the location's certificate lock (waits for another creation's). */
-  const locked = async <T>(fn: () => Promise<T>): Promise<T> => {
+  const locked = async <T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const key = locationCertLockKey(buildId)
     const until = deps.now() + (deps.lockWaitMs ?? LOCK_WAIT_MS)
     let token = await lock.take(key)
@@ -116,12 +117,24 @@ export async function ensureLocationCerts(
     }
     // Renewed while held (a carried change may wait up to 30 minutes; the lock lives 5).
     const held = token
+    // A renewal that answers lost (another holder, or this Hub fenced by another Hub — Hub
+    // disaster recovery) aborts the carried change at its next step.
+    const lostLock = new AbortController()
     const timer = setInterval(() => {
-      void lock.renew(key, held).catch(() => undefined)
+      void Promise.resolve(lock.renew(key, held))
+        .then((ok) => {
+          if (ok === false) lostLock.abort()
+        })
+        .catch(() => undefined)
     }, deps.lockRenewMs ?? CREATE_LOCK_RENEW_MS)
     timer.unref?.()
     try {
-      return await fn()
+      if (hubDrRunsStopped())
+        throw new StepFailure(
+          'LOCK_LOST',
+          'This Hub is not the primary (fenced or not yet sure of its role): the certificate was not made.'
+        )
+      return await fn(ctx.signal ? AbortSignal.any([ctx.signal, lostLock.signal]) : lostLock.signal)
     } finally {
       clearInterval(timer)
       await lock.release(key, token)
@@ -139,7 +152,7 @@ export async function ensureLocationCerts(
     op: CarriedRun['req']['ops'][number],
     fits: (row: HubResourceRow) => boolean = () => true
   ) =>
-    locked(async () => {
+    locked(async (signal) => {
       const build = await readLocationBuild(buildId)
       const have = Number(build?.made.resources[role])
       if (Number.isInteger(have) && have > 0) {
@@ -166,7 +179,7 @@ export async function ensureLocationCerts(
           record.location_cert_changes = { ...changes }
           await ctx.saveMade()
         },
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        signal,
         sleep: deps.sleep
       })
       if (out.status !== 'applied')

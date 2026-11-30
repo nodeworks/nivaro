@@ -1,0 +1,22 @@
+{
+  "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.DBforPostgreSQL/flexibleServers/nvr-west-db-1a2b3c",
+  "name": "nvr-west-db-1a2b3c",
+  "location": "westeurope",
+  "tags": {
+    "nivaro-hub-resource": "41",
+    "nivaro-hub-managed": "true"
+  },
+  "sku": {
+    "name": "Standard_B1ms",
+    "tier": "Burstable"
+  },
+  "properties": {
+    "state": "Ready",
+    "version": "16",
+    "administratorLogin": "nivaro",
+    "storage": {
+      "storageSizeGB": 32
+    },
+    "fullyQualifiedDomainName": "nvr-west-db-1a2b3c.postgres.database.azure.com"
+  }
+}

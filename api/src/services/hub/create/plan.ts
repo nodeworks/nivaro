@@ -34,6 +34,10 @@ import {
 import { publishPortProblem } from '../docker/stack-gather.js'
 import { agentVersionAtLeast, StackTemplateError, stackRoles } from '../docker/templates.js'
 import { DEFAULT_POOL_MAX, MAX_SHARED_POOL_MAX, MIN_SHARED_POOL_MAX } from '../drivers.js'
+import { spotProductionMessage } from '../location/spot.js'
+import { productionMap } from '../owner-access.js'
+import { isRepositoryEntry } from '../registries/allow.js'
+import { hubImage } from '../registry.js'
 import {
   baseUrlFor,
   ciConfigPath,
@@ -353,6 +357,19 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     kind === 'github' && facts.github?.target && facts.github.target.id === githubTargetIdOf(i)
       ? facts.github.target
       : null
+  // #15: a private image repository must be one whole repository (never a prefix or a tag).
+  if (kind === 'docker') {
+    const st = (i.target as { stack?: { image_repository?: unknown } } | undefined)?.stack
+    const raw = st?.image_repository
+    if (raw != null && raw !== '') {
+      const repo = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+      if (!repo || repo.endsWith('/') || !isRepositoryEntry(repo))
+        block(
+          'BAD_IMAGE_REPOSITORY',
+          'Name one image repository, such as registry.example.com/group/app (no tag, no digest).'
+        )
+    }
+  }
   let targetOk = false
   let targetName: string | null = null
   if (kind === 'github') {
@@ -420,7 +437,9 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
   else if (facts.digest === null)
     block(
       'IMAGE_MISSING',
-      `The image for ${version} is not on Docker Hub, or Docker Hub did not answer.`
+      kind === 'docker' && facts.docker && facts.docker.imageRepo !== hubImage()
+        ? `${version} is not on ${facts.docker.imageRepo}, or that registry did not answer the Hub (check its credentials on the driver).`
+        : `The image for ${version} is not on Docker Hub, or Docker Hub did not answer.`
     )
   else if (facts.digest === 'present')
     block(
@@ -900,9 +919,29 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
         : {}),
       ...(facts.dnsZone ? { dns_record: true } : {}),
       ...(extras.length ? { extra_hostnames: extras } : {}),
+      ...(typeof e.production === 'boolean' ? { production: e.production } : {}),
       database
     })
   })
+
+  // loccost: a spot location (AWS may stop its machine) never carries production. Judged with
+  // THE production rule over the new app's environments (the last one counts as production
+  // unless it is marked "not production").
+  const spotName = location?.spot
+    ? (dk?.driver?.name ?? 'this location')
+    : (facts.shared?.spotLocation ?? null)
+  if (targetOk && spotName && planned.length) {
+    const prod = productionMap(
+      planned.map((p, i) => ({
+        id: -(i + 1),
+        key: p.key,
+        position: p.position,
+        production: p.production ?? null
+      }))
+    )
+    const hits = planned.filter((_, i) => prod.get(-(i + 1)) !== false).map((p) => p.key)
+    if (hits.length) block('SPOT_PRODUCTION', spotProductionMessage(spotName, hits))
+  }
 
   // Full domains: the agent holds at most MAX_LOCATION_ZONES zones, the ones the names of every
   // live environment on the location use (this creation's included): locationZoneCount, the
@@ -959,7 +998,11 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       return
     }
     const images = Array.isArray(d.health.images) ? d.health.images : []
-    if (!images.includes(d.imageRepo))
+    // #15: a private repository must be on the driver's list; the agent takes it from its own
+    // HUB_AGENT_IMAGES or (a box the Hub built) the driver's list.
+    if (d.registryProblem) block('IMAGE_NOT_IN_REGISTRY_LIST', d.registryProblem)
+    else if (d.pullAgentProblem) block('AGENT_TOO_OLD', d.pullAgentProblem)
+    else if (!(d.imageAllowed ?? images.includes(d.imageRepo)))
       block(
         'IMAGE_NOT_ALLOWED',
         `The agent does not allow ${d.imageRepo}: add it to HUB_AGENT_IMAGES on the agent.`
@@ -1120,8 +1163,10 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     // never looked up from here, whichever shape picked it.
     const shared =
       !!location?.sharedDbServerId && Number(spec.server_id) === location.sharedDbServerId
-    // The Hub signs in to the shared RDS with its master login: only with the RDS bundle.
-    if (shared && !location?.rdsCa) block('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE, label)
+    // The Hub signs in to the shared RDS with its master login: only with the RDS bundle (a Neon
+    // shared database chains to public roots and needs none).
+    if (shared && !location?.sharedDbNeon && !location?.sharedDbPublicTls && !location?.rdsCa)
+      block('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE, label)
     return planDatabase(spec, label, appKey, envKey, namesOk, !shared)
   }
 

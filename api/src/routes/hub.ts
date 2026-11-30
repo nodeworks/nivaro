@@ -50,6 +50,7 @@ import {
   type StackEditRefusal,
   stackEditRefusal
 } from '../services/hub/docker/stack-guards.js'
+import { primaryAtBoot } from '../services/hub/dr/state.js'
 import {
   createDriver,
   createPlacement,
@@ -104,13 +105,18 @@ import { readJobLog } from '../services/job-runs.js'
 import { hubCapacityRoutes } from './hub-capacity.js'
 import { hubChangeRoutes } from './hub-changes.js'
 import { hubConfigRoutes } from './hub-config.js'
+import { hubCostWatchRoutes } from './hub-cost-watch.js'
 import { hubPhase3Routes } from './hub-create.js'
 import { hubDataRoutes } from './hub-data.js'
 import { hubDockerRoutes } from './hub-docker.js'
+import { hubFailoverRoutes } from './hub-failover.js'
+import { hubDrRoutes } from './hub-dr.js'
+import { hubLocationCostRoutes } from './hub-location-cost.js'
 import { hubLocationRoutes } from './hub-locations.js'
 import { hubMoveRoutes } from './hub-move.js'
 import { hubPeopleRoutes } from './hub-people.js'
 import { hubPlacementRoutes } from './hub-placement.js'
+import { hubRegistryRoutes } from './hub-registries.js'
 import { hubReleaseRoutes } from './hub-releases.js'
 import { hubScaleRoutes } from './hub-scale.js'
 import { hubSecurityRoutes } from './hub-security.js'
@@ -132,9 +138,15 @@ export async function hubRoutes(app: FastifyInstance) {
   // Owners: deploy-class actions on non-production only (services/hub/owner-access.ts).
   app.addHook('onRoute', ownerGuardOnRoute)
   // Once per process start: promotions a previous process left `running` become `interrupted`.
-  app.addHook('onReady', async () => recoverOnceAtBoot(app.log))
+  // Hub disaster recovery first: its role (standby / fenced) gates every boot heal below.
+  hubDrRoutes(app)
+  app.addHook('onReady', async () => {
+    if (await primaryAtBoot()) await recoverOnceAtBoot(app.log)
+  })
   // Phase 6: placement runs a previous process left running (services/hub/shared/place.ts).
-  app.addHook('onReady', async () => recoverPlacementsOnceAtBoot(app.log))
+  app.addHook('onReady', async () => {
+    if (await primaryAtBoot()) await recoverPlacementsOnceAtBoot(app.log)
+  })
   appRoutes(app)
   ownerRoutes(app)
   environmentRoutes(app)
@@ -145,7 +157,9 @@ export async function hubRoutes(app: FastifyInstance) {
   deployRoutes(app)
   promotionRoutes(app)
   hubDockerRoutes(app) // phase 4
-  hubLocationRoutes(app) // AWS deploy locations: build, remove, agent update, Hub address
+  hubLocationRoutes(app) // AWS deploy locations: build, remove, agent update, Hub address, reboots
+  hubLocationCostRoutes(app) // AWS deploy locations: spot machines, right-sizing, resize, new machine
+  hubRegistryRoutes(app) // private registry images per Docker driver (#15, agent 0.2.8)
   hubPhase3Routes(app)
   hubSharedRoutes(app) // phase 6
   app.register(hubSharedTenantsRoutes) // phase 6: GET /shared/:key/tenants (deployment bearer)
@@ -156,9 +170,11 @@ export async function hubRoutes(app: FastifyInstance) {
   hubReleaseRoutes(app) // release trains, schedules, freezes, auto-rollback, release notes
   hubChangeRoutes(app) // change calendar, deploy windows, pre-deploy checklists
   hubDataRoutes(app) // data care: backups, restore drills, refreshes, move rehearsals
+  hubFailoverRoutes(app) // standbys in a second location, failover, failback, drills (hubx)
   hubConfigRoutes(app) // config promotion between an app's environments (idea 30)
   hubScaleRoutes(app) // scaling: manual + automatic replicas and limits of Docker stacks
   hubPlacementRoutes(app) // hosts + regions, cost chargeback, read-only federation with Hubs
+  hubCostWatchRoutes(app) // cost watch: month-end forecast, cost anomalies, budget alerts sent
   hubSecurityRoutes(app) // access reviews, compliance pack, image scan, TLS watch, break-glass
 }
 
@@ -627,6 +643,19 @@ async function placementRefusal(
   return null
 }
 
+/**
+ * loccost: the app as it will be after an environment write, judged by THE production rule; an
+ * environment that would count as production on a spot location refuses (services/hub/location/
+ * spot.ts — a sibling write can flip one too, so the whole app is judged).
+ */
+async function spotEnvRefusal(
+  appId: number,
+  writes: import('../services/hub/location/spot.js').EnvWrite[]
+) {
+  const { spotProductionRefusal } = await import('../services/hub/location/spot.js')
+  return spotProductionRefusal(appId, writes)
+}
+
 /** Phase 6: the kind of placement `id` (null = none, or no such placement). */
 async function placementKind(id: number | null | undefined): Promise<string | null> {
   if (id == null) return null
@@ -652,6 +681,20 @@ function environmentRoutes(app: FastifyInstance) {
       return fail(reply, 409, 'KEY_TAKEN', `This app already has an environment "${patch.key}"`)
     const refused = await placementRefusal(patch.placement_id, null)
     if (refused) return fail(reply, refused.status, refused.code, refused.error)
+    {
+      // loccost: production never lands on a spot location (spot.ts).
+      const spot = await spotEnvRefusal(appId, [
+        {
+          env: {
+            id: -1,
+            key: String(patch.key),
+            ...(patch.position !== undefined ? { position: patch.position as number } : {}),
+            placement_id: (patch.placement_id as number | null | undefined) ?? null
+          }
+        }
+      ])
+      if (spot) return fail(reply, spot.status, spot.code, spot.message)
+    }
     // Phase 6: an environment reaches a shared deployment only through place-shared (or a move).
     if ((await placementKind(patch.placement_id as number | null | undefined)) === 'shared')
       return fail(
@@ -831,6 +874,27 @@ function environmentRoutes(app: FastifyInstance) {
       return fail(reply, 409, 'KEY_TAKEN', `This app already has an environment "${patch.key}"`)
     const refused = await placementRefusal(patch.placement_id, id)
     if (refused) return fail(reply, refused.status, refused.code, refused.error)
+    if (
+      patch.placement_id !== undefined ||
+      patch.position !== undefined ||
+      patch.key !== undefined
+    ) {
+      // loccost: the app as it will be (this environment's placement, key, position) never puts
+      // production on a spot location (spot.ts).
+      const spot = await spotEnvRefusal(Number(current.app_id), [
+        {
+          env: {
+            id,
+            ...(patch.key !== undefined ? { key: String(patch.key) } : {}),
+            ...(patch.position !== undefined ? { position: patch.position as number } : {}),
+            ...(patch.placement_id !== undefined
+              ? { placement_id: patch.placement_id as number | null }
+              : {})
+          }
+        }
+      ])
+      if (spot) return fail(reply, spot.status, spot.code, spot.message)
+    }
     if (await linkTokenInUse(sent, id))
       return fail(reply, 409, 'TOKEN_IN_USE', 'Another environment already uses this hub token')
     // The stored token never follows the app to another address: a new origin needs the token
@@ -890,6 +954,11 @@ function environmentRoutes(app: FastifyInstance) {
       // environment and its placements to resume or roll back.
       const open = await moveOpenRefusal({ envIds: [id] })
       if (open) return fail(reply, open.status, open.code, open.message)
+      {
+        // loccost: deleting one can make another, on a spot location, the app's last (production).
+        const spot = await spotEnvRefusal(Number(current.app_id), [{ remove: id }])
+        if (spot) return fail(reply, spot.status, spot.code, spot.message)
+      }
       let stackRefusal: DeleteRefusal | null
       try {
         stackRefusal = await dockerEnvironmentDeleteRefusal(id)
@@ -1144,6 +1213,10 @@ function placementRoutes(app: FastifyInstance) {
     if (moved) {
       const mixed = await placementDriverRefusal(id, checked.row.driver_id)
       if (mixed) return fail(reply, mixed.status, mixed.code, mixed.message)
+      // loccost: production never lands on a spot location (spot.ts).
+      const { spotPlacementDriverRefusal } = await import('../services/hub/location/spot.js')
+      const spot = await spotPlacementDriverRefusal(id, checked.row.driver_id)
+      if (spot) return fail(reply, spot.status, spot.code, spot.message)
     }
     // P4-31: the Hub finds a running stack through this placement's driver and stack name.
     const stackMoved = (checked.row.target?.stack ?? null) !== (existing.target?.stack ?? null)

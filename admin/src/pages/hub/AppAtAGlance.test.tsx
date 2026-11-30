@@ -34,13 +34,14 @@ describe('AppShortcuts', () => {
       Health: '/hub/health?app=4',
       Issues: '/hub/issues?app=4',
       Incidents: '/hub/incidents?app=4',
+      Runbooks: '/hub/runbooks?app=4&env=11',
       // Per-environment pages open on the last environment of the chain.
       Backups: '/hub/data?env=11',
       Usage: '/hub/usage?env=11',
       Costs: '/hub/costs?app=4',
       'On-call': '/hub/on-call?app=4'
     })
-    for (const href of Object.values(hrefs)) expect(href).toMatch(/\?(app=4|env=11)$/)
+    for (const href of Object.values(hrefs)) expect(href).toMatch(/\?(app=4|env=11|app=4&env=11)$/)
   })
 
   it('an owner is not linked to pages only administrators can use', () => {

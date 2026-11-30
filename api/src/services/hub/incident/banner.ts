@@ -48,9 +48,9 @@ export interface BannerEnv {
   placement_id?: number | null
 }
 
-async function callOnce(
+export async function callOnce(
   doFetch: typeof fetch,
-  method: 'PUT' | 'DELETE',
+  method: 'PUT' | 'DELETE' | 'POST',
   url: string,
   bearer: string,
   body: unknown,

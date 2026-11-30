@@ -17,6 +17,7 @@
  */
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { tenantSource } from './deployment-mode.js'
+import { hubDrRefusal } from './hub/dr/guard.js'
 import {
   isHubLinkAppWrite,
   isRetiredSync,
@@ -50,6 +51,9 @@ export function maintenanceExemptPath(url: string, routeUrl?: string | null): bo
     (url.startsWith('/api/hub-deployment/') && tenantSource() === 'hub') ||
     // The Hub's OpenID provider (phase 7): apps sign people in through it during maintenance.
     url.startsWith('/api/hub/oidc/') ||
+    // Hub disaster recovery (services/hub/dr/peer.ts): a standby being promoted fences this Hub
+    // with its HUB_DR_TOKEN bearer, never a person — it must land during maintenance too.
+    /^\/api\/hub\/dr\/feed\/fence(\?|$)/.test(url) ||
     // Apps report sign-ins to the Hub's switcher (and ask it, a read carrying the identity in a
     // body) with their hub token, never a person.
     /^\/api\/hub\/app-link\/(signins|switcher)(\?|$)/.test(url) ||
@@ -198,6 +202,9 @@ export async function retiredRequestHook(req: FastifyRequest, reply: FastifyRepl
 export async function maintenanceFreezeHook(req: FastifyRequest, reply: FastifyReply) {
   // Before the read early return below: a retired app refuses reads too (ruling M17).
   if (retiredRefusal(req, reply)) return reply
+  // Hub disaster recovery: a standby or a fenced Hub refuses writes and its machine endpoints
+  // (services/hub/dr/guard.ts; a no-op on every other process — the role is `primary`).
+  if (hubDrRefusal(req, reply)) return reply
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return
   if (maintenanceExemptPath(req.url, req.routeOptions?.url)) return
   if (await maintenanceRefusal(req, reply)) return reply

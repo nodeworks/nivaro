@@ -26,6 +26,8 @@ import { useAuth } from '@/lib/auth'
 import { useGoBack } from '@/lib/nav'
 import { cn, formatRelative } from '@/lib/utils'
 import { dangerArmed, ghostButton, SectionCard, ToneChip } from '../hub-parts'
+import { CheaperMachineCard, REPLACE_STEP_ORDER, RESIZE_STEP_ORDER } from './LocationCost'
+import { MachineUpdatesCard } from './LocationUpkeep'
 import {
   ADDRESS_BANNER,
   type AddressPlan,
@@ -42,11 +44,13 @@ import {
   type LocationAgentCheck,
   type LocationDetail,
   type LocationPart,
+  type LocationProvider,
   type LocationRun,
   type LocationStepState,
   liftSuspension,
   locationError,
   locationKeys,
+  locationPath,
   locationRunError,
   locationStatusWords,
   locationStepLabel,
@@ -57,6 +61,8 @@ import {
   planAgentUpdate,
   planHubAddressUpdate,
   planRemoval,
+  providerWords,
+  REBOOT_STEP_ORDER,
   RUN_KIND_WORDS,
   refusalNames,
   removalRefusalOf,
@@ -115,7 +121,7 @@ export function LocationBuildView({ id }: { id: number }) {
           <Heading d={d} />
         ) : (
           <h1 className='m-0 mt-1 text-[18px] font-semibold tracking-[-0.015em] text-slate-900 dark:text-foreground'>
-            AWS deploy location
+            Deploy location
           </h1>
         )}
       </header>
@@ -148,7 +154,17 @@ function Heading({ d }: { d: LocationDetail }) {
     <div className='mt-1 flex flex-wrap items-center gap-x-3 gap-y-1'>
       <h1 className='m-0 flex min-w-0 items-center gap-2 text-[18px] font-semibold tracking-[-0.015em] text-slate-900 dark:text-foreground'>
         <Cloud className='h-4 w-4 shrink-0 text-slate-500 dark:text-muted-foreground' aria-hidden />
-        <span className='truncate'>{d.kind === 'removal' ? `Removing ${d.name}` : d.name}</span>
+        <span className='truncate'>
+          {d.kind === 'removal'
+            ? `Removing ${d.name}`
+            : d.kind === 'reboot'
+              ? `Reboot of ${d.name}`
+              : d.kind === 'resize'
+                ? `Resize of ${d.name}`
+                : d.kind === 'machine_replace'
+                  ? `New machine for ${d.name}`
+                  : d.name}
+        </span>
       </h1>
       <ToneChip tone={LOCATION_STATUS_TONE[d.status] ?? 'neutral'}>
         {locationStatusWords(d.status, d.kind)}
@@ -159,7 +175,7 @@ function Heading({ d }: { d: LocationDetail }) {
         </ToneChip>
       )}
       <span className='font-mono text-[12px] text-slate-500 dark:text-muted-foreground'>
-        AWS · {d.key}
+        {providerWords(d.provider)} · {d.key}
         {d.region ? ` · ${d.region}` : ''}
       </span>
     </div>
@@ -281,8 +297,11 @@ function Body({ d }: { d: LocationDetail }) {
 
       {d.error_code && <RunError d={d} />}
 
+      {ready && !d.suspended && <MachineUpdatesCard d={d} />}
+      {ready && d.provider !== 'azure' && <CheaperMachineCard d={d} />}
+
       <SectionCard
-        title={d.kind === 'removal' ? 'Removal' : 'Build'}
+        title={runTitle(d.kind)}
         description={
           d.updated_at
             ? `${locationStatusWords(d.status, d.kind)} · ${formatRelative(d.updated_at)}`
@@ -291,7 +310,7 @@ function Body({ d }: { d: LocationDetail }) {
       >
         <div className='space-y-3 px-4 py-3'>
           <HubRunTimeline
-            what={d.kind === 'removal' ? 'Removal' : 'Build'}
+            what={runTitle(d.kind)}
             live={isLiveLocation(d.status)}
             steps={stepsOf(d).map((s) => ({
               key: s.key,
@@ -305,20 +324,22 @@ function Body({ d }: { d: LocationDetail }) {
             }))}
           />
           <Steps steps={stepsOf(d)} stopped={stopped} />
-          {d.runs.length > 0 && <Runs runs={d.runs} />}
+          {d.runs.length > 0 && <Runs runs={d.runs} provider={d.provider} />}
         </div>
       </SectionCard>
 
-      <SectionCard
-        title='What it made'
-        description={
-          d.parts.length
-            ? 'Every AWS part this location holds, with what it costs a month.'
-            : 'Nothing yet.'
-        }
-      >
-        {d.parts.length > 0 && <PartsTable parts={d.parts} label='What this location made' />}
-      </SectionCard>
+      {(d.kind === 'build' || d.kind === 'removal') && (
+        <SectionCard
+          title='What it made'
+          description={
+            d.parts.length
+              ? `Every ${providerWords(d.provider)} part this location holds, with what it costs a month.`
+              : 'Nothing yet.'
+          }
+        >
+          {d.parts.length > 0 && <PartsTable parts={d.parts} label='What this location made' />}
+        </SectionCard>
+      )}
 
       <Facts d={d} versions={agent.data?.state === 'ok' ? agent.data : null} />
     </div>
@@ -326,7 +347,14 @@ function Body({ d }: { d: LocationDetail }) {
 }
 
 /** Removals, agent updates and address updates that acted on this location. */
-function Runs({ runs }: { runs: LocationRun[] }) {
+function Runs({
+  runs,
+  provider
+}: {
+  runs: LocationRun[]
+  /** The location's cloud (its runs live under the same page path). */
+  provider: LocationProvider
+}) {
   return (
     <div className='border-t border-slate-100 pt-3 dark:border-border/60'>
       <h4 className='m-0 mb-1.5 text-[12px] font-medium text-slate-700 dark:text-foreground'>
@@ -336,7 +364,7 @@ function Runs({ runs }: { runs: LocationRun[] }) {
         {runs.map((r) => (
           <li key={r.id}>
             <Link
-              to={`/hub/drivers/aws/${r.id}`}
+              to={locationPath(r.id, provider)}
               className='flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-[12px] hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50'
             >
               <span className='font-medium text-slate-800 dark:text-foreground'>
@@ -363,10 +391,31 @@ function Runs({ runs }: { runs: LocationRun[] }) {
   )
 }
 
+/** The run section's title for a row of this kind. */
+function runTitle(kind: LocationDetail['kind']): string {
+  return kind === 'removal'
+    ? 'Removal'
+    : kind === 'reboot'
+      ? 'Reboot'
+      : kind === 'resize'
+        ? 'Resize'
+        : kind === 'machine_replace'
+          ? 'New machine'
+          : 'Build'
+}
+
 function stepsOf(d: LocationDetail): LocationStepState[] {
   if (d.steps.length) return d.steps
   const planned = d.plan?.steps?.map((s) => s.key)
-  return (planned?.length ? planned : LOCATION_STEP_ORDER).map((key) => ({
+  const order =
+    d.kind === 'reboot'
+      ? REBOOT_STEP_ORDER
+      : d.kind === 'resize'
+        ? RESIZE_STEP_ORDER
+        : d.kind === 'machine_replace'
+          ? REPLACE_STEP_ORDER
+          : LOCATION_STEP_ORDER
+  return (planned?.length ? planned : order).map((key) => ({
     key,
     status: 'pending' as const,
     at: null,
@@ -809,7 +858,7 @@ function Facts({
       title='Details'
       description={
         d.kind === 'build' && d.status === 'ready'
-          ? 'OS updates applied automatically; reboots are not.'
+          ? 'Security updates install by themselves; reboots follow Machine updates above.'
           : undefined
       }
     >
@@ -850,7 +899,7 @@ function RemovePanel({ d, onClose }: { d: LocationDetail; onClose: () => void })
     onSuccess: ({ id }) => {
       void qc.invalidateQueries({ queryKey: locationKeys.all() })
       toast.success('Removing the location')
-      if (id !== d.id) navigate(`/hub/drivers/aws/${id}`)
+      if (id !== d.id) navigate(locationPath(id, d.provider))
       onClose()
     }
   })
@@ -863,7 +912,11 @@ function RemovePanel({ d, onClose }: { d: LocationDetail; onClose: () => void })
   return (
     <SectionCard
       title='Remove this location'
-      description='Each part is deleted at AWS and checked gone. The hosted zone and any network you picked stay.'
+      description={
+        d.provider === 'azure'
+          ? 'Each part is deleted at Azure and checked gone. The DNS zone stays.'
+          : 'Each part is deleted at AWS and checked gone. The hosted zone and any network you picked stay.'
+      }
       actions={
         <button type='button' className={ghostButton} onClick={onClose}>
           <X className='h-3.5 w-3.5' aria-hidden /> Close

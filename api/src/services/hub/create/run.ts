@@ -384,6 +384,8 @@ async function writeCreation(
           ...(pe.extra_hostnames?.length
             ? { extra_hostnames: JSON.stringify(pe.extra_hostnames) }
             : {}),
+          // loccost: the admin's production flag, only when the plan carries one.
+          ...(typeof pe.production === 'boolean' ? { production: pe.production } : {}),
           ...(tokens[i] ?? {}),
           hub_managed: true,
           created_at: now(),
@@ -478,7 +480,11 @@ async function writeCreation(
                   publish_port: pe.stack?.publish_port ?? null,
                   settings: docker.fields.settings,
                   secrets: stackSecrets,
-                  extension_pins: docker.extension_pins ?? {}
+                  extension_pins: docker.extension_pins ?? {},
+                  // #15: a private image repository the plan accepted (on the driver's list).
+                  ...(facts.docker && facts.docker.imageRepo !== hubImage()
+                    ? { image_repository: facts.docker.imageRepo }
+                    : {})
                 }
               }
             : {})

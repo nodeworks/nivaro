@@ -861,6 +861,30 @@ Object.assign(BLOCKER_COPY, {
     title: 'The Hub agent does not allow the Nivaro image',
     hint: "Add the image to the agent's allowed images (HUB_AGENT_IMAGES)."
   },
+  IMAGE_NOT_IN_REGISTRY_LIST: {
+    title: 'That image is not on this driver’s private registries',
+    hint: 'Add the repository (or a prefix that covers it) under Private registries on the Docker driver.'
+  },
+  BAD_IMAGE_REPOSITORY: {
+    title: 'That is not an image repository',
+    hint: 'One repository such as registry.example.com/group/app, without a tag or digest.'
+  },
+  BAD_REPOSITORY: {
+    title: 'That is not an image repository',
+    hint: 'One repository such as registry.example.com/group/app, without a tag or digest.'
+  },
+  BAD_REPOSITORIES: {
+    title: 'A repository on the list is not one the Hub can use',
+    hint: 'Each line is a whole repository on that registry, or a path ending in /.'
+  },
+  REGISTRY_EXISTS: {
+    title: 'That registry is already set up on this driver',
+    hint: 'Edit it instead.'
+  },
+  ECR_TOKEN_FAILED: {
+    title: 'Amazon ECR did not hand out a sign-in token',
+    hint: 'Check the AWS connection: it needs ecr:GetAuthorizationToken.'
+  },
   EXTENSION_NOT_ALLOWED: {
     title: 'The Hub agent does not allow an extension image',
     hint: "Add the extension's image to the agent's allowed images (HUB_AGENT_IMAGES)."
@@ -1038,6 +1062,7 @@ const DETAIL_CODES = new Set([
   'HOSTNAME_TAKEN',
   'PUBLISH_PORT_NOT_ALLOWED',
   'IMAGE_NOT_ALLOWED',
+  'IMAGE_NOT_IN_REGISTRY_LIST',
   'EXTENSION_NOT_ALLOWED',
   'EXTENSION_UNPINNED'
 ])
@@ -1195,6 +1220,30 @@ Object.assign(BLOCKER_COPY, {
     title: 'The Hub agent refused the list of domains',
     hint: 'Update the agent on this AWS location, then apply again.'
   },
+  IMAGES_INVALID: {
+    title: 'The Hub agent refused the list of private images',
+    hint: 'Check the repositories under Private registries on the driver, then apply again.'
+  },
+  PULL_AUTH_INVALID: {
+    title: 'The Hub agent refused the registry sign-in it was sent',
+    hint: 'Check the registry’s user name and token on the driver, then try again.'
+  },
+  LOCATION_REBOOTING: {
+    title: 'The machine is rebooting for updates',
+    hint: 'Try again once it is back, in a few minutes.'
+  },
+  AGENT_BUSY: {
+    title: 'The agent was changing a stack',
+    hint: 'Try again in a few minutes.'
+  },
+  BOOT_CHANGED: {
+    title: 'The machine restarted since the plan',
+    hint: 'Plan the reboot again.'
+  },
+  REBOOT_PENDING: {
+    title: 'A reboot is already waiting on this machine',
+    hint: 'Give it a few minutes, then check the machine again.'
+  },
   BUNDLED_DB_PASSWORD: {
     title: 'This password belongs to the database on the box',
     hint: 'The stack’s own Postgres was made with it. Leave DB_PASSWORD as it is.'
@@ -1288,6 +1337,11 @@ Object.assign(BLOCKER_COPY, {
   MOVE_OPEN: {
     title: 'A move of this environment is open',
     hint: 'Resume it or roll it back first: open Move… on that environment in the Apps hub.'
+  },
+  // hubx failover: a failover stopped half-way holds the environment (re-review R1).
+  FAILOVER_OPEN: {
+    title: 'A failover of this environment is open',
+    hint: 'Resume it or abandon it first, from the Standby and failover card on Backups & data.'
   },
   ENVIRONMENT_BUSY: {
     title: 'Another action holds this environment',
@@ -1403,6 +1457,9 @@ export function splitRunError(text: string): { code: string | null; sentence: st
 
 /** How a shared upgrade or a placement run stopped, per code (api shared/upgrade-run, place). */
 export const RUN_ERROR_COPY: Record<string, { title: string }> = {
+  LOCATION_REBOOTING: {
+    title: 'The machine of the deploy location is restarting (a reboot, resize or new machine)'
+  },
   SWARM_ROLLED_BACK: { title: 'Swarm put the previous version back' },
   SWARM_UPDATE_PAUSED: { title: 'Swarm paused the update' },
   SWARM_DEGRADED: { title: 'Swarm ran fewer copies of the new version than wanted' },

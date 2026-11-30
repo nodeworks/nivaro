@@ -66,6 +66,7 @@ import {
   validateServerInput
 } from '../services/hub/db/servers.js'
 import { placeOf, samePlace } from '../services/hub/db/stored-connection.js'
+import { primaryAtBoot } from '../services/hub/dr/state.js'
 import {
   attachEnvDatabase,
   detachEnvDatabase,
@@ -95,6 +96,7 @@ export function hubPhase3Routes(app: FastifyInstance) {
   let cancelBootRecovery: (() => void) | null = null
   let cancelLocationRecovery: (() => void) | null = null
   app.addHook('onReady', async () => {
+    if (!(await primaryAtBoot())) return
     cancelBootRecovery = recoverCreationsAtBoot(undefined, {
       onError: (err) =>
         app.log.warn(

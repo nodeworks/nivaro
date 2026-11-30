@@ -34,7 +34,10 @@ holds the Docker socket for writes.
   Traefik's dynamic folder it writes and deletes only `nvh-<stack>.yml` files of
   its stacks (0.2.5).
 - Print or store a token, key or registry credential. A failed start prints only
-  an error code (for example `TOKEN_MISSING`).
+  an error code (for example `TOKEN_MISSING`). Pull credentials the Hub sends with
+  a request (0.2.8, `X-Hub-Pull-Auth`) are used for that request only.
+- Run anything on the host. A reboot (0.2.8) is one request file the host's own
+  fixed unit reads (see Host reboots).
 
 ## Run it
 
@@ -113,6 +116,7 @@ Secrets are read from files only (`*_FILE`). All values are read once at start.
 | `HUB_AGENT_SELF_SERVICE` | none | 0.2.6: the swarm service the agent itself runs as, such as `nivaro-hub-agent_agent`. Required with `HUB_AGENT_SELF_UPDATE=1`; missing or not a service name refuses to start (`SELF_SERVICE_BAD`). |
 | `HUB_AGENT_TRAEFIK_SERVICE` | none | 0.2.6: Traefik's swarm service. Health answers its image as `traefik_image`, and a self-update may move it. Not a service name, or the same as the agent's: `TRAEFIK_SERVICE_BAD`. |
 | `HUB_AGENT_STORAGE_WALK` | on (local), off (NFS) | `on` / `off`: whether bytes and file count under the path are walked (anything else stops the agent, `STORAGE_WALK_BAD`). Off by default on NFS: a hung mount would pin the agent's I/O threads. |
+| `HUB_AGENT_HOST_DIR` | none | 0.2.8: the host upkeep folder shared with the host's own systemd units (see Host reboots). With it, `GET /v1/health` answers `host` and `POST /v1/host/reboot` exists; without it `host` is `null` and the route is 404. Absolute, at least two segments, no `.` / `..` (else `HOST_DIR_BAD`). A box the Hub builds sets `<state dir>/host`. |
 
 ## Volumes on a swarm of more than one node
 
@@ -640,6 +644,80 @@ For private registries mount a docker `config.json` as a secret and set
 `HUB_AGENT_REGISTRY_AUTH_FILE`. Credentials are sent only to the registry that
 matches the image being pulled, never anywhere else.
 
+From 0.2.8 the Hub can also hand credentials over per request (below); a
+request's own credential beats the file for that registry.
+
+## Pull credentials per request (0.2.8)
+
+The Hub keeps private-registry credentials sealed and sends them only with the
+write that needs them: `PUT /v1/stacks/:name`, `POST /v1/stacks/:name/restart`
+and `POST /v1/stacks/:name/scale` take an optional header
+
+```
+X-Hub-Pull-Auth: base64url({"<registry host>": {"username": "…", "password": "…"}})
+```
+
+- At most 16 KB decoded and 10 registries; a host is lower-case `host[:port]`
+  (`docker.io` for Docker Hub); a user name has no `:`; printable text only.
+  Anything else is `400 PULL_AUTH_INVALID` and nothing reaches the Engine.
+- The agent uses an entry, for its own registry only, as the `X-Registry-Auth`
+  of the image pulls (app, extensions) and service writes of THAT request. This
+  is the Engine API form of `docker stack deploy --with-registry-auth`: swarm
+  keeps it with the service in its encrypted raft store so its nodes can pull.
+- It is never written to a file, logged or answered. Health answers
+  `pull_auth: true`.
+
+## Hub images (0.2.8)
+
+On a box the Hub built (`HUB_AGENT_SELF_UPDATE=1`), `PUT /v1/self/images
+{images: [...]}` replaces the image repositories the Hub adds beside
+`HUB_AGENT_IMAGES`. An entry is a whole repository
+(`registry.example.com/group/app`) or a prefix ending in `/`
+(`registry.example.com/group/`) that must name a registry host (a dot, a port
+or `localhost`: a Docker Hub prefix such as `library/` is refused). At most 50.
+The list is written to `<HUB_AGENT_STATE_DIR>/hub-images.json` (0600, temp file
+renamed) and read at start; a file that cannot be read is no list. A bad body is
+`400 IMAGES_INVALID` and writes nothing. With self-update off the route is
+`404` and the file is never read: a hand-run agent runs its
+`HUB_AGENT_IMAGES` only. Health answers `hub_images` (the list, or `null`).
+Images are still pinned by digest; the list widens nothing else.
+
+## Host reboots (0.2.8)
+
+The agent never runs anything on the host. A box the Hub builds gets two small
+systemd units from its boot script, and the agent talks to them through files
+in `HUB_AGENT_HOST_DIR` (inside the state folder, so no new mount):
+
+- `nivaro-host-status.timer` (2 minutes after boot, then every 30 minutes, and
+  after every `dnf-automatic` run) writes `status.json`: whether `dnf
+  needs-restarting -r` says a reboot is needed (or the default kernel differs
+  from the running one), since when, the running and default kernels, the boot
+  id and the boot time. The agent reads it (8 KB cap, a fixed shape; anything
+  else reads as `unreadable`).
+- `nivaro-reboot.path` watches `reboot.request`. Its service reads at most 512
+  bytes, deletes the file, and reboots only when the request is younger than 15
+  minutes and names the boot it is read in, so a request reboots the box at
+  most once.
+
+`GET /v1/health` answers `host`: `null` without `HUB_AGENT_HOST_DIR`, else
+`{state, reboot_required, reboot_required_since, running_kernel,
+installed_kernel, boot_id, booted_at, checked_at, reboot_requested_at}`.
+`state` is `ok`, `pending` (no status yet; on a box built before 0.2.8 user data
+it stays so), `unreadable`, or `stale` (older than 2 hours, or written in an
+earlier boot). `boot_id` is read by the agent itself
+(`/proc/sys/kernel/random/boot_id`, the host's), so the Hub can tell a new boot
+from an old one without trusting the status file.
+
+`POST /v1/host/reboot {confirm: 'reboot', boot_id}` (the boot id health
+reported) writes the request (temp file renamed, 0600) at once and answers
+`202 {rebooting: true, boot_id}`. It never waits behind a stack write: while
+an apply, restart, scale or removal is queued or running it answers `409
+AGENT_BUSY` and writes nothing. `400 REBOOT_INVALID` for
+any other body, `409 BOOT_CHANGED` when the box booted again since, `409
+REBOOT_PENDING` while a request younger than 15 minutes waits, `503
+HOST_UNKNOWN` when the agent cannot read the boot id. The Hub then waits for
+health to answer again with a new `boot_id` over the same pinned certificate.
+
 ## Health
 
 The container healthcheck is a TCP connect to the listen port (every 30 s, 15 s
@@ -655,7 +733,9 @@ whether `HUB_AGENT_POSTGRES_IMAGE` is set and `traefik_image` is the image
 `HUB_AGENT_TRAEFIK_SERVICE` names in its spec (null when not set, not found or the
 Engine does not answer within 3 s; the requested image, not proof Traefik runs
 it — see Self-update). From 0.2.7 `redirects` is `true` and `hub_zones` is the
-Hub zones list (null on a hand-run agent). In enrol mode
+Hub zones list (null on a hand-run agent). From 0.2.8 `hub_images` (the Hub's
+image list, null on a hand-run agent), `pull_auth: true` and `host` (see Host
+reboots). In enrol mode
 health needs no token and answers only `{mode: 'enrol', agent_version}`.
 
 ## Storage health

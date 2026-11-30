@@ -145,7 +145,14 @@ const LABELS: Record<string, string> = {
   'hub-resource-adopt': 'Resource adopted',
   'hub-resource-accept': 'Resource: provider state accepted',
   'hub-resource-unadopt': 'Resource no longer managed (left at the provider)',
-  'hub-resource-action': 'Resource: operation run'
+  'hub-resource-action': 'Resource: operation run',
+  'hub-code-settings': 'Hub as code: settings changed',
+  'hub-code-webhook-secret': 'Hub as code: webhook secret made',
+  'hub-code-export': 'Hub as code: exported to the repository',
+  'hub-code-apply-start': 'Hub as code: apply started',
+  'hub-code-apply-end': 'Hub as code: apply finished',
+  'hub-code-cancel': 'Hub as code: planned apply cancelled',
+  'hub-code-comment': 'Hub as code: plan posted on a merge request'
 }
 
 const TABLE_NAMES: Record<string, string> = {
@@ -167,7 +174,8 @@ const TABLE_NAMES: Record<string, string> = {
   nivaro_hub_resource_changes: 'Resource change',
   nivaro_hub_connections: 'Provider connection',
   nivaro_hub_resource_bindings: 'Resource binding',
-  nivaro_hub_notify_routes: 'Notify route'
+  nivaro_hub_notify_routes: 'Notify route',
+  nivaro_hub_code_runs: 'Hub as code run'
 }
 
 const VERB: Record<string, string> = { create: 'added', update: 'changed', delete: 'deleted' }

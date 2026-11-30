@@ -24,9 +24,20 @@ import {
   restoreEngineSupported
 } from '../config-restore.js'
 import type { EnvKeepEntry } from '../env-refresh/registry.js'
-import { exportTable } from './config-promote-export.js'
 import {
+  inUseRefusals,
+  loadRelations,
+  sourceNames,
+  targetIds,
+  targetRecordIds
+} from './config-promote-dicts.js'
+import { exportTable } from './config-promote-export.js'
+import { pipelineFlags } from './config-promote-flags.js'
+import { stripFormJson } from './config-promote-form-secrets.js'
+import {
+  applyConfigJsonKeeps,
   applyFlowKeeps,
+  applyFormKeeps,
   applyTargetKeeps,
   type HeldRow,
   type KeptNote,
@@ -61,6 +72,7 @@ import {
   exportTriggerOptions,
   stripJsonColumn
 } from './config-promote-secrets.js'
+import { filterWords, READABLE_TABLES, rowTitle, showField } from './config-promote-show.js'
 
 /**
  * Hub config promotion (idea 30), APP side. The Hub reads a snapshot from the SOURCE app and
@@ -153,7 +165,7 @@ function parseDict(v: unknown): Dict {
     if (!m || typeof m !== 'object') continue
     const o: Record<string, string> = {}
     for (const [id, name] of Object.entries(m as Record<string, unknown>))
-      if (typeof name === 'string') o[id.slice(0, 64)] = name.slice(0, 320)
+      if (typeof name === 'string') o[id.slice(0, 300)] = name.slice(0, 320)
     out[k] = o
   }
   return out
@@ -197,6 +209,69 @@ export function parsePromoteRequest(body: unknown): PromoteRequest {
   }
 }
 
+/**
+ * One warning per owner group the promotion updates in place with OTHER filter values (matched
+ * as the same group, see changedOwnerGroups): it names the group as it is here, what it will
+ * cover, and that its people and teams stay — they will own the new values' records.
+ */
+async function changedGroupWarnings(
+  ids: string[],
+  incoming: ConfigSnapshot['tables'],
+  live: ConfigSnapshot['tables']
+): Promise<string[]> {
+  const out: string[] = []
+  const T = 'nivaro_pipeline_owner_groups'
+  const count = async (table: string, id: string) => {
+    try {
+      if (!(await db.schema.hasTable(table))) return 0
+      const r = (await db(table).where({ group: id }).count('* as n').first()) as
+        | { n: unknown }
+        | undefined
+      return Number(r?.n ?? 0)
+    } catch {
+      return null
+    }
+  }
+  for (const id of ids.slice(0, 50)) {
+    const was = live[T]?.[id]?.data
+    const now = incoming[T]?.[id]?.data
+    if (!was || !now) continue
+    const title = rowTitle(T, was, { incoming, live, names: {} }) ?? 'An owner group'
+    const people = await count('nivaro_pipeline_owner_group_users', id)
+    const teams = await count('nivaro_pipeline_owner_group_teams', id)
+    const who =
+      people == null || teams == null
+        ? 'its people and teams'
+        : `its ${people} ${people === 1 ? 'person' : 'people'}${teams ? ` and ${teams} team${teams === 1 ? '' : 's'}` : ''}`
+    out.push(
+      `Owner group “${title}” will cover ${filterWords(now.filters)} instead. It keeps ${who}, who will own those records — check them on this environment.`
+    )
+  }
+  return out
+}
+
+/** The app's relations and fields; a failed read refuses (fail closed, never "no relations"). */
+async function relationsOrRefuse() {
+  try {
+    return await loadRelations()
+  } catch (err) {
+    throw new PromoteError(
+      503,
+      'SCHEMA_READ_FAILED',
+      `Could not read this environment's relations and fields, which forms and pipelines need to map their ids: ${errText(err).slice(0, 200)}`
+    )
+  }
+}
+
+/** IN_USE refusals for removals; a failed check refuses (fail closed). */
+async function inUseOrRefuse(removing: Parameters<typeof inUseRefusals>[0]) {
+  try {
+    return await inUseRefusals(removing)
+  } catch (err) {
+    throw new PromoteError(409, 'IN_USE_CHECK_FAILED', errText(err).slice(0, 400))
+  }
+}
+
 function needEngine() {
   if (!restoreEngineSupported())
     throw new PromoteError(
@@ -222,22 +297,38 @@ const breathe = () => new Promise<void>((r) => setImmediate(r))
 
 // ── dictionaries ────────────────────────────────────────────────────────────
 
-const DICT_SQL: Record<
-  Exclude<RefKind, 'flow' | 'flow_op'>,
-  { table: string; name: string; id: string }
-> = {
+const DICT_SQL: Partial<Record<RefKind, { table: string; name: string; id: string }>> = {
   external_api: { table: 'nivaro_external_apis', name: 'name', id: 'id' },
   user: { table: 'nivaro_users', name: 'email', id: 'id' },
   role: { table: 'nivaro_roles', name: 'name', id: 'id' },
   workspace: { table: 'nivaro_workspaces', name: 'name', id: 'id' }
 }
 
+/** Forms / pipelines are in this snapshot (their rule fields need the app's relations). */
+const FORM_OR_PIPELINE =
+  /^nivaro_(workflow_|pipeline_owner_|collection_layouts$|field_groups$|layout_)/
+const needsRelations = (tables: Record<string, unknown>) =>
+  Object.entries(tables).some(
+    ([t, rows]) =>
+      FORM_OR_PIPELINE.test(t) && !!rows && typeof rows === 'object' && Object.keys(rows).length > 0
+  )
+
 /** Source: the names of the ids its rows reference. */
 async function sourceDict(tables: ConfigSnapshot['tables']): Promise<Dict> {
   const out: Dict = {}
-  for (const [kind, ids] of referencedIds(tables)) {
-    const q = DICT_SQL[kind as keyof typeof DICT_SQL]
-    if (!q || !ids.size) continue
+  const relations = needsRelations(tables) ? await relationsOrRefuse() : undefined
+  for (const [kind, ids] of referencedIds(tables, relations)) {
+    const q = DICT_SQL[kind]
+    if (!ids.size) continue
+    if (kind === 'relfield') {
+      // Not names: the rule fields the source read as relations (the target's drift check).
+      out.relfield = Object.fromEntries([...ids].slice(0, 5000).map((i) => [i, i]))
+      continue
+    }
+    if (!q) {
+      if ((DICT_KINDS as readonly string[]).includes(kind)) out[kind] = await sourceNames(kind, ids)
+      continue
+    }
     const list = [...ids].slice(0, 2000)
     const rows = (await db(q.table)
       .whereIn(q.id, list)
@@ -281,9 +372,15 @@ export function targetDictOf(kind: RefKind, rows: DictRow[]): Record<string, str
 async function targetDict(src: Dict): Promise<Dict> {
   const out: Dict = {}
   for (const kind of DICT_KINDS) {
-    const q = DICT_SQL[kind as keyof typeof DICT_SQL]
+    const q = DICT_SQL[kind]
     const names = [...new Set(Object.values(src[kind] ?? {}))]
-    if (!q || !names.length) continue
+    if (!names.length) continue
+    if (kind === 'relfield') continue
+    if (!q) {
+      out[kind] =
+        kind === 'record' ? await targetRecordIds(src.record ?? {}) : await targetIds(kind, names)
+      continue
+    }
     const cols = [`${q.id} as id`, `${q.name} as name`]
     if (kind === 'user') cols.push('status', 'account_kind', 'is_redacted')
     const rows = (await db(q.table).whereIn(q.name, names.slice(0, 2000)).select(cols)) as DictRow[]
@@ -445,6 +542,8 @@ interface Ready {
   flags: PlanFlag[]
   /** Per step: the outbound / secret paths the source took off (they stay as set here). */
   stripped_steps: Array<{ key: string; label: string | null; paths: string[] }>
+  /** `<kind>:<target id>` → name (the readable plan). */
+  names: Record<string, string>
 }
 
 function refusalError(
@@ -514,7 +613,9 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
     target: live,
     sourceDict: req.refs,
     targetDict: await targetDict(req.refs),
-    runKey: req.run_key
+    runKey: req.run_key,
+    // Forms / pipelines: a rule on a relation field names a record (the target's relations).
+    relations: needsRelations(engineSource) ? await relationsOrRefuse() : undefined
   })
   // Steps the source stripped an outbound part from, by the TARGET's step id.
   const stepIds = mapped.ids.nivaro_flow_operations ?? new Map<string, string>()
@@ -533,14 +634,42 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
     procs = p.items
     refusals.push(...p.refusals)
   }
+  // With removals on: a pipeline, step, move or form records here still use cannot go (IN_USE).
+  if (req.deletes && !refusals.length)
+    refusals.push(...(await inUseOrRefuse(removals(mapped.tables, live))))
   if (refusals.length) throw refusalError(refusals)
   await breathe()
   const kept = applyTargetKeeps(mapped.tables, reg, live)
-  const prepared = applyFlowKeeps(kept, live, stripped, {
-    sessionSecret: String(config.SESSION_SECRET ?? ''),
-    runKey: req.run_key
-  })
+  const prepared = applyFormKeeps(
+    applyFlowKeeps(kept, live, stripped, {
+      sessionSecret: String(config.SESSION_SECRET ?? ''),
+      runKey: req.run_key
+    }),
+    live
+  )
+  // Forms and pipelines: addresses and secrets the source took off come back from the target's
+  // own rows; a move's action that has none here arrives switched off; anything else refuses.
+  const strippedConfig: Record<string, Record<string, string[]>> = {}
+  for (const [t, byKey] of Object.entries(req.stripped)) {
+    if (t === 'nivaro_flow_operations') continue
+    const ids = mapped.ids[t]
+    if (!ids) continue
+    for (const [srcId, paths] of Object.entries(byKey)) {
+      const id = ids.get(srcId)
+      if (id) strippedConfig[t] = { ...(strippedConfig[t] ?? {}), [id]: paths }
+    }
+  }
+  const configKeeps = applyConfigJsonKeeps(prepared, live, strippedConfig, (t, d) =>
+    rowTitle(t, d, { incoming: prepared.tables, live, names: mapped.names })
+  )
   const warnings: string[] = []
+  const newGroups = mapped.inserted.nivaro_pipeline_owner_groups?.size ?? 0
+  if (newGroups)
+    warnings.push(
+      `${newGroups} owner group${newGroups === 1 ? ' is' : 's are'} new here and arrive${newGroups === 1 ? 's' : ''} with nobody in ${newGroups === 1 ? 'it' : 'them'}: people never travel. Add them on this environment's owner matrix, or records in ${newGroups === 1 ? 'that cell have' : 'those cells have'} no owner.`
+    )
+  // An owner group updated in place with other filter values: its people now own other records.
+  warnings.push(...(await changedGroupWarnings(mapped.changedGroups, prepared.tables, live)))
   const v = String(theirs.instance?.version ?? '')
   if (v && v !== NIVARO_VERSION)
     warnings.push(
@@ -549,14 +678,20 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
   const engineSnap: ConfigSnapshot = { ...theirs, tables: prepared.tables }
   const orphans = orphanSteps(mapped.tables, live)
   const alsoDelete = orphans.length ? { nivaro_flow_operations: orphans.map((o) => o.key) } : null
-  const flags = renameSuspects(mapped.tables, live, mapped.inserted.nivaro_flows)
-  const stripped_steps = Object.entries(stripped).map(([key, paths]) => ({
-    key,
-    label:
-      nameOf(prepared.tables.nivaro_flow_operations?.[key]?.data) ??
-      nameOf(live.nivaro_flow_operations?.[key]?.data),
-    paths: paths.slice(0, 50)
-  }))
+  const flags = [
+    ...renameSuspects(mapped.tables, live, mapped.inserted.nivaro_flows),
+    ...pipelineFlags(mapped.tables, live, mapped.inserted)
+  ]
+  const stripped_steps = [
+    ...Object.entries(stripped).map(([key, paths]) => ({
+      key,
+      label:
+        nameOf(prepared.tables.nivaro_flow_operations?.[key]?.data) ??
+        nameOf(live.nivaro_flow_operations?.[key]?.data),
+      paths: paths.slice(0, 50)
+    })),
+    ...configKeeps.stripped
+  ]
   const ref = `hub:${req.run_key}:${createHash('sha256')
     .update(
       JSON.stringify([
@@ -584,8 +719,27 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
     alsoDelete,
     orphans,
     flags,
-    stripped_steps
+    stripped_steps,
+    names: mapped.names
   }
+}
+
+/** Pure: per table, the target rows a removal would take (the source has nothing of their name). */
+export function removals(
+  mapped: ConfigSnapshot['tables'],
+  live: ConfigSnapshot['tables']
+): Record<string, Array<{ key: string; label: string | null }>> {
+  const out: Record<string, Array<{ key: string; label: string | null }>> = {}
+  for (const [t, rows] of Object.entries(mapped)) {
+    const gone = Object.entries(live[t] ?? {})
+      .filter(([k]) => !rows[k])
+      .map(([key, r]) => ({
+        key,
+        label: rowTitle(t, r.data, { incoming: mapped, live, names: {} })
+      }))
+    if (gone.length) out[t] = gone
+  }
+  return out
 }
 
 async function prodOnlyCheck(
@@ -642,29 +796,53 @@ export function shownForPlan(table: string, field: string, v: unknown): unknown 
 }
 
 /** The engine's preview rows re-shown from the full values, masked. */
-function maskPreview(
+export function maskPreview(
   preview: RestorePreview,
   incoming: ConfigSnapshot['tables'],
-  live: ConfigSnapshot['tables']
+  live: ConfigSnapshot['tables'],
+  names: Record<string, string> = {}
 ): RestorePreview {
+  const ctx = { incoming, live, names }
   return {
     ...preview,
     tables: preview.tables.map((t) => ({
       ...t,
-      rows: t.rows.map((r) => ({
-        ...r,
-        fields: r.fields.map((f) => ({
-          field: f.field,
-          now:
-            r.op === 'insert'
-              ? null
-              : shownForPlan(t.table, f.field, live[t.table]?.[r.key]?.data[f.field]),
-          was:
-            r.op === 'delete'
-              ? null
-              : shownForPlan(t.table, f.field, incoming[t.table]?.[r.key]?.data[f.field])
-        }))
-      }))
+      rows: t.rows.map((r) => {
+        if (READABLE_TABLES.has(t.table)) {
+          // Forms and pipelines: titled in words, references by name, JSON path by path.
+          const after = incoming[t.table]?.[r.key]?.data
+          const now = live[t.table]?.[r.key]?.data
+          const title = rowTitle(t.table, after ?? now ?? {}, ctx)
+          return {
+            ...r,
+            label: title ?? r.label,
+            fields: r.fields.flatMap((f) =>
+              showField(
+                t.table,
+                f.field,
+                r.op === 'insert' ? null : stripFormJson(now?.[f.field]),
+                r.op === 'delete' ? null : stripFormJson(after?.[f.field]),
+                ctx,
+                r.op
+              )
+            )
+          }
+        }
+        return {
+          ...r,
+          fields: r.fields.map((f) => ({
+            field: f.field,
+            now:
+              r.op === 'insert'
+                ? null
+                : shownForPlan(t.table, f.field, live[t.table]?.[r.key]?.data[f.field]),
+            was:
+              r.op === 'delete'
+                ? null
+                : shownForPlan(t.table, f.field, incoming[t.table]?.[r.key]?.data[f.field])
+          }))
+        }
+      })
     }))
   }
 }
@@ -724,7 +902,7 @@ export async function planPromotion(body: unknown): Promise<PromotionPlanAnswer>
       `${r.orphans.length} step${r.orphans.length === 1 ? '' : 's'} of a promoted flow ${r.orphans.length === 1 ? 'is' : 'are'} not on the source and will be removed with it (undo puts ${r.orphans.length === 1 ? 'it' : 'them'} back).`
     )
   if (check?.error) warnings.push(`Could not check for changes made here: ${check.error}`)
-  const shown = maskPreview(preview, r.prepared.tables, r.live)
+  const shown = maskPreview(preview, r.prepared.tables, r.live, r.names)
   const procHash = procsRef(r.procs)
   if (r.procs.length) {
     const pt = procPreviewTable(r.procs)

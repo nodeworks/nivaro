@@ -1100,7 +1100,7 @@ describe('neon adapter: declares outputs and none leak into observed/desired', (
     expect(keys('neon.branch')).toEqual(['database_url', 'host', 'database', 'user', 'password'])
     expect(keys('neon.database')).toEqual(['database_url', 'host', 'database', 'user', 'password'])
     expect(keys('neon.role')).toEqual(['user', 'password'])
-    expect(keys('neon.project')).toBeUndefined()
+    expect(keys('neon.project')).toEqual(['database_url', 'host', 'database', 'user', 'password'])
     for (const t of neonAdapter.types)
       for (const o of t.outputs ?? []) {
         expect(o.secret).toBe(['database_url', 'password'].includes(o.key))
@@ -1280,6 +1280,50 @@ describe('neon adapter: declares outputs and none leak into observed/desired', (
     ).rejects.toMatchObject({
       code: 'NEON_OUT_OF_ACCOUNT'
     })
+  })
+})
+
+describe('neon adapter: project outputs (a location’s shared database)', () => {
+  it('a project may be Hub-owned (shared scope) as well as an app’s', () => {
+    const t = neonAdapter.types.find((x) => x.key === 'neon.project')!
+    expect(t.scope).toBe('app')
+    expect(t.scopes).toEqual(['app', 'shared'])
+  })
+
+  it('readOutputs on a project reads its primary branch’s first database and owner', async () => {
+    const { ctx, calls } = harness([
+      ...PROJECT_ROUTES,
+      {
+        method: 'GET',
+        path: new RegExp(`^/projects/${PRJ}/branches$`),
+        body: fx('branches')
+      },
+      {
+        method: 'GET',
+        path: new RegExp(`^/projects/${PRJ}/branches/${MAIN}/databases$`),
+        body: fx('databases')
+      },
+      {
+        method: 'GET',
+        path: new RegExp(`^/projects/${PRJ}/connection_uri$`),
+        body: fx('connection-uri')
+      }
+    ])
+    const out = await neonAdapter.readOutputs!(ctx, 'neon.project', PRJ)
+    expect(out).toMatchObject({ user: 'app_owner', database: 'appdb', password: ROLE_PASS })
+    expect(out.host).toContain('-pooler')
+    const uri = calls.find((c) => c.path.endsWith('/connection_uri'))!
+    // The primary branch (`default: true`), never the staging one.
+    expect(uri.query.get('branch_id')).toBe(MAIN)
+  })
+
+  it('a project of another organisation answers NEON_OUT_OF_ACCOUNT', async () => {
+    const foreign = harness([
+      { method: 'GET', path: /^\/projects\/prj-test-other-0009$/, body: fx('project-other-org') }
+    ])
+    await expect(
+      neonAdapter.readOutputs!(foreign.ctx, 'neon.project', 'prj-test-other-0009')
+    ).rejects.toMatchObject({ code: 'NEON_OUT_OF_ACCOUNT' })
   })
 })
 

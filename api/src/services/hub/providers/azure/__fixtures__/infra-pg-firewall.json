@@ -1,0 +1,18 @@
+{
+  "value": [
+    {
+      "name": "box",
+      "properties": {
+        "startIpAddress": "203.0.113.44",
+        "endIpAddress": "203.0.113.44"
+      }
+    },
+    {
+      "name": "old-office",
+      "properties": {
+        "startIpAddress": "192.0.2.1",
+        "endIpAddress": "192.0.2.1"
+      }
+    }
+  ]
+}

@@ -170,6 +170,15 @@ export interface StoredChangePlan {
  *               create / adopt / update only; while it is `removing`: deletes only, and only of
  *               resources the build made (`made.resources`, never one it adopted). Any other
  *               status, or no such build, refuses. Hub-wide freezes apply as to any shared change.
+ *  - data       hubx neon: a Hub data run (nivaro_hub_data_runs) of this environment — an instant
+ *               refresh on Neon, a point-in-time restore or the rollback / window end of one.
+ *               App scope only. While the run is `running`: create / adopt / update (an update
+ *               only of a resource the run made or adopted); deletes only of resources the run
+ *               LISTED itself (artifact `made` + `retire`, written by Hub code), also after it
+ *               ended (the window end removes the old copy). A restore and a rollback are
+ *               treated like a rollback (freezes and deploy windows do not stop them); an instant
+ *               refresh is judged against freezes and deploy windows like any change, its plan
+ *               included.
  */
 export type ChangeOrigin =
   | { kind: 'promotion'; deployId: number }
@@ -177,6 +186,7 @@ export type ChangeOrigin =
   | { kind: 'retirement'; retirementId: number }
   | { kind: 'renewal'; resourceId: number }
   | { kind: 'location'; buildId: number }
+  | { kind: 'data'; runId: number }
 
 /** One entry of `nivaro_hub_resource_changes.steps`, one per op (same order as plan.ops). */
 export interface ChangeStep {

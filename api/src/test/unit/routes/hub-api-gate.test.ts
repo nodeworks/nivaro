@@ -422,8 +422,16 @@ describe('every registered Hub route is behind the gate', () => {
     expect(hub.length).toBeGreaterThan(80)
     const raw = hub.filter((r) => carriesRawAuth(r.preHandler)).map((r) => `${r.method} ${r.url}`)
     expect(raw).toEqual([])
-    // Only the shared deployment's tenant list (its own bearer) has no person gate.
+    // Only the shared deployment's tenant list and the Hub-to-Hub recovery calls (each its own
+    // bearer, checked in its plugin's onRequest) have no person gate.
     const open = hub.filter((r) => !carriesHubGate(r.preHandler)).map((r) => `${r.method} ${r.url}`)
-    expect(open.every((r) => r.includes('/api/hub/shared/:key/tenants'))).toBe(true)
+    const bearer = [
+      '/api/hub/shared/:key/tenants',
+      '/api/hub/dr/feed',
+      '/api/hub/dr/feed/backups/:id',
+      '/api/hub/dr/feed/fence',
+      '/api/hub/dr/peer'
+    ]
+    expect(open.filter((r) => !bearer.some((b) => r.endsWith(` ${b}`)))).toEqual([])
   })
 })

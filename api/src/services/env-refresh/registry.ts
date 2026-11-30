@@ -461,9 +461,30 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
       // Hub provider cost feed + domain watch (586): billed rows per day, registrar domain checks
       'nivaro_hub_provider_costs',
       'nivaro_hub_domain_checks',
+      // Hub cost watch (592): budget alerts sent, cost anomalies with people's decisions
+      'nivaro_hub_cost_alerts',
+      'nivaro_hub_cost_anomalies',
+      // Hub as code (598): export / plan / apply runs and GitLab webhook deliveries
+      'nivaro_hub_code_runs',
+      'nivaro_hub_code_events',
+      // Hub recovery (599): the Hub's own backup/drill/pull runs and its role, epoch and settings
+      'nivaro_hub_dr_runs',
+      'nivaro_hub_dr_state',
+      // Hub location cost (596): spot state per location, dismissed right-sizing suggestions
+      'nivaro_hub_location_spot',
+      'nivaro_hub_rightsize_dismissals',
+      // Hub failover (597): each environment's standby location, replica and failover state
+      'nivaro_hub_standbys',
       // Hub AWS deploy locations (587): location builds, removals and agent updates (sealed
       // enrol code, agent token and database password)
       'nivaro_hub_location_builds',
+      // Hub machine upkeep + private registries (591): reboot state per location, sealed
+      // registry credentials per driver
+      'nivaro_hub_location_upkeep',
+      'nivaro_hub_registry_credentials',
+      // Hub runbooks (594): runbook definitions and their runs
+      'nivaro_hub_runbooks',
+      'nivaro_hub_runbook_runs',
       // Hub placement (580): regions + host membership, cost centres, peer Hubs (sealed key)
       'nivaro_hub_regions',
       'nivaro_hub_region_drivers',

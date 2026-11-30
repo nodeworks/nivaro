@@ -508,6 +508,118 @@ describe('planLocation', () => {
     ).resolves.toBeTruthy()
   })
 
+  describe('a Neon shared database', () => {
+    const neonDb = {
+      engine: 'postgres' as const,
+      provider: 'neon' as const,
+      connection_id: 9,
+      pg_version: ''
+    }
+    const neonDeps = (over: Partial<LocationPlanDeps> = {}) =>
+      fakeDeps({
+        readNeonConnection: vi.fn(async (id: number) =>
+          id === 9 ? { id: 9, name: 'Neon' } : null
+        ),
+        ...over
+      })
+
+    it('adds a neon_database step: one Neon project on the Neon connection, in the matching region', async () => {
+      const plan = await planLocation({ ...base, shared_database: neonDb }, neonDeps())
+      expect(plan.steps.map((s) => s.key)).toEqual([
+        'network',
+        'database',
+        'neon_database',
+        'machine',
+        'wait',
+        'pin',
+        'enrol',
+        'register'
+      ])
+      const step = stepOf(plan, 'neon_database')
+      expect(step?.connection_id).toBe(9)
+      expect(step?.region).toBe('aws-us-east-1')
+      expect(step?.roles).toEqual(['neon_project'])
+      expect(step?.ops).toEqual([
+        {
+          action: 'create',
+          type: 'neon.project',
+          fields: { name: 'nvr-east-db', region: 'aws-us-east-1', pgVersion: '17' }
+        }
+      ])
+      // No RDS server, its group or its parameters: only the subnet group every location has.
+      expect(types(stepOf(plan, 'database')?.ops ?? [])).toEqual(['aws.rds_subnet_group'])
+      expect(plan.input.shared_database).toEqual({ ...neonDb, pg_version: '17' })
+      expect(plan.exposure).toContain('Neon database reachable over the internet (password + TLS)')
+      expect(plan.exposure).not.toContain("database port open to the Hub's address")
+      expect(plan.removes).toContain('Neon project nvr-east-db')
+    })
+
+    it('needs no RDS bundle and no Hub-address rule', async () => {
+      const plan = await planLocation(
+        { ...base, hub_cidrs: ['0.0.0.0/0'], shared_database: neonDb },
+        neonDeps({ rdsCaReady: vi.fn(() => false) })
+      )
+      expect(stepOf(plan, 'neon_database')).toBeDefined()
+    })
+
+    it('prices each step on its own connection and region', async () => {
+      const estimate = vi.fn(async (_ops: unknown[], at: { connectionId: number }) =>
+        at.connectionId === 9
+          ? {
+              monthly_cents: 1900,
+              lines: [{ label: 'neon.project nvr-east-db', monthly_cents: 1900 }]
+            }
+          : { monthly_cents: 1000, lines: [{ label: 'aws part', monthly_cents: 1000 }] }
+      )
+      const plan = await planLocation({ ...base, shared_database: neonDb }, neonDeps({ estimate }))
+      expect(estimate.mock.calls.map((c) => c[1])).toEqual([
+        { connectionId: 1, region: 'us-east-1' },
+        { connectionId: 9, region: 'aws-us-east-1' },
+        { connectionId: 1, region: 'us-east-1' }
+      ])
+      expect(plan.estimate.monthly_cents).toBe(2 * 1000 + 1900)
+      expect(plan.estimate.lines.map((l) => l.label)).toContain('neon.project nvr-east-db')
+    })
+
+    it('a region Neon does not serve → NEON_REGION_UNAVAILABLE', async () => {
+      expect(
+        await refusal(
+          planLocation({ ...base, region: 'ca-central-1', shared_database: neonDb }, neonDeps())
+        )
+      ).toBe('NEON_REGION_UNAVAILABLE')
+    })
+
+    it('a connection that is not a usable Neon one → NEON_CONNECTION_UNUSABLE', async () => {
+      expect(
+        await refusal(
+          planLocation({ ...base, shared_database: { ...neonDb, connection_id: 4 } }, neonDeps())
+        )
+      ).toBe('NEON_CONNECTION_UNUSABLE')
+    })
+
+    it('refuses a bad connection id or Postgres version → BAD_INPUT', async () => {
+      for (const bad of [
+        { ...neonDb, connection_id: 0 },
+        { ...neonDb, pg_version: '12' }
+      ])
+        expect(await refusal(planLocation({ ...base, shared_database: bad }, neonDeps()))).toBe(
+          'BAD_INPUT'
+        )
+    })
+
+    it('an RDS plan hashes as before (no provider in its input)', async () => {
+      const rds = { engine: 'postgres' as const, instance_class: 'db.t4g.micro', storage_gb: 20 }
+      const a = await planLocation({ ...base, shared_database: rds }, fakeDeps())
+      const b = await planLocation(
+        { ...base, shared_database: { ...rds, provider: 'rds' } },
+        fakeDeps()
+      )
+      expect(a.input.shared_database).toEqual(rds)
+      expect(b.plan_hash).toBe(a.plan_hash)
+      expect(a.steps.some((s) => s.connection_id != null)).toBe(false)
+    })
+  })
+
   it('no shared database → no database exposure line', async () => {
     const plan = await planLocation(base, fakeDeps())
     expect(plan.exposure.join()).not.toMatch(/database/)

@@ -159,6 +159,7 @@ const GENERIC_TITLE: Record<string, string> = {
   promote_failed: 'A deploy did not finish',
   auto_rollback: 'The Hub rolled a deploy back',
   uptime_down: 'The app stopped answering',
+  cost_budget: 'Spending passed its budget',
   drift: 'What runs no longer matches the Hub',
   test: 'Test page'
 }

@@ -29,17 +29,48 @@ export type LocationStatus =
   | 'removed'
   | 'interrupted'
 
-export type LocationKind = 'build' | 'removal' | 'agent_update' | 'address_update'
+export type LocationKind =
+  | 'build'
+  | 'removal'
+  | 'agent_update'
+  | 'address_update'
+  | 'reboot'
+  | 'resize'
+  | 'machine_replace'
 
 export type LocationStepKey =
   | 'network'
   | 'edge'
   | 'database'
+  | 'neon_database'
   | 'machine'
   | 'wait'
   | 'pin'
   | 'enrol'
   | 'register'
+  // A reboot's steps (Hub agent 0.2.8); `wait` is shared with the build.
+  | 'notify'
+  | 'banner'
+  | 'reboot'
+  | 'stacks'
+  | 'smoke'
+  | 'banner_clear'
+  // A resize's and a new machine's steps (loccost).
+  | 'resize'
+  | 'retire'
+  | 'move'
+  | 'repin'
+
+/** A reboot row's steps in run order. */
+export const REBOOT_STEP_ORDER: LocationStepKey[] = [
+  'notify',
+  'banner',
+  'reboot',
+  'wait',
+  'stacks',
+  'smoke',
+  'banner_clear'
+]
 
 export const LOCATION_STEP_ORDER: LocationStepKey[] = [
   'network',
@@ -61,23 +92,44 @@ export interface LocationStepState {
 
 /** What the person picks (api services/hub/location/plan.ts `LocationInput`). */
 export interface LocationInput {
+  /** The cloud; absent = AWS. */
+  provider?: 'azure'
   key: string
   name: string
   connection_id: number
+  /** Azure: the subscription the parts are made in. */
+  subscription_id?: string
   region: string
   /** Existing: vpc_id + subnet_ids (managed resource ids). New: cidr of the VPC to make. */
   network: { vpc_id?: number; subnet_ids?: number[]; cidr?: string }
   instance_type: string
   root_volume_gb: number
   key_name?: string | null
+  /** Azure: an OpenSSH public key for break-glass sign-in (null = a throwaway one). */
+  ssh_public_key?: string | null
   zone_resource_id: number
   tls_mode: 'letsencrypt' | 'load_balancer'
   acme_email?: string | null
   /** IPv4 ranges the agent port is open to; ['0.0.0.0/0'] = anywhere. */
   hub_cidrs: string[]
-  shared_database?: { engine: 'postgres'; instance_class: string; storage_gb: number } | null
+  shared_database?: SharedDatabaseInput | null
   agent_version?: string
+  /** loccost: 'spot' = the machine runs on spot capacity; absent = on demand. */
+  market?: 'spot'
 }
+
+/** The shared database: an RDS server in the location's network, or a Neon project. */
+export type SharedDatabaseInput =
+  | { engine: 'postgres'; instance_class: string; storage_gb: number }
+  | { engine: 'postgres'; provider: 'neon'; connection_id: number; pg_version: string }
+  /** An Azure location's Azure Database for PostgreSQL flexible server. */
+  | {
+      engine: 'postgres'
+      provider: 'azure'
+      sku_name: string
+      storage_gb: number
+      pg_version: string
+    }
 
 export interface LocationPlanOp {
   action: string
@@ -87,6 +139,8 @@ export interface LocationPlanOp {
 }
 
 export interface LocationPlan {
+  /** The cloud; absent = AWS. */
+  provider?: 'azure'
   input: LocationInput
   ami: string
   steps: Array<{ key: LocationStepKey; ops: LocationPlanOp[]; roles?: Array<string | null> }>
@@ -103,7 +157,19 @@ export interface LocationPlan {
    * release sets its image digests). Start is refused while there is one.
    */
   blockers?: Array<{ code: string; message: string }>
+  /** A spot machine: the expected price against on demand (loccost). */
+  spot?: SpotSaving
   plan_hash: string
+}
+
+/** What a spot machine is expected to cost against the same machine on demand. */
+export interface SpotSaving {
+  spot_hourly_usd: number | null
+  on_demand_monthly_cents: number | null
+  spot_monthly_cents: number | null
+  saving_monthly_cents: number | null
+  saving_pct: number | null
+  words: string
 }
 
 /** A part a build made (or would remove), with what it costs a month. */
@@ -123,6 +189,8 @@ export interface LocationPart {
 export interface LocationSummary {
   id: number
   key: string
+  /** The cloud the location runs on. */
+  provider: LocationProvider
   name: string
   kind: LocationKind
   status: LocationStatus
@@ -130,8 +198,10 @@ export interface LocationSummary {
   driver_name: string | null
   region: string | null
   tls_mode: 'letsencrypt' | 'load_balancer' | null
-  /** The build made a shared RDS server for its apps (database choice B). */
+  /** The build made a shared database for its apps (database choice B). */
   shared_database: boolean
+  /** Which kind of shared database: an RDS server, or a Neon project; null = none. */
+  shared_database_provider: 'rds' | 'neon' | 'azure' | null
   /**
    * The Hub stopped trusting the agent (its certificate changed after an update): nothing deploys
    * there until a person checked the machine and lifts it.
@@ -147,6 +217,74 @@ export interface LocationSummary {
   error_code: string | null
   created_at: string | null
   updated_at: string | null
+  /** Hub agent 0.2.8: the machine's reboot status and the location's reboot settings. */
+  upkeep: LocationUpkeep | null
+}
+
+/** One weekly range of a maintenance window: ISO weekdays (1 = Monday) and HH:MM. */
+export interface UpkeepRange {
+  days: number[]
+  from: string
+  to: string
+}
+
+export interface UpkeepWindow {
+  ranges: UpkeepRange[]
+  time_zone: string
+}
+
+/** What the agent last said about the machine (packages/hub-agent host.ts). */
+export interface HostStatus {
+  state: 'ok' | 'pending' | 'unreadable' | 'stale'
+  reboot_required: boolean | null
+  running_kernel: string
+  installed_kernel: string | null
+  boot_id: string | null
+  booted_at: string | null
+  checked_at: string | null
+  reboot_requested_at: string | null
+}
+
+export interface LocationUpkeep {
+  auto_reboot: boolean
+  window: UpkeepWindow | null
+  window_invalid: string | null
+  host: HostStatus | null
+  host_checked_at: string | null
+  reboot_needed_since: string | null
+}
+
+export interface RebootPlan {
+  location: { id: number; key: string; name: string }
+  agent_version: string
+  host: HostStatus | null
+  reboot_needed_since: string | null
+  environments: Array<{
+    id: number
+    key: string
+    app: string
+    production: boolean
+    shared: string | null
+    smoke: boolean
+  }>
+  apps: Array<{ id: number; key: string }>
+  notify_people: number
+  downtime: { min_minutes: number; max_minutes: number }
+  window: {
+    source: 'location' | 'apps' | 'none'
+    open: boolean
+    words: string | null
+    next_opening: string | null
+    message: string | null
+    /** The location's own window cannot be read. */
+    invalid?: boolean
+  }
+  /** The stacks that were healthy when planned (judged after the reboot); null = every one. */
+  stacks_before?: string[] | null
+  needs_reason: boolean
+  smoke_suites: number
+  blockers: Array<{ code: string; message: string }>
+  plan_hash: string
 }
 
 export interface LocationDetail extends LocationSummary {
@@ -234,6 +372,29 @@ const strings = (v: unknown): string[] | null =>
   Array.isArray(v) ? v.filter((x): x is string => !!str(x)) : null
 const unwrap = (body: unknown): unknown => (isObj(body) && 'data' in body ? body.data : body)
 
+/** The shared database's kind from the row (or, older rows, the planned input). */
+function sharedDbProvider(fromRow: unknown, planned: unknown): 'rds' | 'neon' | 'azure' | null {
+  if (fromRow === 'rds' || fromRow === 'neon' || fromRow === 'azure') return fromRow
+  if (!planned || typeof planned !== 'object') return null
+  const p = (planned as { provider?: unknown }).provider
+  return p === 'neon' ? 'neon' : p === 'azure' ? 'azure' : 'rds'
+}
+
+export type LocationProvider = 'aws' | 'azure'
+
+/** The cloud of a row: the server's `provider`, else its plan's (absent = AWS). */
+function providerOfRaw(r: Raw): LocationProvider {
+  if (r.provider === 'azure') return 'azure'
+  return isObj(r.plan) && r.plan.provider === 'azure' ? 'azure' : 'aws'
+}
+
+/** A location's own page (its build id): /hub/drivers/aws/:id or /hub/drivers/azure/:id. */
+export const locationPath = (id: number, provider: LocationProvider = 'aws') =>
+  `/hub/drivers/${provider}/${id}`
+
+/** "AWS" / "Azure". */
+export const providerWords = (p: LocationProvider) => (p === 'azure' ? 'Azure' : 'AWS')
+
 /** The plan's input, wherever the row carries it (`input`, or `plan.input`). */
 function inputOf(r: Raw): Partial<LocationInput> {
   if (isObj(r.input)) return r.input as Partial<LocationInput>
@@ -269,7 +430,14 @@ export function readSummary(v: unknown): LocationSummary {
   return {
     id: num(r.id) ?? 0,
     key,
-    name: str(r.name) ?? str(input.name) ?? str(driver?.name) ?? key,
+    provider: providerOfRaw(r),
+    name:
+      str(r.name) ??
+      str(input.name) ??
+      // A reboot row names its location in its plan.
+      (isObj(r.plan) && isObj(r.plan.location) ? str(r.plan.location.name) : null) ??
+      str(driver?.name) ??
+      key,
     kind: (str(r.kind) as LocationKind | null) ?? 'build',
     status: (str(r.status) as LocationStatus | null) ?? 'planned',
     driver_id: driverId,
@@ -282,12 +450,46 @@ export function readSummary(v: unknown): LocationSummary {
           ? 'letsencrypt'
           : null,
     shared_database: !!(r.shared_database ?? input.shared_database),
+    shared_database_provider: sharedDbProvider(r.shared_database_provider, input.shared_database),
     suspended: !!(r.suspended ?? driver?.suspended),
     hub_cidrs: strings(r.hub_cidrs) ?? strings(driver?.hub_cidrs) ?? strings(input.hub_cidrs) ?? [],
     monthly_cents: num(r.monthly_cents ?? r.run_rate_cents),
     error_code: str(r.error_code),
     created_at: str(r.created_at),
-    updated_at: str(r.updated_at)
+    updated_at: str(r.updated_at),
+    upkeep: readUpkeep(r.upkeep)
+  }
+}
+
+const HOST_STATES = new Set(['ok', 'pending', 'unreadable', 'stale'])
+
+function readHost(v: unknown): HostStatus | null {
+  if (!isObj(v) || !HOST_STATES.has(String(v.state))) return null
+  return {
+    state: v.state as HostStatus['state'],
+    reboot_required: v.reboot_required === true ? true : v.reboot_required === false ? false : null,
+    running_kernel: str(v.running_kernel) ?? 'unknown',
+    installed_kernel: str(v.installed_kernel),
+    boot_id: str(v.boot_id),
+    booted_at: str(v.booted_at),
+    checked_at: str(v.checked_at),
+    reboot_requested_at: str(v.reboot_requested_at)
+  }
+}
+
+export function readUpkeep(v: unknown): LocationUpkeep | null {
+  if (!isObj(v)) return null
+  const w = isObj(v.window) ? v.window : null
+  return {
+    auto_reboot: v.auto_reboot === true,
+    window:
+      w && Array.isArray(w.ranges) && str(w.time_zone)
+        ? { ranges: w.ranges as UpkeepRange[], time_zone: w.time_zone as string }
+        : null,
+    window_invalid: str(v.window_invalid),
+    host: readHost(v.host),
+    host_checked_at: str(v.host_checked_at),
+    reboot_needed_since: str(v.reboot_needed_since)
   }
 }
 
@@ -467,6 +669,26 @@ export const planAgentUpdate = (id: number) =>
 export const startAgentUpdate = (id: number, planHash: string) =>
   api.post(`/hub/locations/${id}/agent-update`, { plan_hash: planHash })
 
+/** Hub agent 0.2.8: asks the machine for its reboot status now. */
+export const checkHost = (id: number) =>
+  api.post(`/hub/locations/${id}/host/check`, {}).then((r) => readUpkeep(unwrap(r.data)))
+
+export const saveUpkeep = (
+  id: number,
+  body: { auto_reboot?: boolean; window?: UpkeepWindow | null }
+) => api.put(`/hub/locations/${id}/upkeep`, body).then((r) => readUpkeep(unwrap(r.data)))
+
+export const planReboot = (id: number) =>
+  api.post(`/hub/locations/${id}/reboot/plan`, {}).then((r) => unwrap(r.data) as RebootPlan)
+
+export const startReboot = (id: number, planHash: string, reason: string | null) =>
+  api
+    .post(`/hub/locations/${id}/reboot`, {
+      plan_hash: planHash,
+      ...(reason ? { outside_window_reason: reason } : {})
+    })
+    .then((r) => ({ id: num((unwrap(r.data) as Raw | null)?.id) ?? 0 }))
+
 /**
  * Plans the new agent port list: the location's own change plus one per app environment whose
  * database lets the Hub in. Every one must be started (`startHubAddressUpdate`).
@@ -558,11 +780,22 @@ export const LOCATION_STEP_LABELS: Record<LocationStepKey, string> = {
   network: 'Network',
   edge: 'Load balancer and certificate',
   database: 'Shared database',
+  neon_database: 'Neon database',
   machine: 'Machine',
   wait: 'Wait for the agent',
   pin: "Pin the agent's certificate",
   enrol: 'Enrol the agent',
-  register: 'Save the deploy location'
+  register: 'Save the deploy location',
+  notify: 'Tell the owners',
+  banner: 'Show the maintenance banner',
+  reboot: 'Ask the machine to reboot',
+  stacks: 'Check the stacks',
+  smoke: 'Run smoke checks',
+  banner_clear: 'Take the banner down',
+  resize: 'Change the type',
+  retire: 'Remove the old machine',
+  move: 'Move the address to the new machine',
+  repin: 'Pin the new machine'
 }
 
 /** A part by its role in the location ("the machine", "the agent's security group"). */
@@ -583,8 +816,15 @@ const ROLE_WORDS: Record<string, string> = {
   listener_http: 'the HTTP listener',
   rds_subnet_group: 'the RDS subnet group',
   rds_instance: 'the shared RDS server',
+  neon_project: 'the Neon project',
   instance: 'the machine',
-  elastic_ip: 'the elastic IP'
+  elastic_ip: 'the elastic IP',
+  resource_group: 'the resource group',
+  vnet: 'the virtual network',
+  subnet: 'the subnet',
+  public_ip: 'the public IP',
+  nic: 'the network interface',
+  postgres_server: 'the shared PostgreSQL server'
 }
 
 export const roleWords = (role: string) => {
@@ -611,7 +851,10 @@ export const RUN_KIND_WORDS: Record<LocationKind, string> = {
   build: 'Build',
   removal: 'Removal',
   agent_update: 'Agent update',
-  address_update: 'Hub address update'
+  address_update: 'Hub address update',
+  reboot: 'Reboot',
+  resize: 'Resize',
+  machine_replace: 'New machine'
 }
 
 /** An address-update change's part, in words. */
@@ -651,6 +894,30 @@ export function locationStatusWords(s: LocationStatus, kind: LocationKind = 'bui
           : 'Removing'
   if (kind === 'agent_update')
     return s === 'ready' ? 'Agent updated' : s === 'failed' ? 'Update failed' : 'Updating the agent'
+  if (kind === 'resize')
+    return s === 'ready'
+      ? 'Resized'
+      : s === 'failed'
+        ? 'Resize needs a look'
+        : s === 'interrupted'
+          ? 'Resize interrupted'
+          : 'Resizing'
+  if (kind === 'machine_replace')
+    return s === 'ready'
+      ? 'New machine running'
+      : s === 'failed'
+        ? 'New machine needs a look'
+        : s === 'interrupted'
+          ? 'New machine interrupted'
+          : 'Making a new machine'
+  if (kind === 'reboot')
+    return s === 'ready'
+      ? 'Rebooted'
+      : s === 'failed'
+        ? 'Reboot needs a look'
+        : s === 'interrupted'
+          ? 'Reboot interrupted'
+          : 'Rebooting'
   return {
     planned: 'Planned',
     running: 'Building',
@@ -708,7 +975,16 @@ export const PART_LABELS: Record<string, string> = {
   'aws.rds_subnet_group': 'RDS subnet group',
   'aws.rds_instance': 'RDS database server',
   'aws.ec2_instance': 'EC2 machine',
-  'aws.elastic_ip': 'Elastic IP'
+  'aws.elastic_ip': 'Elastic IP',
+  'azure.resource_group': 'Resource group',
+  'azure.virtual_network': 'Virtual network',
+  'azure.subnet': 'Subnet',
+  'azure.network_security_group': 'Network security group',
+  'azure.public_ip': 'Public IP',
+  'azure.network_interface': 'Network interface',
+  'azure.virtual_machine': 'Virtual machine',
+  'azure.postgres_server': 'PostgreSQL database server',
+  'neon.project': 'Neon project'
 }
 
 export const partLabel = (type: string) => PART_LABELS[type] ?? type
@@ -739,8 +1015,70 @@ export function exposureWords(line: string): string {
 
 type Copy = { title: string; hint?: string; detail?: boolean }
 
-/** Refusals and run errors of AWS deploy locations, in plain words. */
+/** Refusals and run errors of AWS and Azure deploy locations, in plain words. */
 export const LOCATION_CODE_COPY: Record<string, Copy> = {
+  // Cheaper machines (loccost): spot, resize, new machine.
+  SPOT_PRODUCTION: {
+    title: 'A spot location never carries production',
+    hint: 'AWS may stop a spot machine at any time. Use an on-demand location, or mark the environment “not production” if it is not.',
+    detail: true
+  },
+  SPOT_TYPE_FIXED: {
+    title: 'AWS cannot change the type of a spot machine',
+    hint: 'Make a new machine with the type you want instead (New machine…).'
+  },
+  SAME_MACHINE: { title: 'It already runs that type' },
+  BAD_TYPE: {
+    title: 'That type cannot be used here',
+    hint: 'Another kind of CPU needs a new machine (New machine…); an older Xen type is not supported.',
+    detail: true
+  },
+  NO_DATABASE: { title: 'This location has nothing of that kind to resize', detail: true },
+  RESIZE_TIMEOUT: {
+    title: 'The machine did not come back after its type change',
+    hint: 'Check it in the AWS console.'
+  },
+  STACKS_NOT_STARTED: {
+    title: 'Apply now did not start on every stack',
+    hint: 'Press Apply now on the environments named here.',
+    detail: true
+  },
+  NOT_AWS: { title: 'This is for AWS deploy locations only' },
+  OLD_MACHINE_LIVE: {
+    title: 'The old machine could not be proven gone',
+    hint: 'No stack was put on the new machine. Delete the old instance, then Retry machine.',
+    detail: true
+  },
+  STACKS_FAILED: {
+    title: 'Some stacks did not come back on the new machine',
+    hint: 'Press Apply now on the environments named here.',
+    detail: true
+  },
+  MACHINE_STOPPED: {
+    title: 'The machine is stopped after its type change',
+    hint: 'Plan the resize to the same type again: it only starts the machine.'
+  },
+  NEW_MACHINE_NO_ADDRESS: {
+    title: 'The new machine has no public address of its own',
+    hint: 'The old machine still serves. Remove the new one; a new machine needs a subnet that gives public addresses.',
+    detail: true
+  },
+  LOCK_LOST: {
+    title: 'The run lost its lock',
+    hint: 'Check the machine and its apps; plan again if it is still needed.'
+  },
+  SUBSCRIPTION_NOT_ALLOWED: {
+    title: 'That subscription is not on the connection’s list',
+    hint: 'Add it to the Azure connection under Outside accounts, or pick one it lists.'
+  },
+  BOOT_SCRIPT_FAILED: {
+    title: 'The machine’s setup stopped before the agent started',
+    hint: 'The step shows the machine console’s last lines. Remove what was made, then build again.'
+  },
+  IMAGE_NOT_FOUND: {
+    title: 'No Ubuntu 24.04 image was found in that region',
+    hint: 'Check the region name (like westeurope), or pick another region.'
+  },
   LB_NEEDS_TWO_ZONES: {
     title: 'This needs public subnets in two availability zones',
     hint: 'A load balancer and a shared database both do. Pick a second subnet in another zone, or let the Hub make a new network (it always gets two).'
@@ -887,6 +1225,58 @@ export const LOCATION_CODE_COPY: Record<string, Copy> = {
   ENROL_CODE_MISSING: {
     title: 'The enrolment code is missing',
     hint: 'Remove what was made and build again.'
+  },
+  // Reboots (Hub agent 0.2.8)
+  OUTSIDE_WINDOW: {
+    title: 'The maintenance window is closed',
+    hint: 'Wait for it, or say why this cannot wait and reboot now.',
+    detail: true
+  },
+  WINDOW_INVALID: {
+    title: 'The maintenance window cannot be read',
+    hint: 'Set the window again under Machine updates.'
+  },
+  FROZEN: { title: 'An app on this machine is frozen', detail: true },
+  INCIDENT_OPEN: { title: 'An incident is open on an app on this machine', detail: true },
+  FREEZE_UNKNOWN: {
+    title: 'The Hub could not read its freezes or incidents',
+    hint: 'Try again in a moment.'
+  },
+  HOST_STATUS_UNSUPPORTED: {
+    title: 'This machine cannot be rebooted from the Hub',
+    hint: 'It was built before the Hub could reboot machines. Replace the location to get reboots.'
+  },
+  REBOOT_TIMEOUT: {
+    title: 'The machine did not come back',
+    hint: 'No new boot within 15 minutes. Check it in the cloud console (AWS or Azure).'
+  },
+  STACKS_UNHEALTHY: { title: 'The machine is back, but some apps are not', detail: true },
+  SMOKE_FAILED: { title: 'Smoke checks failed after the reboot', detail: true },
+  WINDOW_REQUIRED: {
+    title: 'Set a maintenance window first',
+    hint: 'Automatic reboots only happen inside this location’s own window.'
+  },
+  BAD_WINDOW: { title: 'That window is not complete', detail: true },
+  REASON_REQUIRED: {
+    title: 'Say why this cannot wait',
+    hint: 'Between 10 and 500 characters; the owners see it.'
+  },
+  RUN_IN_PROGRESS: {
+    title: 'Something is changing an app on this machine',
+    hint: 'A deploy, move, scale run or upgrade is running there. Reboot once it has finished.',
+    detail: true
+  },
+  AGENT_BUSY: {
+    title: 'The agent was changing a stack when asked to reboot',
+    hint: 'Nothing restarted. Try again in a few minutes.'
+  },
+  INTERRUPTED: {
+    title: 'The Hub stopped while this reboot ran',
+    hint: 'Check that the machine and its apps are back; plan a new reboot if it is still needed.'
+  },
+  OUTSIDE_WINDOW_ADMIN_ONLY: {
+    title: 'Only an administrator on their own session can do this',
+    hint: 'Sign in as yourself (not through a key or View as) to start outside the window.'
   }
 }
 

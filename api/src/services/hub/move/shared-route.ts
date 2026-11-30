@@ -155,6 +155,15 @@ export function sharedStackRouter(deps: SharedRouteDeps = {}) {
       throw err
     }
     let hash: string
+    {
+      // Hub agent 0.2.8: never write to a machine that is rebooting for updates.
+      const { rebootLiveOn } = await import('../location/reboot-live.js')
+      if (await rebootLiveOn(driver.id))
+        throw new PromotionError(
+          'LOCATION_REBOOTING',
+          'The machine of this deploy location is rebooting for updates: try again once it is back (a few minutes).'
+        )
+    }
     try {
       hash = (await agent.agentApply(driver, shared.stack, spec)).spec_hash
     } catch (err) {

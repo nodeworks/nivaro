@@ -29,14 +29,14 @@ describe('hub registry', () => {
     // outside account or resource shows beside the Hub's own things of the same kind.
     expect(APPS_HUB.groups?.map((g) => [g.label, g.tabs])).toEqual([
       ['Apps', ['', 'usage', 'dependencies', 'services', 'templates', 'targets', 'lifecycle']],
-      ['Deploys', ['releases', 'changes', 'smoke', 'extensions', 'config', 'code']],
+      ['Deploys', ['releases', 'changes', 'smoke', 'runbooks', 'extensions', 'config', 'code']],
       ['Hosting', ['hosts', 'drivers', 'shared', 'capacity', 'scale', 'storage', 'cloud']],
-      ['Databases', ['databases', 'data']],
+      ['Databases', ['databases', 'data', 'recovery']],
       ['Domains', ['domains']],
       ['Messaging', ['messaging', 'on-call']],
       ['Monitoring', ['fleet', 'health', 'issues', 'incidents', 'status', 'security', 'ask']],
       ['Costs', ['costs']],
-      ['Access', ['people', 'signin', 'access', 'secrets', 'connections', 'audit']]
+      ['Access', ['people', 'signin', 'access', 'secrets', 'connections', 'audit', 'as-code']]
     ])
     const grouped = APPS_HUB.groups?.flatMap((g) => g.tabs) ?? []
     expect(grouped).toEqual(APPS_HUB.tabs.map((t) => t.path))
@@ -72,6 +72,7 @@ describe('hub registry', () => {
       'connections',
       'databases',
       'data',
+      'recovery',
       'storage',
       'fleet',
       'health',
@@ -116,10 +117,12 @@ describe('hub registry', () => {
       'capacity',
       'scale',
       'data',
+      'recovery',
       'people',
       'secrets',
       'connections',
-      'audit'
+      'audit',
+      'as-code'
     ])
     expect(hubPageForEveryone('/hub/databases')).toBe(true)
     expect(hubPageForEveryone('/hub/data')).toBe(false)

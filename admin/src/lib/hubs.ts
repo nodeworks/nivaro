@@ -180,6 +180,12 @@ export const APPS_HUB: HubDef = {
       keywords: 'post-deploy tests verify checks after deploy'
     },
     {
+      path: 'runbooks',
+      label: 'Runbooks',
+      hint: 'Named operations buttons: restart, roll back, scale, freeze, check — run as you.',
+      keywords: 'runbook playbook restart rollback scale operations button approval'
+    },
+    {
       path: 'extensions',
       label: 'Extensions',
       hint: 'Which extension version each environment runs.',
@@ -190,7 +196,8 @@ export const APPS_HUB: HubDef = {
       adminOnly: true,
       label: 'Config promotion',
       hint: 'Move configuration from one environment of an app to another, with undo.',
-      keywords: 'configuration promote layouts flows roles settings copy between environments'
+      keywords:
+        'configuration promote layouts forms pipelines owner groups flows roles settings copy between environments'
     },
     {
       path: 'code',
@@ -262,6 +269,14 @@ export const APPS_HUB: HubDef = {
       label: 'Backups & refresh',
       hint: 'Backups, restore drills and refreshes, per environment.',
       keywords: 'backup restore drill refresh copy production to staging rehearsal data'
+    },
+    {
+      path: 'recovery',
+      adminOnly: true,
+      label: 'Hub recovery',
+      hint: 'The Hub’s own backups, its standby and the steps to bring the Hub back.',
+      keywords:
+        'disaster recovery dr standby failover promote fence self-backup hub backup rpo rto runbook'
     },
     // ── Domains, DNS and certificates ──
     {
@@ -378,6 +393,14 @@ export const APPS_HUB: HubDef = {
       label: 'Audit log',
       hint: 'Every change made through the Hub, by whom and when.',
       keywords: 'audit history who changed csv'
+    },
+    {
+      path: 'as-code',
+      adminOnly: true,
+      label: 'Hub as code',
+      hint: 'The Hub’s own setup in Git: export it, review changes as merge requests, apply them.',
+      keywords:
+        'git gitlab repository yaml export import infrastructure as code merge request drift apply setup backup'
     }
   ],
   groups: [
@@ -390,7 +413,7 @@ export const APPS_HUB: HubDef = {
       key: 'deploys',
       label: 'Deploys',
       title: 'Code and deploys',
-      tabs: ['releases', 'changes', 'smoke', 'extensions', 'config', 'code']
+      tabs: ['releases', 'changes', 'smoke', 'runbooks', 'extensions', 'config', 'code']
     },
     {
       key: 'hosting',
@@ -402,7 +425,7 @@ export const APPS_HUB: HubDef = {
       key: 'databases',
       label: 'Databases',
       title: 'Databases and caches',
-      tabs: ['databases', 'data']
+      tabs: ['databases', 'data', 'recovery']
     },
     {
       key: 'domains',
@@ -427,7 +450,7 @@ export const APPS_HUB: HubDef = {
       key: 'access',
       label: 'Access',
       title: 'People and access',
-      tabs: ['people', 'signin', 'access', 'secrets', 'connections', 'audit']
+      tabs: ['people', 'signin', 'access', 'secrets', 'connections', 'audit', 'as-code']
     }
   ]
 }

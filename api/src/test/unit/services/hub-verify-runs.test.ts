@@ -845,11 +845,13 @@ describe('extension version manager', () => {
     const row = await db('nivaro_hub_deploys').where({ id: out.deploy_id }).first()
     expect(row).toMatchObject({ kind: 'extension', status: 'running', version: '0.3.214' })
     expect(lock.release).not.toHaveBeenCalled()
-    expect(deployJob).toHaveBeenCalledWith(expect.anything(), 'production', 'f'.repeat(40), {
-      before: null,
-      deploy: 'deploy',
-      minutes: 60
-    })
+    expect(deployJob).toHaveBeenCalledWith(
+      expect.anything(),
+      'production',
+      'f'.repeat(40),
+      // The wait stops when the lock is lost (Hub disaster recovery: a fenced Hub).
+      { before: null, deploy: 'deploy', minutes: 60, signal: expect.any(AbortSignal) }
+    )
     finishDeploy(false)
     await vi.waitFor(async () =>
       expect((await db('nivaro_hub_deploys').where({ id: out.deploy_id }).first()).status).toBe(

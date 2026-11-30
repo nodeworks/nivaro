@@ -30,6 +30,7 @@ export type EventKind =
   | 'acknowledged'
   | 'resolved'
   | 'postmortem'
+  | 'runbook'
 
 export interface BannerEnvState {
   state: string

@@ -69,6 +69,10 @@ export type NotifyEventKey =
   | 'cert.expiring'
   | 'domain.expiring'
   | 'cost.over_budget'
+  | 'cost.anomaly'
+  | 'failover.finished'
+  | 'standby.degraded'
+  | 'failover.drill_due'
 
 export interface NotifyRoute {
   id: number

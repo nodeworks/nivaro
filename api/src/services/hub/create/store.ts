@@ -7,10 +7,12 @@
 // Nothing secret is ever written here: `steps` holds step notes, `made` the ids and names of what
 // the creation made (GitLab project, driver, placement, component, database row) plus the public
 // half of the app's deploy key; `error` is scrubbed by the runner before it gets here.
+
 import { randomUUID } from 'node:crypto'
 import type { Knex } from 'knex'
 import { insertReturningId } from '../../../db/dialect/ef.js'
 import { db } from '../../../db/index.js'
+import { hubDrRunsStopped } from '../dr/role-cache.js'
 import { appPromoteRedis, type PromoteRedis } from '../promote-lock.js'
 import {
   type CreationKind,
@@ -83,6 +85,8 @@ export interface CreationMade {
       settings: Record<string, string>
       secrets: string | null
       extension_pins: Record<string, string>
+      /** #15: the private image repository the stack runs (absent/null = the Hub image). */
+      image_repository?: string | null
     }
     /**
      * Spec 5.10: where the database lives when it is not a row recorded at the start. `rds_own` =
@@ -448,6 +452,9 @@ export function redisKeyedLock(redis: PromoteRedis, ttlMs = CREATE_LOCK_TTL_MS):
       }
     },
     async renew(key, token) {
+      // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+      // here and stop at their next checkpoint.
+      if (hubDrRunsStopped()) return false
       try {
         return Number(await redis.eval(RENEW_SCRIPT, 1, key, token, ttlMs)) === 1
       } catch {
@@ -472,6 +479,9 @@ export function memoryKeyedLock(ttlMs = CREATE_LOCK_TTL_MS): KeyedLock {
       return token
     },
     async renew(key, token) {
+      // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+      // here and stop at their next checkpoint.
+      if (hubDrRunsStopped()) return false
       const h = held.get(key)
       if (h?.token !== token) return false
       h.until = Date.now() + ttlMs

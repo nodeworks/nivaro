@@ -35,6 +35,10 @@ export type HubNotifyEvent =
   | 'cert.expiring'
   | 'domain.expiring'
   | 'cost.over_budget'
+  | 'cost.anomaly'
+  | 'failover.finished'
+  | 'standby.degraded'
+  | 'failover.drill_due'
 
 export const HUB_NOTIFY_EVENTS: readonly HubNotifyEvent[] = [
   'deploy.started',
@@ -48,7 +52,11 @@ export const HUB_NOTIFY_EVENTS: readonly HubNotifyEvent[] = [
   'backup.failed',
   'cert.expiring',
   'domain.expiring',
-  'cost.over_budget'
+  'cost.over_budget',
+  'cost.anomaly',
+  'failover.finished',
+  'standby.degraded',
+  'failover.drill_due'
 ]
 
 export const NOTIFY_EVENT_LABELS: Record<HubNotifyEvent, string> = {
@@ -63,7 +71,11 @@ export const NOTIFY_EVENT_LABELS: Record<HubNotifyEvent, string> = {
   'backup.failed': 'Backup failed',
   'cert.expiring': 'Certificate expiring',
   'domain.expiring': 'Domain expiring',
-  'cost.over_budget': 'Over budget'
+  'cost.over_budget': 'Over budget',
+  'cost.anomaly': 'Unusual cost',
+  'failover.finished': 'Failover finished',
+  'standby.degraded': 'Standby behind',
+  'failover.drill_due': 'Failover drill due'
 }
 
 const SEVERITY: Record<HubNotifyEvent, NotifySeverity> = {
@@ -78,7 +90,11 @@ const SEVERITY: Record<HubNotifyEvent, NotifySeverity> = {
   'backup.failed': 'critical',
   'cert.expiring': 'warning',
   'domain.expiring': 'warning',
-  'cost.over_budget': 'warning'
+  'cost.over_budget': 'warning',
+  'cost.anomaly': 'warning',
+  'failover.finished': 'critical',
+  'standby.degraded': 'warning',
+  'failover.drill_due': 'info'
 }
 
 export interface HubNotifyPayload {

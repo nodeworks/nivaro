@@ -18,6 +18,15 @@ import {
   typeIndex
 } from '../providers/providers-api'
 import {
+  type AlertChoice,
+  AnomaliesCard,
+  BudgetAlertFields,
+  ForecastCard,
+  parseThresholdText,
+  SentAlertsLine,
+  useForecast
+} from './CostWatch'
+import {
   type CostBudget,
   cents,
   costKeys,
@@ -30,6 +39,7 @@ import {
   saveCostSettings,
   signedCents
 } from './cost-api'
+import { LocationSavingsCard } from './LocationSavingsCard'
 import { useLiveCosts } from './use-costs'
 
 /**
@@ -42,6 +52,7 @@ import { useLiveCosts } from './use-costs'
 export function HubCostsNow({ isAdmin }: { isAdmin: boolean }) {
   const live = useLiveCosts(null)
   const apps = useQuery({ queryKey: hubKeys.apps(), queryFn: fetchHubApps })
+  const { appId } = useAppFilter()
   if (live.isPending) return <Skeleton className='h-48 w-full' />
   if (live.isError)
     return (
@@ -55,11 +66,14 @@ export function HubCostsNow({ isAdmin }: { isAdmin: boolean }) {
   return (
     <>
       <Summary d={d} />
+      <ForecastCard appId={appId} />
+      <AnomaliesCard appId={appId} isAdmin={isAdmin} />
+      {isAdmin && appId == null && <LocationSavingsCard />}
       <SectionCard
         title='Per app'
         description={
           isAdmin
-            ? 'Open an app for its environments, providers and resources. Set a budget to be told at 80 % and 100 % of the forecast.'
+            ? 'Open an app for its environments, providers and resources. Set a budget, and choose when its owners and on-call hear about it.'
             : 'Your apps. Open one for its environments, providers and resources. Budgets are set by Hub administrators.'
         }
       >
@@ -161,6 +175,11 @@ const ROW_GRID =
 function AppList({ d, apps, isAdmin }: { d: LiveCosts; apps: HubApp[]; isAdmin: boolean }) {
   // `?app=<id>`: one app's row, opened on its environments (the link on an app's page).
   const { appId, clear } = useAppFilter()
+  // The month-end forecast the budget alerts use (billed where providers report); the live
+  // run-rate forecast until it answers.
+  const forecast = useForecast(null)
+  const forecastOf = (id: number, fallback: number) =>
+    forecast.data?.byApp.find((r) => r.key === String(id))?.forecastCents ?? fallback
   const [open, setOpen] = useState<Set<number>>(() => new Set(appId != null ? [appId] : []))
   const [editing, setEditing] = useState<number | null>(null)
   const nameOf = (id: number) => apps.find((a) => a.id === id)
@@ -252,7 +271,7 @@ function AppList({ d, apps, isAdmin }: { d: LiveCosts; apps: HubApp[]; isAdmin: 
                   <BudgetCell
                     appId={r.app_id}
                     appName={app?.name ?? `App ${r.app_id}`}
-                    forecastCents={r.forecastCents}
+                    forecastCents={forecastOf(r.app_id, r.forecastCents)}
                     currency={d.currency}
                     isAdmin={isAdmin}
                     editing={editing === r.app_id}
@@ -415,18 +434,29 @@ function BudgetForm({
   const id = useId()
   const [monthly, setMonthly] = useState(fromCents(budget.monthly_cents || null))
   const [auto, setAuto] = useState(fromCents(budget.auto_approve_under_cents))
+  const [alert, setAlert] = useState<AlertChoice>({
+    alerts: budget.alerts ?? 'forecast',
+    thresholdsText: (budget.thresholds ?? [80, 100]).join(', '),
+    pageOnTop: budget.page_on_top ?? false
+  })
   const m = toCents(monthly)
   const a = toCents(auto)
-  const bad = Number.isNaN(m) || Number.isNaN(a)
+  const thresholds = parseThresholdText(alert.thresholdsText)
+  const badThresholds = alert.alerts !== 'off' && !thresholds
+  const bad = Number.isNaN(m) || Number.isNaN(a) || badThresholds
   const save = useMutation({
     mutationFn: () =>
       saveBudget(budget.app_id, {
         monthly_cents: m ?? 0,
-        auto_approve_under_cents: a
+        auto_approve_under_cents: a,
+        alerts: alert.alerts,
+        ...(thresholds ? { thresholds } : {}),
+        page_on_top: alert.pageOnTop
       }),
     onSuccess: () => {
       toast.success(`Budget saved for ${appName}`)
       void qc.invalidateQueries({ queryKey: costKeys.budget(budget.app_id) })
+      void qc.invalidateQueries({ queryKey: ['hub-costs', 'forecast'] })
       onDone()
     },
     onError: (err) => hubToast(err, 'Could not save the budget')
@@ -469,10 +499,24 @@ function BudgetForm({
         </label>
       </div>
       <p className='m-0 text-[11px] text-slate-500 dark:text-muted-foreground'>
-        {bad
+        {Number.isNaN(m) || Number.isNaN(a)
           ? 'Amounts are numbers, 0 or more.'
           : 'Blank budget = none. Blank approve = the Hub-wide amount; 0 = every costed change waits.'}
       </p>
+      <BudgetAlertFields value={alert} onChange={setAlert} />
+      <p
+        className={cn(
+          'm-0 text-[11px]',
+          badThresholds
+            ? 'text-red-600 dark:text-red-400'
+            : 'text-slate-500 dark:text-muted-foreground'
+        )}
+      >
+        {badThresholds
+          ? 'Up to four whole percentages, 10 to 500, each once (80, 100, 120).'
+          : 'Forecast = the month-end forecast; Spent = the month so far. The app’s owners and its notify routes hear about each percentage once a month; a page goes to the app’s on-call rota.'}
+      </p>
+      <SentAlertsLine appId={budget.app_id} />
       <div className='flex gap-1.5'>
         <button type='submit' className={cn(ghostButton, 'h-7')} disabled={bad || save.isPending}>
           {save.isPending ? 'Saving…' : 'Save'}

@@ -18,9 +18,19 @@
 import { applyFlowOps, captureFlowOps, FLOW_OPS_ID } from './flow-ops.js'
 import type { EnvKeepEntry } from './registry.js'
 
+/**
+ * The SQL a runner speaks. `mssql` (the default, every host runner and the Hub's SQL Server copy)
+ * uses cross-database names (`[DB].dbo.[t]`); `pg` (the Hub's instant refresh on Neon) runs on a
+ * connection opened ON the database, so names are plain `"t"` in the current schema.
+ */
+export type KeepSqlDialect = 'mssql' | 'pg'
+
 export interface SqlRunner {
   raw(sql: string, bindings?: unknown[]): Promise<Array<Record<string, unknown>>>
+  dialect?: KeepSqlDialect
 }
+
+export const isPgRunner = (sql: Pick<SqlRunner, 'dialect'>): boolean => sql.dialect === 'pg'
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
 const DBNAME = /^[A-Za-z0-9_]{1,128}$/
@@ -34,16 +44,39 @@ export function qcat(db: string): string {
 export function qdb(db: string): string {
   return `${qcat(db)}.dbo`
 }
-export function qcol(c: string): string {
+export function qcol(c: string, d: KeepSqlDialect = 'mssql'): string {
   if (!IDENT.test(c)) throw new Error(`bad column name ${c}`)
-  return `[${c}]`
+  return d === 'pg' ? `"${c}"` : `[${c}]`
 }
-export function qtable(db: string, t: string): string {
+export function qtable(db: string, t: string, d: KeepSqlDialect = 'mssql'): string {
+  // Postgres: the connection is opened ON the database, so its name is never in the SQL.
+  if (d === 'pg') return qcol(t, 'pg')
   return `${qdb(db)}.${qcol(t)}`
 }
 /** A rows entry's predicate with `{{db}}` pointing at the database it runs in. */
-export function wherePredicate(where: string, db: string): string {
+export function wherePredicate(where: string, db: string, d: KeepSqlDialect = 'mssql'): string {
+  if (d === 'pg') return pgPredicate(where)
   return where.split('{{db}}').join(qdb(db))
+}
+
+/**
+ * A core keep predicate (T-SQL, Hub-trusted: registry.ts) in Postgres: `[x]` becomes `"x"`,
+ * `{{db}}.` goes (the connection is on the database), `(SELECT TOP n ...)` becomes
+ * `(SELECT ... LIMIT n)`, and LIKE becomes ILIKE (SQL Server's collation ignores case). Only the
+ * forms the core uses: an extension's predicate never reaches the Hub (trustedKeeps).
+ */
+export function pgPredicate(where: string): string {
+  let out = where.split('{{db}}.').join('').split('{{db}}').join('')
+  out = out.replace(/\[([A-Za-z_][A-Za-z0-9_]*)\]/g, '"$1"')
+  out = out.replace(/\(SELECT TOP (\d+) ([^()]*)\)/g, '(SELECT $2 LIMIT $1)')
+  out = out.replace(/ LIKE /g, ' ILIKE ')
+  return out
+}
+
+/** A bit / boolean flag literal ('1' / '0' coerce to a boolean or an integer column in Postgres). */
+export function flagLit(on: boolean, d: KeepSqlDialect = 'mssql'): string {
+  if (d === 'pg') return on ? "'1'" : "'0'"
+  return on ? '1' : '0'
 }
 
 // ─── Encoding (JSON file) ───────────────────────────────────────────────────
@@ -95,7 +128,14 @@ export interface SavedKeepSet {
   entries: SavedEntry[]
 }
 
-async function tableColumns(sql: SqlRunner, db: string, table: string): Promise<string[]> {
+export async function tableColumns(sql: SqlRunner, db: string, table: string): Promise<string[]> {
+  if (isPgRunner(sql)) {
+    const rows = await sql.raw(
+      'SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position',
+      [table]
+    )
+    return rows.map((r) => String(r.name))
+  }
   const rows = await sql.raw(
     `SELECT c.name AS name FROM ${qcat(db)}.sys.columns c
        JOIN ${qcat(db)}.sys.tables t ON t.object_id = c.object_id
@@ -106,6 +146,13 @@ async function tableColumns(sql: SqlRunner, db: string, table: string): Promise<
 }
 
 async function identityColumn(sql: SqlRunner, db: string, table: string): Promise<string | null> {
+  if (isPgRunner(sql)) {
+    const rows = await sql.raw(
+      "SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND (is_identity = 'YES' OR column_default LIKE 'nextval(%') ORDER BY ordinal_position LIMIT 1",
+      [table]
+    )
+    return rows.length ? String(rows[0].name) : null
+  }
   const rows = await sql.raw(
     `SELECT c.name AS name FROM ${qcat(db)}.sys.identity_columns c
        JOIN ${qcat(db)}.sys.tables t ON t.object_id = c.object_id
@@ -128,6 +175,7 @@ export async function captureKeepSet(
   }
 ): Promise<SavedKeepSet> {
   const out: SavedEntry[] = []
+  const d: KeepSqlDialect = sql.dialect ?? 'mssql'
   for (const e of o.entries) {
     if (e.kind === 'delegate') continue
     const base: SavedEntry = {
@@ -152,19 +200,25 @@ export async function captureKeepSet(
       out.push(await captureFlowOps(sql, o.targetDb, base))
       continue
     }
-    const T = qtable(o.targetDb, e.table)
+    const T = qtable(o.targetDb, e.table, d)
     // rows: the predicate picks the rows; table: an optional predicate narrows what the target
     // keeps (the rest of the table goes — e.g. only the newest quality baseline).
     const whereSql =
       e.kind === 'rows' || (e.kind === 'table' && e.where)
-        ? ` WHERE ${wherePredicate(e.where ?? '1=0', o.targetDb)}`
+        ? ` WHERE ${wherePredicate(e.where ?? '1=0', o.targetDb, d)}`
         : ''
     if (o.sampleOver != null && e.kind !== 'columns') {
       const n = Number((await sql.raw(`SELECT COUNT(*) AS n FROM ${T}${whereSql}`))[0]?.n ?? 0)
       // The target's own ops tables are only ever sampled for a plan (they can be large blobs).
       if (n > o.sampleOver || (e.only_when && n > 5)) {
         base.total = n
-        base.rows = (await sql.raw(`SELECT TOP 5 * FROM ${T}${whereSql}`)).map(encodeRow)
+        base.rows = (
+          await sql.raw(
+            d === 'pg'
+              ? `SELECT * FROM ${T}${whereSql} LIMIT 5`
+              : `SELECT TOP 5 * FROM ${T}${whereSql}`
+          )
+        ).map(encodeRow)
         out.push(base)
         continue
       }
@@ -182,7 +236,7 @@ export async function captureKeepSet(
         continue
       }
       base.columns = (e.columns ?? []).filter((c) => cols.includes(c))
-      const list = [...key, ...base.columns].map(qcol).join(', ')
+      const list = [...key, ...base.columns].map((x) => qcol(x, d)).join(', ')
       base.rows = (await sql.raw(`SELECT ${list} FROM ${T}`)).map(encodeRow)
     } else {
       base.rows = (await sql.raw(`SELECT * FROM ${T}${whereSql}`)).map(encodeRow)
@@ -191,7 +245,7 @@ export async function captureKeepSet(
     out.push(base)
   }
   const ledger = await sql
-    .raw(`SELECT name FROM ${qtable(o.targetDb, 'nivaro_migrations')} ORDER BY name`)
+    .raw(`SELECT name FROM ${qtable(o.targetDb, 'nivaro_migrations', d)} ORDER BY name`)
     .catch(() => [])
   return {
     format: 1,
@@ -279,10 +333,28 @@ export interface ApplyResult {
 
 const MAX_PARAMS = 2000
 
-function insertChunkSql(T: string, cols: string[], n: number, identity: boolean): string {
+function insertChunkSql(
+  T: string,
+  cols: string[],
+  n: number,
+  identity: boolean,
+  d: KeepSqlDialect = 'mssql'
+): string {
   const tuple = `(${cols.map(() => '?').join(', ')})`
-  const ins = `INSERT INTO ${T} (${cols.map(qcol).join(', ')}) VALUES ${Array(n).fill(tuple).join(', ')};`
+  const ins = `INSERT INTO ${T} (${cols.map((c) => qcol(c, d)).join(', ')}) VALUES ${Array(n).fill(tuple).join(', ')};`
+  // Postgres takes an explicit id in a serial column as it is (its sequence is moved after).
+  if (d === 'pg') return ins
   return identity ? `SET IDENTITY_INSERT ${T} ON; ${ins} SET IDENTITY_INSERT ${T} OFF;` : ins
+}
+
+/** Postgres: the column's sequence moved past the ids just put back (a serial never looks). */
+async function bumpSequence(sql: SqlRunner, table: string, column: string): Promise<void> {
+  const t = qcol(table, 'pg')
+  const c = qcol(column, 'pg')
+  await sql.raw(
+    `SELECT setval(pg_get_serial_sequence(?, ?), COALESCE((SELECT MAX(${c}) FROM ${t}), 0) + 1, false)`,
+    [t, column]
+  )
 }
 
 async function insertRows(
@@ -291,7 +363,8 @@ async function insertRows(
   cols: string[],
   rows: Array<Record<string, unknown>>,
   identity: boolean,
-  errors: string[]
+  errors: string[],
+  d: KeepSqlDialect = 'mssql'
 ): Promise<number> {
   if (!rows.length || !cols.length) return 0
   const per = Math.max(1, Math.floor(MAX_PARAMS / cols.length))
@@ -300,14 +373,14 @@ async function insertRows(
     const chunk = rows.slice(i, i + per)
     const bindings = chunk.flatMap((r) => cols.map((c) => decodeValue(r[c]) ?? null))
     try {
-      await sql.raw(insertChunkSql(T, cols, chunk.length, identity), bindings)
+      await sql.raw(insertChunkSql(T, cols, chunk.length, identity, d), bindings)
       done += chunk.length
     } catch {
       // One bad row (a link to a row the source lacks) must not lose the rest: row by row.
       for (const r of chunk) {
         try {
           await sql.raw(
-            insertChunkSql(T, cols, 1, identity),
+            insertChunkSql(T, cols, 1, identity, d),
             cols.map((c) => decodeValue(r[c]) ?? null)
           )
           done++
@@ -340,6 +413,7 @@ export async function applyKeepSet(
 ): Promise<ApplyResult[]> {
   const sampled = saved.entries.find((e) => (e.total ?? e.rows.length) > e.rows.length)
   if (sampled) throw new Error(`${sampled.table} was only sampled (a plan) — never applied`)
+  const d: KeepSqlDialect = sql.dialect ?? 'mssql'
   const results = new Map<string, ApplyResult>()
   const metaCols = new Map<string, string[]>()
   for (const e of saved.entries) {
@@ -367,7 +441,7 @@ export async function applyKeepSet(
   for (const e of [...live].reverse()) {
     if (e.kind !== 'table') continue
     try {
-      await sql.raw(`DELETE FROM ${qtable(db, e.table)}`)
+      await sql.raw(`DELETE FROM ${qtable(db, e.table, d)}`)
       cleared.add(e.id)
     } catch (err) {
       results.get(e.id)!.errors.push(`could not clear ${e.table}: ${sqlError(err)}`)
@@ -381,20 +455,25 @@ export async function applyKeepSet(
       continue
     }
     const now = metaCols.get(e.table) ?? []
-    const T = qtable(db, e.table)
+    const T = qtable(db, e.table, d)
     const savedCols = e.kind === 'columns' ? e.columns : Object.keys(e.rows[0] ?? {})
     r.dropped_columns = savedCols.filter((c) => !now.includes(c))
     const cols = savedCols.filter((c) => now.includes(c))
     if (e.kind === 'table') {
       if (!cleared.has(e.id)) continue
       const ident = !!e.identity && cols.includes(e.identity)
-      r.written = await insertRows(sql, T, cols, e.rows, ident, r.errors)
+      r.written = await insertRows(sql, T, cols, e.rows, ident, r.errors, d)
+      if (d === 'pg' && ident && r.written)
+        await bumpSequence(sql, e.table, String(e.identity)).catch((err) => {
+          if (r.errors.length < 20) r.errors.push(sqlError(err))
+        })
       r.inserted = r.written
       r.skipped = e.rows.length - r.written
       continue
     }
     const key = e.key
-    const sourceRows = await sql.raw(`SELECT ${key.map(qcol).join(', ')} FROM ${T}`)
+    const q = (c: string) => qcol(c, d)
+    const sourceRows = await sql.raw(`SELECT ${key.map(q).join(', ')} FROM ${T}`)
     const m = matchByKey(e.rows, sourceRows, key)
     // The WHERE binds the SOURCE row's own key value (matching trims and ignores case; the
     // database's `=` must find exactly the row matching chose).
@@ -414,7 +493,7 @@ export async function applyKeepSet(
       for (const row of m.matched) {
         try {
           await sql.raw(
-            `UPDATE ${T} SET ${cols.map((c) => `${qcol(c)} = ?`).join(', ')} WHERE ${key.map((k) => `${qcol(k)} = ?`).join(' AND ')}`,
+            `UPDATE ${T} SET ${cols.map((c) => `${q(c)} = ?`).join(', ')} WHERE ${key.map((k) => `${q(k)} = ?`).join(' AND ')}`,
             [...cols.map((c) => decodeValue(row[c]) ?? null), ...sourceKey(row)]
           )
           r.written++
@@ -430,7 +509,7 @@ export async function applyKeepSet(
       if (!setCols.length) break
       try {
         await sql.raw(
-          `UPDATE ${T} SET ${setCols.map((c) => `${qcol(c)} = ?`).join(', ')} WHERE ${key.map((k) => `${qcol(k)} = ?`).join(' AND ')}`,
+          `UPDATE ${T} SET ${setCols.map((c) => `${q(c)} = ?`).join(', ')} WHERE ${key.map((k) => `${q(k)} = ?`).join(' AND ')}`,
           [...setCols.map((c) => decodeValue(row[c]) ?? null), ...sourceKey(row)]
         )
         r.written++
@@ -440,7 +519,11 @@ export async function applyKeepSet(
       }
     }
     const ident = !!e.identity && cols.includes(e.identity)
-    r.inserted = await insertRows(sql, T, cols, m.onlyTarget, ident, r.errors)
+    r.inserted = await insertRows(sql, T, cols, m.onlyTarget, ident, r.errors, d)
+    if (d === 'pg' && ident && r.inserted)
+      await bumpSequence(sql, e.table, String(e.identity)).catch((err) => {
+        if (r.errors.length < 20) r.errors.push(sqlError(err))
+      })
     r.written += r.inserted
     r.skipped += m.onlyTarget.length - r.inserted
   }

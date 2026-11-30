@@ -36,6 +36,16 @@ export const hubConfigDocs: DocSection = {
           'People and their role assignments never travel.'
         ],
         [
+          'Forms and layouts',
+          'form by collection + name; sections by collection + form + key; fields by form + field; linked sections by form + section key; form and section templates by kind + name',
+          'Roles, other forms (phone / tablet versions, parent, addendum form), PDF templates, widgets, the pipeline and records a form names are matched by name. Pinned test records, a running A/B test and an edit freeze stay as the target has them. Form history (versions, schedules, usage) stays per environment.'
+        ],
+        [
+          'Pipelines',
+          'pipeline name; steps by pipeline + step key; moves by pipeline + from + to + label; bindings by collection; dimensions by binding + field; owner groups by pipeline step + filter set',
+          'Who may make a move, when it opens, its rules and actions travel with every id mapped. People and teams in owner groups never travel: a matched group keeps its people, a new one arrives empty (the plan says how many). Records’ own steps, history and instance owners stay as they are.'
+        ],
+        [
           'Settings (no secrets)',
           'the one settings row',
           'Only product settings that are the same everywhere and name nothing by id. Mail, keys, storage, sign-in, switches and role choices stay as the target has them.'
@@ -48,7 +58,24 @@ export const hubConfigDocs: DocSection = {
     },
     {
       type: 'note',
-      text: 'Not offered yet: forms / layouts and pipelines (their rows reference roles, steps, people, widgets and templates by id inside JSON, and mapping all of those by name is not built), version-history tables, the schema registry, people and User Scopes. Both environments need Nivaro 0.3.215 or later and a SQL Server database.'
+      text: 'Not offered: version-history tables, the schema registry, people and User Scopes. Both environments need Nivaro 0.3.215 or later (forms and pipelines: the version that ships them on both sides) and a SQL Server database.'
+    },
+    { type: 'h2', id: 'hub-config-forms', text: 'Forms and pipelines' },
+    {
+      type: 'p',
+      text: 'Forms and pipelines name other rows by id inside their settings — a section hidden for some roles, a form’s phone version, a move that only a role may make, a rule on a record’s zone, an owner group for one region. Every such id is rewritten to the target’s id of the same thing, never carried as the source’s:'
+    },
+    {
+      type: 'ul',
+      items: [
+        'Known settings (role lists, other forms, the pipeline, a step, a widget, a PDF template, a person, an external API, a flow) are matched by name — a person by email.',
+        'A rule on a field that points at another collection (a skip rule, a move’s open-when or condition rules, a section’s visible-when, a form’s record rules and default values, an owner group’s filter, a move action’s query filter or junction filter — each read in its OWN collection) names a record of that collection. It is matched by the label the app shows for it, and only when that label names exactly one record on BOTH sides; two records called the same, on either side, refuse (`REF_UNMAPPED`) rather than guess. An owner group’s filter maps its record id; its shown value travels as written.',
+        'A payload template a move’s action names (by key) must exist on the target or travel in the same promotion.',
+        'Addresses and secrets never travel: inside a form or pipeline setting, every header / auth / credentials block, value under an exact secret key (token, secret, password, api_key …), address-shaped value (`https://…`), embedded credential and query-string secret (`?api_key=…`) is taken off on the source at every depth (listed under “What stays as it is”); ordinary field names such as `order_url` or `auth_status` are left alone. On the target ONLY those paths are filled, each from the target’s own value at the same place — inside a list only from the element that is the same thing (a move’s action by type, external API, endpoint, payload template and target collection), never by position. A move’s action the target has nothing of its own for (new, ambiguous or changed) arrives switched off (`disabled`), named on the plan; any other part arrives empty and named.',
+        'Anything else that looks like an id refuses the plan (`REF_UNMAPPED`, naming the column and the path inside it): a uuid anywhere, a number under a key ending in `id`, a literal compared to a field the app does not know as a plain field (or with no collection to read it in), a widget input fixed to a literal. An `id` inside a rule list names that rule itself and travels as written.',
+        'With “Also remove rows” on, removing something the target still uses refuses with `IN_USE`; nothing is written: a pipeline (records, saved versions, owner-matrix versions, deadline rules, approval chains, addendums), a step (records in it, history, record owners, queue items), a move (history), an owner group with people or teams in it, a form (addendums, saved versions, schedules, share links, submission forms). A check that cannot run refuses too (`IN_USE_CHECK_FAILED`). An owner group whose filter values changed (same step, same filter fields, the only such pair) is updated in place and keeps its people.',
+        'The plan titles each row in words (“Approval: Draft → Review (Submit)”, “projects › Main form › budget”), shows references by name and lists a settings change path by path. A move with the same steps under a new label, a form with the same link name under a new name, and an owner group with the same step and filter fields but other values are flagged as likely renames before anything is removed.'
+      ]
     },
     {
       type: 'warn',

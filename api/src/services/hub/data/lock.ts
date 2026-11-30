@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { hubDrRunsStopped } from '../dr/role-cache.js'
 import { appPromoteRedis, type PromoteRedis } from '../promote-lock.js'
 import { DataError } from './types.js'
 
@@ -44,6 +45,9 @@ export function redisDataLock(redis: PromoteRedis): DataLock {
       return ok === 'OK' ? token : null
     },
     async renew(envId, token) {
+      // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+      // here and stop at their next checkpoint.
+      if (hubDrRunsStopped()) return false
       try {
         return (
           Number(
@@ -74,6 +78,9 @@ export const memoryDataLock: DataLock = {
     return token
   },
   async renew(envId, token) {
+    // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+    // here and stop at their next checkpoint.
+    if (hubDrRunsStopped()) return false
     const held = memLocks.get(hubDataLockKey(envId))
     if (held?.token !== token) return false
     held.until = Date.now() + DATA_LOCK_TTL_MS

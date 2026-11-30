@@ -43,6 +43,8 @@ export type FrozenAction =
   | 'retire'
   /** Hub providers: a change of an app's (or a shared) managed resource at a provider. */
   | 'resource_change'
+  /** Hub agent 0.2.8: rebooting a deploy location's machine restarts every app on it. */
+  | 'reboot'
 
 export interface HubFreeze {
   id: number
@@ -166,7 +168,8 @@ const ACTION_WORDS: Record<FrozenAction, string> = {
   placement: 'Placement changes',
   access_change: 'Access review removals',
   retire: 'Retirements',
-  resource_change: 'Resource changes'
+  resource_change: 'Resource changes',
+  reboot: 'Host reboots'
 }
 
 export interface FreezeRefusal {

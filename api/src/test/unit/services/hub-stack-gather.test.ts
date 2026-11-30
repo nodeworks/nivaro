@@ -710,6 +710,66 @@ describe('gatherStackFacts', () => {
     expect(f.disallowedExtensions).toEqual(['efp-ops'])
   })
 
+  it('#15: a private image repository: its own digest, the driver list, the agent list', async () => {
+    const m591 = await import('../../../db/migrations/591_hub_upkeep_registries.js')
+    await m591.up(db)
+    const PRIV = `sha256:${'f'.repeat(64)}`
+    await db('nivaro_hub_stack_settings')
+      .where({ environment_id: 2 })
+      .update({ image_repository: 'registry.example.com/group/app' })
+    const asked: string[] = []
+    const row = {
+      id: 1,
+      driver_id: 3,
+      registry: 'registry.example.com',
+      kind: 'none',
+      repositories: ['registry.example.com/group/']
+    }
+    const privateDigest = async (_d: number, repo: string, v: string) => {
+      asked.push(`${repo}:${v}`)
+      return PRIV
+    }
+    // A box the Hub built takes the driver's list; the digest comes from that registry.
+    agent.health = async () => health({ hub_images: [] })
+    let f = await facts({ privateDigest, registries: async () => [row] as never })
+    expect(f.imageRepo).toBe('registry.example.com/group/app')
+    expect(f.privateImage).toEqual({ digest: PRIV, error: null })
+    expect(f.imageAllowed).toBe(true)
+    expect(f.registryProblem).toBeNull()
+    expect(asked).toEqual(['registry.example.com/group/app:0.3.10'])
+    // A registry that signs in, on an agent before 0.2.8: update the agent, never a failed pull.
+    agent.health = async () => health({ hub_images: [] })
+    f = await facts({
+      privateDigest,
+      registries: async () => [{ ...row, kind: 'basic' }] as never
+    })
+    expect(f.registryProblem?.code).toBe('AGENT_TOO_OLD')
+    agent.health = async () => health({ hub_images: [], pull_auth: true })
+    f = await facts({
+      privateDigest,
+      registries: async () => [{ ...row, kind: 'basic' }] as never
+    })
+    expect(f.registryProblem).toBeNull()
+    // Off the driver's list.
+    f = await facts({ privateDigest, registries: async () => [] })
+    expect(f.registryProblem?.code).toBe('IMAGE_NOT_IN_REGISTRY_LIST')
+    expect(f.imageAllowed).toBe(false)
+    // A registry that does not answer: said in the facts, never thrown.
+    f = await facts({
+      registries: async () => [row] as never,
+      privateDigest: async () => {
+        throw new Error('The Hub could not reach registry.example.com to read 0.3.10.')
+      }
+    })
+    expect(f.privateImage).toEqual({
+      digest: null,
+      error: 'The Hub could not reach registry.example.com to read 0.3.10.'
+    })
+    await db('nivaro_hub_stack_settings')
+      .where({ environment_id: 2 })
+      .update({ image_repository: null })
+  })
+
   it('an extension the app needs with no pin', async () => {
     await db('nivaro_hub_environments').where({ id: 1 }).update({ extension_pins: null })
     const f = await facts()

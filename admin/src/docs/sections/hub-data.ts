@@ -95,6 +95,40 @@ export const hubDataDocs: DocSection = {
         'A refresh or rollback whose Hub process stopped reads `interrupted`: Resume continues from its first step not done. An interrupted run (or a failed refresh) can be abandoned with a typed confirm; the rollback point stays until its window ends.'
       ]
     },
+    { type: 'h3', id: 'hub-data-instant', text: 'Instant refresh on Neon' },
+    {
+      type: 'p',
+      text: 'When the source’s and the target’s databases both live on Neon branches the Hub manages (each database server linked to a `neon.branch` or `neon.project` resource, on the same Neon connection and in the same Neon project), the plan says **Instant refresh** (`method: neon_branch`): instead of a backup and a restore, Neon makes a branch of the source in seconds, whatever its size — optionally as the source was at a time you pick, within the project’s history. Any other shape is the normal refresh (`method: copy`) and the plan says why instant did not apply (`method_reason`).'
+    },
+    {
+      type: 'ul',
+      items: [
+        'Steps: strict maintenance on the target → save what the target keeps, read with the target app’s own login (Postgres) and sealed → a Neon branch of the source with its own compute (sized like the target’s) → the copy’s login gets a password of its own (Neon branches copy roles: the copy keeps the source app’s role, whose new password never opens the source) → Hub records for the copy (a database server linked to the new branch and a database record) and a check that it answers → put back what the target keeps, on the copy → safety pass → the switch: the target’s own Apply now, with its database record swapped inside the Apply’s lock → maintenance back → check the target answers.',
+        'Until the switch nothing of the target changes but its maintenance; a failure lifts the maintenance and the run can be resumed or abandoned (abandon deletes the copy).',
+        'Every Neon write is a provider change carried by the run (Resources → the change log shows it), never a direct call. The switch is treated like a rollback: freeze windows and deploy windows do not stop it.',
+        'Only a Docker stack of its own can be switched (its Apply now re-reads the database record). An environment on a shared deployment or deployed through GitLab is refused on the plan.',
+        'Roll back within 24 h switches the target back to its old branch and deletes the copy. At the end of the window (or **Remove the old database now**, typed environment key) the old branch, its compute and its records are deleted when it belongs to the environment, is not the project’s primary branch, has no child branches and holds no other Hub database; otherwise it is kept and the run says why.'
+      ]
+    },
+    { type: 'h2', id: 'hub-data-pitr', text: 'Restoring to a point in time' },
+    {
+      type: 'p',
+      text: '**Restore to a point in time** on an environment’s Backups & data panel brings its database back to how it was at a moment you pick, as a NEW copy the environment switches to; the database it runs on now is kept, untouched, for 24 hours. It needs the database on a Neon branch or an RDS instance the Hub manages, and is OFF until an administrator turns **Point-in-time restores** on under Switches.'
+    },
+    {
+      type: 'ul',
+      items: [
+        'Neon: a new branch of the environment’s own branch as it was at that time, within the project’s history (the window shown on the card), with its own compute and a new password for the app’s login.',
+        'RDS: a new instance restored from the environment’s instance as it was at that time, within its backup retention, up to its latest restorable time — same size, network and protection; RDS restores the master login with the data. RDS restores a whole instance: when other databases live on it the plan says so (their copies go with the new instance, unused). It usually takes 10 to 40 minutes. The Hub restores only an instance it made (it carries this Hub’s identity tag).',
+        'The plan says what changes, that everything written after the time is lost, the downtime (the app is in strict maintenance from the start of the run to the end), and the monthly cost of a second RDS instance while both exist.',
+        'Production is allowed — it is the main use — for administrators, with the typed environment key and a typed reason (at least 8 characters, kept with the run and in the activity log). Freezes and deploy windows do not stop a restore (it is treated like a rollback); an archived app, an open move or another data run do.',
+        'Roll back within 24 h (typed environment key) switches back and deletes the restored copy; what was written since the restore is lost. At the end of the window (or Remove the old database now) the old Hub records go; an RDS instance that held only this environment’s database is deleted (RDS keeps a final snapshot), anything shared is kept. A Neon restore’s old branch stays: it is the new branch’s parent.'
+      ]
+    },
+    {
+      type: 'note',
+      text: 'A copy reads its source in full, so the change engine lets a branch or an RDS restore copy only a database of its own environment, or the one source a Hub refresh or restore declared when it started — never a source a request names. The RDS adapter also checks the source’s tags before it restores (RESTORE_SOURCE_NOT_OWNED).'
+    },
     { type: 'h2', id: 'hub-data-rehearsal', text: 'Rehearsing a move' },
     {
       type: 'p',
@@ -115,7 +149,7 @@ export const hubDataDocs: DocSection = {
       rows: [
         [
           '`GET` · `PUT /api/hub/data/switches`',
-          '`{refresh_enabled, drill_enabled, rehearsal_enabled}` (all off by default).'
+          '`{refresh_enabled, drill_enabled, rehearsal_enabled, restore_enabled, failover_enabled}` (all off by default).'
         ],
         [
           '`PUT /api/hub/environments/:id/data/refresh-target`',
@@ -144,13 +178,21 @@ export const hubDataDocs: DocSection = {
         ],
         [
           '`POST /api/hub/environments/:id/data/refresh/plan` · `/refresh`',
-          '`{source_env_id, transfer_path?}`; start adds `plan_hash`, `confirm`, `accept_core_keeps?` (409 PLAN_CHANGED / PLAN_BLOCKED / CORE_KEEPS_ONLY, 400 CONFIRM_MISMATCH).'
+          '`{source_env_id, transfer_path?, at?}`; start adds `plan_hash`, `confirm`, `accept_core_keeps?` (409 PLAN_CHANGED / PLAN_BLOCKED / CORE_KEEPS_ONLY, 400 CONFIRM_MISMATCH). The plan carries `method` (`neon_branch` | `copy`) and `method_reason`.'
+        ],
+        [
+          '`POST /api/hub/environments/:id/data/restore/plan` · `/restore`',
+          '`{at}` (ISO UTC); start adds `plan_hash`, `confirm` (the environment key), `reason` (required on production) → 202 `{run_id}`. 409 PLAN_CHANGED / PLAN_BLOCKED / FEATURE_OFF, 400 CONFIRM_MISMATCH / REASON_REQUIRED.'
+        ],
+        [
+          '`POST /api/hub/data/runs/:id/retire`',
+          '`{confirm}` (the environment key) remove the old database of an instant refresh or a restore now; the rollback ends.'
         ],
         ['`POST /api/hub/environments/:id/data/rehearsal`', '`{shared_id}`.'],
         ['`GET /api/hub/environments/:id/data/runs`, `GET /api/hub/data/runs/:id`', 'History.'],
         [
           '`POST /api/hub/data/runs/:id/resume` · `/rollback`',
-          'Resume an interrupted refresh; roll a refresh back (`{confirm}`).'
+          'Resume an interrupted refresh, restore or rollback; roll a refresh (`{confirm}` = its database) or a restore (`{confirm}` = the environment key) back.'
         ]
       ]
     }
