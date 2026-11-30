@@ -83,6 +83,8 @@ export interface CreationMade {
       settings: Record<string, string>
       secrets: string | null
       extension_pins: Record<string, string>
+      /** #15: the private image repository the stack runs (absent/null = the Hub image). */
+      image_repository?: string | null
     }
     /**
      * Spec 5.10: where the database lives when it is not a row recorded at the start. `rds_own` =

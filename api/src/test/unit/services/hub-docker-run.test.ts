@@ -916,6 +916,57 @@ describe('prepareStackSpec (restart, ruling P4-16)', () => {
     expect(a.calls).toEqual(['health'])
   })
 
+  it('#15: a private image needs the driver list; its pull credentials ride the write', async () => {
+    const m591 = await import('../../../db/migrations/591_hub_upkeep_registries.js')
+    await m591.up(db)
+    const reg = await import('../../../services/hub/registries/store.js')
+    await db('nivaro_hub_registry_credentials').del()
+    const want = {
+      name: 'acme-prod',
+      driverId: 3,
+      version: '0.3.10',
+      image: `registry.example.com/group/app@${DIGEST}`,
+      extensions: { 'efp-ops': STG_PIN }
+    }
+    const sent: string[][] = []
+    const prepare = (hub_images: string[] | null) => {
+      const a = fakeAgent(['converged'], () => health({ hub_images }))
+      const agent = {
+        ...a.agent,
+        agentSetImages: async (_d: unknown, images: string[]) => {
+          sent.push(images)
+          return { images }
+        }
+      }
+      return RS.prepareStackSpec(2, want, { agent: agent as never })
+    }
+    // Not on the driver's list: refused before anything is sent.
+    await expect(prepare([])).rejects.toMatchObject({ code: 'IMAGE_NOT_IN_REGISTRY_LIST' })
+    expect(sent).toEqual([])
+    await reg.createRegistry(
+      3,
+      {
+        registry: 'registry.example.com',
+        kind: 'basic',
+        username: 'gitlab+deploy-token-4',
+        secret: 'deploy-token-secret',
+        repositories: ['registry.example.com/group/']
+      },
+      null
+    )
+    // A hand-run agent that does not list it itself: the agent's limits refuse it.
+    await expect(prepare(null)).rejects.toMatchObject({ code: 'IMAGE_NOT_ALLOWED' })
+    // A box the Hub built: told the list first, then the spec, with the credential for that write.
+    const p = await prepare([])
+    expect(sent).toEqual([['registry.example.com/group/']])
+    expect(p.spec.image).toBe(want.image)
+    expect(JSON.parse(Buffer.from(String(p.pullAuth), 'base64url').toString())).toEqual({
+      'registry.example.com': { username: 'gitlab+deploy-token-4', password: 'deploy-token-secret' }
+    })
+    expect(JSON.stringify(p.spec)).not.toContain('deploy-token-secret')
+    await db('nivaro_hub_registry_credentials').del()
+  })
+
   it('controller ruling: a large stack renders the exporter only when the agent reports 0.2.2+', async () => {
     await db('nivaro_hub_stack_settings').where({ environment_id: 2 }).update({ size: 'large' })
     const roles = async (agent_version: string) => {

@@ -670,7 +670,9 @@ export function hubDockerRoutes(app: FastifyInstance) {
             try {
               return {
                 kind: 'ok',
-                result: await agentRestart(prepared.driver, name, prepared.spec)
+                result: await agentRestart(prepared.driver, name, prepared.spec, {
+                  pullAuth: prepared.pullAuth
+                })
               }
             } catch (err) {
               if (!(err instanceof AgentError)) throw err

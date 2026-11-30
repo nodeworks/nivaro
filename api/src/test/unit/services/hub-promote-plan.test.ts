@@ -797,6 +797,46 @@ describe('hub promotion planner — stack components (phase 4)', () => {
     ])
   })
 
+  it('#15: a private image is pinned by its own registry’s digest, never Docker Hub’s', () => {
+    const PRIV = `sha256:${'e'.repeat(64)}`
+    const priv = (f: Partial<StackFacts>, over: Partial<PlanInput> = {}) =>
+      buildPromotionPlan(stackInput(over, { imageRepo: 'registry.example.com/group/app', ...f }))
+    const ok = priv({ privateImage: { digest: PRIV, error: null }, registryProblem: null })
+    expect(ok.blockers).toEqual([])
+    expect(ok.steps[0].stack?.image).toBe(`registry.example.com/group/app@${PRIV}`)
+    // Docker Hub not knowing the version does not matter to a private image.
+    expect(codes(priv({ privateImage: { digest: PRIV, error: null } }, { digest: null }))).toEqual(
+      []
+    )
+    expect(
+      codes(
+        priv(
+          { privateImage: { digest: PRIV, error: null } },
+          {
+            previous: null,
+            previousVersion: null,
+            previousDeployedVersions: [],
+            registryVersions: []
+          }
+        )
+      )
+    ).toEqual([])
+    // The tag missing there, the registry refusing, the image off the driver's list.
+    expect(codes(priv({ privateImage: { digest: null, error: null } }))).toEqual(['IMAGE_MISSING'])
+    const refused = priv({
+      privateImage: { digest: null, error: 'registry.example.com refused the Hub' }
+    })
+    expect(refused.blockers[0].text).toContain('refused the Hub')
+    expect(
+      codes(
+        priv({
+          privateImage: { digest: PRIV, error: null },
+          registryProblem: { code: 'IMAGE_NOT_IN_REGISTRY_LIST', text: 'not on the list' }
+        })
+      )
+    ).toEqual(['IMAGE_NOT_IN_REGISTRY_LIST'])
+  })
+
   it('a first environment that is not all-stack keeps NO_PREVIOUS_ENVIRONMENT', () => {
     const plan = buildPromotionPlan(
       input({ previous: null, previousVersion: null, registryVersions: ['0.3.10'] })

@@ -705,7 +705,9 @@ export function defaultMoveOps(move: HubMoveRow, plan: MovePlan, deps: MoveOpsDe
     }
     let applied: Awaited<ReturnType<typeof agentApply>>
     try {
-      applied = await agent.agentApply(prepared.driver, side.stack, prepared.spec)
+      applied = await agent.agentApply(prepared.driver, side.stack, prepared.spec, {
+        pullAuth: prepared.pullAuth
+      })
     } catch (err) {
       if (err instanceof AgentError)
         throw new MoveStepError(

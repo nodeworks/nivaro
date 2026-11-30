@@ -1,10 +1,14 @@
 // Boot script for an AWS deploy location: it carries the enrol hash and no secret.
+import { spawnSync } from 'node:child_process'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   cidrsOverlap,
   DOCKER_ADDRESS_RANGE,
   DOCKER_BRIDGE_POOL,
   DOCKER_OVERLAY_POOL,
+  HOST_DIR,
   type LocationUserDataInput,
   renderUserData
 } from '../../../services/hub/location/user-data.js'
@@ -199,5 +203,81 @@ describe('renderUserData', () => {
     expect(s).toContain('sed -i "/^\\[commands\\]/a $kv" /etc/dnf/automatic.conf')
     expect(s).toMatch(/\n {2}k=\$\{kv%% \*\}\n/)
     expect(s).toContain('systemctl enable --now dnf-automatic-install.timer')
+  })
+})
+
+describe('host reboot units (agent 0.2.8)', () => {
+  const s = renderUserData(base)
+  const heredoc = (tag: string) => {
+    const open = `<<'${tag}'\n`
+    const from = s.indexOf(open) + open.length
+    return s.slice(from, s.indexOf(`\n${tag}\n`, from))
+  }
+
+  it('the agent reads the host folder; the host gets the status timer and the reboot path unit', () => {
+    expect(s).toContain(`HUB_AGENT_HOST_DIR: ${HOST_DIR}`)
+    expect(s).toContain('dnf install -y docker dnf-automatic openssl dnf-utils')
+    expect(s).toContain('systemctl enable --now nivaro-host-status.timer nivaro-reboot.path')
+    expect(s).toContain(`PathExists=${HOST_DIR}/reboot.request`)
+    expect(s).toContain('ExecStartPost=-/usr/local/sbin/nivaro-host-status')
+    // The units come after the dnf setup and before the agent starts.
+    expect(s.indexOf('nivaro-host-status.timer')).toBeGreaterThan(
+      s.indexOf('dnf-automatic-install.timer')
+    )
+    expect(s.indexOf('nivaro-host-status.timer')).toBeLessThan(s.indexOf('docker stack deploy'))
+  })
+
+  it('every script is valid bash', () => {
+    for (const script of [s, heredoc('NIVARO_HS'), heredoc('NIVARO_RB')]) {
+      const r = spawnSync('bash', ['-n'], { input: script, encoding: 'utf8' })
+      expect(r.status, r.stderr).toBe(0)
+    }
+  })
+
+  it('the reboot script reboots only on a fresh request naming the running boot', () => {
+    const rb = heredoc('NIVARO_RB')
+    expect(rb).toContain('head -c 512')
+    expect(rb).toContain('find $R -mmin -15')
+    // The request is removed before anything else can happen, so it never reboots twice.
+    expect(rb.indexOf('rm -f $R\n')).toBeLessThan(rb.indexOf('systemctl reboot'))
+    expect(rb).toContain('[ "$want" = "$boot" ] || exit 0')
+    expect(rb).not.toMatch(/\beval\b|\bsource\b/)
+  })
+
+  it('the status line the host prints is what the agent reads', async () => {
+    const hs = heredoc('NIVARO_HS')
+    const printf = hs.slice(hs.indexOf("printf '{"), hs.indexOf(' > $D/status.json.tmp'))
+    const vars = [
+      'now=2026-11-30T11:30:00Z',
+      'need=true',
+      `since='"2026-11-28T03:10:00Z"'`,
+      'run=6.1.150-174.273.amzn2023.x86_64',
+      `ik='"6.1.155-176.282.amzn2023.x86_64"'`,
+      'boot=0f0e0d0c-0b0a-4909-8807-060504030201',
+      'booted=2026-11-01T00:00:00Z'
+    ].join('\n')
+    const r = spawnSync('bash', ['-c', `${vars}\n${printf}`], { encoding: 'utf8' })
+    expect(r.status, r.stderr).toBe(0)
+    const agentSrc = resolve(import.meta.dirname, '../../../../../packages/hub-agent/src')
+    const host = (await import(
+      /* @vite-ignore */ pathToFileURL(resolve(agentSrc, 'host.ts')).href
+    )) as { parseHostStatus: (t: string) => Record<string, unknown> | null }
+    expect(host.parseHostStatus(r.stdout)).toEqual({
+      v: 1,
+      checked_at: '2026-11-30T11:30:00Z',
+      reboot_required: true,
+      since: '2026-11-28T03:10:00Z',
+      running_kernel: '6.1.150-174.273.amzn2023.x86_64',
+      installed_kernel: '6.1.155-176.282.amzn2023.x86_64',
+      boot_id: '0f0e0d0c-0b0a-4909-8807-060504030201',
+      booted_at: '2026-11-01T00:00:00Z'
+    })
+    const unknown = vars.replace('need=true', 'need=null').replace(/since=.*/, 'since=null')
+    const none = spawnSync('bash', ['-c', `${unknown}\n${printf}`], { encoding: 'utf8' })
+    expect(host.parseHostStatus(none.stdout)?.reboot_required).toBeNull()
+  })
+
+  it('still fits the 16 KB user data limit', () => {
+    expect(Buffer.byteLength(s)).toBeLessThan(16 * 1024)
   })
 })

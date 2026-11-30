@@ -90,7 +90,8 @@ const WHAT: Partial<Record<FrozenAction, string>> = {
   move: 'A move',
   upgrade: 'A shared deployment upgrade',
   config_promote: 'A config promotion',
-  extension_promote: 'An extension promotion'
+  extension_promote: 'An extension promotion',
+  reboot: 'A host reboot'
 }
 
 /** The activity row and the owners' notice of an emergency start. Never throws. */

@@ -37,6 +37,12 @@ export interface DockerStackInput {
    * stack (DatabaseChoice `bundled`; AWS deploy locations only, agent 0.2.6).
    */
   database?: 'bundled'
+  /**
+   * #15 (Hub agent 0.2.8): a private image repository the stacks run instead of the Hub image,
+   * such as `registry.example.com/group/app`. Must be on the driver's private-registry list; the
+   * version's digest is read from that registry. Absent = the Hub image.
+   */
+  image_repository?: string
 }
 
 /**
@@ -201,8 +207,12 @@ export interface DockerCreationFacts {
   /** GET /v1/health; null when the agent did not answer (agentState says how). */
   health: AgentHealth | null
   agentState: 'ok' | 'unreachable' | 'refused' | 'incompatible' | 'not_asked'
-  /** The repository the stack runs (hubImage()). */
+  /** The repository the stack runs (hubImage(), or #15 the request's private repository). */
   imageRepo: string
+  /** #15: whether the agent takes imageRepo (its own list, or the driver's on a box the Hub built). */
+  imageAllowed?: boolean
+  /** #15: the private repository is not on the driver's private-registry list (the sentence). */
+  registryProblem?: string | null
   /** Planned stack name → what the agent holds under it ('none' = free). */
   stacks: Record<string, 'none' | 'hub' | 'other' | 'unknown'>
   /** Stack names other placements of this driver deploy. */

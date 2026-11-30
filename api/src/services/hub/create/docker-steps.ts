@@ -34,7 +34,8 @@ import {
   openStackSecrets,
   readStackSettings,
   saveStackSettings,
-  sealMap
+  sealMap,
+  setStackImageRepository
 } from '../docker/stack-settings.js'
 import { STACK_SIZES, type StackSize } from '../docker/templates.js'
 import {
@@ -252,6 +253,8 @@ export async function stepStack(ctx: DestStepContext): Promise<StepResult> {
     },
     s.extension_pins
   )
+  // #15: the private image repository the plan accepted (the deploy pins its digest there).
+  if (s.image_repository) await setStackImageRepository(ctx.env.id, s.image_repository)
   // Task 33: the provider parts' outputs bound to this stack (the Entra client id + secret, a
   // managed Redis's URL) are written now that the settings exist — before the deploy reads them.
   const pushed = await pushEnvBindings(ctx.env.id, ctx.creation.started_by)
@@ -333,7 +336,7 @@ export async function stepStackDeploy(
     want: version,
     stack: {
       name,
-      image: `${hubImage()}@${planned.digest}`,
+      image: `${row.image_repository ?? hubImage()}@${planned.digest}`,
       size: row.size,
       extensions: pins,
       agentOrigin: agentOrigin(driver.config?.agent_url) ?? ''

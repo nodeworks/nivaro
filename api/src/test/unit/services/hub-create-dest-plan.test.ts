@@ -264,6 +264,31 @@ describe('Docker creation plan', () => {
       ).toContain(code)
   })
 
+  it('#15: a private image repository: on the driver list, taken by the agent, its own digest', () => {
+    const priv = (over: Partial<DockerCreationFacts>, f: Partial<CreationFacts> = {}) =>
+      buildCreationPlan(
+        input(),
+        facts({
+          docker: dockerFacts({
+            imageRepo: 'registry.example.com/group/app',
+            imageAllowed: true,
+            registryProblem: null,
+            ...over
+          }),
+          ...f
+        })
+      )
+    expect(codes(priv({}))).not.toContain('IMAGE_NOT_ALLOWED')
+    expect(codes(priv({ registryProblem: 'not on the list' }))).toContain(
+      'IMAGE_NOT_IN_REGISTRY_LIST'
+    )
+    expect(codes(priv({ imageAllowed: false }))).toContain('IMAGE_NOT_ALLOWED')
+    const missing = priv({}, { digest: null })
+    expect(missing.blockers.find((b) => b.code === 'IMAGE_MISSING')?.text).toContain(
+      'registry.example.com/group/app'
+    )
+  })
+
   it('respects the image allow-list for Nivaro and the extensions', () => {
     const noImage = facts({ docker: dockerFacts({ health: health({ images: ['other/repo'] }) }) })
     expect(codes(buildCreationPlan(input(), noImage))).toContain('IMAGE_NOT_ALLOWED')

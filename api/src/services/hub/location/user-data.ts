@@ -8,7 +8,10 @@
 // matching enrol token (the agent writes the issued token into its state dir).
 // The OS patches itself: dnf follows the newest Amazon Linux 2023 release (AL2023 otherwise locks
 // dnf to the AMI's own release, which gets no new fixes) and dnf-automatic installs security
-// updates daily, never rebooting.
+// updates daily, never rebooting by itself. Reboots (Hub agent 0.2.8) go through a FIXED file
+// contract, never a shell the agent could reach: `nivaro-host-status.timer` writes the reboot
+// status into HOST_DIR (inside the agent's state folder) and `nivaro-reboot.path` reboots once on
+// a fresh request that names the current boot (packages/hub-agent/src/host.ts, hostUnits below).
 // Every interpolated value is validated first; the output is a pure function of
 // the input so the plan hash stays stable.
 
@@ -75,6 +78,10 @@ export function cidrsOverlap(a: string, b: string): boolean {
 }
 
 const STATE_DIR = '/var/lib/nivaro-hub-agent/state'
+/** Host upkeep folder (agent 0.2.8 HUB_AGENT_HOST_DIR): status.json in, reboot.request out. */
+export const HOST_DIR = `${STATE_DIR}/host`
+/** Host-only state (never mounted into a container): since when a reboot has been needed. */
+const HOST_STATE_DIR = '/var/lib/nivaro-host'
 const EXT_DIR = '/srv/nivaro-hub/extensions'
 const ACME_DIR = '/var/lib/nivaro-traefik'
 const STACK = 'nivaro-hub-agent'
@@ -113,6 +120,99 @@ function image(v: string, what: string): string {
   if (!IMAGE_REF.test(v) || v.length > 300) bad(`${what} (a digest-pinned reference is required)`)
   return v
 }
+
+/**
+ * The host side of agent 0.2.8's reboot contract: two fixed scripts and their units. Nothing in
+ * them is taken from the request beyond comparing its boot id with the running one.
+ *   nivaro-host-status  writes HOST_DIR/status.json (temp file renamed): `dnf needs-restarting
+ *                       -r` (or a default kernel that differs from the running one), since when
+ *                       (kept in HOST_STATE_DIR, out of the container's reach), kernels, boot id
+ *                       and boot time. Timer: 2 min after boot, every 30 min, and after each
+ *                       dnf-automatic run (a drop-in).
+ *   nivaro-reboot       on HOST_DIR/reboot.request: reads ≤ 512 bytes, deletes it, and reboots
+ *                       only when it is a plain file < 15 min old naming the boot it is read in.
+ * String.raw: the backslashes are the shell's; only the two folders are interpolated.
+ */
+const HOST_UNITS = String.raw`install -d -m 0700 ${HOST_DIR} ${HOST_STATE_DIR}
+cat > /usr/local/sbin/nivaro-host-status <<'NIVARO_HS'
+#!/bin/bash
+set -u
+D=${HOST_DIR}
+K=${HOST_STATE_DIR}
+clean() { tr -cd 'A-Za-z0-9._+~-' | cut -c1-128; }
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+run=$(uname -r | clean)
+inst=$(grubby --default-kernel 2>/dev/null | sed 's|.*/vmlinuz-||' | clean)
+need=false
+dnf -q needs-restarting -r >/dev/null 2>&1
+case $? in 0) ;; 1) need=true ;; *) need=null ;; esac
+[ -n "$inst" ] && [ "$inst" != "$run" ] && need=true
+since=null
+if [ "$need" = true ]; then
+  [ -s $K/reboot-since ] || echo "$now" > $K/reboot-since
+  s=$(grep -m1 -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' $K/reboot-since)
+  [ -n "$s" ] && since="\"$s\""
+elif [ "$need" = false ]; then
+  rm -f $K/reboot-since
+fi
+boot=$(tr -cd 'a-f0-9-' < /proc/sys/kernel/random/boot_id)
+up=$(cut -d. -f1 /proc/uptime)
+booted=$(date -u -d "@$(( $(date +%s) - up ))" +%Y-%m-%dT%H:%M:%SZ)
+ik=null; [ -n "$inst" ] && ik="\"$inst\""
+printf '{"v":1,"checked_at":"%s","reboot_required":%s,"since":%s,"running_kernel":"%s","installed_kernel":%s,"boot_id":"%s","booted_at":"%s"}\n' \
+  "$now" "$need" "$since" "$run" "$ik" "$boot" "$booted" > $D/status.json.tmp && mv -f $D/status.json.tmp $D/status.json
+NIVARO_HS
+cat > /usr/local/sbin/nivaro-reboot <<'NIVARO_RB'
+#!/bin/bash
+set -u
+R=${HOST_DIR}/reboot.request
+[ -f $R ] && [ ! -L $R ] || { rm -f $R; exit 0; }
+body=$(head -c 512 $R)
+fresh=$(find $R -mmin -15)
+rm -f $R
+boot=$(tr -cd 'a-f0-9-' < /proc/sys/kernel/random/boot_id)
+want=$(printf '%s' "$body" | sed -n 's/.*"boot_id":"\([a-f0-9-]*\)".*/\1/p')
+[ -n "$fresh" ] && [ -n "$boot" ] && [ "$want" = "$boot" ] || exit 0
+logger -t nivaro-reboot 'Rebooting for the Nivaro Hub'
+systemctl reboot
+NIVARO_RB
+chmod 0700 /usr/local/sbin/nivaro-host-status /usr/local/sbin/nivaro-reboot
+cat > /etc/systemd/system/nivaro-host-status.service <<'NIVARO_U'
+[Unit]
+Description=Nivaro Hub host status
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nivaro-host-status
+NIVARO_U
+cat > /etc/systemd/system/nivaro-host-status.timer <<'NIVARO_U'
+[Unit]
+Description=Nivaro Hub host status
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30min
+[Install]
+WantedBy=timers.target
+NIVARO_U
+cat > /etc/systemd/system/nivaro-reboot.service <<'NIVARO_U'
+[Unit]
+Description=Nivaro Hub reboot request
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nivaro-reboot
+NIVARO_U
+cat > /etc/systemd/system/nivaro-reboot.path <<'NIVARO_U'
+[Unit]
+Description=Nivaro Hub reboot request
+[Path]
+PathExists=${HOST_DIR}/reboot.request
+[Install]
+WantedBy=paths.target
+NIVARO_U
+mkdir -p /etc/systemd/system/dnf-automatic-install.service.d
+printf '[Service]\nExecStartPost=-/usr/local/sbin/nivaro-host-status\n' > /etc/systemd/system/dnf-automatic-install.service.d/nivaro.conf
+systemctl daemon-reload
+systemctl enable --now nivaro-host-status.timer nivaro-reboot.path
+`
 
 export function renderUserData(i: LocationUserDataInput): string {
   const domain = dnsName(i.domain)
@@ -215,6 +315,7 @@ ${lb ? '' : `      HUB_AGENT_CERT_RESOLVER: ${RESOLVER}\n`}      HUB_AGENT_EXTEN
       HUB_AGENT_SELF_IMAGES: ${q(selfImages.join(','))}
       HUB_AGENT_SELF_SERVICE: ${STACK}_agent
       HUB_AGENT_TRAEFIK_SERVICE: ${STACK}_traefik
+      HUB_AGENT_HOST_DIR: ${HOST_DIR}
     ports:
       - {target: ${i.agentPort}, published: ${i.agentPort}, protocol: tcp, mode: host}
     volumes:
@@ -257,7 +358,7 @@ set -euo pipefail
 
 mkdir -p /etc/dnf/vars
 echo latest > /etc/dnf/vars/releasever
-dnf install -y docker dnf-automatic openssl
+dnf install -y docker dnf-automatic openssl dnf-utils
 for kv in 'upgrade_type = security' 'apply_updates = yes' 'reboot = never'; do
   k=\${kv%% *}
   if grep -q "^$k *=" /etc/dnf/automatic.conf; then
@@ -267,7 +368,7 @@ for kv in 'upgrade_type = security' 'apply_updates = yes' 'reboot = never'; do
   fi
 done
 systemctl enable --now dnf-automatic-install.timer
-# Docker's bridges outside the VPC blocks and the trusted ranges (DOCKER_ADDRESS_RANGE).
+${HOST_UNITS}# Docker's bridges outside the VPC blocks and the trusted ranges (DOCKER_ADDRESS_RANGE).
 mkdir -p /etc/docker
 cat > /etc/docker/daemon.json <<'NIVARO_DOCKER'
 {"bip": "${DOCKER_BRIDGE_IP}", "default-address-pools": [{"base": "${DOCKER_BRIDGE_POOL}", "size": ${POOL_MASK}}]}

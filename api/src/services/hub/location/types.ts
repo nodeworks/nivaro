@@ -2,7 +2,7 @@
 // the routes. Nothing secret lives in these shapes in the clear: the enrol code and the agent
 // token sit sealed inside `made`.
 
-export type LocationKind = 'build' | 'removal' | 'agent_update' | 'address_update'
+export type LocationKind = 'build' | 'removal' | 'agent_update' | 'address_update' | 'reboot'
 
 export type LocationStatus =
   | 'planned'
@@ -29,8 +29,18 @@ export type LocationStepKey =
  */
 export type LocationRemovalStepKey = 'driver' | `part:${string}`
 
+/** A reboot row's steps (Hub agent 0.2.8, reboot.ts), in run order. */
+export type LocationRebootStepKey =
+  | 'notify'
+  | 'banner'
+  | 'reboot'
+  | 'wait'
+  | 'stacks'
+  | 'smoke'
+  | 'banner_clear'
+
 export interface LocationStepState {
-  key: LocationStepKey | LocationRemovalStepKey
+  key: LocationStepKey | LocationRemovalStepKey | LocationRebootStepKey
   status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'
   at: string | null
   note: string | null
