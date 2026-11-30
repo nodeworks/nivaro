@@ -1,10 +1,554 @@
 {
-  "generated_at": "2026-11-29T23:55:11.134Z",
+  "generated_at": "2026-11-30T15:51:39.195Z",
   "releases": [
+    {
+      "version": "0.3.224",
+      "tag": "v0.3.224",
+      "date": "2026-11-30T10:51:13-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "AWS locations ship Hub agent 0.2.7",
+              "hash": "b656751da"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "full domains for apps (bare domain, other zones, redirect names)",
+              "hash": "ed7ddaf35"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "AWS locations pin the released images",
+              "hash": "c6b614ab6"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-providers",
+              "text": "stop managing an adopted resource (unadopt)",
+              "hash": "c9ffac4a4"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "Graviton sizes in the AWS location instance list",
+              "hash": "986b553d8"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "AWS location instance type is a dropdown",
+              "hash": "24db371bf"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "an AWS location plan is priced even before its images ship",
+              "hash": "7107bbff7"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-admin",
+              "text": "add and watch AWS deploy locations",
+              "hash": "19743cdf2"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "location list carries TLS mode, shared database and Hub address list",
+              "hash": "b7c5b03cb"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "routes for AWS deploy locations",
+              "hash": "200c71f0c"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "database choices for apps on AWS locations",
+              "hash": "a709f67ee"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "remove an AWS deploy location",
+              "hash": "4e11478b6"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "location database reachable from the Hub's address only",
+              "hash": "bbb0218e1"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "resumable AWS deploy location build",
+              "hash": "4821a3e06"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "update the agent and Traefik on an AWS location",
+              "hash": "6d44bf37f"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "watch half-built AWS locations and Hub address drift",
+              "hash": "f68f251e9"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "plan an AWS deploy location",
+              "hash": "97832552b"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "change origin for AWS location builds",
+              "hash": "66b76984c"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-aws",
+              "text": "AMI lookup, console fingerprint read, root volume size",
+              "hash": "395faca5a"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "Create app rules for AWS locations",
+              "hash": "0ab601974"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "user data for an AWS deploy location",
+              "hash": "4fbc58af1"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "provider types may allow app and shared scope",
+              "hash": "1bc51b0ae"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "certificate-pinned calls to a Hub agent",
+              "hash": "98f7237ef"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "location build table (migration 587)",
+              "hash": "8154a4b2b"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-agent",
+              "text": "self-update to pinned images; 0.2.6",
+              "hash": "33875ad2e"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-agent",
+              "text": "bundled Postgres for a stack",
+              "hash": "7ca58f70f"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-agent",
+              "text": "plain-http routers for a load balancer edge",
+              "hash": "da58e2d7c"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-agent",
+              "text": "enrol mode for machines the Hub builds",
+              "hash": "52d1863ab"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "addendums",
+              "text": "keep PUB amount proposals and let approvers move addendums",
+              "hash": "1ad6c8d14"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "full domains review round 4",
+              "hash": "470ff0c18"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "full domains review round 3",
+              "hash": "0ebe2845e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "full domains review round",
+              "hash": "e9f331e90"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-providers",
+              "text": "unadopt never forgets a part the Hub made since",
+              "hash": "07b4cc2c7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "classify nivaro_hub_location_builds for environment refresh",
+              "hash": "6eb959915"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-dev",
+              "text": "dev Hub reaches the local Docker agent",
+              "hash": "01f4dbbd7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "LB mode trusts only the load balancer's subnets; Docker gets its own range",
+              "hash": "0ecdbeeb3"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "root disk price reads a null size; catalog states the location's root volume range",
+              "hash": "933bc611e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "location build waits for its certificate and refuses unreleased images",
+              "hash": "236699aff"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-providers",
+              "text": "catalog says a blank root volume keeps the image disk",
+              "hash": "6503a2d0b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "AWS root disk only when set; app RDS unprotected; admin copy",
+              "hash": "7a69b9846"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "agent update sends canonical images; enrolled files are read",
+              "hash": "71d2ce5eb"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "another Hub's part is not a collision for a new create",
+              "hash": "96855c618"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "a part found by tag must be this Hub's own, and only one",
+              "hash": "86c7898be"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "a pending AWS part is found by its tag, never forgotten while it bills",
+              "hash": "89fcaf5e7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-providers",
+              "text": "preconditions keyed the way the engine reads them",
+              "hash": "0833aecda"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "proxy- only past the instance label; SQL Server verify rows stay verified",
+              "hash": "f9e02f6f5"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "RDS CA only for verify rows, shipped to the app, no version drift",
+              "hash": "095a1ddd7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "verify location RDS certificates and force TLS on the server",
+              "hash": "d0a11d3eb"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "copy and route-segment coverage for AWS deploy locations",
+              "hash": "08222d10c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-admin",
+              "text": "finish a partly started Hub address update in place",
+              "hash": "1c9f5b8d9"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-admin",
+              "text": "removal refusals and address updates as the routes answer",
+              "hash": "2d359d8f5"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-admin",
+              "text": "AWS location pages on the real routes",
+              "hash": "fc66a2bcc"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "a partly started Hub address update can be finished",
+              "hash": "b9085c5c5"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "location routes start whole address updates, one removal refusal",
+              "hash": "5768be5ef"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "an ACME renewal's plan stays the same across midnight",
+              "hash": "d5f1fe0bf"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "an EC2 instance EC2 does not list yet never starts a second one",
+              "hash": "bf81e649b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "resume a location removal whose run went silent",
+              "hash": "9ef89fa7c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "scrub provider codes, keep removal lock-loss silent",
+              "hash": "6df2e78ec"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "location network read answers zone types",
+              "hash": "b776a08a8"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "tell a box database apart by its exact shape",
+              "hash": "539fd6772"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "open an app's own RDS to the Hub only; refuse copying a box database",
+              "hash": "5f15ce35b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "judge only new or moved refs to Hub-owned rows",
+              "hash": "0faea291d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "location removal waits for AWS, holds its lock",
+              "hash": "b979a8661"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "AWS create tokens never come from the clock",
+              "hash": "043f5a7d7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "app database groups follow the Hub address in their own app-scope changes",
+              "hash": "9a310ddc4"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "location build notes its box on every retry",
+              "hash": "10e480f9d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "Create app on a database without location_build_id",
+              "hash": "411bb3e88"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "only the Hub sets location suspension",
+              "hash": "39aa8b8e9"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "enforce location suspension and lock agent updates",
+              "hash": "a288f7b8d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "flag stuck or failed AWS location removals that still bill",
+              "hash": "4021385de"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "location plan review fixes (ping health, two zones, public subnets)",
+              "hash": "827592c28"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "judge planned ops of a location-carried change",
+              "hash": "69287c9b2"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-agent",
+              "text": "harden self-update",
+              "hash": "35801cfe5"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "require digest-pinned images and a named edge network in user data",
+              "hash": "981c4ee32"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "owners may not ref Hub-owned shared rows from an app plan",
+              "hash": "476a519ef"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "regenerate docs index for full domains",
+              "hash": "17d420115"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "regenerate openapi.json for unadopt",
+              "hash": "105e9a8ee"
+            },
+            {
+              "section": "Documentation",
+              "scope": "hub",
+              "text": "AWS deploy locations review fixes",
+              "hash": "5829cf3f2"
+            },
+            {
+              "section": "Documentation",
+              "scope": "hub",
+              "text": "AWS deploy locations",
+              "hash": "2eb26117a"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "hub",
+              "text": "mark the normalised returning('id') read for lint:traps",
+              "hash": "e839a216a"
+            },
+            {
+              "section": "Other",
+              "scope": "tenancy",
+              "text": "allow-list the Hub's per-location certificate lock key",
+              "hash": "688713c25"
+            },
+            {
+              "section": "Other",
+              "scope": "forms",
+              "text": "receipts-cap check reads only the words a person sees",
+              "hash": "88271429f"
+            },
+            {
+              "section": "Other",
+              "scope": "hub-agent",
+              "text": "read the updated Traefik image from the service spec",
+              "hash": "0bad82462"
+            },
+            {
+              "section": "Other",
+              "scope": "hub-providers",
+              "text": "AWS joins the precondition guard",
+              "hash": "77bda8c63"
+            },
+            {
+              "section": "Other",
+              "scope": "hub-providers",
+              "text": "reproducible precondition samples, one per writable type",
+              "hash": "6a4f97e6f"
+            },
+            {
+              "section": "Other",
+              "scope": "hub",
+              "text": "allow-list the AWS location Redis keys in the credential guard",
+              "hash": "39f38c845"
+            }
+          ]
+        }
+      ],
+      "count": 86
+    },
     {
       "version": "0.3.223",
       "tag": "v0.3.223",
-      "date": "2026-11-29T18:54:50-05:00",
+      "date": "2026-11-29T18:55:11-05:00",
       "sections": [
         {
           "label": "Fixed",
