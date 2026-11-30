@@ -73,6 +73,8 @@ export interface StackSettings {
     files_subfolder: string | null
     run_as: 'image' | 'app'
   }
+  /** Hub agent 0.2.8: a private image repository the stack runs; null/absent = the Hub image. */
+  image_repository?: string | null
 }
 
 export const stackKeys = {

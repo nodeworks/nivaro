@@ -272,6 +272,7 @@ export function HubCreateApp({
   const [redis, setRedis] = useState('bundled')
   const [settingsText, setSettingsText] = useState('')
   const [pinsText, setPinsText] = useState('')
+  const [imageRepo, setImageRepo] = useState('')
   const [secrets, setSecrets] = useState<SecretDraft[]>([])
   const [poolMax, setPoolMax] = useState('')
   const [extensionsText, setExtensionsText] = useState('')
@@ -335,7 +336,8 @@ export function HubCreateApp({
           secrets: Object.fromEntries(
             secrets.filter((s) => s.key.trim()).map((s) => [s.key.trim(), s.value])
           ),
-          extension_pins: pinsMap ?? {}
+          extension_pins: pinsMap ?? {},
+          ...(imageRepo.trim() ? { image_repository: imageRepo.trim().toLowerCase() } : {})
         }
       }
     if (kind === 'shared')
@@ -346,7 +348,19 @@ export function HubCreateApp({
       }
     if (kind === 'github') return { kind, id: Number(targetId) || 0 }
     return { kind: 'gitlab', id: Number(targetId) || 0 }
-  }, [kind, driverId, sharedId, targetId, size, redis, settingsMap, secrets, pinsMap, poolMax])
+  }, [
+    kind,
+    driverId,
+    sharedId,
+    targetId,
+    size,
+    redis,
+    settingsMap,
+    secrets,
+    pinsMap,
+    poolMax,
+    imageRepo
+  ])
   const { entraEnvs, entraEverywhere, omitSignin } = signinRule({
     kind,
     envParts: envs.map((e) => e.parts),
@@ -979,6 +993,20 @@ export function HubCreateApp({
                   spellCheck={false}
                   placeholder='MAIL_FROM=orders@example.com'
                   className='w-full rounded-md border border-input bg-background px-2 py-1.5 font-mono text-[12px]'
+                />
+              </Field>
+              <Field
+                id='hub-create-image'
+                label='Image repository (optional)'
+                hint='A private repository on this driver’s list of private registries, such as registry.example.com/group/app. Empty = the Hub image.'
+              >
+                <Input
+                  id='hub-create-image'
+                  value={imageRepo}
+                  onChange={(e) => touch(setImageRepo)(e.target.value)}
+                  spellCheck={false}
+                  placeholder='registry.example.com/group/app'
+                  className='h-8 font-mono text-[12px]'
                 />
               </Field>
               <Field

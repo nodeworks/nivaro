@@ -52,7 +52,7 @@ function timeZones(current: string): string[] {
   return [...new Set(['UTC', 'America/New_York', current, ...all])]
 }
 
-function ZonePicker({
+export function ZonePicker({
   id,
   value,
   onChange
@@ -78,7 +78,7 @@ function ZonePicker({
   )
 }
 
-function RangeRow({
+export function RangeRow({
   r,
   idPrefix,
   onChange,

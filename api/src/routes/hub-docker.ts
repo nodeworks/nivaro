@@ -402,7 +402,8 @@ function settingsAnswer(envId: number, row: StackSettingsRow | null, env: Record
     publish_port: null,
     settings: {},
     secrets: {},
-    files: { ...DEFAULT_STACK_FILES }
+    files: { ...DEFAULT_STACK_FILES },
+    image_repository: null
   }
   const pins = pinsOf(env)
   return {

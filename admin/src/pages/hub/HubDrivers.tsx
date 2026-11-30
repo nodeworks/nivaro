@@ -11,6 +11,7 @@ import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 import { AgentCheck, DockerDriverFields } from './docker/DockerDriverFields'
+import { DriverRegistriesCard } from './docker/DriverRegistriesCard'
 import {
   dockerConfigBody,
   dockerDraftErrors,
@@ -539,6 +540,7 @@ function DriverForm({
           />
         )}
         {isDocker && driver && <DriverStorageCard driverId={driver.id} />}
+        {isDocker && driver && <DriverRegistriesCard driverId={driver.id} />}
 
         {failure != null && (
           <ErrorNotice description={hubError(failure, 'Could not save the driver')} />

@@ -18,6 +18,7 @@ import {
 } from '../hub-api'
 import { Field, ghostButton } from '../hub-parts'
 import { dockerKeys, fetchAgentHealth } from './docker-api'
+import { StackImageField } from './StackImageField'
 import {
   fetchStackSettings,
   GENERATED_SECRETS,
@@ -357,6 +358,9 @@ export function StackSettingsEditor({
 
   return (
     <div className='space-y-4'>
+      {q.data?.saved && (
+        <StackImageField envId={env.id} idPrefix={idp} current={q.data.image_repository ?? null} />
+      )}
       {q.data?.secrets_error && (
         <p className='m-0 text-[11px] text-amber-700 dark:text-amber-400'>
           The stored secrets cannot be read with this Hub's encryption key, so their names are
