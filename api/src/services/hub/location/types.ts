@@ -96,7 +96,14 @@ export interface LocationMade {
   /** The shared database's master password the run made (sealed; never planned or hashed). */
   db_password_sealed?: string
   token_sealed?: string
+  /**
+   * Azure: the throwaway OpenSSH public key the VM was made with when the person gave none
+   * (public; its private half was never kept).
+   */
+  ssh_public_key?: string
+  /** AWS: the EC2 instance id; Azure: the VM's ARM id. */
   instance_id?: string
+  /** The box's public address (AWS: its elastic IP; Azure: its public IP). */
   elastic_ip?: string
   fingerprint?: string
   /** loccost: a machine run is done with the box and only re-applies stacks (reboot-live.ts). */

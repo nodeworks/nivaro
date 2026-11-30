@@ -33,6 +33,7 @@ import {
   type LocationPlan,
   locationError,
   locationKeys,
+  locationPath,
   locationStepLabel,
   monthly,
   partLabel,
@@ -816,7 +817,7 @@ function LocationForm({
 }
 
 /** The "open to the whole internet" callout (plan review and the Anywhere choice). */
-function ExposureNote({ lines }: { lines: string[] }) {
+export function ExposureNote({ lines }: { lines: string[] }) {
   return (
     <div
       role='note'
@@ -982,13 +983,14 @@ export function PlanReview({
     mutationFn: () => startLocation(plan.input, plan.plan_hash),
     onSuccess: ({ id }) => {
       void qc.invalidateQueries({ queryKey: locationKeys.all() })
-      navigate(`/hub/drivers/aws/${id}`, { replace: true })
+      navigate(locationPath(id, plan.provider === 'azure' ? 'azure' : 'aws'), { replace: true })
     }
   })
   const failure = start.error ? locationError(start.error, 'Could not start the build') : null
   const total = plan.estimate?.monthly_cents ?? null
   const i = plan.input
   const blocked = (plan.blockers ?? []).map((b) => b.message)
+  const azure = plan.provider === 'azure'
 
   return (
     <div className='max-w-[880px] space-y-4'>
@@ -998,7 +1000,8 @@ export function PlanReview({
         description={
           <>
             {parts.length} parts in <span className='font-mono'>{i.region}</span>, on{' '}
-            <span className='font-mono'>{i.instance_type}</span> with Amazon Linux 2023 (
+            <span className='font-mono'>{i.instance_type}</span> with{' '}
+            {azure ? 'Ubuntu 24.04 LTS' : 'Amazon Linux 2023'} (
             <span className='font-mono'>{plan.ami}</span>).
           </>
         }
@@ -1072,7 +1075,11 @@ export function PlanReview({
 
       <SectionCard
         title='What Remove would delete'
-        description='The hosted zone, and a network you picked, always stay.'
+        description={
+          azure
+            ? 'The DNS zone always stays.'
+            : 'The hosted zone, and a network you picked, always stay.'
+        }
       >
         <ul className='m-0 list-none space-y-0.5 px-4 py-3 text-[12px] text-slate-700 dark:text-slate-200'>
           {(plan.removes ?? []).map((r) => (

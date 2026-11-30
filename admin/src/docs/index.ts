@@ -51,6 +51,7 @@ export * from './sections/hub.js'
 export * from './sections/hub-api.js'
 export * from './sections/hub-capacity.js'
 export * from './sections/hub-changes.js'
+export * from './sections/hub-code.js'
 export * from './sections/hub-config.js'
 export * from './sections/hub-cost-watch.js'
 export * from './sections/hub-costs-live.js'
@@ -362,8 +363,10 @@ import {
   hubSigninDocs
 } from './sections/hub.js'
 import { hubApiDocs, sdkHubDocs } from './sections/hub-api.js'
+import { hubAzureLocationsDocs } from './sections/hub-azure-locations.js'
 import { hubCapacityDocs } from './sections/hub-capacity.js'
 import { hubChangesDocs } from './sections/hub-changes.js'
+import { hubCodeDocs } from './sections/hub-code.js'
 import { hubConfigDocs } from './sections/hub-config.js'
 import { hubCostWatchDocs } from './sections/hub-cost-watch.js'
 import { hubCostsLiveDocs } from './sections/hub-costs-live.js'
@@ -1262,6 +1265,7 @@ export const navSections: NavGroup[] = [
       hubChangesDocs,
       hubDockerDocs,
       hubAwsLocationsDocs,
+      hubAzureLocationsDocs,
       hubSigninDocs,
       hubDatabasesDocs,
       hubCreateDocs,
@@ -1286,6 +1290,7 @@ export const navSections: NavGroup[] = [
       hubInsightDocs,
       hubIncidentsDocs,
       hubRunbooksDocs,
+      hubCodeDocs,
       hubPeopleDocs,
       hubSecurityDocs,
       hubProvidersDocs,

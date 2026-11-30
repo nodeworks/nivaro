@@ -385,6 +385,14 @@ export const APPS_HUB: HubDef = {
       label: 'Audit log',
       hint: 'Every change made through the Hub, by whom and when.',
       keywords: 'audit history who changed csv'
+    },
+    {
+      path: 'as-code',
+      adminOnly: true,
+      label: 'Hub as code',
+      hint: 'The Hub’s own setup in Git: export it, review changes as merge requests, apply them.',
+      keywords:
+        'git gitlab repository yaml export import infrastructure as code merge request drift apply setup backup'
     }
   ],
   groups: [
@@ -434,7 +442,7 @@ export const APPS_HUB: HubDef = {
       key: 'access',
       label: 'Access',
       title: 'People and access',
-      tabs: ['people', 'signin', 'access', 'secrets', 'connections', 'audit']
+      tabs: ['people', 'signin', 'access', 'secrets', 'connections', 'audit', 'as-code']
     }
   ]
 }

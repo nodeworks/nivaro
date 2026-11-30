@@ -1,0 +1,4 @@
+{
+  "text": "[    0.000000] Linux version 6.8.0-1017-azure\ncloud-init[812]: Reading package lists...\nNIVARO_AGENT_FINGERPRINT=sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\n\u001b[0mNIVARO_AGENT_FINGERPRINT=sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\r\ncloud-init[812]: Creating service nivaro-hub-agent_agent\n",
+  "two": "NIVARO_AGENT_FINGERPRINT=sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\nNIVARO_AGENT_FINGERPRINT=sha256:efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef\n"
+}

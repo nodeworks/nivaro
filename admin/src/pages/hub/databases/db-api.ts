@@ -263,6 +263,10 @@ export const DB_CODE_COPY: Record<string, { title: string; hint?: string }> = {
     'The RDS certificate bundle is too large to give the app',
     'Point the Hub’s RDS certificate file setting at the bundle for this database’s region, then try again.'
   ),
+  HELD_FOR_ROLLBACK: copy(
+    'A refresh or restore keeps this database for its rollback window',
+    'Roll that run back or remove its old database on Backups & data, then try again.'
+  ),
   // Input
   BAD_NAME: copy('Give the server a name', 'Use up to 200 characters.'),
   BAD_ENGINE: copy('Pick the database engine', 'SQL Server, PostgreSQL, MySQL or MariaDB.'),

@@ -53,6 +53,7 @@ export type MachineRunCode =
   | 'NO_DATABASE'
   | 'CONFIRM_REQUIRED'
   | 'IMAGES_NOT_RELEASED'
+  | 'NOT_AWS'
 
 export class MachineRunError extends Error {
   constructor(
@@ -117,6 +118,13 @@ export async function machineLocation(
       'NOT_A_LOCATION',
       409,
       'This location is not ready: its machine can be changed once its build has finished.'
+    )
+  // Spot machines, resizing and Retry machine are built on EC2 (AWS-only for now).
+  if ((build.plan as { input?: { provider?: unknown } } | null)?.input?.provider === 'azure')
+    throw new MachineRunError(
+      'NOT_AWS',
+      409,
+      'Resizing and new machines are for AWS deploy locations; this one runs on Azure.'
     )
   const driver = await getDriver(build.driver_id)
   if (driver?.kind !== 'docker')

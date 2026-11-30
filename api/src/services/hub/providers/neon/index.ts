@@ -20,8 +20,10 @@ import { NEON_BUNDLED, neonEstimate } from './pricing.js'
 
 /**
  * Neon (`neon`): an organisation API key + the pinned organisation id. Types: project, branch
- * (one per environment; "reset from parent" is a named op), endpoint (compute size and
- * autosuspend), database and role. Host `console.neon.tech`.
+ * (one per environment; "reset from parent" is a named op; a branch may be made from its parent
+ * as it was at a time, `parentTimestamp`), endpoint (compute size and autosuspend), database and
+ * role ("reset password" is a named op: Neon makes a new password and the old one stops
+ * working). Host `console.neon.tech`.
  *
  * External ids: project = project id; branch and endpoint = `<projectId>/<id>`; database and role
  * = `<projectId>/<branchId>/<name>`. The organisation is enforced on EVERY read by id: a project
@@ -44,6 +46,9 @@ const T_ROLE = 'neon.role'
 const PAGE = 50
 const CONSOLE = 'https://console.neon.tech/app/projects'
 const RESET_ACTION = 'reset_from_parent'
+const RESET_PASSWORD_ACTION = 'reset_password'
+/** A UTC instant as Neon takes it for `parent_timestamp` (RFC 3339, seconds, `Z`). */
+const ISO_UTC = '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$'
 
 // ── Small helpers ──
 
@@ -198,7 +203,8 @@ function branchObserved(projectId: string, b: any, children: number | null = nul
       parent: b.parent_id ?? null,
       protected: !!b.protected,
       default: !!(b.default ?? b.primary),
-      children
+      children,
+      createdAt: b.created_at ?? null
     },
     tags: {},
     version: b.updated_at ?? null,
@@ -566,6 +572,14 @@ const TYPES: ResourceTypeSpec[] = [
         createOnly: true,
         help: 'A branch id (br-…) or name. Empty = the project’s primary branch.'
       },
+      {
+        key: 'parentTimestamp',
+        label: 'Parent as it was at',
+        kind: 'string',
+        createOnly: true,
+        pattern: ISO_UTC,
+        help: 'A UTC time (2026-11-30T14:05:00Z): the new branch starts from the parent as it was then, within the project’s history. Empty = the parent as it is now.'
+      },
       { key: 'protected', label: 'Protected', kind: 'boolean', default: false },
       {
         key: 'resetFromParent',
@@ -575,7 +589,8 @@ const TYPES: ResourceTypeSpec[] = [
         help: 'One-shot: replaces this branch’s data with its parent’s current data. Everything written to this branch since it was made is lost.'
       },
       { key: 'default', label: 'Primary branch', kind: 'boolean', readOnly: true },
-      { key: 'children', label: 'Child branches', kind: 'number', readOnly: true }
+      { key: 'children', label: 'Child branches', kind: 'number', readOnly: true },
+      { key: 'createdAt', label: 'Made at', kind: 'string', readOnly: true }
     ],
     // No snapshot: a child branch would block its own parent's delete. A delete is final.
     capabilities: FULL,
@@ -703,11 +718,19 @@ const TYPES: ResourceTypeSpec[] = [
         replaceOnChange: true,
         pattern: NAME_PATTERN
       },
-      { key: 'protected', label: 'Protected', kind: 'boolean', readOnly: true }
+      { key: 'protected', label: 'Protected', kind: 'boolean', readOnly: true },
+      {
+        key: 'resetPassword',
+        label: 'Reset password',
+        kind: 'boolean',
+        trigger: true,
+        help: 'One-shot: Neon makes a new password for the role; anything signing in with the old one stops working.'
+      }
     ],
+    // Update = the one-shot password reset only (a role has nothing else to change).
     capabilities: {
       create: true,
-      update: false,
+      update: true,
       delete: true,
       adopt: true,
       snapshot: false,
@@ -721,6 +744,7 @@ const TYPES: ResourceTypeSpec[] = [
     risk(op) {
       const out: RiskFlag[] = []
       if (op.kind === 'delete' || op.kind === 'replace') out.push('destructive')
+      if (op.action === RESET_PASSWORD_ACTION) out.push('downtime')
       return out
     },
     outputs: [
@@ -819,7 +843,7 @@ function planBranch(desired: DesiredResource | null, observed: Observed | null):
     {
       type: T_BRANCH,
       mutable: BRANCH_MUTABLE,
-      create: ['name', 'parent', 'protected'],
+      create: ['name', 'parent', 'parentTimestamp', 'protected'],
       pin: ['name']
     },
     desired,
@@ -871,11 +895,25 @@ function planDatabase(desired: DesiredResource | null, observed: Observed | null
 }
 
 function planRole(desired: DesiredResource | null, observed: Observed | null): PlannedOp[] {
-  return generalPlan(
+  const ops = generalPlan(
     { type: T_ROLE, mutable: [], create: ['name'], pin: ['name'] },
     desired,
     observed
   )
+  // The reset trigger needs a role that exists; a create never resets (it has a new password).
+  if (desired && observed && desired.fields.resetPassword === true)
+    ops.push({
+      kind: 'update',
+      type: T_ROLE,
+      resourceId: desired.resourceId,
+      externalId: observed.externalId,
+      reason: `Reset the password of ${typedName(labelOf(T_ROLE), observed.name)}: anything signing in with the old one stops working.`,
+      changes: [{ field: 'resetPassword', from: false, to: true }],
+      preconditions: { name: observed.fields.name ?? null },
+      risk: [],
+      action: RESET_PASSWORD_ACTION
+    })
+  return ops
 }
 
 // ── Apply ──
@@ -1011,6 +1049,12 @@ async function applyBranch(
     const branch: Record<string, unknown> = { name }
     if (norm(desired.fields.parent) !== null)
       branch.parent_id = resolveParent(branches, String(desired.fields.parent))
+    if (norm(desired.fields.parentTimestamp) !== null) {
+      const at = String(desired.fields.parentTimestamp)
+      if (!new RegExp(ISO_UTC).test(at) || !Number.isFinite(Date.parse(at)))
+        throw new ProviderError('INVALID_FIELDS', 'The time to branch from must be a UTC time.')
+      branch.parent_timestamp = at
+    }
     if (desired.fields.protected === true) branch.protected = true
     // No compute is made here: an endpoint is its own resource.
     const r = await neonCall(ctx, 'POST', `/projects/${seg(project)}/branches`, {
@@ -1252,6 +1296,32 @@ async function applyRole(
         'TARGET_MISMATCH',
         'The role is on a different branch than this resource.'
       )
+    if (op.action === RESET_PASSWORD_ACTION) {
+      if (desired.externalId && desired.externalId !== op.externalId)
+        throw new ProviderError(
+          'TARGET_MISMATCH',
+          'The change names a different role than this resource.'
+        )
+      await mustProject(ctx, p)
+      if (!(await readRole(ctx, p, b, name)))
+        throw new ProviderError('NOT_FOUND', 'The role no longer exists.', { status: 404 })
+      const r = await neonCall(
+        ctx,
+        'POST',
+        `/projects/${seg(p)}/branches/${seg(b)}/roles/${seg(name)}/reset_password`
+      )
+      await waitOperations(ctx, p, r.body?.operations)
+      const password = typeof r.body?.role?.password === 'string' ? r.body.role.password : ''
+      const outputs: Record<string, string> = { user: name }
+      if (password) outputs.password = password
+      else Object.assign(outputs, await tryOutputs(ctx, T_ROLE, op.externalId as string))
+      return ok(
+        op.externalId,
+        roleObserved(p, b, r.body?.role ?? { name }),
+        { reset: true },
+        outputs
+      )
+    }
     return ok(op.externalId, await readRole(ctx, p, b, name), { already: 'matches' })
   }
   await mustProject(ctx, project)

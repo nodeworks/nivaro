@@ -660,8 +660,10 @@
           <a class="docs-nav-item" data-section="hub-config" href="#hub-config">Config promotion</a>
           <a class="docs-nav-item" data-section="hub-docker" href="#hub-docker">Docker driver and Hub agent</a>
           <a class="docs-nav-item" data-section="hub-aws-locations" href="#hub-aws-locations">AWS deploy locations</a>
+          <a class="docs-nav-item" data-section="hub-azure-locations" href="#hub-azure-locations">Azure deploy locations</a>
           <a class="docs-nav-item" data-section="hub-signin" href="#hub-signin">Sign-in via the Hub</a>
           <a class="docs-nav-item" data-section="hub-databases" href="#hub-databases">Hub databases</a>
+          <a class="docs-nav-item" data-section="hub-data" href="#hub-data">Backups, refreshes and rehearsals</a>
           <a class="docs-nav-item" data-section="hub-create-app" href="#hub-create-app">Creating apps from the Hub</a>
           <a class="docs-nav-item" data-section="hub-shared" href="#hub-shared">Shared deployments</a>
           <a class="docs-nav-item" data-section="hub-moves" href="#hub-moves">Moving an environment</a>
@@ -682,6 +684,7 @@
           <a class="docs-nav-item" data-section="hub-insight" href="#hub-insight">Health, usage, dependencies and Ask the Hub</a>
           <a class="docs-nav-item" data-section="hub-incidents" href="#hub-incidents">Hub incidents, on-call and status pages</a>
           <a class="docs-nav-item" data-section="hub-runbooks" href="#hub-runbooks">Hub runbooks and the incident copilot</a>
+          <a class="docs-nav-item" data-section="hub-code" href="#hub-code">Hub as code</a>
           <a class="docs-nav-item" data-section="hub-providers" href="#hub-providers">Hub: outside services (connections, resources, changes)</a>
           <a class="docs-nav-item" data-section="hub-providers-outputs" href="#hub-providers-outputs">Hub: outputs, bindings and notify routes</a>
           <a class="docs-nav-item" data-section="hub-providers-rules" href="#hub-providers-rules">Hub: rules you meet in a plan</a>
@@ -23345,6 +23348,40 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
           <!-- /SYNC:hub-aws-locations -->
         </div>
 
+        <div class="doc-section" id="s-hub-azure-locations" data-toc='[{"id":"hub-azure-locations","label":"Azure deploy locations"},{"id":"hub-azure-locations-makes","label":"What it makes"},{"id":"hub-azure-locations-trust","label":"How the agent is enrolled and trusted"},{"id":"hub-azure-locations-databases","label":"Shared database"},{"id":"hub-azure-locations-upkeep","label":"Updates, reboots and the Hub’s address"},{"id":"hub-azure-locations-remove","label":"Removing a location"},{"id":"hub-azure-locations-identity","label":"Which parts are the Hub’s"},{"id":"hub-azure-locations-access","label":"What the Azure app registration needs"}]'>
+          <!-- SYNC:hub-azure-locations -->
+          <h1 class="doc-h1" id="hub-azure-locations">Azure deploy locations</h1>
+          <p class="doc-p">Add an Azure location (Hosting → Deploy locations) builds a virtual machine in your Azure subscription that the Hub can put any number of new apps on. It works like an AWS deploy location: one plan, one approval and one run make the network, the machine, the Hub agent and the Docker deploy location; Create app then lists it like any other Docker deploy location once its build is ready. Hub mode only, administrators only.</p>
+          <h2 class="doc-h2" id="hub-azure-locations-makes">What it makes</h2>
+          <ul class="doc-ul">
+            <li>A resource group <code class="doc-code">nvr-&lt;key&gt;</code> in the subscription you pick (one of the Azure connection’s subscriptions), and in it a new virtual network with one subnet (the first /24 of the range you give, /16 to /27). An existing network is not offered.</li>
+            <li>One network security group on the machine’s network interface: the Hub agent’s port (7480) open to the Hub’s addresses, and ports 80 and 443 open to the world for Let’s Encrypt.</li>
+            <li>A Standard static public IP and a network interface.</li>
+            <li>A Linux virtual machine (default Standard_B2s, 64 GiB Standard SSD) running Ubuntu 24.04 LTS. The newest image version is looked up when you plan and written into the plan, so a newer image later makes the plan stale. Arm sizes (a <code class="doc-code">p</code> in the size, such as Standard_D2ps_v5) get the arm64 image. The OS disk is deleted with the machine.</li>
+            <li>Traefik (Let’s Encrypt) and the Hub agent in a single-node Docker swarm, started by the machine’s boot script (cloud-init) on first boot.</li>
+            <li>An Azure DNS zone you already manage is required: app names are records in it, made by Create app (DNS mode <code class="doc-code">azure_dns</code>). Other public Azure DNS zones the Hub manages on the same connection can hold extra names.</li>
+          </ul>
+          <div class="doc-note">Certificates come from Let’s Encrypt on the machine only. There is no Azure load balancer mode.</div>
+          <h2 class="doc-h2" id="hub-azure-locations-trust">How the agent is enrolled and trusted</h2>
+          <p class="doc-p">As on AWS: the boot script holds only the hash of a one-time enrol code; the machine makes the agent’s certificate itself and prints its fingerprint to the serial console. The Hub reads that line from the VM’s boot diagnostics log (a short-lived link Azure hands out; nothing of the Hub is sent to storage), pins it, enrols the agent with its token, and saves the deploy location. Two different fingerprints in the log stop the build (<code class="doc-code">PIN_AMBIGUOUS</code>). If the boot script itself stops (it waits up to 10 minutes for Ubuntu’s own first-boot updates to let go of the package lock), it prints a marker and the build stops at once with the console’s last lines (<code class="doc-code">BOOT_SCRIPT_FAILED</code>) instead of waiting out its 15 minutes.</p>
+          <p class="doc-p">Azure needs an SSH key on a Linux machine. Give your own public key for break-glass sign-in, or leave it empty: the Hub then gives the machine a key whose private half it never keeps. Port 22 is never opened either way.</p>
+          <h2 class="doc-h2" id="hub-azure-locations-databases">Shared database</h2>
+          <ul class="doc-ul">
+            <li>Azure Database for PostgreSQL (flexible server, Burstable Standard_B1ms by default, PostgreSQL 14–16, storage one of Azure’s fixed sizes from 32 GiB to 16 TiB): made after the machine, with its firewall letting in only the machine’s public IP and the Hub’s addresses, TLS always required. It is linked as the location’s database server; the Hub makes each app’s database on it. The Hub’s addresses must be its own, not the whole internet (<code class="doc-code">DB_NEEDS_HUB_ADDRESS</code>).</li>
+            <li>Neon: one Neon project in the Neon region of the Azure region (eastus2, westus3 or germanywestcentral; elsewhere <code class="doc-code">NEON_REGION_UNAVAILABLE</code>).</li>
+            <li>Or none: apps then use a database on the machine, or a server elsewhere.</li>
+          </ul>
+          <h2 class="doc-h2" id="hub-azure-locations-upkeep">Updates, reboots and the Hub’s address</h2>
+          <p class="doc-p">Security updates install every day (unattended-upgrades) without rebooting. Agent and Traefik updates, the reboot status, automatic reboots in a maintenance window and Reboot now work exactly as on an AWS location. When the Hub’s outgoing address changes, the address update rewrites only the agent-port rules of the security group (80 and 443 stay) and the database’s Hub firewall rules.</p>
+          <h2 class="doc-h2" id="hub-azure-locations-remove">Removing a location</h2>
+          <p class="doc-p">Remove deletes, in order: the Hub’s records, a Neon project, the machine, its network interface, its public IP, the PostgreSQL server, the security group, the subnet, the network, and last the resource group (Azure refuses to empty a group the Hub did not empty itself, so nothing else in it is ever deleted). Parts Azure still reports in use are tried again for up to 20 minutes. The DNS zone always stays. Type the location key to confirm.</p>
+          <h2 class="doc-h2" id="hub-azure-locations-identity">Which parts are the Hub’s</h2>
+          <p class="doc-p">Every part carries the tags <code class="doc-code">nivaro-hub-resource</code> (the Hub’s row) and <code class="doc-code">nivaro-hub-hub</code> (this Hub’s identity); DNS records carry them in their metadata. A create that finds a part of the same name re-uses it only when both tags name this row and this Hub; anything else is refused (<code class="doc-code">ALREADY_EXISTS</code>: adopt it instead).</p>
+          <h2 class="doc-h2" id="hub-azure-locations-access">What the Azure app registration needs</h2>
+          <p class="doc-p">On the subscription: Network Contributor and Virtual Machine Contributor (or Contributor) to build and remove a location, DNS Zone Contributor on the zone’s resource group, and Cost Management Reader for the cost feed. The plan prices the machine, its disk, the public IP and the database from the Azure Retail Prices API; an unknown size is an unknown price, which an administrator still starts.</p>
+          <!-- /SYNC:hub-azure-locations -->
+        </div>
+
         <div class="doc-section" id="s-hub-signin" data-toc='[{"id":"hub-signin","label":"Sign-in via the Hub"},{"id":"hub-signin-modes","label":"Modes"},{"id":"hub-signin-flow","label":"How a sign-in works"},{"id":"hub-signin-setup","label":"Setting it up"},{"id":"hub-signin-env","label":"What an app needs"},{"id":"hub-signin-shared","label":"On a shared deployment"},{"id":"hub-signin-fallback","label":"Fallback and the direct link"},{"id":"hub-signin-errors","label":"Sign-in page errors"},{"id":"hub-signin-linking","label":"Linking accounts"},{"id":"hub-signin-switcher","label":"The app switcher"},{"id":"hub-signin-signout","label":"Signing out"},{"id":"hub-signin-keys","label":"Signing keys"},{"id":"hub-signin-deploy","label":"Deployment notes"},{"id":"hub-signin-who","label":"Who can do what"},{"id":"hub-signin-routes","label":"Routes"}]'>
           <!-- SYNC:hub-signin -->
           <h1 class="doc-h1" id="hub-signin">Sign-in via the Hub</h1>
@@ -23639,6 +23676,17 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
               <tr><td><code class="doc-code">HUB_ERROR</code></td><td>500. The Hub could not do that; see the server log.</td></tr></tr></tbody>
           </table></div>
           <!-- /SYNC:hub-databases -->
+        </div>
+
+        <div class="doc-section" id="s-hub-data" data-toc='[{"id":"hub-data","label":"Backups, refreshes and rehearsals"},{"id":"hub-data-instant","label":"Instant refresh on Neon"},{"id":"hub-data-pitr","label":"Restoring to a point in time"}]'>
+          <!-- SYNC:hub-data -->
+          <h1 class="doc-h1" id="hub-data">Backups, refreshes and rehearsals</h1>
+          <p class="doc-p">Apps → Backups &amp; data looks after each environment’s data: backups, restore drills, refreshes of a lower environment from a higher one (instant on Neon), point-in-time restores and move rehearsals.</p>
+          <h3 class="doc-h3" id="hub-data-instant">Instant refresh on Neon</h3>
+          <p class="doc-p">When both databases live on Neon branches the Hub manages in one project, a refresh makes a Neon branch of the source instead of a backup and a restore, then switches the target to it; the old branch is kept for 24 hours.</p>
+          <h2 class="doc-h2" id="hub-data-pitr">Restoring to a point in time</h2>
+          <p class="doc-p">Brings an environment’s database (a Neon branch or an RDS instance the Hub manages) back to a moment you pick, as a new copy the environment switches to; Roll back switches back within 24 hours.</p>
+          <!-- /SYNC:hub-data -->
         </div>
 
         <div class="doc-section" id="s-hub-create-app" data-toc='[{"id":"hub-create-app","label":"Creating apps from the Hub"},{"id":"hub-create-targets","label":"Targets: where new apps go"},{"id":"hub-create-template","label":"The deploy repository template"},{"id":"hub-create-host","label":"Host prerequisites"},{"id":"hub-create-form","label":"What you enter"},{"id":"hub-create-steps","label":"The steps"},{"id":"hub-create-docker","label":"Creating on Docker or on a shared deployment"},{"id":"hub-create-docker-stack","label":"Docker: the Hub agent deploys the stack"},{"id":"hub-create-shared","label":"Shared: placed on a shared deployment"},{"id":"hub-create-waits","label":"Waits"},{"id":"hub-create-waits-operator","label":"Waiting for the deploy key"},{"id":"hub-create-waits-name","label":"Manual names: the ticket"},{"id":"hub-create-admin","label":"The first administrator"},{"id":"hub-create-control","label":"Retry, check, cancel and delete"},{"id":"hub-create-routes","label":"Routes"},{"id":"hub-create-blockers","label":"Blocker codes"}]'>
@@ -25004,6 +25052,51 @@ curl -X POST -H "Authorization: Bearer nvk_…" -H "Content-Type: application/js
             <li>API: every route is in the Hub API reference (group Runbooks; Likely cause under Incidents). Connected apps and assistants may plan but never start, approve or cancel.</li>
           </ul>
           <!-- /SYNC:hub-runbooks -->
+        </div>
+
+        <div class="doc-section" id="s-hub-code" data-toc='[{"id":"hub-code","label":"Hub as code"},{"id":"hub-code-files","label":"What the repository holds"},{"id":"hub-code-plan","label":"The plan"},{"id":"hub-code-apply","label":"Applying"},{"id":"hub-code-auto","label":"Auto-apply"},{"id":"hub-code-setup","label":"Setting it up"},{"id":"hub-code-ops","label":"For operators"}]'>
+          <!-- SYNC:hub-code -->
+          <h1 class="doc-h1" id="hub-code">Hub as code</h1>
+          <p class="doc-p">Keep the Hub’s own setup in a Git repository: export it, review changes as GitLab merge requests (the Hub comments the plan), and apply a merged change from the Hub. Screen: People and access → Hub as code (<code class="doc-code">/hub/as-code</code>), administrators only. Hub mode only (HUB=on).</p>
+          <h2 class="doc-h2" id="hub-code-files">What the repository holds</h2>
+          <p class="doc-p">One YAML file per app (<code class="doc-code">apps/&lt;app&gt;.yaml</code>: the app, its owners, its environments and everything that belongs to it) and one per Hub-wide kind (<code class="doc-code">regions.yaml</code>, <code class="doc-code">runbooks.yaml</code>, <code class="doc-code">deploy-windows.yaml</code>, <code class="doc-code">freezes.yaml</code>). Keys are sorted, so exporting an unchanged Hub twice gives identical files. Things are named, never numbered: app and environment keys, names, region keys, people by email (a person without one as <code class="doc-code">id:&lt;uuid&gt;</code>).</p>
+          <div class="doc-table-wrap"><table class="doc-table"><thead><tr><th>Kind</th><th>File</th><th>From the repository</th></tr></thead><tbody>
+            <tr><td>App (name, sign-in mode, extensions, owners, owner policy)</td><td>apps/&lt;app&gt;.yaml</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>Environment (address, host names, version pin, production, first placement)</td><td>apps/&lt;app&gt;.yaml</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>Deploy window, freeze</td><td>apps/&lt;app&gt;.yaml or the Hub-wide file</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>Pre-deploy checklist item, automatic rollback rule, smoke checks</td><td>apps/&lt;app&gt;.yaml</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>On-call rota, cost budget</td><td>apps/&lt;app&gt;.yaml</td><td>Applied</td></tr>
+            <tr><td>Region, runbook</td><td>regions.yaml, runbooks.yaml</td><td>Applied; delete if allowed</td></tr>
+            <tr><td>Deploy locations, outside accounts, resources, status pages, notify routes</td><td>read-only/*.yaml</td><td>Read-only: shown for review and drift, never changed</td></tr>
+          </tbody></table></div>
+          <div class="doc-note">Secrets are never written to the repository. A secret field says <code class="doc-code">set</code> or <code class="doc-code">not set</code>, and applying never changes it. A file that holds a value there instead is refused (and the value is never repeated in the plan) — remove it from the branch’s history too.</div>
+          <h2 class="doc-h2" id="hub-code-plan">The plan</h2>
+          <ul class="doc-ul">
+            <li>Each object is matched by its name: added, changed (each field before → after), deleted, only in the Hub (left alone) or a read-only difference.</li>
+            <li>Something in the Hub that is not in the repository is left alone unless an administrator allowed deletes for its kind.</li>
+            <li>Refused, and nothing is applied until fixed: an unknown file, section or field, a wrong type, a secret value, a person who is not an active Hub account, a Docker host the Hub does not have, a read-only field changed (an archived app or environment), and moving an environment (only its first placement on a Docker host comes from the repository; anything else is a Move in the Hub).</li>
+            <li>Two things with the same name in the Hub (two windows called “Night”) are exported as “Night” and “Night (2)” and cannot be changed from the repository until one is renamed.</li>
+          </ul>
+          <h2 class="doc-h2" id="hub-code-apply">Applying</h2>
+          <p class="doc-p">A merge into the branch is planned at once (webhook) or within ten minutes (the Hub reads the branch head). Hub administrators are told; one of them opens the plan and types the first 7 characters of the commit. The Hub plans again first (409 STALE_PLAN when the Hub changed since), then makes each change through the same route its own page uses, as that person — so freezes, deploy windows, admin-only actions, open moves and running stacks refuse exactly as they would on the page. The first refusal stops the apply there, with the page’s own words; changes already made stay, and the next plan shows what is left. One apply runs at a time.</p>
+          <p class="doc-p">Every apply is in the Hub audit log with its commit (Hub as code: apply started / finished), beside each change’s own entry.</p>
+          <h2 class="doc-h2" id="hub-code-auto">Auto-apply</h2>
+          <p class="doc-p">Off by default. An administrator picks the kinds it may change and gives the Hub an API key with the hub:write scope (kept sealed, never shown again); every change still goes through the routes and the credential gate, and the audit names the key. Only changes that cannot loosen a control or move money qualify: a new or longer one-off freeze of ONE app that lasts at most 14 days and ends within 14 days, and a region’s name, note or position. A Hub-wide, recurring or longer freeze, a shorter one, a region’s cost factor, any delete, something that was in the repository before and an admin removed in the Hub, and every change to deploy windows, checklists, runbooks, rollback rules, smoke checks, rotas, budgets, apps and environments always wait for a person — the plan says why. If the key has an address allow-list, include 127.0.0.1: the Hub calls its own routes in-process.</p>
+          <h2 class="doc-h2" id="hub-code-setup">Setting it up</h2>
+          <ul class="doc-ul">
+            <li>Settings: reach GitLab through a GitLab outside account or a GitLab target (its token is used, never copied), then the project, the branch (default main) and the folder (default hub).</li>
+            <li>Export to Git: one commit on a new branch hub/export-&lt;time&gt; and a merge request; straight to the branch when the repository is empty. Nothing changed = no commit.</li>
+            <li>GitLab webhook: make a webhook secret (shown once), then add a webhook in the project for merge request and push events with the address shown and that secret. The Hub reads the merge request and the branch head from GitLab itself; a delivery only says where to look. Failed secrets are limited per address and deliveries per minute. The plan comment puts everything that came from the repository inside one code block, made inert (no mentions, no quick actions, no images), and lists nothing that is only in the Hub.</li>
+            <li>Drift: Compare now shows how the branch head and the live Hub differ.</li>
+            <li>Files the Hub will not read are refused in the plan, never applied: YAML anchors and aliases (&amp;name / *name), more than 400 files, a file over 1 MB (8 MB in all), more than 50,000 values or nesting deeper than 32 levels in a file, and names with line breaks or control characters.</li>
+          </ul>
+          <h2 class="doc-h2" id="hub-code-ops">For operators</h2>
+          <ul class="doc-ul">
+            <li>Tables: nivaro_hub_code_runs (exports, plans, applies with their plan, steps and commit), nivaro_hub_code_events (webhook deliveries and posted comments). Settings in nivaro_extension_settings (nivaro-hub / code_sync and code_state).</li>
+            <li>Scheduled job hub-code-poll every 10 minutes (deployed Hubs only).</li>
+            <li>API: every route is in the Hub API reference (group Hub as code); writes need hub:write on an API key and are never open to connected apps. Webhook: POST /api/hub/code/webhook with X-Gitlab-Token.</li>
+          </ul>
+          <!-- /SYNC:hub-code -->
         </div>
 
         <div class="doc-section" id="s-hub-providers" data-toc='[{"id":"hub-providers","label":"Outside services — Hub mode only"},{"id":"hub-providers-connections","label":"Connections"},{"id":"hub-providers-resources","label":"Resources, scope and drift"},{"id":"hub-providers-unadopt","label":"Stop managing an adopted resource"},{"id":"hub-providers-flow","label":"The change flow"}]'>

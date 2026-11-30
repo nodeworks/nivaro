@@ -1,0 +1,66 @@
+{
+  "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.Network/networkSecurityGroups/nvr-west-nsg",
+  "name": "nvr-west-nsg",
+  "location": "westeurope",
+  "tags": {
+    "nivaro-hub-resource": "41",
+    "nivaro-hub-managed": "true"
+  },
+  "properties": {
+    "provisioningState": "Succeeded",
+    "securityRules": [
+      {
+        "name": "hub-1",
+        "properties": {
+          "priority": 200,
+          "direction": "Inbound",
+          "access": "Allow",
+          "protocol": "Tcp",
+          "sourceAddressPrefix": "198.51.100.7/32",
+          "sourcePortRange": "*",
+          "destinationAddressPrefix": "*",
+          "destinationPortRange": "7480"
+        }
+      },
+      {
+        "name": "hub-2",
+        "properties": {
+          "priority": 210,
+          "direction": "Inbound",
+          "access": "Allow",
+          "protocol": "Tcp",
+          "sourceAddressPrefix": "*",
+          "sourcePortRange": "*",
+          "destinationAddressPrefix": "*",
+          "destinationPortRange": "80"
+        }
+      },
+      {
+        "name": "hub-3",
+        "properties": {
+          "priority": 220,
+          "direction": "Inbound",
+          "access": "Allow",
+          "protocol": "Tcp",
+          "sourceAddressPrefix": "Internet",
+          "sourcePortRange": "*",
+          "destinationAddressPrefix": "*",
+          "destinationPortRange": "443"
+        }
+      },
+      {
+        "name": "deny-other",
+        "properties": {
+          "priority": 4000,
+          "direction": "Inbound",
+          "access": "Deny",
+          "protocol": "*",
+          "sourceAddressPrefix": "*",
+          "sourcePortRange": "*",
+          "destinationAddressPrefix": "*",
+          "destinationPortRange": "*"
+        }
+      }
+    ]
+  }
+}

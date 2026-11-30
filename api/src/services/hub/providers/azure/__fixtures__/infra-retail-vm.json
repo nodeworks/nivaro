@@ -1,0 +1,37 @@
+{
+  "Items": [
+    {
+      "currencyCode": "USD",
+      "retailPrice": 0.0496,
+      "unitOfMeasure": "1 Hour",
+      "meterName": "B2s",
+      "skuName": "B2s",
+      "productName": "Virtual Machines BS Series Windows",
+      "armSkuName": "Standard_B2s",
+      "type": "Consumption",
+      "effectiveStartDate": "2026-10-01T00:00:00Z"
+    },
+    {
+      "currencyCode": "USD",
+      "retailPrice": 0.0088,
+      "unitOfMeasure": "1 Hour",
+      "meterName": "B2s Spot",
+      "skuName": "B2s Spot",
+      "productName": "Virtual Machines BS Series",
+      "armSkuName": "Standard_B2s",
+      "type": "Consumption",
+      "effectiveStartDate": "2026-10-01T00:00:00Z"
+    },
+    {
+      "currencyCode": "USD",
+      "retailPrice": 0.0456,
+      "unitOfMeasure": "1 Hour",
+      "meterName": "B2s",
+      "skuName": "B2s",
+      "productName": "Virtual Machines BS Series",
+      "armSkuName": "Standard_B2s",
+      "type": "Consumption",
+      "effectiveStartDate": "2026-10-01T00:00:00Z"
+    }
+  ]
+}

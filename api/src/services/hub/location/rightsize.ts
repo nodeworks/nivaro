@@ -406,6 +406,9 @@ export async function locationRightsizing(
 ): Promise<LocationRightsizing | null> {
   const build = await readLocationBuild(buildId)
   if (build?.kind !== 'build' || build.status !== 'ready' || build.driver_id == null) return null
+  // AWS-only: the prices, the type catalog and CloudWatch are EC2's and RDS's.
+  if ((build.plan as { input?: { provider?: unknown } } | null)?.input?.provider === 'azure')
+    return null
   const now = (deps.now ?? (() => new Date()))()
   const input = inputOf(build)
   const actor: HubActor = deps.actor ?? { id: '', isAdmin: true, via: 'session' }

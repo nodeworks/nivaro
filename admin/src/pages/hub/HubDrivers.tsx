@@ -43,7 +43,9 @@ import {
   LOCATION_STATUS_TONE,
   type LocationSummary,
   locationForDriver,
+  locationPath,
   locationStatusWords,
+  providerWords,
   useLocations
 } from './locations/locations-api'
 import { DriverStorageCard } from './ops/HubStorage'
@@ -103,8 +105,20 @@ function DriversAdmin() {
           label={countLabel(drivers.data?.length, 'driver', 'drivers')}
           actions={
             <>
-              <Link to='/hub/drivers/aws/new' className={ghostButton}>
-                <Cloud className='h-3.5 w-3.5' aria-hidden /> Add AWS location
+              {/* Short labels: three actions share the 288px list pane. */}
+              <Link
+                to='/hub/drivers/aws/new'
+                className={ghostButton}
+                aria-label='Add an AWS deploy location'
+              >
+                <Cloud className='h-3.5 w-3.5' aria-hidden /> Add AWS
+              </Link>
+              <Link
+                to='/hub/drivers/azure/new'
+                className={ghostButton}
+                aria-label='Add an Azure deploy location'
+              >
+                <Cloud className='h-3.5 w-3.5' aria-hidden /> Add Azure
               </Link>
               <button
                 type='button'
@@ -119,7 +133,7 @@ function DriversAdmin() {
         />
         {locations.isError && (
           <p className='m-0 border-b border-slate-200 px-3 py-2 text-[11px] text-slate-500 dark:border-border dark:text-muted-foreground'>
-            Could not read the AWS locations, so their badges are missing.{' '}
+            Could not read the cloud locations, so their badges are missing.{' '}
             <button
               type='button'
               className='font-medium text-sky-700 hover:underline dark:text-nvr-cyan'
@@ -176,13 +190,13 @@ function DriversAdmin() {
                                 ? 'neutral'
                                 : LOCATION_STATUS_TONE[aws.status]
                           }
-                          tip='Made by an AWS location build'
+                          tip={`Made by an ${providerWords(aws.provider)} location build`}
                         >
                           {aws.suspended
-                            ? 'AWS · suspended'
+                            ? `${providerWords(aws.provider)} · suspended`
                             : aws.status === 'ready'
-                              ? 'AWS'
-                              : `AWS · ${locationStatusWords(aws.status)}`}
+                              ? providerWords(aws.provider)
+                              : `${providerWords(aws.provider)} · ${locationStatusWords(aws.status)}`}
                         </ToneChip>
                       )}
                     </span>
@@ -403,7 +417,7 @@ function DriverForm({
 
         {location && (
           <Link
-            to={`/hub/drivers/aws/${location.id}`}
+            to={locationPath(location.id, location.provider)}
             className='flex items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50 dark:border-border dark:bg-card'
           >
             <Cloud
@@ -412,7 +426,8 @@ function DriverForm({
             />
             <span className='min-w-0 flex-1'>
               <span className='block text-[13px] font-medium text-slate-900 dark:text-foreground'>
-                AWS deploy location · {locationStatusWords(location.status)}
+                {providerWords(location.provider)} deploy location ·{' '}
+                {locationStatusWords(location.status)}
               </span>
               <span className='block text-[12px] text-slate-500 dark:text-muted-foreground'>
                 What it made, its monthly cost, Update agent and Remove are on its build page.
@@ -567,18 +582,18 @@ function DriverForm({
   )
 }
 
-/** AWS location builds that have no driver yet (building, stopped or interrupted). */
+/** AWS and Azure location builds that have no driver yet (building, stopped or interrupted). */
 function UnfinishedBuilds({ builds }: { builds: LocationSummary[] }) {
   return (
     <div className='border-b border-slate-200 p-2 dark:border-border'>
       <p className='m-0 px-1.5 pt-1 pb-1.5 text-[11px] font-medium text-slate-500 dark:text-muted-foreground'>
-        AWS locations not ready yet
+        Cloud locations not ready yet
       </p>
       <ul className='m-0 list-none space-y-0.5 p-0'>
         {builds.map((b) => (
           <li key={b.id}>
             <Link
-              to={`/hub/drivers/aws/${b.id}`}
+              to={locationPath(b.id, b.provider)}
               className='flex w-full items-center gap-2 rounded-md px-2.5 py-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50'
             >
               <Cloud

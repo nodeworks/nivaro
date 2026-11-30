@@ -106,6 +106,7 @@ export const CORE_CRON_SCOPES: Record<string, CronScope> = {
   'hub-location-reboot': 'app', // Hub AWS deploy locations: automatic OS-update reboots inside a location's own window (HUB=on only, never shared)
   'hub-provider-costs': 'app', // Hub providers: daily cost feed into the Hub's own rows (HUB=on only, never shared)
   'hub-cost-watch': 'app', // Hub cost watch: daily cost anomalies (HUB=on only, never shared)
+  'hub-code-poll': 'app', // Hub as code: the repository branch head + drift (HUB=on only, never shared)
   'hub-signins-prune': 'app', // Hub phase 7: the Hub's own sign-in rows (HUB=on only, never shared)
   'hub-ops-collect': 'app', // Hub ops: the Hub's own issue/storage rows (HUB=on only, never shared)
   'hub-secrets': 'app', // Hub ops: the Hub's own secret rows (HUB=on only, never shared)

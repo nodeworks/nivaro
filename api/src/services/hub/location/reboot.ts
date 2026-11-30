@@ -1,4 +1,4 @@
-// Hub deploy location (AWS): rebooting the box for OS updates (Hub agent 0.2.8, #14).
+// Hub deploy location (AWS and Azure): rebooting the box for OS updates (Hub agent 0.2.8, #14).
 //
 // The box installs security updates daily (dnf-automatic) and never reboots by itself. The agent
 // reports the host's reboot status (`host`, read from a file the host's own fixed unit writes)
@@ -967,7 +967,7 @@ async function runReboot(
       return finish(
         'failed',
         'REBOOT_TIMEOUT',
-        'The machine did not answer with a new boot within 15 minutes. Check it in the AWS console.'
+        'The machine did not answer with a new boot within 15 minutes. Check it in the cloud console (AWS or Azure).'
       )
     }
     if (!(await beat())) {
@@ -1256,7 +1256,7 @@ export function registerRebootCron(app: FastifyInstance): void {
       quiet: true,
       idempotent: 'safe',
       description:
-        'Every 15 minutes (Hub only) — reads each AWS deploy location machine’s reboot status, then reboots an AWS deploy location whose automatic reboot is on, inside its own maintenance window only, when the machine says operating system updates need a reboot, no freeze or open incident holds an app on it and it did not reboot in the last 6 hours.'
+        'Every 15 minutes (Hub only) — reads each AWS or Azure deploy location machine’s reboot status, then reboots a deploy location whose automatic reboot is on, inside its own maintenance window only, when the machine says operating system updates need a reboot, no freeze or open incident holds an app on it and it did not reboot in the last 6 hours.'
     }
   )
 }

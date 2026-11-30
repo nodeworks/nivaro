@@ -177,7 +177,12 @@ const channel =
     }
   })
 
-const gateOn = async () => ({ refresh_enabled: true, drill_enabled: true, rehearsal_enabled: true })
+const gateOn = async () => ({
+  refresh_enabled: true,
+  drill_enabled: true,
+  rehearsal_enabled: true,
+  restore_enabled: true
+})
 const deps = () => ({
   opener,
   background: false,
@@ -304,7 +309,8 @@ describe('restore drill', () => {
           gate: async () => ({
             refresh_enabled: false,
             drill_enabled: false,
-            rehearsal_enabled: false
+            rehearsal_enabled: false,
+            restore_enabled: false
           })
         }
       )
@@ -438,7 +444,12 @@ describe('refresh safety', () => {
   it('is off until the switch is on', async () => {
     const d = {
       ...deps(),
-      gate: async () => ({ refresh_enabled: false, drill_enabled: true, rehearsal_enabled: true })
+      gate: async () => ({
+        refresh_enabled: false,
+        drill_enabled: true,
+        rehearsal_enabled: true,
+        restore_enabled: true
+      })
     }
     const p = await plan(2, 3, d)
     expect(p.checks.map((c) => c.id)).toContain('feature_off')

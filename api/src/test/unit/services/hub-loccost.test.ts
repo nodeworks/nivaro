@@ -1030,6 +1030,29 @@ describe('resize: the plan gates and the run', () => {
   })
 })
 
+describe('an Azure location (AWS-only features refuse cleanly)', () => {
+  beforeEach(() => seed(null))
+
+  it('resize and Retry machine refuse NOT_AWS; right-sizing has nothing to say', async () => {
+    const b = await readLocationBuild(buildId)
+    const plan = b?.plan as { input: Record<string, unknown> }
+    await db('nivaro_hub_location_builds')
+      .where({ id: buildId })
+      .update({ plan: JSON.stringify({ ...plan, input: { ...plan.input, provider: 'azure' } }) })
+    await expect(
+      resize.planResize(buildId, { target: 'machine', to_type: 't3.small' }, frameFakes as never)
+    ).rejects.toMatchObject({ code: 'NOT_AWS' })
+    await expect(
+      replace.planReplaceMachine(buildId, {}, frameFakes as never)
+    ).rejects.toMatchObject({
+      code: 'NOT_AWS'
+    })
+    expect(
+      await rightsize.locationRightsizing(buildId, { machinePoints: async () => [] })
+    ).toBeNull()
+  })
+})
+
 describe('right-sizing with fixture samples and dismissals', () => {
   beforeEach(() => seed(null))
 
