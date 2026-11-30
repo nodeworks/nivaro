@@ -80,15 +80,21 @@ export interface LocationStepState {
 
 /** What the person picks (api services/hub/location/plan.ts `LocationInput`). */
 export interface LocationInput {
+  /** The cloud; absent = AWS. */
+  provider?: 'azure'
   key: string
   name: string
   connection_id: number
+  /** Azure: the subscription the parts are made in. */
+  subscription_id?: string
   region: string
   /** Existing: vpc_id + subnet_ids (managed resource ids). New: cidr of the VPC to make. */
   network: { vpc_id?: number; subnet_ids?: number[]; cidr?: string }
   instance_type: string
   root_volume_gb: number
   key_name?: string | null
+  /** Azure: an OpenSSH public key for break-glass sign-in (null = a throwaway one). */
+  ssh_public_key?: string | null
   zone_resource_id: number
   tls_mode: 'letsencrypt' | 'load_balancer'
   acme_email?: string | null
@@ -102,6 +108,14 @@ export interface LocationInput {
 export type SharedDatabaseInput =
   | { engine: 'postgres'; instance_class: string; storage_gb: number }
   | { engine: 'postgres'; provider: 'neon'; connection_id: number; pg_version: string }
+  /** An Azure location's Azure Database for PostgreSQL flexible server. */
+  | {
+      engine: 'postgres'
+      provider: 'azure'
+      sku_name: string
+      storage_gb: number
+      pg_version: string
+    }
 
 export interface LocationPlanOp {
   action: string
@@ -111,6 +125,8 @@ export interface LocationPlanOp {
 }
 
 export interface LocationPlan {
+  /** The cloud; absent = AWS. */
+  provider?: 'azure'
   input: LocationInput
   ami: string
   steps: Array<{ key: LocationStepKey; ops: LocationPlanOp[]; roles?: Array<string | null> }>
@@ -147,6 +163,8 @@ export interface LocationPart {
 export interface LocationSummary {
   id: number
   key: string
+  /** The cloud the location runs on. */
+  provider: LocationProvider
   name: string
   kind: LocationKind
   status: LocationStatus
@@ -157,7 +175,7 @@ export interface LocationSummary {
   /** The build made a shared database for its apps (database choice B). */
   shared_database: boolean
   /** Which kind of shared database: an RDS server, or a Neon project; null = none. */
-  shared_database_provider: 'rds' | 'neon' | null
+  shared_database_provider: 'rds' | 'neon' | 'azure' | null
   /**
    * The Hub stopped trusting the agent (its certificate changed after an update): nothing deploys
    * there until a person checked the machine and lifts it.
@@ -329,11 +347,27 @@ const strings = (v: unknown): string[] | null =>
 const unwrap = (body: unknown): unknown => (isObj(body) && 'data' in body ? body.data : body)
 
 /** The shared database's kind from the row (or, older rows, the planned input). */
-function sharedDbProvider(fromRow: unknown, planned: unknown): 'rds' | 'neon' | null {
-  if (fromRow === 'rds' || fromRow === 'neon') return fromRow
+function sharedDbProvider(fromRow: unknown, planned: unknown): 'rds' | 'neon' | 'azure' | null {
+  if (fromRow === 'rds' || fromRow === 'neon' || fromRow === 'azure') return fromRow
   if (!planned || typeof planned !== 'object') return null
-  return (planned as { provider?: unknown }).provider === 'neon' ? 'neon' : 'rds'
+  const p = (planned as { provider?: unknown }).provider
+  return p === 'neon' ? 'neon' : p === 'azure' ? 'azure' : 'rds'
 }
+
+export type LocationProvider = 'aws' | 'azure'
+
+/** The cloud of a row: the server's `provider`, else its plan's (absent = AWS). */
+function providerOfRaw(r: Raw): LocationProvider {
+  if (r.provider === 'azure') return 'azure'
+  return isObj(r.plan) && r.plan.provider === 'azure' ? 'azure' : 'aws'
+}
+
+/** A location's own page (its build id): /hub/drivers/aws/:id or /hub/drivers/azure/:id. */
+export const locationPath = (id: number, provider: LocationProvider = 'aws') =>
+  `/hub/drivers/${provider}/${id}`
+
+/** "AWS" / "Azure". */
+export const providerWords = (p: LocationProvider) => (p === 'azure' ? 'Azure' : 'AWS')
 
 /** The plan's input, wherever the row carries it (`input`, or `plan.input`). */
 function inputOf(r: Raw): Partial<LocationInput> {
@@ -370,6 +404,7 @@ export function readSummary(v: unknown): LocationSummary {
   return {
     id: num(r.id) ?? 0,
     key,
+    provider: providerOfRaw(r),
     name:
       str(r.name) ??
       str(input.name) ??
@@ -753,7 +788,13 @@ const ROLE_WORDS: Record<string, string> = {
   rds_instance: 'the shared RDS server',
   neon_project: 'the Neon project',
   instance: 'the machine',
-  elastic_ip: 'the elastic IP'
+  elastic_ip: 'the elastic IP',
+  resource_group: 'the resource group',
+  vnet: 'the virtual network',
+  subnet: 'the subnet',
+  public_ip: 'the public IP',
+  nic: 'the network interface',
+  postgres_server: 'the shared PostgreSQL server'
 }
 
 export const roleWords = (role: string) => {
@@ -886,7 +927,16 @@ export const PART_LABELS: Record<string, string> = {
   'aws.rds_subnet_group': 'RDS subnet group',
   'aws.rds_instance': 'RDS database server',
   'aws.ec2_instance': 'EC2 machine',
-  'aws.elastic_ip': 'Elastic IP'
+  'aws.elastic_ip': 'Elastic IP',
+  'azure.resource_group': 'Resource group',
+  'azure.virtual_network': 'Virtual network',
+  'azure.subnet': 'Subnet',
+  'azure.network_security_group': 'Network security group',
+  'azure.public_ip': 'Public IP',
+  'azure.network_interface': 'Network interface',
+  'azure.virtual_machine': 'Virtual machine',
+  'azure.postgres_server': 'PostgreSQL database server',
+  'neon.project': 'Neon project'
 }
 
 export const partLabel = (type: string) => PART_LABELS[type] ?? type
@@ -917,8 +967,20 @@ export function exposureWords(line: string): string {
 
 type Copy = { title: string; hint?: string; detail?: boolean }
 
-/** Refusals and run errors of AWS deploy locations, in plain words. */
+/** Refusals and run errors of AWS and Azure deploy locations, in plain words. */
 export const LOCATION_CODE_COPY: Record<string, Copy> = {
+  SUBSCRIPTION_NOT_ALLOWED: {
+    title: 'That subscription is not on the connection’s list',
+    hint: 'Add it to the Azure connection under Outside accounts, or pick one it lists.'
+  },
+  BOOT_SCRIPT_FAILED: {
+    title: 'The machine’s setup stopped before the agent started',
+    hint: 'The step shows the machine console’s last lines. Remove what was made, then build again.'
+  },
+  IMAGE_NOT_FOUND: {
+    title: 'No Ubuntu 24.04 image was found in that region',
+    hint: 'Check the region name (like westeurope), or pick another region.'
+  },
   LB_NEEDS_TWO_ZONES: {
     title: 'This needs public subnets in two availability zones',
     hint: 'A load balancer and a shared database both do. Pick a second subnet in another zone, or let the Hub make a new network (it always gets two).'
@@ -1088,7 +1150,7 @@ export const LOCATION_CODE_COPY: Record<string, Copy> = {
   },
   REBOOT_TIMEOUT: {
     title: 'The machine did not come back',
-    hint: 'No new boot within 15 minutes. Check it in the AWS console.'
+    hint: 'No new boot within 15 minutes. Check it in the cloud console (AWS or Azure).'
   },
   STACKS_UNHEALTHY: { title: 'The machine is back, but some apps are not', detail: true },
   SMOKE_FAILED: { title: 'Smoke checks failed after the reboot', detail: true },

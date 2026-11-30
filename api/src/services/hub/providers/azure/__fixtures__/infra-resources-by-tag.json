@@ -1,0 +1,20 @@
+{
+  "value": [
+    {
+      "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.Compute/virtualMachines/nvr-west",
+      "type": "Microsoft.Compute/virtualMachines",
+      "tags": {
+        "nivaro-hub-resource": "41",
+        "nivaro-hub-managed": "true"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.Network/publicIPAddresses/nvr-west-ip",
+      "type": "Microsoft.Network/publicIPAddresses",
+      "tags": {
+        "nivaro-hub-resource": "41",
+        "nivaro-hub-managed": "true"
+      }
+    }
+  ]
+}

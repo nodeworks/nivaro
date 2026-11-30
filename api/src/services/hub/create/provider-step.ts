@@ -182,7 +182,7 @@ export async function stepProviders(
     for (const n of names) {
       let op: PlanRequestOp
       let conn = zone.connectionId
-      if (loc && mode === 'route53') {
+      if (loc && (mode === 'route53' || mode === 'azure_dns')) {
         const v = locationNameVerdict(n, loc)
         if (!v.ok) throw new StepFailure(v.code, v.message)
         const z = v.zone ?? { resourceId: zone.zoneResourceId, name: zone.zoneName }

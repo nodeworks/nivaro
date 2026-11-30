@@ -660,6 +660,7 @@
           <a class="docs-nav-item" data-section="hub-config" href="#hub-config">Config promotion</a>
           <a class="docs-nav-item" data-section="hub-docker" href="#hub-docker">Docker driver and Hub agent</a>
           <a class="docs-nav-item" data-section="hub-aws-locations" href="#hub-aws-locations">AWS deploy locations</a>
+          <a class="docs-nav-item" data-section="hub-azure-locations" href="#hub-azure-locations">Azure deploy locations</a>
           <a class="docs-nav-item" data-section="hub-signin" href="#hub-signin">Sign-in via the Hub</a>
           <a class="docs-nav-item" data-section="hub-databases" href="#hub-databases">Hub databases</a>
           <a class="docs-nav-item" data-section="hub-data" href="#hub-data">Backups, refreshes and rehearsals</a>
@@ -23343,6 +23344,40 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
             <li>Each Hub that uses one AWS account needs its own <code class="doc-code">ENCRYPTION_KEY</code>: the Hub tags its AWS parts with an identity derived from that key, and acts only on parts that carry its own.</li>
           </ul>
           <!-- /SYNC:hub-aws-locations -->
+        </div>
+
+        <div class="doc-section" id="s-hub-azure-locations" data-toc='[{"id":"hub-azure-locations","label":"Azure deploy locations"},{"id":"hub-azure-locations-makes","label":"What it makes"},{"id":"hub-azure-locations-trust","label":"How the agent is enrolled and trusted"},{"id":"hub-azure-locations-databases","label":"Shared database"},{"id":"hub-azure-locations-upkeep","label":"Updates, reboots and the Hub’s address"},{"id":"hub-azure-locations-remove","label":"Removing a location"},{"id":"hub-azure-locations-identity","label":"Which parts are the Hub’s"},{"id":"hub-azure-locations-access","label":"What the Azure app registration needs"}]'>
+          <!-- SYNC:hub-azure-locations -->
+          <h1 class="doc-h1" id="hub-azure-locations">Azure deploy locations</h1>
+          <p class="doc-p">Add an Azure location (Hosting → Deploy locations) builds a virtual machine in your Azure subscription that the Hub can put any number of new apps on. It works like an AWS deploy location: one plan, one approval and one run make the network, the machine, the Hub agent and the Docker deploy location; Create app then lists it like any other Docker deploy location once its build is ready. Hub mode only, administrators only.</p>
+          <h2 class="doc-h2" id="hub-azure-locations-makes">What it makes</h2>
+          <ul class="doc-ul">
+            <li>A resource group <code class="doc-code">nvr-&lt;key&gt;</code> in the subscription you pick (one of the Azure connection’s subscriptions), and in it a new virtual network with one subnet (the first /24 of the range you give, /16 to /27). An existing network is not offered.</li>
+            <li>One network security group on the machine’s network interface: the Hub agent’s port (7480) open to the Hub’s addresses, and ports 80 and 443 open to the world for Let’s Encrypt.</li>
+            <li>A Standard static public IP and a network interface.</li>
+            <li>A Linux virtual machine (default Standard_B2s, 64 GiB Standard SSD) running Ubuntu 24.04 LTS. The newest image version is looked up when you plan and written into the plan, so a newer image later makes the plan stale. Arm sizes (a <code class="doc-code">p</code> in the size, such as Standard_D2ps_v5) get the arm64 image. The OS disk is deleted with the machine.</li>
+            <li>Traefik (Let’s Encrypt) and the Hub agent in a single-node Docker swarm, started by the machine’s boot script (cloud-init) on first boot.</li>
+            <li>An Azure DNS zone you already manage is required: app names are records in it, made by Create app (DNS mode <code class="doc-code">azure_dns</code>). Other public Azure DNS zones the Hub manages on the same connection can hold extra names.</li>
+          </ul>
+          <div class="doc-note">Certificates come from Let’s Encrypt on the machine only. There is no Azure load balancer mode.</div>
+          <h2 class="doc-h2" id="hub-azure-locations-trust">How the agent is enrolled and trusted</h2>
+          <p class="doc-p">As on AWS: the boot script holds only the hash of a one-time enrol code; the machine makes the agent’s certificate itself and prints its fingerprint to the serial console. The Hub reads that line from the VM’s boot diagnostics log (a short-lived link Azure hands out; nothing of the Hub is sent to storage), pins it, enrols the agent with its token, and saves the deploy location. Two different fingerprints in the log stop the build (<code class="doc-code">PIN_AMBIGUOUS</code>). If the boot script itself stops (it waits up to 10 minutes for Ubuntu’s own first-boot updates to let go of the package lock), it prints a marker and the build stops at once with the console’s last lines (<code class="doc-code">BOOT_SCRIPT_FAILED</code>) instead of waiting out its 15 minutes.</p>
+          <p class="doc-p">Azure needs an SSH key on a Linux machine. Give your own public key for break-glass sign-in, or leave it empty: the Hub then gives the machine a key whose private half it never keeps. Port 22 is never opened either way.</p>
+          <h2 class="doc-h2" id="hub-azure-locations-databases">Shared database</h2>
+          <ul class="doc-ul">
+            <li>Azure Database for PostgreSQL (flexible server, Burstable Standard_B1ms by default, PostgreSQL 14–16, storage one of Azure’s fixed sizes from 32 GiB to 16 TiB): made after the machine, with its firewall letting in only the machine’s public IP and the Hub’s addresses, TLS always required. It is linked as the location’s database server; the Hub makes each app’s database on it. The Hub’s addresses must be its own, not the whole internet (<code class="doc-code">DB_NEEDS_HUB_ADDRESS</code>).</li>
+            <li>Neon: one Neon project in the Neon region of the Azure region (eastus2, westus3 or germanywestcentral; elsewhere <code class="doc-code">NEON_REGION_UNAVAILABLE</code>).</li>
+            <li>Or none: apps then use a database on the machine, or a server elsewhere.</li>
+          </ul>
+          <h2 class="doc-h2" id="hub-azure-locations-upkeep">Updates, reboots and the Hub’s address</h2>
+          <p class="doc-p">Security updates install every day (unattended-upgrades) without rebooting. Agent and Traefik updates, the reboot status, automatic reboots in a maintenance window and Reboot now work exactly as on an AWS location. When the Hub’s outgoing address changes, the address update rewrites only the agent-port rules of the security group (80 and 443 stay) and the database’s Hub firewall rules.</p>
+          <h2 class="doc-h2" id="hub-azure-locations-remove">Removing a location</h2>
+          <p class="doc-p">Remove deletes, in order: the Hub’s records, a Neon project, the machine, its network interface, its public IP, the PostgreSQL server, the security group, the subnet, the network, and last the resource group (Azure refuses to empty a group the Hub did not empty itself, so nothing else in it is ever deleted). Parts Azure still reports in use are tried again for up to 20 minutes. The DNS zone always stays. Type the location key to confirm.</p>
+          <h2 class="doc-h2" id="hub-azure-locations-identity">Which parts are the Hub’s</h2>
+          <p class="doc-p">Every part carries the tags <code class="doc-code">nivaro-hub-resource</code> (the Hub’s row) and <code class="doc-code">nivaro-hub-hub</code> (this Hub’s identity); DNS records carry them in their metadata. A create that finds a part of the same name re-uses it only when both tags name this row and this Hub; anything else is refused (<code class="doc-code">ALREADY_EXISTS</code>: adopt it instead).</p>
+          <h2 class="doc-h2" id="hub-azure-locations-access">What the Azure app registration needs</h2>
+          <p class="doc-p">On the subscription: Network Contributor and Virtual Machine Contributor (or Contributor) to build and remove a location, DNS Zone Contributor on the zone’s resource group, and Cost Management Reader for the cost feed. The plan prices the machine, its disk, the public IP and the database from the Azure Retail Prices API; an unknown size is an unknown price, which an administrator still starts.</p>
+          <!-- /SYNC:hub-azure-locations -->
         </div>
 
         <div class="doc-section" id="s-hub-signin" data-toc='[{"id":"hub-signin","label":"Sign-in via the Hub"},{"id":"hub-signin-modes","label":"Modes"},{"id":"hub-signin-flow","label":"How a sign-in works"},{"id":"hub-signin-setup","label":"Setting it up"},{"id":"hub-signin-env","label":"What an app needs"},{"id":"hub-signin-shared","label":"On a shared deployment"},{"id":"hub-signin-fallback","label":"Fallback and the direct link"},{"id":"hub-signin-errors","label":"Sign-in page errors"},{"id":"hub-signin-linking","label":"Linking accounts"},{"id":"hub-signin-switcher","label":"The app switcher"},{"id":"hub-signin-signout","label":"Signing out"},{"id":"hub-signin-keys","label":"Signing keys"},{"id":"hub-signin-deploy","label":"Deployment notes"},{"id":"hub-signin-who","label":"Who can do what"},{"id":"hub-signin-routes","label":"Routes"}]'>

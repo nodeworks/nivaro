@@ -1,4 +1,5 @@
 import { scrubValues } from '../context.js'
+import { withHubIdentity } from '../hub-identity.js'
 import { clientIdOf, isGuid, tenantOf, tenantProblem, tokenClaims } from '../microsoft/graph.js'
 import { ProviderFetchError } from '../provider-fetch.js'
 import {
@@ -27,7 +28,12 @@ import {
 export const ARM_HOST = 'management.azure.com'
 export const LOGIN_HOST = 'login.microsoftonline.com'
 export const PRICES_HOST = 'prices.azure.com'
-export const AZURE_HOSTS: string[] = [ARM_HOST, LOGIN_HOST, PRICES_HOST]
+/**
+ * A VM's boot diagnostics log (Azure deploy locations): ARM answers a short-lived SAS URL on a
+ * Microsoft-managed storage account, read with a plain GET that carries no credentials.
+ */
+export const BLOB_HOSTS = '*.blob.core.windows.net'
+export const AZURE_HOSTS: string[] = [ARM_HOST, LOGIN_HOST, PRICES_HOST, BLOB_HOSTS]
 export const ARM_BASE = `https://${ARM_HOST}`
 export const ARM_SCOPE = `https://${ARM_HOST}/.default`
 
@@ -173,10 +179,15 @@ export function idOfServer(p: ArmId): string | null {
 
 // ── Tags ──
 
-/** The engine's `nivaro-hub:app` tag is written to Azure as `nivaro-hub-app` (the cost tag). */
+/**
+ * The engine's `nivaro-hub:app` tag is written to Azure as `nivaro-hub-app` (the cost tag). A set
+ * that carries the engine's row tag (`nivaro-hub:resource`) also gets this Hub's identity
+ * (hub-identity.ts, `nivaro-hub-hub`): a row id alone repeats across Hubs on one subscription.
+ */
 export function azureTags(tags: Record<string, string> | undefined): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(tags ?? {}))
+  const all = tags?.['nivaro-hub:resource'] ? withHubIdentity(tags) : (tags ?? {})
+  for (const [k, v] of Object.entries(all))
     if (typeof v === 'string') out[k.replace(/^nivaro-hub:/, 'nivaro-hub-')] = v
   return out
 }

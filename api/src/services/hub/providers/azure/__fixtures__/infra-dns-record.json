@@ -1,0 +1,18 @@
+{
+  "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.Network/dnsZones/apps.example.org/A/shop",
+  "name": "shop",
+  "type": "Microsoft.Network/dnszones/A",
+  "properties": {
+    "fqdn": "shop.apps.example.org.",
+    "TTL": 300,
+    "provisioningState": "Succeeded",
+    "metadata": {
+      "nivaro-hub-resource": "52"
+    },
+    "ARecords": [
+      {
+        "ipv4Address": "203.0.113.44"
+      }
+    ]
+  }
+}

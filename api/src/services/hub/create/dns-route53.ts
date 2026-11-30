@@ -41,7 +41,7 @@ export async function route53Zone(
   mode: ManagedDnsMode = 'route53'
 ): Promise<ZoneLook> {
   const want = MANAGED_DNS[mode]
-  const what = mode === 'route53' ? 'hosted zone' : 'Cloudflare zone'
+  const what = mode === 'route53' ? 'hosted zone' : `${MANAGED_DNS[mode].label} zone`
   let r: Record<string, unknown> | undefined
   try {
     r = (await db('nivaro_hub_resources')

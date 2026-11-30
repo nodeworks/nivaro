@@ -33,6 +33,7 @@ export const KNOWN_ROUTE_SEGMENTS: readonly string[] = [
   'audits',
   'automation-tests',
   'aws',
+  'azure',
   'background-jobs',
   'bench',
   'blackout',

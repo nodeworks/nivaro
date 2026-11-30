@@ -30,22 +30,29 @@ export function httpAllowed(name: string | null): boolean {
 // ── Task 11a: DNS mode route53 (see dns-route53.ts) ──
 
 // Task 33: DNS mode `cloudflare` works the same way with a managed `cloudflare.zone`.
-export type HubDnsMode = 'automatic' | 'manual' | 'route53' | 'cloudflare'
+// Hub program 2 (idea #11): DNS mode `azure_dns` with a managed `azure.dns_zone` (an Azure deploy
+// location's names).
+export type HubDnsMode = 'automatic' | 'manual' | 'route53' | 'cloudflare' | 'azure_dns'
 
+/** The modes a creation target offers (GitLab, GitHub); admin dns-modes.ts mirrors this line. */
 export const DNS_MODES: readonly HubDnsMode[] = ['automatic', 'manual', 'route53', 'cloudflare']
 
+/** The modes a Docker driver may have: a target's, plus `azure_dns` (an Azure deploy location). */
+export const DRIVER_DNS_MODES: readonly HubDnsMode[] = [...DNS_MODES, 'azure_dns']
+
 /** The modes where the Hub makes each name's record in a zone it manages. */
-export type ManagedDnsMode = 'route53' | 'cloudflare'
+export type ManagedDnsMode = 'route53' | 'cloudflare' | 'azure_dns'
 
 export function isManagedDnsMode(mode: unknown): mode is ManagedDnsMode {
-  return mode === 'route53' || mode === 'cloudflare'
+  return mode === 'route53' || mode === 'cloudflare' || mode === 'azure_dns'
 }
 
 /** The zone resource type and the record type of a managed DNS mode. */
 export const MANAGED_DNS: Record<ManagedDnsMode, { zone: string; record: string; label: string }> =
   {
     route53: { zone: 'aws.route53_zone', record: 'aws.route53_record', label: 'Route 53' },
-    cloudflare: { zone: 'cloudflare.zone', record: 'cloudflare.dns_record', label: 'Cloudflare' }
+    cloudflare: { zone: 'cloudflare.zone', record: 'cloudflare.dns_record', label: 'Cloudflare' },
+    azure_dns: { zone: 'azure.dns_zone', record: 'azure.dns_record', label: 'Azure DNS' }
   }
 
 /** Names are made from the wildcard domain (no ticket): automatic, route53 and cloudflare. */
@@ -100,6 +107,18 @@ export function recordOp(
         content: ip ? target : bareName(target),
         ttl: 1,
         proxied: false
+      }
+    }
+  if (mode === 'azure_dns')
+    return {
+      action: 'create',
+      type: 'azure.dns_record',
+      fields: {
+        zone: { resourceId: zoneResourceId },
+        name: bareName(hostname),
+        record_type: ip === 4 ? 'A' : ip === 6 ? 'AAAA' : 'CNAME',
+        ttl: 300,
+        values: [ip ? target : bareName(target)]
       }
     }
   return {

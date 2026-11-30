@@ -1143,7 +1143,7 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       !!location?.sharedDbServerId && Number(spec.server_id) === location.sharedDbServerId
     // The Hub signs in to the shared RDS with its master login: only with the RDS bundle (a Neon
     // shared database chains to public roots and needs none).
-    if (shared && !location?.sharedDbNeon && !location?.rdsCa)
+    if (shared && !location?.sharedDbNeon && !location?.sharedDbPublicTls && !location?.rdsCa)
       block('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE, label)
     return planDatabase(spec, label, appKey, envKey, namesOk, !shared)
   }

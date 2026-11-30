@@ -14,8 +14,17 @@
 // a fresh request that names the current boot (packages/hub-agent/src/host.ts, hostUnits below).
 // Every interpolated value is validated first; the output is a pure function of
 // the input so the plan hash stays stable.
+//
+// Azure deploy locations (Hub program 2, idea #11) boot Ubuntu 24.04 LTS (`os: 'ubuntu'`): apt
+// installs Docker (Ubuntu's docker.io) and openssl, unattended-upgrades installs security updates
+// daily with automatic reboots off, the reboot contract reads Ubuntu's /var/run/reboot-required
+// (or a newer installed kernel) and re-checks after each apt-daily-upgrade run, and the
+// fingerprint line goes to both /dev/console and /dev/ttyS0 (Azure's serial console log). Without
+// `os` (every AWS location) the script is byte for byte what it was.
 
 export type LocationUserDataInput = {
+  /** The box's OS: Amazon Linux 2023 (AWS, the default) or Ubuntu 24.04 LTS (Azure). */
+  os?: 'al2023' | 'ubuntu'
   agentImage: string
   traefikImage: string
   tlsMode: 'letsencrypt' | 'load_balancer'
@@ -215,7 +224,76 @@ systemctl daemon-reload
 systemctl enable --now nivaro-host-status.timer nivaro-reboot.path
 `
 
+/** HOST_UNITS on Ubuntu: apt's reboot marker and kernels, and the apt-daily-upgrade drop-in. */
+function swapOnce(text: string, from: string, to: string): string {
+  if (text.split(from).length !== 2) throw new Error(`user data: host units drifted (${from})`)
+  return text.replace(from, to)
+}
+const HOST_UNITS_UBUNTU = [
+  [
+    `inst=$(grubby --default-kernel 2>/dev/null | sed 's|.*/vmlinuz-||' | clean)`,
+    `inst=$(ls -1 /boot/vmlinuz-* 2>/dev/null | sed 's|.*/vmlinuz-||' | sort -V | tail -n 1 | clean)`
+  ],
+  [
+    `dnf -q needs-restarting -r >/dev/null 2>&1
+case $? in 0) ;; 1) need=true ;; *) need=null ;; esac`,
+    `[ -f /var/run/reboot-required ] && need=true`
+  ],
+  [
+    `mkdir -p /etc/systemd/system/dnf-automatic-install.service.d
+printf '[Service]\\nExecStartPost=-/usr/local/sbin/nivaro-host-status\\n' > /etc/systemd/system/dnf-automatic-install.service.d/nivaro.conf`,
+    `mkdir -p /etc/systemd/system/apt-daily-upgrade.service.d
+printf '[Service]\\nExecStartPost=-/usr/local/sbin/nivaro-host-status\\n' > /etc/systemd/system/apt-daily-upgrade.service.d/nivaro.conf`
+  ]
+].reduce((t, [from, to]) => swapOnce(t, from, to), HOST_UNITS)
+
+/**
+ * Ubuntu (Azure): a command that fails stops the script (set -e), and the trap first prints
+ * `NIVARO_BOOT_FAILED=<line>` to the serial console, so the build's wait step stops at once with
+ * the console's last lines (BOOT_SCRIPT_FAILED) instead of waiting out its deadline while the
+ * machine bills. The line number is the only value in it.
+ */
+export const BOOT_FAILED_MARKER = 'NIVARO_BOOT_FAILED'
+const UBUNTU_FAIL_MARKER = `trap 'echo "${BOOT_FAILED_MARKER}=line $LINENO" > /dev/console || true; echo "${BOOT_FAILED_MARKER}=line $LINENO" > /dev/ttyS0 || true' ERR
+
+`
+
+/** The package and update setup for each OS (before the host units). */
+const PACKAGES = {
+  al2023: `mkdir -p /etc/dnf/vars
+echo latest > /etc/dnf/vars/releasever
+dnf install -y docker dnf-automatic openssl
+# needs-restarting (dnf-plugins-core, already on AL2023): never fails the build; without it the
+# host reports "reboot needed" from the kernels alone.
+dnf install -y dnf-plugins-core || true
+for kv in 'upgrade_type = security' 'apply_updates = yes' 'reboot = never'; do
+  k=\${kv%% *}
+  if grep -q "^$k *=" /etc/dnf/automatic.conf; then
+    sed -i "s/^$k *=.*/$kv/" /etc/dnf/automatic.conf
+  else
+    sed -i "/^\\[commands\\]/a $kv" /etc/dnf/automatic.conf
+  fi
+done
+systemctl enable --now dnf-automatic-install.timer
+`,
+  ubuntu: `export DEBIAN_FRONTEND=noninteractive
+# A fresh Ubuntu image runs apt-daily / unattended-upgrades in its first minutes: wait for their
+# dpkg lock (up to 10 minutes) instead of failing on it.
+apt-get -o DPkg::Lock::Timeout=600 update -y
+apt-get -o DPkg::Lock::Timeout=600 install -y docker.io openssl unattended-upgrades
+# Security updates every day (Ubuntu's default origins), never a reboot by itself.
+cat > /etc/apt/apt.conf.d/52nivaro-upgrades <<'NIVARO_APT'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::Automatic-Reboot "false";
+NIVARO_APT
+systemctl enable --now unattended-upgrades apt-daily-upgrade.timer || true
+`
+} as const
+
 export function renderUserData(i: LocationUserDataInput): string {
+  const os = i.os ?? 'al2023'
+  if (os !== 'al2023' && os !== 'ubuntu') bad('os')
   const domain = dnsName(i.domain)
   const agentImage = image(i.agentImage, 'agent image')
   const traefikImage = image(i.traefikImage, 'traefik image')
@@ -357,22 +435,7 @@ networks:
   return `#!/bin/bash
 set -euo pipefail
 
-mkdir -p /etc/dnf/vars
-echo latest > /etc/dnf/vars/releasever
-dnf install -y docker dnf-automatic openssl
-# needs-restarting (dnf-plugins-core, already on AL2023): never fails the build; without it the
-# host reports "reboot needed" from the kernels alone.
-dnf install -y dnf-plugins-core || true
-for kv in 'upgrade_type = security' 'apply_updates = yes' 'reboot = never'; do
-  k=\${kv%% *}
-  if grep -q "^$k *=" /etc/dnf/automatic.conf; then
-    sed -i "s/^$k *=.*/$kv/" /etc/dnf/automatic.conf
-  else
-    sed -i "/^\\[commands\\]/a $kv" /etc/dnf/automatic.conf
-  fi
-done
-systemctl enable --now dnf-automatic-install.timer
-${HOST_UNITS}# Docker's bridges outside the VPC blocks and the trusted ranges (DOCKER_ADDRESS_RANGE).
+${os === 'ubuntu' ? UBUNTU_FAIL_MARKER : ''}${PACKAGES[os]}${os === 'ubuntu' ? HOST_UNITS_UBUNTU : HOST_UNITS}# Docker's bridges outside the VPC blocks and the trusted ranges (DOCKER_ADDRESS_RANGE).
 mkdir -p /etc/docker
 cat > /etc/docker/daemon.json <<'NIVARO_DOCKER'
 {"bip": "${DOCKER_BRIDGE_IP}", "default-address-pools": [{"base": "${DOCKER_BRIDGE_POOL}", "size": ${POOL_MASK}}]}
@@ -393,7 +456,7 @@ fi
 
 fp=$(openssl x509 -in ${STATE_DIR}/agent.crt -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr A-F a-f)
 echo "NIVARO_AGENT_FINGERPRINT=sha256:$fp" > /dev/console || true
-
+${os === 'ubuntu' ? 'echo "NIVARO_AGENT_FINGERPRINT=sha256:$fp" > /dev/ttyS0 || true\n' : ''}
 cat > /root/${STACK}.yml <<'NIVARO_STACK'
 ${stack}NIVARO_STACK
 

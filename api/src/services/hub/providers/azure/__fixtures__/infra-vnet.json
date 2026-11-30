@@ -1,0 +1,15 @@
+{
+  "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.Network/virtualNetworks/nvr-west-vnet",
+  "name": "nvr-west-vnet",
+  "location": "westeurope",
+  "tags": {
+    "nivaro-hub-resource": "41",
+    "nivaro-hub-managed": "true"
+  },
+  "properties": {
+    "provisioningState": "Succeeded",
+    "addressSpace": {
+      "addressPrefixes": ["10.40.0.0/16"]
+    }
+  }
+}

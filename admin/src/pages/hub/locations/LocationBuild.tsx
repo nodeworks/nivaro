@@ -43,11 +43,13 @@ import {
   type LocationAgentCheck,
   type LocationDetail,
   type LocationPart,
+  type LocationProvider,
   type LocationRun,
   type LocationStepState,
   liftSuspension,
   locationError,
   locationKeys,
+  locationPath,
   locationRunError,
   locationStatusWords,
   locationStepLabel,
@@ -58,6 +60,7 @@ import {
   planAgentUpdate,
   planHubAddressUpdate,
   planRemoval,
+  providerWords,
   REBOOT_STEP_ORDER,
   RUN_KIND_WORDS,
   refusalNames,
@@ -117,7 +120,7 @@ export function LocationBuildView({ id }: { id: number }) {
           <Heading d={d} />
         ) : (
           <h1 className='m-0 mt-1 text-[18px] font-semibold tracking-[-0.015em] text-slate-900 dark:text-foreground'>
-            AWS deploy location
+            Deploy location
           </h1>
         )}
       </header>
@@ -167,7 +170,7 @@ function Heading({ d }: { d: LocationDetail }) {
         </ToneChip>
       )}
       <span className='font-mono text-[12px] text-slate-500 dark:text-muted-foreground'>
-        AWS · {d.key}
+        {providerWords(d.provider)} · {d.key}
         {d.region ? ` · ${d.region}` : ''}
       </span>
     </div>
@@ -315,7 +318,7 @@ function Body({ d }: { d: LocationDetail }) {
             }))}
           />
           <Steps steps={stepsOf(d)} stopped={stopped} />
-          {d.runs.length > 0 && <Runs runs={d.runs} />}
+          {d.runs.length > 0 && <Runs runs={d.runs} provider={d.provider} />}
         </div>
       </SectionCard>
 
@@ -324,7 +327,7 @@ function Body({ d }: { d: LocationDetail }) {
           title='What it made'
           description={
             d.parts.length
-              ? 'Every AWS part this location holds, with what it costs a month.'
+              ? `Every ${providerWords(d.provider)} part this location holds, with what it costs a month.`
               : 'Nothing yet.'
           }
         >
@@ -338,7 +341,14 @@ function Body({ d }: { d: LocationDetail }) {
 }
 
 /** Removals, agent updates and address updates that acted on this location. */
-function Runs({ runs }: { runs: LocationRun[] }) {
+function Runs({
+  runs,
+  provider
+}: {
+  runs: LocationRun[]
+  /** The location's cloud (its runs live under the same page path). */
+  provider: LocationProvider
+}) {
   return (
     <div className='border-t border-slate-100 pt-3 dark:border-border/60'>
       <h4 className='m-0 mb-1.5 text-[12px] font-medium text-slate-700 dark:text-foreground'>
@@ -348,7 +358,7 @@ function Runs({ runs }: { runs: LocationRun[] }) {
         {runs.map((r) => (
           <li key={r.id}>
             <Link
-              to={`/hub/drivers/aws/${r.id}`}
+              to={locationPath(r.id, provider)}
               className='flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-[12px] hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50'
             >
               <span className='font-medium text-slate-800 dark:text-foreground'>
@@ -863,7 +873,7 @@ function RemovePanel({ d, onClose }: { d: LocationDetail; onClose: () => void })
     onSuccess: ({ id }) => {
       void qc.invalidateQueries({ queryKey: locationKeys.all() })
       toast.success('Removing the location')
-      if (id !== d.id) navigate(`/hub/drivers/aws/${id}`)
+      if (id !== d.id) navigate(locationPath(id, d.provider))
       onClose()
     }
   })
@@ -876,7 +886,11 @@ function RemovePanel({ d, onClose }: { d: LocationDetail; onClose: () => void })
   return (
     <SectionCard
       title='Remove this location'
-      description='Each part is deleted at AWS and checked gone. The hosted zone and any network you picked stay.'
+      description={
+        d.provider === 'azure'
+          ? 'Each part is deleted at Azure and checked gone. The DNS zone stays.'
+          : 'Each part is deleted at AWS and checked gone. The hosted zone and any network you picked stay.'
+      }
       actions={
         <button type='button' className={ghostButton} onClick={onClose}>
           <X className='h-3.5 w-3.5' aria-hidden /> Close

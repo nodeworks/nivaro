@@ -1,0 +1,10 @@
+{
+  "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.Network/dnsZones/apps.example.org",
+  "name": "apps.example.org",
+  "location": "global",
+  "tags": {},
+  "properties": {
+    "zoneType": "Public",
+    "nameServers": ["ns1-01.azure-dns.com.", "ns2-01.azure-dns.net."]
+  }
+}

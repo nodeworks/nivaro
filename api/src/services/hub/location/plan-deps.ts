@@ -3,6 +3,10 @@
 // (providers/aws/reads.ts); the zone and the picked network parts are the Hub's own managed
 // resource rows; the estimate is each part's engine estimate, as an administrator asks it. Used by
 // the build's start (re-plan under the start lock) and the plan route.
+//
+// Azure locations (Hub program 2, idea #11): the newest Ubuntu image is an Azure read
+// (providers/azure/reads.ts); the connection's subscriptions and the managed azure.dns_zone are
+// the Hub's own rows.
 import { db } from '../../../db/index.js'
 import {
   type AwsCtx,
@@ -14,6 +18,7 @@ import {
 import { estimateProvider } from '../providers/costs-live.js'
 import type { HubActor } from '../providers/engine/contract.js'
 import { listResources, readConnection, readResource } from '../providers/store.js'
+import type { ProviderContext } from '../providers/types.js'
 import type { LocationPlanDeps, LocationPlanOp } from './plan.js'
 import { LOCATION_BUILDS } from './store.js'
 
@@ -35,13 +40,45 @@ function plainFields(op: LocationPlanOp): Record<string, unknown> {
 const connectionCtx = async (connectionId: number): Promise<AwsCtx> =>
   (await awsCtxForConnection(connectionId)).ctx
 
-/** `ctxFor`: the AWS context of a connection (tests hand in a recorded-answers one). */
+const azureCtx = async (connectionId: number): Promise<ProviderContext> =>
+  (await import('../providers/azure/reads.js')).azureCtxForConnection(connectionId)
+
+/**
+ * `ctxFor` / `azureCtxFor`: the AWS / Azure context of a connection (tests hand in a
+ * recorded-answers one).
+ */
 export function defaultLocationPlanDeps(
   actor: HubActor,
-  o: { ctxFor?: (connectionId: number) => Promise<AwsCtx> } = {}
+  o: {
+    ctxFor?: (connectionId: number) => Promise<AwsCtx>
+    azureCtxFor?: (connectionId: number) => Promise<ProviderContext>
+  } = {}
 ): LocationPlanDeps {
   const ctxFor = o.ctxFor ?? connectionCtx
+  const azureCtxFor = o.azureCtxFor ?? azureCtx
   return {
+    async resolveImage({ connectionId, subscriptionId, region, arch }) {
+      const { latestUbuntuImage } = await import('../providers/azure/reads.js')
+      return latestUbuntuImage(await azureCtxFor(connectionId), subscriptionId, region, arch)
+    },
+
+    async readAzureConnection(connectionId) {
+      const c = await readConnection(connectionId)
+      if (c?.provider !== 'azure' || c.status === 'disabled') return null
+      const { subscriptionsOf } = await import('../providers/azure/client.js')
+      return { subscriptions: subscriptionsOf(c.config as Record<string, unknown>) }
+    },
+
+    async readAzureZone(resourceId) {
+      const row = await readResource(resourceId)
+      if (!row || row.deleted_at || row.type !== 'azure.dns_zone' || row.scope !== 'shared')
+        return null
+      const f = fieldsOf(row.observed)
+      const domain = String(f.name ?? row.name ?? '')
+      if (!domain) return null
+      return { connectionId: row.connection_id, domain, private: f.private === true }
+    },
+
     async resolveAmi({ connectionId, region, arch }) {
       return latestAl2023Ami(await ctxFor(connectionId), region, arch)
     },
