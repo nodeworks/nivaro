@@ -20,6 +20,7 @@
  */
 
 import { COST_ROUTES } from './catalog-costs.js'
+import { DR_ROUTES } from './catalog-dr.js'
 import { LIFECYCLE_ROUTES } from './catalog-lifecycle.js'
 import { PROVIDER_ROUTES } from './catalog-providers.js'
 
@@ -3046,7 +3047,8 @@ export const HUB_ROUTES: HubRoute[] = [
   // ─── App lifecycle: cloning, retirement (routes/hub-lifecycle.ts) ─────────────────────
   ...LIFECYCLE_ROUTES,
   ...PROVIDER_ROUTES,
-  ...COST_ROUTES
+  ...COST_ROUTES,
+  ...DR_ROUTES
 ]
 
 /** Fastify's template for a request (`/api/hub/apps/:id`) → its catalog entry, else null. */

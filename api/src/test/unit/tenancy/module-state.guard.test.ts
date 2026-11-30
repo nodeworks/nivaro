@@ -663,6 +663,8 @@ const SHARED: Record<string, string> = {
   'services/hub/db/db-lock.ts :: memLocks': HUB_ONLY,
   'services/hub/db/rds-ca.ts :: cached': HUB_ONLY,
   'services/hub/data/lock.ts :: memLocks': HUB_ONLY,
+  'services/hub/dr/runner.ts :: memHolder': HUB_ONLY,
+  'services/hub/dr/role-cache.ts :: role': HUB_ONLY,
   'services/hub/config/channel.ts :: fetchImpl': HUB_ONLY,
   'services/hub-link/config-promote-map.ts :: SPEC_BY_TABLE': FIXED,
   'services/hub-link/config-promote-map.ts :: SAFE_NUMBER_KEYS': FIXED,
