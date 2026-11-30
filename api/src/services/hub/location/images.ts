@@ -18,25 +18,24 @@ export const LOCATION_AGENT_VERSION = '0.2.6'
 
 /** Agent images a location plan may pin, by version. A version not listed is AGENT_VERSION_UNKNOWN. */
 export const LOCATION_AGENT_IMAGES: Readonly<Record<string, string>> = {
-  // set at release
   '0.2.6':
-    'nodeworks/nivaro-hub-agent:0.2.6@sha256:505c23a8706c26c55e11243dc328441ad1d57b44b78441223cfe3fb734476309'
+    'nodeworks/nivaro-hub-agent:0.2.6@sha256:3852950ec713ceb572aee128a1a610c27d156362512f0921c44cdbc7d5aa8782'
 }
 
 /** This release's agent image (the default version's). */
 export const LOCATION_AGENT_IMAGE = LOCATION_AGENT_IMAGES[LOCATION_AGENT_VERSION] as string
 
-/** Traefik v3 edge (set at release). */
+/** Traefik v3 edge. */
 export const LOCATION_TRAEFIK_IMAGE =
-  'traefik:v3.5@sha256:882e8cfbdddf658cce392d6106161227007db4f9aa2f2bd4eb8cda886a86f197'
+  'traefik:v3.5@sha256:16acb89c6db341182970d6fdafece31303b0a380a8ed7aa51682e225229bf1d2'
 
-/** Bundled Redis for app stacks (set at release). */
+/** Bundled Redis for app stacks. */
 export const LOCATION_REDIS_IMAGE =
-  'redis:7-alpine@sha256:d46ad2fceea7bcbfd0b191f23c9b805e5cc41047e07ae80ce20c9c7bd70e00e7'
+  'redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe'
 
-/** Bundled Postgres for app stacks, database choice C (set at release). */
+/** Bundled Postgres for app stacks, database choice C. */
 export const LOCATION_POSTGRES_IMAGE =
-  'postgres:16-alpine@sha256:164f83ba97e744631e57365a1e83215209ef7cc8cb79d3a2f234d5008b2da7a4'
+  'postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d'
 
 /** Repositories the agent may move its own services to when it updates itself. */
 export const LOCATION_SELF_IMAGES: readonly string[] = ['nodeworks/nivaro-hub-agent', 'traefik']
@@ -46,12 +45,7 @@ export const LOCATION_SELF_IMAGES: readonly string[] = ['nodeworks/nivaro-hub-ag
  * deletes a digest from this list in the same change that writes the real one into its pin; an
  * empty list means every pin is released.
  */
-const PLACEHOLDER_DIGESTS: ReadonlySet<string> = new Set([
-  'sha256:505c23a8706c26c55e11243dc328441ad1d57b44b78441223cfe3fb734476309',
-  'sha256:882e8cfbdddf658cce392d6106161227007db4f9aa2f2bd4eb8cda886a86f197',
-  'sha256:d46ad2fceea7bcbfd0b191f23c9b805e5cc41047e07ae80ce20c9c7bd70e00e7',
-  'sha256:164f83ba97e744631e57365a1e83215209ef7cc8cb79d3a2f234d5008b2da7a4'
-])
+const PLACEHOLDER_DIGESTS: ReadonlySet<string> = new Set<string>([])
 
 /** True when the reference's digest is one of the placeholders above. */
 export function isPlaceholderPin(ref: string): boolean {
