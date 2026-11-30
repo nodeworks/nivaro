@@ -470,6 +470,9 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
       // Hub recovery (599): the Hub's own backup/drill/pull runs and its role, epoch and settings
       'nivaro_hub_dr_runs',
       'nivaro_hub_dr_state',
+      // Hub location cost (596): spot state per location, dismissed right-sizing suggestions
+      'nivaro_hub_location_spot',
+      'nivaro_hub_rightsize_dismissals',
       // Hub AWS deploy locations (587): location builds, removals and agent updates (sealed
       // enrol code, agent token and database password)
       'nivaro_hub_location_builds',
