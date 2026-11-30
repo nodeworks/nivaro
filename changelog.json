@@ -1,10 +1,57 @@
 {
-  "generated_at": "2026-11-30T16:28:08.393Z",
+  "generated_at": "2026-11-30T21:18:48.488Z",
   "releases": [
+    {
+      "version": "0.3.226",
+      "tag": "v0.3.226",
+      "date": "2026-11-30T16:17:58-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "Neon as the shared database of an AWS deploy location",
+              "hash": "c5ab4970c"
+            },
+            {
+              "section": "Added",
+              "scope": "release",
+              "text": "skip checks already passed, two test lanes, run-status watch, --through production",
+              "hash": "69b9fc060"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "pipeline",
+              "text": "send back never asks for required fields first",
+              "hash": "b120e12fe"
+            }
+          ]
+        },
+        {
+          "label": "Performance",
+          "entries": [
+            {
+              "section": "Performance",
+              "scope": "mirror",
+              "text": "one filter-repo pass and a clean-blob cache for the leak scan",
+              "hash": "bc228a4cb"
+            }
+          ]
+        }
+      ],
+      "count": 4
+    },
     {
       "version": "0.3.225",
       "tag": "v0.3.225",
-      "date": "2026-11-30T11:27:47-05:00",
+      "date": "2026-11-30T11:28:08-05:00",
       "sections": [
         {
           "label": "Fixed",

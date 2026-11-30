@@ -698,6 +698,14 @@ function ForwardMoveWarning({ lines }: { lines: BriefLineView[] }) {
   )
 }
 
+/**
+ * Runs before a move (the record form saves first). `sendBack` = the move goes to a step
+ * sorting before the current one: the form then skips its required-field check — a send
+ * back returns the record for edits, and fields locked at this step cannot be filled
+ * (HQ26-81459, 2026-11-30).
+ */
+export type BeforeTransition = (move?: { sendBack: boolean }) => boolean | Promise<boolean>
+
 /** A transition that goes to a step sorting BEFORE the current one (a send back). */
 function isSendBack(
   tx: Pick<PipelineTransition, 'to_state'>,
@@ -2853,7 +2861,7 @@ export function PipelinePanel({
    * already renders PipelineTransitionButtons. */
   hideActionsCollapsed?: boolean
   hideActionsExpanded?: boolean
-  onBeforeTransition?: () => boolean | Promise<boolean>
+  onBeforeTransition?: BeforeTransition
   addendumPending?: boolean
   addendumView?: boolean
 }) {
@@ -3049,7 +3057,7 @@ function PipelinePanelInner({
   showApprovalChain?: boolean
   hideActionsCollapsed?: boolean
   hideActionsExpanded?: boolean
-  onBeforeTransition?: () => boolean | Promise<boolean>
+  onBeforeTransition?: BeforeTransition
   addendumPending?: boolean
   addendumView?: boolean
   asRole?: string | null
@@ -3161,7 +3169,11 @@ function PipelinePanelInner({
       transitionBusyRef.current = true
       let ok = false
       try {
-        ok = await onBeforeTransition()
+        const movingTx = (transitions ?? []).find((t) => t.id === txId)
+        ok = await onBeforeTransition({
+          sendBack:
+            !!movingTx && isSendBack(movingTx, data?.states ?? [], data?.instance?.current_state)
+        })
       } finally {
         transitionBusyRef.current = false
       }
@@ -4245,7 +4257,7 @@ export function PipelineTransitionButtons({
 }: {
   collection: string
   item: string
-  onBeforeTransition?: () => boolean | Promise<boolean>
+  onBeforeTransition?: BeforeTransition
   /** false = single-line buttons (header hosting): wrapping would absorb the
    *  width pressure the header's overflow-collapse logic needs to see. When
    *  the header row still overflows with its tool strip folded, the buttons
@@ -4279,7 +4291,7 @@ function PipelineTransitionButtonsInner({
 }: {
   collection: string
   item: string
-  onBeforeTransition?: () => boolean | Promise<boolean>
+  onBeforeTransition?: BeforeTransition
   wrap?: boolean
   asRole?: string | null
   asUser?: string | null
@@ -4364,7 +4376,11 @@ function PipelineTransitionButtonsInner({
       transitionBusyRef.current = true
       let ok = false
       try {
-        ok = await onBeforeTransition()
+        const movingTx = (transitions ?? []).find((t) => t.id === txId)
+        ok = await onBeforeTransition({
+          sendBack:
+            !!movingTx && isSendBack(movingTx, data?.states ?? [], data?.instance?.current_state)
+        })
       } finally {
         transitionBusyRef.current = false
       }

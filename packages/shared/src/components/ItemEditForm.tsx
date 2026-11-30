@@ -11716,7 +11716,7 @@ function ItemEditFormView({
   // the screen showed $600.50, and the edit stayed pending. Every unsaved
   // thing the Leave dialog counts is saved first, and a line still open in
   // its editor is committed (or the move stops and says which line).
-  const saveThenTransition = async (): Promise<boolean> => {
+  const saveThenTransition = async (move?: { sendBack: boolean }): Promise<boolean> => {
     const commits = await Promise.all(
       [...openEditorsRef.current.values()].map((commit) =>
         commit().catch((): OpenEditorCommit => ({ ok: false, committed: false }))
@@ -11732,10 +11732,12 @@ function ItemEditFormView({
     }
     // A line just staged: let the form render it, so the save below carries it.
     if (commits.some((c) => c.committed)) await nextFormRender()
-    return saveLatestThenTransitionRef.current()
+    return saveLatestThenTransitionRef.current(move)
   }
-  const saveLatestThenTransitionRef = useRef<() => Promise<boolean>>(async () => false)
-  saveLatestThenTransitionRef.current = async () => {
+  const saveLatestThenTransitionRef = useRef<(move?: { sendBack: boolean }) => Promise<boolean>>(
+    async () => false
+  )
+  saveLatestThenTransitionRef.current = async (move) => {
     // A Theirs / Mine chooser still open (a line or header field met a newer
     // save): the record does not move until it is answered (army11 review #3).
     if (lineCollision || collision) {
@@ -11748,7 +11750,11 @@ function ItemEditFormView({
     // here: the record's own required fields (internal_contact on a legacy PUB record)
     // can neither be fixed from this view nor matter to the approval — checking them
     // left approvers with a toast and no way forward (prod 2026-11-25, CR27-81387).
-    if (!viewingAddendum && !validateAll()) return false
+    // A send back returns the record for edits: it never asks for required fields first.
+    // Fields locked at this step (Description at Level 1) could not be filled, so the
+    // record could not go back to the person who can fill them (HQ26-81459, 2026-11-30).
+    // The server never checks required fields on a move; this was the only gate.
+    if (!viewingAddendum && !move?.sendBack && !validateAll()) return false
     if (!unsavedBeforeMove({ isDirty, staged: unsavedSummary })) return true
     // #2705: a confirm-on-change field asks first; the move waits for that save.
     const confirmFirst = layoutConfirmChallenge()
