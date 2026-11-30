@@ -128,6 +128,12 @@ const REVIEWED: Record<string, Reviewed> = {
       /canRunHere\('replay-webm'\)/
     ]
   },
+  'services/hub/verify/journey-browser.ts': {
+    role: 'worker-only',
+    calls: { 'puppeteer.launch': 1, 'import puppeteer': 2 },
+    why: 'Hub browser journeys: one Chromium per run in the Hub process, only where the image has Chromium; a slim process answers null and never claims a journey run (journeys.ts localLauncher), the unclaimed run is settled unverified.',
+    guards: [/if \(!\(await hasLocalChromium\(\)\)\) return null/]
+  },
   'services/pdf-pages.ts': {
     role: 'local-or-peer',
     calls: { getBrowser: 1, pdfPageImagesLocal: 1 },

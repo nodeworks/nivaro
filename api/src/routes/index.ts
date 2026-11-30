@@ -193,6 +193,7 @@ import { hubSwitcherRoutes } from './hub-switcher.js'
 import { hubTemplateRoutes } from './hub-templates.js'
 import { hubTransferRoutes } from './hub-transfer.js'
 import { hubVerifyRoutes } from './hub-verify.js'
+import { hubVerifyJourneyRoutes } from './hub-verify-journeys.js'
 import { hubVerifyDeploymentRoutes, hubVerifyLinkRoutes } from './hub-verify-link.js'
 import { ideasRoutes } from './ideas.js'
 import { importTemplatesRoutes } from './import-templates.js'
@@ -569,6 +570,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(hubInsightRoutes, { prefix: '/hub' })
   // Hub verification: post-deploy smoke checks, extension version manager (HUB=on only).
   await app.register(hubVerifyRoutes, { prefix: '/hub' })
+  // Hub browser journeys: scripted UI walks after deploys and on a schedule (HUB=on only).
+  await app.register(hubVerifyJourneyRoutes, { prefix: '/hub' })
   // Hub app lifecycle: cloning an app's structure, the retirement wizard.
   await app.register(hubLifecycleRoutes, { prefix: '/hub' })
   // Hub phase 7 (app side): GET /api/hub-switcher + readiness `hub-signin`; 404 without the link.

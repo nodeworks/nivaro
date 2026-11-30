@@ -46,6 +46,7 @@ const MOVES = 'nivaro_hub_moves'
 const SHARED_DEPLOYS = 'nivaro_hub_shared_deploys'
 const PLACEMENTS = 'nivaro_hub_placements'
 const RESOURCE_CHANGES = 'nivaro_hub_resource_changes'
+const JOURNEY_RUNS = 'nivaro_hub_journey_runs'
 
 /** A finished deploy older than this is never smoke-tested after the fact. */
 export const LOOKBACK_MS = 6 * 60 * 60_000
@@ -251,6 +252,90 @@ export async function queueRun(o: QueueInput): Promise<number | null> {
 
 const isApply = (plan: unknown) => typeof plan === 'string' && /"apply"\s*:\s*true/.test(plan)
 
+/** Something that finished on an environment and is smoke-tested afterwards. */
+export interface EnvEvent {
+  /** deploy:12, move:3, resource-change:9, shared:4:env:7 — the run's source key (or its prefix). */
+  sourceKey: string
+  trigger: RunTrigger
+  deployId: number | null
+  version: string | null
+  finishedAt: Date
+}
+
+/**
+ * Every deploy (promotion, rollback, Apply now, extension deploy), move, serving resource change
+ * (Task 11a) and shared-deployment upgrade or rollback of one environment that finished at or after
+ * `since`. The ONE discovery the smoke runs and the browser journeys (journeys.ts) both queue from.
+ */
+export async function environmentEvents(
+  env: { id: number; placement_id: number | null },
+  since: Date
+): Promise<EnvEvent[]> {
+  const envId = env.id
+  const out: EnvEvent[] = []
+  const at = (v: unknown) => new Date(v as string | Date)
+
+  const deploys = (await db(DEPLOYS)
+    .where({ environment_id: envId, status: 'success' })
+    .whereIn('kind', ['promote', 'rollback', 'extension'])
+    .where('finished_at', '>=', since)
+    .select('id', 'kind', 'version', 'finished_at', 'plan')) as Array<Record<string, unknown>>
+  for (const d of deploys)
+    out.push({
+      sourceKey: `deploy:${d.id}`,
+      trigger:
+        d.kind === 'rollback'
+          ? 'rollback'
+          : d.kind === 'extension'
+            ? 'extension'
+            : isApply(d.plan)
+              ? 'apply'
+              : 'promote',
+      deployId: Number(d.id),
+      version: d.version == null ? null : String(d.version),
+      finishedAt: at(d.finished_at)
+    })
+
+  const moves = (await db(MOVES)
+    .where({ environment_id: envId, status: 'success' })
+    .where('finished_at', '>=', since)
+    .select('id', 'finished_at')) as Array<Record<string, unknown>>
+  for (const m of moves)
+    out.push({
+      sourceKey: `move:${m.id}`,
+      trigger: 'move',
+      deployId: null,
+      version: null,
+      finishedAt: at(m.finished_at)
+    })
+
+  out.push(...(await resourceChangeEvents(envId, since)))
+
+  if (env.placement_id != null) {
+    const p = (await db(PLACEMENTS)
+      .where({ id: env.placement_id })
+      .first('kind', 'shared_deployment_id')) as
+      | { kind: string; shared_deployment_id: number | null }
+      | undefined
+    if (p?.kind === 'shared' && p.shared_deployment_id != null) {
+      const ups = (await db(SHARED_DEPLOYS)
+        .where({ shared_deployment_id: p.shared_deployment_id, status: 'success' })
+        .whereIn('kind', ['upgrade', 'rollback'])
+        .where('finished_at', '>=', since)
+        .select('id', 'version', 'finished_at')) as Array<Record<string, unknown>>
+      for (const u of ups)
+        out.push({
+          sourceKey: `shared:${u.id}:env:${envId}`,
+          trigger: 'upgrade',
+          deployId: null,
+          version: u.version == null ? null : String(u.version),
+          finishedAt: at(u.finished_at)
+        })
+    }
+  }
+  return out
+}
+
 /**
  * Queues a run for every deploy, move and shared upgrade of an environment with an enabled suite
  * that finished since the suite was saved (at most LOOKBACK_MS ago) and has none yet.
@@ -270,103 +355,36 @@ export async function queueNewRuns(now = Date.now()): Promise<number> {
     const appId = Number(env.app_id)
     const savedAt = suite.updated_at ? Date.parse(suite.updated_at) : 0
     const since = new Date(Math.max(now - LOOKBACK_MS, savedAt))
-    const due = (finished: unknown) =>
-      new Date(new Date(finished as string | Date).getTime() + suite.settle_seconds * 1000)
-
-    const deploys = (await db(DEPLOYS)
-      .where({ environment_id: envId, status: 'success' })
-      .whereIn('kind', ['promote', 'rollback', 'extension'])
-      .where('finished_at', '>=', since)
-      .select('id', 'kind', 'version', 'finished_at', 'plan')) as Array<Record<string, unknown>>
-    for (const d of deploys) {
-      const trigger: RunTrigger =
-        d.kind === 'rollback'
-          ? 'rollback'
-          : d.kind === 'extension'
-            ? 'extension'
-            : isApply(d.plan)
-              ? 'apply'
-              : 'promote'
+    const events = await environmentEvents(
+      { id: envId, placement_id: env.placement_id == null ? null : Number(env.placement_id) },
+      since
+    )
+    for (const e of events)
       if (
         await queueRun({
           appId,
           envId,
-          sourceKey: `deploy:${d.id}`,
-          trigger,
-          deployId: Number(d.id),
-          version: d.version == null ? null : String(d.version),
-          dueAt: due(d.finished_at),
+          sourceKey: e.sourceKey,
+          trigger: e.trigger,
+          deployId: e.deployId,
+          version: e.version,
+          dueAt: new Date(e.finishedAt.getTime() + suite.settle_seconds * 1000),
           suite
         })
       )
         queued++
-    }
-
-    const moves = (await db(MOVES)
-      .where({ environment_id: envId, status: 'success' })
-      .where('finished_at', '>=', since)
-      .select('id', 'finished_at')) as Array<Record<string, unknown>>
-    for (const m of moves)
-      if (
-        await queueRun({
-          appId,
-          envId,
-          sourceKey: `move:${m.id}`,
-          trigger: 'move',
-          dueAt: due(m.finished_at),
-          suite
-        })
-      )
-        queued++
-
-    queued += await queueResourceChangeRuns(appId, envId, since, due, suite)
-
-    if (env.placement_id != null) {
-      const p = (await db(PLACEMENTS)
-        .where({ id: env.placement_id })
-        .first('kind', 'shared_deployment_id')) as
-        | { kind: string; shared_deployment_id: number | null }
-        | undefined
-      if (p?.kind === 'shared' && p.shared_deployment_id != null) {
-        const ups = (await db(SHARED_DEPLOYS)
-          .where({ shared_deployment_id: p.shared_deployment_id, status: 'success' })
-          .whereIn('kind', ['upgrade', 'rollback'])
-          .where('finished_at', '>=', since)
-          .select('id', 'version', 'finished_at')) as Array<Record<string, unknown>>
-        for (const u of ups)
-          if (
-            await queueRun({
-              appId,
-              envId,
-              sourceKey: `shared:${u.id}:env:${envId}`,
-              trigger: 'upgrade',
-              version: u.version == null ? null : String(u.version),
-              dueAt: due(u.finished_at),
-              suite
-            })
-          )
-            queued++
-      }
-    }
   }
   return queued
 }
 
 /**
- * Task 11a: a run for every applied provider resource change of the environment that touched a
- * part it serves (servingChange: a Vercel deployment or domain, a Route 53 record, a load
- * balancer, listener or target group, an RDS instance). A change a promotion, creation or
- * retirement carried is left out: the promotion's own deploy row queues its run, a creation or a
- * retirement is not serving yet / any more. Source `resource-change:<id>`. A Hub without the
- * provider tables queues none.
+ * Task 11a: every applied provider resource change of the environment that touched a part it
+ * serves (servingChange: a Vercel deployment or domain, a Route 53 record, a load balancer,
+ * listener or target group, an RDS instance). A change a promotion, creation or retirement carried
+ * is left out: the promotion's own deploy row queues its run, a creation or a retirement is not
+ * serving yet / any more. Source `resource-change:<id>`. A Hub without the provider tables has none.
  */
-async function queueResourceChangeRuns(
-  appId: number,
-  envId: number,
-  since: Date,
-  due: (finished: unknown) => Date,
-  suite: SmokeSuite
-): Promise<number> {
+async function resourceChangeEvents(envId: number, since: Date): Promise<EnvEvent[]> {
   let rows: Array<Record<string, unknown>>
   try {
     rows = (await db(RESOURCE_CHANGES)
@@ -374,24 +392,17 @@ async function queueResourceChangeRuns(
       .where('finished_at', '>=', since)
       .select('id', 'plan', 'finished_at')) as Array<Record<string, unknown>>
   } catch {
-    return 0
+    return []
   }
-  let queued = 0
-  for (const c of rows) {
-    if (!servingChange(c.plan)) continue
-    if (
-      await queueRun({
-        appId,
-        envId,
-        sourceKey: `resource-change:${c.id}`,
-        trigger: 'resource',
-        dueAt: due(c.finished_at),
-        suite
-      })
-    )
-      queued++
-  }
-  return queued
+  return rows
+    .filter((c) => servingChange(c.plan))
+    .map((c) => ({
+      sourceKey: `resource-change:${c.id}`,
+      trigger: 'resource' as const,
+      deployId: null,
+      version: null,
+      finishedAt: new Date(c.finished_at as string | Date)
+    }))
 }
 
 /** Queues a run of the environment's suite now (Run now). */
@@ -672,8 +683,8 @@ export async function runDueRuns(deps: RunDeps = defaultRunDeps(), max = 20): Pr
 }
 
 /**
- * For the automatic rollback rule (releases/auto-rollback.ts): a run after this promotion whose
- * suite said `rollback`, that FINISHED inside the rule's window (`untilIso`) and saw a check fail
+ * For the automatic rollback rule (releases/auto-rollback.ts): a run (a smoke run, or a browser
+ * journey run) after this promotion whose suite / journey said `rollback`, that FINISHED inside the rule's window (`untilIso`) and saw a check fail
  * on the app's own answer (status `failed`, never `unverified`), is a breach. Null = none.
  */
 export async function smokeVerdictForDeploy(
@@ -686,5 +697,23 @@ export async function smokeVerdictForDeploy(
     .orderBy('id', 'desc')
   if (untilIso) q.where('finished_at', '<=', new Date(untilIso))
   const r = (await q.first('reason')) as { reason: string | null } | undefined
-  return r ? { breach: true, reason: `smoke checks failed: ${r.reason ?? 'see the run'}` } : null
+  if (r) return { breach: true, reason: `smoke checks failed: ${r.reason ?? 'see the run'}` }
+  // A browser journey whose on_fail is rollback counts the same way (journeys.ts).
+  let j: { reason: string | null } | undefined
+  try {
+    const jq = db(JOURNEY_RUNS)
+      .where({
+        deploy_id: deployId,
+        trigger_kind: 'promote',
+        on_fail: 'rollback',
+        status: 'failed'
+      })
+      .whereNotNull('finished_at')
+      .orderBy('id', 'desc')
+    if (untilIso) jq.where('finished_at', '<=', new Date(untilIso))
+    j = (await jq.first('reason')) as { reason: string | null } | undefined
+  } catch {
+    j = undefined // a Hub before migration 593
+  }
+  return j ? { breach: true, reason: `browser journey failed: ${j.reason ?? 'see the run'}` } : null
 }

@@ -107,6 +107,7 @@ export const CORE_CRON_SCOPES: Record<string, CronScope> = {
   'hub-ops-collect': 'app', // Hub ops: the Hub's own issue/storage rows (HUB=on only, never shared)
   'hub-secrets': 'app', // Hub ops: the Hub's own secret rows (HUB=on only, never shared)
   'hub-verify-smoke': 'app', // Hub verification: smoke runs (HUB=on only, never shared)
+  'hub-verify-journeys': 'app', // Hub browser journeys (HUB=on only, never shared)
   'hub-verify-extensions': 'app', // Hub verification: extension sightings (HUB=on only, never shared)
   'hub-lifecycle-tick': 'app', // Hub lifecycle: heals the Hub's own retirement runs (HUB=on only, never shared)
   'hub-fleet-probe': 'app', // Hub fleet: probes the Hub's environments (HUB=on only, never shared)
