@@ -33,6 +33,22 @@ vi.mock('../../../db/dialect/users-ai-config.js', async (orig) => ({
     ).map((r) => r.name)
 }))
 
+// The in-use check's reads, made to fail on demand (fail closed: the plan refuses).
+const reads = { fail: false }
+vi.mock('../../../services/db-batch.js', async (orig) => {
+  const real = (await orig()) as Record<string, any>
+  return {
+    ...real,
+    selectInChunks: (...args: unknown[]) => {
+      // Only the in-use reads (instances) fail; the dictionaries read as usual.
+      const build = args[2] as (chunk: string[]) => { toString(): string }
+      if (reads.fail && String(build(['x'])).includes('nivaro_workflow_instances'))
+        return Promise.reject(new Error('read timed out'))
+      return real.selectInChunks(...args)
+    }
+  }
+})
+
 vi.mock('../../../services/config-drift/store.js', async () => ({
   driftTrackingHere: async () => false,
   checkOverwrite: async () => ({ active: false, refuse: false, items: [], lines: [] }),
@@ -182,7 +198,8 @@ const OTHER = [
   'nivaro_workflow_history',
   'nivaro_addendums',
   'nivaro_payload_templates',
-  'nivaro_workspaces'
+  'nivaro_workspaces',
+  'nivaro_pipeline_owner_group_users'
 ]
 const PLAIN: Record<string, string[]> = {
   zones: ['id', 'name'],
@@ -204,7 +221,7 @@ const TARGET_ACTIONS = [
   { type: 'create_record', target_collection: 'zones', id: 'a1b2c3d4' },
   {
     type: 'erp_submit',
-    endpoint_path: '/old-orders',
+    endpoint_path: '/orders',
     webhook_url: 'https://tgt-partner.example/hook',
     headers: { Authorization: 'Bearer TGTTOKEN98765' },
     token: 'TGT-TOKEN'
@@ -510,7 +527,7 @@ describe('the target plans, applies and undoes forms and pipelines', () => {
       flow: null,
       step: 'Project approval: Draft → Review (Submit)',
       reason:
-        "Action 2 (erp_submit) needs this environment's headers, token, webhook_url: set them on this move, then turn the action on"
+        "Action 2 (erp_submit) needs this environment's own headers, token, webhook_url: set them on this move, then turn the action on"
     })
     expect(plan.switched_off).toContainEqual(
       expect.objectContaining({ table: 'nivaro_workflow_transitions' })
@@ -741,5 +758,77 @@ describe('refusals name what the target is missing', () => {
       })
     )
     expect(await db('nivaro_workflow_transitions').count('* as n').first()).toEqual({ n: 0 })
+  })
+})
+
+describe('review fixes on real rows', () => {
+  it('removing an owner group people are in refuses (IN_USE): its people are never deleted through a promotion', async () => {
+    await wipe()
+    await seedTarget()
+    await db('nivaro_pipeline_owner_groups').insert({
+      id: 'G-t-old',
+      template: 'T-t',
+      state: 'S-t-draft',
+      filters: j([{ field: 'zone', op: 'eq', value: 'Zone 1', id_value: 14 }])
+    })
+    await db('nivaro_pipeline_owner_group_users').insert({ id: '1', group: 'G-t-old', user: 'u' })
+    let err: InstanceType<typeof T.PromoteError> | null = null
+    try {
+      await T.planPromotion(bodyFor({ run_key: 'run-key-forms-people-0001', deletes: true }))
+    } catch (e) {
+      err = e as InstanceType<typeof T.PromoteError>
+    }
+    expect(err?.code).toBe('IN_USE')
+    expect(err?.extra.items).toContainEqual(
+      expect.objectContaining({
+        table: 'nivaro_pipeline_owner_groups',
+        key: 'G-t-old',
+        reason: expect.stringMatching(/people are in this owner group/)
+      })
+    )
+    expect(await db('nivaro_pipeline_owner_group_users').count('* as n').first()).toEqual({ n: 1 })
+  })
+
+  it('a failed in-use read refuses the plan (fail closed), never "not in use"', async () => {
+    await wipe()
+    await seedTarget()
+    reads.fail = true
+    let err: InstanceType<typeof T.PromoteError> | null = null
+    try {
+      await T.planPromotion(bodyFor({ run_key: 'run-key-forms-inuse-fail1', deletes: true }))
+    } catch (e) {
+      err = e as InstanceType<typeof T.PromoteError>
+    } finally {
+      reads.fail = false
+    }
+    expect(err?.code).toBe('IN_USE_CHECK_FAILED')
+  })
+
+  it('two source records called the same are refused, never collapsed onto one target record', async () => {
+    const { sourceNames, targetRecordIds } = await import(
+      '../../../services/hub-link/config-promote-dicts.js'
+    )
+    const { SOURCE_DUPLICATE } = await import('../../../services/hub-link/config-promote-map.js')
+    await wipe()
+    await seedSchema()
+    await db('zones').insert([
+      { id: '5', name: 'Zone 1' },
+      { id: '9', name: 'Zone 1' },
+      { id: '7', name: 'FRE' }
+    ])
+    const names = await sourceNames('record', new Set(['zones:5', 'zones:9', 'zones:7']))
+    expect(names['zones:7']).toBe('zones:FRE')
+    // On the target: one "Zone 1", one "FRE" — still only FRE maps.
+    await db('zones').del()
+    await db('zones').insert([
+      { id: '50', name: 'Zone 1' },
+      { id: '70', name: 'FRE' }
+    ])
+    const ids = await targetRecordIds(names)
+    expect(ids).toEqual({
+      'zones:5': SOURCE_DUPLICATE,
+      'zones:9': SOURCE_DUPLICATE,
+      'zones:7': '70'
+    })
   })
 })

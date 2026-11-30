@@ -1,10 +1,7 @@
 import { hashRow, type SnapshotRow } from '../config-inventory.js'
 import { SETTINGS_PROMOTED } from '../config-promote-groups.js'
-import {
-  exportStepOptions,
-  exportTriggerOptions,
-  stripConfigJson
-} from './config-promote-secrets.js'
+import { isOutboundValue, stripFormJson } from './config-promote-form-secrets.js'
+import { exportStepOptions, exportTriggerOptions } from './config-promote-secrets.js'
 
 /**
  * Hub config promotion — the export filter: what each promotable column becomes when it leaves
@@ -372,6 +369,21 @@ export const COLUMN_RULES: Record<string, Record<string, ColumnRule>> = {
   }
 }
 
+/** Form and pipeline tables (hubx cfg): their text is checked for addresses and credentials. */
+const FORM_TABLES: ReadonlySet<string> = new Set([
+  'nivaro_workflow_templates',
+  'nivaro_workflow_states',
+  'nivaro_workflow_transitions',
+  'nivaro_workflow_bindings',
+  'nivaro_pipeline_owner_dimensions',
+  'nivaro_pipeline_owner_groups',
+  'nivaro_layout_templates',
+  'nivaro_collection_layouts',
+  'nivaro_field_groups',
+  'nivaro_layout_field_assignments',
+  'nivaro_layout_section_links'
+])
+
 const CARRIED: ReadonlySet<ColumnRule> = new Set([
   'carry',
   'ref',
@@ -412,9 +424,14 @@ export function exportTable(table: string, rows: Record<string, SnapshotRow>): E
       } else if (rule === 'trigger') data[c] = exportTriggerOptions(v)
       else if (rule === 'rules' || rule === 'form_conditions') {
         const found: string[] = []
-        data[c] = stripConfigJson(rule === 'form_conditions' ? exportFormConditions(v) : v, found)
+        data[c] = stripFormJson(rule === 'form_conditions' ? exportFormConditions(v) : v, found)
         if (found.length)
           stripped[key] = [...(stripped[key] ?? []), ...found.map((f) => `${c}.${f}`)]
+      } else if (rule === 'carry' && FORM_TABLES.has(table) && isOutboundValue(v)) {
+        // Plain text of a form / pipeline row (rich text, notes, labels) carrying an address or a
+        // credential: taken off whole; the target keeps its own.
+        data[c] = null
+        stripped[key] = [...(stripped[key] ?? []), c]
       } else data[c] = v
     }
     out[key] = { hash: hashRow(data), data }

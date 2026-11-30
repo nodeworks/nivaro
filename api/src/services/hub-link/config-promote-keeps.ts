@@ -1,11 +1,11 @@
 import { type ConfigSnapshot, hashRow, type SnapshotRow } from '../config-inventory.js'
 import type { EnvKeepEntry } from '../env-refresh/registry.js'
 import { COLUMN_RULES, FORM_OWN_CONDITIONS } from './config-promote-export.js'
+import { restoreOwnPaths } from './config-promote-form-secrets.js'
 import {
   atPath,
   exportStepOptions,
   mergeOwn,
-  mergeOwnConfig,
   newInboundAuth,
   parseJsonObject,
   stepTop,
@@ -321,15 +321,6 @@ export function applyFormKeeps(p: Prepared, live: ConfigSnapshot['tables']): Pre
 }
 
 export interface ConfigKeepResult {
-  /** A column whose address / secret the target has none of its own for, and that cannot be
-   *  switched off: TARGET_VALUE_NEEDED (nothing is written). */
-  refusals: Array<{
-    code: string
-    table: string
-    key: string
-    label: string | null
-    reason: string
-  }>
   /** Per row: the paths the source took off (they stay as set here), for the plan. */
   stripped: Array<{ key: string; label: string | null; paths: string[] }>
 }
@@ -345,31 +336,33 @@ function parseJsonValue(v: unknown): unknown {
   }
 }
 
-function valueNeeded(
-  table: string,
-  key: string,
-  label: string | null,
-  column: string,
-  paths: string[]
-) {
-  return {
-    code: 'TARGET_VALUE_NEEDED',
-    table,
-    key,
-    label,
-    reason: `${column} › ${paths.slice(0, 5).join(', ')} is an address or secret the Hub never carries, and this environment has none of its own there. Set it here first, then plan again`
+/** A move's action left without its own values here: its index → the missing parts. */
+function actionOffs(table: string, column: string, value: unknown, missing: string[]) {
+  const offs = new Map<number, string[]>()
+  const rest: string[] = []
+  for (const m of missing) {
+    const [head, ...tail] = m.split('.')
+    const i = Number(head)
+    const action =
+      table === MOVES && column === 'actions' && Array.isArray(value) && tail.length
+        ? value[i]
+        : undefined
+    if (Number.isInteger(i) && action && typeof action === 'object')
+      offs.set(i, [...(offs.get(i) ?? []), tail.join('.')])
+    else rest.push(m)
   }
+  return { offs, rest }
 }
 
 /**
- * Forms and pipelines (hubx cfg), the same parity as flow steps: every JSON column the export
- * filter stripped (rule `rules` / `form_conditions`: addresses, headers, secrets) gets the
- * TARGET's own values back at the same path (mergeOwnConfig). A stripped path the target has no
- * value for:
- *  - in a move's `actions`: that action arrives switched off (`disabled: true`, which the
- *    transition runner skips), named in `needs_setup` and `switched_off`;
- *  - anywhere else: TARGET_VALUE_NEEDED — the plan refuses rather than write half a setting.
- * `stripped` = per table, per TARGET row key, the `<column>.<path>` list the source reported.
+ * Forms and pipelines (hubx cfg): the addresses and secrets the source took off
+ * (config-promote-form-secrets) come back from the TARGET's own row — ONLY at the paths the source
+ * reported, and inside a list only from the element that is the same thing (a move's action by
+ * what it is and where it goes, never by position). What the target has none of its own for:
+ *  - a move's action: arrives switched off (`disabled: true`, which the transition runner skips),
+ *    named in `needs_setup` and `switched_off` — never borrowing another action's values;
+ *  - any other part (or a whole text column): arrives empty, named in `needs_setup`.
+ * `stripped` = per table, per TARGET row key, the `<column>.<path>` (or `<column>`) list.
  * Mutates `p`. Pure.
  */
 export function applyConfigJsonKeeps(
@@ -378,63 +371,60 @@ export function applyConfigJsonKeeps(
   stripped: Record<string, Record<string, string[]>>,
   label: (table: string, data: Record<string, unknown>) => string | null
 ): ConfigKeepResult {
-  const out: ConfigKeepResult = { refusals: [], stripped: [] }
-  for (const [table, rows] of Object.entries(p.tables)) {
-    const cols = Object.entries(COLUMN_RULES[table] ?? {})
-      .filter(([, r]) => r === 'rules' || r === 'form_conditions')
-      .map(([c]) => c)
-    if (!cols.length) continue
-    for (const [key, row] of Object.entries(rows)) {
+  const out: ConfigKeepResult = { stripped: [] }
+  for (const [table, byKey] of Object.entries(stripped)) {
+    const rows = p.tables[table]
+    if (!rows) continue
+    for (const [key, paths] of Object.entries(byKey)) {
+      const row = rows[key]
+      if (!row || !paths.length) continue
       const own = live[table]?.[key]?.data
       const data = { ...row.data }
-      const paths = stripped[table]?.[key] ?? []
       const name = label(table, data) ?? (own ? label(table, own) : null)
-      let changed = false
-      for (const c of cols) {
-        if (!(c in data)) continue
-        if (own && own[c] != null) {
-          const merged = mergeOwnConfig(data[c], own[c])
-          if (merged !== data[c]) {
-            data[c] = merged
-            changed = true
-          }
-        }
-        const mine = paths.filter((x) => x.startsWith(`${c}.`)).map((x) => x.slice(c.length + 1))
-        if (!mine.length) continue
-        const value = parseJsonValue(data[c])
-        const missing = mine.filter(
-          (x) => x.startsWith('(') || value == null || atPath(value, x) === undefined
-        )
-        if (!missing.length) continue
-        // A move's action without its address / secret here: that action arrives switched off.
-        const offs = new Map<number, string[]>()
-        if (table === MOVES && c === 'actions' && Array.isArray(value))
-          for (const x of missing) {
-            const [head, ...rest] = x.split('.')
-            const i = Number(head)
-            if (!rest.length || !Number.isInteger(i) || !value[i] || typeof value[i] !== 'object')
-              continue
-            offs.set(i, [...(offs.get(i) ?? []), rest.join('.')])
-          }
-        if (offs.size && Array.isArray(value)) {
-          for (const [i, what] of offs) {
-            const a = value[i] as Record<string, unknown>
-            value[i] = { ...a, disabled: true }
+      const byCol = new Map<string, string[]>()
+      for (const x of paths) {
+        const dot = x.indexOf('.')
+        const c = dot < 0 ? x : x.slice(0, dot)
+        byCol.set(c, [...(byCol.get(c) ?? []), dot < 0 ? '' : x.slice(dot + 1)])
+      }
+      for (const [c, subs] of byCol) {
+        if (!COLUMN_RULES[table]?.[c]) continue
+        // A whole text column taken off: the target's own value, if it has one.
+        if (subs.some((s) => s === '' || s.startsWith('('))) {
+          if (own && own[c] != null) data[c] = own[c]
+          else
             p.needs_setup.push({
               flow: null,
               step: name,
-              reason: `Action ${i + 1}${typeof a.type === 'string' ? ` (${a.type})` : ''} needs this environment's ${what.join(', ')}: set ${what.length === 1 ? 'it' : 'them'} on this move, then turn the action on`
+              reason: `${c} held an address or a secret, which never travels: set it here`
+            })
+          continue
+        }
+        const r = restoreOwnPaths(c, parseJsonValue(data[c]), parseJsonValue(own?.[c]), subs)
+        let value = r.value
+        const { offs, rest } = actionOffs(table, c, value, r.missing)
+        if (offs.size && Array.isArray(value)) {
+          value = value.map((a, i) => (offs.has(i) ? { ...(a as object), disabled: true } : a))
+          for (const [i, what] of offs) {
+            const a = (value as Array<Record<string, unknown>>)[i]
+            p.needs_setup.push({
+              flow: null,
+              step: name,
+              reason: `Action ${i + 1}${typeof a.type === 'string' ? ` (${a.type})` : ''} needs this environment's own ${what.join(', ')}: set ${what.length === 1 ? 'it' : 'them'} on this move, then turn the action on`
             })
           }
-          data[c] = JSON.stringify(value)
-          changed = true
           p.switched_off.push({ table, key, label: name })
         }
-        const loose = missing.filter((x) => !offs.has(Number(x.split('.')[0])))
-        if (loose.length) out.refusals.push(valueNeeded(table, key, name, c, loose))
+        if (rest.length)
+          p.needs_setup.push({
+            flow: null,
+            step: name,
+            reason: `${c} › ${rest.slice(0, 5).join(', ')} held an address or a secret, which never travels, and this environment has none of its own there: set it here`
+          })
+        data[c] = value == null || typeof data[c] !== 'string' ? value : JSON.stringify(value)
       }
-      if (paths.length) out.stripped.push({ key, label: name, paths: paths.slice(0, 50) })
-      if (changed) rows[key] = rehash(data)
+      out.stripped.push({ key, label: name, paths: paths.slice(0, 50) })
+      rows[key] = rehash(data)
     }
   }
   return out

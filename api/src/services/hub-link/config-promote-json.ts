@@ -32,12 +32,26 @@ export interface Relations {
   /** The collection the LAST segment of `path` (from `collection`) points at, or null. */
   related(collection: string, path: string): string | null
   isCollection(name: string): boolean
+  /**
+   * The path ends on a plain (non-relation) field the app knows. With no field list given
+   * (`relationsOf(rows)` alone) every non-relation path counts as plain.
+   */
+  isPlainField(collection: string, path: string): boolean
 }
 
-export function relationsOf(rows: readonly RelationRow[]): Relations {
+export interface FieldRow {
+  collection: string
+  field: string
+}
+
+export function relationsOf(
+  rows: readonly RelationRow[],
+  fieldRows?: readonly FieldRow[]
+): Relations {
   const m2o = new Map<string, string>()
   const alias = new Map<string, RelationRow>()
   const names = new Set<string>()
+  const fields = fieldRows ? new Set(fieldRows.map((f) => `${f.collection}\u0001${f.field}`)) : null
   for (const r of rows) {
     if (!r?.many_collection) continue
     names.add(r.many_collection)
@@ -54,21 +68,37 @@ export function relationsOf(rows: readonly RelationRow[]): Relations {
     if (a?.junction_field) return m2o.get(`${a.many_collection}\u0001${a.junction_field}`) ?? null
     return null
   }
+  const segsOf = (path: string) =>
+    String(path ?? '')
+      .split('.')
+      .map((s) => s.trim())
+      .filter(Boolean)
   return {
     related(collection, path) {
-      const segs = String(path ?? '')
-        .split('.')
-        .map((s) => s.trim())
-        .filter(Boolean)
+      const segs = segsOf(path)
       if (!segs.length || segs.length > 6) return null
       let cur: string | null = collection
-      for (const s of segs) {
+      for (const [i, s] of segs.entries()) {
         if (!cur) return null
+        // `id` (or `zone.id`) names a record of the collection it sits on.
+        if (s === 'id' && i === segs.length - 1) return cur
         cur = hop(cur, s)
       }
       return cur
     },
-    isCollection: (name) => names.has(name)
+    isCollection: (name) => names.has(name),
+    isPlainField(collection, path) {
+      const segs = segsOf(path)
+      if (!segs.length || segs.length > 6 || segs[0].startsWith('$')) return segs.length > 0
+      let cur: string | null = collection
+      for (const s of segs.slice(0, -1)) {
+        cur = cur ? hop(cur, s) : null
+        if (!cur) return false
+      }
+      const last = segs[segs.length - 1]
+      if (!cur || last === 'id' || hop(cur, last)) return false
+      return fields ? fields.has(`${cur}\u0001${last}`) : true
+    }
   }
 }
 
@@ -182,6 +212,13 @@ function mapLiterals(
 ): unknown {
   if (Array.isArray(v))
     return v.map((x, i) => mapLiterals(x, kind, ctx, `${path}[${i}]`, collection))
+  // An operator object on a relation field (`{_eq: 12}`, `{_in: [1, 2]}`): every leaf.
+  if (v && typeof v === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, x] of Object.entries(v as Record<string, unknown>))
+      out[k] = mapLiterals(x, kind, ctx, `${path}.${k}`, collection)
+    return out
+  }
   if (kind === 'payload_template') {
     // A key, not an id: checked (the target must have it), written as it is.
     if (isKeyText(v)) ctx.ref(kind, String(v), path)
@@ -221,8 +258,28 @@ function mapRelated(
   path: string
 ): { handled: boolean; value: unknown } {
   const fk = fieldKind(field, ctx)
-  if (!fk) return { handled: false, value: v }
-  const anyLiteral = (x: unknown): boolean => (Array.isArray(x) ? x.some(anyLiteral) : isLiteral(x))
+  const anyLiteral = (x: unknown): boolean =>
+    Array.isArray(x)
+      ? x.some(anyLiteral)
+      : x && typeof x === 'object'
+        ? Object.values(x).some(anyLiteral)
+        : isLiteral(x) || (typeof x === 'string' && x.split(',').every((p) => isLiteral(p.trim())))
+  if (!fk) {
+    // Not a relation: a literal id-like value is a number only on a field the app knows is plain
+    // in every collection it is read from. Anything else could be an id: refuse, never carry.
+    const plain =
+      ctx.collections.length > 0 && ctx.collections.every((c) => ctx.rel.isPlainField(c, field))
+    if (!plain && !field.startsWith('$') && anyLiteral(v)) {
+      ctx.refuse(
+        path,
+        ctx.collections.length
+          ? `compares ${field}, which the Hub cannot find as a plain field of ${ctx.collections.join(', ')}; a literal value there may be an id it cannot map`
+          : `compares ${field} with a literal value, and the Hub cannot tell which collection it is read from (a pipeline with no collection, or a query it cannot place)`
+      )
+      return { handled: true, value: v }
+    }
+    return { handled: false, value: v }
+  }
   if (fk === 'ambiguous') {
     if (anyLiteral(v))
       ctx.refuse(
@@ -262,7 +319,25 @@ export function walkConfigJson(
     const o = v as Record<string, unknown>
     const field = typeof o.field === 'string' ? o.field : typeof o.path === 'string' ? o.path : null
     const ruleShaped = field != null && Object.keys(o).some((x) => VALUE_KEYS.has(x))
+    // A query names its own collection: a context query / expand / child writeback (`collection`),
+    // a create_record action (`target_collection`), a junction filter (`junction`). Its fields and
+    // its filter are read THERE, never in the pipeline's bound collection.
+    const own =
+      typeof o.junction === 'string'
+        ? o.junction
+        : typeof o.collection === 'string'
+          ? o.collection
+          : typeof o.target_collection === 'string'
+            ? o.target_collection
+            : null
+    const here: WalkCtx = own ? { ...ctx, collections: [own] } : ctx
     const out: Record<string, unknown> = {}
+    // A widget input bound to a fixed value: an id there cannot be told from a number.
+    if (o.binding_type === 'static' && isLiteral(o.binding_value))
+      ctx.refuse(
+        join(path, 'binding_value'),
+        `is a widget input fixed to ${String(o.binding_value).slice(0, 20)}, which may be a record id the Hub cannot map — bind it to a field, or set it on the target`
+      )
     for (const [ck, x] of Object.entries(o)) {
       const p = join(path, ck)
       if (ruleShaped && VALUE_KEYS.has(ck)) {
@@ -271,11 +346,16 @@ export function walkConfigJson(
           out[ck] = x
           continue
         }
-        const r = mapRelated(x, field as string, ctx, p)
+        const r = mapRelated(x, field as string, here, p)
         if (r.handled) {
           out[ck] = r.value
           continue
         }
+      }
+      // `{column: value}` maps read in this query's collection: a query filter, a writeback set.
+      if ((ck === 'filter' || ck === 'set') && x && typeof x === 'object' && !Array.isArray(x)) {
+        out[ck] = walkFieldMap(x, here, p)
+        continue
       }
       // `roles: [{id, name}]`: the id of an object under a reference key IS that reference.
       if (kind && ck === 'id' && isLiteral(x)) {
@@ -286,7 +366,7 @@ export function walkConfigJson(
         out[ck] = walkConfigJson(x, { ...ctx, collections: [ck] }, p, ck, depth + 1)
         continue
       }
-      out[ck] = walkConfigJson(x, ctx, p, ck, depth + 1)
+      out[ck] = walkConfigJson(x, here, p, ck, depth + 1)
     }
     return out
   }

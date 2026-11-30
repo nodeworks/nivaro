@@ -514,6 +514,9 @@ export type Dict = Partial<Record<RefKind, Record<string, string>>>
 /** Target-dictionary markers: two rows share the name; the person's account cannot be used. */
 export const DUPLICATE = '\u0000duplicate'
 export const UNUSABLE = '\u0000unusable'
+/** Records (hubx cfg): the label is not unique on the SOURCE / cannot be checked for uniqueness. */
+export const SOURCE_DUPLICATE = '\u0000source-duplicate'
+export const UNCHECKABLE = '\u0000uncheckable'
 
 function labelOf(d: Record<string, unknown>): string | null {
   for (const k of ['name', 'label', 'key', 'collection']) {
@@ -690,6 +693,59 @@ function naturalKeys(
   return out
 }
 
+const OWNER_GROUPS = 'nivaro_pipeline_owner_groups'
+
+/** An owner group's filter FIELDS (no values), order-free. */
+function filterFieldSet(filters: unknown): string {
+  const list = parseJsonValue(filters)
+  if (!Array.isArray(list)) return ''
+  return list
+    .map((f) => lowAny((f as { field?: unknown } | null)?.field))
+    .sort()
+    .join(',')
+}
+
+type Keys = ReturnType<typeof naturalKeys>
+
+/**
+ * Owner groups whose filter VALUES changed: a source group with no natural-key match and a target
+ * group with none, in the same step with the same filter fields, and the only such pair there.
+ * Matched as one group (an update: the target's group keeps its id and its people), never a
+ * remove + add. Anything less certain stays unmatched (a new group, flagged).
+ */
+function changedOwnerGroups(input: MapInput, src: Keys, tgt: Keys): Map<string, string> {
+  const out = new Map<string, string>()
+  const sRows = input.source[OWNER_GROUPS] ?? {}
+  const tRows = input.target[OWNER_GROUPS] ?? {}
+  const sKeys = src[OWNER_GROUPS]
+  const tKeys = tgt[OWNER_GROUPS]
+  if (!sKeys || !tKeys) return out
+  const stepOf = (keys: Keys, state: unknown) =>
+    keys.nivaro_workflow_states?.byId.get(String(state ?? '')) ?? null
+  const bucket = (rows: Record<string, SnapshotRow>, keys: Keys, ids: string[]) => {
+    const b = new Map<string, string[]>()
+    for (const id of ids) {
+      const d = rows[id]?.data
+      const step = d ? stepOf(keys, d.state) : null
+      const fields = d ? filterFieldSet(d.filters) : ''
+      if (!step || !fields) continue
+      const k = `${step}\u0001${fields}`
+      b.set(k, [...(b.get(k) ?? []), id])
+    }
+    return b
+  }
+  const srcNks = new Set(sKeys.byNk.keys())
+  const sLeft = [...sKeys.byId].filter(([, nk]) => !tKeys.byNk.has(nk)).map(([id]) => id)
+  const tLeft = [...tKeys.byId].filter(([, nk]) => !srcNks.has(nk)).map(([id]) => id)
+  const sb = bucket(sRows, src, sLeft)
+  const tb = bucket(tRows, tgt, tLeft)
+  for (const [k, s] of sb) {
+    const t = tb.get(k)
+    if (s.length === 1 && t?.length === 1) out.set(s[0], t[0])
+  }
+  return out
+}
+
 /** The source snapshot rewritten to the target's ids. Pure. */
 export function mapToTarget(input: MapInput): MapOutput {
   const refusals: Refusal[] = []
@@ -718,6 +774,8 @@ export function mapToTarget(input: MapInput): MapOutput {
     const order = [...(src[spec.table]?.byId ?? new Map()).entries()].sort((a, b) =>
       a[1].localeCompare(b[1])
     )
+    const changed =
+      spec.table === OWNER_GROUPS ? changedOwnerGroups(input, src, tgt) : new Map<string, string>()
     for (const [srcId, nk] of order) {
       if (spec.table === 'nivaro_settings') {
         const one = Object.keys(live).sort((a, b) => Number(a) - Number(b))[0]
@@ -738,7 +796,7 @@ export function mapToTarget(input: MapInput): MapOutput {
         })
         continue
       }
-      const hit = tgt[spec.table]?.byNk.get(nk)
+      const hit = tgt[spec.table]?.byNk.get(nk) ?? changed.get(srcId)
       if (hit) {
         m.set(srcId, hit)
         continue
@@ -785,13 +843,39 @@ export function mapToTarget(input: MapInput): MapOutput {
     }
     if (kind === 'payload_template' && hasPayloadKey(input.source, String(v)))
       return { ok: true, value: v }
-    const name = input.sourceDict[kind]?.[String(v)]
-    const id = name ? input.targetDict[kind]?.[name.toLowerCase()] : undefined
+    const raw = input.sourceDict[kind]?.[String(v)]
+    // A record's name may carry a source marker (label not unique there); never shown.
+    const name = raw?.split('\u0000')[0]
+    // Records are answered per SOURCE record (two of one label never collapse); the rest by name.
+    const id =
+      kind === 'record'
+        ? name
+          ? input.targetDict.record?.[String(v)]
+          : undefined
+        : name
+          ? input.targetDict[kind]?.[name.toLowerCase()]
+          : undefined
     // A record's dictionary name is `<collection>:<label>`; say the label.
     const said =
       kind === 'record' && name
         ? `${name.slice(name.indexOf(':') + 1)}” in “${name.slice(0, name.indexOf(':'))}`
         : name
+    if (id === SOURCE_DUPLICATE) {
+      refusals.push({
+        code: 'REF_UNMAPPED',
+        ...where,
+        reason: `${where.what} points at “${said}”, and the source has more than one record called that — the Hub cannot tell which one is meant`
+      })
+      return { ok: false }
+    }
+    if (id === UNCHECKABLE) {
+      refusals.push({
+        code: 'REF_UNMAPPED',
+        ...where,
+        reason: `${where.what} points at “${said}”, and the Hub cannot check that only one record is called that (no single label field, too many records) — set it on the target`
+      })
+      return { ok: false }
+    }
     if (id === DUPLICATE) {
       refusals.push({
         code: 'REF_UNMAPPED',

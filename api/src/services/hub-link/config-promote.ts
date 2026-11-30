@@ -33,6 +33,7 @@ import {
 } from './config-promote-dicts.js'
 import { exportTable } from './config-promote-export.js'
 import { pipelineFlags } from './config-promote-flags.js'
+import { stripFormJson } from './config-promote-form-secrets.js'
 import {
   applyConfigJsonKeeps,
   applyFlowKeeps,
@@ -69,7 +70,6 @@ import {
 import {
   exportStepOptions,
   exportTriggerOptions,
-  stripConfigJson,
   stripJsonColumn
 } from './config-promote-secrets.js'
 import { READABLE_TABLES, rowTitle, showField } from './config-promote-show.js'
@@ -209,6 +209,28 @@ export function parsePromoteRequest(body: unknown): PromoteRequest {
   }
 }
 
+/** The app's relations and fields; a failed read refuses (fail closed, never "no relations"). */
+async function relationsOrRefuse() {
+  try {
+    return await loadRelations()
+  } catch (err) {
+    throw new PromoteError(
+      503,
+      'SCHEMA_READ_FAILED',
+      `Could not read this environment's relations and fields, which forms and pipelines need to map their ids: ${errText(err).slice(0, 200)}`
+    )
+  }
+}
+
+/** IN_USE refusals for removals; a failed check refuses (fail closed). */
+async function inUseOrRefuse(removing: Parameters<typeof inUseRefusals>[0]) {
+  try {
+    return await inUseRefusals(removing)
+  } catch (err) {
+    throw new PromoteError(409, 'IN_USE_CHECK_FAILED', errText(err).slice(0, 400))
+  }
+}
+
 function needEngine() {
   if (!restoreEngineSupported())
     throw new PromoteError(
@@ -245,12 +267,15 @@ const DICT_SQL: Partial<Record<RefKind, { table: string; name: string; id: strin
 const FORM_OR_PIPELINE =
   /^nivaro_(workflow_|pipeline_owner_|collection_layouts$|field_groups$|layout_)/
 const needsRelations = (tables: Record<string, unknown>) =>
-  Object.keys(tables).some((t) => FORM_OR_PIPELINE.test(t))
+  Object.entries(tables).some(
+    ([t, rows]) =>
+      FORM_OR_PIPELINE.test(t) && !!rows && typeof rows === 'object' && Object.keys(rows).length > 0
+  )
 
 /** Source: the names of the ids its rows reference. */
 async function sourceDict(tables: ConfigSnapshot['tables']): Promise<Dict> {
   const out: Dict = {}
-  const relations = needsRelations(tables) ? await loadRelations() : undefined
+  const relations = needsRelations(tables) ? await relationsOrRefuse() : undefined
   for (const [kind, ids] of referencedIds(tables, relations)) {
     const q = DICT_SQL[kind]
     if (!ids.size) continue
@@ -543,7 +568,7 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
     targetDict: await targetDict(req.refs),
     runKey: req.run_key,
     // Forms / pipelines: a rule on a relation field names a record (the target's relations).
-    relations: needsRelations(engineSource) ? await loadRelations() : undefined
+    relations: needsRelations(engineSource) ? await relationsOrRefuse() : undefined
   })
   // Steps the source stripped an outbound part from, by the TARGET's step id.
   const stepIds = mapped.ids.nivaro_flow_operations ?? new Map<string, string>()
@@ -564,7 +589,7 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
   }
   // With removals on: a pipeline, step, move or form records here still use cannot go (IN_USE).
   if (req.deletes && !refusals.length)
-    refusals.push(...(await inUseRefusals(removals(mapped.tables, live))))
+    refusals.push(...(await inUseOrRefuse(removals(mapped.tables, live))))
   if (refusals.length) throw refusalError(refusals)
   await breathe()
   const kept = applyTargetKeeps(mapped.tables, reg, live)
@@ -590,7 +615,6 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
   const configKeeps = applyConfigJsonKeeps(prepared, live, strippedConfig, (t, d) =>
     rowTitle(t, d, { incoming: prepared.tables, live, names: mapped.names })
   )
-  if (configKeeps.refusals.length) throw refusalError(configKeeps.refusals)
   const warnings: string[] = []
   const newGroups = mapped.inserted.nivaro_pipeline_owner_groups?.size ?? 0
   if (newGroups)
@@ -747,8 +771,8 @@ export function maskPreview(
               showField(
                 t.table,
                 f.field,
-                r.op === 'insert' ? null : stripConfigJson(now?.[f.field]),
-                r.op === 'delete' ? null : stripConfigJson(after?.[f.field]),
+                r.op === 'insert' ? null : stripFormJson(now?.[f.field]),
+                r.op === 'delete' ? null : stripFormJson(after?.[f.field]),
                 ctx,
                 r.op
               )

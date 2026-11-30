@@ -9,6 +9,11 @@ import {
 } from '../../../services/hub-link/config-promote-export.js'
 import { pipelineFlags } from '../../../services/hub-link/config-promote-flags.js'
 import {
+  actionIdentity,
+  restoreOwnPaths,
+  stripFormJson
+} from '../../../services/hub-link/config-promote-form-secrets.js'
+import {
   jsonPathDiff,
   relationsOf,
   type WalkCtx,
@@ -25,6 +30,7 @@ import {
   mapToTarget,
   ownerFilterKey,
   referencedIds,
+  SOURCE_DUPLICATE,
   SPEC_BY_TABLE
 } from '../../../services/hub-link/config-promote-map.js'
 import { rowTitle, showField } from '../../../services/hub-link/config-promote-show.js'
@@ -336,7 +342,33 @@ describe('addresses and secrets in form / pipeline JSON (parity with flow steps)
     ])
   })
 
-  it('a value the target has none of its own for refuses (TARGET_VALUE_NEEDED), except a move’s action, which switches off', () => {
+  it('ordinary field names are not addresses: only containers, exact secret keys and value shapes', () => {
+    const found: string[] = []
+    const out = P(
+      stripFormJson(
+        j([
+          {
+            type: 'erp_submit',
+            on_success: { set: { order_url: '{{ response.url }}', auth_status: 'ok' } },
+            context: {
+              lines: { collection: 'lines', filter: { session_type: 'a', token_count: 3 } }
+            },
+            endpoint_path: '/orders?api_key=LEAK123',
+            token: '{{ secrets.partner }}'
+          }
+        ]),
+        found
+      )
+    )
+    expect(out[0].on_success).toEqual({
+      set: { order_url: '{{ response.url }}', auth_status: 'ok' }
+    })
+    expect(out[0].context.lines.filter).toEqual({ session_type: 'a', token_count: 3 })
+    expect(out[0].token).toBe('{{ secrets.partner }}')
+    expect(found).toEqual(['0.endpoint_path'])
+  })
+
+  it('what the target has none of its own for arrives empty and named; a move’s action switches off', () => {
     const p = prep({
       nivaro_field_groups: rows({ id: 5, swap_config: j({ key: 'main', source: {} }) }),
       nivaro_workflow_transitions: rows({
@@ -344,7 +376,7 @@ describe('addresses and secrets in form / pipeline JSON (parity with flow steps)
         actions: j([{ type: 'erp_submit', endpoint_path: '/x' }])
       })
     })
-    const r = applyConfigJsonKeeps(
+    applyConfigJsonKeeps(
       p,
       {},
       {
@@ -353,25 +385,22 @@ describe('addresses and secrets in form / pipeline JSON (parity with flow steps)
       },
       (t) => t
     )
-    expect(r.refusals).toEqual([
-      expect.objectContaining({
-        code: 'TARGET_VALUE_NEEDED',
-        table: 'nivaro_field_groups',
-        key: '5',
-        reason: expect.stringMatching(/^swap_config › source\.url is an address or secret/)
-      })
-    ])
+    expect(P(p.tables.nivaro_field_groups['5'].data.swap_config)).toEqual({
+      key: 'main',
+      source: {}
+    })
     expect(P(p.tables.nivaro_workflow_transitions.m.data.actions)[0].disabled).toBe(true)
-    expect(p.needs_setup[0].reason).toMatch(
-      /^Action 1 \(erp_submit\) needs this environment's webhook_url/
-    )
+    expect(p.needs_setup.map((n) => n.reason)).toEqual([
+      expect.stringMatching(/^swap_config › source\.url held an address or a secret/),
+      expect.stringMatching(/^Action 1 \(erp_submit\) needs this environment's own webhook_url/)
+    ])
   })
 
-  it('a matched row gets the target’s own values back at the same path', () => {
+  it('a matched action gets the target’s own values back — only at the paths the source took off', () => {
     const p = prep({
       nivaro_workflow_transitions: rows({
         id: 'm',
-        actions: j([{ type: 'erp_submit', endpoint_path: '/new' }])
+        actions: j([{ type: 'erp_submit', endpoint_path: '/orders', note: 'new' }])
       })
     })
     const r = applyConfigJsonKeeps(
@@ -380,21 +409,90 @@ describe('addresses and secrets in form / pipeline JSON (parity with flow steps)
         nivaro_workflow_transitions: rows({
           id: 'm',
           actions: j([
-            { type: 'erp_submit', endpoint_path: '/old', webhook_url: 'https://mine', token: 'T' }
+            {
+              type: 'erp_submit',
+              endpoint_path: '/orders',
+              webhook_url: 'https://mine',
+              token: 'T',
+              headers: { 'X-Only-Here': 'h' }
+            }
           ])
         })
       },
       { nivaro_workflow_transitions: { m: ['actions.0.webhook_url', 'actions.0.token'] } },
       () => 'Move'
     )
-    expect(r.refusals).toEqual([])
+    // The target's own `headers` is not copied: the source took nothing off there.
     expect(P(p.tables.nivaro_workflow_transitions.m.data.actions)).toEqual([
-      { type: 'erp_submit', endpoint_path: '/new', webhook_url: 'https://mine', token: 'T' }
+      {
+        type: 'erp_submit',
+        endpoint_path: '/orders',
+        note: 'new',
+        webhook_url: 'https://mine',
+        token: 'T'
+      }
     ])
     expect(r.stripped).toEqual([
       { key: 'm', label: 'Move', paths: ['actions.0.webhook_url', 'actions.0.token'] }
     ])
     expect(p.needs_setup).toEqual([])
+  })
+
+  // The reviewer's case: partner B's action inserted at the top of a move that calls partner A.
+  const A = { type: 'erp_submit', external_api: 7, endpoint_path: '/a/orders' }
+  const B = { type: 'erp_submit', external_api: 9, endpoint_path: '/b/push' }
+  const targetMove = rows({
+    id: 'm',
+    actions: j([{ ...A, token: 'A-TOKEN', headers: { 'X-Key': 'a-secret' } }])
+  })
+  const keep = (actions: unknown[], paths: string[]) => {
+    const p = prep({ nivaro_workflow_transitions: rows({ id: 'm', actions: j(actions) }) })
+    applyConfigJsonKeeps(
+      p,
+      { nivaro_workflow_transitions: targetMove },
+      { nivaro_workflow_transitions: { m: paths } },
+      () => 'Move'
+    )
+    return { p, actions: P(p.tables.nivaro_workflow_transitions.m.data.actions) }
+  }
+
+  it('an action inserted at the top never borrows partner A’s token or headers', () => {
+    const { p, actions } = keep(
+      [B, A],
+      ['actions.0.token', 'actions.0.headers', 'actions.1.token', 'actions.1.headers']
+    )
+    expect(actions[0]).toEqual({ ...B, disabled: true })
+    expect(JSON.stringify(actions[0])).not.toContain('A-TOKEN')
+    expect(JSON.stringify(actions[0])).not.toContain('a-secret')
+    expect(actions[1]).toEqual({ ...A, token: 'A-TOKEN', headers: { 'X-Key': 'a-secret' } })
+    expect(p.needs_setup).toHaveLength(1)
+    expect(p.needs_setup[0].reason).toMatch(/^Action 1 \(erp_submit\)/)
+  })
+
+  it('reordered and removed actions match by identity; two of one identity match nothing', () => {
+    expect(keep([B, A].reverse(), ['actions.0.token', 'actions.1.token']).actions).toEqual([
+      { ...A, token: 'A-TOKEN' },
+      { ...B, disabled: true }
+    ])
+    // A removed on the source: B alone never takes A's values.
+    expect(keep([B], ['actions.0.token']).actions).toEqual([{ ...B, disabled: true }])
+    // Two A's on the source: neither can be told to be the target's A.
+    expect(keep([A, A], ['actions.0.token', 'actions.1.token']).actions).toEqual([
+      { ...A, disabled: true },
+      { ...A, disabled: true }
+    ])
+  })
+
+  it('restoreOwnPaths matches list elements by identity, never by position', () => {
+    const r = restoreOwnPaths(
+      'swap_config',
+      [{ key: 'b' }, { key: 'a' }],
+      [{ key: 'a', url: 'https://a' }],
+      ['0.url', '1.url']
+    )
+    expect(r.value).toEqual([{ key: 'b' }, { key: 'a', url: 'https://a' }])
+    expect(r.missing).toEqual(['0.url'])
+    expect(actionIdentity({ type: 'x', uid: 'u1', endpoint_path: '/p' })).toBe('uid:u1')
   })
 })
 
@@ -437,7 +535,7 @@ const TGT = {
 }
 const DICTS = {
   sourceDict: { role: { [R1]: 'Editor' }, record: { 'zones:9': 'zones:FRE' } },
-  targetDict: { role: { editor: R1T }, record: { 'zones:fre': '19' } }
+  targetDict: { role: { editor: R1T }, record: { 'zones:9': '19' } }
 }
 
 describe('pipelines: natural keys and the remap', () => {
@@ -498,7 +596,7 @@ describe('pipelines: natural keys and the remap', () => {
       },
       target: TGT,
       sourceDict: DICTS.sourceDict,
-      targetDict: { role: {}, record: { 'zones:fre': DUPLICATE } },
+      targetDict: { role: {}, record: { 'zones:9': DUPLICATE } },
       runKey: RUN,
       relations: rel
     })
@@ -762,5 +860,159 @@ describe('undo of a form / pipeline write', () => {
     expect(back.keys.nivaro_workflow_states.sort()).toEqual(['St1', 'St2'])
     expect(back.tables.nivaro_workflow_states.St1.data.label).toBe('Old')
     expect(back.tables.nivaro_workflow_states.St2).toBeUndefined()
+  })
+})
+
+describe('review fixes: query shapes, fail closed, same-label records, changed owner groups', () => {
+  const relF = relationsOf(
+    [
+      {
+        many_collection: 'workflows',
+        many_field: 'zone',
+        one_collection: 'zones',
+        one_field: null,
+        junction_field: null
+      },
+      {
+        many_collection: 'materials_warehouses',
+        many_field: 'zone',
+        one_collection: 'warehouses',
+        one_field: null,
+        junction_field: null
+      },
+      {
+        many_collection: 'lines',
+        many_field: 'warehouse',
+        one_collection: 'warehouses',
+        one_field: null,
+        junction_field: null
+      }
+    ],
+    [
+      { collection: 'workflows', field: 'zone' },
+      { collection: 'workflows', field: 'amount' },
+      { collection: 'lines', field: 'warehouse' },
+      { collection: 'lines', field: 'qty' },
+      { collection: 'materials_warehouses', field: 'zone' }
+    ]
+  )
+  const walk = (v: unknown, collections: string[], key = 'actions') => {
+    const seen: string[] = []
+    const refused: string[] = []
+    walkConfigJson(
+      v,
+      {
+        rel: relF,
+        collections,
+        ref: (kind, id) => {
+          seen.push(`${kind}:${id}`)
+          return { ok: true, value: id }
+        },
+        refuse: (path, reason) => refused.push(`${path}: ${reason}`)
+      },
+      '',
+      key
+    )
+    return { seen, refused }
+  }
+
+  it('a context query filter is read in the query’s own collection', () => {
+    const r = walk(
+      [
+        {
+          type: 'erp_submit',
+          context: { lines: { collection: 'lines', filter: { warehouse: 12, qty: 3 } } }
+        }
+      ],
+      ['workflows']
+    )
+    expect(r.seen).toEqual(['record:warehouses:12'])
+    expect(r.refused).toEqual([])
+  })
+
+  it('a junction filter is read in its junction, never the bound collection', () => {
+    const r = walk(
+      [
+        {
+          context: {
+            m: {
+              collection: 'lines',
+              junction_filter: {
+                junction: 'materials_warehouses',
+                fk_to_row: 'line',
+                field: 'zone',
+                value: 44
+              }
+            }
+          }
+        }
+      ],
+      ['workflows']
+    )
+    expect(r.seen).toEqual(['record:warehouses:44'])
+  })
+
+  it('a literal on a field the app does not know, or with no collection to read it in, refuses', () => {
+    const r = walk(
+      [
+        { context: { x: { collection: 'lines', filter: { mystery: 5 } } } },
+        { guard: [{ field: 'amount', op: 'gt', value: 5000 }] }
+      ],
+      ['workflows']
+    )
+    expect(r.refused).toEqual([
+      expect.stringMatching(/filter\.mystery: compares mystery, which the Hub cannot find/)
+    ])
+    expect(walk([{ guard: [{ field: 'zone', value: 3 }] }], []).refused[0]).toMatch(
+      /cannot tell which collection/
+    )
+  })
+
+  it('a widget input fixed to a literal refuses', () => {
+    const r = walk(
+      { chart: { binding_type: 'static', binding_value: '42' } },
+      ['workflows'],
+      'input_bindings'
+    )
+    expect(r.refused[0]).toMatch(/^chart\.binding_value: is a widget input fixed to 42/)
+  })
+
+  it('two source records of one label never collapse: the source marker refuses', () => {
+    const m = mapToTarget({
+      source: SRC,
+      target: TGT,
+      sourceDict: DICTS.sourceDict,
+      targetDict: { role: { editor: R1T }, record: { 'zones:9': SOURCE_DUPLICATE } },
+      runKey: RUN,
+      relations: rel
+    })
+    expect(m.refusals.map((r) => r.reason)).toContainEqual(
+      expect.stringMatching(/the source has more than one record called that/)
+    )
+  })
+
+  it('an owner group whose filter values changed is the same group (an update), not remove + add', () => {
+    const m = mapToTarget({
+      source: SRC,
+      target: {
+        ...TGT,
+        nivaro_workflow_states: rows(
+          { id: 'St1', template: 'Tt', key: 'Draft', label: 'Old' },
+          { id: 'St2', template: 'Tt', key: 'review', label: 'Review' }
+        ),
+        nivaro_pipeline_owner_groups: rows({
+          id: 'Gt',
+          template: 'Tt',
+          state: 'St2',
+          filters: j([{ field: 'zone', op: 'eq', value: 'LAX', id_value: 3 }])
+        })
+      },
+      ...DICTS,
+      runKey: RUN,
+      relations: rel
+    })
+    expect(m.refusals).toEqual([])
+    expect(m.ids.nivaro_pipeline_owner_groups.get('G1')).toBe('Gt')
+    expect(m.inserted.nivaro_pipeline_owner_groups.size).toBe(0)
   })
 })

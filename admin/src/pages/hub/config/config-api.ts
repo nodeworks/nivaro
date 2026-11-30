@@ -273,9 +273,13 @@ const COPY: Record<string, { title: string; hint?: string; serverHint?: boolean 
     title: 'Some references point at things the target does not have',
     hint: 'Create them on the target with the same name (or set the value on the target), then plan again.'
   },
-  TARGET_VALUE_NEEDED: {
-    title: 'A setting needs an address or secret only the target can have',
-    hint: 'Addresses, headers and secrets never travel. Set the value named below on the target, then plan again.'
+  IN_USE_CHECK_FAILED: {
+    title: 'The target could not check what still uses the rows this would remove',
+    hint: 'Nothing was planned. Try again; if it keeps failing, plan with “Also remove rows” off.'
+  },
+  SCHEMA_READ_FAILED: {
+    title: 'The environment could not read its own fields and relations',
+    hint: 'Forms and pipelines need them to match records and people. Nothing was planned — try again.'
   },
   IN_USE: {
     title: 'Records on the target still use what this would remove',
