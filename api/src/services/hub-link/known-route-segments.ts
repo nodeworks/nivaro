@@ -27,6 +27,7 @@ export const KNOWN_ROUTE_SEGMENTS: readonly string[] = [
   'api-keys',
   'app',
   'approvals',
+  'as-code',
   'ask',
   'at-risk',
   'audit',
