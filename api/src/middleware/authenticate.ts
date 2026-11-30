@@ -20,6 +20,7 @@ import { registerCache } from '../services/cache-registry.js'
 import { appNowForAuth } from '../services/chaos/clock.js'
 import { autoJoinOnRequest } from '../services/chat-default-joins.js'
 import { isMultiTenant } from '../services/deployment-mode.js'
+import { BROWSER_KEY_NAME, journeyKeyRefusal } from '../services/hub-link/journey-key.js'
 import { touchMasqueradeMarker } from '../services/masquerade-marker.js'
 import {
   mcpOAuthEnabled,
@@ -570,6 +571,12 @@ async function applyApiKey(
     throw httpError(401, 'The account behind this API key is not active', 'API_KEY_OWNER_INACTIVE')
 
   await hydrateRole(req, user, { touch: false })
+  // A Hub browser journey's temporary key (services/hub-link/journey-key.ts): only the app's
+  // screens and their reads — never export, files, GraphQL, MCP, writes or credential routes.
+  if (key.name === BROWSER_KEY_NAME && isHubSmokeAccount(user)) {
+    const why = journeyKeyRefusal(req.method, req.url ?? '')
+    if (why) throw httpError(403, why, 'JOURNEY_KEY_REFUSED')
+  }
   // Key-level row scoping: rides the user object so getUserScopeEnforcement
   // (which never sees the request) can merge it with the owner's own scopes.
   const restrictions = parseJsonArray<{ dimension: string; values: Array<string | number> }>(

@@ -29,9 +29,10 @@ import type { TenantRecord, TenantRegistry } from '../services/tenancy/types.js'
  *   POST /api/hub-link/verify/queries     {slugs: [...]} → {results: [{slug, code, reason}]}  (the
  *                                          Hub asks before it saves query checks)
  *   GET  /api/hub-link/verify/extensions  → {version, extensions: [{id, status, enabled, version, build}]}
- *   POST /api/hub-link/verify/browser-key  → {version, key, expires_at}  (0.3.226+: a browser
- *                                          journey's sign-in — a 5-minute READ-ONLY key for the
- *                                          smoke identity, at most 10 live)
+ *   POST /api/hub-link/verify/browser-key {ttl_seconds} → {version, key, expires_at}  (0.3.226+:
+ *                                          a browser journey's sign-in — a READ-ONLY key for the
+ *                                          smoke identity, ≤ 150 s, bound to the caller's address
+ *                                          and to journey-key.ts's route guard, at most 10 live)
  *   POST /api/hub-link/verify/browser-key/end {key} → {ended}  (the run is over)
  *
  * Hub shared deployment (registered under /api/hub-deployment; bearer = deploymentLinkBearer of
@@ -40,7 +41,8 @@ import type { TenantRecord, TenantRegistry } from '../services/tenancy/types.js'
  *   POST /api/hub-deployment/verify/apps/:id/run
  *   POST /api/hub-deployment/verify/apps/:id/queries
  *   GET  /api/hub-deployment/verify/apps/:id/extensions
- *   POST /api/hub-deployment/verify/apps/:id/browser-key
+ *   POST /api/hub-deployment/verify/apps/:id/browser-key   (only once that app allowed
+ *                                                          journeys: 403 JOURNEYS_NOT_ALLOWED)
  *   POST /api/hub-deployment/verify/apps/:id/browser-key/end
  *
  * Both: timing-safe bearer, 401 / 429 after 20 failures a minute from one address,
@@ -91,14 +93,24 @@ async function checkQueries(req: FastifyRequest, reply: FastifyReply): Promise<F
   }
 }
 
-/** A browser journey's key: minted, or ended (services/hub-link/verify.ts). */
+/**
+ * A browser journey's key: minted, or ended (services/hub-link/verify.ts). The key is bound to the
+ * address the Hub called from and to the lifetime it asked for (`ttl_seconds`, ≤ 150); on a Hub
+ * shared deployment the app must have allowed journeys first (`shared`).
+ */
 async function browserKey(
   req: FastifyRequest,
   reply: FastifyReply,
-  end: boolean
+  end: boolean,
+  shared: boolean
 ): Promise<FastifyReply> {
   try {
-    return reply.send(end ? await endBrowserKey(req.body) : await mintBrowserKey())
+    const ttl = (req.body as { ttl_seconds?: unknown } | null)?.ttl_seconds
+    return reply.send(
+      end
+        ? await endBrowserKey(req.body)
+        : await mintBrowserKey({ ip: req.ip, ttlSeconds: ttl, needsConsent: shared })
+    )
   } catch (err) {
     if (err instanceof SmokeIdentityError) return refuse(reply, 409, err.message, err.code)
     if (err instanceof SmokeQueryRefusal) return refuse(reply, err.status, err.message, err.code)
@@ -127,8 +139,8 @@ export async function hubVerifyLinkRoutes(app: FastifyInstance): Promise<void> {
   app.post('/verify/run', async (req, reply) => runReads(req, reply, null))
   app.post('/verify/queries', async (req, reply) => checkQueries(req, reply))
   app.get('/verify/extensions', async (_req, reply) => reply.send(extensionInventory()))
-  app.post('/verify/browser-key', async (req, reply) => browserKey(req, reply, false))
-  app.post('/verify/browser-key/end', async (req, reply) => browserKey(req, reply, true))
+  app.post('/verify/browser-key', async (req, reply) => browserKey(req, reply, false, false))
+  app.post('/verify/browser-key/end', async (req, reply) => browserKey(req, reply, true, false))
 }
 
 async function tenantById(registry: TenantRegistry, id: string): Promise<TenantRecord | null> {
@@ -207,6 +219,6 @@ export async function hubVerifyDeploymentRoutes(app: FastifyInstance): Promise<v
       const found = await tenant(reply, req.params.id)
       if ('sent' in found) return found.sent
       const { t } = found
-      return withTenant(t, () => browserKey(req, reply, end), t.origin)
+      return withTenant(t, () => browserKey(req, reply, end, true), t.origin)
     })
 }

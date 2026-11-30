@@ -406,19 +406,22 @@ describe('hub link: browser journey keys', () => {
       method: 'POST',
       url: '/api/hub-link/verify/browser-key',
       headers: auth,
-      payload: {}
+      payload: { ttl_seconds: 60 }
     })
     expect(r.statusCode).toBe(200)
     const { key, expires_at } = r.json() as { key: string; expires_at: string }
     expect(key).toMatch(/^nvk_[a-f0-9]{32}$/)
+    // Bound: the lifetime the run asked for, the Hub's own address, a request budget.
     const ttl = Date.parse(expires_at) - Date.now()
-    expect(ttl).toBeGreaterThan(4 * 60_000)
-    expect(ttl).toBeLessThanOrEqual(5 * 60_000)
+    expect(ttl).toBeGreaterThan(55_000)
+    expect(ttl).toBeLessThanOrEqual(60_000)
     const row = (await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).first()) as
       | Record<string, unknown>
       | undefined
     expect(row).toBeTruthy()
     expect(JSON.parse(String(row?.scopes))).toEqual([{ collection: '*', actions: ['read'] }])
+    expect(JSON.parse(String(row?.ip_allowlist))).toEqual(['127.0.0.1/32'])
+    expect(Number(row?.rate_limit_per_minute)).toBe(600)
     // The same read-only service identity the smoke reads use, never a person.
     const user = (await db('nivaro_users').where({ id: row?.user }).first()) as Record<
       string,
@@ -483,5 +486,53 @@ describe('hub link: browser journey keys', () => {
     expect(again.statusCode).toBe(200)
     const left = await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).select('id')
     expect(left.length).toBe(1)
+  })
+})
+
+describe('hub link: browser journey key binding', () => {
+  it('never lives longer than 150 s, whatever is asked', async () => {
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: { ttl_seconds: 99999 }
+    })
+    const ttl = Date.parse((r.json() as { expires_at: string }).expires_at) - Date.now()
+    expect(ttl).toBeLessThanOrEqual(150_000)
+    expect(ttl).toBeGreaterThan(140_000)
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+  })
+
+  it('counts and inserts under one lock: 15 mints at once never pass the cap of 10', async () => {
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+    const results = await Promise.allSettled(
+      Array.from({ length: 15 }, () => verify.mintBrowserKey({ ip: '10.0.0.9' }))
+    )
+    const ok = results.filter((r) => r.status === 'fulfilled').length
+    const busy = results.filter(
+      (r) => r.status === 'rejected' && (r.reason as { code?: string }).code === 'JOURNEY_KEYS_BUSY'
+    ).length
+    expect(ok).toBe(verify.MAX_LIVE_BROWSER_KEYS)
+    expect(busy).toBe(5)
+    const live = await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).select('id')
+    expect(live).toHaveLength(verify.MAX_LIVE_BROWSER_KEYS)
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+  })
+
+  it('on a shared deployment, refuses until the app allowed journeys', async () => {
+    await expect(verify.mintBrowserKey({ needsConsent: true })).rejects.toMatchObject({
+      code: 'JOURNEYS_NOT_ALLOWED',
+      status: 403
+    })
+    await verify.setBrowserJourneysAllowed(true, 'ADMIN-1')
+    expect((await verify.browserJourneysAllowed()).enabled).toBe(true)
+    const k = await verify.mintBrowserKey({ needsConsent: true })
+    expect(k.key).toMatch(/^nvk_/)
+    await verify.setBrowserJourneysAllowed(false, 'ADMIN-1')
+    await expect(verify.mintBrowserKey({ needsConsent: true })).rejects.toMatchObject({
+      code: 'JOURNEYS_NOT_ALLOWED'
+    })
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
   })
 })

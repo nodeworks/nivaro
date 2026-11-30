@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
+import type { Knex } from 'knex'
 import { HUB_SMOKE_KIND } from '../../auth/role-sign-in.js'
 import { db } from '../../db/index.js'
 import { rawRows } from '../../db/raw-rows.js'
@@ -11,6 +12,13 @@ import { buildFinalParams, type ParamDef } from '../custom-query-exec.js'
 import { substituteDialectOf, substituteParams } from '../custom-query-substitute.js'
 import { can } from '../permissions.js'
 import { tablesReadBy } from '../query-freshness.js'
+import {
+  BROWSER_KEY_NAME,
+  BROWSER_KEY_RATE_PER_MIN,
+  journeyKeyAllowlist,
+  journeyKeyTtlSeconds,
+  MAX_LIVE_BROWSER_KEYS
+} from './journey-key.js'
 import { readOnlySqlRefusal } from './read-only-sql.js'
 import { MAX_READS, READ_CONCURRENCY, READ_TIMEOUT_MS } from './verify-limits.js'
 
@@ -275,24 +283,29 @@ export async function smokeIdentity(): Promise<string> {
   return String(user?.id)
 }
 
-/** Mints the run's temporary read-only key; answers the key and its row id. */
+/** Mints a temporary read-only key for the identity; answers the key, its hash and its expiry. */
 async function mintKey(
   userId: string,
-  name = 'Hub smoke check (temporary)',
-  ttlMs = KEY_TTL_MS
+  o: {
+    name?: string
+    ttlMs?: number
+    ipAllowlist?: string[]
+    ratePerMinute?: number | null
+    k?: Knex
+  } = {}
 ): Promise<{ key: string; hash: string; expiresAt: Date }> {
   const key = `nvk_${randomBytes(16).toString('hex')}`
   const hash = createHash('sha256').update(key).digest('hex')
-  const expiresAt = new Date(Date.now() + ttlMs)
-  await db('nivaro_api_keys').insert({
-    name,
+  const expiresAt = new Date(Date.now() + (o.ttlMs ?? KEY_TTL_MS))
+  await (o.k ?? db)('nivaro_api_keys').insert({
+    name: o.name ?? 'Hub smoke check (temporary)',
     key_hash: hash,
     prefix: key.slice(0, 8),
     user: userId,
     scopes: JSON.stringify([{ collection: '*', actions: ['read'] }]),
     expires_at: expiresAt,
-    rate_limit_per_minute: null,
-    ip_allowlist: '[]',
+    rate_limit_per_minute: o.ratePerMinute ?? null,
+    ip_allowlist: JSON.stringify(o.ipAllowlist ?? []),
     scope_restrictions: null,
     is_active: true,
     sandbox: false,
@@ -585,44 +598,117 @@ export function extensionInventory(): { version: string; extensions: ExtensionFa
 
 // ─── Browser journeys (Hub 0.3.226+) ──────────────────────────────────────────
 
-/** The name every browser-journey key carries (the end call deletes only rows with it). */
-export const BROWSER_KEY_NAME = 'Hub journey check (temporary)'
-/** A journey runs at most 120 s; the key outlives it a little and then expires on its own. */
-export const BROWSER_KEY_TTL_MS = 5 * 60_000
-/** Live journey keys at once: a Hub runs at most 2 journeys at a time. */
-export const MAX_LIVE_BROWSER_KEYS = 10
+export {
+  BROWSER_KEY_MAX_TTL_S,
+  BROWSER_KEY_NAME,
+  journeyKeyRefusal,
+  MAX_LIVE_BROWSER_KEYS
+} from './journey-key.js'
+
+/** Where an app's consent to Hub browser journeys lives (one row, no migration). */
+export const JOURNEY_CONSENT = { extension_id: 'nivaro-core', key: 'hub_browser_journeys' } as const
+
+/** Whether this app allowed Hub browser journeys (needed on a Hub shared deployment). */
+export async function browserJourneysAllowed(): Promise<{
+  enabled: boolean
+  by: string | null
+  at: string | null
+}> {
+  const row = (await db('nivaro_extension_settings').where(JOURNEY_CONSENT).first('value')) as
+    | { value: string | null }
+    | undefined
+  try {
+    const v = JSON.parse(String(row?.value ?? 'null')) as {
+      enabled?: unknown
+      by?: unknown
+      at?: unknown
+    } | null
+    return {
+      enabled: v?.enabled === true,
+      by: typeof v?.by === 'string' ? v.by : null,
+      at: typeof v?.at === 'string' ? v.at : null
+    }
+  } catch {
+    return { enabled: false, by: null, at: null }
+  }
+}
+
+/** An administrator of THIS app turns Hub browser journeys on or off. */
+export async function setBrowserJourneysAllowed(enabled: boolean, userId: string): Promise<void> {
+  const value = JSON.stringify({ enabled, by: userId, at: new Date().toISOString() })
+  const changed = await db('nivaro_extension_settings')
+    .where(JOURNEY_CONSENT)
+    .update({ value, updated_at: new Date() })
+  if (!changed)
+    await db('nivaro_extension_settings').insert({
+      ...JOURNEY_CONSENT,
+      value,
+      updated_at: new Date()
+    })
+}
+
+export interface BrowserKeyOptions {
+  /** The address the Hub called from: the key works from there only (IPv4; else unbound). */
+  ip?: string | null
+  /** Requested lifetime in seconds, clamped to 20–150 (journey-key.ts). */
+  ttlSeconds?: unknown
+  /** A Hub shared deployment: refused unless this app allowed browser journeys. */
+  needsConsent?: boolean
+}
 
 /**
- * A Hub browser journey's sign-in: a temporary READ-ONLY key for the smoke identity (scope read,
- * BROWSER_KEY_TTL_MS), handed to the Hub, which adds it only to its browser's requests to this
- * app's own address and ends it when the run ends (endBrowserKey). The identity is the same
- * read-only account the smoke reads use (no administration, nothing it may write); at most
- * MAX_LIVE_BROWSER_KEYS live at once (429 JOURNEY_KEYS_BUSY). Expired journey keys are removed here.
+ * A Hub browser journey's sign-in: a temporary READ-ONLY key for the smoke identity, bound as
+ * tightly as the run allows —
+ *  - scope read, the shortest lifetime the run asked for (≤ 150 s), 600 requests a minute;
+ *  - bound to the address the Hub called from (when it is an IPv4 address);
+ *  - every request with it passes journeyKeyRefusal (authenticate.ts): no export, file download,
+ *    GraphQL, MCP, writes (bulk/batch included), credential or Hub-link routes.
+ * At most MAX_LIVE_BROWSER_KEYS live at once (429 JOURNEY_KEYS_BUSY), counted and inserted in one
+ * transaction that first takes a write lock on the identity's own stored row, so two mints at once
+ * cannot both pass the count. Expired journey keys are removed in the same transaction. On a Hub
+ * shared deployment the app must have allowed journeys first (403 JOURNEYS_NOT_ALLOWED).
  */
-export async function mintBrowserKey(): Promise<{
+export async function mintBrowserKey(opts: BrowserKeyOptions = {}): Promise<{
   version: string
   key: string
   expires_at: string
 }> {
-  const userId = await smokeIdentity()
-  const now = new Date()
-  await db('nivaro_api_keys')
-    .where({ user: userId, name: BROWSER_KEY_NAME })
-    .where('expires_at', '<', now)
-    .delete()
-    .catch(() => undefined)
-  const live = (await db('nivaro_api_keys')
-    .where({ user: userId, name: BROWSER_KEY_NAME })
-    .where('expires_at', '>=', now)
-    .count('* as n')
-    .first()) as { n?: number | string } | undefined
-  if (Number(live?.n ?? 0) >= MAX_LIVE_BROWSER_KEYS)
+  if (opts.needsConsent && !(await browserJourneysAllowed()).enabled)
     throw new SmokeQueryRefusal(
-      'JOURNEY_KEYS_BUSY',
-      'Too many browser journeys are signed in here at once',
-      429
+      'JOURNEYS_NOT_ALLOWED',
+      'This app has not allowed Hub browser journeys (an administrator of the app turns them on)',
+      403
     )
-  const minted = await mintKey(userId, BROWSER_KEY_NAME, BROWSER_KEY_TTL_MS)
+  const userId = await smokeIdentity()
+  const ttlS = journeyKeyTtlSeconds(opts.ttlSeconds)
+  const allow = journeyKeyAllowlist(opts.ip)
+  const minted = await db.transaction(async (trx) => {
+    const now = new Date()
+    // The lock: every journey mint writes the identity's own row first, so mints run one by one.
+    await trx('nivaro_extension_settings').where(SMOKE_STORE).update({ updated_at: now })
+    await trx('nivaro_api_keys')
+      .where({ user: userId, name: BROWSER_KEY_NAME })
+      .where('expires_at', '<', now)
+      .delete()
+    const live = (await trx('nivaro_api_keys')
+      .where({ user: userId, name: BROWSER_KEY_NAME })
+      .where('expires_at', '>=', now)
+      .count('* as n')
+      .first()) as { n?: number | string } | undefined
+    if (Number(live?.n ?? 0) >= MAX_LIVE_BROWSER_KEYS)
+      throw new SmokeQueryRefusal(
+        'JOURNEY_KEYS_BUSY',
+        'Too many browser journeys are signed in here at once',
+        429
+      )
+    return mintKey(userId, {
+      name: BROWSER_KEY_NAME,
+      ttlMs: ttlS * 1000,
+      ipAllowlist: allow ?? [],
+      ratePerMinute: BROWSER_KEY_RATE_PER_MIN,
+      k: trx
+    })
+  })
   return {
     version: NIVARO_VERSION,
     key: minted.key,

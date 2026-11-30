@@ -177,6 +177,7 @@ import { hubFleetRoutes } from './hub-fleet.js'
 import { hubIncidentRoutes } from './hub-incidents.js'
 import { hubInsightRoutes } from './hub-insight.js'
 import { hubInsightDeploymentRoutes, hubInsightLinkRoutes } from './hub-insight-link.js'
+import { hubJourneyConsentRoutes } from './hub-journey-consent.js'
 import { hubLifecycleRoutes } from './hub-lifecycle.js'
 import { hubLinkRoutes } from './hub-link.js'
 import { hubDeploymentBannerRoutes, hubLinkBannerRoutes } from './hub-link-banner.js'
@@ -532,6 +533,8 @@ export async function registerRoutes(app: FastifyInstance) {
   // Hub verification (smoke reads as the app's service identity, extension inventory).
   await app.register(hubVerifyLinkRoutes, { prefix: '/hub-link' })
   await app.register(hubVerifyDeploymentRoutes, { prefix: '/hub-deployment' })
+  // Hub browser journeys: this app's own consent (needed on a Hub shared deployment).
+  await app.register(hubJourneyConsentRoutes, { prefix: '/hub-journeys' })
   // Hub app cloning (enhancement 46): the structure export over the hub / deployment link.
   await app.register(hubLinkCloneRoutes, { prefix: '/hub-link' })
   await app.register(hubDeploymentCloneRoutes, { prefix: '/hub-deployment' })
