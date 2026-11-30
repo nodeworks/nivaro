@@ -54,17 +54,30 @@ function challenge(
   return { scheme: m[1].toLowerCase(), params }
 }
 
+/** Fixed sign-in hosts of well-known registries (compared exactly). */
+const KNOWN_REALMS: Readonly<Record<string, string>> = {
+  'registry-1.docker.io': 'auth.docker.io'
+}
+
+/** Suffixes shared by strangers: a GitLab realm is never one of these. */
+const SHARED_SUFFIXES = new Set(['co.uk', 'org.uk', 'ac.uk', 'com.au', 'co.nz', 'co.jp', 'com.br'])
+
 /**
- * Where a registry may send the Hub to sign in: its own host, or a host of the same site (the
- * last two labels: GitLab's registry.gitlab.example.com → gitlab.example.com, Docker Hub's
- * registry-1.docker.io → auth.docker.io). Anything else would hand the token to a stranger.
+ * Where a registry may send the Hub to sign in, compared EXACTLY (no "same site" guess, which a
+ * shared suffix such as *.co.uk or a shared registry domain such as *.azurecr.io would let a
+ * stranger's host pass): the registry's own host (ACR, GHCR, Quay, Artifact Registry, Harbor…),
+ * Docker Hub's fixed auth host, or GitLab's convention `registry.<host>` → `<host>`.
  */
 export function realmAllowed(realmHost: string, registryHost: string): boolean {
   const a = realmHost.toLowerCase()
   const b = registryHost.toLowerCase().replace(/:\d+$/, '')
   if (a === b) return true
-  const site = (h: string) => h.split('.').slice(-2).join('.')
-  return a.includes('.') && b.includes('.') && site(a) === site(b)
+  if (KNOWN_REALMS[b] === a) return true
+  if (b.startsWith('registry.')) {
+    const rest = b.slice('registry.'.length)
+    return a === rest && rest.includes('.') && !SHARED_SUFFIXES.has(rest)
+  }
+  return false
 }
 
 const basic = (c: { username: string; password: string }) =>
@@ -128,7 +141,7 @@ export async function registryDigest(
       if (realm.protocol === 'https:' && !realmAllowed(realm.hostname, host))
         throw new DigestError(
           'REGISTRY_BAD_ANSWER',
-          `${registry} asked the Hub to sign in at another site (${realm.hostname}); the Hub sends its token only to the registry’s own site.`
+          `${registry} asked the Hub to sign in at another host (${realm.hostname}); the Hub sends its token only to the registry’s own host.`
         )
       if (realm.protocol !== 'https:')
         throw new DigestError(

@@ -519,14 +519,32 @@ describe('review fixes', () => {
       kind: 'reboot',
       driver_id: driverId,
       status: 'running',
-      plan: JSON.stringify({ location: { name: 'East box' }, environments: [{ id: envIds[0] }] }),
+      plan: JSON.stringify({
+        location: { id: buildId, name: 'East box' },
+        environments: [{ id: envIds[0] }]
+      }),
       plan_hash: 'x'.repeat(64),
       made: '{}',
       steps: '[]',
       heartbeat_at: new Date(NOW - 10 * 60_000)
     })) as number[]
-    const f = fakes([health()])
+    const paths: string[] = []
+    const f = fakes([health()], {
+      notify: async (_p, n) => {
+        paths.push(n.path)
+        return 1
+      }
+    })
+    // Its agent lock is still held (a live run, or an agent update): left alone.
+    const { defaultKeyedLock } = await import('../../../services/hub/create/store.js')
+    const { locationAgentLockKey } = await import('../../../services/hub/location/store.js')
+    const token = (await defaultKeyedLock().take(locationAgentLockKey(driverId))) as string
+    expect(await reboot.interruptStaleReboots(driverId, f.deps)).toBe(0)
+    expect((await readLocationBuild(id))?.status).toBe('running')
+    await defaultKeyedLock().release(locationAgentLockKey(driverId), token)
     expect(await reboot.interruptStaleReboots(driverId, f.deps)).toBe(1)
+    // The notice opens the location's own page (its build), not the reboot row.
+    expect(paths).toEqual([`/hub/drivers/aws/${buildId}`])
     expect(await readLocationBuild(id)).toMatchObject({
       status: 'interrupted',
       error_code: 'INTERRUPTED'
@@ -534,13 +552,47 @@ describe('review fixes', () => {
     expect(f.calls.banners).toEqual([
       [envIds[0], { clear: true, incident_id: reboot.REBOOT_BANNER_BASE + id }]
     ])
-    expect(f.calls.notices).toEqual(['Reboot of deploy location East box was interrupted'])
     const actions = vi
       .mocked(logActivity)
       .mock.calls.map((c) => (c[0] as { action: string }).action)
     expect(actions).toContain('hub-location-reboot-end')
     // Nothing left to close; a beating row is never touched.
     expect(await reboot.interruptStaleReboots(driverId, f.deps)).toBe(0)
+  })
+
+  it('a smoke step of 6+ minutes is never taken for a dead run', async () => {
+    await up574(db)
+    await db('nivaro_hub_smoke_suites').del()
+    await db('nivaro_hub_smoke_suites').insert({
+      environment_id: envIds[0],
+      enabled: true,
+      checks: JSON.stringify([{ id: 'abcdef12', kind: 'http', name: 'home', path: '/' }])
+    })
+    let clock = NOW
+    const swept: number[] = []
+    const f = fakes([health(), health(), back()], {
+      now: () => clock,
+      heartbeatMs: 5,
+      smoke: async (_env: number, rowId: number) => {
+        // Seven minutes of checks with no beat from the step itself.
+        clock += 7 * 60_000
+        await new Promise((r) => setTimeout(r, 40))
+        // The background heartbeat kept the row current through it.
+        expect((await readLocationBuild(rowId))?.heartbeat_at?.getTime()).toBe(clock)
+        // Even a row that looks quiet is left alone while its run holds the agent lock.
+        await db('nivaro_hub_location_builds')
+          .where({ id: rowId })
+          .update({ heartbeat_at: new Date(clock - 10 * 60_000) })
+        swept.push(await reboot.interruptStaleReboots(undefined, f.deps))
+        return 'passed'
+      }
+    })
+    const plan = await reboot.planReboot(buildId, f.deps)
+    const started = await reboot.startReboot(buildId, plan.plan_hash, ACTOR, {}, f.deps)
+    await started.done
+    expect(swept).toEqual([0])
+    expect(await readLocationBuild(started.id)).toMatchObject({ status: 'ready', error_code: null })
+    await db('nivaro_hub_smoke_suites').del()
   })
 
   it('the row keeps beating through a long smoke step', async () => {

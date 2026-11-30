@@ -331,6 +331,15 @@ describe('sign-in realms', () => {
     expect(digest.realmAllowed('r.io', 'r.io:5000')).toBe(true)
     expect(digest.realmAllowed('evil.com', 'registry.example.com')).toBe(false)
     expect(digest.realmAllowed('example.com.evil.com', 'registry.example.com')).toBe(false)
+    // Never "the same last two labels": shared suffixes and shared registry domains.
+    expect(digest.realmAllowed('b.co.uk', 'a.co.uk')).toBe(false)
+    expect(digest.realmAllowed('evil.example.co.uk', 'registry.example.co.uk')).toBe(false)
+    expect(digest.realmAllowed('example.co.uk', 'registry.example.co.uk')).toBe(true)
+    expect(digest.realmAllowed('co.uk', 'registry.co.uk')).toBe(false)
+    expect(digest.realmAllowed('other.azurecr.io', 'mine.azurecr.io')).toBe(false)
+    expect(digest.realmAllowed('mine.azurecr.io', 'mine.azurecr.io')).toBe(true)
+    expect(digest.realmAllowed('gitlab.example.com', 'registry.example.com')).toBe(false)
+    expect(digest.realmAllowed('auth.docker.io', 'evil.docker.io')).toBe(false)
   })
 
   it('a challenge naming another site is refused before any credential is sent', async () => {
@@ -389,16 +398,16 @@ describe('registry digest', () => {
       })
     })
     const d = await digest.registryDigest(
-      'registry.example.com/group/app',
+      'registry.gitlab.example.com/group/app',
       '0.3.230',
       { username: 'gitlab+deploy-token-4', password: 'tok' },
       r.doFetch
     )
     expect(d).toBe(D)
     expect(r.seen.map((s) => `${s.method} ${s.url.split('?')[0]}`)).toEqual([
-      'HEAD https://registry.example.com/v2/group/app/manifests/0.3.230',
+      'HEAD https://registry.gitlab.example.com/v2/group/app/manifests/0.3.230',
       'GET https://gitlab.example.com/jwt/auth',
-      'HEAD https://registry.example.com/v2/group/app/manifests/0.3.230'
+      'HEAD https://registry.gitlab.example.com/v2/group/app/manifests/0.3.230'
     ])
     expect(r.seen[1].auth).toBe(
       `Basic ${Buffer.from('gitlab+deploy-token-4:tok').toString('base64')}`

@@ -163,6 +163,11 @@ export interface RebootDeps {
   bootTimeoutMs?: number
   /** How long the stacks may take to converge after it is back (10 minutes). */
   stacksTimeoutMs?: number
+  /**
+   * The background heartbeat of a running reboot (default 30 s): it renews the row's heartbeat
+   * and the agent lock for the WHOLE run, a slow smoke step included.
+   */
+  heartbeatMs?: number
   agent?: Partial<{
     health: typeof agentHealth
     reboot: typeof agentHostReboot
@@ -384,7 +389,7 @@ interface LocationFacts {
 
 async function locationOf(buildId: number): Promise<LocationFacts> {
   const build = await readLocationBuild(buildId)
-  if (!build || build.kind !== 'build' || build.driver_id == null)
+  if (build?.kind !== 'build' || build.driver_id == null)
     throw new RebootError('NOT_A_LOCATION', 409, 'This location has no deploy driver yet.')
   const driver = await getDriver(build.driver_id)
   if (driver?.kind !== 'docker')
@@ -671,7 +676,8 @@ export async function startReboot(
   let id: number
   try {
     // A reboot whose Hub process died left its row running: close it first (banner, audit).
-    await interruptStaleReboots(plan.driver_id, deps)
+    // We hold the agent lock, so no live run of this machine can be among them.
+    await interruptStaleReboots(plan.driver_id, deps, { lockHeld: true })
     const build = (await readLocationBuild(buildId)) as LocationBuildRow
     id = await insertLocationBuild({
       key: `${build.key.slice(0, 40)}-reboot-${Date.now()}`,
@@ -708,7 +714,24 @@ export async function startReboot(
       item: String(id)
     })
   }
-  const done = runReboot(id, plan, actor, { locks, lockKey, token }, deps)
+  // ONE background heartbeat for the whole run: the row's heartbeat and the agent lock are
+  // renewed every heartbeatMs whatever step is running (a smoke run may take minutes). A renew
+  // that fails marks the lock lost; the run stops at its next step with LOCK_LOST.
+  const nowFn = deps.now ?? Date.now
+  let lost = false
+  const beat = async (): Promise<boolean> => {
+    if (lost) return false
+    try {
+      await patchLocationBuild(id, { heartbeat_at: new Date(nowFn()) })
+      if (!(await locks.renew(lockKey, token))) lost = true
+    } catch {
+      // One failed write is not a lost lock; the next beat tries again.
+    }
+    return !lost
+  }
+  const timer = setInterval(() => void beat(), deps.heartbeatMs ?? 30_000)
+  timer.unref?.()
+  const done = runReboot(id, plan, actor, { beat, lost: () => lost }, deps)
     .catch(async (err) => {
       await patchLocationBuild(id, {
         status: 'failed',
@@ -716,14 +739,18 @@ export async function startReboot(
         error_text: `The Hub stopped the reboot run: ${(err as Error)?.name ?? 'error'}. Check the machine.`
       }).catch(() => undefined)
     })
-    .finally(() => locks.release(lockKey, token))
+    .finally(async () => {
+      clearInterval(timer)
+      await locks.release(lockKey, token)
+    })
   return { id, done }
 }
 
 type Lock = {
-  locks: ReturnType<typeof defaultKeyedLock>
-  lockKey: string
-  token: string
+  /** Renews the row's heartbeat and the agent lock now; false once the lock is lost. */
+  beat: () => Promise<boolean>
+  /** Whether the background heartbeat lost the lock. */
+  lost: () => boolean
 }
 
 async function runReboot(
@@ -759,10 +786,7 @@ async function runReboot(
     )
     await patchLocationBuild(id, { steps, heartbeat_at: new Date(now()) })
   }
-  const beat = async (): Promise<boolean> => {
-    await patchLocationBuild(id, { heartbeat_at: new Date(now()) })
-    return lock.locks.renew(lock.lockKey, lock.token)
-  }
+  const beat = lock.beat
 
   const people = async () => {
     const out = new Set<string>()
@@ -1015,6 +1039,8 @@ async function runReboot(
     }
     await step('smoke', 'done')
   }
+  if (lock.lost())
+    return finish('interrupted', 'LOCK_LOST', 'The reboot run lost its lock; check the apps.')
   return finish('ready', null, null)
 }
 
@@ -1028,7 +1054,9 @@ async function runReboot(
  */
 export async function interruptStaleReboots(
   driverId?: number,
-  deps: RebootDeps = {}
+  deps: RebootDeps = {},
+  /** The caller already holds this driver's agent lock (startReboot). */
+  opts: { lockHeld?: boolean } = {}
 ): Promise<number> {
   const now = (deps.now ?? Date.now)()
   const stale = (await listLocationBuilds()).filter(
@@ -1040,53 +1068,79 @@ export async function interruptStaleReboots(
   )
   const banner = deps.banner ?? defaultBanner
   const notify = deps.notify ?? deliverHubNotice
+  const locks = defaultKeyedLock()
+  let closed = 0
   for (const r of stale) {
-    await patchLocationBuild(r.id, {
-      status: 'interrupted',
-      error_code: 'INTERRUPTED',
-      error_text:
-        'The Hub stopped while this reboot ran. Check the machine and its apps; plan a new reboot if it is still needed.',
-      heartbeat_at: new Date(now)
-    })
-    const plan = (r.plan ?? {}) as Partial<RebootPlan>
-    const envIds = (plan.environments ?? []).map((e) => Number(e.id)).filter(Number.isInteger)
-    if (envIds.length) {
-      const envs = (await db('nivaro_hub_environments')
-        .whereIn('id', envIds)
-        .select('id', 'app_id', 'base_url', 'hub_token', 'placement_id')) as Array<
-        Record<string, unknown>
-      >
-      await Promise.all(
-        envs.map((e) =>
-          banner(
-            {
-              id: Number(e.id),
-              app_id: Number(e.app_id),
-              base_url: String(e.base_url ?? ''),
-              hub_token: e.hub_token == null ? null : String(e.hub_token),
-              placement_id: e.placement_id == null ? null : Number(e.placement_id)
-            },
-            { clear: true, incident_id: REBOOT_BANNER_BASE + r.id }
-          ).catch(() => 'failed')
-        )
-      )
+    // Stale means BOTH an old heartbeat and nobody holding the machine's agent lock: a live run
+    // (or an agent update) holds it, so its row is left alone however quiet it looks.
+    let token: string | null = null
+    if (!opts.lockHeld) {
+      if (r.driver_id == null) continue
+      token = await locks.take(locationAgentLockKey(r.driver_id))
+      if (!token) continue
     }
-    await audit('hub-location-reboot-end', r.created_by, r.id, {
-      driver_id: r.driver_id,
-      result: 'INTERRUPTED'
-    })
-    const name = plan.location?.name ?? r.key
-    await notify(await hubAdminRecipients().catch(() => [] as string[]), {
-      subject: `Reboot of deploy location ${name} was interrupted`,
-      message:
-        'The Hub stopped while the machine was rebooting. Check that the machine and its apps are back.',
-      path: `/hub/drivers/aws/${r.id}`,
-      urgent: true,
-      source: { kind: 'hub', label: 'location-reboot', id: r.id },
-      why: 'You are a Hub administrator.'
-    }).catch(() => 0)
+    try {
+      await closeStaleReboot(r, now, banner, notify)
+      closed++
+    } finally {
+      if (token && r.driver_id != null)
+        await locks.release(locationAgentLockKey(r.driver_id), token)
+    }
   }
-  return stale.length
+  return closed
+}
+
+async function closeStaleReboot(
+  r: LocationBuildRow,
+  now: number,
+  banner: NonNullable<RebootDeps['banner']>,
+  notify: typeof deliverHubNotice
+): Promise<void> {
+  await patchLocationBuild(r.id, {
+    status: 'interrupted',
+    error_code: 'INTERRUPTED',
+    error_text:
+      'The Hub stopped while this reboot ran. Check the machine and its apps; plan a new reboot if it is still needed.',
+    heartbeat_at: new Date(now)
+  })
+  const plan = (r.plan ?? {}) as Partial<RebootPlan>
+  const envIds = (plan.environments ?? []).map((e) => Number(e.id)).filter(Number.isInteger)
+  if (envIds.length) {
+    const envs = (await db('nivaro_hub_environments')
+      .whereIn('id', envIds)
+      .select('id', 'app_id', 'base_url', 'hub_token', 'placement_id')) as Array<
+      Record<string, unknown>
+    >
+    await Promise.all(
+      envs.map((e) =>
+        banner(
+          {
+            id: Number(e.id),
+            app_id: Number(e.app_id),
+            base_url: String(e.base_url ?? ''),
+            hub_token: e.hub_token == null ? null : String(e.hub_token),
+            placement_id: e.placement_id == null ? null : Number(e.placement_id)
+          },
+          { clear: true, incident_id: REBOOT_BANNER_BASE + r.id }
+        ).catch(() => 'failed')
+      )
+    )
+  }
+  await audit('hub-location-reboot-end', r.created_by, r.id, {
+    driver_id: r.driver_id,
+    result: 'INTERRUPTED'
+  })
+  const name = plan.location?.name ?? r.key
+  await notify(await hubAdminRecipients().catch(() => [] as string[]), {
+    subject: `Reboot of deploy location ${name} was interrupted`,
+    message:
+      'The Hub stopped while the machine was rebooting. Check that the machine and its apps are back.',
+    // The location's own page (its build id), where the interrupted row is listed.
+    path: `/hub/drivers/aws/${plan.location?.id ?? (r.plan as { build_id?: number } | null)?.build_id ?? r.id}`,
+    urgent: true,
+    source: { kind: 'hub', label: 'location-reboot', id: r.id },
+    why: 'You are a Hub administrator.'
+  }).catch(() => 0)
 }
 
 // ── automatic reboots ──
@@ -1126,7 +1180,7 @@ export async function autoRebootTick(deps: RebootDeps = {}): Promise<AutoRebootR
       continue
     }
     const build = rows.find((r) => r.kind === 'build' && r.driver_id === u.driver_id)
-    if (!build || build.status !== 'ready') {
+    if (build?.status !== 'ready') {
       skip('no ready location')
       continue
     }

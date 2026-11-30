@@ -818,7 +818,7 @@ export const hubDockerDocs: DocSection = {
         'An image outside the list is refused before anything is sent: `IMAGE_NOT_IN_REGISTRY_LIST` in the plan and again before the deploy. The Hub image and images the agent’s own `HUB_AGENT_IMAGES` lists always pass.',
         'The credentials go to the agent only with the deploy, restart or scale that pulls (the `X-Hub-Pull-Auth` header), for the registries of that request’s images. The agent uses them for that request and never writes them down; swarm keeps them with the service in its encrypted store so it can pull again.',
         'On an AWS location the Hub also tells the machine the list (the agent’s own list there names only the Hub image); a hand-run agent must list the repositories in its `HUB_AGENT_IMAGES` itself (`IMAGE_NOT_ALLOWED` otherwise).',
-        'Check signs in to the registry now and shows the result. A registry on a private address needs `SSRF_ALLOW_HOSTS` on the Hub. The Hub sends its token only to the registry’s own site: a sign-in address on another site is refused.',
+        'Check signs in to the registry now and shows the result. A registry on a private address needs `SSRF_ALLOW_HOSTS` on the Hub. The Hub sends its token only to the registry’s own host (and the fixed sign-in hosts of Docker Hub and GitLab, `registry.<host>` → `<host>`): a sign-in address anywhere else is refused.',
         'Signing in and the location list need Hub agent 0.2.8 on the driver; an older agent is refused in the plan with `AGENT_TOO_OLD` (update the agent) rather than failing at the pull.',
         'Shared deployments and moves keep the Hub image for now.'
       ]
