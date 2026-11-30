@@ -141,12 +141,107 @@ const fakeAdapter: ProviderAdapter = {
 
 const providerCalls = () => calls.observe + calls.list + calls.plan + calls.apply + calls.findOwn
 
+// ── A provider that writes: a key whose zone change is a replace and whose rotation mints a new
+// once-only secret (as firebase.fcm_service_account does) ──
+
+const keys = new Map<string, { zone: string; version: number }>()
+let keyN = 0
+const keyObserved = (id: string) => {
+  const k = keys.get(id)
+  return k
+    ? {
+        type: 'fakew.key',
+        externalId: id,
+        name: id,
+        fields: { name: id, zone: k.zone },
+        tags: {},
+        version: String(k.version)
+      }
+    : null
+}
+const writer: ProviderAdapter = {
+  key: 'fakew',
+  label: 'Fake writer',
+  connection: { fields: [], hosts: () => ['api.fakew.example'], describe: () => 'Fake writer' },
+  types: [
+    {
+      key: 'fakew.key',
+      label: 'Key',
+      scope: 'app',
+      fields: [
+        { key: 'name', label: 'Name', kind: 'string', required: true },
+        { key: 'zone', label: 'Zone', kind: 'string', replaceOnChange: true },
+        { key: 'rotate_outputs', label: 'Make a new key', kind: 'boolean', trigger: true }
+      ],
+      capabilities: {
+        create: true,
+        update: true,
+        delete: true,
+        adopt: true,
+        snapshot: false,
+        tag: false
+      },
+      reversible: false,
+      refs: [],
+      outputs: [{ key: 'private_key', label: 'Key', secret: true, onceOnly: true }],
+      risk: () => []
+    }
+  ],
+  testConnection: async () => ({ ok: true, identity: 'w', permissions: [], missing: [] }),
+  observe: async (_c, _t, id) => keyObserved(id),
+  list: async () => ({ items: [], cursor: null }),
+  plan: (_c, desired, observed) => {
+    if (!desired || !observed) return []
+    const base = {
+      type: 'fakew.key',
+      resourceId: desired.resourceId,
+      externalId: observed.externalId,
+      preconditions: { $version: observed.version },
+      risk: []
+    }
+    if (desired.fields.rotate_outputs === true)
+      return [
+        {
+          ...base,
+          kind: 'update' as const,
+          action: 'rotate',
+          reason: 'Make a new key.',
+          changes: [{ field: 'rotate_outputs', to: true }]
+        }
+      ]
+    if (desired.fields.zone !== undefined && desired.fields.zone !== observed.fields.zone)
+      return [
+        {
+          ...base,
+          kind: 'replace' as const,
+          reason: 'Replace the key in another zone.',
+          changes: [{ field: 'zone', from: observed.fields.zone, to: desired.fields.zone }]
+        }
+      ]
+    return []
+  },
+  apply: async (_c, op, desired) => {
+    if (op.kind === 'replace') {
+      keys.delete(op.externalId as string)
+      const id = `key-new-${++keyN}`
+      keys.set(id, { zone: String(desired?.fields.zone), version: 1 })
+      return { ok: true, externalId: id, observed: keyObserved(id), outputs: { private_key: 'k1' } }
+    }
+    const id = op.externalId as string
+    const k = keys.get(id)
+    if (k) k.version++
+    return { ok: true, externalId: id, observed: keyObserved(id), outputs: { private_key: 'k2' } }
+  }
+}
+
 // ── Fixtures ──
 
 let appId: number
 let devEnv: number
 let prodEnv: number
 let connId: number
+let writerConn: number
+let expoConn: number
 let n = 0
 
 beforeAll(async () => {
@@ -177,7 +272,13 @@ beforeAll(async () => {
   connId = (
     await store.createConnection({ provider: 'fake', name: 'Fake', config: {}, secrets: {} })
   ).id
-  await store.setAppAllowedConnections(appId, [connId])
+  writerConn = (
+    await store.createConnection({ provider: 'fakew', name: 'Writer', config: {}, secrets: {} })
+  ).id
+  expoConn = (
+    await store.createConnection({ provider: 'expo', name: 'Expo', config: {}, secrets: {} })
+  ).id
+  await store.setAppAllowedConnections(appId, [connId, writerConn])
 })
 
 afterAll(async () => {
@@ -187,6 +288,8 @@ afterAll(async () => {
 beforeEach(async () => {
   registry.resetProvidersForTest()
   registry.registerProvider(fakeAdapter)
+  registry.registerProvider(writer)
+  keys.clear()
   locks.resetMemoryResourceLocksForTest()
   deps.resetResourceEngineForTest()
   deps.configureResourceEngine({
@@ -693,5 +796,176 @@ describe('who may', () => {
     expect(
       await codeOf(engine.startResourceChange(p.changeId, { planHash: p.planHash }, ADMIN))
     ).toBe('FROZEN')
+  })
+})
+
+describe('a part the Hub made since it was adopted', () => {
+  async function adoptedKey(zone = 'a') {
+    const id = `key-old-${++keyN}`
+    keys.set(id, { zone, version: 1 })
+    return store.insertResource({
+      connection_id: writerConn,
+      provider: 'fakew',
+      type: 'fakew.key',
+      external_id: id,
+      name: id,
+      scope: 'app',
+      app_id: appId,
+      environment_id: devEnv,
+      desired: null,
+      observed: keyObserved(id),
+      adopted: true
+    })
+  }
+  const writerReq = (ops: PlanRequest['ops']): PlanRequest => ({
+    connectionId: writerConn,
+    scope: 'app',
+    appId,
+    environmentId: devEnv,
+    ops
+  })
+  const apply = async (req: PlanRequest) => {
+    const p = await engine.planResourceChange(req, ADMIN)
+    return engine.startResourceChange(
+      p.changeId,
+      { planHash: p.planHash, ...(p.needsConfirm ? { confirm: p.needsConfirm } : {}) },
+      ADMIN
+    )
+  }
+
+  it('a replace makes the row the Hub’s own: Stop managing is then refused NOT_ADOPTED', async () => {
+    const key = await adoptedKey('a')
+    const out = await apply(
+      writerReq([{ action: 'update', resourceId: key.id, fields: { zone: 'b' } }])
+    )
+    expect(out.status).toBe('applied')
+    const after = await store.readResource(key.id)
+    expect(after?.external_id).toMatch(/^key-new-/)
+    expect(after?.adopted).toBe(false)
+    expect(
+      await codeOf(
+        engine.planResourceChange(writerReq([{ action: 'unadopt', resourceId: key.id }]), ADMIN)
+      )
+    ).toBe('NOT_ADOPTED')
+  })
+
+  it('a rotation that mints a new key does too', async () => {
+    const key = await adoptedKey()
+    const out = await apply(
+      writerReq([{ action: 'update', resourceId: key.id, fields: { rotate_outputs: true } }])
+    )
+    expect(out.status).toBe('applied')
+    expect((await store.readResource(key.id))?.adopted).toBe(false)
+    expect(
+      await codeOf(
+        engine.planResourceChange(writerReq([{ action: 'unadopt', resourceId: key.id }]), ADMIN)
+      )
+    ).toBe('NOT_ADOPTED')
+  })
+
+  it('a row replaced before this fix (still marked adopted) is caught by its history', async () => {
+    const key = await adoptedKey()
+    await store.insertChange({
+      connection_id: writerConn,
+      app_id: appId,
+      environment_id: devEnv,
+      scope: 'app',
+      status: 'applied',
+      plan: {
+        ops: [{ kind: 'replace', type: 'fakew.key', resourceId: key.id, externalId: 'x' }]
+      } as never,
+      plan_hash: 'h',
+      steps: [{ index: 0, status: 'done', resourceId: key.id } as never],
+      requested_by: ADMIN.id
+    })
+    const e = (await engine
+      .planResourceChange(writerReq([{ action: 'unadopt', resourceId: key.id }]), ADMIN)
+      .catch((x: unknown) => x)) as { code: string; message: string }
+    expect(e.code).toBe('NOT_ADOPTED')
+    expect(e.message).toContain('replaced it with one it made')
+    // A change that only adopted it does not count.
+    const other = await adoptedKey()
+    await store.insertChange({
+      connection_id: writerConn,
+      app_id: appId,
+      environment_id: devEnv,
+      scope: 'app',
+      status: 'applied',
+      plan: {
+        ops: [{ kind: 'noop', action: 'adopt', type: 'fakew.key', resourceId: other.id }]
+      } as never,
+      plan_hash: 'h',
+      steps: [{ index: 0, status: 'done', resourceId: other.id } as never],
+      requested_by: ADMIN.id
+    })
+    const ok = await engine.planResourceChange(
+      writerReq([{ action: 'unadopt', resourceId: other.id }]),
+      ADMIN
+    )
+    expect(ok.blockers).toEqual([])
+  })
+
+  it('a stored once-only output (a key only its maker sees) is caught too', async () => {
+    const key = await adoptedKey()
+    await db('nivaro_hub_resource_outputs').insert({
+      resource_id: key.id,
+      key: 'private_key',
+      value: 'sealed',
+      fingerprint: 'f'.repeat(32)
+    })
+    expect(
+      await codeOf(
+        engine.planResourceChange(writerReq([{ action: 'unadopt', resourceId: key.id }]), ADMIN)
+      )
+    ).toBe('NOT_ADOPTED')
+  })
+
+  it('Expo push credentials naming the key by fcm_key_resource_id are dependents', async () => {
+    const key = await adoptedKey()
+    await store.insertResource({
+      connection_id: expoConn,
+      provider: 'expo',
+      type: 'expo.android_push_credentials',
+      external_id: 'cred-1',
+      name: 'com.example.field',
+      scope: 'app',
+      app_id: appId,
+      environment_id: devEnv,
+      desired: { application_id: 'com.example.field', fcm_key_resource_id: key.id }
+    })
+    const p = await engine.planResourceChange(
+      writerReq([{ action: 'unadopt', resourceId: key.id }]),
+      ADMIN
+    )
+    expect(p.blockers).toEqual([
+      {
+        code: 'HAS_DEPENDENTS',
+        message: expect.stringContaining('com.example.field (Android push credentials)')
+      }
+    ])
+  })
+})
+
+describe('bindings and the resource lock', () => {
+  it('a binding is not saved while a change holds the resource; after Stop managing it is refused', async () => {
+    const { setBindings } = await import('../../../services/hub/providers/engine/bindings.js')
+    const r = await row({ name: 'locked' })
+    const hold = await locks.holdResourceLocks(locks.memoryResourceLock(), [
+      locks.hubResourceLockKey(r.id)
+    ])
+    const busy = (await setBindings(r, [], ADMIN).catch((e: unknown) => e)) as {
+      code: string
+      status: number
+    }
+    expect(busy).toMatchObject({ code: 'RESOURCE_BUSY', status: 409 })
+    await hold.release()
+    const p = await engine.planResourceChange(
+      appReq([{ action: 'unadopt', resourceId: r.id }]),
+      ADMIN
+    )
+    await engine.startResourceChange(p.changeId, { planHash: p.planHash }, ADMIN)
+    // The caller still holds the row it read before the forget: it is read again under the lock.
+    const gone = (await setBindings(r, [], ADMIN).catch((e: unknown) => e)) as { code: string }
+    expect(gone.code).toBe('NOT_FOUND')
   })
 })

@@ -1,8 +1,9 @@
 import { db } from '../../../../db/index.js'
 import { LOCATION_BUILDS } from '../../location/store.js'
-import { findType } from '../registry.js'
-import { type HubResourceRow, listResources, updateResource } from '../store.js'
-import { BINDINGS, forgetOutputs, OUTPUTS } from './bindings.js'
+import { findType, listProviders } from '../registry.js'
+import { type HubResourceRow, listResources, RESOURCE_CHANGES, updateResource } from '../store.js'
+import { type ResourceTypeSpec, ROTATE_OUTPUTS_FIELD } from '../types.js'
+import { BINDINGS, declaredOutputs, forgetOutputs, OUTPUTS } from './bindings.js'
 import type { ChangeBlocker } from './contract.js'
 import { engineDeps } from './deps.js'
 
@@ -16,8 +17,14 @@ import { engineDeps } from './deps.js'
  * Refused (each a RESOURCE_CHANGE_CODES code; the plan shows the last three as blockers, the run
  * judges them again before it forgets anything):
  *  - NOT_ADOPTED       the Hub made it (`adopted` false): that is a delete, never an unadopt — the
- *                      Hub must not orphan a part it made (it may bill);
- *  - HAS_DEPENDENTS    another live managed resource points at it (its refs), named;
+ *                      Hub must not orphan a part it made (it may bill). Also for a row still marked
+ *                      adopted whose provider object the Hub made since (a replace, a rotation that
+ *                      minted a new key — the run clears `adopted` now, older rows are caught here):
+ *                      a done create / replace / rotate step on it, or a stored once-only output
+ *                      (a key the provider shows only to whoever made it);
+ *  - HAS_DEPENDENTS    another live managed resource points at it (its refs, or a number field that
+ *                      holds a Hub resource id such as Expo's `fcm_key_resource_id`, on any
+ *                      connection), named;
  *  - IN_USE            an app or environment uses it: an output binding, a database server record,
  *                      a deploy component, a notify route, or a Docker driver / create target that
  *                      makes its DNS names in it (`dns_zone_resource_id`), named;
@@ -60,13 +67,104 @@ async function tableHas(table: string, column?: string): Promise<boolean> {
   return column ? db.schema.hasColumn(table, column) : true
 }
 
-/** Live managed resources (outside `except`) whose refs point at `row`. */
+/**
+ * Fields that hold another Hub resource's id as a plain number rather than a `ref` (it may sit on
+ * another connection, so it cannot be a ref): `*_resource_id` number fields, by type key.
+ */
+export function idFieldsByType(): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const p of listProviders())
+    for (const t of p.types as ResourceTypeSpec[]) {
+      const keys = t.fields
+        .filter((f) => f.kind === 'number' && /_resource_id$/.test(f.key))
+        .map((f) => f.key)
+      if (keys.length) out.set(t.key, keys)
+    }
+  return out
+}
+
+/** Live managed resources (outside `except`) that point at `row`: refs, or a resource-id field. */
 async function dependentsOf(row: HubResourceRow, except: ReadonlySet<number>): Promise<string[]> {
-  const peers = await listResources({ connectionId: row.connection_id })
-  return peers
-    .filter((p) => p.id !== row.id && !except.has(p.id))
-    .filter((p) => p.refs.some((r) => r.resourceId === row.id))
-    .map((p) => `${nameOf(p)} (${labelOf(p.type)})`)
+  const out = new Map<number, HubResourceRow>()
+  const keep = (p: HubResourceRow) => p.id !== row.id && !except.has(p.id)
+  for (const p of await listResources({ connectionId: row.connection_id }))
+    if (keep(p) && p.refs.some((r) => r.resourceId === row.id)) out.set(p.id, p)
+  for (const [type, keys] of idFieldsByType())
+    for (const p of await listResources({ type })) {
+      if (!keep(p)) continue
+      const named = keys.some(
+        (k) => Number(p.desired?.[k]) === row.id || Number(p.observed?.fields?.[k]) === row.id
+      )
+      if (named) out.set(p.id, p)
+    }
+  return [...out.values()].map((p) => `${nameOf(p)} (${labelOf(p.type)})`)
+}
+
+/**
+ * Why the Hub counts `row` as its own make although it is marked adopted (null = it does not):
+ * a done step of a change that created, replaced or rotated it, or a stored once-only output.
+ */
+async function hubMadeSince(row: HubResourceRow): Promise<string | null> {
+  const onceOnly = new Set(
+    declaredOutputs(findType(row.type)?.type)
+      .filter((o) => o.onceOnly)
+      .map((o) => o.key)
+  )
+  if (onceOnly.size && (await tableHas(OUTPUTS))) {
+    const keys = (
+      (await db(OUTPUTS).where({ resource_id: row.id }).select('key')) as Array<{ key: string }>
+    ).map((k) => String(k.key))
+    if (keys.some((k) => onceOnly.has(k)))
+      return 'the Hub holds a key or secret it made for it (shown only to whoever makes it)'
+  }
+  // Steps are stored as JSON text (`"resourceId":<id>` then `,` or `}`); parsed to confirm.
+  const changes = (await db(RESOURCE_CHANGES)
+    .where({ connection_id: row.connection_id })
+    .andWhere((q) =>
+      q
+        .where('steps', 'like', `%"resourceId":${row.id},%`)
+        .orWhere('steps', 'like', `%"resourceId":${row.id}}%`)
+    )
+    .select('plan', 'steps')) as Array<{ plan: unknown; steps: unknown }>
+  for (const c of changes) {
+    const plan = json(c.plan)
+    const steps = json(c.steps)
+    if (!isRecord(plan) || !Array.isArray(plan.ops) || !Array.isArray(steps)) continue
+    for (const [i, st] of steps.entries()) {
+      if (!isRecord(st) || st.status !== 'done' || Number(st.resourceId) !== row.id) continue
+      const op = plan.ops[i]
+      if (!isRecord(op)) continue
+      const changes = Array.isArray(op.changes) ? op.changes : []
+      if (
+        op.kind === 'create' ||
+        op.kind === 'replace' ||
+        op.action === 'rotate' ||
+        changes.some((ch) => isRecord(ch) && ch.field === ROTATE_OUTPUTS_FIELD)
+      )
+        return op.kind === 'create'
+          ? 'the Hub created it'
+          : op.kind === 'replace'
+            ? 'the Hub replaced it with one it made'
+            : 'the Hub made a new key for it'
+    }
+  }
+  return null
+}
+
+/** A run made a new provider object on a row (it is the Hub's own from then on). */
+export function mintsNewObject(
+  type: ResourceTypeSpec,
+  op: { kind: string; action?: string; changes?: ReadonlyArray<{ field: string }> },
+  outputKeys: string[]
+): boolean {
+  if (op.kind === 'create' || op.kind === 'replace' || op.action === 'rotate') return true
+  if (op.changes?.some((c) => c.field === ROTATE_OUTPUTS_FIELD)) return true
+  const onceOnly = new Set(
+    declaredOutputs(type)
+      .filter((o) => o.onceOnly)
+      .map((o) => o.key)
+  )
+  return outputKeys.some((k) => onceOnly.has(k))
 }
 
 /** The app / environment / Hub records that use `row`, as plain words. */
@@ -152,8 +250,8 @@ async function locationsOf(row: HubResourceRow): Promise<string[]> {
 
 /**
  * Why `row` cannot be unadopted now (empty = it can). `except`: other rows the same change
- * unadopts (they stop pointing at it together). NOT_ADOPTED is the caller's (a refusal, not a
- * blocker). Fails closed.
+ * unadopts (they stop pointing at it together). A NOT_ADOPTED entry is first when present (the
+ * plan throws it as a refusal). Fails closed.
  */
 export async function unadoptBlockers(
   row: HubResourceRow,
@@ -172,6 +270,14 @@ export async function unadoptBlockers(
       })
     }
   }
+  await guard('NOT_ADOPTED', async () => {
+    if (!row.adopted)
+      return `The Hub made ${what}; it was not adopted. Delete it instead — the Hub never forgets a resource it made.`
+    const why = await hubMadeSince(row)
+    return why
+      ? `${what} was adopted, but ${why}. It is the Hub's own now: delete it instead, or it would be left billing with nobody watching it.`
+      : null
+  })
   await guard('HAS_DEPENDENTS', async () => {
     const deps = await dependentsOf(row, except)
     return deps.length

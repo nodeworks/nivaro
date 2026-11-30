@@ -13,7 +13,9 @@ import { findType } from '../registry.js'
 import { type HubResourceRow, readResource } from '../store.js'
 import type { OpResult, OutputSpec, ResourceTypeSpec } from '../types.js'
 import { ROTATE_OUTPUTS_FIELD } from '../types.js'
-import type { HubActor } from './contract.js'
+import { type HubActor, ResourceChangeError } from './contract.js'
+import { engineDeps } from './deps.js'
+import { holdResourceLocks, hubResourceLockKey } from './locks.js'
 import { contextFor, openConnection, regionFor, secretFieldFingerprint } from './plan.js'
 
 /**
@@ -337,6 +339,34 @@ export function bindingShapeProblem(spec: OutputSpec | undefined, b: BindingInpu
  * owners deploy production. Refusals are BindingError (status + code).
  */
 export async function setBindings(
+  row: HubResourceRow,
+  inputs: BindingInput[],
+  actor: Pick<HubActor, 'id' | 'isAdmin'>
+): Promise<BindingRow[]> {
+  // The resource's own lock, as a change holds it: a binding never lands while a change runs on
+  // the resource (Stop managing judges "no bindings" and then forgets the row under that lock),
+  // and the row is read again under it.
+  const hold = await holdResourceLocks(engineDeps().lock(), [hubResourceLockKey(row.id)]).catch(
+    (e: unknown) => {
+      if (e instanceof ResourceChangeError && e.code === 'RESOURCE_BUSY')
+        throw new BindingError(
+          'RESOURCE_BUSY',
+          409,
+          'A change is running on this resource — wait for it to end, then save the bindings again.'
+        )
+      throw e
+    }
+  )
+  try {
+    const fresh = await readResource(row.id)
+    if (!fresh || fresh.deleted_at) throw new BindingError('NOT_FOUND', 404, 'No such resource.')
+    return await saveBindings(fresh, inputs, actor)
+  } finally {
+    await hold.release()
+  }
+}
+
+async function saveBindings(
   row: HubResourceRow,
   inputs: BindingInput[],
   actor: Pick<HubActor, 'id' | 'isAdmin'>

@@ -87,7 +87,7 @@ import {
   withDefaults
 } from './plan.js'
 import { AUTH_FAILED, changeResumable } from './resume-rule.js'
-import { forgetAdopted, unadoptBlockers } from './unadopt.js'
+import { forgetAdopted, mintsNewObject, unadoptBlockers } from './unadopt.js'
 
 /**
  * Hub provider changes, steps 2–4 — confirm, apply, after (spec "The change engine"):
@@ -1090,7 +1090,12 @@ async function execute(changeId: number, runKey: string, hold: ResourceHold): Pr
           observed_at: after ? new Date(deps.now()) : null,
           drift: false,
           tags: after?.tags ?? desired?.tags ?? {},
-          refs: refsIn(type, resolved)
+          refs: refsIn(type, resolved),
+          // A new provider object the Hub made (a replace, a rotation's new key): the row is the
+          // Hub's own from now on, so Stop managing can never orphan it (engine/unadopt.ts).
+          ...(res.adopted && mintsNewObject(type, op, Object.keys(split.values))
+            ? { adopted: false }
+            : {})
         })
       } catch (e) {
         if (e instanceof HubProviderStoreError)

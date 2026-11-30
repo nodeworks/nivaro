@@ -1266,7 +1266,11 @@ export async function computePlan(
           'NOT_ADOPTED',
           `The Hub made ${w.type.label} ${row.name ?? row.external_id ?? row.id}; it was not adopted. Delete it instead — the Hub never forgets a resource it made.`
         )
-      for (const b of await unadoptBlockers(row, unadopting)) blockers.push(b)
+      const found = await unadoptBlockers(row, unadopting)
+      // Adopted once, the Hub's own since (a replace or a rotation): a refusal, as above.
+      const made = found.find((b) => b.code === 'NOT_ADOPTED')
+      if (made) throw refuse('NOT_ADOPTED', made.message)
+      for (const b of found) blockers.push(b)
       planned = [
         engineOp(
           'noop',

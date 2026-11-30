@@ -73,7 +73,7 @@ export const hubProvidersDocs: DocSection = {
     { type: 'h3', id: 'hub-providers-unadopt', text: 'Stop managing an adopted resource' },
     {
       type: 'p',
-      text: 'Stop managing (on the row of an adopted resource, next to its other actions) is the way back from Adopt: the Hub forgets the resource and changes nothing at the provider. It stays there exactly as it is, but the Hub no longer watches it for drift, tracks its cost or changes it; its outputs, bindings and domain watch go with the row. It runs through the change flow like adopt (plan, gates, a two-press start, the change history and audit `hub-resource-unadopt`) as the operation `unadopt` with a `resourceId`, and makes no provider call at all, not even a read. Who may: the same people who may adopt there — an app’s owners for its own resources through an allowed connection (production as the owner rule says), Hub administrators for shared ones. It cannot be undone; adopt the resource again from the connection’s Not managed list.'
+      text: 'Stop managing (on the row of an adopted resource, next to its other actions) is the way back from Adopt: the Hub forgets the resource and changes nothing at the provider. It stays there exactly as it is, but the Hub no longer watches it for drift, tracks its cost or changes it; its outputs, bindings and domain watch go with the row (bindings cannot be saved while the change runs). It runs through the change flow like adopt (plan, gates, a two-press start, the change history and audit `hub-resource-unadopt`) as the operation `unadopt` with a `resourceId`, and makes no provider call at all, not even a read. Who may: the same people who may adopt there — an app’s owners for its own resources through an allowed connection (production as the owner rule says), Hub administrators for shared ones. It cannot be undone; adopt the resource again from the connection’s Not managed list.'
     },
     {
       type: 'table',
@@ -81,11 +81,11 @@ export const hubProvidersDocs: DocSection = {
       rows: [
         [
           '`NOT_ADOPTED`',
-          'The Hub made the resource. Letting go of it would leave a part that may still bill: delete it instead.'
+          'The Hub made the resource. Letting go of it would leave a part that may still bill: delete it instead. This includes an adopted resource the Hub has since replaced or given a new key (a rotation): from then on the part is the Hub’s own.'
         ],
         [
           '`HAS_DEPENDENTS`',
-          'Another managed resource points at it (named). Stop managing or delete those first, or stop managing them in the same change.'
+          'Another managed resource points at it (named), by a reference or by a Hub resource id field on any connection (Expo push credentials name their Firebase key this way). Stop managing or delete those first, or stop managing them in the same change.'
         ],
         [
           '`IN_USE`',
