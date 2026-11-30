@@ -100,6 +100,7 @@ export const CORE_CRON_SCOPES: Record<string, CronScope> = {
   'hub-security-tick': 'app', // Hub security: access reviews + TLS watch (HUB=on only, never shared)
   'hub-vuln-scan': 'app', // Hub security: image scan (HUB=on only, never shared)
   'hub-data-tick': 'app', // Hub data care: the Hub's own backup policies and data runs (HUB=on only, never shared)
+  'hub-dr-tick': 'app', // Hub disaster recovery: the Hub's OWN self-backup, drill, standby pull and self-fence (HUB=on only, never shared)
   'hub-resources-observe': 'app', // Hub providers: drift check of the Hub's own resource rows (HUB=on only, never shared)
   'hub-location-stale': 'app', // Hub AWS deploy locations: half-made build issues + address updates (HUB=on only, never shared)
   'hub-location-reboot': 'app', // Hub AWS deploy locations: automatic OS-update reboots inside a location's own window (HUB=on only, never shared)

@@ -4,6 +4,7 @@ import { requireAdmin } from '../middleware/authenticate.js'
 import { isEncrypted } from '../services/encryption.js'
 import { idParam } from '../services/hub/apps.js'
 import { startWithChecklist } from '../services/hub/changes/checklist.js'
+import { primaryAtBoot } from '../services/hub/dr/state.js'
 import { healMoves } from '../services/hub/move/heal.js'
 import { type HubMoveRow, listMoves, readMove } from '../services/hub/move/rows.js'
 import {
@@ -119,6 +120,7 @@ async function answeredMove(m: HubMoveRow) {
 export function hubMoveRoutes(app: FastifyInstance) {
   // Once per process start, beside the promotion heal: moves a dead process left open.
   app.addHook('onReady', async () => {
+    if (!(await primaryAtBoot())) return
     try {
       const n = await healMoves()
       if (n) app.log.warn({ moves: n }, 'hub move: interrupted runs found at boot')

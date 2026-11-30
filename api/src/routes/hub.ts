@@ -50,6 +50,7 @@ import {
   type StackEditRefusal,
   stackEditRefusal
 } from '../services/hub/docker/stack-guards.js'
+import { primaryAtBoot } from '../services/hub/dr/state.js'
 import {
   createDriver,
   createPlacement,
@@ -108,6 +109,7 @@ import { hubCostWatchRoutes } from './hub-cost-watch.js'
 import { hubPhase3Routes } from './hub-create.js'
 import { hubDataRoutes } from './hub-data.js'
 import { hubDockerRoutes } from './hub-docker.js'
+import { hubDrRoutes } from './hub-dr.js'
 import { hubLocationRoutes } from './hub-locations.js'
 import { hubMoveRoutes } from './hub-move.js'
 import { hubPeopleRoutes } from './hub-people.js'
@@ -134,9 +136,15 @@ export async function hubRoutes(app: FastifyInstance) {
   // Owners: deploy-class actions on non-production only (services/hub/owner-access.ts).
   app.addHook('onRoute', ownerGuardOnRoute)
   // Once per process start: promotions a previous process left `running` become `interrupted`.
-  app.addHook('onReady', async () => recoverOnceAtBoot(app.log))
+  // Hub disaster recovery first: its role (standby / fenced) gates every boot heal below.
+  hubDrRoutes(app)
+  app.addHook('onReady', async () => {
+    if (await primaryAtBoot()) await recoverOnceAtBoot(app.log)
+  })
   // Phase 6: placement runs a previous process left running (services/hub/shared/place.ts).
-  app.addHook('onReady', async () => recoverPlacementsOnceAtBoot(app.log))
+  app.addHook('onReady', async () => {
+    if (await primaryAtBoot()) await recoverPlacementsOnceAtBoot(app.log)
+  })
   appRoutes(app)
   ownerRoutes(app)
   environmentRoutes(app)

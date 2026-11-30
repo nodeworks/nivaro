@@ -185,6 +185,7 @@ export const KNOWN_ROUTE_SEGMENTS: readonly string[] = [
   'readiness',
   'realtime',
   'record-templates',
+  'recovery',
   'redis',
   'releases',
   'replays',
