@@ -5,13 +5,9 @@ import { resolveCheckedHost } from '../../../lib/ssrf.js'
 import { logActivity } from '../../activity.js'
 import { deliverHubNotice, hubEventRecipients } from '../notify-events.js'
 import { flagOf, productionMap } from '../owner-access.js'
-import {
-  type JourneyOutcome,
-  type LaunchJourneyBrowser,
-  type RunnerDeps,
-  runJourney,
-  type StepResult
-} from './journey-runner.js'
+import type { IsolatedRun } from './journey-child.js'
+import type { ChildJob } from './journey-child-main.js'
+import type { JourneyOutcome, StepResult } from './journey-runner.js'
 import {
   type AlertRule,
   type JourneyInput,
@@ -45,8 +41,16 @@ import { environmentEvents, LOOKBACK_MS, type RunTrigger } from './smoke.js'
  * and a pass closes its pages and says it recovered.
  *
  * Production: a journey with a fill or submit step runs on a production environment only when an
- * administrator marked it writes allowed — judged at save AND before every run. The sign-in key the
- * app mints for a run is held in memory only (journey-runner.ts) and ended when the run ends.
+ * administrator marked it writes allowed — judged at save AND before every run.
+ *
+ * Isolation: the browser never runs in this process. Each run is one child process
+ * (journey-child.ts / journey-child-main.ts) with an empty environment — no database, Redis,
+ * ENCRYPTION_KEY or sealed secret — that gets only the origin, the pinned address, the steps, the
+ * time limit and, for a journey that signs in, the run's key; its answer is re-checked here and
+ * its pictures are stored here. Chromium runs with its own sandbox where the platform allows it
+ * (the run row records `sandbox` on|off). The key is minted here over the hub link (≤ 150 s,
+ * read-only, bound to the Hub's address and to the app's journey route guard) and ended here
+ * whatever the child did; it is never stored.
  */
 
 const JOURNEYS = 'nivaro_hub_journeys'
@@ -98,6 +102,8 @@ export interface JourneyRun {
   /** How many pictures the run kept (GET /journey-runs/:id/screenshots/:n, 0-based). */
   shots: number
   blocked_hosts: string[]
+  /** Chromium's own sandbox for this run: on, off (--no-sandbox inside the isolated child), null = not started. */
+  sandbox: 'on' | 'off' | null
   ms: number | null
   failed_step: number | null
   reason: string | null
@@ -189,6 +195,7 @@ export function journeyRunFromRow(r: Record<string, unknown>): JourneyRun {
     steps: parse<StepResult[]>(r.steps, []),
     shots: parse<string[]>(r.shots, []).length,
     blocked_hosts: parse<string[]>(r.blocked_hosts, []),
+    sandbox: r.sandbox === 'on' ? 'on' : r.sandbox === 'off' ? 'off' : null,
     ms: num(r.ms),
     failed_step: num(r.failed_step),
     reason: str(r.reason),
@@ -618,8 +625,11 @@ export interface AlertDeps {
 
 export interface JourneyRunDeps extends AlertDeps {
   now(): number
-  /** The browser launcher; null = this process has no browser (the run stays queued). */
-  launch?: LaunchJourneyBrowser | null
+  /**
+   * Runs one job in an isolated child process (journey-child.ts); null = this process has no
+   * browser (the run stays queued). Default: the real child where the image has Chromium.
+   */
+  isolate?: IsolateFn | null
   link?: VerifyLinkDeps
   storage?: ShotStorage
   /** The SSRF-checked address of the environment's host. */
@@ -627,16 +637,33 @@ export interface JourneyRunDeps extends AlertDeps {
   production?: (envId: number) => Promise<boolean>
 }
 
-/** The real launcher, or null when this process has no Chromium (lazy: keeps puppeteer off the import path). */
-export async function localLauncher(): Promise<LaunchJourneyBrowser | null> {
-  const { hasLocalChromium } = await import('../../pdf-layout.js')
-  if (!(await hasLocalChromium())) return null
-  const { launchJourneyBrowser } = await import('./journey-browser.js')
-  return async (o) => {
-    const b = await launchJourneyBrowser(o)
-    if (!b) throw new Error('no browser')
-    return b
+/** A job as the Hub hands it over: the child adds the Chromium path and the sandbox choice. */
+export type IsolatedJob = Omit<ChildJob, 'executable_path' | 'sandbox'>
+export type IsolateFn = (job: IsolatedJob) => Promise<IsolatedRun>
+
+/** The real isolation, or null when this process has no Chromium (lazy: puppeteer stays off the import path). */
+export async function localIsolate(): Promise<IsolateFn | null> {
+  const { journeyIsolation, runJourneyIsolated } = await import('./journey-child.js')
+  const iso = await journeyIsolation()
+  if (!iso) return null
+  return (job) =>
+    runJourneyIsolated({ ...job, executable_path: iso.executablePath, sandbox: iso.sandbox })
+}
+
+/** The lifetime a run asks its key for: the journey's limit plus a little (the app caps it). */
+export const keyTtlSeconds = (maxSeconds: number) => Math.min(150, maxSeconds + 20)
+
+/** Ends a run's key on the app; tries twice (it expires on its own in at most 150 s anyway). */
+async function endKeyWithRetry(
+  target: Parameters<typeof callVerify>[0],
+  key: string,
+  link?: VerifyLinkDeps
+): Promise<boolean> {
+  for (let i = 0; i < 2; i++) {
+    const res = await callVerify(target, 'browser-key/end', { key }, link).catch(() => null)
+    if (res?.state === 'ok') return true
   }
+  return false
 }
 
 async function notifyPeople(
@@ -713,8 +740,8 @@ async function envKey(envId: number): Promise<string> {
  * process has no browser, or when MAX_PARALLEL runs are already going (it stays queued).
  */
 export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promise<boolean> {
-  const launch = deps.launch === undefined ? await localLauncher() : deps.launch
-  if (!launch) return false
+  const isolate = deps.isolate === undefined ? await localIsolate() : deps.isolate
+  if (!isolate) return false
   const now = deps.now()
   if ((await runningNow(now)) >= MAX_PARALLEL) return false
   const claimed = await db(RUNS)
@@ -734,6 +761,7 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
   const key = await envKey(run.environment_id)
 
   let outcome: JourneyOutcome
+  let sandbox: 'on' | 'off' | null = null
   const early = (reason: string): JourneyOutcome => ({
     status: 'unverified',
     steps: [],
@@ -770,45 +798,59 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
     else {
       const storage = deps.storage ?? defaultStorage()
       const folder = `hub-journeys/${id}-${randomBytes(12).toString('hex')}`
-      const runner: RunnerDeps = {
-        launch,
-        now: deps.now,
-        mintKey: async () => {
-          const res = await callVerify(target, 'browser-key', {}, deps.link)
-          const k = (res.body as { key?: unknown } | null)?.key
-          if (res.state === 'ok' && typeof k === 'string' && /^nvk_[a-f0-9]{32}$/.test(k))
-            return { key: k }
-          return { error: keyWords(res) }
-        },
-        endKey: async (k) => {
-          await callVerify(target, 'browser-key/end', { key: k }, deps.link)
-        },
-        storeShot: async (n, jpeg) => {
-          const k = `${folder}/${n}.jpg`
-          try {
-            await storage.put(k, jpeg, 'image/jpeg')
-            return k
-          } catch {
-            return null
-          }
-        },
-        onStep: async () => {
-          await db(RUNS)
-            .where({ id, status: 'running' })
-            .update({ heartbeat_at: new Date(deps.now()) })
-            .catch(() => undefined)
-        }
+      // The run's key is minted HERE (the Hub process holds the link token) and handed to the
+      // child only; it is ended below whatever the child did — finished, failed or killed.
+      let key: string | null = null
+      let keyError: string | null = null
+      if (steps.some((s) => s.kind === 'sign_in')) {
+        const res = await callVerify(
+          target,
+          'browser-key',
+          { ttl_seconds: keyTtlSeconds(snap.max_seconds) },
+          deps.link
+        )
+        const k = (res.body as { key?: unknown } | null)?.key
+        if (res.state === 'ok' && typeof k === 'string' && /^nvk_[a-f0-9]{32}$/.test(k)) key = k
+        else keyError = keyWords(res)
       }
-      outcome = await runJourney(
-        {
+      const beat = setInterval(() => {
+        void db(RUNS)
+          .where({ id, status: 'running' })
+          .update({ heartbeat_at: new Date(deps.now()) })
+          .catch(() => undefined)
+      }, 30_000)
+      let isolated: IsolatedRun
+      try {
+        isolated = await isolate({
           origin,
           pin,
           steps,
           viewport: snap.viewport === 'phone' ? 'phone' : 'desktop',
-          maxSeconds: snap.max_seconds
-        },
-        runner
-      )
+          max_seconds: snap.max_seconds,
+          key,
+          key_error: keyError
+        })
+      } catch {
+        isolated = { result: null, problem: 'the journey runner failed', killed: false }
+      } finally {
+        clearInterval(beat)
+        if (key) await endKeyWithRetry(target, key, deps.link)
+      }
+      if (isolated.result) {
+        const stored: string[] = []
+        for (const [n, b64] of isolated.result.shots.entries()) {
+          const k = `${folder}/${n}.jpg`
+          try {
+            if (!b64) throw new Error('no picture')
+            await storage.put(k, Buffer.from(b64, 'base64'), 'image/jpeg')
+            stored.push(k)
+          } catch {
+            stored.push('')
+          }
+        }
+        outcome = { ...isolated.result.outcome, shots: stored }
+        sandbox = isolated.result.sandbox
+      } else outcome = early(`The journey could not run: ${isolated.problem ?? 'no answer'}`)
     }
   }
 
@@ -822,6 +864,7 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
       ms: outcome.ms,
       failed_step: outcome.failed_step,
       reason: outcome.reason.slice(0, 1000),
+      sandbox,
       finished_at: new Date(deps.now())
     })
   const name = snap?.name ?? `Journey ${run.journey_id}`

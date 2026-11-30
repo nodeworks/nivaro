@@ -53,6 +53,8 @@ export interface JourneyPage {
 
 export interface JourneyBrowser {
   page: JourneyPage
+  /** The browser's process id (its own process group), when it has one. */
+  pid?: number | null
   /** Hosts whose requests were refused (other origins), at most 10. */
   blockedHosts(): string[]
   close(): Promise<void>
@@ -93,6 +95,8 @@ export interface RunnerDeps {
   now(): number
   /** Called after every step (heartbeat). */
   onStep?(index: number): Promise<void> | void
+  /** Called once the browser started (the isolated child reports its process id). */
+  onLaunch?(browser: JourneyBrowser): void
 }
 
 export interface StepResult {
@@ -247,11 +251,17 @@ export async function runJourney(input: RunInput, deps: RunnerDeps): Promise<Jou
   let failedAt: number | null = null
   let headline: string | null = null
   try {
+    const launching = deps.launch({
+      origin: input.origin,
+      pin: input.pin,
+      viewport: input.viewport
+    })
     try {
-      browser = await race(
-        deps.launch({ origin: input.origin, pin: input.pin, viewport: input.viewport })
-      )
+      browser = await race(launching)
+      deps.onLaunch?.(browser)
     } catch (e) {
+      // A browser that starts after the time ran out is ended at once.
+      if (e instanceof BudgetSpent) void launching.then((b) => b.kill()).catch(() => undefined)
       const r = results[0]
       r.ok = false
       r.judged = false

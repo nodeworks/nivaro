@@ -54,6 +54,7 @@ const J = await import('../../../services/hub/verify/journeys.js')
 const smoke = await import('../../../services/hub/verify/smoke.js')
 const { validateJourney } = await import('../../../services/hub/verify/journey-steps.js')
 const { JourneyStepError } = await import('../../../services/hub/verify/journey-runner.js')
+const { runChildJob } = await import('../../../services/hub/verify/journey-child-main.js')
 type LaunchJourneyBrowser =
   import('../../../services/hub/verify/journey-runner.js').LaunchJourneyBrowser
 type JourneyBrowser = import('../../../services/hub/verify/journey-runner.js').JourneyBrowser
@@ -112,7 +113,29 @@ function fakeLaunch(text = 'Projects', opts: { refuse?: boolean } = {}) {
     }
     return b
   })
-  return { launch, seen }
+  return { launch, seen, isolate: inProcess(launch) }
+}
+
+/** The isolated child's job, run in-process with a fake browser (the spawn has its own tests). */
+function inProcess(launch: LaunchJourneyBrowser) {
+  const jobs: unknown[] = []
+  const fn = vi.fn(async (job: import('../../../services/hub/verify/journeys.js').IsolatedJob) => {
+    jobs.push(job)
+    const result = await runChildJob(
+      { ...job, executable_path: '/fake/chrome', sandbox: 'try' },
+      async (o) => launch(o)
+    )
+    // What the parent stores: real JPEG bytes.
+    return {
+      result: {
+        ...result,
+        shots: result.shots.map(() => Buffer.from([0xff, 0xd8, 0xff, 1]).toString('base64'))
+      },
+      problem: null,
+      killed: false
+    }
+  })
+  return Object.assign(fn, { jobs })
 }
 
 function linkFetch() {
@@ -142,7 +165,7 @@ function runDeps(
   return {
     deps: {
       now: () => clock,
-      launch: fakeLaunch().launch,
+      isolate: fakeLaunch().isolate,
       link: { fetch: link.fetch },
       storage: store,
       resolveHost: async () => ({ address: '203.0.113.10', family: 4 as const }),
@@ -322,7 +345,7 @@ describe('running a journey', () => {
 
     // A failing walk keeps its picture under an unguessable key that only the run row names.
     const id2 = await J.queueManualJourneyRun(j, USER, clock)
-    const fail = runDeps({ launch: fakeLaunch('Nothing here').launch })
+    const fail = runDeps({ isolate: fakeLaunch('Nothing here').isolate })
     await J.executeJourneyRun(id2, fail.deps)
     const run2 = await J.readJourneyRun(id2)
     expect(run2?.status).toBe('failed')
@@ -337,7 +360,7 @@ describe('running a journey', () => {
   it('leaves the run queued where there is no browser, then settles it unverified', async () => {
     const j = await J.createJourney(staging(), input(), USER)
     const id = await J.queueManualJourneyRun(j, USER, clock)
-    const { deps } = runDeps({ launch: null })
+    const { deps } = runDeps({ isolate: null })
     expect(await J.executeJourneyRun(id, deps)).toBe(false)
     expect((await J.readJourneyRun(id))?.status).toBe('queued')
     expect(await J.healJourneyRuns(clock + 11 * MIN)).toBe(1)
@@ -384,7 +407,7 @@ describe('running a journey', () => {
     const run = await J.readJourneyRun(id)
     expect(run?.status).toBe('unverified')
     expect(run?.reason).toMatch(/^Refused: This is a production environment/)
-    expect(deps.launch).not.toHaveBeenCalled()
+    expect(deps.isolate).not.toHaveBeenCalled()
   })
 
   it('refuses a private address unless the Hub allows it', async () => {
@@ -418,7 +441,7 @@ describe('running a journey', () => {
       version: '0.3.226',
       dueAt: new Date(clock)
     })
-    const { deps, notify } = runDeps({ launch: fakeLaunch('Broken').launch })
+    const { deps, notify } = runDeps({ isolate: fakeLaunch('Broken').isolate })
     await J.executeJourneyRun(id as number, deps)
     const verdict = await smoke.smokeVerdictForDeploy(Number(d))
     expect(verdict?.breach).toBe(true)
@@ -430,6 +453,68 @@ describe('running a journey', () => {
         message: expect.stringMatching(/NOT rolled back/)
       })
     )
+  })
+})
+
+describe('the run’s key and the isolated child', () => {
+  it('mints a short key, hands it to the child only, stores the sandbox mode, and ends the key', async () => {
+    const j = await J.createJourney(staging(), input({ max_seconds: 40 }), USER)
+    const id = await J.queueManualJourneyRun(j, USER, clock)
+    const f = fakeLaunch()
+    const { deps, link } = runDeps({ isolate: f.isolate })
+    await J.executeJourneyRun(id, deps)
+    expect(link.calls[0].body).toEqual({ ttl_seconds: 60 })
+    expect((f.isolate.jobs[0] as { key: string }).key).toBe(KEY)
+    expect(link.calls[1]).toEqual({
+      url: 'https://staging.example.com/api/hub-link/verify/browser-key/end',
+      body: { key: KEY }
+    })
+    expect((await J.readJourneyRun(id))?.sandbox).toBe('on')
+  })
+
+  it('ends the key when the child was stopped, failed to answer or threw', async () => {
+    const j = await J.createJourney(staging(), input(), USER)
+    for (const isolate of [
+      vi.fn(async () => ({
+        result: null,
+        problem: 'the browser did not finish within its time and was stopped',
+        killed: true
+      })),
+      vi.fn(async () => ({
+        result: null,
+        problem: 'the journey runner gave no answer',
+        killed: false
+      })),
+      vi.fn(async () => {
+        throw new Error('boom')
+      })
+    ]) {
+      const id = await J.queueManualJourneyRun(j, USER, clock)
+      const { deps, link } = runDeps({ isolate })
+      await J.executeJourneyRun(id, deps)
+      expect(link.calls.map((c) => c.url.split('/').pop())).toEqual(['browser-key', 'end'])
+      const run = await J.readJourneyRun(id)
+      expect(run?.status).toBe('unverified')
+      expect(run?.reason).toMatch(/^The journey could not run: /)
+      await db('nivaro_hub_journey_runs').delete()
+    }
+  })
+
+  it('a journey without a sign-in step never asks for a key', async () => {
+    const j = await J.createJourney(
+      staging(),
+      input({
+        steps: [
+          { kind: 'goto', path: '/' },
+          { kind: 'expect_text', text: 'Projects' }
+        ]
+      }),
+      USER
+    )
+    const id = await J.queueManualJourneyRun(j, USER, clock)
+    const { deps, link } = runDeps()
+    await J.executeJourneyRun(id, deps)
+    expect(link.calls).toEqual([])
   })
 })
 

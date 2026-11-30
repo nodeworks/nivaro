@@ -1,9 +1,9 @@
+import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Browser, HTTPRequest, Page } from 'puppeteer'
 import puppeteer, { Locator } from 'puppeteer'
-import { hasLocalChromium } from '../../pdf-layout.js'
 import {
   hostRules,
   type JourneyBrowser,
@@ -14,10 +14,16 @@ import {
 import type { StepTarget } from './journey-steps.js'
 
 /**
- * The real browser driver for Hub browser journeys (journey-runner.ts): one Chromium per run, in
- * THIS process, only where the image has Chromium (the full image — a slim process answers null and
- * never claims a journey run; slim parity guard, worker-only). Never the render peer: a journey is a
- * background job, not a request that waits.
+ * The real browser driver for Hub browser journeys (journey-runner.ts): one Chromium per run. It
+ * runs ONLY inside the isolated journey child (journey-child-main.ts, spawned by journey-child.ts
+ * with an empty environment and no database, Redis or Hub secret) — never in the Hub process, and
+ * never on a slim image (journey-child.ts spawns only where the image has Chromium; this file also
+ * answers null when the executable it was handed is not there). It imports nothing from the API.
+ *
+ * Chromium's own sandbox is ON unless the child was told the platform cannot give it (root, no user
+ * namespaces) or a sandboxed start failed — then, and only inside the isolated child, it runs with
+ * --no-sandbox (the run row records which). The PDF renderer (pdf-layout.ts) always runs without
+ * it; nothing here is weaker than that.
  *
  * Isolation: a fresh profile folder per run (removed afterwards, also after a kill), no extensions,
  * no sync, no background networking, no proxy. The network is the environment's origin only:
@@ -74,12 +80,38 @@ function asStepError(e: unknown, nav = false): JourneyStepError {
   return new JourneyStepError('crashed')
 }
 
+export interface DriverLaunch extends LaunchInput {
+  /** The Chromium the parent found (puppeteer's executablePath, checked there). */
+  executablePath: string
+  /** true = Chromium's own sandbox on; false = --no-sandbox (isolated child only). */
+  sandbox: boolean
+}
+
+/** Chromium's flags for one run (exported for its test). */
+export function chromiumArgs(origin: URL, pin: LaunchInput['pin'], sandbox: boolean): string[] {
+  return [
+    ...(sandbox ? [] : ['--no-sandbox', '--disable-setuid-sandbox']),
+    '--disable-dev-shm-usage',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--disable-sync',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-default-apps',
+    '--mute-audio',
+    '--no-proxy-server',
+    '--disable-features=Translate,MediaRouter,OptimizationHints',
+    `--host-resolver-rules=${hostRules(origin, pin)}`
+  ]
+}
+
 /**
- * Launches the run's browser, or answers null when this process has no Chromium (the caller
- * leaves the run for a process that has one).
+ * Launches the run's browser, or answers null when the executable it was handed is not there.
  */
-export async function launchJourneyBrowser(o: LaunchInput): Promise<JourneyBrowser | null> {
-  if (!(await hasLocalChromium())) return null
+export async function launchJourneyBrowser(o: DriverLaunch): Promise<JourneyBrowser | null> {
+  const executablePath = o.executablePath
+  if (!existsSync(executablePath)) return null
   const origin = new URL(o.origin)
   const profile = await mkdtemp(join(tmpdir(), 'nivaro-journey-'))
   const cleanup = () => rm(profile, { recursive: true, force: true }).catch(() => undefined)
@@ -87,23 +119,9 @@ export async function launchJourneyBrowser(o: LaunchInput): Promise<JourneyBrows
   try {
     browser = await puppeteer.launch({
       headless: true,
+      executablePath,
       userDataDir: profile,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-extensions',
-        '--disable-sync',
-        '--disable-background-networking',
-        '--disable-component-update',
-        '--disable-default-apps',
-        '--mute-audio',
-        '--no-proxy-server',
-        '--disable-features=Translate,MediaRouter,OptimizationHints',
-        `--host-resolver-rules=${hostRules(origin, o.pin)}`
-      ]
+      args: chromiumArgs(origin, o.pin, o.sandbox)
     })
   } catch {
     await cleanup()
@@ -213,6 +231,7 @@ export async function launchJourneyBrowser(o: LaunchInput): Promise<JourneyBrows
   let ended = false
   return {
     page: jp,
+    pid: browser.process()?.pid ?? null,
     blockedHosts: () => [...blocked],
     async close() {
       if (ended) return

@@ -16,7 +16,9 @@ import { longText } from '../portable-ddl.js'
  *                             (deploy:12:j3, schedule:3:<slot>, manual:<uuid>) so a tick never queues
  *                             the same one twice; `steps` holds per-step results (never a key);
  *                             `shots` the storage keys of its pictures (served only through the
- *                             Hub's access-checked route)
+ *                             Hub's access-checked route); `sandbox` = whether Chromium ran
+ *                             with its own sandbox (on) or --no-sandbox inside the isolated
+ *                             child (off)
  */
 export async function up(knex: Knex): Promise<void> {
   if (!(await knex.schema.hasTable('nivaro_hub_journeys'))) {
@@ -67,6 +69,7 @@ export async function up(knex: Knex): Promise<void> {
       longText(t, knex, 'steps').nullable()
       longText(t, knex, 'shots').nullable()
       t.string('blocked_hosts', 1000).nullable()
+      t.string('sandbox', 8).nullable()
       t.integer('ms').nullable()
       t.integer('failed_step').nullable()
       t.string('reason', 1000).nullable()

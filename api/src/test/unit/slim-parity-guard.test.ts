@@ -131,7 +131,13 @@ const REVIEWED: Record<string, Reviewed> = {
   'services/hub/verify/journey-browser.ts': {
     role: 'worker-only',
     calls: { 'puppeteer.launch': 1, 'import puppeteer': 2 },
-    why: 'Hub browser journeys: one Chromium per run in the Hub process, only where the image has Chromium; a slim process answers null and never claims a journey run (journeys.ts localLauncher), the unclaimed run is settled unverified.',
+    why: 'Hub browser journeys: the driver, run ONLY inside the isolated journey child (journey-child-main.ts) that journey-child.ts spawns where the image has Chromium; it answers null when the Chromium path it was handed is not there.',
+    guards: [/if \(!existsSync\(executablePath\)\) return null/]
+  },
+  'services/hub/verify/journey-child.ts': {
+    role: 'worker-only',
+    calls: { child_process: 1, 'import puppeteer': 1 },
+    why: 'Hub browser journeys: spawns the isolated journey child (empty environment) only where the image has Chromium (journeyIsolation answers null on slim, so a slim process never claims a journey run; the unclaimed run is settled unverified). Its puppeteer import only reads the executable path.',
     guards: [/if \(!\(await hasLocalChromium\(\)\)\) return null/]
   },
   'services/pdf-pages.ts': {

@@ -1,0 +1,307 @@
+import type { ChildProcess, SpawnOptions } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { chromiumArgs } from '../../../services/hub/verify/journey-browser.js'
+import {
+  childEnv,
+  parseChildResult,
+  runJourneyIsolated,
+  sandboxChoice
+} from '../../../services/hub/verify/journey-child.js'
+import {
+  type ChildJob,
+  parseJob,
+  runChildJob
+} from '../../../services/hub/verify/journey-child-main.js'
+import {
+  type JourneyBrowser,
+  JourneyStepError
+} from '../../../services/hub/verify/journey-runner.js'
+import { validateSteps } from '../../../services/hub/verify/journey-steps.js'
+
+// The isolated journey child's contract: an empty environment (no Hub secret ever reaches it),
+// one job in and one checked answer out, Chromium's own sandbox where the platform gives it (and
+// --no-sandbox only inside the child), and a hard kill when the time runs out — with fake
+// browsers and tiny real `node` children, never Chromium.
+
+const KEY = `nvk_${'d'.repeat(32)}`
+
+function job(over: Partial<ChildJob> = {}): ChildJob {
+  const steps = validateSteps([
+    { kind: 'goto', path: '/' },
+    { kind: 'sign_in' },
+    { kind: 'goto', path: '/list' },
+    { kind: 'screenshot', label: 'x' }
+  ])
+  if ('error' in steps) throw new Error(steps.error)
+  return {
+    origin: 'https://staging.example.com',
+    pin: { address: '203.0.113.10', family: 4 },
+    steps,
+    viewport: 'desktop',
+    max_seconds: 30,
+    executable_path: '/fake/chrome',
+    sandbox: 'try',
+    key: KEY,
+    key_error: null,
+    ...over
+  }
+}
+
+function fakeBrowser(seen: { bearer: string | null }): JourneyBrowser {
+  return {
+    page: {
+      goto: async () => ({ status: 200 }),
+      click: async () => undefined,
+      fill: async () => undefined,
+      submit: async () => undefined,
+      waitForText: async () => undefined,
+      hasText: async () => true,
+      url: () => 'https://staging.example.com/list',
+      screenshot: async () => Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]),
+      signIn: (k) => {
+        seen.bearer = k
+      }
+    },
+    pid: 4242,
+    blockedHosts: () => [],
+    close: async () => undefined,
+    kill: () => undefined
+  }
+}
+
+const SECRET_ENV = {
+  ENCRYPTION_KEY: 'enc-secret-value',
+  DB_PASSWORD: 'db-secret-value',
+  SESSION_SECRET: 'session-secret-value',
+  REDIS_URL: 'redis://secret',
+  HUB_TOKEN: 'hub-token-secret'
+}
+
+afterEach(() => {
+  for (const k of Object.keys(SECRET_ENV)) delete process.env[k]
+})
+
+describe('journey child: environment and job', () => {
+  it('starts with an empty environment: no variable of the Hub reaches the child', async () => {
+    Object.assign(process.env, SECRET_ENV)
+    const env = childEnv()
+    expect(Object.keys(env).sort()).toEqual(['HOME', 'TMPDIR'])
+    for (const v of Object.values(SECRET_ENV)) expect(JSON.stringify(env)).not.toContain(v)
+
+    const seen: { opts: SpawnOptions | null } = { opts: null }
+    let stdin = ''
+    const fakeSpawn = (_cmd: string, _args: string[], opts: SpawnOptions) => {
+      seen.opts = opts
+      const child = new EventEmitter() as ChildProcess
+      const input = new PassThrough()
+      input.on('data', (c) => {
+        stdin += c.toString()
+      })
+      input.on('finish', () => setImmediate(() => child.emit('close', 0)))
+      Object.assign(child, { stdin: input, stdout: new PassThrough(), pid: undefined })
+      return child
+    }
+    await runJourneyIsolated(job(), { spawn: fakeSpawn, command: { cmd: 'node', args: [] } })
+    expect(seen.opts?.env).toEqual(childEnv())
+    expect(seen.opts?.detached).toBe(process.platform !== 'win32')
+    // The job: what the run needs and nothing else (the key is the run's own short-lived key).
+    const sent = JSON.parse(stdin) as Record<string, unknown>
+    expect(Object.keys(sent).sort()).toEqual(
+      [
+        'executable_path',
+        'key',
+        'key_error',
+        'max_seconds',
+        'origin',
+        'pin',
+        'sandbox',
+        'steps',
+        'viewport'
+      ].sort()
+    )
+    for (const v of Object.values(SECRET_ENV)) expect(stdin).not.toContain(v)
+  })
+
+  it('a real child sees only HOME and TMPDIR', async () => {
+    Object.assign(process.env, SECRET_ENV)
+    const script = `
+      let raw=''; process.stdin.on('data',c=>raw+=c); process.stdin.on('end',()=>{
+        const job=JSON.parse(raw)
+        const reason=Object.keys(process.env).sort().join(',')+'|'+(job.key?'key':'nokey')
+        process.stdout.write(JSON.stringify({result:{outcome:{status:'passed',steps:[],ms:1,blocked_hosts:[],failed_step:null,reason},shots:[],sandbox:'on'}})+'\\n')
+      })`
+    const run = await runJourneyIsolated(job(), {
+      command: { cmd: process.execPath, args: ['-e', script] }
+    })
+    expect(run.problem).toBeNull()
+    const [names, key] = String(run.result?.outcome.reason).split('|')
+    const visible = names.split(',').filter((n) => !/^(__CF_|__CFBundle)/.test(n))
+    expect(visible).toEqual(['HOME', 'TMPDIR'])
+    expect(key).toBe('key')
+    expect(run.result?.sandbox).toBe('on')
+  })
+
+  it('stops a child that runs past its time: SIGTERM, then SIGKILL', async () => {
+    const stubborn = "process.on('SIGTERM',()=>{}); setInterval(()=>{},1000)"
+    const t0 = Date.now()
+    const run = await runJourneyIsolated(job({ max_seconds: 0 }), {
+      command: { cmd: process.execPath, args: ['-e', stubborn] },
+      graceMs: 300,
+      killAfterTermMs: 300
+    })
+    expect(run).toEqual({
+      result: null,
+      problem: 'the browser did not finish within its time and was stopped',
+      killed: true
+    })
+    expect(Date.now() - t0).toBeLessThan(10_000)
+  })
+
+  it('refuses a malformed job in the child', () => {
+    expect(parseJob('not json')).toBeNull()
+    expect(parseJob(JSON.stringify({ ...job(), max_seconds: 999 }))).toBeNull()
+    expect(parseJob(JSON.stringify({ ...job(), steps: [{ kind: 'evaluate' }] }))).toBeNull()
+    const ok = parseJob(JSON.stringify({ ...job(), key: 'not-a-key', sandbox: 'maybe' }))
+    expect(ok?.key).toBeNull()
+    expect(ok?.sandbox).toBe('off')
+  })
+})
+
+describe('journey child: the answer is checked', () => {
+  it('keeps fixed shapes, clips texts and accepts only JPEG pictures', () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 1]).toString('base64')
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64')
+    const r = parseChildResult(
+      {
+        outcome: {
+          status: 'failed',
+          steps: [
+            {
+              id: 'a',
+              kind: 'goto',
+              words: 'x'.repeat(1000),
+              ok: false,
+              judged: true,
+              ms: 12.6,
+              reason: 'r',
+              shot: 1
+            },
+            { id: 'b', kind: 'goto', words: 'w', ok: true, shot: 9 }
+          ],
+          ms: 99,
+          blocked_hosts: Array.from({ length: 20 }, (_, i) => `h${i}`),
+          failed_step: 1,
+          reason: 'y'.repeat(5000)
+        },
+        shots: [jpeg, png],
+        sandbox: 'on'
+      },
+      1
+    )
+    expect(r?.outcome.steps).toHaveLength(1)
+    expect(r?.outcome.steps[0].words).toHaveLength(300)
+    expect(r?.outcome.steps[0].ms).toBe(13)
+    expect(r?.outcome.steps[0].shot).toBe(1)
+    expect(r?.shots).toEqual([jpeg, ''])
+    expect(r?.outcome.blocked_hosts).toHaveLength(10)
+    expect(r?.outcome.reason).toHaveLength(1000)
+    expect(parseChildResult({ outcome: { status: 'owned' } }, 1)).toBeNull()
+    expect(parseChildResult(null, 1)).toBeNull()
+  })
+})
+
+describe('journey child: Chromium sandbox', () => {
+  it('chooses the sandbox where the platform can give it', () => {
+    expect(sandboxChoice({ uid: 0, platform: 'linux' })).toBe('off')
+    expect(sandboxChoice({ uid: 1000, platform: 'darwin' })).toBe('try')
+    expect(sandboxChoice({ uid: 1000, platform: 'linux', read: () => null })).toBe('try')
+    expect(
+      sandboxChoice({
+        uid: 1000,
+        platform: 'linux',
+        read: (p) => (p.endsWith('unprivileged_userns_clone') ? '0' : '1')
+      })
+    ).toBe('off')
+    expect(
+      sandboxChoice({
+        uid: 1000,
+        platform: 'linux',
+        read: (p) => (p.endsWith('max_user_namespaces') ? '0' : null)
+      })
+    ).toBe('off')
+  })
+
+  it('passes --no-sandbox only when told to', () => {
+    const o = new URL('https://staging.example.com')
+    expect(chromiumArgs(o, null, true)).not.toContain('--no-sandbox')
+    expect(chromiumArgs(o, null, true)).not.toContain('--disable-setuid-sandbox')
+    expect(chromiumArgs(o, null, false)).toContain('--no-sandbox')
+  })
+
+  it('runs sandboxed when it starts, falls back inside the child when it does not, and reports which', async () => {
+    const seen = { bearer: null as string | null }
+    const calls: boolean[] = []
+    const lines: Array<Record<string, unknown>> = []
+    const ok = await runChildJob(
+      job(),
+      async (o) => {
+        calls.push(o.sandbox)
+        return fakeBrowser(seen)
+      },
+      (l) => lines.push(l)
+    )
+    expect(calls).toEqual([true])
+    expect(ok.sandbox).toBe('on')
+    expect(ok.outcome.status).toBe('passed')
+    expect(seen.bearer).toBe(KEY)
+    expect(lines).toEqual([{ browser_pid: 4242 }])
+    expect(ok.shots).toHaveLength(1)
+
+    const fallback: boolean[] = []
+    const out = await runChildJob(job(), async (o) => {
+      fallback.push(o.sandbox)
+      if (o.sandbox) throw new JourneyStepError('crashed')
+      return fakeBrowser(seen)
+    })
+    expect(fallback).toEqual([true, false])
+    expect(out.sandbox).toBe('off')
+
+    const never: boolean[] = []
+    await runChildJob(job({ sandbox: 'off' }), async (o) => {
+      never.push(o.sandbox)
+      return fakeBrowser(seen)
+    })
+    expect(never).toEqual([false])
+  })
+
+  it('a sign-in without a key fails that step as not judged', async () => {
+    const seen = { bearer: null as string | null }
+    const out = await runChildJob(
+      job({ key: null, key_error: 'the app refused the Hub’s link token' }),
+      async () => fakeBrowser(seen)
+    )
+    expect(out.outcome.status).toBe('unverified')
+    expect(out.outcome.steps[1].reason).toBe('the app refused the Hub’s link token')
+    expect(seen.bearer).toBeNull()
+  })
+})
+
+describe('journey child: the parent passes no secret', () => {
+  it('the spawn never inherits process.env', async () => {
+    Object.assign(process.env, SECRET_ENV)
+    const spy = vi.fn((_c: string, _a: string[], opts: SpawnOptions) => {
+      const child = new EventEmitter() as ChildProcess
+      const input = new PassThrough()
+      input.on('finish', () => setImmediate(() => child.emit('close', 0)))
+      Object.assign(child, { stdin: input, stdout: new PassThrough() })
+      expect(opts.env).not.toBe(process.env)
+      expect(Object.keys(opts.env ?? {})).not.toContain('ENCRYPTION_KEY')
+      return child
+    })
+    const run = await runJourneyIsolated(job(), { spawn: spy, command: { cmd: 'x', args: [] } })
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(run.problem).toBe('the journey runner gave no answer')
+  })
+})
