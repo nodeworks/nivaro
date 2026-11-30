@@ -475,6 +475,10 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
       'nivaro_hub_rightsize_dismissals',
       // Hub failover (597): each environment's standby location, replica and failover state
       'nivaro_hub_standbys',
+      // Hub browser journeys (593): journeys (steps, schedules, alert streaks, production write
+      // marks) and their runs (step results, picture storage keys)
+      'nivaro_hub_journeys',
+      'nivaro_hub_journey_runs',
       // Hub AWS deploy locations (587): location builds, removals and agent updates (sealed
       // enrol code, agent token and database password)
       'nivaro_hub_location_builds',
