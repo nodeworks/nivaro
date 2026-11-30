@@ -15,8 +15,13 @@
 //
 // A failure keeps everything made (`made`) for Retry or Remove; error_code is the step's code and
 // error_text its message, scrubbed of the build's secrets and clipped to the column's 500.
+//
+// Azure locations (Hub program 2, idea #11) run here too: the plan's `provider: 'azure'` picks the
+// Azure reads (the VM's boot diagnostics log), an Azure PostgreSQL admin password (Azure's rules:
+// three kinds of character) and, when the person gave no SSH key, a throwaway RSA public key the
+// VM needs (the private half is never kept).
 
-import { randomBytes } from 'node:crypto'
+import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { db } from '../../../db/index.js'
 import { runInBackgroundPool } from '../../../db/pool-context.js'
 import { getApp } from '../../io-holder.js'
@@ -35,6 +40,7 @@ import type { HubActor } from '../providers/engine/contract.js'
 import { runCarriedChange } from '../providers/hooks/carried.js'
 import { openSecret, sealSecret } from '../secrets.js'
 import {
+  isAzureDb,
   isRdsDb,
   keyTakenMessage,
   type LocationPlan,
@@ -75,10 +81,23 @@ export class LocationRunError extends Error {
 export interface LocationDeps {
   carried: typeof runCarriedChange
   reads: {
-    /** The agent's fingerprint from the instance console; null while it has printed none. */
-    fingerprint(connectionId: number, region: string, instanceId: string): Promise<string | null>
+    /**
+     * The agent's fingerprint from the instance console; null while it has printed none. Azure:
+     * `instanceId` is the VM's ARM id and the log is its boot diagnostics serial log.
+     */
+    fingerprint(
+      connectionId: number,
+      region: string,
+      instanceId: string,
+      provider?: 'aws' | 'azure'
+    ): Promise<string | null>
     /** The console's last lines, scrubbed and clipped. */
-    consoleTail(connectionId: number, region: string, instanceId: string): Promise<string>
+    consoleTail(
+      connectionId: number,
+      region: string,
+      instanceId: string,
+      provider?: 'aws' | 'azure'
+    ): Promise<string>
     /** An ACM certificate's status as DescribeCertificate answers it (ISSUED, PENDING_VALIDATION…). */
     certificateStatus(connectionId: number, region: string, arn: string): Promise<string | null>
   }
@@ -120,11 +139,19 @@ function resolve(actor: HubActor, d: Partial<LocationDeps> = {}): LocationDeps {
   return {
     carried: d.carried ?? runCarriedChange,
     reads: d.reads ?? {
-      async fingerprint(connectionId, region, instanceId) {
+      async fingerprint(connectionId, region, instanceId, provider) {
+        if (provider === 'azure') {
+          const az = await import('../providers/azure/reads.js')
+          return az.vmFingerprint(await az.azureCtxForConnection(connectionId), instanceId)
+        }
         const { ctx } = await awsCtxForConnection(connectionId)
         return instanceFingerprint(ctx, region, instanceId)
       },
-      async consoleTail(connectionId, region, instanceId) {
+      async consoleTail(connectionId, region, instanceId, provider) {
+        if (provider === 'azure') {
+          const az = await import('../providers/azure/reads.js')
+          return az.vmConsoleTail(await az.azureCtxForConnection(connectionId), instanceId)
+        }
         const { ctx } = await awsCtxForConnection(connectionId)
         return consoleTail(ctx, region, instanceId)
       },
@@ -193,6 +220,43 @@ async function withStartLock<T>(r: LocationDeps, fn: () => Promise<T>): Promise<
 const token32 = () => randomBytes(32).toString('base64url')
 
 /**
+ * An Azure PostgreSQL admin password: Azure wants 8–128 characters of at least three kinds
+ * (upper, lower, digits, others); base64url gives all four, and the tail makes sure.
+ */
+const azureDbPassword = () => `${randomBytes(18).toString('base64url')}aA1`
+
+/** "ssh-rsa AAAA…": an OpenSSH public key from an RSA key's JWK (n, e). */
+export function opensshRsaPublicKey(jwk: { n?: string; e?: string }, comment: string): string {
+  const mpint = (b64u: string) => {
+    let b = Buffer.from(b64u, 'base64url')
+    if (b[0] & 0x80) b = Buffer.concat([Buffer.from([0]), b])
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(b.length)
+    return Buffer.concat([len, b])
+  }
+  const text = (t: string) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(t.length)
+    return Buffer.concat([len, Buffer.from(t)])
+  }
+  const blob = Buffer.concat([text('ssh-rsa'), mpint(jwk.e ?? ''), mpint(jwk.n ?? '')])
+  return `ssh-rsa ${blob.toString('base64')} ${comment}`
+}
+
+/**
+ * The throwaway SSH key an Azure VM needs when the person gave none (Azure refuses a Linux VM
+ * with password sign-in off and no key): the public half only; the private half is dropped here
+ * and nobody can sign in with it. Port 22 is never opened anyway.
+ */
+function throwawaySshKey(): string {
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 3072 })
+  return opensshRsaPublicKey(
+    publicKey.export({ format: 'jwk' }) as { n?: string; e?: string },
+    'nivaro-hub-throwaway'
+  )
+}
+
+/**
  * Starts the build of `plan` as the person saw it (`planHash`): admin only; re-planned under the
  * start lock (STALE_PLAN on any difference); the row written with a fresh sealed enrol code and
  * agent token; the leg started in the background. Answers the build id.
@@ -245,6 +309,12 @@ export async function startLocationBuild(
       // RDS takes 8–41 printable characters; hex has none it refuses.
       ...(isRdsDb(input.shared_database)
         ? { db_password_sealed: sealSecret(randomBytes(16).toString('hex')) }
+        : {}),
+      ...(isAzureDb(input.shared_database)
+        ? { db_password_sealed: sealSecret(azureDbPassword()) }
+        : {}),
+      ...(input.provider === 'azure' && !input.ssh_public_key
+        ? { ssh_public_key: throwawaySshKey() }
         : {})
     }
     try {

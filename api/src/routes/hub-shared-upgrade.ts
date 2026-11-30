@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { idParam } from '../services/hub/apps.js'
 import { startWithChecklist } from '../services/hub/changes/checklist.js'
+import { primaryAtBoot } from '../services/hub/dr/state.js'
 import { PromotionError } from '../services/hub/promote-lock.js'
 import {
   appsOnShared,
@@ -126,7 +127,9 @@ async function appWindowWarnings(sharedId: number): Promise<Array<{ code: string
 }
 
 export function hubSharedUpgradeRoutes(app: FastifyInstance): void {
-  app.addHook('onReady', async () => recoverSharedOnceAtBoot(app.log))
+  app.addHook('onReady', async () => {
+    if (await primaryAtBoot()) await recoverSharedOnceAtBoot(app.log)
+  })
   setSharedReapply((shared, by) => startSharedReapply(shared, by))
 
   app.post('/shared/:id/upgrade/plan', { preHandler: requireAdmin }, async (req, reply) => {

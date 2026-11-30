@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { hubDrRunsStopped } from '../../dr/role-cache.js'
 import { appPromoteRedis, type PromoteRedis } from '../../promote-lock.js'
 import { ResourceChangeError } from './contract.js'
 
@@ -60,6 +61,9 @@ export function redisResourceLock(redis: PromoteRedis, ttlMs = RESOURCE_LOCK_TTL
       return ok === 'OK' ? token : null
     },
     async renew(key, token) {
+      // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+      // here and stop at their next checkpoint.
+      if (hubDrRunsStopped()) return false
       try {
         return Number(await redis.eval(RENEW_SCRIPT, 1, key, token, ttlMs)) === 1
       } catch {
@@ -95,6 +99,9 @@ export function memoryResourceLock(
       return token
     },
     async renew(key, token) {
+      // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+      // here and stop at their next checkpoint.
+      if (hubDrRunsStopped()) return false
       const held = memResourceLocks.get(key)
       if (held?.token !== token || held.until <= now()) return false
       held.until = now() + ttlMs

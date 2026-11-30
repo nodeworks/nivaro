@@ -807,6 +807,21 @@ describe('standby: plan', () => {
     expect(p.changes.join(' ')).toMatch(/0 replicas and no names/)
     expect(p.checks.find((c) => c.id === 'files')?.state).toBe('warn')
   })
+  it('an RDS standby on an Azure deploy location is refused in plain words', async () => {
+    await db('nivaro_hub_location_builds')
+      .where({ id: 502 })
+      .update({ plan: JSON.stringify({ input: { region: 'westeurope', provider: 'azure' } }) })
+    try {
+      const p = await plan.planStandby(STG, { driver_id: DRIVER_B }, deps())
+      expect(p.checks.find((c) => c.id === 'not_aws')?.text).toMatch(/AWS-only/)
+      expect(p.blocked).toBe(true)
+    } finally {
+      await db('nivaro_hub_location_builds')
+        .where({ id: 502 })
+        .update({ plan: JSON.stringify({ input: { region: 'eu-west-1' } }) })
+    }
+  })
+
   it('refuses the same location, a switched-off Hub and a location with no database network', async () => {
     const same = await plan.planStandby(STG, { driver_id: DRIVER_A }, deps())
     expect(same.checks.map((c) => c.id)).toContain('same_driver')

@@ -26,6 +26,7 @@ import {
 } from '../services/cron-scope.js'
 import { cronTicksEnabled } from '../services/cron-ticks.js'
 import { perAppJobs } from '../services/deployment-mode.js'
+import { hubDrJobAllowed } from '../services/hub/dr/role-cache.js'
 import { INSTANCE_ID } from '../services/instance-roster.js'
 import { stableIssueKey } from '../services/issue-key.js'
 import { type JobRunTrigger, startJobRun } from '../services/job-runs.js'
@@ -1207,6 +1208,9 @@ export class CronManager {
     // schedules stay registered and run-now still works, but only the
     // deployed instance fires on the clock — see cronTicksEnabled().
     if (!this.ticksOn()) return
+    // Hub disaster recovery: a standby or a fenced Hub ticks only hub-dr-tick (its pulls and
+    // restores) — every other job runs on the primary alone (services/hub/dr/role-cache.ts).
+    if (!hubDrJobAllowed(id)) return
     // Chained (#54): this job runs after another one completes, not on
     // its own clock — the tick is a no-op while the chain stands.
     if (this.chains.has(id)) return

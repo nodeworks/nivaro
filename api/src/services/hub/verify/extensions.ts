@@ -8,6 +8,7 @@ import { componentTargetBranch, listComponents } from '../components.js'
 import { creationOpenRefusal } from '../create/store.js'
 import { strictPinMap } from '../docker/stack-gather.js'
 import { dockerTargetOf } from '../docker/stack-guards.js'
+import { hubDrRunsStopped } from '../dr/role-cache.js'
 import {
   driverCtx,
   type GitlabDriverRow,
@@ -975,8 +976,15 @@ async function watchGitlabDeploy(o: {
   deps: PromoteDeps
 }): Promise<void> {
   const DEPLOYS = 'nivaro_hub_deploys'
+  // A renewal that answers lost (another holder, or this Hub fenced by another Hub — Hub disaster
+  // recovery) stops the wait on the deploy job at its next poll.
+  const lostLock = new AbortController()
   const renew = setInterval(() => {
-    void o.lock.renew(o.envId, o.token).catch(() => undefined)
+    void Promise.resolve(o.lock.renew(o.envId, o.token))
+      .then((held) => {
+        if (held === false) lostLock.abort()
+      })
+      .catch(() => undefined)
     void db(DEPLOYS)
       .where({ id: o.deployId, status: 'running' })
       .update({ heartbeat_at: new Date() })
@@ -986,10 +994,16 @@ async function watchGitlabDeploy(o: {
   let ok = false
   let error: string | null = null
   try {
+    if (hubDrRunsStopped())
+      throw Object.assign(
+        new Error('this Hub is not the primary (fenced): the deploy job was not started'),
+        { code: 'LOCK_LOST' }
+      )
     await (o.deps.deployJob ?? runDeployJob)(driverCtx(o.gl.driver), o.gl.branch, o.sha, {
       before: o.gl.before_job,
       deploy: o.gl.deploy_job ?? o.gl.driver.config.deploy_job,
-      minutes: 60
+      minutes: 60,
+      signal: lostLock.signal
     })
     ok = true
   } catch (err) {

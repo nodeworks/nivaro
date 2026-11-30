@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { hubDrRunsStopped } from '../dr/role-cache.js'
 import { appPromoteRedis, type PromoteRedis } from '../promote-lock.js'
 import { HubDbError } from './servers.js'
 
@@ -46,6 +47,9 @@ export function redisDbLock(redis: PromoteRedis): DbLock {
       return ok === 'OK' ? token : null
     },
     async renew(id, token) {
+      // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+      // here and stop at their next checkpoint.
+      if (hubDrRunsStopped()) return false
       try {
         return (
           Number(await redis.eval(RENEW_SCRIPT, 1, hubDbLockKey(id), token, DB_LOCK_TTL_MS)) === 1
@@ -74,6 +78,9 @@ export const memoryDbLock: DbLock = {
     return token
   },
   async renew(id, token) {
+    // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+    // here and stop at their next checkpoint.
+    if (hubDrRunsStopped()) return false
     const held = memLocks.get(hubDbLockKey(id))
     if (held?.token !== token) return false
     held.until = Date.now() + DB_LOCK_TTL_MS

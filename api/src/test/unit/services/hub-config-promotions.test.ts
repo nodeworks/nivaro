@@ -684,3 +684,20 @@ describe('the off switch (config promotion ships off)', () => {
     expect((await undo(p.id)).status).toBe('undone')
   })
 })
+
+describe('Hub disaster recovery: a fenced Hub sends no apply', () => {
+  it('stops before the app call when this Hub is not primary (lost lock), writing nothing', async () => {
+    const roleCache = await import('../../../services/hub/dr/role-cache.js')
+    const p = await plan()
+    calls.length = 0
+    roleCache.setHubDrRole('fenced')
+    try {
+      const out = await apply(p.id).catch((e) => e)
+      expect(calls.map((c) => c.name)).not.toContain('apply')
+      const code = (out as { code?: string; error?: string; status?: string }) ?? {}
+      expect(JSON.stringify(code)).toMatch(/LOCK_LOST|lost this environment/)
+    } finally {
+      roleCache.setHubDrRole('primary')
+    }
+  })
+})

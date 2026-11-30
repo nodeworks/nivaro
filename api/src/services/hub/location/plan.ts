@@ -63,16 +63,25 @@ import { cidrsOverlap, DOCKER_ADDRESS_RANGE, renderUserData } from './user-data.
 // ── Input and output ──
 
 export type LocationInput = {
+  /** The cloud the location is built on; absent = AWS (every AWS field below as it was). */
+  provider?: 'azure'
   key: string
   name: string
   connection_id: number
+  /** Azure: the subscription (one of the connection's) the location's parts are made in. */
+  subscription_id?: string
   region: string
   /** Existing: vpc_id + subnet_ids (managed resource ids). New: cidr of the VPC to make. */
   network: { vpc_id?: number; subnet_ids?: number[]; cidr?: string }
   instance_type: string
   root_volume_gb: number
   key_name?: string | null
-  /** The managed aws.route53_zone resource the location's names live in. */
+  /**
+   * Azure: an OpenSSH public key for break-glass sign-in (port 22 is never opened); null = the
+   * build makes a throwaway one and never keeps its private half.
+   */
+  ssh_public_key?: string | null
+  /** The managed aws.route53_zone (Azure: azure.dns_zone) resource the names live in. */
   zone_resource_id: number
   tls_mode: 'letsencrypt' | 'load_balancer'
   acme_email?: string | null
@@ -90,6 +99,14 @@ export type LocationInput = {
 export type SharedDatabase =
   | { engine: 'postgres'; provider?: 'rds'; instance_class: string; storage_gb: number }
   | { engine: 'postgres'; provider: 'neon'; connection_id: number; pg_version: string }
+  /** An Azure location's Azure Database for PostgreSQL flexible server. */
+  | {
+      engine: 'postgres'
+      provider: 'azure'
+      sku_name: string
+      storage_gb: number
+      pg_version: string
+    }
 
 /** True for the Neon form of a shared database. */
 export const isNeonDb = (
@@ -99,7 +116,13 @@ export const isNeonDb = (
 /** True for the RDS form of a shared database. */
 export const isRdsDb = (
   d: SharedDatabase | null | undefined
-): d is Extract<SharedDatabase, { instance_class: string }> => !!d && d.provider !== 'neon'
+): d is Extract<SharedDatabase, { instance_class: string }> =>
+  !!d && (d.provider == null || d.provider === 'rds')
+
+/** True for an Azure location's PostgreSQL flexible server. */
+export const isAzureDb = (
+  d: SharedDatabase | null | undefined
+): d is Extract<SharedDatabase, { provider: 'azure' }> => d?.provider === 'azure'
 
 /** The Neon region a location in this AWS region uses; null when Neon serves none there. */
 export function neonRegionFor(awsRegion: string): string | null {
@@ -110,8 +133,12 @@ export function neonRegionFor(awsRegion: string): string | null {
 const NEON_PG_VERSIONS = ['14', '15', '16', '17']
 const NEON_PG_DEFAULT = '17'
 
-/** A part an earlier step made, by its role. */
-export type StepRef = { fromStep: LocationStepKey; key: string; as?: 'external_id' }
+/**
+ * A part an earlier step made, by its role: its resource id; `external_id` = its provider id;
+ * `address` = the public IPv4 address it reports (an Azure public IP: the database firewall
+ * names the box).
+ */
+export type StepRef = { fromStep: LocationStepKey; key: string; as?: 'external_id' | 'address' }
 
 /** An engine op whose resourceId may still be a cross-step placeholder. */
 export type LocationPlanOp = Omit<PlanRequestOp, 'resourceId'> & {
@@ -130,7 +157,10 @@ export interface LocationPlanStep {
 }
 
 export type LocationPlan = {
+  /** The cloud; absent = AWS. Never hashed on its own (the input carries it). */
+  provider?: 'azure'
   input: LocationInput
+  /** The machine image: an AMI id on AWS, `publisher:offer:sku:version` on Azure. */
   ami: string
   steps: LocationPlanStep[]
   exposure: string[]
@@ -199,6 +229,20 @@ export interface LocationPlanDeps {
   rdsCaReady?(): boolean
   /** The image refs still pinned to a placeholder digest (default: images.ts). */
   unreleasedImages?(refs: readonly string[]): string[]
+  // ── Azure locations (azure-plan.ts); unused for AWS ──
+  /** The newest Ubuntu 24.04 LTS image reference in the region (publisher:offer:sku:version). */
+  resolveImage?(a: {
+    connectionId: number
+    subscriptionId: string
+    region: string
+    arch: 'x64' | 'arm64'
+  }): Promise<string>
+  /** A live Azure connection and its subscriptions; null when it is not one or is disabled. */
+  readAzureConnection?(connectionId: number): Promise<{ subscriptions: string[] } | null>
+  /** A managed azure.dns_zone row; null when there is no such live managed zone. */
+  readAzureZone?(
+    resourceId: number
+  ): Promise<{ connectionId: number; domain: string; private: boolean } | null>
 }
 
 export type LocationPlanCode =
@@ -217,6 +261,8 @@ export type LocationPlanCode =
   | 'NEON_CONNECTION_UNUSABLE'
   | 'INSTANCE_NOT_NITRO'
   | 'ADDRESS_POOL_OVERLAP'
+  | 'IMAGE_NOT_FOUND'
+  | 'SUBSCRIPTION_NOT_ALLOWED'
   | 'BAD_INPUT'
 
 export class LocationPlanError extends Error {
@@ -513,6 +559,9 @@ export function locationUserDataInput(
   trusted: string[] = []
 ): Parameters<typeof renderUserData>[0] {
   return {
+    // Azure boxes run Ubuntu (apt); AWS ones Amazon Linux 2023 (the key is left out for AWS, so
+    // the AWS boot script and its plan hash stay exactly as they were).
+    ...(input.provider === 'azure' ? { os: 'ubuntu' as const } : {}),
     agentImage: LOCATION_AGENT_IMAGES[input.agent_version ?? LOCATION_AGENT_VERSION] as string,
     traefikImage: LOCATION_TRAEFIK_IMAGE,
     tlsMode: input.tls_mode,
@@ -529,7 +578,7 @@ export function locationUserDataInput(
 }
 
 /** The plan's image refs: what the box boots (agent, Traefik) and what apps on it pull. */
-function planImages(input: LocationInput): string[] {
+export function planImages(input: LocationInput): string[] {
   return [
     LOCATION_AGENT_IMAGES[input.agent_version ?? LOCATION_AGENT_VERSION] as string,
     LOCATION_TRAEFIK_IMAGE,
@@ -792,7 +841,15 @@ function exposureOf(input: LocationInput): string[] {
   return out
 }
 
-const LABELS: Record<string, string> = {
+export const LABELS: Record<string, string> = {
+  'azure.resource_group': 'Resource group',
+  'azure.virtual_network': 'Virtual network',
+  'azure.subnet': 'Subnet',
+  'azure.network_security_group': 'Network security group',
+  'azure.public_ip': 'Public IP',
+  'azure.network_interface': 'Network interface',
+  'azure.virtual_machine': 'Virtual machine',
+  'azure.postgres_server': 'PostgreSQL server',
   'aws.vpc': 'VPC',
   'aws.subnet': 'Subnet',
   'aws.internet_gateway': 'Internet gateway',
@@ -812,7 +869,7 @@ const LABELS: Record<string, string> = {
 }
 
 /** What Remove deletes: every part the build makes (never an adopted network, never the zone). */
-function removesOf(steps: LocationPlanStep[]): string[] {
+export function removesOf(steps: LocationPlanStep[]): string[] {
   const out: string[] = []
   for (const s of steps)
     for (const op of s.ops) {
@@ -830,7 +887,7 @@ function removesOf(steps: LocationPlanStep[]): string[] {
 }
 
 /** Stable JSON: object keys sorted, undefined left out. */
-function stable(v: unknown): string {
+export function stable(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`
   if (v && typeof v === 'object')
     return `{${Object.entries(v as Record<string, unknown>)
@@ -851,6 +908,11 @@ export async function planLocation(
   raw: LocationInput,
   deps: LocationPlanDeps
 ): Promise<LocationPlan> {
+  // An Azure location: its own checks and parts (azure-plan.ts), the same plan shape.
+  if (raw && typeof raw === 'object' && raw.provider === 'azure') {
+    const { planAzureLocation } = await import('./azure-plan.js')
+    return planAzureLocation(raw, deps)
+  }
   const input = check(raw)
   // Placeholder digests (images.ts) until the release sets them: a box built now could not pull
   // its agent and would bill until removed. The plan is still made and priced, so a person can see
@@ -1002,7 +1064,7 @@ export async function planLocation(
  * The estimate of every step, each priced on its own connection and region (a Neon step on the
  * Neon connection): one estimate per connection, merged in step order.
  */
-async function estimateSteps(
+export async function estimateSteps(
   steps: LocationPlanStep[],
   input: LocationInput,
   deps: LocationPlanDeps
@@ -1036,6 +1098,8 @@ export interface StepValues {
   externalIds?: Record<string, string>
   /** Values the run makes and never plans (by runSecret name). */
   secrets?: Record<string, string>
+  /** Public IPv4 addresses by role, for `as: 'address'` refs (an Azure public IP's). */
+  addresses?: Record<string, string>
   /** The SHA-256 of this build's enrol code (hex); required for a step whose ops boot a box. */
   enrolHash?: string
 }
@@ -1054,6 +1118,14 @@ function swap(v: unknown, values: StepValues): unknown {
       if (!id)
         throw new Error(`location step ref: the ${key} id from ${String(o.fromStep)} is missing`)
       return id
+    }
+    if (o.as === 'address') {
+      const ip = values.addresses?.[key]
+      if (!ip)
+        throw new Error(
+          `location step ref: the ${key} address from ${String(o.fromStep)} is missing`
+        )
+      return ip
     }
     const id = values.resources[key]
     if (!Number.isInteger(id) || id <= 0)

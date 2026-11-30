@@ -270,6 +270,14 @@ export const APPS_HUB: HubDef = {
       hint: 'Backups, restore drills and refreshes, per environment.',
       keywords: 'backup restore drill refresh copy production to staging rehearsal data'
     },
+    {
+      path: 'recovery',
+      adminOnly: true,
+      label: 'Hub recovery',
+      hint: 'The Hub’s own backups, its standby and the steps to bring the Hub back.',
+      keywords:
+        'disaster recovery dr standby failover promote fence self-backup hub backup rpo rto runbook'
+    },
     // ── Domains, DNS and certificates ──
     {
       path: 'domains',
@@ -385,6 +393,14 @@ export const APPS_HUB: HubDef = {
       label: 'Audit log',
       hint: 'Every change made through the Hub, by whom and when.',
       keywords: 'audit history who changed csv'
+    },
+    {
+      path: 'as-code',
+      adminOnly: true,
+      label: 'Hub as code',
+      hint: 'The Hub’s own setup in Git: export it, review changes as merge requests, apply them.',
+      keywords:
+        'git gitlab repository yaml export import infrastructure as code merge request drift apply setup backup'
     }
   ],
   groups: [
@@ -409,7 +425,7 @@ export const APPS_HUB: HubDef = {
       key: 'databases',
       label: 'Databases',
       title: 'Databases and caches',
-      tabs: ['databases', 'data']
+      tabs: ['databases', 'data', 'recovery']
     },
     {
       key: 'domains',
@@ -434,7 +450,7 @@ export const APPS_HUB: HubDef = {
       key: 'access',
       label: 'Access',
       title: 'People and access',
-      tabs: ['people', 'signin', 'access', 'secrets', 'connections', 'audit']
+      tabs: ['people', 'signin', 'access', 'secrets', 'connections', 'audit', 'as-code']
     }
   ]
 }

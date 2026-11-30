@@ -280,8 +280,32 @@ export const LINKABLE_SERVER_TYPES: readonly string[] = Object.freeze([
   // A Neon project: its primary branch (an AWS deploy location's shared database).
   'neon.project',
   'azure.sql_server',
-  'azure.sql_database'
+  'azure.sql_database',
+  // An Azure deploy location's shared database (Azure Database for PostgreSQL flexible server).
+  'azure.postgres_server'
 ])
+
+/**
+ * An Azure Database for PostgreSQL link: PostgreSQL, so the server's engine must be pg
+ * (ENGINE_MISMATCH); an empty host comes from the server's observed `fqdn`. Port 5432.
+ */
+function resolveAzurePostgres(f: ServerFields, fields: Record<string, unknown>): ServerFields {
+  if (f.engine !== 'pg')
+    throw new HubDbError(
+      'ENGINE_MISMATCH',
+      'Azure Database for PostgreSQL runs PostgreSQL: this server’s engine must be PostgreSQL.',
+      400
+    )
+  if (f.host) return { ...f, port: f.port ?? 5432 }
+  const fqdn = typeof fields.fqdn === 'string' ? cleanHost(fields.fqdn) : null
+  if (!fqdn)
+    throw new HubDbError(
+      'BAD_RESOURCE',
+      'That PostgreSQL server has no address yet (it may still be starting): try again when it is available, or enter the host.',
+      400
+    )
+  return { ...f, host: fqdn, port: f.port ?? 5432 }
+}
 
 /**
  * Task 43: an Azure SQL link. Azure SQL is SQL Server: the server's engine must be mssql
@@ -375,6 +399,7 @@ export async function resolveServerResource(f: ServerFields): Promise<ServerFiel
   } catch {
     observed = null
   }
+  if (type === 'azure.postgres_server') return resolveAzurePostgres(f, observed?.fields ?? {})
   if (type !== 'aws.rds_instance') return resolveAzureServer(f, type, observed?.fields ?? {})
   const fields = observed?.fields ?? {}
   const engine = engineOfRds(fields.engine)

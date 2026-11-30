@@ -33,6 +33,8 @@ export interface PlacementSide {
 
 export interface LocationFacts {
   build_id: number
+  /** The cloud the location is built on (Azure locations since hubx azure; absent = AWS). */
+  provider: 'aws' | 'azure'
   key: string
   connection_id: number
   region: string | null
@@ -141,7 +143,7 @@ export async function locationOf(driverId: number): Promise<LocationFacts | null
     return null
   }
   if (!r) return null
-  const plan = parse(r.plan) as { input?: { region?: unknown } } | null
+  const plan = parse(r.plan) as { input?: { region?: unknown; provider?: unknown } } | null
   const made = parse(r.made) as { resources?: Record<string, unknown> } | null
   const res = made?.resources ?? {}
   const id = (k: string) => (Number.isSafeInteger(Number(res[k])) ? Number(res[k]) : null)
@@ -149,6 +151,7 @@ export async function locationOf(driverId: number): Promise<LocationFacts | null
     build_id: Number(r.id),
     key: String(r.key ?? ''),
     connection_id: Number(r.connection_id),
+    provider: plan?.input?.provider === 'azure' ? 'azure' : 'aws',
     region: typeof plan?.input?.region === 'string' ? plan.input.region : null,
     status: String(r.status ?? ''),
     rds_subnet_group: id('rds_subnet_group'),

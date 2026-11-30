@@ -19,6 +19,7 @@ import {
   type LocationUpkeep,
   locationError,
   locationKeys,
+  locationPath,
   locationToast,
   planReboot,
   type RebootPlan,
@@ -186,7 +187,7 @@ export function MachineUpdatesCard({ d }: { d: LocationDetail }) {
         <RebootPanel
           d={d}
           onClose={() => setPanel(null)}
-          onStarted={(id) => navigate(`/hub/drivers/aws/${id}`)}
+          onStarted={(id) => navigate(locationPath(id, d.provider))}
         />
       )}
     </SectionCard>

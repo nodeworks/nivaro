@@ -1,4 +1,4 @@
-// Hub deploy location (AWS): updating the agent and Traefik on a location's box (spec 5.12).
+// Hub deploy location (AWS and Azure): updating the agent and Traefik on a location's box (spec 5.12).
 //
 // planAgentUpdate reads the running agent's health over the pinned connection and sets it next to
 // this Hub release's pins (images.ts). runAgentUpdate re-plans (a changed box or a newer Hub
@@ -104,7 +104,10 @@ async function locationDriver(driverId: number): Promise<LocationDriver> {
     | undefined
   const buildId = Number(row?.location_build_id)
   if (!Number.isInteger(buildId) || buildId < 1)
-    throw new AgentUpdateError('NOT_A_LOCATION', 'That driver is not an AWS deploy location')
+    throw new AgentUpdateError(
+      'NOT_A_LOCATION',
+      'That driver is not a deploy location the Hub built'
+    )
   return { driver, buildId }
 }
 

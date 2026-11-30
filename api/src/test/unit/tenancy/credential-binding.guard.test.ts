@@ -240,6 +240,9 @@ const REDIS_SITES: Record<string, Entry> = {
   'services/hub/oidc/codes.ts :: `${P}${hashToken(code)}`': P(
     "the Hub's own OIDC codes: only with HUB=on, which a shared deployment refuses (deploymentModeProblem)"
   ),
+  'services/hub/code/lock.ts :: CODE_LOCK_KEY': P(
+    'the Hub-as-code apply lock (HUB=on only), not a credential'
+  ),
   'services/hub/promote-lock.ts :: hubSharedLockKey(id)': P(
     'a Hub-side lock (HUB=on only), not a credential'
   ),
@@ -413,7 +416,9 @@ const NVR_ALLOW: Record<string, string> = {
   'services/hub/location/watch.ts :: nvr:hub:location-stale:': HUB,
   'services/hub/data/lock.ts :: nvr:hub:data:': HUB,
   'services/hub/runbooks/lock.ts :: nvr:hub:runbook:': HUB,
+  'services/hub/code/lock.ts :: nvr:hub:code:apply': HUB,
   'services/hub/runbooks/cache-throttle.ts :: nvr:hub:caches-clear:': HUB,
+  'services/hub/dr/runner.ts :: nvr:hub:dr:run': HUB,
   'services/hub/deploy-evidence.ts :: nvr:hub:evidence:jobs:': HUB,
   'services/hub/deploys.ts :: nvr:hub:deploys:': HUB,
   'services/hub/oidc/codes.ts :: nvr:hub-oidc:code:': HUB,

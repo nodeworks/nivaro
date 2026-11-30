@@ -365,6 +365,12 @@ export async function planStandby(
         state: 'fail',
         text: 'An RDS standby lives in the standby location’s own network: pick a driver an AWS deploy location made.'
       })
+    else if (target.location.provider !== 'aws')
+      checks.push({
+        id: 'not_aws',
+        state: 'fail',
+        text: `${target.location.key} is an Azure deploy location: an RDS replica (and its promotion) is AWS-only. Pick an AWS location, or put the environment on a Neon database to stand by on Azure.`
+      })
     else {
       if (target.location.connection_id !== shape.connection_id)
         checks.push({

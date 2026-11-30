@@ -139,7 +139,7 @@ export function checkFilesTarget(v: unknown): FilesTarget {
 }
 
 /** `{access_key_id, secret_access_key}` sealed; the mask keeps; null clears. */
-function nextTargetSecret(incoming: unknown, stored: string | null): string | null {
+export function nextTargetSecret(incoming: unknown, stored: string | null): string | null {
   if (incoming === undefined || incoming === HUB_MASK) return stored
   if (incoming === null || incoming === '') return null
   if (typeof incoming !== 'object' || Array.isArray(incoming))

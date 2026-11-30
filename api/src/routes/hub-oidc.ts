@@ -10,6 +10,7 @@ import { escapeHtml, randomToken, verifyPkceS256, withAuthResponse } from '../li
 import { sessionPrincipal } from '../middleware/authenticate.js'
 import { accessPendingSignIn } from '../services/access-pending.js'
 import { encryptValue, isEncrypted } from '../services/encryption.js'
+import { drMachineGate } from '../services/hub/dr/guard.js'
 import { hubModeEnabled } from '../services/hub/mode.js'
 import { checkAuthorizeRequest } from '../services/hub/oidc/authorize-check.js'
 import {
@@ -214,6 +215,8 @@ async function hubSigninBlocker(redis: { ping?: () => Promise<unknown> } | undef
 
 export async function hubOidcRoutes(app: FastifyInstance) {
   if (!hubModeEnabled()) return
+  // Hub disaster recovery: a standby or fenced Hub never answers apps (services/hub/dr/guard.ts).
+  app.addHook('onRequest', drMachineGate)
 
   if (!app.hasContentTypeParser('application/x-www-form-urlencoded'))
     app.addContentTypeParser(

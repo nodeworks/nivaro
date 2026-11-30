@@ -180,7 +180,9 @@ describe('azure adapter: registration', () => {
     expect(azureAdapter.connection.hosts({})).toEqual([
       'management.azure.com',
       'login.microsoftonline.com',
-      'prices.azure.com'
+      'prices.azure.com',
+      // Azure deploy locations: the VM boot diagnostics log (a SAS URL, no credentials sent).
+      '*.blob.core.windows.net'
     ])
     expect(azureAdapter.connection.fields.find((f) => f.key === 'client_secret')?.secret).toBe(true)
     expect(azureAdapter.types.map((t) => t.key)).toEqual([
@@ -189,7 +191,17 @@ describe('azure adapter: registration', () => {
       'azure.sql_firewall_rule',
       'azure.sql_database',
       'azure.sql_private_endpoint',
-      'azure.budget'
+      'azure.budget',
+      // Hub program 2 (idea #11): an Azure deploy location's parts and Azure DNS.
+      'azure.virtual_network',
+      'azure.subnet',
+      'azure.network_security_group',
+      'azure.public_ip',
+      'azure.network_interface',
+      'azure.virtual_machine',
+      'azure.postgres_server',
+      'azure.dns_zone',
+      'azure.dns_record'
     ])
     const cfg = { tenant_id: TENANT, client_id: CLIENT, subscription_ids: [SUB] }
     expect(azureAdapter.connection.validate?.(cfg, { client_secret: SECRET })).toEqual([])
