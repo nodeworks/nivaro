@@ -364,7 +364,9 @@ describe('submission status link (rt9 #22)', () => {
       expect(res.statusCode).toBe(201)
       expect(res.json().data.status_url).toBeTruthy()
       emailed.push(res.json().data.status_emailed)
-      expect(JSON.stringify(res.json())).not.toMatch(/cap|limit/i)
+      // The words a person reads, not the random id and status token (which may hold "cap").
+      const { id: _id, status_url: _url, ...words } = res.json().data
+      expect(JSON.stringify(words)).not.toMatch(/cap|limit/i)
     }
     expect(emailed).toEqual([true, true, true, false])
     await new Promise((r) => setTimeout(r, 20))
