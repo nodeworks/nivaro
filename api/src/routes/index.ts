@@ -180,12 +180,14 @@ import { hubInsightDeploymentRoutes, hubInsightLinkRoutes } from './hub-insight-
 import { hubLifecycleRoutes } from './hub-lifecycle.js'
 import { hubLinkRoutes } from './hub-link.js'
 import { hubDeploymentBannerRoutes, hubLinkBannerRoutes } from './hub-link-banner.js'
+import { hubDeploymentCacheRoutes, hubLinkCacheRoutes } from './hub-link-caches.js'
 import { hubDeploymentCloneRoutes, hubLinkCloneRoutes } from './hub-link-clone.js'
 import { hubOidcRoutes } from './hub-oidc.js'
 import { hubOpsRoutes } from './hub-ops.js'
 import { hubOpsDeploymentRoutes, hubOpsLinkRoutes } from './hub-ops-link.js'
 import { hubProviderOutputRoutes } from './hub-provider-outputs.js'
 import { hubProviderRoutes } from './hub-providers.js'
+import { hubRunbookRoutes } from './hub-runbooks.js'
 import { hubSigninAdminRoutes } from './hub-signin-admin.js'
 import { hubStatusPublicRoutes } from './hub-status-public.js'
 import { hubStripRoutes } from './hub-strip.js'
@@ -528,6 +530,9 @@ export async function registerRoutes(app: FastifyInstance) {
   // Hub incident status banner (plain text, bearer-only): beside each link.
   await app.register(hubLinkBannerRoutes, { prefix: '/hub-link' })
   await app.register(hubDeploymentBannerRoutes, { prefix: '/hub-deployment' })
+  // Hub runbook "clear the app's caches" (moves the config number only, bearer-only).
+  await app.register(hubLinkCacheRoutes, { prefix: '/hub-link' })
+  await app.register(hubDeploymentCacheRoutes, { prefix: '/hub-deployment' })
   // Hub verification (smoke reads as the app's service identity, extension inventory).
   await app.register(hubVerifyLinkRoutes, { prefix: '/hub-link' })
   await app.register(hubVerifyDeploymentRoutes, { prefix: '/hub-deployment' })
@@ -559,6 +564,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(hubFleetRoutes, { prefix: '/hub' })
   // Hub incidents, on-call rotas + paging, status pages, post-mortems (HUB=on only).
   await app.register(hubIncidentRoutes, { prefix: '/hub' })
+  // Hub runbooks (named operations buttons) + the incident copilot (HUB=on only).
+  await app.register(hubRunbookRoutes, { prefix: '/hub' })
   // The public status page (token link, no sign-in; its own plugin; HUB=on only).
   await app.register(hubStatusPublicRoutes, { prefix: '/hub/status-page' })
   await app.register(hubOidcRoutes, { prefix: '/hub/oidc' })

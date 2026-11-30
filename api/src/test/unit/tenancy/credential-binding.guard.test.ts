@@ -412,6 +412,7 @@ const NVR_ALLOW: Record<string, string> = {
   'services/hub/location/store.ts :: nvr:hub:location-start': HUB,
   'services/hub/location/watch.ts :: nvr:hub:location-stale:': HUB,
   'services/hub/data/lock.ts :: nvr:hub:data:': HUB,
+  'services/hub/runbooks/lock.ts :: nvr:hub:runbook:': HUB,
   'services/hub/deploy-evidence.ts :: nvr:hub:evidence:jobs:': HUB,
   'services/hub/deploys.ts :: nvr:hub:deploys:': HUB,
   'services/hub/oidc/codes.ts :: nvr:hub-oidc:code:': HUB,
