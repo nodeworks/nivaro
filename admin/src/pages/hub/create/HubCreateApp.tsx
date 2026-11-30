@@ -126,9 +126,16 @@ interface SecretDraft {
 let secretSeq = 1
 
 /** The mode an environment really uses: an AWS-only choice falls back off such a location. */
-function effectiveDbMode(e: EnvDraft, location: { shared_database: boolean } | null): DbMode {
-  // On an AWS location the default is the location's own choice, not a server elsewhere.
-  if (location && !e.dbChosen) return 'rds_own'
+function effectiveDbMode(
+  e: EnvDraft,
+  location: { shared_database: boolean; provider?: 'aws' | 'azure' } | null
+): DbMode {
+  const azure = location?.provider === 'azure'
+  // On a location the default is the location's own choice, not a server elsewhere: an AWS
+  // location's own RDS; an Azure one's shared server, else a database on the box.
+  if (location && !e.dbChosen)
+    return azure ? (location.shared_database ? 'rds_shared' : 'bundled') : 'rds_own'
+  if (azure && e.dbMode === 'rds_own') return location.shared_database ? 'rds_shared' : 'bundled'
   return AWS_ONLY_DB.has(e.dbMode) &&
     (!location || (e.dbMode === 'rds_shared' && !location.shared_database))
     ? 'server'
@@ -191,10 +198,17 @@ const DB_MODE_OPTIONS = [
   { value: 'existing', label: 'A database the Hub already has' }
 ]
 
-/** On an AWS deploy location: its own choices first, then a server elsewhere. */
-function awsDbModeOptions(sharedDatabase: boolean, provider: 'rds' | 'neon' | null = 'rds') {
+/**
+ * On an AWS or Azure deploy location: its own choices first, then a server elsewhere. An Azure
+ * location offers no own-RDS choice (its shared PostgreSQL server or Neon project instead).
+ */
+function awsDbModeOptions(
+  sharedDatabase: boolean,
+  provider: 'rds' | 'neon' | 'azure' | null = 'rds',
+  cloud: 'aws' | 'azure' = 'aws'
+) {
   return [
-    { value: 'rds_own', label: 'Its own RDS server' },
+    ...(cloud === 'azure' ? [] : [{ value: 'rds_own', label: 'Its own RDS server' }]),
     ...(sharedDatabase
       ? [
           {
@@ -202,7 +216,9 @@ function awsDbModeOptions(sharedDatabase: boolean, provider: 'rds' | 'neon' | nu
             label:
               provider === 'neon'
                 ? 'The location’s shared Neon database'
-                : 'The location’s shared RDS server'
+                : provider === 'azure'
+                  ? 'The location’s shared PostgreSQL server'
+                  : 'The location’s shared RDS server'
           }
         ]
       : []),
@@ -228,7 +244,7 @@ function DbChoiceNote({
 }: {
   mode: DbMode
   location: string
-  sharedProvider?: 'rds' | 'neon' | null
+  sharedProvider?: 'rds' | 'neon' | 'azure' | null
 }) {
   const warn = mode === 'bundled' || mode === 'server' || mode === 'existing'
   const words =
@@ -237,7 +253,9 @@ function DbChoiceNote({
       : mode === 'rds_shared'
         ? sharedProvider === 'neon'
           ? `A database of its own in ${location}’s shared Neon project.`
-          : `A database of its own on ${location}’s shared RDS server.`
+          : sharedProvider === 'azure'
+            ? `A database of its own on ${location}’s shared Azure PostgreSQL server.`
+            : `A database of its own on ${location}’s shared RDS server.`
         : mode === 'bundled'
           ? `${BUNDLED_DB_WARNING}. A PostgreSQL container on the machine: about $0 a month, but it goes with the machine, and the Hub’s backups (off until turned on) are its only copy.`
           : `This location may not be able to reach that database server: ${location} may not reach a server outside its network. The creation’s database check stops with a clear message if it cannot.`
@@ -695,7 +713,11 @@ export function HubCreateApp({
 
   const freeDatabases = (databases.data ?? []).filter((d) => !d.environment)
   const dbModeOptions = awsLocation
-    ? awsDbModeOptions(awsLocation.shared_database, awsLocation.shared_database_provider)
+    ? awsDbModeOptions(
+        awsLocation.shared_database,
+        awsLocation.shared_database_provider,
+        awsLocation.provider
+      )
     : DB_MODE_OPTIONS
   const serverOptions = [
     { value: '', label: 'Pick a server' },

@@ -361,6 +361,7 @@ import {
   hubSigninDocs
 } from './sections/hub.js'
 import { hubApiDocs, sdkHubDocs } from './sections/hub-api.js'
+import { hubAzureLocationsDocs } from './sections/hub-azure-locations.js'
 import { hubCapacityDocs } from './sections/hub-capacity.js'
 import { hubChangesDocs } from './sections/hub-changes.js'
 import { hubConfigDocs } from './sections/hub-config.js'
@@ -1260,6 +1261,7 @@ export const navSections: NavGroup[] = [
       hubChangesDocs,
       hubDockerDocs,
       hubAwsLocationsDocs,
+      hubAzureLocationsDocs,
       hubSigninDocs,
       hubDatabasesDocs,
       hubCreateDocs,
