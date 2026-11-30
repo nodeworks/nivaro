@@ -95,6 +95,7 @@ const run = {
   shots: 1,
   blocked_hosts: ['fonts.example.net'],
   sandbox: 'off',
+  code: null,
   ms: 11200,
   failed_step: 3,
   reason: 'Step 3 of 3 (Wait for “Projects”): “Projects” did not show in 10 s — 2 passed before it',
@@ -104,12 +105,16 @@ const run = {
   created_at: '2026-11-30T11:00:00Z'
 }
 
-function answer(production: boolean) {
+function answer(
+  production: boolean,
+  browser = { available: true, sandbox: 'required', runs_as: 'hub' }
+) {
   h.get.mockImplementation(async () => ({
     data: {
       data: {
         production,
         max_journeys: 5,
+        browser,
         journeys: [journey],
         trends: [
           {
@@ -204,5 +209,12 @@ describe('JourneysCard', () => {
     expect(body.steps.map((s) => s.kind)).toEqual(['goto', 'sign_in', 'wait_text', 'click'])
     expect(body.steps.every((s) => !('key' in s))).toBe(true)
     expect(body.writes_allowed).toBe(false)
+  })
+
+  it('says when journeys cannot run here and what the operator can do', async () => {
+    answer(false, { available: true, sandbox: 'refused', runs_as: 'hub' })
+    mount()
+    expect(await screen.findByText(/HUB_JOURNEYS_UNSANDBOXED=on/)).toBeTruthy()
+    expect(screen.getByText(/never run without it/)).toBeTruthy()
   })
 })

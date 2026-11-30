@@ -84,7 +84,8 @@ export interface Journey extends JourneyBody {
 }
 
 export type JourneyTrigger = RunTrigger | 'schedule'
-export type JourneyRunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'unverified'
+/** `missed`: a scheduled slot that did not run (the one before was still going, or no browser was free). */
+export type JourneyRunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'unverified' | 'missed'
 
 export interface StepResult {
   id: string
@@ -110,6 +111,8 @@ export interface JourneyRun {
   blocked_hosts: string[]
   /** Chromium's own sandbox: on, off (--no-sandbox inside the isolated runner), null = not started. */
   sandbox: 'on' | 'off' | null
+  /** JOURNEY_SANDBOX_UNAVAILABLE, JOURNEY_KEY_UNBINDABLE, JOURNEYS_NOT_ALLOWED … or null. */
+  code: string | null
   ms: number | null
   failed_step: number | null
   reason: string | null
@@ -136,9 +139,17 @@ export interface JourneyTrend {
   slowest_ms: number | null
 }
 
+export interface BrowserState {
+  available: boolean
+  /** required = sandbox or nothing (default); refused = no sandbox here and no opt-in; unsandboxed_allowed = operator opt-in. */
+  sandbox: 'required' | 'refused' | 'unsandboxed_allowed'
+  runs_as: 'nobody' | 'hub' | null
+}
+
 export interface EnvJourneys {
   production: boolean
   max_journeys: number
+  browser: BrowserState
   journeys: Journey[]
   trends: JourneyTrend[]
   runs: JourneyRun[]

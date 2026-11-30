@@ -31,6 +31,7 @@ import {
   ToneChip
 } from '../hub-parts'
 import {
+  type BrowserState,
   CLICK_ROLES,
   createJourney,
   deleteJourney,
@@ -66,14 +67,16 @@ const RUN_TONE: Record<JourneyRunStatus, ChipTone> = {
   failed: 'down',
   queued: 'neutral',
   running: 'live',
-  unverified: 'warn'
+  unverified: 'warn',
+  missed: 'warn'
 }
 const RUN_WORDS: Record<JourneyRunStatus, string> = {
   passed: 'Passed',
   failed: 'Failed',
   queued: 'Waiting',
   running: 'Running',
-  unverified: 'Not judged'
+  unverified: 'Not judged',
+  missed: 'Missed'
 }
 /** Trend dots: one per run, oldest first. Solid fills, readable in both themes. */
 const DOT_CLASS: Record<JourneyRunStatus, string> = {
@@ -81,7 +84,8 @@ const DOT_CLASS: Record<JourneyRunStatus, string> = {
   failed: 'bg-red-500 dark:bg-red-400',
   unverified: 'bg-amber-400 dark:bg-amber-300',
   queued: 'bg-slate-300 dark:bg-slate-600',
-  running: 'bg-sky-400 dark:bg-sky-300'
+  running: 'bg-sky-400 dark:bg-sky-300',
+  missed: 'bg-slate-400 dark:bg-slate-500'
 }
 
 function RunChip({ status }: { status: JourneyRunStatus }) {
@@ -154,6 +158,7 @@ export function JourneysCard({
         )
       ) : (
         <>
+          <BrowserNotice state={data.browser} runs={data.runs} />
           {data.production && (
             <p className='m-0 flex items-start gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 text-[12px] text-slate-600 dark:border-border dark:bg-muted/30 dark:text-slate-300'>
               <Lock className='mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400' aria-hidden />
@@ -217,6 +222,34 @@ export function JourneysCard({
         </>
       )}
     </SectionCard>
+  )
+}
+
+/** Whether journeys can run on this Hub — and, when they cannot or run with less isolation, what the operator can do. */
+function BrowserNotice({ state, runs }: { state: BrowserState; runs: JourneyRun[] }) {
+  const sandboxFailed = runs.some((r) => r.code === 'JOURNEY_SANDBOX_UNAVAILABLE')
+  if (state.available && state.sandbox === 'required' && !sandboxFailed) return null
+  const warn = !state.available || state.sandbox === 'refused' || sandboxFailed
+  const text = !state.available
+    ? 'This Hub has no browser (Chromium), so journeys do not run here. They need the full Hub image.'
+    : state.sandbox === 'refused' || sandboxFailed
+      ? 'Journeys do not run on this Hub: Chromium’s own sandbox cannot start here, and they never run without it. The operator can run the Hub as a non-root user with user namespaces allowed (for example a seccomp profile that permits them), or set HUB_JOURNEYS_UNSANDBOXED=on to accept reduced isolation.'
+      : `Reduced isolation: the operator set HUB_JOURNEYS_UNSANDBOXED=on, so when Chromium’s sandbox cannot start a journey runs without it, in a separate process with no Hub secrets${
+          state.runs_as === 'nobody'
+            ? ' as an unprivileged user.'
+            : ' — but as the same user as the Hub, which can read the Hub’s own settings.'
+        }`
+  return (
+    <p
+      className={cn(
+        'm-0 border-b px-4 py-2 text-[12px]',
+        warn
+          ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200'
+          : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-border dark:bg-muted/30 dark:text-slate-300'
+      )}
+    >
+      {text}
+    </p>
   )
 }
 
@@ -554,7 +587,7 @@ function RunDetail({ run: r }: { run: JourneyRun }) {
         <p className='m-0 text-[11px] text-slate-500 dark:text-muted-foreground'>
           {r.sandbox === 'on'
             ? 'Browser ran in its own sandbox, in a separate process with no Hub secrets.'
-            : 'Browser ran without its own sandbox (this server cannot give it one), in a separate process with no Hub secrets.'}
+            : 'Reduced isolation: the browser ran without its own sandbox (the operator allowed it with HUB_JOURNEYS_UNSANDBOXED=on), in a separate process with no Hub secrets.'}
         </p>
       )}
       {r.blocked_hosts.length > 0 && (
@@ -823,7 +856,8 @@ function JourneyEditor({
           </button>
           <span className='text-[11px] tabular-nums text-slate-500 dark:text-muted-foreground'>
             {steps.length} of 25 · start with Go to · text you type here is shown in run logs, so
-            never put a password in a step
+            never put a password in a step · pictures show what the smoke account sees (it reads
+            every collection), and the app’s owners on the Hub see them too
           </span>
         </div>
       </fieldset>
