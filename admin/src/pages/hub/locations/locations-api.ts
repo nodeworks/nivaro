@@ -224,7 +224,11 @@ export interface RebootPlan {
     words: string | null
     next_opening: string | null
     message: string | null
+    /** The location's own window cannot be read. */
+    invalid?: boolean
   }
+  /** The stacks that were healthy when planned (judged after the reboot); null = every one. */
+  stacks_before?: string[] | null
   needs_reason: boolean
   smoke_suites: number
   blockers: Array<{ code: string; message: string }>
@@ -1078,6 +1082,19 @@ export const LOCATION_CODE_COPY: Record<string, Copy> = {
   REASON_REQUIRED: {
     title: 'Say why this cannot wait',
     hint: 'Between 10 and 500 characters; the owners see it.'
+  },
+  RUN_IN_PROGRESS: {
+    title: 'Something is changing an app on this machine',
+    hint: 'A deploy, move, scale run or upgrade is running there. Reboot once it has finished.',
+    detail: true
+  },
+  AGENT_BUSY: {
+    title: 'The agent was changing a stack when asked to reboot',
+    hint: 'Nothing restarted. Try again in a few minutes.'
+  },
+  INTERRUPTED: {
+    title: 'The Hub stopped while this reboot ran',
+    hint: 'Check that the machine and its apps are back; plan a new reboot if it is still needed.'
   },
   OUTSIDE_WINDOW_ADMIN_ONLY: {
     title: 'Only an administrator on their own session can do this',

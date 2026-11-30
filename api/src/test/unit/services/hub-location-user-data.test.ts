@@ -216,7 +216,10 @@ describe('host reboot units (agent 0.2.8)', () => {
 
   it('the agent reads the host folder; the host gets the status timer and the reboot path unit', () => {
     expect(s).toContain(`HUB_AGENT_HOST_DIR: ${HOST_DIR}`)
-    expect(s).toContain('dnf install -y docker dnf-automatic openssl dnf-utils')
+    expect(s).toContain('dnf install -y dnf-plugins-core || true')
+    // The status file is built where the container cannot reach, then renamed in.
+    expect(s).toContain('> $K/status.json.tmp && mv -f $K/status.json.tmp $D/status.json')
+    expect(s).not.toContain('$D/status.json.tmp')
     expect(s).toContain('systemctl enable --now nivaro-host-status.timer nivaro-reboot.path')
     expect(s).toContain(`PathExists=${HOST_DIR}/reboot.request`)
     expect(s).toContain('ExecStartPost=-/usr/local/sbin/nivaro-host-status')
@@ -246,7 +249,7 @@ describe('host reboot units (agent 0.2.8)', () => {
 
   it('the status line the host prints is what the agent reads', async () => {
     const hs = heredoc('NIVARO_HS')
-    const printf = hs.slice(hs.indexOf("printf '{"), hs.indexOf(' > $D/status.json.tmp'))
+    const printf = hs.slice(hs.indexOf("printf '{"), hs.indexOf(' > $K/status.json.tmp'))
     const vars = [
       'now=2026-11-30T11:30:00Z',
       'need=true',

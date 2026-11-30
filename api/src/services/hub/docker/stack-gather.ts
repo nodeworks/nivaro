@@ -427,7 +427,7 @@ export async function gatherStackFacts(
   }
 
   if (health) {
-    const { agentTakesRepo } = await import('../registries/pull-auth.js')
+    const { agentPullProblem, agentTakesRepo } = await import('../registries/pull-auth.js')
     const { registryRefusal } = await import('../registries/allow.js')
     const takes = (repo: string) => agentTakesRepo(health as AgentHealth, registryRows, repo)
     facts.edge = health.edge === 'publish' ? 'publish' : 'traefik'
@@ -437,7 +437,16 @@ export async function gatherStackFacts(
       .map(([id]) => id)
       .sort()
     const refused = registryRefusal(registryRows, imageRepo, hubImage(), health.images ?? [])
-    facts.registryProblem = refused ? { code: refused.code, text: refused.message } : null
+    // An agent before 0.2.8 cannot sign in or take the list: "update the agent".
+    const tooOld = agentPullProblem(health, registryRows, [
+      imageRepo,
+      ...Object.values(extensions).map((pin) => pin.slice(0, pin.indexOf('@')))
+    ])
+    facts.registryProblem = refused
+      ? { code: refused.code, text: refused.message }
+      : tooOld
+        ? { code: 'AGENT_TOO_OLD', text: tooOld }
+        : null
     facts.publishPortProblem = publishPortProblem(health, row)
   }
 

@@ -366,14 +366,22 @@ describe('reboot run', () => {
 
   it('stacks that do not come back: STACKS_UNHEALTHY', async () => {
     const back = health({ host: host({ boot_id: BOOT_B }) })
+    // Healthy when planned, down after the reboot.
+    let after = false
     const { row } = await run([health(), health(), back], {
       agent: {
-        stack: async (_d: unknown, name: string) =>
-          ({
+        reboot: async (_d: unknown, boot: string) => {
+          after = true
+          return { rebooting: true, boot_id: boot }
+        },
+        stack: async (_d: unknown, name: string) => {
+          const down = after && name === 'beta-prod'
+          return {
             name,
-            state: name === 'beta-prod' ? 'degraded' : 'converged',
-            services: [{ name, replicas: { desired: 1, running: name === 'beta-prod' ? 0 : 1 } }]
-          }) as never
+            state: down ? 'degraded' : 'converged',
+            services: [{ name, replicas: { desired: 1, running: down ? 0 : 1 } }]
+          } as never
+        }
       }
     })
     expect(row).toMatchObject({ status: 'failed', error_code: 'STACKS_UNHEALTHY' })
@@ -435,6 +443,195 @@ describe('reboot run', () => {
         fakes([health()], { now: () => Date.now() }).deps
       )
     ).rejects.toMatchObject({ status: 409 })
+  })
+})
+
+describe('review fixes', () => {
+  async function run(seq: Array<unknown | Error>, over = {}) {
+    const f = fakes(seq, over)
+    const plan = await reboot.planReboot(buildId, f.deps)
+    const started = await reboot.startReboot(buildId, plan.plan_hash, ACTOR, {}, f.deps)
+    await started.done
+    return { row: await readLocationBuild(started.id), calls: f.calls, id: started.id }
+  }
+  const back = () => health({ host: host({ boot_id: BOOT_B, reboot_required: false }) })
+
+  it('a lost answer to the reboot call is waited out: the box rebooting makes it ready', async () => {
+    const lost = async () => {
+      throw new AgentError('AGENT_UNREACHABLE', 0, 'timed out')
+    }
+    const { row } = await run([health(), health(), back()], { agent: { reboot: lost } })
+    expect(row?.status).toBe('ready')
+    expect(row?.steps.find((s) => s.key === 'reboot')?.note).toContain('lost')
+    // A 5xx is no answer either; with no new boot the deadline decides.
+    const err = async () => {
+      throw new AgentError('ENGINE_ERROR', 502, 'x')
+    }
+    await db('nivaro_hub_location_builds').where({ kind: 'reboot' }).del()
+    const never = await run([health(), health(), health()], { agent: { reboot: err } })
+    expect(never.row).toMatchObject({ status: 'failed', error_code: 'REBOOT_TIMEOUT' })
+  })
+
+  it('a definite refusal (the agent is busy) fails at once and takes the banner down', async () => {
+    const busy = async () => {
+      throw new AgentError('AGENT_BUSY', 409, 'busy')
+    }
+    const { row, calls } = await run([health(), health()], { agent: { reboot: busy } })
+    expect(row).toMatchObject({ status: 'failed', error_code: 'AGENT_BUSY' })
+    expect(calls.banners.filter(([, b]) => 'clear' in (b as object))).toHaveLength(2)
+  })
+
+  it('never while a deploy runs on the machine; nothing writes to a machine that is rebooting', async () => {
+    await db('nivaro_hub_deploys').insert({
+      app_id: 1,
+      environment_id: envIds[1],
+      kind: 'promote',
+      version: '0.3.230',
+      status: 'running',
+      heartbeat_at: new Date()
+    })
+    const plan = await reboot.planReboot(buildId, fakes([health()], { now: () => Date.now() }).deps)
+    expect(plan.blockers).toEqual([
+      { code: 'RUN_IN_PROGRESS', message: expect.stringContaining('a deploy') }
+    ])
+    await db('nivaro_hub_deploys').del()
+    const { rebootLiveOn } = await import('../../../services/hub/location/reboot-live.js')
+    expect(await rebootLiveOn(driverId)).toBeNull()
+    const [id] = (await db('nivaro_hub_location_builds').insert({
+      key: 'loc-a-reboot-live',
+      connection_id: 4,
+      kind: 'reboot',
+      driver_id: driverId,
+      status: 'running',
+      plan: '{}',
+      plan_hash: 'x'.repeat(64),
+      made: '{}',
+      steps: '[]',
+      heartbeat_at: new Date()
+    })) as number[]
+    expect(await rebootLiveOn(driverId)).toBe(id)
+  })
+
+  it('a reboot whose Hub process died is closed: banner down, audit, administrators told', async () => {
+    const [id] = (await db('nivaro_hub_location_builds').insert({
+      key: 'loc-a-reboot-dead',
+      connection_id: 4,
+      kind: 'reboot',
+      driver_id: driverId,
+      status: 'running',
+      plan: JSON.stringify({ location: { name: 'East box' }, environments: [{ id: envIds[0] }] }),
+      plan_hash: 'x'.repeat(64),
+      made: '{}',
+      steps: '[]',
+      heartbeat_at: new Date(NOW - 10 * 60_000)
+    })) as number[]
+    const f = fakes([health()])
+    expect(await reboot.interruptStaleReboots(driverId, f.deps)).toBe(1)
+    expect(await readLocationBuild(id)).toMatchObject({
+      status: 'interrupted',
+      error_code: 'INTERRUPTED'
+    })
+    expect(f.calls.banners).toEqual([
+      [envIds[0], { clear: true, incident_id: reboot.REBOOT_BANNER_BASE + id }]
+    ])
+    expect(f.calls.notices).toEqual(['Reboot of deploy location East box was interrupted'])
+    const actions = vi
+      .mocked(logActivity)
+      .mock.calls.map((c) => (c[0] as { action: string }).action)
+    expect(actions).toContain('hub-location-reboot-end')
+    // Nothing left to close; a beating row is never touched.
+    expect(await reboot.interruptStaleReboots(driverId, f.deps)).toBe(0)
+  })
+
+  it('the row keeps beating through a long smoke step', async () => {
+    await up574(db)
+    await db('nivaro_hub_smoke_suites').del()
+    for (const env of envIds)
+      await db('nivaro_hub_smoke_suites').insert({
+        environment_id: env,
+        enabled: true,
+        checks: JSON.stringify([{ id: 'abcdef12', kind: 'http', name: 'home', path: '/' }])
+      })
+    const beats: boolean[] = []
+    let clock = NOW
+    const f = fakes([health(), health(), back()], {
+      now: () => clock,
+      smoke: async (
+        _env: number,
+        rowId: number,
+        _a: string | null,
+        beat: () => Promise<boolean>
+      ) => {
+        // Four minutes of checks: the run says it is alive while it waits.
+        clock += 4 * 60_000
+        beats.push(await beat())
+        const row = await readLocationBuild(rowId)
+        expect(row?.heartbeat_at?.getTime()).toBe(clock)
+        return 'passed'
+      }
+    })
+    const plan = await reboot.planReboot(buildId, f.deps)
+    const started = await reboot.startReboot(buildId, plan.plan_hash, ACTOR, {}, f.deps)
+    await started.done
+    expect(beats).toEqual([true, true])
+    expect((await readLocationBuild(started.id))?.status).toBe('ready')
+    await db('nivaro_hub_smoke_suites').del()
+  })
+
+  it('a stack already degraded before the reboot is not held against it', async () => {
+    let rebooted = false
+    const stack = async (_d: unknown, name: string) =>
+      ({
+        name,
+        state: name === 'beta-prod' ? 'degraded' : 'converged',
+        services: [{ name, replicas: { desired: 1, running: name === 'beta-prod' ? 0 : 1 } }]
+      }) as never
+    const f = fakes([health(), health(), back()], {
+      agent: {
+        stack,
+        reboot: async (_d: unknown, boot: string) => {
+          rebooted = true
+          return { rebooting: true, boot_id: boot }
+        }
+      }
+    })
+    const plan = await reboot.planReboot(buildId, f.deps)
+    expect(plan.stacks_before).toEqual(['acme-prod'])
+    const started = await reboot.startReboot(buildId, plan.plan_hash, ACTOR, {}, f.deps)
+    await started.done
+    expect(rebooted).toBe(true)
+    expect((await readLocationBuild(started.id))?.status).toBe('ready')
+  })
+
+  it('an unreadable window answers WINDOW_INVALID; a reason with the window open is ignored', async () => {
+    await db('nivaro_hub_location_upkeep').insert({
+      driver_id: driverId,
+      window_ranges: JSON.stringify([{ days: [1], from: '01:00', to: '02:00' }]),
+      window_tz: 'Mars/Olympus'
+    })
+    const f = fakes([health()])
+    const plan = await reboot.planReboot(buildId, f.deps)
+    expect(plan.window).toMatchObject({ open: false, invalid: true })
+    await expect(
+      reboot.startReboot(buildId, plan.plan_hash, ACTOR, {}, f.deps)
+    ).rejects.toMatchObject({ code: 'WINDOW_INVALID' })
+    await db('nivaro_hub_location_upkeep').del()
+    vi.mocked(logActivity).mockClear()
+    const g = fakes([health(), health(), back()])
+    const open = await reboot.planReboot(buildId, g.deps)
+    const started = await reboot.startReboot(
+      buildId,
+      open.plan_hash,
+      ACTOR,
+      { reason: 'not needed at all here' },
+      g.deps
+    )
+    await started.done
+    const actions = vi
+      .mocked(logActivity)
+      .mock.calls.map((c) => (c[0] as { action: string }).action)
+    expect(actions).not.toContain('hub-outside-window-start')
+    expect((await readLocationBuild(started.id))?.plan).toMatchObject({ reason: null })
   })
 })
 

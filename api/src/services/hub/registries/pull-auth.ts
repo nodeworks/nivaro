@@ -168,3 +168,31 @@ export async function syncAgentImages(
   await set(driver, want)
   return true
 }
+
+/** The first Hub agent that takes pull credentials and a private image list (0.2.8). */
+export const PULL_AUTH_AGENT_MIN_VERSION = '0.2.8'
+
+/**
+ * Why this agent cannot run these private images, or null. An agent before 0.2.8 ignores the
+ * pull credentials (a row that signs in), and a box the Hub built before 0.2.8 cannot be told
+ * the driver's list (its own list names only the Hub image): both say "update the agent",
+ * never "add it to HUB_AGENT_IMAGES", which an AWS location's owner cannot do.
+ */
+export function agentPullProblem(
+  health: Pick<AgentHealth, 'agent_version' | 'images' | 'hub_images' | 'hub_zones' | 'pull_auth'>,
+  rows: readonly RegistryRow[],
+  repos: string[]
+): string | null {
+  for (const raw of repos) {
+    const repo = repoOfImage(raw)
+    const row = coveringRow(rows, repo)
+    if (!row) continue
+    const hubBuiltOld =
+      Array.isArray(health.hub_zones) &&
+      health.hub_images === undefined &&
+      !(health.images ?? []).includes(repo)
+    if ((row.kind !== 'none' && health.pull_auth !== true) || hubBuiltOld)
+      return `Images from ${row.registry} need Hub agent ${PULL_AUTH_AGENT_MIN_VERSION} or later on this driver (it runs ${String(health.agent_version ?? 'an unknown version').slice(0, 16)}): update the agent first.`
+  }
+  return null
+}

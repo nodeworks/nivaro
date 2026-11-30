@@ -439,11 +439,18 @@ async function gatherDocker(
   {
     const { listRegistries } = await import('../registries/store.js')
     const { registryRefusal } = await import('../registries/allow.js')
-    const { agentTakesRepo } = await import('../registries/pull-auth.js')
+    const { agentPullProblem, agentTakesRepo } = await import('../registries/pull-auth.js')
     const rows = await listRegistries(driver.id).catch(() => [])
     out.registryProblem =
       registryRefusal(rows, out.imageRepo, hubImage(), out.health?.images ?? [])?.message ?? null
-    if (out.health) out.imageAllowed = agentTakesRepo(out.health, rows, out.imageRepo)
+    if (out.health) {
+      out.imageAllowed = agentTakesRepo(out.health, rows, out.imageRepo)
+      const pins = isObj(stack.extension_pins) ? Object.values(stack.extension_pins) : []
+      out.pullAgentProblem = agentPullProblem(out.health, rows, [
+        out.imageRepo,
+        ...pins.filter((p): p is string => typeof p === 'string')
+      ])
+    }
   }
 
   const placements = (await db('nivaro_hub_placements')

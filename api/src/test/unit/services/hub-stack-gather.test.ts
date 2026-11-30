@@ -737,6 +737,19 @@ describe('gatherStackFacts', () => {
     expect(f.imageAllowed).toBe(true)
     expect(f.registryProblem).toBeNull()
     expect(asked).toEqual(['registry.example.com/group/app:0.3.10'])
+    // A registry that signs in, on an agent before 0.2.8: update the agent, never a failed pull.
+    agent.health = async () => health({ hub_images: [] })
+    f = await facts({
+      privateDigest,
+      registries: async () => [{ ...row, kind: 'basic' }] as never
+    })
+    expect(f.registryProblem?.code).toBe('AGENT_TOO_OLD')
+    agent.health = async () => health({ hub_images: [], pull_auth: true })
+    f = await facts({
+      privateDigest,
+      registries: async () => [{ ...row, kind: 'basic' }] as never
+    })
+    expect(f.registryProblem).toBeNull()
     // Off the driver's list.
     f = await facts({ privateDigest, registries: async () => [] })
     expect(f.registryProblem?.code).toBe('IMAGE_NOT_IN_REGISTRY_LIST')

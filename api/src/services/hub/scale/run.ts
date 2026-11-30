@@ -180,6 +180,16 @@ export async function renderCurrentSpec(t: ScaleTarget, shape: ScaleShape): Prom
   const driver = await getDriver(shared.driver_id)
   if (driver?.kind !== 'docker')
     throw new Stop('failed', 'NO_DRIVER', 'The shared deployment names no Docker driver.')
+  {
+    // Hub agent 0.2.8: never write to a machine that is rebooting for updates.
+    const { rebootLiveOn } = await import('../location/reboot-live.js')
+    if (await rebootLiveOn(driver.id))
+      throw new Stop(
+        'failed',
+        'LOCATION_REBOOTING',
+        'The machine of this deploy location is rebooting for updates: try again once it is back (a few minutes).'
+      )
+  }
   const recorded = await recordedImage(shared.id, shared.version_pin)
   if (!recorded || !PIN_RE.test(recorded.image))
     throw new Stop(

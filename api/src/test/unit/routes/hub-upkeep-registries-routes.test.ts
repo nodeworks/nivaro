@@ -60,6 +60,7 @@ vi.mock('../../../services/hub/docker/agent-client.js', async (orig) => ({
 const { db } = (await import('../../../db/index.js')) as unknown as { db: Knex }
 const migrations = [
   await import('../../../db/migrations/542_hub_tables.js'),
+  await import('../../../db/migrations/543_hub_promotions.js'),
   await import('../../../db/migrations/546_hub_stack_settings.js'),
   await import('../../../db/migrations/587_hub_location_builds.js'),
   await import('../../../db/migrations/591_hub_upkeep_registries.js')
@@ -327,6 +328,21 @@ describe('private registries', () => {
     expect(bad.json()).toMatchObject({ code: 'BAD_REPOSITORIES' })
     const del = await app.inject({ method: 'DELETE', url: `${url()}/${id}`, headers: asAdmin })
     expect(del.json().data).toMatchObject({ deleted: true })
+  })
+
+  it('removing the driver removes its credentials and upkeep row', async () => {
+    await db('nivaro_hub_registry_credentials').insert({
+      driver_id: driverId,
+      registry: 'a.io',
+      kind: 'none',
+      repositories: '["a.io/x"]'
+    })
+    await db('nivaro_hub_location_upkeep').insert({ driver_id: driverId })
+    await db('nivaro_hub_environments').del()
+    const { deleteDriver } = await import('../../../services/hub/drivers.js')
+    expect(await deleteDriver(driverId)).toEqual({ ok: true })
+    expect(await db('nivaro_hub_registry_credentials').where({ driver_id: driverId })).toEqual([])
+    expect(await db('nivaro_hub_location_upkeep').where({ driver_id: driverId })).toEqual([])
   })
 
   it('the stack image must be on the driver’s list', async () => {

@@ -124,7 +124,8 @@ function image(v: string, what: string): string {
 /**
  * The host side of agent 0.2.8's reboot contract: two fixed scripts and their units. Nothing in
  * them is taken from the request beyond comparing its boot id with the running one.
- *   nivaro-host-status  writes HOST_DIR/status.json (temp file renamed): `dnf needs-restarting
+ *   nivaro-host-status  writes HOST_DIR/status.json (built in HOST_STATE_DIR, renamed in: a link
+ *                       the container planted is replaced, never followed): `dnf needs-restarting
  *                       -r` (or a default kernel that differs from the running one), since when
  *                       (kept in HOST_STATE_DIR, out of the container's reach), kernels, boot id
  *                       and boot time. Timer: 2 min after boot, every 30 min, and after each
@@ -160,7 +161,7 @@ up=$(cut -d. -f1 /proc/uptime)
 booted=$(date -u -d "@$(( $(date +%s) - up ))" +%Y-%m-%dT%H:%M:%SZ)
 ik=null; [ -n "$inst" ] && ik="\"$inst\""
 printf '{"v":1,"checked_at":"%s","reboot_required":%s,"since":%s,"running_kernel":"%s","installed_kernel":%s,"boot_id":"%s","booted_at":"%s"}\n' \
-  "$now" "$need" "$since" "$run" "$ik" "$boot" "$booted" > $D/status.json.tmp && mv -f $D/status.json.tmp $D/status.json
+  "$now" "$need" "$since" "$run" "$ik" "$boot" "$booted" > $K/status.json.tmp && mv -f $K/status.json.tmp $D/status.json
 NIVARO_HS
 cat > /usr/local/sbin/nivaro-reboot <<'NIVARO_RB'
 #!/bin/bash
@@ -358,7 +359,10 @@ set -euo pipefail
 
 mkdir -p /etc/dnf/vars
 echo latest > /etc/dnf/vars/releasever
-dnf install -y docker dnf-automatic openssl dnf-utils
+dnf install -y docker dnf-automatic openssl
+# needs-restarting (dnf-plugins-core, already on AL2023): never fails the build; without it the
+# host reports "reboot needed" from the kernels alone.
+dnf install -y dnf-plugins-core || true
 for kv in 'upgrade_type = security' 'apply_updates = yes' 'reboot = never'; do
   k=\${kv%% *}
   if grep -q "^$k *=" /etc/dnf/automatic.conf; then

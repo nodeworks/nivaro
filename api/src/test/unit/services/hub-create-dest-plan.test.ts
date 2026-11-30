@@ -283,6 +283,7 @@ describe('Docker creation plan', () => {
       'IMAGE_NOT_IN_REGISTRY_LIST'
     )
     expect(codes(priv({ imageAllowed: false }))).toContain('IMAGE_NOT_ALLOWED')
+    expect(codes(priv({ pullAgentProblem: 'needs Hub agent 0.2.8' }))).toContain('AGENT_TOO_OLD')
     const missing = priv({}, { digest: null })
     expect(missing.blockers.find((b) => b.code === 'IMAGE_MISSING')?.text).toContain(
       'registry.example.com/group/app'

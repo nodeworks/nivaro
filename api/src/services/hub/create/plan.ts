@@ -979,6 +979,7 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     // #15: a private repository must be on the driver's list; the agent takes it from its own
     // HUB_AGENT_IMAGES or (a box the Hub built) the driver's list.
     if (d.registryProblem) block('IMAGE_NOT_IN_REGISTRY_LIST', d.registryProblem)
+    else if (d.pullAgentProblem) block('AGENT_TOO_OLD', d.pullAgentProblem)
     else if (!(d.imageAllowed ?? images.includes(d.imageRepo)))
       block(
         'IMAGE_NOT_ALLOWED',

@@ -35,8 +35,7 @@ import {
   agentHostReboot,
   agentListStacks,
   agentStack,
-  describeAgentError,
-  SELF_UPDATE_TIMEOUT_MS
+  describeAgentError
 } from '../docker/agent-client.js'
 import type { AgentHealth, AgentHostStatus, StackStatus } from '../docker/agent-types.js'
 import { agentVersionAtLeast } from '../docker/templates.js'
@@ -45,6 +44,7 @@ import type { BannerEnv, BannerState } from '../incident/banner.js'
 import { hubModeEnabled } from '../mode.js'
 import { deliverHubNotice, hubAdminRecipients, hubEventRecipients } from '../notify-events.js'
 import type { FreezeRefusal } from '../releases/freeze.js'
+import { REBOOT_FRESH_MS, runsInProgressOn } from './reboot-live.js'
 import {
   insertLocationBuild,
   LOCATION_BUILDS,
@@ -88,6 +88,7 @@ export type RebootCode =
   | 'HOST_STATUS_UNSUPPORTED'
   | 'AGENT_TOO_OLD'
   | 'LOCATION_SUSPENDED'
+  | 'RUN_IN_PROGRESS'
 
 export class RebootError extends Error {
   constructor(
@@ -136,7 +137,14 @@ export interface RebootPlan {
     words: string | null
     next_opening: string | null
     message: string | null
+    /** The location's own window cannot be read (WINDOW_INVALID; closed until fixed). */
+    invalid?: boolean
   }
+  /**
+   * The stacks that ran converged with all their replicas when planned: the run judges only these
+   * afterwards (one already degraded is not the reboot's fault). null = not read: every stack.
+   */
+  stacks_before?: string[] | null
   /** The window is closed: only an administrator with a typed reason may start it. */
   needs_reason: boolean
   smoke_suites: number
@@ -166,8 +174,18 @@ export interface RebootDeps {
     banner: Parameters<typeof import('../incident/banner.js').pushBanner>[1]
   ) => Promise<BannerState>
   notify?: typeof deliverHubNotice
-  /** Smoke: queue and run the environment's suite once; resolves the run's status. */
-  smoke?: (envId: number, rowId: number, actor: string | null) => Promise<string | null>
+  /**
+   * Smoke: queue and run the environment's suite once; resolves the run's status. `beat` keeps
+   * the reboot row and its lock alive while it waits; false = the lock is lost ('lock_lost').
+   */
+  smoke?: (
+    envId: number,
+    rowId: number,
+    actor: string | null,
+    beat: () => Promise<boolean>
+  ) => Promise<string | null>
+  /** Live runs on the machine's environments / shared deployments (reboot-live.ts). */
+  runsInProgress?: (envIds: number[], sharedIds: number[]) => Promise<string[]>
   freeze?: (appIds: number[]) => Promise<FreezeRefusal | null>
   windows?: (appId: number, envId: number) => Promise<FreezeRefusal | null>
   openIncidentApps?: () => Promise<Set<number>>
@@ -204,7 +222,12 @@ async function defaultOpenIncidentApps(): Promise<Set<number>> {
   }
 }
 
-async function defaultSmoke(envId: number, rowId: number, actor: string | null) {
+async function defaultSmoke(
+  envId: number,
+  rowId: number,
+  actor: string | null,
+  beat: () => Promise<boolean>
+) {
   const smoke = await import('../verify/smoke.js')
   const suite = await smoke.readSuite(envId)
   if (!suite?.enabled || !suite.checks.length) return null
@@ -222,11 +245,13 @@ async function defaultSmoke(envId: number, rowId: number, actor: string | null) 
     suite
   })
   if (id == null) return null
+  if (!(await beat())) return 'lock_lost'
   await smoke.executeRun(id)
   // Taken by the smoke tick meanwhile: read what it decided, a little later.
   for (let i = 0; i < 24; i++) {
     const run = await smoke.readRun(id)
     if (run && run.status !== 'queued' && run.status !== 'running') return run.status
+    if (!(await beat())) return 'lock_lost'
     await realSleep(5_000)
   }
   return 'unverified'
@@ -313,6 +338,36 @@ async function environmentsOn(driverId: number): Promise<EnvRow[]> {
   return [...seen.values()].sort((a, b) => a.app.localeCompare(b.app) || a.key.localeCompare(b.key))
 }
 
+/** The shared deployments (not retired) whose stack runs on this driver. */
+async function sharedIdsOn(driverId: number): Promise<number[]> {
+  if (!(await db.schema.hasTable('nivaro_hub_shared_deployments'))) return []
+  const rows = (await db('nivaro_hub_shared_deployments')
+    .where({ driver_id: driverId })
+    .whereNot({ status: 'retired' })
+    .select('id')) as Array<{ id: number }>
+  return rows.map((r) => Number(r.id))
+}
+
+/** The stacks running converged with every replica up, or null when the agent could not say. */
+async function healthyStacks(driver: DockerDriverRow, deps: RebootDeps): Promise<string[] | null> {
+  try {
+    const list = await (deps.agent?.listStacks ?? agentListStacks)(driver)
+    const out: string[] = []
+    for (const s of list) {
+      const st = await (deps.agent?.stack ?? agentStack)(driver, s.name)
+      if (stackHealthy(st)) out.push(s.name)
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+const stackHealthy = (st: StackStatus | null): boolean =>
+  !!st &&
+  st.state === 'converged' &&
+  st.services.every((x) => Number(x.replicas?.running) >= Number(x.replicas?.desired))
+
 async function production(envId: number): Promise<boolean> {
   try {
     const { envPolicy } = await import('../owner-access.js')
@@ -341,8 +396,8 @@ const nameOf = (b: LocationBuildRow) =>
   String((b.plan as { input?: { name?: unknown } } | null)?.input?.name ?? b.key)
 
 /** A `reboot` row of this driver still running with a fresh heartbeat (the run's own quiet gaps). */
-function liveReboot(rows: LocationBuildRow[], driverId: number, now: number, pollMs: number) {
-  const freshMs = Math.max(3 * pollMs, SELF_UPDATE_TIMEOUT_MS + 60_000)
+function liveReboot(rows: LocationBuildRow[], driverId: number, now: number) {
+  const freshMs = REBOOT_FRESH_MS
   return rows.find(
     (r) =>
       r.kind === 'reboot' &&
@@ -436,7 +491,8 @@ export async function planReboot(buildId: number, deps: RebootDeps = {}): Promis
         ? `This location's maintenance window ${own.invalid}.`
         : own.open
           ? null
-          : `Reboots of this location run inside its maintenance window (${own.words}). ${own.next ? `The next one opens ${utc(own.next.start)}.` : 'No window opens in the next 15 days.'}`
+          : `Reboots of this location run inside its maintenance window (${own.words}). ${own.next ? `The next one opens ${utc(own.next.start)}.` : 'No window opens in the next 15 days.'}`,
+      invalid: !!own.invalid
     }
   } else {
     let closed: FreezeRefusal | null = null
@@ -461,7 +517,7 @@ export async function planReboot(buildId: number, deps: RebootDeps = {}): Promis
   }
 
   const rows = await listLocationBuilds()
-  if (liveReboot(rows, driverId, now, deps.pollMs ?? 10_000))
+  if (liveReboot(rows, driverId, now))
     blockers.push({
       code: 'ALREADY_RUNNING',
       message: 'A reboot of this location is already running.'
@@ -470,6 +526,17 @@ export async function planReboot(buildId: number, deps: RebootDeps = {}): Promis
     blockers.push({
       code: 'LOCATION_SUSPENDED',
       message: 'This location is suspended: check the machine and lift the suspension first.'
+    })
+  // Never in the middle of a deploy, move, scale run, creation or shared upgrade on the machine
+  // (those refuse LOCATION_REBOOTING while a reboot runs, reboot-live.ts).
+  const busy = await (deps.runsInProgress ?? runsInProgressOn)(
+    environments.map((e) => e.id),
+    await sharedIdsOn(driverId)
+  )
+  if (busy.length)
+    blockers.push({
+      code: 'RUN_IN_PROGRESS',
+      message: `Something is changing an app on this machine right now: ${busy.join('; ')}. Reboot once it has finished.`
     })
 
   const people = new Set<string>()
@@ -508,6 +575,8 @@ export async function planReboot(buildId: number, deps: RebootDeps = {}): Promis
     needs_reason: needsReason,
     smoke_suites: suiteIds.size,
     blockers,
+    // Read only when nothing refuses (a start reads it again under its lock).
+    stacks_before: blockers.length ? null : await healthyStacks(driver, deps),
     plan_hash
   }
 }
@@ -580,10 +649,11 @@ export async function startReboot(
     )
   const blocker = plan.blockers[0]
   if (blocker) throw new RebootError(blocker.code, 409, blocker.message)
-  const reason = opts.reason?.trim() || null
+  // A reason counts only when the window is closed: an open window is no emergency start.
+  const reason = plan.needs_reason ? opts.reason?.trim() || null : null
   if (plan.needs_reason && !reason)
     throw new RebootError(
-      plan.window.message?.includes('cannot be read') ? 'WINDOW_INVALID' : 'OUTSIDE_WINDOW',
+      plan.window.invalid ? 'WINDOW_INVALID' : 'OUTSIDE_WINDOW',
       409,
       plan.window.message ?? 'The window is closed.',
       { next_opening: plan.window.next_opening }
@@ -600,6 +670,8 @@ export async function startReboot(
     )
   let id: number
   try {
+    // A reboot whose Hub process died left its row running: close it first (banner, audit).
+    await interruptStaleReboots(plan.driver_id, deps)
     const build = (await readLocationBuild(buildId)) as LocationBuildRow
     id = await insertLocationBuild({
       key: `${build.key.slice(0, 40)}-reboot-${Date.now()}`,
@@ -813,15 +885,31 @@ async function runReboot(
         "The agent's certificate no longer matches the one the Hub pinned. The location is suspended until someone has checked the machine."
       )
     }
-    await step('reboot', 'failed')
-    const code = err instanceof AgentError ? err.code : 'HUB_ERROR'
-    const text =
-      err instanceof AgentError
-        ? describeAgentError(err, { location: true })
-        : 'The Hub could not ask the agent to reboot.'
-    return finish('failed', code, text)
+    // Only a definite refusal means nothing will happen. A lost answer (timeout, no connection,
+    // a 5xx) may still have written the request: the run waits for a new boot and lets the
+    // deadline decide (REBOOT_TIMEOUT). REBOOT_PENDING (a request already waits) and
+    // BOOT_CHANGED (the box already booted again) go on to the wait as well.
+    const definite =
+      err instanceof AgentError &&
+      err.status >= 400 &&
+      err.status < 500 &&
+      err.code !== 'REBOOT_PENDING' &&
+      err.code !== 'BOOT_CHANGED'
+    if (definite) {
+      await step('reboot', 'failed')
+      return finish(
+        'failed',
+        (err as InstanceType<typeof AgentError>).code,
+        describeAgentError(err as InstanceType<typeof AgentError>, { location: true })
+      )
+    }
+    if (!(err instanceof AgentError)) {
+      await step('reboot', 'failed')
+      return finish('failed', 'HUB_ERROR', 'The Hub could not ask the agent to reboot.')
+    }
+    await step('reboot', 'done', 'the agent’s answer was lost: waiting for the machine')
   }
-  await step('reboot', 'done')
+  if (steps.find((x) => x.key === 'reboot')?.status !== 'done') await step('reboot', 'done')
 
   // 4. Wait for a NEW boot over the SAME pinned certificate (the pin is checked on every call).
   await step('wait', 'running')
@@ -872,13 +960,13 @@ async function runReboot(
     unhealthy = []
     try {
       const list = await (deps.agent?.listStacks ?? agentListStacks)(driver)
-      for (const s of list) {
+      // Only the stacks that were healthy before the reboot (one already degraded is not ours).
+      const judged = Array.isArray(plan.stacks_before)
+        ? list.filter((s) => (plan.stacks_before as string[]).includes(s.name))
+        : list
+      for (const s of judged) {
         const st: StackStatus | null = await (deps.agent?.stack ?? agentStack)(driver, s.name)
-        const ok =
-          !!st &&
-          st.state === 'converged' &&
-          st.services.every((x) => Number(x.replicas?.running) >= Number(x.replicas?.desired))
-        if (!ok) unhealthy.push(s.name)
+        if (!stackHealthy(st)) unhealthy.push(s.name)
       }
     } catch {
       unhealthy = ['(the agent did not answer)']
@@ -907,7 +995,14 @@ async function runReboot(
     await step('smoke', 'running')
     const failed: string[] = []
     for (const e of withSuite) {
-      const status = await (deps.smoke ?? defaultSmoke)(e.id, id, actor).catch(() => 'unverified')
+      // The row and its lock stay alive across every suite (a run may take minutes).
+      const status = (await beat())
+        ? await (deps.smoke ?? defaultSmoke)(e.id, id, actor, beat).catch(() => 'unverified')
+        : 'lock_lost'
+      if (status === 'lock_lost') {
+        await step('smoke', 'failed', 'lock lost')
+        return finish('interrupted', 'LOCK_LOST', 'The reboot run lost its lock; check the apps.')
+      }
       if (status === 'failed') failed.push(`${e.app}/${e.key}`)
     }
     if (failed.length) {
@@ -921,6 +1016,77 @@ async function runReboot(
     await step('smoke', 'done')
   }
   return finish('ready', null, null)
+}
+
+// ── a run whose Hub process died ──
+
+/**
+ * Closes `running` reboot rows whose heartbeat stopped (the Hub restarted mid-run): status
+ * interrupted (INTERRUPTED), their banner taken down on the environments they planned, an end
+ * audit row, and the Hub administrators told. A row still beating is left alone. Called under
+ * the agent lock by startReboot and by the 15-minute job. Answers how many were closed.
+ */
+export async function interruptStaleReboots(
+  driverId?: number,
+  deps: RebootDeps = {}
+): Promise<number> {
+  const now = (deps.now ?? Date.now)()
+  const stale = (await listLocationBuilds()).filter(
+    (r) =>
+      r.kind === 'reboot' &&
+      r.status === 'running' &&
+      (driverId == null || r.driver_id === driverId) &&
+      now - (r.heartbeat_at ?? r.updated_at).getTime() > REBOOT_FRESH_MS
+  )
+  const banner = deps.banner ?? defaultBanner
+  const notify = deps.notify ?? deliverHubNotice
+  for (const r of stale) {
+    await patchLocationBuild(r.id, {
+      status: 'interrupted',
+      error_code: 'INTERRUPTED',
+      error_text:
+        'The Hub stopped while this reboot ran. Check the machine and its apps; plan a new reboot if it is still needed.',
+      heartbeat_at: new Date(now)
+    })
+    const plan = (r.plan ?? {}) as Partial<RebootPlan>
+    const envIds = (plan.environments ?? []).map((e) => Number(e.id)).filter(Number.isInteger)
+    if (envIds.length) {
+      const envs = (await db('nivaro_hub_environments')
+        .whereIn('id', envIds)
+        .select('id', 'app_id', 'base_url', 'hub_token', 'placement_id')) as Array<
+        Record<string, unknown>
+      >
+      await Promise.all(
+        envs.map((e) =>
+          banner(
+            {
+              id: Number(e.id),
+              app_id: Number(e.app_id),
+              base_url: String(e.base_url ?? ''),
+              hub_token: e.hub_token == null ? null : String(e.hub_token),
+              placement_id: e.placement_id == null ? null : Number(e.placement_id)
+            },
+            { clear: true, incident_id: REBOOT_BANNER_BASE + r.id }
+          ).catch(() => 'failed')
+        )
+      )
+    }
+    await audit('hub-location-reboot-end', r.created_by, r.id, {
+      driver_id: r.driver_id,
+      result: 'INTERRUPTED'
+    })
+    const name = plan.location?.name ?? r.key
+    await notify(await hubAdminRecipients().catch(() => [] as string[]), {
+      subject: `Reboot of deploy location ${name} was interrupted`,
+      message:
+        'The Hub stopped while the machine was rebooting. Check that the machine and its apps are back.',
+      path: `/hub/drivers/aws/${r.id}`,
+      urgent: true,
+      source: { kind: 'hub', label: 'location-reboot', id: r.id },
+      why: 'You are a Hub administrator.'
+    }).catch(() => 0)
+  }
+  return stale.length
 }
 
 // ── automatic reboots ──
@@ -1024,6 +1190,7 @@ export function registerRebootCron(app: FastifyInstance): void {
     AUTO_REBOOT_CRON,
     async () => {
       if (!hubModeEnabled()) return
+      await interruptStaleReboots()
       await refreshHostStatuses()
       const r = await autoRebootTick()
       if (r.started.length) app.log.info(`${AUTO_REBOOT_JOB}: started ${r.started.length}`)

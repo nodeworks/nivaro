@@ -213,6 +213,8 @@ export interface DockerCreationFacts {
   imageAllowed?: boolean
   /** #15: the private repository is not on the driver's private-registry list (the sentence). */
   registryProblem?: string | null
+  /** #15: the agent is older than 0.2.8 and these private images need it (the sentence). */
+  pullAgentProblem?: string | null
   /** Planned stack name → what the agent holds under it ('none' = free). */
   stacks: Record<string, 'none' | 'hub' | 'other' | 'unknown'>
   /** Stack names other placements of this driver deploy. */

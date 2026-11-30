@@ -54,6 +54,19 @@ function challenge(
   return { scheme: m[1].toLowerCase(), params }
 }
 
+/**
+ * Where a registry may send the Hub to sign in: its own host, or a host of the same site (the
+ * last two labels: GitLab's registry.gitlab.example.com → gitlab.example.com, Docker Hub's
+ * registry-1.docker.io → auth.docker.io). Anything else would hand the token to a stranger.
+ */
+export function realmAllowed(realmHost: string, registryHost: string): boolean {
+  const a = realmHost.toLowerCase()
+  const b = registryHost.toLowerCase().replace(/:\d+$/, '')
+  if (a === b) return true
+  const site = (h: string) => h.split('.').slice(-2).join('.')
+  return a.includes('.') && b.includes('.') && site(a) === site(b)
+}
+
 const basic = (c: { username: string; password: string }) =>
   `Basic ${Buffer.from(`${c.username}:${c.password}`).toString('base64')}`
 
@@ -112,6 +125,11 @@ export async function registryDigest(
           `${registry} named a sign-in address the Hub cannot use.`
         )
       }
+      if (realm.protocol === 'https:' && !realmAllowed(realm.hostname, host))
+        throw new DigestError(
+          'REGISTRY_BAD_ANSWER',
+          `${registry} asked the Hub to sign in at another site (${realm.hostname}); the Hub sends its token only to the registry’s own site.`
+        )
       if (realm.protocol !== 'https:')
         throw new DigestError(
           'REGISTRY_BAD_ANSWER',
@@ -202,7 +220,7 @@ export async function checkRegistry(
     if (c?.scheme === 'basic') res = await get(root, basic(credential))
     else if (c?.scheme === 'bearer' && c.params.realm) {
       const realm = new URL(c.params.realm)
-      if (realm.protocol !== 'https:') return 'bad_answer'
+      if (realm.protocol !== 'https:' || !realmAllowed(realm.hostname, host)) return 'bad_answer'
       if (c.params.service) realm.searchParams.set('service', c.params.service)
       res = await get(realm.toString(), basic(credential))
     } else return 'refused'

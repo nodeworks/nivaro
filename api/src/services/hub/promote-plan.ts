@@ -668,8 +668,7 @@ function stackBlockers(
     else if (f.agent === 'incompatible')
       block('AGENT_INCOMPATIBLE', `${at} speaks another agent API than this Hub`)
     // #15: a private image: on the driver's list, and its version there with a digest.
-    if (f.registryProblem)
-      block('IMAGE_NOT_IN_REGISTRY_LIST', `${c.name}: ${f.registryProblem.text}`)
+    if (f.registryProblem) block(f.registryProblem.code, `${c.name}: ${f.registryProblem.text}`)
     if (f.privateImage && !realDigest(f.privateImage.digest))
       block(
         'IMAGE_MISSING',

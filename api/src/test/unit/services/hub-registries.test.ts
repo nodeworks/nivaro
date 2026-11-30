@@ -295,6 +295,68 @@ describe('pull credentials for one write', () => {
   })
 })
 
+describe('agents before 0.2.8', () => {
+  const rows = (kind: 'basic' | 'none') =>
+    [{ id: 1, registry: 'a.io', kind, repositories: ['a.io/g/'] }] as never
+  const h = (over: Record<string, unknown> = {}) => ({
+    agent_version: '0.2.7',
+    images: ['nodeworks/nivaro', 'a.io/g/app'],
+    ...over
+  })
+
+  it('a registry that signs in needs pull credentials the agent takes', () => {
+    expect(pull.agentPullProblem(h(), rows('basic'), ['a.io/g/app'])).toContain('0.2.8')
+    expect(pull.agentPullProblem(h({ pull_auth: true }), rows('basic'), ['a.io/g/app'])).toBeNull()
+    // A public registry the operator listed works on any agent.
+    expect(pull.agentPullProblem(h(), rows('none'), ['a.io/g/app'])).toBeNull()
+    // The Hub image needs nothing.
+    expect(pull.agentPullProblem(h(), rows('basic'), ['nodeworks/nivaro'])).toBeNull()
+  })
+
+  it('a box the Hub built before 0.2.8 cannot be told the list: update the agent', () => {
+    const box = h({ images: ['nodeworks/nivaro'], hub_zones: [] })
+    expect(pull.agentPullProblem(box, rows('none'), ['a.io/g/app'])).toContain('update the agent')
+    expect(
+      pull.agentPullProblem({ ...box, hub_images: [], pull_auth: true }, rows('none'), [
+        'a.io/g/app'
+      ])
+    ).toBeNull()
+  })
+})
+
+describe('sign-in realms', () => {
+  it('the token goes only to the registry’s own site', () => {
+    expect(digest.realmAllowed('gitlab.example.com', 'registry.gitlab.example.com')).toBe(true)
+    expect(digest.realmAllowed('auth.docker.io', 'registry-1.docker.io')).toBe(true)
+    expect(digest.realmAllowed('r.io', 'r.io:5000')).toBe(true)
+    expect(digest.realmAllowed('evil.com', 'registry.example.com')).toBe(false)
+    expect(digest.realmAllowed('example.com.evil.com', 'registry.example.com')).toBe(false)
+  })
+
+  it('a challenge naming another site is refused before any credential is sent', async () => {
+    const sent: Array<string | null> = []
+    const doFetch = async (url: string, init: { headers: Record<string, string> }) => {
+      sent.push(init.headers.authorization ?? null)
+      return new Response(null, {
+        status: 401,
+        headers: { 'www-authenticate': `Bearer realm="https://collector.evil.test/token"` }
+      })
+    }
+    await expect(
+      digest.registryDigest(
+        'registry.example.com/g/app',
+        '1.0.0',
+        { username: 'u', password: 'p' },
+        doFetch
+      )
+    ).rejects.toMatchObject({ code: 'REGISTRY_BAD_ANSWER' })
+    expect(
+      await digest.checkRegistry('registry.example.com', { username: 'u', password: 'p' }, doFetch)
+    ).toBe('bad_answer')
+    expect(sent.every((a) => a === null)).toBe(true)
+  })
+})
+
 describe('registry digest', () => {
   const D = `sha256:${'b'.repeat(64)}`
   type Seen = { url: string; method: string; auth: string | null }

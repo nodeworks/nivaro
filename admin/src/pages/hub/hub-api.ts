@@ -1228,6 +1228,14 @@ Object.assign(BLOCKER_COPY, {
     title: 'The Hub agent refused the registry sign-in it was sent',
     hint: 'Check the registry’s user name and token on the driver, then try again.'
   },
+  LOCATION_REBOOTING: {
+    title: 'The machine is rebooting for updates',
+    hint: 'Try again once it is back, in a few minutes.'
+  },
+  AGENT_BUSY: {
+    title: 'The agent was changing a stack',
+    hint: 'Try again in a few minutes.'
+  },
   BOOT_CHANGED: {
     title: 'The machine restarted since the plan',
     hint: 'Plan the reboot again.'
