@@ -461,6 +461,9 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
       // Hub provider cost feed + domain watch (586): billed rows per day, registrar domain checks
       'nivaro_hub_provider_costs',
       'nivaro_hub_domain_checks',
+      // Hub AWS deploy locations (587): location builds, removals and agent updates (sealed
+      // enrol code, agent token and database password)
+      'nivaro_hub_location_builds',
       // Hub placement (580): regions + host membership, cost centres, peer Hubs (sealed key)
       'nivaro_hub_regions',
       'nivaro_hub_region_drivers',
