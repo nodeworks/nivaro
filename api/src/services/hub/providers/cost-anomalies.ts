@@ -557,8 +557,12 @@ export async function runCostWatch(now = costsLiveDeps().now()): Promise<CostWat
     try {
       const existing = latest.get(f.subjectKey) ?? null
       if (!f.verdict) {
-        // Back to normal: an open anomaly whose latest day is before this one ends.
-        if (existing?.status === 'open' && existing.day < f.evalDay) {
+        // Back to normal: an open anomaly whose latest day is before this one ends, and so does
+        // a snoozed one whose snooze is over (else it would sit in "Needs a look" for ever).
+        const snoozeOver =
+          existing?.status === 'snoozed' &&
+          (!existing.snoozed_until || Date.parse(existing.snoozed_until) <= now.getTime())
+        if (existing && existing.day < f.evalDay && (existing.status === 'open' || snoozeOver)) {
           await db(ANOMALIES)
             .where({ id: existing.id })
             .update({ status: 'ended', updated_at: now })
@@ -596,16 +600,18 @@ export async function runCostWatch(now = costsLiveDeps().now()): Promise<CostWat
         }
         const hit = (await db(ANOMALIES)
           .where({ subject_key: f.subjectKey, first_day: f.verdict.since })
-          .first('id')) as { id: unknown } | undefined
+          .first('id', 'status')) as { id: unknown; status: unknown } | undefined
+        // An ended entry with the same first day (the run walked back to it) comes back open.
+        const revived = hit?.status === 'ended'
         if (hit)
           await db(ANOMALIES)
             .where({ id: Number(hit.id) })
-            .update(figures)
+            .update({ ...figures, ...(revived ? { status: 'open', snoozed_until: null } : {}) })
         else await db(ANOMALIES).insert(row)
         const back = (await db(ANOMALIES)
           .where({ subject_key: f.subjectKey, first_day: f.verdict.since })
           .first('*')) as Record<string, unknown> | undefined
-        if (back && !hit) toTell.push(anomalyOf(back))
+        if (back && (!hit || revived)) toTell.push(anomalyOf(back))
         out.flagged++
       } else if (existing) {
         const reopen = what === 'reopen'
@@ -625,6 +631,22 @@ export async function runCostWatch(now = costsLiveDeps().now()): Promise<CostWat
     } catch {
       /* one subject's trouble never stops the others */
     }
+  }
+  // Open entries nobody could judge for a week (a feed that stopped, an app with no parts left)
+  // end too, so the strip, the app card and the digest stop counting them.
+  try {
+    const judged = new Set(findings.map((f) => f.subjectKey))
+    const stale = (await db(ANOMALIES)
+      .where('status', 'open')
+      .where('day', '<', addDays(day, -7))
+      .select('id', 'subject_key')) as Array<{ id: unknown; subject_key: unknown }>
+    const ids = stale.filter((r) => !judged.has(String(r.subject_key))).map((r) => Number(r.id))
+    for (const chunk of chunkArray(ids, 500)) {
+      await db(ANOMALIES).whereIn('id', chunk).update({ status: 'ended', updated_at: now })
+      out.ended += chunk.length
+    }
+  } catch {
+    /* the next run tries again */
   }
   out.notices = await tell(toTell, currency, appNames, now)
   return out
@@ -777,6 +799,8 @@ export class AnomalyDecisionError extends Error {
 }
 
 export const MAX_SNOOZE_DAYS = 90
+/** An app owner's snooze also quiets the administrators' notices for that app: two weeks at most. */
+export const OWNER_MAX_SNOOZE_DAYS = 14
 
 export interface DecisionInput {
   action: 'dismiss' | 'snooze' | 'reopen'
@@ -787,7 +811,8 @@ export interface DecisionInput {
 /** What a decision body may send: the checked input, or a refusal sentence. */
 export function checkDecision(
   action: DecisionInput['action'],
-  raw: unknown
+  raw: unknown,
+  maxDays = MAX_SNOOZE_DAYS
 ): DecisionInput | string {
   const o =
     raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
@@ -795,8 +820,8 @@ export function checkDecision(
   if (action !== 'reopen' && !note) return 'Say why in a short note.'
   if (action === 'snooze') {
     const days = o.days
-    if (!Number.isInteger(days) || (days as number) < 1 || (days as number) > MAX_SNOOZE_DAYS)
-      return `days is a whole number, 1–${MAX_SNOOZE_DAYS}.`
+    if (!Number.isInteger(days) || (days as number) < 1 || (days as number) > maxDays)
+      return `days is a whole number, 1–${maxDays}${maxDays < MAX_SNOOZE_DAYS ? ' (a Hub administrator can snooze longer)' : ''}.`
     return { action, note, days: days as number }
   }
   return { action, note: note || null }
@@ -831,7 +856,10 @@ export async function decideAnomaly(
       ...(input.note ? { note: input.note } : {})
     })
   }
-  await db(ANOMALIES).where({ id }).update(values)
+  // Only if nobody decided in between (two people at once: the second answers 409).
+  const n = Number(await db(ANOMALIES).where({ id, status: a.status }).update(values)) || 0
+  if (!n)
+    throw new AnomalyDecisionError('CHANGED', 409, 'Someone else just decided on this. Reload it.')
   return (await readAnomaly(id)) as CostAnomaly
 }
 

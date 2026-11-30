@@ -211,6 +211,8 @@ async function alertOne(
   const kinds: Array<'forecast' | 'actual'> =
     b.alerts === 'both' ? ['actual', 'forecast'] : [b.alerts === 'actual' ? 'actual' : 'forecast']
   const top = Math.max(...b.thresholds)
+  // One on-call page per app and month, whichever kind (forecast or spent) reaches the top first.
+  let paged = sent.some((s) => s.app_id === b.app_id && s.paged)
   let n = 0
   for (const kind of kinds) {
     const value = kind === 'actual' ? fig.actualCents : fig.forecastCents
@@ -262,7 +264,7 @@ async function alertOne(
     } catch {
       /* the threshold stays claimed */
     }
-    if (isTop && b.page_on_top) {
+    if (isTop && b.page_on_top && !paged) {
       try {
         const page = await (costsLiveDeps().pageOverBudget ?? defaultPage)({
           appId: b.app_id,
@@ -273,6 +275,7 @@ async function alertOne(
               : `The month-end forecast is ${money(fig.forecastCents, currency)} against a budget of ${money(b.monthly_cents, currency)}.`,
           path: `/hub/costs?app=${b.app_id}`
         })
+        paged = true
         if (page)
           await db(COST_ALERTS).where({ id: sendId }).update({ paged: true, page_id: page.page_id })
       } catch {

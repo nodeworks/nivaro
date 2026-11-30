@@ -134,6 +134,7 @@ describe('cost watch routes', () => {
     ).toBe(400)
     const f = await app.inject({ url: '/api/hub/costs/forecast', headers: owner })
     expect(f.statusCode).toBe(200)
+    expect(f.json().data.byConnection).toEqual([])
     expect(f.json().data).toMatchObject({ currency: 'USD', totals: { forecastCents: 0 } })
     expect(
       (await app.inject({ url: `/api/hub/costs/forecast?app_id=${blog}`, headers: owner }))
@@ -167,6 +168,15 @@ describe('cost watch routes', () => {
     expect(ok.statusCode).toBe(200)
     expect(ok.json().data).toMatchObject({ status: 'dismissed', note: 'Expected: migration' })
     expect(logged).toMatchObject([{ action: 'hub-cost-anomaly-dismiss', item: String(mine) }])
+    // An owner snoozes two weeks at most (their snooze quiets the administrators' notices too).
+    const long = await app.inject({
+      method: 'POST',
+      url: `/api/hub/costs/anomalies/${mine}/snooze`,
+      headers: owner,
+      payload: { note: 'Load test', days: 30 }
+    })
+    expect(long.statusCode).toBe(400)
+    expect(long.json().message).toMatch(/1–14/)
     for (const id of [theirs, shared])
       expect(
         (

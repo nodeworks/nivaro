@@ -27,8 +27,9 @@ import { CONNECTIONS, listResources } from './store.js'
  * billed rows the run-rate has no series for (unmanaged spend, rows mapped by tag only). Each line:
  *   billed     the feed's rows this month for that resource, through the connection's newest day B
  *   estimated  the run-rate accrual after B (the whole month so far when nothing is billed)
- *   rest       the newest run-rate × what is left of the month (billed-only lines: their daily
- *              average over the billed days, for the days after B)
+ *   rest       the newest run-rate × what is left of the month — what STILL RUNS. A billed-only
+ *              line (a one-off charge, a monthly fee, an unmanaged or deleted resource) adds
+ *              nothing: billed-to-date is never projected in a straight line (`notProjectedCents`).
  * with a basis (billed | mixed | estimate) and a confidence (cost-watch-math.ts). Groups are sums.
  * Billed rows in another currency than the rate card's are left out (`otherCurrencyRows`).
  */
@@ -36,6 +37,11 @@ import { CONNECTIONS, listResources } from './store.js'
 export interface ForecastFilter {
   /** null = every app, shared and unassigned spend too (administrators). */
   appIds: number[] | null
+  /**
+   * false = an app owner's view: no by-account rows (connection names are for administrators,
+   * as on the app page). Absent = everything (the Hub's own callers).
+   */
+  admin?: boolean
 }
 
 export interface ForecastRow extends GroupFigures {
@@ -67,6 +73,8 @@ export interface CostForecast {
   byProvider: ForecastRow[]
   byConnection: ForecastRow[]
   otherCurrencyRows: number
+  /** Billed this month with nothing running behind it: counted to date, not projected. */
+  notProjectedCents: number
 }
 
 /** One line with what it belongs to. */
@@ -314,7 +322,7 @@ export async function forecastLines(
       billedThrough: connThrough
     })
   }
-  // Billed spend the run-rate has no series for: its own line (extrapolated from its average).
+  // Billed spend the run-rate has no series for: its own line, month to date only (rest 0).
   for (const g of billed.groups) {
     if (g.resource_id != null && seriesResources.has(g.resource_id)) continue
     const res = g.resource_id != null ? resources.get(g.resource_id) : undefined
@@ -463,16 +471,19 @@ export async function costForecast(f: ForecastFilter, now = new Date()): Promise
     (l) => (l.kind === 'stack' ? 'hub-stack' : (l.provider ?? 'other')),
     (k) => k
   )
-  const byConnection = rollup(
-    lines,
-    (l) => String(l.connection_id ?? (l.kind === 'stack' ? 'hub-stack' : '')),
-    (k, l) =>
-      l.connection_id != null
-        ? (connections.get(l.connection_id) ?? `Connection ${l.connection_id}`)
-        : k === 'hub-stack'
-          ? 'Hub hosting'
-          : 'No connection'
-  )
+  const byConnection =
+    f.admin === false
+      ? []
+      : rollup(
+          lines,
+          (l) => String(l.connection_id ?? (l.kind === 'stack' ? 'hub-stack' : '')),
+          (k, l) =>
+            l.connection_id != null
+              ? (connections.get(l.connection_id) ?? `Connection ${l.connection_id}`)
+              : k === 'hub-stack'
+                ? 'Hub hosting'
+                : 'No connection'
+        )
   const billedDays = lines.map((l) => l.billedThrough).filter((x): x is string => !!x)
   return {
     month: ymd(start).slice(0, 7),
@@ -490,6 +501,9 @@ export async function costForecast(f: ForecastFilter, now = new Date()): Promise
     byDepartment,
     byProvider,
     byConnection,
-    otherCurrencyRows: otherRows
+    otherCurrencyRows: otherRows,
+    notProjectedCents: lines
+      .filter((l) => l.restUncounted)
+      .reduce((n, l) => n + l.monthToDateCents, 0)
   }
 }

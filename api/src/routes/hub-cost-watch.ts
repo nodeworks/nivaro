@@ -11,6 +11,8 @@ import {
   type DecisionInput,
   decideAnomaly,
   listAnomalies,
+  MAX_SNOOZE_DAYS,
+  OWNER_MAX_SNOOZE_DAYS,
   readAnomaly,
   runCostWatchLocked
 } from '../services/hub/providers/cost-anomalies.js'
@@ -28,6 +30,7 @@ import { costForecast } from '../services/hub/providers/cost-forecast.js'
  *                                                  dismissed | snoozed | ended | all
  *   POST /costs/anomalies/:id/dismiss  {note}       admins, or owners of the anomaly's app
  *   POST /costs/anomalies/:id/snooze   {days, note} no new anomaly for that subject for 1–90 days
+ *                                                  (owners: 1–14, their snooze quiets the admins' notices too)
  *   POST /costs/anomalies/:id/reopen   {note?}
  *   POST /costs/anomalies/check                    admin: run the daily check now (409 RUNNING)
  *   GET  /costs/alerts?app_id=&month=YYYY-MM       budget alerts sent (default this month)
@@ -75,7 +78,9 @@ export function hubCostWatchRoutes(app: FastifyInstance): void {
   app.get('/costs/forecast', { preHandler: requireAuth }, async (req, reply) => {
     const s = await scope(req, reply)
     if (!('appIds' in s)) return s
-    return reply.send({ data: await costForecast({ appIds: s.appIds }) })
+    return reply.send({
+      data: await costForecast({ appIds: s.appIds, admin: req.isAdmin === true })
+    })
   })
 
   app.get('/costs/anomalies', { preHandler: requireAuth }, async (req, reply) => {
@@ -106,7 +111,12 @@ export function hubCostWatchRoutes(app: FastifyInstance): void {
         a?.app_id != null && req.isAdmin !== true && (await ownedApps(req)).includes(a.app_id)
       if (!a || (req.isAdmin !== true && !owner))
         return refuse(reply, 404, 'NOT_FOUND', 'No such anomaly.')
-      const input = checkDecision(action, req.body)
+      // An owner's snooze also quiets the administrators' notices: two weeks at most.
+      const input = checkDecision(
+        action,
+        req.body,
+        req.isAdmin === true ? MAX_SNOOZE_DAYS : OWNER_MAX_SNOOZE_DAYS
+      )
       if (typeof input === 'string') return refuse(reply, 400, 'BAD_DECISION', input)
       try {
         const out = await decideAnomaly(a.id, input, userId(req) || null)

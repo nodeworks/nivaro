@@ -207,6 +207,8 @@ export interface CostForecast {
   byProvider: ForecastRow[]
   byConnection: ForecastRow[]
   otherCurrencyRows: number
+  /** Billed this month with nothing running behind it: counted to date, never projected. */
+  notProjectedCents?: number
 }
 
 export type AnomalyStatus = 'open' | 'dismissed' | 'snoozed' | 'ended'

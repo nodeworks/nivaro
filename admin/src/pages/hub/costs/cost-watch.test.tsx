@@ -139,6 +139,26 @@ describe('forecast card', () => {
   })
 })
 
+describe('forecast card for an owner', () => {
+  it('no Account choice without accounts; says what billed spend is not repeated', async () => {
+    h.get.mockImplementation((url: string) =>
+      Promise.resolve({
+        data: {
+          data: url.startsWith('/hub/costs/forecast')
+            ? { ...forecast, byConnection: [], notProjectedCents: 30_000 }
+            : { providers: [] }
+        }
+      })
+    )
+    wrap(<ForecastCard appId={null} />)
+    await waitFor(() => expect(screen.getByText('Month-end forecast')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Account' })).toBeNull()
+    expect(
+      screen.getByText(/\$300\.00 billed with nothing running behind it is not repeated/)
+    ).toBeTruthy()
+  })
+})
+
 describe('unusual costs', () => {
   it('dismiss needs a note and sends it', async () => {
     h.post.mockResolvedValue({ data: { data: { ...anomaly, status: 'dismissed' } } })

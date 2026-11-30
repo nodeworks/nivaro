@@ -146,7 +146,13 @@ export function ForecastCard({ appId }: { appId: number | null }) {
         <Cell
           label='Rest of the month'
           value={cents(t.restCents, d.currency)}
-          sub={d.fresh ? 'If what runs now keeps running' : 'Not sampled lately: counts nothing'}
+          sub={
+            !d.fresh
+              ? 'Not sampled lately: counts nothing'
+              : d.notProjectedCents
+                ? `What runs now. ${cents(d.notProjectedCents, d.currency)} billed with nothing running behind it is not repeated`
+                : 'If what runs now keeps running'
+          }
         />
         <div className='min-w-0 bg-white px-4 py-3 dark:bg-card'>
           <p className='m-0 text-[11.5px] text-slate-500 dark:text-muted-foreground'>
@@ -162,7 +168,12 @@ export function ForecastCard({ appId }: { appId: number | null }) {
       </div>
       <div className='flex flex-wrap items-center justify-between gap-2 px-4 pt-3'>
         <fieldset className={segmentGroup} aria-label='Forecast by'>
-          {DIMENSIONS.filter((x) => appId == null || x.key !== 'app').map((x) => (
+          {DIMENSIONS.filter(
+            (x) =>
+              (appId == null || x.key !== 'app') &&
+              // Accounts are named to Hub administrators only (the server leaves them out).
+              (x.key !== 'connection' || d.byConnection.length > 0)
+          ).map((x) => (
             <button
               key={x.key}
               type='button'
@@ -359,7 +370,7 @@ export function AnomaliesCard({ appId, isAdmin }: { appId: number | null; isAdmi
         ) : (
           <ul className='m-0 list-none divide-y divide-slate-100 p-0 dark:divide-border'>
             {list.data.map((a) => (
-              <AnomalyRow key={a.id} a={a} />
+              <AnomalyRow key={a.id} a={a} isAdmin={isAdmin} />
             ))}
           </ul>
         )}
@@ -368,7 +379,10 @@ export function AnomaliesCard({ appId, isAdmin }: { appId: number | null; isAdmi
   )
 }
 
-function AnomalyRow({ a }: { a: CostAnomaly }) {
+/** App owners snooze at most two weeks (their snooze quiets the administrators' notices too). */
+const OWNER_MAX_SNOOZE_DAYS = 14
+
+function AnomalyRow({ a, isAdmin }: { a: CostAnomaly; isAdmin: boolean }) {
   const qc = useQueryClient()
   const id = useId()
   const [mode, setMode] = useState<'dismiss' | 'snooze' | null>(null)
@@ -510,7 +524,11 @@ function AnomalyRow({ a }: { a: CostAnomaly }) {
                 id={`${id}-days`}
                 value={days}
                 onChange={setDays}
-                options={SNOOZE_DAYS}
+                options={
+                  isAdmin
+                    ? SNOOZE_DAYS
+                    : SNOOZE_DAYS.filter((o) => Number(o.value) <= OWNER_MAX_SNOOZE_DAYS)
+                }
               />
             </div>
           )}

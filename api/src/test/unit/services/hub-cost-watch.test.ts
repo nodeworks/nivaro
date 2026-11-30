@@ -245,10 +245,11 @@ describe('month-end forecast', () => {
     })
     expect(shopRow?.forecastPct).toBe(Math.round(((5_300 + dbRest + stackRest) / 1_000_000) * 100))
     expect(shopRow?.actualPct).toBe(1)
-    // Blog: 10,000 billed over Nov 1–18 → its daily average for the 12 days after.
+    // Blog: 10,000 billed by tag with nothing running behind it → counted, never repeated.
     expect(f.byApp.find((r) => r.key === String(blog))).toMatchObject({
       monthToDateCents: 10_000,
-      restCents: Math.round((10_000 / 18) * 12),
+      restCents: 0,
+      forecastCents: 10_000,
       basis: 'billed',
       confidence: 'medium'
     })
@@ -271,9 +272,13 @@ describe('month-end forecast', () => {
     expect(f.byConnection.find((r) => r.label === 'AWS main')?.billedCents).toBe(13_700)
     expect(f.byConnection.find((r) => r.label === 'Hub hosting')?.confidence).toBe('high')
     expect(f.totals.monthToDateCents).toBe(5_300 + 10_000 + 700)
+    // Billed with nothing running behind it: counted to date, never repeated.
+    expect(f.notProjectedCents).toBe(10_000 + 700)
 
     // An owner's view: their app only — no other app, no unassigned spend, no other currency.
-    const mine = await costForecast({ appIds: [shop] }, NOW)
+    const mine = await costForecast({ appIds: [shop], admin: false }, NOW)
+    // Account (connection) names are for administrators only.
+    expect(mine.byConnection).toEqual([])
     expect(mine.byApp.map((r) => r.key)).toEqual([String(shop)])
     expect(mine.otherCurrencyRows).toBe(0)
     expect(mine.totals.monthToDateCents).toBe(5_300)
@@ -377,6 +382,64 @@ describe('budget alerts', () => {
       event: 'cost.over_budget',
       payload: { appId: shop, severity: 'critical', dedupKey: `cost:${shop}:2026-11:100` }
     })
+  })
+
+  it('a one-off charge or a deleted resource never pushes the forecast over a budget', async () => {
+    // Day 15 of the month. A $300 one-off charge on Nov 1 (tag-mapped, nothing runs behind it)
+    // and a database that ran Nov 1–3 and was deleted: billed $90, its last sample on Nov 3.
+    const day15 = new Date('2026-11-15T12:00:00Z')
+    est.configureCostsLive({ now: () => day15 })
+    await db('nivaro_hub_provider_costs').insert([
+      bill('2026-11-01', 30_000, { res: null, service: 'Support plan' }),
+      bill('2026-11-01', 3_000, { service: 'RDS' }),
+      bill('2026-11-02', 3_000, { service: 'RDS' }),
+      bill('2026-11-03', 3_000, { service: 'RDS' }),
+      // The account's feed reports through Nov 14 (other spend), so the database is "billed through".
+      bill('2026-11-14', 0, { app: null, res: null })
+    ])
+    await db('nivaro_hub_cost_runrate').insert([
+      rr(new Date('2026-11-02T12:00:00Z'), PER_SAMPLE_1000),
+      rr(new Date('2026-11-03T12:00:00Z'), PER_SAMPLE_1000)
+    ])
+    await est.writeBudget(
+      shop,
+      {
+        monthly_cents: 50_000,
+        auto_approve_under_cents: null,
+        alerts: 'both',
+        thresholds: [80, 100, 120],
+        page_on_top: true
+      },
+      null
+    )
+    const f = await costForecast({ appIds: [shop] }, day15)
+    const row = f.byApp.find((r) => r.key === String(shop))
+    // $300 + $90 billed, nothing projected: 78 % of $500, under every threshold.
+    expect(row).toMatchObject({ monthToDateCents: 39_000, restCents: 0, forecastCents: 39_000 })
+    expect(await costsLive.checkBudgets(day15)).toBe(0)
+    expect(seen).toEqual([])
+    expect(pages).toEqual([])
+    expect((await est.readBudget(shop))?.forecast_pct).toBe(78)
+  })
+
+  it('on-call is paged once per app and month across forecast and spent', async () => {
+    await seedMonth()
+    // Both kinds pass 100 % of a $40 budget at once: two notices, one page.
+    await est.writeBudget(
+      shop,
+      {
+        monthly_cents: 4_000,
+        auto_approve_under_cents: null,
+        alerts: 'both',
+        thresholds: [100],
+        page_on_top: true
+      },
+      null
+    )
+    expect(await costsLive.checkBudgets(NOW)).toBe(2)
+    expect(seen.map((n) => n.kind).sort()).toEqual(['actual', 'forecast'])
+    expect(pages).toHaveLength(1)
+    expect((await alerts.listSentAlerts([shop], '2026-11')).filter((r) => r.paged)).toHaveLength(1)
   })
 
   it('a threshold claimed by 585 is never sent again', async () => {
@@ -597,6 +660,68 @@ describe('anomalies', () => {
     })
     expect(await anomalies.listAnomalies({ appIds: [shop] })).toEqual([])
     await db('nivaro_hub_resources').where({ id: shared }).del()
+  })
+
+  it('an expired snooze on a normal day ends; entries nobody can judge for a week end; two deciders conflict', async () => {
+    await dailyRunRate('2026-11-04', '2026-11-18', () => 1_000)
+    const row = (over: Record<string, unknown>) => ({
+      scope: 'resource',
+      app_id: shop,
+      label: 'x',
+      kind: 'spike',
+      basis: 'estimate',
+      day_cents: 5_000,
+      baseline_cents: 1_000,
+      explanation: 'x',
+      ...over
+    })
+    const [snoozed] = await db('nivaro_hub_cost_anomalies').insert(
+      row({
+        subject_key: `resource:${rds}`,
+        first_day: '2026-11-08',
+        day: '2026-11-09',
+        status: 'snoozed',
+        snoozed_until: new Date('2026-11-16T00:00:00Z')
+      })
+    )
+    // A resource whose feed stopped: never judged now, its open entry is two weeks old.
+    const [stale] = await db('nivaro_hub_cost_anomalies').insert(
+      row({
+        subject_key: 'resource:9999',
+        first_day: '2026-11-03',
+        day: '2026-11-04',
+        status: 'open'
+      })
+    )
+    // A recent open one of an unjudged subject stays open.
+    const [recent] = await db('nivaro_hub_cost_anomalies').insert(
+      row({
+        subject_key: 'resource:9998',
+        first_day: '2026-11-15',
+        day: '2026-11-16',
+        status: 'open'
+      })
+    )
+    const r = await anomalies.runCostWatch(RUN)
+    expect(r.ended).toBe(2)
+    expect((await anomalies.readAnomaly(Number(snoozed)))?.status).toBe('ended')
+    expect((await anomalies.readAnomaly(Number(stale)))?.status).toBe('ended')
+    expect((await anomalies.readAnomaly(Number(recent)))?.status).toBe('open')
+    // Two people dismiss at once: one wins, the other answers 409 CHANGED and the first note stays.
+    const both = await Promise.allSettled([
+      anomalies.decideAnomaly(Number(recent), { action: 'dismiss', note: 'first' }, null),
+      anomalies.decideAnomaly(Number(recent), { action: 'dismiss', note: 'second' }, null)
+    ])
+    expect(both.map((x) => x.status).sort()).toEqual(['fulfilled', 'rejected'])
+    const lost = both.find((x) => x.status === 'rejected') as PromiseRejectedResult
+    expect(lost.reason).toMatchObject({ status: 409 })
+    const won = both.find((x) => x.status === 'fulfilled') as PromiseFulfilledResult<{
+      note: string
+    }>
+    expect((await anomalies.readAnomaly(Number(recent)))?.note).toBe(won.value.note)
+    expect(anomalies.checkDecision('snooze', { note: 'x', days: 30 }, 14)).toMatch(
+      /1–14 \(a Hub administrator can snooze longer\)/
+    )
   })
 
   it('cost.anomaly is a notify-route event', async () => {

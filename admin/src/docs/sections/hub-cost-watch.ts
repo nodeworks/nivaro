@@ -36,7 +36,7 @@ export const hubCostWatchDocs: DocSection = {
         ],
         [
           'Rest of the month',
-          'What runs now, for the rest of the month. Spend that is billed but has no run-rate (unmanaged parts, rows tied to an app by tag) continues at its daily average.'
+          'What still runs now, for the rest of the month. Billed spend with nothing running behind it — a one-off charge, a monthly fee, an unmanaged or deleted resource — counts to date only and is never repeated, so a lump on the 1st cannot push the forecast (or a budget alert) over.'
         ],
         ['Forecast, month end', 'Billed + estimated + the rest.']
       ]
@@ -45,7 +45,7 @@ export const hubCostWatchDocs: DocSection = {
       type: 'ul',
       items: [
         '**Based on**: *Billed* (nothing estimated so far), *Billed + estimate* or *Estimate*.',
-        '**How sure**: *Sure* when most of the month so far is billed (or priced exactly by the Hub’s own rates) and a quarter of the month is gone; *Fairly sure* when it rests on list prices, usage that varies or a daily average; *Rough* early in the month or when nothing prices it. A group is as sure as the least sure part that carries a fifth or more of it.',
+        '**How sure**: *Sure* when most of the month so far is billed (or priced exactly by the Hub’s own rates) and a quarter of the month is gone; *Fairly sure* when it rests on list prices, usage that varies or billed spend whose future the Hub cannot see; *Rough* early in the month or when nothing prices it. A group is as sure as the least sure part that carries a fifth or more of it.',
         'Owners see their own apps; spend not tied to an app is shown to administrators only. Billed rows in another currency than the chargeback currency are left out and counted.',
         'Budget alerts, the per-app budget bar, the app page’s **Costs this month** card and the weekly digest all use this forecast.'
       ]
@@ -62,7 +62,7 @@ export const hubCostWatchDocs: DocSection = {
         'A **spike** is a day at least 1.5 × the usual and at least $5 above it. **New spend** is $5 or more a day where there was under $1 before. A smaller change is never flagged.',
         'Each one says what happened in a sentence, for example “RDS nvr-east-db up 342% since Tuesday 17 November (about $52.10 a day, usually $11.80): most of it is RDS storage (+$38.40 a day); after a Hub change on Tuesday 17 November: Allocated storage 100 GB → 220 GB”. The driver is the billed service that rose most, a Hub change applied to that resource, or — for an app — the part that rose most.',
         'The app’s owners and the Hub’s administrators get one notice per app per morning; shared and unassigned spend goes to administrators. The notify routes get `cost.anomaly` (pick **Unusual cost** on a route).',
-        'A spike that carries on updates the same entry and tells nobody again. **Dismiss** (with a note) keeps it quiet unless the day doubles; **Snooze** (with a note, 3 days to 3 months) stops new entries for that resource or app until it ends; **Reopen** brings it back. Owners may decide on their own apps; every decision is in the Hub audit. An entry ends by itself when its day is back to normal.',
+        'A spike that carries on updates the same entry and tells nobody again. **Dismiss** (with a note) keeps it quiet unless the day doubles; **Snooze** (with a note, 3 days to 3 months; an app owner two weeks at most, since it quiets the administrators’ notices too) stops new entries for that resource or app until it ends; **Reopen** brings it back. Owners may decide on their own apps; every decision is in the Hub audit. An entry ends by itself when its day is back to normal, when its snooze is over and the day is normal, or when nothing could judge it for a week (a feed that stopped). Two people deciding at once: the second gets 409 CHANGED.',
         'Administrators can run the check now (**Check now**).'
       ]
     },
@@ -89,7 +89,7 @@ export const hubCostWatchDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'Checked every 15 minutes with the run-rate. Each percentage tells people once a month per kind; when several are passed at once only the highest is sent (the lower ones are counted as sent).',
+        'Checked every 15 minutes with the run-rate. Each percentage tells people once a month per kind; when several are passed at once only the highest is sent (the lower ones are counted as sent). On-call is paged at most once per app and month, whichever kind reaches the top first.',
         'The app’s owners and administrators get a notice; the notify routes get `cost.over_budget` (critical at 100 % or the top percentage).',
         'The fleet strip shows a cost badge while an app’s forecast or month so far is at or over its budget, or an unusual cost is open.'
       ]
@@ -101,7 +101,7 @@ export const hubCostWatchDocs: DocSection = {
       rows: [
         [
           '`GET /api/hub/costs/forecast?app_id=`',
-          'Month-end forecast: `totals` and `byApp` (with `budgetCents`, `forecastPct`, `actualPct`), `byEnvironment`, `byDepartment`, `byProvider`, `byConnection`; each with `basis` and `confidence`. Owners: their apps.'
+          'Month-end forecast: `totals` and `byApp` (with `budgetCents`, `forecastPct`, `actualPct`), `byEnvironment`, `byDepartment`, `byProvider`, `byConnection` (administrators only); each with `basis` and `confidence`; `notProjectedCents` = billed spend not repeated. Owners: their apps.'
         ],
         [
           '`GET /api/hub/costs/anomalies?app_id=&status=`',

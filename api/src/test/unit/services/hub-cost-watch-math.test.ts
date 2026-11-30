@@ -42,7 +42,7 @@ describe('forecast lines', () => {
       forecastCents: 10_000,
       basis: 'estimate',
       confidence: 'medium',
-      extrapolated: false
+      restUncounted: false
     })
   })
 
@@ -69,13 +69,13 @@ describe('forecast lines', () => {
     expect(f.confidence).toBe('high')
   })
 
-  it('billed spend without a run-rate: its daily average for the days after the bill', () => {
-    // 10 days billed (Nov 1–10) at $10 a day → 20 more days.
+  it('a one-off charge with nothing running behind it is never projected', () => {
+    // $300 billed on Nov 1 (a monthly fee, an upfront charge): the month ends near $300, not $600.
     const f = lineForecast(
       {
         hasBilled: true,
-        billedCents: 10_000,
-        billedThrough: '2026-11-10',
+        billedCents: 30_000,
+        billedThrough: '2026-11-15',
         estimateMtdCents: 0,
         estimateThroughBilledCents: 0,
         nowMonthlyCents: null,
@@ -84,12 +84,35 @@ describe('forecast lines', () => {
       NOW
     )
     expect(f).toMatchObject({
-      monthToDateCents: 10_000,
-      restCents: 20_000,
+      monthToDateCents: 30_000,
+      restCents: 0,
       forecastCents: 30_000,
       basis: 'billed',
-      extrapolated: true,
+      restUncounted: true,
       confidence: 'medium'
+    })
+  })
+
+  it('a deleted resource: billed and estimated to date, nothing for the rest', () => {
+    // Ran Nov 1–3 (billed through Nov 3), deleted since: no run-rate now (0 a month).
+    const f = lineForecast(
+      {
+        hasBilled: true,
+        billedCents: 9_000,
+        billedThrough: '2026-11-03',
+        estimateMtdCents: 9_200,
+        estimateThroughBilledCents: 9_200,
+        nowMonthlyCents: 0,
+        rateConfidence: 'list_price'
+      },
+      NOW
+    )
+    expect(f).toMatchObject({
+      billedCents: 9_000,
+      estimatedCents: 0,
+      restCents: 0,
+      forecastCents: 9_000,
+      basis: 'billed'
     })
   })
 
@@ -111,7 +134,7 @@ describe('forecast lines', () => {
   })
 
   it('confidence rules', () => {
-    const base = { elapsed: 0.5, billedShare: 0, rate: 'list_price', extrapolated: false }
+    const base = { elapsed: 0.5, billedShare: 0, rate: 'list_price', restUncounted: false }
     expect(forecastConfidence(base)).toBe('medium')
     expect(forecastConfidence({ ...base, rate: 'exact' })).toBe('high')
     expect(forecastConfidence({ ...base, billedShare: 0.8 })).toBe('high')
@@ -131,7 +154,7 @@ describe('forecast lines', () => {
       forecastCents: forecast,
       basis,
       confidence,
-      extrapolated: false
+      restUncounted: false
     })
     const g = combineLines([line(9_000, 'billed', 'high'), line(500, 'estimate', 'low')])
     expect(g.forecastCents).toBe(9_500)

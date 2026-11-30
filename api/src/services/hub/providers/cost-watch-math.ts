@@ -89,8 +89,12 @@ export interface LineFigures {
   forecastCents: number
   basis: ForecastBasis
   confidence: ForecastConfidence
-  /** The rest of the month came from the billed days' average, not a run-rate. */
-  extrapolated: boolean
+  /**
+   * Billed spend with nothing running behind it (no run-rate series: a one-off charge, a monthly
+   * fee, an unmanaged or deleted resource): its rest of the month is NOT projected (0), so the
+   * forecast never doubles a lump that will not come again.
+   */
+  restUncounted: boolean
 }
 
 const LEVELS: ForecastConfidence[] = ['low', 'medium', 'high']
@@ -98,24 +102,29 @@ const LEVELS: ForecastConfidence[] = ['low', 'medium', 'high']
 /**
  * How sure the forecast is: high when most of the month so far is billed (or the run-rate is an
  * exact rate card) and the month is a quarter gone; medium when it rests mostly on list prices,
- * usage that varies or an extrapolation; low when nothing prices it or the month just began.
+ * usage that varies, or billed spend whose future the Hub cannot see; low when nothing prices it
+ * or the month just began.
  */
 export function forecastConfidence(i: {
   elapsed: number
   billedShare: number
   rate: string | null
-  extrapolated: boolean
+  restUncounted: boolean
 }): ForecastConfidence {
   if (i.rate === 'unknown' && i.billedShare <= 0) return 'low'
   let level = 2
   if (i.billedShare < 0.5 && i.rate !== 'exact') level = 1
-  if (i.rate === 'usage_varies' || i.extrapolated) level = Math.min(level, 1)
+  if (i.rate === 'usage_varies' || i.restUncounted) level = Math.min(level, 1)
   if (i.elapsed < 0.1) level = Math.min(level, i.billedShare > 0 ? 1 : 0)
   else if (i.elapsed < 0.25) level = Math.min(level, 1)
   return LEVELS[level]
 }
 
-/** One line's month: billed through B, the run-rate after it, the run-rate for the rest. */
+/**
+ * One line's month: billed through B, the run-rate after it, the run-rate of what still runs for
+ * the rest. Never a straight-line projection of billed-to-date: a line with no run-rate adds
+ * nothing for the rest of the month.
+ */
 export function lineForecast(i: LineInput, now: Date): LineFigures {
   const { start, end, ms } = monthBounds(now)
   const elapsed = Math.min(1, Math.max(0, (now.getTime() - start.getTime()) / ms))
@@ -123,21 +132,17 @@ export function lineForecast(i: LineInput, now: Date): LineFigures {
   const billed = i.hasBilled ? Math.round(i.billedCents) : 0
   let estimated: number
   let rest: number
-  let extrapolated = false
-  if (i.nowMonthlyCents == null) {
-    // Billed spend with no run-rate: its daily average over the billed days, for the days after.
+  const restUncounted = i.nowMonthlyCents == null
+  if (restUncounted) {
+    // Billed spend with nothing known to run behind it: month to date only.
     estimated = 0
-    const through = i.billedThrough ? dayStart(i.billedThrough).getTime() + DAY_MS : null
-    const billedDays = through ? (through - start.getTime()) / DAY_MS : 0
-    const daysAfter = through ? Math.max(0, (end.getTime() - through) / DAY_MS) : 0
-    rest = billedDays > 0 ? Math.max(0, Math.round((billed / billedDays) * daysAfter)) : 0
-    extrapolated = rest > 0
+    rest = 0
   } else {
     estimated =
       i.hasBilled && i.billedThrough
         ? Math.max(0, Math.round(i.estimateMtdCents - i.estimateThroughBilledCents))
         : Math.round(i.estimateMtdCents)
-    rest = Math.max(0, Math.round(i.nowMonthlyCents * left))
+    rest = Math.max(0, Math.round((i.nowMonthlyCents ?? 0) * left))
   }
   const mtd = billed + estimated
   const basis: ForecastBasis = i.hasBilled ? (estimated > 0 ? 'mixed' : 'billed') : 'estimate'
@@ -152,10 +157,10 @@ export function lineForecast(i: LineInput, now: Date): LineFigures {
     confidence: forecastConfidence({
       elapsed,
       billedShare,
-      rate: i.nowMonthlyCents == null ? null : i.rateConfidence,
-      extrapolated
+      rate: restUncounted ? null : i.rateConfidence,
+      restUncounted
     }),
-    extrapolated
+    restUncounted
   }
 }
 

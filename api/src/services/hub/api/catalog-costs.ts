@@ -96,7 +96,7 @@ export const COST_ROUTES: HubRoute[] = [
   }),
   r('GET', '/costs/forecast', 'owner', 'read', 'Month-end cost forecast', {
     notes:
-      'Billed where the provider cost feeds report (through each connection’s newest day), the run-rate after it and for the rest of the month. Totals and rows by app (with budget %), environment, department, provider and connection; each with basis billed | mixed | estimate and confidence high | medium | low. Owners see their own apps only; unassigned and shared spend is for administrators.',
+      'Billed where the provider cost feeds report (through each connection’s newest day), the run-rate after it, and the run-rate of what still runs for the rest of the month — billed spend with nothing running behind it (a one-off charge, a deleted resource) is never projected (notProjectedCents). By-account rows are for administrators only. Totals and rows by app (with budget %), environment, department, provider and connection; each with basis billed | mixed | estimate and confidence high | medium | low. Owners see their own apps only; unassigned and shared spend is for administrators.',
     query: { app_id: s('Only this app') }
   }),
   r('GET', '/costs/anomalies', 'owner', 'read', 'Unusual costs', {
@@ -117,7 +117,9 @@ export const COST_ROUTES: HubRoute[] = [
   r('POST', '/costs/anomalies/:id/snooze', 'owner', 'write', 'Snooze an unusual cost', {
     notes: 'No new anomaly for the same resource or app until the snooze ends. Logged.',
     body: {
-      days: n('1–90', { required: true }),
+      days: n('1–90 (app owners 1–14: their snooze quiets the administrators’ notices too)', {
+        required: true
+      }),
       note: s('Why (required)', { required: true })
     }
   }),
