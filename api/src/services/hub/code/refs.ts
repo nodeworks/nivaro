@@ -168,7 +168,7 @@ export function liveResolver(): Resolver {
       return rows.length === 1 ? { id: Number(rows[0].id), kind: String(rows[0].kind) } : null
     },
     async rowId(kind, app, name) {
-      const spec = ROWS[kind]
+      const spec = Object.hasOwn(ROWS, kind) ? ROWS[kind] : undefined
       if (!spec) return null
       const q = db(spec.table).where(spec.key, name)
       if (spec.app) {

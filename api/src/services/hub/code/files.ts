@@ -149,6 +149,72 @@ export async function exportFiles(): Promise<Map<string, string>> {
 
 // ─── parse ──────────────────────────────────────────────────────────────────────────────
 
+/** Limits a repository is read within, checked BEFORE anything walks or copies a parsed tree. */
+export const PARSE_LIMITS = {
+  files: 400,
+  fileBytes: 1024 * 1024,
+  totalBytes: 8 * 1024 * 1024,
+  /** Values in one file (every map, list and scalar). */
+  nodes: 50_000,
+  depth: 32
+}
+
+/** A line break or other control character (a name must hold none). */
+const isControl = (code: number) =>
+  code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+
+export function hasControl(s: string): boolean {
+  for (let i = 0; i < s.length; i++) if (isControl(s.charCodeAt(i))) return true
+  return false
+}
+
+/** One line: every run of control characters becomes one space. */
+export function oneLine(s: string): string {
+  let out = ''
+  let gap = false
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (isControl(c)) {
+      if (!gap) out += ' '
+      gap = true
+    } else {
+      out += s[i]
+      gap = false
+    }
+  }
+  return out
+}
+
+/** Repository text said in a refusal: one line, short, control characters as spaces. */
+export function said(v: unknown, max = 60): string {
+  return oneLine(String(v)).slice(0, max)
+}
+
+/**
+ * Why a parsed YAML tree may not be read, else null: a node reached twice (an anchor + alias —
+ * a "billion laughs" file shares one list thousands of times and would explode when copied),
+ * more than PARSE_LIMITS.nodes values, or nesting deeper than PARSE_LIMITS.depth. Walks each
+ * node once, so it costs what the file costs, never what an expansion would.
+ */
+export function treeProblem(doc: unknown): string | null {
+  const seen = new Set<object>()
+  let nodes = 0
+  // Breadth first: a shared node is met twice at its own level, before any depth is reached.
+  const queue: Array<[unknown, number]> = [[doc, 0]]
+  for (let head = 0; head < queue.length; head++) {
+    const [v, depth] = queue[head]
+    if (++nodes > PARSE_LIMITS.nodes) return `holds more than ${PARSE_LIMITS.nodes} values`
+    if (depth > PARSE_LIMITS.depth) return `is nested deeper than ${PARSE_LIMITS.depth} levels`
+    if (!v || typeof v !== 'object') continue
+    if (seen.has(v))
+      return 'uses YAML anchors and aliases (&name / *name), which the Hub does not read'
+    seen.add(v)
+    for (const x of Array.isArray(v) ? v : Object.values(v)) queue.push([x, depth + 1])
+    if (queue.length > PARSE_LIMITS.nodes) return `holds more than ${PARSE_LIMITS.nodes} values`
+  }
+  return null
+}
+
 function typeError(spec: FieldSpec, v: unknown): string | null {
   if (v === null) return spec.nullable || spec.default === undefined ? null : 'may not be empty'
   switch (spec.type) {
@@ -181,12 +247,12 @@ function parseData(
   const data = raw as Record<string, unknown>
   let ok = true
   for (const f of Object.keys(data)) {
-    const spec = kind.fields[f]
+    const spec = Object.hasOwn(kind.fields, f) ? kind.fields[f] : undefined
     if (!spec) {
       refusals.push({
         file,
         code: 'UNKNOWN_FIELD',
-        message: `${where}: unknown field “${f.slice(0, 60)}”.`
+        message: `${where}: unknown field “${said(f)}”.`
       })
       ok = false
       continue
@@ -220,8 +286,40 @@ export function parseFiles(files: Map<string, string>): {
   const objects: CodeObject[] = []
   const refusals: PlanRefusal[] = []
   const ids = new Set<string>()
-  for (const [path, text] of [...files].sort(([a], [b]) => a.localeCompare(b))) {
-    if (!/\.ya?ml$/.test(path)) continue
+  const yamlFiles = [...files]
+    .filter(([p]) => /\.ya?ml$/.test(p))
+    .sort(([a], [b]) => a.localeCompare(b))
+  if (yamlFiles.length > PARSE_LIMITS.files)
+    return {
+      objects,
+      refusals: [
+        {
+          code: 'TOO_MANY_FILES',
+          message: `The folder holds ${yamlFiles.length} YAML files; the Hub reads at most ${PARSE_LIMITS.files}.`
+        }
+      ]
+    }
+  let total = 0
+  for (const [rawPath, text] of yamlFiles) {
+    const path = said(rawPath, 300)
+    if (hasControl(rawPath)) {
+      refusals.push({
+        file: path,
+        code: 'BAD_FILE',
+        message: `A file name holds a line break or control character (${path}).`
+      })
+      continue
+    }
+    const bytes = Buffer.byteLength(text)
+    total += bytes
+    if (bytes > PARSE_LIMITS.fileBytes || total > PARSE_LIMITS.totalBytes) {
+      refusals.push({
+        file: path,
+        code: 'FILE_TOO_BIG',
+        message: `${path} is larger than the Hub reads (1 MB a file, 8 MB in all).`
+      })
+      continue
+    }
     let doc: unknown
     try {
       doc = yaml.load(text, { schema: SCHEMA, filename: path })
@@ -235,6 +333,11 @@ export function parseFiles(files: Map<string, string>): {
       continue
     }
     if (doc == null) continue
+    const problem = treeProblem(doc)
+    if (problem) {
+      refusals.push({ file: path, code: 'BAD_YAML', message: `${path} ${problem}.` })
+      continue
+    }
     if (typeof doc !== 'object' || Array.isArray(doc)) {
       refusals.push({ file: path, code: 'BAD_FILE', message: `${path} is not a map of sections.` })
       continue
@@ -244,7 +347,7 @@ export function parseFiles(files: Map<string, string>): {
       refusals.push({
         file: path,
         code: 'BAD_VERSION',
-        message: `${path} says version ${String(d.version ?? 'none').slice(0, 20)}; this Hub reads version ${CODE_VERSION}.`
+        message: `${path} says version ${said(d.version ?? 'none', 20)}; this Hub reads version ${CODE_VERSION}.`
       })
       continue
     }
@@ -274,17 +377,17 @@ export function parseFiles(files: Map<string, string>): {
         refusals.push({
           file: path,
           code: 'UNKNOWN_SECTION',
-          message: `${path}: unknown section “${section.slice(0, 60)}”.`
+          message: `${path}: unknown section “${said(section)}”.`
         })
         continue
       }
       const add = (name: string, raw: unknown) => {
-        const where = `${path} ${section}${kind.shape === 'single' ? '' : ` → ${name}`}`
-        if (!name.trim() || name.length > 500) {
+        const where = `${path} ${section}${kind.shape === 'single' ? '' : ` → ${said(name, 120)}`}`
+        if (!name.trim() || name.length > 500 || hasControl(name)) {
           refusals.push({
             file: path,
             code: 'BAD_NAME',
-            message: `${where}: a name is 1–500 characters.`
+            message: `${where}: a name is 1–500 characters on one line, with no control characters.`
           })
           return
         }

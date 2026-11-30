@@ -21,22 +21,52 @@ vi.mock('../../../db/index.js', async () => {
   })
   return { db, migrationsDir: '/nowhere' }
 })
+// The sign-in is faked: x-user/x-admin headers, `Authorization: Bearer test:<id>[:admin]` (the
+// only identity an in-process call forwards, like a session cookie), and named API keys (nvk_…)
+// looked up in `keys` with their scopes, so the REAL Hub credential gate (installed below) judges
+// the auto-apply key exactly as it judges any key.
+const keys = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      { user: string; admin: boolean; scopes: Array<{ collection: string; actions: string[] }> }
+    >()
+)
 vi.mock('../../../middleware/authenticate.js', () => {
   const sign = async (req: {
     headers: Record<string, string | undefined>
     user?: unknown
     isAdmin?: boolean
   }) => {
-    const id = req.headers['x-user']
+    const r = req as Record<string, unknown>
+    const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? ''
+    if (token.startsWith('nvk_')) {
+      const k = keys.get(token)
+      if (!k) throw Object.assign(new Error('Unauthorized'), { statusCode: 401 })
+      req.user = { id: k.user, status: 'active' }
+      req.isAdmin = k.admin
+      r.authMethod = 'api_key'
+      r.apiKeyScopes = k.scopes
+      return
+    }
+    const bearer = /^test:([^:]+)(:admin)?$/.exec(token)
+    const id = req.headers['x-user'] ?? bearer?.[1]
     if (!id) throw Object.assign(new Error('Unauthorized'), { statusCode: 401 })
     req.user = { id, status: 'active', email: 'ada@example.com' }
-    req.isAdmin = req.headers['x-admin'] === '1'
-    ;(req as Record<string, unknown>).authMethod = 'session'
+    req.isAdmin = req.headers['x-admin'] === '1' || !!bearer?.[2]
+    r.authMethod = 'session'
   }
   const admin = async (req: Parameters<typeof sign>[0]) => {
     await sign(req)
     if (!req.isAdmin)
       throw Object.assign(new Error('Forbidden'), { statusCode: 403, code: 'ADMIN_ONLY' })
+    // Like the real requireAdmin: a key with named scopes stays out of administration (the Hub
+    // gate lets a key with a Hub scope through).
+    if ((req as Record<string, unknown>).apiKeyScopes)
+      throw Object.assign(new Error('limited key'), {
+        statusCode: 403,
+        code: 'API_KEY_SCOPE_MISSING'
+      })
   }
   return { requireAuth: vi.fn(sign), requireAdmin: vi.fn(admin), authenticate: vi.fn(sign) }
 })
@@ -75,11 +105,15 @@ const MIGRATIONS = [
 const { hubRoutes } = await import('../../../routes/hub.js')
 const { hubCodeRoutes } = await import('../../../routes/hub-code.js')
 const { memoryCodeLock } = await import('../../../services/hub/code/lock.js')
+const { installHubCredentialGate } = await import('../../../services/hub/api/gate.js')
 type CodeGit = import('../../../services/hub/code/git.js').CodeGit
-type HubCaller = import('../../../services/hub/code/types.js').HubCaller
 
 const ADMIN = 'aaaaaaaa-0000-4000-8000-000000000001'
-const asAdmin = { 'x-user': ADMIN, 'x-admin': '1' }
+// A bearer (not x-user): the default in-process caller forwards it, as it forwards a cookie.
+const asAdmin = { authorization: `Bearer test:${ADMIN}:admin` }
+const KEY_OWNER = 'dddddddd-0000-4000-8000-000000000004'
+const WRITE_KEY = `nvk_${'k'.repeat(32)}`
+const READ_KEY = `nvk_${'r'.repeat(32)}`
 const asPerson = { 'x-user': 'cccccccc-0000-4000-8000-000000000003' }
 const saved = { HUB: process.env.HUB, KEY: process.env.ENCRYPTION_KEY }
 
@@ -156,7 +190,7 @@ async function pushMain(path: string, edit: (text: string) => string): Promise<s
 let app: FastifyInstance
 let appId = 0
 const notices: Array<{ ids: unknown; subject: string }> = []
-const keyCalls: Array<{ method: string; path: string }> = []
+const pollRef: { run?: () => Promise<void> } = {}
 const fakeRedis = new Map<string, number>()
 
 function inject(
@@ -167,25 +201,6 @@ function inject(
 ) {
   return app.inject({ method, url: `/api/hub${url}`, payload: payload as never, headers })
 }
-
-/** The person's in-process caller: the real Hub routes, with the admin's own headers. */
-const realCaller =
-  (headers: Record<string, string>): HubCaller =>
-  async (method, path, body) => {
-    const res = await app.inject({
-      method,
-      url: `/api/hub${path}`,
-      headers,
-      payload: body === undefined ? undefined : (body as never)
-    })
-    let json: Record<string, unknown> | null = null
-    try {
-      json = res.json()
-    } catch {
-      json = null
-    }
-    return { status: res.statusCode, json }
-  }
 
 beforeAll(async () => {
   process.env.HUB = 'on'
@@ -212,7 +227,20 @@ beforeAll(async () => {
     t.dateTime('updated_at')
     t.string('updated_by')
   })
-  await db('nivaro_users').insert({ id: ADMIN, email: 'ada@example.com', status: 'active' })
+  await db('nivaro_users').insert([
+    { id: ADMIN, email: 'ada@example.com', status: 'active' },
+    { id: KEY_OWNER, email: 'ops-bot@example.com', status: 'active' }
+  ])
+  keys.set(WRITE_KEY, {
+    user: KEY_OWNER,
+    admin: true,
+    scopes: [{ collection: '$hub', actions: ['read', 'write'] }]
+  })
+  keys.set(READ_KEY, {
+    user: KEY_OWNER,
+    admin: true,
+    scopes: [{ collection: '$hub', actions: ['read'] }]
+  })
   const [a] = await db('nivaro_hub_apps').insert({ key: 'acme', name: 'Acme' }).returning('id')
   appId = Number(typeof a === 'object' ? (a as { id: number }).id : a)
   await db('nivaro_hub_environments').insert({
@@ -237,20 +265,17 @@ beforeAll(async () => {
     },
     expire: async () => 1
   }
+  // The real credential gate, before any Hub route registers (as routes/index.ts does).
+  installHubCredentialGate(app)
   await app.register(hubRoutes, { prefix: '/api/hub' })
   await app.register(
     async (f) =>
       hubCodeRoutes(f, {
+        // The REAL callers: the person's in-process calls (injectFetch, their credential
+        // forwarded) and the auto-apply key's (app.inject with the key, through the gate).
         git: async () => fakeGit,
-        callAs: () => realCaller(asAdmin),
-        keyCaller: () => async (method, path, body) => {
-          keyCalls.push({ method, path })
-          // The key is an admin's with hub:write (the real gate would judge it as a key).
-          if (path === '/code/whoami')
-            return { status: 200, json: { data: { admin: true, hub_scope: 'write' } } }
-          return realCaller(asAdmin)(method, path, body)
-        },
         awaitRuns: true,
+        pollRef,
         lock: memoryCodeLock,
         notify: (async (ids: unknown, n: { subject: string }) => {
           notices.push({ ids, subject: n.subject })
@@ -272,7 +297,6 @@ afterAll(async () => {
 beforeEach(() => {
   audits.rows = []
   notices.length = 0
-  keyCalls.length = 0
   fakeRedis.clear()
 })
 
@@ -557,7 +581,13 @@ describe('webhook', () => {
     const run = await db('nivaro_hub_code_runs').where({ source_sha: sha }).first()
     expect(run.status).toBe('applied')
     expect(run.acted_as).toContain('auto-apply key')
-    expect(keyCalls.some((c) => c.method === 'PATCH' && c.path.startsWith('/regions/'))).toBe(true)
+    // The region route itself wrote it, as the key's owner (the gate let the key through).
+    expect(
+      audits.rows.some(
+        (r) =>
+          r.collection === 'nivaro_hub_regions' && r.action === 'update' && r.user === KEY_OWNER
+      )
+    ).toBe(true)
     expect((await db('nivaro_hub_regions').where({ key: 'east' }).first()).name).toBe('East Three')
   })
 
@@ -589,8 +619,11 @@ describe('auto-apply only tightens, and the webhook never trusts its payload', (
     }>
     for (const f of live) if (f.path !== 'README.md') await pushMain(f.path, () => f.content)
   }
-  const freezeYaml = (starts: string, ends: string) =>
-    `version: 1\nfreezes:\n  Quarter end:\n    starts_at: ${starts}\n    ends_at: ${ends}\n`
+  const day = 86_400_000
+  const at = (days: number) => new Date(Date.now() + days * day).toISOString()
+  let appText = ''
+  const withFreeze = (starts: string, ends: string) =>
+    `${appText.replace(/\n$/, '')}\nfreezes:\n  Quarter end:\n    recurrence: none\n    starts_at: ${starts}\n    ends_at: ${ends}\n`
 
   it('refuses gates as auto-apply kinds: runbooks, checklist items, deploy windows', async () => {
     for (const k of ['runbook', 'checklist_item', 'deploy_window', 'app'])
@@ -601,18 +634,17 @@ describe('auto-apply only tightens, and the webhook never trusts its payload', (
 
   it('auto-applies a new freeze (it tightens) but waits for a person when one is shortened', async () => {
     await level()
-    const made = await pushMain('freezes.yaml', () =>
-      freezeYaml('2027-03-25T00:00:00.000Z', '2027-04-02T00:00:00.000Z')
-    )
+    appText = (repo.commits.get(repo.branches.get('main') as string) as Map<string, string>).get(
+      'hub/apps/acme.yaml'
+    ) as string
+    const made = await pushMain('apps/acme.yaml', () => withFreeze(at(1), at(5)))
     await hook('t-1', { object_kind: 'push', ref: 'refs/heads/main', after: made })
     expect((await db('nivaro_hub_code_runs').where({ source_sha: made }).first()).status).toBe(
       'applied'
     )
     expect(await db('nivaro_hub_freezes').where({ name: 'Quarter end' }).first()).toBeTruthy()
 
-    const shorter = await pushMain('freezes.yaml', () =>
-      freezeYaml('2027-03-28T00:00:00.000Z', '2027-04-02T00:00:00.000Z')
-    )
+    const shorter = await pushMain('apps/acme.yaml', () => withFreeze(at(2), at(5)))
     await hook('t-2', { object_kind: 'push', ref: 'refs/heads/main', after: shorter })
     const run = await db('nivaro_hub_code_runs').where({ source_sha: shorter }).first()
     expect(run.status).toBe('planned')
@@ -674,5 +706,104 @@ describe('auto-apply only tightens, and the webhook never trusts its payload', (
       }
     })
     expect(repo.comments.some((c) => c.iid === 10)).toBe(false)
+  })
+})
+
+describe('review fixes: real identities, re-creation, hostile files', () => {
+  const hook = (uuid: string, payload: unknown) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/hub/code/webhook',
+      headers: { 'x-gitlab-token': secret, 'x-gitlab-event-uuid': uuid },
+      payload: payload as never
+    })
+  const mainFile = (path: string) =>
+    (repo.commits.get(repo.branches.get('main') as string) as Map<string, string>).get(
+      `hub/${path}`
+    )
+  const bomb = () => {
+    const lines = ['version: 1', 'x0: &a0 [lol, lol]']
+    for (let i = 1; i <= 40; i++) lines.push(`x${i}: &a${i} [*a${i - 1}, *a${i - 1}]`)
+    lines.push('regions:', '  east:', '    name: East', '    note: *a40')
+    return lines.join('\n')
+  }
+
+  it('proves the auto-apply key through the real gate: a hub:read key is refused', async () => {
+    const res = await inject('PUT', '/code/settings', { auto_apply_key: READ_KEY })
+    expect(res.json().code).toBe('KEY_REFUSED')
+    expect(res.json().error).toContain('hub:write')
+    expect((await inject('PUT', '/code/settings', { auto_apply_key: WRITE_KEY })).statusCode).toBe(
+      200
+    )
+  })
+
+  it('never re-creates on its own a freeze an admin removed in the Hub', async () => {
+    await db('nivaro_hub_freezes').where({ name: 'Quarter end' }).delete()
+    const sha = await pushMain(
+      'regions.yaml',
+      () => 'version: 1\nregions:\n  east:\n    name: East Six\n'
+    )
+    await hook('r-1', { object_kind: 'push', ref: 'refs/heads/main', after: sha })
+    const run = await db('nivaro_hub_code_runs').where({ source_sha: sha }).first()
+    expect(run.status).toBe('planned')
+    const op = JSON.parse(run.plan).ops.find((o: { kind: string }) => o.kind === 'freeze')
+    expect(op.action).toBe('create')
+    expect(op.safe).toBe(false)
+    expect(op.confirm_why).toContain('removed it in the Hub')
+    expect(await db('nivaro_hub_freezes').where({ name: 'Quarter end' }).first()).toBeUndefined()
+  })
+
+  it('a billion-laughs file on a merge request is refused in the comment, never a crash', async () => {
+    await fakeGit.commit({
+      branch: 'laughs',
+      startBranch: 'main',
+      message: 'x',
+      actions: [{ action: 'update', path: 'hub/regions.yaml', content: bomb() }]
+    })
+    repo.mrs.push({ iid: 21, source: 'laughs', target: 'main', title: 't' })
+    const res = await hook('r-2', {
+      object_kind: 'merge_request',
+      object_attributes: { iid: 21, action: 'open', state: 'opened', target_branch: 'main' }
+    })
+    expect(res.statusCode).toBe(200)
+    const note = repo.comments.find((c) => c.iid === 21)?.body ?? ''
+    expect(note).toContain('anchors and aliases')
+  })
+
+  it('a billion-laughs file on the branch is refused by the poll, never a crash', async () => {
+    const sha = await pushMain('regions.yaml', () => bomb())
+    expect(mainFile('regions.yaml')).toContain('&a40')
+    await pollRef.run?.()
+    const run = await db('nivaro_hub_code_runs').where({ source_sha: sha }).first()
+    expect(run.trigger_kind).toBe('poll')
+    const refusals = JSON.parse(run.plan).refusals as Array<{ code: string; message: string }>
+    expect(refusals[0]).toMatchObject({ code: 'BAD_YAML' })
+    // Polled again (same head): drift only, still no crash.
+    await pollRef.run?.()
+  })
+
+  it('applies a person’s confirm through the real in-process caller with their credential', async () => {
+    const sha = await pushMain(
+      'regions.yaml',
+      () => 'version: 1\nregions:\n  east:\n    name: East Seven\n    cost_percent: 120\n'
+    )
+    await hook('r-3', { object_kind: 'push', ref: 'refs/heads/main', after: sha })
+    const run = await db('nivaro_hub_code_runs').where({ source_sha: sha }).first()
+    // A cost change never auto-applies, even with region in the auto-apply kinds.
+    expect(run.status).toBe('planned')
+    const res = await inject('POST', `/code/runs/${run.id}/start`, {
+      confirm: sha.slice(0, 7),
+      plan_hash: run.plan_hash
+    })
+    expect(res.statusCode).toBe(202)
+    const done = (await inject('GET', `/code/runs/${run.id}`)).json().data
+    expect(done.status).toBe('applied')
+    expect((await db('nivaro_hub_regions').where({ key: 'east' }).first()).cost_percent).toBe(120)
+    // The route wrote it as the admin who confirmed (their bearer was forwarded).
+    expect(
+      audits.rows.some(
+        (r) => r.collection === 'nivaro_hub_regions' && r.action === 'update' && r.user === ADMIN
+      )
+    ).toBe(true)
   })
 })

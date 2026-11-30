@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { db } from '../../../db/index.js'
-import { labelOf, liveObjects, objectId, parseFiles } from './files.js'
+import { labelOf, liveObjects, objectId, oneLine, parseFiles } from './files.js'
 import { canon, same } from './kind.js'
 import { activePeople } from './refs.js'
 import { kindOf } from './registry.js'
@@ -161,7 +161,7 @@ export function diffPlan(input: DiffInput): CodePlan {
           id,
           'UNKNOWN_REF',
           ref.type === 'person'
-            ? `${label}: ${ref.field} names ${ref.value}, who is not an active Hub account.`
+            ? `${label}: ${ref.field} names ${ref.value}, who is not a person the Hub can use.`
             : ref.type === 'driver'
               ? `${label}: ${ref.field} names the Docker host “${ref.value}”, which the Hub does not have (or has more than one of).`
               : ref.type === 'env'
@@ -241,6 +241,26 @@ export function diffPlan(input: DiffInput): CodePlan {
   }
 }
 
+/**
+ * Auto-apply only: a create of something that was in the repository at the branch's previous
+ * head (and is not in the Hub, so a person removed it there) needs a person's confirm, and so
+ * does every create when the Hub saw no previous head to compare with. Changes `safe` only: the
+ * plan hash does not cover it.
+ */
+export function markRecreations(plan: CodePlan, previous: Set<string> | null): void {
+  for (const op of plan.ops) {
+    if (op.action !== 'create' || !op.safe) continue
+    if (!previous) {
+      op.safe = false
+      op.confirm_why = 'The Hub has no earlier commit of the branch to compare with.'
+    } else if (previous.has(op.id)) {
+      op.safe = false
+      op.confirm_why =
+        'It was in the repository before and is not in the Hub: someone removed it in the Hub.'
+    }
+  }
+}
+
 export async function refSets(repo: CodeObject[]): Promise<RefSets> {
   const [apps, envs, people, drivers] = await Promise.all([
     db('nivaro_hub_apps').select('key') as Promise<Array<{ key: string }>>,
@@ -292,18 +312,40 @@ export async function buildPlan(
 
 // ─── words ──────────────────────────────────────────────────────────────────────────────
 
-const show = (v: unknown): string => {
-  if (v == null) return '—'
-  const s = typeof v === 'string' ? v : JSON.stringify(canon(v))
-  const one = s.replace(/\s+/g, ' ')
-  return one.length > 120 ? `${one.slice(0, 117)}…` : one
+/**
+ * Repository text made inert for a GitLab comment: one line (every control character a space),
+ * no backtick (it could close the fence), every `@` and a leading `/` broken by a zero-width
+ * joiner (no mention, no quick action even if a client ignored the fence), clipped.
+ */
+export function inert(v: unknown, max = 160): string {
+  const s = oneLine(typeof v === 'string' ? v : (JSON.stringify(canon(v ?? null)) ?? 'null'))
+    .replace(/[`]/g, "'")
+    .replace(/@/g, '@\u200d')
+    .replace(/^\s*\//, (m) => `${m}\u200d`)
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s
 }
-const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/`/g, "'")
 
-/** The plan as Markdown (the merge request comment and the page's "copy as text"). */
+const VERBS: Record<string, string> = {
+  create: '+ add    ',
+  update: '~ change ',
+  delete: '- delete ',
+  read_only: '  read-only, not applied: '
+}
+
+/**
+ * The plan as Markdown (the merge request comment and the page's "copy as text"). Only words the
+ * Hub wrote are Markdown; everything that came from the repository or the Hub's data (names,
+ * paths, values, refusal messages) sits inside ONE fenced code block, made inert line by line, so
+ * nothing in a merge request can mention people, run a GitLab quick action or load an image. The
+ * Hub's own objects that are only in the Hub are counted, never listed. No secret is ever in a
+ * plan (secret fields are not compared).
+ */
 export function planMarkdown(plan: CodePlan, opts: { hubUrl?: string | null } = {}): string {
   const c = plan.counts
-  const sha = plan.source.sha ? `\`${plan.source.sha.slice(0, 7)}\`` : 'these files'
+  const sha =
+    plan.source.sha && /^[0-9a-f]{7,64}$/i.test(plan.source.sha)
+      ? `\`${plan.source.sha.slice(0, 7)}\``
+      : 'these files'
   const lines: string[] = [
     `**Nivaro Hub plan** for ${sha}`,
     '',
@@ -311,47 +353,30 @@ export function planMarkdown(plan: CodePlan, opts: { hubUrl?: string | null } = 
       (c.not_in_repo ? ` · ${c.not_in_repo} in the Hub but not here (left alone)` : '') +
       (c.read_only
         ? ` · ${c.read_only} read-only difference${c.read_only === 1 ? '' : 's'} (never applied)`
-        : '')
+        : '') +
+      (plan.refusals.length ? ` · **${plan.refusals.length} refused**` : '')
   ]
-  if (plan.refusals.length) {
-    lines.push(
-      '',
-      `**Refused (${plan.refusals.length}) — nothing is applied until these are fixed:**`
-    )
-    for (const r of plan.refusals.slice(0, 50)) lines.push(`- ${cell(r.message)}`)
-    if (plan.refusals.length > 50) lines.push(`- … and ${plan.refusals.length - 50} more`)
+  const body: string[] = []
+  for (const r of plan.refusals.slice(0, 50)) body.push(`! refused: ${inert(r.message, 400)}`)
+  if (plan.refusals.length > 50) body.push(`! … and ${plan.refusals.length - 50} more refusals`)
+  const shown = plan.ops.filter((o) => o.action !== 'not_in_repo').slice(0, 80)
+  for (const o of shown) {
+    body.push(`${VERBS[o.action] ?? '  '}${inert(o.label, 200)}`)
+    if (o.action === 'update' || o.action === 'read_only')
+      for (const x of o.changes.slice(0, 6))
+        body.push(`      ${inert(x.field, 60)}: ${inert(x.before, 100)} -> ${inert(x.after, 100)}`)
+    if (o.changes.length > 6 && o.action !== 'create')
+      body.push(`      … ${o.changes.length - 6} more`)
   }
-  const verbs: Record<string, string> = {
-    create: 'Add',
-    update: 'Change',
-    delete: 'Delete',
-    not_in_repo: 'Not in the repository',
-    read_only: 'Read-only difference'
-  }
-  const shown = plan.ops.slice(0, 80)
-  if (shown.length) {
-    lines.push('', '| | What | Changes |', '|---|---|---|')
-    for (const o of shown) {
-      const ch =
-        o.action === 'update' || o.action === 'read_only'
-          ? o.changes
-              .slice(0, 6)
-              .map((x) => `${x.field}: ${show(x.before)} → ${show(x.after)}`)
-              .join('<br>') + (o.changes.length > 6 ? `<br>… ${o.changes.length - 6} more` : '')
-          : o.action === 'create'
-            ? `${o.changes.length} field${o.changes.length === 1 ? '' : 's'}`
-            : ''
-      lines.push(`| ${verbs[o.action]} | ${cell(o.label)} | ${cell(ch)} |`)
-    }
-    if (plan.ops.length > shown.length)
-      lines.push(`| | … ${plan.ops.length - shown.length} more | |`)
-  }
+  const hidden = plan.ops.filter((o) => o.action !== 'not_in_repo').length - shown.length
+  if (hidden > 0) body.push(`  … ${hidden} more`)
+  if (body.length) lines.push('', '```text', ...body, '```')
   lines.push(
     '',
     plan.refusals.length
       ? '_Fix the refusals before merging._'
       : c.create + c.update + c.delete
-        ? `_After the merge, a Hub administrator confirms the apply${opts.hubUrl ? ` in the Hub (${opts.hubUrl}/hub/as-code)` : ' in the Hub (Code and deploys → Hub as code)'}._`
+        ? `_After the merge, a Hub administrator confirms the apply${opts.hubUrl && /^https?:\/\/[^\s`@]+$/.test(opts.hubUrl) ? ` in the Hub (${opts.hubUrl}/hub/as-code)` : ' in the Hub (People and access → Hub as code)'}._`
         : '_Merging this changes nothing in the Hub._'
   )
   return lines.join('\n')

@@ -45,7 +45,9 @@ const { sealSecret } = await import('../../../services/hub/secrets.js')
 const { exportFiles, liveObjects, parseFiles, renderFiles, objectId } = await import(
   '../../../services/hub/code/files.js'
 )
-const { buildPlan, diffPlan, planMarkdown } = await import('../../../services/hub/code/plan.js')
+const { buildPlan, diffPlan, markRecreations, planMarkdown } = await import(
+  '../../../services/hub/code/plan.js'
+)
 const { commitActions } = await import('../../../services/hub/code/git.js')
 const { canon } = await import('../../../services/hub/code/kind.js')
 
@@ -308,7 +310,7 @@ describe('plan', () => {
     expect(same.hash).toBe(plan.hash)
     const other = await planOf((f) => swap(f, 'apps/acme.yaml', 'name: Acme', 'name: Acme Co'))
     expect(other.hash).not.toBe(plan.hash)
-    expect(planMarkdown(plan)).toContain('Acme → Acme Works')
+    expect(planMarkdown(plan)).toContain('Acme -> Acme Works')
   })
 
   it('adds a new object, with defaults for left-out fields', async () => {
@@ -426,11 +428,13 @@ describe('commit actions', () => {
 
 describe('auto-apply safety, judged on each diff', () => {
   const refs = {
-    apps: new Set<string>(),
+    apps: new Set<string>(['acme']),
     envs: new Set<string>(),
     people: new Set<string>(),
     hosts: new Map()
   }
+  const day = 86_400_000
+  const at = (days: number) => new Date(Date.now() + days * day).toISOString()
   const freeze = (starts: string, ends: string, extra: Record<string, unknown> = {}) => ({
     recurrence: 'none',
     starts_at: starts,
@@ -454,44 +458,53 @@ describe('auto-apply safety, judged on each diff', () => {
       allowDelete,
       source: { ref: null, sha: null, files: 0 }
     })
-  const F = (data: Record<string, unknown>) => ({ kind: 'freeze', app: null, name: 'Q', data })
+  const F = (data: Record<string, unknown>, app: string | null = 'acme') => ({
+    kind: 'freeze',
+    app,
+    name: 'Q',
+    data
+  })
 
-  it('a new or wider freeze is safe; a shorter, moved or deleted one is not', () => {
-    const base = freeze('2027-01-10T00:00:00.000Z', '2027-01-20T00:00:00.000Z')
+  it('a short one-off freeze of one app is safe; a wider one too; shorter or deleted is not', () => {
+    const base = freeze(at(1), at(5))
     expect(planOf([F(base)], []).ops[0].safe).toBe(true)
-    const wider = freeze('2027-01-09T00:00:00.000Z', '2027-01-21T00:00:00.000Z')
-    expect(planOf([F(wider)], [F(base)]).ops[0].safe).toBe(true)
-    const shorter = planOf(
-      [F(freeze('2027-01-11T00:00:00.000Z', '2027-01-20T00:00:00.000Z'))],
-      [F(base)]
-    ).ops[0]
+    expect(planOf([F(freeze(at(0.5), at(6)))], [F(base)]).ops[0].safe).toBe(true)
+    const shorter = planOf([F(freeze(at(2), at(5)))], [F(base)]).ops[0]
     expect(shorter.safe).toBe(false)
-    expect(shorter.confirm_why).toBeTruthy()
-    const monthly = freeze('', '', {
-      recurrence: 'month_end',
-      days_before: 2,
-      days_after: 1,
-      time_zone: 'UTC'
-    })
-    expect(planOf([F({ ...monthly, days_before: 3 })], [F(monthly)]).ops[0].safe).toBe(true)
-    expect(planOf([F({ ...monthly, days_after: 0 })], [F(monthly)]).ops[0].safe).toBe(false)
-    expect(planOf([F({ ...monthly, time_zone: 'Asia/Tokyo' })], [F(monthly)]).ops[0].safe).toBe(
-      false
-    )
+    expect(shorter.confirm_why).toContain('less time')
     const del = planOf([], [F(base)], ['freeze']).ops[0]
     expect(del.action).toBe('delete')
     expect(del.safe).toBe(false)
   })
 
-  it('a region change is safe, its delete is not; gates are never safe', () => {
-    const R = (name: string) => ({
+  it('never auto-applies a Hub-wide, recurring, open-ended or long freeze', () => {
+    const hubWide = planOf([F(freeze(at(1), at(5)), null)], []).ops[0]
+    expect(hubWide.safe).toBe(false)
+    expect(hubWide.confirm_why).toContain('Hub-wide')
+    const monthly = freeze('', '', { recurrence: 'month_end', days_before: 2, days_after: 1 })
+    expect(planOf([F(monthly)], []).ops[0].safe).toBe(false)
+    expect(planOf([F(freeze(at(1), '2099-01-01T00:00:00.000Z'))], []).ops[0].safe).toBe(false)
+    expect(planOf([F(freeze(at(1), at(20)))], []).ops[0].safe).toBe(false)
+    expect(planOf([F(freeze(at(1), ''))], []).ops[0].safe).toBe(false)
+  })
+
+  it('a region name may auto-apply; its cost factor, a costed create and a delete may not', () => {
+    const R = (name: string, cost = 100) => ({
       kind: 'region',
       app: null,
       name: 'east',
-      data: { name, note: null, cost_percent: 100, position: 0 }
+      data: { name, note: null, cost_percent: cost, position: 0 }
     })
     expect(planOf([R('East 2')], [R('East')]).ops[0].safe).toBe(true)
+    const cost = planOf([R('East', 1)], [R('East')]).ops[0]
+    expect(cost.safe).toBe(false)
+    expect(cost.confirm_why).toContain('cost')
+    expect(planOf([R('East', 150)], []).ops[0].safe).toBe(false)
+    expect(planOf([R('East', 100)], []).ops[0].safe).toBe(true)
     expect(planOf([], [R('East')], ['region']).ops[0].safe).toBe(false)
+  })
+
+  it('gates are never safe: windows, runbooks', () => {
     const W = (enabled: boolean) => ({
       kind: 'deploy_window',
       app: null,
@@ -506,5 +519,115 @@ describe('auto-apply safety, judged on each diff', () => {
       data: { name: 'Rb', approval }
     })
     expect(planOf([RB(false)], [RB(true)]).ops[0].safe).toBe(false)
+  })
+
+  it('never re-creates something removed in the Hub, nor creates with no earlier head', () => {
+    const plan = planOf([F(freeze(at(1), at(5)))], [])
+    const fresh = structuredClone(plan)
+    markRecreations(fresh, new Set())
+    expect(fresh.ops[0].safe).toBe(true)
+    const again = structuredClone(plan)
+    markRecreations(again, new Set([again.ops[0].id]))
+    expect(again.ops[0].safe).toBe(false)
+    expect(again.ops[0].confirm_why).toContain('removed it in the Hub')
+    const first = structuredClone(plan)
+    markRecreations(first, null)
+    expect(first.ops[0].safe).toBe(false)
+  })
+})
+
+describe('a hostile repository', () => {
+  /** A ~1 KB "billion laughs": each level doubles the one before (2^40 leaves if expanded). */
+  const bomb = () => {
+    const lines = ['version: 1', 'x0: &a0 [lol, lol]']
+    for (let i = 1; i <= 40; i++) lines.push(`x${i}: &a${i} [*a${i - 1}, *a${i - 1}]`)
+    lines.push('regions:', '  east:', '    name: East', '    note: *a40')
+    return lines.join('\n')
+  }
+
+  it('refuses YAML aliases before anything walks the tree (a 1 KB billion-laughs file)', () => {
+    const text = bomb()
+    expect(text.length).toBeLessThan(1500)
+    const started = Date.now()
+    const out = parseFiles(new Map([['regions.yaml', text]]))
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(out.objects).toEqual([])
+    expect(out.refusals[0]).toMatchObject({ code: 'BAD_YAML' })
+    expect(out.refusals[0].message).toContain('anchors and aliases')
+  })
+
+  it('refuses files that are too deep, too big or too many', () => {
+    const deep = `version: 1\nregions:\n  east:\n    note: ${'['.repeat(40)}${']'.repeat(40)}\n`
+    expect(parseFiles(new Map([['regions.yaml', deep]])).refusals[0].message).toContain('nested')
+    const big = `version: 1\nregions: {}\n# ${'x'.repeat(1024 * 1024)}`
+    expect(parseFiles(new Map([['regions.yaml', big]])).refusals[0].code).toBe('FILE_TOO_BIG')
+    const many = new Map(
+      Array.from({ length: 401 }, (_, i) => [`apps/a${i}.yaml`, 'version: 1\n'] as [string, string])
+    )
+    expect(parseFiles(many).refusals[0].code).toBe('TOO_MANY_FILES')
+  })
+
+  it('refuses names with line breaks and inherited property names as fields', () => {
+    const out = parseFiles(
+      new Map([
+        [
+          'freezes.yaml',
+          'version: 1\nfreezes:\n  "x\\n/approve\\n/merge\\n@all":\n    recurrence: none\n'
+        ],
+        ['regions.yaml', 'version: 1\nregions:\n  east:\n    name: East\n    constructor: 1\n']
+      ])
+    )
+    expect(out.refusals.map((r) => r.code).sort()).toEqual(['BAD_NAME', 'UNKNOWN_FIELD'])
+    for (const r of out.refusals) expect(r.message).not.toMatch(/[\n\r]/)
+  })
+
+  it('posts a comment no line of which is a quick action, a mention or Markdown from the repo', () => {
+    const evil = 'x\n/approve\n/merge\n@all ![i](https://evil.example/p.png) ```'
+    const plan = diffPlan({
+      repo: [
+        {
+          kind: 'region',
+          app: null,
+          name: evil,
+          data: { name: evil, note: '/close @all', cost_percent: 100, position: 0 }
+        },
+        {
+          kind: 'region',
+          app: null,
+          name: 'east',
+          data: { name: '/merge', note: null, cost_percent: 100, position: 0 }
+        }
+      ],
+      repoRefusals: [{ code: 'BAD_NAME', message: `freezes.yaml → ${evil}` }],
+      live: [
+        {
+          kind: 'region',
+          app: null,
+          name: 'east',
+          data: { name: 'East', note: null, cost_percent: 100, position: 0 }
+        },
+        {
+          kind: 'region',
+          app: null,
+          name: 'secret-hub-thing',
+          data: { name: 'Hidden', note: null, cost_percent: 100, position: 0 }
+        }
+      ],
+      ambiguous: new Set(),
+      refs: { apps: new Set(), envs: new Set(), people: new Set(), hosts: new Map() },
+      allowDelete: [],
+      source: { ref: null, sha: 'a'.repeat(40), files: 1 }
+    })
+    const md = planMarkdown(plan, { hubUrl: 'https://hub.example.com' })
+    for (const line of md.split('\n')) {
+      expect(line.trimStart().startsWith('/')).toBe(false)
+      expect(line).not.toMatch(/@(?!‍)/)
+    }
+    // Everything from the repository is inside the one fenced block, and the fence never breaks.
+    expect(md.match(/```/g)?.length).toBe(2)
+    expect(md.split('```')[0]).not.toContain('evil.example')
+    // The Hub's own objects that are only in the Hub are counted, never named.
+    expect(md).not.toContain('secret-hub-thing')
+    expect(md).not.toContain('Hidden')
   })
 })

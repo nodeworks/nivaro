@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { db } from '../../../db/index.js'
+import { connectionGroup } from '../create/targets.js'
 import { openSecret, sealSecret } from '../secrets.js'
 import { DELETABLE_KINDS, SAFE_KINDS } from './registry.js'
 import { CodeError } from './types.js'
@@ -171,9 +172,26 @@ export async function saveSettings(
     if (next.source === 'connection') {
       const c = (await db('nivaro_hub_connections')
         .where({ id: next.source_id })
-        .first('provider')) as { provider: string } | undefined
+        .first('provider', 'config')) as { provider: string; config: unknown } | undefined
       if (!c || c.provider !== 'gitlab')
         throw new CodeError('BAD_SOURCE', 'source_id names no GitLab connection.')
+      // A connection pinned to a group reaches only projects inside it (as GitLab targets do).
+      let config: Record<string, unknown> = {}
+      try {
+        const v = typeof c.config === 'string' ? JSON.parse(c.config) : c.config
+        config = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
+      } catch {
+        config = {}
+      }
+      const group = connectionGroup(config)
+      const project = (
+        typeof body.project === 'string' ? body.project.trim() : next.project
+      ).toLowerCase()
+      if (group && project && !(project === group || project.startsWith(`${group}/`)))
+        throw new CodeError(
+          'BAD_PROJECT',
+          `This connection reaches only the ${group} group: the project must be inside it (group/name, not an id).`
+        )
     } else {
       const t = (await db('nivaro_hub_targets')
         .where({ id: next.source_id, kind: 'gitlab' })

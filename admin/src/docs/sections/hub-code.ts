@@ -73,7 +73,7 @@ export const hubCodeDocs: DocSection = {
     { type: 'h2', id: 'hub-code-auto', text: 'Auto-apply' },
     {
       type: 'p',
-      text: 'Off by default. An administrator picks the kinds it may change and gives the Hub an API key with the hub:write scope (kept sealed, never shown again); every change still goes through the routes and the credential gate, and the audit names the key. Only changes that cannot loosen a control qualify: a new freeze, a freeze made longer, a region edit. A shorter or moved freeze, any delete, and every change to deploy windows, checklists, runbooks, rollback rules, smoke checks, rotas, budgets, apps and environments always wait for a person — the plan says why.'
+      text: 'Off by default. An administrator picks the kinds it may change and gives the Hub an API key with the hub:write scope (kept sealed, never shown again); every change still goes through the routes and the credential gate, and the audit names the key. Only changes that cannot loosen a control or move money qualify: a new or longer one-off freeze of ONE app that lasts at most 14 days and ends within 14 days, and a region’s name, note or position. A Hub-wide, recurring or longer freeze, a shorter one, a region’s cost factor, any delete, something that was in the repository before and an admin removed in the Hub, and every change to deploy windows, checklists, runbooks, rollback rules, smoke checks, rotas, budgets, apps and environments always wait for a person — the plan says why. If the key has an address allow-list, include 127.0.0.1: the Hub calls its own routes in-process.'
     },
     { type: 'h2', id: 'hub-code-setup', text: 'Setting it up' },
     {
@@ -81,8 +81,9 @@ export const hubCodeDocs: DocSection = {
       items: [
         'Settings: reach GitLab through a GitLab outside account or a GitLab target (its token is used, never copied), then the project, the branch (default main) and the folder (default hub).',
         'Export to Git: one commit on a new branch hub/export-<time> and a merge request; straight to the branch when the repository is empty. Nothing changed = no commit.',
-        'GitLab webhook: make a webhook secret (shown once), then add a webhook in the project for merge request and push events with the address shown and that secret. The Hub reads the merge request and the branch head from GitLab itself; a delivery only says where to look. Failed secrets are limited per address and deliveries per minute.',
-        'Drift: Compare now shows how the branch head and the live Hub differ.'
+        'GitLab webhook: make a webhook secret (shown once), then add a webhook in the project for merge request and push events with the address shown and that secret. The Hub reads the merge request and the branch head from GitLab itself; a delivery only says where to look. Failed secrets are limited per address and deliveries per minute. The plan comment puts everything that came from the repository inside one code block, made inert (no mentions, no quick actions, no images), and lists nothing that is only in the Hub.',
+        'Drift: Compare now shows how the branch head and the live Hub differ.',
+        'Files the Hub will not read are refused in the plan, never applied: YAML anchors and aliases (&name / *name), more than 400 files, a file over 1 MB (8 MB in all), more than 50,000 values or nesting deeper than 32 levels in a file, and names with line breaks or control characters.'
       ]
     },
     { type: 'h2', id: 'hub-code-ops', text: 'For operators' },

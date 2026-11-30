@@ -73,10 +73,11 @@ export async function executeApply(
   let opsDone = 0
   let errorCode: string | null = null
   let error: string | null = null
+  let lockLost = false
   const timer = setInterval(() => {
     void (async () => {
       try {
-        await deps.lock.renew(token)
+        if (!(await deps.lock.renew(token))) lockLost = true
         await patchRun(run.id, { heartbeat_at: new Date() })
       } catch (err) {
         deps.log?.(err, 'heartbeat')
@@ -89,6 +90,11 @@ export async function executeApply(
       if (!isApplied(op.action)) continue
       for (const build of opSteps(op)) {
         const at = new Date().toISOString()
+        if (lockLost) {
+          errorCode = 'LOCK_LOST'
+          error = 'This apply lost its lock (another may have started). Plan again to continue.'
+          break outer
+        }
         let call: Awaited<ReturnType<StepBuilder>>
         try {
           call = await build(resolver)
@@ -157,7 +163,7 @@ export async function executeApply(
     await deps.lock.release(token).catch(() => undefined)
   }
   const status = errorCode ? 'failed' : 'applied'
-  await casRun(run.id, ['applying'], {
+  await casRun(run.id, ['applying', 'interrupted'], {
     status,
     steps: JSON.stringify(steps),
     ops_done: opsDone,

@@ -692,11 +692,11 @@ function SettingsCard({ data }: { data: SettingsAnswer }) {
           <legend className='mb-2 p-0 text-[12px] font-semibold text-slate-900 dark:text-foreground'>
             Repository
           </legend>
-          <div className='space-y-1.5'>
-            <span className='block text-[12px] font-medium text-slate-700 dark:text-foreground'>
+          <fieldset className='m-0 border-0 p-0'>
+            <legend className='mb-1.5 p-0 text-[12px] font-medium text-slate-700 dark:text-foreground'>
               Reach GitLab through
-            </span>
-            <div className={segmentGroup} role='group' aria-label='Reach GitLab through'>
+            </legend>
+            <div className={segmentGroup}>
               {(['connection', 'target'] as const).map((v) => (
                 <button
                   key={v}
@@ -712,7 +712,7 @@ function SettingsCard({ data }: { data: SettingsAnswer }) {
                 </button>
               ))}
             </div>
-          </div>
+          </fieldset>
           <div className='grid gap-4 md:grid-cols-2'>
             <Field
               id='code-source'
@@ -789,7 +789,8 @@ function SettingsCard({ data }: { data: SettingsAnswer }) {
             className='flex cursor-pointer items-center gap-2 text-[12px] text-slate-700 dark:text-slate-200'
           >
             <Switch id='code-auto' checked={auto} onCheckedChange={setAuto} />
-            Apply a merge without asking when it only changes the kinds below
+            Apply a merge without asking when it only changes the kinds below — and only changes
+            that cannot loosen a control (a short freeze of one app, a region’s name)
           </label>
           <KindSwitches
             idPrefix='code-auto'
@@ -803,7 +804,7 @@ function SettingsCard({ data }: { data: SettingsAnswer }) {
             hint={
               s.auto_apply_key
                 ? `A key ending …${s.auto_apply_key_hint ?? ''} is kept. Type a new one to replace it.`
-                : 'A Hub administrator’s API key with the hub:write scope. Every change still meets its page’s checks, and the audit names the key.'
+                : 'A Hub administrator’s API key with the hub:write scope (an address allow-list on it must include 127.0.0.1). Every change still meets its page’s checks, and the audit names the key.'
             }
           >
             <Input

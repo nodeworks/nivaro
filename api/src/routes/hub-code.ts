@@ -7,7 +7,7 @@ import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { hubScopeLevel } from '../services/hub/api/scopes.js'
 import { executeApply, healInterrupted } from '../services/hub/code/apply.js'
-import { exportFiles } from '../services/hub/code/files.js'
+import { exportFiles, objectId, parseFiles } from '../services/hub/code/files.js'
 import {
   type CodeGit,
   codeGitCtx,
@@ -16,7 +16,7 @@ import {
   MAX_FILE_BYTES
 } from '../services/hub/code/git.js'
 import { type CodeLock, CodeLockError, defaultCodeLock } from '../services/hub/code/lock.js'
-import { buildPlan, planMarkdown } from '../services/hub/code/plan.js'
+import { buildPlan, markRecreations, planMarkdown } from '../services/hub/code/plan.js'
 import { kindsCatalog } from '../services/hub/code/registry.js'
 import {
   autoApplyKey,
@@ -33,10 +33,10 @@ import {
 import {
   type CodeRun,
   casRun,
+  dropEvent,
   insertRun,
   listRuns,
   noteEvent,
-  plannedFor,
   readRun,
   recentEvents,
   setEventOutcome
@@ -94,6 +94,8 @@ export interface CodeRouteOpts {
   lock?: CodeLock
   /** Tests: notices to admins. */
   notify?: typeof deliverHubNotice
+  /** Tests: handed the poll tick (the cron's body) so it can be run on demand. */
+  pollRef?: { run?: () => Promise<void> }
 }
 
 /** The webhook's failed-token budget per address, and accepted deliveries per minute. */
@@ -244,7 +246,7 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
     run: CodeRun,
     s: CodeSettings,
     caller: HubCaller,
-    who: { user: string; acted_as: string },
+    who: { user: string; acted_as: string; auto?: boolean },
     req?: FastifyRequest
   ): Promise<CodeRun> {
     if (!run.source_sha) throw new CodeError('NO_COMMIT', 'This plan names no commit.', 409)
@@ -301,7 +303,8 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
         add: fresh.counts.create,
         change: fresh.counts.update,
         delete: fresh.counts.delete,
-        acted_as: who.acted_as
+        acted_as: who.acted_as,
+        ...(who.auto ? { auto: true, key_hint: s.auto_apply_key_hint } : {})
       },
       req
     )
@@ -316,6 +319,7 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
           sha: run.source_sha,
           result: out.status,
           steps: out.steps.length,
+          acted_as: who.acted_as,
           ...(out.error_code ? { code: out.error_code, reason: out.error } : {})
         })
         if (out.status === 'failed')
@@ -337,10 +341,41 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
    * (one per commit), tell the admins, and auto-apply when every change is of a kind allowed.
    */
   async function onBranchMoved(s: CodeSettings, sha: string, trigger: 'webhook' | 'poll') {
+    const previous = (await readState()).main_sha
     await patchState({ main_sha: sha, main_seen_at: new Date().toISOString() })
-    if (await plannedFor(sha)) return
+    // One claim per commit (unique row): a webhook and the poll seeing the same merge, or two
+    // deliveries at once, make one pending apply and one notice. Released when planning fails, so
+    // the next delivery or poll tries again.
+    const claim = `branch:${sha}`
+    if (!(await noteEvent({ kind: 'branch', uuid: claim, sha }))) return
+    try {
+      await planBranchCommit(s, sha, trigger, previous)
+    } catch (err) {
+      await dropEvent(claim).catch(() => undefined)
+      throw err
+    }
+  }
+
+  async function planBranchCommit(
+    s: CodeSettings,
+    sha: string,
+    trigger: 'webhook' | 'poll',
+    previous: string | null
+  ) {
     const git = await gitOf(s)
     const plan = await planAt(s, git, sha, s.branch)
+    // Auto-apply never re-creates something that was already in the repository at the branch's
+    // previous head and is not in the Hub (an admin removed it there), nor creates anything when
+    // the Hub has no previous head to compare with.
+    let prevIds: Set<string> | null = null
+    if (previous && previous !== sha) {
+      try {
+        prevIds = new Set(parseFiles(await git.files(s.folder, previous)).objects.map(objectId))
+      } catch {
+        prevIds = null
+      }
+    }
+    markRecreations(plan, prevIds)
     await patchState({
       drift: { sha, checked_at: new Date().toISOString(), counts: driftCounts(plan) }
     })
@@ -371,7 +406,8 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
       try {
         await startApply(run, s, keyCaller(key), {
           user: s.auto_apply_by ?? '',
-          acted_as: `auto-apply key …${s.auto_apply_key_hint ?? ''}`
+          acted_as: `auto-apply key …${s.auto_apply_key_hint ?? ''} (saved by ${s.auto_apply_by ?? 'unknown'})`,
+          auto: true
         })
         return
       } catch (err) {
@@ -529,7 +565,7 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
           title: 'Hub setup: export from the Hub',
           description: `The Hub's live setup, exported by ${
             req.user?.email ?? 'a Hub administrator'
-          }. Merging it changes nothing in the Hub: it brings the repository level with the Hub.`
+          } at ${new Date().toISOString()} (Hub-side commit ${sha.slice(0, 7)}). At that moment, merging it changes nothing in the Hub. If the Hub changes before this is merged, the merge is planned like any other: the plan shows what it would undo.`
         })
       }
       const id = await insertRun({
@@ -714,8 +750,14 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
     // The sha is GitLab's own answer for the merge request (mergeRequest), never a payload's.
     if (!(await noteEvent({ kind: 'comment', uuid: `comment:${iid}:${sha}`, mr_iid: iid, sha })))
       return { posted: false, duplicate: true, plan: null as CodePlan | null }
-    const plan = await planAt(s, git, sha, `!${iid}`)
-    await git.comment(iid, planMarkdown(plan, { hubUrl: hubUrl() }))
+    let plan: CodePlan
+    try {
+      plan = await planAt(s, git, sha, `!${iid}`)
+      await git.comment(iid, planMarkdown(plan, { hubUrl: hubUrl() }))
+    } catch (err) {
+      await dropEvent(`comment:${iid}:${sha}`).catch(() => undefined)
+      throw err
+    }
     await setEventOutcome(`comment:${iid}:${sha}`, 'posted', `${plan.ops.length} ops`)
     return { posted: true, duplicate: false, plan }
   }
@@ -860,31 +902,30 @@ export async function hubCodeRoutes(app: FastifyInstance, opts: CodeRouteOpts = 
 
   // ─── Poll: a merge the webhook did not report, and drift ───────────────────
 
+  /** One poll tick: a merge the webhook did not report becomes a pending apply; else drift. */
+  const pollOnce = async () => {
+    const s = await readSettings()
+    if (!configured(s)) return
+    const git = await gitOf(s)
+    const sha = await git.head(s.branch)
+    if (!sha) return
+    const state = await readState()
+    if (sha !== state.main_sha) await onBranchMoved(s, sha, 'poll')
+    else {
+      const plan = await planAt(s, git, sha, s.branch)
+      await patchState({
+        drift: { sha, checked_at: new Date().toISOString(), counts: driftCounts(plan) }
+      })
+    }
+  }
+  if (opts.pollRef) opts.pollRef.run = pollOnce
+
   if (app.cron) {
-    app.cron.schedule(
-      'hub-code-poll',
-      '*/10 * * * *',
-      async () => {
-        const s = await readSettings()
-        if (!configured(s)) return
-        const git = await gitOf(s)
-        const sha = await git.head(s.branch)
-        if (!sha) return
-        const state = await readState()
-        if (sha !== state.main_sha) await onBranchMoved(s, sha, 'poll')
-        else {
-          const plan = await planAt(s, git, sha, s.branch)
-          await patchState({
-            drift: { sha, checked_at: new Date().toISOString(), counts: driftCounts(plan) }
-          })
-        }
-      },
-      {
-        quiet: true,
-        idempotent: 'safe',
-        description:
-          'Every 10 minutes (Hub only, when Hub as code is set up) — reads the repository branch head: a new commit the webhook did not report becomes a pending apply (one per commit; auto-applied when allowed), otherwise the drift between the branch and the live Hub is refreshed.'
-      }
-    )
+    app.cron.schedule('hub-code-poll', '*/10 * * * *', pollOnce, {
+      quiet: true,
+      idempotent: 'safe',
+      description:
+        'Every 10 minutes (Hub only, when Hub as code is set up) — reads the repository branch head: a new commit the webhook did not report becomes a pending apply (one per commit; auto-applied when allowed), otherwise the drift between the branch and the live Hub is refreshed.'
+    })
   }
 }

@@ -167,6 +167,7 @@ export async function patchRun(id: number, patch: Record<string, unknown>): Prom
 export async function plannedFor(sha: string): Promise<CodeRun | null> {
   const r = (await db(RUNS)
     .where({ kind: 'apply', source_sha: sha })
+    .whereIn('trigger_kind', ['webhook', 'poll'])
     .orderBy('id', 'desc')
     .first()) as Record<string, unknown> | undefined
   return r ? runFromRow(r) : null
@@ -195,6 +196,13 @@ export async function noteEvent(e: {
   } catch {
     return false
   }
+}
+
+/** Forgets a claim (planning or posting failed): the next delivery or poll tries again. */
+export async function dropEvent(uuid: string): Promise<void> {
+  await db(EVENTS)
+    .where({ event_uuid: uuid.slice(0, 100) })
+    .delete()
 }
 
 export async function setEventOutcome(uuid: string, outcome: string, detail?: string | null) {

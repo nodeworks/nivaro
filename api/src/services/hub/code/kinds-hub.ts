@@ -33,6 +33,15 @@ export const regionKind: KindDef = {
   safe: true,
   deletable: true,
   order: 5,
+  // A region's cost factor multiplies every chargeback and live cost figure of its hosts: any
+  // money change waits for a person. Name, note and position may auto-apply.
+  loosens(op) {
+    if (op.action === 'create' && op.after?.cost_percent !== 100)
+      return 'A new region with a cost factor other than 100 changes cost figures.'
+    if (op.action === 'update' && op.changes.some((c) => c.field === 'cost_percent'))
+      return 'The cost factor changes chargeback and cost figures.'
+    return null
+  },
   fields: {
     name: { type: 'string' },
     note: { type: 'string', nullable: true },

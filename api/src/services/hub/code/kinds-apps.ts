@@ -464,7 +464,7 @@ export const freezeKind: KindDef = {
   safe: true,
   deletable: true,
   order: 31,
-  loosens: freezeLoosens,
+  loosens: (op) => freezeLoosens(op),
   fields: {
     recurrence: { type: 'string', default: 'none' },
     starts_at: { type: 'string', nullable: true },
@@ -503,29 +503,34 @@ export const freezeKind: KindDef = {
   }))
 }
 
+/** The longest freeze auto-apply may make or reach: it must also end within this many days. */
+export const FREEZE_AUTO_MAX_DAYS = 14
+
 /**
- * Auto-apply only TIGHTENS a freeze: a new freeze, or one whose window now covers at least what
- * it covered (earlier start and later end; month-end: at least as many days either side in the
- * same zone). Anything else (shorter, moved, another recurrence, deleted) loosens a gate.
+ * Why auto-apply may not make this freeze change (it needs a person's typed confirm), else null.
+ * A freeze tightens a gate, but it is also a lever on availability (a long or Hub-wide freeze
+ * blocks every promotion, a security fix included), so auto-apply only makes or widens a ONE-OFF
+ * freeze of ONE app that lasts at most FREEZE_AUTO_MAX_DAYS and ends within that many days — and,
+ * for a change, only when the new window covers at least the old one. Hub-wide, recurring,
+ * open-ended, long or shortened freezes, and any delete, wait for a person.
  */
-export function freezeLoosens(op: PlanOp): string | null {
+export function freezeLoosens(op: PlanOp, now = Date.now()): string | null {
+  if (op.action !== 'create' && op.action !== 'update') return 'Removing a freeze lifts a gate.'
+  const a = op.after ?? {}
+  if (op.app == null) return 'A Hub-wide freeze stops promotions for every app.'
+  if (a.recurrence !== 'none') return 'A recurring freeze has no end.'
+  const t = (v: unknown) => (typeof v === 'string' ? Date.parse(v) : Number.NaN)
+  const [as, ae] = [t(a.starts_at), t(a.ends_at)]
+  const day = 86_400_000
+  if (Number.isNaN(as) || Number.isNaN(ae)) return 'The freeze has no clear start and end.'
+  if (ae - as > FREEZE_AUTO_MAX_DAYS * day || ae - now > FREEZE_AUTO_MAX_DAYS * day)
+    return `The freeze is longer than ${FREEZE_AUTO_MAX_DAYS} days or ends more than ${FREEZE_AUTO_MAX_DAYS} days from now.`
   if (op.action === 'create') return null
-  if (op.action !== 'update' || !op.before || !op.after) return 'Removing a freeze lifts a gate.'
-  const b = op.before
-  const a = op.after
-  if (a.recurrence !== b.recurrence) return 'The freeze changes its kind of window.'
-  if (a.recurrence === 'none') {
-    const t = (v: unknown) => (typeof v === 'string' ? Date.parse(v) : Number.NaN)
-    const [as, ae, bs, be] = [t(a.starts_at), t(a.ends_at), t(b.starts_at), t(b.ends_at)]
-    if ([as, ae, bs, be].some(Number.isNaN) || as > bs || ae < be)
-      return 'The freeze would cover less time than it does now.'
-    return null
-  }
-  const n = (v: unknown) => (typeof v === 'number' ? v : 0)
-  if ((a.time_zone ?? null) !== (b.time_zone ?? null))
-    return 'The freeze moves to another time zone.'
-  if (n(a.days_before) < n(b.days_before) || n(a.days_after) < n(b.days_after))
-    return 'The freeze would cover fewer days than it does now.'
+  const b = op.before ?? {}
+  if (b.recurrence !== 'none') return 'The freeze changes its kind of window.'
+  const [bs, be] = [t(b.starts_at), t(b.ends_at)]
+  if (Number.isNaN(bs) || Number.isNaN(be) || as > bs || ae < be)
+    return 'The freeze would cover less time than it does now.'
   return null
 }
 
