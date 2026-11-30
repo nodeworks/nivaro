@@ -43,7 +43,7 @@ vi.mock('../../../db/index.js', async () => {
 const { db } = (await import('../../../db/index.js')) as unknown as { db: Knex }
 const m599 = await import('../../../db/migrations/599_hub_dr.js')
 const { hubDrRoutes } = await import('../../../routes/hub-dr.js')
-const { hubDrRefusal } = await import('../../../services/hub/dr/guard.js')
+const { drMachineGate, hubDrRefusal } = await import('../../../services/hub/dr/guard.js')
 const roleCache = await import('../../../services/hub/dr/role-cache.js')
 
 const TOKEN = 'k'.repeat(40)
@@ -70,6 +70,15 @@ beforeAll(async () => {
       hubDrRoutes(f)
       f.post('/apps', async () => ({ ok: true }))
       f.get('/apps', async () => ({ ok: true }))
+      // A machine plugin as hub-oidc.ts / hub-app-link.ts / hub-shared-tenants.ts mount it.
+      f.register(
+        async (m) => {
+          m.addHook('onRequest', drMachineGate)
+          m.get('/ping', async () => ({ ok: true }))
+          m.post('/token', async () => ({ ok: true }))
+        },
+        { prefix: '/oidc' }
+      )
     },
     { prefix: '/api/hub' }
   )
@@ -187,5 +196,22 @@ describe('admin routes', () => {
     const w = await app.inject({ method: 'POST', url: '/api/hub/apps', headers: ADMIN })
     expect(w.statusCode).toBe(503)
     expect(w.json().code).toBe('HUB_STANDBY')
+  })
+})
+
+describe('machine endpoints fail closed on a standby', () => {
+  it('answers 503 on every spelling that reaches the route, and 200 on a primary', async () => {
+    expect((await app.inject({ url: '/api/hub/oidc/ping' })).statusCode).toBe(200)
+    roleCache.setHubDrRole('standby')
+    for (const url of ['/api/hub/oidc/ping', '/api/hub/oidc/ping?x=%2F', '/api/hub/oidc%2Fping']) {
+      const res = await app.inject({ url })
+      expect([503, 404], url).toContain(res.statusCode)
+      if (res.statusCode === 503) expect(res.json().code).toBe('HUB_STANDBY')
+    }
+    expect((await app.inject({ url: '/api/hub/oidc/ping' })).statusCode).toBe(503)
+    const post = await app.inject({ method: 'POST', url: '/api/hub/oidc/token' })
+    expect(post.statusCode).toBe(503)
+    roleCache.setHubDrRole('fenced')
+    expect((await app.inject({ url: '/api/hub/oidc/ping' })).json().code).toBe('HUB_FENCED')
   })
 })

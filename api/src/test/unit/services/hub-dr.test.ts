@@ -36,7 +36,7 @@ const { memoryDrLock, _resetDrLockForTests } = await import('../../../services/h
 const { readRun, keptBackups } = await import('../../../services/hub/dr/runs.js')
 const { saveSettings, readSettings } = await import('../../../services/hub/dr/settings.js')
 const roleCache = await import('../../../services/hub/dr/role-cache.js')
-const { drRefusal } = await import('../../../services/hub/dr/guard.js')
+const { drRefusal, normalizePath } = await import('../../../services/hub/dr/guard.js')
 const state = await import('../../../services/hub/dr/state.js')
 const peer = await import('../../../services/hub/dr/peer.js')
 const standby = await import('../../../services/hub/dr/standby.js')
@@ -679,5 +679,217 @@ describe('settings', () => {
     await expect(saveSettings({ schedule: '*/5 * * * *' }, null)).rejects.toMatchObject({
       code: 'BAD_SCHEDULE'
     })
+  })
+})
+
+describe('review fixes: an authoritative restore', () => {
+  it('a key revoked, a policy and a role removed on the primary are gone on the standby after the next restore; local rows go too', async () => {
+    const { payload } = await dump.exportHub(db, { epoch: 1 })
+    const first = dump.parsePayload(payload)
+    const standbyDb = await newStandbyDb()
+    try {
+      // The standby's own install: a key and a person the primary never had.
+      await standbyDb('nivaro_users').insert({
+        id: '77777777-7777-4777-8777-777777777777',
+        email: 'local@standby.example.com',
+        status: 'active',
+        password: 'hash'
+      })
+      await standbyDb('nivaro_api_keys').insert({
+        id: 90,
+        name: 'local',
+        key_hash: 'hash-local',
+        user: '77777777-7777-4777-8777-777777777777'
+      })
+      const r1 = await dump.restorePayload(standbyDb, first)
+      expect(await standbyDb('nivaro_api_keys').pluck('id')).toEqual([3])
+      const local = await standbyDb('nivaro_users')
+        .where({ id: '77777777-7777-4777-8777-777777777777' })
+        .first()
+      expect(local).toMatchObject({ status: 'suspended', password: null })
+      expect(local.email).toMatch(/@local\.invalid$/)
+      expect(r1.removed).toEqual(
+        expect.arrayContaining([
+          { table: 'nivaro_api_keys', count: 1, how: 'deleted' },
+          { table: 'nivaro_users', count: 1, how: 'disabled' }
+        ])
+      )
+
+      // On the primary: key 3 revoked, policy 7 and a second role removed.
+      await standbyDb('nivaro_roles').insert({
+        id: '66666666-6666-4666-8666-666666666666',
+        name: 'Auditors'
+      })
+      const second: typeof first = JSON.parse(JSON.stringify(first))
+      second.tables.nivaro_api_keys.rows = []
+      second.tables.nivaro_policies.rows = []
+      await dump.restorePayload(standbyDb, second)
+      expect(await standbyDb('nivaro_api_keys').count({ n: '*' }).first()).toMatchObject({ n: 0 })
+      expect(await standbyDb('nivaro_policies').count({ n: '*' }).first()).toMatchObject({ n: 0 })
+      expect(await standbyDb('nivaro_roles').pluck('id')).toEqual([ROLE_ADMIN])
+      // The primary's own people stay as they are.
+      expect(await standbyDb('nivaro_users').where({ id: USER_A }).first()).toMatchObject({
+        status: 'active',
+        email: 'ann@example.com'
+      })
+    } finally {
+      await standbyDb.destroy()
+    }
+  })
+
+  it('a key revoked on the primary is gone on the standby after the next pull', async () => {
+    await saveSettings({ target: { kind: 'dir', path: dir } }, null)
+    const t0 = Date.now() - 3600_000
+    const at = (s: number) => () => new Date(t0 + s * 1000)
+    const b1 = await startSelfBackup(
+      { by: null, via: 'person' },
+      { lock: memoryDrLock, now: at(0) }
+    )
+    await b1.done
+    roleCache.setHubDrRole('standby')
+    const standbyDb = await newStandbyDb()
+    try {
+      const env = { ...process.env, HUB_STANDBY: dir }
+      expect((await standby.syncStandby({ env, knex: standbyDb, lock: memoryDrLock })).state).toBe(
+        'restored'
+      )
+      expect(await standbyDb('nivaro_api_keys').pluck('id')).toEqual([3])
+      roleCache.setHubDrRole('primary')
+      await db('nivaro_api_keys').where({ id: 3 }).del()
+      try {
+        const b2 = await startSelfBackup(
+          { by: null, via: 'person' },
+          { lock: memoryDrLock, now: at(60) }
+        )
+        await b2.done
+        roleCache.setHubDrRole('standby')
+        expect(
+          (await standby.syncStandby({ env, knex: standbyDb, lock: memoryDrLock })).state
+        ).toBe('restored')
+        expect(await standbyDb('nivaro_api_keys').count({ n: '*' }).first()).toMatchObject({
+          n: 0
+        })
+      } finally {
+        await db('nivaro_api_keys').insert({ id: 3, name: 'ci', key_hash: 'hash-ci', user: USER_A })
+      }
+    } finally {
+      await standbyDb.destroy()
+    }
+  })
+})
+
+describe('review fixes: odd paths on a standby', () => {
+  it('normalises encoded, doubled, cased and dotted spellings', () => {
+    expect(normalizePath('/api/hub/oidc%2Fping?x=1')).toBe('/api/hub/oidc/ping')
+    expect(normalizePath('/api//HUB///oidc/ping')).toBe('/api/hub/oidc/ping')
+    expect(normalizePath('/api/hub/oidc./ping')).toBe('/api/hub/oidc/ping')
+    expect(normalizePath('/api/hub/%252Foidc/ping')).toBe('/api/hub/oidc/ping')
+    expect(normalizePath('/api/auth/../hub/apps')).toBe('/api/hub/apps')
+    expect(normalizePath('/api\\hub\\app-link\\signins')).toBe('/api/hub/app-link/signins')
+  })
+
+  it('refuses machine endpoints and writes whatever the spelling', () => {
+    roleCache.setHubDrRole('standby')
+    for (const u of [
+      '/api/hub/oidc%2Fping',
+      '/api//hub/oidc/ping',
+      '/API/HUB/OIDC/token',
+      '/api/hub/oidc./ping',
+      '/api/hub/app-link%2Fsignins',
+      '/api/hub/shared/main/tenants/',
+      '/api/hub/shared/main%2Ftenants'
+    ])
+      expect(drRefusal('GET', u), u).toMatchObject({ code: 'HUB_STANDBY' })
+    expect(drRefusal('POST', '/api/auth/../hub/apps')).toMatchObject({ code: 'HUB_STANDBY' })
+    expect(drRefusal('POST', '/api/auth%2F..%2Fhub/apps')).toMatchObject({ code: 'HUB_STANDBY' })
+    // The routed template decides too: an allowed-looking URL on another route is refused.
+    expect(drRefusal('POST', '/api/hub/dr/x', '/api/hub/apps')).toMatchObject({
+      code: 'HUB_STANDBY'
+    })
+    expect(drRefusal('GET', '/api/hub/x', '/api/hub/oidc/ping')).toMatchObject({
+      code: 'HUB_STANDBY'
+    })
+    expect(drRefusal('POST', '/api/hub/dr/standby/promote', '/api/hub/dr/standby/promote')).toBe(
+      null
+    )
+  })
+})
+
+describe('review fixes: no rollback by rename or replay', () => {
+  async function twoBackups() {
+    await saveSettings({ target: { kind: 'dir', path: dir } }, null)
+    const t0 = Date.now() - 3600_000
+    const b1 = await startSelfBackup(
+      { by: null, via: 'person' },
+      { lock: memoryDrLock, now: () => new Date(t0) }
+    )
+    await b1.done
+    const b2 = await startSelfBackup(
+      { by: null, via: 'person' },
+      { lock: memoryDrLock, now: () => new Date(t0 + 120_000) }
+    )
+    await b2.done
+    return [(await readRun(b1.id)) as DrRunT, (await readRun(b2.id)) as DrRunT]
+  }
+  type DrRunT = NonNullable<Awaited<ReturnType<typeof readRun>>>
+
+  it('an older backup renamed to look newest is refused and the copy stays', async () => {
+    const [old, cur] = await twoBackups()
+    roleCache.setHubDrRole('standby')
+    const standbyDb = await newStandbyDb()
+    try {
+      const env = { ...process.env, HUB_STANDBY: dir }
+      const out = await standby.syncStandby({ env, knex: standbyDb, lock: memoryDrLock })
+      expect(out).toMatchObject({ state: 'restored', name: cur.file_name })
+      // The older file under a newer name, with a matching sidecar.
+      const { readFile } = await import('node:fs/promises')
+      const bytes = await readFile(join(dir, String(old.file_name)))
+      const fake = 'nivaro-hub-backup-20991231T000000Z-999.nhb'
+      await writeFile(join(dir, fake), bytes)
+      await writeFile(
+        join(dir, fake.replace('.nhb', '.json')),
+        JSON.stringify({ file: fake, sha256: crypto.sha256Hex(bytes) })
+      )
+      const again = await standby.syncStandby({ env, knex: standbyDb, lock: memoryDrLock })
+      expect(again).toMatchObject({ state: 'failed', code: 'BACKUP_DAMAGED' })
+      expect((await state.readState()).restored_name).toBe(cur.file_name)
+    } finally {
+      await standbyDb.destroy()
+    }
+  })
+
+  it('a replayed older backup and a file without its checksum are never restored', async () => {
+    const [old, cur] = await twoBackups()
+    roleCache.setHubDrRole('standby')
+    const standbyDb = await newStandbyDb()
+    try {
+      const { readFile } = await import('node:fs/promises')
+      const curBytes = await readFile(join(dir, String(cur.file_name)))
+      await standby.restoreFile(curBytes, String(cur.file_name), {
+        knex: standbyDb,
+        sha256: cur.sha256
+      })
+      const oldBytes = await readFile(join(dir, String(old.file_name)))
+      await expect(
+        standby.restoreFile(oldBytes, String(old.file_name), {
+          knex: standbyDb,
+          sha256: old.sha256
+        })
+      ).rejects.toMatchObject({ code: 'STALE_BACKUP' })
+      await expect(
+        standby.restoreFile(curBytes, String(cur.file_name), { knex: standbyDb, sha256: null })
+      ).rejects.toMatchObject({ code: 'BACKUP_DAMAGED' })
+      // The feed only offers what is strictly newer: the same backup again is up to date.
+      const net = fakeNetwork()
+      const feedOut = await standby.syncStandby({
+        fetch: net.fetch,
+        env: { ...process.env, HUB_STANDBY: 'https://hub-primary.example.com' },
+        knex: standbyDb,
+        lock: memoryDrLock
+      })
+      expect(feedOut.state).toBe('up_to_date')
+    } finally {
+      await standbyDb.destroy()
+    }
   })
 })

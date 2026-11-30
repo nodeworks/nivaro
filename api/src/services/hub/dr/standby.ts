@@ -11,7 +11,7 @@ import { hubDrRoleSync } from './role-cache.js'
 import { type DrLock, startDrRun } from './runner.js'
 import { createRun, patchRun, readRun } from './runs.js'
 import { patchState, readState, refreshRole } from './state.js'
-import { listFolderBackups, readFolderFile } from './target.js'
+import { isoStamp, listFolderBackups, nameStamp, readFolderFile, readFolderSha } from './target.js'
 import { DrError } from './types.js'
 
 /**
@@ -125,17 +125,51 @@ export type SyncOutcome =
   | { state: 'no_backup' }
   | { state: 'failed'; code: string; message: string; run?: number }
 
-/** Restores one encrypted file into this Hub (the caller holds the DR lock). */
+/**
+ * Restores one encrypted file into this Hub (the caller holds the DR lock). Refuses, before any
+ * write: a missing or wrong sha256 (always checked), a wrong key or altered file (GCM), a name
+ * whose time is not the AUTHENTICATED manifest's (a renamed file), and a backup not strictly
+ * newer than the one restored last — by time, and never from a lower epoch (a replayed or
+ * older backup must never roll the standby back).
+ */
 export async function restoreFile(
   file: Buffer,
   name: string,
-  createdAt: string | null,
-  o: { knex?: Knex; sha256?: string | null }
+  o: { knex?: Knex; sha256: string | null | undefined }
 ): Promise<Record<string, unknown>> {
   const key = assertBackupKey()
-  if (o.sha256 && sha256Hex(file) !== o.sha256)
+  if (!o.sha256 || !/^[0-9a-f]{64}$/.test(o.sha256))
+    throw new DrError(
+      'BACKUP_DAMAGED',
+      'The backup came without its checksum: it is not restored.',
+      400
+    )
+  if (sha256Hex(file) !== o.sha256)
     throw new DrError('BACKUP_DAMAGED', 'The downloaded file does not match its checksum.', 400)
   const { header, payload } = openBackup(file, key)
+  const m = header.manifest
+  const stamp = nameStamp(name)
+  if (!stamp || stamp !== isoStamp(m.created_at))
+    throw new DrError(
+      'BACKUP_DAMAGED',
+      'The file’s name does not match the time inside it (renamed): it is not restored.',
+      400
+    )
+  const state = await readState()
+  const lastEpoch = Number(state.restored_summary?.epoch)
+  if (
+    state.restored_created_at &&
+    Date.parse(m.created_at) <= Date.parse(state.restored_created_at)
+  )
+    throw new DrError(
+      'STALE_BACKUP',
+      `This backup (${m.created_at}) is not newer than the copy restored here (${state.restored_created_at}).`
+    )
+  if (Number.isInteger(lastEpoch) && Number(m.epoch) < lastEpoch)
+    throw new DrError(
+      'STALE_BACKUP',
+      `This backup comes from an older Hub epoch (${m.epoch}) than the copy restored here (${lastEpoch}).`
+    )
   const p = parsePayload(payload)
   const knex = o.knex ?? db
   assertFits(await fitOf(knex, p), p)
@@ -143,22 +177,29 @@ export async function restoreFile(
   const sealed = sealedSample(p)
   const summary = {
     name,
-    hub_version: header.manifest.hub_version,
-    created_at: header.manifest.created_at ?? createdAt,
-    epoch: header.manifest.epoch,
+    hub_version: m.hub_version,
+    created_at: m.created_at,
+    epoch: m.epoch,
     tables: report.tables.length,
     rows: report.tables.reduce((a, t) => a + t.rows, 0),
     renamed: report.renamed,
     skipped: report.skipped,
+    removed: report.removed,
     sealed
   }
   await patchState({
     restored_name: name,
-    restored_created_at: header.manifest.created_at,
+    restored_created_at: m.created_at,
     restored_at: new Date().toISOString(),
     restored_summary: summary
   })
   return summary
+}
+
+/** Strictly newer than the copy restored last (no copy yet = anything is newer). */
+function newer(createdAt: string | null | undefined, restoredAt: string | null): boolean {
+  if (!createdAt || Number.isNaN(Date.parse(createdAt))) return false
+  return !restoredAt || Date.parse(createdAt) > Date.parse(restoredAt)
 }
 
 export async function syncStandby(deps: SyncDeps = {}): Promise<SyncOutcome> {
@@ -170,9 +211,8 @@ export async function syncStandby(deps: SyncDeps = {}): Promise<SyncOutcome> {
   if (src.kind === 'bad') throw new DrError('NOT_STANDBY', src.problem)
   const state = await readState()
   let name: string
-  let createdAt: string | null = null
   let fetchFile: () => Promise<Buffer>
-  let sha: string | null = null
+  let sha: () => Promise<string | null>
   if (src.kind === 'origin') {
     let feed: FeedAnswer
     try {
@@ -192,12 +232,12 @@ export async function syncStandby(deps: SyncDeps = {}): Promise<SyncOutcome> {
       last_feed_error: null
     })
     if (!feed.latest) return { state: 'no_backup' }
-    if (feed.latest.file_name === state.restored_name)
+    // Newer by time, never by name: the authenticated manifest is checked again on restore.
+    if (!newer(feed.latest.created_at, state.restored_created_at))
       return { state: 'up_to_date', name: state.restored_name }
     const latest = feed.latest
     name = latest.file_name
-    createdAt = latest.created_at
-    sha = latest.sha256
+    sha = async () => latest.sha256
     fetchFile = async () => {
       const res = await (deps.fetch ?? fetch)(
         `${src.origin}/api/hub/dr/feed/backups/${encodeURIComponent(String(latest.id))}`,
@@ -223,16 +263,24 @@ export async function syncStandby(deps: SyncDeps = {}): Promise<SyncOutcome> {
     }
     await patchState({ primary_ok_at: now.toISOString(), last_feed_error: null })
     if (!names.length) return { state: 'no_backup' }
-    if (names[0] === state.restored_name) return { state: 'up_to_date', name: names[0] }
-    name = names[0]
-    fetchFile = () => readFolderFile(src.path, name)
+    // The newest name strictly newer than the copy here; the name's time is proven against the
+    // authenticated manifest on restore (a renamed older file is refused there).
+    const restoredStamp = state.restored_created_at ? isoStamp(state.restored_created_at) : null
+    const pick = names.find((n) => {
+      const st = nameStamp(n)
+      return !!st && (!restoredStamp || st > restoredStamp)
+    })
+    if (!pick) return { state: 'up_to_date', name: state.restored_name }
+    name = pick
+    fetchFile = () => readFolderFile(src.path, pick)
+    sha = () => readFolderSha(src.path, pick)
   }
   const started = await startDrRun(
     { kind: 'restore', via: 'standby', by: null, source: name },
     async (ctx) => {
       const file = await fetchFile()
       await ctx.beat()
-      const summary = await restoreFile(file, name, createdAt, { knex: deps.knex, sha256: sha })
+      const summary = await restoreFile(file, name, { knex: deps.knex, sha256: await sha() })
       return { file_name: name, bytes: file.length, sha256: sha256Hex(file), result: summary }
     },
     { lock: deps.lock }

@@ -158,6 +158,8 @@ export const OWNER_UNGUARDED: Record<string, string> = {
   'POST /environments/:envId/stack/remove': 'admin-only inside the route',
   'PUT /environments/:envId/stack/settings': 'admin-only inside the route',
   'POST /databases/:id/check': 'a connection check, to the database’s own server only',
+  'POST /dr/feed/fence':
+    'a machine call between two Hubs: the HUB_DR_TOKEN bearer is checked in its own onRequest (routes/hub-dr.ts), no person',
   'POST /environments/:envId/creation/check': 're-checks a creation step (a read of its state)',
   'POST /environments/:envId/creation/installed':
     'the operator says the app is installed (a creation wait), nothing is deployed',

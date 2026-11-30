@@ -8,6 +8,7 @@ import {
 } from '../../../db/dialect/h1.js'
 import { type SqlDialect, sqlDialect } from '../../../db/sql-dialect.js'
 import { NIVARO_VERSION } from '../../../version.js'
+import { USER_CREDENTIAL_FIELDS } from '../../user-credentials.js'
 import { sha256Hex } from './crypto.js'
 import { type BackupManifest, DrError, type TableEntry } from './types.js'
 
@@ -219,6 +220,8 @@ export interface RestoreReport {
   tables: Array<{ name: string; rows: number; mode: 'replace' | 'merge' }>
   renamed: Array<{ table: string; id: string; why: string }>
   skipped: Array<{ table: string; id: string; why: string }>
+  /** Local rows the backup does not hold: deleted (people: disabled). */
+  removed: Array<{ table: string; count: number; how: 'deleted' | 'disabled' }>
 }
 
 const qt = (d: SqlDialect, n: string) =>
@@ -364,11 +367,89 @@ async function mergeTable(
 }
 
 /**
- * Writes a backup into `knex` in ONE transaction: Hub tables replaced, core tables merged.
- * The caller has checked the fit (assertFits). Answers what was done.
+ * Rows that may survive a restore although the backup does not hold them (`<table>` →
+ * keys, `extension_id|key` for extension settings). EMPTY on purpose: a restore is
+ * authoritative — a key revoked, a policy or role removed, a person deleted on the primary is
+ * gone on the standby after its next restore, and so is anything made locally on the standby.
+ * Add an entry only for a row the standby must own itself, and say why.
+ */
+export const STANDBY_LOCAL_KEEP: Readonly<Record<string, readonly string[]>> = {}
+
+const keyOf = (key: string[], row: Record<string, unknown>) =>
+  key.map((k) => String(row[k] ?? '')).join('|')
+
+/**
+ * The authoritative half of a core-table restore (after the merge): every local row whose key
+ * the backup does not hold is removed — deleted, except people, who are DISABLED instead
+ * (status suspended, password and Entra id cleared, email moved out of the way): audit rows on
+ * other tables keep foreign keys to them. A role is deleted after its people lose it and its
+ * policies go. Runs inside the restore's transaction; a refused delete fails the whole restore,
+ * so the previous copy stays (never a half-authoritative standby).
+ */
+async function pruneTable(
+  trx: Knex.Transaction,
+  table: string,
+  data: { columns: string[]; rows: unknown[][] },
+  report: RestoreReport
+): Promise<void> {
+  const spec = CORE.get(table)
+  if (!spec) return
+  const key = spec.key
+  if (!key.every((k) => data.columns.includes(k))) return
+  const idx = key.map((k) => data.columns.indexOf(k))
+  const want = new Set(
+    data.rows.map((r) => idx.map((i) => String(unpackCell(r[i]) ?? '')).join('|'))
+  )
+  const keep = new Set(STANDBY_LOCAL_KEEP[table] ?? [])
+  const local = (await trx(table).select(...key)) as Array<Record<string, unknown>>
+  const gone = local.filter((r) => !want.has(keyOf(key, r)) && !keep.has(keyOf(key, r)))
+  if (!gone.length) return
+  const cols = new Set(await liveColumnNames(trx, table))
+  for (let i = 0; i < gone.length; i += 200) {
+    const part = gone.slice(i, i + 200)
+    if (table === 'nivaro_users') {
+      for (const r of part) {
+        const patch: Record<string, unknown> = { email: `${LOCAL_TAG(String(r.id))}@local.invalid` }
+        if (cols.has('status')) patch.status = 'suspended'
+        // Every way to sign in goes: password, static token, TOTP, IdP subject, Entra id.
+        for (const c of [...USER_CREDENTIAL_FIELDS, 'password', 'entra_oid'])
+          if (cols.has(c)) patch[c] = null
+        await trx(table)
+          .where({ id: r.id as string })
+          .update(patch)
+      }
+      report.removed.push({ table, count: part.length, how: 'disabled' })
+      continue
+    }
+    if (key.length === 1) {
+      const ids = part.map((r) => r[key[0]] as string | number)
+      if (table === 'nivaro_roles') {
+        await trx('nivaro_users')
+          .whereIn('role', ids as string[])
+          .update({ role: null })
+        await trx('nivaro_policies')
+          .whereIn('role', ids as string[])
+          .del()
+      }
+      await trx(table).whereIn(key[0], ids).del()
+    } else {
+      for (const r of part)
+        await trx(table)
+          .where(Object.fromEntries(key.map((k) => [k, r[k]])))
+          .del()
+    }
+    report.removed.push({ table, count: part.length, how: 'deleted' })
+  }
+}
+
+/**
+ * Writes a backup into `knex` in ONE transaction: Hub tables replaced (every row not in the
+ * backup gone), core tables merged then pruned (STANDBY_LOCAL_KEEP aside, every local row the
+ * backup does not hold is deleted, or disabled for people). The caller has checked the fit
+ * (assertFits). Answers what was done.
  */
 export async function restorePayload(knex: Knex, p: Payload): Promise<RestoreReport> {
-  const report: RestoreReport = { tables: [], renamed: [], skipped: [] }
+  const report: RestoreReport = { tables: [], renamed: [], skipped: [], removed: [] }
   const hub = Object.keys(p.tables)
     .filter((t) => t.toLowerCase().startsWith(HUB_PREFIX) && !EXCLUDED[t.toLowerCase()])
     .sort()
@@ -382,6 +463,8 @@ export async function restorePayload(knex: Knex, p: Payload): Promise<RestoreRep
       await mergeTable(trx, t, p.tables[t], report)
       report.tables.push({ name: t, rows: p.tables[t].rows.length, mode: 'merge' })
     }
+    // Then authoritative: children first (keys, policies, settings), people, roles last.
+    for (const t of [...core].reverse()) await pruneTable(trx, t, p.tables[t], report)
   })
   return report
 }

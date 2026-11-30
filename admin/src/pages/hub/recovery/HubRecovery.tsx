@@ -90,7 +90,7 @@ function RecoveryAdmin() {
     )
   const v = q.data
   return (
-    <div className='flex-1 overflow-y-auto bg-slate-50 dark:bg-background'>
+    <div className='relative flex-1 overflow-y-auto bg-slate-50 dark:bg-background'>
       <div className='space-y-4 p-4 sm:p-6'>
         <Heading v={v} />
         <RoleStrip v={v} />

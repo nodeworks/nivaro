@@ -26,6 +26,21 @@ export function backupFileName(at: Date, runId: number): string {
 
 export const sidecarName = (file: string) => file.replace(/\.nhb$/, '.json')
 
+/** The UTC time a backup's NAME carries (`20261130T101500Z`), or null for another name. */
+export function nameStamp(name: string): string | null {
+  return FILE_RE.exec(name)?.[1] ?? null
+}
+
+/** The same stamp from an ISO time (seconds; the name and the manifest share one clock read). */
+export function isoStamp(iso: string): string | null {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return null
+  return d
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}/, '')
+}
+
 export interface TargetIO {
   put(name: string, body: Buffer): Promise<void>
   get(name: string): Promise<Buffer>
@@ -142,6 +157,22 @@ export async function listFolderBackups(path: string): Promise<string[]> {
 function sortKey(name: string): string {
   const m = FILE_RE.exec(name)
   return m ? `${m[1]}-${m[2].padStart(12, '0')}` : name
+}
+
+/** A backup's sidecar `.json` in a folder: the sha256 the writer recorded, or null. */
+export async function readFolderSha(path: string, name: string): Promise<string | null> {
+  if (!FILE_RE.test(name)) return null
+  try {
+    const j = JSON.parse(await readFile(join(resolve(path), sidecarName(name)), 'utf8')) as {
+      file?: unknown
+      sha256?: unknown
+    }
+    return j.file === name && typeof j.sha256 === 'string' && /^[0-9a-f]{64}$/.test(j.sha256)
+      ? j.sha256
+      : null
+  } catch {
+    return null
+  }
 }
 
 /** A folder reader for the standby: no allow-list (the operator named it in HUB_STANDBY). */

@@ -133,7 +133,7 @@ export async function runDrillBody(
 ) {
   if (!run.file_name) throw new DrError('NO_BACKUP', 'That backup has no file.')
   const file = await deps.io.get(run.file_name)
-  if (run.sha256 && run.sha256 !== sha256Hex(file))
+  if (!run.sha256 || run.sha256 !== sha256Hex(file))
     throw new DrError(
       'BACKUP_DAMAGED',
       'The file on the target is not the file the Hub wrote (checksum).',
