@@ -25,6 +25,7 @@ const wrap = (ui: ReactNode) =>
 
 const view = (over: Record<string, unknown> = {}) => ({
   enabled: true,
+  env_key: 'staging',
   standby: {
     status: 'ready',
     db_kind: 'rds_replica',
@@ -112,6 +113,52 @@ describe('FailoverCard', () => {
     fireEvent.change(screen.getByLabelText('Type “the primary is gone”'), {
       target: { value: 'the primary is gone' }
     })
+    // A reason is required too (kept with the run).
+    expect(start.disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Why is the primary gone? (kept with the run)'), {
+      target: { value: 'us-east-1 is down' }
+    })
     expect(start.disabled).toBe(false)
+  })
+
+  it('a failover stopped at the catch-up offers Abandon and “promote anyway” with minutes', async () => {
+    const stopped = {
+      id: 9,
+      kind: 'failover',
+      status: 'failed',
+      error:
+        'The replica did not prove it caught up within 10 minutes (RDS says replication has stopped).',
+      steps: [
+        { key: 'fence', label: 'Fence', state: 'done' },
+        { key: 'catch_up', label: 'Catch up', state: 'failed' },
+        { key: 'promote', label: 'Promote', state: 'pending' }
+      ]
+    }
+    h.get.mockResolvedValue({
+      data: {
+        data: view({ standby: { ...view().standby, status: 'failing_over' }, runs: [stopped] })
+      }
+    })
+    wrap(<FailoverCard envId={31} production={false} />)
+    expect(await screen.findByText(/did not prove it caught up/)).toBeTruthy()
+    const abandon = screen.getByRole('button', {
+      name: /Abandon the failover|Abandon: bring the primary back/
+    }) as HTMLButtonElement
+    expect(abandon.disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Type staging to abandon'), {
+      target: { value: 'staging' }
+    })
+    expect(abandon.disabled).toBe(false)
+    const promote = screen.getByRole('button', {
+      name: /Promote without proof|Promote anyway/
+    }) as HTMLButtonElement
+    fireEvent.change(screen.getByLabelText('Type “promote anyway”'), {
+      target: { value: 'promote anyway' }
+    })
+    expect(promote.disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Minutes you accept to lose'), {
+      target: { value: '5' }
+    })
+    expect(promote.disabled).toBe(false)
   })
 })

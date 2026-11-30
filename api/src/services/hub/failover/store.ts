@@ -33,6 +33,7 @@ export interface StandbyRow {
   db_kind: StandbyDbKind
   db_resource_id: number | null
   db_source_resource_id: number | null
+  old_db_resource_id: number | null
   lag_seconds: number | null
   lag_at: string | null
   lag_note: string | null
@@ -94,6 +95,7 @@ export function standbyFromRow(r: Record<string, unknown>): StandbyRow {
     db_kind: String(r.db_kind) as StandbyDbKind,
     db_resource_id: n(r.db_resource_id),
     db_source_resource_id: n(r.db_source_resource_id),
+    old_db_resource_id: n(r.old_db_resource_id),
     lag_seconds: n(r.lag_seconds),
     lag_at: iso(r.lag_at),
     lag_note: s(r.lag_note),

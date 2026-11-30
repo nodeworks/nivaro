@@ -183,7 +183,20 @@ export async function openRunFor(envId: number): Promise<DataRun | null> {
     .whereIn('status', [...OPEN_DATA_STATUSES])
     .orderBy('id', 'asc')
     .first()) as Record<string, unknown> | undefined
-  return r ? runFromRow(r) : null
+  if (r) return runFromRow(r)
+  // hubx failover: a failover that stopped half-way (the standby still `failing_over`) holds the
+  // environment like an open run until it is resumed or abandoned — no refresh, restore or
+  // other data run may start on it meanwhile.
+  try {
+    const sb = (await db('nivaro_hub_standbys')
+      .where({ environment_id: envId, status: 'failing_over' })
+      .first('last_failover_run_id')) as { last_failover_run_id: unknown } | undefined
+    const id = Number(sb?.last_failover_run_id)
+    if (Number.isSafeInteger(id) && id > 0) return readRun(id)
+  } catch {
+    // no standby table (an older schema): nothing pending
+  }
+  return null
 }
 
 export interface RunPatch {

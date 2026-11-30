@@ -17,7 +17,15 @@ import { readRun } from '../data/runs.js'
 import { DataError } from '../data/types.js'
 import type { DockerDriverRow } from '../drivers.js'
 import type { HubResourceRow } from '../providers/store.js'
-import { agentOps, deployedOf, type FailoverDeps, nowOf, prepareOf, sleepOf } from './deps.js'
+import {
+  agentOps,
+  assertNotRebooting,
+  deployedOf,
+  type FailoverDeps,
+  nowOf,
+  prepareOf,
+  sleepOf
+} from './deps.js'
 import { locationOf, managedNames, sideOf } from './facts.js'
 import {
   planRemove,
@@ -98,6 +106,7 @@ export async function applyIdleStack(
   delete spec.redirect_hostnames
   delete spec.edge_tls
   delete spec.host_pattern
+  await assertNotRebooting(deps, o.driverId, `The machine of ${prepared.driver.name}`)
   const agent = await agentOps(deps)
   const applied = await agent.agentApply(prepared.driver, o.stack, spec, {
     pullAuth: prepared.pullAuth
@@ -292,7 +301,20 @@ function standbyBody(
         }
       }
       if (Number(art.placement_id)) return `Placement ${art.placement_id} recorded.`
-      const { createPlacement } = await import('../drivers.js')
+      // A placement an interrupted try made (no environment on it) is taken, never a second one.
+      const { createPlacement, getPlacement } = await import('../drivers.js')
+      const rows = (await db('nivaro_hub_placements')
+        .where({ kind: 'dedicated', driver_id: driverId })
+        .select('id')) as Array<{ id: number }>
+      for (const r of rows) {
+        const pl = await getPlacement(Number(r.id))
+        if (pl?.kind !== 'dedicated' || pl.target.stack !== stack) continue
+        const used = await db('nivaro_hub_environments').where({ placement_id: pl.id }).first('id')
+        if (used) continue
+        await save({ placement_id: pl.id })
+        await patchStandby(envId, { placement_id: pl.id, driver_id: driverId, stack })
+        return `Placement ${pl.id} on the standby location (stack ${stack}) is taken.`
+      }
       const p = await createPlacement({ kind: 'dedicated', driver_id: driverId, target: { stack } })
       await save({ placement_id: p.id })
       await patchStandby(envId, { placement_id: p.id, driver_id: driverId, stack })
@@ -465,7 +487,7 @@ function standbyBody(
         const read = deps.readResource ?? (await import('../providers/store.js')).readResource
         const r = await read(Number(art.replica_row))
         const reader = deps.lag ?? (await import('./facts.js')).rdsReplicaLag
-        lag = r ? await reader(r) : null
+        lag = r ? (await reader(r)).seconds : null
       } else lag = 0
       await patchStandby(envId, {
         status: 'ready',
@@ -513,6 +535,11 @@ export async function startRemove(
 export async function resumeRemove(runId: number, deps: FailoverDeps = {}): Promise<void> {
   const run = await readRun(runId)
   if (!run || run.kind !== 'standby_remove') throw new DataError('NOT_FOUND', 'No such run.', 404)
+  if ((run.plan as { kind?: unknown } | null)?.kind === 'old_db_remove')
+    throw new DataError(
+      'NOT_RESUMABLE',
+      'Plan the deletion of the old database again and start it (it picks up what is left).'
+    )
   await resumeDataRun(runId, {
     envIds: [run.environment_id],
     body: removeBody(run.environment_id, run.plan as unknown as RemovePlan, run.started_by, deps),
@@ -603,4 +630,118 @@ function removeBody(envId: number, _plan: RemovePlan, by: string | null, deps: F
     })
     return {}
   }
+}
+
+// ─── The database a failover left behind ────────────────────────────────────
+
+export interface OldDbPlan {
+  kind: 'old_db_remove'
+  environment: { id: number; key: string }
+  database: { row_id: number | null; name: string | null }
+  cost: { monthly_cents: number | null; currency: string | null } | null
+  changes: string[]
+  checks: Array<{ id: string; state: 'ok' | 'warn' | 'fail'; text: string }>
+  blocked: boolean
+  confirm: string
+  plan_hash: string
+}
+
+/**
+ * Plan of deleting the database a failover left on the old side (the old primary RDS instance):
+ * never one any environment's current database lives on, never the replica's source.
+ */
+export async function planOldDbRemove(envId: number, deps: FailoverDeps = {}): Promise<OldDbPlan> {
+  const d = await envData(envId)
+  const sb = await readStandby(envId)
+  const read = deps.readResource ?? (await import('../providers/store.js')).readResource
+  const row = sb?.old_db_resource_id ? await read(sb.old_db_resource_id) : null
+  const checks: OldDbPlan['checks'] = []
+  if (!row || row.deleted_at)
+    checks.push({ id: 'none', state: 'fail', text: 'No database left behind by a failover.' })
+  else {
+    const { liveResources } = await import('../data/copy-switch.js')
+    if ((await liveResources()).has(row.id))
+      checks.push({
+        id: 'live',
+        state: 'fail',
+        text: 'An environment’s database lives on it now: it is not deleted.'
+      })
+    if (sb?.db_source_resource_id === row.id && ['ready', 'degraded'].includes(sb.status))
+      checks.push({ id: 'source', state: 'fail', text: 'The standby replica copies it.' })
+    if (sb?.status === 'failing_over')
+      checks.push({
+        id: 'busy',
+        state: 'fail',
+        text: 'A failover is open: resume or abandon it first.'
+      })
+  }
+  const estimate = deps.estimate ?? (await import('./facts.js')).estimateOf
+  const est = row && !row.deleted_at ? await estimate(row) : null
+  const name = row?.external_id ?? null
+  const base = {
+    kind: 'old_db_remove' as const,
+    environment: { id: d.env.id, key: d.env.key },
+    database: { row_id: row?.id ?? null, name },
+    cost: est ? { monthly_cents: est.monthlyCents, currency: est.currency } : null,
+    changes: name
+      ? [
+          `${name} is deleted (its deletion protection is turned off first; RDS keeps a final snapshot).`
+        ]
+      : [],
+    checks,
+    blocked: checks.some((c) => c.state === 'fail'),
+    confirm: d.env.key
+  }
+  const { createHash } = await import('node:crypto')
+  return {
+    ...base,
+    plan_hash: createHash('sha256')
+      .update(
+        JSON.stringify({
+          k: base.kind,
+          e: d.env.id,
+          r: base.database.row_id,
+          f: checks.map((c) => c.id)
+        })
+      )
+      .digest('hex')
+  }
+}
+
+/** Deletes the database a failover left behind (a `standby_remove` run of one step). */
+export async function startOldDbRemove(
+  envId: number,
+  body: Record<string, unknown>,
+  by: string | null,
+  deps: FailoverDeps = {}
+): Promise<number> {
+  const plan = await planOldDbRemove(envId, deps)
+  planFresh(plan, body)
+  confirmOf(plan, body)
+  const rowId = Number(plan.database.row_id)
+  return startDataRun({
+    kind: 'standby_remove',
+    environmentId: envId,
+    envIds: [envId],
+    steps: [{ key: 'old_db', label: 'Delete the database left behind by the failover' }],
+    plan: { ...plan } as unknown as Record<string, unknown>,
+    planHash: plan.plan_hash,
+    by,
+    deps,
+    body: async (ctx: RunCtx) => {
+      const art: Art = { ...((await readRun(ctx.id))?.artifact ?? {}) }
+      const save: Save = async (extra) => {
+        Object.assign(art, extra)
+        await ctx.patch({ artifact: { ...art } })
+      }
+      await ctx.step('old_db', async () => {
+        const actor = await runActor(by, deps)
+        await save(listed(art, 'retire', 'resources', [rowId]))
+        const note = await deleteListed(ctx, art, save, 'old_db', [rowId], actor, deps)
+        await patchStandby(envId, { old_db_resource_id: null })
+        return note
+      })
+      return {}
+    }
+  })
 }

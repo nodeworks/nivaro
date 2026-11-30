@@ -19,6 +19,8 @@ import { utcNow } from '../dialect.js'
  *      db_kind               string(16)  rds_replica | neon_replica
  *      db_resource_id        int?   the replica's resource row (RDS instance / Neon endpoint)
  *      db_source_resource_id int?   the primary database's resource row
+ *      old_db_resource_id    int?   the database a failover left on the old side (kept until a
+ *                                   person deletes it through the Hub; its cost shows on plans)
  *      lag_seconds           int?   the last replication lag reading (null = none yet)
  *      lag_at                datetime?
  *      lag_note              string(300)?
@@ -51,6 +53,7 @@ export async function up(knex: Knex): Promise<void> {
     t.string('db_kind', 16).notNullable()
     t.integer('db_resource_id').nullable()
     t.integer('db_source_resource_id').nullable()
+    t.integer('old_db_resource_id').nullable()
     t.integer('lag_seconds').nullable()
     t.dateTime('lag_at').nullable()
     t.string('lag_note', 300).nullable()

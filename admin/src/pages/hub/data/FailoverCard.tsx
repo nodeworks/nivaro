@@ -53,10 +53,12 @@ interface StandbyRow {
   last_rpo_seconds: number | null
   failed_over_at: string | null
   switch_back_at: string | null
+  old_db_resource_id?: number | null
 }
 
 interface FailoverView {
   enabled: boolean
+  env_key: string
   standby: StandbyRow | null
   primary: { driver_name: string | null; stack: string | null; region: string | null }
   standby_side: {
@@ -84,7 +86,7 @@ interface AnyPlan {
   checks: Check3[]
   changes: string[]
   environment: { key: string }
-  cost?: { monthly_cents: number | null; currency: string | null; text: string }
+  cost?: { monthly_cents: number | null; currency: string | null; text?: string } | null
   data_loss?: string
   downtime?: string
   risks?: string[]
@@ -94,6 +96,8 @@ interface AnyPlan {
 }
 
 const GONE_PHRASE = 'the primary is gone'
+const LOSS_PHRASE = 'promote anyway'
+const REASON_MIN = 8
 
 const TONE = {
   ok: 'text-emerald-700 dark:text-emerald-400',
@@ -154,12 +158,15 @@ function PlanView({
   envId: number
   verb: string
   busy: boolean
-  onStart: (b: { confirm: string; gone_confirm?: string }) => void
+  onStart: (b: { confirm: string; gone_confirm?: string; reason?: string }) => void
   extra?: React.ReactNode
 }) {
   const [confirm, setConfirm] = useState('')
   const [gone, setGone] = useState('')
-  const goneOk = !plan.primary_gone || gone.trim().toLowerCase() === GONE_PHRASE
+  const [reason, setReason] = useState('')
+  const goneOk =
+    !plan.primary_gone ||
+    (gone.trim().toLowerCase() === GONE_PHRASE && reason.trim().length >= REASON_MIN)
   return (
     <div className='space-y-3 rounded-md border border-slate-200 p-3 dark:border-border'>
       <ul className='m-0 list-disc space-y-1 pl-5 text-[12px] text-slate-800 dark:text-foreground'>
@@ -178,8 +185,8 @@ function PlanView({
             state='ok'
             text={
               plan.cost.monthly_cents != null
-                ? `Cost: about ${money(plan.cost.monthly_cents, plan.cost.currency)} a month. ${plan.cost.text}`
-                : `Cost: ${plan.cost.text}`
+                ? `Cost: about ${money(plan.cost.monthly_cents, plan.cost.currency)} a month. ${plan.cost.text ?? ''}`
+                : `Cost: ${plan.cost.text ?? 'not known'}`
             }
           />
         )}
@@ -197,6 +204,19 @@ function PlanView({
         </p>
       ) : (
         <div className='flex flex-wrap items-end gap-2'>
+          {plan.primary_gone && (
+            <div className='w-full max-w-[480px]'>
+              <Field id={`fo-reason-${envId}`} label='Why is the primary gone? (kept with the run)'>
+                <Input
+                  id={`fo-reason-${envId}`}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder='us-east-1 is down; the location agent has not answered for 20 minutes'
+                  className='h-8 text-[13px]'
+                />
+              </Field>
+            </div>
+          )}
           {plan.primary_gone && (
             <div className='w-full max-w-[320px]'>
               <Field id={`fo-gone-${envId}`} label={`Type “${GONE_PHRASE}”`}>
@@ -228,7 +248,10 @@ function PlanView({
             armedClassName={dangerArmed}
             disabled={confirm.trim() !== plan.confirm || !goneOk || busy}
             onConfirm={() =>
-              onStart({ confirm, ...(plan.primary_gone ? { gone_confirm: gone } : {}) })
+              onStart({
+                confirm,
+                ...(plan.primary_gone ? { gone_confirm: gone, reason: reason.trim() } : {})
+              })
             }
           >
             {verb}
@@ -239,28 +262,31 @@ function PlanView({
   )
 }
 
-type Action = 'setup' | 'failover' | 'drill' | 'reseed' | 'remove'
+type Action = 'setup' | 'failover' | 'drill' | 'reseed' | 'remove' | 'old_db'
 
 const PLAN_PATH: Record<Action, string> = {
   setup: 'failover/standby/plan',
   reseed: 'failover/standby/plan',
   failover: 'failover/plan',
   drill: 'failover/plan',
-  remove: 'failover/standby/remove/plan'
+  remove: 'failover/standby/remove/plan',
+  old_db: 'failover/old-database/remove/plan'
 }
 const START_PATH: Record<Action, string> = {
   setup: 'failover/standby',
   reseed: 'failover/standby',
   failover: 'failover',
   drill: 'failover',
-  remove: 'failover/standby/remove'
+  remove: 'failover/standby/remove',
+  old_db: 'failover/old-database/remove'
 }
 const VERB: Record<Action, string> = {
   setup: 'Set up the standby',
   reseed: 'Re-seed the old side',
   failover: 'Fail over',
   drill: 'Run the drill',
-  remove: 'Remove the standby'
+  remove: 'Remove the standby',
+  old_db: 'Delete the old database'
 }
 
 export function FailoverCard({ envId, production }: { envId: number; production: boolean }) {
@@ -306,7 +332,7 @@ export function FailoverCard({ envId, production }: { envId: number; production:
     }
   })
   const start = useMutation({
-    mutationFn: (b: { confirm: string; gone_confirm?: string }) =>
+    mutationFn: (b: { confirm: string; gone_confirm?: string; reason?: string }) =>
       api.post(`/hub/environments/${envId}/${START_PATH[action as Action]}`, {
         ...body(action as Action),
         ...b,
@@ -338,12 +364,12 @@ export function FailoverCard({ envId, production }: { envId: number; production:
     }
   })
   const resume = useMutation({
-    mutationFn: (o: { id: number; gone?: string }) =>
-      api.post(`/hub/failover/runs/${o.id}/resume`, {
-        ...(o.gone ? { primary_gone: true, gone_confirm: o.gone } : {})
-      }),
+    mutationFn: async (o: ResumeAsk) => {
+      if (o.abandon) await api.post(`/hub/failover/runs/${o.id}/abandon`, { confirm: o.abandon })
+      else await api.post(`/hub/failover/runs/${o.id}/resume`, o.body ?? {})
+    },
     onSuccess: () => {
-      toast.success('Resumed')
+      toast.success('Done: the run continues in the background')
       invalidate()
     }
   })
@@ -447,7 +473,12 @@ export function FailoverCard({ envId, production }: { envId: number; production:
           </p>
         )}
         {stopped && !live && (
-          <StoppedRun run={stopped} busy={resume.isPending} onResume={resume.mutate} />
+          <StoppedRun
+            run={stopped}
+            envKey={v.env_key}
+            busy={resume.isPending}
+            onResume={resume.mutate}
+          />
         )}
         {resume.isError && <ErrorNotice description={hubError(resume.error, 'Could not resume')} />}
 
@@ -501,6 +532,12 @@ export function FailoverCard({ envId, production }: { envId: number; production:
               <div className='flex flex-wrap gap-2'>
                 {planButton('reseed', 'Plan the re-seed')}
                 {planButton('remove', 'Forget the old side')}
+              </div>
+            )}
+            {sb?.old_db_resource_id != null && sb.status !== 'failing_over' && (
+              <div className='flex flex-wrap items-center gap-2 text-[12px] text-slate-600 dark:text-muted-foreground'>
+                <span>A failover left the old database behind; it still costs money.</span>
+                {planButton('old_db', 'Plan deleting the old database')}
               </div>
             )}
           </>
@@ -600,20 +637,43 @@ export function FailoverCard({ envId, production }: { envId: number; production:
   )
 }
 
+interface ResumeAsk {
+  id: number
+  body?: Record<string, unknown>
+  /** The environment key typed to abandon (the primary comes back). */
+  abandon?: string
+}
+
+/**
+ * A failover / standby run that stopped: Resume (planned again by the server); for a failover
+ * stopped before its promote, Abandon (the primary is deployed again, maintenance lifted); at
+ * the fence, the “primary is gone” path (phrase + reason); at the catch-up, promote anyway with
+ * the minutes of writes accepted (never on a drill).
+ */
 function StoppedRun({
   run,
+  envKey,
   busy,
   onResume
 }: {
   run: DataRun
+  envKey: string
   busy: boolean
-  onResume: (o: { id: number; gone?: string }) => void
+  onResume: (o: ResumeAsk) => void
 }) {
   const [gone, setGone] = useState('')
-  const atFence =
-    run.kind === 'failover' && run.steps.find((s) => s.key === 'fence')?.state === 'failed'
+  const [reason, setReason] = useState('')
+  const [lossPhrase, setLossPhrase] = useState('')
+  const [minutes, setMinutes] = useState('')
+  const [abandonKey, setAbandonKey] = useState('')
+  const failover = run.kind === 'failover' || run.kind === 'failover_drill'
+  const stepState = (k: string) => run.steps.find((s) => s.key === k)?.state
+  const atFence = run.kind === 'failover' && stepState('fence') === 'failed'
+  const atCatchUp = run.kind === 'failover' && stepState('catch_up') === 'failed'
+  const beforePromote =
+    failover && stepState('promote') !== 'done' && stepState('promote') !== 'running'
   return (
-    <div className='space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 dark:border-amber-900/60 dark:bg-amber-950/30'>
+    <div className='space-y-3 rounded-md border border-amber-300 bg-amber-50 p-3 dark:border-amber-900/60 dark:bg-amber-950/30'>
       <p className='m-0 text-[12px] text-amber-900 dark:text-amber-200'>
         {KIND_LABEL[run.kind]} {STATUS_LABEL[run.status].toLowerCase()}
         {run.error ? `: ${run.error}` : '.'}
@@ -627,32 +687,124 @@ function StoppedRun({
         >
           Resume
         </Button>
-        {atFence && (
+        {beforePromote && (
           <>
-            <div className='w-full max-w-[260px]'>
-              <Field id={`fo-resume-gone-${run.id}`} label={`Or type “${GONE_PHRASE}”`}>
+            <div className='w-full max-w-[200px]'>
+              <Field id={`fo-abandon-${run.id}`} label={`Type ${envKey} to abandon`}>
                 <Input
-                  id={`fo-resume-gone-${run.id}`}
-                  value={gone}
-                  onChange={(e) => setGone(e.target.value)}
+                  id={`fo-abandon-${run.id}`}
+                  value={abandonKey}
+                  onChange={(e) => setAbandonKey(e.target.value)}
                   autoComplete='off'
-                  className='h-8 text-[13px]'
+                  className='h-8 font-mono text-[13px]'
                 />
               </Field>
             </div>
             <ConfirmButton
-              title='Resume as primary gone'
-              confirmLabel='Go on without the fence?'
-              className={dangerGhost}
+              title='Abandon the failover'
+              confirmLabel='Bring the primary back?'
+              className={ghostButton}
               armedClassName={dangerArmed}
-              disabled={busy || gone.trim().toLowerCase() !== GONE_PHRASE}
-              onConfirm={() => onResume({ id: run.id, gone })}
+              disabled={busy || abandonKey.trim() !== envKey}
+              onConfirm={() => onResume({ id: run.id, abandon: abandonKey.trim() })}
             >
-              Resume: primary is gone
+              Abandon: bring the primary back
             </ConfirmButton>
           </>
         )}
       </div>
+      {atFence && (
+        <div className='flex flex-wrap items-end gap-2 border-t border-amber-200 pt-3 dark:border-amber-900/60'>
+          <div className='w-full max-w-[320px]'>
+            <Field
+              id={`fo-resume-reason-${run.id}`}
+              label='Why is the primary gone? (kept with the run)'
+            >
+              <Input
+                id={`fo-resume-reason-${run.id}`}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                className='h-8 text-[13px]'
+              />
+            </Field>
+          </div>
+          <div className='w-full max-w-[220px]'>
+            <Field id={`fo-resume-gone-${run.id}`} label={`Type “${GONE_PHRASE}”`}>
+              <Input
+                id={`fo-resume-gone-${run.id}`}
+                value={gone}
+                onChange={(e) => setGone(e.target.value)}
+                autoComplete='off'
+                className='h-8 text-[13px]'
+              />
+            </Field>
+          </div>
+          <ConfirmButton
+            title='Resume as primary gone'
+            confirmLabel='Go on without the fence?'
+            className={dangerGhost}
+            armedClassName={dangerArmed}
+            disabled={
+              busy || gone.trim().toLowerCase() !== GONE_PHRASE || reason.trim().length < REASON_MIN
+            }
+            onConfirm={() =>
+              onResume({
+                id: run.id,
+                body: { primary_gone: true, gone_confirm: gone, reason: reason.trim() }
+              })
+            }
+          >
+            Resume: primary is gone
+          </ConfirmButton>
+        </div>
+      )}
+      {atCatchUp && (
+        <div className='flex flex-wrap items-end gap-2 border-t border-amber-200 pt-3 dark:border-amber-900/60'>
+          <div className='w-full max-w-[160px]'>
+            <Field id={`fo-loss-min-${run.id}`} label='Minutes you accept to lose'>
+              <Input
+                id={`fo-loss-min-${run.id}`}
+                inputMode='numeric'
+                value={minutes}
+                onChange={(e) => setMinutes(e.target.value.replace(/[^0-9]/g, ''))}
+                className='h-8 text-[13px]'
+              />
+            </Field>
+          </div>
+          <div className='w-full max-w-[220px]'>
+            <Field id={`fo-loss-phrase-${run.id}`} label={`Type “${LOSS_PHRASE}”`}>
+              <Input
+                id={`fo-loss-phrase-${run.id}`}
+                value={lossPhrase}
+                onChange={(e) => setLossPhrase(e.target.value)}
+                autoComplete='off'
+                className='h-8 text-[13px]'
+              />
+            </Field>
+          </div>
+          <ConfirmButton
+            title='Promote without proof'
+            confirmLabel={`Lose up to ${minutes || '?'} minutes of writes?`}
+            className={dangerGhost}
+            armedClassName={dangerArmed}
+            disabled={
+              busy || lossPhrase.trim().toLowerCase() !== LOSS_PHRASE || !(Number(minutes) >= 1)
+            }
+            onConfirm={() =>
+              onResume({
+                id: run.id,
+                body: {
+                  accept_loss: true,
+                  loss_confirm: lossPhrase,
+                  accept_loss_minutes: Number(minutes)
+                }
+              })
+            }
+          >
+            Promote anyway
+          </ConfirmButton>
+        </div>
+      )}
     </div>
   )
 }

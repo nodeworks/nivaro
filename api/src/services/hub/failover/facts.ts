@@ -210,38 +210,81 @@ export async function estimateOf(
   }
 }
 
+/** One lag reading: the newest datapoint and its time; `stopped` = RDS says replication stopped. */
+export interface LagReading {
+  /** Seconds behind (≥ 0); null = no figure. */
+  seconds: number | null
+  /** When CloudWatch measured it (ISO); null = no figure. */
+  at: string | null
+  /** RDS reports -1 when replication is not running. */
+  stopped: boolean
+}
+
+export const NO_LAG: LagReading = { seconds: null, at: null, stopped: false }
+
+/** Pure: the newest datapoint of a GetMetricData answer, -1 read as `stopped` (never as 0). */
+export function newestLag(points: Array<{ at: string; value: number }>): LagReading {
+  const ok = points.filter((p) => Number.isFinite(p.value) && Number.isFinite(Date.parse(p.at)))
+  if (!ok.length) return { ...NO_LAG }
+  const p = ok.reduce((a, b) => (Date.parse(b.at) > Date.parse(a.at) ? b : a))
+  if (p.value < 0) return { seconds: null, at: p.at, stopped: true }
+  return {
+    seconds: Math.round(p.value),
+    at: new Date(Date.parse(p.at)).toISOString(),
+    stopped: false
+  }
+}
+
 /**
- * The replica's lag in seconds now: RDS `ReplicaLag` (CloudWatch, the newest minute's maximum
- * over the last 10 minutes); null = no figure (no permission, no data yet). Never throws.
+ * The replica's lag now: RDS `ReplicaLag` (CloudWatch, 1-minute maxima over the last 10 minutes)
+ * with the newest datapoint's time, so a caller can refuse a reading older than an event (a
+ * fence). -1 (replication stopped) is `stopped`, never 0. No permission / no data = no figure.
+ * Never throws.
  */
-export async function rdsReplicaLag(row: HubResourceRow): Promise<number | null> {
+export async function rdsReplicaLag(row: HubResourceRow): Promise<LagReading> {
   try {
-    const { getMetricData } = await import('../providers/aws/cloudwatch.js')
+    const { awsQuery } = await import('../providers/aws/client.js')
+    const { xmlChild, xmlList, xmlText } = await import('../providers/aws/xml.js')
     const { contextFor, openConnection, regionFor } = await import('../providers/engine/plan.js')
     const conn = await openConnection(row.connection_id)
     const region = regionFor(conn.row.config, row.desired, row.observed)
+    if (!region) return { ...NO_LAG }
     const ctx = contextFor(conn, region)
     const end = new Date()
-    const start = new Date(end.getTime() - 10 * 60_000)
-    const answer = await getMetricData(
+    const r = await awsQuery(
       ctx,
-      String(region),
-      [
-        {
-          id: 'lag',
-          namespace: 'AWS/RDS',
-          metric: 'ReplicaLag',
-          dimensions: [{ name: 'DBInstanceIdentifier', value: String(row.external_id) }],
-          stat: 'Maximum',
-          periodSeconds: 60
-        }
-      ],
-      start,
-      end
+      'monitoring',
+      'GetMetricData',
+      {
+        StartTime: new Date(end.getTime() - 10 * 60_000).toISOString(),
+        EndTime: end.toISOString(),
+        ScanBy: 'TimestampDescending',
+        MetricDataQueries: [
+          {
+            Id: 'lag',
+            MetricStat: {
+              Metric: {
+                Namespace: 'AWS/RDS',
+                MetricName: 'ReplicaLag',
+                Dimensions: [{ Name: 'DBInstanceIdentifier', Value: String(row.external_id) }]
+              },
+              Period: 60,
+              Stat: 'Maximum'
+            },
+            ReturnData: true
+          }
+        ]
+      },
+      { region }
     )
-    const v = answer.get('lag') ?? []
-    return v.length ? Math.max(0, Math.round(v[v.length - 1])) : null
+    const points: Array<{ at: string; value: number }> = []
+    for (const res of xmlList(xmlChild(r, 'MetricDataResults'), 'member')) {
+      const ts = xmlList(xmlChild(res, 'Timestamps'), 'member').map((v) => xmlText(v))
+      const vs = xmlList(xmlChild(res, 'Values'), 'member').map((v) => Number(xmlText(v)))
+      for (const [k, at] of ts.entries()) points.push({ at, value: vs[k] })
+    }
+    return newestLag(points)
   } catch {
-    return null
+    return { ...NO_LAG }
   }
 }

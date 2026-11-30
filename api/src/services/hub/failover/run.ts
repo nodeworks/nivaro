@@ -12,40 +12,63 @@ import {
 import { type DbShape, type NeonShape, type RdsShape, readDbShape } from '../data/db-shape.js'
 import { envData, errText } from '../data/env-db.js'
 import { assertGate } from '../data/gate.js'
+import { defaultDataLock } from '../data/lock.js'
 import { type RunCtx, resumeDataRun, startDataRun } from '../data/runner.js'
 import { patchRun, readRun } from '../data/runs.js'
-import { DataError } from '../data/types.js'
+import { DataError, type DataRun } from '../data/types.js'
 import type { HubDbConnection } from '../db/connection.js'
 import { getServerRow, openAdminSecret } from '../db/servers.js'
 import { hubNotify } from '../providers/notify-hook.js'
-import { agentOps, channelOf, type FailoverDeps, nowOf, sleepOf } from './deps.js'
-import { managedNames, recordTypeFor, sideOf } from './facts.js'
+import {
+  agentOps,
+  assertNotRebooting,
+  channelOf,
+  type FailoverDeps,
+  type FailoverHold,
+  holdPromotion,
+  nowOf,
+  sleepOf
+} from './deps.js'
+import { type LagReading, managedNames, recordTypeFor, sideOf } from './facts.js'
 import { FAILOVER_STEPS, type FailoverPlan, GONE_PHRASE, planFailover } from './plan.js'
 import { touchListed, waitResource } from './standby.js'
-import { patchStandby, readStandby } from './store.js'
+import { patchStandby, readStandby, STANDBYS, type StandbyStatus } from './store.js'
 
 /**
  * hubx failover: the failover run (kind `failover`, or `failover_drill` on a non-production
  * environment). The order is the move invariants applied (services/hub/move/rollback.ts):
  *
- *   1. FENCE the primary, proven: its stack removed on its agent (volumes kept) and read back as
- *      gone; strict maintenance first. Not proven → the run stops (FENCE_UNPROVEN) unless the
- *      person said “the primary is gone” (typed). On that path a Neon database — which both
- *      sides share — is fenced AT THE DATABASE: the app's login gets a new password only the
- *      standby side receives. An RDS replica becomes a separate database when promoted, so an old
- *      side still running would only write to the old instance (lost writes, said on the plan).
- *   2. catch up (fenced RDS: until the replica's lag is 0), 3. promote (refused in code unless
- *      step 1 finished), 4. record the new database, 5. Apply now on the standby placement with
- *      placement AND database swapped inside its lock, 6. names, 7. maintenance off, 8. smoke,
- *      9. record the measured RTO / RPO and swap the standby row's sides.
+ *   0. The environment's PROMOTION LOCK is held (holder `data`) from before the fence until the
+ *      switch's Apply now takes it: no promotion, train, schedule or Apply now can redeploy the
+ *      fenced primary meanwhile.
+ *   1. FENCE the primary, proven as a move proves an old home stopped (move/ops.ts R2-1): its
+ *      stack removed on its agent (volumes kept) and no container of it running or draining
+ *      (`tasks_active === 0`, agent 0.2.1+), polled to a deadline; strict maintenance first.
+ *      Not proven → the run stops (FENCE_UNPROVEN, saying what it did change); Abandon puts the
+ *      primary back, or a person on their own session resumes with “the primary is gone” and a
+ *      reason. On that path a Neon database — which both sides share — is fenced AT THE
+ *      DATABASE: the app's login gets a new password only the standby side receives, then every
+ *      open session of that login is ended and none may be left (NEON_SESSIONS_LEFT otherwise).
+ *   2. catch up (fenced RDS): the replica must report 0 s of lag in a datapoint measured AFTER
+ *      the fence; -1 (replication stopped), no figure or lag at the deadline stop the run
+ *      (CATCH_UP_TIMEOUT) — never an automatic promote. A person continues only by typing
+ *      “promote anyway” and the minutes of writes they accept to lose (never on a drill).
+ *   3. promote (refused in code unless step 1 finished, and only while the run still holds its
+ *      locks), 4. record the new database, 5. Apply now on the standby placement with placement
+ *      AND database swapped inside its lock (locks re-checked first), 6. names, 7. maintenance
+ *      off, 8. smoke, 9. record the measured RTO / RPO and swap the standby row's sides.
  *
- * Never two writers on one database, never an app with no working home: the primary is only
- * given up once the standby side has been promoted and the Apply now on it succeeded; until the
- * switch the environment row still names the primary.
+ * Never two writers on one database, never an app with no working home: until the switch the
+ * environment row still names the primary, and a run stopped before its promote can always be
+ * abandoned (the primary redeployed and maintenance lifted).
  */
 
 const MAINT_MESSAGE = 'This environment is moving to its standby location.'
 const CATCH_UP_MS = 10 * 60_000
+const FENCE_STOP_MS = 5 * 60_000
+const LAG_FRESH_MS = 15 * 60_000
+export const LOSS_PHRASE = 'promote anyway'
+export const REASON_MIN = 8
 
 export function goneConfirmed(body: Record<string, unknown>): boolean {
   return (
@@ -55,11 +78,47 @@ export function goneConfirmed(body: Record<string, unknown>): boolean {
   )
 }
 
+export interface StartOpts {
+  /** The caller is a person on their own browser session (routes: ownSession). */
+  ownSession?: boolean
+  /** Started by the tick from a schedule (never the gone path, never an accepted loss). */
+  scheduled?: boolean
+}
+
+function reasonOf(body: Record<string, unknown>): string | null {
+  const r = typeof body.reason === 'string' ? body.reason.trim() : ''
+  return r.length >= REASON_MIN ? r.slice(0, 500) : null
+}
+
+/** The gone path: typed phrase, a person on their own session, a reason (recorded). */
+function assertGone(body: Record<string, unknown>, opts: StartOpts): string {
+  if (!goneConfirmed(body))
+    throw new DataError(
+      'GONE_CONFIRM',
+      `Type “${GONE_PHRASE}” to confirm the primary location is lost and cannot be stopped.`
+    )
+  if (opts.ownSession !== true || opts.scheduled)
+    throw new DataError(
+      'OWN_SESSION_ONLY',
+      'Only an administrator on their own browser session may say the primary is gone (never a key, a token or a schedule).',
+      403
+    )
+  const reason = reasonOf(body)
+  if (!reason)
+    throw new DataError(
+      'REASON_REQUIRED',
+      `Say why the primary is gone (at least ${REASON_MIN} characters): it is kept with the run.`,
+      400
+    )
+  return reason
+}
+
 async function checkedPlan(
   envId: number,
   body: Record<string, unknown>,
-  deps: FailoverDeps
-): Promise<FailoverPlan> {
+  deps: FailoverDeps,
+  opts: StartOpts
+): Promise<{ plan: FailoverPlan; goneReason: string | null }> {
   await assertGate('failover_enabled', deps.gate ? await deps.gate() : undefined)
   const plan = await planFailover(envId, body, deps)
   if (body.plan_hash !== plan.plan_hash)
@@ -73,26 +132,48 @@ async function checkedPlan(
       'CONFIRM_MISMATCH',
       `Type the environment key (${plan.confirm}) to confirm.`
     )
-  if (plan.primary_gone && !goneConfirmed(body))
-    throw new DataError(
-      'GONE_CONFIRM',
-      `Type “${GONE_PHRASE}” to confirm the primary location is lost and cannot be stopped.`
-    )
-  return plan
+  const goneReason = plan.primary_gone ? assertGone(body, opts) : null
+  return { plan, goneReason }
+}
+
+/** Compare-and-set: only a ready / degraded standby becomes `failing_over` (one start wins). */
+async function claimStandby(envId: number): Promise<StandbyStatus> {
+  const sb = await readStandby(envId)
+  const from = sb?.status
+  if (from !== 'ready' && from !== 'degraded')
+    throw new DataError('STANDBY_NOT_READY', 'The standby is not ready (another run may own it).')
+  const n = await db(STANDBYS)
+    .where({ environment_id: envId, status: from })
+    .update({ status: 'failing_over', updated_at: new Date() })
+  if (!n)
+    throw new DataError('STANDBY_NOT_READY', 'Another failover of this environment just started.')
+  return from
+}
+
+async function unclaim(envId: number, to: StandbyStatus): Promise<void> {
+  await db(STANDBYS)
+    .where({ environment_id: envId, status: 'failing_over' })
+    .update({ status: to, updated_at: new Date() })
 }
 
 export async function startFailover(
   envId: number,
   body: Record<string, unknown>,
   by: string | null,
-  deps: FailoverDeps = {}
+  deps: FailoverDeps = {},
+  opts: StartOpts = {}
 ): Promise<number> {
-  const plan = await checkedPlan(envId, body, deps)
+  const { plan, goneReason } = await checkedPlan(envId, body, deps, opts)
   const d = await envData(envId)
   const shape = await (deps.shape ?? readDbShape)(d)
-  const before = await readStandby(envId)
-  // Before the run starts (a run awaited in tests ends before startDataRun answers).
-  await patchStandby(envId, { status: 'failing_over' })
+  const prior = await claimStandby(envId)
+  let hold: FailoverHold
+  try {
+    hold = await holdPromotion(deps, envId)
+  } catch (err) {
+    await unclaim(envId, prior)
+    throw err
+  }
   let runId: number
   try {
     runId = await startDataRun({
@@ -100,14 +181,21 @@ export async function startFailover(
       environmentId: envId,
       envIds: [envId],
       steps: FAILOVER_STEPS,
-      plan: { ...plan } as unknown as Record<string, unknown>,
+      plan: {
+        ...plan,
+        prior_status: prior,
+        scheduled: opts.scheduled === true,
+        gone_reason: goneReason
+      } as unknown as Record<string, unknown>,
       planHash: plan.plan_hash,
       by,
-      body: failoverBody(envId, shape, by, deps),
+      body: failoverBody(envId, shape, by, deps, hold),
+      cleanup: async () => hold.release(),
       deps
     })
   } catch (err) {
-    if (before) await patchStandby(envId, { status: before.status })
+    await hold.release()
+    await unclaim(envId, prior)
     throw err
   }
   const now = await readStandby(envId)
@@ -115,41 +203,269 @@ export async function startFailover(
   return runId
 }
 
+/** Anything irreversible the run started: past it, resume never compares the old plan. */
+function pastPromote(art: Art): boolean {
+  const ch = (art.changes ?? {}) as Record<string, unknown>
+  return (
+    ch.promote != null ||
+    ch.password != null ||
+    art.promoted_row != null ||
+    (art.switch as { deploy_id?: unknown } | undefined)?.deploy_id != null
+  )
+}
+
 /**
- * Continues a failover that stopped (interrupted or failed). `primary_gone` (+ the typed phrase)
- * may be added on a run that stopped at the fence: the gone path is then taken (never on a
- * drill).
+ * Continues a failover that stopped (interrupted or failed): planned again (gate, moves, data
+ * runs, the database it copies, the placement, reboots — PLAN_CHANGED / PLAN_BLOCKED before its
+ * promote). Optional, a person on their own session only (never on a drill):
+ *   `primary_gone` + the typed phrase + a reason — take the gone path at the fence;
+ *   `accept_loss` + “promote anyway” + `accept_loss_minutes` — promote although the replica
+ *   did not prove it caught up.
  */
 export async function resumeFailover(
   runId: number,
   body: Record<string, unknown>,
+  deps: FailoverDeps = {},
+  opts: StartOpts = {}
+): Promise<void> {
+  const run = await readRun(runId)
+  if (!run || (run.kind !== 'failover' && run.kind !== 'failover_drill'))
+    throw new DataError('NOT_FOUND', 'No such run.', 404)
+  if (!['failed', 'interrupted', 'waiting'].includes(run.status))
+    throw new DataError('NOT_RESUMABLE', `A ${run.status} run cannot be continued.`)
+  await assertGate('failover_enabled', deps.gate ? await deps.gate() : undefined)
+  const stored = (run.plan ?? {}) as unknown as FailoverPlan & { scheduled?: boolean }
+  const art: Art = { ...(run.artifact ?? {}) }
+  const drill = run.kind === 'failover_drill'
+  const extra: Record<string, unknown> = {}
+  const addingGone = body.primary_gone === true
+  if (addingGone) {
+    if (drill)
+      throw new DataError('GONE_CONFIRM', 'A drill never takes the “primary is gone” path.')
+    extra.gone_allowed = true
+    extra.gone_reason = assertGone(body, opts)
+  }
+  if (body.accept_loss === true) {
+    if (drill)
+      throw new DataError(
+        'LOSS_CONFIRM',
+        'A drill never promotes without proof: abandon it (the primary comes back) and look at the replica.'
+      )
+    if (opts.ownSession !== true || opts.scheduled)
+      throw new DataError(
+        'OWN_SESSION_ONLY',
+        'Only an administrator on their own browser session may accept losing data.',
+        403
+      )
+    const minutes = Number(body.accept_loss_minutes)
+    if (
+      String(body.loss_confirm ?? '')
+        .trim()
+        .toLowerCase() !== LOSS_PHRASE ||
+      !Number.isFinite(minutes) ||
+      minutes < 1
+    )
+      throw new DataError(
+        'LOSS_CONFIRM',
+        `Type “${LOSS_PHRASE}” and the minutes of writes you accept to lose (1 or more).`
+      )
+    extra.accept_loss_minutes = Math.ceil(minutes)
+    extra.accept_loss_by = opts.ownSession ? 'person' : null
+  }
+  const past = pastPromote(art)
+  const plan = await planFailover(
+    run.environment_id,
+    {
+      resuming_run: runId,
+      past_promote: past,
+      fenced: !!art.fenced_at || art.gone === true,
+      primary_gone: stored.primary_gone === true || addingGone,
+      drill
+    },
+    deps
+  )
+  if (plan.blocked)
+    throw new DataError('PLAN_BLOCKED', 'The plan has a check that blocks it.', 409, { plan })
+  // STALE_PLAN: before anything irreversible, the facts must be the ones the run was started on.
+  if (!past && !addingGone && plan.plan_hash !== run.plan_hash)
+    throw new DataError(
+      'PLAN_CHANGED',
+      'The facts changed since this failover was planned (its database, placement or standby): abandon it and plan again.',
+      409,
+      { plan }
+    )
+  if (Object.keys(extra).length) await patchRun(runId, { artifact: { ...art, ...extra } })
+  const d = await envData(run.environment_id)
+  const shape = await (deps.shape ?? readDbShape)(d)
+  const hold = await holdPromotion(deps, run.environment_id)
+  try {
+    await resumeDataRun(runId, {
+      envIds: [run.environment_id],
+      body: failoverBody(run.environment_id, shape, run.started_by, deps, hold),
+      cleanup: async () => hold.release(),
+      deps,
+      statuses: ['interrupted', 'waiting', 'failed']
+    })
+  } catch (err) {
+    await hold.release()
+    throw err
+  }
+}
+
+/**
+ * Abandons a failover that stopped BEFORE anything irreversible (no promote, no lock-out, no
+ * switch): the primary stack is redeployed if its remove was sent (Apply now on its own
+ * placement), strict maintenance is lifted, the standby goes back to what it was, and the run is
+ * marked cancelled. A run past its promote refuses (NOT_ABANDONABLE: resume it instead).
+ */
+export async function abandonFailover(
+  runId: number,
+  body: Record<string, unknown>,
+  by: string | null,
   deps: FailoverDeps = {}
 ): Promise<void> {
   const run = await readRun(runId)
   if (!run || (run.kind !== 'failover' && run.kind !== 'failover_drill'))
     throw new DataError('NOT_FOUND', 'No such run.', 404)
-  if (body.primary_gone === true) {
-    if (run.kind === 'failover_drill')
-      throw new DataError('GONE_CONFIRM', 'A drill never takes the “primary is gone” path.')
-    if (!goneConfirmed(body))
-      throw new DataError('GONE_CONFIRM', `Type “${GONE_PHRASE}” to confirm.`)
-    // Kept in the run's artifact (written by Hub code only); the fence step reads it.
-    await patchRun(runId, { artifact: { ...(run.artifact ?? {}), gone_allowed: true } })
-  }
+  if (!['failed', 'interrupted', 'waiting'].includes(run.status))
+    throw new DataError('NOT_ABANDONABLE', `A ${run.status} run cannot be abandoned.`)
+  const art: Art = { ...(run.artifact ?? {}) }
+  if (pastPromote(art))
+    throw new DataError(
+      'NOT_ABANDONABLE',
+      'This failover already promoted the standby database, locked the old side out or started the switch: resume it instead.'
+    )
   const d = await envData(run.environment_id)
-  const shape = await (deps.shape ?? readDbShape)(d)
-  await resumeDataRun(runId, {
-    envIds: [run.environment_id],
-    body: failoverBody(run.environment_id, shape, run.started_by, deps),
-    deps,
-    statuses: ['interrupted', 'waiting', 'failed']
-  })
+  if (String(body.confirm ?? '').trim() !== d.env.key)
+    throw new DataError('CONFIRM_MISMATCH', `Type the environment key (${d.env.key}) to confirm.`)
+  const lock = deps.lock ?? defaultDataLock()
+  const token = await lock.take(run.environment_id)
+  if (!token)
+    throw new DataError('DATA_BUSY', 'Another run holds this environment — wait for it to end.')
+  let hold: FailoverHold
+  try {
+    hold = await holdPromotion(deps, run.environment_id)
+  } catch (err) {
+    await lock.release(run.environment_id, token)
+    throw err
+  }
+  const work = (async () => {
+    const notes: string[] = []
+    try {
+      if (art.remove_sent === true) {
+        await hold.release()
+        const deployId = await applyOn(run, d.env.key, by, deps)
+        notes.push(`the primary stack was deployed again (deploy ${deployId})`)
+      }
+      if (art.maintenance_set === true) {
+        const off = await maintenanceOff(run.environment_id, deps)
+        notes.push(
+          off
+            ? 'maintenance is off again'
+            : 'maintenance could not be lifted yet: lift it from the environment page'
+        )
+      }
+      const prior = ((run.plan ?? {}) as { prior_status?: StandbyStatus }).prior_status ?? 'ready'
+      await unclaim(run.environment_id, prior)
+      await patchRun(run.id, {
+        status: 'cancelled',
+        artifact: { ...art, abandoned_at: new Date().toISOString(), abandoned_by: by },
+        error: `Abandoned before anything was promoted: ${notes.join('; ') || 'nothing had changed'}.`,
+        finished: true
+      })
+    } catch (err) {
+      await patchRun(run.id, {
+        artifact: { ...art, abandon_error: errText(err).slice(0, 300) }
+      }).catch(() => undefined)
+      throw err
+    } finally {
+      await hold.release()
+      await lock.release(run.environment_id, token)
+    }
+  })()
+  if (deps.background === false) await work
+  else void work.catch(() => undefined)
 }
 
-function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, deps: FailoverDeps) {
+/** Apply now of the environment on its own (primary) placement; waits for the deploy. */
+async function applyOn(
+  run: DataRun,
+  envKey: string,
+  by: string | null,
+  deps: FailoverDeps
+): Promise<number> {
+  const apply =
+    deps.apply ??
+    (async (envId: number, req: Parameters<NonNullable<FailoverDeps['apply']>>[1]) => {
+      const { startStackApply } = await import('../promote-run.js')
+      return startStackApply(envId, req)
+    })
+  const started = await apply(run.environment_id, {
+    confirm: envKey,
+    user: by ? { id: by } : null,
+    freezeExempt: 'data',
+    hooks: {}
+  })
+  const status = await (deps.waitDeploy ?? defaultWait(deps))(started.deployId)
+  if (status !== 'success')
+    throw new DataError(
+      'SWITCH_FAILED',
+      `Deploying the primary again (deploy ${started.deployId}) ended ${status}: abandon again, or deploy it from the environment page.`
+    )
+  return started.deployId
+}
+
+function defaultWait(deps: FailoverDeps) {
+  return async (deployId: number) => {
+    const { awaitPromotion } = await import('../promote-run.js')
+    await awaitPromotion(deployId).catch(() => undefined)
+    const sleep = sleepOf(deps)
+    for (let i = 0; i < 360; i++) {
+      const r = (await db('nivaro_hub_deploys').where({ id: deployId }).first('status')) as
+        | { status: string }
+        | undefined
+      if (!r) return 'gone'
+      if (r.status !== 'running') return r.status
+      await sleep(5_000)
+    }
+    return 'running'
+  }
+}
+
+async function maintenanceOff(envId: number, deps: FailoverDeps): Promise<boolean> {
+  const chFor = await channelOf(deps)
+  const sleep = sleepOf(deps)
+  for (let i = 0; i < 6; i++) {
+    try {
+      const ch = await chFor(envId)
+      await ch.call('POST', 'maintenance', { on: false })
+      return true
+    } catch {
+      await sleep(10_000)
+    }
+  }
+  return false
+}
+
+const lagWords = (r: LagReading | null) =>
+  !r
+    ? 'no reading'
+    : r.stopped
+      ? 'RDS says replication has stopped'
+      : r.seconds === null
+        ? 'RDS gave no lag figure'
+        : `${r.seconds} s behind${r.at ? ` (measured ${r.at})` : ''}`
+
+function failoverBody(
+  envId: number,
+  shapeAtStart: DbShape,
+  by: string | null,
+  deps: FailoverDeps,
+  hold: FailoverHold
+) {
   return async (ctx: RunCtx) => {
     const run = await readRun(ctx.id)
-    const plan = (run?.plan ?? {}) as unknown as FailoverPlan
+    const plan = (run?.plan ?? {}) as unknown as FailoverPlan & { scheduled?: boolean }
     const art: Art = { ...(run?.artifact ?? {}) }
     const save: Save = async (extra) => {
       Object.assign(art, extra)
@@ -160,6 +476,8 @@ function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, d
     if (art.started_ms === undefined) await save({ started_ms: now() })
     const sb = await readStandby(envId)
     if (!sb) throw new DataError('NO_STANDBY', 'The standby is gone.')
+    if (sb.last_failover_run_id !== ctx.id)
+      await patchStandby(envId, { last_failover_run_id: ctx.id })
     const d = await envData(envId)
     const primary = await sideOf(sb.primary_placement_id)
     const target = await sideOf(sb.placement_id)
@@ -175,10 +493,20 @@ function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, d
         from_placement: sb.primary_placement_id,
         to_placement: sb.placement_id
       })
+    /** Move invariant R3-I-3: right before an irreversible action, both locks still held. */
+    const assertHeld = async (what: string) => {
+      if (!(await ctx.stillHeld()) || !(await hold.stillHeld()))
+        throw new DataError(
+          'DATA_BUSY',
+          `This run lost its hold on the environment before ${what}: nothing more was done. Resume it.`
+        )
+    }
 
     // 1 ── fence ───────────────────────────────────────────────────────────
     await ctx.step('fence', async () => {
       if (art.fenced_at) return 'The primary was fenced.'
+      // A reboot makes an agent look gone: never read it as a lost primary.
+      await assertNotRebooting(deps, primary.driver?.id, `The primary’s machine`)
       const why: string[] = []
       try {
         const ch = await chFor(envId)
@@ -189,33 +517,63 @@ function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, d
       }
       let stopped = false
       if (primary.driver && primary.stack) {
+        const owner = { app: d.app.key, environment: d.env.key }
+        let removeFailed = false
+        await save({ remove_sent: true })
         try {
-          try {
-            await agent.agentRemove(primary.driver, primary.stack, {
-              removeVolumes: false,
-              owner: { app: d.app.key, environment: d.env.key }
-            })
-          } catch (err) {
-            if ((err as { code?: unknown }).code !== 'STACK_NOT_FOUND') throw err
-          }
-          // Proof: the agent reads the stack back as gone (null), never “asked to stop”.
-          const st = await agent.agentStack(primary.driver, primary.stack)
-          if (st === null) stopped = true
-          else why.push(`the agent still reports ${primary.stack}`)
+          await agent.agentRemove(primary.driver, primary.stack, { removeVolumes: false, owner })
         } catch (err) {
-          why.push(`its agent does not answer (${errText(err).slice(0, 120)})`)
+          if ((err as { code?: unknown }).code !== 'STACK_NOT_FOUND') {
+            removeFailed = true
+            why.push(`the remove of ${primary.stack} failed (${errText(err).slice(0, 120)})`)
+          }
+        }
+        // Proven only when no container of the stack still runs or drains, across the swarm
+        // (move/ops.ts R2-1), polled to a deadline — never "its services are gone".
+        const by = now() + (deps.fenceStopMs ?? FENCE_STOP_MS)
+        for (;;) {
+          let left: Awaited<ReturnType<typeof agent.agentLeftovers>> | null = null
+          try {
+            left = await agent.agentLeftovers(primary.driver, primary.stack, owner)
+          } catch (err) {
+            left = null
+            if (now() >= by) why.push(`its agent does not answer (${errText(err).slice(0, 120)})`)
+          }
+          if (left && typeof left.tasks_active !== 'number') {
+            why.push(
+              'its Hub agent is older than 0.2.1 and cannot report whether its containers stopped'
+            )
+            break
+          }
+          if (!removeFailed && left && left.services.length === 0 && left.tasks_active === 0) {
+            stopped = true
+            break
+          }
+          if (removeFailed || now() >= by) {
+            if (left)
+              why.push(
+                `${left.tasks_active ?? '?'} container(s) of ${primary.stack} still running or shutting down`
+              )
+            break
+          }
+          await sleep(5_000)
         }
       } else why.push('the primary has no Docker stack the Hub can stop')
       if (stopped) {
         await save({ fenced_at: new Date(now()).toISOString(), fence_note: why.join('; ') || null })
-        return `The primary is fenced: ${primary.stack} is stopped on ${primary.driver?.name} (volumes kept)${art.maintenance_set ? ', after strict maintenance' : ''}.`
+        return `The primary is fenced: ${primary.stack} is stopped on ${primary.driver?.name}, no container left (volumes kept)${art.maintenance_set ? ', after strict maintenance' : ''}.`
       }
       const fresh = (await readRun(ctx.id))?.artifact ?? {}
-      if (!plan.primary_gone && fresh.gone_allowed !== true)
+      if (!plan.primary_gone && fresh.gone_allowed !== true) {
+        const changed = [
+          art.maintenance_set ? 'strict maintenance is ON on the primary' : null,
+          art.remove_sent ? `the remove of ${primary.stack} was sent (not proven)` : null
+        ].filter(Boolean)
         throw new DataError(
           'FENCE_UNPROVEN',
-          `The primary could not be fenced (${why.join('; ')}). Nothing else was changed. If the primary location is lost, resume with “${GONE_PHRASE}”.`
+          `The primary could not be proven stopped (${why.join('; ')}). Nothing was promoted or switched${changed.length ? `, but ${changed.join(' and ')}` : ''}. Abandon brings the primary back; if the primary location is lost, resume with “${GONE_PHRASE}”.`
         )
+      }
       await save({ gone: true, gone_at: new Date(now()).toISOString(), fence_note: why.join('; ') })
       return {
         warn: true,
@@ -237,43 +595,62 @@ function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, d
       const row = sb.db_resource_id ? await read(sb.db_resource_id) : null
       if (!row) throw new DataError('CHANGE_FAILED', 'The replica is gone.')
       const reader = deps.lag ?? (await import('./facts.js')).rdsReplicaLag
+      const fresh = (await readRun(ctx.id))?.artifact ?? {}
+      const accepted = Number(fresh.accept_loss_minutes) || null
+      if (accepted) await save({ accept_loss_minutes: accepted })
       if (art.gone) {
-        const lost = sb.lag_seconds
+        // The primary is gone: what the replica had not received is lost. Only a recent reading
+        // (before the loss) bounds it; otherwise a person must accept the loss in minutes.
+        const lagAt = sb.lag_at ? Date.parse(sb.lag_at) : Number.NaN
+        const known =
+          sb.lag_seconds != null &&
+          Number.isFinite(lagAt) &&
+          Date.parse(String(art.gone_at)) - lagAt < LAG_FRESH_MS
+        if (!known && !accepted)
+          throw new DataError(
+            'LOSS_CONFIRM',
+            'The primary is gone and the Hub has no recent lag reading, so how much is lost is unknown. Nothing was promoted. Resume with “promote anyway” and the minutes of writes you accept to lose.'
+          )
+        const lost = known ? sb.lag_seconds : null
         await save({ rpo_seconds: lost, lost_seconds: lost })
         return {
-          note:
-            lost === null
-              ? 'Primary gone: no recent lag reading, so how much was lost is unknown.'
-              : `Primary gone: about ${lost} s of writes may be lost (the last lag reading).`,
-          skipped: true
+          warn: !known,
+          note: known
+            ? `Primary gone: about ${lost} s of writes may be lost (the last lag reading).`
+            : `Primary gone: how much is lost is unknown; you accepted up to ${accepted} minutes.`
         }
       }
+      const fencedAt = Date.parse(String(art.fenced_at))
       const until = now() + CATCH_UP_MS
-      let first: number | null | undefined
-      let last: number | null = null
+      let first: LagReading | null = null
+      let last: LagReading | null = null
       for (;;) {
         last = await reader(row)
-        if (first === undefined) {
+        if (!first) {
           first = last
           // The exposure: what a sudden loss at the fence would have cost (the drill's RPO).
-          await save({ rpo_seconds: last })
+          if (art.rpo_seconds === undefined) await save({ rpo_seconds: last.seconds })
         }
-        if (last === 0) {
+        if (last.stopped) break
+        // Proof: 0 s in a datapoint measured after the fence (an older 0 proves nothing).
+        if (last.seconds === 0 && last.at && Date.parse(last.at) >= fencedAt) {
           await save({ lost_seconds: 0, caught_up_ms: now() })
-          return `The replica caught up (lag 0 s; ${first ?? 'no'} s when the primary stopped).`
+          return `The replica caught up (0 s measured at ${last.at}; ${first.seconds ?? 'unknown'} s when the primary stopped).`
         }
-        if (now() > until) {
-          await save({ lost_seconds: last })
-          return {
-            warn: true,
-            note:
-              last === null
-                ? 'RDS gave no lag figure within 10 minutes: promoting anyway (the primary is stopped, so nothing new is written).'
-                : `The replica still reported ${last} s of lag after 10 minutes: promoting anyway.`
-          }
-        }
+        if (now() > until) break
         await sleep(15_000)
       }
+      if (accepted && plan.kind !== 'failover_drill' && !plan.scheduled) {
+        await save({ lost_seconds: last?.seconds ?? null })
+        return {
+          warn: true,
+          note: `Not proven caught up (${lagWords(last)}); promoting because you accepted losing up to ${accepted} minutes of writes.`
+        }
+      }
+      throw new DataError(
+        'CATCH_UP_TIMEOUT',
+        `The replica did not prove it caught up within 10 minutes (${lagWords(last)}). Nothing was promoted: the primary is stopped and its database intact. Abandon brings the primary back${plan.kind === 'failover_drill' ? '' : `; or resume with “${LOSS_PHRASE}” and the minutes of writes you accept to lose`}.`
+      )
     })
 
     // 3 ── promote (RDS) / lock the old side out (Neon, gone) ─────────────
@@ -287,6 +664,7 @@ function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, d
             note: 'Neon: nothing to promote (the same branch serves the standby side).',
             skipped: true
           }
+        await assertHeld('locking the old side out')
         return neonLockOut(ctx, art, save, shape, d, actor, deps)
       }
       if (shape.kind !== 'rds' || !sb.db_resource_id)
@@ -294,6 +672,7 @@ function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, d
       const row = await read(sb.db_resource_id)
       if (!row || row.deleted_at) throw new DataError('CHANGE_FAILED', 'The replica is gone.')
       if (row.observed?.fields.read_replica !== false) {
+        await assertHeld('the promotion')
         await save(touchListed(art, [row.id]))
         await runChange(
           ctx,
@@ -378,6 +757,8 @@ function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, d
     await ctx.step('switch', async () => {
       if (!fencedOrGone())
         throw new DataError('FENCE_UNPROVEN', 'The primary is not fenced: nothing is switched.')
+      await assertHeld('the switch')
+      await assertNotRebooting(deps, target.driver?.id, 'The standby’s machine')
       return switchHome(
         art,
         save,
@@ -389,7 +770,9 @@ function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, d
           fromPlacement: Number(art.from_placement),
           toPlacement: Number(art.to_placement),
           fromRecord: art.old_record_id == null ? null : Number(art.old_record_id),
-          toRecord: Number(art.new_record_id) || null
+          toRecord: Number(art.new_record_id) || null,
+          // The Apply now takes the promotion lock this run held since before the fence.
+          beforeApply: () => hold.release()
         },
         deps
       )
@@ -506,6 +889,7 @@ function failoverBody(envId: number, shapeAtStart: DbShape, by: string | null, d
         db_resource_id: shape.kind === 'neon' ? sb.db_resource_id : null,
         // Kept: the database left on the old side (a re-seed names it; it copies the live one).
         db_source_resource_id: sb.db_source_resource_id,
+        old_db_resource_id: shape.kind === 'rds' ? shape.instance.row_id : sb.old_db_resource_id,
         failed_over_at: new Date(now()).toISOString(),
         last_failover_run_id: ctx.id,
         lag_seconds: null,
@@ -583,7 +967,37 @@ async function neonLockOut(
     actor,
     deps
   )
-  return `The app’s login ${shape.login} has a new password: the old side can no longer reach the database.`
+  // A new password does not end sessions already open (nor the pooler's server connections):
+  // end every session of the login with the NEW credentials, then prove none is left.
+  const old = await (
+    deps.openRecord ?? (await import('../db/databases.js')).openDatabaseConnection
+  )(shape.record_id)
+  const conn: HubDbConnection = { ...old, password: await neonPassword(art, deps) }
+  const exec = deps.dbExec ?? (await import('../data/env-db.js')).withDatabaseExec
+  const sleep = sleepOf(deps)
+  let left = -1
+  for (let i = 0; i < 6; i++) {
+    left = await exec(conn, async (q) => {
+      await q(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ? AND pid <> pg_backend_pid()',
+        [shape.login]
+      )
+      const r = await q(
+        'SELECT COUNT(*) AS n FROM pg_stat_activity WHERE usename = ? AND pid <> pg_backend_pid()',
+        [shape.login]
+      )
+      return Number(r[0]?.n ?? r[0]?.count ?? 0)
+    })
+    if (left === 0) break
+    await sleep(5_000)
+  }
+  if (left !== 0)
+    throw new DataError(
+      'NEON_SESSIONS_LEFT',
+      `${left} session(s) of ${shape.login} are still open on the Neon branch after the password change: the old side may still write. Nothing was switched; resume to try again.`
+    )
+  await save({ sessions_cut_at: new Date().toISOString() })
+  return `The app’s login ${shape.login} has a new password and none of its old sessions is left: the old side can no longer reach the database.`
 }
 
 /**
@@ -603,6 +1017,8 @@ export async function switchHome(
     toPlacement: number
     fromRecord: number | null
     toRecord: number | null
+    /** Lets go of the promotion lock the run held, right before the Apply now takes it. */
+    beforeApply?: () => Promise<void>
   },
   deps: FailoverDeps
 ): Promise<string> {
@@ -649,6 +1065,7 @@ export async function switchHome(
       const { startStackApply } = await import('../promote-run.js')
       return startStackApply(envId, req)
     })
+  await o.beforeApply?.()
   let started: { deployId: number }
   try {
     started = await apply(o.envId, {

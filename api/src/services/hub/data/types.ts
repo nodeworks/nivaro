@@ -141,6 +141,13 @@ export type DataCode =
   | 'GONE_CONFIRM'
   | 'DRILL_PRODUCTION'
   | 'NOT_FAILED_OVER'
+  | 'LOCATION_REBOOTING'
+  | 'AGENT_TOO_OLD'
+  | 'CATCH_UP_TIMEOUT'
+  | 'LOSS_CONFIRM'
+  | 'NEON_SESSIONS_LEFT'
+  | 'NOT_ABANDONABLE'
+  | 'OWN_SESSION_ONLY'
 
 export class DataError extends Error {
   code: DataCode

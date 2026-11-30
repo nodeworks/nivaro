@@ -39,7 +39,8 @@ const { sealSecret } = await import('../../../services/hub/secrets.js')
 const { memoryDataLock, _resetDataLocksForTests } = await import(
   '../../../services/hub/data/lock.js'
 )
-const { readRun } = await import('../../../services/hub/data/runs.js')
+const { readRun, openRunFor } = await import('../../../services/hub/data/runs.js')
+const { memoryPromoteLock } = await import('../../../services/hub/promote-lock.js')
 const { hubIdentity } = await import('../../../services/hub/providers/hub-identity.js')
 const { copySourceRefusal, judgeOrigin } = await import(
   '../../../services/hub/providers/engine/gates.js'
@@ -121,8 +122,8 @@ async function fakeCarried(o: any) {
         ...base,
         provider: 'neon',
         type: 'neon.endpoint',
-        external_id: 'prj-1/ep-ro-1',
-        observed: obs('neon.endpoint', 'prj-1/ep-ro-1', { type: 'read_only' }) as any,
+        external_id: `prj-1/ep-ro-${nextChange}`,
+        observed: obs('neon.endpoint', `prj-1/ep-ro-${nextChange}`, { type: 'read_only' }) as any,
         refs: [{ field: 'branch', resourceId: op.fields.branch.resourceId }]
       })
       rows.push(r.id)
@@ -141,6 +142,12 @@ async function fakeCarried(o: any) {
       const r = await readResource(op.resourceId)
       const keys = Object.keys(op.fields)
       events.push(`update:${r?.type}:${keys.join(',')}`)
+      if (op.fields.read_replica === false || op.fields.resetPassword) {
+        // The run holds the promotion lock across the irreversible step.
+        const t = await memoryPromoteLock.take(o.req.environmentId)
+        events.push(t ? 'lock:FREE' : 'lock:held')
+        if (t) await memoryPromoteLock.release(o.req.environmentId, t)
+      }
       const fields = { ...(r?.observed?.fields ?? {}) }
       if (op.fields.read_replica === false) {
         fields.read_replica = false
@@ -200,8 +207,24 @@ const agent = {
     events.push(`stop:${d.id}/${name}`)
     stacks.delete(`${d.id}/${name}`)
     return {}
+  },
+  /** Containers still draining after a remove: answered in order, the last repeats. */
+  async agentLeftovers(d: any, name: string) {
+    if (down.has(d.id))
+      throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'AGENT_UNREACHABLE' })
+    const active = draining.length > 1 ? (draining.shift() as number) : (draining[0] ?? 0)
+    events.push(`leftovers:${d.id}/${name}:${active}`)
+    return {
+      services: stacks.has(`${d.id}/${name}`) ? [name] : [],
+      secrets: [],
+      networks: [],
+      volumes: [],
+      extensions: false,
+      tasks_active: active
+    }
   }
 }
+let draining: number[] = []
 
 const appDown = new Set<number>()
 const channel = async (envId: number) => ({
@@ -220,7 +243,10 @@ const channel = async (envId: number) => ({
 
 let applySeen: Array<{ placement: unknown; db_ref: unknown }> = []
 async function fakeApply(envId: number, req: any) {
-  events.push('apply-now')
+  // A real Apply now takes the environment's promotion lock: the run must have let go of it.
+  const t = await memoryPromoteLock.take(envId)
+  events.push(t ? 'apply-now' : 'apply-now:LOCKED')
+  if (t) await memoryPromoteLock.release(envId, t)
   await req.hooks.onLocked?.()
   const e = (await db('nivaro_hub_environments').where({ id: envId }).first()) as any
   applySeen.push({ placement: e.placement_id, db_ref: e.db_ref })
@@ -228,10 +254,34 @@ async function fakeApply(envId: number, req: any) {
   return { deployId: 77 }
 }
 
-let lags: Array<number | null> = []
+/** Lag readings in order: a number (measured just now), null (no figure), 'stop' (-1), 'old'. */
+let lags: Array<number | null | 'stop' | 'old'> = []
+const lagOf = (v: number | null | 'stop' | 'old') =>
+  v === 'stop'
+    ? { seconds: null, at: new Date(Date.now() + 1000).toISOString(), stopped: true }
+    : v === 'old'
+      ? { seconds: 0, at: new Date(0).toISOString(), stopped: false }
+      : v === null
+        ? { seconds: null, at: null, stopped: false }
+        : { seconds: v, at: new Date(Date.now() + 1000).toISOString(), stopped: false }
+/** Sessions of the app login still open on Neon after each termination (last repeats). */
+let neonSessions: number[] = [0]
+const sqlSeen: string[] = []
 const deps = (over: Record<string, unknown> = {}): any => ({
   background: false,
   lock: memoryDataLock,
+  promoteLock: memoryPromoteLock,
+  fenceStopMs: 0,
+  rebootLive: async () => null,
+  productionOf: async (envId: number) => envId === PROD,
+  reportedEnv: async (envId: number) => (envId === PROD ? 'production' : 'staging'),
+  dbExec: async (_c: unknown, fn: any) =>
+    fn(async (sql: string) => {
+      sqlSeen.push(sql)
+      if (/COUNT/.test(sql))
+        return [{ n: neonSessions.length > 1 ? neonSessions.shift() : (neonSessions[0] ?? 0) }]
+      return []
+    }),
   gate: async () => ({
     refresh_enabled: false,
     drill_enabled: false,
@@ -296,7 +346,8 @@ const deps = (over: Record<string, unknown> = {}): any => ({
     image: 'nodeworks/nivaro@sha256:x',
     extensions: {}
   }),
-  lag: async () => (lags.length ? (lags.shift() as number | null) : 0),
+  lag: async () =>
+    lagOf(lags.length > 1 ? (lags.shift() as number | null | 'stop' | 'old') : (lags[0] ?? 0)),
   smoke: async () => 'passed' as const,
   reachable: async (side: any) =>
     side.driver && !down.has(side.driver.id)
@@ -577,6 +628,9 @@ async function reset() {
   carriedCalls.length = 0
   applySeen = []
   lags = []
+  draining = []
+  neonSessions = [0]
+  sqlSeen.length = 0
   down.clear()
   appDown.clear()
   stacks.clear()
@@ -846,6 +900,13 @@ describe('RDS: standby, failover with the primary fenced first, failback', () =>
     )
     expect(idx('update:aws.rds_instance:read_replica')).toBeLessThan(idx('apply-now'))
     expect(idx('apply-now')).toBeLessThan(idx('update:aws.route53_record:values'))
+    // The fence is proven by no container left, before anything irreversible.
+    expect(idx(`leftovers:${DRIVER_A}/shop-staging:0`)).toBeLessThan(
+      idx('update:aws.rds_instance:read_replica')
+    )
+    // The promotion lock was held across the promote and handed to the Apply now.
+    expect(events).toContain('lock:held')
+    expect(events).not.toContain('apply-now:LOCKED')
     // Inside Apply now's lock the environment already names the standby placement and the
     // promoted replica's record.
     const sb0 = await readStandby(STG)
@@ -899,6 +960,26 @@ describe('RDS: standby, failover with the primary fenced first, failback', () =>
     expect(stacks.get(`${DRIVER_A}/shop-staging`)).toEqual({ replicas: [0], hostnames: [] })
     // The old primary instance is never deleted.
     expect((await readResource(rdsRow))?.deleted_at).toBeNull()
+  })
+
+  it('the database left behind can be deleted through the Hub (its cost was on the plans)', async () => {
+    expect((await readStandby(STG))?.old_db_resource_id).toBe(rdsRow)
+    const p = await standby.planOldDbRemove(STG, deps())
+    expect(p.blocked, JSON.stringify(p.checks)).toBe(false)
+    expect(p.cost?.monthly_cents).toBe(4200)
+    events.length = 0
+    const runId = await standby.startOldDbRemove(
+      STG,
+      { plan_hash: p.plan_hash, confirm: 'staging' },
+      ADMIN,
+      deps()
+    )
+    expect((await readRun(runId))?.status, JSON.stringify((await readRun(runId))?.steps)).toBe(
+      'done'
+    )
+    expect(events).toContain('update:aws.rds_instance:deletion_protection')
+    expect(events).toContain(`delete:${rdsRow}`)
+    expect((await readStandby(STG))?.old_db_resource_id).toBeNull()
   })
 
   it('switch back: a planned failover in a window starts from the tick', async () => {
@@ -969,21 +1050,31 @@ describe('primary gone (RDS)', () => {
     )
     const failed = await readRun(runId)
     expect(failed?.status).toBe('failed')
-    expect(failed?.error).toMatch(/could not be fenced/)
+    expect(failed?.error).toMatch(/could not be proven stopped/)
+    expect(failed?.error).toMatch(/Abandon brings the primary back/)
     expect(events.some((e) => e.startsWith('update:aws.rds_instance'))).toBe(false)
     expect(events).not.toContain('apply-now')
     expect(
       ((await db('nivaro_hub_environments').where({ id: QA }).first()) as any).placement_id
     ).toBe(103)
-    // Resuming needs the typed phrase.
+    // A half-done failover holds the environment: no refresh, restore or other run starts.
+    expect((await openRunFor(QA))?.id).toBe(runId)
+    const gone = {
+      primary_gone: true,
+      gone_confirm: 'The primary is gone',
+      reason: 'the region is down'
+    }
+    // Resuming needs the typed phrase, a person on their own session and a reason.
     await expect(
-      run.resumeFailover(runId, { primary_gone: true, gone_confirm: 'yes' }, deps())
+      run.resumeFailover(runId, { ...gone, gone_confirm: 'yes' }, deps(), { ownSession: true })
     ).rejects.toMatchObject({ code: 'GONE_CONFIRM' })
-    await run.resumeFailover(
-      runId,
-      { primary_gone: true, gone_confirm: 'The primary is gone' },
-      deps()
-    )
+    await expect(run.resumeFailover(runId, gone, deps())).rejects.toMatchObject({
+      code: 'OWN_SESSION_ONLY'
+    })
+    await expect(
+      run.resumeFailover(runId, { ...gone, reason: 'gone' }, deps(), { ownSession: true })
+    ).rejects.toMatchObject({ code: 'REASON_REQUIRED' })
+    await run.resumeFailover(runId, gone, deps(), { ownSession: true })
     const done = await readRun(runId)
     expect(done?.status, JSON.stringify(done?.steps)).toBe('done')
     expect(done?.steps.find((s) => s.key === 'fence')?.state).toBe('warn')
@@ -1030,11 +1121,14 @@ describe('Neon: a read-only compute stands by; a lost primary is locked out at t
     expect(p.blocked, JSON.stringify(p.checks)).toBe(false)
     expect(p.risks.join(' ')).toMatch(/locks it out at the database/)
     appDown.delete(PROD) // the new side answers once it runs
+    // One old session survives the first termination, none the second.
+    neonSessions = [1, 0]
     const runId = await run.startFailover(
       PROD,
       {
         primary_gone: true,
         gone_confirm: 'the primary is gone',
+        reason: 'loc-a lost its network',
         plan_hash: p.plan_hash,
         confirm: 'production'
       },
@@ -1049,12 +1143,17 @@ describe('Neon: a read-only compute stands by; a lost primary is locked out at t
                   throw new Error('down')
                 }
               }
-      })
+      }),
+      { ownSession: true }
     )
     const r = await readRun(runId)
     expect(r?.status, JSON.stringify(r?.steps)).toBe('done')
+    expect(r?.plan).toMatchObject({ gone_reason: 'loc-a lost its network' })
     expect(idx('update:neon.role:resetPassword')).toBeGreaterThanOrEqual(0)
     expect(idx('update:neon.role:resetPassword')).toBeLessThan(idx('apply-now'))
+    // The old sessions were ended with the new password and proven gone before the switch.
+    expect(sqlSeen.filter((q) => /pg_terminate_backend/.test(q))).toHaveLength(2)
+    expect(r?.artifact?.sessions_cut_at).toBeTruthy()
     expect(applySeen[0].db_ref).toBe(`hub-db:${r?.artifact?.new_record_id}`)
     expect(r?.artifact?.new_role_row).toBe(roleRow)
   })
@@ -1089,13 +1188,286 @@ describe('lag watch', () => {
   it('marks a standby behind (once) and ready again when it catches up', async () => {
     await setUpStandby(STG)
     const read = async () => (await readStandby(STG))?.status
-    const t1 = await watch.failoverTick(deps({ lag: async () => 900, observeOne: async () => {} }))
+    const tick = (v: number | null | 'stop', over: Record<string, unknown> = {}) =>
+      watch.failoverTick(deps({ lag: async () => lagOf(v), observeOne: async () => {}, ...over }))
+    const t1 = await tick(900)
     expect(t1.degraded).toEqual([STG])
     expect(await read()).toBe('degraded')
-    const t2 = await watch.failoverTick(deps({ lag: async () => 900, observeOne: async () => {} }))
+    const t2 = await tick(900)
     expect(t2.degraded).toEqual([])
-    const t3 = await watch.failoverTick(deps({ lag: async () => 2, observeOne: async () => {} }))
+    const t3 = await tick(2)
     expect(t3.recovered).toEqual([STG])
     expect((await readStandby(STG))?.lag_seconds).toBe(2)
+  })
+  it('replication stopped (-1) is never “0 s”: degraded', async () => {
+    await watch.failoverTick(deps({ lag: async () => lagOf('stop'), observeOne: async () => {} }))
+    const sb = await readStandby(STG)
+    expect(sb?.status).toBe('degraded')
+    expect(sb?.lag_note).toMatch(/replication has stopped/)
+    expect(sb?.lag_seconds).toBe(2) // the last real figure is kept, not turned into 0
+  })
+  it('no figure: healthy while the last one is recent, degraded once it is old', async () => {
+    await watch.failoverTick(deps({ lag: async () => lagOf(1), observeOne: async () => {} }))
+    expect((await readStandby(STG))?.status).toBe('ready')
+    await watch.failoverTick(deps({ lag: async () => lagOf(null), observeOne: async () => {} }))
+    expect((await readStandby(STG))?.status).toBe('ready')
+    await db('nivaro_hub_standbys')
+      .where({ environment_id: STG })
+      .update({ lag_at: new Date(Date.now() - 20 * 60_000) })
+    await watch.failoverTick(deps({ lag: async () => lagOf(null), observeOne: async () => {} }))
+    expect((await readStandby(STG))?.lag_note).toMatch(/no lag figure for over 15 minutes/)
+    expect((await readStandby(STG))?.status).toBe('degraded')
+  })
+  it('a replica of a database the environment no longer uses is degraded', async () => {
+    await watch.failoverTick(deps({ lag: async () => lagOf(1), observeOne: async () => {} }))
+    await watch.failoverTick(
+      deps({
+        lag: async () => lagOf(1),
+        observeOne: async () => {},
+        currentSource: async () => 99999
+      })
+    )
+    const sb = await readStandby(STG)
+    expect(sb?.status).toBe('degraded')
+    expect(sb?.lag_note).toMatch(/no longer uses/)
+    const p = await plan.planFailover(STG, {}, deps())
+    expect(p.checks.find((c) => c.id === 'standby_degraded')?.state).toBe('warn')
+  })
+})
+
+// ─── review fixes: fence proof, catch-up, abandon, resume, rules ────────────
+
+describe('fence proof and the way back', () => {
+  beforeEach(reset)
+
+  it('a stack whose containers still drain is not fenced: FENCE_UNPROVEN, then Abandon brings the primary back', async () => {
+    await setUpStandby(STG)
+    draining = [2]
+    events.length = 0
+    const p = await plan.planFailover(STG, {}, deps())
+    const runId = await run.startFailover(
+      STG,
+      { plan_hash: p.plan_hash, confirm: 'staging' },
+      ADMIN,
+      deps()
+    )
+    const r = await readRun(runId)
+    expect(r?.status).toBe('failed')
+    expect(r?.error).toMatch(/2 container\(s\) of shop-staging still running or shutting down/)
+    expect(r?.error).toMatch(/strict maintenance is ON/)
+    expect(events.some((e) => e.startsWith('update:'))).toBe(false)
+    expect((await readStandby(STG))?.status).toBe('failing_over')
+    // No promotion lock is left behind by the stopped run.
+    const t = await memoryPromoteLock.take(STG)
+    expect(t).toBeTruthy()
+    if (t) await memoryPromoteLock.release(STG, t)
+    events.length = 0
+    await expect(
+      run.abandonFailover(runId, { confirm: 'nope' }, ADMIN, deps())
+    ).rejects.toMatchObject({
+      code: 'CONFIRM_MISMATCH'
+    })
+    await run.abandonFailover(runId, { confirm: 'staging' }, ADMIN, deps())
+    expect(events).toContain('apply-now') // the primary stack deployed again
+    expect(events).toContain('maintenance:off')
+    expect(applySeen.pop()?.placement).toBe(101) // on its own placement
+    expect((await readStandby(STG))?.status).toBe('ready')
+    const after = await readRun(runId)
+    expect(after?.status).toBe('cancelled')
+    expect(after?.error).toMatch(/Abandoned before anything was promoted/)
+    expect(await openRunFor(STG)).toBeNull()
+  })
+
+  it('containers that drain then stop are fenced', async () => {
+    await setUpStandby(STG)
+    draining = [3, 1, 0]
+    const p = await plan.planFailover(STG, {}, deps())
+    const runId = await run.startFailover(
+      STG,
+      { plan_hash: p.plan_hash, confirm: 'staging' },
+      ADMIN,
+      deps({ fenceStopMs: 60_000 })
+    )
+    expect((await readRun(runId))?.status).toBe('done')
+  })
+
+  it('a reboot on the primary is not a lost primary: refused at plan and at the fence', async () => {
+    await setUpStandby(STG)
+    const live = async (id: number) => (id === DRIVER_A ? 7 : null)
+    const p = await plan.planFailover(STG, { primary_gone: true }, deps({ rebootLive: live }))
+    expect(p.checks.find((c) => c.id === 'rebooting')?.state).toBe('fail')
+  })
+
+  it('a second start never resets the first one’s claim (compare-and-set)', async () => {
+    await setUpStandby(STG)
+    const p = await plan.planFailover(STG, {}, deps())
+    await db('nivaro_hub_standbys')
+      .where({ environment_id: STG })
+      .update({ status: 'failing_over' })
+    await expect(
+      run.startFailover(STG, { plan_hash: p.plan_hash, confirm: 'staging' }, ADMIN, deps())
+    ).rejects.toBeTruthy()
+    expect((await readStandby(STG))?.status).toBe('failing_over')
+  })
+})
+
+describe('catch-up never promotes on its own', () => {
+  beforeEach(reset)
+
+  it('ReplicaLag -1 stops the run (nothing promoted); a person may accept the loss, typed', async () => {
+    await setUpStandby(STG)
+    lags = ['stop']
+    const p = await plan.planFailover(STG, {}, deps())
+    const runId = await run.startFailover(
+      STG,
+      { plan_hash: p.plan_hash, confirm: 'staging' },
+      ADMIN,
+      deps()
+    )
+    const r = await readRun(runId)
+    expect(r?.status).toBe('failed')
+    expect(r?.error).toMatch(/replication has stopped/)
+    expect(events.some((e) => e.startsWith('update:aws.rds_instance:read_replica'))).toBe(false)
+    const accept = { accept_loss: true, loss_confirm: 'promote anyway', accept_loss_minutes: 5 }
+    await expect(run.resumeFailover(runId, accept, deps())).rejects.toMatchObject({
+      code: 'OWN_SESSION_ONLY'
+    })
+    await expect(
+      run.resumeFailover(runId, { ...accept, loss_confirm: 'ok' }, deps(), { ownSession: true })
+    ).rejects.toMatchObject({ code: 'LOSS_CONFIRM' })
+    lags = ['stop']
+    await run.resumeFailover(runId, accept, deps(), { ownSession: true })
+    const done = await readRun(runId)
+    expect(done?.status, JSON.stringify(done?.steps)).toBe('done')
+    expect(done?.steps.find((s) => s.key === 'catch_up')?.note).toMatch(
+      /accepted losing up to 5 minutes/
+    )
+  })
+
+  it('a 0 measured before the fence is not proof; a drill is never promoted without it', async () => {
+    await setUpStandby(STG)
+    lags = ['old']
+    const p = await plan.planFailover(STG, { drill: true }, deps())
+    // A clock that moves 30 s a read, so the 10-minute catch-up deadline passes.
+    let t = Date.now()
+    const runId = await run.startFailover(
+      STG,
+      { drill: true, plan_hash: p.plan_hash, confirm: 'staging' },
+      ADMIN,
+      deps({ now: () => (t += 30_000) })
+    )
+    expect((await readRun(runId))?.status).toBe('failed')
+    expect((await readRun(runId))?.error).toMatch(/did not prove it caught up/)
+    await expect(
+      run.resumeFailover(
+        runId,
+        { accept_loss: true, loss_confirm: 'promote anyway', accept_loss_minutes: 5 },
+        deps(),
+        { ownSession: true }
+      )
+    ).rejects.toMatchObject({ code: 'LOSS_CONFIRM' })
+  })
+})
+
+describe('resume plans again', () => {
+  beforeEach(reset)
+
+  it('a database switched since the stop blocks the resume (no promote of a stale replica)', async () => {
+    await setUpStandby(STG)
+    lags = ['stop']
+    const p = await plan.planFailover(STG, {}, deps())
+    const runId = await run.startFailover(
+      STG,
+      { plan_hash: p.plan_hash, confirm: 'staging' },
+      ADMIN,
+      deps()
+    )
+    expect((await readRun(runId))?.status).toBe('failed')
+    await db('nivaro_hub_environments').where({ id: STG }).update({ db_ref: 'hub-db:12' })
+    await expect(run.resumeFailover(runId, {}, deps())).rejects.toMatchObject({
+      code: 'PLAN_BLOCKED'
+    })
+    expect(events.some((e) => e.startsWith('update:aws.rds_instance:read_replica'))).toBe(false)
+  })
+
+  it('a resume of a switched-off feature is refused', async () => {
+    await setUpStandby(STG)
+    lags = ['stop']
+    const p = await plan.planFailover(STG, {}, deps())
+    const runId = await run.startFailover(
+      STG,
+      { plan_hash: p.plan_hash, confirm: 'staging' },
+      ADMIN,
+      deps()
+    )
+    await expect(
+      run.resumeFailover(runId, {}, deps({ gate: async () => ({ failover_enabled: false }) }))
+    ).rejects.toMatchObject({ code: 'FEATURE_OFF' })
+  })
+})
+
+describe('who may say the primary is gone, and the drill production rule', () => {
+  beforeEach(reset)
+
+  it('a key, a token or a schedule never takes the gone path; a reason is required', async () => {
+    await setUpStandby(QA)
+    const p = await plan.planFailover(QA, { primary_gone: true }, deps())
+    const body = {
+      primary_gone: true,
+      gone_confirm: 'the primary is gone',
+      plan_hash: p.plan_hash,
+      confirm: 'qa'
+    }
+    await expect(
+      run.startFailover(QA, { ...body, reason: 'the region is down' }, ADMIN, deps())
+    ).rejects.toMatchObject({
+      code: 'OWN_SESSION_ONLY'
+    })
+    await expect(
+      run.startFailover(QA, body, ADMIN, deps(), { ownSession: true })
+    ).rejects.toMatchObject({
+      code: 'REASON_REQUIRED'
+    })
+    expect((await readStandby(QA))?.status).toBe('ready')
+  })
+
+  it('a drill follows THE production rule and the app’s own word', async () => {
+    await setUpStandby(STG)
+    const flagged = await plan.planFailover(
+      STG,
+      { drill: true },
+      deps({ productionOf: async () => true })
+    )
+    expect(flagged.checks.map((c) => c.id)).toContain('drill_production')
+    const unsure = await plan.planFailover(
+      STG,
+      { drill: true },
+      deps({ reportedEnv: async () => null })
+    )
+    expect(unsure.checks.map((c) => c.id)).toContain('drill_unverified')
+  })
+
+  it('Neon gone path: a session that cannot be ended stops the run before the switch', async () => {
+    await setUpStandby(PROD)
+    neonSessions = [1]
+    down.add(DRIVER_A)
+    const p = await plan.planFailover(PROD, { primary_gone: true }, deps())
+    const runId = await run.startFailover(
+      PROD,
+      {
+        primary_gone: true,
+        gone_confirm: 'the primary is gone',
+        reason: 'loc-a lost its network',
+        plan_hash: p.plan_hash,
+        confirm: 'production'
+      },
+      ADMIN,
+      deps(),
+      { ownSession: true }
+    )
+    const r = await readRun(runId)
+    expect(r?.status).toBe('failed')
+    expect(r?.error).toMatch(/still open on the Neon branch/)
+    expect(events.filter((e) => e.startsWith('apply-now'))).toHaveLength(0)
   })
 })

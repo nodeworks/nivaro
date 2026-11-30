@@ -966,6 +966,18 @@ async function lockFacts(ctx: Ctx, sides: SharedDeployment[]): Promise<MovePlanI
   } catch {
     env = 'unreadable'
   }
+  // hubx failover: a failover that stopped half-way (standby `failing_over`) holds the
+  // environment until it is resumed or abandoned (its lock is released while it waits).
+  if (env === null) {
+    try {
+      const sb = await db('nivaro_hub_standbys')
+        .where({ environment_id: ctx.envId, status: 'failing_over' })
+        .first('id')
+      if (sb) env = 'data'
+    } catch {
+      // no standby table (an older schema)
+    }
+  }
   const open = await db(MOVES)
     .where({ environment_id: ctx.envId })
     .whereIn('status', OPEN_MOVE)

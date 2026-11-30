@@ -3,15 +3,18 @@ import { db } from '../db/index.js'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { idParam } from '../services/hub/apps.js'
+import { ownSession } from '../services/hub/changes/emergency.js'
 import { readGate } from '../services/hub/data/gate.js'
 import { listRuns } from '../services/hub/data/runs.js'
 import { DataError, type DataRunKind } from '../services/hub/data/types.js'
 import { locationOf, managedNames, sideOf } from '../services/hub/failover/facts.js'
 import { planFailover, planRemove, planStandby } from '../services/hub/failover/plan.js'
-import { resumeFailover, startFailover } from '../services/hub/failover/run.js'
+import { abandonFailover, resumeFailover, startFailover } from '../services/hub/failover/run.js'
 import {
+  planOldDbRemove,
   resumeRemove,
   resumeStandby,
+  startOldDbRemove,
   startRemove,
   startStandby
 } from '../services/hub/failover/standby.js'
@@ -62,14 +65,15 @@ async function guarded(reply: FastifyReply, fn: () => Promise<unknown>) {
 async function log(
   req: FastifyRequest,
   action: string,
-  o: { run?: number; envId: number }
+  o: { run?: number; envId: number; reason?: unknown }
 ): Promise<void> {
+  const reason = typeof o.reason === 'string' && o.reason.trim() ? o.reason.trim() : null
   await logActivity({
     action: `hub-failover-${action}`,
     user: userId(req),
     collection: o.run ? RUNS : 'nivaro_hub_standbys',
     item: String(o.run ?? o.envId),
-    comment: `environment ${o.envId}`,
+    comment: `environment ${o.envId}${reason ? ` — reason: ${reason.slice(0, 300)}` : ''}`,
     req
   })
 }
@@ -107,7 +111,7 @@ export function hubFailoverRoutes(app: FastifyInstance) {
       if (!envId) return refuse(reply, 404, 'NOT_FOUND', 'No such environment.')
       const env = (await db('nivaro_hub_environments')
         .where({ id: envId })
-        .first('placement_id')) as { placement_id: number | null } | undefined
+        .first('placement_id', 'key')) as { placement_id: number | null; key: string } | undefined
       if (!env) return refuse(reply, 404, 'NOT_FOUND', 'No such environment.')
       const standby = await readStandby(envId)
       const primary = await sideOf(env.placement_id)
@@ -118,6 +122,7 @@ export function hubFailoverRoutes(app: FastifyInstance) {
       return {
         data: {
           enabled: gate.failover_enabled === true,
+          env_key: String(env.key),
           standby,
           primary: {
             driver_id: primary.driver?.id ?? null,
@@ -196,6 +201,30 @@ export function hubFailoverRoutes(app: FastifyInstance) {
     }
   )
 
+  app.post<{ Params: { envId: string } }>(
+    '/environments/:envId/failover/old-database/remove/plan',
+    admin,
+    async (req, reply) => {
+      const envId = envOf(req)
+      if (!envId) return refuse(reply, 404, 'NOT_FOUND', 'No such environment.')
+      return guarded(reply, async () => ({ data: await planOldDbRemove(envId) }))
+    }
+  )
+
+  app.post<{ Params: { envId: string } }>(
+    '/environments/:envId/failover/old-database/remove',
+    admin,
+    async (req, reply) => {
+      const envId = envOf(req)
+      if (!envId) return refuse(reply, 404, 'NOT_FOUND', 'No such environment.')
+      return guarded(reply, async () => {
+        const run = await startOldDbRemove(envId, body(req), userId(req))
+        await log(req, 'old-database-remove', { run, envId })
+        return reply.code(202).send({ data: { run_id: run } })
+      })
+    }
+  )
+
   app.put<{ Params: { envId: string } }>(
     '/environments/:envId/failover/drill-schedule',
     admin,
@@ -231,10 +260,11 @@ export function hubFailoverRoutes(app: FastifyInstance) {
       if (!envId) return refuse(reply, 404, 'NOT_FOUND', 'No such environment.')
       return guarded(reply, async () => {
         const b = body(req)
-        const run = await startFailover(envId, b, userId(req))
+        const run = await startFailover(envId, b, userId(req), {}, { ownSession: ownSession(req) })
         await log(req, b.drill === true ? 'drill' : b.primary_gone === true ? 'gone' : 'start', {
           run,
-          envId
+          envId,
+          reason: b.primary_gone === true ? b.reason : null
         })
         return reply.code(202).send({ data: { run_id: run } })
       })
@@ -292,9 +322,40 @@ export function hubFailoverRoutes(app: FastifyInstance) {
       if (run.kind === 'standby') await resumeStandby(id)
       else if (run.kind === 'standby_remove') await resumeRemove(id)
       else if (run.kind === 'failover' || run.kind === 'failover_drill')
-        await resumeFailover(id, body(req))
+        await resumeFailover(id, body(req), {}, { ownSession: ownSession(req) })
       else throw new DataError('NOT_RESUMABLE', 'Not a standby or failover run.')
-      await log(req, 'resume', { run: id, envId: run.environment_id })
+      const b = body(req)
+      await log(
+        req,
+        b.primary_gone === true
+          ? 'resume-gone'
+          : b.accept_loss === true
+            ? 'resume-accept-loss'
+            : 'resume',
+        {
+          run: id,
+          envId: run.environment_id,
+          reason:
+            b.primary_gone === true
+              ? b.reason
+              : b.accept_loss === true
+                ? `accepted losing up to ${Number(b.accept_loss_minutes)} minutes of writes`
+                : null
+        }
+      )
+      return reply.code(202).send({ data: { run_id: id } })
+    })
+  })
+
+  app.post<{ Params: { id: string } }>('/failover/runs/:id/abandon', admin, async (req, reply) => {
+    const id = idParam(req.params.id)
+    if (!id) return refuse(reply, 404, 'NOT_FOUND', 'No such run.')
+    return guarded(reply, async () => {
+      const { readRun } = await import('../services/hub/data/runs.js')
+      const run = await readRun(id)
+      if (!run) throw new DataError('NOT_FOUND', 'No such run.', 404)
+      await abandonFailover(id, body(req), userId(req))
+      await log(req, 'abandon', { run: id, envId: run.environment_id })
       return reply.code(202).send({ data: { run_id: id } })
     })
   })

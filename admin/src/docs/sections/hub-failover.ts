@@ -33,9 +33,10 @@ export const hubFailoverDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'Fence the primary: strict maintenance through the hub link, then the primary stack is removed on its agent (volumes kept) and read back as gone. If that cannot be proven, the run stops (`FENCE_UNPROVEN`) and nothing else changes.',
-        'Catch up (RDS): wait until the replica’s lag is 0, so a planned failover loses nothing.',
-        'Promote the replica (RDS `PromoteReadReplica`). The code refuses this step unless the fence finished: never two writers on one database.',
+        'Hold the environment’s promotion lock from before the fence until the switch: no promotion, release train, scheduled promotion or Apply now can bring the primary back meanwhile.',
+        'Fence the primary: strict maintenance through the hub link, then the primary stack is removed on its agent (volumes kept) and proven stopped only when no container of it still runs or shuts down (`tasks_active` 0, Hub agent 0.2.1+), as a move proves an old home stopped. If that cannot be proven the run stops (`FENCE_UNPROVEN`) and says what it changed; Abandon brings the primary back.',
+        'Catch up (RDS): the replica must report 0 s of lag in a CloudWatch datapoint measured after the fence. Replication stopped (`ReplicaLag` -1), no figure, or lag left after 10 minutes stops the run (`CATCH_UP_TIMEOUT`) with nothing promoted; it never promotes on its own. An administrator on their own session may resume with “promote anyway” and the minutes of writes they accept to lose (never on a drill or a scheduled failover).',
+        'Promote the replica (RDS `PromoteReadReplica`). The code refuses this step unless the fence finished, and re-checks right before it that the run still holds its locks: never two writers on one database.',
         'Record the promoted instance as a database server and record, and check it answers the app’s login.',
         'Apply now on the standby placement, with the placement AND the database record swapped inside the promotion lock (freeze-exempt, like a rollback).',
         'Point the managed names at the standby location’s edge; names the Hub does not manage are listed for you.',
@@ -45,7 +46,11 @@ export const hubFailoverDocs: DocSection = {
     { type: 'h3', id: 'hub-failover-gone', text: 'When the primary is gone' },
     {
       type: 'p',
-      text: 'Tick “The primary location is lost” and type “the primary is gone” (also offered to resume a run stopped at the fence). The risks are on the plan. RDS: the promoted replica is a separate database, so an old side still running would write only to the OLD instance; those writes are lost to the environment (the old instance is never deleted). Neon: both sides share one database, so the Hub fences at the database instead: the app’s login gets a new password that only the standby side receives. The data-loss window is the last lag reading.'
+      text: 'Tick “The primary location is lost”, give a reason and type “the primary is gone” (also offered to resume a run stopped at the fence). Only an administrator on their own browser session may (never an API key, a token or a schedule: `OWN_SESSION_ONLY`); the reason is kept with the run and the audit. An agent that does not answer during a location reboot is not a lost primary: the plan refuses while a reboot or machine replace runs. RDS: the promoted replica is a separate database, so an old side still running would write only to the OLD instance; those writes are lost to the environment (the old instance is never deleted). Neon: both sides share one database, so the Hub fences at the database: the app’s login gets a new password only the standby side receives, then every open session of that login is ended and none may be left (`NEON_SESSIONS_LEFT` stops the run before the switch). The data-loss window is the last lag reading; without a recent one, a person must accept the loss in minutes.'
+    },
+    {
+      type: 'p',
+      text: 'A failover that stopped half-way holds the environment: refreshes, restores and moves refuse until it is resumed or abandoned. Resume plans again first (`PLAN_CHANGED` / `PLAN_BLOCKED` when the database, placement or standby changed before the promote). Abandon (typed environment key) is offered until the promote: the primary stack is deployed again, maintenance lifted and the standby set back.'
     },
     { type: 'h2', id: 'hub-failover-back', text: 'Failback and switching back' },
     {
@@ -59,7 +64,7 @@ export const hubFailoverDocs: DocSection = {
     { type: 'h2', id: 'hub-failover-drill', text: 'Failover drills' },
     {
       type: 'p',
-      text: 'On a non-production environment, Plan a drill runs the whole failover for real and records the measured RTO and RPO on the standby (the RPO of a drill is the replica’s lag when the primary stopped: what a sudden loss would have cost). Production is refused (`DRILL_PRODUCTION`). A reminder (`failover.drill_due`, every 30, 90 or 180 days) goes out once per due period.'
+      text: 'On a non-production environment, Plan a drill runs the whole failover for real and records the measured RTO and RPO on the standby (the RPO of a drill is the replica’s lag when the primary stopped: what a sudden loss would have cost). Production is refused by THE production rule (the production flag, a production word in the key, the app’s own report, everything after the first production environment, the last environment) and by the app’s live answer: an app that reports production, or has not said, gets no drill. The drill plan shows what stays behind and costs money (the old instance, a re-seed’s new replica). A reminder (`failover.drill_due`, every 30, 90 or 180 days) goes out once per due period.'
     },
     {
       type: 'table',

@@ -94,6 +94,9 @@ export interface FailoverPlan {
   database: DbStandbyView
   primary_gone: boolean
   gone_phrase: string
+  /** The “primary is gone” path needs a typed reason, kept with the run. */
+  reason_required: boolean
+  cost: { monthly_cents: number | null; currency: string | null; text: string } | null
   /** The newest lag reading (seconds) and its time: the data-loss window if the primary is lost. */
   lag: { seconds: number | null; at: string | null; fresh: boolean }
   data_loss: string
@@ -116,6 +119,23 @@ export interface PlanDeps {
   /** Does the primary answer (its agent's health, its hub link)? Plans only; reads. */
   reachable?: (side: PlacementSide, envId: number) => Promise<{ ok: boolean; why: string | null }>
   readResource?: (id: number) => Promise<HubResourceRow | null>
+  /** The live reboot / machine run on a driver (default location/reboot-live.ts rebootLiveOn). */
+  rebootLive?: (driverId: number) => Promise<number | null>
+  /** What the app last reported as NIVARO_ENVIRONMENT (default owner-access reportedEnvironment). */
+  reportedEnv?: (envId: number) => Promise<string | null>
+  /** THE production rule (default owner-access envPolicy). */
+  productionOf?: (envId: number) => Promise<boolean>
+}
+
+async function defaultRebootLive(driverId: number): Promise<number | null> {
+  return (await import('../location/reboot-live.js')).rebootLiveOn(driverId)
+}
+async function defaultReported(envId: number): Promise<string | null> {
+  return (await import('../owner-access.js')).reportedEnvironment(envId)
+}
+async function defaultProductionOf(envId: number): Promise<boolean> {
+  const p = await (await import('../owner-access.js')).envPolicy(envId)
+  return p ? p.production : true
 }
 
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
@@ -293,6 +313,17 @@ export async function planStandby(
       text: `Both locations are in ${primaryRegion}: a standby there survives a lost machine, not a lost region.`
     })
 
+  for (const side of [primary, target]) {
+    const live = side.driver
+      ? await (deps.rebootLive ?? defaultRebootLive)(side.driver.id).catch(() => null)
+      : null
+    if (live != null)
+      checks.push({
+        id: 'rebooting',
+        state: 'fail',
+        text: `${side.driver?.name} is being rebooted or its machine replaced (run ${live}): wait for it to end.`
+      })
+  }
   const shape = await (deps.shape ?? readDbShape)(d)
   const dbWhy = dbStandbyProblem(shape, d)
   if (dbWhy) checks.push({ id: 'db', state: 'fail', text: dbWhy })
@@ -389,7 +420,7 @@ export async function planStandby(
       changes.push('The Neon read-only compute made before is kept as the standby’s database path.')
     else
       changes.push(
-        `A read-only compute on the Neon branch ${database.source ?? ''} (Neon keeps the data in its own storage across zones; both sides use this branch, so there is nothing to copy or promote).`
+        `A read-only compute on the Neon branch ${database.source ?? ''}, used only as a health probe the Hub watches (Neon keeps the data in its own storage across zones; at a failover the standby side uses the branch’s own read-write compute, so there is nothing to copy or promote).`
       )
     cost = {
       monthly_cents: null,
@@ -518,6 +549,8 @@ export async function planFailover(
   const checks = await commonChecks(d, gate, Number(body.resuming_run ?? 0))
   const standby: StandbyRow | null = await readStandby(envId)
   const resuming = Number(body.resuming_run ?? 0)
+  /** A resumed run past its promote acts on the new facts; before it, every check applies. */
+  const pastPromote = resuming > 0 && body.past_promote === true
   if (!standby || standby.status === 'removed')
     checks.push({ id: 'no_standby', state: 'fail', text: `${d.env.key} has no standby.` })
   else if (
@@ -532,12 +565,31 @@ export async function planFailover(
           ? `${d.env.key} already failed over: re-seed the old side as its standby first.`
           : `The standby is ${standby.status.replace('_', ' ')}, not ready.`
     })
-  if (drill && d.production)
-    checks.push({
-      id: 'drill_production',
-      state: 'fail',
-      text: `${d.env.key} looks like production (${d.production_reasons.join('; ')}): a drill runs the real failover, so it runs only on other environments.`
-    })
+  if (drill) {
+    // THE production rule (owner-access productionMap: flag, key word, the app's own report,
+    // everything after the first production signal, the last environment) AND the data rule,
+    // AND the app's live answer: a drill runs only where all say "not production".
+    const byRule = await (deps.productionOf ?? defaultProductionOf)(envId).catch(() => true)
+    const reported = await (deps.reportedEnv ?? defaultReported)(envId).catch(() => null)
+    if (d.production || byRule)
+      checks.push({
+        id: 'drill_production',
+        state: 'fail',
+        text: `${d.env.key} counts as production${d.production_reasons.length ? ` (${d.production_reasons.join('; ')})` : ' (its production flag, its place in the chain, or what the app reports)'}: a drill runs the real failover, so it runs only on other environments.`
+      })
+    else if (reported === 'production')
+      checks.push({
+        id: 'drill_production',
+        state: 'fail',
+        text: `The ${d.env.key} app reports itself as production (NIVARO_ENVIRONMENT): no drill there.`
+      })
+    else if (reported === null)
+      checks.push({
+        id: 'drill_unverified',
+        state: 'fail',
+        text: `The ${d.env.key} app has not said which environment it is (its status is not known): a drill runs only on an app that says it is not production.`
+      })
+  }
   const primary = await sideOf(
     resuming && standby?.primary_placement_id ? standby.primary_placement_id : d.env.placement_id
   )
@@ -554,7 +606,21 @@ export async function planFailover(
       state: 'fail',
       text: `${target.driver.name} is suspended: a person checks the machine first.`
     })
-  if (standby && !resuming && standby.primary_placement_id !== d.env.placement_id)
+  for (const [side, label] of [
+    [primary, 'The primary location'],
+    [target, 'The standby location']
+  ] as const) {
+    const live = side.driver
+      ? await (deps.rebootLive ?? defaultRebootLive)(side.driver.id).catch(() => null)
+      : null
+    if (live != null)
+      checks.push({
+        id: 'rebooting',
+        state: 'fail',
+        text: `${label} (${side.driver?.name}) is being rebooted or its machine replaced (run ${live}): wait for it to end. An unreachable primary during a reboot is not a lost primary.`
+      })
+  }
+  if (standby && !pastPromote && standby.primary_placement_id !== d.env.placement_id)
     checks.push({
       id: 'moved',
       state: 'fail',
@@ -563,7 +629,7 @@ export async function planFailover(
   const shape = await (deps.shape ?? readDbShape)(d)
   if (
     standby?.db_kind === 'rds_replica' &&
-    !resuming &&
+    !pastPromote &&
     (shape.kind !== 'rds' || shape.instance.row_id !== standby.db_source_resource_id)
   )
     checks.push({
@@ -586,7 +652,13 @@ export async function planFailover(
     cross_region: false,
     encrypted: false
   }
-  if (standby?.db_kind === 'rds_replica' && !resuming) {
+  if (standby?.status === 'degraded')
+    checks.push({
+      id: 'standby_degraded',
+      state: 'warn',
+      text: `The standby is behind or unhealthy${standby.lag_note ? `: ${standby.lag_note}` : standby.lag_seconds != null ? ` (${standby.lag_seconds} s behind)` : ''}. A failover waits for it to catch up, or asks you to accept the loss.`
+    })
+  if (standby?.db_kind === 'rds_replica' && !pastPromote) {
     if (!replica || replica.deleted_at)
       checks.push({ id: 'no_replica', state: 'fail', text: 'The standby’s RDS replica is gone.' })
     else if (replica.observed?.status && replica.observed.status !== 'available')
@@ -597,7 +669,11 @@ export async function planFailover(
       })
   }
   const primaryGone = body.primary_gone === true && !drill
-  const reach = await (deps.reachable ?? defaultReachable)(primary, envId)
+  // A resumed run whose fence already held (or took the gone path) does not ask the primary.
+  const reach =
+    body.fenced === true
+      ? { ok: true, why: null }
+      : await (deps.reachable ?? defaultReachable)(primary, envId)
   if (!reach.ok && !primaryGone)
     checks.push({
       id: 'fence',
@@ -614,7 +690,7 @@ export async function planFailover(
   if (primaryGone) {
     if (shape.kind === 'neon') {
       risks.push(
-        'Both sides use ONE Neon database. Because the primary cannot be stopped, the Hub locks it out at the database instead: the app’s login gets a new password that only the standby side receives. Anything still running on the old side loses its database connection.'
+        'Both sides use ONE Neon database. Because the primary cannot be stopped, the Hub locks it out at the database instead: the app’s login gets a new password that only the standby side receives, then every open session of that login is ended and the Hub checks none is left. If one cannot be ended, the run stops before the standby side starts.'
       )
       if (!shape.branch.neon_id || !shape.login)
         checks.push({
@@ -637,7 +713,7 @@ export async function planFailover(
     standby?.db_kind === 'neon_replica'
       ? 'None: both sides use the same Neon storage.'
       : !primaryGone
-        ? 'None expected: the primary is fenced first and the replica catches up before it is promoted.'
+        ? 'None expected: the primary is fenced first and the replica must report 0 s of lag, measured after the fence, before it is promoted. If it does not within 10 minutes the run stops and asks you (the primary stays stopped, its database intact).'
         : lagSeconds === null
           ? 'Unknown: the Hub has no recent lag reading. Writes the replica had not received when the primary was lost are gone.'
           : `About ${lagSeconds} s of writes (the last lag reading${lagFresh ? '' : ', which is old'}): writes the replica had not received when the primary was lost are gone.`
@@ -665,7 +741,25 @@ export async function planFailover(
     })
   const downtime = `From the fence to the names reaching people: ${
     standby?.db_kind === 'rds_replica' ? 'the replica’s promotion (usually 2 to 10 minutes), ' : ''
-  }the app starting on the standby side (a few minutes)${ttl ? `, and up to ${ttl} s for the names (their TTL)` : ''}. The app is in maintenance from the fence until the new side answers.`
+  }the app starting on the standby side (a few minutes)${ttl ? `, and up to ${ttl} s for the names (their TTL)` : ''}. The primary goes into maintenance and is then stopped, so the app is unreachable until the standby side answers.`
+  // What stays behind costs money until a person deletes it (review: drills must show it).
+  let cost: FailoverPlan['cost'] = null
+  if (shape.kind === 'rds') {
+    const live = await readRes(deps, shape.instance.row_id)
+    const est = live ? await (deps.estimate ?? estimateOf)(live) : null
+    cost = {
+      monthly_cents: est?.monthlyCents ?? null,
+      currency: est?.currency ?? null,
+      text: `${shape.instance.identifier} stays behind, untouched, and keeps costing about ${est ? 'this much' : 'what it costs now'} a month until you delete it (Delete the old database, once the environment runs well on the standby side). Re-seeding the old side makes a new replica that costs about the same.${drill ? ' A drill leaves both behind like a real failover: switch back and delete the old database to end its cost.' : ''}`
+    }
+  }
+  const oldDb = await readRes(deps, standby?.old_db_resource_id ?? null)
+  if (oldDb && !oldDb.deleted_at)
+    checks.push({
+      id: 'old_database',
+      state: 'warn',
+      text: `${oldDb.external_id ?? `Resource ${oldDb.id}`}, left behind by an earlier failover, still exists (and costs money): delete it first if it is no longer needed.`
+    })
   const changes = [
     `${d.env.key} stops on ${primary.driver?.name ?? 'the primary'}${primaryGone ? ' (or, if that cannot be proven, is treated as gone)' : ''}.`,
     standby?.db_kind === 'rds_replica'
@@ -687,6 +781,8 @@ export async function planFailover(
     database,
     primary_gone: primaryGone,
     gone_phrase: GONE_PHRASE,
+    reason_required: primaryGone,
+    cost,
     lag: { seconds: lagSeconds, at: standby?.lag_at ?? null, fresh: lagFresh },
     data_loss: dataLoss,
     downtime,

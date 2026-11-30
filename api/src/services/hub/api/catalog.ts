@@ -1934,6 +1934,7 @@ export const HUB_ROUTES: HubRoute[] = [
         confirm: s('The environment key', { required: true }),
         primary_gone: b('As planned'),
         gone_confirm: s('“the primary is gone” when primary_gone'),
+        reason: s('Why the primary is gone (8+ characters; own browser session only)'),
         drill: b('As planned')
       },
       accepted: true,
@@ -1975,10 +1976,54 @@ export const HUB_ROUTES: HubRoute[] = [
     {
       body: {
         primary_gone: b('Take the “primary is gone” path at the fence (never on a drill)'),
-        gone_confirm: s('“the primary is gone”')
+        gone_confirm: s('“the primary is gone”'),
+        reason: s('Why the primary is gone (8+ characters, kept with the run)'),
+        accept_loss: b('Promote although the replica did not prove it caught up'),
+        loss_confirm: s('“promote anyway”'),
+        accept_loss_minutes: n('Minutes of writes accepted to lose (1+)')
+      },
+      accepted: true,
+      sensitive: true,
+      notes:
+        'Planned again first (PLAN_CHANGED before the promote). primary_gone and accept_loss need an administrator on their own browser session (403 OWN_SESSION_ONLY).'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/old-database/remove/plan',
+    'Failover',
+    'admin',
+    'plan',
+    'Plan deleting the database a failover left on the old side (its cost shows)'
+  ),
+  r(
+    'POST',
+    '/environments/:envId/failover/old-database/remove',
+    'Failover',
+    'admin',
+    'write',
+    'Delete the database a failover left behind (protection off, final snapshot)',
+    {
+      body: {
+        plan_hash: s('The plan’s hash', { required: true }),
+        confirm: s('The environment key', { required: true })
       },
       accepted: true,
       sensitive: true
+    }
+  ),
+  r(
+    'POST',
+    '/failover/runs/:id/abandon',
+    'Failover',
+    'admin',
+    'write',
+    'Abandon a failover stopped before its promote: the primary comes back, maintenance is lifted',
+    {
+      body: { confirm: s('The environment key', { required: true }) },
+      accepted: true,
+      sensitive: true,
+      notes: 'A run past its promote, lock-out or switch answers 409 NOT_ABANDONABLE.'
     }
   ),
   // ─── Config promotion (routes/hub-config.ts, idea 30) ───────────────────────
