@@ -180,6 +180,12 @@ export const APPS_HUB: HubDef = {
       keywords: 'post-deploy tests verify checks after deploy'
     },
     {
+      path: 'runbooks',
+      label: 'Runbooks',
+      hint: 'Named operations buttons: restart, roll back, scale, freeze, check — run as you.',
+      keywords: 'runbook playbook restart rollback scale operations button approval'
+    },
+    {
       path: 'extensions',
       label: 'Extensions',
       hint: 'Which extension version each environment runs.',
@@ -390,7 +396,7 @@ export const APPS_HUB: HubDef = {
       key: 'deploys',
       label: 'Deploys',
       title: 'Code and deploys',
-      tabs: ['releases', 'changes', 'smoke', 'extensions', 'config', 'code']
+      tabs: ['releases', 'changes', 'smoke', 'runbooks', 'extensions', 'config', 'code']
     },
     {
       key: 'hosting',

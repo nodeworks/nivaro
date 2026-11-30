@@ -189,6 +189,7 @@ const SCREENS: Record<string, Screens> = {
     releases: lazy(() => import('@/pages/hub/releases/HubReleases')),
     config: lazy(() => import('@/pages/hub/config/HubConfig')),
     incidents: lazy(() => import('@/pages/hub/incident/HubIncidents')),
+    runbooks: lazy(() => import('@/pages/hub/runbooks/HubRunbooks')),
     'on-call': lazy(() => import('@/pages/hub/incident/HubOnCall')),
     status: lazy(() => import('@/pages/hub/incident/HubStatusPages')),
     smoke: lazy(() => import('@/pages/hub/verify/HubSmoke')),

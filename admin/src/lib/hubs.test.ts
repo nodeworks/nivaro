@@ -29,7 +29,7 @@ describe('hub registry', () => {
     // outside account or resource shows beside the Hub's own things of the same kind.
     expect(APPS_HUB.groups?.map((g) => [g.label, g.tabs])).toEqual([
       ['Apps', ['', 'usage', 'dependencies', 'services', 'templates', 'targets', 'lifecycle']],
-      ['Deploys', ['releases', 'changes', 'smoke', 'extensions', 'config', 'code']],
+      ['Deploys', ['releases', 'changes', 'smoke', 'runbooks', 'extensions', 'config', 'code']],
       ['Hosting', ['hosts', 'drivers', 'shared', 'capacity', 'scale', 'storage', 'cloud']],
       ['Databases', ['databases', 'data']],
       ['Domains', ['domains']],

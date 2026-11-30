@@ -2429,6 +2429,232 @@ export const HUB_ROUTES: HubRoute[] = [
   r('GET', '/incidents/:id/postmortem.pdf', 'Incidents', 'owner', 'read', 'Post-mortem as PDF', {
     notes: '503 when the server has no Chromium and no render peer.'
   }),
+  // ─── Runbooks + incident copilot (routes/hub-runbooks.ts) ───
+  r(
+    'GET',
+    '/runbooks',
+    'Runbooks',
+    'admin',
+    'read',
+    'Every runbook (built-ins + defined) and the actions',
+    {
+      response: '{runbooks, actions}'
+    }
+  ),
+  r('GET', '/runbooks/actions', 'Runbooks', 'owner', 'read', 'The actions a runbook step may use'),
+  r('POST', '/runbooks', 'Runbooks', 'admin', 'write', 'Define a runbook', {
+    body: {
+      key: s('lower-case-key (not builtin-…)', { required: true }),
+      name: s('Name', { required: true }),
+      description: s(),
+      app_id: n('One app (empty = every app)'),
+      environment_id: n('One environment of that app (empty = any)'),
+      params: list(
+        'object',
+        'Typed parameters: {name, label, type int|text|choice|version, required, min, max, options, default}'
+      ),
+      steps: list('object', 'Steps: {action, args (a value or {param}), on_fail stop|continue}'),
+      audience: list('string', 'admins, owners, on_call'),
+      approval: b('A second person approves each run'),
+      cooldown_minutes: n('Minutes between starts on one environment (default 5)'),
+      max_per_hour: n('Starts per hour on one environment (default 6)'),
+      enabled: b()
+    },
+    notes:
+      'Steps are actions the Hub already performs (restart, Apply now, rollback, scale, freeze, banner, smoke, hub token rotation, clear caches, resume a data run, wait) — never a shell or SQL step.'
+  }),
+  r('PUT', '/runbooks/:key', 'Runbooks', 'admin', 'write', 'Change a defined runbook', {
+    body: { rev: n('The revision you edited', { required: true }) },
+    notes:
+      'Same body as POST. 409 RUNBOOK_STALE when someone saved it since; built-ins are read-only (409 RUNBOOK_BUILTIN).'
+  }),
+  r('DELETE', '/runbooks/:key', 'Runbooks', 'admin', 'write', 'Delete a defined runbook'),
+  r(
+    'GET',
+    '/environments/:envId/runbooks',
+    'Runbooks',
+    'owner',
+    'read',
+    'The runbooks for one environment',
+    {
+      notes:
+        'Admins, the app’s owners and the person on call for the app now; each says whether the caller may run it.'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/runbooks/:key/plan',
+    'Runbooks',
+    'owner',
+    'plan',
+    'Plan a runbook on one environment',
+    {
+      body: {
+        params: o('Parameter values'),
+        incident_id: n('The incident it is started from')
+      },
+      notes:
+        'Resolves every step as you ("previous version" → a version), says which steps you may not run, blockers, approval, cooldown, plan_hash and the key to type.'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/runbooks/:key/runs',
+    'Runbooks',
+    'owner',
+    'write',
+    'Start (or ask approval for) a runbook',
+    {
+      body: {
+        params: o('Parameter values'),
+        incident_id: n('The incident it is started from'),
+        plan_hash: s('plan_hash of the plan shown', { required: true }),
+        confirm: s('The environment key', { required: true })
+      },
+      sensitive: true,
+      notes:
+        'Re-planned at start (409 STALE_PLAN). Every step runs through its action’s own Hub route as you, so freezes, deploy windows, open moves and checklists refuse it there. A runbook with approval answers 202 awaiting_approval.'
+    }
+  ),
+  r(
+    'GET',
+    '/environments/:envId/runbook-runs',
+    'Runbooks',
+    'owner',
+    'read',
+    'Runbook runs on one environment',
+    {
+      notes: HEALS
+    }
+  ),
+  r(
+    'GET',
+    '/runbook-runs',
+    'Runbooks',
+    'owner',
+    'read',
+    'Recent runbook runs (owners: their apps)',
+    {
+      query: { status: s('One status') },
+      notes: HEALS
+    }
+  ),
+  r('GET', '/runbook-runs/:id', 'Runbooks', 'owner', 'read', 'One runbook run with every step', {
+    notes: HEALS
+  }),
+  r(
+    'GET',
+    '/incidents/:id/runbook-runs',
+    'Runbooks',
+    'owner',
+    'read',
+    'Runbooks run from an incident'
+  ),
+  r('POST', '/runbook-runs/:id/approve', 'Runbooks', 'owner', 'write', 'Approve a runbook run', {
+    body: { note: s() },
+    notes: 'Someone in the audience who may run every step, never the requester (403 APPROVE_OWN).'
+  }),
+  r(
+    'POST',
+    '/runbook-runs/:id/decline',
+    'Runbooks',
+    'owner',
+    'write',
+    'Decline (or withdraw your own request)',
+    {
+      body: { note: s() }
+    }
+  ),
+  r(
+    'POST',
+    '/runbook-runs/:id/start',
+    'Runbooks',
+    'owner',
+    'write',
+    'Start an approved run (the requester)',
+    {
+      body: { confirm: s('The environment key', { required: true }) },
+      sensitive: true,
+      notes: 'Within 60 minutes of the approval; re-planned (409 APPROVAL_STALE when it moved).'
+    }
+  ),
+  r(
+    'POST',
+    '/runbook-runs/:id/resume/plan',
+    'Runbooks',
+    'owner',
+    'plan',
+    'What Resume would run, as you (steps left, blockers, plan_hash)',
+    {
+      notes:
+        'Refused NOT_RESUMABLE, RESUME_EXPIRED (2 hours after it stopped) or RESUME_STALE (the runbook was edited).'
+    }
+  ),
+  r(
+    'POST',
+    '/runbook-runs/:id/resume',
+    'Runbooks',
+    'owner',
+    'write',
+    'Resume an interrupted or failed run',
+    {
+      body: {
+        confirm: s('The environment key', { required: true }),
+        plan_hash: s('plan_hash of the resume plan shown', { required: true })
+      },
+      sensitive: true,
+      notes:
+        'Every check a start has (switched off, cooldown and hourly cap, steps you may not run). A runbook with approval goes back to awaiting_approval for a fresh approval.'
+    }
+  ),
+  r(
+    'POST',
+    '/runbook-runs/:id/cancel',
+    'Runbooks',
+    'owner',
+    'write',
+    'Cancel a run (or a request)',
+    {
+      notes:
+        'Also closes a failed or interrupted run. A deploy or scale a step already started goes on by itself.'
+    }
+  ),
+  r(
+    'POST',
+    '/environments/:envId/caches/clear',
+    'Runbooks',
+    'owner',
+    'write',
+    'Ask the environment to drop its cached configuration',
+    {
+      notes:
+        'At most once a minute per environment (429 CACHES_RECENTLY_CLEARED). Over the hub link (app 0.3.226 or later); 409 CACHES_TOO_OLD / CACHES_NO_LINK, 502 when the app did not answer.'
+    }
+  ),
+  r(
+    'GET',
+    '/incidents/:id/likely-cause',
+    'Incidents',
+    'owner',
+    'read',
+    'Likely cause: what changed before the incident, scored',
+    {
+      notes:
+        'Deterministic: deploys, rollbacks, shared upgrades, config promotions, moves, scale runs, resource changes and drift, certificate / DNS trouble, failing connections, new error groups, capacity spikes, failed smoke runs in the 6 hours before. Suggestions are proposals only.'
+    }
+  ),
+  r(
+    'POST',
+    '/incidents/:id/likely-cause/summary',
+    'Incidents',
+    'owner',
+    'write',
+    'AI summary of the likely cause (labelled)',
+    {
+      notes:
+        'Optional, read-only (no tools). Only in a person’s own browser session (403 ASK_OWN_SESSION); 503 AI_NOT_CONFIGURED when AI is off.'
+    }
+  ),
   r(
     'GET',
     '/on-call',

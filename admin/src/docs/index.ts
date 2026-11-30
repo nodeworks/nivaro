@@ -72,6 +72,7 @@ export * from './sections/hub-providers-teams.js'
 export * from './sections/hub-providers-twilio.js'
 export * from './sections/hub-providers-wave2.js'
 export * from './sections/hub-releases.js'
+export * from './sections/hub-runbooks.js'
 export * from './sections/hub-scale.js'
 export * from './sections/hub-security.js'
 export * from './sections/hub-shared.js'
@@ -419,6 +420,7 @@ import { hubProvidersOutputsDocs, hubProvidersRulesDocs } from './sections/hub-p
 import { hubProvidersWave2HooksDocs } from './sections/hub-providers-wave2-hooks.js'
 import { hubProvidersWave3Docs } from './sections/hub-providers-wave3.js'
 import { hubReleasesDocs } from './sections/hub-releases.js'
+import { hubRunbooksDocs } from './sections/hub-runbooks.js'
 import { hubScaleDocs } from './sections/hub-scale.js'
 import { hubSecurityDocs } from './sections/hub-security.js'
 import { hubMovesDocs, hubSharedDocs } from './sections/hub-shared.js'
@@ -1280,6 +1282,7 @@ export const navSections: NavGroup[] = [
       hubFleetDocs,
       hubInsightDocs,
       hubIncidentsDocs,
+      hubRunbooksDocs,
       hubPeopleDocs,
       hubSecurityDocs,
       hubProvidersDocs,
