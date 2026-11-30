@@ -27,7 +27,9 @@ async function tableThere(t: string): Promise<boolean> {
 export async function rebootLiveOn(driverId: number, now = Date.now()): Promise<number | null> {
   if (!(await tableThere(BUILDS))) return null
   const row = (await db(BUILDS)
-    .where({ driver_id: driverId, kind: 'reboot', status: 'running' })
+    .where({ driver_id: driverId, status: 'running' })
+    // A resize or a machine replacement restarts or replaces the box too (loccost).
+    .whereIn('kind', ['reboot', 'resize', 'machine_replace'])
     .where('heartbeat_at', '>=', new Date(now - REBOOT_FRESH_MS))
     .first('id')) as { id: number } | undefined
   return row ? Number(row.id) : null

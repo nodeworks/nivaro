@@ -66,6 +66,11 @@ export interface LocationRules {
    * refuses ZONES_UNKNOWN); absent = none (a hand-built rule in tests).
    */
   driverNames?: Array<{ envId: number; names: string[] }> | null
+  /**
+   * loccost: the location's machine runs on spot (AWS may stop it): no environment created here
+   * may count as production (spot.ts).
+   */
+  spot?: boolean
 }
 
 /** made.resources roles of a domain's certificate and of its listener certificate. */
@@ -367,6 +372,7 @@ export async function locationRulesFor(driver: DockerDriverRow): Promise<Locatio
     connectionId: build.connection_id,
     sharedDbServerId: server?.id == null ? null : Number(server.id),
     sharedDbNeon: isRecord(input.shared_database) && input.shared_database.provider === 'neon',
+    ...(input.market === 'spot' ? { spot: true } : {}),
     rdsSubnetGroup: madeResourceId(build.made, 'rds_subnet_group') !== null,
     rdsCa: rdsCaReady(),
     buildId,

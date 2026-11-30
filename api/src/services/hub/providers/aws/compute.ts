@@ -42,6 +42,19 @@ const refList = (key: string, label: string, refType: string): FieldSpec => ({
   items: { key: 'item', label, kind: 'ref', refType }
 })
 
+/**
+ * A spot instance (Hub program 2, loccost): a PERSISTENT request whose interruption STOPS the
+ * instance (AWS takes `stop` only with a persistent request). An interruption keeps the root disk,
+ * the instance id, its elastic IP association and the agent's certificate; AWS starts the same
+ * instance again when capacity returns. No max price: the on-demand price is the ceiling.
+ */
+export const SPOT_MARKET_OPTIONS = {
+  MarketType: 'spot',
+  SpotOptions: { SpotInstanceType: 'persistent', InstanceInterruptionBehavior: 'stop' }
+} as const
+
+const isSpot = (fields: Record<string, unknown> | undefined) => fields?.market === 'spot'
+
 const must = (v: string | string[] | null | undefined, what: string): string => {
   if (typeof v !== 'string' || !v)
     throw new ProviderError('REF_UNRESOLVED', `${what} is not created yet.`)
@@ -76,7 +89,16 @@ function instanceMap(i: XmlValue, region: string): Observed | null {
       security_groups: items(child(i, 'groupSet')).map((g) => text(child(g, 'groupId'))),
       key_name: text(child(i, 'keyName')) || undefined,
       private_ip: text(child(i, 'privateIpAddress')) || undefined,
-      public_ip: text(child(i, 'ipAddress')) || undefined
+      public_ip: text(child(i, 'ipAddress')) || undefined,
+      // Spot (Hub program 2, loccost): only a spot instance reports these, so an on-demand one
+      // reads exactly as before (no market field: no drift against a desired value without it).
+      ...(text(child(i, 'instanceLifecycle')) === 'spot'
+        ? {
+            market: 'spot',
+            spot_request: text(child(i, 'spotInstanceRequestId')) || undefined,
+            state_reason: text(child(child(i, 'stateReason'), 'code')) || undefined
+          }
+        : {})
     },
     tags,
     state
@@ -217,7 +239,7 @@ export const ec2InstanceDef: AwsTypeDef = {
         createOnly: true,
         min: 8,
         max: 1000,
-        help: 'The size of the gp3 root volume, set when the instance is made. Leave it empty to keep the image\'s own root disk. It is deleted with the instance.'
+        help: "The size of the gp3 root volume, set when the instance is made. Leave it empty to keep the image's own root disk. It is deleted with the instance."
       },
       {
         key: 'user_data',
@@ -226,8 +248,22 @@ export const ec2InstanceDef: AwsTypeDef = {
         createOnly: true,
         help: 'Read at first boot; never read back.'
       },
+      {
+        key: 'market',
+        label: 'Market',
+        kind: 'enum',
+        createOnly: true,
+        replaceOnChange: true,
+        options: [
+          { value: 'on_demand', label: 'On demand' },
+          { value: 'spot', label: 'Spot (persistent, stops when interrupted)' }
+        ],
+        help: 'Spot runs on spare AWS capacity at a lower price; AWS may stop the instance at any time and starts it again when capacity returns. Never for production.'
+      },
       { key: 'private_ip', label: 'Private address', kind: 'string', readOnly: true },
-      { key: 'public_ip', label: 'Public address', kind: 'string', readOnly: true }
+      { key: 'public_ip', label: 'Public address', kind: 'string', readOnly: true },
+      { key: 'spot_request', label: 'Spot request', kind: 'string', readOnly: true },
+      { key: 'state_reason', label: 'Why it is in this state', kind: 'string', readOnly: true }
     ],
     estimate: ec2Estimate,
     capabilities: cap(),
@@ -252,6 +288,19 @@ export const ec2InstanceDef: AwsTypeDef = {
     costClass: (d) => instanceCost(d.fields.instance_type)
   },
   probe: ec2Probe('DescribeInstances'),
+  checkPlan(desired, obs) {
+    // AWS cannot change the type of a spot instance (stopped or not): a new machine does it.
+    if (
+      obs &&
+      isSpot(obs.fields) &&
+      desired.fields.instance_type != null &&
+      desired.fields.instance_type !== obs.fields.instance_type
+    )
+      throw new ProviderError(
+        'SPOT_TYPE_FIXED',
+        'AWS cannot change the instance type of a spot instance. Replace the machine with the new type instead.'
+      )
+  },
   normalize: (f) => {
     // Neither is read back from EC2 on the instance itself (the root disk is its own volume).
     const { user_data: _omit, root_volume_gb: _root, ...rest } = f
@@ -307,6 +356,7 @@ export const ec2InstanceDef: AwsTypeDef = {
               }
             ]
           : undefined,
+        InstanceMarketOptions: isSpot(desired.fields) ? SPOT_MARKET_OPTIONS : undefined,
         ClientToken: createToken(desired, op, 'nivaro-i-', { max: 64 }),
         TagSpecification: [...ec2TagSpec('instance', tags), ...ec2TagSpec('volume', tags)]
       },
@@ -354,6 +404,17 @@ export const ec2InstanceDef: AwsTypeDef = {
     }
   },
   async remove(ctx, id, region) {
+    // A persistent spot request outlives its instance and would launch a new one: cancel it first.
+    const have = await describeInstance(ctx, id, region)
+    const request = have?.fields.spot_request
+    if (typeof request === 'string' && request)
+      await awsQuery(
+        ctx,
+        'ec2',
+        'CancelSpotInstanceRequests',
+        { SpotInstanceRequestId: [request] },
+        { region }
+      )
     await awsQuery(ctx, 'ec2', 'TerminateInstances', { InstanceId: [id] }, { region })
   }
 }

@@ -384,6 +384,8 @@ async function writeCreation(
           ...(pe.extra_hostnames?.length
             ? { extra_hostnames: JSON.stringify(pe.extra_hostnames) }
             : {}),
+          // loccost: the admin's production flag, only when the plan carries one.
+          ...(typeof pe.production === 'boolean' ? { production: pe.production } : {}),
           ...(tokens[i] ?? {}),
           hub_managed: true,
           created_at: now(),

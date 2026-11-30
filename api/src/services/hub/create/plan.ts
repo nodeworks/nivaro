@@ -34,6 +34,8 @@ import {
 import { publishPortProblem } from '../docker/stack-gather.js'
 import { agentVersionAtLeast, StackTemplateError, stackRoles } from '../docker/templates.js'
 import { DEFAULT_POOL_MAX, MAX_SHARED_POOL_MAX, MIN_SHARED_POOL_MAX } from '../drivers.js'
+import { spotProductionMessage } from '../location/spot.js'
+import { productionMap } from '../owner-access.js'
 import { isRepositoryEntry } from '../registries/allow.js'
 import { hubImage } from '../registry.js'
 import {
@@ -917,9 +919,27 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
         : {}),
       ...(facts.dnsZone ? { dns_record: true } : {}),
       ...(extras.length ? { extra_hostnames: extras } : {}),
+      ...(typeof e.production === 'boolean' ? { production: e.production } : {}),
       database
     })
   })
+
+  // loccost: a spot location (AWS may stop its machine) never carries production. Judged with
+  // THE production rule over the new app's environments (the last one counts as production
+  // unless it is marked "not production").
+  if (targetOk && location?.spot && planned.length) {
+    const prod = productionMap(
+      planned.map((p, i) => ({
+        id: -(i + 1),
+        key: p.key,
+        position: p.position,
+        production: p.production ?? null
+      }))
+    )
+    const hits = planned.filter((_, i) => prod.get(-(i + 1)) !== false).map((p) => p.key)
+    if (hits.length)
+      block('SPOT_PRODUCTION', spotProductionMessage(dk?.driver?.name ?? 'this location', hits))
+  }
 
   // Full domains: the agent holds at most MAX_LOCATION_ZONES zones, the ones the names of every
   // live environment on the location use (this creation's included): locationZoneCount, the

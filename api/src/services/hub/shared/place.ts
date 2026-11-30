@@ -679,6 +679,15 @@ export async function placeOnShared(
   const { archivedRefusal } = await import('../releases/archived.js')
   const archived = await archivedRefusal({ envId })
   if (archived) throw refuse(archived.code, archived.message)
+  {
+    // loccost: production never lands on a spot location, here through a shared deployment.
+    const spot = await import('../location/spot.js')
+    const refused = await spot.spotEnvironmentRefusal(
+      envId,
+      await spot.sharedDeploymentDriver(input.shared_id)
+    )
+    if (refused) throw refuse(refused.code, refused.message)
+  }
 
   const token = await lock.take(envId, 'creation')
   if (!token) {

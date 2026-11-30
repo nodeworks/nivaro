@@ -2,7 +2,15 @@
 // the routes. Nothing secret lives in these shapes in the clear: the enrol code and the agent
 // token sit sealed inside `made`.
 
-export type LocationKind = 'build' | 'removal' | 'agent_update' | 'address_update' | 'reboot'
+export type LocationKind =
+  | 'build'
+  | 'removal'
+  | 'agent_update'
+  | 'address_update'
+  | 'reboot'
+  // loccost: a machine type change (resize.ts) and Retry machine (machine-replace.ts).
+  | 'resize'
+  | 'machine_replace'
 
 export type LocationStatus =
   | 'planned'
@@ -41,8 +49,23 @@ export type LocationRebootStepKey =
   | 'smoke'
   | 'banner_clear'
 
+/** A resize or a machine replacement's steps (loccost: resize.ts, machine-replace.ts). */
+export type LocationMachineStepKey =
+  | 'notify'
+  | 'banner'
+  | 'resize'
+  | 'machine'
+  | 'retire'
+  | 'wait'
+  | 'pin'
+  | 'enrol'
+  | 'repin'
+  | 'stacks'
+  | 'smoke'
+  | 'banner_clear'
+
 export interface LocationStepState {
-  key: LocationStepKey | LocationRemovalStepKey | LocationRebootStepKey
+  key: LocationStepKey | LocationRemovalStepKey | LocationRebootStepKey | LocationMachineStepKey
   status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'
   at: string | null
   note: string | null
