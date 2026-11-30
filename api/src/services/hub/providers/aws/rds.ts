@@ -24,7 +24,16 @@ import { type XmlValue, xmlChild, xmlList, xmlText } from './xml.js'
  * (instance id, group name). An instance is always `cost: monthly`; it is deleted only with a
  * final snapshot (`nivaro-final-<id>-<time>`, named at plan time); the master password is a
  * secret field, read only inside apply.
+ *
+ * Point-in-time restore (Hub data, `restore_from` + `restore_time`, create-only): the create asks
+ * RDS for RestoreDBInstanceToPointInTime from that instance instead of CreateDBInstance — a NEW
+ * instance holding the source as it was then (empty time = the latest restorable). RDS restores
+ * the master login with the data, so the master password is not sent (the desired value is the
+ * one the restore carries over).
  */
+
+/** A UTC instant as RDS takes it for RestoreTime. */
+const RESTORE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/
 
 const t = xmlText
 const c = xmlChild
@@ -123,7 +132,10 @@ async function instanceFromNode(
       deletion_protection: bool(c(v, 'DeletionProtection')),
       storage_encrypted: bool(c(v, 'StorageEncrypted')),
       endpoint: t(c(c(v, 'Endpoint'), 'Address')) || undefined,
-      port: num(c(c(v, 'Endpoint'), 'Port'))
+      port: num(c(c(v, 'Endpoint'), 'Port')),
+      // Point-in-time restore window (Hub data): the newest restorable time and when it was made.
+      latest_restorable_time: t(c(v, 'LatestRestorableTime')) || undefined,
+      created_time: t(c(v, 'InstanceCreateTime')) || undefined
     },
     tags,
     t(c(v, 'DBInstanceStatus'))
@@ -250,8 +262,31 @@ export const rdsInstanceDef: AwsTypeDef = {
         createOnly: true,
         replaceOnChange: true
       },
+      {
+        key: 'restore_from',
+        label: 'Restore from instance',
+        kind: 'string',
+        createOnly: true,
+        pattern: '^[a-zA-Z][a-zA-Z0-9-]{0,62}$',
+        help: 'Point-in-time restore: the RDS instance this one is a copy of (as it was at the restore time).'
+      },
+      {
+        key: 'restore_time',
+        label: 'Restore to',
+        kind: 'string',
+        createOnly: true,
+        pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$',
+        help: 'A UTC time inside the source’s backup retention. Empty = the latest restorable time.'
+      },
       { key: 'endpoint', label: 'Endpoint', kind: 'string', readOnly: true },
-      { key: 'port', label: 'Port', kind: 'number', readOnly: true }
+      { key: 'port', label: 'Port', kind: 'number', readOnly: true },
+      {
+        key: 'latest_restorable_time',
+        label: 'Latest restorable time',
+        kind: 'string',
+        readOnly: true
+      },
+      { key: 'created_time', label: 'Made at', kind: 'string', readOnly: true }
     ],
     estimate: rdsEstimate,
     capabilities: cap({ snapshot: true }),
@@ -317,6 +352,8 @@ export const rdsInstanceDef: AwsTypeDef = {
     describeInstance(ctx, String(desired.fields.name), region),
   async create(ctx, desired, region) {
     const f = desired.fields
+    if (typeof f.restore_from === 'string' && f.restore_from)
+      return restoreInstance(ctx, desired, region)
     const password = secretPlain(desired, 'master_password')
     if (!password)
       throw new ProviderError(
@@ -416,6 +453,51 @@ export const rdsInstanceDef: AwsTypeDef = {
         delayMs: 10_000
       })
   }
+}
+
+/**
+ * Point-in-time restore into a NEW instance (`restore_from`): the network, size and protection
+ * come from the desired fields; the engine, storage, encryption and master login come from the
+ * source as it was at `restore_time` (RDS decides those, not the request).
+ */
+async function restoreInstance(
+  ctx: ProviderContext,
+  desired: DesiredResource,
+  region: string
+): Promise<string> {
+  const f = desired.fields
+  const id = String(f.name)
+  const from = String(f.restore_from)
+  const at = typeof f.restore_time === 'string' && f.restore_time ? f.restore_time : null
+  if (at && (!RESTORE_TIME.test(at) || !Number.isFinite(Date.parse(at))))
+    throw new ProviderError('INVALID_FIELDS', 'The restore time must be a UTC time.')
+  if (from === id)
+    throw new ProviderError('INVALID_FIELDS', 'An instance cannot be restored over itself.')
+  await awsQuery(
+    ctx,
+    'rds',
+    'RestoreDBInstanceToPointInTime',
+    {
+      SourceDBInstanceIdentifier: from,
+      TargetDBInstanceIdentifier: id,
+      RestoreTime: at ?? undefined,
+      UseLatestRestorableTime: at ? undefined : true,
+      DBInstanceClass: f.instance_class,
+      StorageType: f.storage_type ?? undefined,
+      MultiAZ: f.multi_az ?? false,
+      DBSubnetGroupName: idOf(desired.refs.subnet_group, 'The subnet group'),
+      DBParameterGroupName:
+        typeof desired.refs.parameter_group === 'string' ? desired.refs.parameter_group : undefined,
+      VpcSecurityGroupIds: ids(desired.refs.security_groups).length
+        ? ids(desired.refs.security_groups)
+        : undefined,
+      PubliclyAccessible: f.publicly_accessible ?? false,
+      DeletionProtection: f.deletion_protection ?? true,
+      Tags: keyValueTags(rdsTags(desired))
+    },
+    { region }
+  )
+  return id
 }
 
 // ── Subnet group ──
