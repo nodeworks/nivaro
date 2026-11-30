@@ -638,7 +638,7 @@ describe('planLocation', () => {
     expect(d.estimate).toHaveBeenCalled()
     expect(plan.blockers.map((b) => b.code)).toEqual(['IMAGES_NOT_RELEASED'])
     // names the image without its digest
-    expect(plan.blockers[0].message).toContain('nodeworks/nivaro-hub-agent:0.2.6')
+    expect(plan.blockers[0].message).toContain(LOCATION_AGENT_IMAGE.split('@')[0])
     expect(plan.blockers[0].message).not.toContain('sha256:')
     // asked about every image the box runs or offers apps
     const refs = (d.unreleasedImages as ReturnType<typeof vi.fn>).mock.calls[0][0] as string[]

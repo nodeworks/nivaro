@@ -14,12 +14,14 @@
 // billed) that could not pull its images.
 
 /** The agent version this Hub release ships with (the plan's default). */
-export const LOCATION_AGENT_VERSION = '0.2.6'
+export const LOCATION_AGENT_VERSION = '0.2.7'
 
 /** Agent images a location plan may pin, by version. A version not listed is AGENT_VERSION_UNKNOWN. */
 export const LOCATION_AGENT_IMAGES: Readonly<Record<string, string>> = {
   '0.2.6':
-    'nodeworks/nivaro-hub-agent:0.2.6@sha256:3852950ec713ceb572aee128a1a610c27d156362512f0921c44cdbc7d5aa8782'
+    'nodeworks/nivaro-hub-agent:0.2.6@sha256:3852950ec713ceb572aee128a1a610c27d156362512f0921c44cdbc7d5aa8782',
+  '0.2.7':
+    'nodeworks/nivaro-hub-agent:0.2.7@sha256:16b78e3b70ccb66ed424ca25fa5780fdce725c8d38037f28432bf5a9f3f3e1d5'
 }
 
 /** This release's agent image (the default version's). */
