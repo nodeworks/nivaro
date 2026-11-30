@@ -28,6 +28,7 @@ import { useFileDownload } from '../item-edit/file-download'
 import { evalClientFormula } from '../item-edit/InlineTableField'
 import {
   computeLiveRollup,
+  isDerivedForRecord,
   matchesRollupFilter,
   parseRollupParentFilter,
   parseRollupSources
@@ -729,12 +730,16 @@ function AddendumCreateSheet({
     [pendingO2MRows, pendingO2MEdits, pendingO2MDeletes]
   )
 
+  // Derived FOR THIS RECORD: a rollup with a parent_filter the record fails is a typed
+  // figure there (PUB's Requisition Amount: summed from lines except on workflow_type 2).
+  // Judging computed_type alone dropped every PUB amount change from the create payload,
+  // so the addendum stored data {} (prod 2026-11-25, CR27-81387 and 16 more).
   const isDerived = useCallback(
     (key: string) => {
       const meta = fieldMap[key]
-      return meta?.computed_type === 'rollup' || meta?.computed_type === 'write'
+      return !!meta && isDerivedForRecord(meta, parentData)
     },
-    [fieldMap]
+    [fieldMap, parentData]
   )
   const lineRelations = useMemo(
     () =>
@@ -1481,6 +1486,15 @@ function AddendumCard({
               ...new Set([
                 'id',
                 ...scalarChanged.map((a) => a.field),
+                // A proposed scalar that is a rollup elsewhere (PUB's typed Requisition
+                // Amount): its parent_filter columns decide whether it is derived here.
+                ...scalarChanged.flatMap((a) =>
+                  fieldMap[a.field]?.computed_type === 'rollup'
+                    ? Object.keys(
+                        parseRollupParentFilter(fieldMap[a.field]?.computed_formula) ?? {}
+                      )
+                    : []
+                ),
                 // The rollups themselves (current figure) plus any parent_filter
                 // columns that decide whether the rollup applies to this record.
                 ...derivedRollupFields.flatMap((f) => [
@@ -1560,7 +1574,7 @@ function AddendumCard({
     if (Array.isArray(v))
       return modifiedRowCount(v as Record<string, unknown>[], originalO2MMap[a.field]) > 0
     const meta = fieldMap[a.field]
-    if (meta?.computed_type === 'rollup' || meta?.computed_type === 'write') return false
+    if (meta && isDerivedForRecord(meta, currentRecord ?? {})) return false
     if (
       currentRecord &&
       a.field in currentRecord &&

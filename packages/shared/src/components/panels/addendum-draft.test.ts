@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isDerivedForRecord } from '../item-edit/live-rollups'
 import {
   draftHasWork,
   draftProposes,
@@ -55,6 +56,39 @@ describe('proposedFieldChanges', () => {
         (f) => f === 'total'
       )
     ).toEqual(['title'])
+  })
+
+  // prod 2026-11-25 CR27-81387: Requisition Amount is a rollup of the lines EXCEPT on PUB
+  // records (parent_filter workflow_type _neq 2), where it is typed. The sheet judged
+  // computed_type alone, dropped it, and 17 PUB addendums stored data {}.
+  const requisitionAmount = {
+    computed_type: 'rollup',
+    computed_formula: JSON.stringify({
+      sources: [
+        {
+          related_collection: 'workflow_line_items',
+          fk_field: 'workflow',
+          aggregate: 'sum',
+          value_field: 'amount',
+          filter: { line_type: { _neq: 4 } }
+        }
+      ],
+      parent_filter: { workflow_type: { _neq: 2 } }
+    })
+  }
+  const derivedOn = (parent: Record<string, unknown>) => (f: string) =>
+    f === 'requisition_amount' && isDerivedForRecord(requisitionAmount, parent)
+
+  it('keeps a typed amount on a record the rollup does not apply to (PUB)', () => {
+    const pub = { workflow_type: 2, requisition_amount: 10000000 }
+    expect(proposedFieldChanges({ requisition_amount: 16858265.51 }, pub, derivedOn(pub))).toEqual([
+      'requisition_amount'
+    ])
+  })
+
+  it('still drops the amount where it is summed from the lines (PO)', () => {
+    const po = { workflow_type: 1, requisition_amount: 500 }
+    expect(proposedFieldChanges({ requisition_amount: 900 }, po, derivedOn(po))).toEqual([])
   })
 })
 

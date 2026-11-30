@@ -11744,7 +11744,11 @@ function ItemEditFormView({
       })
       return false
     }
-    if (!validateAll()) return false
+    // Viewing an addendum, the move is the ADDENDUM's and every record field is locked
+    // here: the record's own required fields (internal_contact on a legacy PUB record)
+    // can neither be fixed from this view nor matter to the approval — checking them
+    // left approvers with a toast and no way forward (prod 2026-11-25, CR27-81387).
+    if (!viewingAddendum && !validateAll()) return false
     if (!unsavedBeforeMove({ isDirty, staged: unsavedSummary })) return true
     // #2705: a confirm-on-change field asks first; the move waits for that save.
     const confirmFirst = layoutConfirmChallenge()
