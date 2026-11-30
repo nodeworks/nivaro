@@ -326,7 +326,7 @@ describe('POST /v1/self/update', () => {
     const r = await s.handlers.selfUpdate?.({ traefik_image: NEW_TRAEFIK })
     expect(r?.body).toEqual({ updating: ['traefik'] })
     await until(() => updates(s.fake).length === 1)
-    expect(updates(s.fake)[0].body.TaskTemplate.ContainerSpec.Image).toBe(NEW_TRAEFIK)
+    expect(s.fake.service('edge_traefik')?.Spec.TaskTemplate.ContainerSpec.Image).toBe(NEW_TRAEFIK)
   })
 
   it('health answers the image Traefik runs (null when not configured)', async () => {
