@@ -369,7 +369,7 @@ export const HUB_ROUTES: HubRoute[] = [
         required: true
       }),
       instance_type: s('EC2 instance type (default t3.medium)'),
-      root_volume_gb: n('Root volume in GB (blank keeps the image disk as it is)'),
+      root_volume_gb: n('Root volume in GB, 8 to 1000', { required: true }),
       key_name: s('Optional EC2 key pair'),
       zone_resource_id: n('The managed Route 53 hosted zone', { required: true }),
       tls_mode: s('letsencrypt or load_balancer', { enum: ['letsencrypt', 'load_balancer'] }),

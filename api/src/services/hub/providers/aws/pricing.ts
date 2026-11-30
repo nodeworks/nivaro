@@ -357,7 +357,7 @@ export function ec2Estimate(
       })
     if (out) lines.push(...out.lines)
     // A planned instance carries its own gp3 root disk (a running one shows it as a volume).
-    const rootGb = desired ? num(f?.root_volume_gb) : 0
+    const rootGb = (desired ? num(f?.root_volume_gb) : null) ?? 0
     const root = rootGb ? await price(ctx, ebsStorageSku('gp3'), region) : null
     if (root)
       lines.push({
