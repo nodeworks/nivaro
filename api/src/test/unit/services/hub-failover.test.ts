@@ -41,6 +41,9 @@ const { memoryDataLock, _resetDataLocksForTests } = await import(
 )
 const { readRun, openRunFor } = await import('../../../services/hub/data/runs.js')
 const { memoryPromoteLock } = await import('../../../services/hub/promote-lock.js')
+const { moveOpenRefusal } = await import('../../../services/hub/move-open.js')
+const { withFailoverRun } = await import('../../../services/hub/failover/run-context.js')
+const { abandonRun } = await import('../../../services/hub/data/refresh.js')
 const { hubIdentity } = await import('../../../services/hub/providers/hub-identity.js')
 const { copySourceRefusal, judgeOrigin } = await import(
   '../../../services/hub/providers/engine/gates.js'
@@ -1379,12 +1382,43 @@ describe('catch-up never promotes on its own', () => {
       run.resumeFailover(runId, { ...accept, loss_confirm: 'ok' }, deps(), { ownSession: true })
     ).rejects.toMatchObject({ code: 'LOSS_CONFIRM' })
     lags = ['stop']
+    // Minutes cannot cover a loss nobody can measure: it must be accepted as unknown (R3).
     await run.resumeFailover(runId, accept, deps(), { ownSession: true })
+    const still = await readRun(runId)
+    expect(still?.status).toBe('failed')
+    expect(still?.error).toMatch(/how much would be lost is unknown/)
+    await run.resumeFailover(runId, { ...accept, accept_unknown_loss: true }, deps(), {
+      ownSession: true
+    })
     const done = await readRun(runId)
     expect(done?.status, JSON.stringify(done?.steps)).toBe('done')
     expect(done?.steps.find((s) => s.key === 'catch_up')?.note).toMatch(
       /accepted losing up to 5 minutes/
     )
+  })
+
+  it('accepted minutes never cover a measured lag above them (R3)', async () => {
+    await setUpStandby(STG)
+    let t = Date.now()
+    lags = [900]
+    const p = await plan.planFailover(STG, {}, deps())
+    const runId = await run.startFailover(
+      STG,
+      { plan_hash: p.plan_hash, confirm: 'staging' },
+      ADMIN,
+      deps({ now: () => (t += 30_000) })
+    )
+    expect((await readRun(runId))?.status).toBe('failed')
+    await run.resumeFailover(
+      runId,
+      { accept_loss: true, loss_confirm: 'promote anyway', accept_loss_minutes: 5 },
+      deps({ now: () => (t += 30_000) }),
+      { ownSession: true }
+    )
+    const r = await readRun(runId)
+    expect(r?.status).toBe('failed')
+    expect(r?.error).toMatch(/900 s behind, more than the 5 minutes you accepted/)
+    expect(events.some((e) => e.startsWith('update:aws.rds_instance:read_replica'))).toBe(false)
   })
 
   it('a 0 measured before the fence is not proof; a drill is never promoted without it', async () => {
@@ -1512,5 +1546,119 @@ describe('who may say the primary is gone, and the drill production rule', () =>
     expect(r?.status).toBe('failed')
     expect(r?.error).toMatch(/still open on the Neon branch/)
     expect(events.filter((e) => e.startsWith('apply-now'))).toHaveLength(0)
+  })
+})
+
+// ─── re-review fixes ─────────────────────────────────────────────────────────
+
+describe('a failover stopped half-way holds the environment (re-review R1, R2, R4, R5)', () => {
+  beforeEach(reset)
+
+  /** A planned RDS failover stopped at the catch-up (fenced, nothing promoted). */
+  async function stoppedAtCatchUp(): Promise<number> {
+    await setUpStandby(STG)
+    lags = ['stop']
+    const p = await plan.planFailover(STG, {}, deps())
+    const runId = await run.startFailover(
+      STG,
+      { plan_hash: p.plan_hash, confirm: 'staging' },
+      ADMIN,
+      deps()
+    )
+    expect((await readRun(runId))?.status).toBe('failed')
+    return runId
+  }
+
+  it('promote / Apply now / trains / stack actions refuse FAILOVER_OPEN; the failover’s own run passes', async () => {
+    const runId = await stoppedAtCatchUp()
+    const r = await moveOpenRefusal({ envIds: [STG] })
+    expect(r).toMatchObject({ code: 'FAILOVER_OPEN', status: 409, move_id: runId })
+    expect(await withFailoverRun(STG, () => moveOpenRefusal({ envIds: [STG] }))).toBeNull()
+    expect(await moveOpenRefusal({ envIds: [QA] })).toBeNull()
+  })
+
+  it('resume proves the fence again: a primary something redeployed stops it before the promote', async () => {
+    const runId = await stoppedAtCatchUp()
+    // While the run was stopped, the primary's stack was deployed again and runs.
+    stacks.set(`${DRIVER_A}/shop-staging`, { replicas: [2], hostnames: [] })
+    draining = [2]
+    await run.resumeFailover(
+      runId,
+      {
+        accept_loss: true,
+        loss_confirm: 'promote anyway',
+        accept_loss_minutes: 5,
+        accept_unknown_loss: true
+      },
+      deps(),
+      { ownSession: true }
+    )
+    const r = await readRun(runId)
+    expect(r?.status).toBe('failed')
+    expect(r?.error).toMatch(/The primary runs again/)
+    expect(events.some((e) => e.startsWith('update:aws.rds_instance:read_replica'))).toBe(false)
+  })
+
+  it('the generic Backups & data abandon refuses a failover run; a cancelled one holds nothing', async () => {
+    const runId = await stoppedAtCatchUp()
+    await db('nivaro_hub_data_runs').where({ id: runId }).update({ status: 'interrupted' })
+    await expect(abandonRun(runId, String(runId))).rejects.toMatchObject({
+      code: 'NOT_ABANDONABLE'
+    })
+    await db('nivaro_hub_data_runs').where({ id: runId }).update({ status: 'cancelled' })
+    expect(await openRunFor(STG)).toBeNull()
+  })
+
+  it('the gone path never trusts the last reading of a standby the watch marked unhealthy (R4)', async () => {
+    await setUpStandby(QA)
+    await db('nivaro_hub_standbys').where({ environment_id: QA }).update({
+      status: 'degraded',
+      lag_seconds: 1,
+      lag_at: new Date(),
+      lag_note: 'RDS says replication has stopped (ReplicaLag -1).'
+    })
+    down.add(DRIVER_A)
+    const p = await plan.planFailover(QA, { primary_gone: true }, deps())
+    expect(p.data_loss).toMatch(/not trusted/)
+    const runId = await run.startFailover(
+      QA,
+      {
+        primary_gone: true,
+        gone_confirm: 'the primary is gone',
+        reason: 'us-east-1 is down',
+        plan_hash: p.plan_hash,
+        confirm: 'qa'
+      },
+      ADMIN,
+      deps(),
+      { ownSession: true }
+    )
+    const r = await readRun(runId)
+    expect(r?.status).toBe('failed')
+    expect(r?.error).toMatch(/no trustworthy lag reading/)
+    expect(events.some((e) => e.startsWith('update:aws.rds_instance:read_replica'))).toBe(false)
+  })
+
+  it('after the switch started, abandon refuses (only resume or a failback) (R5)', async () => {
+    await setUpStandby(PROD)
+    const p = await plan.planFailover(PROD, {}, deps())
+    // The Apply now is refused after its onLocked moved the placement (onEnd puts it back).
+    const refusing = async (envId: number, req: any) => {
+      await req.hooks.onLocked?.()
+      await req.hooks.onEnd?.(false, null)
+      throw new Error('PROMOTION_RUNNING: another promotion runs')
+    }
+    const runId = await run.startFailover(
+      PROD,
+      { plan_hash: p.plan_hash, confirm: 'production' },
+      ADMIN,
+      deps({ apply: refusing })
+    )
+    const r = await readRun(runId)
+    expect(r?.status).toBe('failed')
+    expect((r?.artifact?.switch as any)?.started_at).toBeTruthy()
+    await expect(
+      run.abandonFailover(runId, { confirm: 'production' }, ADMIN, deps())
+    ).rejects.toMatchObject({ code: 'NOT_ABANDONABLE' })
   })
 })

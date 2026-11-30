@@ -50,7 +50,7 @@ export const hubFailoverDocs: DocSection = {
     },
     {
       type: 'p',
-      text: 'A failover that stopped half-way holds the environment: refreshes, restores and moves refuse until it is resumed or abandoned. Resume plans again first (`PLAN_CHANGED` / `PLAN_BLOCKED` when the database, placement or standby changed before the promote). Abandon (typed environment key) is offered until the promote: the primary stack is deployed again, maintenance lifted and the standby set back.'
+      text: 'A failover that stopped half-way holds the environment: promotions, rollbacks, Apply now, release trains, scheduled promotions, stack actions, provider changes, refreshes, restores and moves all refuse (`FAILOVER_OPEN`) until it is resumed or abandoned. Resume plans again first (`PLAN_CHANGED` / `PLAN_BLOCKED` when the database, placement or standby changed before the promote) and proves the fence again right before the promote, the Neon lock-out and the switch (`FENCE_LOST` when the primary runs again). “Promote anyway” never covers more than the minutes you accepted, and a loss nobody can measure must be accepted as unknown. Abandon (typed environment key, from the Standby and failover card only) is offered until the promote and while the environment still runs on its primary: the primary stack is deployed again, maintenance lifted and the standby set back. Once the switch started, only Resume or a later failback.'
     },
     { type: 'h2', id: 'hub-failover-back', text: 'Failback and switching back' },
     {

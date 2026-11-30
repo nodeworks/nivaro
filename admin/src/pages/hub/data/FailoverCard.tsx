@@ -666,6 +666,7 @@ function StoppedRun({
   const [lossPhrase, setLossPhrase] = useState('')
   const [minutes, setMinutes] = useState('')
   const [abandonKey, setAbandonKey] = useState('')
+  const [unknownLoss, setUnknownLoss] = useState(false)
   const failover = run.kind === 'failover' || run.kind === 'failover_drill'
   const stepState = (k: string) => run.steps.find((s) => s.key === k)?.state
   const atFence = run.kind === 'failover' && stepState('fence') === 'failed'
@@ -782,6 +783,17 @@ function StoppedRun({
               />
             </Field>
           </div>
+          <div className='flex items-center gap-2 pb-1.5 text-[12px] text-amber-900 dark:text-amber-200'>
+            <Switch
+              id={`fo-loss-unknown-${run.id}`}
+              checked={unknownLoss}
+              onCheckedChange={setUnknownLoss}
+              aria-label='Accept an unknown loss'
+            />
+            <label htmlFor={`fo-loss-unknown-${run.id}`}>
+              Accept an unknown loss (replication stopped or no figure)
+            </label>
+          </div>
           <ConfirmButton
             title='Promote without proof'
             confirmLabel={`Lose up to ${minutes || '?'} minutes of writes?`}
@@ -796,7 +808,8 @@ function StoppedRun({
                 body: {
                   accept_loss: true,
                   loss_confirm: lossPhrase,
-                  accept_loss_minutes: Number(minutes)
+                  accept_loss_minutes: Number(minutes),
+                  accept_unknown_loss: unknownLoss
                 }
               })
             }

@@ -147,6 +147,7 @@ export type DataCode =
   | 'LOSS_CONFIRM'
   | 'NEON_SESSIONS_LEFT'
   | 'NOT_ABANDONABLE'
+  | 'FENCE_LOST'
   | 'OWN_SESSION_ONLY'
 
 export class DataError extends Error {

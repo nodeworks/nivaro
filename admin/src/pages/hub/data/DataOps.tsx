@@ -978,9 +978,15 @@ function RunRow({ run, envId }: { run: DataRun; envId: number }) {
     (run.status === 'interrupted' || run.status === 'failed') &&
     !run.artifact?.rolled_back_at &&
     !run.artifact?.abandoned_at
+  // hubx failover: standby and failover runs are resumed or abandoned only from the Standby and
+  // failover card (its abandon follows the failover's own rules); never from this list.
+  const failoverKind = ['standby', 'standby_remove', 'failover', 'failover_drill'].includes(
+    run.kind
+  )
   const abandonable =
-    run.status === 'interrupted' ||
-    ((run.kind === 'refresh' || run.kind === 'pitr') && run.status === 'failed')
+    !failoverKind &&
+    (run.status === 'interrupted' ||
+      ((run.kind === 'refresh' || run.kind === 'pitr') && run.status === 'failed'))
   const want = run.abandon_confirm ?? String(run.id)
   const Chevron = open ? ChevronDown : ChevronRight
   return (

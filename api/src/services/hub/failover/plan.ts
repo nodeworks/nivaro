@@ -720,8 +720,8 @@ export async function planFailover(
       ? 'None: both sides use the same Neon storage.'
       : !primaryGone
         ? 'None expected: the primary is fenced first and the replica must report 0 s of lag, measured after the fence, before it is promoted. If it does not within 10 minutes the run stops and asks you (the primary stays stopped, its database intact).'
-        : lagSeconds === null
-          ? 'Unknown: the Hub has no recent lag reading. Writes the replica had not received when the primary was lost are gone.'
+        : lagSeconds === null || standby?.status === 'degraded'
+          ? `Unknown: ${standby?.status === 'degraded' ? `the standby was behind or unhealthy (${standby.lag_note ?? 'see its lag'}), so its last reading is not trusted` : 'the Hub has no recent lag reading'}. Writes the replica had not received when the primary was lost are gone; the run asks you to accept an unknown loss.`
           : `About ${lagSeconds} s of writes (the last lag reading${lagFresh ? '' : ', which is old'}): writes the replica had not received when the primary was lost are gone.`
   const { managed, unmanaged } = await managedNames(envId)
   const ttl = managed.length ? Math.max(...managed.map((m) => m.ttl ?? 300)) : null

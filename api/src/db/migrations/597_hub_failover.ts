@@ -40,7 +40,15 @@ import { utcNow } from '../dialect.js'
 const STANDBYS = 'nivaro_hub_standbys'
 
 export async function up(knex: Knex): Promise<void> {
-  if (await knex.schema.hasTable(STANDBYS)) return
+  if (await knex.schema.hasTable(STANDBYS)) {
+    // A database that ran an earlier copy of 597 (a throwaway / integration Hub) gets the column
+    // added later in the build.
+    if (!(await knex.schema.hasColumn(STANDBYS, 'old_db_resource_id')))
+      await knex.schema.alterTable(STANDBYS, (t) => {
+        t.integer('old_db_resource_id').nullable()
+      })
+    return
+  }
   await knex.schema.createTable(STANDBYS, (t) => {
     t.increments('id').primary()
     t.integer('environment_id').notNullable()

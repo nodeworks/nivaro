@@ -192,7 +192,11 @@ export async function openRunFor(envId: number): Promise<DataRun | null> {
       .where({ environment_id: envId, status: 'failing_over' })
       .first('last_failover_run_id')) as { last_failover_run_id: unknown } | undefined
     const id = Number(sb?.last_failover_run_id)
-    if (Number.isSafeInteger(id) && id > 0) return readRun(id)
+    if (Number.isSafeInteger(id) && id > 0) {
+      const run = await readRun(id)
+      // Only while it can still be resumed (open or failed); a cancelled / done one holds nothing.
+      if (run && (OPEN_DATA_STATUSES.includes(run.status) || run.status === 'failed')) return run
+    }
   } catch {
     // no standby table (an older schema): nothing pending
   }

@@ -1982,7 +1982,12 @@ export const HUB_ROUTES: HubRoute[] = [
         reason: s('Why the primary is gone (8+ characters, kept with the run)'),
         accept_loss: b('Promote although the replica did not prove it caught up'),
         loss_confirm: s('“promote anyway”'),
-        accept_loss_minutes: n('Minutes of writes accepted to lose (1+)')
+        accept_loss_minutes: n(
+          'Minutes of writes accepted to lose (1+); refused when the measured lag is more'
+        ),
+        accept_unknown_loss: b(
+          'Accept a loss the Hub cannot measure (replication stopped, no figure)'
+        )
       },
       accepted: true,
       sensitive: true,
