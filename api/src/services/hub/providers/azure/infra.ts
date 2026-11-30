@@ -150,8 +150,23 @@ interface InfraDef {
   observe(raw: Obj, p: InfraId): { fields: Obj; status: string | null }
   /** The name segment(s) from the desired fields (a DNS record's is relative to its zone). */
   nameOf?(desired: DesiredResource, parent: InfraId | null): string | null
-  /** After a create or update: extra calls (PostgreSQL firewall rules). */
+  /** After a create or update: extra calls (PostgreSQL firewall rules, TLS setting). */
   after?(ctx: ProviderContext, id: string, desired: DesiredResource): Promise<void>
+  /**
+   * Fields read with extra calls (a PostgreSQL server's firewall rules and TLS setting), merged
+   * into every observation, so a plan compares them with what Azure really holds.
+   */
+  enrich?(ctx: ProviderContext, id: string): Promise<Obj>
+  /** The part's own state (default `properties.provisioningState`). */
+  stateOf?(raw: Obj): string | null
+  /** States that are done (default Succeeded); Failed / Canceled always fail. */
+  doneStates?: readonly string[]
+  /** How long a create or a settle may wait, in minutes (default 7). */
+  waitMinutes?: number
+  /** A found earlier create of this row is PUT again (only types whose body is the whole truth). */
+  rePut?: boolean
+  /** Wanted values the plan assumes when the desired fields leave them out. */
+  defaults?: Obj
   /** Field values normalised for comparison. */
   norm?(field: string, v: unknown): unknown
   /** Plain values the call sends that must never reach a message (a password). */
@@ -284,6 +299,7 @@ const DEFS: InfraDef[] = [
   },
   {
     type: NSG,
+    rePut: true,
     ns: 'Microsoft.Network',
     kind: 'networkSecurityGroups',
     version: INFRA_API.network,
@@ -523,9 +539,34 @@ const DEFS: InfraDef[] = [
     version: INFRA_API.postgres,
     namePattern: /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/,
     tags: 'resource',
-    compare: ['firewall_rules'],
+    compare: ['firewall_rules', 'require_secure_transport'],
     createKeys: ['name', 'location', 'version', 'sku_name', 'storage_gb', 'firewall_rules'],
     updatable: true,
+    // A flexible server takes 5–15 minutes to make; Ready is its done state.
+    stateOf: (raw) => str(asObj(raw.properties).state) ?? provisioning(raw),
+    doneStates: ['Ready', 'Succeeded'],
+    waitMinutes: 30,
+    // TLS is always required: a server where someone turned it off plans an update.
+    defaults: { require_secure_transport: 'on' },
+    async enrich(ctx, id) {
+      const rules = await armList(ctx, `${id}/firewallRules`, armVersion(INFRA_API.postgres))
+      const tls = await armCall(ctx, 'GET', `${id}/configurations/require_secure_transport`, {
+        query: armVersion(INFRA_API.postgres),
+        allow: [404]
+      })
+      const value = tls.status === 404 ? null : str(asObj(asObj(tls.body).properties).value)
+      return {
+        firewall_rules: rules
+          .map((r) => ({
+            name: str(r?.name),
+            start_ip: str(asObj(r?.properties).startIpAddress),
+            end_ip: str(asObj(r?.properties).endIpAddress)
+          }))
+          .filter((r) => r.name && r.start_ip && r.end_ip),
+        // Not readable (404): left out, so the plan does not change it blindly.
+        ...(value == null ? {} : { require_secure_transport: lc(value) })
+      }
+    },
     secrets: (d) => {
       const p = str(asObj(d?.fields.admin_password).plain)
       return p ? [p] : []
@@ -552,8 +593,8 @@ const DEFS: InfraDef[] = [
           storage: { storageSizeGB: num(f.storage_gb) ?? 32 },
           backup: { backupRetentionDays: 7, geoRedundantBackup: 'Disabled' },
           highAvailability: { mode: 'Disabled' },
-          // Public access, limited by the firewall rules below (TLS is required by the server's
-          // default `require_secure_transport = on`).
+          // Public access, limited by the firewall rules below (TLS is required: `after` sets
+          // `require_secure_transport = on`, and the plan compares it).
           network: { publicNetworkAccess: 'Enabled' }
         }
       }
@@ -585,8 +626,21 @@ const DEFS: InfraDef[] = [
             }
           })()
         : v,
-    // The firewall: every listed rule PUT, every other rule removed (the list is the whole truth).
+    // TLS required, then the firewall: every listed rule PUT, every other rule removed (the list
+    // is the whole truth).
     async after(ctx, id, d) {
+      const tls = await armCall(ctx, 'GET', `${id}/configurations/require_secure_transport`, {
+        query: armVersion(INFRA_API.postgres),
+        allow: [404]
+      })
+      if (tls.status === 404 || lc(asObj(asObj(tls.body).properties).value) !== 'on')
+        await armCall(ctx, 'PUT', `${id}/configurations/require_secure_transport`, {
+          query: armVersion(INFRA_API.postgres),
+          body: { properties: { value: 'on', source: 'user-override' } },
+          wait: true,
+          tries: 120,
+          pollMs: 5000
+        })
       const want = firewallRules(d.fields.firewall_rules)
       const have = await armList(ctx, `${id}/firewallRules`, armVersion(INFRA_API.postgres))
       const wantBy = new Map(want.map((r) => [r.name, r]))
@@ -641,6 +695,7 @@ const DEFS: InfraDef[] = [
   },
   {
     type: DNS_RECORD,
+    rePut: true,
     ns: 'Microsoft.Network',
     kind: 'dnsZones',
     version: INFRA_API.dns,
@@ -758,6 +813,18 @@ async function getRaw(ctx: ProviderContext, id: string, version: string): Promis
 
 const portal = (id: string) => `https://portal.azure.com/#@/resource${id}/overview`
 
+/** toObserved plus the fields the type reads with extra calls (enrich). */
+async function observedFull(
+  ctx: ProviderContext,
+  def: InfraDef,
+  raw: Obj,
+  id: string
+): Promise<Observed> {
+  const seen = toObserved(def, raw, id)
+  if (def.enrich) seen.fields = { ...seen.fields, ...(await def.enrich(ctx, id)) }
+  return seen
+}
+
 function toObserved(def: InfraDef, raw: Obj, id: string): Observed {
   const p = parseInfraId(id) as InfraId
   const { fields, status } = def.observe(raw, p)
@@ -788,7 +855,7 @@ export async function observeInfra(
   expect(def, p)
   const id = idText(p)
   const raw = await getRaw(ctx, id, def.version)
-  return raw ? toObserved(def, raw, id) : null
+  return raw ? observedFull(ctx, def, raw, id) : null
 }
 
 export async function listInfra(ctx: ProviderContext, type: string): Promise<ListPage> {
@@ -804,7 +871,7 @@ export async function listInfra(ctx: ProviderContext, type: string): Promise<Lis
       const p = parseInfraId(top?.id)
       if (!p || p.child) continue
       if (!def.child) {
-        items.push(toObserved(def, asObj(top), idText(p)))
+        items.push(await observedFull(ctx, def, asObj(top), idText(p)))
         continue
       }
       const base = idText(p)
@@ -895,7 +962,7 @@ export function planInfra(desired: DesiredResource | null, observed: Observed | 
       }
     ]
   }
-  const want = desired.fields
+  const want = { ...(def.defaults ?? {}), ...desired.fields }
   if (!observed)
     return [
       {
@@ -961,7 +1028,6 @@ const IN_USE_CODES: ReadonlySet<string> = new Set([
   'NicInUse',
   'NicReservedForAnotherVm',
   'AnotherOperationInProgress',
-  'OperationNotAllowed',
   'InUseRouteTableCannotBeDeleted',
   'ServerBusy'
 ])
@@ -989,16 +1055,26 @@ async function ownEarlier(
   return !!mark && tags['nivaro-hub:resource'] === mark && madeByThisHub(tags)
 }
 
-/** Waits (bounded) until the part's own provisioning state is terminal. */
+const stateOf = (def: InfraDef, raw: Obj) => (def.stateOf ?? provisioning)(raw)
+const SETTLE_POLL_MS = 3000
+
+/** The part is still being made or changed by Azure (a create in flight). */
+function busy(def: InfraDef, raw: Obj): boolean {
+  const s = stateOf(def, raw)
+  return !!s && !(def.doneStates ?? ['Succeeded']).includes(s) && s !== 'Failed' && s !== 'Canceled'
+}
+
+/** Waits (bounded by the type's waitMinutes) until the part's own state is done. */
 async function settle(ctx: ProviderContext, def: InfraDef, id: string): Promise<Obj | null> {
-  for (let i = 0; i < 60; i++) {
+  const tries = Math.ceil(((def.waitMinutes ?? 3) * 60_000) / SETTLE_POLL_MS)
+  for (let i = 0; i < tries; i++) {
     const raw = await getRaw(ctx, id, def.version)
     if (!raw) return null
-    const s = provisioning(raw)
-    if (!s || s === 'Succeeded') return raw
+    const s = stateOf(def, raw)
+    if (!s || (def.doneStates ?? ['Succeeded']).includes(s)) return raw
     if (s === 'Failed' || s === 'Canceled')
       throw bad('OPERATION_FAILED', `Azure reports the ${def.type} as ${s.toLowerCase()}.`)
-    await sleep(i === 0 ? 300 : 3000, ctx.signal)
+    await sleep(i === 0 ? 300 : SETTLE_POLL_MS, ctx.signal)
     if (ctx.signal.aborted) throw bad('ABORTED', 'The run was cancelled while waiting for Azure.')
   }
   throw bad(
@@ -1009,11 +1085,13 @@ async function settle(ctx: ProviderContext, def: InfraDef, id: string): Promise<
 }
 
 async function put(ctx: ProviderContext, def: InfraDef, id: string, desired: DesiredResource) {
+  // Follow Azure's long-running operation for the type's whole wait (a PostgreSQL server: 30
+  // minutes), not the default 7.
   await armCall(ctx, 'PUT', id, {
     query: armVersion(def.version),
     body: def.body(ctx, desired),
     wait: true,
-    tries: 90,
+    tries: Math.ceil(((def.waitMinutes ?? 7) * 60_000) / 5000),
     pollMs: 5000
   })
 }
@@ -1070,11 +1148,14 @@ export async function applyInfra(
         'ALREADY_EXISTS',
         `A ${def.type.split('.')[1].replace(/_/g, ' ')} with that name already exists and was not made by this Hub for this resource: adopt it instead.`
       )
-    // A found part of this row's own earlier try is PUT again (Azure's PUT is idempotent).
-    await put(ctx, def, id, desired)
+    // This row's own earlier try: one Azure is still making is waited for, never sent again (a
+    // second PUT while a create runs is refused); a finished one is PUT again only when its
+    // body is the whole truth (a security group's rules, a record's values). A network PUT
+    // without its subnets would drop them, and a server's or VM's body is create-only.
+    if (!found || (def.rePut && !busy(def, found))) await put(ctx, def, id, desired)
     const raw = await settle(ctx, def, id)
     if (def.after) await def.after(ctx, id, desired)
-    return ok(id, raw ? toObserved(def, raw, id) : null, found ? 200 : 201)
+    return ok(id, raw ? await observedFull(ctx, def, raw, id) : null, found ? 200 : 201)
   }
 
   // update
@@ -1087,14 +1168,17 @@ export async function applyInfra(
   const current = await getRaw(ctx, id, def.version)
   if (!current) throw bad('NOT_FOUND', 'The part is gone at Azure.')
   const changed = new Set(op.changes.map((c) => c.field))
-  // A PostgreSQL server changes only its firewall here: its body (login, password) is create-only.
-  if (def.type !== PG || [...changed].some((f) => f !== 'firewall_rules')) {
-    if (def.type === PG) throw bad('NOT_UPDATABLE', 'Only the firewall of the server changes here.')
+  // A PostgreSQL server changes only its firewall and TLS setting here (written by `after`):
+  // its body (login, password) is create-only.
+  const PG_AFTER = new Set(['firewall_rules', 'require_secure_transport'])
+  if (def.type !== PG || [...changed].some((f) => !PG_AFTER.has(f))) {
+    if (def.type === PG)
+      throw bad('NOT_UPDATABLE', 'Only the firewall and TLS setting of the server change here.')
     await put(ctx, def, id, desired)
   }
   const raw = await settle(ctx, def, id)
   if (def.after) await def.after(ctx, id, desired)
-  return ok(id, raw ? toObserved(def, raw, id) : null, 200)
+  return ok(id, raw ? await observedFull(ctx, def, raw, id) : null, 200)
 }
 
 export async function findExistingInfra(

@@ -281,7 +281,8 @@ describe('azure infra: the VM', () => {
       desired('azure.virtual_machine', vmFields, refs)
     )
     expect(out.ok).toBe(true)
-    expect(writes(h3.calls)).toHaveLength(1)
+    // A VM's body is create-only: its own earlier try is taken as it is, never PUT again.
+    expect(writes(h3.calls)).toEqual([])
   })
 
   it('pins every id to the connection’s subscriptions and to its own type', async () => {
@@ -400,8 +401,13 @@ describe('azure infra: observing every type', () => {
         /dnsZones\/apps\.example\.org\/A\/shop$/
       ]
     ]
+    // A PostgreSQL server's firewall and TLS setting are read with it (child calls).
+    const pgExtras: Route[] = [
+      { method: 'GET', path: /firewallRules$/, body: fx('infra-pg-firewall') },
+      { method: 'GET', path: /require_secure_transport$/, body: { properties: { value: 'on' } } }
+    ]
     for (const [type, id, fixture, path] of cases) {
-      const { ctx } = harness([{ method: 'GET', path, body: fx(fixture) }])
+      const { ctx } = harness([{ method: 'GET', path, body: fx(fixture) }, ...pgExtras])
       const seen = await azureAdapter.observe(ctx, type, id)
       expect(seen?.type).toBe(type)
       expect(seen?.externalId).toBe(id)
@@ -635,7 +641,14 @@ describe('azure infra: PostgreSQL flexible server', () => {
       { method: 'PUT', path: /flexibleServers\/nvr-west-db-1a2b3c$/, body: fx('infra-postgres') },
       { method: 'GET', path: /firewallRules$/, body: fx('infra-pg-firewall') },
       { method: 'PUT', path: /firewallRules\/[\w-]+$/, body: {} },
-      { method: 'DELETE', path: /firewallRules\/[\w-]+$/, status: 200, body: {} }
+      { method: 'DELETE', path: /firewallRules\/[\w-]+$/, status: 200, body: {} },
+      // TLS off at first: the create turns it on.
+      {
+        method: 'GET',
+        path: /require_secure_transport$/,
+        body: (n: number) => ({ properties: { value: n === 0 ? 'off' : 'on' } })
+      },
+      { method: 'PUT', path: /require_secure_transport$/, body: {} }
     ])
     const out = await azureAdapter.apply(
       ctx,
@@ -653,14 +666,117 @@ describe('azure infra: PostgreSQL flexible server', () => {
         network: { publicNetworkAccess: 'Enabled' }
       }
     })
-    // `box` already matches; `hub-1` is put; `old-office` is not listed, so it goes.
+    // TLS required; `box` already matches; `hub-1` is put; `old-office` is not listed, so it goes.
     expect(w.slice(1).map((c) => [c.method, c.path.split('/').pop()])).toEqual([
+      ['PUT', 'require_secure_transport'],
       ['PUT', 'hub-1'],
       ['DELETE', 'old-office']
     ])
-    expect(w[1].body).toEqual({
+    expect(w[1].body).toEqual({ properties: { value: 'on', source: 'user-override' } })
+    expect(out.observed?.fields.firewall_rules).toEqual([
+      { name: 'box', start_ip: '203.0.113.44', end_ip: '203.0.113.44' },
+      { name: 'old-office', start_ip: '192.0.2.1', end_ip: '192.0.2.1' }
+    ])
+    expect(w[2].body).toEqual({
       properties: { startIpAddress: '198.51.100.7', endIpAddress: '198.51.100.7' }
     })
+  })
+
+  it('a changed firewall plans an update from what Azure holds; applying it makes the rules equal', async () => {
+    // What Azure holds: the box and the Hub's OLD address.
+    let held = [
+      { name: 'box', properties: { startIpAddress: '203.0.113.44', endIpAddress: '203.0.113.44' } },
+      {
+        name: 'hub-1',
+        properties: { startIpAddress: '198.51.100.7', endIpAddress: '198.51.100.7' }
+      }
+    ]
+    const { ctx, calls } = harness([
+      { method: 'GET', path: /flexibleServers\/nvr-west-db-1a2b3c$/, body: fx('infra-postgres') },
+      { method: 'GET', path: /firewallRules$/, body: () => ({ value: held }) },
+      { method: 'GET', path: /require_secure_transport$/, body: { properties: { value: 'on' } } },
+      {
+        method: 'PUT',
+        path: /firewallRules\/[\w-]+$/,
+        body: (_n: number, c: Call) => {
+          const name = c.path.split('/').pop() as string
+          held = [...held.filter((r) => r.name !== name), { name, properties: c.body.properties }]
+          return {}
+        }
+      },
+      {
+        method: 'DELETE',
+        path: /firewallRules\/[\w-]+$/,
+        body: (_n: number, c: Call) => {
+          held = held.filter((r) => r.name !== c.path.split('/').pop())
+          return {}
+        }
+      }
+    ])
+    const seen = await azureAdapter.observe(ctx, 'azure.postgres_server', PG)
+    expect(seen?.fields.firewall_rules).toEqual([
+      { name: 'box', start_ip: '203.0.113.44', end_ip: '203.0.113.44' },
+      { name: 'hub-1', start_ip: '198.51.100.7', end_ip: '198.51.100.7' }
+    ])
+    // The Hub's address moved (what the address update asks: the box rule kept, hub-<n> new).
+    const moved = desired(
+      'azure.postgres_server',
+      {
+        ...pgFields,
+        firewall_rules: [
+          { name: 'box', start_ip: '203.0.113.44', end_ip: '203.0.113.44' },
+          { name: 'hub-1', start_ip: '192.0.2.10', end_ip: '192.0.2.10' }
+        ]
+      },
+      { resource_group: RG },
+      {},
+      PG
+    )
+    const [planned] = azureAdapter.plan(ctx, moved, seen)
+    expect(planned.kind).toBe('update')
+    expect(planned.changes.map((c) => c.field)).toEqual(['firewall_rules'])
+    const out = await azureAdapter.apply(ctx, planned, moved)
+    // Only the rule that moved is written; the server body (login, password) is never re-sent.
+    expect(writes(calls).map((c) => [c.method, c.path.split('/').pop()])).toEqual([
+      ['PUT', 'hub-1']
+    ])
+    const [again] = azureAdapter.plan(ctx, moved, out.observed)
+    expect(again.kind).toBe('noop')
+    // TLS turned off at Azure plans an update too (the Hub keeps it on).
+    const off = { ...seen!, fields: { ...seen!.fields, require_secure_transport: 'off' } }
+    const [tls] = azureAdapter.plan(ctx, moved, off)
+    expect(tls.changes.map((c) => c.field)).toContain('require_secure_transport')
+  })
+
+  it('a retry while the server is still being made waits for it, never sends the create again', async () => {
+    const own = {
+      ...fx('infra-postgres'),
+      tags: { 'nivaro-hub-resource': '41', 'nivaro-hub-hub': hubIdentity() }
+    }
+    const states = ['Creating', 'Creating', 'Ready']
+    const { ctx, calls } = harness([
+      {
+        method: 'GET',
+        path: /flexibleServers\/nvr-west-db-1a2b3c$/,
+        body: () => ({
+          ...own,
+          properties: { ...own.properties, state: states.shift() ?? 'Ready' }
+        })
+      },
+      { method: 'GET', path: /firewallRules$/, body: { value: [] } },
+      { method: 'GET', path: /require_secure_transport$/, body: { properties: { value: 'on' } } },
+      { method: 'PUT', path: /firewallRules\/[\w-]+$/, body: {} }
+    ])
+    const out = await azureAdapter.apply(
+      ctx,
+      op({ type: 'azure.postgres_server' }),
+      desired('azure.postgres_server', pgFields, { resource_group: RG })
+    )
+    expect(out.ok).toBe(true)
+    const w = writes(calls)
+    expect(w.some((c) => c.path.endsWith('nvr-west-db-1a2b3c'))).toBe(false)
+    // …and the firewall is still written once it is ready.
+    expect(w.map((c) => c.path.split('/').pop())).toEqual(['box', 'hub-1'])
   })
 
   it('never lets the admin password reach an error, and changes only the firewall in place', async () => {
@@ -863,6 +979,23 @@ describe('azure location reads', () => {
     expect(blob.headers.authorization).toBeUndefined()
     const tail = await reads.vmConsoleTail(ctx, VM, 2)
     expect(tail.split('\n')).toHaveLength(2)
+  })
+
+  it('a boot script that stopped (its failure marker, no fingerprint) answers BOOT_SCRIPT_FAILED', async () => {
+    const { ctx } = harness([
+      { method: 'POST', path: /retrieveBootDiagnosticsData$/, body: fx('infra-boot-diagnostics') },
+      {
+        method: 'GET',
+        host: 'md-test01.blob.core.windows.net',
+        path: /serial\.log$/,
+        text: 'cloud-init[812]: E: Could not get lock /var/lib/dpkg/lock-frontend\nNIVARO_BOOT_FAILED=line 6\n'
+      }
+    ])
+    await expect(reads.vmFingerprint(ctx, VM)).rejects.toMatchObject({
+      code: 'BOOT_SCRIPT_FAILED',
+      retryable: false,
+      message: expect.stringContaining('line 6')
+    })
   })
 
   it('two different fingerprints trust none (PIN_AMBIGUOUS); no log yet is null', async () => {

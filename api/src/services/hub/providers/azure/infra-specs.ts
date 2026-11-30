@@ -307,7 +307,7 @@ export const INFRA_SPECS: ResourceTypeSpec[] = [
         kind: 'enum',
         default: '16',
         createOnly: true,
-        options: ['14', '15', '16', '17'].map((v) => ({ value: v, label: v }))
+        options: ['14', '15', '16'].map((v) => ({ value: v, label: v }))
       },
       {
         key: 'sku_name',
@@ -359,7 +359,14 @@ export const INFRA_SPECS: ResourceTypeSpec[] = [
         items: firewallSpec,
         help: 'Who may connect (start and end IPv4 address per rule). TLS is always required.'
       },
-      { key: 'fqdn', label: 'Server address', kind: 'string', readOnly: true }
+      { key: 'fqdn', label: 'Server address', kind: 'string', readOnly: true },
+      {
+        key: 'require_secure_transport',
+        label: 'TLS required',
+        kind: 'string',
+        readOnly: true,
+        help: 'Always on: the Hub turns it back on if it is changed at Azure.'
+      }
     ],
     capabilities: caps({ update: true }),
     reversible: false,
