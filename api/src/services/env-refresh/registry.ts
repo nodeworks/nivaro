@@ -467,6 +467,9 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
       // Hub as code (598): export / plan / apply runs and GitLab webhook deliveries
       'nivaro_hub_code_runs',
       'nivaro_hub_code_events',
+      // Hub recovery (599): the Hub's own backup/drill/pull runs and its role, epoch and settings
+      'nivaro_hub_dr_runs',
+      'nivaro_hub_dr_state',
       // Hub AWS deploy locations (587): location builds, removals and agent updates (sealed
       // enrol code, agent token and database password)
       'nivaro_hub_location_builds',
