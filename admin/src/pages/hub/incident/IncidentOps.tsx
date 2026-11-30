@@ -378,7 +378,7 @@ export function IncidentOps({ inc }: { inc: IncidentDetail }) {
           if (p.envId) setEnvId(p.envId)
           setPrefill({ key: p.key, params: p.params, nonce: p.nonce })
           requestAnimationFrame(() =>
-            runbooksRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            runbooksRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
           )
         }}
       />
