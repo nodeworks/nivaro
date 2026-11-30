@@ -17,6 +17,11 @@ export type DataRunKind =
   | 'rehearsal'
   | 'pitr'
   | 'pitr_rollback'
+  // hubx failover
+  | 'standby'
+  | 'standby_remove'
+  | 'failover'
+  | 'failover_drill'
 
 export type DataRunStatus =
   | 'running'
@@ -205,6 +210,8 @@ export interface DataGate {
   rehearsal_enabled: boolean
   /** hubx neon (absent from older Hubs = off). */
   restore_enabled?: boolean
+  /** hubx failover (absent from older Hubs = off). */
+  failover_enabled?: boolean
 }
 
 /** Where this environment's database lives for a point-in-time restore, and its newest restore. */
@@ -341,7 +348,11 @@ export const KIND_LABEL: Record<DataRunKind, string> = {
   refresh_rollback: 'Refresh rollback',
   rehearsal: 'Move rehearsal',
   pitr: 'Point-in-time restore',
-  pitr_rollback: 'Restore rollback'
+  pitr_rollback: 'Restore rollback',
+  standby: 'Standby set up',
+  standby_remove: 'Standby removed',
+  failover: 'Failover',
+  failover_drill: 'Failover drill'
 }
 
 export const STATUS_LABEL: Record<DataRunStatus, string> = {
