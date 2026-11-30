@@ -1,0 +1,39 @@
+{
+  "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.Compute/virtualMachines/nvr-west",
+  "name": "nvr-west",
+  "location": "westeurope",
+  "tags": {
+    "nivaro-hub-resource": "41",
+    "nivaro-hub-managed": "true"
+  },
+  "properties": {
+    "provisioningState": "Succeeded",
+    "vmId": "11111111-2222-4333-8444-555555555555",
+    "hardwareProfile": {
+      "vmSize": "Standard_B2s"
+    },
+    "storageProfile": {
+      "imageReference": {
+        "publisher": "Canonical",
+        "offer": "ubuntu-24_04-lts",
+        "sku": "server",
+        "version": "24.04.202411050",
+        "exactVersion": "24.04.202411050"
+      },
+      "osDisk": {
+        "diskSizeGB": 64
+      }
+    },
+    "osProfile": {
+      "adminUsername": "nivaro",
+      "computerName": "nvr-west"
+    },
+    "networkProfile": {
+      "networkInterfaces": [
+        {
+          "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/nvr-west/providers/Microsoft.Network/networkInterfaces/nvr-west-nic"
+        }
+      ]
+    }
+  }
+}

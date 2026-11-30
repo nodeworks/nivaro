@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { madeByThisHub } from '../hub-identity.js'
 import { fieldWords, typedName } from '../plan-words.js'
 import {
   type DesiredResource,
@@ -672,7 +673,13 @@ async function applyGroup(
     if (!id || !location)
       throw bad('INVALID', 'A resource group needs a name, a subscription and a location.')
     const found = await getRaw(ctx, id, API.resources)
-    if (found && !desired.externalId)
+    // This row's own earlier try (a resumed create whose answer was lost): its tags name this
+    // row AND this Hub (hub-identity.ts), so it is taken, never made twice or refused.
+    const mark = desired.tags?.['nivaro-hub:resource']
+    const foundTags = found ? hubTags(found.tags) : {}
+    const ownEarlier =
+      !!mark && foundTags['nivaro-hub:resource'] === mark && madeByThisHub(foundTags)
+    if (found && !desired.externalId && !ownEarlier)
       throw bad(
         'ALREADY_EXISTS',
         'A resource group with that name already exists: adopt it instead.'
