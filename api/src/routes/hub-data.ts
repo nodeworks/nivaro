@@ -265,7 +265,8 @@ export function hubDataRoutes(app: FastifyInstance) {
                 refusal: rollbackRefusal(refresh, new Date(), newest),
                 expires_at: refresh.expires_at,
                 // The rollback confirm names the database the refresh replaced (pinned at plan).
-                database: typeof pinned === 'string' ? pinned : null
+                database: typeof pinned === 'string' ? pinned : null,
+                method: refresh.plan?.method === 'neon_branch' ? 'neon_branch' : 'copy'
               }
             : null,
           // hubx neon: point-in-time restore — where the database lives, the window, the newest run.
