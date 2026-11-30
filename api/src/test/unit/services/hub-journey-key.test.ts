@@ -2,13 +2,15 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  egressEntries,
   GET_EXACT,
   GET_PREFIXES,
+  ipInCidr,
   isReadPost,
   journeyKeyAllowlist,
+  journeyKeyBinding,
   journeyKeyRefusal,
-  journeyKeyTtlSeconds,
-  journeyKeyUnbindable
+  journeyKeyTtlSeconds
 } from '../../../services/hub-link/journey-key.js'
 
 // What a Hub browser journey's temporary key may do on the app — an ALLOW-list: the GET reads a
@@ -96,26 +98,83 @@ describe('journey key route guard (allow-list)', () => {
     expect(journeyKeyTtlSeconds('x')).toBe(150)
   })
 
-  it('binds IPv4 callers only and refuses anything it cannot bind', () => {
+  it('binds the caller’s own address, IPv4 /32 or IPv6 /128', () => {
     expect(journeyKeyAllowlist('10.1.2.3')).toEqual(['10.1.2.3/32'])
     expect(journeyKeyAllowlist('::ffff:10.1.2.3')).toEqual(['10.1.2.3/32'])
-    expect(journeyKeyAllowlist('2001:db8::1')).toBeNull()
+    expect(journeyKeyAllowlist('2001:DB8::1')).toEqual(['2001:db8::1/128'])
     expect(journeyKeyAllowlist('999.1.1.1')).toBeNull()
+    expect(journeyKeyAllowlist(null)).toBeNull()
+    expect(ipInCidr('2001:db8::1', '2001:db8::/32')).toBe(true)
+    expect(ipInCidr('2001:db9::1', '2001:db8::/32')).toBe(false)
+    expect(ipInCidr('10.0.0.5', '2001:db8::/32')).toBe(false)
+    expect(ipInCidr('10.0.0.5', '10.0.0.0/24')).toBe(true)
+    expect(ipInCidr('10.0.0.5', '10.0.0.0/99')).toBe(false)
+    const none = { egress: null }
     expect(
-      journeyKeyUnbindable({ ip: '2001:db8::1', socketIp: '2001:db8::1', forwardedFor: null })
-    ).toMatch(/IPv4/)
-    expect(journeyKeyUnbindable({ ip: null, socketIp: null, forwardedFor: null })).not.toBeNull()
-    // A proxy the app does not trust: req.ip is the proxy's private address.
+      journeyKeyBinding({ ip: '2001:db8::1', socketIp: '2001:db8::1', forwardedFor: null, ...none })
+    ).toEqual({ allow: ['2001:db8::1/128'] })
     expect(
-      journeyKeyUnbindable({ ip: '10.0.0.2', socketIp: '10.0.0.2', forwardedFor: '203.0.113.9' })
-    ).toMatch(/proxy/)
-    // Trusted proxy (req.ip differs from the socket) or a direct private caller: bindable.
+      journeyKeyBinding({ ip: null, socketIp: null, forwardedFor: null, ...none })
+    ).toHaveProperty('refusal')
+  })
+
+  it('refuses any proxy the app does not trust — private or public — and binds through a trusted one', () => {
+    const none = { egress: null }
+    // Untrusted: req.ip is the socket's own address, whatever its range.
+    for (const proxy of ['10.0.0.2', '198.51.100.7', '2001:db8::7'])
+      expect(
+        journeyKeyBinding({ ip: proxy, socketIp: proxy, forwardedFor: '203.0.113.9', ...none }),
+        proxy
+      ).toEqual({ refusal: expect.stringMatching(/proxy/) })
+    // Trusted: req.ip is the client the proxy vouched for, not the socket.
     expect(
-      journeyKeyUnbindable({ ip: '203.0.113.9', socketIp: '10.0.0.2', forwardedFor: '203.0.113.9' })
-    ).toBeNull()
+      journeyKeyBinding({
+        ip: '203.0.113.9',
+        socketIp: '198.51.100.7',
+        forwardedFor: '203.0.113.9',
+        ...none
+      })
+    ).toEqual({ allow: ['203.0.113.9/32'] })
+    // No proxy header at all: the direct caller.
     expect(
-      journeyKeyUnbindable({ ip: '10.0.0.2', socketIp: '10.0.0.2', forwardedFor: null })
-    ).toBeNull()
+      journeyKeyBinding({
+        ip: '198.51.100.7',
+        socketIp: '198.51.100.7',
+        forwardedFor: null,
+        ...none
+      })
+    ).toEqual({ allow: ['198.51.100.7/32'] })
+  })
+
+  it('binds to this app’s HUB_EGRESS_IPS when set, and the caller must be one of them', () => {
+    const egress = egressEntries(' 203.0.113.0/28, 2001:DB8::/48, nonsense, 10.0.0.1/40 ,')
+    expect(egress).toEqual(['203.0.113.0/28', '2001:db8::/48'])
+    expect(egressEntries('')).toBeNull()
+    expect(egressEntries('nonsense')).toBeNull()
+    expect(
+      journeyKeyBinding({ ip: '203.0.113.5', socketIp: '203.0.113.5', forwardedFor: null, egress })
+    ).toEqual({ allow: ['203.0.113.0/28', '2001:db8::/48'] })
+    expect(
+      journeyKeyBinding({ ip: '2001:db8::9', socketIp: '2001:db8::9', forwardedFor: null, egress })
+    ).toEqual({ allow: ['203.0.113.0/28', '2001:db8::/48'] })
+    // An address outside the setting (the Hub cannot widen it by what it sends).
+    expect(
+      journeyKeyBinding({
+        ip: '198.51.100.7',
+        socketIp: '198.51.100.7',
+        forwardedFor: null,
+        egress
+      })
+    ).toEqual({ refusal: expect.stringMatching(/HUB_EGRESS_IPS/) })
+    // An untrusted proxy is refused even with the setting.
+    expect(
+      journeyKeyBinding({
+        ip: '203.0.113.5',
+        socketIp: '203.0.113.5',
+        forwardedFor: '198.51.100.7',
+        egress
+      })
+    ).toEqual({ refusal: expect.stringMatching(/proxy/) })
   })
 
   it('is applied to every request made with a journey key of the smoke identity', () => {

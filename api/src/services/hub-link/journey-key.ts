@@ -1,5 +1,7 @@
+import { BlockList, isIP } from 'node:net'
+
 /**
- * Hub browser journeys, APP side: what a journey's temporary key may do (pure, no imports — the
+ * Hub browser journeys, APP side: what a journey's temporary key may do (pure, node:net only — the
  * authenticate middleware reads it on every API-key request, and the isolated journey child reads
  * READ_POSTS for its production read-only rule).
  *
@@ -121,35 +123,99 @@ export function journeyKeyTtlSeconds(v: unknown): number {
   return Math.min(BROWSER_KEY_MAX_TTL_S, Math.max(BROWSER_KEY_MIN_TTL_S, Math.round(n)))
 }
 
-/**
- * The caller's address as an allow-list entry the key check can match, or null when it cannot be
- * bound — the API-key address check (authenticate.ts cidrMatch) matches IPv4 only, so an IPv6
- * caller is refused (JOURNEY_KEY_UNBINDABLE), never given an unbound key.
- */
-export function journeyKeyAllowlist(ip: string | null | undefined): string[] | null {
-  const v = String(ip ?? '').replace(/^::ffff:/i, '')
-  return /^(\d{1,3})(\.\d{1,3}){3}$/.test(v) && v.split('.').every((x) => Number(x) <= 255)
-    ? [`${v}/32`]
-    : null
+/** An address without the IPv4-mapped IPv6 prefix. */
+function plainAddress(ip: string | null | undefined): string {
+  return String(ip ?? '')
+    .trim()
+    .replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '')
 }
 
-const PRIVATE_V4 = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/
+/**
+ * Whether `ip` lies in `cidr` (`a.b.c.d[/n]` or an IPv6 address[/n]); node:net BlockList does the
+ * arithmetic for both families. A family mismatch or anything malformed is false. The API-key
+ * address check (authenticate.ts cidrMatch) uses it for IPv6.
+ */
+export function ipInCidr(ip: string, cidr: string): boolean {
+  const addr = plainAddress(ip)
+  const [range, bitsStr, extra] = String(cidr ?? '')
+    .trim()
+    .split('/')
+  if (extra !== undefined) return false
+  const fam = isIP(range)
+  if (!fam || fam !== isIP(addr)) return false
+  const max = fam === 4 ? 32 : 128
+  const bits = bitsStr === undefined ? max : Number(bitsStr)
+  if (!Number.isInteger(bits) || bits < 0 || bits > max) return false
+  try {
+    const list = new BlockList()
+    list.addSubnet(range, bits, fam === 4 ? 'ipv4' : 'ipv6')
+    return list.check(addr, fam === 4 ? 'ipv4' : 'ipv6')
+  } catch {
+    return false
+  }
+}
 
 /**
- * Why the caller's address cannot bind a journey key, or null. Refused: not IPv4 (no binding the
- * key check can enforce), or a private/loopback address while the request carries an
- * X-Forwarded-For the app did not trust (req.ip is then the proxy every client shares).
+ * The caller's address as a key allow-list entry — IPv4 `/32`, IPv6 `/128` (the key check matches
+ * both) — or null when it is not an address at all.
  */
-export function journeyKeyUnbindable(o: {
+export function journeyKeyAllowlist(ip: string | null | undefined): string[] | null {
+  const v = plainAddress(ip)
+  const fam = isIP(v)
+  if (fam === 4) return [`${v}/32`]
+  if (fam === 6) return [`${v.toLowerCase()}/128`]
+  return null
+}
+
+/**
+ * HUB_EGRESS_IPS on the APP: the addresses its Hub calls from, a comma list of IPv4/IPv6
+ * addresses or CIDRs set by the app's own operator. Null when unset (or nothing in it is valid).
+ */
+export function egressEntries(raw: string | null | undefined): string[] | null {
+  const out: string[] = []
+  for (const part of String(raw ?? '').split(',')) {
+    const t = part.trim()
+    if (!t) continue
+    const [range, bitsStr, extra] = t.split('/')
+    const fam = isIP(range)
+    if (!fam || extra !== undefined) continue
+    const max = fam === 4 ? 32 : 128
+    const bits = bitsStr === undefined ? max : Number(bitsStr)
+    if (!Number.isInteger(bits) || bits < 0 || bits > max) continue
+    out.push(`${fam === 6 ? range.toLowerCase() : range}/${bits}`)
+  }
+  return out.length ? out : null
+}
+
+/**
+ * What a journey key binds to, or why it cannot be bound (JOURNEY_KEY_UNBINDABLE):
+ *  - an X-Forwarded-For the app did not trust (req.ip is the socket's own address, whatever its
+ *    range — a public proxy too): refused, the Hub's own address is not known;
+ *  - HUB_EGRESS_IPS set on this app: the key binds to exactly those entries, and the caller must be
+ *    one of them (an address the Hub sends is never trusted on its own);
+ *  - otherwise the caller's own address (/32 or /128).
+ * Never an empty list.
+ */
+export function journeyKeyBinding(o: {
   ip: string | null | undefined
   socketIp: string | null | undefined
   forwardedFor: unknown
-}): string | null {
-  if (!journeyKeyAllowlist(o.ip))
-    return 'The Hub’s address cannot be bound to a journey key (only IPv4 addresses can)'
-  const ip = String(o.ip ?? '').replace(/^::ffff:/i, '')
-  const sock = String(o.socketIp ?? '').replace(/^::ffff:/i, '')
-  if (o.forwardedFor && ip === sock && PRIVATE_V4.test(ip))
-    return 'This app sits behind a proxy it does not trust (TRUST_PROXY), so the Hub’s own address is not known'
-  return null
+  egress: string[] | null
+}): { allow: string[] } | { refusal: string } {
+  const ip = plainAddress(o.ip)
+  const untrustedProxy = !!o.forwardedFor && ip === plainAddress(o.socketIp)
+  if (untrustedProxy)
+    return {
+      refusal:
+        'This app sits behind a proxy it does not trust (TRUST_PROXY), so the Hub’s own address is not known'
+    }
+  if (o.egress?.length) {
+    if (!o.egress.some((c) => ipInCidr(ip, c)))
+      return { refusal: 'The caller is not one of this app’s HUB_EGRESS_IPS' }
+    return { allow: o.egress }
+  }
+  const allow = journeyKeyAllowlist(ip)
+  return allow
+    ? { allow }
+    : { refusal: 'The Hub’s address is not known, so no key can be bound to it' }
 }

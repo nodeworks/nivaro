@@ -542,26 +542,54 @@ describe('hub link: browser journey key binding', () => {
 })
 
 describe('hub link: a journey key is never minted unbound', () => {
-  it('refuses an IPv6 caller and an untrusted proxy in front (409 JOURNEY_KEY_UNBINDABLE)', async () => {
+  const keyRow = async () =>
+    (await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).first()) as
+      | Record<string, unknown>
+      | undefined
+
+  it('binds an IPv6 caller to its /128', async () => {
     await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
-    const v6 = await app.inject({
+    const r = await app.inject({
       method: 'POST',
       url: '/api/hub-link/verify/browser-key',
       headers: auth,
       payload: {},
       remoteAddress: '2001:db8::5'
     })
-    expect(v6.statusCode).toBe(409)
-    expect(v6.json().code).toBe('JOURNEY_KEY_UNBINDABLE')
-    const proxied = await app.inject({
-      method: 'POST',
-      url: '/api/hub-link/verify/browser-key',
-      headers: { ...auth, 'x-forwarded-for': '203.0.113.9' },
-      payload: {},
-      remoteAddress: '10.0.0.3'
+    expect(r.statusCode).toBe(200)
+    expect(JSON.parse(String((await keyRow())?.ip_allowlist))).toEqual(['2001:db8::5/128'])
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+  })
+
+  it('refuses a proxy the app does not trust, private or public (409 JOURNEY_KEY_UNBINDABLE)', async () => {
+    for (const remoteAddress of ['10.0.0.3', '198.51.100.7']) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/hub-link/verify/browser-key',
+        headers: { ...auth, 'x-forwarded-for': '203.0.113.9' },
+        payload: {},
+        remoteAddress
+      })
+      expect(r.statusCode, remoteAddress).toBe(409)
+      expect(r.json().code).toBe('JOURNEY_KEY_UNBINDABLE')
+    }
+    expect(await keyRow()).toBeFalsy()
+  })
+
+  it('binds to the app’s HUB_EGRESS_IPS when set, and refuses a caller outside it', async () => {
+    const egress = ['203.0.113.0/28', '2001:db8::/48']
+    const k = await verify.mintBrowserKey({ ip: '203.0.113.4', egress })
+    expect(k.key).toMatch(/^nvk_/)
+    expect(JSON.parse(String((await keyRow())?.ip_allowlist))).toEqual(egress)
+    await expect(verify.mintBrowserKey({ ip: '198.51.100.7', egress })).rejects.toMatchObject({
+      code: 'JOURNEY_KEY_UNBINDABLE'
     })
-    expect(proxied.statusCode).toBe(409)
-    expect(proxied.json().code).toBe('JOURNEY_KEY_UNBINDABLE')
-    expect(await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).first()).toBeFalsy()
+    // Read from the app's own environment when not passed.
+    process.env.HUB_EGRESS_IPS = '192.0.2.0/24'
+    await expect(verify.mintBrowserKey({ ip: '10.9.9.9' })).rejects.toMatchObject({
+      code: 'JOURNEY_KEY_UNBINDABLE'
+    })
+    delete process.env.HUB_EGRESS_IPS
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
   })
 })

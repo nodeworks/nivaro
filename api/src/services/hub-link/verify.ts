@@ -15,9 +15,9 @@ import { tablesReadBy } from '../query-freshness.js'
 import {
   BROWSER_KEY_NAME,
   BROWSER_KEY_RATE_PER_MIN,
-  journeyKeyAllowlist,
+  egressEntries,
+  journeyKeyBinding,
   journeyKeyTtlSeconds,
-  journeyKeyUnbindable,
   MAX_LIVE_BROWSER_KEYS
 } from './journey-key.js'
 import { readOnlySqlRefusal } from './read-only-sql.js'
@@ -654,6 +654,8 @@ export interface BrowserKeyOptions {
   /** The connection's own address and the request's X-Forwarded-For (an untrusted proxy refuses). */
   socketIp?: string | null
   forwardedFor?: unknown
+  /** This app's HUB_EGRESS_IPS (parsed); undefined = read the environment. */
+  egress?: string[] | null
   /** Requested lifetime in seconds, clamped to 20–150 (journey-key.ts). */
   ttlSeconds?: unknown
   /** A Hub shared deployment: refused unless this app allowed browser journeys. */
@@ -665,8 +667,9 @@ export interface BrowserKeyOptions {
  * tightly as the run allows —
  *  - scope read, the shortest lifetime the run asked for (≤ 150 s), 600 requests a minute;
  *  - bound to the address the Hub called from — refused (409 JOURNEY_KEY_UNBINDABLE) when that
- *    address cannot be bound: not IPv4, or an untrusted proxy in front (journeyKeyUnbindable);
- *    a key is never minted with an empty address list;
+ *    address cannot be bound: an untrusted proxy in front (any range), or a caller outside this
+ *    app's HUB_EGRESS_IPS when that is set (then the key binds to exactly those entries);
+ *    otherwise to the caller's own address (IPv4 /32, IPv6 /128); never an empty list;
  *  - every request with it passes journeyKeyRefusal (authenticate.ts), an allow-list of the GET
  *    reads a screen needs: no export, file download, GraphQL, MCP, writes, tickets or tokens.
  * At most MAX_LIVE_BROWSER_KEYS live at once (429 JOURNEY_KEYS_BUSY), counted and inserted in one
@@ -685,18 +688,19 @@ export async function mintBrowserKey(opts: BrowserKeyOptions = {}): Promise<{
       'This app has not allowed Hub browser journeys (an administrator of the app turns them on)',
       403
     )
-  const unbindable = journeyKeyUnbindable({
+  const binding = journeyKeyBinding({
     ip: opts.ip,
     socketIp: opts.socketIp ?? opts.ip,
-    forwardedFor: opts.forwardedFor
+    forwardedFor: opts.forwardedFor,
+    egress: opts.egress !== undefined ? opts.egress : egressEntries(process.env.HUB_EGRESS_IPS)
   })
-  const allow = journeyKeyAllowlist(opts.ip)
-  if (unbindable || !allow?.length)
+  if ('refusal' in binding || !binding.allow.length)
     throw new SmokeQueryRefusal(
       'JOURNEY_KEY_UNBINDABLE',
-      unbindable ?? 'The Hub’s address cannot be bound to a journey key',
+      'refusal' in binding ? binding.refusal : 'No address to bind a journey key to',
       409
     )
+  const allow = binding.allow
   const userId = await smokeIdentity()
   const ttlS = journeyKeyTtlSeconds(opts.ttlSeconds)
   const minted = await db.transaction(async (trx) => {

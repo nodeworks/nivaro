@@ -20,7 +20,7 @@ import { registerCache } from '../services/cache-registry.js'
 import { appNowForAuth } from '../services/chaos/clock.js'
 import { autoJoinOnRequest } from '../services/chat-default-joins.js'
 import { isMultiTenant } from '../services/deployment-mode.js'
-import { BROWSER_KEY_NAME, journeyKeyRefusal } from '../services/hub-link/journey-key.js'
+import { BROWSER_KEY_NAME, ipInCidr, journeyKeyRefusal } from '../services/hub-link/journey-key.js'
 import { touchMasqueradeMarker } from '../services/masquerade-marker.js'
 import {
   mcpOAuthEnabled,
@@ -437,8 +437,11 @@ function ipv4ToInt(ip: string): number | null {
   return out >>> 0
 }
 
-/** IPv4 CIDR match. A bare IP (no slash) is treated as /32. */
+/** CIDR match, IPv4 and IPv6. A bare IP (no slash) is treated as /32 (/128). */
 export function cidrMatch(ip: string, cidr: string): boolean {
+  // IPv6 (a range or an address that is not IPv4-mapped): node:net BlockList (journey-key.ts).
+  if (cidr.includes(':') || (ip.includes(':') && !/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip)))
+    return ipInCidr(ip, cidr)
   // Normalize IPv4-mapped IPv6 (::ffff:1.2.3.4) as produced by Node sockets
   const cleanIp = ip.replace(/^::ffff:/i, '')
   const [range, bitsStr] = cidr.trim().split('/')
