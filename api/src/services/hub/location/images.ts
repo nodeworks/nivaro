@@ -6,9 +6,12 @@
 // pin makes an older plan stale, and the agent update (Task 15) moves a running box to them.
 //
 // The digests below are placeholders until release: the release task writes the real index
-// digests of the tags named here AND takes each one out of PLACEHOLDER_DIGESTS. While any pin a
-// plan uses still has a listed digest, planLocation and planAgentUpdate refuse
-// IMAGES_NOT_RELEASED, so a box is never built (and billed) that could not pull its images.
+// digests of the tags named here AND takes each one out of PLACEHOLDER_DIGESTS. Always the index
+// (multi-arch manifest list) digest, never one platform's: every image here is built for amd64 and
+// arm64, and the same pin must pull on an x86 box and on a Graviton one. While any pin a plan uses
+// still has a listed digest, a location plan is priced but carries IMAGES_NOT_RELEASED as a
+// blocker (its start is refused) and planAgentUpdate refuses, so a box is never built (and
+// billed) that could not pull its images.
 
 /** The agent version this Hub release ships with (the plan's default). */
 export const LOCATION_AGENT_VERSION = '0.2.6'

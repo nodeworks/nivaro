@@ -700,9 +700,10 @@ function ExposureNote({ lines }: { lines: string[] }) {
 }
 
 /**
- * The machine sizes a location offers: current (Nitro) x86 types only. The Hub reads a new box's
- * console the way only Nitro types allow, and the agent image is built for x86, so Graviton (arm)
- * types stay out until it ships for arm too. Sizes are AWS's published vCPU and memory.
+ * The machine sizes a location offers: current (Nitro) types only, since the Hub reads a new box's
+ * console the way only Nitro types allow. Graviton (arm) types are listed too: every image a
+ * location runs is built for amd64 and arm64, and the plan picks the arm Amazon Linux image for
+ * them. Sizes are AWS's published vCPU and memory.
  */
 export const INSTANCE_TYPES: SimpleSelectOption[] = [
   { value: 't3.small', label: 't3.small · 2 vCPU, 2 GiB', group: 'Burstable (small apps)' },
@@ -733,7 +734,23 @@ export const INSTANCE_TYPES: SimpleSelectOption[] = [
   { value: 'c7i.large', label: 'c7i.large · 2 vCPU, 4 GiB', group: 'Compute heavy' },
   { value: 'c7i.xlarge', label: 'c7i.xlarge · 4 vCPU, 8 GiB', group: 'Compute heavy' },
   { value: 'r7i.large', label: 'r7i.large · 2 vCPU, 16 GiB', group: 'Memory heavy' },
-  { value: 'r7i.xlarge', label: 'r7i.xlarge · 4 vCPU, 32 GiB', group: 'Memory heavy' }
+  { value: 'r7i.xlarge', label: 'r7i.xlarge · 4 vCPU, 32 GiB', group: 'Memory heavy' },
+  { value: 't4g.small', label: 't4g.small · 2 vCPU, 2 GiB', group: 'Graviton (arm, lower cost)' },
+  { value: 't4g.medium', label: 't4g.medium · 2 vCPU, 4 GiB', group: 'Graviton (arm, lower cost)' },
+  { value: 't4g.large', label: 't4g.large · 2 vCPU, 8 GiB', group: 'Graviton (arm, lower cost)' },
+  {
+    value: 't4g.xlarge',
+    label: 't4g.xlarge · 4 vCPU, 16 GiB',
+    group: 'Graviton (arm, lower cost)'
+  },
+  { value: 'm7g.large', label: 'm7g.large · 2 vCPU, 8 GiB', group: 'Graviton (arm, lower cost)' },
+  {
+    value: 'm7g.xlarge',
+    label: 'm7g.xlarge · 4 vCPU, 16 GiB',
+    group: 'Graviton (arm, lower cost)'
+  },
+  { value: 'c7g.large', label: 'c7g.large · 2 vCPU, 4 GiB', group: 'Graviton (arm, lower cost)' },
+  { value: 'r7g.large', label: 'r7g.large · 2 vCPU, 16 GiB', group: 'Graviton (arm, lower cost)' }
 ]
 
 /** The list, plus the current value when it is not in it (a plan made before), so it still shows. */

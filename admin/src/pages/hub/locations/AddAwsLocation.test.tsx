@@ -276,14 +276,12 @@ describe('the form', () => {
 })
 
 describe('instance type dropdown', () => {
-  it('offers current x86 Nitro types only, with the default among them', () => {
+  it('offers current Nitro types, x86 and Graviton, with the default among them', () => {
     const values = INSTANCE_TYPES.map((o) => o.value)
     expect(values).toContain(EMPTY_LOCATION_DRAFT.instanceType)
-    // no Graviton (the agent image is x86) and no Xen-era families (the console read needs Nitro)
-    for (const v of values) {
-      expect(v).not.toMatch(/^[a-z]+\d+[a-z]*g[a-z]*\./)
-      expect(v).not.toMatch(/^(t2|m4|c4|r4|m3|c3)\./)
-    }
+    expect(values).toContain('t4g.medium')
+    // no Xen-era families (the console read needs Nitro)
+    for (const v of values) expect(v).not.toMatch(/^(t2|m4|c4|r4|m3|c3|a1)\./)
     expect(new Set(values).size).toBe(values.length)
   })
 
