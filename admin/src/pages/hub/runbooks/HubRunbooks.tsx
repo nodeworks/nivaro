@@ -870,6 +870,17 @@ function RunbookEditor({
                   />
                   Go on to the next step if this one fails
                 </label>
+                <label
+                  htmlFor={`rbe-s${i}-skip`}
+                  className='flex items-center gap-2 text-[12.5px] text-slate-700 dark:text-foreground'
+                >
+                  <Switch
+                    id={`rbe-s${i}-skip`}
+                    checked={s.if_not_allowed === 'skip'}
+                    onCheckedChange={(on) => upd({ if_not_allowed: on ? 'skip' : undefined })}
+                  />
+                  Skip this step for someone who may not run it (instead of refusing the runbook)
+                </label>
               </li>
             )
           })}

@@ -37,7 +37,11 @@ export const hubRunbooksDocs: DocSection = {
         ],
         ['Lift the incident freeze', 'admins', 'From an incident only'],
         ['Show / remove the status banner', 'admins', 'From an incident only; plain text'],
-        ['Run the smoke checks', 'admins', 'Waits for the result; failed checks fail the step'],
+        [
+          'Run the smoke checks',
+          'admins',
+          'Waits for the result; failed checks fail the step. In the built-ins it is skipped for owners and on-call'
+        ],
         ['Rotate the hub token', 'admins', 'The helper on Secrets; waits for the stack apply'],
         [
           'Clear the app’s caches',
@@ -60,7 +64,8 @@ export const hubRunbooksDocs: DocSection = {
         'Plan: the Hub shows every step in plain words with every value filled in (“Roll production back to 0.3.224”), marks the steps you may not run, and lists what stops it (a cooldown, another runbook running on that environment, a step that needs an incident).',
         'Type the environment key and press Start. Each step runs as you, one after the other; the run page shows each one as it happens. Started from an incident, every step also lands on the incident timeline.',
         'Cancel stops before the next step. A deploy or scaling a step already started goes on by itself.',
-        'If the Hub restarts in the middle, the run shows Interrupted within a few minutes; Resume (typing the key again) continues at the unfinished step, run as whoever resumes it.'
+        'If the Hub restarts in the middle, the run shows Interrupted within a few minutes. A failed or interrupted run can be resumed for two hours, then only closed. Resume first plans the steps left again, as you, against the runbook as it is now (an edited runbook is refused: start it again) and with every check a start has — switched off, the cooldown and hourly cap (a resume counts as a start), steps you may not run. You type the key for exactly that plan. A runbook with approval asks for a fresh approval to resume. Close (Cancel) ends a failed run for good; its error stays on the record.',
+        'A step whose route answers that your sign-in ended stops the run at once; sign in, then resume or close it.'
       ]
     },
     { type: 'h2', id: 'hub-runbooks-who', text: 'Who may run it, approval and limits' },
@@ -69,13 +74,14 @@ export const hubRunbooksDocs: DocSection = {
       items: [
         'Each runbook names who may run it: administrators, the app’s owners and/or the person on call for the app right now (rota and overrides). That only decides who sees the button — every step still needs its own permission, so an owner cannot run a runbook with a scaling step, and the plan says so before anything starts.',
         'Approval (optional): the person who asks plans it and sends it for approval. Someone else who may run every step approves that exact plan; then the person who asked starts it within an hour. If anything changed meanwhile (a new version, the runbook edited) the start is refused and they ask again. Approving never lends permissions.',
-        'Cooldown and hourly cap per runbook per environment (default 5 minutes between starts, at most 6 an hour). One runbook at a time per environment.'
+        'Cooldown and hourly cap per runbook per environment (default 5 minutes between starts, at most 6 an hour), resumes included. One runbook at a time per environment, and one open request for approval per runbook and environment. A request nobody approves lapses after 24 hours; an approval not used within an hour lapses; and an approval no longer counts once its approver may no longer run the runbook.',
+        'A step only administrators may do (the smoke checks) can be marked “skip for someone who may not run it”: an owner or on-call person runs the rest and the plan says that step is skipped for them. The built-ins that end with smoke checks are marked so. The Likely cause panel suggests a runbook only to someone who may run it.'
       ]
     },
     { type: 'h2', id: 'hub-runbooks-library', text: 'Built-in and defined runbooks' },
     {
       type: 'p',
-      text: 'Built in, on every app: Restart the stack (restart, wait a minute, smoke checks), Roll back and check, Apply the saved settings again, Scale web, Clear cached configuration, Run the smoke checks, Contain: freeze and tell people (from an incident), Resume the interrupted refresh. They are read-only; an administrator copies one to change it. Administrators define their own on the Runbooks page: for every app or one app, up to 8 typed parameters (whole number with a range, text, one of a list, version) and up to 12 steps, each value fixed or taken from a parameter.'
+      text: 'Built in, on every app: Restart the stack (restart, wait a minute, smoke checks), Roll back and check, Apply the saved settings again (the smoke checks in these three are skipped for owners and on-call), Scale web, Clear cached configuration, Run the smoke checks, Contain: freeze and tell people (from an incident), Resume the interrupted refresh. They are read-only; an administrator copies one to change it. Administrators define their own on the Runbooks page: for every app or one app, up to 8 typed parameters (whole number with a range, text, one of a list, version) and up to 12 steps, each value fixed or taken from a parameter.'
     },
     { type: 'h2', id: 'hub-runbooks-copilot', text: 'Likely cause' },
     {
@@ -105,7 +111,8 @@ export const hubRunbooksDocs: DocSection = {
       items: [
         'Tables (migration 594): nivaro_hub_runbooks (defined runbooks) and nivaro_hub_runbook_runs (every run: the plan and its hash, approval, each step’s result, heartbeat). A run never stores a credential: the person’s session lives only in the running process. Never promoted between environments.',
         'Audit: hub-runbook-start, -step (one per step), -end, -approval-request, -approve, -decline, -cancel, -resume, -create, -update, -delete, hub-caches-clear and hub-incident-copilot; each step’s own action writes its usual entry too.',
-        'Lock: one live run per environment (Redis nvr:hub:runbook:<environment id>, renewed every 30 s).',
+        'Lock: one live run per environment (Redis nvr:hub:runbook:<environment id>, renewed every 30 s). A run that loses it stops before its next step and fails with LOCK_LOST.',
+        'Clear the app’s caches: at most once a minute per environment however it is asked (a runbook, the route, a script), 429 CACHES_RECENTLY_CLEARED; every call, refused or not, is in the audit (Redis nvr:hub:caches-clear:<environment id>).',
         'App side of “Clear the app’s caches”: POST /api/hub-link/caches/clear (bearer HUB_TOKEN) on a dedicated app, POST /api/hub-deployment/apps/:id/caches/clear on a shared deployment. It moves the app’s configuration number and nothing else.',
         'API: every route is in the Hub API reference (group Runbooks; Likely cause under Incidents). Connected apps and assistants may plan but never start, approve or cancel.'
       ]

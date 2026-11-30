@@ -29,6 +29,7 @@ import {
   fetchEnvRunbooks,
   fetchRun,
   isLive,
+  planResume,
   planRunbook,
   RUN_STATUS_WORDS,
   type RunbookPlan,
@@ -127,7 +128,9 @@ function ParamInput({
   )
 }
 
-function stepIcon(state: StepResult['state'] | 'planned', allowed = true) {
+function stepIcon(state: StepResult['state'] | 'planned', allowed = true, skip = false) {
+  if (skip && !allowed)
+    return <CircleSlash className='h-4 w-4 text-slate-400 dark:text-slate-500' aria-hidden />
   if (!allowed) return <Lock className='h-4 w-4 text-amber-600 dark:text-amber-300' aria-hidden />
   if (state === 'done')
     return <CheckCircle2 className='h-4 w-4 text-emerald-600 dark:text-emerald-400' aria-hidden />
@@ -158,6 +161,7 @@ export function StepList({
     text: string
     allowed?: boolean
     why?: string | null
+    skip?: boolean
     on_fail: string
   }>
   results?: StepResult[]
@@ -173,9 +177,15 @@ export function StepList({
             className='grid grid-cols-[20px_minmax(0,1fr)] gap-2.5 bg-white px-3 py-2 dark:bg-card'
           >
             <span className='pt-px' title={r ? STEP_STATE_WORDS[r.state] : undefined}>
-              {stepIcon(r?.state ?? 'planned', allowed)}
+              {stepIcon(r?.state ?? 'planned', allowed, s.skip)}
               <span className='sr-only'>
-                {!allowed ? 'You may not run this step' : r ? STEP_STATE_WORDS[r.state] : 'Planned'}
+                {r
+                  ? STEP_STATE_WORDS[r.state]
+                  : s.skip && !allowed
+                    ? 'Skipped for you'
+                    : !allowed
+                      ? 'You may not run this step'
+                      : 'Planned'}
               </span>
             </span>
             <div className='min-w-0'>
@@ -190,8 +200,15 @@ export function StepList({
                   </span>
                 )}
               </p>
-              {!allowed && s.why && (
-                <p className='m-0 mt-0.5 text-[11.5px] text-amber-800 dark:text-amber-200'>
+              {!allowed && s.why && !r && (
+                <p
+                  className={cn(
+                    'm-0 mt-0.5 text-[11.5px]',
+                    s.skip
+                      ? 'text-slate-600 dark:text-slate-300'
+                      : 'text-amber-800 dark:text-amber-200'
+                  )}
+                >
                   {s.why}
                 </p>
               )}
@@ -546,8 +563,9 @@ export function RunView({ id }: { id: number }) {
   const me = String(user?.id ?? '').toLowerCase()
   const mine = !!r.requested_by && r.requested_by.toLowerCase() === me
   const envKey = r.environment_key ?? `environment ${r.environment_id}`
-  const needsKey =
-    (r.status === 'approved' && mine) || r.status === 'interrupted' || r.status === 'failed'
+  const needsKey = r.status === 'approved' && mine
+  const until = r.resumable_until ? Date.parse(r.resumable_until) : null
+  const resumable = until != null && until > Date.now()
   return (
     <div className='space-y-3'>
       <div className='flex flex-wrap items-center gap-2'>
@@ -621,40 +639,151 @@ export function RunView({ id }: { id: number }) {
           <ConfirmRow
             id={`run-${id}-confirm`}
             word={envKey}
-            label={`Type ${envKey} to ${r.status === 'approved' ? 'start' : `resume at step ${r.step_index + 1}`}`}
+            label={`Type ${envKey} to start`}
             busy={act.isPending}
             value={typed}
             onChange={setTyped}
-            onConfirm={(t) =>
-              act.mutate({
-                kind: r.status === 'approved' ? 'start' : 'resume',
-                body: { confirm: t }
-              })
-            }
-            action={r.status === 'approved' ? 'Start' : 'Resume'}
+            onConfirm={(t) => act.mutate({ kind: 'start', body: { confirm: t } })}
+            action='Start'
             icon={Play}
           />
         )}
         {(isLive(r.status) ||
           r.status === 'awaiting_approval' ||
           r.status === 'approved' ||
-          r.status === 'interrupted') &&
+          r.status === 'interrupted' ||
+          r.status === 'failed') &&
           r.status !== 'cancelling' && (
             <ConfirmButton
               className={ghostButton}
               armedClassName={dangerArmed}
-              confirmLabel={r.status === 'running' ? 'Stop after this step?' : 'Cancel it?'}
+              confirmLabel={
+                r.status === 'running'
+                  ? 'Stop after this step?'
+                  : r.status === 'failed' || r.status === 'interrupted'
+                    ? 'Close it for good?'
+                    : 'Cancel it?'
+              }
               onConfirm={() => act.mutate({ kind: 'cancel' })}
             >
-              {r.status === 'awaiting_approval' && mine ? 'Withdraw' : 'Cancel'}
+              {r.status === 'awaiting_approval' && mine
+                ? 'Withdraw'
+                : r.status === 'failed' || r.status === 'interrupted'
+                  ? 'Close'
+                  : 'Cancel'}
             </ConfirmButton>
           )}
       </div>
+      {(r.status === 'failed' || r.status === 'interrupted') &&
+        (resumable ? (
+          <ResumePanel run={r} envKey={envKey} />
+        ) : (
+          <p className='m-0 text-[11.5px] text-slate-500 dark:text-muted-foreground'>
+            It stopped too long ago to resume; close it and start the runbook again.
+          </p>
+        ))}
       {r.status === 'running' && (
         <p className='m-0 text-[11px] text-slate-500 dark:text-muted-foreground'>
           Cancel stops before the next step; a deploy or scale a step already started goes on by
           itself.
         </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Resume a failed or interrupted run: the steps left planned again as you (with every check a
+ * start has), then your typed key bound to exactly that plan. A runbook with approval asks for a
+ * fresh approval instead of running.
+ */
+function ResumePanel({ run, envKey }: { run: RunRow; envKey: string }) {
+  const qc = useQueryClient()
+  const [plan, setPlan] = useState<RunbookPlan | null>(null)
+  const [typed, setTyped] = useState('')
+  const look = useMutation({
+    mutationFn: () => planResume(run.id),
+    onSuccess: (p) => {
+      setPlan(p.plan)
+      setTyped('')
+    },
+    onError: (err) => hubToast(err, 'Could not plan the resume')
+  })
+  const go = useMutation({
+    mutationFn: () =>
+      runAction(run.id, 'resume', { confirm: typed.trim(), plan_hash: plan?.plan_hash ?? '' }),
+    onSuccess: (r) => {
+      toast.success(
+        r.status === 'awaiting_approval' ? 'Sent for approval again' : 'Runbook resumed'
+      )
+      setPlan(null)
+      void qc.invalidateQueries({ queryKey: runbookKeys.all() })
+      void qc.invalidateQueries({ queryKey: ['hub-incidents'] })
+    },
+    onError: (err) => {
+      hubToast(err, 'The runbook did not resume')
+      look.mutate()
+    }
+  })
+  if (!plan)
+    return (
+      <div className='flex flex-wrap items-center gap-2'>
+        <Button
+          size='sm'
+          variant='outline'
+          className='h-8 gap-1.5'
+          disabled={look.isPending}
+          onClick={() => look.mutate()}
+        >
+          <RotateCcw className='h-3.5 w-3.5' aria-hidden />
+          {look.isPending ? 'Planning…' : `Plan the resume from step ${run.step_index + 1}`}
+        </Button>
+        {run.resumable_until && (
+          <span className='text-[11px] text-slate-500 dark:text-muted-foreground'>
+            Resumable until {formatDateTime(run.resumable_until)}
+          </span>
+        )}
+      </div>
+    )
+  return (
+    <div className='space-y-3 rounded-md border border-slate-200 p-3 dark:border-border'>
+      <p className='m-0 text-[12px] font-medium text-slate-700 dark:text-foreground'>
+        Steps left, as you would run them now
+      </p>
+      <StepList steps={plan.steps} />
+      {plan.blockers.length > 0 ? (
+        <>
+          <ul className='m-0 list-none space-y-1 rounded-md bg-amber-50 px-3 py-2 text-[12px] text-amber-900 ring-1 ring-inset ring-amber-200 dark:bg-amber-400/10 dark:text-amber-100 dark:ring-amber-400/30'>
+            {plan.blockers.map((b) => (
+              <li key={`${b.code}-${b.text}`}>{b.text}</li>
+            ))}
+          </ul>
+          <button type='button' className={ghostButton} onClick={() => look.mutate()}>
+            <RotateCcw className='h-3.5 w-3.5' aria-hidden /> Plan again
+          </button>
+        </>
+      ) : (
+        <ConfirmRow
+          id={`run-${run.id}-resume`}
+          word={plan.confirm}
+          label={`Type ${envKey} to ${plan.approval ? 'ask for approval again' : 'resume'}`}
+          hint={
+            plan.approval
+              ? 'This runbook needs a second person’s approval for every run, a resume too.'
+              : 'Each step left runs as you, through the same checks as its own button.'
+          }
+          busy={go.isPending}
+          value={typed}
+          onChange={setTyped}
+          onConfirm={() => go.mutate()}
+          action={plan.approval ? 'Ask for approval' : 'Resume'}
+          icon={plan.approval ? ShieldCheck : Play}
+          extra={
+            <button type='button' className={ghostButton} onClick={() => setPlan(null)}>
+              Not now
+            </button>
+          }
+        />
       )}
     </div>
   )

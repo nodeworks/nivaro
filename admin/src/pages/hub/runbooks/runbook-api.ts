@@ -41,7 +41,12 @@ export interface RunbookDef {
   app_id: number | null
   environment_id: number | null
   params: ArgSpec[]
-  steps: Array<{ action: string; args: Record<string, Binding>; on_fail: 'stop' | 'continue' }>
+  steps: Array<{
+    action: string
+    args: Record<string, Binding>
+    on_fail: 'stop' | 'continue'
+    if_not_allowed?: 'block' | 'skip'
+  }>
   audience: Audience[]
   approval: boolean
   cooldown_minutes: number
@@ -73,6 +78,8 @@ export interface PlanStep {
   args: Record<string, string | number>
   on_fail: 'stop' | 'continue'
   access: 'admin' | 'owner'
+  /** You may not run it and the runbook lets it be skipped for you. */
+  skip?: boolean
   allowed: boolean
   why: string | null
 }
@@ -140,6 +147,9 @@ export interface RunRow {
   started_at: string | null
   finished_at: string | null
   approval_expires_at: string | null
+  /** Until when a failed or interrupted run may be resumed (then only closed). */
+  resumable_until: string | null
+  start_log: string[]
 }
 
 export type CandidateKind =
@@ -229,6 +239,10 @@ export const fetchEnvRuns = (envId: number) =>
 export const fetchIncidentRuns = (id: number) =>
   data<RunRow[]>(api.get(`/hub/incidents/${id}/runbook-runs`))
 export const fetchRun = (id: number) => data<RunRow>(api.get(`/hub/runbook-runs/${id}`))
+export const planResume = (id: number) =>
+  data<{ plan: RunbookPlan; resumable_until: string | null }>(
+    api.post(`/hub/runbook-runs/${id}/resume/plan`, {})
+  )
 export const runAction = (
   id: number,
   action: 'approve' | 'decline' | 'start' | 'resume' | 'cancel',
