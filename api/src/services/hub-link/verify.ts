@@ -276,16 +276,21 @@ export async function smokeIdentity(): Promise<string> {
 }
 
 /** Mints the run's temporary read-only key; answers the key and its row id. */
-async function mintKey(userId: string): Promise<{ key: string; hash: string }> {
+async function mintKey(
+  userId: string,
+  name = 'Hub smoke check (temporary)',
+  ttlMs = KEY_TTL_MS
+): Promise<{ key: string; hash: string; expiresAt: Date }> {
   const key = `nvk_${randomBytes(16).toString('hex')}`
   const hash = createHash('sha256').update(key).digest('hex')
+  const expiresAt = new Date(Date.now() + ttlMs)
   await db('nivaro_api_keys').insert({
-    name: 'Hub smoke check (temporary)',
+    name,
     key_hash: hash,
     prefix: key.slice(0, 8),
     user: userId,
     scopes: JSON.stringify([{ collection: '*', actions: ['read'] }]),
-    expires_at: new Date(Date.now() + KEY_TTL_MS),
+    expires_at: expiresAt,
     rate_limit_per_minute: null,
     ip_allowlist: '[]',
     scope_restrictions: null,
@@ -293,7 +298,7 @@ async function mintKey(userId: string): Promise<{ key: string; hash: string }> {
     sandbox: false,
     created_at: new Date()
   })
-  return { key, hash }
+  return { key, hash, expiresAt }
 }
 
 function rowsOf(body: string): number | null {
@@ -576,4 +581,65 @@ export function extensionInventory(): { version: string; extensions: ExtensionFa
   }
   extensions.sort((a, b) => a.id.localeCompare(b.id))
   return { version: NIVARO_VERSION, extensions }
+}
+
+// ─── Browser journeys (Hub 0.3.226+) ──────────────────────────────────────────
+
+/** The name every browser-journey key carries (the end call deletes only rows with it). */
+export const BROWSER_KEY_NAME = 'Hub journey check (temporary)'
+/** A journey runs at most 120 s; the key outlives it a little and then expires on its own. */
+export const BROWSER_KEY_TTL_MS = 5 * 60_000
+/** Live journey keys at once: a Hub runs at most 2 journeys at a time. */
+export const MAX_LIVE_BROWSER_KEYS = 10
+
+/**
+ * A Hub browser journey's sign-in: a temporary READ-ONLY key for the smoke identity (scope read,
+ * BROWSER_KEY_TTL_MS), handed to the Hub, which adds it only to its browser's requests to this
+ * app's own address and ends it when the run ends (endBrowserKey). The identity is the same
+ * read-only account the smoke reads use (no administration, nothing it may write); at most
+ * MAX_LIVE_BROWSER_KEYS live at once (429 JOURNEY_KEYS_BUSY). Expired journey keys are removed here.
+ */
+export async function mintBrowserKey(): Promise<{
+  version: string
+  key: string
+  expires_at: string
+}> {
+  const userId = await smokeIdentity()
+  const now = new Date()
+  await db('nivaro_api_keys')
+    .where({ user: userId, name: BROWSER_KEY_NAME })
+    .where('expires_at', '<', now)
+    .delete()
+    .catch(() => undefined)
+  const live = (await db('nivaro_api_keys')
+    .where({ user: userId, name: BROWSER_KEY_NAME })
+    .where('expires_at', '>=', now)
+    .count('* as n')
+    .first()) as { n?: number | string } | undefined
+  if (Number(live?.n ?? 0) >= MAX_LIVE_BROWSER_KEYS)
+    throw new SmokeQueryRefusal(
+      'JOURNEY_KEYS_BUSY',
+      'Too many browser journeys are signed in here at once',
+      429
+    )
+  const minted = await mintKey(userId, BROWSER_KEY_NAME, BROWSER_KEY_TTL_MS)
+  return {
+    version: NIVARO_VERSION,
+    key: minted.key,
+    expires_at: minted.expiresAt.toISOString()
+  }
+}
+
+/** Ends one journey key early (the run is over). Only a journey key of the smoke identity. */
+export async function endBrowserKey(body: unknown): Promise<{ ended: boolean }> {
+  const key = (body as { key?: unknown } | null)?.key
+  if (typeof key !== 'string' || !/^nvk_[a-f0-9]{32}$/.test(key))
+    throw new SmokeQueryRefusal('BAD_KEY', 'Send the key to end', 400)
+  const stored = await readStored()
+  if (!stored) return { ended: false }
+  const hash = createHash('sha256').update(key).digest('hex')
+  const n = await db('nivaro_api_keys')
+    .where({ key_hash: hash, name: BROWSER_KEY_NAME, user: stored.user_id })
+    .delete()
+  return { ended: Number(n) > 0 }
 }

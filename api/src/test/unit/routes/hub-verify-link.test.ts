@@ -399,3 +399,89 @@ describe('hub link: verify', () => {
     extensionRegistry.delete('cloud-billing')
   })
 })
+
+describe('hub link: browser journey keys', () => {
+  it('mints a short read-only key for the smoke identity and ends only that kind of key', async () => {
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: {}
+    })
+    expect(r.statusCode).toBe(200)
+    const { key, expires_at } = r.json() as { key: string; expires_at: string }
+    expect(key).toMatch(/^nvk_[a-f0-9]{32}$/)
+    const ttl = Date.parse(expires_at) - Date.now()
+    expect(ttl).toBeGreaterThan(4 * 60_000)
+    expect(ttl).toBeLessThanOrEqual(5 * 60_000)
+    const row = (await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).first()) as
+      | Record<string, unknown>
+      | undefined
+    expect(row).toBeTruthy()
+    expect(JSON.parse(String(row?.scopes))).toEqual([{ collection: '*', actions: ['read'] }])
+    // The same read-only service identity the smoke reads use, never a person.
+    const user = (await db('nivaro_users').where({ id: row?.user }).first()) as Record<
+      string,
+      unknown
+    >
+    expect(user.account_kind).toBe('hub_smoke')
+    expect(r.body).not.toContain(String(row?.key_hash))
+
+    // Ending another key (a smoke read key, a person's key) never touches it.
+    await db('nivaro_api_keys').insert({
+      name: 'Person key',
+      key_hash: 'x'.repeat(64),
+      user: 'HUMAN-1',
+      expires_at: new Date(Date.now() + 60_000)
+    })
+    const bad = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key/end',
+      headers: auth,
+      payload: { key: 'nope' }
+    })
+    expect(bad.statusCode).toBe(400)
+    const done = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key/end',
+      headers: auth,
+      payload: { key }
+    })
+    expect(done.json()).toEqual({ ended: true })
+    expect(await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).first()).toBeFalsy()
+    expect(await db('nivaro_api_keys').where({ name: 'Person key' }).first()).toBeTruthy()
+    await db('nivaro_api_keys').where({ name: 'Person key' }).delete()
+  })
+
+  it('refuses a new key while too many are live, and sweeps expired ones', async () => {
+    for (let i = 0; i < verify.MAX_LIVE_BROWSER_KEYS; i++) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/hub-link/verify/browser-key',
+        headers: auth,
+        payload: {}
+      })
+      expect(r.statusCode).toBe(200)
+    }
+    const busy = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: {}
+    })
+    expect(busy.statusCode).toBe(429)
+    expect(busy.json().code).toBe('JOURNEY_KEYS_BUSY')
+    await db('nivaro_api_keys')
+      .where({ name: verify.BROWSER_KEY_NAME })
+      .update({ expires_at: new Date(Date.now() - 1000) })
+    const again = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: {}
+    })
+    expect(again.statusCode).toBe(200)
+    const left = await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).select('id')
+    expect(left.length).toBe(1)
+  })
+})
