@@ -37,6 +37,26 @@ export interface PlanStep extends PlannedStep {
   why: string | null
 }
 
+/**
+ * Whether `approver` may approve a run as it is STORED: in the runbook's audience, and allowed
+ * every step left that is NOT skipped in the requester's plan (the requester WILL run those).
+ * The approver's own skip marks never excuse a step: a skippable step the requester runs must be
+ * one the approver may run too.
+ */
+export async function approverMayApprove(
+  rb: RunbookDef,
+  run: { app_id: number; step_index: number; plan: Array<Pick<PlannedStep, 'access' | 'skip'>> },
+  approver: Viewer,
+  deps: PlanDeps = {}
+): Promise<boolean> {
+  if (!(await audienceOf(rb, run.app_id, approver, deps)).length) return false
+  for (const s of run.plan.slice(run.step_index)) {
+    if (s.skip) continue
+    if (!(await mayRun(s.access, run.app_id, approver, deps))) return false
+  }
+  return true
+}
+
 /** Whether the person may run every step that does not skip itself for them. */
 export async function canRunRunbook(
   rb: RunbookDef,

@@ -10,7 +10,15 @@ import {
 } from './actions.js'
 import { defaultRunbookLock, RUNBOOK_LOCK_RENEW_MS, type RunbookLock } from './lock.js'
 import { RunbookError } from './plan.js'
-import { patchRun, RUNS, type RunRow, readRun, START_LOG_MAX, type StepResult } from './store.js'
+import {
+  casRun,
+  patchRun,
+  RUNS,
+  type RunRow,
+  readRun,
+  START_LOG_MAX,
+  type StepResult
+} from './store.js'
 
 /**
  * The runbook runner (Hub program 2, idea #18). Steps run in order, each through its action's
@@ -80,7 +88,13 @@ export async function claimRun(
   from: RunRow['status'][],
   userId: string,
   lock: RunbookLock = defaultRunbookLock(),
-  now = Date.now()
+  now = Date.now(),
+  more: {
+    /** Resume: the stop time the person's resume plan was made against (else RUN_CHANGED). */
+    expectFinishedAt?: string | null
+    /** Written in the same compare-and-set (a resume's re-planned steps and hash). */
+    patch?: Record<string, unknown>
+  } = {}
 ): Promise<string> {
   let token: string | null
   try {
@@ -94,22 +108,21 @@ export async function claimRun(
       'RUNBOOK_RUNNING',
       'Another runbook is running on this environment; wait for it to end.'
     )
-  const ok = await patchRun(
-    run.id,
-    {
-      status: 'running',
-      started_by: userId || null,
-      started_at: run.started_at ? new Date(run.started_at) : new Date(now),
-      // Every start and resume counts for the cooldown and the hourly cap.
-      last_started_at: new Date(now),
-      start_log: [...run.start_log, new Date(now).toISOString()].slice(-START_LOG_MAX),
-      heartbeat_at: new Date(now),
-      finished_at: null,
-      error_code: null,
-      error: null
-    },
-    from
-  )
+  // One compare-and-set in one transaction: only one of two claims at once wins, and the
+  // start_log entry is appended to the committed log (the cap never undercounts).
+  const ok = await casRun(run.id, from, more.expectFinishedAt, (fresh) => ({
+    ...(more.patch ?? {}),
+    status: 'running',
+    started_by: userId || null,
+    started_at: fresh.started_at ? new Date(fresh.started_at) : new Date(now),
+    // Every start and resume counts for the cooldown and the hourly cap.
+    last_started_at: new Date(now),
+    start_log: [...fresh.start_log, new Date(now).toISOString()].slice(-START_LOG_MAX),
+    heartbeat_at: new Date(now),
+    finished_at: null,
+    error_code: null,
+    error: null
+  }))
   if (!ok) {
     await lock.release(run.environment_id, token)
     throw new RunbookError(409, 'RUN_CHANGED', 'The run changed meanwhile; look at it again.')
