@@ -23,6 +23,10 @@
 # The database stays reachable from the stack's network only; a small proxy container
 # (hub-dev-pg, the Nivaro image's node) publishes it on 127.0.0.1:$HUB_DEV_PG_PORT alone.
 #
+# The local Docker agent (~/.nivaro-hub-agent, 127.0.0.1:7480) is reached by the stack's Hub, in a
+# container, as Docker Desktop's host address ($AGENT_FROM_CONTAINER); this Mac cannot route to
+# that address, so `start` points Docker drivers at $AGENT_FROM_HOST and `stop` points them back.
+#
 # Note: a migration added in this checkout runs on the stack's database at the next dev boot. The
 # stack's image refuses to boot on a database ahead of it, so `stop` then needs a matching image
 # (NIVARO_VERSION=<newer> docker stack deploy …) or the stack's Hub stays down.
@@ -41,6 +45,8 @@ HOST_NAME=${HUB_DEV_HOST:-hub-dev.localhost}
 EDGE_PORT=${HUB_EDGE_PORT:-3280}
 REDIS=${HUB_DEV_REDIS_URL:-redis://localhost:6379/8}
 PROXY=hub-dev-pg
+AGENT_FROM_CONTAINER=${HUB_AGENT_FROM_CONTAINER:-http://192.168.65.254:7480}
+AGENT_FROM_HOST=${HUB_AGENT_FROM_HOST:-http://127.0.0.1:7480}
 
 say() { printf '%s\n' "$*"; }
 alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
@@ -122,6 +128,18 @@ http:
 EOF
 }
 
+# Rewrites every Docker driver whose agent_url is $1 to $2, on the stack's database (no output).
+point_agents() {
+  local db user c
+  db=$(sed -n 's/^DB_DATABASE=//p' "$STACK_DIR/hub.env")
+  user=$(sed -n 's/^DB_USER=//p' "$STACK_DIR/hub.env")
+  c=$(docker ps -q --filter "name=${STACK}_db" | head -1)
+  [ -n "$c" ] && [ -n "$db" ] && [ -n "$user" ] || { say "Could not reach ${STACK}'s database to repoint the agent."; return 0; }
+  docker exec "$c" psql -U "$user" -d "$db" -qtAc \
+    "update nivaro_hub_drivers set config = jsonb_set(config::jsonb, '{agent_url}', to_jsonb('$2'::text))::text where kind = 'docker' and config::jsonb->>'agent_url' = '$1'" \
+    >/dev/null || say "Could not repoint the agent from $1 to $2."
+}
+
 start() {
   if alive "$DEV_DIR/api.pid"; then say "Already running."; status; return; fi
   write_env
@@ -129,6 +147,7 @@ start() {
   copy_uploads_once
   write_route
   docker service scale "${STACK}_nivaro=0" >/dev/null 2>&1 || true
+  point_agents "$AGENT_FROM_CONTAINER" "$AGENT_FROM_HOST"
 
   (
     set -a; . "$DEV_DIR/env"; set +a
@@ -170,6 +189,7 @@ stop() {
   done
   docker rm -f "$PROXY" >/dev/null 2>&1 || true
   rm -f "$EDGE_DYNAMIC/hub-dev.yml"
+  point_agents "$AGENT_FROM_HOST" "$AGENT_FROM_CONTAINER"
   docker service scale "${STACK}_nivaro=1" >/dev/null 2>&1 || true
   say "Stopped. ${STACK} Hub scaled back to 1 (https://${STACK}.localhost:$EDGE_PORT)."
 }
