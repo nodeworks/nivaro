@@ -27628,7 +27628,7 @@
                     "items": {
                       "type": "object"
                     },
-                    "description": "{action: create|update|delete|adopt|reapply|accept, resourceId?, type?, fields?, externalId?}"
+                    "description": "{action: create|update|delete|adopt|reapply|accept|unadopt, resourceId?, type?, fields?, externalId?}. unadopt (resourceId) stops managing an ADOPTED resource: the Hub forgets its row and calls nothing at the provider; refused NOT_ADOPTED, HAS_DEPENDENTS, IN_USE or LOCATION_USES_IT"
                   }
                 },
                 "required": [
