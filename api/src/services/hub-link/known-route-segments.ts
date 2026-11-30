@@ -194,6 +194,7 @@ export const KNOWN_ROUTE_SEGMENTS: readonly string[] = [
   'revision-search',
   'roles',
   'rules',
+  'runbooks',
   'runs',
   's',
   'scale',

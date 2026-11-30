@@ -238,7 +238,7 @@ export async function gatherChanges(
                   params: { version: fromV }
                 }
               }
-            : { label: 'Look at the deploy', link: `/hub/deploys?environment=${env}` }
+            : { label: 'Look at the deploy', link: `/hub?app=${inc.app_id}` }
       })
     }
   })

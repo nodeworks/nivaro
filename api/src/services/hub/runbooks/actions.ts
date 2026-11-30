@@ -214,7 +214,7 @@ async function startedDeploy(
     o,
     what,
     { kind: 'deploy', id },
-    `/hub/deploys?environment=${ctx.env.id}`
+    `/hub?app=${ctx.env.app_id}`
   )
 }
 
@@ -242,7 +242,7 @@ export const ACTIONS: Record<ActionKey, ActionDef> = {
       return {
         ok: true,
         message: `${ctx.env.key} restarted.`,
-        link: `/hub?environment=${ctx.env.id}`
+        link: `/hub?app=${ctx.env.app_id}`
       }
     }
   }),
