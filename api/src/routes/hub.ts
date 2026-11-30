@@ -662,15 +662,20 @@ function environmentRoutes(app: FastifyInstance) {
       )
     if (await linkTokenInUse(incoming.token, null))
       return fail(reply, 409, 'TOKEN_IN_USE', 'Another environment already uses this hub token')
-    // Full domains: a new environment's extra names are judged the way Create app judges them.
-    if (typeof patch.extra_hostnames === 'string') {
+    // Full domains: a new environment's names (its base_url too) are judged the way Create app
+    // judges them, with or without extra names.
+    {
       const { environmentNamesRefusal } = await import('../services/hub/create/env-names.js')
+      const hostnames = typeof patch.hostnames === 'string' ? JSON.parse(patch.hostnames) : []
       const refused = await environmentNamesRefusal({
         envId: null,
         placementId: (patch.placement_id as number | null | undefined) ?? null,
         baseUrl: String(patch.base_url),
-        hostnames: [],
-        extras: JSON.parse(patch.extra_hostnames) as string[],
+        hostnames: Array.isArray(hostnames) ? hostnames : [],
+        extras:
+          typeof patch.extra_hostnames === 'string'
+            ? (JSON.parse(patch.extra_hostnames) as string[])
+            : [],
         namesChanged: true
       })
       if (refused) return fail(reply, refused.status, refused.code, refused.message)
@@ -733,9 +738,19 @@ function environmentRoutes(app: FastifyInstance) {
               ? null
               : Number(current.placement_id),
         baseUrl: String(patch.base_url ?? current.base_url),
-        hostnames: list(patch.hostnames ?? current.hostnames),
-        extras: list(patch.extra_hostnames ?? current.extra_hostnames),
-        namesChanged: patch.extra_hostnames !== undefined || patch.base_url !== undefined
+        hostnames: list(patch.hostnames !== undefined ? patch.hostnames : current.hostnames),
+        // A cleared list (null) is no extra names, never the stored ones.
+        extras: list(
+          patch.extra_hostnames !== undefined ? patch.extra_hostnames : current.extra_hostnames
+        ),
+        // A move (placement) or new hostnames is judged too: the names meet new rules there.
+        namesChanged:
+          patch.extra_hostnames !== undefined ||
+          patch.base_url !== undefined ||
+          patch.hostnames !== undefined ||
+          (patch.placement_id !== undefined &&
+            (patch.placement_id ?? null) !==
+              (current.placement_id == null ? null : Number(current.placement_id)))
       })
       if (refused) return fail(reply, refused.status, refused.code, refused.message)
     }

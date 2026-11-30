@@ -897,4 +897,123 @@ describe('full domains: an environment edit judges its extra names like Create a
       await db('nivaro_hub_drivers').del()
     }
   })
+
+  it('clearing extra names always works, even when their domain lost its certificate', async () => {
+    const placement = await onLocation()
+    try {
+      vi.mocked(locationRulesFor).mockResolvedValue({
+        ...lb,
+        certDomains: ['apps.example.com', 'nivaro.dev', 'other.org']
+      } as never)
+      const a = await createApp('shop')
+      const env = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'prod',
+        base_url: 'https://nivaro.dev',
+        placement_id: placement,
+        extra_hostnames: ['www.other.org']
+      })
+      expect(env.statusCode).toBe(200)
+      // The other.org certificate is gone now.
+      vi.mocked(locationRulesFor).mockResolvedValue(lb as never)
+      const id = env.json().data.id as number
+      const keep = await req('PATCH', `/hub/environments/${id}`, asAdmin, {
+        extra_hostnames: ['www.other.org']
+      })
+      expect([keep.statusCode, keep.json().code]).toEqual([409, 'DOMAIN_NEEDS_CERT'])
+      const cleared = await req('PATCH', `/hub/environments/${id}`, asAdmin, {
+        extra_hostnames: null
+      })
+      expect(cleared.statusCode).toBe(200)
+      expect(cleared.json().data.extra_hostnames).toEqual([])
+    } finally {
+      vi.mocked(locationRulesFor).mockResolvedValue(null)
+      await db('nivaro_hub_drivers').del()
+    }
+  })
+
+  it('a POST without extra names still has its base host judged', async () => {
+    const placement = await onLocation()
+    try {
+      const a = await createApp('shop')
+      const outside = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'prod',
+        base_url: 'https://shop.elsewhere.io',
+        placement_id: placement
+      })
+      expect([outside.statusCode, outside.json().code]).toEqual([400, 'HOSTNAME_NOT_ALLOWED'])
+      expect(await db('nivaro_hub_environments').count({ n: '*' })).toEqual([{ n: 0 }])
+    } finally {
+      vi.mocked(locationRulesFor).mockResolvedValue(null)
+      await db('nivaro_hub_drivers').del()
+    }
+  })
+
+  it('a base host another environment uses is HOSTNAME_TAKEN (POST and PATCH)', async () => {
+    const a = await createApp('shop')
+    const first = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+      key: 'prod',
+      base_url: 'https://shop.example.com'
+    })
+    expect(first.statusCode).toBe(200)
+    const again = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+      key: 'stage',
+      base_url: 'https://shop.example.com'
+    })
+    expect([again.statusCode, again.json().code]).toEqual([409, 'HOSTNAME_TAKEN'])
+    const stage = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+      key: 'stage',
+      base_url: 'https://stage.example.com'
+    })
+    expect(stage.statusCode).toBe(200)
+    const moved = await req('PATCH', `/hub/environments/${stage.json().data.id}`, asAdmin, {
+      base_url: 'https://shop.example.com'
+    })
+    expect([moved.statusCode, moved.json().code]).toEqual([409, 'HOSTNAME_TAKEN'])
+  })
+
+  it('a move onto a load-balancer location is judged (placement only)', async () => {
+    const a = await createApp('shop')
+    const env = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+      key: 'prod',
+      base_url: 'https://shop.elsewhere.io'
+    })
+    expect(env.statusCode).toBe(200)
+    const placement = await onLocation()
+    try {
+      const move = await req('PATCH', `/hub/environments/${env.json().data.id}`, asAdmin, {
+        placement_id: placement
+      })
+      expect([move.statusCode, move.json().code]).toEqual([400, 'HOSTNAME_NOT_ALLOWED'])
+    } finally {
+      vi.mocked(locationRulesFor).mockResolvedValue(null)
+      await db('nivaro_hub_drivers').del()
+    }
+  })
+
+  it('more than 20 zones on the location is ZONES_TOO_MANY', async () => {
+    const placement = await onLocation()
+    const zones = Array.from({ length: 21 }, (_, i) => ({ resourceId: 100 + i, name: `z${i}.dev` }))
+    vi.mocked(locationRulesFor).mockResolvedValue({
+      ...lb,
+      tlsMode: 'letsencrypt',
+      zones,
+      driverNames: zones.slice(0, 20).map((z, i) => ({ envId: 9000 + i, names: [z.name] }))
+    } as never)
+    try {
+      const a = await createApp('shop')
+      const used = await req('POST', `/hub/apps/${a.id}/environments`, asAdmin, {
+        key: 'prod',
+        base_url: 'https://www.z3.dev',
+        placement_id: placement
+      })
+      expect(used.statusCode).toBe(200)
+      const add = await req('PATCH', `/hub/environments/${used.json().data.id}`, asAdmin, {
+        extra_hostnames: ['www.z20.dev']
+      })
+      expect([add.statusCode, add.json().code]).toEqual([409, 'ZONES_TOO_MANY'])
+    } finally {
+      vi.mocked(locationRulesFor).mockResolvedValue(null)
+      await db('nivaro_hub_drivers').del()
+    }
+  })
 })

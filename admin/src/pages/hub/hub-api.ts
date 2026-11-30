@@ -1183,6 +1183,14 @@ Object.assign(BLOCKER_COPY, {
     title: 'The name is outside the location’s certificates',
     hint: 'Behind the load balancer a name sits at most one label under its certificate’s domain (www.example.com, not a.b.example.com).'
   },
+  ZONES_TOO_MANY: {
+    title: 'The location’s agent would need more than 20 DNS zones',
+    hint: 'Use a name in a zone already in use on this location, or under its own domain.'
+  },
+  ZONES_UNKNOWN: {
+    title: 'The Hub could not work out the location’s DNS zones',
+    hint: 'Nothing was sent to the agent. Check that every name sits in a Route 53 zone the Hub manages, then try again.'
+  },
   ZONES_INVALID: {
     title: 'The Hub agent refused the list of domains',
     hint: 'Update the agent on this AWS location, then apply again.'

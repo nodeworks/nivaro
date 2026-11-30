@@ -17,7 +17,7 @@ import { db } from '../../../db/index.js'
 import { rdsCaReady } from '../db/rds-ca.js'
 import type { DockerDriverRow } from '../drivers.js'
 import { readLocationBuild } from '../location/store.js'
-import type { NameZone } from './extra-names.js'
+import { type NameZone, zonesForNames } from './extra-names.js'
 
 export interface LocationRules {
   /** The location build's status ('ready' is the only one apps may be created on). */
@@ -53,6 +53,17 @@ export interface LocationRules {
   elasticIp?: string | null
   /** Load balancer mode: domains whose certificate is on the listener (the location's own first). */
   certDomains?: string[]
+  /**
+   * Full domains: every environment placed on the location's driver and the names it uses (base
+   * host, hostnames, extra names), for the agent's zone list. null = the read failed (the plan
+   * refuses ZONES_UNKNOWN); absent = none (a hand-built rule in tests).
+   */
+  driverNames?: Array<{ envId: number; names: string[] }> | null
+}
+
+/** The agent's zone list could not be made (a read failed, or a name is in no zone). */
+export class ZoneListError extends Error {
+  readonly code = 'ZONES_UNKNOWN'
 }
 
 /** made.resources roles of a domain's certificate and of its listener certificate. */
@@ -186,16 +197,68 @@ export async function liveCertDomains(resources: Record<string, unknown>): Promi
     .map(([domain]) => domain)
 }
 
+const nameList = (raw: unknown): string[] => {
+  try {
+    const v = typeof raw === 'string' ? JSON.parse(raw) : raw
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
 /**
- * The names an agent on this driver may be told to route as zones (PUT /v1/self/zones): the
- * location's domain and its connection's managed public zones. Null = not an AWS location.
+ * Every environment placed on a driver and the names it uses: its base_url host, its hostnames
+ * and its extra names, lower case. Throws when the read fails (callers never guess a list).
  */
-export async function locationZoneNames(driver: DockerDriverRow): Promise<string[] | null> {
-  const rules = await locationRulesFor(driver)
-  if (!rules) return null
-  return [
-    ...new Set([...(rules.domain ? [rules.domain] : []), ...(rules.zones ?? []).map((z) => z.name)])
-  ]
+export async function namesOnDriver(
+  driverId: number
+): Promise<Array<{ envId: number; names: string[] }>> {
+  // e.*: a database behind migration 588 has no extra_hostnames.
+  const rows = (await db('nivaro_hub_placements as p')
+    .join('nivaro_hub_environments as e', 'e.placement_id', 'p.id')
+    .where('p.driver_id', driverId)
+    .select('e.*')) as Array<Record<string, unknown>>
+  return rows.map((r) => {
+    const names = new Set<string>()
+    try {
+      const base = new URL(String(r.base_url)).hostname.toLowerCase()
+      if (base) names.add(base)
+    } catch {
+      // no base host
+    }
+    for (const h of [...nameList(r.hostnames), ...nameList(r.extra_hostnames)])
+      if (h.trim()) names.add(h.trim().toLowerCase())
+    return { envId: Number(r.id), names: [...names] }
+  })
+}
+
+/**
+ * The EXACT zone list a location's agent must hold (PUT /v1/self/zones): the zones the names of
+ * every environment on the driver use (plus `names`, the stack being deployed), never every
+ * managed zone. Null = not an AWS location. Throws ZoneListError when a read fails or a name is
+ * in no zone the location can use: nothing is sent then (a shrunken list would take names away).
+ */
+export async function locationZonesInUse(
+  driver: DockerDriverRow,
+  names: readonly string[] = []
+): Promise<string[] | null> {
+  let rules: LocationRules | null
+  let onDriver: Array<{ envId: number; names: string[] }>
+  try {
+    rules = await locationRulesFor(driver)
+    if (!rules) return null
+    onDriver = await namesOnDriver(driver.id)
+  } catch {
+    throw new ZoneListError(
+      "The Hub could not read the location's zones or the names in use on it: nothing was sent to the agent. Retry."
+    )
+  }
+  const used = zonesForNames([...onDriver.flatMap((e) => e.names), ...names], rules)
+  if (used.unknown.length)
+    throw new ZoneListError(
+      `${used.unknown.slice(0, 5).join(', ')} ${used.unknown.length === 1 ? 'is' : 'are'} in no Route 53 zone the Hub manages for this location: nothing was sent to the agent. Adopt the zone (or change the name), then retry.`
+    )
+  return used.zones
 }
 
 export async function locationRulesFor(driver: DockerDriverRow): Promise<LocationRules | null> {
@@ -243,6 +306,7 @@ export async function locationRulesFor(driver: DockerDriverRow): Promise<Locatio
       typeof build.made.elastic_ip === 'string' && build.made.elastic_ip
         ? build.made.elastic_ip
         : null,
-    certDomains: [...new Set(certDomains)]
+    certDomains: [...new Set(certDomains)],
+    driverNames: await namesOnDriver(driver.id).catch(() => null)
   }
 }

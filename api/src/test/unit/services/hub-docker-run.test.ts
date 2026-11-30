@@ -1041,13 +1041,36 @@ describe('prepareStackSpec (restart, ruling P4-16)', () => {
       expect(zonesSent).toHaveLength(1)
       // A zone the Hub no longer manages is taken away: the exact list replaces the agent's.
       await prepare(
-        { agent_version: '0.2.7', hub_zones: ['apps.example.com', 'nivaro.dev', 'old.example.org'] },
+        {
+          agent_version: '0.2.7',
+          hub_zones: ['apps.example.com', 'nivaro.dev', 'old.example.org']
+        },
         ['apps.example.com', 'nivaro.dev']
       )
       expect(zonesSent).toEqual([
         ['apps.example.com', 'nivaro.dev'],
         ['apps.example.com', 'nivaro.dev']
       ])
+      // A zone list that cannot be made (a failed read, a name in no zone) sends nothing.
+      const a = fakeAgent(['converged'], () =>
+        health({ agent_version: '0.2.7', hub_zones: ['apps.example.com'] })
+      )
+      await expect(
+        RS.prepareStackSpec(2, want, {
+          agent: {
+            ...a.agent,
+            agentSetZones: async (_d: unknown, z: string[]) => {
+              zonesSent.push(z)
+              return { zones: z }
+            }
+          } as never,
+          locationZones: async () => {
+            throw new Error('The Hub could not read the zones: nothing was sent to the agent.')
+          }
+        })
+      ).rejects.toMatchObject({ code: 'ZONES_UNKNOWN' })
+      expect(zonesSent).toHaveLength(2)
+      expect(a.calls).toEqual(['health'])
     } finally {
       await db('nivaro_hub_environments').where({ id: 2 }).update({ extra_hostnames: null })
     }

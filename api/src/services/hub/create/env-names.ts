@@ -10,7 +10,7 @@
 // DNS records for a name added here stay the person's job (the edit form says so).
 
 import { hubOwnHostnames } from './app-config.js'
-import { locationNameVerdict } from './extra-names.js'
+import { locationNameVerdict, MAX_LOCATION_ZONES, zonesForNames } from './extra-names.js'
 import type { LocationRules } from './location-rules.js'
 
 export interface EnvNamesInput {
@@ -81,12 +81,14 @@ export async function environmentNamesRefusal(
       code: 'BAD_EXTRA_NAMES',
       message: `${mine} is already one of this environment's own names: list only names that redirect to it.`
     }
-  if (c.extras.length) {
+  // The base host and every extra name: no other environment's, never the Hub's own.
+  const claimed = [...(base ? [base] : []), ...c.extras]
+  if (claimed.length) {
     const taken = new Set([
       ...(await (deps.otherNames ?? defaultOtherNames)(c.envId ?? 0)),
       ...(deps.hubOwn ?? defaultHubOwn)().map((h) => h.toLowerCase())
     ])
-    const x = c.extras.find((n) => taken.has(n))
+    const x = claimed.find((n) => taken.has(n))
     if (x)
       return {
         status: 409,
@@ -108,5 +110,28 @@ export async function environmentNamesRefusal(
         message: `${n} is in ${v.certDomain}, which has no certificate on the location's load balancer yet. Add the first name in this domain through Create app, which makes its certificate.`
       }
   }
+  // The agent holds at most MAX_LOCATION_ZONES zones: the ones every environment on the
+  // location uses, this one's new names in place of its old ones.
+  if (loc.driverNames === null)
+    return {
+      status: 409,
+      code: 'ZONES_UNKNOWN',
+      message:
+        'The Hub could not read the names already in use on this deploy location, so it cannot tell whether its agent takes these zones: try again.'
+    }
+  const used = zonesForNames(
+    [
+      ...(loc.driverNames ?? []).filter((e) => e.envId !== c.envId).flatMap((e) => e.names),
+      ...(base ? [base] : []),
+      ...c.extras
+    ],
+    loc
+  )
+  if (used.zones.length > MAX_LOCATION_ZONES)
+    return {
+      status: 409,
+      code: 'ZONES_TOO_MANY',
+      message: `The apps on this deploy location would use ${used.zones.length} DNS zones; its agent takes at most ${MAX_LOCATION_ZONES}. Use a name in a zone already in use there (or under the location's domain).`
+    }
   return null
 }

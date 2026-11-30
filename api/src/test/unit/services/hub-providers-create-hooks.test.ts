@@ -72,7 +72,8 @@ const MIGRATIONS = [
   '576_hub_incidents',
   '582_hub_providers',
   '583_hub_provider_hooks',
-  '587_hub_location_builds'
+  '587_hub_location_builds',
+  '588_hub_extra_hostnames'
 ]
 
 const ADMIN_ID = '0a1b2c3d-0000-4000-8000-0000000000a1'
@@ -587,6 +588,128 @@ describe('Full domains on an AWS deploy location', () => {
     await zone('Z8', 'inside.corp', { name: 'inside.corp', private: true })
     // zoneRow (example.com) was adopted before its fields were read: no `private` yet.
     expect((await managedPublicZones(conn.aws)).map((z) => z.name)).toEqual(['public.dev'])
+  })
+
+  it('the zone list is exactly the zones the names on the location use', async () => {
+    const { buildId } = await location()
+    const { locationZonesInUse } = await import('../../../services/hub/create/location-rules.js')
+    for (const [id, name] of [
+      ['Z21', 'nivaro.dev'],
+      ['Z22', 'other.org'],
+      ['Z23', 'unused.net']
+    ])
+      await store.insertResource({
+        connection_id: conn.aws,
+        provider: 'aws',
+        type: 'aws.route53_zone',
+        external_id: id,
+        name,
+        scope: 'shared',
+        observed: {
+          type: 'aws.route53_zone',
+          externalId: id,
+          name,
+          fields: { name, private: false },
+          tags: {}
+        },
+        adopted: true
+      } as never)
+    const driverId = await insertId('nivaro_hub_drivers', {
+      kind: 'docker',
+      name: 'aws-zones',
+      config: JSON.stringify({
+        agent_url: 'https://agent.example.com',
+        dns_mode: 'route53',
+        wildcard_domain: 'apps.example.com',
+        edge_target: '203.0.113.9'
+      }),
+      location_build_id: buildId
+    })
+    const driver = {
+      id: driverId,
+      kind: 'docker',
+      name: 'aws-zones',
+      config: {
+        agent_url: 'https://agent.example.com',
+        dns_mode: 'route53',
+        wildcard_domain: 'apps.example.com',
+        edge_target: '203.0.113.9'
+      },
+      secret: null
+    } as never
+    const placement = await insertId('nivaro_hub_placements', {
+      kind: 'dedicated',
+      driver_id: driverId,
+      target: '{}'
+    })
+    const envs = [
+      await insertId('nivaro_hub_environments', {
+        app_id: appId,
+        key: 'z-one',
+        position: 5,
+        base_url: 'https://nivaro.dev',
+        placement_id: placement
+      }),
+      await insertId('nivaro_hub_environments', {
+        app_id: appId,
+        key: 'z-two',
+        position: 6,
+        base_url: 'https://x.apps.example.com',
+        extra_hostnames: JSON.stringify(['www.other.org']),
+        placement_id: placement
+      })
+    ]
+    try {
+      // The union of what the names use: never every managed zone (unused.net stays out).
+      expect(await locationZonesInUse(driver)).toEqual(['nivaro.dev', 'other.org'])
+      expect(await locationZonesInUse(driver, ['apps.example.com'])).toEqual([
+        'apps.example.com',
+        'nivaro.dev',
+        'other.org'
+      ])
+      // A name in no zone: no list at all (never a shrunken one).
+      await expect(locationZonesInUse(driver, ['shop.nowhere.io'])).rejects.toMatchObject({
+        code: 'ZONES_UNKNOWN'
+      })
+    } finally {
+      await db('nivaro_hub_environments').whereIn('id', envs).del()
+    }
+  })
+
+  it('renews the location certificate lock while it is held', async () => {
+    const { rules } = await location()
+    const { ensureLocationCerts } = await import('../../../services/hub/create/location-certs.js')
+    const ctx = stepCtx({})
+    let renewed = 0
+    const lock = {
+      take: async () => 'tok',
+      renew: async () => {
+        renewed++
+        return true
+      },
+      release: async () => {}
+    }
+    await expect(
+      ensureLocationCerts(
+        ctx,
+        rules,
+        ['www.nivaro.dev'],
+        { id: ADMIN_ID, isAdmin: true, via: 'session' },
+        {
+          // A carried change that takes a while: the lock is renewed meanwhile.
+          runCarried: async () => {
+            await new Promise((r) => setTimeout(r, 60))
+            return { status: 'failed', changeId: 0, code: 'X', message: 'stop here' }
+          },
+          certificateStatus: async () => 'ISSUED',
+          sleep: async () => {},
+          now: () => 0,
+          lock,
+          lockRenewMs: 10
+        }
+      )
+    ).rejects.toMatchObject({ code: 'PROVIDER_CHANGE_FAILED' })
+    expect(renewed).toBeGreaterThan(0)
   })
 
   it('waits for another creation deciding the same location certificate', async () => {

@@ -116,13 +116,17 @@ export interface AgentOps {
 }
 
 /**
- * Full domains: the zones an AWS deploy location's agent may be told (its domain and the managed
- * public zones of its connection); null = not a location. Loaded on call (create/ imports this
- * module's neighbours).
+ * Full domains: the EXACT zone list an AWS deploy location's agent must hold, the zones the
+ * names of every environment on the driver use plus `names`; null = not a location. Throws
+ * (ZoneListError) when it cannot be made. Loaded on call (create/ imports this module's
+ * neighbours).
  */
-async function defaultLocationZones(driver: DockerDriverRow): Promise<string[] | null> {
-  const { locationZoneNames } = await import('../create/location-rules.js')
-  return locationZoneNames(driver)
+async function defaultLocationZones(
+  driver: DockerDriverRow,
+  names: readonly string[]
+): Promise<string[] | null> {
+  const { locationZonesInUse } = await import('../create/location-rules.js')
+  return locationZonesInUse(driver, names)
 }
 
 export interface DockerOpsDeps {
@@ -138,8 +142,11 @@ export interface DockerOpsDeps {
   dnsLookup?: (host: string) => Promise<unknown>
   /** Every name the OTHER Hub environments claim (HOSTNAME_TAKEN). */
   otherEnvironmentNames?: (envId: number) => Promise<Set<string>>
-  /** Full domains: the zones a location's agent may route (default location-rules.ts). */
-  locationZones?: (driver: DockerDriverRow) => Promise<string[] | null>
+  /**
+   * Full domains: the exact zone list a location's agent must hold (default location-rules.ts
+   * locationZonesInUse); null = not a location; throws when it cannot be made.
+   */
+  locationZones?: (driver: DockerDriverRow, names: readonly string[]) => Promise<string[] | null>
   /** The Hub's own origin; default deployment-mode.ts hubPublicOrigin() (ruling X-5). */
   hubPublicUrl?: () => string | null
   /**
@@ -338,9 +345,25 @@ export async function prepareStackSpec(
   const taken = await (deps.otherEnvironmentNames ?? otherEnvironmentNames)(envId)
   // Full domains: an AWS location's agent that takes the Hub's zones (0.2.7, `hub_zones` is a
   // list) may route the location's domain and its connection's managed public zones.
-  const zones = Array.isArray(health.hub_zones)
-    ? await (deps.locationZones ?? defaultLocationZones)(driver)
-    : null
+  // Full domains: a location agent that takes the Hub's zones (0.2.7) gets the exact list the
+  // names on the location use. A list that cannot be made stops here: nothing is sent.
+  let zones: string[] | null = null
+  if (Array.isArray(health.hub_zones)) {
+    const edge = health.edge === 'publish' ? 'publish' : 'traefik'
+    try {
+      zones = await (deps.locationZones ?? defaultLocationZones)(driver, [
+        ...stackHostnames(env, edge),
+        ...redirectHostnames(env, edge)
+      ])
+    } catch (err) {
+      throw new PromotionError(
+        'ZONES_UNKNOWN',
+        err instanceof Error && err.message
+          ? err.message
+          : "The Hub could not make the location agent's zone list: nothing was sent. Retry."
+      )
+    }
+  }
   const problems = fitProblems(
     { ...want, extensions },
     env,

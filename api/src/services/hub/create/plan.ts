@@ -53,7 +53,9 @@ import {
   EXTRA_NAMES_AGENT_MIN_VERSION,
   extraNamesOf,
   locationNameVerdict,
+  MAX_LOCATION_ZONES,
   zoneOf,
+  zonesForNames,
   zonesNeeded
 } from './extra-names.js'
 import type { LocationRules } from './location-rules.js'
@@ -902,6 +904,32 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     })
   })
 
+  // Full domains: the agent holds at most MAX_LOCATION_ZONES zones, the ones the names of every
+  // environment on the location use (this creation's included).
+  if (location?.domain) {
+    if (location.driverNames === null)
+      block(
+        'ZONES_UNKNOWN',
+        'The Hub could not read the names already in use on this deploy location, so it cannot tell whether its agent takes these zones: try again.'
+      )
+    else {
+      const used = zonesForNames(
+        [
+          ...(location.driverNames ?? []).flatMap((x) => x.names),
+          ...planned.flatMap((p) => [
+            ...(p.hostname ? [p.hostname] : []),
+            ...(p.extra_hostnames ?? [])
+          ])
+        ],
+        location
+      )
+      if (used.zones.length > MAX_LOCATION_ZONES)
+        block(
+          'ZONES_TOO_MANY',
+          `The apps on ${dk?.driver?.name ?? 'this deploy location'} would use ${used.zones.length} DNS zones; its agent takes at most ${MAX_LOCATION_ZONES}. Use names in a zone already in use there (or under the location's domain).`
+        )
+    }
+  }
   // Full domains: another domain's certificate on the location is a shared part, made by Hub
   // administrators only: say so before anything is made (the engine refuses it at run time too).
   if (locationCerts.length && facts.actorIsAdmin === false)

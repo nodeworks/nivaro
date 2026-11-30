@@ -159,3 +159,31 @@ export function zonesNeeded(
   }
   return [...out].sort()
 }
+
+/** The agent takes at most this many zones (packages/hub-agent zones.ts MAX_HUB_ZONES). */
+export const MAX_LOCATION_ZONES = 20
+
+/**
+ * The zones the agent must hold so it routes `names` on a location: the location's domain when a
+ * name IS the bare domain (names under it are the agent's own host suffix), else the managed zone
+ * a name sits in. `unknown` = names in no zone the location can use.
+ */
+export function zonesForNames(
+  names: readonly string[],
+  loc: Pick<LocationNaming, 'domain' | 'zones'>
+): { zones: string[]; unknown: string[] } {
+  const zones = new Set<string>()
+  const unknown: string[] = []
+  for (const raw of names) {
+    const n = raw.trim().toLowerCase()
+    if (!n) continue
+    if (loc.domain && n === loc.domain) zones.add(loc.domain)
+    else if (loc.domain && n.endsWith(`.${loc.domain}`)) continue
+    else {
+      const z = zoneOf(n, loc.zones ?? [])
+      if (z) zones.add(z.name)
+      else if (!unknown.includes(n)) unknown.push(n)
+    }
+  }
+  return { zones: [...zones].sort(), unknown }
+}

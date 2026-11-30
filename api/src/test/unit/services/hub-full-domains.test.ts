@@ -350,6 +350,31 @@ describe('Create app with full domains', () => {
     expect(codes(buildCreationPlan(input('x.apps.example.com'), asOwner))).toEqual([])
   })
 
+  it('a 21st DNS zone on the location is refused at plan time', () => {
+    const zones = Array.from({ length: 21 }, (_, i) => ({ resourceId: 100 + i, name: `z${i}.dev` }))
+    const busy: LocationRules = {
+      ...le,
+      zones,
+      driverNames: zones.slice(0, 20).map((z, i) => ({ envId: 500 + i, names: [`www.${z.name}`] }))
+    }
+    expect(codes(buildCreationPlan(input('z20.dev'), facts(dockerFacts(busy))))).toContain(
+      'ZONES_TOO_MANY'
+    )
+    expect(codes(buildCreationPlan(input('shop.z5.dev'), facts(dockerFacts(busy))))).toEqual([])
+    // Names under the location's own domain need no zone of their own.
+    expect(codes(buildCreationPlan(input('x.apps.example.com'), facts(dockerFacts(busy))))).toEqual(
+      []
+    )
+    expect(
+      codes(
+        buildCreationPlan(
+          input('x.apps.example.com'),
+          facts(dockerFacts({ ...le, driverNames: null }))
+        )
+      )
+    ).toContain('ZONES_UNKNOWN')
+  })
+
   it('load balancer mode re-uses a certificate the location already has', () => {
     const p = buildCreationPlan(
       input('nivaro.dev'),

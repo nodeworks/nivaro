@@ -27,7 +27,7 @@ import { inDomain, locationNameVerdict, zoneOf } from './extra-names.js'
 import { domainCertRole, type LocationRules, listenerCertRole } from './location-rules.js'
 import type { BaseStepContext } from './steps.js'
 import { StepFailure } from './steps.js'
-import type { KeyedLock } from './store.js'
+import { CREATE_LOCK_RENEW_MS, type KeyedLock } from './store.js'
 
 /** One creation at a time decides (and makes) a location's certificate for a domain. */
 export const locationCertLockKey = (buildId: number) => `nvr:hub:location-cert:${buildId}`
@@ -56,6 +56,8 @@ export interface LocationCertDeps {
   /** The per-location lock (default the step's keyed lock, ctx.deps.repoLock). */
   lock?: KeyedLock
   lockWaitMs?: number
+  /** How often the held lock is renewed (default CREATE_LOCK_RENEW_MS, 60 s). */
+  lockRenewMs?: number
 }
 
 const live = (r: HubResourceRow | null): r is HubResourceRow => !!r && !r.deleted_at
@@ -112,9 +114,16 @@ export async function ensureLocationCerts(
       await deps.sleep(LOCK_POLL_MS)
       token = await lock.take(key)
     }
+    // Renewed while held (a carried change may wait up to 30 minutes; the lock lives 5).
+    const held = token
+    const timer = setInterval(() => {
+      void lock.renew(key, held).catch(() => undefined)
+    }, deps.lockRenewMs ?? CREATE_LOCK_RENEW_MS)
+    timer.unref?.()
     try {
       return await fn()
     } finally {
+      clearInterval(timer)
       await lock.release(key, token)
     }
   }

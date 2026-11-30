@@ -978,6 +978,14 @@ export const CREATE_COPY: Record<string, Copy> = {
     title: 'That domain has no certificate on the location’s load balancer yet',
     hint: 'Add the first name in this domain through Create app, which makes its certificate.'
   },
+  ZONES_TOO_MANY: {
+    title: 'The location’s agent would need more than 20 DNS zones',
+    hint: 'Use a name in a zone already in use on this location, or under its own domain.'
+  },
+  ZONES_UNKNOWN: {
+    title: 'The Hub could not work out the location’s DNS zones',
+    hint: 'Nothing was sent to the agent. Check that every name sits in a Route 53 zone the Hub manages, then try again.'
+  },
   CERTIFICATE_NOT_ISSUED: {
     title: 'AWS has not issued the certificate for that domain yet',
     detail: true

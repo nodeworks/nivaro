@@ -88,10 +88,11 @@ export interface StackGatherDeps {
    */
   hubUrlWarning?(): string | null
   /**
-   * Full domains: the zones an AWS deploy location's agent may route (its domain and the managed
-   * public zones of its connection); null = not a location. Default location-rules.ts.
+   * Full domains: the exact zone list an AWS deploy location's agent must hold (the zones the
+   * names on the location use, plus `names`); null = not a location; throws when it cannot be
+   * made. Default location-rules.ts locationZonesInUse.
    */
-  locationZones?(driver: DockerDriverRow): Promise<string[] | null>
+  locationZones?(driver: DockerDriverRow, names: readonly string[]): Promise<string[] | null>
 }
 
 /** The database record an environment's db_ref names, read masked (no connection opened). */
@@ -408,29 +409,36 @@ export async function gatherStackFacts(
   // AGENT_UNREACHABLE stands alone.
   if (health) {
     const edge = facts.edge ?? 'traefik'
-    // Full domains: a location agent that takes the Hub's zones (0.2.7) routes the location's
-    // domain and its connection's managed public zones too; extra names are judged like names.
-    const zones = Array.isArray(health.hub_zones)
-      ? await (
+    // Full domains: a location agent that takes the Hub's zones (0.2.7) routes the zones the
+    // names on the location use; extra names are judged like names. A list that cannot be made
+    // is a problem of its own (the run would stop before sending anything).
+    const names = [...stackHostnames(env, edge), ...redirectHostnames(env, edge)]
+    let zones: string[] | null = null
+    let zoneProblem: string | null = null
+    if (Array.isArray(health.hub_zones))
+      try {
+        zones = await (
           deps.locationZones ??
-          (async (d: DockerDriverRow) =>
-            (await import('../create/location-rules.js')).locationZoneNames(d))
-        )(driver)
-      : null
-    const refusals = hostnameRefusals(
-      [...stackHostnames(env, edge), ...redirectHostnames(env, edge)],
-      driver.config,
-      {
-        taken,
-        hostSuffixes: edge === 'traefik' ? health.host_suffixes : undefined,
-        edge,
-        ...(zones ? { zones } : {})
+          (async (d: DockerDriverRow, n: readonly string[]) =>
+            (await import('../create/location-rules.js')).locationZonesInUse(d, n))
+        )(driver, names)
+      } catch (err) {
+        zoneProblem =
+          err instanceof Error && err.message
+            ? err.message
+            : "The Hub could not make the location agent's zone list."
       }
-    )
+    const refusals = hostnameRefusals(names, driver.config, {
+      taken,
+      hostSuffixes: edge === 'traefik' ? health.host_suffixes : undefined,
+      edge,
+      ...(zones ? { zones } : {})
+    })
     facts.hostnameTaken = refusals.filter((p) => p.code === 'HOSTNAME_TAKEN').map((p) => p.message)
-    facts.hostnameProblems = refusals
-      .filter((p) => p.code !== 'HOSTNAME_TAKEN')
-      .map((p) => p.message)
+    facts.hostnameProblems = [
+      ...refusals.filter((p) => p.code !== 'HOSTNAME_TAKEN').map((p) => p.message),
+      ...(zoneProblem ? [zoneProblem] : [])
+    ]
   }
 
   if (row && versionOk) {
