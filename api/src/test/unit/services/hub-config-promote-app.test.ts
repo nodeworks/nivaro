@@ -114,15 +114,30 @@ describe('promotion groups', () => {
     }
   })
 
-  it('offers no layouts or pipelines (ids inside JSON are not mapped yet)', () => {
+  it('offers forms and pipelines (hubx cfg), never their people, records or history', () => {
     expect(CONFIG_PROMOTION_GROUPS.map((g) => g.key)).toEqual([
       'flows',
       'payload_templates',
       'managed_procedures',
       'roles',
+      'layouts',
+      'pipelines',
       'settings'
     ])
     expect(tablesForGroups(['roles'])).toEqual(['nivaro_roles', 'nivaro_policies'])
+    const all = promotableTables()
+    for (const t of [
+      'nivaro_pipeline_owner_group_users',
+      'nivaro_pipeline_owner_group_teams',
+      'nivaro_workflow_instances',
+      'nivaro_workflow_history',
+      'nivaro_pipeline_instance_owners',
+      'nivaro_layout_versions',
+      'nivaro_layout_schedules',
+      'nivaro_workflow_template_versions',
+      'nivaro_owner_matrix_versions'
+    ])
+      expect(all.has(t), t).toBe(false)
   })
 
   it('settings carry no column that names roles or other rows by id', () => {

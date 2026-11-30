@@ -19,6 +19,11 @@ import { exportStepOptions, exportTriggerOptions } from './config-promote-secret
  *   template  a payload body / lookup template: placeholders name body secrets, values never in it
  *   policy    permission JSON (filters by field name): carried as written
  *   settings  only SETTINGS_PROMOTED columns (no secrets, no ids)
+ *   rules     form / pipeline JSON: carried, every id in it mapped by the reference walker
+ *             (config-promote-json); an id it cannot map refuses the plan
+ *   form_conditions  a form's `conditions`: as `rules`, minus this environment's own parts
+ *             (FORM_OWN_CONDITIONS: pinned test records, a running A/B test, an edit freeze),
+ *             which the target keeps (config-promote-keeps applyFormKeeps)
  */
 
 export type ColumnRule =
@@ -31,6 +36,34 @@ export type ColumnRule =
   | 'trigger'
   | 'template'
   | 'policy'
+  | 'rules'
+  | 'form_conditions'
+
+/** Keys of a form's `conditions` that belong to one environment (never promoted). */
+export const FORM_OWN_CONDITIONS = ['testing', 'ab', 'freeze'] as const
+
+function parseObject(v: unknown): Record<string, unknown> | null {
+  let x = v
+  if (typeof x === 'string') {
+    try {
+      x = JSON.parse(x)
+    } catch {
+      return null
+    }
+  }
+  return x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : null
+}
+
+/** A form's conditions without this environment's own parts (null when nothing else is left). */
+export function exportFormConditions(v: unknown): unknown {
+  const o = parseObject(v)
+  if (!o) return v
+  if (!FORM_OWN_CONDITIONS.some((k) => k in o)) return v
+  const out: Record<string, unknown> = {}
+  for (const [k, x] of Object.entries(o))
+    if (!(FORM_OWN_CONDITIONS as readonly string[]).includes(k)) out[k] = x
+  return Object.keys(out).length ? JSON.stringify(out) : null
+}
 
 export const COLUMN_RULES: Record<string, Record<string, ColumnRule>> = {
   nivaro_flows: {
@@ -115,6 +148,219 @@ export const COLUMN_RULES: Record<string, Record<string, ColumnRule>> = {
     row_filter: 'policy',
     validation: 'policy',
     created_at: 'audit'
+  },
+  // ── pipelines (hubx cfg): owner-group people / teams, instances and history never travel ──
+  nivaro_workflow_templates: {
+    id: 'ref',
+    name: 'carry',
+    description: 'carry',
+    color: 'carry',
+    icon: 'carry',
+    created_at: 'audit',
+    updated_at: 'audit'
+  },
+  nivaro_workflow_states: {
+    id: 'ref',
+    template: 'ref',
+    key: 'carry',
+    label: 'carry',
+    color: 'carry',
+    description: 'carry',
+    external_label: 'carry',
+    is_initial: 'carry',
+    is_terminal: 'carry',
+    lock_record: 'carry',
+    owners_not_required: 'carry',
+    skip_criteria: 'rules',
+    skip_if_no_owners: 'carry',
+    sort: 'carry',
+    stage_visibility: 'carry'
+  },
+  nivaro_workflow_transitions: {
+    id: 'ref',
+    template: 'ref',
+    from_state: 'ref',
+    to_state: 'ref',
+    label: 'carry',
+    color: 'carry',
+    required_roles: 'rules',
+    actions: 'rules',
+    sort: 'carry',
+    conditions: 'rules',
+    auto_trigger: 'carry',
+    group_label: 'carry',
+    condition_rules: 'rules',
+    requirements: 'rules',
+    comment_mode: 'carry',
+    to_previous: 'carry',
+    in_row_menu: 'carry',
+    notify_text: 'carry',
+    require_owner: 'carry',
+    allow_creator: 'carry',
+    open_when: 'rules'
+  },
+  nivaro_workflow_bindings: {
+    id: 'ref',
+    template: 'ref',
+    collection: 'carry',
+    state_field: 'carry',
+    state_field_map: 'rules',
+    auto_start: 'carry',
+    auto_start_state: 'ref',
+    owner_fallback_field: 'carry',
+    start_state_roles: 'rules',
+    start_state_allowed: 'rules'
+  },
+  nivaro_pipeline_owner_dimensions: {
+    id: 'ref',
+    binding: 'ref',
+    field: 'carry',
+    label: 'carry',
+    sort: 'carry',
+    is_row_axis: 'carry',
+    required: 'carry',
+    cascade: 'carry'
+  },
+  nivaro_pipeline_owner_groups: {
+    id: 'ref',
+    template: 'ref',
+    state: 'ref',
+    name: 'carry',
+    filters: 'rules',
+    sort: 'carry',
+    is_default: 'carry',
+    priority: 'carry',
+    max_wip: 'carry'
+  },
+  // ── forms (hubx cfg): versions, schedules and usage stay per environment ──
+  nivaro_layout_templates: {
+    id: 'ref',
+    kind: 'carry',
+    name: 'carry',
+    description: 'carry',
+    source_collection: 'carry',
+    payload: 'rules',
+    workspace: 'ref',
+    created_by: 'audit',
+    created_at: 'audit',
+    updated_at: 'audit'
+  },
+  nivaro_collection_layouts: {
+    id: 'ref',
+    collection: 'carry',
+    name: 'carry',
+    slug: 'carry',
+    layout_type: 'carry',
+    is_active: 'carry',
+    sort: 'carry',
+    conditions: 'form_conditions',
+    record_conditions: 'rules',
+    default_values: 'rules',
+    entry_config: 'rules',
+    header_fields: 'rules',
+    addendum_lock_fields: 'rules',
+    quick_picker: 'rules',
+    parent_layout_id: 'ref',
+    addendum_layout_id: 'ref',
+    pdf_template_id: 'ref',
+    workflow_template_id: 'ref',
+    accordion_mode: 'carry',
+    addendum_default_view: 'carry',
+    ai_enabled: 'carry',
+    allow_clone: 'carry',
+    allow_disable_pickers: 'carry',
+    allow_schedule: 'carry',
+    change_note: 'carry',
+    changes_tray: 'carry',
+    create_hidden: 'carry',
+    create_label: 'carry',
+    disable_clone: 'carry',
+    disable_comments: 'carry',
+    disable_delete: 'carry',
+    disable_revisions: 'carry',
+    disable_tasks: 'carry',
+    display_mode: 'carry',
+    dossier_enabled: 'carry',
+    dossier_label: 'carry',
+    email_summary_group: 'carry',
+    hide_empty: 'carry',
+    hide_integrity_banner: 'carry',
+    hide_sla_banner: 'carry',
+    pdf_button_label: 'carry',
+    pdf_cover_enabled: 'carry',
+    pdf_cover_subtitle: 'carry',
+    pdf_cover_title_field: 'carry',
+    pdf_orientation: 'carry',
+    pdf_page_size: 'carry',
+    pdf_show_logo: 'carry',
+    pdf_theme: 'carry',
+    row_order_field: 'carry',
+    sheet_width: 'carry',
+    single_active_addendum: 'carry',
+    summary_enabled: 'carry',
+    summary_hide_empty: 'carry',
+    summary_show_all: 'carry',
+    tab_mode: 'carry',
+    validate_before_next: 'carry',
+    created_at: 'audit'
+  },
+  nivaro_field_groups: {
+    id: 'ref',
+    collection: 'carry',
+    layout_id: 'ref',
+    container_id: 'ref',
+    key: 'carry',
+    label: 'carry',
+    type: 'carry',
+    icon: 'carry',
+    sort: 'carry',
+    is_collapsed: 'carry',
+    tab_mode: 'carry',
+    hide_when_empty: 'carry',
+    visibility_mode: 'carry',
+    summary_fields: 'rules',
+    summary_hide_empty: 'carry',
+    swap_config: 'rules',
+    skip_if_filled: 'rules',
+    content: 'carry',
+    content_tone: 'carry',
+    visible_when: 'rules',
+    hidden_for_roles: 'rules',
+    locked_for_roles: 'rules',
+    read_width: 'carry',
+    form_width: 'carry',
+    editor_note: 'carry',
+    i18n: 'carry'
+  },
+  nivaro_layout_field_assignments: {
+    id: 'ref',
+    layout_id: 'ref',
+    field: 'carry',
+    group_key: 'carry',
+    sort: 'carry',
+    label_override: 'carry',
+    is_visible: 'carry',
+    default_expanded: 'carry',
+    col_span: 'carry',
+    overrides: 'rules',
+    input_bindings: 'rules',
+    lock_conditions: 'rules',
+    widget_id: 'ref',
+    show_row_revisions: 'carry',
+    show_approval_chain: 'carry',
+    allow_revision_restore: 'carry',
+    hide_actions_when_collapsed: 'carry'
+  },
+  nivaro_layout_section_links: {
+    id: 'ref',
+    layout_id: 'ref',
+    template_id: 'ref',
+    group_key: 'carry',
+    field_map: 'rules',
+    created_by: 'audit',
+    created_at: 'audit',
+    confirmed_at: 'audit',
+    synced_at: 'audit'
   }
 }
 
@@ -124,7 +370,9 @@ const CARRIED: ReadonlySet<ColumnRule> = new Set([
   'steps',
   'trigger',
   'template',
-  'policy'
+  'policy',
+  'rules',
+  'form_conditions'
 ])
 
 /** Exported for the guard test: the rule of a column (settings: SETTINGS_PROMOTED + id). */
@@ -154,6 +402,7 @@ export function exportTable(table: string, rows: Record<string, SnapshotRow>): E
         data[c] = e.options
         if (e.stripped.length) stripped[key] = e.stripped
       } else if (rule === 'trigger') data[c] = exportTriggerOptions(v)
+      else if (rule === 'form_conditions') data[c] = exportFormConditions(v)
       else data[c] = v
     }
     out[key] = { hash: hashRow(data), data }

@@ -1,5 +1,6 @@
 import { type ConfigSnapshot, hashRow, type SnapshotRow } from '../config-inventory.js'
 import type { EnvKeepEntry } from '../env-refresh/registry.js'
+import { FORM_OWN_CONDITIONS } from './config-promote-export.js'
 import {
   atPath,
   exportStepOptions,
@@ -285,10 +286,35 @@ export function applyFlowKeeps(
       flows[key] = rehash(data)
     }
   // A step that needs setup in a flow the promotion does not carry: switch that flow off too.
+  // (forms: applyFormKeeps below)
   for (const flowId of offFlows.keys()) {
     if (flows?.[flowId] || !liveFlows[flowId]) continue
     const data = { ...liveFlows[flowId].data, status: 'inactive' }
     p.tables[FLOWS] = { ...(p.tables[FLOWS] ?? {}), [flowId]: rehash(data) }
+  }
+  return p
+}
+
+const FORMS = 'nivaro_collection_layouts'
+
+/**
+ * Forms (hubx cfg): the parts of a form's `conditions` that belong to this environment — pinned
+ * test records, a running A/B test, an edit freeze (FORM_OWN_CONDITIONS) — are the target's own.
+ * The source sent none (export filter); a matched form gets the target's back, a new form has
+ * none. `live` = the target's rows. Mutates and answers `p`. Pure.
+ */
+export function applyFormKeeps(p: Prepared, live: ConfigSnapshot['tables']): Prepared {
+  const forms = p.tables[FORMS]
+  if (!forms) return p
+  const liveForms = live[FORMS] ?? {}
+  for (const [key, row] of Object.entries(forms)) {
+    const own = parseJsonObject(liveForms[key]?.data.conditions)
+    if (!own || !('conditions' in row.data)) continue
+    const keep: Record<string, unknown> = {}
+    for (const k of FORM_OWN_CONDITIONS) if (k in own) keep[k] = own[k]
+    if (!Object.keys(keep).length) continue
+    const incoming = parseJsonObject(row.data.conditions) ?? {}
+    forms[key] = rehash({ ...row.data, conditions: JSON.stringify({ ...incoming, ...keep }) })
   }
   return p
 }
