@@ -1348,6 +1348,8 @@ describe('secrets', () => {
     expect(out.status).toBe('failed')
     const ch = await store.readChange(p.changeId)
     expect(ch?.steps[0].error?.message).toContain(HUB_MASK)
+    // The provider's own code is kept beside the generic one (a location removal reads it).
+    expect(ch?.steps[0].error).toMatchObject({ code: 'PROVIDER_ERROR', providerCode: 'BAD_TOKEN' })
     expect(JSON.stringify(ch)).not.toContain(SECRET)
     expect(JSON.stringify(ch)).not.toContain('test-secret-connection-key')
     const all = vi
@@ -1355,6 +1357,26 @@ describe('secrets', () => {
       .mock.calls.map((c) => JSON.stringify(c[0]))
       .join('\n')
     expect(all).not.toContain(SECRET)
+  })
+
+  it('drops a provider code that echoes a secret or is not code-shaped', async () => {
+    const { ProviderError } = await import('../../../services/hub/providers/types.js')
+    for (const [name, providerCode] of [
+      ['echo-code', `Denied${SECRET}`],
+      ['text-code', 'not a code: see the docs']
+    ] as const) {
+      const p = await engine.planResourceChange(
+        appReq([{ action: 'create', type: 'fake.box', fields: { name, token: SECRET } }]),
+        ADMIN
+      )
+      provider.failNext = new ProviderError(providerCode, 'refused', { status: 400 })
+      const out = await engine.startResourceChange(p.changeId, { planHash: p.planHash }, ADMIN)
+      expect(out.status).toBe('failed')
+      const ch = await store.readChange(p.changeId)
+      expect(ch?.steps[0].error?.code).toBe('PROVIDER_ERROR')
+      expect(ch?.steps[0].error?.providerCode).toBeUndefined()
+      expect(JSON.stringify(ch)).not.toContain(SECRET)
+    }
   })
 })
 

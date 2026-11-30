@@ -1,8 +1,8 @@
 import { ConfirmButton, ErrorNotice, QueryErrorState } from '@nivaro/shared'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, Container, GitBranch, Plus, Trash2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Cloud, Container, GitBranch, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SimpleSelect } from '@/components/ui/simple-select'
@@ -35,8 +35,16 @@ import {
   ghostButton,
   ListPaneHeader,
   listPaneClass,
-  SecretInput
+  SecretInput,
+  ToneChip
 } from './hub-parts'
+import {
+  LOCATION_STATUS_TONE,
+  type LocationSummary,
+  locationForDriver,
+  locationStatusWords,
+  useLocations
+} from './locations/locations-api'
 import { DriverStorageCard } from './ops/HubStorage'
 
 /**
@@ -61,6 +69,11 @@ export default function HubDrivers() {
 
 function DriversAdmin() {
   const drivers = useDriverOptions(true)
+  // AWS deploy locations: which drivers a build made, and builds that made no driver yet.
+  const locations = useLocations()
+  const unfinished = (locations.data ?? []).filter(
+    (l) => l.kind === 'build' && l.driver_id == null && l.status !== 'removed'
+  )
   const [params, setParams] = useSearchParams()
   const selected = Number(params.get('driver')) || null
   const creating = params.get('new') === '1'
@@ -88,16 +101,34 @@ function DriversAdmin() {
         <ListPaneHeader
           label={countLabel(drivers.data?.length, 'driver', 'drivers')}
           actions={
-            <button
-              type='button'
-              aria-pressed={creating}
-              className={cn(ghostButton, creating && 'bg-accent')}
-              onClick={() => show({ create: true })}
-            >
-              <Plus className='h-3.5 w-3.5' aria-hidden /> New driver
-            </button>
+            <>
+              <Link to='/hub/drivers/aws/new' className={ghostButton}>
+                <Cloud className='h-3.5 w-3.5' aria-hidden /> Add AWS location
+              </Link>
+              <button
+                type='button'
+                aria-pressed={creating}
+                className={cn(ghostButton, creating && 'bg-accent')}
+                onClick={() => show({ create: true })}
+              >
+                <Plus className='h-3.5 w-3.5' aria-hidden /> New driver
+              </button>
+            </>
           }
         />
+        {locations.isError && (
+          <p className='m-0 border-b border-slate-200 px-3 py-2 text-[11px] text-slate-500 dark:border-border dark:text-muted-foreground'>
+            Could not read the AWS locations, so their badges are missing.{' '}
+            <button
+              type='button'
+              className='font-medium text-sky-700 hover:underline dark:text-nvr-cyan'
+              onClick={() => void locations.refetch()}
+            >
+              Try again
+            </button>
+          </p>
+        )}
+        {unfinished.length > 0 && <UnfinishedBuilds builds={unfinished} />}
         {drivers.isPending ? (
           <div className='space-y-2 p-3'>
             {[0, 1].map((i) => (
@@ -117,36 +148,60 @@ function DriversAdmin() {
           </p>
         ) : (
           <ul className='m-0 list-none space-y-0.5 p-2'>
-            {drivers.data.map((d) => (
-              <li key={d.id}>
-                <button
-                  type='button'
-                  onClick={() => show({ driver: d.id })}
-                  aria-current={d.id === selected && !creating ? 'true' : undefined}
-                  className={cn(
-                    'w-full rounded-md px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50',
-                    d.id === selected && !creating ? 'bg-accent' : 'hover:bg-muted'
-                  )}
-                >
-                  <span className='block truncate text-[13px] font-medium text-slate-900 dark:text-foreground'>
-                    {d.name}
-                  </span>
-                  <span className='mt-0.5 flex items-center gap-1 truncate font-mono text-[11px] text-slate-500 dark:text-muted-foreground'>
-                    {d.kind === 'docker' ? (
-                      <>
-                        <Container className='h-3 w-3 shrink-0' aria-hidden />
-                        Docker · {d.config.agent_url}
-                      </>
-                    ) : (
-                      <>
-                        <GitBranch className='h-3 w-3 shrink-0' aria-hidden />
-                        {d.config.project} · {d.config.branch}
-                      </>
+            {drivers.data.map((d) => {
+              const aws = locationForDriver(locations.data, d.id)
+              return (
+                <li key={d.id}>
+                  <button
+                    type='button'
+                    onClick={() => show({ driver: d.id })}
+                    aria-current={d.id === selected && !creating ? 'true' : undefined}
+                    className={cn(
+                      'w-full rounded-md px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50',
+                      d.id === selected && !creating ? 'bg-accent' : 'hover:bg-muted'
                     )}
-                  </span>
-                </button>
-              </li>
-            ))}
+                  >
+                    <span className='flex min-w-0 items-center gap-1.5'>
+                      <span className='truncate text-[13px] font-medium text-slate-900 dark:text-foreground'>
+                        {d.name}
+                      </span>
+                      {aws && (
+                        <ToneChip
+                          compact
+                          tone={
+                            aws.suspended
+                              ? 'down'
+                              : aws.status === 'ready'
+                                ? 'neutral'
+                                : LOCATION_STATUS_TONE[aws.status]
+                          }
+                          tip='Made by an AWS location build'
+                        >
+                          {aws.suspended
+                            ? 'AWS · suspended'
+                            : aws.status === 'ready'
+                              ? 'AWS'
+                              : `AWS · ${locationStatusWords(aws.status)}`}
+                        </ToneChip>
+                      )}
+                    </span>
+                    <span className='mt-0.5 flex items-center gap-1 truncate font-mono text-[11px] text-slate-500 dark:text-muted-foreground'>
+                      {d.kind === 'docker' ? (
+                        <>
+                          <Container className='h-3 w-3 shrink-0' aria-hidden />
+                          Docker · {d.config.agent_url}
+                        </>
+                      ) : (
+                        <>
+                          <GitBranch className='h-3 w-3 shrink-0' aria-hidden />
+                          {d.config.project} · {d.config.branch}
+                        </>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
           </ul>
         )}
       </aside>
@@ -180,6 +235,7 @@ function DriversAdmin() {
           <DriverForm
             key={current.id}
             driver={current}
+            location={locationForDriver(locations.data, current.id)}
             fresh={fresh && fresh.id === current.id ? fresh.token : null}
             onFresh={(token) => setFresh(token ? { id: current.id, token } : null)}
             onSaved={() => {}}
@@ -222,9 +278,12 @@ function DriverForm({
   onFresh,
   onSaved,
   onCancel,
-  onDeleted
+  onDeleted,
+  location
 }: {
   driver: HubDriver | null
+  /** The AWS location build that made this driver (its own page has the parts and actions). */
+  location?: LocationSummary | null
   fresh: string | null
   onFresh: (token: string | null) => void
   onSaved: (id: number) => void
@@ -341,6 +400,26 @@ function DriverForm({
           )}
         </div>
 
+        {location && (
+          <Link
+            to={`/hub/drivers/aws/${location.id}`}
+            className='flex items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50 dark:border-border dark:bg-card'
+          >
+            <Cloud
+              className='h-4 w-4 shrink-0 text-slate-500 dark:text-muted-foreground'
+              aria-hidden
+            />
+            <span className='min-w-0 flex-1'>
+              <span className='block text-[13px] font-medium text-slate-900 dark:text-foreground'>
+                AWS deploy location · {locationStatusWords(location.status)}
+              </span>
+              <span className='block text-[12px] text-slate-500 dark:text-muted-foreground'>
+                What it made, its monthly cost, Update agent and Remove are on its build page.
+              </span>
+            </span>
+            <ChevronRight className='h-4 w-4 shrink-0 text-slate-400' aria-hidden />
+          </Link>
+        )}
         <div className='grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-white p-4 sm:grid-cols-2 dark:border-border dark:bg-card'>
           <Field id={id('name')} label='Name' error={tried ? errors.name : null}>
             <Input
@@ -482,6 +561,38 @@ function DriverForm({
           </Button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** AWS location builds that have no driver yet (building, stopped or interrupted). */
+function UnfinishedBuilds({ builds }: { builds: LocationSummary[] }) {
+  return (
+    <div className='border-b border-slate-200 p-2 dark:border-border'>
+      <p className='m-0 px-1.5 pt-1 pb-1.5 text-[11px] font-medium text-slate-500 dark:text-muted-foreground'>
+        AWS locations not ready yet
+      </p>
+      <ul className='m-0 list-none space-y-0.5 p-0'>
+        {builds.map((b) => (
+          <li key={b.id}>
+            <Link
+              to={`/hub/drivers/aws/${b.id}`}
+              className='flex w-full items-center gap-2 rounded-md px-2.5 py-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50'
+            >
+              <Cloud
+                className='h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-muted-foreground'
+                aria-hidden
+              />
+              <span className='min-w-0 flex-1 truncate text-[13px] font-medium text-slate-900 dark:text-foreground'>
+                {b.name}
+              </span>
+              <ToneChip compact tone={LOCATION_STATUS_TONE[b.status] ?? 'neutral'}>
+                {locationStatusWords(b.status)}
+              </ToneChip>
+            </Link>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

@@ -163,7 +163,7 @@ export function planApp(desired: DesiredResource | null, observed: Observed | nu
         'delete',
         observed.externalId,
         `Delete ${typedName(label(APP), observed.name ?? observed.externalId)}: sign-in through it stops.`,
-        { preconditions: { name: observed.name } }
+        { preconditions: { $exists: true, $name: observed.name ?? null } }
       )
     ]
   }
@@ -199,7 +199,7 @@ export function planApp(desired: DesiredResource | null, observed: Observed | nu
       `Change ${fieldWords(spec, changes)} on ${name}.`,
       {
         changes,
-        preconditions: preconditionsOf(changes, { ...observed.fields, tags: observed.tags })
+        preconditions: preconditionsOf(changes, observed.fields, observed.tags)
       }
     )
   ]
@@ -392,7 +392,7 @@ export function planRole(desired: DesiredResource | null, observed: Observed | n
       `Change ${fieldWords(spec, changes)} on ${name}.`,
       {
         changes,
-        preconditions: preconditionsOf(changes, observed.fields)
+        preconditions: preconditionsOf(changes, observed.fields, observed.tags)
       }
     )
   ]
@@ -620,7 +620,7 @@ export function planPerm(desired: DesiredResource | null, observed: Observed | n
       `Change ${fieldWords(spec, changes)} on ${name}.`,
       {
         changes,
-        preconditions: preconditionsOf(changes, observed.fields)
+        preconditions: preconditionsOf(changes, observed.fields, observed.tags)
       }
     )
   ]

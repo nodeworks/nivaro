@@ -22,6 +22,12 @@ import { join } from 'node:path'
  */
 
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/
+/**
+ * _FILE settings their own module reads, so an unreadable file is that module's warning rather
+ * than a stopped boot: HUB_RDS_CA_FILE (services/hub/db/rds-ca.ts) only narrows what the Hub
+ * offers; a Hub that cannot read it refuses RDS and keeps serving.
+ */
+const READ_ELSEWHERE: ReadonlySet<string> = new Set(['HUB_RDS_CA_FILE'])
 const DEFAULT_DIR = '/run/secrets'
 
 export interface EnvFileResult {
@@ -73,7 +79,7 @@ export function loadEnvFiles(
 
   // 2. X_FILE variables — explicit, so they win over the folder.
   for (const key of Object.keys(env).sort()) {
-    if (!key.endsWith('_FILE')) continue
+    if (!key.endsWith('_FILE') || READ_ELSEWHERE.has(key)) continue
     const name = key.slice(0, -'_FILE'.length)
     const path = env[key]
     if (!ENV_NAME.test(name) || !path) continue

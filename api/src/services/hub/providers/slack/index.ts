@@ -420,7 +420,7 @@ function planChannel(desired: DesiredResource | null, observed: Observed | null)
         externalId: observed.externalId,
         reason: `Archive ${typedName(label, observed.name)} (unarchive brings it back).`,
         changes: [],
-        preconditions: { name: observed.name },
+        preconditions: { $exists: true, $name: observed.name ?? null },
         risk: []
       }
     ]
@@ -470,7 +470,10 @@ function planChannel(desired: DesiredResource | null, observed: Observed | null)
             )
       }.`,
       changes,
-      preconditions: { name: observed.name, archived: observed.status === 'archived' },
+      // `$name` / `$status` read the observation's own name and status (engine/plan.ts
+      // preconditionValue); a bare `archived` key read fields.archived, which a channel does not
+      // have, so every channel update stopped with PRECONDITION_CHANGED.
+      preconditions: { $name: observed.name ?? null, $status: observed.status ?? null },
       risk: []
     }
   ]
@@ -523,7 +526,7 @@ function planBookmark(desired: DesiredResource | null, observed: Observed | null
         externalId: observed.externalId,
         reason: `Remove ${typedName(label, observed.name)} from the channel.`,
         changes: [],
-        preconditions: { title: observed.name },
+        preconditions: { $exists: true, $name: observed.name ?? null },
         risk: []
       }
     ]
@@ -558,7 +561,7 @@ function planBookmark(desired: DesiredResource | null, observed: Observed | null
       externalId: observed.externalId,
       reason: `Update ${typedName(label, observed.name)}: ${words(BOOKMARK, changes)}.`,
       changes,
-      preconditions: { title: observed.name },
+      preconditions: { $name: observed.name ?? null },
       risk: []
     }
   ]

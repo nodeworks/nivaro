@@ -43,6 +43,9 @@ export const PART_TYPES = [
 export type PartType = (typeof PART_TYPES)[number]
 export const MAX_PARTS = 6
 
+/** Parts that give a name its certificate: never on an AWS deploy location. */
+export const TLS_PARTS: readonly PartType[] = ['acme.certificate']
+
 const PART_WORDS: Record<PartType, string> = {
   'vercel.project': 'Vercel project',
   'auth0.application': 'Auth0 application',
@@ -193,7 +196,8 @@ export function ProviderPartsEditor({
   onChange,
   tried,
   kind,
-  stackRedis
+  stackRedis,
+  noTls
 }: {
   idPrefix: string
   envKey: string
@@ -204,12 +208,20 @@ export function ProviderPartsEditor({
   kind: string
   /** The Docker stack's Redis (bundled | external); null off Docker. */
   stackRedis: string | null
+  /**
+   * An AWS deploy location: Traefik or its load balancer owns every name's certificate, so a
+   * TLS certificate part is not offered (the planner refuses it: TLS_BY_LOCATION).
+   */
+  noTls?: boolean
 }) {
   const types = useQuery({ queryKey: providerKeys.types(), queryFn: fetchProviderTypes })
   const set = (uid: string, patch: Partial<PartDraft>) =>
     onChange(parts.map((p) => (p.uid === uid ? { ...p, ...patch } : p)))
   const offered = PART_TYPES.filter(
-    (t) => partTypeInfo(types.data, t) && (kind === 'docker' || !STACK_BOUND.includes(t))
+    (t) =>
+      partTypeInfo(types.data, t) &&
+      (kind === 'docker' || !STACK_BOUND.includes(t)) &&
+      !(noTls && TLS_PARTS.includes(t))
   )
   const together = envPartsProblem(parts, { kind, stackRedis })
   return (

@@ -20,6 +20,7 @@ import type { Role, StackSpec } from './spec.js'
 import {
   APP_USER,
   folderOk,
+  pgVolumePlan,
   redisConstraint,
   redisVolumePlan,
   uploadsVolumePlan,
@@ -34,6 +35,8 @@ export type RenderConfig = {
   traefikVersion?: 2 | 3
   entrypoints: readonly string[]
   certResolver?: string | null
+  /** false = a load balancer ends TLS: plain-http routers on `web`. true when absent. */
+  edgeTls?: boolean
   extensionsShared: boolean
   extensionsHostRoot: string
   volumeDriver: string
@@ -44,6 +47,11 @@ export type RenderConfig = {
   /** HUB_AGENT_REDIS_PIN_LABEL: bundled Redis only on nodes with this label; absent = anywhere. */
   redisPinLabel?: { key: string; value: string } | null
   redisImage: string | null
+  /** HUB_AGENT_POSTGRES_IMAGE; absent/null = a bundled database cannot be rendered. */
+  postgresImage?: string | null
+  /** HUB_AGENT_POSTGRES_VOLUME_*: absent = the Redis volume rule (volumes.ts pgVolumeOf). */
+  pgVolumeDriver?: string
+  pgVolumeOpts?: Record<string, string> | null
 }
 
 export type RenderContext = {
@@ -99,11 +107,11 @@ export type EngineServiceSpec = {
   UpdateConfig: {
     Parallelism: number
     Delay: number
-    Order: 'start-first'
+    Order: 'start-first' | 'stop-first'
     FailureAction: 'rollback'
     Monitor: number
   }
-  RollbackConfig: { Parallelism: number; Order: 'start-first' }
+  RollbackConfig: { Parallelism: number; Order: 'start-first' | 'stop-first' }
   EndpointSpec?: { Ports: Array<{ TargetPort: number; PublishedPort: number }> }
 }
 
@@ -127,6 +135,11 @@ export const CA_BUNDLE_ENV = 'NODE_EXTRA_CA_CERTS'
  * 1000 (mode 0400): a root-owned 0400 file could not be read by the server.
  */
 export const SECRET_FILE_OWNER = { UID: '1000', GID: '1000', Mode: 0o400 } as const
+
+/** Bundled Postgres (0.2.6): the service answers on 5432 as user and database `nivaro`. */
+const PG_PORT = 5432
+const PG_NAME = 'nivaro'
+const PG_DATA = '/var/lib/postgresql/data'
 
 const UPDATE_CONFIG = {
   Parallelism: 1,
@@ -227,7 +240,11 @@ function traefikLabels(
   // 0.2.5: with the stack's own certificate (edge_tls, served from Traefik's file provider) the
   // routers carry `tls=true` and no resolver: Traefik takes the certificate from its store by SNI.
   const resolver = fileCert ? undefined : cfg.certResolver
+  const plain = cfg.edgeTls === false
   const tls = (router: string): Record<string, string> => {
+    // Edge TLS off (HUB_AGENT_EDGE_TLS=off): the load balancer in front ends TLS, so the routers
+    // sit on the plain `web` entrypoint with no tls and no resolver.
+    if (plain) return { [`traefik.http.routers.${router}.entrypoints`]: 'web' }
     const out: Record<string, string> = {
       [`traefik.http.routers.${router}.entrypoints`]: cfg.entrypoints.join(','),
       [`traefik.http.routers.${router}.tls`]: 'true'
@@ -267,7 +284,7 @@ function traefikLabels(
       })
       // HostRegexp gives ACME no name to ask for: a wildcard certificate (DNS challenge on the
       // resolver) covers every name the pattern matches.
-      if (cfg.certResolver) out[`traefik.http.routers.${p}.tls.domains[0].main`] = pattern
+      if (cfg.certResolver && !plain) out[`traefik.http.routers.${p}.tls.domains[0].main`] = pattern
     }
     return out
   }
@@ -301,7 +318,7 @@ function traefikLabels(
         [`traefik.http.routers.${p}.service`]: r
       })
       // As the web pattern router: the wildcard name to ask the resolver for.
-      if (cfg.certResolver) out[`traefik.http.routers.${p}.tls.domains[0].main`] = pattern
+      if (cfg.certResolver && !plain) out[`traefik.http.routers.${p}.tls.domains[0].main`] = pattern
     }
     return out
   }
@@ -333,6 +350,10 @@ export function renderServices(
   }
   const bundled = spec.redis === 'bundled'
   if (bundled && !cfg.redisImage) throw new Error('renderServices: no redis image configured')
+
+  const bundledDb = spec.database === 'bundled'
+  if (bundledDb && !cfg.postgresImage)
+    throw new Error('renderServices: no postgres image configured')
 
   const owner = ownershipLabels(stack, spec)
   const labelsFor = (role: string) => ({
@@ -416,6 +437,14 @@ export function renderServices(
     if (r.role !== 'all') env.set('NIVARO_ROLE', r.role)
     else env.delete('NIVARO_ROLE')
     if (bundled) env.set('REDIS_URL', `redis://${serviceName(stack, 'redis')}:6379`)
+    // The password is the stack's DB_PASSWORD secret, which Nivaro reads at /run/secrets.
+    if (bundledDb) {
+      env.set('DB_CLIENT', 'pg')
+      env.set('DB_HOST', serviceName(stack, 'postgres'))
+      env.set('DB_PORT', String(PG_PORT))
+      env.set('DB_DATABASE', PG_NAME)
+      env.set('DB_USER', PG_NAME)
+    }
     env.set('STORAGE_LOCAL_ROOT', storageRoot)
     if (caRef) env.set(CA_BUNDLE_ENV, `${SECRETS_PATH}/${caRef.File.Name}`)
 
@@ -501,6 +530,45 @@ export function renderServices(
       Mode: { Replicated: { Replicas: 1 } },
       UpdateConfig: { ...UPDATE_CONFIG },
       RollbackConfig: { ...ROLLBACK_CONFIG }
+    })
+  }
+  if (bundledDb) {
+    const ref = secrets.find((s) => s.File.Name === 'DB_PASSWORD')
+    if (!ref) throw new Error('renderServices: a bundled database needs the DB_PASSWORD secret')
+    const labels = labelsFor('postgres')
+    services.push({
+      Name: serviceName(stack, 'postgres'),
+      Labels: { ...labels },
+      TaskTemplate: {
+        ContainerSpec: {
+          Image: cfg.postgresImage as string,
+          Env: envList(
+            new Map([
+              ['POSTGRES_USER', PG_NAME],
+              ['POSTGRES_DB', PG_NAME],
+              ['POSTGRES_PASSWORD_FILE', `${SECRETS_PATH}/DB_PASSWORD`],
+              // A sub-folder: the volume's root may hold lost+found, which initdb refuses.
+              ['PGDATA', `${PG_DATA}/pgdata`]
+            ])
+          ),
+          Labels: { ...labels },
+          // Only the one secret, readable by the image's postgres user whatever its uid.
+          Secrets: [
+            {
+              ...ref,
+              File: { Name: 'DB_PASSWORD', UID: '0', GID: '0', Mode: 0o444 }
+            }
+          ],
+          Mounts: [volumeMount(pgVolumePlan(stack, cfg), PG_DATA)]
+        },
+        Resources: {},
+        RestartPolicy: { Condition: 'any' },
+        Networks: [{ Target: ctx.network }]
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+      // One replica holds the data: stop it before the new one starts, never two on one volume.
+      UpdateConfig: { ...UPDATE_CONFIG, Order: 'stop-first' },
+      RollbackConfig: { ...ROLLBACK_CONFIG, Order: 'stop-first' }
     })
   }
   return services

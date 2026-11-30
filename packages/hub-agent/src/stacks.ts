@@ -72,6 +72,8 @@ import {
   folderUnderExport,
   isNfsOpts,
   nfsExport,
+  pgVolumeOf,
+  pgVolumePlan,
   redisConstraint,
   redisVolumeChanged,
   redisVolumeOf,
@@ -327,13 +329,13 @@ function imageOf(s: ServiceRow | Obj | undefined): string {
   return typeof img === 'string' ? img : ''
 }
 
-/** The Nivaro service a stack summary reports (web, else all, else any but redis). */
+/** The Nivaro service a stack summary reports (web, else all, else any but redis or postgres). */
 function mainService(services: ServiceRow[]): ServiceRow | undefined {
   const role = (s: ServiceRow) => labelsOf(s)[LABEL_ROLE]
   return (
     services.find((s) => role(s) === 'web') ??
     services.find((s) => role(s) === 'all') ??
-    services.find((s) => role(s) !== 'redis')
+    services.find((s) => role(s) !== 'redis' && role(s) !== 'postgres')
   )
 }
 
@@ -440,6 +442,8 @@ export function stackHash(spec: StackSpec, cfg: AgentConfig, nodeId: string): st
     traefikVersion: cfg.traefikVersion,
     entrypoints: cfg.entrypoints,
     certResolver: cfg.certResolver ?? null,
+    // Only when off, so a stack on an agent with TLS on keeps the hash it had before.
+    ...(cfg.edgeTls ? {} : { edgeTls: false }),
     redisImage: cfg.redisImage,
     volumeDriver: cfg.volumeDriver,
     volumeOpts: cfg.volumeOpts,
@@ -452,7 +456,11 @@ export function stackHash(spec: StackSpec, cfg: AgentConfig, nodeId: string): st
     ...(nfsExport(cfg) !== null ? { uploadsLayout: 'per-stack' } : {}),
     ...(redisVolumeChanged(cfg) ? { redisVolume: redisVolumeOf(cfg) } : {}),
     // Never the agent's node id: an agent that moves must not change a stack's hash.
-    ...(redisConstraint(cfg) ? { redisPin: redisConstraint(cfg) } : {})
+    ...(redisConstraint(cfg) ? { redisPin: redisConstraint(cfg) } : {}),
+    // 0.2.6: only for a stack with a bundled database, so every other stack keeps its hash.
+    ...(spec.database === 'bundled'
+      ? { postgresImage: cfg.postgresImage, pgVolume: pgVolumeOf(cfg) }
+      : {})
   }
   return sha256(JSON.stringify(canonical({ v: 1, spec: specHash(spec, cfg.hmacKey), agent })))
 }
@@ -811,6 +819,12 @@ export async function applyStack(
   // hash on the service labels: no task restarts, Traefik reloads its store on the file event.
   let edgeTls: ApplyResult['edge_tls']
   if (spec.edge_tls !== undefined) {
+    if (!cfg.edgeTls)
+      throw new StackError(
+        409,
+        'TLS_NOT_CONFIGURED',
+        'This agent runs with HUB_AGENT_EDGE_TLS=off: a load balancer ends TLS, so it serves no stack certificate'
+      )
     if (!cfg.traefikDynamicDir)
       throw new StackError(
         409,
@@ -831,6 +845,7 @@ export async function applyStack(
   // 3. Volumes: uploads (on an export, the stack's own folder) and Redis, each with its driver.
   const wantVolumes = [uploads]
   if (spec.redis === 'bundled') wantVolumes.push(redisVolumePlan(name, cfg))
+  if (spec.database === 'bundled') wantVolumes.push(pgVolumePlan(name, cfg))
   for (const v of wantVolumes) {
     if (myVolumes.some((x) => x.Name === v.name)) continue
     const r = await engine.call('POST', '/volumes/create', {
@@ -1344,10 +1359,10 @@ export async function removeStack(
 
   // 0.2.1: the app's services first, the stack's Redis LAST: a remove that fails part way never
   // leaves an app process running without the Redis that holds its maintenance freeze.
-  const order = [...mine].sort(
-    (a, b) =>
-      Number(labelsOf(a)[LABEL_ROLE] === 'redis') - Number(labelsOf(b)[LABEL_ROLE] === 'redis')
-  )
+  // 0.2.6: the same for the bundled database, so no app process outlives its Postgres.
+  const lastRole = (s: ServiceRow) =>
+    Number(['redis', 'postgres'].includes(String(labelsOf(s)[LABEL_ROLE])))
+  const order = [...mine].sort((a, b) => lastRole(a) - lastRole(b))
   for (const s of order) {
     const n = nameOf(s)
     const r = await engine.call('DELETE', `/services/${n}`)

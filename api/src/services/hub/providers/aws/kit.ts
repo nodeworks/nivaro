@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { HUB_IDENTITY_TAG, madeByThisHub } from '../hub-identity.js'
 import { fieldWords } from '../plan-words.js'
 import type { HubResourceRow } from '../store.js'
 import {
@@ -17,7 +19,8 @@ import {
   ProviderError,
   type ResourceTypeSpec,
   type RiskFlag,
-  type SnapshotRef
+  type SnapshotRef,
+  versionPrefixMatches
 } from '../types.js'
 import { regionsOf, resolveRegion } from './client.js'
 
@@ -111,12 +114,25 @@ export interface AwsTypeDef {
     desired: DesiredResource,
     region: string
   ): Promise<Observed | null>
+  /**
+   * Every live part tagged for resource row `resourceId`, found ONLY by its `nivaro-hub:resource`
+   * tag (never by name): a create whose provider id was never recorded may still have made it.
+   * Any Hub's (row ids repeat across Hubs): the engine picks this Hub's by its identity tag. A part
+   * already going away is left out. Used before a delete or a discard of a row with no provider
+   * id (engine/plan.ts findOwnAtProvider), so a half-made instance is deleted, not forgotten
+   * while it bills.
+   */
+  findOwn?(ctx: ProviderContext, resourceId: number, region: string): Promise<Observed[]>
   snapshot?(ctx: ProviderContext, id: string, region: string): Promise<SnapshotRef>
   /** Throws a ProviderError when the change is one the type refuses (a volume shrink). */
   checkPlan?(desired: DesiredResource, observed: Observed | null, ctx: ProviderContext): void
   /** The desired fields as they are compared with `observed` (drop what the provider does not echo). */
   normalize?(fields: Record<string, unknown>): Record<string, unknown>
-  /** Plan-time data stored on the op and handed back to apply (client tokens, snapshot names). */
+  /**
+   * Plan-time data stored on the op and handed back to apply. It is part of the plan hash, so it
+   * comes from the plan's own inputs only, never the clock (a clock value made every START refuse
+   * STALE_PLAN). Create idempotency tokens are made at apply time instead: `createToken`.
+   */
   opData?(
     ctx: ProviderContext,
     desired: DesiredResource | null,
@@ -144,6 +160,46 @@ function canon(v: unknown): string {
     return x
   }
   return JSON.stringify(norm(v) ?? null)
+}
+
+/**
+ * The idempotency token one create sends (EC2 RunInstances / CreateVolume / CreateNatGateway
+ * ClientToken, ACM IdempotencyToken), made at APPLY time so it is never part of the plan hash.
+ *
+ * Built only from stable inputs: the Hub resource row (inserted before the provider call, so a
+ * resumed create sees the same row), the provider id it last named (a re-create of a resource that
+ * vanished, or a replace, must not get back what an earlier create made: AWS keeps a token for a
+ * while after the resource is gone) and a hash of the desired fields and refs (secret values by
+ * fingerprint only). Same create replayed = same token, so AWS answers the resource it already
+ * made instead of launching a second one; two resources = two tokens.
+ *
+ * A token an older plan stored on the op (`op.data.clientToken`) is honoured, so a change planned
+ * before this rule resumes with the token its first attempt sent. With no row (never the case in
+ * the engine) no token is sent at all: a shared token could hand one resource another's.
+ */
+export function createToken(
+  desired: DesiredResource,
+  op: PlannedOp,
+  prefix: string,
+  opts: { max: number; alnum?: boolean }
+): string | undefined {
+  const stored = op.data?.clientToken
+  if (typeof stored === 'string' && stored) return stored.slice(0, opts.max)
+  const row = desired.resourceId
+  if (row == null || !Number.isInteger(row) || row <= 0) return undefined
+  const fields: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(desired.fields)) {
+    const fp = (v as { fingerprint?: unknown } | null)?.fingerprint
+    fields[k] = v && typeof v === 'object' && typeof fp === 'string' ? { fingerprint: fp } : v
+  }
+  const hash = createHash('sha256')
+    .update(
+      canon({ type: desired.type, was: desired.externalId ?? null, fields, refs: desired.refs })
+    )
+    .digest('hex')
+  const head = `${prefix}${row}`
+  if (opts.alnum) return `${head}${hash}`.replace(/[^A-Za-z0-9]/g, '').slice(0, opts.max)
+  return `${head}-${hash.slice(0, 16)}`.slice(0, opts.max)
 }
 
 const isEmpty = (v: unknown) =>
@@ -209,7 +265,7 @@ export function planFor(
           kind: 'delete',
           reason: `Delete ${label} ${name}`,
           changes: [],
-          preconditions: pre(observed, [])
+          preconditions: pre(observed, [], 'delete')
         },
         'delete'
       )
@@ -253,7 +309,12 @@ export function planFor(
     // An unresolved ref (parent not created yet) counts as a change unless nothing is set.
     if (want === null) {
       if (isEmpty(have)) continue
-    } else if (sameValue(want, have) || (isEmpty(want) && isEmpty(have))) continue
+    } else if (
+      sameValue(want, have) ||
+      (isEmpty(want) && isEmpty(have)) ||
+      (f.versionPrefix && versionPrefixMatches(want, have))
+    )
+      continue
     changes.push({ field: f.key, from: have, to: want })
     if (f.replaceOnChange || f.createOnly) replace = true
   }
@@ -288,15 +349,48 @@ export function planFor(
   ]
 }
 
-function pre(observed: Observed, changes: FieldChange[]): Record<string, unknown> {
+/**
+ * What a delete / update relies on. The status and version are the observed TOP level, so they
+ * take the engine's `$` keys (engine/plan.ts preconditionValue): a bare `status` reads
+ * `observed.fields.status`, which no AWS type carries, so every run of such a step stopped
+ * PRECONDITION_CHANGED before it sent anything.
+ *
+ * A delete relies only on the part still being there (`$exists`): a status that flips between plan
+ * and run (an instance stopping, a volume attaching) must not block a removal, and a delete sends
+ * no value read from the old state.
+ */
+function pre(
+  observed: Observed,
+  changes: FieldChange[],
+  kind: 'update' | 'delete' = 'update'
+): Record<string, unknown> {
+  if (kind === 'delete') return { $exists: true }
   const out: Record<string, unknown> = {}
-  if (observed.status) out.status = observed.status
-  if (observed.version) out.version = observed.version
+  if (observed.status) out.$status = observed.status
+  if (observed.version) out.$version = observed.version
   for (const c of changes) if (c.from !== undefined && !c.secret) out[c.field] = c.from
   return out
 }
 
 // ── Apply ──
+
+/**
+ * A part found by tag is THIS Hub's earlier create of this row: the row's resource tag AND this
+ * Hub's identity tag (hub-identity.ts). A row id alone repeats across Hubs on one account, so a
+ * part with only the resource tag (another Hub's, or one made before the identity tag) is never
+ * re-used or modified: the create refuses ALREADY_EXISTS (adopt it instead).
+ */
+function ownEarlierCreate(found: Observed, mark: string | undefined): boolean {
+  return !!mark && found.tags['nivaro-hub:resource'] === mark && madeByThisHub(found.tags)
+}
+
+/**
+ * A part with this row's resource tag but no Hub identity: made before the identity tag (maybe
+ * by this Hub, maybe by another on the account). Never re-used; a person checks it.
+ */
+export function untaggedRowPart(found: Observed, mark: string | undefined): boolean {
+  return !!mark && found.tags['nivaro-hub:resource'] === mark && !found.tags[HUB_IDENTITY_TAG]
+}
 
 const DUPLICATE =
   /^(InvalidGroup\.Duplicate|InvalidVpc\.Duplicate|.*AlreadyExists.*|.*ExistsException|BucketAlreadyOwnedByYou|Duplicate\w+)$/
@@ -383,10 +477,12 @@ async function applyOp(
     else {
       const found = (await def.findExisting?.(ctx, desired, region)) ?? null
       const mark = desired.tags['nivaro-hub:resource']
-      if (found && !(mark && found.tags['nivaro-hub:resource'] === mark))
+      if (found && !ownEarlierCreate(found, mark))
         throw new ProviderError(
           'ALREADY_EXISTS',
-          `${def.spec.label} ${found.name ?? found.externalId} already exists and was not created by the Hub. Adopt it instead of creating it.`
+          untaggedRowPart(found, mark)
+            ? `A ${def.spec.label} (${found.externalId}) with this Hub row's tag but no Hub identity exists: check it, then adopt or delete it.`
+            : `${def.spec.label} ${found.name ?? found.externalId} already exists and was not created by the Hub. Adopt it instead of creating it.`
         )
       existing = found
     }
@@ -591,8 +687,18 @@ export function makeAwsAdapter(parts: AwsAdapterParts): ProviderAdapter {
         look(ctx, desired, resolveRegion(ctx, desired.fields.region))
       )
       const mark = desired.tags['nivaro-hub:resource']
-      if (found && mark && found.tags['nivaro-hub:resource'] === mark) return null
+      if (found && ownEarlierCreate(found, mark)) return null
       return found ?? null
+    },
+
+    /**
+     * Every live part tagged for row `resourceId` — the very case findExisting answers null for.
+     * The engine picks this Hub's by its identity tag. A type without a tag lookup answers [].
+     */
+    async findOwn(ctx, type, resourceId) {
+      const look = byType.get(type)?.findOwn
+      if (!look) return []
+      return guard(ctx, null, () => look(ctx, resourceId, resolveRegion(ctx, ctx.region)))
     },
 
     async snapshot(ctx, type, externalId) {

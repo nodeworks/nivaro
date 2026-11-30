@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto'
+import { db } from '../../../../db/index.js'
 import { HUB_MASK, openSecret, sealSecret } from '../../secrets.js'
 import { makeProviderContext } from '../context.js'
 import {
@@ -10,6 +11,7 @@ import {
   planCostTotal,
   trafficFor
 } from '../estimate.js'
+import { HUB_IDENTITY_TAG, hubIdentity } from '../hub-identity.js'
 import { ensureCoreProviders } from '../index.js'
 import { effectiveRates } from '../pricing/index.js'
 import { findType, getProvider } from '../registry.js'
@@ -19,7 +21,8 @@ import {
   listResources,
   openConnectionSecrets,
   readConnection,
-  type StoredSecretField
+  type StoredSecretField,
+  updateResource
 } from '../store.js'
 import {
   type DesiredResource,
@@ -33,7 +36,8 @@ import {
   ProviderError,
   type ResourceTypeSpec,
   type RiskFlag,
-  type SecretValue
+  type SecretValue,
+  typeAllowsScope
 } from '../types.js'
 import {
   type ChangeBlocker,
@@ -52,6 +56,7 @@ import { engineDeps } from './deps.js'
 import {
   type AccessAnswer,
   assertCarriedGrantOps,
+  assertLocationOps,
   assertRenewalOps,
   hubRecordBlockers,
   judgeAccess,
@@ -445,6 +450,136 @@ export function providerFailure(ctx: ProviderContext, e: unknown): ResourceChang
   })
 }
 
+// ── A row with no provider id that the provider may have anyway ──
+
+/** The app and environment keys of a row (what its create tagged it with), or nulls. */
+async function rowKeys(row: HubResourceRow): Promise<{ app: string | null; env: string | null }> {
+  const keyOf = async (table: string, id: number | null) =>
+    id == null
+      ? null
+      : (((await db(table).where({ id }).first('key')) as { key?: string } | undefined)?.key ??
+        null)
+  return {
+    app: await keyOf('nivaro_hub_apps', row.app_id ?? null),
+    env: await keyOf('nivaro_hub_environments', row.environment_id ?? null)
+  }
+}
+
+/**
+ * Parts tagged for this row that the Hub cannot prove are its own — no `nivaro-hub:hub` tag (made
+ * before the identity tag existed, or by a Hub with no ENCRYPTION_KEY), or another app's or
+ * environment's tags. They are never deleted (the row is forgotten as before), but they may bill,
+ * so one system issue per part names it for a person to check at the provider.
+ */
+async function flagUnproven(
+  conn: OpenConnection,
+  row: HubResourceRow,
+  parts: Observed[],
+  /** `other_hub`: the part names another Hub (low: almost surely that Hub's own row). */
+  why: 'unproven' | 'other_hub' = 'unproven'
+) {
+  try {
+    const { stableIssueKey, trackError } = await import('../../../error-tracking.js')
+    for (const p of parts)
+      await trackError({
+        source: 'server',
+        route: 'hub/providers',
+        severity: why === 'other_hub' ? 'low' : 'medium',
+        message:
+          why === 'other_hub'
+            ? `${conn.adapter.label} ${row.type} ${p.externalId} carries the tag of Hub resource #${row.id} and another Hub's identity: the Hub forgot its own row and left the part alone (it may be that Hub's)`
+            : `${conn.adapter.label} ${row.type} ${p.externalId} may still be billing: it carries the tag of Hub resource #${row.id} but not this Hub's identity, so the Hub did not delete it`,
+        fingerprint: stableIssueKey('hub-unproven-part', conn.row.id, p.externalId),
+        refreshDetails: true,
+        summary:
+          'A part carries a Hub resource tag but cannot be proven to be this Hub’s own (made before the Hub identity tag, or by another Hub on the same account). The Hub forgot its row without deleting it. Check the part at the provider and delete it there if it is yours.'
+      })
+  } catch {
+    // The flag is a notice; it never decides the delete (which already refused to touch the part).
+  }
+}
+
+/**
+ * What the provider has for `row`, a row with no provider id, found by its resource tag (adapter
+ * `findOwn`). A create inserts its row before the provider call, so a create whose answer was lost
+ * (RunInstances made the instance, then the wait failed) leaves a row with no id while the
+ * instance bills. Before anything treats such a row as "never made" — a delete planned as "already
+ * gone, the Hub forgets it", a run of that delete, a discard — it asks here.
+ *
+ * Only a part this Hub can prove is its own is answered: the row's resource tag and type, THIS
+ * Hub's identity tag (hub-identity.ts: row ids repeat across Hubs on one account), and the row's
+ * app / environment tags when the row has them. Another Hub's part is never answered (a low note
+ * when this row is then forgotten). A part with the resource tag but no identity (or other app /
+ * env tags) is never answered — the caller forgets the row as before — and is flagged as possibly
+ * billing, also when this Hub's own part is found beside it. Two or more of this Hub's own refuse
+ * AMBIGUOUS_OWN. Null when the row has an id, the adapter or type has no tag lookup (the old
+ * behaviour), or nothing provable carries the tag. A provider failure throws (scrubbed): an
+ * unanswered lookup must not be read as "gone".
+ */
+export async function findOwnAtProvider(
+  conn: OpenConnection,
+  row: HubResourceRow,
+  o: { signal?: AbortSignal } = {}
+): Promise<Observed | null> {
+  if (row.external_id || row.deleted_at || !conn.adapter.findOwn) return null
+  const ctx = contextFor(
+    conn,
+    regionFor(conn.row.config, isRecord(row.desired) ? row.desired : null, row.observed ?? null),
+    o
+  )
+  let listed: Observed[]
+  try {
+    listed = await conn.adapter.findOwn(ctx, row.type, row.id)
+  } catch (e) {
+    throw providerFailure(ctx, e)
+  }
+  const tagged = (Array.isArray(listed) ? listed : []).filter(
+    (p) =>
+      !!p?.externalId && p.type === row.type && p.tags?.['nivaro-hub:resource'] === String(row.id)
+  )
+  if (!tagged.length) return null
+  const me = hubIdentity()
+  const ours = me ? tagged.filter((p) => p.tags?.[HUB_IDENTITY_TAG] === me) : []
+  if (ours.length > 1)
+    throw refuse(
+      'AMBIGUOUS_OWN',
+      `More than one part carries this Hub's tag for resource #${row.id} (${ours
+        .map((p) => p.externalId)
+        .join(', ')}): nothing was deleted. Delete the extra one at the provider, then try again.`
+    )
+  const unproven = tagged.filter((p) => !p.tags?.[HUB_IDENTITY_TAG] || !me)
+  const otherHubs = me
+    ? tagged.filter((p) => !!p.tags?.[HUB_IDENTITY_TAG] && p.tags[HUB_IDENTITY_TAG] !== me)
+    : []
+  let own: Observed | null = null
+  if (ours.length === 1) {
+    const keys = await rowKeys(row)
+    const tags = ours[0].tags ?? {}
+    const keysMatch =
+      (keys.app == null || tags['nivaro-hub:app'] === keys.app) &&
+      (keys.env == null || tags['nivaro-hub:env'] === keys.env)
+    if (keysMatch) own = ours[0]
+    else unproven.push(ours[0])
+  }
+  // An untagged sibling bills whether or not this Hub's own part is found beside it.
+  if (unproven.length) await flagUnproven(conn, row, unproven)
+  // The row is about to be forgotten while another Hub's part names the same number: a low note.
+  if (!own && otherHubs.length) await flagUnproven(conn, row, otherHubs, 'other_hub')
+  return own
+}
+
+/** Writes the provider id `findOwnAtProvider` found back onto the row (and what was read). */
+export async function recordOwnId(row: HubResourceRow, found: Observed): Promise<HubResourceRow> {
+  const next = await updateResource(row.id, {
+    external_id: found.externalId,
+    observed: found,
+    observed_at: new Date(engineDeps().now()),
+    drift: false,
+    ...(row.name ? {} : { name: found.name })
+  })
+  return next ?? { ...row, external_id: found.externalId, observed: found }
+}
+
 // ── Request → work ──
 
 function normalizeSecret(
@@ -650,6 +785,19 @@ function cleanPreconditions(type: ResourceTypeSpec, pre: Record<string, unknown>
     out[k] = v
   }
   return out
+}
+
+/**
+ * The preconditions the engine stores for one adapter op: the adapter's own (or the default set
+ * when it gave none), secret fields dropped. Exported for the guard test that proves every
+ * adapter's keys read back from the same observation unchanged (movedPreconditions empty).
+ */
+export function enginePreconditions(
+  type: ResourceTypeSpec,
+  op: PlannedOp,
+  observed: Observed | null
+): Record<string, unknown> {
+  return cleanPreconditions(type, defaultPreconditions(op, observed))
 }
 
 const defaultReason = (kind: OpKind, label: string, name: string | null) => {
@@ -938,6 +1086,12 @@ export async function computePlan(
       }
     }
     for (const p of sub) problems.push({ field: `${i + 1}.${p.field}`, message: p.message })
+    // The refs the row already stores: carried along unchanged by an update or a re-apply, they
+    // attach nothing new (an owner's change to an app RDS on an AWS location keeps its subnet
+    // group). The Hub-owned rule below judges only refs this change adds or moves.
+    const storedRefs = new Set(
+      row?.desired ? refsIn(type, row.desired).map((x) => `${x.field}\0${x.resourceId}`) : []
+    )
     // Refs: managed, same connection, the right type, this app (or shared), not being deleted.
     for (const r of refsIn(type, fields)) {
       const spec = type.fields.find((f) => f.key === r.field) as FieldSpec
@@ -977,11 +1131,29 @@ export async function computePlan(
           field: `${i + 1}.${r.field}`,
           message: "must point at this environment's resources, an app-level one, or a shared one"
         })
-      else if (deletedRows.has(target.id))
-        problems.push({
-          field: `${i + 1}.${r.field}`,
-          message: 'points at a resource this change deletes'
-        })
+      else {
+        // A dual-scope type's shared rows are Hub-owned (a deploy location's instances, security
+        // groups, load balancers): an owner's app plan may not attach to them. Shared-only
+        // infrastructure (networks, zones) stays referable by everyone.
+        if (
+          scope === 'app' &&
+          target.scope === 'shared' &&
+          !actor.isAdmin &&
+          !storedRefs.has(`${r.field}\0${r.resourceId}`)
+        ) {
+          const tt = findType(target.type)?.type
+          if (tt && typeAllowsScope(tt, 'app'))
+            throw refuse(
+              'SHARED_ADMIN_ONLY',
+              'Hub-owned resources can be referenced by Hub administrators only.'
+            )
+        }
+        if (deletedRows.has(target.id))
+          problems.push({
+            field: `${i + 1}.${r.field}`,
+            message: 'points at a resource this change deletes'
+          })
+      }
     }
     storedOps.push(stored)
     work.push({
@@ -1047,7 +1219,7 @@ export async function computePlan(
 
   for (const w of ordered) {
     const region = regionFor(conn.row.config, w.fields, w.row?.observed ?? null)
-    const ctx = contextFor(conn, region)
+    let ctx = contextFor(conn, region)
     let costFor: { desired: DesiredResource | null } | null = null
     let observed: Observed | null = null
     if (w.externalId && w.action !== 'create') {
@@ -1055,6 +1227,17 @@ export async function computePlan(
         observed = await conn.adapter.observe(ctx, w.type.key, w.externalId)
       } catch (e) {
         throw providerFailure(ctx, e)
+      }
+    } else if (w.action === 'delete' && w.row) {
+      // A row with no provider id is not proof nothing was made: a create whose answer was lost
+      // leaves exactly this while the part bills. Found by the Hub's tag → the id goes back on the
+      // row and this is a real delete; not found → "already gone, the Hub forgets it" below.
+      const own = await findOwnAtProvider(conn, w.row)
+      if (own) {
+        w.row = await recordOwnId(w.row, own)
+        w.externalId = own.externalId
+        observed = own
+        ctx = contextFor(conn, regionFor(conn.row.config, w.fields, own))
       }
     }
     let planned: PlannedOp[]
@@ -1139,7 +1322,12 @@ export async function computePlan(
         if (hit)
           blockers.push({
             code: 'ALREADY_EXISTS',
-            message: `${w.type.label} ${hit.name ?? hit.externalId} already exists at the provider — adopt it instead of creating it.`
+            message:
+              desired.tags['nivaro-hub:resource'] &&
+              hit.tags?.['nivaro-hub:resource'] === desired.tags['nivaro-hub:resource'] &&
+              !hit.tags?.[HUB_IDENTITY_TAG]
+                ? `A ${w.type.label} (${hit.externalId}) with this Hub row's tag but no Hub identity exists: check it, then adopt or delete it.`
+                : `${w.type.label} ${hit.name ?? hit.externalId} already exists at the provider — adopt it instead of creating it.`
           })
       }
       try {
@@ -1217,7 +1405,7 @@ export async function computePlan(
             nameOf(w.type, w.fields, observed, w.row, w.externalId)
           ),
         changes: cleanChanges(w.type, raw.changes),
-        preconditions: cleanPreconditions(w.type, defaultPreconditions(raw, observed)),
+        preconditions: enginePreconditions(w.type, raw, observed),
         risk: [...(raw.risk ?? [])],
         ...(raw.action ? { action: raw.action } : {}),
         ...(raw.data ? { data: raw.data } : {})
@@ -1278,6 +1466,8 @@ export async function computePlan(
   )
   // Task 43: a renewal carries only the adapter's renew op.
   assertRenewalOps(origin, ops)
+  // A location build's planned ops: an update planned as a replace must be the build's own part.
+  await assertLocationOps(origin, ops)
 
   // Task 33: approving a GitHub deployment is refused at plan time too (Task 11c refused it only
   // at start): no promotion origin → ORIGIN_INVALID, another GitHub environment → TARGET_MISMATCH.

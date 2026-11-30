@@ -511,8 +511,11 @@ function planProject(desired: DesiredResource | null, observed: Observed | null)
   }
   const changes = diffFields(PROJECT_FIELDS, desired.fields, observed.fields)
   if (!changes.length) return []
-  const pre: Record<string, unknown> = { version: observed.version ?? null }
-  for (const c of changes) pre[c.field] = c.from ?? null
+  // Keys as the engine reads them back (engine/plan.ts preconditionValue): `$version` is the
+  // observation's own version (a bare `version` key reads fields.version, which no type has, so
+  // every update stopped with PRECONDITION_CHANGED), a field key holds the value as observed.
+  const pre: Record<string, unknown> = { $version: observed.version ?? null }
+  for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',
@@ -587,7 +590,7 @@ function planEnv(desired: DesiredResource | null, observed: Observed | null): Pl
         preconditions: {
           key: observed.fields.key,
           type: observed.fields.type,
-          version: observed.version ?? null
+          $version: observed.version ?? null
         },
         risk: []
       }
@@ -596,8 +599,11 @@ function planEnv(desired: DesiredResource | null, observed: Observed | null): Pl
   const changes = diffFields(['target', 'gitBranch'], desired.fields, observed.fields)
   if (secretChanged) changes.push({ field: 'value', secret: true })
   if (!changes.length) return []
-  const pre: Record<string, unknown> = { version: observed.version ?? null }
-  for (const c of changes) if (!c.secret) pre[c.field] = c.from ?? null
+  // Keys as the engine reads them back (engine/plan.ts preconditionValue): `$version` is the
+  // observation's own version (a bare `version` key reads fields.version, which no type has, so
+  // every update stopped with PRECONDITION_CHANGED), a field key holds the value as observed.
+  const pre: Record<string, unknown> = { $version: observed.version ?? null }
+  for (const c of changes) if (!c.secret) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',
@@ -667,8 +673,11 @@ function planDomain(desired: DesiredResource | null, observed: Observed | null):
     observed.fields
   )
   if (!changes.length) return []
-  const pre: Record<string, unknown> = { version: observed.version ?? null }
-  for (const c of changes) pre[c.field] = c.from ?? null
+  // Keys as the engine reads them back (engine/plan.ts preconditionValue): `$version` is the
+  // observation's own version (a bare `version` key reads fields.version, which no type has, so
+  // every update stopped with PRECONDITION_CHANGED), a field key holds the value as observed.
+  const pre: Record<string, unknown> = { $version: observed.version ?? null }
+  for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',
@@ -720,7 +729,9 @@ function planDeployment(desired: DesiredResource | null, observed: Observed | nu
       preconditions: {
         production: false,
         project: wantedProject,
-        projectName,
+        // The observed field, not the display fallback (the project id when the deployment
+        // carries no name): the engine re-reads fields.projectName, so a fallback never matched.
+        projectName: observed.fields.projectName ?? null,
         state,
         checks,
         target: observed.fields.target ?? null

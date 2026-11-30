@@ -2,7 +2,7 @@ import knexFactory, { type Knex } from 'knex'
 import { db } from '../../../db/index.js'
 import { rawRows } from '../../../db/raw-rows.js'
 import { knexConfigFor } from '../db/connection.js'
-import { openDatabaseConnection } from '../db/databases.js'
+import { isBundledRecord, openDatabaseConnection } from '../db/databases.js'
 import { rememberSecrets, type Secrets, scrubText } from '../db/provision-common.js'
 import { getServerRow, type HubDbServerRow, openAdminSecret } from '../db/servers.js'
 import { HubSecretError } from '../secrets.js'
@@ -57,6 +57,10 @@ export interface EnvData {
     database_name: string
     status: string
     server_id: number | null
+    /** Spec 5.10 C: what tells a stack's own Postgres apart (isBundledRecord); never opened. */
+    connection?: string | null
+    created_by_hub?: boolean
+    adopted?: boolean
   } | null
   server: HubDbServerRow | null
 }
@@ -127,7 +131,11 @@ export async function envData(envId: number): Promise<EnvData> {
         port: r.port == null ? null : Number(r.port),
         database_name: String(r.database_name),
         status: String(r.status),
-        server_id: r.server_id == null ? null : Number(r.server_id)
+        server_id: r.server_id == null ? null : Number(r.server_id),
+        // Only whether one is stored (isBundledRecord); the sealed value never leaves here.
+        connection: r.connection == null ? null : 'stored',
+        created_by_hub: r.created_by_hub === true || Number(r.created_by_hub) === 1,
+        adopted: r.adopted === true || Number(r.adopted) === 1
       }
       if (database.server_id !== null) server = await getServerRow(database.server_id)
     }
@@ -151,10 +159,32 @@ export interface ServerAccess {
 }
 
 /**
+ * Spec 5.10 C: a database on the box (the stack's own Postgres) has no server and no login the
+ * Hub could copy it with — backups, restore drills, refreshes and rehearsals refuse it.
+ */
+export function assertNotBundled(d: EnvData): void {
+  const x = d.database
+  if (
+    x &&
+    isBundledRecord({
+      ...x,
+      connection: x.connection ?? null,
+      created_by_hub: x.created_by_hub === true,
+      adopted: x.adopted === true
+    })
+  )
+    throw new DataError(
+      'BUNDLED_DATABASE',
+      `${d.app.key}/${d.env.key} keeps its database on the box (the stack's own Postgres): the Hub has no copy of it and cannot back it up, refresh it or drill a restore.`
+    )
+}
+
+/**
  * The server login the Hub may run native copies with, or the reason it may not: no Hub
  * database record, not ready, not SQL Server, or no stored login on its server.
  */
 export function serverAccessOf(d: EnvData): ServerAccess {
+  assertNotBundled(d)
   if (d.database && d.database.status === 'ready' && d.database.engine !== 'mssql')
     throw new DataError(
       'ENGINE_NOT_SUPPORTED',
@@ -165,6 +195,7 @@ export function serverAccessOf(d: EnvData): ServerAccess {
 
 /** The server's stored login for any engine (reads only), or the reason there is none. */
 export function serverLoginOf(d: EnvData): ServerAccess {
+  assertNotBundled(d)
   if (!d.database)
     throw new DataError(
       'NO_DATABASE',

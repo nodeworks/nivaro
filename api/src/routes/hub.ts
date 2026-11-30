@@ -106,6 +106,7 @@ import { hubConfigRoutes } from './hub-config.js'
 import { hubPhase3Routes } from './hub-create.js'
 import { hubDataRoutes } from './hub-data.js'
 import { hubDockerRoutes } from './hub-docker.js'
+import { hubLocationRoutes } from './hub-locations.js'
 import { hubMoveRoutes } from './hub-move.js'
 import { hubPeopleRoutes } from './hub-people.js'
 import { hubPlacementRoutes } from './hub-placement.js'
@@ -143,6 +144,7 @@ export async function hubRoutes(app: FastifyInstance) {
   deployRoutes(app)
   promotionRoutes(app)
   hubDockerRoutes(app) // phase 4
+  hubLocationRoutes(app) // AWS deploy locations: build, remove, agent update, Hub address
   hubPhase3Routes(app)
   hubSharedRoutes(app) // phase 6
   app.register(hubSharedTenantsRoutes) // phase 6: GET /shared/:key/tenants (deployment bearer)

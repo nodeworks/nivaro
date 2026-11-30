@@ -7,6 +7,38 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto'
 import type { HubDbEngine } from './connection.js'
 
+/** Spec 5.10 C: the record name of a stack's own Postgres on the box (databases.ts). */
+export const BUNDLED_DB_NAME = 'bundled'
+/** What the Hub says about such a database wherever it shows it. */
+export const BUNDLED_DB_NOTE = 'On the box — no managed backups'
+
+/**
+ * Is this record a stack's bundled Postgres? Exactly the shape recordBundledDatabase writes: no
+ * server, no connection, made by the Hub, not adopted, name `bundled`, not SQLite. An adopted
+ * database with no matching server also has no server; the name `bundled` is refused for every
+ * real database (NAME_RESERVED), and the connection / adopted tests hold even for an older row.
+ */
+export const isBundledRecord = (
+  r:
+    | {
+        engine: string
+        server_id: number | null
+        database_name: string
+        connection: string | null
+        created_by_hub: boolean
+        adopted: boolean
+      }
+    | null
+    | undefined
+): boolean =>
+  !!r &&
+  r.server_id == null &&
+  r.engine !== 'sqlite' &&
+  r.database_name === BUNDLED_DB_NAME &&
+  r.connection == null &&
+  r.created_by_hub &&
+  !r.adopted
+
 const IDENTIFIER = /^[a-z][a-z0-9_]{1,62}$/
 
 export function isDbIdentifier(v: unknown): v is string {

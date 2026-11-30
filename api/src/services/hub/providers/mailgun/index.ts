@@ -399,7 +399,7 @@ function planDomain(desired: DesiredResource | null, observed: Observed | null):
   const changes = diffFields(DOMAIN_WRITABLE, desired.fields, observed.fields)
   if (changes.length) {
     const pre: Record<string, unknown> = {}
-    for (const c of changes) pre[c.field] = c.from ?? null
+    for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
     ops.push({
       kind: 'update',
       type: T_DOMAIN,

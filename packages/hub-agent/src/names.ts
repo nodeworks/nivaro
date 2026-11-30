@@ -122,3 +122,4 @@ export function ownershipLabels(stack: string, spec: StackSpec): Record<string, 
 export const serviceName = (stack: string, role: string) => `${stack}_${role}`
 export const uploadsVolume = (stack: string) => `nvh_${stack}_uploads`
 export const redisVolume = (stack: string) => `nvh_${stack}_redis`
+export const pgVolume = (stack: string) => `nvh_${stack}_pgdata`

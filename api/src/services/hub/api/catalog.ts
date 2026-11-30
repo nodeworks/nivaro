@@ -349,6 +349,144 @@ export const HUB_ROUTES: HubRoute[] = [
     }
   ),
 
+  // ─── AWS deploy locations (routes/hub-locations.ts) ─────────────────────────
+  r('GET', '/locations', 'Locations', 'admin', 'read', 'AWS deploy locations', {
+    notes:
+      'Each build with its region, TLS mode, whether it has a shared database, its driver, the Hub address list the agent port is open to now, status, suspension, monthly run-rate (newest cost sample of its live parts) and its latest removal and agent update.'
+  }),
+  r('GET', '/locations/hub-address', 'Locations', 'admin', 'read', 'The Hub’s outgoing address', {
+    notes: 'a.b.c.d/32 as AWS checkip sees the Hub, or null when it cannot be told.'
+  }),
+  r('POST', '/locations/plan', 'Locations', 'admin', 'plan', 'Plan an AWS deploy location', {
+    notes:
+      'Reads only (machine image, zones, subnets, estimate). The estimate never enters plan_hash. Every location opens ports to the internet (exposure).',
+    body: {
+      key: s('Location key', { required: true }),
+      name: s('Display name', { required: true }),
+      connection_id: n('AWS connection', { required: true }),
+      region: s('AWS region', { required: true }),
+      network: o('{vpc_id, subnet_ids} of an existing VPC, or {cidr} of a new one', {
+        required: true
+      }),
+      instance_type: s('EC2 instance type (default t3.medium)'),
+      root_volume_gb: n('Root volume in GB, 8 to 1000', { required: true }),
+      key_name: s('Optional EC2 key pair'),
+      zone_resource_id: n('The managed Route 53 hosted zone', { required: true }),
+      tls_mode: s('letsencrypt or load_balancer', { enum: ['letsencrypt', 'load_balancer'] }),
+      acme_email: s('Let’s Encrypt account email'),
+      hub_cidrs: list('string', 'IPv4 CIDRs the agent port is open to'),
+      shared_database: o('Optional {engine, instance_class, storage_gb}')
+    }
+  }),
+  r('POST', '/locations', 'Locations', 'admin', 'write', 'Build a planned AWS deploy location', {
+    sensitive: true,
+    accepted: true,
+    notes: 'Re-planned at start: any difference answers 409 STALE_PLAN. Answers {id}.',
+    body: {
+      input: o('The location as planned', { required: true }),
+      plan_hash: s('plan_hash of the plan shown', { required: true })
+    }
+  }),
+  r('GET', '/locations/:id', 'Locations', 'admin', 'read', 'One deploy location run', {
+    notes:
+      'The row (sealed values left out), its steps, the parts it made with their monthly cost, and the runs on it.'
+  }),
+  r('POST', '/locations/:id/resume', 'Locations', 'admin', 'write', 'Retry a failed build', {
+    accepted: true
+  }),
+  r(
+    'POST',
+    '/locations/:id/remove/plan',
+    'Locations',
+    'admin',
+    'plan',
+    'Plan the removal of a location',
+    {
+      notes:
+        'The parts a removal deletes with their cost. 409 with the refusal’s code and details while it cannot run: LOCATION_IN_USE (environments, shared_deployments), DATABASES_ON_LOCATION (databases), LOCATION_BUSY (changes).'
+    }
+  ),
+  r('POST', '/locations/:id/remove', 'Locations', 'admin', 'write', 'Remove a location', {
+    sensitive: true,
+    accepted: true,
+    notes: 'Deletes every part the build made. 400 CONFIRM_REQUIRED unless confirm is the key.',
+    body: {
+      plan_hash: s('plan_hash of the removal plan', { required: true }),
+      confirm: s('The location key, typed', { required: true })
+    }
+  }),
+  r(
+    'POST',
+    '/locations/:id/agent-update/plan',
+    'Locations',
+    'admin',
+    'plan',
+    'Plan an agent and Traefik update'
+  ),
+  r(
+    'POST',
+    '/locations/:id/agent-update',
+    'Locations',
+    'admin',
+    'write',
+    'Update the agent and Traefik',
+    {
+      accepted: true,
+      notes:
+        'Runs in the background; the location page shows the update row. 409 ALREADY_RUNNING while an update still beats.',
+      body: { plan_hash: s('plan_hash of the update plan', { required: true }) }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/hub-address/plan',
+    'Locations',
+    'admin',
+    'plan',
+    'Plan a new Hub address list',
+    {
+      notes:
+        'Answers {changes: [{part, id, scope, plan_hash, plan}], skipped}: one shared change for the location’s own groups plus one app-scope change per app environment whose database lets the Hub in. Start all of them with /hub-address/start.',
+      body: { cidrs: list('string', 'IPv4 CIDRs the agent port is open to') }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/hub-address/start',
+    'Locations',
+    'admin',
+    'write',
+    'Start every change of a Hub address update',
+    {
+      sensitive: true,
+      accepted: true,
+      notes:
+        'Each change through the change engine as the administrator (its gates apply), then settles. Every change of the address update together: a subset answers 400 ADDRESS_CHANGES_INCOMPLETE (details.missing). A refusal after some started keeps details.started.',
+      body: { changes: list('object', '[{id, plan_hash, confirm?}] from the plan') }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/hub-address/settle',
+    'Locations',
+    'admin',
+    'write',
+    'Copy an applied address list into the driver',
+    { notes: 'The hourly hub-location-stale job does the same.' }
+  ),
+  r(
+    'POST',
+    '/locations/:id/lift-suspension',
+    'Locations',
+    'admin',
+    'write',
+    'Lift a location’s suspension',
+    {
+      sensitive: true,
+      notes: 'After a person has checked the machine whose agent certificate stopped matching.'
+    }
+  ),
+
   // ─── Docker stacks ──────────────────────────────────────────────────────────
   r(
     'GET',

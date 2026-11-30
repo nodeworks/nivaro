@@ -10,11 +10,20 @@ import {
   flag,
   int,
   items,
+  ownByResourceTag,
   putTags,
   tagsOf,
   text
 } from './ec2.js'
-import { type AwsTypeDef, cap, nameField, observed, regionField, riskOf } from './kit.js'
+import {
+  type AwsTypeDef,
+  cap,
+  createToken,
+  nameField,
+  observed,
+  regionField,
+  riskOf
+} from './kit.js'
 import { eipEstimate, natEstimate } from './pricing.js'
 import type { XmlValue } from './xml.js'
 
@@ -143,6 +152,7 @@ export const vpcDef: AwsTypeDef = {
   },
   list: describeLister('DescribeVpcs', 'vpcSet', vpcMap),
   findExisting: findByResourceTag('DescribeVpcs', 'vpcSet', vpcMap),
+  findOwn: ownByResourceTag('DescribeVpcs', 'vpcSet', vpcMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,
@@ -258,6 +268,7 @@ export const subnetDef: AwsTypeDef = {
   },
   list: describeLister('DescribeSubnets', 'subnetSet', subnetMap),
   findExisting: findByResourceTag('DescribeSubnets', 'subnetSet', subnetMap),
+  findOwn: ownByResourceTag('DescribeSubnets', 'subnetSet', subnetMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,
@@ -345,6 +356,7 @@ export const internetGatewayDef: AwsTypeDef = {
   },
   list: describeLister('DescribeInternetGateways', 'internetGatewaySet', igwMap),
   findExisting: findByResourceTag('DescribeInternetGateways', 'internetGatewaySet', igwMap),
+  findOwn: ownByResourceTag('DescribeInternetGateways', 'internetGatewaySet', igwMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,
@@ -416,6 +428,7 @@ export const elasticIpDef: AwsTypeDef = {
     key: 'aws.elastic_ip',
     label: 'Elastic IP',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       nameField,
@@ -443,6 +456,7 @@ export const elasticIpDef: AwsTypeDef = {
   },
   list: describeLister('DescribeAddresses', 'addressesSet', eipMap, { paged: false }),
   findExisting: findByResourceTag('DescribeAddresses', 'addressesSet', eipMap),
+  findOwn: ownByResourceTag('DescribeAddresses', 'addressesSet', eipMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,
@@ -565,10 +579,10 @@ export const natGatewayDef: AwsTypeDef = {
   },
   list: describeLister('DescribeNatGateways', 'natGatewaySet', natMap),
   findExisting: findByResourceTag('DescribeNatGateways', 'natGatewaySet', natMap),
-  opData: (ctx, desired, _o, kind) =>
-    kind === 'create' || kind === 'replace'
-      ? { clientToken: `nivaro-nat-${desired?.resourceId ?? 'x'}-${ctx.now().getTime()}` }
-      : {},
+  findOwn: ownByResourceTag('DescribeNatGateways', 'natGatewaySet', natMap, [
+    'deleting',
+    'deleted'
+  ]),
   async create(ctx, desired, region, op) {
     const connectivity = String(desired.fields.connectivity ?? 'public')
     const alloc = desired.refs.elastic_ip
@@ -579,7 +593,7 @@ export const natGatewayDef: AwsTypeDef = {
         SubnetId: refOne(desired, 'subnet'),
         AllocationId: connectivity === 'public' && typeof alloc === 'string' ? alloc : undefined,
         ConnectivityType: connectivity,
-        ClientToken: String(op.data?.clientToken ?? '').slice(0, 64) || undefined,
+        ClientToken: createToken(desired, op, 'nivaro-nat-', { max: 64 }),
         TagSpecification: ec2TagSpec('natgateway', hubTags(desired.tags, desired.fields.name))
       },
       region,
@@ -811,6 +825,7 @@ export const routeTableDef: AwsTypeDef = {
   },
   list: describeLister('DescribeRouteTables', 'routeTableSet', rtMap),
   findExisting: findByResourceTag('DescribeRouteTables', 'routeTableSet', rtMap),
+  findOwn: ownByResourceTag('DescribeRouteTables', 'routeTableSet', rtMap),
   async create(ctx, desired, region) {
     const id = await ec2Id(
       ctx,

@@ -832,7 +832,9 @@ function planDef(
         externalId: observed.externalId,
         reason: archiveReason(def, observed.name),
         changes: [],
-        preconditions: { status: observed.status ?? null },
+        // `$exists`: a bare `status` key read fields.status, which no Stripe type has, so every
+        // archive stopped with PRECONDITION_CHANGED (engine/plan.ts preconditionValue).
+        preconditions: { $exists: true },
         risk: [],
         ...withData()
       }
@@ -873,7 +875,7 @@ function planDef(
         ...base,
         reason: `Replace ${typedName(def.label, observed.name)}: ${words(replace)} cannot change in place, so a new one is made and the old one is archived. Its Stripe id changes.`,
         changes: replace,
-        preconditions: { status: observed.status ?? null },
+        preconditions: { $status: observed.status ?? null },
         risk: [],
         ...withData()
       }
@@ -883,7 +885,7 @@ function planDef(
   const changes = diffFields(def.writable, desired.fields, observed.fields)
   if (changes.length) {
     const pre: Record<string, unknown> = {}
-    for (const c of changes) pre[c.field] = c.from ?? null
+    for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
     ops.push({
       kind: 'update',
       ...base,
@@ -901,7 +903,7 @@ function planDef(
       action: 'rotate',
       reason: `Make a new signing secret for ${typedName(def.label, observed.name)}: a new endpoint with the same settings is made and the old one is removed. The old secret stops working at once; update whatever checks signatures.`,
       changes: [{ field: ROTATE_OUTPUTS_FIELD, from: false, to: true }],
-      preconditions: { status: observed.status ?? null },
+      preconditions: { $status: observed.status ?? null },
       risk: [],
       ...withData()
     })

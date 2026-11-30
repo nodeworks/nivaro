@@ -13,7 +13,7 @@
 // (HUB_AGENT_REDIS_PIN_LABEL, a node label), never to the agent's own node.
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { redisVolume, uploadsVolume } from './names.js'
+import { pgVolume, redisVolume, uploadsVolume } from './names.js'
 
 /** The part of AgentConfig the volume rules read (a full AgentConfig satisfies it). */
 export type VolumeConfig = {
@@ -28,6 +28,9 @@ export type VolumeConfig = {
    * (a Redis task that moves starts empty; the data is rebuildable).
    */
   redisPinLabel?: { key: string; value: string } | null
+  /** HUB_AGENT_POSTGRES_VOLUME_* (0.2.6): bundled Postgres's volume. Absent = the Redis rule. */
+  pgVolumeDriver?: string
+  pgVolumeOpts?: Record<string, string> | null
 }
 
 export type VolumePlan = {
@@ -186,6 +189,21 @@ export function redisVolumePlan(stack: string, cfg: VolumeConfig): VolumePlan {
   return { name: redisVolume(stack), driver: r.driver, opts: r.opts, folder: null, adopted: false }
 }
 
+/**
+ * Bundled Postgres's volume (0.2.6): the same rule as Redis's, its own override and never NFS
+ * (a database on a network file system loses its locking guarantees).
+ */
+export function pgVolumeOf(cfg: VolumeConfig): { driver: string; opts: Record<string, string> } {
+  if (cfg.pgVolumeDriver !== undefined)
+    return { driver: cfg.pgVolumeDriver, opts: { ...(cfg.pgVolumeOpts ?? {}) } }
+  return redisVolumeDefault(cfg.volumeDriver, cfg.volumeOpts)
+}
+
+export function pgVolumePlan(stack: string, cfg: VolumeConfig): VolumePlan {
+  const r = pgVolumeOf(cfg)
+  return { name: pgVolume(stack), driver: r.driver, opts: r.opts, folder: null, adopted: false }
+}
+
 /** A node label `key=value` for HUB_AGENT_REDIS_PIN_LABEL: key and value letters, digits, . _ -. */
 export const PIN_LABEL_PART_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
@@ -228,6 +246,10 @@ export function volumeAllowed(
   if (typeof name !== 'string' || typeof driver !== 'string') return false
   if (name === redisVolume(stack)) {
     const r = redisVolumeOf(cfg)
+    return driver === r.driver && isDeepStrictEqual(opts, r.opts)
+  }
+  if (name === pgVolume(stack)) {
+    const r = pgVolumeOf(cfg)
     return driver === r.driver && isDeepStrictEqual(opts, r.opts)
   }
   if (driver !== cfg.volumeDriver) return false

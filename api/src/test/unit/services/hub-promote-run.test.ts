@@ -284,10 +284,16 @@ async function execute(
   return { outcome, events, steps: events.filter((e) => e.kind === 'step').map((e) => e.step), k }
 }
 
+// The first test pays the cold import of the lazily loaded engine graph (gates.ts pulls in
+// location/store.ts); under a loaded CI runner that has passed the 5 s default. Warm it in the
+// hook, and give every test here a roomier limit so one slow import cannot cascade into lock errors.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 })
+
 let fetchSpy: ReturnType<typeof vi.spyOn>
 let current: World
 
 beforeAll(async () => {
+  await import('../../../services/hub/gitlab-write.js')
   await m542.up(db)
   await m543.up(db)
   // Gap `create` (L4): a promotion asks for an open creation of the environment.

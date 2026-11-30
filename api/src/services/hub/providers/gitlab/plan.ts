@@ -253,7 +253,11 @@ export function planGitlab(
               ? `Remove ${nameOf()}; jobs it was running stop.`
               : `Remove ${nameOf()} from GitLab.`,
         changes: [],
-        preconditions: { status: observed.status ?? null },
+        // A delete needs only the resource to still be there. Preconditions are read the way
+        // the engine reads them (engine/plan.ts preconditionValue): a bare `status` key reads
+        // fields.status, which no GitLab type has, so every environment / deploy token / runner
+        // delete used to stop with PRECONDITION_CHANGED before sending anything.
+        preconditions: { $exists: true },
         risk: []
       }
     ]
@@ -324,7 +328,7 @@ export function planGitlab(
             ? `Replace ${nameOf()}: ${why} cannot change in place, so a new token is made and the old one removed.`
             : `Replace ${nameOf()}: ${why} cannot change in place.`,
         changes,
-        preconditions: { status: observed.status ?? null, version: observed.version ?? null },
+        preconditions: { $status: observed.status ?? null, $version: observed.version ?? null },
         risk: []
       }
     ]
@@ -339,8 +343,10 @@ export function planGitlab(
       changes.push({ field: cfg.secret, secret: true })
   }
   if (changes.length) {
-    const pre: Record<string, unknown> = { version: observed.version ?? null }
-    for (const c of changes) if (!c.secret) pre[c.field] = c.from ?? null
+    const pre: Record<string, unknown> = { $version: observed.version ?? null }
+    // The observed value as read (not `c.from`, which `norm` turned '' into null): the engine
+    // compares the raw fields value, so an empty description would never match null.
+    for (const c of changes) if (!c.secret) pre[c.field] = observed.fields[c.field] ?? null
     ops.push({
       ...base,
       kind: 'update',
@@ -362,7 +368,9 @@ export function planGitlab(
           ? `Reset the authentication token of ${nameOf()}. The old token stops working at once; the runner must be restarted with the new one.`
           : `Make a new token for ${nameOf()} and remove the old one. The old token stops working at once.`,
       changes: [{ field: ROTATE_OUTPUTS_FIELD, from: false, to: true }],
-      preconditions: { status: observed.status ?? null },
+      // A deploy token must still be active (not revoked / expired). A runner's status flips
+      // between online and offline on its own, which says nothing about its token: only exists.
+      preconditions: type === T.runner ? { $exists: true } : { $status: observed.status ?? null },
       risk: []
     })
   }

@@ -3,7 +3,7 @@ import { awsProvider } from '../../../services/hub/providers/aws/adapter.js'
 import { awsConnection } from '../../../services/hub/providers/aws/client.js'
 import { CORE_PROVIDERS } from '../../../services/hub/providers/index.js'
 import { ProviderError } from '../../../services/hub/providers/types.js'
-import { CONFIG, desired, harness, OTHER_PROBES_OK, observedOf } from './hub-aws-harness.js'
+import { CONFIG, desired, HUB_ID, harness, OTHER_PROBES_OK, observedOf } from './hub-aws-harness.js'
 
 // Nivaro Hub providers, Task 6: the AWS adapter's networking + compute types against recorded
 // (fixture) AWS answers. LocalStack is not available here, so nothing runs against a live API.
@@ -276,7 +276,7 @@ describe('aws plan', () => {
     )[0]
     expect(upd.kind).toBe('update')
     expect(upd.changes).toEqual([{ field: 'enable_dns_hostnames', from: false, to: true }])
-    expect(upd.preconditions).toMatchObject({ status: 'available', enable_dns_hostnames: false })
+    expect(upd.preconditions).toMatchObject({ $status: 'available', enable_dns_hostnames: false })
     const rep = awsProvider.plan(
       ctx,
       desired('aws.vpc', { ...vpcWant, cidr: '10.9.0.0/16' }),
@@ -519,13 +519,14 @@ describe('aws apply', () => {
     expect(call.params.CidrBlock).toBe('10.0.0.0/16')
     expect(call.params['TagSpecification.1.ResourceType']).toBe('vpc')
     const tags = Object.fromEntries(
-      [1, 2, 3, 4, 5].map((n) => [
+      [1, 2, 3, 4, 5, 6].map((n) => [
         call.params[`TagSpecification.1.Tag.${n}.Key`],
         call.params[`TagSpecification.1.Tag.${n}.Value`]
       ])
     )
     expect(tags).toMatchObject({
       'nivaro-hub:managed': 'true',
+      'nivaro-hub:hub': HUB_ID,
       'nivaro-hub:app': 'shop',
       'nivaro-hub:env': 'production',
       Name: 'core'

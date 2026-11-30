@@ -255,6 +255,14 @@ const copy = (title: string, hint?: string) => (hint ? { title, hint } : { title
  * (hubError in hub-api.ts covers the Hub's older codes; these win where both name a code).
  */
 export const DB_CODE_COPY: Record<string, { title: string; hint?: string }> = {
+  RDS_CA_MISSING: copy(
+    'The Hub has no RDS certificate bundle',
+    'Set the Hub’s RDS certificate file setting to AWS’s RDS certificate bundle, then try again.'
+  ),
+  RDS_CA_TOO_LARGE: copy(
+    'The RDS certificate bundle is too large to give the app',
+    'Point the Hub’s RDS certificate file setting at the bundle for this database’s region, then try again.'
+  ),
   // Input
   BAD_NAME: copy('Give the server a name', 'Use up to 200 characters.'),
   BAD_ENGINE: copy('Pick the database engine', 'SQL Server, PostgreSQL, MySQL or MariaDB.'),
@@ -400,6 +408,10 @@ export const DB_CODE_COPY: Record<string, { title: string; hint?: string }> = {
   DROP_NOT_ALLOWED: copy(
     'The Hub may not drop this database',
     'It drops only a database it made itself on an automatic server. Detach it instead.'
+  ),
+  NAME_RESERVED: copy(
+    'That name is kept for databases on the box',
+    'The Hub calls a stack’s own Postgres “bundled”. Pick another name for this database.'
   ),
   BAD_RESOURCE: copy(
     'That RDS instance cannot be this server',

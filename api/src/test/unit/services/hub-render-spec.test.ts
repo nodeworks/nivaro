@@ -229,6 +229,21 @@ describe('databaseEnvFor (phase 3 seam)', () => {
     expect(JSON.stringify(spec.env)).not.toContain('pw@')
   })
 
+  it("a verify-full RDS record's CA rides as the DB_SSL_CA secret the app reads", () => {
+    const record = {
+      client: 'pg',
+      url: 'postgres://app:pw@db.abc.us-east-1.rds.amazonaws.com:5432/acme?sslmode=verify-full',
+      ca: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----'
+    }
+    expect(databaseEnvFor(FIXTURE.env, {}, {}, record)).toEqual({
+      env: { DB_CLIENT: 'pg' },
+      secrets: { DB_URL: record.url, DB_SSL_CA: record.ca }
+    })
+    const spec = renderStackSpec(input({ database: record }))
+    expect(spec.secrets.DB_SSL_CA).toBe(record.ca)
+    expect(spec.env).not.toHaveProperty('DB_SSL_CA')
+  })
+
   it('databaseRecordId reads only hub-db:<id>', () => {
     expect(databaseRecordId('hub-db:12')).toBe(12)
     for (const v of [null, undefined, '', 'hub-db:', 'hub-db:x', 'other:12', ' hub-db:12'])

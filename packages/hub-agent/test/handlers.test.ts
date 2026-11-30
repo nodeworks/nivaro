@@ -14,6 +14,7 @@ import { FakeEngine } from './fake-engine.js'
 const TOKEN = 'agent-token-0123456789-abcdefghij'
 const IMAGE = `nodeworks/nivaro@sha256:${'1'.repeat(64)}`
 const REDIS = `redis@sha256:${'c'.repeat(64)}`
+const PG = `postgres:16@sha256:${'f'.repeat(64)}`
 const SECRET = 'S3cr3t-value-7f3a9e1c-never-to-be-seen'
 const SECRET_B64 = Buffer.from(SECRET).toString('base64')
 
@@ -46,6 +47,7 @@ beforeEach(async () => {
       HUB_AGENT_EDGE_NETWORK: 'edge',
       HUB_AGENT_HOST_SUFFIXES: '.apps.corp',
       HUB_AGENT_REDIS_IMAGE: REDIS,
+      HUB_AGENT_POSTGRES_IMAGE: PG,
       HUB_AGENT_EXTENSIONS_ROOT: root
     },
     () => TOKEN
@@ -387,7 +389,57 @@ describe('0.2.1: stopping a stack — tasks_active and Redis last', () => {
   })
 })
 
+describe('bundled Postgres: remove', () => {
+  it('remove with removeVolumes deletes pgdata only after confirm, and Postgres goes last', async () => {
+    const spec = body({
+      env: {},
+      secrets: { DB_PASSWORD: SECRET },
+      database: 'bundled'
+    })
+    expect((await req('PUT', '/v1/stacks/acme-st', spec)).status).toBe(202)
+    expect(fake.serviceNames()).toEqual(['acme-st_postgres', 'acme-st_redis', 'acme-st_web'])
+    const noConfirm = await req(
+      'DELETE',
+      '/v1/stacks/acme-st?remove_volumes=1&app=acme&environment=staging'
+    )
+    expect(noConfirm.status).toBe(400)
+    expect(fake.volumes.has('nvh_acme-st_pgdata')).toBe(true)
+    const kept = await req(
+      'DELETE',
+      '/v1/stacks/acme-st?confirm=acme-st&app=acme&environment=staging'
+    )
+    expect(kept.status).toBe(200)
+    expect(kept.body.removed.volumes).toEqual([])
+    expect(fake.volumes.has('nvh_acme-st_pgdata')).toBe(true)
+    expect((await req('PUT', '/v1/stacks/acme-st', spec)).status).toBe(202)
+    const del = await req(
+      'DELETE',
+      '/v1/stacks/acme-st?confirm=acme-st&remove_volumes=1&app=acme&environment=staging'
+    )
+    expect(del.body.removed.volumes).toEqual([
+      'nvh_acme-st_pgdata',
+      'nvh_acme-st_redis',
+      'nvh_acme-st_uploads'
+    ])
+    const order = fake.calls
+      .filter((c) => c.method === 'DELETE' && c.path.startsWith('/services/'))
+      .map((c) => c.path)
+    expect(order.slice(-2).sort()).toEqual([
+      '/services/acme-st_postgres',
+      '/services/acme-st_redis'
+    ])
+    expect(order.indexOf('/services/acme-st_web')).toBeLessThan(
+      order.indexOf('/services/acme-st_postgres')
+    )
+  })
+})
+
 describe('P4-33: health says how many nodes the swarm has and the volume driver', () => {
+  it('health answers postgres_offered', async () => {
+    const h = await req('GET', '/v1/health')
+    expect(h.body.postgres_offered).toBe(true)
+  })
+
   it('one node, local volumes', async () => {
     const r = await req('GET', '/v1/health')
     expect(r.status).toBe(200)

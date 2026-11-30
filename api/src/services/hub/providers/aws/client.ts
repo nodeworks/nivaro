@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { withHubIdentity } from '../hub-identity.js'
 import {
   type ConnectionSpec,
   isRetryableStatus,
@@ -85,6 +86,7 @@ export type AwsService =
   | 'ce'
   | 'budgets'
   | 'route53domains'
+  | 'ssm'
 
 const SIGN_NAME: Record<AwsService, string> = {
   ec2: 'ec2',
@@ -103,7 +105,8 @@ const SIGN_NAME: Record<AwsService, string> = {
   sns: 'sns',
   ce: 'ce',
   budgets: 'budgets',
-  route53domains: 'route53domains'
+  route53domains: 'route53domains',
+  ssm: 'ssm'
 }
 // Host label before `.<region>.amazonaws.com` (ECR's is `api.ecr`, SES v2's is `email`).
 const HOST_PREFIX: Record<AwsService, string> = {
@@ -226,7 +229,9 @@ export const awsConnection: ConnectionSpec = {
         'ecr',
         'secretsmanager',
         'ses',
-        'sns'
+        'sns',
+        // The location build reads the latest Amazon Linux image from the public SSM parameters.
+        'ssm'
       ] as AwsService[])
         out.add(awsHost(s, r))
     return [...out]
@@ -537,15 +542,16 @@ export async function awsQuery(
 
 // ── JSON 1.1 services (ACM, ECR, Secrets Manager) ──
 
-const JSON_TARGET: Record<'acm' | 'ecr' | 'secretsmanager', string> = {
+const JSON_TARGET: Record<'acm' | 'ecr' | 'secretsmanager' | 'ssm', string> = {
   acm: 'CertificateManager',
   ecr: 'AmazonEC2ContainerRegistry_V20150921',
-  secretsmanager: 'secretsmanager'
+  secretsmanager: 'secretsmanager',
+  ssm: 'AmazonSSM'
 }
 
 export async function awsJsonFor(
   ctx: ProviderContext,
-  service: 'acm' | 'ecr' | 'secretsmanager',
+  service: 'acm' | 'ecr' | 'secretsmanager' | 'ssm',
   target: string,
   body: Record<string, unknown>,
   opts: QueryOptions = {}
@@ -777,6 +783,29 @@ export async function orNull<T>(fn: () => Promise<T>): Promise<T | null> {
   }
 }
 
+/**
+ * How long after a create EC2 may still answer "not found" for the new id. EC2 is eventually
+ * consistent: a Describe right after RunInstances / CreateVolume can answer
+ * InvalidInstanceID.NotFound (or InvalidVolume.NotFound) although the resource exists and bills.
+ */
+export const CREATE_VISIBLE_MS = 2 * 60_000
+
+/**
+ * What a create's wait does when the id it was just given is not listed: inside the window it is
+ * "not yet" (null: keep polling); after it, a RETRYABLE failure. Never a plain NOT_FOUND: that
+ * failed the change for good before the engine had recorded the id, and a change planned again
+ * gets a new resource row, so a new tag and a new client token: a second resource while the
+ * first keeps billing. A resume keeps the row, so its token (and its tag lookup) find this one.
+ */
+export function notListedYet(ctx: ProviderContext, madeAt: number, what: string): null {
+  if (ctx.now().getTime() - madeAt < CREATE_VISIBLE_MS) return null
+  throw new ProviderError(
+    'NOT_FOUND',
+    `AWS made ${what} but still does not list it; resume the change to pick it up.`,
+    { retryable: true }
+  )
+}
+
 /** Polls `probe` until it answers a value; null after `tries` (sleeps only when not ready). */
 export async function waitFor<T>(
   ctx: ProviderContext,
@@ -804,9 +833,12 @@ export async function waitFor<T>(
   return null
 }
 
-/** The tags the Hub puts on everything: the managed marker + the engine's app/env/resource tags. */
+/**
+ * The tags the Hub puts on everything: the managed marker, this Hub's identity (hub-identity.ts:
+ * a row id alone is not unique across Hubs on one account) + the engine's app/env/resource tags.
+ */
 export function hubTags(tags: Record<string, string>, name?: unknown): Record<string, string> {
-  const out: Record<string, string> = { ...tags, 'nivaro-hub:managed': 'true' }
+  const out: Record<string, string> = withHubIdentity({ ...tags, 'nivaro-hub:managed': 'true' })
   if (typeof name === 'string' && name) out.Name = name
   return out
 }

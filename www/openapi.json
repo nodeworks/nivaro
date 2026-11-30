@@ -4270,6 +4270,1010 @@
         ]
       }
     },
+    "/hub/locations": {
+      "get": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "AWS deploy locations",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:read`.\n\nEach build with its region, TLS mode, whether it has a shared database, its driver, the Hub address list the agent port is open to now, status, suspension, monthly run-rate (newest cost sample of its live parts) and its latest removal and agent update.",
+        "operationId": "hub_get_locations",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "read",
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Build a planned AWS deploy location",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:write`.\n\nRefused (403) to connected apps / MCP tool calls, View-as and run-as-key.\n\nSensitive: changes or stops something people rely on.\n\nRe-planned at start: any difference answers 409 STALE_PLAN. Answers {id}.",
+        "operationId": "hub_post_locations",
+        "responses": {
+          "202": {
+            "description": "Started in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "write",
+        "x-hub-sensitive": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "input": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "The location as planned"
+                  },
+                  "plan_hash": {
+                    "type": "string",
+                    "description": "plan_hash of the plan shown"
+                  }
+                },
+                "required": [
+                  "input",
+                  "plan_hash"
+                ]
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/hub-address": {
+      "get": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "The Hub’s outgoing address",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:read`.\n\na.b.c.d/32 as AWS checkip sees the Hub, or null when it cannot be told.",
+        "operationId": "hub_get_locations_hub_address",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "read",
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/plan": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Plan an AWS deploy location",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:read` (a plan writes nothing).\n\nReads only (machine image, zones, subnets, estimate). The estimate never enters plan_hash. Every location opens ports to the internet (exposure).",
+        "operationId": "hub_post_locations_plan",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "plan",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "description": "Location key"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Display name"
+                  },
+                  "connection_id": {
+                    "type": "integer",
+                    "description": "AWS connection"
+                  },
+                  "region": {
+                    "type": "string",
+                    "description": "AWS region"
+                  },
+                  "network": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "{vpc_id, subnet_ids} of an existing VPC, or {cidr} of a new one"
+                  },
+                  "instance_type": {
+                    "type": "string",
+                    "description": "EC2 instance type (default t3.medium)"
+                  },
+                  "root_volume_gb": {
+                    "type": "integer",
+                    "description": "Root volume in GB, 8 to 1000"
+                  },
+                  "key_name": {
+                    "type": "string",
+                    "description": "Optional EC2 key pair"
+                  },
+                  "zone_resource_id": {
+                    "type": "integer",
+                    "description": "The managed Route 53 hosted zone"
+                  },
+                  "tls_mode": {
+                    "type": "string",
+                    "enum": [
+                      "letsencrypt",
+                      "load_balancer"
+                    ],
+                    "description": "letsencrypt or load_balancer"
+                  },
+                  "acme_email": {
+                    "type": "string",
+                    "description": "Let’s Encrypt account email"
+                  },
+                  "hub_cidrs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "IPv4 CIDRs the agent port is open to"
+                  },
+                  "shared_database": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "Optional {engine, instance_class, storage_gb}"
+                  }
+                },
+                "required": [
+                  "key",
+                  "name",
+                  "connection_id",
+                  "region",
+                  "network",
+                  "root_volume_gb",
+                  "zone_resource_id"
+                ]
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}": {
+      "get": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "One deploy location run",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:read`.\n\nThe row (sealed values left out), its steps, the parts it made with their monthly cost, and the runs on it.",
+        "operationId": "hub_get_locations_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "read",
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}/resume": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Retry a failed build",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:write`.\n\nRefused (403) to connected apps / MCP tool calls, View-as and run-as-key.",
+        "operationId": "hub_post_locations_id_resume",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "write",
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}/remove/plan": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Plan the removal of a location",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:read` (a plan writes nothing).\n\nThe parts a removal deletes with their cost. 409 with the refusal’s code and details while it cannot run: LOCATION_IN_USE (environments, shared_deployments), DATABASES_ON_LOCATION (databases), LOCATION_BUSY (changes).",
+        "operationId": "hub_post_locations_id_remove_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "plan",
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}/remove": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Remove a location",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:write`.\n\nRefused (403) to connected apps / MCP tool calls, View-as and run-as-key.\n\nSensitive: changes or stops something people rely on.\n\nDeletes every part the build made. 400 CONFIRM_REQUIRED unless confirm is the key.",
+        "operationId": "hub_post_locations_id_remove",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "write",
+        "x-hub-sensitive": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "plan_hash": {
+                    "type": "string",
+                    "description": "plan_hash of the removal plan"
+                  },
+                  "confirm": {
+                    "type": "string",
+                    "description": "The location key, typed"
+                  }
+                },
+                "required": [
+                  "plan_hash",
+                  "confirm"
+                ]
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}/agent-update/plan": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Plan an agent and Traefik update",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:read` (a plan writes nothing).",
+        "operationId": "hub_post_locations_id_agent_update_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "plan",
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}/agent-update": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Update the agent and Traefik",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:write`.\n\nRefused (403) to connected apps / MCP tool calls, View-as and run-as-key.\n\nRuns in the background; the location page shows the update row. 409 ALREADY_RUNNING while an update still beats.",
+        "operationId": "hub_post_locations_id_agent_update",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "write",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "plan_hash": {
+                    "type": "string",
+                    "description": "plan_hash of the update plan"
+                  }
+                },
+                "required": [
+                  "plan_hash"
+                ]
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}/hub-address/plan": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Plan a new Hub address list",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:read` (a plan writes nothing).\n\nAnswers {changes: [{part, id, scope, plan_hash, plan}], skipped}: one shared change for the location’s own groups plus one app-scope change per app environment whose database lets the Hub in. Start all of them with /hub-address/start.",
+        "operationId": "hub_post_locations_id_hub_address_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "plan",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "cidrs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "IPv4 CIDRs the agent port is open to"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}/hub-address/start": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Start every change of a Hub address update",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:write`.\n\nRefused (403) to connected apps / MCP tool calls, View-as and run-as-key.\n\nSensitive: changes or stops something people rely on.\n\nEach change through the change engine as the administrator (its gates apply), then settles. Every change of the address update together: a subset answers 400 ADDRESS_CHANGES_INCOMPLETE (details.missing). A refusal after some started keeps details.started.",
+        "operationId": "hub_post_locations_id_hub_address_start",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "write",
+        "x-hub-sensitive": true,
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "changes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "description": "[{id, plan_hash, confirm?}] from the plan"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}/hub-address/settle": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Copy an applied address list into the driver",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:write`.\n\nRefused (403) to connected apps / MCP tool calls, View-as and run-as-key.\n\nThe hourly hub-location-stale job does the same.",
+        "operationId": "hub_post_locations_id_hub_address_settle",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "write",
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/hub/locations/{id}/lift-suspension": {
+      "post": {
+        "tags": [
+          "Hub mode only · Locations"
+        ],
+        "summary": "Lift a location’s suspension",
+        "description": "**Hub mode only** — mounted only on a Nivaro Hub (HUB=on); a regular install answers 404.\n\nWho: Hub administrators.\n\nAPI key scope: `hub:write`.\n\nRefused (403) to connected apps / MCP tool calls, View-as and run-as-key.\n\nSensitive: changes or stops something people rely on.\n\nAfter a person has checked the machine whose agent certificate stopped matching.",
+        "operationId": "hub_post_locations_id_lift_suspension",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller (ADMIN_ONLY, HUB_SCOPE_MISSING, …)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not yours, or not a Hub"
+          }
+        },
+        "x-hub-mode-only": true,
+        "x-hub-access": "write",
+        "x-hub-sensitive": true,
+        "security": [
+          {
+            "hubApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/hub/environments/{envId}/stack": {
       "get": {
         "tags": [
@@ -29078,6 +30082,10 @@
       "description": "Hub mode only (HUB=on). Promotions of the Nivaro Hub — not part of a regular install's API."
     },
     {
+      "name": "Hub mode only · Locations",
+      "description": "Hub mode only (HUB=on). Locations of the Nivaro Hub — not part of a regular install's API."
+    },
+    {
       "name": "Hub mode only · Stacks",
       "description": "Hub mode only (HUB=on). Stacks of the Nivaro Hub — not part of a regular install's API."
     },
@@ -29220,6 +30228,7 @@
         "Hub mode only · Placements",
         "Hub mode only · Status",
         "Hub mode only · Promotions",
+        "Hub mode only · Locations",
         "Hub mode only · Stacks",
         "Hub mode only · Databases",
         "Hub mode only · Targets",

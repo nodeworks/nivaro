@@ -39,6 +39,7 @@ import {
 } from '../services/hub/docker/stack-settings.js'
 import { volumesPerNode } from '../services/hub/docker/templates.js'
 import { getDriver, placedOnShared, SHARED_PLACEMENT_MESSAGE } from '../services/hub/drivers.js'
+import { agentAddressAnswer } from '../services/hub/location/watch.js'
 import { moveOpenRefusal } from '../services/hub/move-open.js'
 import { markNameServing } from '../services/hub/name-check.js'
 import { ownerDeployRefusal } from '../services/hub/owner-access.js'
@@ -442,6 +443,12 @@ export function hubDockerRoutes(app: FastifyInstance) {
     try {
       return { data: await agentHealth(driver) }
     } catch (err) {
+      // An agent that does not answer, behind a port open only to listed addresses, may simply
+      // have a Hub whose address changed: say so and name the new one (never when it answers).
+      if (err instanceof AgentError && err.code === 'AGENT_UNREACHABLE') {
+        const moved = await agentAddressAnswer(driver, { unreachable: true }).catch(() => null)
+        if (moved) return { data: moved }
+      }
       return refusal(reply, err)
     }
   })

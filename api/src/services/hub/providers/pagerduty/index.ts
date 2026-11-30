@@ -835,7 +835,7 @@ function planGeneric(h: Handler, d: DesiredResource | null, o: Observed | null):
         externalId: o.externalId,
         reason: `Delete ${typedName(label, o.name)} at PagerDuty.`,
         changes: [],
-        preconditions: { name: o.name },
+        preconditions: { $exists: true, $name: o.name ?? null },
         risk: []
       }
     ]
@@ -870,7 +870,7 @@ function planGeneric(h: Handler, d: DesiredResource | null, o: Observed | null):
         externalId: o.externalId,
         reason: `Replace ${typedName(label, o.name)}: the service it belongs to cannot change in place.`,
         changes: refChanged.map((r) => ({ field: r, from: o.fields[r], to: d.refs?.[r] })),
-        preconditions: { name: o.name },
+        preconditions: { $name: o.name ?? null },
         risk: []
       }
     ]
@@ -878,8 +878,13 @@ function planGeneric(h: Handler, d: DesiredResource | null, o: Observed | null):
   const changes = diffFields(h.compare, want, o.fields)
   if (type === SCHEDULE) startChange(d, o, changes)
   if (!changes.length) return []
+  // Keyed the way the engine reads them back (fields[key]): a rota start change compares the
+  // layer's own start (`layer_start`), never a `starts_on` field the observation does not hold.
   const pre: Obj = {}
-  for (const c of changes) pre[c.field] = c.from ?? null
+  for (const c of changes) {
+    const key = c.field === 'starts_on' && !('starts_on' in o.fields) ? 'layer_start' : c.field
+    pre[key] = o.fields[key] ?? null
+  }
   const rotaTouched =
     type === SCHEDULE &&
     changes.some((c) =>

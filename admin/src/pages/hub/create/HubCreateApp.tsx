@@ -22,6 +22,7 @@ import {
   segmentButton,
   segmentGroup
 } from '../hub-parts'
+import { locationForDriver, useLocations } from '../locations/locations-api'
 import { fetchProviderTypes, providerKeys, typeIndex } from '../providers/providers-api'
 import { fetchSharedList, sharedKeys } from '../shared/shared-api'
 import { countsLine, fetchTemplates, templateError, templateKeys } from '../templates/templates-api'
@@ -44,7 +45,8 @@ import {
   KIND_WORDS,
   previewPlan,
   startCreate,
-  VERSION_RE
+  VERSION_RE,
+  warningWords
 } from './create-api'
 import {
   envPartsProblem,
@@ -64,10 +66,26 @@ const hasControlChar = (v: string) =>
 export const PLAN_DEBOUNCE_MS = 600
 const MAX_ENVIRONMENTS = 6
 
+/**
+ * Where an environment's database lives. `server` and `existing` work everywhere; the other three
+ * are offered on an AWS deploy location only (spec 5.10): its own RDS server, the location's
+ * shared RDS server, or a database container on the machine.
+ */
+type DbMode = 'server' | 'existing' | 'rds_own' | 'rds_shared' | 'bundled'
+const AWS_ONLY_DB: ReadonlySet<DbMode> = new Set(['rds_own', 'rds_shared', 'bundled'])
+
+/** On the box: the warning the Create app screen gives (and the environment page repeats). */
+export const BUNDLED_DB_WARNING = 'On the box — no managed backups'
+
 interface EnvDraft {
   key: string
-  dbMode: 'server' | 'existing'
+  dbMode: DbMode
+  /** The person picked the database choice (else an AWS location starts on its own RDS). */
+  dbChosen: boolean
   serverId: string
+  /** Its own RDS server: instance class and storage. */
+  rdsClass: string
+  rdsStorage: string
   databaseName: string
   loginName: string
   databaseId: string
@@ -81,7 +99,10 @@ interface EnvDraft {
 const emptyEnv = (key: string): EnvDraft => ({
   key,
   dbMode: 'server',
+  dbChosen: false,
   serverId: '',
+  rdsClass: 'db.t4g.micro',
+  rdsStorage: '20',
   databaseName: '',
   loginName: '',
   databaseId: '',
@@ -96,6 +117,43 @@ interface SecretDraft {
   value: string
 }
 let secretSeq = 1
+
+/** The mode an environment really uses: an AWS-only choice falls back off such a location. */
+function effectiveDbMode(e: EnvDraft, location: { shared_database: boolean } | null): DbMode {
+  // On an AWS location the default is the location's own choice, not a server elsewhere.
+  if (location && !e.dbChosen) return 'rds_own'
+  return AWS_ONLY_DB.has(e.dbMode) &&
+    (!location || (e.dbMode === 'rds_shared' && !location.shared_database))
+    ? 'server'
+    : e.dbMode
+}
+
+type EnvRequest = CreateAppInput['environments'][number]
+
+/**
+ * An environment's database in the request: the old shape for a server or a recorded database
+ * (still valid everywhere), `database_choice` for the AWS location choices, with the optional
+ * names under `database`.
+ */
+function databaseOf(e: EnvDraft, mode: DbMode): Pick<EnvRequest, 'database' | 'database_choice'> {
+  const names = {
+    ...(e.databaseName.trim() ? { database_name: e.databaseName.trim() } : {}),
+    ...(e.loginName.trim() ? { login_name: e.loginName.trim() } : {})
+  }
+  if (mode === 'existing') return { database: { database_id: Number(e.databaseId) || 0 } }
+  if (mode === 'server') return { database: { server_id: Number(e.serverId) || 0, ...names } }
+  if (mode === 'bundled') return { database_choice: { kind: 'bundled' } }
+  const named = Object.keys(names).length ? { database: names } : {}
+  if (mode === 'rds_shared') return { ...named, database_choice: { kind: 'rds_shared' } }
+  return {
+    ...named,
+    database_choice: {
+      kind: 'rds_own',
+      instance_class: e.rdsClass.trim(),
+      storage_gb: Number(e.rdsStorage)
+    }
+  }
+}
 
 /** `KEY=value` lines (blank lines and `#` comments skipped) as a map; null when a line is bad. */
 export function linesToMap(raw: string): Record<string, string> | null {
@@ -126,10 +184,48 @@ const DB_MODE_OPTIONS = [
   { value: 'existing', label: 'A database the Hub already has' }
 ]
 
-const DB_MODE_WORDS = {
+/** On an AWS deploy location: its own choices first, then a server elsewhere. */
+function awsDbModeOptions(sharedDatabase: boolean) {
+  return [
+    { value: 'rds_own', label: 'Its own RDS server' },
+    ...(sharedDatabase ? [{ value: 'rds_shared', label: 'The location’s shared RDS server' }] : []),
+    { value: 'bundled', label: 'On the box' },
+    { value: 'server', label: 'A database server elsewhere' },
+    { value: 'existing', label: 'A database the Hub already has' }
+  ]
+}
+
+const DB_MODE_WORDS: Record<string, string> = {
   automatic: 'The Hub creates it',
   manual: 'A DBA creates it (you get a checklist)',
-  existing: 'An existing database'
+  existing: 'An existing database',
+  rds: 'On an RDS server the Hub links',
+  bundled: BUNDLED_DB_WARNING
+}
+
+/** What a database choice on an AWS deploy location means, under the picker. */
+function DbChoiceNote({ mode, location }: { mode: DbMode; location: string }) {
+  const warn = mode === 'bundled' || mode === 'server' || mode === 'existing'
+  const words =
+    mode === 'rds_own'
+      ? `An RDS PostgreSQL server for this environment alone, in ${location}’s network. Billed every month; the Hub links it as a database server once it is up.`
+      : mode === 'rds_shared'
+        ? `A database of its own on ${location}’s shared RDS server.`
+        : mode === 'bundled'
+          ? `${BUNDLED_DB_WARNING}. A PostgreSQL container on the machine: about $0 a month, but it goes with the machine, and the Hub’s backups (off until turned on) are its only copy.`
+          : `This location may not be able to reach that database server: ${location} may not reach a server outside its network. The creation’s database check stops with a clear message if it cannot.`
+  return (
+    <p
+      className={cn(
+        'm-0 rounded-md px-2.5 py-1.5 text-[12px] leading-snug sm:col-span-2',
+        warn
+          ? 'border border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200'
+          : 'text-slate-600 dark:text-slate-300'
+      )}
+    >
+      {words}
+    </p>
+  )
 }
 
 /**
@@ -198,6 +294,10 @@ export function HubCreateApp({
   const onTarget = kind === 'gitlab' || kind === 'github'
   const dockerDrivers = (drivers.data ?? []).filter((d) => d.kind === 'docker')
   const driver = dockerDrivers.find((d) => String(d.id) === driverId) ?? null
+  // An AWS deploy location behind the picked Docker driver: its own database choices, no TLS parts.
+  const locations = useLocations(kind === 'docker')
+  const awsLocation = kind === 'docker' ? locationForDriver(locations.data, driver?.id) : null
+  const dbModeOf = (e: EnvDraft) => effectiveDbMode(e, awsLocation)
   const deployments = (sharedList.data ?? []).filter((s) => s.status !== 'retired')
   const shared = deployments.find((s) => String(s.id) === sharedId) ?? null
   const sharedBase = shared?.host_pattern?.startsWith('*.') ? shared.host_pattern.slice(2) : null
@@ -327,14 +427,7 @@ export function HubCreateApp({
         ...(kind === 'docker' && e.publishPort.trim()
           ? { publish_port: Number(e.publishPort) }
           : {}),
-        database:
-          e.dbMode === 'existing'
-            ? { database_id: Number(e.databaseId) || 0 }
-            : {
-                server_id: Number(e.serverId) || 0,
-                ...(e.databaseName.trim() ? { database_name: e.databaseName.trim() } : {}),
-                ...(e.loginName.trim() ? { login_name: e.loginName.trim() } : {})
-              }
+        ...databaseOf(e, effectiveDbMode(e, awsLocation))
       }))
     }),
     [
@@ -357,7 +450,8 @@ export function HubCreateApp({
       omitSignin,
       extensionsText,
       providerTypes.data,
-      targetId
+      targetId,
+      awsLocation
     ]
   )
   // What a preview sends: the form with every secret replaced by the mask. The planner only
@@ -474,6 +568,17 @@ export function HubCreateApp({
     hostnames: envs.map((e) =>
       manual && !e.hostname.trim() ? 'Enter the hostname you will request' : ''
     ),
+    rds: envs.map((e) =>
+      dbModeOf(e) !== 'rds_own'
+        ? ''
+        : !/^db\.[a-z0-9-]+\.[a-z0-9]+$/.test(e.rdsClass.trim())
+          ? 'An instance class, e.g. db.t4g.micro'
+          : !/^\d+$/.test(e.rdsStorage.trim()) ||
+              Number(e.rdsStorage) < 20 ||
+              Number(e.rdsStorage) > 65536
+            ? 'Storage from 20 to 65536 GB'
+            : ''
+    ),
     parts: envs.map(
       (e) =>
         kind !== 'shared' &&
@@ -498,6 +603,7 @@ export function HubCreateApp({
     local.ports.some(Boolean) ||
     local.hostnames.some(Boolean) ||
     local.parts.some(Boolean) ||
+    local.rds.some(Boolean) ||
     !picked
 
   const fresh = plan?.sig === sig ? plan.plan : null
@@ -540,6 +646,9 @@ export function HubCreateApp({
   }
 
   const freeDatabases = (databases.data ?? []).filter((d) => !d.environment)
+  const dbModeOptions = awsLocation
+    ? awsDbModeOptions(awsLocation.shared_database)
+    : DB_MODE_OPTIONS
   const serverOptions = [
     { value: '', label: 'Pick a server' },
     ...(servers.data ?? []).map((s) => ({
@@ -566,11 +675,16 @@ export function HubCreateApp({
     { value: '', label: 'No template' },
     ...(templates.data ?? []).map((t) => ({ value: String(t.id), label: `${t.name} ${t.version}` }))
   ]
+  /** A Docker driver an AWS location build made says so, and whether it is ready yet. */
+  const awsTag = (driverId: number) => {
+    const l = locationForDriver(locations.data, driverId)
+    return l ? (l.status === 'ready' ? ' · AWS' : ' · AWS, not ready') : ''
+  }
   const driverOptions = [
     { value: '', label: 'Pick a Docker driver' },
     ...dockerDrivers.map((d) => ({
       value: String(d.id),
-      label: `${d.name}${d.config.dns_mode === 'manual' ? ' · names by hand' : d.config.wildcard_domain ? ` · *.${d.config.wildcard_domain}` : ''}`
+      label: `${d.name}${awsTag(d.id)}${d.config.dns_mode === 'manual' ? ' · names by hand' : d.config.wildcard_domain ? ` · *.${d.config.wildcard_domain}` : ''}`
     }))
   ]
   const sharedOptions = [
@@ -1087,6 +1201,7 @@ export function HubCreateApp({
               const mine = blockersForEnv(rowBlockers, e.key, i)
               const planned = fresh?.environments.find((p) => p.position === i)
               const names = defaultDbNames(key.trim() || '<app>', e.key.trim() || '<env>')
+              const mode = dbModeOf(e)
               const auto =
                 !manual && picked
                   ? (planned?.hostname ?? automaticHostname(wildcard, key.trim(), e.key.trim()))
@@ -1152,15 +1267,15 @@ export function HubCreateApp({
                   <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
                     <Field id={id('dbmode')} label='Database'>
                       <SimpleSelect
-                        value={e.dbMode}
-                        onChange={(v) => setEnv(i, { dbMode: v as EnvDraft['dbMode'] })}
-                        options={DB_MODE_OPTIONS}
+                        value={mode}
+                        onChange={(v) => setEnv(i, { dbMode: v as DbMode, dbChosen: true })}
+                        options={dbModeOptions}
                         ariaLabel={`Database for environment ${i + 1}`}
                         className='h-8 text-[13px]'
                         triggerProps={{ id: id('dbmode') }}
                       />
                     </Field>
-                    {e.dbMode === 'server' ? (
+                    {mode === 'server' ? (
                       <Field id={id('server')} label='Server'>
                         <SimpleSelect
                           value={e.serverId}
@@ -1171,7 +1286,7 @@ export function HubCreateApp({
                           triggerProps={{ id: id('server') }}
                         />
                       </Field>
-                    ) : (
+                    ) : mode === 'existing' ? (
                       <Field
                         id={id('existing')}
                         label='Existing database'
@@ -1186,8 +1301,40 @@ export function HubCreateApp({
                           triggerProps={{ id: id('existing') }}
                         />
                       </Field>
+                    ) : mode === 'rds_own' ? (
+                      <div className='grid grid-cols-2 gap-3'>
+                        <Field
+                          id={id('rds-class')}
+                          label='Instance class'
+                          error={local.rds[i] && /class/.test(local.rds[i]) ? local.rds[i] : null}
+                        >
+                          <Input
+                            id={id('rds-class')}
+                            value={e.rdsClass}
+                            onChange={(ev) => setEnv(i, { rdsClass: ev.target.value })}
+                            spellCheck={false}
+                            className='h-8 font-mono text-[13px]'
+                          />
+                        </Field>
+                        <Field
+                          id={id('rds-storage')}
+                          label='Storage (GB)'
+                          error={local.rds[i] && /Storage/.test(local.rds[i]) ? local.rds[i] : null}
+                        >
+                          <Input
+                            id={id('rds-storage')}
+                            value={e.rdsStorage}
+                            onChange={(ev) => setEnv(i, { rdsStorage: ev.target.value })}
+                            inputMode='numeric'
+                            className='h-8 font-mono text-[13px] tabular-nums'
+                          />
+                        </Field>
+                      </div>
+                    ) : (
+                      <div aria-hidden className='hidden sm:block' />
                     )}
-                    {e.dbMode === 'server' && (
+                    {awsLocation && <DbChoiceNote mode={mode} location={awsLocation.name} />}
+                    {(mode === 'server' || mode === 'rds_own' || mode === 'rds_shared') && (
                       <>
                         <Field id={id('dbname')} label='Database name (optional)'>
                           <Input
@@ -1251,6 +1398,7 @@ export function HubCreateApp({
                         tried={false}
                         kind={kind}
                         stackRedis={kind === 'docker' ? redis : null}
+                        noTls={!!awsLocation}
                       />
                     )}
                     {manual ? null : auto ? (
@@ -1385,6 +1533,13 @@ function PreviewCard({
   failure: unknown
   onPreview: () => void
 }) {
+  // Coded warnings in plain words first (an unknown code is left out), then the planner's own.
+  const planWarnings = [
+    ...new Set([
+      ...(plan?.warning_codes ?? []).map(warningWords).filter((w): w is string => !!w),
+      ...(plan?.warnings ?? [])
+    ])
+  ]
   return (
     <SectionCard
       title='Preview'
@@ -1434,7 +1589,7 @@ function PreviewCard({
                 </p>
                 {p.database.database_name ? (
                   <p className='m-0 break-words text-slate-600 dark:text-slate-300'>
-                    {DB_MODE_WORDS[p.database.mode]}:{' '}
+                    {DB_MODE_WORDS[p.database.mode] ?? 'Database'}:{' '}
                     <code className='font-mono'>{p.database.database_name}</code>
                     {p.database.server_name ? ` on ${p.database.server_name}` : ''}
                     {p.database.login_name ? `, login ${p.database.login_name}` : ''}
@@ -1468,12 +1623,12 @@ function PreviewCard({
             ))}
           </ul>
         )}
-        {plan?.warnings?.length ? (
+        {planWarnings.length ? (
           <ul
             aria-label='Before you create'
             className='m-0 list-none space-y-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200'
           >
-            {plan.warnings.map((w) => (
+            {planWarnings.map((w) => (
               <li key={w} className='break-words'>
                 {w}
               </li>

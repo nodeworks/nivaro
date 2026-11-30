@@ -595,7 +595,7 @@ function planRateLimit(desired: DesiredResource | null, observed: Observed | nul
   const changes = diffFields(RATE_LIMIT_FIELDS, desired.fields, observed.fields, true)
   if (!changes.length) return []
   const pre: Record<string, unknown> = {}
-  for (const c of changes) pre[c.field] = c.from ?? null
+  for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
   return [
     {
       kind: 'update',

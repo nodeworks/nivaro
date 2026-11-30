@@ -15,6 +15,12 @@ import type {
  * an array answered in order (the last entry repeats). Every call is recorded.
  */
 
+// The Hub identity tag (providers/hub-identity.ts) is derived from ENCRYPTION_KEY: the fixtures
+// that show a part this Hub made carry `nivaro-hub:hub=<HUB_ID>`, the identity of this test key.
+export const TEST_ENCRYPTION_KEY = 'e'.repeat(64)
+process.env.ENCRYPTION_KEY ??= TEST_ENCRYPTION_KEY
+export const HUB_ID = '3faeee01669ee02e5b0eb426'
+
 const DIR = join(import.meta.dirname, '../../../services/hub/providers/aws/__fixtures__')
 export const fixture = (name: string) => readFileSync(join(DIR, name), 'utf8')
 
@@ -49,7 +55,8 @@ const PREFIX: Record<string, string> = {
   sns: 'sns',
   ce: 'ce',
   budgets: 'budgets',
-  route53domains: 'route53domains'
+  route53domains: 'route53domains',
+  ssm: 'ssm'
 }
 
 export const CONFIG = {
@@ -88,6 +95,7 @@ export function harness(
       service === 'pricing' ||
       service === 'ecr' ||
       service === 'secretsmanager' ||
+      service === 'ssm' ||
       service === 'ce' ||
       service === 'budgets' ||
       service === 'route53domains'

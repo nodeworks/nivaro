@@ -29,6 +29,8 @@ export type StackSpec = {
   secrets: Record<string, string>
   hostnames: string[]
   redis: 'bundled' | 'external'
+  /** 0.2.6: `bundled` = a Postgres service in this stack (the app's DB_* env points at it). */
+  database?: 'bundled'
   extensions: Record<string, string>
   publish_port?: number
   /**
@@ -71,6 +73,8 @@ export type SpecConfig = {
   hostSuffixes: readonly string[]
   publishPorts: readonly [number, number] | null
   redisImage: string | null
+  /** HUB_AGENT_POSTGRES_IMAGE; absent/null = a bundled database is refused. */
+  postgresImage?: string | null
   /**
    * HUB_AGENT_ENV_PREFIXES (ruling P4-23): env / secret keys under these prefixes are allowed on
    * top of the Nivaro app's known config keys. Absent = none.
@@ -82,6 +86,8 @@ export type SpecConfig = {
   volumeOpts?: Record<string, string> | null
   /** 0.2.5 HUB_AGENT_TRAEFIK_DYNAMIC_DIR: set = a stack may carry `edge_tls`. */
   traefikDynamicDir?: string | null
+  /** HUB_AGENT_EDGE_TLS; false = a load balancer ends TLS, no stack certificate. Absent = true. */
+  edgeTls?: boolean
 }
 
 export type FieldCode =
@@ -100,6 +106,8 @@ export type FieldCode =
   | 'TOO_LONG'
   | 'PORT_NOT_ALLOWED'
   | 'REDIS_NOT_CONFIGURED'
+  | 'POSTGRES_NOT_OFFERED'
+  | 'SECRET_MISSING'
   | 'EXTENSION_ID_BAD'
   | 'SETTING_INVALID'
   | 'SHARED_KEY_MISMATCH'
@@ -142,6 +150,7 @@ const TOP_FIELDS = new Set([
   'secrets',
   'hostnames',
   'redis',
+  'database',
   'extensions',
   'publish_port',
   'host_pattern',
@@ -172,6 +181,20 @@ export const AGENT_SET_ENV_KEYS: readonly string[] = [
   'REDIS_URL',
   'STORAGE_LOCAL_ROOT',
   ...ROLE_ENV_KEYS
+]
+
+/**
+ * The database settings the agent sets itself while `database` is `bundled` (0.2.6): refused from
+ * the spec then, as env and as a secret except DB_PASSWORD, which the spec must carry as a secret
+ * (the Postgres service and the app read the same one). Not refused otherwise: an external
+ * database sets all of them.
+ */
+export const BUNDLED_DB_ENV_KEYS: readonly string[] = [
+  'DB_CLIENT',
+  'DB_HOST',
+  'DB_PORT',
+  'DB_DATABASE',
+  'DB_USER'
 ]
 
 /**
@@ -307,8 +330,9 @@ function forbiddenBase(k: string, redis: unknown): boolean {
  * MAIL_FROM_FILE=/run/secrets/ENCRYPTION_KEY would copy one secret into another
  * setting.
  */
-export function forbiddenEnvKey(key: string, redis: unknown): boolean {
+export function forbiddenEnvKey(key: string, redis: unknown, database?: unknown): boolean {
   if (key.endsWith('_FILE')) return true
+  if (database === 'bundled' && BUNDLED_DB_ENV_KEYS.includes(key)) return true
   return forbiddenBase(key, redis)
 }
 
@@ -460,6 +484,14 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
   if (redis !== 'bundled' && redis !== 'external') bad('redis', 'REQUIRED')
   else if (redis === 'bundled' && !cfg.redisImage) bad('redis', 'REDIS_NOT_CONFIGURED')
 
+  // database (0.2.6): only `bundled` exists; absent = the app's own DB_* settings
+  let database: 'bundled' | undefined
+  if (has('database')) {
+    if (body.database !== 'bundled') bad('database', 'REQUIRED')
+    else if (!cfg.postgresImage) bad('database', 'POSTGRES_NOT_OFFERED')
+    else database = 'bundled'
+  }
+
   // env + secrets: the allow-list (ruling P4-23), then the deny rules as a second layer.
   const prefixes = cfg.envPrefixes ?? []
   // R12: on a shared owner the two Hub-owned keys pass both checks, each in its one place.
@@ -476,13 +508,16 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
       const f = `secrets.${cap(k)}`
       const owned = sharedKey !== null && k === SHARED_SECRET_KEY
       if (!ENV_KEY_RE.test(k)) bad(f, 'BAD_KEY')
-      else if (!owned && forbiddenEnvKey(k, redis)) bad(f, 'ENV_FORBIDDEN')
+      else if (!owned && forbiddenEnvKey(k, redis, database)) bad(f, 'ENV_FORBIDDEN')
       else if (!owned && !allowedEnvKey(k, prefixes)) bad(f, 'ENV_NOT_ALLOWED')
       else if (typeof v !== 'string') bad(f, 'REQUIRED')
       else if (bytes(v) > MAX_SECRET_BYTES) bad(f, 'TOO_LONG')
       else if (multiLineRefused(k, v)) bad(f, 'SETTING_INVALID')
       else secrets[k] = v
     }
+    // The Postgres service and the app read the one password; a bundled database needs it.
+    if (database === 'bundled' && !Object.hasOwn(body.secrets, 'DB_PASSWORD'))
+      bad('secrets.DB_PASSWORD', 'SECRET_MISSING')
   }
 
   // env
@@ -497,7 +532,7 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
       const f = `env.${cap(k)}`
       const owned = sharedKey !== null && k === SHARED_ENV_KEY
       if (!ENV_KEY_RE.test(k)) bad(f, 'BAD_KEY')
-      else if ((!owned && forbiddenEnvKey(k, redis)) || secretKeys.includes(k)) {
+      else if ((!owned && forbiddenEnvKey(k, redis, database)) || secretKeys.includes(k)) {
         bad(f, 'ENV_FORBIDDEN')
       }
       // X-2: a credential that may only ever be a secret (mounted at /run/secrets).
@@ -698,7 +733,7 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
   if (has('edge_tls')) {
     if (sharedKey !== null) bad('edge_tls', 'TLS_NOT_FOR_SHARED')
     else if (cfg.edge !== 'traefik') bad('edge_tls', 'TLS_NEEDS_TRAEFIK')
-    else if (!cfg.traefikDynamicDir) bad('edge_tls', 'TLS_NOT_CONFIGURED')
+    else if (!cfg.traefikDynamicDir || cfg.edgeTls === false) bad('edge_tls', 'TLS_NOT_CONFIGURED')
     else {
       // Names are checked against the certificate only once every one passed (indices match).
       const namesOk = Array.isArray(body.hostnames) && hostnames.length === body.hostnames.length
@@ -723,6 +758,7 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
     redis: redis as StackSpec['redis'],
     extensions
   }
+  if (database !== undefined) spec.database = database
   if (publishPort !== undefined) spec.publish_port = publishPort
   if (hostPattern !== undefined) spec.host_pattern = hostPattern
   if (uploadsFolder !== undefined) spec.uploads_folder = uploadsFolder

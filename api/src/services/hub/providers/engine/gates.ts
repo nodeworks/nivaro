@@ -6,6 +6,7 @@ import {
   checklistFor,
   checklistGate
 } from '../../changes/checklist.js'
+import { locationBuildSource } from '../../location/store.js'
 import { moveOpenRefusal } from '../../move-open.js'
 import { envPolicy } from '../../owner-access.js'
 import { archivedRefusal } from '../../releases/archived.js'
@@ -18,6 +19,7 @@ import {
   readResource
 } from '../store.js'
 import type { ResourceScope, ResourceTypeSpec } from '../types.js'
+import { typeAllowsScope } from '../types.js'
 import {
   type ChangeGate,
   type ChangeOrigin,
@@ -91,7 +93,7 @@ export async function judgeAccess(input: AccessInput, actor: HubActor): Promise<
   const sharedTouched =
     scope === 'shared' ||
     rows.some((r) => r.scope === 'shared') ||
-    types.some((t) => t.scope === 'shared')
+    types.some((t) => typeAllowsScope(t, 'shared') && !typeAllowsScope(t, scope))
   // Gap G-E: the Hub's own renewal of a shared registrar domain acts for the person who made it
   // (never as an administrator): one resource, judged again by judgeOrigin.
   const renewalOfShared =
@@ -111,7 +113,7 @@ export async function judgeAccess(input: AccessInput, actor: HubActor): Promise<
       'This connection is disabled — a Hub administrator can turn it back on.'
     )
   for (const t of types)
-    if (t.scope !== scope)
+    if (!typeAllowsScope(t, scope))
       throw refuse(
         'INVALID_FIELDS',
         `${t.label} is a ${t.scope === 'shared' ? 'shared' : 'per-app'} resource type; plan it in ${t.scope === 'shared' ? 'the shared' : "an app's"} scope.`
@@ -335,8 +337,16 @@ const ORIGIN_ACTIONS: Record<ChangeOrigin['kind'], readonly PlanAction[]> = {
   promotion: ['adopt', 'update'],
   creation: ['create', 'adopt', 'update'],
   retirement: ['delete'],
-  renewal: ['reapply', 'update']
+  renewal: ['reapply', 'update'],
+  // Narrowed by the build's status in judgeOrigin: running = the first three, removing = delete.
+  location: ['create', 'adopt', 'update', 'delete']
 }
+
+/** What a running location build may do to the shared resources it carries. */
+const LOCATION_BUILD_ACTIONS: readonly PlanAction[] = ['create', 'adopt', 'update']
+
+/** The type whose deletion protection a location removal may turn off before deleting it. */
+const LOCATION_PROTECTED_TYPE = 'aws.rds_instance'
 
 /** Task 43: the types a renewal origin may re-apply (each plans a `renew` op in its window). */
 export const RENEWABLE_TYPES: readonly string[] = Object.freeze(['acme.certificate'])
@@ -401,6 +411,43 @@ export async function judgeOrigin(
     if (!Number.isFinite(ends) || ends - now > renewDaysOf(r.desired) * 86_400_000)
       throw bad('This resource is not inside its renewal window.')
     return
+  }
+  if (origin.kind === 'location') {
+    // The Hub's own deploy-location build: Hub-owned (shared) resources only, re-read at every
+    // plan, start and resume so the exception ends with the build's running or removing state.
+    if (c.scope !== 'shared')
+      throw bad("A location build changes only the Hub's own shared resources.")
+    if (!c.actions.length) throw bad('A location build change must do something.')
+    const b = await locationBuildParts(origin.buildId)
+    const ids = c.resourceIds ?? []
+    if (b?.status === 'running') {
+      const wrong = c.actions.find((a) => !LOCATION_BUILD_ACTIONS.includes(a))
+      if (wrong) throw bad(`A running location build cannot ${wrong} resources.`)
+      // An update names a part this build made or adopted, never another shared resource.
+      const touched = new Set([...b.own, ...b.adopted])
+      if (
+        c.actions.some((a, i) => a === 'update' && (ids[i] == null || !touched.has(Number(ids[i]))))
+      )
+        throw bad('A location build updates only the parts it made or adopted.')
+      return
+    }
+    if (b?.status === 'removing') {
+      // What the build made, never what it adopted (an adopted network or zone outlives it).
+      if (ids.length !== c.actions.length || ids.some((x) => x == null || !b.own.has(Number(x))))
+        throw bad('Removing a location deletes only the resources its build made.')
+      // The one update a removal makes: deletion protection off on the build's own RDS instance
+      // (on by default), so its delete can run. The planned op is judged too (assertLocationOps).
+      for (const [i, a] of c.actions.entries()) {
+        if (a === 'delete') continue
+        const keys = c.fieldKeys?.[i] ?? []
+        if (a !== 'update' || keys.length !== 1 || keys[0] !== 'deletion_protection')
+          throw bad('Removing a location only deletes resources.')
+        if ((await readResource(Number(ids[i])))?.type !== LOCATION_PROTECTED_TYPE)
+          throw bad('Removing a location only deletes resources.')
+      }
+      return
+    }
+    throw bad('The location build this change belongs to is not running or being removed.')
   }
   if (c.scope !== 'app' || c.appId == null)
     throw bad("A change carried by a Hub run belongs to one app's resources.")
@@ -559,6 +606,89 @@ export function assertRenewalOps(
       'ORIGIN_INVALID',
       'An automatic renewal only renews: this resource has other changes waiting, so a person plans them.'
     )
+}
+
+/**
+ * A location build's status and its parts: `own` = resources the build made (never one it
+ * adopted), `adopted` = resources it took over. Null for a missing build.
+ */
+async function locationBuildParts(
+  buildId: number
+): Promise<{ status: string; own: Set<number>; adopted: Set<number> } | null> {
+  const b = await locationBuildSource(Number(buildId))
+  if (!b) return null
+  const adopted = new Set(b.made.adopted.map(Number).filter(Number.isInteger))
+  const own = new Set(b.made_resource_ids.filter((id) => Number.isInteger(id) && !adopted.has(id)))
+  return { status: b.status, own, adopted }
+}
+
+/**
+ * After the adapter has planned (and again at start/resume): a location build's change does only
+ * what its build may. An adapter may plan a requested update as a `replace` (delete + make anew),
+ * so the planned ops are judged, not only the request. While running: no planned delete, and a
+ * replace only of a part the build made itself (an adopted part, or anything else, is never
+ * deleted). While removing: every op is a delete of a part the build made, or deletion protection
+ * turned off on its own RDS instance. ORIGIN_INVALID.
+ */
+export async function assertLocationOps(
+  origin: ChangeOrigin | null | undefined,
+  ops: ReadonlyArray<{
+    kind: string
+    resourceId: number | null
+    type?: string
+    changes?: ReadonlyArray<{ field: string; to?: unknown }>
+  }>
+): Promise<void> {
+  if (origin?.kind !== 'location') return
+  const b = await locationBuildParts(origin.buildId)
+  const own = (o: { resourceId: number | null }) =>
+    o.resourceId != null && !!b?.own.has(Number(o.resourceId))
+  const real = ops.filter((o) => o.kind !== 'noop')
+  if (b?.status === 'running') {
+    if (real.some((o) => o.kind === 'delete' || (o.kind === 'replace' && !own(o))))
+      throw refuse(
+        'ORIGIN_INVALID',
+        'A location build may re-make only the parts it made itself; this change would delete something else.'
+      )
+    return
+  }
+  if (b?.status === 'removing') {
+    // Deletes of made parts, or deletion protection turned OFF (and nothing else) on the build's
+    // own RDS instance.
+    const protectionOff = (o: (typeof real)[number]) =>
+      o.kind === 'update' &&
+      o.type === LOCATION_PROTECTED_TYPE &&
+      !!o.changes?.length &&
+      o.changes.every((ch) => ch.field === 'deletion_protection' && ch.to === false)
+    // The protection update planned with other fields (drift at AWS, or a stored desired value
+    // that differs): say which, so a person can settle them first.
+    const drifted = real.find(
+      (o) =>
+        own(o) &&
+        o.kind === 'update' &&
+        o.type === LOCATION_PROTECTED_TYPE &&
+        !!o.changes?.some((ch) => ch.field === 'deletion_protection' && ch.to === false) &&
+        !protectionOff(o)
+    )
+    if (drifted)
+      throw refuse(
+        'ORIGIN_INVALID',
+        `The RDS instance has other changes waiting (${(drifted.changes ?? [])
+          .filter((ch) => ch.field !== 'deletion_protection')
+          .map((ch) => ch.field)
+          .join(', ')}): settle them before removing the location.`
+      )
+    if (real.some((o) => !own(o) || (o.kind !== 'delete' && !protectionOff(o))))
+      throw refuse(
+        'ORIGIN_INVALID',
+        'Removing a location deletes only the resources its build made.'
+      )
+    return
+  }
+  throw refuse(
+    'ORIGIN_INVALID',
+    'The location build this change belongs to is not running or being removed.'
+  )
 }
 
 /**

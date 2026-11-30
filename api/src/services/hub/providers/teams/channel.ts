@@ -254,7 +254,7 @@ export function planChannel(
   return [
     mkOp(CHANNEL, desired, 'update', observed.externalId, `Change ${name}.`, {
       changes,
-      preconditions: preconditionsOf(changes, observed.fields)
+      preconditions: preconditionsOf(changes, observed.fields, observed.tags)
     })
   ]
 }

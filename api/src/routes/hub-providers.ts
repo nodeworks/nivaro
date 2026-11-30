@@ -10,6 +10,7 @@ import {
   gitlabConnectionState,
   targetsOfConnection
 } from '../services/hub/create/connection-targets.js'
+import { registerLocationWatchCron } from '../services/hub/location/watch.js'
 import { hubModeEnabled } from '../services/hub/mode.js'
 import { generateAccountKeyPem } from '../services/hub/providers/acme/client.js'
 import {
@@ -547,6 +548,7 @@ function typeOut(t: ResourceTypeSpec) {
     key: t.key,
     label: t.label,
     scope: t.scope,
+    scopes: t.scopes ?? [t.scope],
     fields: t.fields,
     capabilities: t.capabilities,
     // A function = reversible for some fields only.
@@ -570,6 +572,8 @@ export async function hubProviderRoutes(app: FastifyInstance) {
   registerResourceObserveCron(app)
   // Task 34: the daily provider cost feed (06:10 UTC).
   registerProviderCostsCron(app)
+  // Half-made AWS deploy locations and Hub address updates (hourly at :20).
+  registerLocationWatchCron(app)
 
   // ── Types ──
 

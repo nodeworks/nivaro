@@ -5,7 +5,7 @@ import {
   type ProviderContext,
   ProviderError
 } from '../types.js'
-import { awsQuery, keyValueTags, orNull } from './client.js'
+import { awsQuery, hubTags, keyValueTags, orNull } from './client.js'
 import {
   type AwsListPage,
   type AwsTypeDef,
@@ -43,7 +43,7 @@ const one = (v: string | string[] | null | undefined, what: string): string => {
   return v
 }
 
-const elbTags = (d: DesiredResource) => keyValueTags({ ...d.tags, 'nivaro-hub:managed': 'true' })
+const elbTags = (d: DesiredResource) => keyValueTags(hubTags(d.tags))
 
 async function tagsOf(
   ctx: ProviderContext,
@@ -108,6 +108,7 @@ export const loadBalancerDef: AwsTypeDef = {
     key: 'aws.load_balancer',
     label: 'Load balancer',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       {
@@ -307,6 +308,7 @@ export const targetGroupDef: AwsTypeDef = {
     key: 'aws.target_group',
     label: 'Target group',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       { ...nameField, createOnly: true, replaceOnChange: true },
@@ -508,6 +510,7 @@ export const listenerDef: AwsTypeDef = {
     key: 'aws.listener',
     label: 'Listener',
     scope: 'app',
+    scopes: ['app', 'shared'],
     nameField: 'port',
     fields: [
       regionField,

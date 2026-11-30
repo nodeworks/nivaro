@@ -32,10 +32,11 @@ import {
   connectionFromInput,
   connectionUrl,
   type HubDbConnection,
-  type HubDbEngine
+  type HubDbEngine,
+  stackCaFor
 } from './connection.js'
 import { withDbLock } from './db-lock.js'
-import { generatePassword } from './names.js'
+import { BUNDLED_DB_NAME, BUNDLED_DB_NOTE, generatePassword, isBundledRecord } from './names.js'
 import { assertDbName, assertLoginName, run } from './provision-common.js'
 import {
   type DbCheck,
@@ -73,6 +74,24 @@ export type HubDbRecordEngine = HubDbEngine | 'sqlite'
 export const isSqliteRecord = (r: { engine: string } | null | undefined): boolean =>
   r?.engine === 'sqlite'
 
+/**
+ * Spec 5.10 C: a stack's own Postgres service on an AWS deploy location's box (agent 0.2.6). Its
+ * record has no server (server_id null), the name `bundled`, no connection: the agent points the
+ * app at the service and the password is the stack secret DB_PASSWORD. The Hub never connects to
+ * it. No managed backups: it lives and dies with the box.
+ */
+export { BUNDLED_DB_NAME, BUNDLED_DB_NOTE, isBundledRecord }
+
+/** Refuses the name a stack's own Postgres is recorded under, for a real database. */
+function refuseBundledName(name: string): void {
+  if (name.trim().toLowerCase() === BUNDLED_DB_NAME)
+    throw new HubDbError(
+      'NAME_RESERVED',
+      'The name "bundled" is kept for a stack\'s own Postgres on the box: pick another name.',
+      400
+    )
+}
+
 /** `dropping` = fenced by a delete-with-drop: never attached, never opened. */
 export type HubDatabaseStatus = 'requested' | 'creating' | 'ready' | 'failed' | 'dropping'
 
@@ -104,6 +123,9 @@ export interface HubDatabase {
    * them (ruling P3-29); null when the row has no server.
    */
   server_tls: HubServerTls | null
+  /** Spec 5.10 C: the stack's own Postgres on the box (BUNDLED_DB_NOTE says what that means). */
+  bundled?: true
+  note?: string
 }
 
 export interface HubServerTls {
@@ -219,7 +241,8 @@ function publicDatabase(row: DbRow, server: ServerInfo | null, env: EnvLink | nu
     checked_at: row.checked_at,
     connection: maskSecret(row.connection),
     environment: env,
-    server_tls: server?.tls ?? null
+    server_tls: server?.tls ?? null,
+    ...(isBundledRecord(row) ? { bundled: true as const, note: BUNDLED_DB_NOTE } : {})
   }
 }
 
@@ -470,6 +493,7 @@ export async function recordDatabase(o: {
   trx?: Knex
 }): Promise<HubDatabase> {
   const { server } = o
+  refuseBundledName(o.database_name)
   try {
     assertDbName(server.engine, o.database_name)
   } catch {
@@ -877,6 +901,7 @@ export async function checkDatabaseIdentity(
  */
 export async function adoptDatabase(input: unknown, by: string | null): Promise<HubDatabase> {
   const conn = parseConnection(input)
+  refuseBundledName(conn.database)
   await refuseDuplicate(conn, null, null, db)
   const { check, identity } = await runCheck(conn)
   if (check.state !== 'empty' && check.state !== 'nivaro')
@@ -1140,6 +1165,34 @@ export async function createSqliteDatabase(
 }
 
 /**
+ * Spec 5.10 C: records a stack's bundled Postgres for a new environment (`ready` at once — the
+ * agent makes the service with the stack). `host` is the service's name inside the stack
+ * (`<stack>_postgres`), so two stacks' records never share host + name. `trx` = the creation's.
+ */
+export async function recordBundledDatabase(o: {
+  host: string
+  by: string | null
+  trx: Knex
+}): Promise<HubDatabase> {
+  const id = await insertReturningId(o.trx, TABLE, {
+    server_id: null,
+    engine: 'pg',
+    host: o.host,
+    port: 5432,
+    database_name: BUNDLED_DB_NAME,
+    login_name: 'nivaro',
+    connection: null,
+    status: 'ready',
+    adopted: false,
+    created_by_hub: true,
+    created_by: o.by,
+    created_at: now(),
+    updated_at: now()
+  })
+  return mustAnswer(Number(id), o.trx)
+}
+
+/**
  * The record in the deployment link's db-check / tenants shape: a server record's engine and
  * connection URL, or a SQLite record's `{client: 'sqlite', connection: <file name>}` (the
  * deployment puts the file in the app's own folder). Never answered over the API or logged.
@@ -1177,4 +1230,22 @@ export async function openDatabaseConnection(id: number): Promise<HubDbConnectio
   }
   if (!stored) throw new HubDbError('NO_CONNECTION', 'No connection is saved for this database.')
   return plainConnection(stored)
+}
+
+/**
+ * The CA an app stack needs for this database (the DB_SSL_CA stack secret): a verify row on an RDS
+ * endpoint gets AWS's RDS bundle (connection.ts stackCaFor). null = none needed. Refused
+ * RDS_CA_MISSING / RDS_CA_TOO_LARGE when one is needed and cannot be given: the app's verify-full
+ * DB_URL would refuse every connection. Runner only.
+ */
+export async function openDatabaseStackCa(id: number): Promise<string | null> {
+  const r = stackCaFor(await openDatabaseConnection(id))
+  if (!r) return null
+  if ('ca' in r) return r.ca
+  throw new HubDbError(
+    r.problem,
+    r.problem === 'RDS_CA_MISSING'
+      ? "Set HUB_RDS_CA_FILE to AWS's RDS certificate bundle: the app checks its database's certificate with it."
+      : "AWS's RDS certificate bundle is larger than a stack secret and has no certificate for this database's region: point HUB_RDS_CA_FILE at the region's own bundle."
+  )
 }

@@ -6,7 +6,7 @@ import {
   ProviderError,
   type SecretValue
 } from '../types.js'
-import { awsQuery, keyValueTags, orNull, waitFor } from './client.js'
+import { awsQuery, hubTags, keyValueTags, orNull, waitFor } from './client.js'
 import {
   type AwsListPage,
   type AwsTypeDef,
@@ -84,7 +84,7 @@ async function putTags(
   )
 }
 
-const rdsTags = (d: DesiredResource) => ({ ...d.tags, 'nivaro-hub:managed': 'true' })
+const rdsTags = (d: DesiredResource) => hubTags(d.tags)
 
 // ── Instance ──
 
@@ -159,6 +159,7 @@ export const rdsInstanceDef: AwsTypeDef = {
     key: 'aws.rds_instance',
     label: 'RDS instance',
     scope: 'app',
+    scopes: ['app', 'shared'],
     nameField: 'name',
     fields: [
       regionField,
@@ -180,7 +181,8 @@ export const rdsInstanceDef: AwsTypeDef = {
           (v) => ({ value: v, label: v })
         )
       },
-      { key: 'engine_version', label: 'Engine version', kind: 'string' },
+      // A major alone ('17') is the running 17.x: no drift, no ModifyDBInstance for it.
+      { key: 'engine_version', label: 'Engine version', kind: 'string', versionPrefix: true },
       {
         key: 'instance_class',
         label: 'Instance class',
@@ -313,12 +315,6 @@ export const rdsInstanceDef: AwsTypeDef = {
   },
   findExisting: (ctx, desired, region) =>
     describeInstance(ctx, String(desired.fields.name), region),
-  opData: (ctx, desired, obs, kind) =>
-    kind === 'delete' || kind === 'replace'
-      ? {
-          finalSnapshot: `nivaro-final-${obs?.externalId ?? desired?.fields.name}-${stamp(ctx.now())}`
-        }
-      : {},
   async create(ctx, desired, region) {
     const f = desired.fields
     const password = secretPlain(desired, 'master_password')
@@ -398,6 +394,8 @@ export const rdsInstanceDef: AwsTypeDef = {
     }
   },
   async remove(ctx, id, region, op) {
+    // The final snapshot is named at apply time: a clock value on the planned op is part of the
+    // plan hash and made every START refuse STALE_PLAN. A name an older plan stored is kept.
     const final = String(op.data?.finalSnapshot ?? `nivaro-final-${id}-${stamp(ctx.now())}`)
     await awsQuery(
       ctx,
@@ -460,6 +458,7 @@ export const rdsSubnetGroupDef: AwsTypeDef = {
     key: 'aws.rds_subnet_group',
     label: 'RDS subnet group',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       { ...nameField, createOnly: true, replaceOnChange: true },

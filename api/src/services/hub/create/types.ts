@@ -32,6 +32,70 @@ export interface DockerStackInput {
   secrets?: Record<string, string>
   /** Extension id → <repo>@sha256:<64 hex>: the images must be in the agent's allow-list. */
   extension_pins?: Record<string, string>
+  /**
+   * `bundled` = every environment that names no database of its own gets a Postgres service in its
+   * stack (DatabaseChoice `bundled`; AWS deploy locations only, agent 0.2.6).
+   */
+  database?: 'bundled'
+}
+
+/**
+ * Where an environment's database lives (spec 5.10). On an AWS deploy location: the app's own RDS
+ * instance in the location's network (A), the location's shared RDS (B) or a Postgres service in
+ * the stack on the box (C). `server` = a database server the Hub records, anywhere (the old
+ * `database: { server_id }` shape means the same).
+ */
+export type DatabaseChoice =
+  | { kind: 'rds_own'; instance_class: string; storage_gb: number }
+  | { kind: 'rds_shared' }
+  | { kind: 'bundled' }
+  | { kind: 'server'; db_server_id: number }
+
+/**
+ * An environment's database choice: its own `database_choice`, else the stack's `database:
+ * 'bundled'` when the environment names no database either; null = the `database` field decides
+ * (the shape before choices). Shape only (the planner checks the values): an unknown kind is
+ * answered as `{ kind: 'bad' }`.
+ */
+export function databaseChoiceOf(
+  env: unknown,
+  input?: unknown
+): DatabaseChoice | { kind: 'bad' } | null {
+  const e = (env && typeof env === 'object' ? env : {}) as {
+    database_choice?: unknown
+    database?: unknown
+  }
+  const raw = e.database_choice
+  if (raw === undefined || raw === null) {
+    const t = (input as { target?: { kind?: unknown; stack?: { database?: unknown } } } | null)
+      ?.target
+    if (
+      t &&
+      typeof t === 'object' &&
+      t.kind === 'docker' &&
+      t.stack?.database === 'bundled' &&
+      (e.database === undefined || e.database === null)
+    )
+      return { kind: 'bundled' }
+    return null
+  }
+  const c = (typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  switch (c.kind) {
+    case 'rds_own':
+      return {
+        kind: 'rds_own',
+        instance_class: typeof c.instance_class === 'string' ? c.instance_class.trim() : '',
+        storage_gb: typeof c.storage_gb === 'number' ? c.storage_gb : Number.NaN
+      }
+    case 'rds_shared':
+      return { kind: 'rds_shared' }
+    case 'bundled':
+      return { kind: 'bundled' }
+    case 'server':
+      return { kind: 'server', db_server_id: Number(c.db_server_id) }
+    default:
+      return { kind: 'bad' }
+  }
 }
 
 export type CreateTargetInput =
@@ -62,9 +126,16 @@ export interface CreateAppInput {
     hostname?: string | null
     /** Docker, published-port edge: the port this environment's stack is published on. */
     publish_port?: number | null
-    database:
+    /**
+     * The server (and the names) or existing row the database is on. With a `database_choice`
+     * other than `server` it is optional and only its names are read (database_name, login_name).
+     */
+    database?:
       | { server_id: number; database_name?: string; login_name?: string }
       | { database_id: number }
+      | { database_name?: string; login_name?: string }
+    /** Spec 5.10: where the database lives (absent = `database` decides). */
+    database_choice?: DatabaseChoice
     /**
      * Task 11a: parts the Hub makes for this environment through a provider connection (a Vercel
      * project, an Auth0 application, a Route 53 record, an RDS instance) — provider-step.ts.
@@ -131,6 +202,8 @@ export interface DockerCreationFacts {
   placementStacks: string[]
   /** Publish ports the stack settings of this driver's other environments hold (review L3). */
   takenPorts?: number[]
+  /** AWS deploy location rules (location-rules.ts); null/absent = a plain Docker driver. */
+  location?: import('./location-rules.js').LocationRules | null
   /** The stack settings, checked like a Stack panel save (values sealed; never answered). */
   settings: { ok: true; row: StackSettingsInput } | { ok: false; code: string; message: string }
   /** Secret keys the input carries a value for (a preview's masks count). */
@@ -152,7 +225,12 @@ export interface CreationBlocker {
 }
 
 export interface CreationPlanDatabase {
-  mode: 'automatic' | 'manual' | 'existing'
+  /**
+   * automatic / manual: on a recorded server (the location's shared RDS included); `rds` = on the
+   * app's own RDS instance the providers step makes first; `bundled` = a Postgres service in the
+   * stack on the box (no managed backups).
+   */
+  mode: 'automatic' | 'manual' | 'existing' | 'rds' | 'bundled'
   server_name: string | null
   database_name: string
   login_name: string | null
@@ -160,6 +238,8 @@ export interface CreationPlanDatabase {
   checklist: ChecklistItem[] | null
   /** An existing database whose last check found a Nivaro install (its ledger). */
   holds_nivaro?: { migrations: number | null; last_migration: string | null }
+  /** Mode `rds`: the app's own instance the providers step makes. */
+  rds?: { instance_class: string; storage_gb: number }
 }
 
 export interface CreationPlanEnvironment {
@@ -194,6 +274,8 @@ export interface CreationPlan {
    * already holds a Nivaro install.
    */
   warnings: string[]
+  /** The codes of the warnings that have one (DB_MAY_NOT_REACH), once each. */
+  warning_codes?: string[]
   app: { key: string; name: string; project_path: string }
   /** Where the app goes, by name (gap `create`). */
   target: { kind: CreationKind; name: string | null }
@@ -262,8 +344,23 @@ export const GITHUB_STEP_ORDER: readonly CreationStepKey[] = Object.freeze([
   'template'
 ])
 
-/** The steps of a creation of this kind, in order. */
-export function stepOrderFor(kind: CreationKind | undefined): readonly CreationStepKey[] {
+/**
+ * The steps of a creation of this kind, in order. `providersFirst` (the app's own RDS on an AWS
+ * deploy location): the providers step makes the instance the database step then links and
+ * creates the database on, so it runs first.
+ */
+export function stepOrderFor(
+  kind: CreationKind | undefined,
+  opts: { providersFirst?: boolean } = {}
+): readonly CreationStepKey[] {
+  const order = baseStepOrder(kind)
+  if (!opts.providersFirst) return order
+  const out: CreationStepKey[] = order.filter((k) => k !== 'providers')
+  out.splice(Math.max(0, out.indexOf('database')), 0, 'providers')
+  return Object.freeze(out)
+}
+
+function baseStepOrder(kind: CreationKind | undefined): readonly CreationStepKey[] {
   return kind === 'docker'
     ? DOCKER_STEP_ORDER
     : kind === 'shared'

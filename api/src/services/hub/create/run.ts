@@ -45,10 +45,12 @@ import {
   type HubDatabase,
   HubDbError,
   openDatabaseConnection,
+  recordBundledDatabase,
   recordDatabase
 } from '../db/databases.js'
 import { generateHexSecret } from '../db/names.js'
 import { getServerRow, type HubDbServerRow, publicServer } from '../db/servers.js'
+import { openSealedMap, sealMap } from '../docker/stack-settings.js'
 import { getDriver, placedOnShared, SHARED_PLACEMENT_MESSAGE } from '../drivers.js'
 import { defaultSleep, type Sleep } from '../gitlab-write.js'
 import { hubTokenColumns } from '../link-token.js'
@@ -79,7 +81,7 @@ import { GITHUB_STEPS, type GithubStepContext } from './github-steps.js'
 import { getGithubTarget, type HubGithubTargetRow } from './github-target.js'
 import { requestFirstAdmin } from './link-client.js'
 import { checkName } from './name-check.js'
-import { buildCreationPlan } from './plan.js'
+import { buildCreationPlan, databaseSpecOf } from './plan.js'
 import { providerPartsOf } from './provider-parts.js'
 import {
   awaitTargetSyncs,
@@ -106,6 +108,7 @@ import {
   type CreationStatus,
   type CreationWait,
   creationKind,
+  creationStepOrder,
   defaultCreationFlags,
   defaultKeyedLock,
   HUB_CREATE_START_LOCK_KEY,
@@ -124,9 +127,9 @@ import {
   type CreationPlan,
   type CreationStepState,
   creationKindOf,
+  databaseChoiceOf,
   githubTargetIdOf,
-  gitlabTargetIdOf,
-  stepOrderFor
+  gitlabTargetIdOf
 } from './types.js'
 
 export { awaitTargetSyncs, syncTargetApps }
@@ -371,9 +374,39 @@ async function writeCreation(
           updated_at: now()
         })
       )
-      const spec = input.environments[i].database as Record<string, unknown>
-      let databaseId: number
-      if (spec.database_id !== undefined) {
+      // Spec 5.10: where the database lives. A (rds_own): nothing recorded yet — the providers
+      // step makes the instance, the database step records the database on it. C (bundled): a
+      // record with no server, and the stack secret DB_PASSWORD made here for this stack only.
+      // B (rds_shared) and `server` name a server like the old `database` field.
+      const choice = databaseChoiceOf(input.environments[i], input)
+      const location = facts.docker?.location ?? null
+      const spec = databaseSpecOf(input.environments[i], input, location) ?? {}
+      let databaseId: number | null = null
+      let stackSecrets = docker?.fields.secrets ?? null
+      let plannedChoice: NonNullable<CreationMade['planned']>['database_choice'] | undefined
+      if (choice?.kind === 'rds_own') {
+        plannedChoice = {
+          kind: 'rds_own',
+          instance_class: choice.instance_class,
+          storage_gb: choice.storage_gb,
+          database_name: pe.database.database_name,
+          login_name: pe.database.login_name ?? '',
+          master_password_sealed: sealSecret(generateHexSecret(32))
+        }
+      } else if (choice?.kind === 'bundled') {
+        plannedChoice = { kind: 'bundled' }
+        const rec = await recordBundledDatabase({
+          host: `${pe.stack_name ?? stackName(plan.app.key, pe.key)}_postgres`,
+          by: user.id || null,
+          trx
+        })
+        databaseId = rec.id
+        await attachDatabase(databaseId, envId, trx)
+        stackSecrets = sealMap({
+          ...openSealedMap(stackSecrets),
+          DB_PASSWORD: sealSecret(generateHexSecret(32))
+        })
+      } else if (spec.database_id !== undefined) {
         databaseId = Number(spec.database_id)
         // Judged again here, in this transaction: only a ready, unattached row (never fenced).
         await attachDatabase(databaseId, envId, trx, { expect: ['ready'] })
@@ -390,7 +423,7 @@ async function writeCreation(
         await attachDatabase(databaseId, envId, trx)
       }
       const made: CreationMade = {
-        database_id: databaseId,
+        ...(databaseId != null ? { database_id: databaseId } : {}),
         ...(kind === 'docker'
           ? { target: { kind: 'docker' as const, driver_id: Number(tgt.driver_id) } }
           : kind === 'github'
@@ -419,6 +452,7 @@ async function writeCreation(
               ? { providers_sealed: sealSecret(JSON.stringify(pp.parts)) }
               : {}
           })(),
+          ...(plannedChoice ? { database_choice: plannedChoice } : {}),
           // Sealed as validated (gather.ts): the stack step stores them as they are.
           ...(docker
             ? {
@@ -427,7 +461,7 @@ async function writeCreation(
                   redis: docker.fields.redis,
                   publish_port: pe.stack?.publish_port ?? null,
                   settings: docker.fields.settings,
-                  secrets: docker.fields.secrets,
+                  secrets: stackSecrets,
                   extension_pins: docker.extension_pins ?? {}
                 }
               }
@@ -800,7 +834,7 @@ async function walk(
         ? (STEPS as Record<string, (c: BaseStepContext) => Promise<StepResult>>)
         : (destSteps(r.dest) as Record<string, (c: BaseStepContext) => Promise<StepResult>>)
 
-    for (const key of stepOrderFor(creationKind(row.made))) {
+    for (const key of creationStepOrder(row.made)) {
       const state = steps.find((s) => s.key === key) as CreationStepState
       if (state.status === 'done') continue
       if (lockLost()) {

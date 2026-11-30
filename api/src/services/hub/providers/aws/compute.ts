@@ -5,7 +5,7 @@ import {
   type ProviderContext,
   ProviderError
 } from '../types.js'
-import { awsQuery, ec2TagSpec, hubTags, waitFor } from './client.js'
+import { awsQuery, ec2TagSpec, hubTags, notListedYet, waitFor } from './client.js'
 import {
   child,
   ec2Probe,
@@ -13,6 +13,8 @@ import {
   flag,
   int,
   items,
+  ownByResourceTag,
+  pickForRow,
   putTags,
   tagsOf,
   text
@@ -21,6 +23,7 @@ import {
   type AwsListPage,
   type AwsTypeDef,
   cap,
+  createToken,
   ec2Page,
   nameField,
   observed,
@@ -80,6 +83,31 @@ function instanceMap(i: XmlValue, region: string): Observed | null {
   )
 }
 
+/**
+ * Every live instance tagged for resource row `rid` (its `nivaro-hub:resource` tag; any Hub's —
+ * the caller picks this Hub's by its identity tag). One being terminated (`shutting-down`) no
+ * longer counts: it is going away on its own.
+ */
+async function instancesByTag(
+  ctx: ProviderContext,
+  rid: string,
+  region: string
+): Promise<Observed[]> {
+  const r = await awsQuery(
+    ctx,
+    'ec2',
+    'DescribeInstances',
+    { Filter: [{ Name: 'tag:nivaro-hub:resource', Value: [rid] }] },
+    { region }
+  )
+  const out: Observed[] = []
+  for (const i of reservationInstances(r.reservationSet)) {
+    const o = instanceMap(i, region)
+    if (o && o.status !== 'shutting-down') out.push(o)
+  }
+  return out
+}
+
 function reservationInstances(set: XmlValue | undefined): XmlValue[] {
   return items(set).flatMap((r) => items(child(r, 'instancesSet')))
 }
@@ -95,12 +123,49 @@ async function describeInstance(ctx: ProviderContext, id: string, region: string
   return i ? instanceMap(i, region) : null
 }
 
-async function instanceState(ctx: ProviderContext, id: string, region: string, want: string) {
+/**
+ * Waits for the instance to reach `want`. `madeAt` (the clock when RunInstances answered) marks
+ * the wait right after a create: there "not found" is EC2 not listing the new id yet
+ * (notListedYet); anywhere else the instance is gone.
+ */
+async function instanceState(
+  ctx: ProviderContext,
+  id: string,
+  region: string,
+  want: string,
+  madeAt?: number
+) {
   return waitFor(ctx, async () => {
     const o = await describeInstance(ctx, id, region)
-    if (!o) throw new ProviderError('NOT_FOUND', `Instance ${id} is gone.`)
+    if (!o) {
+      if (madeAt !== undefined) return notListedYet(ctx, madeAt, `instance ${id}`)
+      throw new ProviderError('NOT_FOUND', `Instance ${id} is gone.`)
+    }
     return o.status === want ? o : null
   })
+}
+
+/**
+ * The root disk size, only when the field is set to a whole number in range. Unset means no
+ * BlockDeviceMapping at all: the image's own root disk is used, as before the field existed.
+ */
+function rootVolumeGb(v: unknown): number | null {
+  if (v == null || v === '') return null
+  const n = Number(v)
+  return Number.isInteger(n) && n >= 8 && n <= 1000 ? n : null
+}
+
+/** The image's own root device name (/dev/xvda, /dev/sda1 ...), read from DescribeImages. */
+async function rootDeviceName(ctx: ProviderContext, imageId: unknown, region: string) {
+  const r = await awsQuery(ctx, 'ec2', 'DescribeImages', { ImageId: [String(imageId)] }, { region })
+  const name = text(child(items(r.imagesSet)[0], 'rootDeviceName'))
+  if (!name)
+    throw new ProviderError(
+      'AWS_IMAGE_ROOT_UNKNOWN',
+      `AWS did not say which device is the root disk of image ${String(imageId)}, so a root disk size cannot be set. Check the image id and region, or leave the root disk size empty.`,
+      { retryable: false }
+    )
+  return name
 }
 
 export const ec2InstanceDef: AwsTypeDef = {
@@ -108,6 +173,7 @@ export const ec2InstanceDef: AwsTypeDef = {
     key: 'aws.ec2_instance',
     label: 'EC2 instance',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       nameField,
@@ -145,6 +211,15 @@ export const ec2InstanceDef: AwsTypeDef = {
         replaceOnChange: true
       },
       {
+        key: 'root_volume_gb',
+        label: 'Root disk (GiB)',
+        kind: 'number',
+        createOnly: true,
+        min: 8,
+        max: 1000,
+        help: 'The size of the gp3 root volume, set when the instance is made. Leave it empty to keep the image\'s own root disk. It is deleted with the instance.'
+      },
+      {
         key: 'user_data',
         label: 'User data',
         kind: 'string',
@@ -178,7 +253,8 @@ export const ec2InstanceDef: AwsTypeDef = {
   },
   probe: ec2Probe('DescribeInstances'),
   normalize: (f) => {
-    const { user_data: _omit, ...rest } = f
+    // Neither is read back from EC2 on the instance itself (the root disk is its own volume).
+    const { user_data: _omit, root_volume_gb: _root, ...rest } = f
     return rest
   },
   observe: (ctx, id, region) => describeInstance(ctx, id, region),
@@ -199,28 +275,17 @@ export const ec2InstanceDef: AwsTypeDef = {
   },
   async findExisting(ctx, desired, region) {
     const rid = desired.tags['nivaro-hub:resource']
-    if (!rid) return null
-    const r = await awsQuery(
-      ctx,
-      'ec2',
-      'DescribeInstances',
-      { Filter: [{ Name: 'tag:nivaro-hub:resource', Value: [rid] }] },
-      { region }
-    )
-    for (const i of reservationInstances(r.reservationSet)) {
-      const o = instanceMap(i, region)
-      if (o && o.status !== 'shutting-down') return o
-    }
-    return null
+    return rid ? pickForRow(await instancesByTag(ctx, rid, region)) : null
   },
-  opData: (ctx, desired, _o, kind) =>
-    kind === 'create' || kind === 'replace'
-      ? { clientToken: `nivaro-i-${desired?.resourceId ?? 'x'}-${ctx.now().getTime()}` }
-      : {},
+  findOwn: (ctx, resourceId, region) => instancesByTag(ctx, String(resourceId), region),
   async create(ctx, desired, region, op) {
     const tags = hubTags(desired.tags, desired.fields.name)
     const sgs = Array.isArray(desired.refs.security_groups) ? desired.refs.security_groups : []
     const userData = typeof desired.fields.user_data === 'string' && desired.fields.user_data
+    const rootGb = rootVolumeGb(desired.fields.root_volume_gb)
+    const deviceName = rootGb
+      ? await rootDeviceName(ctx, desired.fields.image_id, region)
+      : undefined
     const r = await awsQuery(
       ctx,
       'ec2',
@@ -234,15 +299,26 @@ export const ec2InstanceDef: AwsTypeDef = {
         SecurityGroupId: sgs.length ? sgs : undefined,
         KeyName: desired.fields.key_name || undefined,
         UserData: userData ? Buffer.from(userData).toString('base64') : undefined,
-        ClientToken: String(op.data?.clientToken ?? '').slice(0, 64) || undefined,
+        BlockDeviceMapping: rootGb
+          ? [
+              {
+                DeviceName: deviceName,
+                Ebs: { VolumeSize: rootGb, VolumeType: 'gp3', DeleteOnTermination: true }
+              }
+            ]
+          : undefined,
+        ClientToken: createToken(desired, op, 'nivaro-i-', { max: 64 }),
         TagSpecification: [...ec2TagSpec('instance', tags), ...ec2TagSpec('volume', tags)]
       },
       { region }
     )
+    const madeAt = ctx.now().getTime()
     const id = text(child(items(r.instancesSet)[0], 'instanceId'))
     if (!id)
       throw new ProviderError('AWS_BAD_ANSWER', 'RunInstances answered no id.', { retryable: true })
-    await instanceState(ctx, id, region, 'running')
+    // A wait that ends with the instance still not running (or not listed yet) returns the id
+    // anyway: once the engine has recorded it, nothing launches a second one.
+    await instanceState(ctx, id, region, 'running', madeAt)
     return id
   },
   async update(ctx, id, region, desired, obs, changed) {
@@ -328,10 +404,14 @@ async function describeVolume(ctx: ProviderContext, id: string, region: string) 
   return v ? volumeMap(v, region) : null
 }
 
-const volumeAvailable = (ctx: ProviderContext, id: string, region: string) =>
+/** Waits for the volume to be available; `madeAt` as in instanceState (right after CreateVolume). */
+const volumeAvailable = (ctx: ProviderContext, id: string, region: string, madeAt?: number) =>
   waitFor(ctx, async () => {
     const o = await describeVolume(ctx, id, region)
-    if (!o) throw new ProviderError('NOT_FOUND', `Volume ${id} is gone.`)
+    if (!o) {
+      if (madeAt !== undefined) return notListedYet(ctx, madeAt, `volume ${id}`)
+      throw new ProviderError('NOT_FOUND', `Volume ${id} is gone.`)
+    }
     return o.status === 'available' ? o : null
   })
 
@@ -340,6 +420,7 @@ export const ebsVolumeDef: AwsTypeDef = {
     key: 'aws.ebs_volume',
     label: 'EBS volume',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       nameField,
@@ -437,10 +518,7 @@ export const ebsVolumeDef: AwsTypeDef = {
     return { items: out, next: ec2Page(text(r.nextToken)) }
   },
   findExisting: findByResourceTag('DescribeVolumes', 'volumeSet', volumeMap),
-  opData: (ctx, desired, _o, kind) =>
-    kind === 'create' || kind === 'replace'
-      ? { clientToken: `nivaro-v-${desired?.resourceId ?? 'x'}-${ctx.now().getTime()}` }
-      : {},
+  findOwn: ownByResourceTag('DescribeVolumes', 'volumeSet', volumeMap, ['deleting', 'deleted']),
   async create(ctx, desired, region, op) {
     const f = desired.fields
     const r = await awsQuery(
@@ -454,17 +532,18 @@ export const ebsVolumeDef: AwsTypeDef = {
         Iops: f.iops || undefined,
         Throughput: f.throughput || undefined,
         Encrypted: f.encrypted ?? true,
-        ClientToken: String(op.data?.clientToken ?? '').slice(0, 64) || undefined,
+        ClientToken: createToken(desired, op, 'nivaro-v-', { max: 64 }),
         TagSpecification: ec2TagSpec('volume', hubTags(desired.tags, f.name))
       },
       { region }
     )
+    const madeAt = ctx.now().getTime()
     const id = text(child(r, 'volumeId'))
     if (!id)
       throw new ProviderError('AWS_BAD_ANSWER', 'CreateVolume answered no id.', { retryable: true })
     const inst = desired.refs.instance
     if (typeof inst === 'string' && inst) {
-      await volumeAvailable(ctx, id, region)
+      await volumeAvailable(ctx, id, region, madeAt)
       await awsQuery(
         ctx,
         'ec2',

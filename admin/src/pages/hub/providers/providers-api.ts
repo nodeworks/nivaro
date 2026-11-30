@@ -872,6 +872,10 @@ export const PROVIDER_CODE_COPY: Record<string, { title: string; hint?: string }
     title: 'Another change is running on this resource',
     hint: 'Wait for it to finish, then try again.'
   },
+  AMBIGUOUS_OWN: {
+    title: 'The Hub found more than one part that could be this resource',
+    hint: 'Nothing was changed. Remove the extra part at the provider, or adopt the right one, then plan again.'
+  },
   RESOURCE_ALREADY_MANAGED: {
     title: 'The Hub already manages this resource',
     hint: 'Find it in the Resources list of its environment.'

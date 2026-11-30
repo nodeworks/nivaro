@@ -430,7 +430,7 @@ describe('acme.certificate plan', () => {
     expect(acmeAdapter.plan(ctxFor(world, {}, NOW_MID), certDesired(), certObs())).toEqual([])
     const [renew] = acmeAdapter.plan(ctxFor(world, {}, NOW_DUE), certDesired(), certObs())
     expect(renew).toMatchObject({ kind: 'update', action: 'renew', changes: [] })
-    expect(renew.reason).toMatch(/19 day/)
+    expect(renew.reason).toMatch(/2027-01-30/)
     expect(spec(T_CERT).risk(renew, certDesired())).toEqual([])
     expect(spec(T_CERT).costClass).toBeUndefined()
     const expired = acmeAdapter.plan(
@@ -438,7 +438,18 @@ describe('acme.certificate plan', () => {
       certDesired(),
       certObs()
     )
-    expect(expired[0].reason).toMatch(/expired/)
+    expect(expired[0]).toMatchObject({ kind: 'update', action: 'renew' })
+  })
+
+  it('a renewal planned again the next day (or after expiry) is the same op: no STALE_PLAN', () => {
+    // The op is part of plan_hash: a days-left count in it changed at every midnight, so a
+    // renewal planned before and started after refused STALE_PLAN.
+    const at = (iso: string) =>
+      acmeAdapter.plan(ctxFor(world, {}, new Date(iso)), certDesired(), certObs())
+    const first = at('2027-01-10T23:59:00Z')
+    expect(first).toHaveLength(1)
+    expect(at('2027-01-11T00:01:00Z')).toEqual(first)
+    expect(at('2027-02-05T00:00:00Z')).toEqual(first)
   })
 
   it('a changed name list or key type orders a new certificate; a NEW wildcard is flagged, a renewal never', () => {

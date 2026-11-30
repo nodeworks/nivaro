@@ -15,6 +15,7 @@ import { dbaChecklist } from '../db/checklist.js'
 import type { HubDbEngine } from '../db/connection.js'
 import { PROVISION_ENGINES } from '../db/connection.js'
 import {
+  BUNDLED_DB_NAME,
   defaultDatabaseName,
   defaultLoginName,
   isDbIdentifier,
@@ -22,11 +23,12 @@ import {
   maxLoginLength
 } from '../db/names.js'
 import { isCollation, isUserHost } from '../db/provisioner.js'
+import { RDS_CA_MISSING_MESSAGE } from '../db/rds-ca.js'
 import { type HubDbServerRow, publicServer } from '../db/servers.js'
-import { edgeTlsAgentProblem } from '../docker/edge-tls.js'
-import { hostnameRefusals } from '../docker/render-spec.js'
+import { edgeTlsAgentProblem, isEdgeTlsKey } from '../docker/edge-tls.js'
+import { BUNDLED_DB_AGENT_MIN_VERSION, hostnameRefusals } from '../docker/render-spec.js'
 import { publishPortProblem } from '../docker/stack-gather.js'
-import { StackTemplateError, stackRoles } from '../docker/templates.js'
+import { agentVersionAtLeast, StackTemplateError, stackRoles } from '../docker/templates.js'
 import { DEFAULT_POOL_MAX, MAX_SHARED_POOL_MAX, MIN_SHARED_POOL_MAX } from '../drivers.js'
 import {
   baseUrlFor,
@@ -37,11 +39,13 @@ import {
   isCreatableKey,
   manualTicket,
   type NamingConfig,
+  rdsIdentifier,
   redirectUriFor,
   stackName
 } from './app-config.js'
 import { namingForDocker, namingForShared, sharedHostname } from './dest.js'
 import { dnsSuffix, httpAllowed } from './dns.js'
+import type { LocationRules } from './location-rules.js'
 import {
   type CreateProviderType,
   ENTRA_APP_TYPE,
@@ -58,12 +62,16 @@ import type {
   CreationPlanDatabase,
   CreationPlanEnvironment
 } from './types.js'
-import { creationKindOf, githubTargetIdOf, gitlabTargetIdOf } from './types.js'
+import { creationKindOf, databaseChoiceOf, githubTargetIdOf, gitlabTargetIdOf } from './types.js'
 
 /** At most this many environments per created app. */
 export const MAX_CREATE_ENVIRONMENTS = 6
 
 const VERSION_RE = /^\d+\.\d+\.\d+$/
+/** The RDS type's own rule for an instance class (providers/aws/rds.ts). */
+const RDS_CLASS_RE = /^db\.[a-z0-9]+\.[a-z0-9]+$/
+const RDS_MIN_GB = 20
+const RDS_MAX_GB = 65536
 // Twin of hub-link/first-admin.ts (the app refuses anything else, so refuse it before creating).
 const EMAIL_RE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/
 const EMAIL_MAX = 255
@@ -116,6 +124,9 @@ export function plannedDatabaseNames(
 
 /** Why a database name may not be used (as data), or null. */
 export function databaseNameProblem(engine: HubDbEngine, name: string): string | null {
+  // Spec 5.10 C: the record name of a stack's own Postgres on the box, never a real database.
+  if (name.toLowerCase() === BUNDLED_DB_NAME)
+    return `"${BUNDLED_DB_NAME}" is kept for a database on the box: pick another name.`
   if (!isDbIdentifier(name))
     return `"${cut(name, 40)}" is not a database name the Hub accepts (lower-case letters, digits and _, 2–63, starting with a letter).`
   if (isReservedDbName(engine, name)) return `"${name}" is a reserved name.`
@@ -130,6 +141,63 @@ export function loginNameProblem(engine: HubDbEngine, name: string): string | nu
     return `The login "${name}" is longer than ${maxLoginLength(engine)} characters, the most this engine allows.`
   if (isReservedDbName(engine, name)) return `The login "${name}" is a reserved name.`
   return null
+}
+
+/** The database and login names a `database` field gives (whatever else it names). */
+function namesOf(d: unknown): { database_name?: unknown; login_name?: unknown } {
+  const o = (d && typeof d === 'object' ? d : {}) as Record<string, unknown>
+  return {
+    ...(o.database_name !== undefined ? { database_name: o.database_name } : {}),
+    ...(o.login_name !== undefined ? { login_name: o.login_name } : {})
+  }
+}
+
+/**
+ * The `database` field an environment's choice stands for (spec 5.10): the field itself without
+ * a choice; `server` → that server; `rds_shared` → the location's shared server (null when the
+ * location has none). The app's own RDS (A) and a database on the box (C) have no server yet:
+ * null. The names (database_name, login_name) always come from the `database` field.
+ */
+export function databaseSpecOf(
+  env: unknown,
+  input: unknown,
+  location: Pick<LocationRules, 'sharedDbServerId'> | null | undefined
+): Record<string, unknown> | null {
+  const e = (env && typeof env === 'object' ? env : {}) as { database?: unknown }
+  const choice = databaseChoiceOf(env, input)
+  if (!choice)
+    return (e.database && typeof e.database === 'object' ? e.database : {}) as Record<
+      string,
+      unknown
+    >
+  if (choice.kind === 'server') return { ...namesOf(e.database), server_id: choice.db_server_id }
+  if (choice.kind === 'rds_shared' && location?.sharedDbServerId)
+    return { ...namesOf(e.database), server_id: location.sharedDbServerId }
+  return null
+}
+
+/**
+ * Spec 5.10 A: the addresses an app's own RDS lets in on 5432 besides the location's box — the
+ * Hub's own (the location driver's `hub_cidrs`), so the Hub can create the database. Never the
+ * whole internet: a `/0` (or no address at all) is refused DB_NEEDS_HUB_ADDRESS.
+ */
+export function hubDatabaseCidrs(
+  raw: unknown
+): { ok: true; cidrs: string[] } | { ok: false; message: string } {
+  const list = Array.isArray(raw) ? raw.filter((c): c is string => typeof c === 'string') : []
+  if (!list.length)
+    return {
+      ok: false,
+      message:
+        "This deploy location does not say which address the Hub has (hub_cidrs): an own RDS instance is opened to the Hub's address only."
+    }
+  if (list.some((c) => c.trim().endsWith('/0')))
+    return {
+      ok: false,
+      message:
+        "This deploy location's agent is open to the whole internet (0.0.0.0/0): an own RDS instance is opened to the Hub's address only. Give the location the Hub's address first."
+    }
+  return { ok: true, cidrs: list.map((c) => c.trim()) }
 }
 
 /** Why a server cannot take a new database, or null. */
@@ -311,6 +379,18 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     else targetOk = true
   }
   if (targetOk && dk?.driver) dockerAppBlockers()
+  // An AWS deploy location takes apps only once its build is ready; the location owns the TLS.
+  const location = dk?.location ?? null
+  if (targetOk && location && location.buildStatus !== 'ready')
+    block(
+      'LOCATION_NOT_READY',
+      `${dk?.driver?.name ?? 'This deploy location'} is not ready (its build is ${location.buildStatus}): wait for the build to finish, or fix it, before creating apps on it.`
+    )
+  if (targetOk && location && dk?.secretKeys.some(isEdgeTlsKey))
+    block(
+      'TLS_BY_LOCATION',
+      'This deploy location owns its certificates: do not set EDGE_TLS_CERT or EDGE_TLS_KEY on the stack.'
+    )
 
   // Version + image (a shared deployment runs its own version: blank = that one)
   const version = sh && !str(i.version) ? (sh.version_pin ?? '') : str(i.version)
@@ -477,6 +557,10 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
             : null
   const edge = dk?.health?.edge === 'publish' ? 'publish' : 'traefik'
   const seenPort = new Set<number>()
+  /** Environments on an AWS location whose database server the location did not make. */
+  const mayNotReach: string[] = []
+  /** Environments whose own RDS opens its port to the Hub's address (an exposure line). */
+  const dbOpenToHub: string[] = []
   const stackSize = dk?.settings.ok ? dk.settings.row.fields.size : 'small'
   const stackRedis = dk?.settings.ok ? dk.settings.row.fields.redis : 'bundled'
 
@@ -520,6 +604,28 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
           block('HOSTNAME_INVALID', err instanceof Error ? err.message : 'Not a hostname.', label)
         }
       }
+      // An AWS deploy location (location-rules.ts): names sit under its domain, and behind a
+      // load balancer exactly one label deep so its wildcard certificate answers for them.
+      const loc = dk?.location ?? null
+      const cand =
+        hostname ?? (typeof e.hostname === 'string' ? e.hostname.trim().toLowerCase() : '')
+      if (cand && loc?.domain && !cand.endsWith(`.${loc.domain}`))
+        block(
+          'HOSTNAME_NOT_ALLOWED',
+          `${cand} is not under ${loc.domain}, the domain of this deploy location.`,
+          label
+        )
+      else if (
+        cand &&
+        loc?.domain &&
+        loc.tlsMode === 'load_balancer' &&
+        cand.slice(0, -(loc.domain.length + 1)).includes('.')
+      )
+        block(
+          'NAME_OUTSIDE_LOCATION_CERT',
+          `${cand} is more than one label under ${loc.domain}: the load balancer's wildcard certificate (*.${loc.domain}) does not cover it.`,
+          label
+        )
       if (hostname) {
         appHosts.push(hostname)
         if (taken.has(hostname))
@@ -605,8 +711,8 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       seenStack.add(stack)
     }
 
-    // Database
-    const database = planDatabase(e.database, label, key, envKey, namesOk)
+    // Database (spec 5.10: on an AWS deploy location, a choice of where it lives)
+    const database = planEnvDatabase(e, label, key, envKey, namesOk)
     // place-shared makes an app key only for an empty database (an install there has its own).
     if (kind === 'shared' && database.holds_nivaro)
       block(
@@ -622,6 +728,12 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       const problem = partsProblem(parts.parts, { kind, stackRedis })
       if (problem) block('BAD_PROVIDER_PART', problem, label)
     }
+    if (location && parts.ok && parts.parts.some((p) => p.type === 'acme.certificate'))
+      block(
+        'TLS_BY_LOCATION',
+        'This deploy location owns its certificates (Traefik, or the load balancer): an ACME certificate part is not offered here.',
+        label
+      )
     // Task 43: an ACME certificate only where Traefik cannot get one itself (a Docker driver whose
     // names are made by hand).
     if (
@@ -728,12 +840,139 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       }
   }
 
+  /**
+   * Spec 5.10: an environment's database by its choice. A (rds_own): the app's own RDS, made by the
+   * providers step before the database step creates the database on it. B (rds_shared): the
+   * location's shared server, not probed (it takes connections from the location's box). C
+   * (bundled): a Postgres service in the stack (agent 0.2.6). A server elsewhere stays allowed on
+   * a location, with the DB_MAY_NOT_REACH warning.
+   */
+  function planEnvDatabase(
+    e: CreateAppInput['environments'][number],
+    label: string,
+    appKey: string,
+    envKey: string,
+    namesOk: boolean
+  ): CreationPlanDatabase {
+    const none: CreationPlanDatabase = {
+      mode: 'automatic',
+      server_name: null,
+      database_name: '',
+      login_name: null,
+      engine: 'pg',
+      checklist: null
+    }
+    const choice = databaseChoiceOf(e, i)
+    if (choice?.kind === 'bad') {
+      block(
+        'BAD_DATABASE_CHOICE',
+        'The database choice must be rds_own, rds_shared, bundled or server.',
+        label
+      )
+      return none
+    }
+    if (choice && choice.kind !== 'server' && !location) {
+      block(
+        'DATABASE_CHOICE_NOT_OFFERED',
+        'An own RDS instance, the shared RDS and a database on the box are offered on an AWS deploy location only.',
+        label
+      )
+      return none
+    }
+    if (choice?.kind === 'rds_own') {
+      if (!RDS_CLASS_RE.test(choice.instance_class))
+        block('BAD_DATABASE_CHOICE', 'The RDS instance class must look like db.t4g.micro.', label)
+      if (
+        !Number.isInteger(choice.storage_gb) ||
+        choice.storage_gb < RDS_MIN_GB ||
+        choice.storage_gb > RDS_MAX_GB
+      )
+        block(
+          'BAD_DATABASE_CHOICE',
+          `RDS storage is a whole number of GiB, ${RDS_MIN_GB} to ${RDS_MAX_GB}.`,
+          label
+        )
+      const hubCidrs = hubDatabaseCidrs(dk?.driver?.config.hub_cidrs)
+      if (!hubCidrs.ok) block('DB_NEEDS_HUB_ADDRESS', hubCidrs.message, label)
+      else dbOpenToHub.push(label)
+      if (!location?.rdsCa) block('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE, label)
+      if (!location?.rdsSubnetGroup)
+        block(
+          'RDS_NOT_OFFERED',
+          `${dk?.driver?.name ?? 'This deploy location'} has no RDS subnet group: an own RDS instance cannot be made in its network.`,
+          label
+        )
+      const given = (e.database && typeof e.database === 'object' ? e.database : {}) as Record<
+        string,
+        unknown
+      >
+      const names = plannedDatabaseNames(appKey, envKey, 'pg', {
+        database_name: given.database_name,
+        login_name: given.login_name
+      })
+      if (namesOk || given.database_name !== undefined) {
+        const dbWhy = databaseNameProblem('pg', names.database_name)
+        if (dbWhy) block('DATABASE_NAME_INVALID', dbWhy, label)
+      }
+      if (keyOk || (given.login_name !== undefined && given.login_name !== null)) {
+        const loginWhy = loginNameProblem('pg', names.login_name)
+        if (loginWhy) block('DATABASE_NAME_INVALID', loginWhy, label)
+      }
+      return {
+        mode: 'rds',
+        server_name: namesOk ? rdsIdentifier(appKey, envKey) : null,
+        database_name: names.database_name,
+        login_name: names.login_name,
+        engine: 'pg',
+        checklist: null,
+        rds: { instance_class: choice.instance_class, storage_gb: choice.storage_gb }
+      }
+    }
+    if (choice?.kind === 'bundled') {
+      const h = dk?.health ?? null
+      if (h && !agentVersionAtLeast(h.agent_version, BUNDLED_DB_AGENT_MIN_VERSION))
+        block(
+          'AGENT_TOO_OLD',
+          `A database on the box needs Hub agent ${BUNDLED_DB_AGENT_MIN_VERSION} or later (${dk?.driver?.name ?? 'this location'} runs ${h.agent_version ?? 'an unknown version'}): update the agent first.`,
+          label
+        )
+      else if (h?.postgres_offered === false)
+        block(
+          'POSTGRES_NOT_OFFERED',
+          'The agent offers no database on the box (HUB_AGENT_POSTGRES_IMAGE is not set).',
+          label
+        )
+      return { ...none, mode: 'bundled', database_name: BUNDLED_DB_NAME }
+    }
+    if (choice?.kind === 'rds_shared' && !location?.sharedDbServerId) {
+      block(
+        'NO_SHARED_DATABASE',
+        `${dk?.driver?.name ?? 'This deploy location'} has no shared database: pick another database.`,
+        label
+      )
+      return none
+    }
+    const spec = databaseSpecOf(e, i, location) ?? {}
+    // A server the location did not make: the location's box may not reach it (a warning only;
+    // the creation's database check then fails clearly when it cannot).
+    if (location && Number(spec.server_id) !== location.sharedDbServerId) mayNotReach.push(label)
+    // The location's own shared server takes connections from its box (and the Hub's address):
+    // never looked up from here, whichever shape picked it.
+    const shared =
+      !!location?.sharedDbServerId && Number(spec.server_id) === location.sharedDbServerId
+    // The Hub signs in to the shared RDS with its master login: only with the RDS bundle.
+    if (shared && !location?.rdsCa) block('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE, label)
+    return planDatabase(spec, label, appKey, envKey, namesOk, !shared)
+  }
+
   function planDatabase(
     d: unknown,
     label: string,
     appKey: string,
     envKey: string,
-    namesOk: boolean
+    namesOk: boolean,
+    /** Look the name up on an automatic server (not on a location's private shared RDS). */
+    probe = true
   ): CreationPlanDatabase {
     const spec = (d && typeof d === 'object' ? d : {}) as Record<string, unknown>
     const none: CreationPlanDatabase = {
@@ -849,7 +1088,7 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       seenDbName.add(dbKey)
 
       // gather.ts probes only with a good app key: without one there is no verdict to read.
-      if (automatic && !serverWhy && keyOk) {
+      if (automatic && !serverWhy && keyOk && probe) {
         const has = facts.serverHas[`${server.id}:${names.database_name}`]
         if (has === true)
           block(
@@ -929,6 +1168,23 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     )
   }
 
+  const warningCodes: string[] = []
+  if (mayNotReach.length) {
+    warningCodes.push('DB_MAY_NOT_REACH')
+    for (const label of mayNotReach)
+      warnings.push(
+        `${label}: the database server is not one this deploy location made, so its box may not reach it. Open the server to the location's address, or the creation's database step fails.`
+      )
+  }
+
+  if (dbOpenToHub.length) {
+    warningCodes.push('DB_OPEN_TO_HUB')
+    for (const label of dbOpenToHub)
+      warnings.push(
+        `${label}: database port open to the Hub's address (and the location's box) on the app's own RDS instance, TLS required.`
+      )
+  }
+
   if (dk?.health) {
     const nodes = dk.health.swarm?.nodes
     if (typeof nodes === 'number' && nodes > 1 && (dk.health.volume_driver ?? 'local') === 'local')
@@ -970,9 +1226,13 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     const dbLine =
       d.mode === 'existing'
         ? `use the existing database ${d.database_name}${d.server_name ? ` on ${d.server_name}` : ''}`
-        : d.mode === 'automatic'
-          ? `create database ${d.database_name} and login ${d.login_name} on ${d.server_name}`
-          : `ask the DBA for database ${d.database_name} and login ${d.login_name} on ${d.server_name}`
+        : d.mode === 'rds'
+          ? `make the app's own RDS instance ${d.server_name ?? ''} (Postgres ${d.rds?.instance_class ?? ''}, ${d.rds?.storage_gb ?? ''} GiB, billed to this app) in the location's network, with a security group that lets the location's box in; then create database ${d.database_name} and login ${d.login_name} on it`
+          : d.mode === 'bundled'
+            ? 'a Postgres database on the box, in the stack: no managed backups, it lives and dies with the box'
+            : d.mode === 'automatic'
+              ? `create database ${d.database_name} and login ${d.login_name} on ${d.server_name}`
+              : `ask the DBA for database ${d.database_name} and login ${d.login_name} on ${d.server_name}`
     lines.push(`${p.key}: ${dbLine}.`)
     if (gitlab)
       lines.push(
@@ -1018,6 +1278,7 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     blockers,
     lines,
     warnings,
+    ...(warningCodes.length ? { warning_codes: warningCodes } : {}),
     app: { key, name, project_path: projectPath },
     target: { kind, name: targetName },
     environments: planned

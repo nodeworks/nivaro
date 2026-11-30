@@ -306,6 +306,17 @@ export function stackName(appKey: string, envKey: string): string {
   return `${name.slice(0, STACK_NAME_MAX - 5).replace(/-+$/, '')}-${hash}`
 }
 
+/**
+ * Spec 5.10 A: the RDS identifier of an app environment's own instance, `nvh-<app>-<env>-<6 hex>`.
+ * RDS refuses `--`, so the pair is told apart by a hash of both keys (a-b/c and a/b-c differ);
+ * cut to RDS's 63 characters.
+ */
+export function rdsIdentifier(appKey: string, envKey: string): string {
+  const hash = createHash('sha256').update(`${appKey}\0${envKey}`).digest('hex').slice(0, 6)
+  const body = `nvh-${appKey}-${envKey}`.slice(0, 63 - 7).replace(/-+$/, '')
+  return `${body}-${hash}`
+}
+
 export function nivaroEnvironmentFor(
   envKey: string
 ): 'production' | 'staging' | 'development' | 'test' | 'other' {

@@ -761,6 +761,22 @@ describe('anthropic adapter: spend limits', () => {
       currency: 'USD'
     })
   })
+
+  it('observes a workspace limit, which plans an update and a removal', async () => {
+    const h = harness([
+      { method: 'GET', path: /\/spend_limits\/effective$/, body: { data: [], next_page: null } },
+      {
+        method: 'GET',
+        path: /\/spend_limits\/spl_test0001$/,
+        body: { id: 'spl_test0001', scope: { type: 'workspace', workspace_id: WS }, amount: '5000' }
+      }
+    ])
+    const seen = await anthropicAdapter.observe(h.ctx, T_SPEND, 'spl_test0001')
+    expect(seen?.fields).toEqual({ workspace: WS, amount_cents: 5000 })
+    const want = desired(T_SPEND, { amount_cents: 9000 }, { workspace: WS }, 'spl_test0001')
+    expect(anthropicAdapter.plan(h.ctx, want, seen)[0].kind).toBe('update')
+    expect(anthropicAdapter.plan(h.ctx, null, seen)[0].kind).toBe('delete')
+  })
 })
 
 describe('anthropic adapter: outputs', () => {

@@ -443,6 +443,84 @@ describe('HubCreateApp', () => {
     expect(created.target.stack.secrets.REDIS_URL).toBe('redis://:pw-123@r:6379')
   })
 
+  it('AWS location: offers its database choices and sends database_choice', async () => {
+    answerGets([baseTarget])
+    const base = h.get.getMockImplementation() as (url: string, c?: unknown) => Promise<unknown>
+    h.get.mockImplementation((url: string, c?: unknown) =>
+      url === '/hub/locations'
+        ? Promise.resolve({
+            data: {
+              data: [
+                {
+                  id: 2,
+                  key: 'aws-east',
+                  kind: 'build',
+                  status: 'ready',
+                  driver_id: 9,
+                  input: {
+                    name: 'East',
+                    shared_database: {
+                      engine: 'postgres',
+                      instance_class: 'db.t4g.micro',
+                      storage_gb: 20
+                    }
+                  }
+                }
+              ]
+            }
+          })
+        : base(url, c)
+    )
+    answerPlan({
+      ...cleanPlan,
+      target: { kind: 'docker', name: 'Swarm agent' },
+      warning_codes: ['DB_OPEN_TO_HUB', 'SOME_NEW_CODE']
+    })
+    mount()
+    await screen.findByRole('option', { name: /Swarm one/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Docker' }))
+    await screen.findByRole('option', { name: /Swarm agent · AWS/ })
+    fireEvent.change(screen.getByLabelText('Key'), { target: { value: 'demo' } })
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Demo' } })
+    fireEvent.change(screen.getByLabelText('Docker driver'), { target: { value: '9' } })
+    fireEvent.change(screen.getByLabelText('Version'), { target: { value: '1.2.3' } })
+    const first = screen.getByLabelText('Database for environment 1') as HTMLSelectElement
+    expect([...first.options].map((o) => o.textContent)).toEqual([
+      'Its own RDS server',
+      'The location’s shared RDS server',
+      'On the box',
+      'A database server elsewhere',
+      'A database the Hub already has'
+    ])
+    // An AWS location starts on its own RDS, not on a server elsewhere.
+    expect(first.value).toBe('rds_own')
+    fireEvent.change(first, { target: { value: 'bundled' } })
+    expect(screen.getByText(/On the box — no managed backups/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Database for environment 2'), {
+      target: { value: 'rds_own' }
+    })
+    await waitFor(
+      () => {
+        const sent = planCalls().at(-1)?.[1]
+        expect(sent.environments[0].database_choice).toEqual({ kind: 'bundled' })
+        expect(sent.environments[0].database).toBeUndefined()
+        expect(sent.environments[1].database_choice).toEqual({
+          kind: 'rds_own',
+          instance_class: 'db.t4g.micro',
+          storage_gb: 20
+        })
+      },
+      { timeout: 3000 }
+    )
+    // Coded plan warnings read in plain words; a code with no words is never shown raw.
+    const warned = await screen.findByRole('list', { name: 'Before you create' })
+    expect(warned.textContent).toContain('The database port is open to the Hub’s address only')
+    expect(warned.textContent).not.toContain('SOME_NEW_CODE')
+    // A server elsewhere stays allowed, with the warning that the location may not reach it.
+    fireEvent.change(first, { target: { value: 'server' } })
+    expect(screen.getByText(/may not be able to reach that database server/)).toBeTruthy()
+  })
+
   it("an older preview's blockers leave the environment rows once the form changes", async () => {
     answerGets([baseTarget])
     answerPlan({

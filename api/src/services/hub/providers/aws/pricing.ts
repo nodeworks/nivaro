@@ -356,17 +356,31 @@ export function ec2Estimate(
         source: 'price_list'
       })
     if (out) lines.push(...out.lines)
+    // A planned instance carries its own gp3 root disk (a running one shows it as a volume).
+    const rootGb = (desired ? num(f?.root_volume_gb) : null) ?? 0
+    const root = rootGb ? await price(ctx, ebsStorageSku('gp3'), region) : null
+    if (root)
+      lines.push({
+        label: 'EBS gp3 storage (root disk)',
+        qty: rootGb,
+        unit: 'GB-month',
+        unitCents: root.unitCents,
+        monthlyCents: Math.round(rootGb * root.unitCents),
+        kind: 'base',
+        source: 'price_list'
+      })
     return estimateOf({
       basis: 'price_list',
       confidence: 'list_price',
       lines,
-      priceAsOf: older(p?.asOf ?? null, out?.asOf ?? null),
+      priceAsOf: older(older(p?.asOf ?? null, out?.asOf ?? null), root?.asOf ?? null),
       note: join(
         stopped && 'Stopped: no compute is billed.',
-        'Linux on-demand list price for a 730-hour month; its disks are billed on their own volumes.',
+        'Linux on-demand list price for a 730-hour month; other disks are billed on their own volumes.',
+        rootGb > 0 && !root && 'The root disk price could not be read, so that line is left out.',
         !ctx.traffic && 'Data transfer out is extra; none is assumed.',
         out === null && 'The data transfer price could not be read, so that line is left out.',
-        sourceNote([p, out?.bundled ?? null])
+        sourceNote([p, root, out?.bundled ?? null])
       )
     })
   })

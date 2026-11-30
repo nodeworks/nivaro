@@ -539,6 +539,23 @@ describe('fix round 1: listen, token strength, volume options, extension root', 
       }
     })
 
+    it('takes a Postgres image and refuses NFS options for its volume (PG_VOLUME_OPTS_BAD)', () => {
+      const nfs = { type: 'nfs', o: 'addr=10.0.0.5,rw', device: ':/export/nivaro' }
+      const PG = `postgres:16@sha256:${'e'.repeat(64)}`
+      const cfg = load({ HUB_AGENT_POSTGRES_IMAGE: PG })
+      expect(cfg.postgresImage).toBe(PG)
+      expect(load({}).postgresImage).toBeNull()
+      expect(codeOf(() => load({ HUB_AGENT_POSTGRES_IMAGE: 'postgres:16' }))).toBe(
+        'POSTGRES_IMAGE_NOT_PINNED'
+      )
+      for (const r of [JSON.stringify(nfs), '{"type":"nfs4"}', '{"o":"bind"}']) {
+        expect(
+          codeOf(() => load({ HUB_AGENT_POSTGRES_VOLUME_OPTS_FILE: '/r' }, { '/r': r })),
+          r
+        ).toBe('PG_VOLUME_OPTS_BAD')
+      }
+    })
+
     it('reads the export mount only beside an NFS export, absolute and without ..', () => {
       const cfg = load({
         HUB_AGENT_VOLUME_OPTS_FILE: '/v',
@@ -605,6 +622,21 @@ describe('parseListen', () => {
         ),
         v
       ).toBe('TRAEFIK_VERSION_BAD')
+  })
+
+  it('HUB_AGENT_EDGE_TLS: on by default, off accepted, anything else EDGE_TLS_BAD', () => {
+    expect(loadAgentConfig(traefikEnv, files(baseFiles)).edgeTls).toBe(true)
+    expect(
+      loadAgentConfig({ ...traefikEnv, HUB_AGENT_EDGE_TLS: 'off' }, files(baseFiles)).edgeTls
+    ).toBe(false)
+    expect(
+      loadAgentConfig({ ...traefikEnv, HUB_AGENT_EDGE_TLS: ' ON ' }, files(baseFiles)).edgeTls
+    ).toBe(true)
+    for (const v of ['false', 'no', '1', 'tls'])
+      expect(
+        codeOf(() => loadAgentConfig({ ...traefikEnv, HUB_AGENT_EDGE_TLS: v }, files(baseFiles))),
+        v
+      ).toBe('EDGE_TLS_BAD')
   })
 })
 

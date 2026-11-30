@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseDbUrl } from '../../../db/connection-url.js'
 import {
   connectionFromInput,
@@ -8,7 +8,8 @@ import {
   type HubDbEngine,
   knexConfigFor,
   PROVISION_ENGINES,
-  scrubDbError
+  scrubDbError,
+  stackCaFor
 } from '../../../services/hub/db/connection.js'
 import {
   defaultDatabaseName,
@@ -20,6 +21,7 @@ import {
   maxLoginLength,
   mysqlGrantDb
 } from '../../../services/hub/db/names.js'
+import { TEST_RDS_CA } from '../../fixtures/rds-ca.js'
 
 const CLIENT: Record<HubDbEngine, string> = {
   mssql: 'mssql',
@@ -154,6 +156,132 @@ describe('knexConfigFor', () => {
     expect(pg.connection.ssl).toBe(false)
     const ms = knexConfigFor(make('mssql', { ssl_mode: null, trust_server_cert: true })) as any
     expect(ms.connection.options).toMatchObject({ encrypt: true, trustServerCertificate: true })
+  })
+})
+
+describe('an RDS endpoint is checked against AWS RDS certificate bundle (HUB_RDS_CA)', () => {
+  const RDS = 'nvr-east-db.abc123.us-east-1.rds.amazonaws.com'
+  const saved = process.env.HUB_RDS_CA
+  beforeEach(() => {
+    process.env.HUB_RDS_CA = TEST_RDS_CA
+  })
+  afterEach(() => {
+    if (saved === undefined) delete process.env.HUB_RDS_CA
+    else process.env.HUB_RDS_CA = saved
+  })
+
+  it('pg: verify-full with the bundle as the only CA and the endpoint as the name', () => {
+    const pg = knexConfigFor(make('pg', { host: RDS, ssl_mode: 'verify-full' })) as any
+    expect(pg.connection.ssl).toMatchObject({
+      rejectUnauthorized: true,
+      ca: TEST_RDS_CA,
+      servername: RDS
+    })
+  })
+
+  it('mysql and SQL Server carry the bundle too', () => {
+    const my = knexConfigFor(make('mysql2', { host: RDS, ssl_mode: 'verify-full' })) as any
+    expect(my.connection.ssl).toMatchObject({
+      rejectUnauthorized: true,
+      ca: TEST_RDS_CA,
+      verifyIdentity: true
+    })
+    const ms = knexConfigFor(make('mssql', { host: RDS, ssl_mode: 'verify-full' })) as any
+    expect(ms.connection.options).toMatchObject({
+      encrypt: true,
+      trustServerCertificate: false,
+      cryptoCredentialsDetails: { ca: TEST_RDS_CA }
+    })
+  })
+
+  it('require, unset, disable and trusted rows are exactly as before while the bundle is set', () => {
+    process.env.HUB_RDS_CA = TEST_RDS_CA
+    const req = knexConfigFor(make('pg', { host: RDS, ssl_mode: 'require' })) as any
+    expect(req.connection.ssl).toEqual({ rejectUnauthorized: false })
+    expect((knexConfigFor(make('pg', { host: RDS, ssl_mode: null })) as any).connection.ssl).toBe(
+      false
+    )
+    expect(
+      (knexConfigFor(make('pg', { host: RDS, ssl_mode: 'disable' })) as any).connection.ssl
+    ).toBe(false)
+    // A trusted SQL Server row that only asks for require stays trusted.
+    const msReq = knexConfigFor(
+      make('mssql', { host: RDS, ssl_mode: 'require', trust_server_cert: true })
+    ) as any
+    expect(msReq.connection.options.trustServerCertificate).toBe(true)
+    expect(msReq.connection.options.cryptoCredentialsDetails).toBeUndefined()
+    // verify-ca asks for verification too: the bundle, any host name.
+    const ca = knexConfigFor(make('pg', { host: RDS, ssl_mode: 'verify-ca' })) as any
+    expect(ca.connection.ssl).toMatchObject({ rejectUnauthorized: true, ca: TEST_RDS_CA })
+  })
+
+  it('a SQL Server verify row is verified even with trust_server_cert on the row', () => {
+    for (const ssl_mode of ['verify-ca', 'verify-full'] as const) {
+      const rds = knexConfigFor(
+        make('mssql', { host: RDS, ssl_mode, trust_server_cert: true })
+      ) as any
+      expect(rds.connection.options).toMatchObject({
+        encrypt: true,
+        trustServerCertificate: false,
+        cryptoCredentialsDetails: { ca: TEST_RDS_CA }
+      })
+      const other = knexConfigFor(make('mssql', { ssl_mode, trust_server_cert: true })) as any
+      expect(other.connection.options).toMatchObject({
+        encrypt: true,
+        trustServerCertificate: false
+      })
+    }
+    // trust_server_cert still means trust on an unset row.
+    const unset = knexConfigFor(make('mssql', { ssl_mode: null, trust_server_cert: true })) as any
+    expect(unset.connection.options.trustServerCertificate).toBe(true)
+  })
+
+  it('an RDS Proxy endpoint never gets the bundle', () => {
+    const proxy = 'app.proxy-abc123.us-east-1.rds.amazonaws.com'
+    const pg = knexConfigFor(make('pg', { host: proxy, ssl_mode: 'verify-full' })) as any
+    expect(pg.connection.ssl.ca).toBeUndefined()
+    expect(stackCaFor({ host: proxy, ssl_mode: 'verify-full' })).toBeNull()
+  })
+
+  it('without the bundle, verify-full on an RDS endpoint still verifies (fails closed)', () => {
+    delete process.env.HUB_RDS_CA
+    const pg = knexConfigFor(make('pg', { host: RDS, ssl_mode: 'verify-full' })) as any
+    expect(pg.connection.ssl.rejectUnauthorized).toBe(true)
+    expect(pg.connection.ssl.ca).toBeUndefined()
+  })
+
+  it('another host never gets the bundle', () => {
+    const pg = knexConfigFor(make('pg', { ssl_mode: 'verify-full' })) as any
+    expect(pg.connection.ssl.ca).toBeUndefined()
+    const req = knexConfigFor(make('pg', { ssl_mode: 'require' })) as any
+    expect(req.connection.ssl).toEqual({ rejectUnauthorized: false })
+  })
+
+  it("the app's DB_URL keeps verify-full; the stack carries the bundle", () => {
+    for (const engine of ['pg', 'mysql2'] as const)
+      expect(
+        parseDbUrl(connectionUrl(make(engine, { host: RDS, ssl_mode: 'verify-full' }))).sslMode
+      ).toBe('verify-full')
+    expect(stackCaFor({ host: RDS, ssl_mode: 'verify-full' })).toEqual({ ca: TEST_RDS_CA })
+    // Not needed for a require row or another host; refused without a bundle.
+    expect(stackCaFor({ host: RDS, ssl_mode: 'require' })).toBeNull()
+    expect(stackCaFor({ host: 'db.example.com', ssl_mode: 'verify-full' })).toBeNull()
+    delete process.env.HUB_RDS_CA
+    expect(stackCaFor({ host: RDS, ssl_mode: 'verify-full' })).toEqual({
+      problem: 'RDS_CA_MISSING'
+    })
+  })
+
+  it('a SQL Server verify row is never told to trust the certificate', () => {
+    for (const trust_server_cert of [false, true]) {
+      const ms = parseDbUrl(
+        connectionUrl(make('mssql', { host: RDS, ssl_mode: 'verify-full', trust_server_cert }))
+      )
+      expect(ms.trustServerCertificate).toBe(false)
+      expect(ms.sslMode).toBe('verify-full')
+    }
+    const req = parseDbUrl(connectionUrl(make('mssql', { ssl_mode: 'require' })))
+    expect(req.trustServerCertificate).toBe(true)
   })
 })
 

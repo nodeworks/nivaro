@@ -532,7 +532,7 @@ function planSender(desired: DesiredResource | null, observed: Observed | null):
   const changes = diffFields(SENDER_WRITABLE, senderWant(desired.fields), observed.fields)
   if (changes.length) {
     const pre: Record<string, unknown> = {}
-    for (const c of changes) pre[c.field] = c.from ?? null
+    for (const c of changes) pre[c.field] = observed.fields[c.field] ?? null
     ops.push({
       kind: 'update',
       type: T_SENDER,

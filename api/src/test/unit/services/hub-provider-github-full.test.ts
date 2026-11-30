@@ -456,7 +456,7 @@ describe('github full: plan diff per type', () => {
     const op = planOne(d, obs)
     expect(op.kind).toBe('update')
     expect(op.reason).toMatch(/administrator/)
-    expect(op.preconditions).toMatchObject({ content: 'old\n', version: 'sha1' })
+    expect(op.preconditions).toMatchObject({ content: 'old\n', $version: 'sha1' })
     const plain = desired('github.repo_file', { path: 'docs/a.md', branch: 'main', content: 'x' })
     expect(planOne(plain, null).reason).not.toMatch(/administrator/)
   })

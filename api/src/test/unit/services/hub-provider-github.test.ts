@@ -409,7 +409,7 @@ describe('github adapter: plan diff per type', () => {
     )
     expect(upd[0].kind).toBe('update')
     expect(upd[0].changes).toEqual([{ field: 'description', from: 'Marketing site', to: 'New' }])
-    expect(upd[0].preconditions).toEqual({ description: 'Marketing site', status: 'active' })
+    expect(upd[0].preconditions).toEqual({ description: 'Marketing site', $status: 'active' })
 
     expect(plan(desired('github.repository', { name: 'web' }), repoObs())[0].kind).toBe('noop')
 

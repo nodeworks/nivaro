@@ -50,6 +50,7 @@ import { engineDeps } from './deps.js'
 import { CREATE_CHANGE_TAG } from './discard.js'
 import {
   assertCarriedGrantOps,
+  assertLocationOps,
   assertMayWrite,
   assertRenewalOps,
   claimResourceChecklist,
@@ -69,6 +70,7 @@ import {
   contextFor,
   desiredFromObservedFields,
   desiredOf,
+  findOwnAtProvider,
   mergeForUpdate,
   movedPreconditions,
   nameOf,
@@ -78,6 +80,7 @@ import {
   type PlanOptions,
   planFormOf,
   providerFailure,
+  recordOwnId,
   refsIn,
   regionFor,
   type SealedSecrets,
@@ -143,6 +146,22 @@ export function viewOf(row: HubResourceChangeRow): ChangePlan {
     blockers: p?.blockers ?? [],
     costTotal: p?.costTotal ?? null
   }
+}
+
+/** An error code as providers name them (`DependencyViolation`, `InvalidGroup.InUse`). */
+const PROVIDER_CODE_RE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
+
+/**
+ * The provider's own error code for a failed step, scrubbed first and kept only when it still
+ * looks like a code: anything else (a secret the provider echoed, free text) is dropped.
+ */
+function providerCodeField(
+  ctx: { scrub: (text: string) => string },
+  raw: unknown
+): { providerCode?: string } {
+  if (typeof raw !== 'string') return {}
+  const code = ctx.scrub(raw)
+  return PROVIDER_CODE_RE.test(code) ? { providerCode: code } : {}
 }
 
 function initSteps(plan: StoredChangePlan): ChangeStep[] {
@@ -381,6 +400,7 @@ async function judgeForRun(row: HubResourceChangeRow, actor: HubActor): Promise<
   )
   assertCarriedGrantOps(access, plan.ops, plan.resourceIds, new Set(rows.map((r) => r.id)))
   assertRenewalOps(plan.origin, plan.ops)
+  await assertLocationOps(plan.origin, plan.ops)
   // Task 11a: a carried change resumes only while its run still carries it.
   if (plan.origin)
     await judgeOrigin(plan.origin, {
@@ -858,7 +878,27 @@ async function execute(changeId: number, runKey: string, hold: ResourceHold): Pr
           message: 'The resource row is gone.',
           retryable: false
         })
-      const externalId = res.external_id ?? op.externalId ?? null
+      let externalId = res.external_id ?? op.externalId ?? null
+      // A delete of a row with no provider id (planned as "already gone"): ask once more by the
+      // Hub's own tag, since the part may have appeared since the plan (EC2 lists late). Found →
+      // the id goes on the row and the delete below is real; a failed lookup fails the step.
+      if (op.kind === 'delete' && !externalId) {
+        let own: Observed | null = null
+        try {
+          own = await findOwnAtProvider(conn, res, { signal: abort.signal })
+        } catch (e) {
+          const f = e instanceof ResourceChangeError ? e : providerFailure(readCtx, e)
+          return failStep(i, {
+            code: f.code,
+            message: f.message,
+            retryable: f.details?.retryable === true
+          })
+        }
+        if (own) {
+          res = await recordOwnId(res, own)
+          externalId = own.externalId
+        }
+      }
 
       let before: Observed | null = null
       if (op.kind !== 'create' && externalId) {
@@ -946,15 +986,19 @@ async function execute(changeId: number, runKey: string, hold: ResourceHold): Pr
       }
       await ensure()
       let result: OpResult
+      // A delete planned with no provider id whose row has one now (found above by its tag, or
+      // recorded since the plan) deletes THAT: the adapter reads the id from the op.
+      const sent = op.kind === 'delete' && !op.externalId && externalId ? { ...op, externalId } : op
       try {
-        result = await conn.adapter.apply(ctx, op, desired)
+        result = await conn.adapter.apply(ctx, sent, desired)
       } catch (e) {
         const f = providerFailure(ctx, e)
         return failStep(i, {
           code: f.code,
           message: f.message,
           retryable: f.details?.retryable === true,
-          ...(typeof f.details?.status === 'number' ? { status: f.details.status } : {})
+          ...(typeof f.details?.status === 'number' ? { status: f.details.status } : {}),
+          ...providerCodeField(ctx, f.details?.provider_code)
         })
       }
       if (!result?.ok) {

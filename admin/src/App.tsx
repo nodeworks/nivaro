@@ -204,6 +204,9 @@ const ChaosPage = lazy(() => import('@/pages/Chaos').then((m) => ({ default: m.C
 const ChaosRunReport = lazy(() =>
   import('@/pages/chaos/RunReportPage').then((m) => ({ default: m.RunReportPage }))
 )
+// AWS deploy locations: detail routes under Hosting → Deploy locations (the drivers tab).
+const AddAwsLocationPage = lazy(() => import('@/pages/hub/locations/AddAwsLocation'))
+const LocationBuildPage = lazy(() => import('@/pages/hub/locations/LocationBuild'))
 const UserGroupsPage = lazy(() =>
   import('@/pages/UserGroups').then((m) => ({ default: m.UserGroupsPage }))
 )
@@ -558,6 +561,9 @@ export default function App() {
                       return <Route key={path} path={path.slice(1)} element={<HubRoute />} />
                     })
                   )}
+                  {/* Detail routes outside the hub tab list: the drivers tab stays the parent. */}
+                  <Route path='hub/drivers/aws/new' element={<AddAwsLocationPage />} />
+                  <Route path='hub/drivers/aws/:id' element={<LocationBuildPage />} />
                   {HUB_REDIRECTS.map((r) => (
                     <Route
                       key={r.from}

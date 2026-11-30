@@ -28,7 +28,9 @@ import {
   type ProviderContext,
   ProviderError,
   type ResourceScope,
-  type ResourceTypeSpec
+  type ResourceTypeSpec,
+  typeAllowsScope,
+  versionPrefixMatches
 } from './types.js'
 
 /**
@@ -161,6 +163,7 @@ export function driftFields(
     const nd = normalize(spec, d, resolve)
     const no = normalize(spec, o, resolve)
     if (nd === SKIP || no === SKIP) continue
+    if (spec.versionPrefix && versionPrefixMatches(nd, no)) continue
     if (canonical(nd) !== canonical(no)) out.push(spec.key)
   }
   return out
@@ -664,10 +667,10 @@ export async function adoptResource(
     throw new ResourceChangeError('CAPABILITY_MISSING', `${t.type.label} cannot be adopted.`)
   if (typeof input.externalId !== 'string' || !input.externalId.trim())
     throw new ResourceChangeError('INVALID_FIELDS', 'externalId is required.')
-  if (input.scope !== t.type.scope)
+  if (!typeAllowsScope(t.type, input.scope))
     throw new ResourceChangeError(
       'INVALID_FIELDS',
-      `${t.type.label} is a ${t.type.scope} resource; it cannot be adopted as ${input.scope}.`
+      `${t.type.label} is a ${t.type.scope} resource here; it cannot be adopted as ${input.scope}.`
     )
 
   let appId: number | null = null

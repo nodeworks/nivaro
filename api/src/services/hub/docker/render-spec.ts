@@ -80,6 +80,7 @@ export type StackRenderCode =
   | 'EDGE_TLS_NAME_OUTSIDE_STACK'
   | 'EDGE_TLS_NEEDS_TRAEFIK'
   | 'EDGE_TLS_NOT_CONFIGURED'
+  | 'BUNDLED_DB_PASSWORD_MISSING'
 
 export class StackRenderError extends Error {
   code: StackRenderCode
@@ -89,6 +90,9 @@ export class StackRenderError extends Error {
     this.code = code
   }
 }
+
+/** Spec 5.10 C: the first Hub agent that runs a stack's own Postgres (`database: 'bundled'`). */
+export const BUNDLED_DB_AGENT_MIN_VERSION = '0.2.6'
 
 /** The agent's cap on hostnames per stack. */
 export const MAX_STACK_HOSTNAMES = 10
@@ -209,6 +213,21 @@ export function renderStackSpec(input: RenderStackInput): StackSpec {
     hostnames,
     redis: row.redis,
     extensions: { ...input.extensions }
+  }
+  // Spec 5.10 C: the stack's own Postgres. Sent only for a bundled record, so every other stack
+  // gets exactly the spec (and hash) it had.
+  if (input.database?.bundled) {
+    if (!agentVersionAtLeast(input.agentVersion, BUNDLED_DB_AGENT_MIN_VERSION))
+      throw new StackRenderError(
+        'AGENT_TOO_OLD',
+        `A database on the box needs Hub agent ${BUNDLED_DB_AGENT_MIN_VERSION} or later.`
+      )
+    if (!secrets.DB_PASSWORD)
+      throw new StackRenderError(
+        'BUNDLED_DB_PASSWORD_MISSING',
+        'A database on the box needs the stack secret DB_PASSWORD.'
+      )
+    spec.database = 'bundled'
   }
   // The agent takes a published port only on the publish edge.
   if (edge === 'publish' && row.publish_port != null) spec.publish_port = row.publish_port

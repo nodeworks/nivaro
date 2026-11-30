@@ -130,10 +130,11 @@ describe('estimate from recorded price list answer', () => {
     expect(e).toMatchObject({
       basis: 'price_list',
       confidence: 'list_price',
-      monthlyCents: 759,
       priceAsOf: '2026-11-20'
     })
+    // The compute hours only: no root disk size is set, so no root disk line.
     expect(e.lines).toHaveLength(1)
+    expect(e.lines[0].monthlyCents).toBe(759)
     expect(sumLines(e)).toBe(e.monthlyCents)
     expect(e.note).toContain('none is assumed')
   })
@@ -354,6 +355,7 @@ describe('prices that cannot be had', () => {
       want('aws.ec2_instance', { instance_type: 't3.micro' }),
       null
     )
+    // 759 of compute; no root disk size is set, so no root disk line.
     expect(e.monthlyCents).toBe(759)
     expect(e.priceAsOf).toBe(P.AWS_PRICES_AS_OF)
     expect(e.note).toContain(P.AWS_PRICES_AS_OF)

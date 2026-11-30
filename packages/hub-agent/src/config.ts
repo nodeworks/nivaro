@@ -21,6 +21,18 @@ export class ConfigError extends Error {
 }
 
 export type AgentConfig = {
+  /**
+   * `enrol` (HUB_AGENT_ENROL_HASH set, no token file yet): the agent answers only health and
+   * POST /v1/enrol until the Hub hands it a token once. Everything else is `normal`.
+   */
+  mode: 'normal' | 'enrol'
+  /** Enrol mode only: sha256 of the one-time code, the state folder and where the files go. */
+  enrol?: {
+    hash: string
+    stateDir: string
+    registryAuthFile: string
+    caBundleFile: string
+  }
   token: string
   hmacKey: string
   listen: string
@@ -38,11 +50,22 @@ export type AgentConfig = {
   traefikVersion: 2 | 3
   entrypoints: string[]
   certResolver?: string
+  /**
+   * HUB_AGENT_EDGE_TLS (on|off, default on). off = a load balancer ends TLS and Traefik on the
+   * box serves plain http: routers use entrypoint `web` with no tls/certresolver, and a stack
+   * carrying `edge_tls` is refused (TLS_NOT_CONFIGURED).
+   */
+  edgeTls: boolean
   /** Lower-case, each starting with a dot. Empty in publish mode. */
   hostSuffixes: string[]
   publishPorts: [number, number] | null
   /** `<repo>[:<tag>]@sha256:<64 hex>` or null (bundled Redis not offered). */
   redisImage: string | null
+  /**
+   * HUB_AGENT_POSTGRES_IMAGE (0.2.6, same pinned form as the Redis image): bundled Postgres for
+   * a stack with `database: 'bundled'`. null = not offered (POSTGRES_NOT_OFFERED).
+   */
+  postgresImage: string | null
   /** The uploads volumes' driver and options. An NFS `device` here is the export ROOT (0.2.3). */
   volumeDriver: string
   volumeOpts: Record<string, string>
@@ -53,6 +76,9 @@ export type AgentConfig = {
    */
   redisVolumeDriver: string
   redisVolumeOpts: Record<string, string>
+  /** HUB_AGENT_POSTGRES_VOLUME_DRIVER / _OPTS_FILE: as Redis's, NFS refused (PG_VOLUME_OPTS_BAD). */
+  pgVolumeDriver: string
+  pgVolumeOpts: Record<string, string>
   /**
    * HUB_AGENT_VOLUME_EXPORT_MOUNT (0.2.3): where the agent's own container sees the NFS export
    * root, so it can check (and make) each stack's folder before a deploy. null = not mounted:
@@ -88,11 +114,26 @@ export type AgentConfig = {
    * (TLS_NOT_CONFIGURED). Traefik edge only (else TRAEFIK_DYNAMIC_DIR_BAD).
    */
   traefikDynamicDir: string | null
+  /**
+   * HUB_AGENT_SELF_UPDATE=1 (0.2.6): POST /v1/self/update may move the agent's own swarm service
+   * and Traefik's to new images. Off by default (a hand-run agent keeps it off); the route is 404.
+   */
+  selfUpdate: boolean
+  /** HUB_AGENT_SELF_IMAGES: repositories (no tag, no digest) a self-update may name. */
+  selfImages: string[]
+  /** HUB_AGENT_SELF_SERVICE: the swarm service the agent itself runs as. Required with selfUpdate. */
+  selfService: string | null
+  /** HUB_AGENT_TRAEFIK_SERVICE: Traefik's swarm service (health `traefik_image`, self-update). */
+  traefikService: string | null
 }
 
 export const MIN_TOKEN_LENGTH = 32
 export const MIN_TOKEN_DISTINCT_CHARS = 8
 export const DEFAULT_LISTEN = '127.0.0.1:7480'
+export const DEFAULT_STATE_DIR = '/var/lib/nivaro-hub-agent/state'
+/** The state-folder files enrolment writes when their own variables name no file. */
+export const ENROL_REGISTRY_AUTH = 'registry_auth.json'
+export const ENROL_CA_BUNDLE = 'ca_bundle.pem'
 export const DEFAULT_SOCKET = '/var/run/docker.sock'
 export const DEFAULT_EXTENSIONS_ROOT = '/var/lib/nivaro-hub-agent/extensions'
 /** HUB_AGENT_CA_BUNDLE_FILE size cap (a few hundred certificates). */
@@ -108,6 +149,8 @@ const HOST =
 export const REPO_RE = new RegExp(`^(?:${HOST}/)?${COMPONENT}(?:/${COMPONENT})*$`)
 /** One HUB_AGENT_ENV_PREFIXES entry: upper-case segments, ends with `_` (`EFP_`, `EFP_OPS_`). */
 export const ENV_PREFIX_RE = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_$/
+/** A swarm service name as the operator gave it (Docker's own rule, at most 63 characters). */
+const SERVICE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/
 const SUFFIX_RE = /^\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/
 
 type ReadFile = (p: string) => string
@@ -142,6 +185,15 @@ function readJson(readFile: ReadFile, path: string | undefined, code: string): u
   }
 }
 
+function fileExists(readFile: ReadFile, path: string): boolean {
+  try {
+    readFile(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
@@ -162,7 +214,7 @@ function extensionRootOk(v: string): boolean {
   )
 }
 
-function strongEnough(secret: string): boolean {
+export function strongEnough(secret: string): boolean {
   return secret.length >= MIN_TOKEN_LENGTH && new Set(secret).size >= MIN_TOKEN_DISTINCT_CHARS
 }
 
@@ -242,6 +294,11 @@ function readCaBundle(readFile: ReadFile, path: string | undefined): AgentConfig
   } catch {
     throw new ConfigError('CA_BUNDLE_BAD')
   }
+  return parseCaBundle(raw)
+}
+
+/** The CA_BUNDLE_BAD rules on text already in hand (also used when enrolment hands one over). */
+export function parseCaBundle(raw: unknown): NonNullable<AgentConfig['caBundle']> {
   if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > CA_BUNDLE_MAX_BYTES)
     throw new ConfigError('CA_BUNDLE_BAD')
   const pem = `${raw.trim()}\n`
@@ -249,13 +306,42 @@ function readCaBundle(readFile: ReadFile, path: string | undefined): AgentConfig
   return { pem, sha256: createHash('sha256').update(pem).digest('hex') }
 }
 
-export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): AgentConfig {
-  const token = readTrimmed(readFile, env.HUB_AGENT_TOKEN_FILE, 'TOKEN_MISSING')
-  if (!token || token.length < MIN_TOKEN_LENGTH) throw new ConfigError('TOKEN_MISSING')
-  if (!strongEnough(token)) throw new ConfigError('TOKEN_WEAK')
+/** The REGISTRY_AUTH_BAD shape check (docker config.json `auths`) on parsed JSON. */
+export function parseRegistryAuth(docker: unknown): Record<string, string> {
+  if (!isPlainObject(docker) || !isPlainObject(docker.auths))
+    throw new ConfigError('REGISTRY_AUTH_BAD')
+  const out: Record<string, string> = {}
+  for (const [registry, entry] of Object.entries(docker.auths)) {
+    if (!isPlainObject(entry) || typeof entry.auth !== 'string' || !entry.auth) {
+      throw new ConfigError('REGISTRY_AUTH_BAD')
+    }
+    out[registry] = entry.auth
+  }
+  return out
+}
 
-  let hmacKey = token
-  if (env.HUB_AGENT_HMAC_KEY_FILE?.trim()) {
+export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): AgentConfig {
+  // Enrol mode (a machine the Hub built): a hash of the one-time code, no token file yet and no
+  // `enrolled` marker. The Hub sends the token once; after that the service restarts into normal.
+  const enrolHash = env.HUB_AGENT_ENROL_HASH?.trim() || undefined
+  if (enrolHash !== undefined && !/^[0-9a-f]{64}$/.test(enrolHash))
+    throw new ConfigError('ENROL_HASH_BAD')
+  const stateDir = (env.HUB_AGENT_STATE_DIR?.trim() || DEFAULT_STATE_DIR).replace(/\/+$/, '')
+  let token: string | undefined
+  try {
+    token = readTrimmed(readFile, env.HUB_AGENT_TOKEN_FILE, 'TOKEN_MISSING')
+  } catch (err) {
+    if (!(enrolHash && err instanceof ConfigError)) throw err
+  }
+  const enrolMode =
+    enrolHash !== undefined && !token && !fileExists(readFile, `${stateDir}/enrolled`)
+  if (!enrolMode) {
+    if (!token || token.length < MIN_TOKEN_LENGTH) throw new ConfigError('TOKEN_MISSING')
+    if (!strongEnough(token)) throw new ConfigError('TOKEN_WEAK')
+  }
+
+  let hmacKey = token ?? ''
+  if (!enrolMode && env.HUB_AGENT_HMAC_KEY_FILE?.trim()) {
     const k = readTrimmed(readFile, env.HUB_AGENT_HMAC_KEY_FILE, 'HMAC_KEY_BAD')
     if (!k || !strongEnough(k)) throw new ConfigError('HMAC_KEY_BAD')
     hmacKey = k
@@ -297,6 +383,9 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
   const entrypoints =
     env.HUB_AGENT_ENTRYPOINTS === undefined ? ['websecure'] : list(env.HUB_AGENT_ENTRYPOINTS)
   const certResolver = env.HUB_AGENT_CERT_RESOLVER?.trim() || undefined
+  const edgeTlsRaw = env.HUB_AGENT_EDGE_TLS?.trim().toLowerCase() || 'on'
+  if (edgeTlsRaw !== 'on' && edgeTlsRaw !== 'off') throw new ConfigError('EDGE_TLS_BAD')
+  const edgeTls = edgeTlsRaw === 'on'
   let hostSuffixes: string[] = []
   let publishPorts: AgentConfig['publishPorts'] = null
 
@@ -324,6 +413,14 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     const p = parsePinned(redisRaw)
     if (!p || !REPO_RE.test(p.repo)) throw new ConfigError('REDIS_IMAGE_NOT_PINNED')
     redisImage = redisRaw
+  }
+
+  const pgRaw = env.HUB_AGENT_POSTGRES_IMAGE?.trim()
+  let postgresImage: string | null = null
+  if (pgRaw) {
+    const p = parsePinned(pgRaw)
+    if (!p || !REPO_RE.test(p.repo)) throw new ConfigError('POSTGRES_IMAGE_NOT_PINNED')
+    postgresImage = pgRaw
   }
 
   const volumeDriver = env.HUB_AGENT_VOLUME_DRIVER?.trim() || 'local'
@@ -364,6 +461,29 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     redis = { driver: redisDriverRaw || 'local', opts }
   }
 
+  // Bundled Postgres (0.2.6): the same rule, its own variables.
+  let pg = redisVolumeDefault(volumeDriver, volumeOpts)
+  const pgDriverRaw = env.HUB_AGENT_POSTGRES_VOLUME_DRIVER?.trim()
+  const pgOptsRaw = readJson(
+    readFile,
+    env.HUB_AGENT_POSTGRES_VOLUME_OPTS_FILE,
+    'PG_VOLUME_OPTS_BAD'
+  )
+  if (pgDriverRaw || pgOptsRaw !== undefined) {
+    let opts: Record<string, string> = {}
+    if (pgOptsRaw !== undefined) {
+      if (
+        !isPlainObject(pgOptsRaw) ||
+        Object.values(pgOptsRaw).some((v) => typeof v !== 'string')
+      ) {
+        throw new ConfigError('PG_VOLUME_OPTS_BAD')
+      }
+      opts = pgOptsRaw as Record<string, string>
+    }
+    if (!volumeOptsSafe(opts) || isNfsOpts(opts)) throw new ConfigError('PG_VOLUME_OPTS_BAD')
+    pg = { driver: pgDriverRaw || 'local', opts }
+  }
+
   // The export root as the agent sees it: only with an NFS export, absolute, no `..`.
   const exportMountRaw = env.HUB_AGENT_VOLUME_EXPORT_MOUNT?.trim() || null
   if (exportMountRaw !== null) {
@@ -389,18 +509,33 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     throw new ConfigError('EXTENSIONS_ROOT_BAD')
   const extensionsShared = env.HUB_AGENT_EXTENSIONS_SHARED?.trim() === 'on'
 
-  let registryAuth: AgentConfig['registryAuth'] = null
-  const docker = readJson(readFile, env.HUB_AGENT_REGISTRY_AUTH_FILE, 'REGISTRY_AUTH_BAD')
-  if (docker !== undefined) {
-    if (!isPlainObject(docker) || !isPlainObject(docker.auths))
-      throw new ConfigError('REGISTRY_AUTH_BAD')
-    registryAuth = {}
-    for (const [registry, entry] of Object.entries(docker.auths)) {
-      if (!isPlainObject(entry) || typeof entry.auth !== 'string' || !entry.auth) {
-        throw new ConfigError('REGISTRY_AUTH_BAD')
-      }
-      registryAuth[registry] = entry.auth
+  // A machine that enrols (HUB_AGENT_ENROL_HASH set) gets its registry auth and CA bundle from
+  // the Hub at enrolment, written to the state folder unless their variables name a file. The
+  // normal start after enrolment reads them from there; a file the Hub did not send (ENOENT) is
+  // "none", while one that is there but unreadable or bad still refuses to start. A path named in
+  // the environment stays required: a missing file there is refused as before.
+  const enrolled = (name: string, set: string | undefined): string | undefined => {
+    if (set?.trim()) return set
+    if (enrolHash === undefined) return undefined
+    const file = `${stateDir}/${name}`
+    try {
+      readFile(file)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
     }
+    return file
+  }
+
+  let registryAuth: AgentConfig['registryAuth'] = null
+  const docker = enrolMode
+    ? undefined
+    : readJson(
+        readFile,
+        enrolled(ENROL_REGISTRY_AUTH, env.HUB_AGENT_REGISTRY_AUTH_FILE),
+        'REGISTRY_AUTH_BAD'
+      )
+  if (docker !== undefined) {
+    registryAuth = parseRegistryAuth(docker)
   }
 
   const envPrefixes = [...new Set(list(env.HUB_AGENT_ENV_PREFIXES))]
@@ -408,7 +543,9 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
   // A prefix that overlaps a deny key or deny prefix (GTK_ vs GTK_PATH) is refused outright.
   if (envPrefixes.some(operatorPrefixConflict)) throw new ConfigError('ENV_PREFIX_DENIED')
 
-  const caBundle = readCaBundle(readFile, env.HUB_AGENT_CA_BUNDLE_FILE)
+  const caBundle = enrolMode
+    ? null
+    : readCaBundle(readFile, enrolled(ENROL_CA_BUNDLE, env.HUB_AGENT_CA_BUNDLE_FILE))
 
   // 0.2.5: where Traefik's file provider reads stack certificates. Absolute, no `.`/`..`, at
   // least two segments (never `/` or `/etc`), traefik edge only.
@@ -417,8 +554,39 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     throw new ConfigError('TRAEFIK_DYNAMIC_DIR_BAD')
   const traefikDynamicDir = dynamicRaw ? dynamicRaw.replace(/\/+$/, '') : null
 
+  // 0.2.6 self-update: off unless exactly `1`; then the images it may name and the agent's own
+  // service are required. Traefik's service is optional (health reads its image when set).
+  const selfRaw = env.HUB_AGENT_SELF_UPDATE?.trim() ?? ''
+  if (selfRaw !== '' && selfRaw !== '0' && selfRaw !== '1') throw new ConfigError('SELF_UPDATE_BAD')
+  const selfUpdate = selfRaw === '1'
+  const selfImages = [...new Set(list(env.HUB_AGENT_SELF_IMAGES))]
+  if (selfImages.some((i) => !REPO_RE.test(i)) || (selfUpdate && selfImages.length === 0))
+    throw new ConfigError('SELF_IMAGES_BAD')
+  const selfService = env.HUB_AGENT_SELF_SERVICE?.trim() || null
+  if (selfService !== null ? !SERVICE_NAME_RE.test(selfService) : selfUpdate)
+    throw new ConfigError('SELF_SERVICE_BAD')
+  const traefikService = env.HUB_AGENT_TRAEFIK_SERVICE?.trim() || null
+  if (
+    traefikService !== null &&
+    (!SERVICE_NAME_RE.test(traefikService) || traefikService === selfService)
+  )
+    throw new ConfigError('TRAEFIK_SERVICE_BAD')
+
   return {
-    token,
+    mode: enrolMode ? 'enrol' : 'normal',
+    ...(enrolMode && enrolHash
+      ? {
+          enrol: {
+            hash: enrolHash,
+            stateDir,
+            // Where the Hub-sent files land: the settings the normal start reads, else the state folder.
+            registryAuthFile:
+              env.HUB_AGENT_REGISTRY_AUTH_FILE?.trim() || `${stateDir}/${ENROL_REGISTRY_AUTH}`,
+            caBundleFile: env.HUB_AGENT_CA_BUNDLE_FILE?.trim() || `${stateDir}/${ENROL_CA_BUNDLE}`
+          }
+        }
+      : {}),
+    token: token ?? '',
     hmacKey,
     listen,
     ...(tls ? { tls } : {}),
@@ -429,13 +597,17 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     traefikVersion,
     entrypoints,
     ...(certResolver ? { certResolver } : {}),
+    edgeTls,
     hostSuffixes,
     publishPorts,
     redisImage,
+    postgresImage,
     volumeDriver,
     volumeOpts,
     redisVolumeDriver: redis.driver,
     redisVolumeOpts: redis.opts,
+    pgVolumeDriver: pg.driver,
+    pgVolumeOpts: pg.opts,
     exportMount,
     redisPinLabel,
     extensionsRoot,
@@ -444,6 +616,10 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     registryAuth,
     envPrefixes,
     caBundle,
-    traefikDynamicDir
+    traefikDynamicDir,
+    selfUpdate,
+    selfImages,
+    selfService,
+    traefikService
   }
 }

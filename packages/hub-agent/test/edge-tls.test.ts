@@ -241,6 +241,13 @@ describe('validateStackSpec: edge_tls', () => {
     if (r.ok) expect(r.spec.edge_tls).toEqual({ cert: A.cert, key: A.key })
   })
 
+  it('edge tls off refuses a spec with edge_tls (TLS_NOT_CONFIGURED)', () => {
+    expect(validateStackSpec({ ...appSpec(), edge_tls: A }, specCfg({ edgeTls: false }))).toEqual({
+      ok: false,
+      fields: [{ field: 'edge_tls', code: 'TLS_NOT_CONFIGURED' }]
+    })
+  })
+
   it('an agent without HUB_AGENT_TRAEFIK_DYNAMIC_DIR: TLS_NOT_CONFIGURED', () => {
     for (const dir of [null, undefined, ''])
       expect(
@@ -635,6 +642,20 @@ describe('applyStack with a stack certificate', () => {
     expect(fake.order).toEqual([])
   })
 
+  it('edge tls off refuses TLS_NOT_CONFIGURED at apply, nothing written', async () => {
+    cfg = makeCfg({ HUB_AGENT_EDGE_TLS: 'off' })
+    fake = new OrderedEngine(cfg)
+    fs = new FakeTlsFs(fake.order)
+    let code = ''
+    try {
+      await applyStack(fake, cfg, S, appSpec({ edge_tls: A }), deps())
+    } catch (e) {
+      code = (e as StackError).code
+    }
+    expect(code).toBe('TLS_NOT_CONFIGURED')
+    expect(fake.order).toEqual([])
+  })
+
   it('an agent without the folder refuses TLS_NOT_CONFIGURED, nothing written', async () => {
     cfg = makeCfg({ HUB_AGENT_TRAEFIK_DYNAMIC_DIR: '' })
     fake = new OrderedEngine(cfg)
@@ -715,7 +736,7 @@ describe('HUB_AGENT_TRAEFIK_DYNAMIC_DIR', () => {
       facts
     ).health()
     expect((on.body as Record<string, unknown>).edge_tls).toBe(true)
-    expect((on.body as Record<string, unknown>).agent_version).toBe('0.2.5')
+    expect((on.body as Record<string, unknown>).agent_version).toBe('0.2.6')
     expect(JSON.stringify(on.body)).not.toContain('/srv/traefik')
     const off = await baseHandlers(load({}), facts).health()
     expect((off.body as Record<string, unknown>).edge_tls).toBe(false)

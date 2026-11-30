@@ -204,6 +204,7 @@ export const securityGroupDef: AwsTypeDef = {
     key: 'aws.security_group',
     label: 'Security group',
     scope: 'app',
+    scopes: ['app', 'shared'],
     fields: [
       regionField,
       { ...nameField, createOnly: true, replaceOnChange: true },

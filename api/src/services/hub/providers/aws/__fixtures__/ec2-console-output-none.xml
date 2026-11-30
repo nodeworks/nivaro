@@ -1,0 +1,6 @@
+<GetConsoleOutputResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+  <requestId>9a1b2c3d-0000-4000-8000-000000000001</requestId>
+  <instanceId>i-0123456789abcdef0</instanceId>
+  <timestamp>2026-11-29T12:00:00.000Z</timestamp>
+  <output>WyAwLjBdIGJvb3QKQ2xvdWQtaW5pdCBmaW5pc2hlZAo=</output>
+</GetConsoleOutputResponse>

@@ -178,6 +178,18 @@ export interface FieldSpec {
    * drift never runs it again. (An op may also list such fields in `data.$oneShot`.)
    */
   trigger?: boolean
+  /**
+   * A version string: a desired value naming only its leading parts (Postgres `17`, MySQL `8.0`)
+   * matches a provider value that starts with it (`17.4`, `8.0.39`). Drift and plans both honour
+   * it, so a major the Hub pins never reads as a change once the provider picks the minor.
+   */
+  versionPrefix?: boolean
+}
+
+/** `want` equals `have`, or names its leading dot-separated parts (17 ⊂ 17.4, never 1 ⊂ 17.4). */
+export function versionPrefixMatches(want: unknown, have: unknown): boolean {
+  if (typeof want !== 'string' || typeof have !== 'string' || !want) return false
+  return have === want || have.startsWith(`${want}.`)
 }
 
 export interface ResourceCapabilities {
@@ -199,11 +211,22 @@ export interface ResourceTypeRef {
   required?: boolean
 }
 
+/** Whether a plan in scope `s` may use type `t`. */
+export function typeAllowsScope(t: ResourceTypeSpec, s: ResourceScope): boolean {
+  return (t.scopes ?? [t.scope]).includes(s)
+}
+
 export interface ResourceTypeSpec {
   /** `<provider>.<snake>`, e.g. 'aws.security_group'. */
   key: string
   label: string
+  /** The type's default scope (what the UI offers first). */
   scope: ResourceScope
+  /**
+   * Every scope a plan may use for this type. Unset = just `scope`. A type that is per-app by
+   * default but may also be Hub-owned (an AWS instance for a deploy location) lists both.
+   */
+  scopes?: readonly ResourceScope[]
   fields: FieldSpec[]
   capabilities: ResourceCapabilities
   /** Whether the engine may generate an undo (per field when a function). */
@@ -346,6 +369,11 @@ export interface OpError {
   message: string
   retryable: boolean
   status?: number
+  /**
+   * The provider's own error code when the engine's `code` is the generic PROVIDER_ERROR (AWS
+   * `DependencyViolation`): a location removal waits and retries on a dependency error.
+   */
+  providerCode?: string
 }
 
 export interface OpResult {
@@ -431,6 +459,16 @@ export interface ProviderAdapter {
     type: string,
     desired: DesiredResource
   ): Promise<Observed | null>
+  /**
+   * Optional: every live part tagged for resource row `resourceId` (the `nivaro-hub:resource` tag
+   * only, never a name). A create inserts its row before the provider call, so a row with no
+   * provider id may still name a live, billing resource. Row ids repeat across Hubs, so the list
+   * may hold another Hub's part: the engine keeps only this Hub's (`nivaro-hub:hub`, see
+   * hub-identity.ts). Asked before a delete of such a row is planned or run as "already gone",
+   * and before a discard (engine/plan.ts findOwnAtProvider); a type without a tag lookup answers
+   * [] and keeps the old behaviour.
+   */
+  findOwn?(ctx: ProviderContext, type: string, resourceId: number): Promise<Observed[]>
   /**
    * Task 13: reads the outputs the provider shows again (a connection URL). The engine asks only
    * for keys that are NOT `onceOnly`, and drops any `onceOnly` key an answer carries anyway.

@@ -17,6 +17,7 @@ import { StackError } from './errors.js'
 import type { ExtensionDeps } from './extensions.js'
 import type { Log } from './log.js'
 import { validateScaleRequest } from './scale.js'
+import { applySelfUpdate, planSelfUpdate, validateSelfUpdate } from './self-update.js'
 import type { HandlerResult, Handlers, OwnerQuery } from './server.js'
 import { OWNER_KEY_RE, validateStackSpec } from './spec.js'
 import {
@@ -195,6 +196,34 @@ export function makeHandlers(engine: Engine, cfg: AgentConfig, deps: HandlerDeps
           )
         }
         return { status: 200, body: await stackLeftovers(engine, cfg, name, owner) }
+      }),
+
+    selfUpdate: (body) =>
+      guarded('self-update', null, async () => {
+        // 0.2.6: Traefik is updated before the answer (a failure is answered); the agent's own
+        // update is posted after it (it restarts this process). Both after the stack writes.
+        const req = validateSelfUpdate(cfg, body)
+        const updating = await serial(async () => {
+          const plan = await planSelfUpdate(engine, cfg, req)
+          if (plan.includes('traefik'))
+            await applySelfUpdate(engine, cfg, 'traefik', req.traefik as string)
+          return plan
+        })
+        const t = () => new Date().toISOString()
+        log({ t: t(), level: 'info', op: 'self-update', stack: null, updating })
+        const agentImage = req.agent
+        if (!updating.includes('agent') || agentImage === undefined)
+          return { status: 202, body: { updating } }
+        return {
+          status: 202,
+          body: { updating },
+          after: () =>
+            serial(() => applySelfUpdate(engine, cfg, 'agent', agentImage)).catch((err) => {
+              // Nobody is waiting for this answer: the Hub sees the version health reports.
+              const code = err instanceof StackError ? err.code : 'ENGINE_ERROR'
+              log({ t: t(), level: 'error', op: 'self-update', stack: null, target: 'agent', code })
+            })
+        }
       }),
 
     deleteStack: (name, q) =>

@@ -445,7 +445,7 @@ function planTarget(
         observed.externalId,
         `Stop monitoring ${typedName(spec.label, observed.name)}: Snyk removes the target and its projects`,
         [],
-        { display_name: observed.name }
+        { $exists: true, $name: observed.name ?? null }
       )
     ]
   }

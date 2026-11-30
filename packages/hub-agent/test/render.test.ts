@@ -20,6 +20,7 @@ import { nfsUploadsName } from '../src/volumes.js'
 const DIGEST = `sha256:${'a'.repeat(64)}`
 const IMAGE = `nodeworks/nivaro@${DIGEST}`
 const REDIS = `redis@sha256:${'b'.repeat(64)}`
+const PG = `postgres:16@sha256:${'d'.repeat(64)}`
 const EXT = `registry.example.com/acme/tools-ext@sha256:${'c'.repeat(64)}`
 const ROOT = '/var/lib/nivaro-hub-agent/extensions'
 
@@ -33,6 +34,7 @@ const cfg = (over: Partial<RenderConfig> = {}): RenderConfig => ({
   volumeDriver: 'local',
   volumeOpts: null,
   redisImage: REDIS,
+  postgresImage: PG,
   ...over
 })
 
@@ -365,6 +367,31 @@ describe('renderServices — labels', () => {
     )
     expect(web.Labels['traefik.http.routers.nvh_web_st.tls.certresolver']).toBeUndefined()
     expect(web.Labels['traefik.http.routers.nvh_web_st.entrypoints']).toBe('web,websecure')
+  })
+
+  it('edge tls off renders no tls labels and entrypoint web', () => {
+    const svcs = renderServices('st', large(), cfg({ edgeTls: false }), ctx())
+    const web = byName(svcs, 'st_web')
+    const rt = byName(svcs, 'st_realtime')
+    for (const [svc, r] of [
+      [web, 'nvh_web_st'],
+      [rt, 'nvh_rt_st']
+    ] as const) {
+      expect(svc.Labels[`traefik.http.routers.${r}.entrypoints`]).toBe('web')
+      expect(svc.Labels[`traefik.http.routers.${r}.tls`]).toBeUndefined()
+      expect(svc.Labels[`traefik.http.routers.${r}.tls.certresolver`]).toBeUndefined()
+    }
+    const tlsKeys = svcs.flatMap((s) => Object.keys(s.Labels)).filter((k) => /\.tls/.test(k))
+    expect(tlsKeys).toEqual([])
+    // Still exactly one Traefik network label per service.
+    expect(
+      Object.keys(web.Labels).filter((k) => /^traefik\.(swarm|docker)\.network$/.test(k))
+    ).toHaveLength(1)
+  })
+
+  it('edge tls on (the default) keeps the tls labels', () => {
+    const web = byName(renderServices('st', large(), cfg({ edgeTls: true }), ctx()), 'st_web')
+    expect(web.Labels['traefik.http.routers.nvh_web_st.tls']).toBe('true')
   })
 
   it('the web service claims its hostnames with the template host label, in every edge mode', () => {
@@ -899,5 +926,59 @@ describe('renderServices — files on an NFS export (0.2.3)', () => {
       Options: { size: '5' }
     })
     expect(redis.TaskTemplate.Placement).toBeUndefined()
+  })
+})
+
+describe('renderServices — bundled Postgres', () => {
+  const withDb = (over: Partial<StackSpec> = {}) =>
+    large({
+      env: { PUBLIC_URL: 'https://a.apps.corp' },
+      secrets: { SESSION_SECRET: 'super-secret-value', DB_PASSWORD: 'db-pass-value' },
+      database: 'bundled',
+      ...over
+    })
+
+  it('bundled database renders a postgres service with its own volume and the DB_* env', () => {
+    const svcs = renderServices('st', withDb(), cfg(), dbCtx())
+    const pg = byName(svcs, 'st_postgres')
+    expect(pg.TaskTemplate.ContainerSpec.Image).toBe(PG)
+    expect(pg.TaskTemplate.ContainerSpec.Mounts.map((m) => [m.Type, m.Source, m.Target])).toEqual([
+      ['volume', 'nvh_st_pgdata', '/var/lib/postgresql/data']
+    ])
+    expect(pg.TaskTemplate.Networks).toEqual([{ Target: 'nvh_st' }])
+    expect(pg.Labels['traefik.enable']).toBeUndefined()
+    const e = envOf(pg)
+    expect(e.POSTGRES_USER).toBe('nivaro')
+    expect(e.POSTGRES_DB).toBe('nivaro')
+    expect(e.POSTGRES_PASSWORD_FILE).toBe('/run/secrets/DB_PASSWORD')
+    // The password never rides as env, and the service holds only that one secret.
+    expect(JSON.stringify(pg.TaskTemplate.ContainerSpec.Env)).not.toContain('db-pass-value')
+    expect(pg.TaskTemplate.ContainerSpec.Secrets.map((x) => x.File.Name)).toEqual(['DB_PASSWORD'])
+    const web = envOf(byName(svcs, 'st_web'))
+    expect(web).toMatchObject({
+      DB_CLIENT: 'pg',
+      DB_HOST: 'st_postgres',
+      DB_PORT: '5432',
+      DB_DATABASE: 'nivaro',
+      DB_USER: 'nivaro'
+    })
+  })
+
+  const dbCtx = () =>
+    ctx({
+      secretIds: {
+        SESSION_SECRET: { id: 'sec1', name: 'nvh_st_SESSION_SECRET_0123456789ab' },
+        DB_PASSWORD: { id: 'sec2', name: 'nvh_st_DB_PASSWORD_0123456789ab' }
+      }
+    })
+
+  it('no database service and no DB_* env without database: bundled', () => {
+    const svcs = renderServices('st', large(), cfg(), ctx())
+    expect(svcs.some((s) => s.Name === 'st_postgres')).toBe(false)
+    expect(envOf(byName(svcs, 'st_web')).DB_CLIENT).toBeUndefined()
+  })
+
+  it('refuses a bundled database without a postgres image', () => {
+    expect(() => renderServices('st', withDb(), cfg({ postgresImage: null }), dbCtx())).toThrow()
   })
 })
