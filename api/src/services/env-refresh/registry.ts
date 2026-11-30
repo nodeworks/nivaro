@@ -473,6 +473,8 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
       // Hub location cost (596): spot state per location, dismissed right-sizing suggestions
       'nivaro_hub_location_spot',
       'nivaro_hub_rightsize_dismissals',
+      // Hub failover (597): each environment's standby location, replica and failover state
+      'nivaro_hub_standbys',
       // Hub AWS deploy locations (587): location builds, removals and agent updates (sealed
       // enrol code, agent token and database password)
       'nivaro_hub_location_builds',
