@@ -1291,36 +1291,74 @@ describe('review: window-end clean-up only removes a database proven not live', 
     expect((await readResource(stgBranch))?.deleted_at).toBeFalsy()
   })
 
-  it('a switch the app never answered on opens no window and can still be rolled back', async () => {
-    let answers = true
+  const quietRun = async () => {
+    const state = { answers: true }
     const quiet = channel()
-    const runId = await instantRun({
+    const over = {
       channel: async (envId: number) => {
         const ch = await quiet(envId)
         return {
           ...ch,
           async version() {
-            // Answers for the plan and the source, then the target goes quiet after its switch.
-            return envId === 22 && !answers ? null : '0.3.230'
+            // Answers for the plan and the source; the target goes quiet after its switch.
+            return envId === 22 && !state.answers ? null : '0.3.230'
           }
         }
       },
       apply: async (envId: number, req: any) => {
         const r = await fakeApply(envId, req)
-        answers = false
+        state.answers = false
         return r
       }
-    })
+    }
+    return { runId: await instantRun(over), state, over }
+  }
+
+  it('an unconfirmed switch FAILS verify; a later resume confirms it and opens the window', async () => {
+    const { runId, state, over } = await quietRun()
     const run = await readRun(runId)
-    expect(run?.status).toBe('done')
+    expect(run?.status).toBe('failed')
+    expect(run?.error).toMatch(/does not answer on the copy yet/)
+    expect(run?.steps.find((s) => s.key === 'verify')?.state).toBe('failed')
     expect(run?.expires_at).toBeNull()
-    expect(run?.steps.find((s) => s.key === 'verify')?.state).toBe('warn')
-    expect(refresh.rollbackRefusal(run as any, new Date(), run)).toBeNull()
+    // Nothing is removed, the environment stays blocked for other runs, rollback stays open.
     await expect(instant.retireInstant(run as any, ADMIN, deps() as any)).rejects.toMatchObject({
       code: 'NO_ROLLBACK'
     })
+    expect((await planInstant()).checks.find((c) => c.id === 'window_open')).toBeTruthy()
+    expect(refresh.rollbackRefusal(run as any, new Date(), run)).toBeNull()
+    // Resume while still quiet: fails the same way (bounded retries), no window.
+    await refresh.resumeRefresh(runId, deps(over) as any)
+    expect((await readRun(runId))?.status).toBe('failed')
+    // The app answers now: resume confirms, the run ends done and the window opens.
+    state.answers = true
+    await refresh.resumeRefresh(runId, deps(over) as any)
+    const done = await readRun(runId)
+    expect(done?.status).toBe('done')
+    expect(done?.expires_at).not.toBeNull()
+    expect((done?.artifact?.switch as any)?.confirmed_at).toBeTruthy()
+    const live = Number(done?.artifact?.new_record_id)
+    expect((await db('nivaro_hub_databases').where({ id: live }).first()).held_by_run).toBeNull()
     await refresh.startRefreshRollback(runId, { confirm: 'shop' }, ADMIN, deps() as any)
+  })
+
+  it('an unconfirmed switch rolled back: the old database is live again and the copy is cleaned', async () => {
+    const { runId } = await quietRun()
+    const run = await readRun(runId)
+    expect(run?.status).toBe('failed')
+    const copy = Number(run?.artifact?.new_record_id)
+    const made = (run?.artifact?.made as any)?.resources as number[]
+    carriedCalls.length = 0
+    const rb = await refresh.startRefreshRollback(runId, { confirm: 'shop' }, ADMIN, deps() as any)
+    expect((await readRun(rb))?.status).toBe('done')
     expect(await stagingRef()).toBe('hub-db:11')
+    expect(await db('nivaro_hub_databases').where({ id: copy }).first()).toBeUndefined()
+    expect(carriedCalls).toHaveLength(1)
+    expect(carriedCalls[0].req.ops.map((o) => o.resourceId).sort()).toEqual([...made].sort())
+    // The old (live) branch is untouched and no longer held.
+    expect((await readResource(stgBranch))?.deleted_at).toBeFalsy()
+    expect((await db('nivaro_hub_databases').where({ id: 11 }).first()).held_by_run).toBeNull()
+    expect((await readRun(runId))?.status).toBe('cancelled')
   })
 
   it('the last guard: a listed resource an environment’s database lives on is never deleted', async () => {

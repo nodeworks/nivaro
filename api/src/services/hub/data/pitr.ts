@@ -24,7 +24,8 @@ import {
   stepNeonPassword,
   stepRecords,
   stepRows,
-  switchDatabase
+  switchDatabase,
+  verifySwitch
 } from './copy-switch.js'
 import {
   type DbShape,
@@ -716,18 +717,15 @@ function restoreBody(
         }
       }
     })
-    await ctx.step('verify', async () => {
-      const sure = await confirmSwitch(ctx, art, save, {
-        envId: d.env.id,
-        answers: () => ch.version()
-      })
-      if (!sure)
-        return {
-          warn: true,
-          note: 'The environment did not answer on the restored copy yet: both databases are kept (no window, no clean-up) until it does — roll back, or resume to check again.'
-        }
-      return `The environment answers on the restored database; the old one is kept ${ROLLBACK_HOURS} h.`
-    })
+    await ctx.step('verify', () =>
+      verifySwitch(
+        ctx,
+        art,
+        save,
+        { envId: d.env.id, answers: () => ch.version(), what: 'The environment' },
+        deps
+      )
+    )
     return { artifact: { ...art } }
   }
 }

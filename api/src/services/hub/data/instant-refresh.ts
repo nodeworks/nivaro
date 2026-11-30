@@ -36,7 +36,8 @@ import {
   stepNeonBranch,
   stepNeonPassword,
   stepRecords,
-  switchDatabase
+  switchDatabase,
+  verifySwitch
 } from './copy-switch.js'
 import { type NeonShape, readDbShape, recordsOnResource, switchRefusal } from './db-shape.js'
 import { type DatabaseOpener, type EnvData, envData, errText, withDatabaseExec } from './env-db.js'
@@ -657,18 +658,15 @@ function instantBody(c: InstantCtx, hold: EnvHold, deps: InstantDeps) {
         }
       }
     })
-    await ctx.step('verify', async () => {
-      const sure = await confirmSwitch(ctx, art, save, {
-        envId: c.target.env.id,
-        answers: () => ch.version()
-      })
-      if (!sure)
-        return {
-          warn: true,
-          note: 'The target did not answer on the copy yet: both databases are kept (no window, no clean-up) until it does — roll back, or resume to check again.'
-        }
-      return `The target answers on the copy; the old database is kept ${ROLLBACK_HOURS} h.`
-    })
+    await ctx.step('verify', () =>
+      verifySwitch(
+        ctx,
+        art,
+        save,
+        { envId: c.target.env.id, answers: () => ch.version(), what: 'The target' },
+        deps
+      )
+    )
     return { artifact: { ...art } }
   }
 }

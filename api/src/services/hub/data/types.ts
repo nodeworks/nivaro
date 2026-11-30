@@ -125,6 +125,7 @@ export type DataCode =
   | 'CHANGE_FAILED'
   | 'COPY_UNREACHABLE'
   | 'SWITCH_FAILED'
+  | 'SWITCH_UNCONFIRMED'
 
 export class DataError extends Error {
   code: DataCode

@@ -677,6 +677,30 @@ async function refsLive(
 
 // ─── Live proof (review CRITICAL) ────────────────────────────────────────────
 
+/**
+ * The verify step of a switch (re-review): confirms the switch, asking the app a few times, and
+ * FAILS (SWITCH_UNCONFIRMED) when it still cannot — the run then reads `failed`, so Resume checks
+ * again and Roll back stays open; a run never ends `done` with its switch unconfirmed.
+ */
+export async function verifySwitch(
+  ctx: Pick<RunCtx, 'patch'>,
+  art: Art,
+  save: Save,
+  o: { envId: number; answers: () => Promise<string | null>; what: string },
+  deps: Pick<CopyDeps, 'sleep'>
+): Promise<string> {
+  const sleep = sleepOf(deps)
+  for (let i = 0; i < 6; i++) {
+    if (await confirmSwitch(ctx, art, save, o))
+      return `${o.what} answers on the copy; the old database is kept ${ROLLBACK_WINDOW_HOURS} h.`
+    if (i < 5) await sleep(10_000)
+  }
+  throw new DataError(
+    'SWITCH_UNCONFIRMED',
+    `${o.what} does not answer on the copy yet, so the switch is not confirmed: both databases are kept and nothing is removed. Resume to check again, or roll back to the database it ran on.`
+  )
+}
+
 /** Statuses after which a forward run's switch can be relied on. */
 export const ROLLBACK_WINDOW_HOURS = 24
 
