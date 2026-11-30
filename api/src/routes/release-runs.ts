@@ -3,7 +3,7 @@ import { config } from '../config.js'
 import { db } from '../db/index.js'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
-import { readGateTokens } from '../services/release-gate-tokens.js'
+import { readGateTokens, readPromoteGitlabToken } from '../services/release-gate-tokens.js'
 import {
   cancelRun,
   currentRun,
@@ -88,21 +88,8 @@ export async function releaseRunsRoutes(app: FastifyInstance) {
   // token the Environments registry holds for the deployment repository —
   // handed to the child in its environment, never on its command line.
   const gitlabEnv = async (): Promise<Record<string, string>> => {
-    // A registry that cannot be read means no token (the promotion plan then
-    // lists it as a blocker) — never a 500 from the plan route.
-    let row: { git_token?: unknown } | null | undefined = null
-    try {
-      row = await db('nivaro_environment_components as c')
-        .join('nivaro_environments as e', 'e.id', 'c.environment')
-        .where('c.git_provider', 'gitlab')
-        .whereNotNull('c.git_token')
-        .orderByRaw("CASE WHEN LOWER(e.name) = 'production' THEN 0 ELSE 1 END")
-        .orderBy('c.id')
-        .first('c.git_token')
-    } catch {
-      row = null
-    }
-    return row?.git_token ? { GITLAB_TOKEN: String(row.git_token) } : {}
+    const token = await readPromoteGitlabToken()
+    return token ? { GITLAB_TOKEN: token } : {}
   }
 
   app.get('/promote/candidates', async (_req, reply) => {

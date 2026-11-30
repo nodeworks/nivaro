@@ -28,3 +28,26 @@ export async function readGateTokens(): Promise<Record<string, string>> {
   }
   return map
 }
+
+/**
+ * The GitLab token a production promotion plays the deploy jobs with: the `git_token` of a
+ * GitLab component in the Environments registry, the production environment's first. The
+ * Release card's promote route and scripts/promote-with-registry-token.mts (a release chain run
+ * with --through production) both read it here and hand it to promote-production.mjs in its
+ * environment — never on a command line, never printed. Null when the registry has none.
+ */
+export async function readPromoteGitlabToken(): Promise<string | null> {
+  try {
+    const row = (await db('nivaro_environment_components as c')
+      .join('nivaro_environments as e', 'e.id', 'c.environment')
+      .where('c.git_provider', 'gitlab')
+      .whereNotNull('c.git_token')
+      .orderByRaw("CASE WHEN LOWER(e.name) = 'production' THEN 0 ELSE 1 END")
+      .orderBy('c.id')
+      .first('c.git_token')) as { git_token?: unknown } | undefined
+    return row?.git_token ? String(row.git_token) : null
+  } catch {
+    // A registry that cannot be read means no token: the promotion plan lists it as a blocker.
+    return null
+  }
+}
