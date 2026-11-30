@@ -56,12 +56,12 @@ const CONN = 5
 async function resource(
   type: string,
   name: string,
-  over: { deleted?: boolean; observed?: Record<string, unknown> } = {}
+  over: { deleted?: boolean; observed?: Record<string, unknown>; connection?: number } = {}
 ): Promise<number> {
   const [row] = await db('nivaro_hub_resources')
     .insert({
-      connection_id: CONN,
-      provider: 'aws',
+      connection_id: over.connection ?? CONN,
+      provider: type.split('.')[0],
       type,
       external_id: `ext-${name}`,
       name,
@@ -148,6 +148,9 @@ interface Call {
   fields?: Record<string, unknown>
 }
 
+/** The connection each carried change ran on, by resource id (the last one wins). */
+const connectionOf = new Map<number, number>()
+
 /**
  * The change engine as the removal sees it: judged by the real origin gates (request and planned
  * ops), then a delete marks the row deleted_at and an update records the new observed value.
@@ -189,6 +192,7 @@ function fakeEngine(calls: Call[], over: Over = () => null) {
     )
     await assertLocationOps(o.origin, planned)
     calls.push(call)
+    connectionOf.set(call.resourceId, o.req.connectionId)
     for (const x of ops) {
       if (x.action === 'delete')
         await db('nivaro_hub_resources')
@@ -370,6 +374,44 @@ describe('remove an AWS deploy location', () => {
     expect(removal?.status).toBe('removed')
     expect(removal?.key).toBe(`loc-${seq}-removal-1`)
     expect(removal?.steps.every((s) => s.status === 'done')).toBe(true)
+  })
+
+  it('a Neon shared database: the project is deleted on its own connection, never asked of AWS', async () => {
+    const NEON_CONN = 9
+    const ids: Record<string, number> = {
+      agent_sg: await resource('aws.security_group', `agent-n-${seq}`),
+      rds_subnet_group: await resource('aws.rds_subnet_group', `rsg-n-${seq}`),
+      neon_project: await resource('neon.project', `nvr-n-${seq}-db`, { connection: NEON_CONN }),
+      instance: await resource('aws.ec2_instance', `box-n-${seq}`)
+    }
+    const d = await driver()
+    const id = await build({ resources: ids, adopted: [] }, { driverId: d })
+    // The database server record of the project goes in the driver step, before the project.
+    await db('nivaro_hub_db_servers').insert({
+      name: `loc-neon-${seq}`,
+      engine: 'postgres',
+      host: 'ep-x-pooler.us-east-1.aws.neon.tech',
+      location_build_id: id
+    })
+    const asked: string[] = []
+    const calls: Call[] = []
+    await removeAll(id, calls, undefined, {
+      partState: async ({ type }) => {
+        asked.push(type)
+        return { gone: true, status: null }
+      }
+    })
+    const role = (rid: number) => Object.entries(ids).find(([, v]) => v === rid)?.[0]
+    expect(
+      calls.map((c) => `${c.action}:${role(c.resourceId)}@${connectionOf.get(c.resourceId)}`)
+    ).toEqual([
+      `delete:neon_project@${NEON_CONN}`,
+      `delete:instance@${CONN}`,
+      `delete:rds_subnet_group@${CONN}`,
+      `delete:agent_sg@${CONN}`
+    ])
+    expect(asked).not.toContain('neon.project')
+    expect((await readLocationBuild(id))?.status).toBe('removed')
   })
 
   it('never deletes adopted network or the zone', async () => {

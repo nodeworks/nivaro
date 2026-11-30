@@ -555,9 +555,16 @@ export async function hubRecordBlockers(
   if (certs.length)
     for (const message of await locationCertsInUse(certs.map((r) => r.id)))
       out.push({ code: 'SHARED_IN_USE', message })
-  // Tasks 33 / 43: a Neon branch or an Azure SQL server / database may be a database server too.
+  // Tasks 33 / 43: a Neon branch or project, or an Azure SQL server / database may be a database
+  // server too (LINKABLE_SERVER_TYPES).
   const rds = deleted.filter((r) =>
-    ['aws.rds_instance', 'neon.branch', 'azure.sql_server', 'azure.sql_database'].includes(r.type)
+    [
+      'aws.rds_instance',
+      'neon.branch',
+      'neon.project',
+      'azure.sql_server',
+      'azure.sql_database'
+    ].includes(r.type)
   )
   if (!rds.length) return out
   try {

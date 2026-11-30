@@ -127,6 +127,8 @@ export interface LocationRemovalDeps {
 
 /** Delete order by role (made.resources keys): what points at something goes before it. */
 const REMOVE_ORDER: readonly string[] = [
+  // A Neon shared database stands alone (its database server record went in the driver step).
+  'neon_project',
   'instance',
   'elastic_ip',
   // Full domains: another domain's certificate on the HTTPS listener (`listener_cert:<domain>`,
@@ -169,7 +171,8 @@ const TYPE_SLOT: Record<string, string> = {
   'aws.route_table': 'route_table',
   'aws.internet_gateway': 'internet_gateway',
   'aws.subnet': 'subnet_a',
-  'aws.vpc': 'vpc'
+  'aws.vpc': 'vpc',
+  'neon.project': 'neon_project'
 }
 
 /** Picked by the person, never made by a build: a removal never deletes one. */
@@ -788,9 +791,13 @@ export async function runLocationRemoval(
         throw new StepFailure('ADMIN_ONLY', 'The person who started this removal is gone.')
 
       /** One carried change on one part; its id is remembered under `key` for a resume. */
-      const carry = (key: string, op: CarriedRun['req']['ops'][number]) =>
+      const carry = (
+        key: string,
+        op: CarriedRun['req']['ops'][number],
+        connectionId: number = build.connection_id
+      ) =>
         runCarried({
-          req: { connectionId: build.connection_id, scope: 'shared', ops: [op] },
+          req: { connectionId, scope: 'shared', ops: [op] },
           actor,
           origin: { kind: 'location', buildId: build.id },
           changeId: changeIds[key] ?? null,
@@ -833,6 +840,18 @@ export async function runLocationRemoval(
         if (!row || row.deleted_at) return 'already gone'
         if (NEVER_DELETED_TYPES.has(row.type)) return 'kept (picked, not made)'
         const region = regionOf(row, build)
+        // A part made on another connection (a Neon project): deleted there; the engine's delete
+        // waits for Neon's own operations, so its row going is the answer.
+        if (row.provider !== 'aws') {
+          const out = await carry(role, { action: 'delete', resourceId }, row.connection_id)
+          if (await rowGone(resourceId)) return 'deleted'
+          if (out.status === 'applied')
+            throw new StepFailure(
+              'PART_REMAINS',
+              `${row.name ?? role} is still there after its delete.`
+            )
+          throw failureOf(out)
+        }
         // The id is read again each time: a pending part (no id yet) gets one when its delete
         // finds it at AWS by the Hub's tag, and the wait below must then wait for THAT.
         const atAws = async (): Promise<RemovalPartState> => {

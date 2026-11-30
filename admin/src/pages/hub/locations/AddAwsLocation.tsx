@@ -127,8 +127,14 @@ export interface LocationDraft {
   /** Open the agent port to the whole internet (0.0.0.0/0). */
   anywhere: boolean
   sharedDb: boolean
+  /** Where the shared database lives: an RDS server in the location's network, or Neon. */
+  dbProvider: 'rds' | 'neon'
   dbClass: string
   dbStorage: string
+  /** The Neon connection the project is made on (dbProvider neon). */
+  neonConnectionId: number | null
+  /** PostgreSQL major version of the Neon project. */
+  neonPg: string
 }
 
 export const EMPTY_LOCATION_DRAFT: LocationDraft = {
@@ -150,9 +156,29 @@ export const EMPTY_LOCATION_DRAFT: LocationDraft = {
   hubCidrs: '',
   anywhere: false,
   sharedDb: false,
+  dbProvider: 'rds',
   dbClass: 'db.t4g.micro',
-  dbStorage: '20'
+  dbStorage: '20',
+  neonConnectionId: null,
+  neonPg: '17'
 }
+
+/** AWS regions Neon serves (Neon's `aws-<region>`; the project is made in the location's). */
+export const NEON_AWS_REGIONS: readonly string[] = [
+  'us-east-1',
+  'us-east-2',
+  'us-west-2',
+  'eu-central-1',
+  'eu-west-2',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'sa-east-1'
+]
+
+const NEON_PG_OPTIONS: SimpleSelectOption[] = ['17', '16', '15', '14'].map((v) => ({
+  value: v,
+  label: `PostgreSQL ${v}`
+}))
 
 const cidrList = (raw: string) =>
   raw
@@ -177,6 +203,8 @@ const wholeIn = (v: string, lo: number, hi: number) => {
 
 export function locationDraftErrors(d: LocationDraft): Record<string, string> {
   const twoZones = d.tlsMode === 'load_balancer' || d.sharedDb
+  const neonDb = d.sharedDb && d.dbProvider === 'neon'
+  const rdsDb = d.sharedDb && d.dbProvider !== 'neon'
   return {
     key: HUB_KEY_PATTERN.test(d.key.trim())
       ? ''
@@ -207,8 +235,13 @@ export function locationDraftErrors(d: LocationDraft): Record<string, string> {
         : cidrList(d.hubCidrs).every((c) => isCidr(c))
           ? ''
           : 'Write each range as a.b.c.d/nn',
-    dbClass: d.sharedDb && !DB_CLASS.test(d.dbClass.trim()) ? 'For example db.t4g.micro' : '',
-    dbStorage: d.sharedDb && !wholeIn(d.dbStorage, 20, 65536) ? 'From 20 to 65536 GB' : ''
+    dbClass: rdsDb && !DB_CLASS.test(d.dbClass.trim()) ? 'For example db.t4g.micro' : '',
+    dbStorage: rdsDb && !wholeIn(d.dbStorage, 20, 65536) ? 'From 20 to 65536 GB' : '',
+    neonConnection: neonDb && !d.neonConnectionId ? 'Pick the Neon connection' : '',
+    neonRegion:
+      neonDb && d.region.trim() && !NEON_AWS_REGIONS.includes(d.region.trim())
+        ? `Neon has no region in ${d.region.trim()}. Pick Amazon RDS, or a location region Neon serves.`
+        : ''
   }
 }
 
@@ -232,9 +265,16 @@ export function locationInputOf(d: LocationDraft): LocationInput {
       ? { acme_email: d.acmeEmail.trim() }
       : {}),
     hub_cidrs: d.anywhere ? ['0.0.0.0/0'] : cidrList(d.hubCidrs),
-    shared_database: d.sharedDb
-      ? { engine: 'postgres', instance_class: d.dbClass.trim(), storage_gb: Number(d.dbStorage) }
-      : null
+    shared_database: !d.sharedDb
+      ? null
+      : d.dbProvider === 'neon'
+        ? {
+            engine: 'postgres',
+            provider: 'neon',
+            connection_id: d.neonConnectionId ?? 0,
+            pg_version: d.neonPg
+          }
+        : { engine: 'postgres', instance_class: d.dbClass.trim(), storage_gb: Number(d.dbStorage) }
   }
 }
 
@@ -611,7 +651,7 @@ function LocationForm({
 
       <SectionCard
         title='Shared database'
-        description='One RDS PostgreSQL server for the apps on this location; each app gets its own database on it. It bills from the day it is made.'
+        description='One PostgreSQL server for the apps on this location; each app gets its own database on it. It bills from the day it is made.'
       >
         <div className='space-y-3 p-4'>
           <label
@@ -626,6 +666,76 @@ function LocationForm({
             Make a shared database server
           </label>
           {d.sharedDb && (
+            <fieldset className={segmentGroup}>
+              <legend className='sr-only'>Where the shared database lives</legend>
+              <button
+                type='button'
+                aria-pressed={d.dbProvider === 'rds'}
+                className={segmentButton(d.dbProvider === 'rds')}
+                onClick={() => onChange({ dbProvider: 'rds' })}
+              >
+                Amazon RDS
+              </button>
+              <button
+                type='button'
+                aria-pressed={d.dbProvider === 'neon'}
+                className={segmentButton(d.dbProvider === 'neon')}
+                onClick={() => onChange({ dbProvider: 'neon' })}
+              >
+                Neon
+              </button>
+            </fieldset>
+          )}
+          {d.sharedDb && d.dbProvider === 'neon' && (
+            <div className='space-y-3'>
+              <div className='grid grid-cols-1 gap-4 sm:grid-cols-3'>
+                <div className='sm:col-span-2'>
+                  <Field
+                    id={id('neon-connection')}
+                    label='Neon connection'
+                    hint='The Neon organisation the project is made in.'
+                    error={show('neonConnection')}
+                  >
+                    <ConnectionPicker
+                      id={id('neon-connection')}
+                      provider='neon'
+                      value={d.neonConnectionId}
+                      onChange={(v) => onChange({ neonConnectionId: v })}
+                      placeholder='Pick a Neon connection'
+                    />
+                  </Field>
+                </div>
+                <Field id={id('neon-pg')} label='PostgreSQL'>
+                  <SimpleSelect
+                    value={d.neonPg}
+                    onChange={(v) => onChange({ neonPg: v })}
+                    options={NEON_PG_OPTIONS}
+                    ariaLabel='PostgreSQL version'
+                    className='h-8 text-[13px]'
+                    triggerProps={{ id: id('neon-pg') }}
+                  />
+                </Field>
+              </div>
+              {errors.neonRegion ? (
+                <p className='m-0 text-[12px] text-red-600 dark:text-red-400'>
+                  {errors.neonRegion}
+                </p>
+              ) : (
+                <p className='m-0 text-[12px] leading-snug text-slate-600 dark:text-slate-300'>
+                  One Neon project
+                  {d.region.trim() ? (
+                    <>
+                      {' '}
+                      in <span className='font-mono'>aws-{d.region.trim()}</span>
+                    </>
+                  ) : null}
+                  , next to the machine. Apps reach it over the internet with a password over TLS.
+                  Remove deletes the project and every database in it.
+                </p>
+              )}
+            </div>
+          )}
+          {d.sharedDb && d.dbProvider === 'rds' && (
             <div className='grid grid-cols-1 gap-4 sm:grid-cols-3'>
               <Field id={id('db-class')} label='Instance class' error={show('dbClass')}>
                 <Input

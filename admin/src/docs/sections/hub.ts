@@ -2571,6 +2571,7 @@ export const hubAwsLocationsDocs: DocSection = {
       items: [
         "Own RDS per app: Create app makes an RDS instance in the location's network, links it as a database server, and creates the app's database on it. Billed per app.",
         'Shared RDS per location: one RDS instance for the location, built with it (billing from day one, shown on the plan). Every app gets its own database on it. Removing the location is refused while databases live on it.',
+        "Shared Neon database per location: instead of RDS, the build makes one Neon project on a Neon connection you pick, in Neon's region for the location's AWS region (`aws-us-east-1` for `us-east-1`), and links it as the location's database server. Every app gets its own database in it. It needs a Neon connection under Outside accounts; a region Neon does not serve is refused with `NEON_REGION_UNAVAILABLE`, a missing or disabled connection with `NEON_CONNECTION_UNUSABLE`.",
         "On the machine: a PostgreSQL container in the app's stack with a local volume. Costs nothing extra, but there are no managed backups, it is lost with the machine, and moves, backups and refresh are refused for it. Create app and the environment page say so.",
         'An existing database server elsewhere stays allowed. The location may not be able to reach it, so Create app warns and its database check fails clearly if it cannot.'
       ]
@@ -2578,6 +2579,10 @@ export const hubAwsLocationsDocs: DocSection = {
     {
       type: 'p',
       text: "Both RDS choices accept connections only from the machine and from the Hub's address, over TLS, and the Hub checks the server certificate in full against AWS's RDS bundle. PostgreSQL is the default engine."
+    },
+    {
+      type: 'p',
+      text: "A Neon shared database is reached over the internet with a password over TLS, from the machine and the Hub alike. The Hub signs in with the project's owner login and checks Neon's certificate in full against the public roots, so it needs no certificate bundle and no address rule; the plan lists it as open to the internet. The server record uses Neon's pooled address, as a linked Neon branch does."
     },
     {
       type: 'warn',
@@ -2597,7 +2602,7 @@ export const hubAwsLocationsDocs: DocSection = {
       type: 'ul',
       items: [
         'Refused while any app environment or shared deployment uses the location (`LOCATION_IN_USE` lists them), and while a build change is running (`LOCATION_BUSY`: resume or cancel it first). You confirm by typing the location key.',
-        'The removal run goes in reverse: the location row, the machine, the address, the load balancer, listener, target group and certificate, the security groups, then network parts the build made.',
+        'The removal run goes in reverse: the location row, the machine, the address, the load balancer, listener, target group and certificate, the security groups, then network parts the build made. A shared Neon project is deleted on its own Neon connection, with every database in it, once its database server record is gone.',
         'It never deletes what you picked, such as an existing network or the Route 53 zone.',
         'The confirm screen lists every part and its monthly cost, and flags data loss for the machine (uploads and bundled Redis live on it). Each step waits for AWS to confirm the part is really gone before the next starts; the location is removed only when all are. It shows the monthly cost of whatever is left.',
         'A build or removal that stops half way keeps what was made listed with its monthly cost, with Retry and Remove what was made. A build with no progress for 24 hours, or a removal with no progress for 2 hours, is marked stuck; a failed removal alerts straight away. Either raises a Hub alert and an issue.'

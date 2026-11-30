@@ -35,6 +35,7 @@ export type LocationStepKey =
   | 'network'
   | 'edge'
   | 'database'
+  | 'neon_database'
   | 'machine'
   | 'wait'
   | 'pin'
@@ -75,9 +76,14 @@ export interface LocationInput {
   acme_email?: string | null
   /** IPv4 ranges the agent port is open to; ['0.0.0.0/0'] = anywhere. */
   hub_cidrs: string[]
-  shared_database?: { engine: 'postgres'; instance_class: string; storage_gb: number } | null
+  shared_database?: SharedDatabaseInput | null
   agent_version?: string
 }
+
+/** The shared database: an RDS server in the location's network, or a Neon project. */
+export type SharedDatabaseInput =
+  | { engine: 'postgres'; instance_class: string; storage_gb: number }
+  | { engine: 'postgres'; provider: 'neon'; connection_id: number; pg_version: string }
 
 export interface LocationPlanOp {
   action: string
@@ -130,8 +136,10 @@ export interface LocationSummary {
   driver_name: string | null
   region: string | null
   tls_mode: 'letsencrypt' | 'load_balancer' | null
-  /** The build made a shared RDS server for its apps (database choice B). */
+  /** The build made a shared database for its apps (database choice B). */
   shared_database: boolean
+  /** Which kind of shared database: an RDS server, or a Neon project; null = none. */
+  shared_database_provider: 'rds' | 'neon' | null
   /**
    * The Hub stopped trusting the agent (its certificate changed after an update): nothing deploys
    * there until a person checked the machine and lifts it.
@@ -234,6 +242,13 @@ const strings = (v: unknown): string[] | null =>
   Array.isArray(v) ? v.filter((x): x is string => !!str(x)) : null
 const unwrap = (body: unknown): unknown => (isObj(body) && 'data' in body ? body.data : body)
 
+/** The shared database's kind from the row (or, older rows, the planned input). */
+function sharedDbProvider(fromRow: unknown, planned: unknown): 'rds' | 'neon' | null {
+  if (fromRow === 'rds' || fromRow === 'neon') return fromRow
+  if (!planned || typeof planned !== 'object') return null
+  return (planned as { provider?: unknown }).provider === 'neon' ? 'neon' : 'rds'
+}
+
 /** The plan's input, wherever the row carries it (`input`, or `plan.input`). */
 function inputOf(r: Raw): Partial<LocationInput> {
   if (isObj(r.input)) return r.input as Partial<LocationInput>
@@ -282,6 +297,7 @@ export function readSummary(v: unknown): LocationSummary {
           ? 'letsencrypt'
           : null,
     shared_database: !!(r.shared_database ?? input.shared_database),
+    shared_database_provider: sharedDbProvider(r.shared_database_provider, input.shared_database),
     suspended: !!(r.suspended ?? driver?.suspended),
     hub_cidrs: strings(r.hub_cidrs) ?? strings(driver?.hub_cidrs) ?? strings(input.hub_cidrs) ?? [],
     monthly_cents: num(r.monthly_cents ?? r.run_rate_cents),
@@ -558,6 +574,7 @@ export const LOCATION_STEP_LABELS: Record<LocationStepKey, string> = {
   network: 'Network',
   edge: 'Load balancer and certificate',
   database: 'Shared database',
+  neon_database: 'Neon database',
   machine: 'Machine',
   wait: 'Wait for the agent',
   pin: "Pin the agent's certificate",
@@ -583,6 +600,7 @@ const ROLE_WORDS: Record<string, string> = {
   listener_http: 'the HTTP listener',
   rds_subnet_group: 'the RDS subnet group',
   rds_instance: 'the shared RDS server',
+  neon_project: 'the Neon project',
   instance: 'the machine',
   elastic_ip: 'the elastic IP'
 }

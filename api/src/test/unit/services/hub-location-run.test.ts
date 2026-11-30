@@ -37,6 +37,8 @@ await import('../../../services/hub/providers/engine/run.js')
 const { runCarriedChange } = await import('../../../services/hub/providers/hooks/carried.js')
 const { awsProvider } = await import('../../../services/hub/providers/aws/adapter.js')
 const { openSecret } = await import('../../../services/hub/secrets.js')
+const { storeOutputs } = await import('../../../services/hub/providers/engine/bindings.js')
+const { neonAdapter } = await import('../../../services/hub/providers/neon/index.js')
 const { memoryKeyedLock } = await import('../../../services/hub/create/store.js')
 const { AgentError } = await import('../../../services/hub/docker/agent-client.js')
 const { harness, CONFIG, SECRETS, HUB_ID } = await import('./hub-aws-harness.js')
@@ -176,7 +178,7 @@ function fakeCarried(o: { failOn?: string | null } = {}) {
         const ext = `x-${++extN}`
         const row = await store.insertResource({
           connection_id: c.req.connectionId,
-          provider: 'aws',
+          provider: String(op.type).split('.')[0],
           type: String(op.type),
           external_id: ext,
           name: String(op.fields?.name ?? ''),
@@ -190,6 +192,14 @@ function fakeCarried(o: { failOn?: string | null } = {}) {
             tags: {}
           } as never
         })
+        // A Neon project hands out its primary branch's login, as the adapter does.
+        if (op.type === 'neon.project')
+          await storeOutputs(row.id, {
+            host: 'ep-east-1-pooler.us-east-1.aws.neon.tech',
+            database: 'neondb',
+            user: 'neondb_owner',
+            password: 'test-secret-neon-owner-pass'
+          })
         ids.push(row.id)
       } else ids.push(op.resourceId ?? null)
       steps.push({ index: i, status: 'done', resourceId: ids[i] })
@@ -505,6 +515,58 @@ describe('location build run', () => {
       user: 'nivaro',
       password: pw
     })
+  })
+
+  it('a Neon shared database: its project is made on the Neon connection and registered', async () => {
+    registry.resetProvidersForTest()
+    registry.registerProvider(awsProvider)
+    registry.registerProvider(neonAdapter)
+    const neonConn = 77
+    const { deps, carried } = fakes({
+      plan: planDeps({
+        readNeonConnection: vi.fn(async (cid: number) => ({ id: cid, name: 'Neon' }))
+      })
+    })
+    const { id, row } = await started(
+      input({
+        shared_database: {
+          engine: 'postgres',
+          provider: 'neon',
+          connection_id: neonConn,
+          pg_version: '17'
+        }
+      }),
+      deps
+    )
+    expect(row?.status).toBe('ready')
+    // No RDS master password for a Neon build.
+    expect(row!.made.db_password_sealed).toBeUndefined()
+    const neonStep = carried.calls.find((c) => c.req.ops.some((o) => o.type === 'neon.project'))!
+    expect(neonStep.req.connectionId).toBe(neonConn)
+    expect(neonStep.req.scope).toBe('shared')
+    expect(neonStep.origin).toEqual({ kind: 'location', buildId: id })
+    // Every other step stays on the AWS connection.
+    expect(
+      carried.calls.filter((c) => c !== neonStep).every((c) => c.req.connectionId === conn)
+    ).toBe(true)
+    const projectId = row!.made.resources.neon_project
+    expect(projectId).toBeTruthy()
+    const srv = await db('nivaro_hub_db_servers').where({ location_build_id: id }).first()
+    expect(srv).toMatchObject({
+      engine: 'pg',
+      host: 'ep-east-1-pooler.us-east-1.aws.neon.tech',
+      port: 5432,
+      provision_mode: 'automatic',
+      ssl_mode: 'verify-full',
+      resource_id: projectId
+    })
+    expect(JSON.parse(openSecret(srv.admin_secret) as string)).toEqual({
+      user: 'neondb_owner',
+      password: 'test-secret-neon-owner-pass'
+    })
+    // Nothing secret in the steps' notes.
+    expect(JSON.stringify(row!.steps)).not.toContain('test-secret-neon-owner-pass')
+    registry.resetProvidersForTest()
   })
 
   it('a machine step that applied before its address was read is noted on the retry', async () => {

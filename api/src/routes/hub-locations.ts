@@ -682,6 +682,13 @@ async function listLocations() {
       region: input.region ?? null,
       tls_mode: input.tls_mode ?? null,
       shared_database: input.shared_database != null,
+      // Which kind: an RDS server in the location's network, or a Neon project.
+      shared_database_provider:
+        input.shared_database == null
+          ? null
+          : input.shared_database.provider === 'neon'
+            ? 'neon'
+            : 'rds',
       connection_id: b.connection_id,
       status: b.status,
       error_code: b.error_code,

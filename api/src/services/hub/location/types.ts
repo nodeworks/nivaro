@@ -17,6 +17,8 @@ export type LocationStepKey =
   | 'network'
   | 'edge'
   | 'database'
+  // A Neon shared database: the Neon project, on the Neon connection (plan step connection_id).
+  | 'neon_database'
   | 'machine'
   | 'wait'
   | 'pin'

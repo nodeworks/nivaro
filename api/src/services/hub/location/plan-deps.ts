@@ -13,7 +13,7 @@ import {
 } from '../providers/aws/reads.js'
 import { estimateProvider } from '../providers/costs-live.js'
 import type { HubActor } from '../providers/engine/contract.js'
-import { listResources, readResource } from '../providers/store.js'
+import { listResources, readConnection, readResource } from '../providers/store.js'
 import type { LocationPlanDeps, LocationPlanOp } from './plan.js'
 import { LOCATION_BUILDS } from './store.js'
 
@@ -44,6 +44,12 @@ export function defaultLocationPlanDeps(
   return {
     async resolveAmi({ connectionId, region, arch }) {
       return latestAl2023Ami(await ctxFor(connectionId), region, arch)
+    },
+
+    async readNeonConnection(connectionId) {
+      const c = await readConnection(connectionId)
+      if (c?.provider !== 'neon' || c.status === 'disabled') return null
+      return { id: c.id, name: c.name }
     },
 
     async readZone(resourceId) {

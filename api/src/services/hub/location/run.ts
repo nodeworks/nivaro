@@ -35,6 +35,7 @@ import type { HubActor } from '../providers/engine/contract.js'
 import { runCarriedChange } from '../providers/hooks/carried.js'
 import { openSecret, sealSecret } from '../secrets.js'
 import {
+  isRdsDb,
   keyTakenMessage,
   type LocationPlan,
   type LocationPlanDeps,
@@ -242,7 +243,7 @@ export async function startLocationBuild(
       enrol_code_sealed: sealSecret(token32()),
       token_sealed: sealSecret(token32()),
       // RDS takes 8–41 printable characters; hex has none it refuses.
-      ...(input.shared_database
+      ...(isRdsDb(input.shared_database)
         ? { db_password_sealed: sealSecret(randomBytes(16).toString('hex')) }
         : {})
     }

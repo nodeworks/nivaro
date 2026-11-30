@@ -30,7 +30,9 @@ import { NEON_BUNDLED, neonEstimate } from './pricing.js'
  *
  * Outputs (values only in `OpResult.outputs`, sealed by the engine): `database_url` (pooled),
  * `host`, `database`, `user`, `password` on a branch (its first database and that database's
- * owner) and on a database (its owner); `user` and `password` on a role. Neon shows a role's
+ * owner), on a project (its primary branch's) and on a database (its owner); `user` and
+ * `password` on a role. A project may also be Hub-owned (shared scope): an AWS deploy location's
+ * shared database. Neon shows a role's
  * password again on request, so none of them is once-only and `readOutputs` re-reads them.
  */
 
@@ -396,11 +398,23 @@ async function branchOutputs(
   return connectionOutputs(ctx, p, b, String(first.name), String(first.owner_name))
 }
 
+/** The project's primary branch id; null when Neon names none yet. */
+async function primaryBranchId(ctx: ProviderContext, p: string): Promise<string | null> {
+  const hit = (await listBranchesRaw(ctx, p)).find((b) => b?.default ?? b?.primary)
+  return hit?.id ? String(hit.id) : null
+}
+
 async function outputsFor(
   ctx: ProviderContext,
   type: string,
   externalId: string
 ): Promise<Record<string, string>> {
+  if (type === T_PROJECT) {
+    seg(externalId)
+    if (!(await projectInOrg(ctx, externalId))) throw outOfAccount()
+    const b = await primaryBranchId(ctx, externalId)
+    return b ? branchOutputs(ctx, externalId, b) : {}
+  }
   if (type === T_BRANCH) {
     const [p, b] = parts(externalId, 2)
     if (!(await projectInOrg(ctx, p))) throw outOfAccount()
@@ -444,7 +458,8 @@ async function tryOutputs(
 
 const FULL = { create: true, update: true, delete: true, adopt: true, snapshot: false, tag: false }
 
-const REGIONS = [
+/** Neon's regions (`<cloud>-<cloud region>`), as a project's `region` takes them. */
+export const NEON_REGIONS: readonly string[] = [
   'aws-us-east-1',
   'aws-us-east-2',
   'aws-us-west-2',
@@ -492,6 +507,8 @@ const TYPES: ResourceTypeSpec[] = [
     key: T_PROJECT,
     label: 'Neon project',
     scope: 'app',
+    // Also Hub-owned: an AWS deploy location's shared database is one Neon project.
+    scopes: ['app', 'shared'],
     nameField: 'name',
     fields: [
       { key: 'name', label: 'Name', kind: 'string', required: true, pattern: '^.{1,64}$' },
@@ -501,7 +518,7 @@ const TYPES: ResourceTypeSpec[] = [
         kind: 'enum',
         required: true,
         createOnly: true,
-        options: REGIONS.map((r) => ({ value: r, label: r }))
+        options: NEON_REGIONS.map((r) => ({ value: r, label: r }))
       },
       {
         key: 'pgVersion',
@@ -530,7 +547,9 @@ const TYPES: ResourceTypeSpec[] = [
       return out
     },
     costClass: () => 'monthly',
-    estimate: neonEstimate('project')
+    estimate: neonEstimate('project'),
+    // The primary branch's connection (its first database and that database's owner).
+    outputs: CONNECTION_OUTPUTS
   },
   {
     key: T_BRANCH,
@@ -880,7 +899,12 @@ async function applyProject(
     const found = await findProject(ctx, name)
     if (found) {
       refuseUnlessResumed(desired, found.externalId, `A project named ${name} already exists`)
-      return ok(found.externalId, found, { already: 'exists' })
+      return ok(
+        found.externalId,
+        found,
+        { already: 'exists' },
+        await tryOutputs(ctx, T_PROJECT, found.externalId)
+      )
     }
     const project: Record<string, unknown> = {
       name,
@@ -897,7 +921,7 @@ async function applyProject(
     // The answer also carries the first role's password: it is never read or kept here.
     await waitOperations(ctx, id, r.body?.operations)
     const created = (await readProjectRaw(ctx, id)) ?? r.body.project
-    return ok(id, projectObserved(created))
+    return ok(id, projectObserved(created), undefined, await tryOutputs(ctx, T_PROJECT, id))
   }
   const id = op.externalId as string
   const have = await mustProject(ctx, id)

@@ -389,6 +389,25 @@ describe('database choices on an AWS deploy location (plan)', () => {
     )
   })
 
+  it('a Neon shared database needs no RDS bundle (its certificates chain to public roots)', () => {
+    const neonLocation = { ...location, rdsCa: false, sharedDbNeon: true }
+    const neon = planFacts(dockerFacts({ location: neonLocation }))
+    const p = buildCreationPlan(planInput({ database_choice: { kind: 'rds_shared' } }), neon)
+    expect(codes(p)).not.toContain('RDS_CA_MISSING')
+    expect(codes(p)).not.toContain('NO_SHARED_DATABASE')
+    // An app's own RDS on that location still needs it.
+    expect(
+      codes(
+        buildCreationPlan(
+          planInput({
+            database_choice: { kind: 'rds_own', instance_class: 'db.t4g.micro', storage_gb: 20 }
+          }),
+          neon
+        )
+      )
+    ).toContain('RDS_CA_MISSING')
+  })
+
   it('rds_own refuses a location open to the whole internet (DB_NEEDS_HUB_ADDRESS)', () => {
     const choice = { kind: 'rds_own', instance_class: 'db.t4g.micro', storage_gb: 20 }
     for (const hubCidrs of [['0.0.0.0/0'], ['203.0.113.7/32', '0.0.0.0/0'], []]) {

@@ -192,10 +192,20 @@ const DB_MODE_OPTIONS = [
 ]
 
 /** On an AWS deploy location: its own choices first, then a server elsewhere. */
-function awsDbModeOptions(sharedDatabase: boolean) {
+function awsDbModeOptions(sharedDatabase: boolean, provider: 'rds' | 'neon' | null = 'rds') {
   return [
     { value: 'rds_own', label: 'Its own RDS server' },
-    ...(sharedDatabase ? [{ value: 'rds_shared', label: 'The location’s shared RDS server' }] : []),
+    ...(sharedDatabase
+      ? [
+          {
+            value: 'rds_shared',
+            label:
+              provider === 'neon'
+                ? 'The location’s shared Neon database'
+                : 'The location’s shared RDS server'
+          }
+        ]
+      : []),
     { value: 'bundled', label: 'On the box' },
     { value: 'server', label: 'A database server elsewhere' },
     { value: 'existing', label: 'A database the Hub already has' }
@@ -211,13 +221,23 @@ const DB_MODE_WORDS: Record<string, string> = {
 }
 
 /** What a database choice on an AWS deploy location means, under the picker. */
-function DbChoiceNote({ mode, location }: { mode: DbMode; location: string }) {
+function DbChoiceNote({
+  mode,
+  location,
+  sharedProvider = 'rds'
+}: {
+  mode: DbMode
+  location: string
+  sharedProvider?: 'rds' | 'neon' | null
+}) {
   const warn = mode === 'bundled' || mode === 'server' || mode === 'existing'
   const words =
     mode === 'rds_own'
       ? `An RDS PostgreSQL server for this environment alone, in ${location}’s network. Billed every month; the Hub links it as a database server once it is up.`
       : mode === 'rds_shared'
-        ? `A database of its own on ${location}’s shared RDS server.`
+        ? sharedProvider === 'neon'
+          ? `A database of its own in ${location}’s shared Neon project.`
+          : `A database of its own on ${location}’s shared RDS server.`
         : mode === 'bundled'
           ? `${BUNDLED_DB_WARNING}. A PostgreSQL container on the machine: about $0 a month, but it goes with the machine, and the Hub’s backups (off until turned on) are its only copy.`
           : `This location may not be able to reach that database server: ${location} may not reach a server outside its network. The creation’s database check stops with a clear message if it cannot.`
@@ -661,7 +681,7 @@ export function HubCreateApp({
 
   const freeDatabases = (databases.data ?? []).filter((d) => !d.environment)
   const dbModeOptions = awsLocation
-    ? awsDbModeOptions(awsLocation.shared_database)
+    ? awsDbModeOptions(awsLocation.shared_database, awsLocation.shared_database_provider)
     : DB_MODE_OPTIONS
   const serverOptions = [
     { value: '', label: 'Pick a server' },
@@ -1347,7 +1367,13 @@ export function HubCreateApp({
                     ) : (
                       <div aria-hidden className='hidden sm:block' />
                     )}
-                    {awsLocation && <DbChoiceNote mode={mode} location={awsLocation.name} />}
+                    {awsLocation && (
+                      <DbChoiceNote
+                        mode={mode}
+                        location={awsLocation.name}
+                        sharedProvider={awsLocation.shared_database_provider}
+                      />
+                    )}
                     {(mode === 'server' || mode === 'rds_own' || mode === 'rds_shared') && (
                       <>
                         <Field id={id('dbname')} label='Database name (optional)'>

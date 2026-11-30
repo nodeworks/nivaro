@@ -12,8 +12,11 @@
 //             balancer, the 443 and 80 → 443 listeners, and the box's edge group (port 80 from the
 //             load balancer);
 //   database  always the RDS subnet group over the location's two subnets (apps that pick their
-//             own RDS, choice A, use it); with a shared database (choice B) also its security
+//             own RDS, choice A, use it); with a shared RDS database (choice B) also its security
 //             group and the RDS instance;
+//   neon_database  a shared Neon database (choice B on Neon) only: one Neon project, made on the
+//             Neon connection the person picked (the step's own `connection_id`), in the Neon
+//             region of the location's AWS region;
 //   machine   the instance with its boot script, its elastic IP, and (load balancer mode) the
 //             instance registered in the target group;
 //   wait, pin, enrol, register   no AWS writes (empty op lists, kept so the run knows its steps).
@@ -43,6 +46,7 @@ import {
 } from '../db/rds-ca.js'
 import { coversEveryone } from '../providers/cidr.js'
 import type { PlanRequestOp } from '../providers/engine/contract.js'
+import { NEON_REGIONS } from '../providers/neon/index.js'
 import { hubImage } from '../registry.js'
 import {
   LOCATION_AGENT_IMAGES,
@@ -74,9 +78,37 @@ export type LocationInput = {
   acme_email?: string | null
   /** IPv4 CIDRs the agent port is open to; ['0.0.0.0/0'] = anywhere (public_exposure). */
   hub_cidrs: string[]
-  shared_database?: { engine: 'postgres'; instance_class: string; storage_gb: number } | null
+  shared_database?: SharedDatabase | null
   agent_version?: string
 }
+
+/**
+ * The location's shared database. RDS (no `provider`, the original form: an RDS PostgreSQL
+ * server in the location's own network) or Neon (a Neon project on a Neon connection, in the
+ * Neon region of the location's AWS region).
+ */
+export type SharedDatabase =
+  | { engine: 'postgres'; provider?: 'rds'; instance_class: string; storage_gb: number }
+  | { engine: 'postgres'; provider: 'neon'; connection_id: number; pg_version: string }
+
+/** True for the Neon form of a shared database. */
+export const isNeonDb = (
+  d: SharedDatabase | null | undefined
+): d is Extract<SharedDatabase, { provider: 'neon' }> => d?.provider === 'neon'
+
+/** True for the RDS form of a shared database. */
+export const isRdsDb = (
+  d: SharedDatabase | null | undefined
+): d is Extract<SharedDatabase, { instance_class: string }> => !!d && d.provider !== 'neon'
+
+/** The Neon region a location in this AWS region uses; null when Neon serves none there. */
+export function neonRegionFor(awsRegion: string): string | null {
+  const r = `aws-${awsRegion}`
+  return NEON_REGIONS.includes(r) ? r : null
+}
+
+const NEON_PG_VERSIONS = ['14', '15', '16', '17']
+const NEON_PG_DEFAULT = '17'
 
 /** A part an earlier step made, by its role. */
 export type StepRef = { fromStep: LocationStepKey; key: string; as?: 'external_id' }
@@ -91,6 +123,10 @@ export interface LocationPlanStep {
   ops: LocationPlanOp[]
   /** Parallel to ops: the role a create makes (what later steps and `made.resources` call it). */
   roles: Array<string | null>
+  /** The connection this step's change runs on; unset = the location's AWS connection. */
+  connection_id?: number
+  /** The region its parts are priced in; unset = the location's AWS region. */
+  region?: string
 }
 
 export type LocationPlan = {
@@ -115,6 +151,11 @@ export type LocationPlan = {
 export interface LocationPlanDeps {
   /** Latest Amazon Linux 2023 image id for the architecture (SSM public parameter). */
   resolveAmi(a: { connectionId: number; region: string; arch: 'x86_64' | 'arm64' }): Promise<string>
+  /**
+   * A Neon connection the Hub may make a project on: null when there is no such connection, it
+   * is not a Neon one, or it is disabled.
+   */
+  readNeonConnection?(connectionId: number): Promise<{ id: number; name: string } | null>
   /** A managed aws.route53_zone row; null when there is no such live managed zone. */
   readZone(
     resourceId: number
@@ -172,6 +213,8 @@ export type LocationPlanCode =
   | 'ADDRESS_UPDATE_OPEN'
   | 'RDS_CA_MISSING'
   | 'IMAGES_NOT_RELEASED'
+  | 'NEON_REGION_UNAVAILABLE'
+  | 'NEON_CONNECTION_UNUSABLE'
   | 'INSTANCE_NOT_NITRO'
   | 'ADDRESS_POOL_OVERLAP'
   | 'BAD_INPUT'
@@ -361,8 +404,20 @@ function check(input: LocationInput): LocationInput {
   }
 
   let db: LocationInput['shared_database'] = null
-  if (input.shared_database) {
+  if (isNeonDb(input.shared_database)) {
     const d = input.shared_database
+    if (d.engine !== 'postgres') refuse('BAD_INPUT', 'The shared database engine is PostgreSQL.')
+    if (!Number.isInteger(d.connection_id) || d.connection_id < 1)
+      refuse('BAD_INPUT', 'Pick the Neon connection the shared database is made on.')
+    const pg = d.pg_version == null || d.pg_version === '' ? NEON_PG_DEFAULT : String(d.pg_version)
+    if (!NEON_PG_VERSIONS.includes(pg))
+      refuse('BAD_INPUT', `Neon runs PostgreSQL ${NEON_PG_VERSIONS.join(', ')}.`)
+    // Neon is reached over the internet with a password over TLS: no Hub-address rule here.
+    db = { engine: 'postgres', provider: 'neon', connection_id: d.connection_id, pg_version: pg }
+  } else if (input.shared_database) {
+    const d = input.shared_database
+    if (d.provider != null && d.provider !== 'rds')
+      refuse('BAD_INPUT', 'The shared database is made on RDS or Neon.')
     if (d.engine !== 'postgres') refuse('BAD_INPUT', 'The shared database engine is PostgreSQL.')
     if (typeof d.instance_class !== 'string' || !DB_CLASS.test(d.instance_class))
       refuse('BAD_INSTANCE_TYPE', `"${String(d.instance_class)}" is not an RDS instance class.`)
@@ -641,7 +696,7 @@ function buildSteps(
     description: 'Nivaro Hub location databases',
     subnets: zoneSubnets
   })
-  if (input.shared_database) {
+  if (isRdsDb(input.shared_database)) {
     const d = input.shared_database
     // The box reaches the database as a member of its agent group (every box carries it).
     const sg = dbs.create('db_sg', 'aws.security_group', {
@@ -687,6 +742,19 @@ function buildSteps(
   }
   steps.push(dbs.done())
 
+  // neon_database: the Neon project, on its own connection, in the matching Neon region.
+  if (isNeonDb(input.shared_database)) {
+    const d = input.shared_database
+    const neonRegion = neonRegionFor(region) as string
+    const neon = new StepBuilder('neon_database')
+    neon.create('neon_project', 'neon.project', {
+      name: `${p}-db`,
+      region: neonRegion,
+      pgVersion: d.pg_version
+    })
+    steps.push({ ...neon.done(), connection_id: d.connection_id, region: neonRegion })
+  }
+
   // machine
   const m = new StepBuilder('machine')
   const box = m.create('instance', 'aws.ec2_instance', {
@@ -718,7 +786,9 @@ function exposureOf(input: LocationInput): string[] {
       : 'edge 80/443 open to the world'
   ]
   if (coversEveryone(input.hub_cidrs)) out.push('agent port open to the world')
-  if (input.shared_database) out.push("database port open to the Hub's address")
+  if (isRdsDb(input.shared_database)) out.push("database port open to the Hub's address")
+  if (isNeonDb(input.shared_database))
+    out.push('Neon database reachable over the internet (password + TLS)')
   return out
 }
 
@@ -737,7 +807,8 @@ const LABELS: Record<string, string> = {
   'aws.rds_instance': 'RDS instance',
   'aws.rds_parameter_group': 'RDS parameter group',
   'aws.ec2_instance': 'EC2 instance',
-  'aws.elastic_ip': 'Elastic IP'
+  'aws.elastic_ip': 'Elastic IP',
+  'neon.project': 'Neon project'
 }
 
 /** What Remove deletes: every part the build makes (never an adopted network, never the zone). */
@@ -795,8 +866,27 @@ export async function planLocation(
     : []
   // The Hub signs in to the shared database with its master login over the RDS endpoint: it must
   // be able to check that endpoint's certificate first (rds-ca.ts).
-  if (input.shared_database && !(deps.rdsCaReady ?? rdsCaReady)())
+  if (isRdsDb(input.shared_database) && !(deps.rdsCaReady ?? rdsCaReady)())
     refuse('RDS_CA_MISSING', RDS_CA_MISSING_MESSAGE)
+  if (isNeonDb(input.shared_database)) {
+    if (!neonRegionFor(input.region))
+      refuse(
+        'NEON_REGION_UNAVAILABLE',
+        `Neon has no region in ${input.region}. Pick RDS for the shared database, or a location region Neon serves (${NEON_REGIONS.filter(
+          (r) => r.startsWith('aws-')
+        )
+          .map((r) => r.slice(4))
+          .join(', ')}).`
+      )
+    const conn = deps.readNeonConnection
+      ? await deps.readNeonConnection(input.shared_database.connection_id)
+      : null
+    if (!conn)
+      refuse(
+        'NEON_CONNECTION_UNUSABLE',
+        'Pick a Neon connection that is turned on (Hub → Outside accounts).'
+      )
+  }
 
   const taken = await deps.keyTaken(input.key)
   if (taken) refuse('KEY_TAKEN', keyTakenMessage(input.key, taken))
@@ -895,10 +985,7 @@ export async function planLocation(
     refuse('AMI_NOT_FOUND', 'No Amazon Linux 2023 image was found for that region.')
 
   const steps = buildSteps(input, ami, domain, zones, perZone, trusted)
-  const estimate = await deps.estimate(
-    steps.flatMap((s) => s.ops),
-    { connectionId: input.connection_id, region: input.region }
-  )
+  const estimate = await estimateSteps(steps, input, deps)
   return {
     input,
     ami,
@@ -909,6 +996,35 @@ export async function planLocation(
     blockers,
     plan_hash: locationPlanHash(input, ami, steps)
   }
+}
+
+/**
+ * The estimate of every step, each priced on its own connection and region (a Neon step on the
+ * Neon connection): one estimate per connection, merged in step order.
+ */
+async function estimateSteps(
+  steps: LocationPlanStep[],
+  input: LocationInput,
+  deps: LocationPlanDeps
+): Promise<LocationPlan['estimate']> {
+  const groups: Array<{ connectionId: number; region: string; ops: LocationPlanOp[] }> = []
+  for (const s of steps) {
+    const connectionId = s.connection_id ?? input.connection_id
+    const region = s.region ?? input.region
+    const last = groups[groups.length - 1]
+    if (last && last.connectionId === connectionId && last.region === region)
+      last.ops.push(...s.ops)
+    else groups.push({ connectionId, region, ops: [...s.ops] })
+  }
+  const lines: LocationPlan['estimate']['lines'] = []
+  let total: number | null = 0
+  for (const g of groups) {
+    if (!g.ops.some((o) => o.action === 'create')) continue
+    const e = await deps.estimate(g.ops, { connectionId: g.connectionId, region: g.region })
+    lines.push(...e.lines)
+    total = total == null || e.monthly_cents == null ? null : total + e.monthly_cents
+  }
+  return { monthly_cents: total, lines }
 }
 
 // ── For the run ──

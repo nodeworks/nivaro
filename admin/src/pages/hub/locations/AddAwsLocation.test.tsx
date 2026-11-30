@@ -269,6 +269,35 @@ describe('the form', () => {
     expect(e.subnetB).toMatch(/another availability zone/)
   })
 
+  it('a Neon shared database becomes the Neon form of the input; RDS fields are not asked', () => {
+    const neon = {
+      ...filled,
+      sharedDb: true,
+      dbProvider: 'neon' as const,
+      neonConnectionId: 12,
+      dbClass: '',
+      dbStorage: ''
+    }
+    expect(Object.values(locationDraftErrors(neon)).filter(Boolean)).toEqual([])
+    expect(locationInputOf(neon).shared_database).toEqual({
+      engine: 'postgres',
+      provider: 'neon',
+      connection_id: 12,
+      pg_version: '17'
+    })
+    expect(locationDraftErrors({ ...neon, neonConnectionId: null }).neonConnection).toBeTruthy()
+    // A region Neon does not serve is caught before the plan.
+    expect(locationDraftErrors({ ...neon, region: 'ca-central-1' }).neonRegion).toMatch(
+      /Neon has no region in ca-central-1/
+    )
+    // The RDS form is unchanged.
+    expect(locationInputOf({ ...filled, sharedDb: true }).shared_database).toEqual({
+      engine: 'postgres',
+      instance_class: 'db.t4g.micro',
+      storage_gb: 20
+    })
+  })
+
   it('anywhere opens the agent port to 0.0.0.0/0', () => {
     expect(locationInputOf({ ...filled, anywhere: true }).hub_cidrs).toEqual(['0.0.0.0/0'])
     expect(locationDraftErrors({ ...filled, hubCidrs: '203.0.113.7' }).hubCidrs).toBeTruthy()

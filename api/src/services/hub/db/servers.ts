@@ -154,7 +154,7 @@ export function validateServerInput(
     if (typeof resRaw !== 'number' || !Number.isSafeInteger(resRaw) || resRaw < 1)
       return fail(
         'BAD_RESOURCE',
-        'resource_id must name a managed RDS instance or Neon branch, or be null.'
+        'resource_id must name a managed RDS instance or Neon branch or project, or be null.'
       )
     resource_id = resRaw
   }
@@ -277,6 +277,8 @@ export function validateServerInput(
 export const LINKABLE_SERVER_TYPES: readonly string[] = Object.freeze([
   'aws.rds_instance',
   'neon.branch',
+  // A Neon project: its primary branch (an AWS deploy location's shared database).
+  'neon.project',
   'azure.sql_server',
   'azure.sql_database'
 ])
@@ -357,12 +359,14 @@ export async function resolveServerResource(f: ServerFields): Promise<ServerFiel
     .whereNull('deleted_at')
     .first('id', 'type', 'observed')) as Record<string, unknown> | undefined
   // Task 33: a Neon branch (Postgres; its pooled host is the branch's `host` output).
-  if (r && String(r.type) === NEON_BRANCH) return resolveNeonBranch(f, Number(r.id))
+  // A Neon project links through its primary branch's outputs (same `host` output).
+  if (r && (String(r.type) === NEON_BRANCH || String(r.type) === NEON_PROJECT))
+    return resolveNeonBranch(f, Number(r.id))
   const type = String(r?.type ?? '')
   if (!r || !LINKABLE_SERVER_TYPES.includes(type))
     throw new HubDbError(
       'BAD_RESOURCE',
-      'That is not an RDS instance, Neon branch or Azure SQL server or database the Hub manages.',
+      'That is not an RDS instance, Neon branch or project, or Azure SQL server or database the Hub manages.',
       400
     )
   let observed: { fields?: Record<string, unknown> } | null = null
@@ -393,6 +397,7 @@ export async function resolveServerResource(f: ServerFields): Promise<ServerFiel
 }
 
 const NEON_BRANCH = 'neon.branch'
+const NEON_PROJECT = 'neon.project'
 
 /**
  * Task 33: a server that is a managed Neon branch. Neon is Postgres only (ENGINE_MISMATCH) and

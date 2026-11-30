@@ -35,6 +35,8 @@ export interface LocationRules {
   connectionId?: number | null
   /** The database server the location's shared RDS is linked as (choice B); null = none. */
   sharedDbServerId?: number | null
+  /** The shared database is a Neon project (no RDS certificate bundle needed to reach it). */
+  sharedDbNeon?: boolean
   /** The location made an RDS subnet group (choice A, an app's own RDS, needs it). */
   rdsSubnetGroup?: boolean
   /**
@@ -364,6 +366,7 @@ export async function locationRulesFor(driver: DockerDriverRow): Promise<Locatio
     domain: domain || null,
     connectionId: build.connection_id,
     sharedDbServerId: server?.id == null ? null : Number(server.id),
+    sharedDbNeon: isRecord(input.shared_database) && input.shared_database.provider === 'neon',
     rdsSubnetGroup: madeResourceId(build.made, 'rds_subnet_group') !== null,
     rdsCa: rdsCaReady(),
     buildId,
