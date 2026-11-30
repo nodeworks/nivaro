@@ -188,6 +188,7 @@ import { hubOpsDeploymentRoutes, hubOpsLinkRoutes } from './hub-ops-link.js'
 import { hubProviderOutputRoutes } from './hub-provider-outputs.js'
 import { hubProviderRoutes } from './hub-providers.js'
 import { hubRunbookRoutes } from './hub-runbooks.js'
+import { hubCodeRoutes } from './hub-code.js'
 import { hubSigninAdminRoutes } from './hub-signin-admin.js'
 import { hubStatusPublicRoutes } from './hub-status-public.js'
 import { hubStripRoutes } from './hub-strip.js'
@@ -566,6 +567,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(hubIncidentRoutes, { prefix: '/hub' })
   // Hub runbooks (named operations buttons) + the incident copilot (HUB=on only).
   await app.register(hubRunbookRoutes, { prefix: '/hub' })
+  // Hub as code: export the Hub's setup to Git, plan merge requests, apply from there (HUB=on only).
+  await app.register(hubCodeRoutes, { prefix: '/hub' })
   // The public status page (token link, no sign-in; its own plugin; HUB=on only).
   await app.register(hubStatusPublicRoutes, { prefix: '/hub/status-page' })
   await app.register(hubOidcRoutes, { prefix: '/hub/oidc' })

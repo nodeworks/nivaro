@@ -315,6 +315,7 @@ const SHARED: Record<string, string> = {
   'routes/support.ts :: sendClaims':
     'fallback (Redis down) for the claim key nvr:support-send:<tenant>:…, which already carries the app',
   'routes/tracker-hooks.ts :: verified': WEAK,
+  'routes/hub-code.ts :: verified': WEAK,
   'routes/traffic-map-extras/topology.ts :: providersRegistered': REGISTRY,
   'routes/user-scopes.ts :: rawSqlCheckRegistered': REGISTRY,
   'routes/users.ts :: identityTouchListening': REGISTRY,
@@ -664,6 +665,7 @@ const SHARED: Record<string, string> = {
   'services/hub/db/rds-ca.ts :: cached': HUB_ONLY,
   'services/hub/data/lock.ts :: memLocks': HUB_ONLY,
   'services/hub/runbooks/lock.ts :: memLocks': HUB_ONLY,
+  'services/hub/code/lock.ts :: memHeld': HUB_ONLY,
   'services/hub/runbooks/cache-throttle.ts :: memSlots': HUB_ONLY,
   'services/hub/config/channel.ts :: fetchImpl': HUB_ONLY,
   'services/hub-link/config-promote-map.ts :: SPEC_BY_TABLE': FIXED,
