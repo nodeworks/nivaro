@@ -441,6 +441,7 @@ const NVR_ALLOW: Record<string, string> = {
   'services/hub/insight/lock.ts :: nvr:hub:insight-collect': HUB,
   'services/hub/insight/lock.ts :: nvr:hub:insight-check': HUB,
   'services/hub/insight/lock.ts :: nvr:hub:insight-health:': HUB,
+  'services/hub/providers/cost-anomalies.ts :: nvr:hub:cost-watch': HUB,
   'routes/hub-fleet.ts :: nvr:hub:fleet-page:': HUB,
   'services/cache-warm-on-change.ts :: nvr:warm:chg:plan': OFF,
   'services/cache-warm-on-change.ts :: nvr:warm:chg:plan:lock': OFF,

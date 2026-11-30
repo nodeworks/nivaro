@@ -43,7 +43,8 @@ export const MIGRATIONS = [
   '580_hub_placement',
   '581_hub_scale',
   '582_hub_providers',
-  '585_hub_cost_live'
+  '585_hub_cost_live',
+  '592_hub_cost_watch'
 ]
 
 export async function migrate(db: Knex): Promise<void> {

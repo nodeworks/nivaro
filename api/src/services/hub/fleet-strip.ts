@@ -33,6 +33,12 @@ export interface FleetStrip {
   entries: FleetStripEntry[]
   /** More environments exist than FLEET_STRIP_MAX (not shown). */
   truncated: boolean
+  /**
+   * Cost watch (idea 16): apps whose forecast or month so far is at or over budget (the last
+   * budget check, under a day old) and open cost anomalies, of the apps the caller sees. Counts
+   * only; null when they could not be read.
+   */
+  costs: { over_budget: number; anomalies: number } | null
 }
 
 interface Row extends Record<string, unknown> {
@@ -52,6 +58,39 @@ export interface FleetStripDeps {
   redis?: StripCache | null
   rows?: (userId: string, isAdmin: boolean) => Promise<Row[]>
   now?: () => number
+  costs?: (userId: string, isAdmin: boolean, now: number) => Promise<FleetStrip['costs']>
+}
+
+/** Over-budget apps and open anomalies the caller may see (two counts; null on trouble). */
+export async function stripCosts(
+  userId: string,
+  isAdmin: boolean,
+  now: number
+): Promise<FleetStrip['costs']> {
+  try {
+    const owned = isAdmin
+      ? null
+      : db('nivaro_hub_app_owners').where({ user_id: userId }).select('app_id')
+    const over = db('nivaro_hub_cost_budgets')
+      .where('monthly_cents', '>', 0)
+      .where('checked_at', '>=', new Date(now - 86_400_000))
+      .where((w) => {
+        w.where('forecast_pct', '>=', 100).orWhere('actual_pct', '>=', 100)
+      })
+    const open = db('nivaro_hub_cost_anomalies').where('status', 'open')
+    if (owned) {
+      over.whereIn('app_id', owned)
+      open.whereIn('app_id', owned.clone())
+    }
+    const [a, b] = await Promise.all([
+      over.count({ n: '*' }).first() as Promise<{ n: unknown } | undefined>,
+      open.count({ n: '*' }).first() as Promise<{ n: unknown } | undefined>
+    ])
+    return { over_budget: Number(a?.n) || 0, anomalies: Number(b?.n) || 0 }
+  } catch {
+    // Behind migration 592, or a read failed: the strip shows no cost badge.
+    return null
+  }
 }
 
 async function stripRows(userId: string, isAdmin: boolean): Promise<Row[]> {
@@ -93,7 +132,15 @@ async function buildStrip(
   const all = await (deps.rows ?? stripRows)(userId, isAdmin)
   const rows = all.slice(0, FLEET_STRIP_MAX)
   const redis = deps.redis ?? null
-  const statuses = await Promise.all(rows.map((r) => cachedStatus(redis, Number(r.id))))
+  const [statuses, costs] = await Promise.all([
+    Promise.all(rows.map((r) => cachedStatus(redis, Number(r.id)))),
+    // Injected rows (a test) never reach the database for the cost counts either.
+    (deps.costs ?? (deps.rows ? async () => null : stripCosts))(
+      userId,
+      isAdmin,
+      (deps.now ?? Date.now)()
+    )
+  ])
   return {
     entries: rows.map((r, i) => {
       const status = statuses[i]
@@ -108,7 +155,8 @@ async function buildStrip(
         checked_at: status?.checked_at ?? null
       }
     }),
-    truncated: all.length > rows.length
+    truncated: all.length > rows.length,
+    costs
   }
 }
 

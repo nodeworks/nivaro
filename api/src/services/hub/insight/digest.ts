@@ -49,6 +49,60 @@ export interface DigestApp {
     change: number | null
   }>
   upcoming: Array<{ what: string; when: string }>
+  /** Cost watch (idea 16): this month's forecast, the budget and open unusual costs (null = none read). */
+  cost?: DigestCost | null
+}
+
+export interface DigestCost {
+  forecast_cents: number
+  budget_cents: number | null
+  currency: string
+  basis: string
+  confidence: string
+  anomalies: number
+}
+
+/** Plain words for one app's cost line (pure): "Forecast $1240.00 of a $1500.00 budget (83%) · …". */
+export function digestCostLine(c: DigestCost): string {
+  const amount = (n: number) =>
+    c.currency === 'USD' ? `$${(n / 100).toFixed(2)}` : `${(n / 100).toFixed(2)} ${c.currency}`
+  const head =
+    c.budget_cents && c.budget_cents > 0
+      ? `Forecast ${amount(c.forecast_cents)} of a ${amount(c.budget_cents)} budget (${Math.round((c.forecast_cents / c.budget_cents) * 100)}%)`
+      : `Forecast ${amount(c.forecast_cents)} this month`
+  const basis =
+    c.basis === 'billed' ? 'billed' : c.basis === 'mixed' ? 'billed + estimated' : 'estimated'
+  const tail = c.anomalies
+    ? ` · ${c.anomalies} unusual cost${c.anomalies === 1 ? '' : 's'} open`
+    : ''
+  return `${head} · ${basis}, ${c.confidence} confidence${tail}`
+}
+
+/** Each app's cost line for the digest; an empty map when costs cannot be read. */
+async function costsOf(appIds: number[], now: Date): Promise<Map<number, DigestCost>> {
+  const out = new Map<number, DigestCost>()
+  try {
+    const { costForecast } = await import('../providers/cost-forecast.js')
+    const { openAnomalyCounts } = await import('../providers/cost-anomalies.js')
+    const f = await costForecast({ appIds }, now)
+    const open = await openAnomalyCounts(appIds)
+    for (const row of f.byApp) {
+      const id = Number(row.key)
+      if (!row.key || !Number.isFinite(id)) continue
+      if (!row.forecastCents && !row.budgetCents && !open.get(id)) continue
+      out.set(id, {
+        forecast_cents: row.forecastCents,
+        budget_cents: row.budgetCents ?? null,
+        currency: f.currency,
+        basis: row.basis,
+        confidence: row.confidence,
+        anomalies: open.get(id) ?? 0
+      })
+    }
+  } catch {
+    // No cost figures (behind migration 585/592, or a read failed): the digest leaves the line out.
+  }
+  return out
 }
 
 export interface Digest {
@@ -154,6 +208,7 @@ export async function buildDigest(
   const health = await (deps.health ?? ((w) => currentHealth(w)))({ userId, isAdmin: false })
   const weekAgo = new Date(now.getTime() - 7 * DAY_MS).toISOString().slice(0, 10)
 
+  const costs = await costsOf(appIds, now)
   const freezes = await listFreezes()
   const schedules = await listSchedules({ appIds, limit: 200 })
 
@@ -217,7 +272,8 @@ export async function buildDigest(
             change: h.score != null && was != null ? h.score - was : null
           }
         }),
-      upcoming: upcoming.slice(0, 10)
+      upcoming: upcoming.slice(0, 10),
+      cost: costs.get(a.id) ?? null
     })
   }
   const quiet = out.every(
@@ -376,6 +432,7 @@ export async function runWeeklyDigest(deps: SendDeps = {}): Promise<DigestRunSum
                 ...u,
                 when: `${u.when.slice(0, 16).replace('T', ' ')} UTC`
               })),
+              cost_text: a.cost ? digestCostLine(a.cost) : '',
               health: a.health.map((h) => ({
                 ...h,
                 change_text:
