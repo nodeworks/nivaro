@@ -14,6 +14,16 @@ import { envData, serverAccessOf } from '../services/hub/data/env-db.js'
 import { startFilesBackup } from '../services/hub/data/files-backup.js'
 import { GATE_WARNING, readGate, saveGate } from '../services/hub/data/gate.js'
 import {
+  newestRestoreRun,
+  planRestore,
+  restoreRollbackRefusal,
+  resumeRestore,
+  resumeRestoreRollback,
+  retireRestore,
+  startRestore,
+  startRestoreRollback
+} from '../services/hub/data/pitr.js'
+import {
   publicPolicy,
   readPolicy,
   savePolicy,
@@ -56,8 +66,11 @@ import { listShared } from '../services/hub/shared/store.js'
  *   POST /environments/:envId/data/rehearsal      {shared_id}                  → 202 {run_id}
  *   GET  /environments/:envId/data/runs           ?kind=…  newest first
  *   GET  /data/runs/:id                           one run
- *   POST /data/runs/:id/resume                    an interrupted refresh       → 202
- *   POST /data/runs/:id/rollback                  {confirm} a refresh, within its window → 202
+ *   POST /data/runs/:id/resume                    an interrupted refresh / restore → 202
+ *   POST /data/runs/:id/rollback                  {confirm} a refresh or restore, within its window → 202
+ *   POST /environments/:envId/data/restore/plan   {at} point-in-time restore plan (hubx neon) → {data: plan}
+ *   POST /environments/:envId/data/restore        {at, plan_hash, confirm, reason} → 202 {run_id}
+ *   POST /data/runs/:id/retire                    {confirm} remove the old copy now (instant refresh / restore)
  *
  * Refusals are {statusCode, error, message, code} (+ `plan` on PLAN_CHANGED / PLAN_BLOCKED).
  */
@@ -214,6 +227,15 @@ export function hubDataRoutes(app: FastifyInstance) {
       const newest = await newestRefreshRun(envId)
       const gate = await readGate()
       const pinned = (refresh?.plan as { target?: { database?: unknown } } | null)?.target?.database
+      const pitr = latest.pitr ?? null
+      const newestPitr = await newestRestoreRun(envId)
+      const { readDbShape } = await import('../services/hub/data/db-shape.js')
+      const { restoreWindow } = await import('../services/hub/data/pitr.js')
+      const shape = await readDbShape(d).catch(() => null)
+      const { liveProof } = await import('../services/hub/data/copy-switch.js')
+      // "Remove the old database now" only when the Hub can prove which database is live.
+      const retirable = async (r: typeof pitr) => (r ? (await liveProof(r)).ok : false)
+      const win = shape ? restoreWindow(shape) : null
       return {
         data: {
           environment: {
@@ -246,9 +268,34 @@ export function hubDataRoutes(app: FastifyInstance) {
                 refusal: rollbackRefusal(refresh, new Date(), newest),
                 expires_at: refresh.expires_at,
                 // The rollback confirm names the database the refresh replaced (pinned at plan).
-                database: typeof pinned === 'string' ? pinned : null
+                database: typeof pinned === 'string' ? pinned : null,
+                method: refresh.plan?.method === 'neon_branch' ? 'neon_branch' : 'copy',
+                retirable: refresh.plan?.method === 'neon_branch' && (await retirable(refresh))
               }
             : null,
+          // hubx neon: point-in-time restore — where the database lives, the window, the newest run.
+          restore: {
+            provider: shape && shape.kind !== 'none' ? shape.kind : null,
+            why: shape?.kind === 'none' ? shape.why : null,
+            window:
+              win && !('problem' in win)
+                ? {
+                    earliest: new Date(win.earliest).toISOString(),
+                    latest: new Date(win.latest).toISOString()
+                  }
+                : null,
+            window_problem: win && 'problem' in win ? win.problem : null,
+            rollback: pitr
+              ? {
+                  run_id: pitr.id,
+                  refusal: restoreRollbackRefusal(pitr, new Date(), newestPitr),
+                  expires_at: pitr.expires_at,
+                  confirm: d.env.key,
+                  retired: !!pitr.artifact?.retired_at,
+                  retirable: await retirable(pitr)
+                }
+              : null
+          },
           refresh_sources: d.siblings
             .filter((s) => s.position > d.env.position)
             .map((s) => ({ env_id: s.id, env_key: s.key })),
@@ -316,6 +363,44 @@ export function hubDataRoutes(app: FastifyInstance) {
     201
   )
   startRoute('refresh', 'refresh', (envId, req) => startRefresh(envId, body(req), userId(req)))
+
+  // hubx neon: point-in-time restore (production allowed: admin, typed key and reason).
+  app.post<{ Params: { envId: string } }>(
+    '/environments/:envId/data/restore/plan',
+    admin,
+    async (req, reply) => {
+      const envId = idParam(req.params.envId)
+      if (!envId) return refuse(reply, 404, 'NOT_FOUND', 'No such environment.')
+      return guarded(reply, async () => ({ data: await planRestore(envId, body(req)) }))
+    }
+  )
+  app.post<{ Params: { envId: string } }>(
+    '/environments/:envId/data/restore',
+    admin,
+    async (req, reply) => {
+      const envId = idParam(req.params.envId)
+      if (!envId) return refuse(reply, 404, 'NOT_FOUND', 'No such environment.')
+      return guarded(reply, async () => {
+        const b = body(req)
+        const runId = await startRestore(envId, b, userId(req))
+        const run = await readRun(runId)
+        const plan = (run?.plan ?? {}) as { at?: unknown; reason?: unknown; provider?: unknown }
+        await logActivity({
+          action: 'hub-data-restore',
+          user: userId(req),
+          collection: RUNS,
+          item: String(runId),
+          comment:
+            `environment ${envId} restored to ${String(plan.at ?? '')} (${String(plan.provider ?? '')})${plan.reason ? `: ${String(plan.reason)}` : ''}`.slice(
+              0,
+              1000
+            ),
+          req
+        })
+        return reply.code(202).send({ data: { run_id: runId } })
+      })
+    }
+  )
   startRoute('rehearsal', 'rehearsal', async (envId, req) => {
     const move = await openMoveFor({ envIds: [envId] })
     if (move) throw new DataError('MOVE_OPEN', moveOpenMessage(move))
@@ -365,6 +450,8 @@ export function hubDataRoutes(app: FastifyInstance) {
       if (!run) throw new DataError('NOT_FOUND', 'No such run.', 404)
       if (run.kind === 'refresh') await resumeRefresh(id)
       else if (run.kind === 'refresh_rollback') await resumeRefreshRollback(id)
+      else if (run.kind === 'pitr') await resumeRestore(run)
+      else if (run.kind === 'pitr_rollback') await resumeRestoreRollback(run)
       else
         throw new DataError(
           'NOT_RESUMABLE',
@@ -379,10 +466,56 @@ export function hubDataRoutes(app: FastifyInstance) {
     const id = idParam(req.params.id)
     if (!id) return refuse(reply, 404, 'NOT_FOUND', 'No such run.')
     return guarded(reply, async () => {
-      const runId = await startRefreshRollback(id, body(req), userId(req))
+      const first = await readRun(id)
+      const runId =
+        first?.kind === 'pitr'
+          ? await startRestoreRollback(first, body(req), userId(req))
+          : await startRefreshRollback(id, body(req), userId(req))
       const run = await readRun(runId)
       await logRun(req, 'rollback', runId, run?.environment_id ?? 0)
       return reply.code(202).send({ data: { run_id: runId } })
+    })
+  })
+
+  // hubx neon: remove the old copy now (an instant refresh or a restore), before its window ends —
+  // typed environment key; the rollback is no longer possible afterwards.
+  app.post<{ Params: { id: string } }>('/data/runs/:id/retire', admin, async (req, reply) => {
+    const id = idParam(req.params.id)
+    if (!id) return refuse(reply, 404, 'NOT_FOUND', 'No such run.')
+    return guarded(reply, async () => {
+      const run = await readRun(id)
+      const instant = run?.kind === 'refresh' && run.plan?.method === 'neon_branch'
+      if (!run || (!instant && run.kind !== 'pitr'))
+        throw new DataError('NOT_FOUND', 'No instant refresh or restore with that id.', 404)
+      if (run.status === 'running' || run.status === 'waiting' || run.status === 'interrupted')
+        throw new DataError(
+          'RUN_ENDED',
+          'The run is still open: let it finish (or roll it back) first.'
+        )
+      const art = run.artifact ?? {}
+      if (art.rolled_back_at || art.retired_at)
+        throw new DataError(
+          'NO_ROLLBACK',
+          'This run was rolled back or its old copy is already gone.'
+        )
+      if ((art.switch as { deploy_id?: unknown } | undefined)?.deploy_id == null)
+        throw new DataError(
+          'NO_ROLLBACK',
+          'This run never switched the environment: abandon it instead.'
+        )
+      const d = await envData(run.environment_id)
+      if (typeof body(req).confirm !== 'string' || String(body(req).confirm).trim() !== d.env.key)
+        throw new DataError(
+          'CONFIRM_MISMATCH',
+          `Type the environment key (${d.env.key}) to remove the old copy now.`,
+          400
+        )
+      const { retireInstant } = await import('../services/hub/data/instant-refresh.js')
+      const done = instant
+        ? await retireInstant(run, userId(req))
+        : await retireRestore(run, userId(req))
+      await logRun(req, 'retire', id, run.environment_id)
+      return { data: done }
     })
   })
 

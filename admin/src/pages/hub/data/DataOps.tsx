@@ -27,9 +27,13 @@ import {
   dataKeys,
   type EnvDataView,
   fmtMs,
+  fromLocalInput,
   KIND_LABEL,
+  momentWords,
   type RefreshPlan,
+  type RestorePlan,
   STATUS_LABEL,
+  toLocalInput,
   untilWords,
   useEnvRuns
 } from './data-api'
@@ -68,9 +72,14 @@ export function RefreshCard({ v }: { v: EnvDataView }) {
     v.refresh_sources[0] ? String(v.refresh_sources[0].env_id) : ''
   )
   const [path, setPath] = useState('')
+  const [at, setAt] = useState('')
   const [plan, setPlan] = useState<RefreshPlan | null>(null)
   const [confirm, setConfirm] = useState('')
-  const planBody = () => ({ source_env_id: Number(source), transfer_path: path.trim() || null })
+  const planBody = () => ({
+    source_env_id: Number(source),
+    transfer_path: path.trim() || null,
+    ...(at ? { at: fromLocalInput(at) } : {})
+  })
   const doPlan = useMutation({
     mutationFn: () =>
       api
@@ -198,6 +207,14 @@ export function RefreshCard({ v }: { v: EnvDataView }) {
         )}
         {plan && (
           <div className='space-y-3 rounded-md border border-slate-200 p-3 dark:border-border'>
+            <RefreshMethod
+              plan={plan}
+              envId={envId}
+              at={at}
+              onAt={setAt}
+              replanning={doPlan.isPending}
+              onReplan={() => doPlan.mutate()}
+            />
             <p className='m-0 text-[12px] text-slate-800 dark:text-foreground'>
               {plan.overwritten}
             </p>
@@ -281,6 +298,77 @@ export function RefreshCard({ v }: { v: EnvDataView }) {
         {rb && !plan && <RollbackBlock v={v} />}
       </div>
     </SectionCard>
+  )
+}
+
+/**
+ * hubx neon: how the plan copies — an instant refresh (a Neon branch of the source, optionally as
+ * it was at a time) or the backup-and-restore copy, with the reason instant did not apply.
+ */
+function RefreshMethod({
+  plan,
+  envId,
+  at,
+  onAt,
+  replanning,
+  onReplan
+}: {
+  plan: RefreshPlan
+  envId: number
+  at: string
+  onAt: (v: string) => void
+  replanning: boolean
+  onReplan: () => void
+}) {
+  if (plan.method === 'neon_branch')
+    return (
+      <div className='space-y-2'>
+        <p className='m-0 flex flex-wrap items-center gap-2 text-[12px] text-slate-800 dark:text-foreground'>
+          <span className='rounded-full border border-nvr-cyan/40 bg-nvr-cyan/10 px-2 py-px text-[11px] font-medium text-slate-800 dark:text-foreground'>
+            Instant refresh
+          </span>
+          Neon makes the copy as a branch of {plan.source.env_key} in seconds, whatever its size,
+          and {plan.target.env_key} switches to it.
+        </p>
+        <div className='flex flex-wrap items-end gap-2'>
+          <div className='w-full max-w-[240px]'>
+            <Field
+              id={`rf-at-${envId}`}
+              label={`As ${plan.source.env_key} was at (your time, optional)`}
+            >
+              <Input
+                id={`rf-at-${envId}`}
+                type='datetime-local'
+                value={at}
+                onChange={(e) => onAt(e.target.value)}
+                className='h-8 text-[13px]'
+              />
+            </Field>
+          </div>
+          <Button size='sm' variant='outline' disabled={replanning} onClick={onReplan}>
+            {replanning && (
+              <Loader2
+                className='h-3.5 w-3.5 animate-spin motion-reduce:animate-none'
+                aria-hidden
+              />
+            )}
+            Plan again
+          </Button>
+        </div>
+        <p className='m-0 text-[11px] text-slate-500 dark:text-muted-foreground'>
+          {plan.neon?.at
+            ? `Copies ${plan.source.env_key} as it was at ${momentWords(plan.neon.at)}.`
+            : `Copies ${plan.source.env_key} as it is when the run starts.`}{' '}
+          Neon keeps {plan.neon?.retention_hours ?? 6} h of history for this project.
+        </p>
+      </div>
+    )
+  if (!plan.method_reason) return null
+  return (
+    <p className='m-0 text-[11px] text-slate-500 dark:text-muted-foreground'>
+      Copied with a backup and a restore. Instant refresh (Neon) does not apply here:{' '}
+      {plan.method_reason}
+    </p>
   )
 }
 
@@ -400,6 +488,324 @@ function RollbackBlock({ v }: { v: EnvDataView }) {
             Roll back the refresh
           </ConfirmButton>
         </div>
+      )}
+      {rollback.isError && (
+        <ErrorNotice description={hubError(rollback.error, 'Could not roll back')} />
+      )}
+      {rb.method === 'neon_branch' && !rb.refusal && rb.retirable && (
+        <RetireOld v={v} runId={rb.run_id} what='refresh' />
+      )}
+    </div>
+  )
+}
+
+/**
+ * hubx neon: remove the old copy of an instant refresh or a restore before its window ends (the
+ * rollback is gone after it). Typed environment key; two presses.
+ */
+function RetireOld({ v, runId, what }: { v: EnvDataView; runId: number; what: string }) {
+  const envId = v.environment.id
+  const invalidate = useInvalidate(envId)
+  const [typed, setTyped] = useState('')
+  const key = v.environment.key
+  const retire = useMutation({
+    mutationFn: () => api.post(`/hub/data/runs/${runId}/retire`, { confirm: typed }),
+    onSuccess: () => {
+      toast.success('The old copy was removed')
+      setTyped('')
+      invalidate()
+    }
+  })
+  return (
+    <details className='mt-3'>
+      <summary className='cursor-pointer text-[12px] font-medium text-slate-700 dark:text-foreground'>
+        Remove the old database now
+      </summary>
+      <div className='mt-2 flex flex-wrap items-end gap-2'>
+        <p className='m-0 w-full text-[12px] text-slate-600 dark:text-muted-foreground'>
+          The {what} keeps the database {key} ran on before it until the window ends. Removing it
+          now ends the window: this {what} can no longer be rolled back.
+        </p>
+        <div className='w-full max-w-[320px]'>
+          <Field id={`retire-${runId}`} label={`Type ${key} to remove it`}>
+            <Input
+              id={`retire-${runId}`}
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              autoComplete='off'
+              className='h-8 font-mono text-[13px]'
+            />
+          </Field>
+        </div>
+        <ConfirmButton
+          title='Remove the old database'
+          confirmLabel='Remove it for good?'
+          className={dangerGhost}
+          armedClassName={dangerArmed}
+          disabled={typed.trim() !== key || retire.isPending}
+          onConfirm={() => retire.mutate()}
+        >
+          Remove the old database
+        </ConfirmButton>
+      </div>
+      {retire.isError && (
+        <ErrorNotice description={hubError(retire.error, 'Could not remove the old database')} />
+      )}
+    </details>
+  )
+}
+
+/**
+ * hubx neon: restore this environment's database to a moment — a Neon branch as it was then, or
+ * an RDS restore into a new instance — then the environment switches to the copy. Plan → typed
+ * key (+ a reason on production) → run; undo within the window.
+ */
+export function RestoreCard({ v }: { v: EnvDataView }) {
+  const envId = v.environment.id
+  const invalidate = useInvalidate(envId)
+  const r = v.restore
+  const [at, setAt] = useState('')
+  const [plan, setPlan] = useState<RestorePlan | null>(null)
+  const [confirm, setConfirm] = useState('')
+  const [reason, setReason] = useState('')
+  const iso = fromLocalInput(at)
+  const doPlan = useMutation({
+    mutationFn: () =>
+      api
+        .post<{ data: RestorePlan }>(`/hub/environments/${envId}/data/restore/plan`, { at: iso })
+        .then((x) => x.data.data),
+    onSuccess: (p) => {
+      setPlan(p)
+      setConfirm('')
+    }
+  })
+  const start = useMutation({
+    mutationFn: () =>
+      api.post(`/hub/environments/${envId}/data/restore`, {
+        at: iso,
+        plan_hash: plan?.plan_hash,
+        confirm,
+        reason: reason.trim() || undefined
+      }),
+    onSuccess: () => {
+      toast.success('Restore started')
+      setPlan(null)
+      setReason('')
+      invalidate()
+    },
+    onError: (err) => {
+      const p = (err as { response?: { data?: { plan?: RestorePlan } } }).response?.data?.plan
+      if (p) setPlan(p)
+    }
+  })
+  const description =
+    'Brings this environment’s database back to how it was at a moment you pick, as a new copy the app switches to. The database it runs on now is kept, untouched, for 24 hours.'
+  if (!r) return null
+  if (!r.provider)
+    return (
+      <SectionCard title='Restore to a point in time' description={description}>
+        <p className='m-0 px-4 py-3 text-[12px] text-slate-500 dark:text-muted-foreground'>
+          A restore needs a database on a Neon branch or an RDS instance the Hub manages. {r.why}
+        </p>
+      </SectionCard>
+    )
+  const reasonOk = !plan?.reason_required || reason.trim().length >= 8
+  const providerWords = r.provider === 'neon' ? 'Neon branch' : 'RDS instance'
+  return (
+    <SectionCard title='Restore to a point in time' description={description}>
+      <div className='space-y-3 p-4'>
+        {!v.gate.restore_enabled ? (
+          <p className='m-0 text-[12px] text-slate-600 dark:text-muted-foreground'>
+            Point-in-time restores are switched off on this Hub. An administrator turns them on
+            under Switches.
+          </p>
+        ) : (
+          <>
+            <p className='m-0 text-[12px] text-slate-600 dark:text-muted-foreground'>
+              {r.window
+                ? `This ${providerWords} can go back to any moment from ${momentWords(r.window.earliest)} to ${momentWords(r.window.latest)}.`
+                : (r.window_problem ?? `The ${providerWords}’s restore window is not known yet.`)}
+            </p>
+            <div className='flex flex-wrap items-end gap-2'>
+              <div className='w-full max-w-[240px]'>
+                <Field id={`pitr-at-${envId}`} label='Restore to (your time)'>
+                  <Input
+                    id={`pitr-at-${envId}`}
+                    type='datetime-local'
+                    value={at}
+                    min={toLocalInput(r.window?.earliest)}
+                    max={toLocalInput(r.window?.latest)}
+                    onChange={(e) => {
+                      setAt(e.target.value)
+                      setPlan(null)
+                    }}
+                    className='h-8 text-[13px]'
+                  />
+                </Field>
+              </div>
+              <Button
+                size='sm'
+                variant='outline'
+                disabled={!iso || doPlan.isPending}
+                onClick={() => doPlan.mutate()}
+              >
+                {doPlan.isPending && (
+                  <Loader2
+                    className='h-3.5 w-3.5 animate-spin motion-reduce:animate-none'
+                    aria-hidden
+                  />
+                )}
+                Plan the restore
+              </Button>
+            </div>
+            {doPlan.isError && (
+              <ErrorNotice description={hubError(doPlan.error, 'Could not plan the restore')} />
+            )}
+          </>
+        )}
+        {plan && (
+          <div className='space-y-3 rounded-md border border-slate-200 p-3 dark:border-border'>
+            <ul className='m-0 list-disc space-y-1 pl-5 text-[12px] text-slate-800 dark:text-foreground'>
+              {plan.changes.map((c) => (
+                <li key={c}>{c}</li>
+              ))}
+            </ul>
+            <ul className='m-0 list-none space-y-1 p-0'>
+              <CheckLine state='warn' text={plan.data_loss} />
+              <CheckLine state='warn' text={`Downtime: ${plan.downtime}`} />
+              {plan.cost && (
+                <CheckLine
+                  state='ok'
+                  text={
+                    plan.cost.monthly_cents != null
+                      ? `Cost: about ${(plan.cost.monthly_cents / 100).toLocaleString([], {
+                          style: 'currency',
+                          currency: plan.cost.currency ?? 'USD'
+                        })} a month. ${plan.cost.text}`
+                      : `Cost: ${plan.cost.text}`
+                  }
+                />
+              )}
+              {plan.checks.map((c) => (
+                <CheckLine key={c.id} state={c.state} text={c.text} />
+              ))}
+            </ul>
+            {plan.blocked ? (
+              <p className='m-0 text-[12px] font-medium text-red-700 dark:text-red-400'>
+                This restore cannot start yet: fix the refused checks above, then plan again.
+              </p>
+            ) : (
+              <div className='space-y-2'>
+                <div className='w-full max-w-[480px]'>
+                  <Field
+                    id={`pitr-why-${envId}`}
+                    label={
+                      plan.reason_required
+                        ? 'Why (required on production, kept with the run)'
+                        : 'Why (optional, kept with the run)'
+                    }
+                  >
+                    <Input
+                      id={`pitr-why-${envId}`}
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      placeholder='A bad import at 10:02 overwrote the budgets'
+                      className='h-8 text-[13px]'
+                    />
+                  </Field>
+                </div>
+                <div className='flex flex-wrap items-end gap-2'>
+                  <div className='w-full max-w-[320px]'>
+                    <Field id={`pitr-confirm-${envId}`} label={`Type ${plan.confirm} to restore`}>
+                      <Input
+                        id={`pitr-confirm-${envId}`}
+                        value={confirm}
+                        onChange={(e) => setConfirm(e.target.value)}
+                        autoComplete='off'
+                        className='h-8 font-mono text-[13px]'
+                      />
+                    </Field>
+                  </div>
+                  <ConfirmButton
+                    title={`Restore ${plan.environment.key}`}
+                    confirmLabel={`Restore ${plan.environment.key} to ${momentWords(plan.at)}?`}
+                    className={dangerGhost}
+                    armedClassName={dangerArmed}
+                    disabled={confirm.trim() !== plan.confirm || !reasonOk || start.isPending}
+                    onConfirm={() => start.mutate()}
+                  >
+                    Restore {plan.environment.key}
+                  </ConfirmButton>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        {start.isError && (
+          <ErrorNotice description={hubError(start.error, 'Could not start the restore')} />
+        )}
+        {r.rollback && !plan && <RestoreRollback v={v} />}
+      </div>
+    </SectionCard>
+  )
+}
+
+/** Undo the newest restore (typed environment key), or remove its old database early. */
+function RestoreRollback({ v }: { v: EnvDataView }) {
+  const envId = v.environment.id
+  const invalidate = useInvalidate(envId)
+  const rb = v.restore?.rollback
+  const [typed, setTyped] = useState('')
+  const rollback = useMutation({
+    mutationFn: () => api.post(`/hub/data/runs/${rb?.run_id}/rollback`, { confirm: typed }),
+    onSuccess: () => {
+      toast.success('Rollback started')
+      setTyped('')
+      invalidate()
+    }
+  })
+  if (!rb) return null
+  return (
+    <div className='border-t border-slate-200 pt-3 dark:border-border'>
+      <h4 className='m-0 text-[12px] font-semibold text-slate-800 dark:text-foreground'>
+        Undo the last restore
+      </h4>
+      {rb.refusal ? (
+        <p className='m-0 mt-1 text-[12px] text-slate-500 dark:text-muted-foreground'>
+          {rb.refusal}
+        </p>
+      ) : (
+        <>
+          <div className='mt-1 flex flex-wrap items-end gap-2'>
+            <p className='m-0 w-full text-[12px] text-slate-600 dark:text-muted-foreground'>
+              Switches {v.environment.key} back to the database it ran on before restore #
+              {rb.run_id} and deletes the restored copy, {untilWords(rb.expires_at)}. What was
+              written since the restore is lost.
+            </p>
+            <div className='w-full max-w-[320px]'>
+              <Field id={`pitr-rb-${envId}`} label={`Type ${rb.confirm} to roll back`}>
+                <Input
+                  id={`pitr-rb-${envId}`}
+                  value={typed}
+                  onChange={(e) => setTyped(e.target.value)}
+                  autoComplete='off'
+                  className='h-8 font-mono text-[13px]'
+                />
+              </Field>
+            </div>
+            <ConfirmButton
+              title='Roll back the restore'
+              confirmLabel='Switch back to the old database?'
+              className={dangerGhost}
+              armedClassName={dangerArmed}
+              disabled={typed.trim() !== rb.confirm || rollback.isPending}
+              onConfirm={() => rollback.mutate()}
+            >
+              Roll back the restore
+            </ConfirmButton>
+          </div>
+          {rb.retirable && <RetireOld v={v} runId={rb.run_id} what='restore' />}
+        </>
       )}
       {rollback.isError && (
         <ErrorNotice description={hubError(rollback.error, 'Could not roll back')} />
@@ -548,7 +954,13 @@ function RunRow({ run, envId }: { run: DataRun; envId: number }) {
   const resume = useMutation({
     mutationFn: () => api.post(`/hub/data/runs/${run.id}/resume`, {}),
     onSuccess: () => {
-      toast.success(run.kind === 'refresh' ? 'Refresh resumed' : 'Rollback resumed')
+      toast.success(
+        run.kind === 'refresh'
+          ? 'Refresh resumed'
+          : run.kind === 'pitr'
+            ? 'Restore resumed'
+            : 'Rollback resumed'
+      )
       invalidate()
     }
   })
@@ -562,12 +974,13 @@ function RunRow({ run, envId }: { run: DataRun; envId: number }) {
     }
   })
   const resumable =
-    (run.kind === 'refresh' || run.kind === 'refresh_rollback') &&
+    ['refresh', 'refresh_rollback', 'pitr', 'pitr_rollback'].includes(run.kind) &&
     (run.status === 'interrupted' || run.status === 'failed') &&
     !run.artifact?.rolled_back_at &&
     !run.artifact?.abandoned_at
   const abandonable =
-    run.status === 'interrupted' || (run.kind === 'refresh' && run.status === 'failed')
+    run.status === 'interrupted' ||
+    ((run.kind === 'refresh' || run.kind === 'pitr') && run.status === 'failed')
   const want = run.abandon_confirm ?? String(run.id)
   const Chevron = open ? ChevronDown : ChevronRight
   return (
@@ -636,7 +1049,11 @@ function RunRow({ run, envId }: { run: DataRun; envId: number }) {
               disabled={resume.isPending}
               onClick={() => resume.mutate()}
             >
-              {run.kind === 'refresh' ? 'Resume the refresh' : 'Resume the rollback'}
+              {run.kind === 'refresh'
+                ? 'Resume the refresh'
+                : run.kind === 'pitr'
+                  ? 'Resume the restore'
+                  : 'Resume the rollback'}
             </Button>
           )}
           {abandonable && (

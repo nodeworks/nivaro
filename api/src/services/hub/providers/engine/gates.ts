@@ -254,9 +254,14 @@ export async function judgeChangeGates(o: ChangeGateInput): Promise<ChangeGateAn
   const appIds = o.appId != null ? [o.appId] : []
   const envOpt = o.environmentId != null ? { envId: o.environmentId } : {}
   let frozen: Awaited<ReturnType<typeof freezeRefusal>>
-  if (origin?.kind === 'promotion') {
+  if (
+    origin?.kind === 'promotion' ||
+    (origin?.kind === 'data' && (await dataRunIsRollbackLike(origin.runId)))
+  ) {
     // The promotion judged its freezes and windows (a rollback is exempt from freezes); only a
-    // retired app is refused here, as the promotion's own start refuses it.
+    // retired app is refused here, as the promotion's own start refuses it. A Hub point-in-time
+    // restore and a refresh / restore rollback are treated like a rollback the same way; an
+    // instant refresh is not (it is judged below like any change).
     frozen = await archivedRefusal({ appIds, envId: o.environmentId ?? null })
   } else if (origin?.kind === 'retirement') {
     // As the retirement's own steps: action `retire` (no ENV_ARCHIVED), its own freeze left out.
@@ -276,7 +281,9 @@ export async function judgeChangeGates(o: ChangeGateInput): Promise<ChangeGateAn
       message:
         origin?.kind === 'promotion'
           ? 'Part of a promotion: its freezes and deploy windows were judged when it started.'
-          : 'No freeze or closed deploy window.'
+          : origin?.kind === 'data'
+            ? 'Part of a data run: a restore or a rollback is treated like a rollback; anything else was judged against freezes and deploy windows.'
+            : 'No freeze or closed deploy window.'
     })
 
   let checklist = false
@@ -340,7 +347,203 @@ const ORIGIN_ACTIONS: Record<ChangeOrigin['kind'], readonly PlanAction[]> = {
   retirement: ['delete'],
   renewal: ['reapply', 'update'],
   // Narrowed by the build's status in judgeOrigin: running = the first three, removing = delete.
-  location: ['create', 'adopt', 'update', 'delete']
+  location: ['create', 'adopt', 'update', 'delete'],
+  // Narrowed in judgeOrigin: writes only while the run runs, deletes only of what it listed.
+  data: ['create', 'adopt', 'update', 'delete']
+}
+
+/** A restore, its rollback or a refresh rollback (freeze-exempt like a rollback); not a refresh. */
+async function dataRunIsRollbackLike(runId: number): Promise<boolean> {
+  const r = (await db('nivaro_hub_data_runs')
+    .where({ id: Number(runId) })
+    .first('kind')) as { kind: string } | undefined
+  return !!r && ['pitr', 'pitr_rollback', 'refresh_rollback'].includes(String(r.kind))
+}
+
+/** The data run kinds that may carry provider changes (services/hub/data). */
+const DATA_ORIGIN_RUNS: readonly string[] = ['refresh', 'refresh_rollback', 'pitr', 'pitr_rollback']
+
+function idList(v: unknown): Set<number> {
+  const out = new Set<number>()
+  if (Array.isArray(v)) for (const x of v) if (Number.isSafeInteger(Number(x))) out.add(Number(x))
+  return out
+}
+
+/**
+ * hubx neon: what a data run may do to its app's resources. The run's own row decides, re-read at
+ * every plan, start and resume: writes (create / adopt / update) only while it is `running` and
+ * only on this environment, an update only of a resource the run made or adopted (`made`), a
+ * delete only of a resource the run listed (`made` or `retire`), also after it ended.
+ */
+async function judgeDataOrigin(
+  runId: number,
+  c: {
+    appId: number | null
+    environmentId: number | null
+    actions: PlanAction[]
+    resourceIds?: ReadonlyArray<number | null | undefined>
+    fieldKeys?: ReadonlyArray<string[]>
+  },
+  bad: (message: string) => ResourceChangeError
+): Promise<void> {
+  const r = (await db('nivaro_hub_data_runs')
+    .where({ id: Number(runId) })
+    .first('id', 'kind', 'status', 'environment_id', 'artifact')) as
+    | Record<string, unknown>
+    | undefined
+  if (!r || !DATA_ORIGIN_RUNS.includes(String(r.kind)))
+    throw bad('The data run this change belongs to is gone.')
+  const env = (await db('nivaro_hub_environments')
+    .where({ id: Number(r.environment_id) })
+    .first('app_id')) as { app_id: unknown } | undefined
+  if (!env || Number(env.app_id) !== Number(c.appId))
+    throw bad("A data run changes only its own app's resources.")
+  if (c.environmentId != null && Number(c.environmentId) !== Number(r.environment_id))
+    throw bad('A data run changes only its own environment.')
+  let art: Record<string, unknown> = {}
+  try {
+    const raw = typeof r.artifact === 'string' ? JSON.parse(r.artifact) : r.artifact
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) art = raw as Record<string, unknown>
+  } catch {
+    art = {}
+  }
+  const made = idList((art.made as { resources?: unknown } | undefined)?.resources)
+  const retire = idList((art.retire as { resources?: unknown } | undefined)?.resources)
+  const ids = c.resourceIds ?? []
+  const isListed = (i: number) =>
+    ids[i] != null && (made.has(Number(ids[i])) || retire.has(Number(ids[i])))
+  for (const [i, a] of c.actions.entries()) {
+    if (a === 'delete') {
+      if (!isListed(i)) throw bad('A data run deletes only the resources it listed.')
+      continue
+    }
+    // The one update a removal needs: deletion protection off on an RDS instance it deletes next
+    // (the planned op is judged too: rds is the only type with that field).
+    const keys = c.fieldKeys?.[i] ?? []
+    if (a === 'update' && keys.length === 1 && keys[0] === 'deletion_protection' && isListed(i))
+      continue
+    if (String(r.status) !== 'running')
+      throw bad('The data run this change belongs to is not running.')
+    if (c.environmentId == null)
+      throw bad("A data run makes resources only in its own environment's scope.")
+    if (a === 'update' && (ids[i] == null || !made.has(Number(ids[i]))))
+      throw bad('A data run updates only the resources it made or adopted.')
+  }
+}
+
+/**
+ * hubx neon (security): a create that COPIES a database — an RDS instance restored from another
+ * (`restore_from`) or a Neon branch made from a parent — reads everything in its source. The
+ * source must be a managed resource of the same connection, app AND environment as the change
+ * (production restores only itself), or the source a Hub data run carrying the change declared
+ * in its own stored plan (`copy_source_row`, written by Hub code; never a request field). A Neon
+ * parent is resolved to its managed branch row (empty = the project's primary branch); a parent
+ * the Hub does not manage is refused. A branch of a project made in the same change has no data.
+ */
+export async function copySourceRefusal(o: {
+  type: string
+  fields: Record<string, unknown>
+  rowsById: Map<number, HubResourceRow>
+  peers: HubResourceRow[]
+  appId: number | null
+  envId: number | null
+  origin: ChangeOrigin | null
+  /**
+   * Review: an UPDATE that copies another branch's data into this one — a branch's
+   * `resetFromParent` — is judged too: the branch row being reset (its Neon parent is the source).
+   */
+  resetOf?: HubResourceRow | null
+}): Promise<{ field: string; message: string } | null> {
+  // Only a create copies an RDS instance (restore_from is create-only); an update of a restored
+  // instance (deletion protection, size) copies nothing.
+  if (o.resetOf && o.type !== 'neon.branch') return null
+  let field: string
+  let source: HubResourceRow | null = null
+  /** The project row a primary-branch copy reads (a data run may declare it). */
+  let projectRow: number | null = null
+  if (o.type === 'aws.rds_instance') {
+    const v = o.fields.restore_from
+    if (v == null || v === '') return null
+    field = 'restore_from'
+    const id =
+      typeof v === 'object' && v !== null
+        ? Number((v as { resourceId?: unknown }).resourceId)
+        : Number.NaN
+    source = Number.isSafeInteger(id) && id > 0 ? (o.rowsById.get(id) ?? null) : null
+    if (source?.type !== 'aws.rds_instance' || source.deleted_at)
+      return { field, message: 'must point at an RDS instance the Hub manages' }
+  } else if (o.type === 'neon.branch' && o.resetOf) {
+    if (o.fields.resetFromParent !== true) return null
+    field = 'resetFromParent'
+    const row = o.resetOf
+    const [proj] = String(row.external_id ?? '').split('/')
+    const parent = row.observed?.fields?.parent
+    if (typeof parent !== 'string' || !parent || !proj)
+      return { field, message: 'resets from a parent branch the Hub does not know' }
+    source =
+      o.peers.find(
+        (r) => r.type === 'neon.branch' && !r.deleted_at && r.external_id === `${proj}/${parent}`
+      ) ?? null
+  } else if (o.type === 'neon.branch') {
+    field = 'parent'
+    const p = o.fields.project
+    const pid =
+      typeof p === 'object' && p !== null
+        ? Number((p as { resourceId?: unknown }).resourceId)
+        : Number.NaN
+    if (!Number.isSafeInteger(pid) || pid < 0) return null // a project made in this change
+    const project = o.rowsById.get(pid)
+    if (!project?.external_id)
+      return { field: 'project', message: 'must be a Neon project the Hub manages' }
+    projectRow = project.id
+    const prefix = `${project.external_id}/`
+    const branches = o.peers.filter(
+      (r) =>
+        r.type === 'neon.branch' && !r.deleted_at && String(r.external_id ?? '').startsWith(prefix)
+    )
+    const parent = typeof o.fields.parent === 'string' ? o.fields.parent.trim() : ''
+    source = parent
+      ? (branches.find((r) => r.external_id === `${prefix}${parent}`) ??
+        branches.find((r) => r.observed?.fields?.name === parent) ??
+        null)
+      : (branches.find((r) => r.observed?.fields?.default === true) ?? null)
+  } else return null
+  const own =
+    !!source &&
+    o.envId != null &&
+    source.scope === 'app' &&
+    source.app_id === o.appId &&
+    source.environment_id === o.envId
+  if (own) return null
+  if (o.origin?.kind === 'data') {
+    const r = (await db('nivaro_hub_data_runs')
+      .where({ id: Number(o.origin.runId) })
+      .first('plan', 'environment_id')) as { plan: unknown; environment_id: unknown } | undefined
+    let declared: number | null = null
+    try {
+      const plan = typeof r?.plan === 'string' ? JSON.parse(r.plan) : r?.plan
+      const n = Number((plan as { copy_source_row?: unknown } | null)?.copy_source_row)
+      declared = Number.isSafeInteger(n) && n > 0 ? n : null
+    } catch {
+      declared = null
+    }
+    // An RDS restore copies a WHOLE instance: only ever the environment's own (no declared
+    // exception — review). A Neon branch may copy the source a refresh declared.
+    if (
+      o.type === 'neon.branch' &&
+      declared != null &&
+      Number(r?.environment_id) === o.envId &&
+      (source?.id === declared ||
+        (o.type === 'neon.branch' && !o.fields.parent && projectRow === declared))
+    )
+      return null
+  }
+  return {
+    field,
+    message: source
+      ? 'copies a database of another app or environment: a copy may only read this environment’s own database'
+      : 'must name a branch the Hub manages in this environment (empty = the project’s primary branch)'
+  }
 }
 
 /** What a running location build may do to the shared resources it carries. */
@@ -481,6 +684,10 @@ export async function judgeOrigin(
         (c.environmentId == null ? null : Number(c.environmentId))
     )
       throw bad('The resource this renewal is for is not a renewable resource of this app.')
+    return
+  }
+  if (origin.kind === 'data') {
+    await judgeDataOrigin(origin.runId, c, bad)
     return
   }
   if (origin.kind === 'promotion') {

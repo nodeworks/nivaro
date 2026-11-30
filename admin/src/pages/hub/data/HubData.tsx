@@ -32,7 +32,7 @@ import {
   SecretInput,
   SectionCard
 } from '../hub-parts'
-import { RefreshCard, RehearsalCard, RunsCard } from './DataOps'
+import { RefreshCard, RehearsalCard, RestoreCard, RunsCard } from './DataOps'
 import {
   ago,
   type BackupPolicy,
@@ -222,7 +222,8 @@ function DataAdmin() {
 const SWITCHES: Array<{ key: keyof DataGate; label: string }> = [
   { key: 'refresh_enabled', label: 'Refreshes' },
   { key: 'drill_enabled', label: 'Restore drills' },
-  { key: 'rehearsal_enabled', label: 'Move rehearsals' }
+  { key: 'rehearsal_enabled', label: 'Move rehearsals' },
+  { key: 'restore_enabled', label: 'Point-in-time restores' }
 ]
 
 /**
@@ -336,6 +337,7 @@ function EnvDataPanel({ envId }: { envId: number }) {
       <BackupStatusCard v={v} />
       <PolicyCard v={v} />
       <RefreshCard v={v} />
+      <RestoreCard v={v} />
       <RehearsalCard v={v} />
       <RunsCard envId={envId} />
     </div>

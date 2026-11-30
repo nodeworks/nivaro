@@ -126,6 +126,12 @@ export interface HubDatabase {
   /** Spec 5.10 C: the stack's own Postgres on the box (BUNDLED_DB_NOTE says what that means). */
   bundled?: true
   note?: string
+  /**
+   * hubx neon (migration 590): the Hub data run that keeps this record for its rollback window
+   * (an instant refresh or a restore switched the environment away from it, or to it). Nothing
+   * else attaches or deletes it meanwhile. null = free.
+   */
+  held_by_run?: number | null
 }
 
 export interface HubServerTls {
@@ -152,6 +158,7 @@ interface DbRow {
   created_by_hub: boolean
   last_check: HubDbCheck | null
   checked_at: string | null
+  held_by_run: number | null
 }
 
 const TABLE = 'nivaro_hub_databases'
@@ -188,7 +195,8 @@ function toRow(r: Record<string, unknown>): DbRow {
     adopted: bool(r.adopted),
     created_by_hub: bool(r.created_by_hub),
     last_check: parseCheck(r.last_check),
-    checked_at: isoOrNull(r.checked_at)
+    checked_at: isoOrNull(r.checked_at),
+    held_by_run: r.held_by_run == null ? null : Number(r.held_by_run)
   }
 }
 
@@ -242,6 +250,7 @@ function publicDatabase(row: DbRow, server: ServerInfo | null, env: EnvLink | nu
     connection: maskSecret(row.connection),
     environment: env,
     server_tls: server?.tls ?? null,
+    held_by_run: row.held_by_run,
     ...(isBundledRecord(row) ? { bundled: true as const, note: BUNDLED_DB_NOTE } : {})
   }
 }
@@ -960,9 +969,16 @@ export async function attachDatabase(
   id: number,
   envId: number,
   trx?: Knex,
-  opts: { expect?: HubDatabaseStatus[] } = {}
+  opts: {
+    expect?: HubDatabaseStatus[]
+    /** hubx neon: the data run that holds the record (its own switch); any other is refused. */
+    heldBy?: number
+  } = {}
 ): Promise<void> {
   const go = async (k: Knex) => {
+    const held = (await k(TABLE).where({ id }).first()) as Record<string, unknown> | undefined
+    if (held?.held_by_run != null && Number(held.held_by_run) !== Number(opts.heldBy ?? -1))
+      throw heldError(Number(held.held_by_run))
     const q = k(TABLE).where({ id }).whereNot({ status: 'dropping' })
     if (opts.expect) q.whereIn('status', opts.expect)
     const n = await q.update({ updated_at: now() })
@@ -1018,6 +1034,7 @@ export async function deleteDatabase(
 ): Promise<{ dropped: boolean }> {
   const first = await getRow(id)
   if (!first) throw new HubDbError('NOT_FOUND', 'Database not found.', 404)
+  if (first.held_by_run != null) throw heldError(first.held_by_run)
   if (o.confirm !== first.database_name)
     throw new HubDbError('CONFIRM_REQUIRED', 'Type the database name to confirm.', 400)
   return withDbLock(id, () => (o.drop ? dropLocked(id) : detachLocked(id)))
@@ -1114,6 +1131,84 @@ async function dropLocked(id: number): Promise<{ dropped: boolean }> {
   }
   await db(TABLE).where({ id, status: 'dropping' }).del()
   return { dropped: true }
+}
+
+// ─── Held for a data run's rollback window (hubx neon, migration 590) ───────
+
+function heldError(runId: number): HubDbError {
+  return new HubDbError(
+    'HELD_FOR_ROLLBACK',
+    `A refresh or restore (data run ${runId}) keeps this database for its rollback window: roll it back or remove the old copy from Backups & data first.`
+  )
+}
+
+/**
+ * Records the copy a data run made (a Neon branch at a time, a restored RDS instance) as a ready,
+ * adopted database row held by the run: the connection sealed, `made` markers never set (the Hub
+ * never drops it as "its own"; a data run removes it by detaching only). No network: the run
+ * checks the connection itself before it switches. Answers the new row id.
+ */
+export async function recordCopyDatabase(o: {
+  serverId: number | null
+  connection: HubDbConnection
+  runId: number
+  by: string | null
+}): Promise<number> {
+  refuseBundledName(o.connection.database)
+  let sealed: string
+  try {
+    sealed = sealStoredConnection({ ...o.connection })
+  } catch (err) {
+    throw toHubDbError(err, { passwords: [o.connection.password] })
+  }
+  return db.transaction(async (trx) => {
+    const id = await insertReturningId(trx, TABLE, {
+      server_id: o.serverId,
+      engine: o.connection.engine,
+      host: o.connection.host,
+      port: o.connection.port,
+      database_name: o.connection.database,
+      login_name: o.connection.user,
+      connection: sealed,
+      status: 'ready',
+      adopted: true,
+      created_by_hub: true,
+      held_by_run: o.runId,
+      created_by: o.by && /^[0-9a-f-]{36}$/i.test(o.by) ? o.by : null,
+      created_at: now(),
+      updated_at: now()
+    })
+    return Number(id)
+  })
+}
+
+/** Holds (runId) or frees (null) a record; a record another run holds is never taken over. */
+export async function holdDatabase(id: number, runId: number | null, k: Knex = db): Promise<void> {
+  const q = k(TABLE).where({ id })
+  if (runId !== null) q.where((w) => w.whereNull('held_by_run').orWhere({ held_by_run: runId }))
+  const n = await q.update({ held_by_run: runId, updated_at: now() })
+  if (!n && runId !== null) {
+    const row = await getRow(id, k)
+    if (!row) throw new HubDbError('NOT_FOUND', 'Database not found.', 404)
+    throw heldError(Number(row.held_by_run))
+  }
+}
+
+/**
+ * Removes a record a data run held once its window ended (detach only: the database goes with the
+ * branch or instance the run deletes, or stays on its server). Refused while an environment uses
+ * it or another run holds it; answers false when it is already gone.
+ */
+export async function removeHeldDatabase(id: number, runId: number): Promise<boolean> {
+  return db.transaction(async (trx) => {
+    const row = await getRow(id, trx)
+    if (!row) return false
+    if (row.held_by_run != null && row.held_by_run !== runId) throw heldError(row.held_by_run)
+    if (await attached(id, trx))
+      throw new HubDbError('IN_USE', 'An environment uses this database; it was kept.')
+    await trx(TABLE).where({ id }).del()
+    return true
+  })
 }
 
 // ─── SQLite (0.3.215) ────────────────────────────────────────────────────────

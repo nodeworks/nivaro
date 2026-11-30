@@ -15,6 +15,8 @@ export type DataRunKind =
   | 'refresh'
   | 'refresh_rollback'
   | 'rehearsal'
+  | 'pitr'
+  | 'pitr_rollback'
 
 export type DataRunStatus =
   | 'running'
@@ -186,7 +188,13 @@ export interface EnvDataView {
     expires_at: string | null
     /** The database the refresh replaced (pinned when it was planned). */
     database: string | null
+    /** hubx neon: `neon_branch` = an instant refresh (its old branch can be removed early). */
+    method?: 'copy' | 'neon_branch'
+    /** The Hub can prove which database is live: the old one may be removed now. */
+    retirable?: boolean
   } | null
+  /** hubx neon: point-in-time restore (absent from older Hubs). */
+  restore?: RestoreView
   refresh_sources: Array<{ env_id: number; env_key: string }>
   shared_deployments: Array<{ id: number; key: string; name: string }>
 }
@@ -195,6 +203,76 @@ export interface DataGate {
   refresh_enabled: boolean
   drill_enabled: boolean
   rehearsal_enabled: boolean
+  /** hubx neon (absent from older Hubs = off). */
+  restore_enabled?: boolean
+}
+
+/** Where this environment's database lives for a point-in-time restore, and its newest restore. */
+export interface RestoreView {
+  provider: 'neon' | 'rds' | null
+  /** Why a restore cannot be made here (no managed Neon branch / RDS instance). */
+  why: string | null
+  window: { earliest: string; latest: string } | null
+  window_problem: string | null
+  rollback: {
+    run_id: number
+    refusal: string | null
+    expires_at: string | null
+    /** What a person types: the environment key. */
+    confirm: string
+    retired: boolean
+    /** The Hub can prove which database is live: the old one may be removed now. */
+    retirable?: boolean
+  } | null
+}
+
+export interface RestorePlan {
+  kind: 'pitr'
+  environment: { id: number; key: string; production: boolean; production_reasons: string[] }
+  provider: 'neon' | 'rds' | null
+  at: string | null
+  window: { earliest: string | null; latest: string | null }
+  changes: string[]
+  data_loss: string
+  downtime: string
+  cost: { monthly_cents: number | null; currency: string | null; text: string } | null
+  others: number
+  checks: RefreshCheck[]
+  blocked: boolean
+  rollback_hours: number
+  confirm: string
+  reason_required: boolean
+  plan_hash: string
+}
+
+/** A UTC instant as the local "date and time" an input of type datetime-local shows. */
+export function toLocalInput(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/** A datetime-local value (the viewer's own time) as a UTC instant; null when empty or unreadable. */
+export function fromLocalInput(v: string): string | null {
+  if (!v) return null
+  const t = new Date(v).getTime()
+  return Number.isFinite(t) ? new Date(t).toISOString() : null
+}
+
+/** "Nov 30, 2:05 PM (19:05 UTC)" — a moment in the viewer's time with UTC beside it. */
+export function momentWords(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  const local = d.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit'
+  })
+  return `${local} (${d.toISOString().slice(11, 16)} UTC)`
 }
 
 export interface RefreshCheck {
@@ -236,6 +314,16 @@ export interface RefreshPlan {
   rollback_hours: number
   confirm: string | null
   plan_hash: string
+  /** hubx neon: `neon_branch` = instant (a Neon branch of the source), `copy` = backup + restore. */
+  method?: 'copy' | 'neon_branch'
+  /** Why an instant refresh did not apply (copy plans). */
+  method_reason?: string | null
+  neon?: {
+    at: string | null
+    retention_hours: number
+    source_branch: string
+    target_branch: string
+  }
 }
 
 export const dataKeys = {
@@ -251,7 +339,9 @@ export const KIND_LABEL: Record<DataRunKind, string> = {
   restore_drill: 'Restore drill',
   refresh: 'Refresh',
   refresh_rollback: 'Refresh rollback',
-  rehearsal: 'Move rehearsal'
+  rehearsal: 'Move rehearsal',
+  pitr: 'Point-in-time restore',
+  pitr_rollback: 'Restore rollback'
 }
 
 export const STATUS_LABEL: Record<DataRunStatus, string> = {

@@ -238,7 +238,7 @@ export async function staleRuns(now = new Date()): Promise<DataRun[]> {
 /** Refreshes whose rollback window ended while they still hold a keep set or rollback file. */
 export async function expiredRollbacks(now = new Date()): Promise<DataRun[]> {
   const rows = (await db(RUNS)
-    .where({ kind: 'refresh' })
+    .whereIn('kind', ['refresh', 'pitr'])
     .whereNotNull('expires_at')
     .where('expires_at', '<', now)
     .whereNotIn('status', [...OPEN_DATA_STATUSES])
