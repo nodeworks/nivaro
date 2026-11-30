@@ -25,6 +25,14 @@
     </td>
   </tr>
   {% endif %}
+  {% if app.cost_text != '' %}
+  <tr>
+    <td style="padding:8px 0 0;">
+      <p style="margin:0 0 4px;font-size:12px;font-weight:600;color:#475569;text-transform:uppercase;letter-spacing:0.04em;">Costs</p>
+      <p style="margin:0 0 2px;font-size:13px;color:#334155;">{{ app.cost_text }}</p>
+    </td>
+  </tr>
+  {% endif %}
   <tr>
     <td style="padding:8px 0 0;">
       <p style="margin:0 0 4px;font-size:12px;font-weight:600;color:#475569;text-transform:uppercase;letter-spacing:0.04em;">Deploys</p>

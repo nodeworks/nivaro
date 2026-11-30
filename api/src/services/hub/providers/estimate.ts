@@ -1,5 +1,12 @@
 import { db } from '../../../db/index.js'
 import { awsMeasuredEgress, awsResourceEgress } from './aws/egress.js'
+import {
+  alertsOf,
+  BUDGET_ALERTS,
+  type BudgetAlerts,
+  checkThresholdsInput,
+  parseThresholds
+} from './cost-watch-math.js'
 import type { PlanCostTotal } from './engine/contract.js'
 import { applyRates, effectiveRates, unknownEstimate } from './pricing/index.js'
 import type {
@@ -50,17 +57,47 @@ export interface CostsLiveDeps {
   resourceEgress: (connectionId: number, type: string, externalId: string) => number | null
   /** Over-budget alerts (Task 13's notifyHub('cost.over_budget') when it lands). */
   notifyOverBudget: ((p: OverBudgetNotice) => Promise<void>) | null
+  /**
+   * Cost watch (idea 16): the on-call page at a budget's top threshold (null = the default,
+   * services/hub/incident/paging.ts openPage). Answers the page id, or null when the app has no
+   * enabled on-call rota.
+   */
+  pageOverBudget: ((p: BudgetPage) => Promise<{ page_id: number } | null>) | null
+  /** Cost watch: the notices for one app's new cost anomalies (null = the default delivery). */
+  notifyAnomalies: ((p: AnomalyNotice) => Promise<void>) | null
   estimateTimeoutMs: number
 }
 
 export interface OverBudgetNotice {
   appId: number
   appKey: string
-  pct: 80 | 100
+  /** The threshold crossed (80, 100, … — the budget's own list). */
+  pct: number
   forecastCents: number
   budgetCents: number
   currency: string
   month: string
+  /** Cost watch: what crossed it — the forecast (default) or the month so far. */
+  kind?: 'forecast' | 'actual'
+  /** The month so far (actual alerts). */
+  actualCents?: number
+  /** The budget's highest threshold (an on-call page may follow). */
+  top?: boolean
+}
+
+export interface BudgetPage {
+  appId: number
+  subject: string
+  message: string
+  path: string
+}
+
+export interface AnomalyNotice {
+  /** null = shared or unassigned spend (administrators only). */
+  appId: number | null
+  appName: string | null
+  anomalies: Array<{ id: number; explanation: string; kind: string; changeCents: number }>
+  currency: string
 }
 
 const defaults = (): CostsLiveDeps => ({
@@ -69,6 +106,8 @@ const defaults = (): CostsLiveDeps => ({
   resourceEgress: (connectionId, type, externalId) =>
     awsResourceEgress(connectionId, type, externalId),
   notifyOverBudget: null,
+  pageOverBudget: null,
+  notifyAnomalies: null,
   estimateTimeoutMs: ESTIMATE_TIMEOUT_MS
 })
 
@@ -163,15 +202,37 @@ export interface CostBudget {
   last_alert_pct: number | null
   updated_by: string | null
   updated_at: string | null
+  /** Cost watch (592): which alerts this budget sends (default forecast, the 585 behaviour). */
+  alerts: BudgetAlerts
+  /** Percentages of the budget that alert, ascending (default 80, 100). */
+  thresholds: number[]
+  /** Page on-call at the highest threshold. */
+  page_on_top: boolean
+  /** The last check (every run-rate tick): forecast / month so far as % of the budget. */
+  forecast_pct: number | null
+  actual_pct: number | null
+  checked_at: string | null
 }
 
 const numOrNull = (v: unknown): number | null =>
   v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v)
 
+const isoOrNull = (v: unknown): string | null => {
+  if (v == null || v === '') return null
+  const d = v instanceof Date ? v : new Date(String(v))
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null
+}
+
 function budgetOf(r: Record<string, unknown>): CostBudget {
   const at = r.updated_at
   const d = at == null ? null : at instanceof Date ? at : new Date(String(at))
   return {
+    alerts: alertsOf(r.alerts),
+    thresholds: parseThresholds(r.thresholds),
+    page_on_top: r.page_on_top === true || Number(r.page_on_top) === 1,
+    forecast_pct: numOrNull(r.forecast_pct),
+    actual_pct: numOrNull(r.actual_pct),
+    checked_at: isoOrNull(r.checked_at),
     app_id: Number(r.app_id),
     monthly_cents: numOrNull(r.monthly_cents) ?? 0,
     auto_approve_under_cents: numOrNull(r.auto_approve_under_cents),
@@ -180,6 +241,11 @@ function budgetOf(r: Record<string, unknown>): CostBudget {
     updated_by: r.updated_by == null ? null : String(r.updated_by),
     updated_at: d && Number.isFinite(d.getTime()) ? d.toISOString() : null
   }
+}
+
+/** An app with no budget row: no budget, the default alert choices. */
+export function emptyBudget(appId: number): CostBudget {
+  return budgetOf({ app_id: appId, monthly_cents: 0 })
 }
 
 export async function readBudget(appId: number): Promise<CostBudget | null> {
@@ -204,15 +270,25 @@ export async function listBudgets(): Promise<CostBudget[]> {
 export interface BudgetInput {
   monthly_cents: number
   auto_approve_under_cents: number | null
+  /** Cost watch (592): only written when sent. */
+  alerts?: BudgetAlerts
+  thresholds?: number[]
+  page_on_top?: boolean
 }
+
+const BUDGET_KEYS = new Set([
+  'monthly_cents',
+  'auto_approve_under_cents',
+  'alerts',
+  'thresholds',
+  'page_on_top'
+])
 
 /** What a budget PUT may send: the checked input, or a refusal sentence. */
 export function checkBudgetInput(raw: unknown): BudgetInput | string {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'Send the budget as an object.'
   const o = raw as Record<string, unknown>
-  const unknown = Object.keys(o).filter(
-    (k) => k !== 'monthly_cents' && k !== 'auto_approve_under_cents'
-  )
+  const unknown = Object.keys(o).filter((k) => !BUDGET_KEYS.has(k))
   if (unknown.length) return `Unknown field: ${unknown[0].slice(0, 40)}.`
   const monthly = centsIn(o.monthly_cents, 1_000_000_000)
   if (monthly == null) return 'monthly_cents is a whole number of cents (0 = no budget).'
@@ -222,7 +298,22 @@ export function checkBudgetInput(raw: unknown): BudgetInput | string {
     if (auto == null)
       return `auto_approve_under_cents is a whole number of cents, 0–${MAX_AUTO_APPROVE_CENTS}, or null.`
   }
-  return { monthly_cents: monthly, auto_approve_under_cents: auto }
+  const out: BudgetInput = { monthly_cents: monthly, auto_approve_under_cents: auto }
+  if (o.alerts !== undefined) {
+    if (!BUDGET_ALERTS.includes(o.alerts as BudgetAlerts))
+      return `alerts is one of ${BUDGET_ALERTS.join(', ')}.`
+    out.alerts = o.alerts as BudgetAlerts
+  }
+  if (o.thresholds !== undefined) {
+    const t = checkThresholdsInput(o.thresholds)
+    if (typeof t === 'string') return t
+    out.thresholds = t
+  }
+  if (o.page_on_top !== undefined) {
+    if (typeof o.page_on_top !== 'boolean') return 'page_on_top is true or false.'
+    out.page_on_top = o.page_on_top
+  }
+  return out
 }
 
 export async function writeBudget(
@@ -230,12 +321,16 @@ export async function writeBudget(
   input: BudgetInput,
   by: string | null
 ): Promise<CostBudget> {
-  const values = {
+  const values: Record<string, unknown> = {
     monthly_cents: input.monthly_cents,
     auto_approve_under_cents: input.auto_approve_under_cents,
     updated_by: by && /^[0-9a-f-]{36}$/i.test(by) ? by : null,
     updated_at: new Date()
   }
+  // Cost watch columns (592) only when sent: a PUT of the 585 shape never names them.
+  if (input.alerts !== undefined) values.alerts = input.alerts
+  if (input.thresholds !== undefined) values.thresholds = input.thresholds.join(',')
+  if (input.page_on_top !== undefined) values.page_on_top = input.page_on_top
   const n = await db(COST_BUDGETS).where({ app_id: appId }).update(values)
   if (!n) await db(COST_BUDGETS).insert({ app_id: appId, ...values })
   return (await readBudget(appId)) as CostBudget

@@ -83,11 +83,57 @@ export const COST_ROUTES: HubRoute[] = [
   r('GET', '/apps/:id/cost-budget', 'owner', 'read', 'An app’s monthly budget'),
   r('PUT', '/apps/:id/cost-budget', 'admin', 'write', 'Set an app’s monthly budget', {
     notes:
-      'The forecast alerts at 80 % and 100 % once per threshold per month. auto_approve_under_cents overrides the Hub-wide limit for this app (null = the Hub-wide one).',
+      'Alerts go out once per threshold per month and kind (forecast or month so far), the highest only when several are crossed at once; at the highest threshold an on-call page follows when page_on_top is set. auto_approve_under_cents overrides the Hub-wide limit for this app (null = the Hub-wide one). The alert fields are written only when sent.',
     body: {
       monthly_cents: n('Monthly budget in cents (0 = none)', { required: true }),
-      auto_approve_under_cents: n('Owner changes under this skip approval (null = Hub-wide)')
+      auto_approve_under_cents: n('Owner changes under this skip approval (null = Hub-wide)'),
+      alerts: s('Which alerts this budget sends (default forecast)', {
+        enum: ['off', 'forecast', 'actual', 'both']
+      }),
+      thresholds: list('integer', '1 to 4 percentages of the budget, 10–500 (default 80, 100)'),
+      page_on_top: b('Page the app’s on-call rota at the highest threshold')
     }
+  }),
+  r('GET', '/costs/forecast', 'owner', 'read', 'Month-end cost forecast', {
+    notes:
+      'Billed where the provider cost feeds report (through each connection’s newest day), the run-rate after it, and the run-rate of what still runs for the rest of the month — billed spend with nothing running behind it (a one-off charge, a deleted resource) is never projected (notProjectedCents). By-account rows are for administrators only. Totals and rows by app (with budget %), environment, department, provider and connection; each with basis billed | mixed | estimate and confidence high | medium | low. Owners see their own apps only; unassigned and shared spend is for administrators.',
+    query: { app_id: s('Only this app') }
+  }),
+  r('GET', '/costs/anomalies', 'owner', 'read', 'Unusual costs', {
+    notes:
+      'Daily anomalies per managed resource and per app: the day against the higher of its 7-day and same-weekday baseline, flagged at $5 a day and 1.5 × above it, or new spend; each with a plain explanation. Owners see their own apps only.',
+    query: {
+      app_id: s('Only this app'),
+      status: s('active (open + snoozed, default), open, dismissed, snoozed, ended or all', {
+        enum: ['active', 'open', 'dismissed', 'snoozed', 'ended', 'all']
+      })
+    }
+  }),
+  r('POST', '/costs/anomalies/:id/dismiss', 'owner', 'write', 'Dismiss an unusual cost', {
+    notes:
+      'Administrators, or owners of the anomaly’s app. A dismissed anomaly comes back only when the day doubles. Logged.',
+    body: { note: s('Why (required)', { required: true }) }
+  }),
+  r('POST', '/costs/anomalies/:id/snooze', 'owner', 'write', 'Snooze an unusual cost', {
+    notes: 'No new anomaly for the same resource or app until the snooze ends. Logged.',
+    body: {
+      days: n('1–90 (app owners 1–14: their snooze quiets the administrators’ notices too)', {
+        required: true
+      }),
+      note: s('Why (required)', { required: true })
+    }
+  }),
+  r('POST', '/costs/anomalies/:id/reopen', 'owner', 'write', 'Reopen an unusual cost', {
+    notes: 'Logged.',
+    body: { note: s('Why (optional)') }
+  }),
+  r('POST', '/costs/anomalies/check', 'admin', 'write', 'Check for unusual costs now', {
+    notes:
+      'Runs the daily check (yesterday, UTC) now; one run at a time (409 RUNNING). Reads only the Hub’s own figures, never a provider.'
+  }),
+  r('GET', '/costs/alerts', 'owner', 'read', 'Budget alerts sent', {
+    notes: 'One row per threshold, kind and month; paged = an on-call page went out.',
+    query: { app_id: s('Only this app'), month: s('YYYY-MM (default this month)') }
   }),
   r('GET', '/costs/outside', 'admin', 'read', 'Outside spend billed by provider cost feeds', {
     notes:

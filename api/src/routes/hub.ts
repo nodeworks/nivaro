@@ -104,6 +104,7 @@ import { readJobLog } from '../services/job-runs.js'
 import { hubCapacityRoutes } from './hub-capacity.js'
 import { hubChangeRoutes } from './hub-changes.js'
 import { hubConfigRoutes } from './hub-config.js'
+import { hubCostWatchRoutes } from './hub-cost-watch.js'
 import { hubPhase3Routes } from './hub-create.js'
 import { hubDataRoutes } from './hub-data.js'
 import { hubDockerRoutes } from './hub-docker.js'
@@ -159,6 +160,7 @@ export async function hubRoutes(app: FastifyInstance) {
   hubConfigRoutes(app) // config promotion between an app's environments (idea 30)
   hubScaleRoutes(app) // scaling: manual + automatic replicas and limits of Docker stacks
   hubPlacementRoutes(app) // hosts + regions, cost chargeback, read-only federation with Hubs
+  hubCostWatchRoutes(app) // cost watch: month-end forecast, cost anomalies, budget alerts sent
   hubSecurityRoutes(app) // access reviews, compliance pack, image scan, TLS watch, break-glass
 }
 

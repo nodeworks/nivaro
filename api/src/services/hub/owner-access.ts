@@ -151,6 +151,13 @@ export const OWNER_GUARDED: OwnerRoute[] = [
  * writes the route itself limits). The guard test fails on a requireAuth write missing from both.
  */
 export const OWNER_UNGUARDED: Record<string, string> = {
+  // Cost watch (routes/hub-cost-watch.ts): a person's decision on an unusual cost, nothing deploys.
+  'POST /costs/anomalies/:id/dismiss':
+    'marks an unusual cost as expected (with a note); admins or owners of its app, judged inside the route (404 otherwise)',
+  'POST /costs/anomalies/:id/snooze':
+    'quiets an unusual cost for a while (with a note); admins or owners of its app, judged inside the route',
+  'POST /costs/anomalies/:id/reopen':
+    'reopens an unusual cost; admins or owners of its app, judged inside the route',
   'POST /environments/:envId/stack/estimate':
     'a read (a cost estimate, writes nothing); an owner of the app only, judged inside the route (404 otherwise)',
   'POST /environments/:envId/stack/check-name':

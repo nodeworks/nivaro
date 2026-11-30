@@ -21,6 +21,7 @@ import { UserCombobox } from '@/components/user-combobox'
 import { api } from '@/lib/api'
 import { cn, formatDateTime, formatRelative } from '@/lib/utils'
 import { AppOutsideResources, AppShortcuts } from './AppAtAGlance'
+import { AppCostCard } from './costs/CostWatch'
 import { EnvironmentCostChip } from './costs/RowCosts'
 import { extraNamesList, extraNamesProblem, MAX_EXTRA_NAMES } from './create/create-api'
 import { HubCreationPanel } from './create/HubCreationPanel'
@@ -138,6 +139,7 @@ export function HubAppDetail({
       ))}
       <EnvironmentsCard app={data} envs={envs} isAdmin={isAdmin} canPromote={canPromote} />
       <AppOutsideResources app={data} envs={envs} />
+      <AppCostCard appId={data.id} />
       {isAdmin && <AppConnectionsCard appId={data.id} />}
       <PromotionsCard envs={envs} canPromote={canPromote} appId={data.id} />
       {canPromote && <HubAppSigninCard app={data} envs={envs} />}

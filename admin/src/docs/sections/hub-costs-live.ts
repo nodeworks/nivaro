@@ -100,7 +100,7 @@ export const hubCostsLiveDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'A Hub administrator sets a monthly budget per app (the pencil beside the forecast bar). When the forecast crosses 80 % and then 100 % of it, the app’s owners and the Hub’s notify routes are told once per threshold per month (`cost.over_budget`). App owners see their apps’ budgets, read only.',
+        'A Hub administrator sets a monthly budget per app (the pencil beside the forecast bar). By default, when the forecast crosses 80 % and then 100 % of it, the app’s owners and the Hub’s notify routes are told once per threshold per month (`cost.over_budget`); the budget can choose other percentages, the month so far, and an on-call page (see Cost forecasts, unusual costs and budget alerts). App owners see their apps’ budgets, read only.',
         'An owner’s change that costs money waits for a Hub administrator. Under **Approving costed changes** an administrator may set an amount: an owner change that adds less than it a month, and costs less than it once and a year, starts without waiting. 0 (the default) = every costed change waits. An app’s budget can carry its own amount; blank = the Hub-wide one.'
       ]
     },

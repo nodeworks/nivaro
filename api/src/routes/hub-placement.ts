@@ -52,6 +52,7 @@ import { ResourceChangeError } from '../services/hub/providers/engine/contract.j
 import {
   checkBudgetInput,
   costSettingsRefusal,
+  emptyBudget,
   normalizeCostSettings,
   readBudget,
   readCostSettings,
@@ -486,17 +487,7 @@ export function hubPlacementRoutes(app: FastifyInstance, deps: PlacementRouteDep
         id !== null && (await db('nivaro_hub_apps').where({ id }).first('id')) !== undefined
       if (id === null || !exists || !(await mayRead(req, id)))
         return refuse(reply, 404, 'NOT_FOUND', 'No such app.')
-      return reply.send({
-        data: (await readBudget(id)) ?? {
-          app_id: id,
-          monthly_cents: 0,
-          auto_approve_under_cents: null,
-          last_alert_month: null,
-          last_alert_pct: null,
-          updated_by: null,
-          updated_at: null
-        }
-      })
+      return reply.send({ data: (await readBudget(id)) ?? emptyBudget(id) })
     })
   )
 
