@@ -103,6 +103,12 @@ export type LocationPlan = {
     lines: Array<{ label: string; monthly_cents: number | null }>
   }
   removes: string[]
+  /**
+   * Why this plan cannot be started yet, though it was planned and priced (today only
+   * IMAGES_NOT_RELEASED: the release has not set its image digests). Start refuses the first one;
+   * the page shows them beside the estimate. Never hashed.
+   */
+  blockers: Array<{ code: LocationPlanCode; message: string }>
   plan_hash: string
 }
 
@@ -775,13 +781,17 @@ export async function planLocation(
 ): Promise<LocationPlan> {
   const input = check(raw)
   // Placeholder digests (images.ts) until the release sets them: a box built now could not pull
-  // its agent and would bill until removed.
+  // its agent and would bill until removed. The plan is still made and priced, so a person can see
+  // what a location would cost; only its start is refused (run.ts startLocationBuild).
   const unreleased = (deps.unreleasedImages ?? unreleasedLocationImages)(planImages(input))
-  if (unreleased.length)
-    refuse(
-      'IMAGES_NOT_RELEASED',
-      `This Hub release has no published images for a location yet (${unreleased.map((r) => r.split('@')[0]).join(', ')}). Nothing was made; update the Hub to a release that ships them.`
-    )
+  const blockers: LocationPlan['blockers'] = unreleased.length
+    ? [
+        {
+          code: 'IMAGES_NOT_RELEASED',
+          message: `This Hub release has no published images for a location yet (${unreleased.map((r) => r.split('@')[0]).join(', ')}), so it can be planned and priced but not built. Update the Hub to a release that ships them.`
+        }
+      ]
+    : []
   // The Hub signs in to the shared database with its master login over the RDS endpoint: it must
   // be able to check that endpoint's certificate first (rds-ca.ts).
   if (input.shared_database && !(deps.rdsCaReady ?? rdsCaReady)())
@@ -895,6 +905,7 @@ export async function planLocation(
     exposure: exposureOf(input),
     estimate,
     removes: removesOf(steps),
+    blockers,
     plan_hash: locationPlanHash(input, ami, steps)
   }
 }

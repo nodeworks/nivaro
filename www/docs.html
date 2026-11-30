@@ -23275,7 +23275,7 @@ GET /api/files/usage/orphans    → files referenced by nothing (admin)</code></
             <li>One certificate per load balancer (one wildcard for the location).</li>
             <li>Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.</li>
             <li>A location key is never reused, even after its location is removed: the plan refuses it (<code class="doc-code">KEY_TAKEN</code>) and says a removed location used it.</li>
-            <li>The location’s agent, Traefik, Redis and PostgreSQL images are pinned by digest in each Hub release. A release whose pins are not published yet refuses to plan a location or an agent update (<code class="doc-code">IMAGES_NOT_RELEASED</code>), so nothing is made that could not start.</li>
+            <li>The location’s agent, Traefik, Redis and PostgreSQL images are pinned by digest in each Hub release. A release whose pins are not published yet still plans and prices a location, so you can see what it would cost, but refuses to start it and refuses an agent update (<code class="doc-code">IMAGES_NOT_RELEASED</code>), so nothing is made that could not start.</li>
             <li>Each Hub that uses one AWS account needs its own <code class="doc-code">ENCRYPTION_KEY</code>: the Hub tags its AWS parts with an identity derived from that key, and acts only on parts that carry its own.</li>
           </ul>
           <!-- /SYNC:hub-aws-locations -->

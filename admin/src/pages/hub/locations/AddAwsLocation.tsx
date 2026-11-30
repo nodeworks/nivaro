@@ -697,6 +697,26 @@ function ExposureNote({ lines }: { lines: string[] }) {
   )
 }
 
+/** Why the priced plan cannot be built yet (the release has no image digests): Start stays off. */
+function BlockedNote({ lines }: { lines: string[] }) {
+  return (
+    <div
+      role='note'
+      className='rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 dark:border-amber-800/70 dark:bg-amber-950/30'
+    >
+      <p className='m-0 flex items-center gap-1.5 text-[12px] font-semibold text-amber-900 dark:text-amber-200'>
+        <AlertTriangle className='h-3.5 w-3.5 shrink-0' aria-hidden />
+        Priced, but it can't be built yet
+      </p>
+      <ul className='m-0 mt-1 list-disc space-y-0.5 pl-5 text-[12px] text-amber-900 dark:text-amber-100'>
+        {lines.map((l) => (
+          <li key={l}>{l}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 // ─── The plan ─────────────────────────────────────────────────────────────────
 
 interface PlannedPart {
@@ -768,9 +788,11 @@ export function PlanReview({
   const failure = start.error ? locationError(start.error, 'Could not start the build') : null
   const total = plan.estimate?.monthly_cents ?? null
   const i = plan.input
+  const blocked = (plan.blockers ?? []).map((b) => b.message)
 
   return (
     <div className='max-w-[880px] space-y-4'>
+      {blocked.length ? <BlockedNote lines={blocked} /> : null}
       <SectionCard
         title='What the Hub will make'
         description={
@@ -881,7 +903,7 @@ export function PlanReview({
           <Button
             size='sm'
             className='h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
-            disabled={start.isPending}
+            disabled={start.isPending || blocked.length > 0}
             onClick={() => start.mutate()}
           >
             {start.isPending ? 'Starting…' : 'Start building'}

@@ -630,19 +630,24 @@ describe('planLocation', () => {
       expect(isNitroType(t), t).toBe(true)
   })
 
-  it('refuses IMAGES_NOT_RELEASED while a pin it uses is a placeholder, before any read', async () => {
+  it('plans and prices while a pin it uses is a placeholder, with IMAGES_NOT_RELEASED as a blocker', async () => {
     const d = fakeDeps({ unreleasedImages: vi.fn((refs: readonly string[]) => [refs[0]]) })
-    const err = await planLocation(base, d).catch((e) => e as LocationPlanError)
-    expect((err as LocationPlanError).code).toBe('IMAGES_NOT_RELEASED')
+    const plan = await planLocation(base, d)
+    // the estimate is there, so a person sees what the location would cost
+    expect(plan.estimate).toBeTruthy()
+    expect(d.estimate).toHaveBeenCalled()
+    expect(plan.blockers.map((b) => b.code)).toEqual(['IMAGES_NOT_RELEASED'])
     // names the image without its digest
-    expect((err as LocationPlanError).message).toContain('nodeworks/nivaro-hub-agent:0.2.6')
-    expect((err as LocationPlanError).message).not.toContain('sha256:')
+    expect(plan.blockers[0].message).toContain('nodeworks/nivaro-hub-agent:0.2.6')
+    expect(plan.blockers[0].message).not.toContain('sha256:')
     // asked about every image the box runs or offers apps
     const refs = (d.unreleasedImages as ReturnType<typeof vi.fn>).mock.calls[0][0] as string[]
     expect(refs).toHaveLength(4)
     expect(refs[0]).toBe(LOCATION_AGENT_IMAGE)
-    expect(d.keyTaken).not.toHaveBeenCalled()
-    expect(d.resolveAmi).not.toHaveBeenCalled()
+    // a blocker never enters the hash: the same plan once the release sets the digests
+    const released = await planLocation(base, fakeDeps({ unreleasedImages: vi.fn(() => []) }))
+    expect(released.blockers).toEqual([])
+    expect(released.plan_hash).toBe(plan.plan_hash)
   })
 
   it('the default release guard follows images.ts exactly', async () => {
@@ -650,8 +655,8 @@ describe('planLocation', () => {
     const d = fakeDeps()
     delete d.unreleasedImages
     const pending = unreleasedLocationImages()
-    if (pending.length) expect(await refusal(planLocation(base, d))).toBe('IMAGES_NOT_RELEASED')
-    else await expect(planLocation(base, d)).resolves.toBeTruthy()
+    const plan = await planLocation(base, d)
+    expect(plan.blockers.map((b) => b.code)).toEqual(pending.length ? ['IMAGES_NOT_RELEASED'] : [])
     // The marker matches the digest exactly: another digest of the same tag is not a placeholder.
     expect(isPlaceholderPin(LOCATION_AGENT_IMAGE)).toBe(pending.includes(LOCATION_AGENT_IMAGE))
     const other = LOCATION_AGENT_IMAGE.replace(/@sha256:[0-9a-f]{64}$/, `@sha256:${'c'.repeat(64)}`)

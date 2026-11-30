@@ -95,12 +95,12 @@ const PLAN = {
   plan_hash: 'a'.repeat(64)
 }
 
-function mount(onBack = vi.fn()) {
+function mount(onBack = vi.fn(), plan: unknown = PLAN) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
-        <PlanReview plan={PLAN as never} onBack={onBack} />
+        <PlanReview plan={plan as never} onBack={onBack} />
       </MemoryRouter>
     </QueryClientProvider>
   )
@@ -147,6 +147,20 @@ describe('PlanReview', () => {
     await waitFor(() =>
       expect(h.navigate).toHaveBeenCalledWith('/hub/drivers/aws/12', { replace: true })
     )
+  })
+
+  it('a blocked plan still shows its prices, says why, and cannot be started', () => {
+    const why =
+      'This Hub release has no published images for a location yet (x), so it can be planned and priced but not built.'
+    mount(vi.fn(), { ...PLAN, blockers: [{ code: 'IMAGES_NOT_RELEASED', message: why }] })
+    const parts = screen.getByRole('table', { name: 'Parts and monthly cost' })
+    expect(within(parts).getAllByRole('row').at(-1)?.textContent).toContain('$34.12')
+    expect(screen.getByText("Priced, but it can't be built yet")).toBeTruthy()
+    expect(screen.getByText(why)).toBeTruthy()
+    const start = screen.getByRole('button', { name: 'Start building' }) as HTMLButtonElement
+    expect(start.disabled).toBe(true)
+    fireEvent.click(start)
+    expect(h.post).not.toHaveBeenCalled()
   })
 
   it('errors go through describeError (no raw code text)', async () => {

@@ -98,6 +98,11 @@ export interface LocationPlan {
   }
   /** What Remove would delete, in words. */
   removes: string[]
+  /**
+   * Why the plan cannot be started yet though it was priced (IMAGES_NOT_RELEASED until the
+   * release sets its image digests). Start is refused while there is one.
+   */
+  blockers?: Array<{ code: string; message: string }>
   plan_hash: string
 }
 

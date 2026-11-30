@@ -220,6 +220,9 @@ export async function startLocationBuild(
         throw new LocationRunError(e.code, e.message, e.code === 'KEY_TAKEN' ? 409 : 400)
       throw e
     }
+    // A plan that was priced but cannot be built yet (unreleased images): nothing is made.
+    const blocker = fresh.blockers?.[0]
+    if (blocker) throw new LocationRunError(blocker.code, blocker.message, 409)
     if (fresh.plan_hash !== planHash || plan.plan_hash !== planHash)
       throw new LocationRunError(
         'STALE_PLAN',

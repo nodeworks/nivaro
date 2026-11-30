@@ -2584,7 +2584,7 @@ export const hubAwsLocationsDocs: DocSection = {
         'One certificate per load balancer (one wildcard for the location).',
         'Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.',
         'A location key is never reused, even after its location is removed: the plan refuses it (`KEY_TAKEN`) and says a removed location used it.',
-        'The location’s agent, Traefik, Redis and PostgreSQL images are pinned by digest in each Hub release. A release whose pins are not published yet refuses to plan a location or an agent update (`IMAGES_NOT_RELEASED`), so nothing is made that could not start.',
+        'The location’s agent, Traefik, Redis and PostgreSQL images are pinned by digest in each Hub release. A release whose pins are not published yet still plans and prices a location, so you can see what it would cost, but refuses to start it and refuses an agent update (`IMAGES_NOT_RELEASED`), so nothing is made that could not start.',
         'Each Hub that uses one AWS account needs its own `ENCRYPTION_KEY`: the Hub tags its AWS parts with an identity derived from that key, and acts only on parts that carry its own.'
       ]
     }

@@ -634,6 +634,22 @@ describe('location build run', () => {
     expect(carried.fn).not.toHaveBeenCalled()
   })
 
+  it('a priced plan with unreleased images → IMAGES_NOT_RELEASED at start, nothing made', async () => {
+    const { deps, carried } = fakes()
+    const i = input()
+    const blocked = {
+      ...deps,
+      plan: planDeps({ unreleasedImages: vi.fn((refs: readonly string[]) => [refs[0]]) })
+    }
+    const plan = await planLocation(i, blocked.plan)
+    expect(plan.estimate.monthly_cents).toBe(4200)
+    await expect(
+      run.startLocationBuild(plan, plan.plan_hash, ADMIN, blocked)
+    ).rejects.toMatchObject({ code: 'IMAGES_NOT_RELEASED', status: 409 })
+    expect(await db('nivaro_hub_location_builds').where({ key: i.key }).first()).toBeFalsy()
+    expect(carried.fn).not.toHaveBeenCalled()
+  })
+
   it('only a Hub administrator starts a build', async () => {
     const { deps } = fakes()
     const plan = await planLocation(input(), deps.plan as LocationPlanDeps)
