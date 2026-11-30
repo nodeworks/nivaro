@@ -832,3 +832,33 @@ describe('review fixes on real rows', () => {
     })
   })
 })
+
+describe('re-review fixes on real rows (R3)', () => {
+  it('an owner group updated in place with other values is named in a plan warning, with its people', async () => {
+    await wipe()
+    await seedTarget()
+    await db('nivaro_workflow_states').insert({
+      id: 'S-t-review',
+      template: 'T-t',
+      key: 'review',
+      label: 'Review'
+    })
+    await db('nivaro_pipeline_owner_groups').insert({
+      id: 'G-t',
+      template: 'T-t',
+      state: 'S-t-review',
+      filters: j([{ field: 'zone', op: 'eq', value: 'Zone 1', id_value: 14 }])
+    })
+    await db('nivaro_pipeline_owner_group_users').insert([
+      { id: '1', group: 'G-t', user: 'a' },
+      { id: '2', group: 'G-t', user: 'b' }
+    ])
+    const p = await T.planPromotion(bodyFor({ run_key: 'run-key-forms-changed-grp1' }))
+    expect(p.warnings).toContainEqual(
+      'Owner group “Project approval › Review › zone = Zone 1” will cover zone = FRE instead. It keeps its 2 people, who will own those records — check them on this environment.'
+    )
+    // Updated in place: the same row, not a new one.
+    const groups = p.preview.tables.find((t) => t.table === 'nivaro_pipeline_owner_groups')
+    expect(groups?.rows.map((r) => `${r.op}:${r.key}`)).toEqual(['update:G-t'])
+  })
+})

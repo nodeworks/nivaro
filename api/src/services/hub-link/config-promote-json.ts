@@ -198,6 +198,10 @@ export interface WalkCtx {
   /** kind + literal id (records: `<collection>:<id>`) → the id to write, or a refusal. */
   ref(kind: JsonKind, id: string, path: string): RefAnswer
   refuse(path: string, reason: string): void
+  /** Collect mode (source): a rule field that IS a relation here (sent as `relfield`). */
+  noteRelation?(collection: string, field: string, related: string): void
+  /** Map mode (target): the SOURCE read this field as a relation (schema drift check). */
+  sourceRelation?(collection: string, field: string): boolean
 }
 
 const join = (path: string, k: string) => (path ? `${path}.${k}` : k)
@@ -244,7 +248,10 @@ function fieldKind(
   const hits = new Set<string>()
   for (const c of ctx.collections) {
     const r = ctx.rel.related(c, field)
-    if (r) hits.add(r)
+    if (r) {
+      hits.add(r)
+      ctx.noteRelation?.(c, field, r)
+    }
   }
   if (hits.size > 1) return 'ambiguous'
   const [collection] = [...hits]
@@ -265,6 +272,15 @@ function mapRelated(
         ? Object.values(x).some(anyLiteral)
         : isLiteral(x) || (typeof x === 'string' && x.split(',').every((p) => isLiteral(p.trim())))
   if (!fk) {
+    // A relation on the SOURCE that is not one here (schema drift): the literal is the source's
+    // record id, which means nothing here — refuse, never carry it as a number.
+    if (anyLiteral(v) && ctx.collections.some((c) => ctx.sourceRelation?.(c, field))) {
+      ctx.refuse(
+        path,
+        `compares ${field}, which is a relation on the source but not here; its value is a record id the Hub cannot map — align the field on both environments`
+      )
+      return { handled: true, value: v }
+    }
     // Not a relation: a literal id-like value is a number only on a field the app knows is plain
     // in every collection it is read from. Anything else could be an id: refuse, never carry.
     const plain =

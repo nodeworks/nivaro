@@ -112,15 +112,17 @@ const ELEMENT_ID = ['uid', 'id', 'key', 'name', 'field', 'label'] as const
 /** A move's action: what it is and where it goes (external API already mapped to the target). */
 export function actionIdentity(a: unknown): string | null {
   if (!isObj(a) || typeof a.type !== 'string') return null
-  if (typeof a.uid === 'string' && a.uid) return `uid:${a.uid}`
   const part = (k: string) => (a[k] == null ? '' : String(a[k]).trim().toLowerCase())
-  return [
+  const where = [
     a.type,
     part('external_api'),
     part('endpoint_path'),
     part('payload_template_key'),
     part('target_collection')
   ].join('|')
+  // A `uid` narrows the match, never widens it: the same uid with another destination is a
+  // CHANGED action (no values put back), never "the same one".
+  return typeof a.uid === 'string' && a.uid ? `uid:${a.uid}|${where}` : where
 }
 
 function elementIdentity(e: unknown): string | null {
@@ -191,19 +193,14 @@ export function restoreOwnPaths(
       if (cur == null || mine == null) ok = false
     }
     const last = segs[segs.length - 1]
-    let found: unknown
-    if (ok && isObj(cur) && isObj(mine) && last in mine) found = mine[last]
-    else if (ok && Array.isArray(cur) && Array.isArray(mine)) {
-      // A whole array element taken off (an address in a list): only when the lists line up.
-      const i = Number(last)
-      found = cur.length === mine.length && isOutboundValue(mine[i]) ? mine[i] : undefined
-    }
+    // A key of the same element only. A whole list element taken off (a bare address in a list)
+    // has no identity to match by: it is never refilled (never by position) and stays missing.
+    const found = ok && isObj(cur) && isObj(mine) && last in mine ? mine[last] : undefined
     if (found === undefined) {
       missing.push(path)
       continue
     }
-    if (Array.isArray(cur)) cur[Number(last)] = found
-    else (cur as Record<string, unknown>)[last] = found
+    ;(cur as Record<string, unknown>)[last] = found
   }
   return { value, missing }
 }

@@ -47,7 +47,7 @@ export function nameOf(ctx: ShowContext, kind: RefKind, id: unknown): string | n
   return titled ?? ctx.names[`${kind}:${k}`] ?? null
 }
 
-function filterWords(filters: unknown): string {
+export function filterWords(filters: unknown): string {
   const list = parse(filters)
   if (!Array.isArray(list) || !list.length) return 'everyone else'
   return list

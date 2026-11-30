@@ -492,7 +492,7 @@ describe('addresses and secrets in form / pipeline JSON (parity with flow steps)
     )
     expect(r.value).toEqual([{ key: 'b' }, { key: 'a', url: 'https://a' }])
     expect(r.missing).toEqual(['0.url'])
-    expect(actionIdentity({ type: 'x', uid: 'u1', endpoint_path: '/p' })).toBe('uid:u1')
+    expect(actionIdentity({ type: 'x', uid: 'u1', endpoint_path: '/p' })).toBe('uid:u1|x||/p||')
   })
 })
 
@@ -1014,5 +1014,139 @@ describe('review fixes: query shapes, fail closed, same-label records, changed o
     expect(m.refusals).toEqual([])
     expect(m.ids.nivaro_pipeline_owner_groups.get('G1')).toBe('Gt')
     expect(m.inserted.nivaro_pipeline_owner_groups.size).toBe(0)
+  })
+})
+
+describe('re-review fixes (R1, R2, R4)', () => {
+  const prep = (tables: Prepared['tables']): Prepared => ({
+    tables,
+    refused: [],
+    kept: [],
+    held: [],
+    switched_off: [],
+    needs_setup: []
+  })
+
+  it('R1: the same uid with another destination is a changed action — nothing put back, switched off', () => {
+    const target = rows({
+      id: 'm',
+      actions: j([
+        {
+          uid: 'u1',
+          type: 'erp_submit',
+          external_api: 7,
+          endpoint_path: '/a/orders',
+          headers: { 'X-Key': 'a-secret' }
+        }
+      ])
+    })
+    const run = (incoming: Record<string, unknown>) => {
+      const p = prep({ nivaro_workflow_transitions: rows({ id: 'm', actions: j([incoming]) }) })
+      applyConfigJsonKeeps(
+        p,
+        { nivaro_workflow_transitions: target },
+        { nivaro_workflow_transitions: { m: ['actions.0.headers'] } },
+        () => 'Move'
+      )
+      return { p, action: P(p.tables.nivaro_workflow_transitions.m.data.actions)[0] }
+    }
+    const moved = run({ uid: 'u1', type: 'erp_submit', external_api: 9, endpoint_path: '/b/push' })
+    expect(moved.action).toEqual({
+      uid: 'u1',
+      type: 'erp_submit',
+      external_api: 9,
+      endpoint_path: '/b/push',
+      disabled: true
+    })
+    expect(JSON.stringify(moved.action)).not.toContain('a-secret')
+    expect(moved.p.needs_setup).toHaveLength(1)
+    const same = run({ uid: 'u1', type: 'erp_submit', external_api: 7, endpoint_path: '/a/orders' })
+    expect(same.action.headers).toEqual({ 'X-Key': 'a-secret' })
+    expect(same.action.disabled).toBeUndefined()
+  })
+
+  it('R2: a bare address in a list is never refilled by position — it stays missing and is named', () => {
+    const r = restoreOwnPaths(
+      'swap_config',
+      { hooks: [null, null] },
+      { hooks: ['https://a.example?token=1', 'https://b.example?token=2'] },
+      ['hooks.0', 'hooks.1']
+    )
+    expect(r.value).toEqual({ hooks: [null, null] })
+    expect(r.missing).toEqual(['hooks.0', 'hooks.1'])
+    const p = prep({
+      nivaro_field_groups: rows({ id: 5, swap_config: j({ hooks: [null, null] }) })
+    })
+    applyConfigJsonKeeps(
+      p,
+      {
+        nivaro_field_groups: rows({
+          id: 5,
+          swap_config: j({ hooks: ['https://a.example?token=1', 'https://b.example?token=2'] })
+        })
+      },
+      { nivaro_field_groups: { 5: ['swap_config.hooks.0', 'swap_config.hooks.1'] } },
+      () => 'Section'
+    )
+    expect(P(p.tables.nivaro_field_groups['5'].data.swap_config)).toEqual({ hooks: [null, null] })
+    expect(p.needs_setup[0].reason).toMatch(/^swap_config › hooks\.0, hooks\.1 held an address/)
+  })
+
+  it('R4: a field that is a relation on the source but plain here refuses, never carries the id', () => {
+    const plain = relationsOf([], [{ collection: 'projects', field: 'zone' }])
+    const refused: string[] = []
+    walkConfigJson(
+      [{ field: 'zone', op: 'eq', value: 9 }],
+      {
+        rel: plain,
+        collections: ['projects'],
+        ref: (_k, id) => ({ ok: true, value: id }),
+        refuse: (path, reason) => refused.push(`${path}: ${reason}`),
+        sourceRelation: (c, f) => c === 'projects' && f === 'zone'
+      },
+      '',
+      'visible_when'
+    )
+    expect(refused).toEqual([
+      expect.stringMatching(
+        /^\[0\]\.value: compares zone, which is a relation on the source but not here/
+      )
+    ])
+    // The source sends the relation fields it read (collect mode), the map checks them.
+    const ids = referencedIds(
+      {
+        nivaro_collection_layouts: rows({
+          id: 1,
+          collection: 'projects',
+          name: 'Main',
+          record_conditions: j([{ field: 'zone', op: 'eq', value: 9 }])
+        })
+      },
+      rel
+    )
+    expect([...(ids.get('relfield') ?? [])]).toEqual(['projects.zone'])
+    const m = mapToTarget({
+      source: {
+        nivaro_collection_layouts: rows({
+          id: 1,
+          collection: 'projects',
+          name: 'Main',
+          record_conditions: j([{ field: 'zone', op: 'eq', value: 9 }])
+        })
+      },
+      target: { nivaro_collection_layouts: {} },
+      sourceDict: {
+        record: { 'zones:9': 'zones:FRE' },
+        relfield: { 'projects.zone': 'projects.zone' }
+      },
+      targetDict: {},
+      runKey: RUN,
+      relations: plain
+    })
+    expect(m.refusals.map((x) => x.reason)).toEqual([
+      expect.stringMatching(
+        /^record_conditions › \[0\]\.value compares zone, which is a relation on the source but not here/
+      )
+    ])
   })
 })

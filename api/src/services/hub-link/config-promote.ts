@@ -72,7 +72,7 @@ import {
   exportTriggerOptions,
   stripJsonColumn
 } from './config-promote-secrets.js'
-import { READABLE_TABLES, rowTitle, showField } from './config-promote-show.js'
+import { filterWords, READABLE_TABLES, rowTitle, showField } from './config-promote-show.js'
 
 /**
  * Hub config promotion (idea 30), APP side. The Hub reads a snapshot from the SOURCE app and
@@ -209,6 +209,47 @@ export function parsePromoteRequest(body: unknown): PromoteRequest {
   }
 }
 
+/**
+ * One warning per owner group the promotion updates in place with OTHER filter values (matched
+ * as the same group, see changedOwnerGroups): it names the group as it is here, what it will
+ * cover, and that its people and teams stay — they will own the new values' records.
+ */
+async function changedGroupWarnings(
+  ids: string[],
+  incoming: ConfigSnapshot['tables'],
+  live: ConfigSnapshot['tables']
+): Promise<string[]> {
+  const out: string[] = []
+  const T = 'nivaro_pipeline_owner_groups'
+  const count = async (table: string, id: string) => {
+    try {
+      if (!(await db.schema.hasTable(table))) return 0
+      const r = (await db(table).where({ group: id }).count('* as n').first()) as
+        | { n: unknown }
+        | undefined
+      return Number(r?.n ?? 0)
+    } catch {
+      return null
+    }
+  }
+  for (const id of ids.slice(0, 50)) {
+    const was = live[T]?.[id]?.data
+    const now = incoming[T]?.[id]?.data
+    if (!was || !now) continue
+    const title = rowTitle(T, was, { incoming, live, names: {} }) ?? 'An owner group'
+    const people = await count('nivaro_pipeline_owner_group_users', id)
+    const teams = await count('nivaro_pipeline_owner_group_teams', id)
+    const who =
+      people == null || teams == null
+        ? 'its people and teams'
+        : `its ${people} ${people === 1 ? 'person' : 'people'}${teams ? ` and ${teams} team${teams === 1 ? '' : 's'}` : ''}`
+    out.push(
+      `Owner group “${title}” will cover ${filterWords(now.filters)} instead. It keeps ${who}, who will own those records — check them on this environment.`
+    )
+  }
+  return out
+}
+
 /** The app's relations and fields; a failed read refuses (fail closed, never "no relations"). */
 async function relationsOrRefuse() {
   try {
@@ -279,6 +320,11 @@ async function sourceDict(tables: ConfigSnapshot['tables']): Promise<Dict> {
   for (const [kind, ids] of referencedIds(tables, relations)) {
     const q = DICT_SQL[kind]
     if (!ids.size) continue
+    if (kind === 'relfield') {
+      // Not names: the rule fields the source read as relations (the target's drift check).
+      out.relfield = Object.fromEntries([...ids].slice(0, 5000).map((i) => [i, i]))
+      continue
+    }
     if (!q) {
       if ((DICT_KINDS as readonly string[]).includes(kind)) out[kind] = await sourceNames(kind, ids)
       continue
@@ -329,6 +375,7 @@ async function targetDict(src: Dict): Promise<Dict> {
     const q = DICT_SQL[kind]
     const names = [...new Set(Object.values(src[kind] ?? {}))]
     if (!names.length) continue
+    if (kind === 'relfield') continue
     if (!q) {
       out[kind] =
         kind === 'record' ? await targetRecordIds(src.record ?? {}) : await targetIds(kind, names)
@@ -621,6 +668,8 @@ async function prepare(req: PromoteRequest): Promise<Ready> {
     warnings.push(
       `${newGroups} owner group${newGroups === 1 ? ' is' : 's are'} new here and arrive${newGroups === 1 ? 's' : ''} with nobody in ${newGroups === 1 ? 'it' : 'them'}: people never travel. Add them on this environment's owner matrix, or records in ${newGroups === 1 ? 'that cell have' : 'those cells have'} no owner.`
     )
+  // An owner group updated in place with other filter values: its people now own other records.
+  warnings.push(...(await changedGroupWarnings(mapped.changedGroups, prepared.tables, live)))
   const v = String(theirs.instance?.version ?? '')
   if (v && v !== NIVARO_VERSION)
     warnings.push(

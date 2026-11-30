@@ -75,6 +75,8 @@ export type RefKind =
   | 'pdf_template'
   | 'payload_template'
   | 'record'
+  /** Not a row: `<collection>.<field>` the SOURCE read as a relation (schema drift check). */
+  | 'relfield'
 
 /** A kind in words (refusal reasons, the plan). */
 export const KIND_WORD: Record<RefKind, string> = {
@@ -93,7 +95,8 @@ export const KIND_WORD: Record<RefKind, string> = {
   widget: 'widget',
   pdf_template: 'PDF template',
   payload_template: 'payload template',
-  record: 'record'
+  record: 'record',
+  relfield: 'relation field'
 }
 
 export interface TableSpec {
@@ -379,7 +382,8 @@ export const DICT_KINDS: readonly RefKind[] = [
   'widget',
   'pdf_template',
   'payload_template',
-  'record'
+  'record',
+  'relfield'
 ]
 
 /** The payload template this key names is in this snapshot (the promotion carries it). */
@@ -593,7 +597,8 @@ export function referencedIds(
             if (!inHere) add(kind as RefKind, id)
             return { ok: true, value: id }
           },
-          refuse: () => {}
+          refuse: () => {},
+          noteRelation: (c, f) => add('relfield', `${c}.${f}`)
         })
       }
     }
@@ -636,6 +641,8 @@ export interface MapOutput {
   inserted: Record<string, Set<string>>
   /** `<kind>:<target id>` → what it is in words (the readable plan). */
   names: Record<string, string>
+  /** Target ids of owner groups updated in place with other filter values (changedOwnerGroups). */
+  changedGroups: string[]
 }
 
 /** Natural keys of one side, per table (dup = refusal). */
@@ -754,6 +761,7 @@ export function mapToTarget(input: MapInput): MapOutput {
   const ids: Record<string, Map<string, string>> = {}
   const inserted: Record<string, Set<string>> = {}
   const names: Record<string, string> = {}
+  const changedGroups: string[] = []
   const relations = input.relations ?? relationsOf([])
   // 1. ids: matched by natural key, else a new one.
   for (const spec of SPECS) {
@@ -799,6 +807,7 @@ export function mapToTarget(input: MapInput): MapOutput {
       const hit = tgt[spec.table]?.byNk.get(nk) ?? changed.get(srcId)
       if (hit) {
         m.set(srcId, hit)
+        if (changed.get(srcId) === hit) changedGroups.push(hit)
         continue
       }
       const id = spec.idKind === 'uuid' ? newUuid(spec.table, nk, input.runKey) : String(next++)
@@ -1055,6 +1064,7 @@ export function mapToTarget(input: MapInput): MapOutput {
             })
             return r.ok ? { ok: true, value: String((r as { value: unknown }).value) } : r
           },
+          sourceRelation: (c, f) => !!input.sourceDict.relfield?.[`${c}.${f}`],
           refuse: (path, reason) =>
             refusals.push({
               code: 'REF_UNMAPPED',
@@ -1070,5 +1080,5 @@ export function mapToTarget(input: MapInput): MapOutput {
     }
     tables[spec.table] = out
   }
-  return { tables, refusals, ids, inserted, names }
+  return { tables, refusals, ids, inserted, names, changedGroups }
 }
