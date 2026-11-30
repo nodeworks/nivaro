@@ -67,8 +67,8 @@ export function defaultLocationPlanDeps(
       const vpc = await readResource(vpcId)
       if (!vpc || vpc.deleted_at || vpc.type !== 'aws.vpc' || vpc.connection_id !== connectionId)
         return { zones, subnets: [] }
-      // The VPC's primary block, as AWS last reported it (else as asked): load balancer mode
-      // trusts forwarded headers from it.
+      // The VPC's primary block, as AWS last reported it (else as asked): the plan keeps Docker's
+      // own address range out of it.
       const rawCidr = fieldsOf(vpc.observed).cidr ?? vpc.desired?.cidr ?? null
       const vpcCidr = typeof rawCidr === 'string' && rawCidr ? rawCidr : null
       const rows = (await listResources({ ids: subnetIds })).filter(
@@ -83,15 +83,18 @@ export function defaultLocationPlanDeps(
           ? await subnetsPublic(ctx, region, vpc.external_id, ext)
           : ({} as Record<string, boolean>)
       // Public = its route table (own association, else the VPC's main one) sends 0.0.0.0/0 to an
-      // internet gateway; the zone type is EC2's for the subnet's zone (null when unknown).
+      // internet gateway; the zone type is EC2's for the subnet's zone (null when unknown). The
+      // CIDR (as reported, else as asked) is what load balancer mode trusts forwarded headers from.
       const subnets = rows.map((r) => {
         const raw = fieldsOf(r.observed).availability_zone ?? r.desired?.availability_zone ?? null
         const zone = typeof raw === 'string' && raw ? raw : null
+        const rawSubnet = fieldsOf(r.observed).cidr ?? r.desired?.cidr ?? null
         return {
           resourceId: r.id,
           zone,
           zoneType: zone ? (typeOf.get(zone) ?? null) : null,
-          public: !!(r.external_id && open[r.external_id])
+          public: !!(r.external_id && open[r.external_id]),
+          cidr: typeof rawSubnet === 'string' && rawSubnet ? rawSubnet : null
         }
       })
       return { zones, subnets, vpcCidr }

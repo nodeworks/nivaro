@@ -26,11 +26,18 @@ const std = (resourceId: number, zone: string, pub = true) => ({
   resourceId,
   zone,
   zoneType: 'availability-zone',
-  public: pub
+  public: pub,
+  cidr: `10.0.${resourceId}.0/24`
 })
 const SUBNETS: Record<
   number,
-  { resourceId: number; zone: string | null; zoneType: string | null; public: boolean }
+  {
+    resourceId: number
+    zone: string | null
+    zoneType: string | null
+    public: boolean
+    cidr?: string | null
+  }
 > = {
   21: std(21, 'us-east-1a'),
   22: std(22, 'us-east-1b'),
@@ -229,27 +236,47 @@ describe('planLocation', () => {
       key: 'edge_sg'
     })
     expect(plan.exposure).toEqual(['load balancer 80/443 open to the world'])
-    // Traefik trusts the load balancer's forwarded headers from the new VPC's block only
-    expect(String(machine.ops[0].fields?.user_data)).toContain(
-      '--entrypoints.web.forwardedHeaders.trustedIPs=10.40.0.0/16\n'
+    // Traefik trusts the load balancer's forwarded headers from the load balancer's own subnets
+    // (the two the plan makes), never the whole VPC
+    const ud = String(machine.ops[0].fields?.user_data)
+    expect(ud).toContain(
+      '--entrypoints.web.forwardedHeaders.trustedIPs=10.40.0.0/24,10.40.1.0/24\n'
     )
+    expect(ud).not.toContain('trustedIPs=10.40.0.0/16')
+    expect(edge.ops[1].fields?.subnets).toEqual([
+      { fromStep: 'network', key: 'subnet_a' },
+      { fromStep: 'network', key: 'subnet_b' }
+    ])
+    expect(net.ops.filter((o) => o.type === 'aws.subnet').map((o) => o.fields?.cidr)).toEqual([
+      '10.40.0.0/24',
+      '10.40.1.0/24'
+    ])
   })
 
-  it('load balancer mode on an existing VPC trusts that VPC’s block; unknown → BAD_INPUT', async () => {
+  it('load balancer mode on an existing VPC trusts the load balancer’s subnets only; unknown → BAD_INPUT', async () => {
     const lb: LocationInput = {
       ...base,
       tls_mode: 'load_balancer',
       acme_email: null,
-      network: { vpc_id: 11, subnet_ids: [21, 22] }
+      // 23 shares 21's zone: the load balancer takes 21 and 22, so only those are trusted
+      network: { vpc_id: 11, subnet_ids: [21, 23, 22] }
     }
     const plan = await planLocation(lb, fakeDeps())
-    const box = stepOf(plan, 'machine')!.ops[0]
-    expect(String(box.fields?.user_data)).toContain('forwardedHeaders.trustedIPs=10.0.0.0/16\n')
+    const ud = String(stepOf(plan, 'machine')!.ops[0].fields?.user_data)
+    expect(ud).toContain('forwardedHeaders.trustedIPs=10.0.21.0/24,10.0.22.0/24\n')
+    expect(ud).not.toContain('10.0.23.0/24')
+    expect(ud).not.toContain('10.0.0.0/16')
+    const lbOp = stepOf(plan, 'edge')!.ops.find((o) => o.type === 'aws.load_balancer')!
+    expect(lbOp.fields?.subnets).toEqual([{ resourceId: 21 }, { resourceId: 22 }])
+    // a load balancer subnet whose range the Hub does not know yet is refused, not guessed
     const unknown = fakeDeps()
     const read = unknown.readNetwork
-    unknown.readNetwork = vi.fn(async (a) => ({ ...(await read(a)), vpcCidr: null }))
+    unknown.readNetwork = vi.fn(async (a) => {
+      const r = await read(a)
+      return { ...r, vpcCidr: null, subnets: r.subnets.map((x) => ({ ...x, cidr: null })) }
+    })
     expect(await refusal(planLocation(lb, unknown))).toBe('BAD_INPUT')
-    // letsencrypt mode needs no VPC block and trusts no forwarded headers
+    // letsencrypt mode needs no subnet range and trusts no forwarded headers
     const le = await planLocation(
       { ...lb, tls_mode: 'letsencrypt', acme_email: 'ops@example.com' },
       unknown
@@ -257,6 +284,51 @@ describe('planLocation', () => {
     expect(String(stepOf(le, 'machine')!.ops[0].fields?.user_data)).not.toContain(
       'forwardedHeaders'
     )
+  })
+
+  it('a network overlapping Docker’s own address range is refused → ADDRESS_POOL_OVERLAP', async () => {
+    // a new network inside the range, in either mode
+    for (const tls of [
+      { tls_mode: 'letsencrypt' as const, acme_email: 'ops@example.com' },
+      { tls_mode: 'load_balancer' as const, acme_email: null }
+    ]) {
+      const d = fakeDeps()
+      expect(
+        await refusal(planLocation({ ...base, ...tls, network: { cidr: '100.64.0.0/16' } }, d))
+      ).toBe('ADDRESS_POOL_OVERLAP')
+      expect(d.resolveAmi).not.toHaveBeenCalled()
+    }
+    // inside the bridge half of it too
+    expect(
+      await refusal(planLocation({ ...base, network: { cidr: '100.65.16.0/20' } }, fakeDeps()))
+    ).toBe('ADDRESS_POOL_OVERLAP')
+    const lb = {
+      ...base,
+      tls_mode: 'load_balancer' as const,
+      acme_email: null,
+      network: { vpc_id: 11, subnet_ids: [21, 22] }
+    }
+    // an existing VPC whose block overlaps it
+    const wideVpc = fakeDeps()
+    const r1 = wideVpc.readNetwork
+    wideVpc.readNetwork = vi.fn(async (a) => ({ ...(await r1(a)), vpcCidr: '100.64.0.0/10' }))
+    expect(await refusal(planLocation(lb, wideVpc))).toBe('ADDRESS_POOL_OVERLAP')
+    // a trusted load balancer subnet in a secondary block inside it
+    const secondary = fakeDeps()
+    const r2 = secondary.readNetwork
+    secondary.readNetwork = vi.fn(async (a) => {
+      const r = await r2(a)
+      return {
+        ...r,
+        subnets: r.subnets.map((x) => (x.resourceId === 22 ? { ...x, cidr: '100.65.200.0/24' } : x))
+      }
+    })
+    const err = await planLocation(lb, secondary).catch((e) => e as LocationPlanError)
+    expect((err as LocationPlanError).code).toBe('ADDRESS_POOL_OVERLAP')
+    expect((err as LocationPlanError).message).toContain('100.65.200.0/24')
+    // next to it is fine
+    const beside = await planLocation({ ...base, network: { cidr: '100.66.0.0/16' } }, fakeDeps())
+    expect(beside.plan_hash).toMatch(/^[0-9a-f]{64}$/)
   })
 
   it('one subnet with load balancer → LB_NEEDS_TWO_ZONES', async () => {

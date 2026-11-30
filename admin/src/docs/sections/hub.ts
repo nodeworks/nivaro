@@ -2484,7 +2484,7 @@ export const hubAwsLocationsDocs: DocSection = {
         ],
         [
           'ACM and a load balancer',
-          'One wildcard certificate (`*.<domain>` and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only, and Traefik trusts the load balancer’s forwarded headers from the location’s VPC only, so apps still see HTTPS (`X-Forwarded-Proto: https`). A name outside the wildcard is refused when you plan (`NAME_OUTSIDE_LOCATION_CERT`).',
+          'One wildcard certificate (`*.<domain>` and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only, and Traefik trusts forwarded headers only from the load balancer’s own subnets, so apps still see HTTPS (`X-Forwarded-Proto: https`) and nothing else in the network can pass for the load balancer. A name outside the wildcard is refused when you plan (`NAME_OUTSIDE_LOCATION_CERT`).',
           'The load balancer adds a fixed monthly charge plus usage on top of the machine.'
         ]
       ]
@@ -2579,6 +2579,8 @@ export const hubAwsLocationsDocs: DocSection = {
         'No EBS backups or snapshots of the machine. Uploads and bundled Redis live on it; the Hub backup features (off by default) cover app databases on RDS or elsewhere; they are refused for the on-the-machine database.',
         'No reboots: operating system updates that need one wait.',
         'IPv4 only.',
+        'Docker on the machine keeps 100.64.0.0/15 for its own networks (swarm overlays in 100.64.0.0/16, bridges in 100.65.0.0/16), so no app container ever holds an address in your network or one Traefik trusts. A network, or a load balancer subnet, that overlaps it is refused when you plan (`ADDRESS_POOL_OVERLAP`).',
+        'No registry login and no company CA on the machine: the Hub stores neither registry pull credentials nor a company CA bundle, so enrolment sends none. App images must be pullable without credentials (a public registry, or one the machine reaches without a login), and no company CA bundle is installed for the apps (an app cannot verify a service whose certificate a company CA signs).',
         'One certificate per load balancer (one wildcard for the location).',
         'Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.',
         'A location key is never reused, even after its location is removed: the plan refuses it (`KEY_TAKEN`) and says a removed location used it.',

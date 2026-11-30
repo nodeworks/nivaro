@@ -1,6 +1,10 @@
 // Boot script for an AWS deploy location: it carries the enrol hash and no secret.
 import { describe, expect, it } from 'vitest'
 import {
+  cidrsOverlap,
+  DOCKER_ADDRESS_RANGE,
+  DOCKER_BRIDGE_POOL,
+  DOCKER_OVERLAY_POOL,
   type LocationUserDataInput,
   renderUserData
 } from '../../../services/hub/location/user-data.js'
@@ -20,8 +24,8 @@ const base: LocationUserDataInput = {
   enrolHash: HASH,
   agentPort: 7480,
   selfImages: ['nodeworks/nivaro-hub-agent', 'traefik'],
-  // used in load balancer mode only
-  trustedProxies: ['10.40.0.0/16']
+  // used in load balancer mode only: the load balancer's two subnets
+  trustedProxies: ['10.40.0.0/24', '10.40.1.0/24']
 }
 
 describe('renderUserData', () => {
@@ -123,18 +127,46 @@ describe('renderUserData', () => {
     }
   })
 
-  it('load balancer mode trusts forwarded headers from the VPC only; letsencrypt trusts none', () => {
+  it('load balancer mode trusts forwarded headers from exactly the given subnets; letsencrypt none', () => {
     const lb = renderUserData({ ...base, tlsMode: 'load_balancer', acmeEmail: null })
-    expect(lb).toContain('      - --entrypoints.web.forwardedHeaders.trustedIPs=10.40.0.0/16\n')
+    expect(lb).toContain(
+      '      - --entrypoints.web.forwardedHeaders.trustedIPs=10.40.0.0/24,10.40.1.0/24\n'
+    )
+    expect(lb.match(/trustedIPs=/g)).toHaveLength(1)
     expect(lb).not.toContain('forwardedHeaders.insecure')
-    const two = renderUserData({
-      ...base,
-      tlsMode: 'load_balancer',
-      acmeEmail: null,
-      trustedProxies: ['10.40.0.0/16', '100.64.0.0/20']
-    })
-    expect(two).toContain('forwardedHeaders.trustedIPs=10.40.0.0/16,100.64.0.0/20\n')
     expect(renderUserData(base)).not.toContain('forwardedHeaders')
+  })
+
+  it('Docker takes its addresses from a fixed range outside the trusted ones, in both modes', () => {
+    expect(DOCKER_ADDRESS_RANGE).toBe('100.64.0.0/15')
+    expect(cidrsOverlap(DOCKER_OVERLAY_POOL, DOCKER_ADDRESS_RANGE)).toBe(true)
+    expect(cidrsOverlap(DOCKER_BRIDGE_POOL, DOCKER_ADDRESS_RANGE)).toBe(true)
+    for (const tlsMode of ['letsencrypt', 'load_balancer'] as const) {
+      const s = renderUserData({ ...base, tlsMode })
+      // swarm overlays (ingress, edge, every stack's network)
+      expect(s).toContain(
+        `--default-addr-pool ${DOCKER_OVERLAY_POOL} --default-addr-pool-mask-length 24`
+      )
+      // docker0 and docker_gwbridge (a container's way to the host's own port 80)
+      expect(s).toContain(
+        `{"bip": "100.65.128.1/24", "default-address-pools": [{"base": "${DOCKER_BRIDGE_POOL}", "size": 24}]}`
+      )
+      expect(cidrsOverlap('100.65.128.1/24', DOCKER_ADDRESS_RANGE)).toBe(true)
+      expect(cidrsOverlap('100.65.128.1/24', DOCKER_BRIDGE_POOL)).toBe(false)
+      // the daemon config is written before Docker starts, the pool given at swarm init
+      expect(s.indexOf('/etc/docker/daemon.json')).toBeLessThan(
+        s.indexOf('systemctl enable --now docker')
+      )
+      expect(s.indexOf('docker swarm init')).toBeLessThan(s.indexOf('--default-addr-pool '))
+    }
+  })
+
+  it('cidrsOverlap', () => {
+    expect(cidrsOverlap('10.0.0.0/16', '10.0.5.0/24')).toBe(true)
+    expect(cidrsOverlap('100.64.0.0/15', '100.65.255.0/24')).toBe(true)
+    expect(cidrsOverlap('100.64.0.0/15', '100.66.0.0/16')).toBe(false)
+    expect(cidrsOverlap('100.64.0.0/15', '100.0.0.0/9')).toBe(true)
+    expect(cidrsOverlap('10.0.0.0/16', 'x')).toBe(false)
   })
 
   it('load balancer mode refuses missing or hostile trusted CIDRs', () => {
@@ -145,7 +177,10 @@ describe('renderUserData', () => {
       ['0.0.0.0'],
       ['10.0.0.0/33'],
       ['10.0.0.0/16 --api.insecure=true'],
-      ['10.0.0.0/16,1.2.3.4/32']
+      ['10.0.0.0/16,1.2.3.4/32'],
+      // Docker's own range: a container would pass for the load balancer
+      ['10.40.0.0/24', '100.64.3.0/24'],
+      ['100.0.0.0/9']
     ])
       expect(() => renderUserData({ ...lb, trustedProxies }), String(trustedProxies)).toThrow()
   })

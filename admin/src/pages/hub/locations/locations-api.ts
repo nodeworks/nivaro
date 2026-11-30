@@ -754,6 +754,10 @@ export const LOCATION_CODE_COPY: Record<string, Copy> = {
     title: 'That instance type is too old for a location',
     hint: 'The Hub reads a new machine’s console the way only current (Nitro) types allow. Pick one such as t3.medium or m7g.large.'
   },
+  ADDRESS_POOL_OVERLAP: {
+    title: 'That network overlaps the addresses a location keeps for Docker',
+    hint: 'A location keeps 100.64.0.0/15 for Docker’s own networks on the machine. Pick a network, or subnets, outside it.'
+  },
   AMI_NOT_FOUND: {
     title: 'No Amazon Linux 2023 image was found in that region',
     hint: 'Check the region, and that the connection may read AWS’s public parameters.'

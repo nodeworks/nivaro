@@ -54,7 +54,7 @@ import {
   unreleasedLocationImages
 } from './images.js'
 import type { LocationStepKey } from './types.js'
-import { renderUserData } from './user-data.js'
+import { cidrsOverlap, DOCKER_ADDRESS_RANGE, renderUserData } from './user-data.js'
 
 // ── Input and output ──
 
@@ -134,6 +134,8 @@ export interface LocationPlanDeps {
       zone: string | null
       zoneType: string | null
       public: boolean
+      /** The subnet's IPv4 CIDR as the Hub's row has it; null when unknown. */
+      cidr?: string | null
     }>
   }>
   /** Monthly estimate of the ops (the engine's per-type estimate()); never hashed. */
@@ -165,6 +167,7 @@ export type LocationPlanCode =
   | 'RDS_CA_MISSING'
   | 'IMAGES_NOT_RELEASED'
   | 'INSTANCE_NOT_NITRO'
+  | 'ADDRESS_POOL_OVERLAP'
   | 'BAD_INPUT'
 
 export class LocationPlanError extends Error {
@@ -265,6 +268,17 @@ export function ipv4Cidr(v: unknown): [number, number] | null {
 }
 
 const ipText = (n: number) => [24, 16, 8, 0].map((s) => (n >>> s) & 255).join('.')
+
+/**
+ * A new network's two public subnets: two /24s when the block is that wide, else its two halves
+ * (the rest stays free for later).
+ */
+function newSubnetCidrs(cidr: string): [string, string] {
+  const [base, prefix] = ipv4Cidr(cidr) as [number, number]
+  const sub = prefix <= 23 ? 24 : prefix + 1
+  const size = 2 ** (32 - sub)
+  return [`${ipText(base)}/${sub}`, `${ipText(base + size)}/${sub}`]
+}
 
 /**
  * Graviton families run the arm64 AMI: an `a1` or any family whose letters after the generation
@@ -428,13 +442,14 @@ class StepBuilder {
 
 /**
  * The input to the boot script for this plan (resolveStepRefs puts the real enrol hash in).
- * `vpcCidr`: in load balancer mode Traefik trusts forwarded headers from the VPC only.
+ * `trusted`: in load balancer mode Traefik trusts forwarded headers from these CIDRs only, the
+ * load balancer's own subnets.
  */
 export function locationUserDataInput(
   input: LocationInput,
   domain: string,
   enrolHash: string,
-  vpcCidr: string | null = null
+  trusted: string[] = []
 ): Parameters<typeof renderUserData>[0] {
   return {
     agentImage: LOCATION_AGENT_IMAGES[input.agent_version ?? LOCATION_AGENT_VERSION] as string,
@@ -448,7 +463,7 @@ export function locationUserDataInput(
     enrolHash,
     agentPort: AGENT_PORT,
     selfImages: [...LOCATION_SELF_IMAGES],
-    trustedProxies: input.tls_mode === 'load_balancer' && vpcCidr ? [vpcCidr] : []
+    trustedProxies: input.tls_mode === 'load_balancer' ? [...trusted] : []
   }
 }
 
@@ -469,8 +484,8 @@ function buildSteps(
   zones: string[],
   /** Existing network: one picked subnet per zone (a load balancer takes at most one per zone). */
   perZone: number[],
-  /** The VPC's IPv4 CIDR (load balancer mode: the load balancer's addresses are in it). */
-  vpcCidr: string | null
+  /** Load balancer mode: the load balancer's subnet CIDRs (Traefik trusts its headers there). */
+  trusted: string[]
 ): LocationPlanStep[] {
   const region = input.region
   const p = `nvr-${input.key}`
@@ -491,10 +506,7 @@ function buildSteps(
     subnets = (input.network.subnet_ids ?? []).map((id) => ({ resourceId: id }))
     zoneSubnets = perZone.map((id) => ({ resourceId: id }))
   } else {
-    const [base, prefix] = ipv4Cidr(input.network.cidr) as [number, number]
-    // Two /24s when the block is that wide, else its two halves; the rest stays free for later.
-    const sub = prefix <= 23 ? 24 : prefix + 1
-    const size = 2 ** (32 - sub)
+    const [cidrA, cidrB] = newSubnetCidrs(input.network.cidr as string)
     const v = net.create('vpc', 'aws.vpc', {
       region,
       name: `${p}-vpc`,
@@ -506,7 +518,7 @@ function buildSteps(
       region,
       name: `${p}-a`,
       vpc: v,
-      cidr: `${ipText(base)}/${sub}`,
+      cidr: cidrA,
       availability_zone: zones[0],
       map_public_ip: true
     })
@@ -514,7 +526,7 @@ function buildSteps(
       region,
       name: `${p}-b`,
       vpc: v,
-      cidr: `${ipText(base + size)}/${sub}`,
+      cidr: cidrB,
       availability_zone: zones[1],
       map_public_ip: true
     })
@@ -680,7 +692,7 @@ function buildSteps(
     security_groups: [agentSg, edgeSg],
     ...(input.key_name ? { key_name: input.key_name } : {}),
     root_volume_gb: input.root_volume_gb,
-    user_data: renderUserData(locationUserDataInput(input, domain, PLAN_ENROL_HASH, vpcCidr))
+    user_data: renderUserData(locationUserDataInput(input, domain, PLAN_ENROL_HASH, trusted))
   })
   m.create('elastic_ip', 'aws.elastic_ip', { region, name: `${p}-ip`, instance: box })
   if (targetGroup) m.update(targetGroup, { targets: [box] })
@@ -831,14 +843,36 @@ export async function planLocation(
       refuse('LB_NEEDS_TWO_ZONES', `${input.region} has fewer than two availability zones here.`)
   }
 
-  // Load balancer mode: Traefik trusts X-Forwarded-* only from the VPC, where the load balancer's
-  // addresses are (user-data.ts). A new network's block is known; an existing VPC's is the row's.
-  let vpcCidr: string | null = existing ? (seen.vpcCidr ?? null) : (input.network.cidr ?? null)
-  if (vpcCidr && !ipv4Cidr(vpcCidr)) vpcCidr = null
-  if (input.tls_mode === 'load_balancer' && !vpcCidr)
+  // Load balancer mode: Traefik trusts X-Forwarded-* only from the load balancer's own subnets
+  // (one per zone; its nodes take addresses there), never the whole VPC: anything else in the VPC
+  // that reached port 80 could claim https or another client address. A new network's subnets
+  // are the plan's own; an existing one's are the rows' (a secondary VPC block is covered too).
+  const trusted: string[] = []
+  if (input.tls_mode === 'load_balancer') {
+    if (existing) {
+      const cidrOf = new Map(seen.subnets.map((x) => [x.resourceId, x.cidr ?? null]))
+      for (const id of perZone) {
+        const c = cidrOf.get(id)
+        if (!c || !ipv4Cidr(c))
+          refuse(
+            'BAD_INPUT',
+            `The Hub does not know subnet ${id}’s address range yet. Refresh the subnet on its connection, then plan again.`
+          )
+        trusted.push(c)
+      }
+    } else trusted.push(...newSubnetCidrs(input.network.cidr as string))
+  }
+  // Docker's own addresses on the box (user-data.ts DOCKER_ADDRESS_RANGE) must stay outside the
+  // trusted ranges (a container must never pass for the load balancer) and the VPC (containers
+  // reach VPC hosts, such as RDS, by their own addresses).
+  const vpcCidr = existing ? (seen.vpcCidr ?? null) : (input.network.cidr ?? null)
+  const clash = [...(vpcCidr ? [vpcCidr] : []), ...trusted].filter((c) =>
+    cidrsOverlap(c, DOCKER_ADDRESS_RANGE)
+  )
+  if (clash.length)
     refuse(
-      'BAD_INPUT',
-      'The Hub does not know that VPC’s address range yet. Refresh the VPC on its connection, then plan again.'
+      'ADDRESS_POOL_OVERLAP',
+      `${[...new Set(clash)].join(', ')} overlaps ${DOCKER_ADDRESS_RANGE}, which a location keeps for Docker's own networks. Pick a network outside it.`
     )
 
   const ami = await deps.resolveAmi({
@@ -849,7 +883,7 @@ export async function planLocation(
   if (typeof ami !== 'string' || !AMI.test(ami))
     refuse('AMI_NOT_FOUND', 'No Amazon Linux 2023 image was found for that region.')
 
-  const steps = buildSteps(input, ami, domain, zones, perZone, vpcCidr)
+  const steps = buildSteps(input, ami, domain, zones, perZone, trusted)
   const estimate = await deps.estimate(
     steps.flatMap((s) => s.ops),
     { connectionId: input.connection_id, region: input.region }

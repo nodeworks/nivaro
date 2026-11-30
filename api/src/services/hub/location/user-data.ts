@@ -25,11 +25,53 @@ export type LocationUserDataInput = {
   agentPort: number
   selfImages: string[]
   /**
-   * Load balancer mode: the IPv4 CIDRs Traefik trusts X-Forwarded-* from (the VPC, where the load
-   * balancer's addresses are). Without it Traefik drops the balancer's `X-Forwarded-Proto: https`
-   * and apps build http links and judge their cookies insecure. Unused in letsencrypt mode.
+   * Load balancer mode: the IPv4 CIDRs Traefik trusts X-Forwarded-* from: the load balancer's own
+   * subnets (its nodes take addresses there), never the whole VPC. Without it Traefik drops the
+   * balancer's `X-Forwarded-Proto: https` and apps build http links and judge their cookies
+   * insecure. The plan refuses one that overlaps DOCKER_ADDRESS_RANGE. Unused in letsencrypt mode.
    */
   trustedProxies?: string[]
+}
+
+/**
+ * Docker's own addresses on a location box, outside every range the plan lets Traefik trust and
+ * every VPC block it builds in (plan.ts refuses an overlap, ADDRESS_POOL_OVERLAP): an app
+ * container must never hold an address Traefik trusts forwarded headers from, and must still
+ * reach VPC hosts (RDS) by their own addresses. Docker's defaults (10.0.0.0/8 for swarm overlays,
+ * 172.17-31.x and 192.168.x for bridges) are the blocks VPCs use most (the default VPC is
+ * 172.31.0.0/16). 100.64.0.0/10 is the carrier-grade NAT space: AWS allows it in a VPC but it is
+ * rarely used there, and it never appears as a public address.
+ *   overlay   swarm networks (ingress and every stack's overlay): `docker swarm init
+ *             --default-addr-pool`;
+ *   bridge    docker0 and docker_gwbridge (a container's path to the host's own ports):
+ *             daemon.json `bip` and `default-address-pools`.
+ */
+export const DOCKER_OVERLAY_POOL = '100.64.0.0/16'
+/** Bridge networks; docker0 takes DOCKER_BRIDGE_IP, just outside it, so the two never collide. */
+export const DOCKER_BRIDGE_POOL = '100.65.0.0/17'
+const DOCKER_BRIDGE_IP = '100.65.128.1/24'
+/** Every Docker address above: what a trusted range or a VPC block must not overlap. */
+export const DOCKER_ADDRESS_RANGE = '100.64.0.0/15'
+const POOL_MASK = 24
+
+/** An IPv4 CIDR's first and last address as numbers; null when it is not `a.b.c.d/n`. */
+function cidrSpan(c: string): [number, number] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(c)
+  if (!m) return null
+  const o = m.slice(1, 5).map(Number)
+  const prefix = Number(m[5])
+  if (o.some((x) => x > 255) || prefix > 32) return null
+  const n = o[0] * 2 ** 24 + o[1] * 2 ** 16 + o[2] * 2 ** 8 + o[3]
+  const size = 2 ** (32 - prefix)
+  const start = n - (n % size)
+  return [start, start + size - 1]
+}
+
+/** True when two IPv4 CIDRs share any address (false when either is not a CIDR). */
+export function cidrsOverlap(a: string, b: string): boolean {
+  const x = cidrSpan(a)
+  const y = cidrSpan(b)
+  return !!x && !!y && x[0] <= y[1] && y[0] <= x[1]
 }
 
 const STATE_DIR = '/var/lib/nivaro-hub-agent/state'
@@ -90,7 +132,10 @@ export function renderUserData(i: LocationUserDataInput): string {
   const trusted = lb ? (i.trustedProxies ?? []) : []
   if (
     lb &&
-    (trusted.length === 0 || trusted.length > 10 || !trusted.every((c) => IPV4_CIDR.test(c)))
+    (trusted.length === 0 ||
+      trusted.length > 10 ||
+      // a container must never hold a trusted address (plan.ts refuses this first)
+      !trusted.every((c) => IPV4_CIDR.test(c) && !cidrsOverlap(c, DOCKER_ADDRESS_RANGE)))
   )
     bad('trusted proxy CIDRs')
 
@@ -106,8 +151,10 @@ export function renderUserData(i: LocationUserDataInput): string {
     '--ping.entryPoint=web',
     ...(lb
       ? [
-          // The load balancer ends TLS: trust its X-Forwarded-Proto (and -For) from the VPC only.
-          // Only the load balancer's group reaches port 80, so nothing else can claim to be it.
+          // The load balancer ends TLS: trust its X-Forwarded-Proto (and -For) from its own
+          // subnets only. Traefik publishes in host mode, so it sees the balancer's real address;
+          // only the load balancer's group reaches port 80 from the VPC, and Docker's own
+          // addresses (containers) sit outside these ranges (DOCKER_ADDRESS_RANGE).
           `--entrypoints.web.forwardedHeaders.trustedIPs=${trusted.join(',')}`
         ]
       : [
@@ -220,9 +267,15 @@ for kv in 'upgrade_type = security' 'apply_updates = yes' 'reboot = never'; do
   fi
 done
 systemctl enable --now dnf-automatic-install.timer
+# Docker's bridges outside the VPC blocks and the trusted ranges (DOCKER_ADDRESS_RANGE).
+mkdir -p /etc/docker
+cat > /etc/docker/daemon.json <<'NIVARO_DOCKER'
+{"bip": "${DOCKER_BRIDGE_IP}", "default-address-pools": [{"base": "${DOCKER_BRIDGE_POOL}", "size": ${POOL_MASK}}]}
+NIVARO_DOCKER
 systemctl enable --now docker
 
-docker swarm init --advertise-addr "$(hostname -I | awk '{print $1}')" || true
+docker swarm init --advertise-addr "$(hostname -I | awk '{print $1}')" \\
+  --default-addr-pool ${DOCKER_OVERLAY_POOL} --default-addr-pool-mask-length ${POOL_MASK} || true
 
 install -d -m 0700 ${STATE_DIR}
 install -d -m 0755 ${EXT_DIR}

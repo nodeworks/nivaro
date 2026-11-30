@@ -31,7 +31,7 @@ let vpc: number
 let pub: number
 let local: number
 
-const subnet = (ext: string, zone: string) =>
+const subnet = (ext: string, zone: string, cidr: string) =>
   store.insertResource({
     connection_id: CONN,
     provider: 'aws',
@@ -44,7 +44,7 @@ const subnet = (ext: string, zone: string) =>
       type: 'aws.subnet',
       externalId: ext,
       name: ext,
-      fields: { availability_zone: zone },
+      fields: { availability_zone: zone, cidr },
       tags: {}
     } as never
   })
@@ -73,8 +73,8 @@ beforeAll(async () => {
   ).id
   // subnet-0fff6666 has its own public route table in the recorded answer; the other one falls
   // back to the VPC's main table, which has none.
-  pub = (await subnet('subnet-0fff6666', 'us-east-1a')).id
-  local = (await subnet('subnet-0bos0001', 'us-east-1-bos-1a')).id
+  pub = (await subnet('subnet-0fff6666', 'us-east-1a', '10.0.1.0/24')).id
+  local = (await subnet('subnet-0bos0001', 'us-east-1-bos-1a', '10.0.9.0/24')).id
 })
 
 afterAll(async () => {
@@ -101,8 +101,20 @@ describe('default readNetwork', () => {
       { name: 'us-east-1b', type: 'availability-zone' }
     ])
     expect(out.subnets).toEqual([
-      { resourceId: pub, zone: 'us-east-1a', zoneType: 'availability-zone', public: true },
-      { resourceId: local, zone: 'us-east-1-bos-1a', zoneType: 'local-zone', public: false }
+      {
+        resourceId: pub,
+        zone: 'us-east-1a',
+        zoneType: 'availability-zone',
+        public: true,
+        cidr: '10.0.1.0/24'
+      },
+      {
+        resourceId: local,
+        zone: 'us-east-1-bos-1a',
+        zoneType: 'local-zone',
+        public: false,
+        cidr: '10.0.9.0/24'
+      }
     ])
     expect(h.of('DescribeRouteTables')[0].params['Filter.1.Value.1']).toBe('vpc-0aaa1111')
     // the VPC's block, for load balancer mode's trusted forwarded headers
@@ -124,7 +136,13 @@ describe('default readNetwork', () => {
       subnetIds: [local]
     })
     expect(out.subnets).toEqual([
-      { resourceId: local, zone: 'us-east-1-bos-1a', zoneType: 'local-zone', public: true }
+      {
+        resourceId: local,
+        zone: 'us-east-1-bos-1a',
+        zoneType: 'local-zone',
+        public: true,
+        cidr: '10.0.9.0/24'
+      }
     ])
     const fresh = H.harness({
       'ec2:DescribeAvailabilityZones': 'ec2-describe-availability-zones.xml'

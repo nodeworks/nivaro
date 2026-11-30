@@ -407,6 +407,7 @@ const NVR_ALLOW: Record<string, string> = {
   'services/hub/create/store.ts :: nvr:hub:create-cancel:': HUB,
   'services/hub/db/db-lock.ts :: nvr:hub:db:': HUB,
   'services/hub/location/store.ts :: nvr:hub:location:': HUB,
+  'services/hub/location/store.ts :: nvr:hub:location-agent:': HUB,
   'services/hub/location/store.ts :: nvr:hub:location-start': HUB,
   'services/hub/location/watch.ts :: nvr:hub:location-stale:': HUB,
   'services/hub/data/lock.ts :: nvr:hub:data:': HUB,
