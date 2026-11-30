@@ -92,7 +92,8 @@ export function useCostsLiveSync(enabled = true): void {
   const qc = useQueryClient()
   const refresh = useCallback(() => {
     void qc.invalidateQueries({
-      predicate: (q) => q.queryKey[0] === 'hub-costs' && q.queryKey[1] === 'live',
+      predicate: (q) =>
+        q.queryKey[0] === 'hub-costs' && (q.queryKey[1] === 'live' || q.queryKey[1] === 'forecast'),
       refetchType: 'active'
     })
   }, [qc])
