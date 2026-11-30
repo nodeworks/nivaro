@@ -351,9 +351,44 @@ async function applyClaimedApproval(
         } catch {
           /* snapshot is best-effort — apply proceeds */
         }
-        await db(parentCollection)
-          .where({ id: parentId })
-          .update({ ...scalarPatch, updated_at: now })
+        // Through the items service AS THE APPROVER, like the lines: a revision, the activity
+        // row and every hook fire. A raw write left a PUB record's typed Requisition Amount
+        // changed with no history and its project's PUB'd Amount (efp-ops pub-amount-from-car,
+        // an after-update hook) never followed (prod 2026-11-30, CR27-81387). The post-approval
+        // edit lock is the approval's own to pass (change-proposals precedent). A refused write
+        // (no approver, no update right) keeps the old raw apply so an approval never half-lands.
+        const approver = approverUserId
+          ? ((await db('nivaro_users').where({ id: approverUserId }).first()) as User | undefined)
+          : undefined
+        let applied = false
+        if (approver) {
+          try {
+            const { updateOne } = await import('./items.js')
+            const title = String(existing.title ?? '').trim()
+            await updateOne(
+              approver,
+              parentCollection,
+              parentId,
+              {
+                ...scalarPatch,
+                _change_reason: title ? `Addendum approved: ${title}` : 'Addendum approved'
+              },
+              undefined,
+              undefined,
+              { skipAdminOnlyLock: true }
+            )
+            applied = true
+          } catch (err) {
+            console.warn(
+              `[addendum-approve] ${parentCollection}/${parentId}: items-service apply refused, writing directly:`,
+              (err as Error).message
+            )
+          }
+        }
+        if (!applied)
+          await db(parentCollection)
+            .where({ id: parentId })
+            .update({ ...scalarPatch, updated_at: now })
       }
 
       // ── 1b. Proposed child rows (an O2M alias in `data`, e.g. the lines) ──
