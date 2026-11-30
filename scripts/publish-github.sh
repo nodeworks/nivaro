@@ -74,12 +74,9 @@ rm -rf "$MIRROR_DIR"
 git clone --no-local --no-hardlinks "$REPO_DIR" "$MIRROR_DIR" >/dev/null
 cd "$MIRROR_DIR"
 
-echo "→ stripping ${#STRIP_PATHS[@]} paths from history"
+echo "→ stripping ${#STRIP_PATHS[@]} paths and redacting leak terms (one pass over history)"
 ARGS=()
 for p in "${STRIP_PATHS[@]}"; do ARGS+=(--path "$p"); done
-git filter-repo --invert-paths "${ARGS[@]}" --force >/dev/null
-
-echo "→ redacting leak terms from remaining historical blobs"
 # Old revisions of otherwise-clean files (early README etc.) carried internal
 # hostnames; redact the strings everywhere without dropping the files.
 printf 'regex:[Cc]%s==>example\n' 'om''cast' > /tmp/nivaro-redactions.txt
@@ -87,7 +84,9 @@ printf 'regex:[Cc]%s==>example\n' 'om''cast' > /tmp/nivaro-redactions.txt
 # when fake (a Stripe-shaped value in replay-context.test.ts, 2026-10-10).
 # Built by concatenation so this script's own blob never matches.
 printf 'regex:sk_(live|test)_[A-Za-z0-9]{16,}==>%s\n' 'key_''example_redacted' >> /tmp/nivaro-redactions.txt
-git filter-repo --replace-text /tmp/nivaro-redactions.txt --force >/dev/null
+# Strip and redact in ONE filter-repo pass: the same rewrite as two passes (the mirror tip came
+# out identical, e568f32be on 2026-11-30), one walk over the whole history instead of two.
+git filter-repo --invert-paths "${ARGS[@]}" --replace-text /tmp/nivaro-redactions.txt --force >/dev/null
 
 echo "→ verifying: stripped paths absent from all commits"
 for p in "${STRIP_PATHS[@]}"; do
@@ -105,14 +104,27 @@ echo "→ verifying: leak terms absent from every blob in history"
 ARGS=()
 for term in "${LEAK_TERMS[@]}"; do ARGS+=(-t "$term"); done
 for pat in "${LEAK_PATTERNS[@]}"; do ARGS+=(-p "$pat"); done
-python3 -I - "${ARGS[@]}" <<'PY'
-import re, subprocess, sys, threading
+# Blobs already scanned clean (by this exact term + pattern list) are not read again: a blob id
+# names its content, so the answer cannot have changed. Only a clean run writes the list; a leak
+# writes nothing. ~17k blobs took ~27 s every release; a release adds a few dozen.
+CLEAN_CACHE_DIR="${MIRROR_CACHE_DIR:-$HOME/.cache/nivaro-mirror}"
+mkdir -p "$CLEAN_CACHE_DIR"
+python3 -I - "$CLEAN_CACHE_DIR" "${ARGS[@]}" <<'PY'
+import hashlib, os, re, subprocess, sys, threading
 checks = []
-argv = sys.argv[1:]
+cache_dir = sys.argv[1]
+argv = sys.argv[2:]
 for kind, value in zip(argv[0::2], argv[1::2]):
     raw = value.encode()
     rx = re.compile(re.escape(raw), re.I) if kind == '-t' else re.compile(raw)
     checks.append((value, rx))
+sig = hashlib.sha256('\0'.join(argv).encode()).hexdigest()[:16]
+cache_file = os.path.join(cache_dir, f'clean-blobs-{sig}.txt')
+try:
+    with open(cache_file, 'rb') as f:
+        known_clean = set(f.read().split())
+except OSError:
+    known_clean = set()
 objects = subprocess.run(['git', 'rev-list', '--all', '--objects'], capture_output=True, check=True).stdout
 listing = subprocess.run(['git', 'cat-file', '--batch-check=%(objecttype) %(objectname) %(rest)'],
                          input=objects, capture_output=True, check=True).stdout
@@ -121,7 +133,8 @@ for line in listing.splitlines():
     kind, rest = line.split(b' ', 1)
     if kind == b'blob':
         sha, _, path = rest.partition(b' ')
-        blobs.append((sha, path))
+        if sha not in known_clean:
+            blobs.append((sha, path))
 cat = subprocess.Popen(['git', 'cat-file', '--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 def feed():
     cat.stdin.write(b''.join(sha + b'\n' for sha, _ in blobs))
@@ -144,6 +157,13 @@ for name, found in hits.items():
         print(f"LEAK: '{name}' found:", file=sys.stderr)
         for f in found:
             print(f'    {f}', file=sys.stderr)
+if not failed:
+    clean = known_clean | {sha for sha, _ in blobs}
+    tmp = cache_file + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(b'\n'.join(sorted(clean)) + b'\n')
+    os.replace(tmp, cache_file)
+    print(f'  scanned {len(blobs)} new blob(s), {len(known_clean)} known clean')
 sys.exit(1 if failed else 0)
 PY
 
