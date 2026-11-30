@@ -882,6 +882,8 @@ const TRIGGER_WORDS: Record<JourneyTrigger, string> = {
   upgrade: 'the shared deployment’s upgrade',
   manual: 'a run by hand',
   resource: 'a resource change',
+  failover: 'the failover',
+  reboot: 'a host reboot',
   schedule: 'its scheduled run'
 }
 

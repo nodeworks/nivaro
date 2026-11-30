@@ -285,7 +285,7 @@ function TrendDots({
           type='button'
           onClick={() => onPick(r.id)}
           aria-label={`${RUN_WORDS[r.status]} ${formatDateTime(r.at ?? '')}`}
-          data-tip={`${RUN_WORDS[r.status]} · ${durationWords(r.ms)} · ${JOURNEY_TRIGGER_WORDS[r.trigger]} · ${formatDateTime(r.at ?? '')}`}
+          data-tip={`${RUN_WORDS[r.status]} · ${durationWords(r.ms)} · ${JOURNEY_TRIGGER_WORDS[r.trigger] ?? 'After a change'} · ${formatDateTime(r.at ?? '')}`}
           className={cn(
             'h-3 w-1.5 rounded-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60',
             DOT_CLASS[r.status]
@@ -483,7 +483,7 @@ function RunList({
             >
               <RunChip status={r.status} />
               <span className='text-[12px] text-slate-800 dark:text-foreground'>
-                {JOURNEY_TRIGGER_WORDS[r.trigger]}
+                {JOURNEY_TRIGGER_WORDS[r.trigger] ?? 'After a change'}
                 {r.version ? ` · ${r.version}` : ''}
               </span>
               {r.ms != null && r.status !== 'queued' && (
