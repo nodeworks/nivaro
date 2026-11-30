@@ -6,6 +6,7 @@ import {
   checklistFor,
   checklistGate
 } from '../../changes/checklist.js'
+import { locationCertsInUse } from '../../location/domain-certs.js'
 import { locationBuildSource } from '../../location/store.js'
 import { moveOpenRefusal } from '../../move-open.js'
 import { envPolicy } from '../../owner-access.js'
@@ -545,12 +546,20 @@ export async function hubRecordBlockers(
   deleted: HubResourceRow[],
   appId: number | null
 ): Promise<Array<{ code: string; message: string }>> {
+  const out: Array<{ code: string; message: string }> = []
+  // Full domains: a deploy location's certificate for another domain (and its place on the
+  // listener) stays while an environment on the location uses a name in that domain.
+  const certs = deleted.filter(
+    (r) => r.type === 'aws.acm_certificate' || r.type === 'aws.listener_certificate'
+  )
+  if (certs.length)
+    for (const message of await locationCertsInUse(certs.map((r) => r.id)))
+      out.push({ code: 'SHARED_IN_USE', message })
   // Tasks 33 / 43: a Neon branch or an Azure SQL server / database may be a database server too.
   const rds = deleted.filter((r) =>
     ['aws.rds_instance', 'neon.branch', 'azure.sql_server', 'azure.sql_database'].includes(r.type)
   )
-  if (!rds.length) return []
-  const out: Array<{ code: string; message: string }> = []
+  if (!rds.length) return out
   try {
     if (!(await db.schema.hasColumn('nivaro_hub_db_servers', 'resource_id'))) return []
     const servers = (await db('nivaro_hub_db_servers')

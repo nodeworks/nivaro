@@ -71,7 +71,8 @@ const MIGRATIONS = [
   '565_hub_release_ops',
   '576_hub_incidents',
   '582_hub_providers',
-  '583_hub_provider_hooks'
+  '583_hub_provider_hooks',
+  '587_hub_location_builds'
 ]
 
 const ADMIN_ID = '0a1b2c3d-0000-4000-8000-0000000000a1'
@@ -357,6 +358,172 @@ describe('Create app: the providers step', () => {
     })
     await expect(stepProviders(ctx, null)).rejects.toMatchObject({ code: 'ORIGIN_INVALID' })
     expect(world.calls).toEqual([])
+  })
+})
+
+// ── Full domains: an AWS deploy location's names ──
+
+describe('Full domains on an AWS deploy location', () => {
+  const LB = { dnsName: 'loc-lb-1.us-east-1.elb.amazonaws.com', zoneId: 'Z35SXDOTRQ7X7K' }
+
+  async function location() {
+    const zone2 = (
+      await store.insertResource({
+        connection_id: conn.aws,
+        provider: 'aws',
+        type: 'aws.route53_zone',
+        external_id: 'Z2',
+        name: 'nivaro.dev',
+        scope: 'shared',
+        observed: {
+          type: 'aws.route53_zone',
+          externalId: 'Z2',
+          name: 'nivaro.dev',
+          fields: { name: 'nivaro.dev' },
+          tags: {}
+        },
+        adopted: true
+      } as never)
+    ).id
+    world.seed('aws.route53_zone', 'Z2', { name: 'nivaro.dev' })
+    world.seed('aws.listener', 'arn:listener-443', { region: 'us-east-1', port: 443 })
+    const listener = (
+      await store.insertResource({
+        connection_id: conn.aws,
+        provider: 'aws',
+        type: 'aws.listener',
+        external_id: 'arn:listener-443',
+        name: 'HTTPS:443',
+        scope: 'shared',
+        desired: { region: 'us-east-1', port: 443 },
+        observed: {
+          type: 'aws.listener',
+          externalId: 'arn:listener-443',
+          name: 'HTTPS:443',
+          fields: { region: 'us-east-1', port: 443 },
+          tags: {}
+        }
+      } as never)
+    ).id
+    const { insertLocationBuild, readLocationBuild } = await import(
+      '../../../services/hub/location/store.js'
+    )
+    await db('nivaro_hub_location_builds').del()
+    const buildId = await insertLocationBuild({
+      key: 'loc-east',
+      connection_id: conn.aws,
+      kind: 'build',
+      driver_id: null,
+      status: 'ready',
+      plan: { input: { tls_mode: 'load_balancer', region: 'us-east-1' } },
+      plan_hash: 'h',
+      made: { resources: { listener_https: listener }, adopted: [], change_ids: {} },
+      steps: [],
+      created_by: ADMIN_ID
+    })
+    const rules = {
+      buildStatus: 'ready',
+      tlsMode: 'load_balancer' as const,
+      domain: 'apps.example.com',
+      connectionId: conn.aws,
+      buildId,
+      region: 'us-east-1',
+      zones: [
+        { resourceId: zoneRow, name: 'example.com' },
+        { resourceId: zone2, name: 'nivaro.dev' }
+      ],
+      zoneResourceId: zoneRow,
+      loadBalancer: LB,
+      httpsListenerId: listener,
+      certDomains: ['apps.example.com']
+    }
+    return { rules, buildId, zone2, listener, readLocationBuild }
+  }
+
+  it('each name gets its record in its own zone (an apex as an alias), and the other domain its certificate on the listener once', async () => {
+    const { rules, buildId, zone2, listener, readLocationBuild } = await location()
+    const ctx = stepCtx({ planned: { hostname: 'nivaro.dev' } })
+    ;(ctx.env as { extra_hostnames?: string[] }).extra_hostnames = ['www.nivaro.dev']
+    const statuses = ['PENDING_VALIDATION', 'ISSUED']
+    const naming = {
+      dns_mode: 'route53',
+      dns_zone_resource_id: zoneRow,
+      wildcard_domain: 'apps.example.com',
+      edge: LB.dnsName,
+      location: async () => rules,
+      certDeps: { certificateStatus: async () => statuses.shift() ?? 'ISSUED' }
+    }
+    const out = await stepProviders(ctx, naming)
+    expect(out.status).toBe('done')
+    const records = await store.listResources({ type: 'aws.route53_record' })
+    expect(
+      records.map((r) => [
+        r.desired?.name,
+        r.desired?.record_type,
+        r.desired?.alias_dns_name ?? null
+      ])
+    ).toEqual([
+      ['nivaro.dev', 'A', LB.dnsName],
+      ['www.nivaro.dev', 'CNAME', null]
+    ])
+    expect(records.every((r) => r.refs.some((x) => x.resourceId === zone2))).toBe(true)
+    // The certificate (`*.nivaro.dev` + `nivaro.dev`, validated in its zone) and its place on the
+    // HTTPS listener: shared parts of the location, recorded on its build.
+    const cert = (await store.listResources({ type: 'aws.acm_certificate' }))[0]
+    expect(cert).toMatchObject({ scope: 'shared', app_id: null })
+    expect(cert.desired).toMatchObject({
+      domain: '*.nivaro.dev',
+      alternative_names: ['nivaro.dev']
+    })
+    const onListener = (await store.listResources({ type: 'aws.listener_certificate' }))[0]
+    expect(onListener.refs.map((r) => r.resourceId).sort()).toEqual([listener, cert.id].sort())
+    const build = await readLocationBuild(buildId)
+    expect(build?.made.resources).toMatchObject({
+      'domain_cert:nivaro.dev': cert.id,
+      'listener_cert:nivaro.dev': onListener.id
+    })
+    // A retry makes nothing twice.
+    world.calls.length = 0
+    expect((await stepProviders(ctx, naming)).status).toBe('done')
+    expect(world.calls).toEqual([])
+  })
+
+  it('the certificate is never deleted while a name in its domain is in use', async () => {
+    const { buildId, listener } = await location()
+    const { patchLocationBuild, readLocationBuild } = await import(
+      '../../../services/hub/location/store.js'
+    )
+    const { locationCertsInUse } = await import('../../../services/hub/location/domain-certs.js')
+    const driver = await insertId('nivaro_hub_drivers', {
+      kind: 'docker',
+      name: 'aws-east',
+      config: '{}'
+    })
+    const placement = await insertId('nivaro_hub_placements', {
+      kind: 'dedicated',
+      driver_id: driver,
+      target: '{}'
+    })
+    const b = await readLocationBuild(buildId)
+    await patchLocationBuild(buildId, {
+      driver_id: driver,
+      made: {
+        ...(b?.made ?? { adopted: [], change_ids: {} }),
+        resources: { listener_https: listener, 'domain_cert:nivaro.dev': 9001 }
+      }
+    } as never)
+    expect(await locationCertsInUse([9001])).toEqual([])
+    const env2 = await insertId('nivaro_hub_environments', {
+      app_id: appId,
+      key: 'production',
+      position: 1,
+      base_url: 'https://nivaro.dev',
+      placement_id: placement
+    })
+    const msgs = await locationCertsInUse([9001])
+    expect(msgs).toHaveLength(1)
+    expect(msgs[0]).toContain('nivaro.dev')
+    await db('nivaro_hub_environments').where({ id: env2 }).del()
   })
 })
 

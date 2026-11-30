@@ -76,9 +76,41 @@ export const FAKE_TYPES: Record<string, ResourceTypeSpec[]> = {
         f('name', { required: true }),
         f('record_type'),
         f('ttl', { kind: 'number' }),
-        f('values', { kind: 'list', items: f('value') })
+        f('values', { kind: 'list', items: f('value') }),
+        // Full domains: a zone apex behind a load balancer is an alias record.
+        f('alias_dns_name'),
+        f('alias_zone_id'),
+        f('alias_evaluate_health', { kind: 'boolean' })
       ],
       [{ field: 'zone', type: 'aws.route53_zone' }]
+    ),
+    // Full domains: a deploy location's HTTPS listener and another domain's certificate on it.
+    spec('aws.listener', 'shared', [f('region'), f('port', { kind: 'number' })]),
+    spec(
+      'aws.acm_certificate',
+      'shared',
+      [
+        f('region'),
+        f('domain', { required: true }),
+        f('alternative_names', { kind: 'list', items: f('name') }),
+        ref('zone', 'aws.route53_zone')
+      ],
+      [{ field: 'zone', type: 'aws.route53_zone', required: false }],
+      { nameField: 'domain' }
+    ),
+    spec(
+      'aws.listener_certificate',
+      'shared',
+      [
+        f('region'),
+        ref('listener', 'aws.listener', { required: true }),
+        ref('certificate', 'aws.acm_certificate', { required: true })
+      ],
+      [
+        { field: 'listener', type: 'aws.listener' },
+        { field: 'certificate', type: 'aws.acm_certificate' }
+      ],
+      { nameField: 'certificate', capabilities: caps({ update: false }) }
     ),
     spec('aws.rds_instance', 'app', [
       f('name', { required: true }),

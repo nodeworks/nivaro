@@ -30,6 +30,7 @@ import {
   stackLeftovers,
   stackStatus
 } from './stacks.js'
+import { MAX_HUB_ZONES, parseHubZones, writeHubZones, type ZonesFs } from './zones.js'
 
 export type HandlerDeps = {
   nodeId: string
@@ -39,6 +40,8 @@ export type HandlerDeps = {
   log?: Log
   sleep?: (ms: number) => Promise<void>
   extension?: ExtensionDeps
+  /** 0.2.7: where PUT /v1/self/zones writes (tests); default the real file system. */
+  zonesFs?: ZonesFs
 }
 
 const EXPECT_RE = /^[a-f0-9]{64}$/
@@ -224,6 +227,39 @@ export function makeHandlers(engine: Engine, cfg: AgentConfig, deps: HandlerDeps
               log({ t: t(), level: 'error', op: 'self-update', stack: null, target: 'agent', code })
             })
         }
+      }),
+
+    setZones: (body) =>
+      guarded('zones', null, async () => {
+        // 0.2.7: the Hub's zones for a box it built (zones.ts); one write at a time, like the
+        // stack writes, so an apply never reads a half-changed list.
+        const raw =
+          body && typeof body === 'object' && !Array.isArray(body)
+            ? (body as Record<string, unknown>)
+            : null
+        const zones =
+          raw && Object.keys(raw).length === 1 && Object.hasOwn(raw, 'zones')
+            ? parseHubZones(raw.zones)
+            : null
+        if (!zones || !cfg.hubZonesFile)
+          return refusal(
+            400,
+            'ZONES_INVALID',
+            `Name zones: a list of at most ${MAX_HUB_ZONES} DNS names`
+          )
+        const file = cfg.hubZonesFile
+        await serial(async () => {
+          writeHubZones(file, zones, deps.zonesFs)
+          cfg.hubZones = zones
+        })
+        log({
+          t: new Date().toISOString(),
+          level: 'info',
+          op: 'zones',
+          stack: null,
+          zones: zones.length
+        })
+        return { status: 200, body: { zones } }
       }),
 
     deleteStack: (name, q) =>

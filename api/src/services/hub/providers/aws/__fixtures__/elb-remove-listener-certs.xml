@@ -1,0 +1,1 @@
+<RemoveListenerCertificatesResponse xmlns="http://elasticloadbalancing.amazonaws.com/doc/2015-12-01/"><RemoveListenerCertificatesResult/><ResponseMetadata><RequestId>req-fake-elb-13</RequestId></ResponseMetadata></RemoveListenerCertificatesResponse>

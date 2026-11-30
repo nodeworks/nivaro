@@ -122,6 +122,8 @@ export interface StepEnv {
   status: string
   base_url: string
   hostnames: string[]
+  /** Full domains (migration 588): names that redirect to the main one; absent = none. */
+  extra_hostnames?: string[]
   /** Sealed. */
   hub_token: string | null
   db_ref: string | null

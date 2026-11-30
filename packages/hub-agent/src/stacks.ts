@@ -629,6 +629,10 @@ async function survey(engine: Engine, name: string, spec: StackSpec): Promise<Su
   const hostFields = spec.hostnames.flatMap((h, i) =>
     hostTaken(h, foreignRules) ? [{ field: `hostnames[${i}]`, code: 'HOSTNAME_TAKEN' }] : []
   )
+  // 0.2.7: a redirect name is claimed like a hostname (no other stack may route it).
+  for (const [i, h] of (spec.redirect_hostnames ?? []).entries())
+    if (hostTaken(h, foreignRules))
+      hostFields.push({ field: `redirect_hostnames[${i}]`, code: 'HOSTNAME_TAKEN' })
   if (spec.host_pattern !== undefined) {
     const mine = patternRule(spec.host_pattern).toLowerCase()
     if (foreignRules.includes(mine))

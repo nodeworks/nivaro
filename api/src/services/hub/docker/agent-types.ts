@@ -68,6 +68,12 @@ export interface StackSpec {
    * and no cert resolver. App owners, traefik edge; the leaf covers every hostname.
    */
   edge_tls?: { cert: string; key: string }
+  /**
+   * Agent 0.2.7 (full domains): up to 4 extra names that answer 301 to `https://<hostnames[0]>`,
+   * path and query kept. App owners, traefik edge; never with `edge_tls`. Sent only when the
+   * environment has extra names, so every other stack keeps its spec and hash.
+   */
+  redirect_hostnames?: string[]
 }
 
 /** `GET /v1/health` */
@@ -116,6 +122,14 @@ export interface AgentHealth {
    * the agent exposes no service UpdateStatus yet). Absent on an older agent or when not set.
    */
   traefik_image?: string | null
+  /** Agent 0.2.7: a stack may carry `redirect_hostnames`. Absent on an older agent. */
+  redirects?: boolean
+  /**
+   * Agent 0.2.7, a box the Hub built (self-update on): the DNS zones the Hub declared (PUT
+   * /v1/self/zones), whose apex and names may be routed beside host_suffixes. null = the agent
+   * has no such route (hand-run); absent = an older agent.
+   */
+  hub_zones?: string[] | null
 }
 
 /** Agent 0.2.4 (`GET /v1/health` `scale`). */

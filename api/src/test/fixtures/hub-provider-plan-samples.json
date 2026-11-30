@@ -829,6 +829,50 @@
       "provider": "aws",
       "source": "observe",
       "observed": {
+        "type": "aws.listener_certificate",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2|arn:aws:acm:us-east-1:123456789012:certificate/4567fake",
+        "name": "4567fake",
+        "fields": {
+          "region": "us-east-1",
+          "name": "4567fake",
+          "listener": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2",
+          "certificate": "arn:aws:acm:us-east-1:123456789012:certificate/4567fake"
+        },
+        "tags": {},
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.listener_certificate",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "test",
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "listener": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2",
+          "certificate": "arn:aws:acm:us-east-1:123456789012:certificate/4567fake"
+        },
+        "tags": {},
+        "type": "aws.listener_certificate",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2|arn:aws:acm:us-east-1:123456789012:certificate/4567fake",
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "source": "observe",
+      "observed": {
         "type": "aws.load_balancer",
         "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop-lb/50dc6c495c0c9188",
         "name": "shop-lb",
@@ -2816,9 +2860,9 @@
       "source": "test",
       "observed": {
         "type": "expo.channel",
-        "externalId": "expo.channel-1",
+        "externalId": "app-1:ch-1",
         "name": "production",
-        "fields": {},
+        "fields": { "project": "app-1", "name": "production", "branch": null },
         "tags": {}
       }
     },
@@ -2827,9 +2871,9 @@
       "source": "test",
       "observed": {
         "type": "expo.channel",
-        "externalId": "app-1:ch-1",
+        "externalId": "expo.channel-1",
         "name": "production",
-        "fields": { "project": "app-1", "name": "production", "branch": null },
+        "fields": {},
         "tags": {}
       }
     },
@@ -7354,10 +7398,19 @@
       "source": "test",
       "observed": {
         "type": "vercel.project",
-        "externalId": "vercel.project-1",
-        "name": "web",
-        "fields": { "name": "web", "framework": "nextjs" },
-        "tags": {}
+        "externalId": "prj_test000000000000000001",
+        "name": "web-app",
+        "fields": {
+          "name": "web-app",
+          "framework": "nextjs",
+          "rootDirectory": "apps/web",
+          "buildCommand": "pnpm build",
+          "installCommand": null,
+          "outputDirectory": null,
+          "nodeVersion": "22.x"
+        },
+        "tags": {},
+        "version": "1"
       }
     }
   ],
@@ -8920,6 +8973,110 @@
         "fields": { "region": "us-east-1" },
         "tags": {},
         "type": "aws.listener",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.listener_certificate",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.listener_certificate",
+        "externalId": "x-1"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T12:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.listener_certificate",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1" },
+        "refs": {
+          "listener": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2",
+          "certificate": "arn:aws:acm:us-east-1:123456789012:certificate/0123fake"
+        },
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": {
+          "region": "us-east-1",
+          "listener": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2",
+          "certificate": "arn:aws:acm:us-east-1:123456789012:certificate/4567fake"
+        },
+        "tags": {},
+        "type": "aws.listener_certificate",
+        "externalId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/shop-lb/50dc6c495c0c9188/f2f7dc8efc522ab2|arn:aws:acm:us-east-1:123456789012:certificate/4567fake",
+        "status": "active"
+      }
+    },
+    {
+      "provider": "aws",
+      "config": {
+        "account_id": "123456789012",
+        "regions": ["us-east-1", "eu-west-1"],
+        "access_key_id": "AKIAFAKEFAKEFAKE0001"
+      },
+      "region": "us-east-1",
+      "now": "2026-11-26T13:00:00.000Z",
+      "desired": {
+        "resourceId": 41,
+        "type": "aws.listener_certificate",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "region": "us-east-1", "name": "x" },
+        "refs": {},
+        "tags": {
+          "nivaro-hub:app": "shop",
+          "nivaro-hub:env": "production",
+          "nivaro-hub:resource": "41"
+        }
+      },
+      "observed": {
+        "name": null,
+        "fields": { "region": "us-east-1" },
+        "tags": {},
+        "type": "aws.listener_certificate",
         "externalId": "x-1"
       }
     },
@@ -11703,7 +11860,7 @@
       "provider": "dockerhub",
       "config": { "namespace": "testorg", "username": "testorg" },
       "region": null,
-      "now": "2026-11-29T23:26:06.332Z",
+      "now": "2026-11-30T01:56:26.271Z",
       "desired": {
         "resourceId": 7,
         "type": "dockerhub.repo_team_permission",
@@ -11727,7 +11884,7 @@
       "provider": "dockerhub",
       "config": { "namespace": "testorg", "username": "testorg" },
       "region": null,
-      "now": "2026-11-29T23:26:06.323Z",
+      "now": "2026-11-30T01:56:26.270Z",
       "desired": {
         "resourceId": 7,
         "type": "dockerhub.repository",
@@ -11756,7 +11913,7 @@
       "provider": "dockerhub",
       "config": { "namespace": "testorg", "username": "testorg" },
       "region": null,
-      "now": "2026-11-29T23:26:06.323Z",
+      "now": "2026-11-30T01:56:26.269Z",
       "desired": {
         "resourceId": 7,
         "type": "dockerhub.repository",
@@ -12285,7 +12442,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile", "firebase_connection_id": 1 },
       "region": null,
-      "now": "2026-11-29T23:25:59.574Z",
+      "now": "2026-11-30T01:56:24.438Z",
       "desired": {
         "resourceId": 40,
         "externalId": null,
@@ -12309,7 +12466,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile", "firebase_connection_id": 1 },
       "region": null,
-      "now": "2026-11-29T23:25:59.574Z",
+      "now": "2026-11-30T01:56:24.439Z",
       "desired": {
         "resourceId": 40,
         "externalId": null,
@@ -12337,7 +12494,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile", "firebase_connection_id": 1 },
       "region": null,
-      "now": "2026-11-29T23:25:59.576Z",
+      "now": "2026-11-30T01:56:24.441Z",
       "desired": {
         "resourceId": 40,
         "externalId": null,
@@ -12361,7 +12518,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:26:02.419Z",
+      "now": "2026-11-30T01:56:26.765Z",
       "desired": {
         "resourceId": 1,
         "externalId": "app-1:br-1",
@@ -12385,7 +12542,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:26:02.420Z",
+      "now": "2026-11-30T01:56:26.767Z",
       "desired": {
         "resourceId": 1,
         "externalId": "app-1:bld-1",
@@ -12409,7 +12566,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:26:02.419Z",
+      "now": "2026-11-30T01:56:26.766Z",
       "desired": {
         "resourceId": 1,
         "externalId": "app-1:ch-1",
@@ -12437,7 +12594,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:26:02.421Z",
+      "now": "2026-11-30T01:56:26.768Z",
       "desired": {
         "resourceId": 1,
         "externalId": null,
@@ -12461,7 +12618,7 @@
       "provider": "expo",
       "config": { "account": "acme-mobile" },
       "region": null,
-      "now": "2026-11-29T23:26:02.421Z",
+      "now": "2026-11-30T01:56:26.769Z",
       "desired": {
         "resourceId": 1,
         "externalId": null,
@@ -15962,7 +16119,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:26:02.487Z",
+      "now": "2026-11-30T01:56:26.167Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.environment",
@@ -15996,7 +16153,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:26:02.488Z",
+      "now": "2026-11-30T01:56:26.168Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.environment",
@@ -16030,7 +16187,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:26:02.488Z",
+      "now": "2026-11-30T01:56:26.168Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.registry",
@@ -16067,7 +16224,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:26:02.488Z",
+      "now": "2026-11-30T01:56:26.169Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.registry",
@@ -16104,7 +16261,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:26:02.489Z",
+      "now": "2026-11-30T01:56:26.170Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.stack",
@@ -16128,7 +16285,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:26:02.489Z",
+      "now": "2026-11-30T01:56:26.170Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.stack",
@@ -16152,7 +16309,7 @@
       "provider": "portainer",
       "config": { "baseUrl": "https://portainer.test.example:9443" },
       "region": null,
-      "now": "2026-11-29T23:26:02.489Z",
+      "now": "2026-11-30T01:56:26.169Z",
       "desired": {
         "resourceId": 7,
         "type": "portainer.team_access",
@@ -16680,7 +16837,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.242Z",
+      "now": "2026-11-30T01:56:24.487Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.client_key",
@@ -16710,7 +16867,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.243Z",
+      "now": "2026-11-30T01:56:24.487Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.client_key",
@@ -16745,7 +16902,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.242Z",
+      "now": "2026-11-30T01:56:24.486Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.client_key",
@@ -16775,7 +16932,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.252Z",
+      "now": "2026-11-30T01:56:24.495Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.issue_alert",
@@ -16838,7 +16995,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.245Z",
+      "now": "2026-11-30T01:56:24.487Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.issue_alert",
@@ -16901,7 +17058,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.253Z",
+      "now": "2026-11-30T01:56:24.496Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.metric_alert",
@@ -16958,7 +17115,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.252Z",
+      "now": "2026-11-30T01:56:24.496Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.metric_alert",
@@ -17015,7 +17172,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.253Z",
+      "now": "2026-11-30T01:56:24.497Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.metric_alert",
@@ -17072,7 +17229,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.241Z",
+      "now": "2026-11-30T01:56:24.485Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.project",
@@ -17101,7 +17258,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.241Z",
+      "now": "2026-11-30T01:56:24.486Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.project",
@@ -17137,7 +17294,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.241Z",
+      "now": "2026-11-30T01:56:24.485Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.project",
@@ -17166,7 +17323,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.240Z",
+      "now": "2026-11-30T01:56:24.484Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.team",
@@ -17190,7 +17347,7 @@
       "provider": "sentry",
       "config": { "host": "sentry.io", "organization": "test-org" },
       "region": null,
-      "now": "2026-11-29T23:25:58.240Z",
+      "now": "2026-11-30T01:56:24.484Z",
       "desired": {
         "resourceId": 7,
         "type": "sentry.team",
@@ -17214,7 +17371,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:26:06.845Z",
+      "now": "2026-11-30T01:56:26.879Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.bookmark",
@@ -17242,7 +17399,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:26:06.844Z",
+      "now": "2026-11-30T01:56:26.879Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.bookmark",
@@ -17270,7 +17427,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:26:06.836Z",
+      "now": "2026-11-30T01:56:26.876Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel",
@@ -17305,7 +17462,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:26:06.836Z",
+      "now": "2026-11-30T01:56:26.876Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel",
@@ -17340,7 +17497,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:26:06.837Z",
+      "now": "2026-11-30T01:56:26.877Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel",
@@ -17375,7 +17532,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:26:06.843Z",
+      "now": "2026-11-30T01:56:26.878Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel_members",
@@ -17399,7 +17556,7 @@
       "provider": "slack",
       "config": { "team_id": "T0TEST001" },
       "region": null,
-      "now": "2026-11-29T23:26:06.841Z",
+      "now": "2026-11-30T01:56:26.878Z",
       "desired": {
         "resourceId": 7,
         "type": "slack.channel_members",
@@ -18490,7 +18647,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.471Z",
+      "now": "2026-11-30T01:56:24.868Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.deployment",
@@ -18520,7 +18677,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.472Z",
+      "now": "2026-11-30T01:56:24.868Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.deployment",
@@ -18550,7 +18707,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.473Z",
+      "now": "2026-11-30T01:56:24.868Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.deployment",
@@ -18580,7 +18737,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.471Z",
+      "now": "2026-11-30T01:56:24.867Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.domain",
@@ -18615,7 +18772,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.471Z",
+      "now": "2026-11-30T01:56:24.867Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.domain",
@@ -18646,7 +18803,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.470Z",
+      "now": "2026-11-30T01:56:24.866Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.env_var",
@@ -18683,7 +18840,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.470Z",
+      "now": "2026-11-30T01:56:24.866Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.env_var",
@@ -18720,7 +18877,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.469Z",
+      "now": "2026-11-30T01:56:24.865Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.env_var",
@@ -18755,33 +18912,9 @@
     },
     {
       "provider": "vercel",
-      "config": {},
-      "region": null,
-      "now": null,
-      "desired": {
-        "resourceId": 7,
-        "type": "vercel.project",
-        "externalId": null,
-        "scope": "app",
-        "appId": 1,
-        "environmentId": 2,
-        "fields": { "name": "web", "framework": "vite" },
-        "refs": {},
-        "tags": {}
-      },
-      "observed": {
-        "type": "vercel.project",
-        "externalId": "vercel.project-1",
-        "name": "web",
-        "fields": { "name": "web", "framework": "nextjs" },
-        "tags": {}
-      }
-    },
-    {
-      "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.469Z",
+      "now": "2026-11-30T01:56:24.864Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.project",
@@ -18820,7 +18953,7 @@
       "provider": "vercel",
       "config": { "teamId": "team_test0000000000000000" },
       "region": null,
-      "now": "2026-11-29T23:26:02.469Z",
+      "now": "2026-11-30T01:56:24.865Z",
       "desired": {
         "resourceId": 7,
         "type": "vercel.project",
@@ -18847,6 +18980,30 @@
         },
         "tags": {},
         "version": "1"
+      }
+    },
+    {
+      "provider": "vercel",
+      "config": {},
+      "region": null,
+      "now": null,
+      "desired": {
+        "resourceId": 7,
+        "type": "vercel.project",
+        "externalId": null,
+        "scope": "app",
+        "appId": 1,
+        "environmentId": 2,
+        "fields": { "name": "web", "framework": "vite" },
+        "refs": {},
+        "tags": {}
+      },
+      "observed": {
+        "type": "vercel.project",
+        "externalId": "vercel.project-1",
+        "name": "web",
+        "fields": { "name": "web", "framework": "nextjs" },
+        "tags": {}
       }
     }
   ]

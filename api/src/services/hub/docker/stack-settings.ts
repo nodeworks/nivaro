@@ -888,17 +888,22 @@ export async function setStackSecret(envId: number, name: string, value: string)
 
 /** Every name the OTHER Hub environments claim (their base_url hosts and hostnames). */
 export async function otherEnvironmentNames(envId: number): Promise<Set<string>> {
-  const rows = (await db(ENVS)
-    .whereNot({ id: envId })
-    .select('id', 'base_url', 'hostnames')) as Array<Record<string, unknown>>
-  const out = new Set<string>()
-  for (const r of rows) {
-    const raw = typeof r.hostnames === 'string' ? parseJson(r.hostnames) : r.hostnames
-    const hostnames = Array.isArray(raw)
-      ? raw.filter((h): h is string => typeof h === 'string')
-      : []
-    for (const n of environmentNames({ base_url: String(r.base_url), hostnames })) out.add(n)
+  // Every column: a database behind migration 588 has no extra_hostnames (full domains).
+  const rows = (await db(ENVS).whereNot({ id: envId }).select('*')) as Array<
+    Record<string, unknown>
+  >
+  const list = (v: unknown): string[] => {
+    const raw = typeof v === 'string' ? parseJson(v) : v
+    return Array.isArray(raw) ? raw.filter((h): h is string => typeof h === 'string') : []
   }
+  const out = new Set<string>()
+  for (const r of rows)
+    for (const n of environmentNames({
+      base_url: String(r.base_url),
+      hostnames: list(r.hostnames),
+      extra_hostnames: list(r.extra_hostnames)
+    }))
+      out.add(n)
   return out
 }
 

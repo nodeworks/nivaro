@@ -22,6 +22,7 @@ import { api } from '@/lib/api'
 import { cn, formatDateTime, formatRelative } from '@/lib/utils'
 import { AppOutsideResources, AppShortcuts } from './AppAtAGlance'
 import { EnvironmentCostChip } from './costs/RowCosts'
+import { extraNamesList, extraNamesProblem, MAX_EXTRA_NAMES } from './create/create-api'
 import { HubCreationPanel } from './create/HubCreationPanel'
 import { HubStackPanel } from './docker/HubStackPanel'
 import {
@@ -1006,6 +1007,9 @@ function EditEnvironment({
   const [key, setKey] = useState(env.key)
   const [baseUrl, setBaseUrl] = useState(env.base_url)
   const [token, setToken] = useState(stored ? HUB_MASK : '')
+  const storedExtras = (env.extra_hostnames ?? []).join(', ')
+  const [extras, setExtras] = useState(storedExtras)
+  const extrasError = extraNamesProblem(extras)
   const errors = envDraftErrors({ ...emptyEnvDraft(key), base_url: baseUrl }, taken)
 
   const save = useMutation({
@@ -1013,6 +1017,8 @@ function EditEnvironment({
       api.patch(`/hub/environments/${env.id}`, {
         key: key.trim(),
         base_url: baseUrl.trim().replace(/\/+$/, ''),
+        // Full domains: sent only when changed (an older Hub keeps working without the field).
+        ...(extras !== storedExtras ? { extra_hostnames: extraNamesList(extras) } : {}),
         // Unchanged = not sent (the stored token stays); cleared = removed.
         ...(token !== (stored ? HUB_MASK : '') ? { hub_token: token.trim() } : {})
       }),
@@ -1055,11 +1061,33 @@ function EditEnvironment({
           <SecretInput id={`${idPrefix}-token`} value={token} onChange={setToken} stored={stored} />
         </Field>
       </div>
+      <Field
+        id={`${idPrefix}-extra`}
+        label='Extra names (redirect to the main name)'
+        hint={`Up to ${MAX_EXTRA_NAMES}, separated by commas. Each answers 301 to the address over https, path kept, once the stack is applied (Hub agent 0.2.7, Traefik). On an AWS deploy location a name may sit under its domain or in another public Route 53 zone the Hub manages there. Point each name's DNS at the same edge.`}
+        error={extrasError || null}
+      >
+        <Input
+          id={`${idPrefix}-extra`}
+          value={extras}
+          onChange={(e) => setExtras(e.target.value)}
+          placeholder='www.example.com'
+          className='h-8 font-mono text-[13px]'
+          autoCapitalize='off'
+          spellCheck={false}
+        />
+      </Field>
       <div className='flex items-center gap-2'>
         <Button
           size='sm'
           className='h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
-          disabled={!!errors.key || !!errors.base_url || !isBaseUrl(baseUrl) || save.isPending}
+          disabled={
+            !!errors.key ||
+            !!errors.base_url ||
+            !!extrasError ||
+            !isBaseUrl(baseUrl) ||
+            save.isPending
+          }
           onClick={() => save.mutate()}
         >
           {save.isPending ? 'Saving…' : 'Save'}

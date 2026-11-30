@@ -18,7 +18,7 @@ import { createServer, type HandlerResult, type Handlers } from './server.js'
 import { createStorageProbe, type StorageProbe, storageOptionsFrom } from './storage.js'
 import { isNfsOpts, nfsExport } from './volumes.js'
 
-export const AGENT_VERSION = '0.2.6'
+export const AGENT_VERSION = '0.2.7'
 export const MIN_ENGINE_API = [1, 44] as const
 
 export type StartResult =
@@ -141,7 +141,11 @@ export function baseHandlers(
         edge_tls: cfg.edgeTls && cfg.traefikDynamicDir !== null,
         // 0.2.6: the image Traefik's service runs (HUB_AGENT_TRAEFIK_SERVICE), so the Hub can
         // offer a Traefik update; null when not set or not found.
-        traefik_image: engine ? await serviceImage(engine, cfg.traefikService) : null
+        traefik_image: engine ? await serviceImage(engine, cfg.traefikService) : null,
+        // 0.2.7: a stack may carry `redirect_hostnames`; on a box the Hub built (self-update on)
+        // the zones the Hub declared (PUT /v1/self/zones), else null (the route does not exist).
+        redirects: true,
+        hub_zones: cfg.hubZonesFile ? [...cfg.hubZones] : null
       }
     }),
     listStacks: notYet,

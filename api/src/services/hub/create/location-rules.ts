@@ -6,10 +6,18 @@
 //
 // Spec 5.10: it also says which database choices the location offers — its shared RDS (choice B,
 // the db server row the build linked) and its RDS subnet group (choice A needs it).
+//
+// Full domains (2026-11-29): the managed public Route 53 zones on the location's connection (an
+// environment may use the bare domain or a name in another such zone), the load balancer's alias
+// target (a zone apex gets an ALIAS A record to it), the location's elastic IP (letsencrypt mode:
+// an apex gets an A record to it) and the domains whose certificate is already on the HTTPS
+// listener (load balancer mode: one ACM certificate per other domain, made once, `made.resources`
+// role `domain_cert:<domain>` and its listener certificate `listener_cert:<domain>`).
 import { db } from '../../../db/index.js'
 import { rdsCaReady } from '../db/rds-ca.js'
 import type { DockerDriverRow } from '../drivers.js'
 import { readLocationBuild } from '../location/store.js'
+import type { NameZone } from './extra-names.js'
 
 export interface LocationRules {
   /** The location build's status ('ready' is the only one apps may be created on). */
@@ -29,7 +37,27 @@ export interface LocationRules {
    * without it (RDS_CA_MISSING), since the Hub signs in to them with the master login.
    */
   rdsCa?: boolean
+  /** The location build's id (its `made.resources` keeps the per-domain certificates). */
+  buildId?: number
+  /** The AWS region the location runs in. */
+  region?: string | null
+  /** Managed public Route 53 zones on the location's connection (its own zone included). */
+  zones?: NameZone[]
+  /** The location's own zone (the driver's dns_zone_resource_id), when known. */
+  zoneResourceId?: number | null
+  /** Load balancer mode: what an apex ALIAS A record points at. */
+  loadBalancer?: { dnsName: string; zoneId: string } | null
+  /** Load balancer mode: the HTTPS listener's resource id (extra certificates attach to it). */
+  httpsListenerId?: number | null
+  /** Letsencrypt mode: the box's elastic IP (an apex A record points at it). */
+  elasticIp?: string | null
+  /** Load balancer mode: domains whose certificate is on the listener (the location's own first). */
+  certDomains?: string[]
 }
+
+/** made.resources roles of a domain's certificate and of its listener certificate. */
+export const domainCertRole = (domain: string) => `domain_cert:${domain}`
+export const listenerCertRole = (domain: string) => `listener_cert:${domain}`
 
 const bare = (s: unknown) =>
   typeof s === 'string'
@@ -71,6 +99,68 @@ export function madeResourceId(
   return Number.isSafeInteger(n) && n > 0 ? n : null
 }
 
+const parse = (raw: unknown): Record<string, unknown> | null => {
+  try {
+    const o = typeof raw === 'string' ? JSON.parse(raw) : raw
+    return isRecord(o) ? o : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The managed PUBLIC Route 53 zones on a connection: live `aws.route53_zone` rows (made or
+ * adopted, shared scope) whose observation does not say private. A read that fails = none.
+ */
+export async function managedPublicZones(connectionId: number): Promise<NameZone[]> {
+  if (!Number.isInteger(connectionId) || connectionId < 1) return []
+  let rows: Array<Record<string, unknown>> = []
+  try {
+    rows = (await db('nivaro_hub_resources')
+      .where({ connection_id: connectionId, type: 'aws.route53_zone', scope: 'shared' })
+      .whereNull('deleted_at')
+      .select('id', 'name', 'observed')) as Array<Record<string, unknown>>
+  } catch {
+    return []
+  }
+  const out: NameZone[] = []
+  for (const r of rows) {
+    const o = parse(r.observed)
+    const f = o && isRecord(o.fields) ? o.fields : null
+    if (f?.private === true) continue
+    const name = bare(f?.name ?? o?.name ?? r.name)
+    if (name && !out.some((z) => z.name === name)) out.push({ resourceId: Number(r.id), name })
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** A made part's observed fields (null = no such live row). */
+async function observedFields(id: number | null): Promise<Record<string, unknown> | null> {
+  if (id == null) return null
+  try {
+    const r = (await db('nivaro_hub_resources')
+      .where({ id })
+      .whereNull('deleted_at')
+      .first('observed')) as { observed?: unknown } | undefined
+    const o = parse(r?.observed)
+    return o && isRecord(o.fields) ? o.fields : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The names an agent on this driver may be told to route as zones (PUT /v1/self/zones): the
+ * location's domain and its connection's managed public zones. Null = not an AWS location.
+ */
+export async function locationZoneNames(driver: DockerDriverRow): Promise<string[] | null> {
+  const rules = await locationRulesFor(driver)
+  if (!rules) return null
+  return [
+    ...new Set([...(rules.domain ? [rules.domain] : []), ...(rules.zones ?? []).map((z) => z.name)])
+  ]
+}
+
 export async function locationRulesFor(driver: DockerDriverRow): Promise<LocationRules | null> {
   // Every column, not `location_build_id` by name: a database behind the migration that adds it
   // (and the Create app tests, which build the Hub tables without it) must plan exactly as before,
@@ -89,13 +179,38 @@ export async function locationRulesFor(driver: DockerDriverRow): Promise<Locatio
     .where({ location_build_id: buildId })
     .orderBy('id')
     .first('id')) as { id?: unknown } | undefined
+  const lb = input.tls_mode === 'load_balancer'
+  const zoneId = Number(driver.config.dns_zone_resource_id)
+  const balancer = lb ? await observedFields(madeResourceId(build.made, 'load_balancer')) : null
+  const certDomains = lb
+    ? [
+        ...(domain ? [domain] : []),
+        ...Object.keys(build.made.resources)
+          .filter((k) => k.startsWith('listener_cert:'))
+          .map((k) => k.slice('listener_cert:'.length))
+      ]
+    : []
   return {
     buildStatus: build.status,
-    tlsMode: input.tls_mode === 'load_balancer' ? 'load_balancer' : 'letsencrypt',
+    tlsMode: lb ? 'load_balancer' : 'letsencrypt',
     domain: domain || null,
     connectionId: build.connection_id,
     sharedDbServerId: server?.id == null ? null : Number(server.id),
     rdsSubnetGroup: madeResourceId(build.made, 'rds_subnet_group') !== null,
-    rdsCa: rdsCaReady()
+    rdsCa: rdsCaReady(),
+    buildId,
+    region: typeof input.region === 'string' ? input.region : null,
+    zones: await managedPublicZones(build.connection_id),
+    zoneResourceId: Number.isInteger(zoneId) && zoneId > 0 ? zoneId : null,
+    loadBalancer:
+      balancer && typeof balancer.dns_name === 'string' && typeof balancer.zone_id === 'string'
+        ? { dnsName: bare(balancer.dns_name), zoneId: balancer.zone_id }
+        : null,
+    httpsListenerId: lb ? madeResourceId(build.made, 'listener_https') : null,
+    elasticIp:
+      typeof build.made.elastic_ip === 'string' && build.made.elastic_ip
+        ? build.made.elastic_ip
+        : null,
+    certDomains: [...new Set(certDomains)]
   }
 }

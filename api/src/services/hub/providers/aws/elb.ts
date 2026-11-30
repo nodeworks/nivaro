@@ -5,7 +5,7 @@ import {
   type ProviderContext,
   ProviderError
 } from '../types.js'
-import { awsQuery, hubTags, keyValueTags, orNull } from './client.js'
+import { awsQuery, hubTags, isNotFound, keyValueTags, orNull } from './client.js'
 import {
   type AwsListPage,
   type AwsTypeDef,
@@ -19,8 +19,10 @@ import { lbEstimate } from './pricing.js'
 import { type XmlValue, xmlChild, xmlList, xmlText } from './xml.js'
 
 /**
- * Elastic Load Balancing v2: aws.load_balancer (ALB / NLB, `cost: monthly`), aws.target_group
- * and aws.listener. Ids are ARNs. Listing is capped at one page of 50 load balancers.
+ * Elastic Load Balancing v2: aws.load_balancer (ALB / NLB, `cost: monthly`), aws.target_group,
+ * aws.listener and aws.listener_certificate (an extra certificate on an HTTPS listener, served by
+ * SNI beside the listener's default one). Ids are ARNs (a listener certificate's id is
+ * `<listener ARN>|<certificate ARN>`). Listing is capped at one page of 50 load balancers.
  */
 
 const t = xmlText
@@ -641,4 +643,172 @@ export const listenerDef: AwsTypeDef = {
   }
 }
 
-export const elbDefs: AwsTypeDef[] = [loadBalancerDef, targetGroupDef, listenerDef]
+// ── Listener certificate ──
+
+/** `<listener ARN>|<certificate ARN>` → its two halves. */
+function splitListenerCert(id: string): { listener: string; certificate: string } {
+  const at = id.indexOf('|')
+  const listener = at > 0 ? id.slice(0, at) : ''
+  const certificate = at > 0 ? id.slice(at + 1) : ''
+  if (!listener || !certificate)
+    throw new ProviderError('BAD_ID', `${id} is not a listener certificate id.`)
+  return { listener, certificate }
+}
+
+/** The listener's certificates (the default one too, marked), every page. Null = no listener. */
+async function listenerCertificates(
+  ctx: ProviderContext,
+  listener: string,
+  region: string
+): Promise<Array<{ arn: string; isDefault: boolean }> | null> {
+  const out: Array<{ arn: string; isDefault: boolean }> = []
+  let marker: string | undefined
+  for (let page = 0; page < 20; page++) {
+    const r = await orNull(() =>
+      awsQuery(
+        ctx,
+        'elbv2',
+        'DescribeListenerCertificates',
+        { ListenerArn: listener, ...(marker ? { Marker: marker } : {}) },
+        { region }
+      )
+    )
+    if (!r) return page === 0 ? null : out
+    for (const m of members(r.Certificates)) {
+      const arn = t(c(m, 'CertificateArn'))
+      if (arn) out.push({ arn, isDefault: t(c(m, 'IsDefault')) === 'true' })
+    }
+    marker = t(r.NextMarker) || undefined
+    if (!marker) break
+  }
+  return out
+}
+
+function listenerCertObserved(listener: string, certificate: string, region: string): Observed {
+  return observed(
+    'aws.listener_certificate',
+    `${listener}|${certificate}`,
+    region,
+    certificate.slice(certificate.lastIndexOf('/') + 1) || certificate,
+    { listener, certificate },
+    {},
+    'active'
+  )
+}
+
+/**
+ * aws.listener_certificate (full domains): one more ACM certificate on an HTTPS listener
+ * (AddListenerCertificates), so the load balancer serves a second domain by SNI. Made once per
+ * domain by a deploy location and kept for later apps; it carries no tags (ELB keeps none on a
+ * listener certificate) and changes only by being made again. AWS refuses a certificate that is
+ * not ISSUED yet: the Hub waits for ISSUED before it plans this part.
+ */
+export const listenerCertificateDef: AwsTypeDef = {
+  spec: {
+    key: 'aws.listener_certificate',
+    label: 'Listener certificate',
+    scope: 'shared',
+    scopes: ['app', 'shared'],
+    nameField: 'certificate',
+    fields: [
+      regionField,
+      {
+        key: 'listener',
+        label: 'HTTPS listener',
+        kind: 'ref',
+        refType: 'aws.listener',
+        required: true,
+        createOnly: true,
+        replaceOnChange: true
+      },
+      {
+        key: 'certificate',
+        label: 'Certificate',
+        kind: 'ref',
+        refType: 'aws.acm_certificate',
+        required: true,
+        createOnly: true,
+        replaceOnChange: true
+      }
+    ],
+    capabilities: cap({ update: false, tag: false }),
+    reversible: true,
+    refs: [
+      { field: 'listener', type: 'aws.listener' },
+      { field: 'certificate', type: 'aws.acm_certificate' }
+    ],
+    risk: riskOf()
+  },
+  async observe(ctx, id, region) {
+    const { listener, certificate } = splitListenerCert(id)
+    const certs = await listenerCertificates(ctx, listener, region)
+    // The listener's default certificate is the listener's own field, never this part.
+    return certs?.some((x) => x.arn === certificate && !x.isDefault)
+      ? listenerCertObserved(listener, certificate, region)
+      : null
+  },
+  async list(ctx, region): Promise<AwsListPage> {
+    const lbs = await awsQuery(ctx, 'elbv2', 'DescribeLoadBalancers', { PageSize: 50 }, { region })
+    const out: Observed[] = []
+    for (const lb of members(lbs.LoadBalancers)) {
+      const r = await awsQuery(
+        ctx,
+        'elbv2',
+        'DescribeListeners',
+        { LoadBalancerArn: t(c(lb, 'LoadBalancerArn')) },
+        { region }
+      )
+      for (const v of members(r.Listeners)) {
+        if (t(c(v, 'Protocol')) !== 'HTTPS' && t(c(v, 'Protocol')) !== 'TLS') continue
+        const arn = t(c(v, 'ListenerArn'))
+        for (const x of (await listenerCertificates(ctx, arn, region)) ?? [])
+          if (!x.isDefault) out.push(listenerCertObserved(arn, x.arn, region))
+      }
+    }
+    return { items: out, next: null }
+  },
+  async findExisting(ctx, desired, region) {
+    const listener = desired.refs.listener
+    const certificate = desired.refs.certificate
+    if (typeof listener !== 'string' || typeof certificate !== 'string') return null
+    const certs = await listenerCertificates(ctx, listener, region)
+    return certs?.some((x) => x.arn === certificate && !x.isDefault)
+      ? listenerCertObserved(listener, certificate, region)
+      : null
+  },
+  async create(ctx, desired, region) {
+    const listener = one(desired.refs.listener, 'The HTTPS listener')
+    const certificate = one(desired.refs.certificate, 'The certificate')
+    await awsQuery(
+      ctx,
+      'elbv2',
+      'AddListenerCertificates',
+      { ListenerArn: listener, Certificates: [{ CertificateArn: certificate }] },
+      { region }
+    )
+    return `${listener}|${certificate}`
+  },
+  async remove(ctx, id, region) {
+    const { listener, certificate } = splitListenerCert(id)
+    try {
+      await awsQuery(
+        ctx,
+        'elbv2',
+        'RemoveListenerCertificates',
+        { ListenerArn: listener, Certificates: [{ CertificateArn: certificate }] },
+        { region }
+      )
+    } catch (err) {
+      // The listener is gone already (a location removal deletes it after this part): so is this.
+      if (isNotFound(err)) return
+      throw err
+    }
+  }
+}
+
+export const elbDefs: AwsTypeDef[] = [
+  loadBalancerDef,
+  targetGroupDef,
+  listenerDef,
+  listenerCertificateDef
+]

@@ -194,16 +194,18 @@ export async function gatherCreationFacts(
 
   const envRows = (await db('nivaro_hub_environments as e')
     .leftJoin('nivaro_hub_apps as a', 'a.id', 'e.app_id')
-    .select('e.key as env_key', 'a.key as app_key', 'e.base_url', 'e.hostnames')) as Array<
-    Record<string, unknown>
-  >
+    // e.*: a database behind migration 588 has no extra_hostnames (full domains).
+    .select('e.*', 'e.key as env_key', 'a.key as app_key')) as Array<Record<string, unknown>>
   const hosts = new Set<string>()
   const stacks = new Set<string>()
   for (const r of envRows) {
-    const list = typeof r.hostnames === 'string' ? parseJson(r.hostnames) : r.hostnames
-    if (Array.isArray(list))
-      for (const h of list)
-        if (typeof h === 'string' && h.trim()) hosts.add(h.trim().toLowerCase().replace(/\.$/, ''))
+    for (const raw of [r.hostnames, r.extra_hostnames]) {
+      const list = typeof raw === 'string' ? parseJson(raw) : raw
+      if (Array.isArray(list))
+        for (const h of list)
+          if (typeof h === 'string' && h.trim())
+            hosts.add(h.trim().toLowerCase().replace(/\.$/, ''))
+    }
     const base = hostOf(r.base_url)
     if (base) hosts.add(base)
     const ak = String(r.app_key ?? '')

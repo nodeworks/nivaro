@@ -81,6 +81,7 @@ export type StackRenderCode =
   | 'EDGE_TLS_NEEDS_TRAEFIK'
   | 'EDGE_TLS_NOT_CONFIGURED'
   | 'BUNDLED_DB_PASSWORD_MISSING'
+  | 'EXTRA_NAMES_UNSUPPORTED'
 
 export class StackRenderError extends Error {
   code: StackRenderCode
@@ -90,6 +91,9 @@ export class StackRenderError extends Error {
     this.code = code
   }
 }
+
+/** Full domains: the first Hub agent that renders `redirect_hostnames` (and takes zones). */
+export const REDIRECT_AGENT_MIN_VERSION = '0.2.7'
 
 /** Spec 5.10 C: the first Hub agent that runs a stack's own Postgres (`database: 'bundled'`). */
 export const BUNDLED_DB_AGENT_MIN_VERSION = '0.2.6'
@@ -123,13 +127,17 @@ function addName(out: string[], h: string | null) {
 }
 
 /**
- * Every name an environment claims: its base_url host and its own hostnames, lower-case, each
- * once. Another environment may not route any of them (HOSTNAME_TAKEN).
+ * Every name an environment claims: its base_url host, its own hostnames and its extra names
+ * (full domains: they redirect to the main name), lower-case, each once. Another environment may
+ * not route any of them (HOSTNAME_TAKEN).
  */
-export function environmentNames(env: Pick<HubEnvironmentRow, 'base_url' | 'hostnames'>): string[] {
+export function environmentNames(
+  env: Pick<HubEnvironmentRow, 'base_url' | 'hostnames'> & { extra_hostnames?: string[] }
+): string[] {
   const out: string[] = []
   addName(out, baseHost(env))
   for (const h of env.hostnames) addName(out, h)
+  for (const h of env.extra_hostnames ?? []) addName(out, h)
   return out
 }
 
@@ -145,6 +153,23 @@ export function stackHostnames(
   const out: string[] = []
   if (edge === 'traefik') addName(out, baseHost(env))
   for (const h of env.hostnames) addName(out, h)
+  return out
+}
+
+/**
+ * Full domains: the extra names a stack redirects to its main name (the environment's extra
+ * names, lower-case, each once, none of the names the stack serves).
+ */
+export function redirectHostnames(
+  env: Pick<HubEnvironmentRow, 'base_url' | 'hostnames'> & { extra_hostnames?: string[] },
+  edge: StackEdge = 'traefik'
+): string[] {
+  const served = stackHostnames(env, edge)
+  const out: string[] = []
+  for (const h of env.extra_hostnames ?? []) {
+    const name = h.trim().toLowerCase()
+    if (name && !served.includes(name) && !out.includes(name)) out.push(name)
+  }
   return out
 }
 
@@ -229,6 +254,30 @@ export function renderStackSpec(input: RenderStackInput): StackSpec {
       )
     spec.database = 'bundled'
   }
+  // Full domains (agent 0.2.7): the environment's extra names answer 301 to the main name over
+  // https. Sent only when there are some, so every other stack keeps its spec (and hash).
+  const redirects = redirectHostnames(environment, edge)
+  if (redirects.length) {
+    const badExtra = redirects.find((h) => !isAgentDnsName(h))
+    if (badExtra !== undefined)
+      throw new StackRenderError(
+        'HOSTNAME_INVALID',
+        `${badExtra} is not a DNS name the agent can route (at least two labels: a–z, 0–9, -).`
+      )
+    if (hostnames.length + redirects.length > MAX_STACK_HOSTNAMES)
+      throw new StackRenderError(
+        'TOO_MANY_HOSTNAMES',
+        `A stack routes at most ${MAX_STACK_HOSTNAMES} names (extra names included).`
+      )
+    const why = extraNamesProblem(environment.base_url, edge)
+    if (why) throw new StackRenderError('EXTRA_NAMES_UNSUPPORTED', why)
+    if (!agentVersionAtLeast(input.agentVersion, REDIRECT_AGENT_MIN_VERSION))
+      throw new StackRenderError(
+        'AGENT_TOO_OLD',
+        `Extra names that redirect to the main name need Hub agent ${REDIRECT_AGENT_MIN_VERSION} or later (this one runs ${input.agentVersion ?? 'an unknown version'}): update the agent first.`
+      )
+    spec.redirect_hostnames = redirects
+  }
   // The agent takes a published port only on the publish edge.
   if (edge === 'publish' && row.publish_port != null) spec.publish_port = row.publish_port
 
@@ -251,6 +300,11 @@ export function renderStackSpec(input: RenderStackInput): StackSpec {
     if (agent) throw new StackRenderError(agent.code, agent.message)
     const bad = input.maskedSecrets ? null : edgeTlsCertProblem(cert, key, hostnames)
     if (bad) throw new StackRenderError(bad.code, bad.message)
+    if (spec.redirect_hostnames)
+      throw new StackRenderError(
+        'EXTRA_NAMES_UNSUPPORTED',
+        "Extra names redirect through the edge's own certificates: a stack certificate (EDGE_TLS_CERT) does not cover them. Remove the extra names or the stack certificate."
+      )
     spec.edge_tls = { cert, key }
   }
 
@@ -306,6 +360,31 @@ export interface HostnameCheckOptions {
   /** The agent's host_suffixes (GET /v1/health), traefik edge only. */
   hostSuffixes?: readonly string[]
   edge?: StackEdge
+  /**
+   * Full domains, an AWS deploy location whose agent takes the Hub's zones (0.2.7): a name equal
+   * to one of these or under it passes the wildcard and host-suffix rules (the Hub tells the
+   * agent the zone before it deploys).
+   */
+  zones?: readonly string[]
+}
+
+/** Full domains: why extra names cannot redirect here (null = they can). */
+export function extraNamesProblem(baseUrl: string, edge: StackEdge): string | null {
+  if (edge !== 'traefik')
+    return 'Extra names need the traefik edge: a published port has no names to redirect.'
+  let u: URL
+  try {
+    u = new URL(baseUrl)
+  } catch {
+    return 'The environment has no base URL to redirect extra names to.'
+  }
+  if (u.protocol !== 'https:' || (u.port && u.port !== '443'))
+    return `Extra names redirect to https://<main name> on port 443: ${u.origin} is not that.`
+  return null
+}
+
+function inZone(name: string, zones: readonly string[] | undefined): boolean {
+  return !!zones?.some((z) => name === z || name.endsWith(`.${z}`))
 }
 
 function underSuffix(h: string, suffix: string): boolean {
@@ -352,7 +431,8 @@ export function hostnameRefusals(
       })
       continue
     }
-    if (wildcard && !underSuffix(name, wildcard)) {
+    const zoned = inZone(name, opts.zones)
+    if (wildcard && !zoned && !underSuffix(name, wildcard)) {
       out.push({
         code: 'HOSTNAME_NOT_UNDER_WILDCARD',
         hostname: name,
@@ -362,6 +442,7 @@ export function hostnameRefusals(
     if (
       edge === 'traefik' &&
       opts.hostSuffixes &&
+      !zoned &&
       !opts.hostSuffixes.some((s) => underSuffix(name, s))
     ) {
       out.push({

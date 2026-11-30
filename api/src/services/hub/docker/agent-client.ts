@@ -468,6 +468,34 @@ export async function agentSelfUpdate(
   }
 }
 
+/**
+ * `PUT /v1/self/zones` (agent 0.2.7, a box the Hub built): replaces the DNS zones whose apex and
+ * names the agent may route beside its host suffixes. A 404 (an older agent, or a hand-run one
+ * with self-update off) reads as AGENT_TOO_OLD.
+ */
+export async function agentSetZones(
+  driver: AgentDriver,
+  zones: string[]
+): Promise<{ zones: string[] }> {
+  try {
+    return (await call<{ zones: string[] }>(driver, {
+      what: 'the agent zones',
+      method: 'PUT',
+      path: '/v1/self/zones',
+      body: { zones },
+      timeoutMs: SELF_UPDATE_TIMEOUT_MS
+    })) as { zones: string[] }
+  } catch (err) {
+    if (err instanceof AgentError && err.status === 404)
+      throw new AgentError(
+        'AGENT_TOO_OLD',
+        404,
+        'The Hub agent cannot take zones (agent 0.2.7 or newer on a box the Hub built is needed)'
+      )
+    throw err
+  }
+}
+
 /** The names a `hostnames[i]` field list points at, from the spec that was sent. */
 function fieldHostnames(fields: AgentFieldError[] | undefined, hostnames: string[]): string[] {
   const out: string[] = []

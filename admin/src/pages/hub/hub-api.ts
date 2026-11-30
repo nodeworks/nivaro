@@ -34,6 +34,8 @@ export interface HubEnvironment {
   status: string
   base_url: string
   hostnames: string[]
+  /** Full domains: up to 4 names that answer 301 to the main name over https (agent 0.2.7). */
+  extra_hostnames?: string[]
   placement_id: number | null
   version_pin: string | null
   /** '••••••' when one is stored (never the token itself), else null. */
@@ -1163,6 +1165,19 @@ Object.assign(BLOCKER_COPY, {
   EDGE_TLS_NAME_OUTSIDE_STACK: {
     title: 'The certificate names a host outside this environment',
     hint: 'A certificate may name only this environment’s own hosts (no other names, wildcards or IP addresses). Order one for exactly its names.'
+  },
+  // Full domains: extra names that redirect to the main name (Hub agent 0.2.7).
+  BAD_EXTRA_NAMES: {
+    title: 'An extra name is not one the Hub takes',
+    hint: 'List up to 4 host names like www.example.com, none of them the environment’s main name.'
+  },
+  EXTRA_NAMES_UNSUPPORTED: {
+    title: 'Extra names cannot redirect here',
+    hint: 'They need a Docker deploy location with Traefik in front, an https main name on port 443 and no bound stack certificate.'
+  },
+  ZONES_INVALID: {
+    title: 'The Hub agent refused the list of domains',
+    hint: 'Update the agent on this AWS location, then apply again.'
   },
   BUNDLED_DB_PASSWORD: {
     title: 'This password belongs to the database on the box',

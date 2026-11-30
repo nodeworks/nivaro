@@ -26,6 +26,11 @@ export interface HubEnvironment {
   status: string
   base_url: string
   hostnames: string[]
+  /**
+   * Full domains (migration 588): up to 4 extra names that answer 301 to the main name over https
+   * (Hub agent 0.2.7). Always set by environmentFromRow; absent on hand-built rows = none.
+   */
+  extra_hostnames?: string[]
   placement_id: number | null
   version_pin: string | null
   /** Masked ('••••••') when one is stored, else null. */
@@ -100,6 +105,7 @@ export function environmentFromRow(r: Record<string, unknown>): HubEnvironment {
     status: String(r.status ?? 'active'),
     base_url: String(r.base_url),
     hostnames: stringList(r.hostnames),
+    extra_hostnames: stringList(r.extra_hostnames),
     placement_id: r.placement_id == null ? null : Number(r.placement_id),
     version_pin: r.version_pin == null ? null : String(r.version_pin),
     hub_token: maskSecret((r.hub_token as string | null) ?? null),

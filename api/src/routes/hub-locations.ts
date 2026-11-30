@@ -538,7 +538,14 @@ function withoutSealed<T>(v: T): T {
   return out as T
 }
 
-type DriverInfo = { id: number; name: string; suspended: boolean; hub_cidrs: string[] }
+type DriverInfo = {
+  id: number
+  name: string
+  suspended: boolean
+  hub_cidrs: string[]
+  /** The domain app names default under (wildcard_domain); full domains read it. */
+  domain: string | null
+}
 
 async function driversById(ids: number[]): Promise<Map<number, DriverInfo>> {
   const out = new Map<number, DriverInfo>()
@@ -556,7 +563,11 @@ async function driversById(ids: number[]): Promise<Map<number, DriverInfo>> {
       id: Number(r.id),
       name: String(r.name),
       suspended: cfg.suspended === true,
-      hub_cidrs: Array.isArray(cfg.hub_cidrs) ? (cfg.hub_cidrs as string[]) : []
+      hub_cidrs: Array.isArray(cfg.hub_cidrs) ? (cfg.hub_cidrs as string[]) : [],
+      domain:
+        typeof cfg.wildcard_domain === 'string' && cfg.wildcard_domain.trim()
+          ? cfg.wildcard_domain.trim().toLowerCase().replace(/^\*\./, '')
+          : null
     })
   }
   return out
@@ -652,6 +663,14 @@ async function listLocations() {
     builds.map((b) => b.driver_id).filter((d): d is number => d != null)
   )
   const parts = await partsOf(builds)
+  // Full domains: the managed public zones of each connection (Create app's zone-aware hint).
+  const { managedPublicZones } = await import('../services/hub/create/location-rules.js')
+  const zonesBy = new Map<number, string[]>()
+  for (const c of new Set(builds.map((b) => b.connection_id)))
+    zonesBy.set(
+      c,
+      (await managedPublicZones(c)).map((z) => z.name)
+    )
   return builds.map((b) => {
     const input = inputOf(b)
     const runs = runsOf(b, all)
@@ -670,6 +689,9 @@ async function listLocations() {
       driver: driver ? { id: driver.id, name: driver.name, suspended: driver.suspended } : null,
       // The list the agent port is open to NOW (the driver's), not the one the build planned.
       hub_cidrs: driver?.hub_cidrs ?? [],
+      // Full domains: names may sit under `domain` (the bare domain too) or in any of `zones`.
+      domain: driver?.domain ?? null,
+      zones: zonesBy.get(b.connection_id) ?? [],
       monthly_cents: runRate(parts.get(b.id) ?? []),
       removal: runSummary(runs.find((r) => r.kind === 'removal')),
       agent_update: runSummary(runs.find((r) => r.kind === 'agent_update')),

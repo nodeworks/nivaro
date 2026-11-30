@@ -149,14 +149,14 @@ function req(
 }
 
 describe('the version the agent reports', () => {
-  it('is 0.2.6 (self-update) and matches package.json', () => {
+  it('is 0.2.7 (redirect names, Hub zones) and matches package.json', () => {
     const pkg = JSON.parse(
       fs.readFileSync(
         path.join(path.dirname(new URL(import.meta.url).pathname), '../package.json'),
         'utf8'
       )
     ) as { version: string }
-    expect(AGENT_VERSION).toBe('0.2.6')
+    expect(AGENT_VERSION).toBe('0.2.7')
     expect(pkg.version).toBe(AGENT_VERSION)
   })
 })

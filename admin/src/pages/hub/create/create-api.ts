@@ -178,6 +178,8 @@ export interface CreateAppInput {
   environments: Array<{
     key: string
     hostname?: string | null
+    /** Full domains (Docker only): up to 4 names that answer 301 to the main name over https. */
+    extra_hostnames?: string[]
     /** Docker, published-port edge only. */
     publish_port?: number | null
     /**
@@ -215,6 +217,8 @@ export interface CreationPlanEnvironment {
   stack_name: string | null
   stack?: { size: string; redis: string; publish_port: number | null }
   pool_max?: number
+  /** Full domains: the names that redirect to `hostname`. */
+  extra_hostnames?: string[]
   database: {
     /** rds = an RDS server on an AWS location; bundled = a database container on the box. */
     mode: 'automatic' | 'manual' | 'existing' | 'rds' | 'bundled'
@@ -963,6 +967,13 @@ export const CREATE_COPY: Record<string, Copy> = {
     title: 'The hostname is outside the location’s certificate',
     detail: true
   },
+  // Full domains: extra names that redirect to the main name, and other domains' certificates.
+  BAD_EXTRA_NAMES: { title: 'An extra name is not one the Hub takes', detail: true },
+  EXTRA_NAMES_UNSUPPORTED: { title: 'Extra names cannot redirect here', detail: true },
+  CERTIFICATE_NOT_ISSUED: {
+    title: 'AWS has not issued the certificate for that domain yet',
+    detail: true
+  },
   NO_SHARED_DATABASE: {
     title: 'This location has no shared database',
     hint: 'Pick its own RDS, on the box, or a database server.'
@@ -1088,4 +1099,50 @@ export function creationErrorDescription(
   if (hint) d.hint = hint
   else delete d.hint
   return d
+}
+
+/** Full domains: at most this many extra names per environment (the Hub's own cap). */
+export const MAX_EXTRA_NAMES = 4
+const HOST_RE =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
+
+/** The extra names as typed: lower case, each once, blanks dropped. */
+export function extraNamesList(text: string): string[] {
+  const out: string[] = []
+  for (const raw of text.split(/[\s,]+/)) {
+    const h = raw.trim().toLowerCase().replace(/\.$/, '')
+    if (h && !out.includes(h)) out.push(h)
+  }
+  return out
+}
+
+/** What is wrong with the extra names as typed ('' = nothing). */
+export function extraNamesProblem(text: string): string {
+  const list = extraNamesList(text)
+  if (list.length > MAX_EXTRA_NAMES) return `At most ${MAX_EXTRA_NAMES} extra names`
+  const bad = list.find((h) => !HOST_RE.test(h))
+  return bad ? `${bad} is not a host name like www.example.com` : ''
+}
+
+/**
+ * Where the names of a Docker environment may sit, in words: on an AWS location its domain (the
+ * bare domain too) and the managed public zones of its connection; else the driver's wildcard.
+ */
+export function namesHint(
+  location: { domain?: string | null; zones?: string[]; tls_mode?: string | null } | null,
+  wildcard: string | null
+): string {
+  if (location) {
+    const where = [
+      ...new Set([...(location.domain ? [location.domain] : []), ...(location.zones ?? [])])
+    ]
+    const lb =
+      location.tls_mode === 'load_balancer'
+        ? ' Another domain gets its own certificate on the load balancer, made once (Hub administrators).'
+        : ''
+    return where.length
+      ? `Under ${where.join(', ')} (each bare domain works too).${lb}`
+      : `In a public Route 53 hosted zone the Hub manages on this location's AWS connection.${lb}`
+  }
+  return wildcard ? `One label under ${wildcard}.` : 'Names the agent routes.'
 }

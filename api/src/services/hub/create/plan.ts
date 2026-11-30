@@ -26,7 +26,11 @@ import { isCollation, isUserHost } from '../db/provisioner.js'
 import { RDS_CA_MISSING_MESSAGE } from '../db/rds-ca.js'
 import { type HubDbServerRow, publicServer } from '../db/servers.js'
 import { edgeTlsAgentProblem, isEdgeTlsKey } from '../docker/edge-tls.js'
-import { BUNDLED_DB_AGENT_MIN_VERSION, hostnameRefusals } from '../docker/render-spec.js'
+import {
+  BUNDLED_DB_AGENT_MIN_VERSION,
+  extraNamesProblem,
+  hostnameRefusals
+} from '../docker/render-spec.js'
 import { publishPortProblem } from '../docker/stack-gather.js'
 import { agentVersionAtLeast, StackTemplateError, stackRoles } from '../docker/templates.js'
 import { DEFAULT_POOL_MAX, MAX_SHARED_POOL_MAX, MIN_SHARED_POOL_MAX } from '../drivers.js'
@@ -45,6 +49,13 @@ import {
 } from './app-config.js'
 import { namingForDocker, namingForShared, sharedHostname } from './dest.js'
 import { dnsSuffix, httpAllowed } from './dns.js'
+import {
+  EXTRA_NAMES_AGENT_MIN_VERSION,
+  extraNamesOf,
+  locationNameVerdict,
+  zoneOf,
+  zonesNeeded
+} from './extra-names.js'
 import type { LocationRules } from './location-rules.js'
 import {
   type CreateProviderType,
@@ -561,6 +572,29 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
   const mayNotReach: string[] = []
   /** Environments whose own RDS opens its port to the Hub's address (an exposure line). */
   const dbOpenToHub: string[] = []
+  /** Full domains: the zones an AWS location's agent may be told (its domain, managed zones). */
+  const locZones: string[] | null = dk?.location?.domain
+    ? [...new Set([dk.location.domain, ...(dk.location.zones ?? []).map((z) => z.name)])]
+    : null
+  /** Full domains, load balancer mode: other domains whose certificate the listener needs. */
+  const locationCerts: Array<{ domain: string; zone_resource_id: number }> = []
+  /** Zone apex names (an A record, or an alias to the load balancer). */
+  const apexNames: Array<{ name: string; label: string }> = []
+  const wantCert = (domain: string, label: string) => {
+    const loc = dk?.location
+    if (!loc || (loc.certDomains ?? (loc.domain ? [loc.domain] : [])).includes(domain)) return
+    if (domain === loc.domain || locationCerts.some((c) => c.domain === domain)) return
+    const z = zoneOf(domain, loc.zones ?? [])
+    if (!z) {
+      block(
+        'HOSTNAME_NOT_ALLOWED',
+        `${domain} has no Route 53 zone the Hub manages to validate its certificate in.`,
+        label
+      )
+      return
+    }
+    locationCerts.push({ domain, zone_resource_id: z.resourceId })
+  }
   const stackSize = dk?.settings.ok ? dk.settings.row.fields.size : 'small'
   const stackRedis = dk?.settings.ok ? dk.settings.row.fields.redis : 'bundled'
 
@@ -585,10 +619,23 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     let base_url: string | null = null
     let ticket: string | null = null
     let redirect_uri: string | null = null
+    const loc = dk?.location ?? null
+    /** Full domains: names this environment uses that need the agent to learn a zone. */
+    const zoneNames: string[] = []
     if (naming && namesOk) {
+      const typed = typeof e.hostname === 'string' ? e.hostname.trim() : ''
+      // Full domains: a name typed for an AWS location is judged by the location's zone rules
+      // below (the bare domain, another managed zone), not by the one-label wildcard rule.
       const h = sh
         ? sharedHostname(sh, facts.shared?.routed ?? [], key, envKey, e.hostname ?? null)
-        : hostnameFor(naming, key, envKey, e.hostname ?? null)
+        : loc && typed
+          ? hostnameFor(
+              { ...naming, dns_mode: 'manual', wildcard_domain: null },
+              key,
+              envKey,
+              typed
+            )
+          : hostnameFor(naming, key, envKey, e.hostname ?? null)
       if (!h.ok) block(h.code, h.message, label)
       else {
         try {
@@ -604,28 +651,21 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
           block('HOSTNAME_INVALID', err instanceof Error ? err.message : 'Not a hostname.', label)
         }
       }
-      // An AWS deploy location (location-rules.ts): names sit under its domain, and behind a
-      // load balancer exactly one label deep so its wildcard certificate answers for them.
-      const loc = dk?.location ?? null
+      // An AWS deploy location (location-rules.ts, extra-names.ts): a name under its domain (the
+      // bare domain included) or in another managed public zone of its connection (that zone's
+      // apex included); behind a load balancer at most one label under the domain its
+      // certificate covers.
       const cand =
         hostname ?? (typeof e.hostname === 'string' ? e.hostname.trim().toLowerCase() : '')
-      if (cand && loc?.domain && !cand.endsWith(`.${loc.domain}`))
-        block(
-          'HOSTNAME_NOT_ALLOWED',
-          `${cand} is not under ${loc.domain}, the domain of this deploy location.`,
-          label
-        )
-      else if (
-        cand &&
-        loc?.domain &&
-        loc.tlsMode === 'load_balancer' &&
-        cand.slice(0, -(loc.domain.length + 1)).includes('.')
-      )
-        block(
-          'NAME_OUTSIDE_LOCATION_CERT',
-          `${cand} is more than one label under ${loc.domain}: the load balancer's wildcard certificate (*.${loc.domain}) does not cover it.`,
-          label
-        )
+      if (cand && loc?.domain) {
+        const v = locationNameVerdict(cand, loc)
+        if (!v.ok) block(v.code, v.message, label)
+        else if (hostname) {
+          zoneNames.push(hostname)
+          if (loc.tlsMode === 'load_balancer') wantCert(v.certDomain, label)
+          if (v.zone && hostname === v.zone.name) apexNames.push({ name: hostname, label })
+        }
+      }
       if (hostname) {
         appHosts.push(hostname)
         if (taken.has(hostname))
@@ -639,11 +679,13 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
         seenHost.add(hostname)
         redirect_uri = base_url ? redirectUriFor(base_url) : null
         if (naming.dns_mode === 'manual' && !sh) ticket = manualTicket(naming, hostname)
-        // The agent's own rules for the name: under the wildcard, under a host suffix.
+        // The agent's own rules for the name: under the wildcard, under a host suffix (on an
+        // AWS location, or in a zone the Hub tells the agent: full domains).
         if (dk?.driver && dk.health)
           for (const p of hostnameRefusals([hostname], dk.driver.config, {
             hostSuffixes: edge === 'traefik' ? dk.health.host_suffixes : undefined,
-            edge
+            edge,
+            ...(locZones ? { zones: locZones } : {})
           }))
             block(
               p.code === 'HOSTNAME_INVALID' ? 'HOSTNAME_INVALID' : 'HOSTNAME_NOT_ALLOWED',
@@ -651,6 +693,85 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
               label
             )
       }
+    }
+
+    // Full domains: extra names that answer 301 to the main name over https (agent 0.2.7).
+    const extraIn = extraNamesOf((e as { extra_hostnames?: unknown }).extra_hostnames, hostname)
+    const extras: string[] = []
+    if (!extraIn.ok) block('BAD_EXTRA_NAMES', extraIn.message, label)
+    else if (extraIn.names.length) {
+      if (kind !== 'docker')
+        block(
+          'EXTRA_NAMES_UNSUPPORTED',
+          'Extra names (redirects to the main name) are offered on Docker deploy locations only.',
+          label
+        )
+      else if (hostname && base_url && naming && namesOk) {
+        const why = extraNamesProblem(base_url, edge)
+        if (why) block('EXTRA_NAMES_UNSUPPORTED', why, label)
+        if (
+          dk?.health &&
+          !agentVersionAtLeast(dk.health.agent_version, EXTRA_NAMES_AGENT_MIN_VERSION)
+        )
+          block(
+            'AGENT_TOO_OLD',
+            `Extra names need Hub agent ${EXTRA_NAMES_AGENT_MIN_VERSION} or later (${dk.driver?.name ?? 'this location'} runs ${dk.health.agent_version ?? 'an unknown version'}): update the agent first.`,
+            label
+          )
+        for (const x of extraIn.names) {
+          if (loc?.domain) {
+            const v = locationNameVerdict(x, loc)
+            if (!v.ok) {
+              block(v.code, v.message, label)
+              continue
+            }
+            zoneNames.push(x)
+            if (loc.tlsMode === 'load_balancer') wantCert(v.certDomain, label)
+            if (v.zone && x === v.zone.name) apexNames.push({ name: x, label })
+          } else {
+            // A plain Docker driver: the same rule as a typed main name (under its wildcard).
+            const hx = hostnameFor(naming, key, envKey, x)
+            if (!hx.ok) {
+              block(hx.code, `${x}: ${hx.message}`, label)
+              continue
+            }
+          }
+          if (taken.has(x))
+            block(
+              'HOSTNAME_TAKEN',
+              `${x} is already used by another environment or by the Hub itself.`,
+              label
+            )
+          else if (seenHost.has(x))
+            block('HOSTNAME_TAKEN', `${x} is given to two environments (or twice).`, label)
+          seenHost.add(x)
+          if (dk?.driver && dk.health)
+            for (const p of hostnameRefusals([x], dk.driver.config, {
+              hostSuffixes: edge === 'traefik' ? dk.health.host_suffixes : undefined,
+              edge,
+              ...(locZones ? { zones: locZones } : {})
+            }))
+              block(
+                p.code === 'HOSTNAME_INVALID' ? 'HOSTNAME_INVALID' : 'HOSTNAME_NOT_ALLOWED',
+                p.message,
+                label
+              )
+          extras.push(x)
+        }
+        if (naming.dns_mode === 'manual' && extras.length && ticket)
+          ticket = `${ticket}\nAlso point ${extras.join(', ')} at the same edge (they redirect to ${hostname}).`
+      }
+    }
+    // Full domains: a name the agent routes only once it learns the zone (the bare domain, another
+    // zone) needs an agent that takes the Hub's zones (0.2.7 on a box the Hub built).
+    if (loc && locZones && dk?.health && zoneNames.length) {
+      const need = zonesNeeded(zoneNames, dk.health.host_suffixes ?? [], locZones)
+      if (need.length && !Array.isArray(dk.health.hub_zones))
+        block(
+          'AGENT_TOO_OLD',
+          `${need.join(', ')} ${need.length === 1 ? 'is' : 'are'} outside the agent's own domain: this needs Hub agent ${EXTRA_NAMES_AGENT_MIN_VERSION} or later on the location (Update agent on its page).`,
+          label
+        )
     }
 
     // Docker: the published port of a publish edge (one per environment, in the agent's range).
@@ -776,9 +897,19 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
         ? { providers: parts.parts.map((p) => ({ type: p.type, connection_id: p.connection_id })) }
         : {}),
       ...(facts.dnsZone ? { dns_record: true } : {}),
+      ...(extras.length ? { extra_hostnames: extras } : {}),
       database
     })
   })
+
+  // A zone apex cannot be a CNAME: behind a load balancer it is an alias record to it.
+  if (location?.tlsMode === 'load_balancer' && apexNames.length && !location.loadBalancer)
+    for (const a of apexNames)
+      block(
+        'DNS_ZONE_MISSING',
+        `${a.name} is a zone apex: its record is an alias to the location's load balancer, whose address the Hub has not read yet. Open the location page (Retry reads it again), then plan again.`,
+        a.label
+      )
 
   /** The agent's limits, the image and the stack settings of a Docker creation. */
   function dockerAppBlockers(): void {
@@ -1221,6 +1352,11 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     )
     if (extensionIds.length) lines.push(`Extensions: ${extensionIds.join(', ')}.`)
   } else lines.push(`Install Nivaro ${version || '(no version)'} with no extensions.`)
+  // Full domains, load balancer mode: a certificate for each other domain the names need.
+  for (const c of locationCerts)
+    lines.push(
+      `Ask ACM for a certificate for ${c.domain} (*.${c.domain} and ${c.domain}), validated in its Route 53 zone, and add it to the HTTPS listener of ${dk?.driver?.name ?? 'the location'}'s load balancer: a shared part of the location, made once and kept for later apps (Hub administrators only), $0.00 a month (public ACM certificates are free).`
+    )
   for (const p of planned) {
     const d = p.database
     const dbLine =
@@ -1248,6 +1384,10 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
           ? `${p.key}: ${p.base_url} — the DNS name is requested by ticket; the Hub waits until it answers.`
           : `${p.key}: ${p.base_url}.`
       )
+    if (p.hostname && p.extra_hostnames?.length)
+      lines.push(
+        `${p.key}: ${p.extra_hostnames.join(', ')} answer 301 to https://${p.hostname} (path and query kept).`
+      )
     // Task 33: an Entra part's registration gets the redirect URI from the Hub itself.
     const entraPart = (p.providers ?? []).some((x) => x.type === ENTRA_APP_TYPE)
     if (p.redirect_uri && !entraPart)
@@ -1258,11 +1398,16 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
       )
     // Task 11a: provider parts and a Route 53 name record (the providers step).
     if (p.dns_record && p.hostname)
-      lines.push(
-        naming?.dns_mode === 'cloudflare'
-          ? `${p.key}: the Hub makes the Cloudflare DNS record ${p.hostname} in the zone.`
-          : `${p.key}: the Hub makes the Route 53 record ${p.hostname} in the hosted zone.`
-      )
+      for (const n of [p.hostname, ...(p.extra_hostnames ?? [])]) {
+        const apex = apexNames.some((a) => a.name === n)
+        lines.push(
+          naming?.dns_mode === 'cloudflare'
+            ? `${p.key}: the Hub makes the Cloudflare DNS record ${n} in the zone.`
+            : apex
+              ? `${p.key}: the Hub makes the Route 53 record ${n} at its zone apex (${location?.tlsMode === 'load_balancer' ? "an alias A record to the location's load balancer" : "an A record to the location's elastic IP"}).`
+              : `${p.key}: the Hub makes the Route 53 record ${n} in its hosted zone.`
+        )
+      }
     for (const part of p.providers ?? [])
       lines.push(
         partLine(p.key, {
@@ -1281,6 +1426,7 @@ export function buildCreationPlan(input: CreateAppInput, facts: CreationFacts): 
     ...(warningCodes.length ? { warning_codes: warningCodes } : {}),
     app: { key, name, project_path: projectPath },
     target: { kind, name: targetName },
-    environments: planned
+    environments: planned,
+    ...(locationCerts.length ? { location_certs: locationCerts } : {})
   }
 }

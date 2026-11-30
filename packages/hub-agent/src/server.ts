@@ -44,6 +44,8 @@ export interface Handlers {
   deleteStack(name: string, q: RemoveQuery): Promise<HandlerResult>
   /** POST /v1/self/update (0.2.6). The route exists only with HUB_AGENT_SELF_UPDATE=1. */
   selfUpdate?(body: unknown): Promise<HandlerResult>
+  /** PUT /v1/self/zones (0.2.7). Exists only with self-update on (cfg.hubZonesFile set). */
+  setZones?(body: unknown): Promise<HandlerResult>
 }
 
 /**
@@ -91,6 +93,7 @@ type RouteName =
   | 'scale'
   | 'leftovers'
   | 'self-update'
+  | 'self-zones'
 type Route = { name: RouteName; template: string; re: RegExp; methods: string[] }
 
 const ROUTES: Route[] = [
@@ -102,6 +105,12 @@ const ROUTES: Route[] = [
     template: '/v1/self/update',
     re: /^\/v1\/self\/update$/,
     methods: ['POST']
+  },
+  {
+    name: 'self-zones',
+    template: '/v1/self/zones',
+    re: /^\/v1\/self\/zones$/,
+    methods: ['PUT']
   },
   {
     name: 'stack',
@@ -330,7 +339,14 @@ export function createServer(
 
     // Self-update is off unless the operator turned it on: the route does not exist then.
     const selfUpdateOff = !(cfg.selfUpdate && handlers.selfUpdate)
-    if (!route || route.name === 'enrol' || (route.name === 'self-update' && selfUpdateOff))
+    // 0.2.7: the Hub's zones exist only where self-update does (a box the Hub built).
+    const zonesOff = !(cfg.selfUpdate && cfg.hubZonesFile && handlers.setZones)
+    if (
+      !route ||
+      route.name === 'enrol' ||
+      (route.name === 'self-update' && selfUpdateOff) ||
+      (route.name === 'self-zones' && zonesOff)
+    )
       throw new HttpError(404, 'NOT_FOUND', 'Not found')
     if (!route.methods.includes(method)) {
       res.setHeader('allow', route.methods.join(', '))
@@ -356,6 +372,11 @@ export function createServer(
         break
       case 'self-update':
         result = await (handlers.selfUpdate as (b: unknown) => Promise<HandlerResult>)(
+          parseJson(bodyBytes)
+        )
+        break
+      case 'self-zones':
+        result = await (handlers.setZones as (b: unknown) => Promise<HandlerResult>)(
           parseJson(bodyBytes)
         )
         break

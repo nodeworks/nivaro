@@ -27,6 +27,8 @@ const m545 = await import('../../../db/migrations/545_hub_creations.js')
 const m546 = await import('../../../db/migrations/546_hub_stack_settings.js')
 // X-4: hub tokens are written with their app-link lookup (551 adds the column).
 const m551 = await import('../../../db/migrations/551_hub_signins.js')
+// Full domains: an environment's extra names (588 adds the column).
+const m588 = await import('../../../db/migrations/588_hub_extra_hostnames.js')
 const run = await import('../../../services/hub/promote-run.js')
 const RS = await import('../../../services/hub/docker/run-step.js')
 const S = await import('../../../services/hub/docker/stack-settings.js')
@@ -292,6 +294,7 @@ beforeAll(async () => {
   await m545.up(db)
   await m546.up(db)
   await m551.up(db)
+  await m588.up(db)
 })
 
 afterAll(async () => {
@@ -987,6 +990,58 @@ describe('prepareStackSpec (restart, ruling P4-16)', () => {
     await expect(prepare({ agent_version: '0.2.4', edge_tls: true })).rejects.toMatchObject({
       code: 'AGENT_TOO_OLD'
     })
+  })
+
+  it('full domains: extra names redirect, and a location agent learns the zones first', async () => {
+    await db('nivaro_hub_environments')
+      .where({ id: 2 })
+      .update({ extra_hostnames: JSON.stringify(['www.nivaro.dev']) })
+    const want = {
+      name: 'acme-prod',
+      driverId: 3,
+      version: '0.3.10',
+      image: IMAGE,
+      extensions: { 'efp-ops': STG_PIN }
+    }
+    const zonesSent: string[][] = []
+    const prepare = (over: Partial<AgentHealth>, zones: string[] | null) => {
+      const a = fakeAgent(['converged'], () => health(over))
+      return RS.prepareStackSpec(2, want, {
+        agent: {
+          ...a.agent,
+          agentSetZones: async (_d: unknown, z: string[]) => {
+            zonesSent.push(z)
+            return { zones: z }
+          }
+        } as never,
+        locationZones: async () => zones
+      })
+    }
+    try {
+      // A plain Docker driver: the extra name must be one the agent routes itself.
+      await expect(prepare({ agent_version: '0.2.7' }, null)).rejects.toMatchObject({
+        code: 'HOSTNAME_NOT_ALLOWED'
+      })
+      // An agent before 0.2.7 cannot redirect.
+      await expect(
+        prepare({ agent_version: '0.2.6', hub_zones: [] }, ['apps.example.com', 'nivaro.dev'])
+      ).rejects.toMatchObject({ code: 'AGENT_TOO_OLD' })
+      expect(zonesSent).toEqual([])
+      // A location agent that takes zones: told nivaro.dev once, then the spec redirects.
+      const p = await prepare({ agent_version: '0.2.7', hub_zones: ['apps.example.com'] }, [
+        'apps.example.com',
+        'nivaro.dev'
+      ])
+      expect(p.spec.redirect_hostnames).toEqual(['www.nivaro.dev'])
+      expect(zonesSent).toEqual([['apps.example.com', 'nivaro.dev']])
+      await prepare({ agent_version: '0.2.7', hub_zones: ['apps.example.com', 'nivaro.dev'] }, [
+        'apps.example.com',
+        'nivaro.dev'
+      ])
+      expect(zonesSent).toHaveLength(1)
+    } finally {
+      await db('nivaro_hub_environments').where({ id: 2 }).update({ extra_hostnames: null })
+    }
   })
 
   it('refuses malformed pins (fails closed)', async () => {

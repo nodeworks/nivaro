@@ -368,6 +368,11 @@ async function writeCreation(
           status: 'provisioning',
           base_url: pe.base_url,
           hostnames: JSON.stringify(pe.hostname ? [pe.hostname] : []),
+          // Full domains (migration 588): written only when there are some, so a database behind
+          // that migration creates every other app exactly as before.
+          ...(pe.extra_hostnames?.length
+            ? { extra_hostnames: JSON.stringify(pe.extra_hostnames) }
+            : {}),
           ...(tokens[i] ?? {}),
           hub_managed: true,
           created_at: now(),
@@ -585,14 +590,16 @@ async function loadContext(row: CreationRow): Promise<{
       return { issuer: '', client_id: '' }
     }
   })()
-  const hostnames = (() => {
+  const list = (raw: unknown) => {
     try {
-      const v = typeof e.hostnames === 'string' ? JSON.parse(e.hostnames) : e.hostnames
+      const v = typeof raw === 'string' ? JSON.parse(raw) : raw
       return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
     } catch {
       return []
     }
-  })()
+  }
+  const hostnames = list(e.hostnames)
+  const extraHostnames = list(e.extra_hostnames)
   const t = row.made.target
   let target: HubTargetRow | null = null
   let dest: CreationDest | null = null
@@ -636,6 +643,7 @@ async function loadContext(row: CreationRow): Promise<{
       status: String(e.status),
       base_url: String(e.base_url),
       hostnames,
+      ...(extraHostnames.length ? { extra_hostnames: extraHostnames } : {}),
       hub_token: (e.hub_token as string | null) ?? null,
       db_ref: (e.db_ref as string | null) ?? null,
       placement_id: e.placement_id == null ? null : Number(e.placement_id)

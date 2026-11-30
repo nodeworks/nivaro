@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { parsePinned } from './image-ref.js'
 import { operatorPrefixConflict } from './spec.js'
 import { isNfsOpts, nfsExport, PIN_LABEL_PART_RE, redisVolumeDefault } from './volumes.js'
+import { HUB_ZONES_FILE, readHubZones } from './zones.js'
 
 export class ConfigError extends Error {
   readonly code: string
@@ -125,6 +126,13 @@ export type AgentConfig = {
   selfService: string | null
   /** HUB_AGENT_TRAEFIK_SERVICE: Traefik's swarm service (health `traefik_image`, self-update). */
   traefikService: string | null
+  /**
+   * 0.2.7: the file that keeps the Hub zones (zones.ts), `<state dir>/hub-zones.json`; set only
+   * with self-update on (a box the Hub built). null = PUT /v1/self/zones does not exist.
+   */
+  hubZonesFile: string | null
+  /** 0.2.7: the zones the Hub declared (names in or under them may be routed). Mutable. */
+  hubZones: string[]
 }
 
 export const MIN_TOKEN_LENGTH = 32
@@ -572,6 +580,10 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
   )
     throw new ConfigError('TRAEFIK_SERVICE_BAD')
 
+  // 0.2.7: the Hub's zones live beside the token on a box the Hub built (self-update on).
+  const hubZonesFile = selfUpdate && !enrolMode ? `${stateDir}/${HUB_ZONES_FILE}` : null
+  const hubZones = hubZonesFile ? readHubZones(readFile, hubZonesFile) : []
+
   return {
     mode: enrolMode ? 'enrol' : 'normal',
     ...(enrolMode && enrolHash
@@ -620,6 +632,8 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv, readFile: ReadFile): Age
     selfUpdate,
     selfImages,
     selfService,
-    traefikService
+    traefikService,
+    hubZonesFile,
+    hubZones
   }
 }

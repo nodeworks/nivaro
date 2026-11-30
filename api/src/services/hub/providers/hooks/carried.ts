@@ -6,6 +6,7 @@ import {
   type HubActor,
   type PlanRequest,
   planCarriedResourceChange,
+  planResourceChange,
   ResourceChangeError,
   resumeResourceChange,
   startResourceChange
@@ -62,7 +63,12 @@ export type CarriedOutcome =
 export interface CarriedRun {
   req: PlanRequest
   actor: HubActor
-  origin: ChangeOrigin
+  /**
+   * The run that carries the change. null = an ordinary change the run plans and starts for its
+   * person, judged by every gate as if they had planned it themselves (full domains: a deploy
+   * location's per-domain certificate is a shared part, so SHARED_ADMIN_ONLY applies).
+   */
+  origin: ChangeOrigin | null
   /** The change an earlier try of this step planned (resume), or null. */
   changeId?: number | null
   /** Records a newly planned change's id before it starts (the step's own memory). */
@@ -206,7 +212,9 @@ export async function runCarriedChange(o: CarriedRun): Promise<CarriedOutcome> {
   }
   let plan: ChangePlan
   try {
-    plan = await planCarriedResourceChange(o.req, o.actor, o.origin)
+    plan = o.origin
+      ? await planCarriedResourceChange(o.req, o.actor, o.origin)
+      : await planResourceChange(o.req, o.actor)
   } catch (e) {
     if (e instanceof ResourceChangeError)
       return { status: 'blocked', changeId: 0, code: e.code, message: e.message }

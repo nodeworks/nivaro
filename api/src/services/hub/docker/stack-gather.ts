@@ -18,6 +18,7 @@ import type { AgentHealth, StackStatus } from './agent-types.js'
 import { agentOrigin } from './driver-config.js'
 import {
   hostnameRefusals,
+  redirectHostnames,
   renderStackSpec,
   StackRenderError,
   stackHostnames
@@ -86,6 +87,11 @@ export interface StackGatherDeps {
    * null when none. The plan warns HUB_URL_PROBLEM: the stack then gets PUBLIC_URL's origin.
    */
   hubUrlWarning?(): string | null
+  /**
+   * Full domains: the zones an AWS deploy location's agent may route (its domain and the managed
+   * public zones of its connection); null = not a location. Default location-rules.ts.
+   */
+  locationZones?(driver: DockerDriverRow): Promise<string[] | null>
 }
 
 /** The database record an environment's db_ref names, read masked (no connection opened). */
@@ -402,11 +408,25 @@ export async function gatherStackFacts(
   // AGENT_UNREACHABLE stands alone.
   if (health) {
     const edge = facts.edge ?? 'traefik'
-    const refusals = hostnameRefusals(stackHostnames(env, edge), driver.config, {
-      taken,
-      hostSuffixes: edge === 'traefik' ? health.host_suffixes : undefined,
-      edge
-    })
+    // Full domains: a location agent that takes the Hub's zones (0.2.7) routes the location's
+    // domain and its connection's managed public zones too; extra names are judged like names.
+    const zones = Array.isArray(health.hub_zones)
+      ? await (
+          deps.locationZones ??
+          (async (d: DockerDriverRow) =>
+            (await import('../create/location-rules.js')).locationZoneNames(d))
+        )(driver)
+      : null
+    const refusals = hostnameRefusals(
+      [...stackHostnames(env, edge), ...redirectHostnames(env, edge)],
+      driver.config,
+      {
+        taken,
+        hostSuffixes: edge === 'traefik' ? health.host_suffixes : undefined,
+        edge,
+        ...(zones ? { zones } : {})
+      }
+    )
     facts.hostnameTaken = refusals.filter((p) => p.code === 'HOSTNAME_TAKEN').map((p) => p.message)
     facts.hostnameProblems = refusals
       .filter((p) => p.code !== 'HOSTNAME_TAKEN')

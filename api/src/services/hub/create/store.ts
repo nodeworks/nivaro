@@ -115,6 +115,11 @@ export interface CreationMade {
   /** Task 11a: connection id → the resource change the providers step planned for it. */
   provider_changes?: Record<string, number>
   /**
+   * Full domains: `cert:<domain>` / `listener:<domain>` → the shared change that makes a deploy
+   * location's certificate for another domain and adds it to its listener (location-certs.ts).
+   */
+  location_cert_changes?: Record<string, number>
+  /**
    * Task 33: the sign-in issuer of the Entra tenant whose app registration the providers step
    * made for this environment (its client id + secret are bound to the stack); the stack step
    * writes it as OIDC_ISSUER.

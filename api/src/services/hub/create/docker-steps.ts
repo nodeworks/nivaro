@@ -50,6 +50,7 @@ import { hubImage } from '../registry.js'
 import { PlaceSharedError, placeForCreation } from '../shared/place.js'
 import type { SharedDeployment } from '../shared/store.js'
 import { redirectUriFor, stackName } from './app-config.js'
+import { locationRulesFor } from './location-rules.js'
 import { stepProviders } from './provider-step.js'
 import {
   type BaseStepContext,
@@ -82,6 +83,8 @@ export interface DestStepContext extends BaseStepContext {
 export interface DestStepDeps {
   docker?: DockerStepOps
   place?: typeof placeForCreation
+  /** Full domains: what an AWS deploy location says about names (tests). */
+  locationRules?: typeof locationRulesFor
 }
 
 const DEPLOYS = 'nivaro_hub_deploys'
@@ -514,7 +517,12 @@ export function destSteps(
               dns_mode: ctx.dest.driver.config.dns_mode,
               dns_zone_resource_id: ctx.dest.driver.config.dns_zone_resource_id,
               wildcard_domain: ctx.dest.driver.config.wildcard_domain,
-              edge: ctx.dest.driver.config.edge_target
+              edge: ctx.dest.driver.config.edge_target,
+              // Full domains: an AWS location's zones, apex records and certificates.
+              location: () =>
+                ctx.dest.kind === 'docker'
+                  ? (deps.locationRules ?? locationRulesFor)(ctx.dest.driver)
+                  : Promise.resolve(null)
             }
           : null
       )

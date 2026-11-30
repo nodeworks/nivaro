@@ -129,6 +129,9 @@ export interface LocationRemovalDeps {
 const REMOVE_ORDER: readonly string[] = [
   'instance',
   'elastic_ip',
+  // Full domains: another domain's certificate on the HTTPS listener (`listener_cert:<domain>`,
+  // `domain_cert:<domain>`) goes before the listener; the certificate itself with the others.
+  'listener_certs',
   'listener_https',
   'listener_http',
   'load_balancer',
@@ -155,6 +158,7 @@ const TYPE_SLOT: Record<string, string> = {
   'aws.ec2_instance': 'instance',
   'aws.elastic_ip': 'elastic_ip',
   'aws.listener': 'listener_http',
+  'aws.listener_certificate': 'listener_certs',
   'aws.load_balancer': 'load_balancer',
   'aws.target_group': 'target_group',
   'aws.acm_certificate': 'certificate',

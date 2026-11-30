@@ -124,6 +124,11 @@ export interface CreateAppInput {
   environments: Array<{
     key: string
     hostname?: string | null
+    /**
+     * Full domains: up to 4 extra names that answer 301 to the main name over https (Docker
+     * deploy locations, agent 0.2.7). On an AWS location each sits in a zone the Hub manages.
+     */
+    extra_hostnames?: string[] | null
     /** Docker, published-port edge: the port this environment's stack is published on. */
     publish_port?: number | null
     /**
@@ -260,6 +265,8 @@ export interface CreationPlanEnvironment {
   providers?: Array<{ type: string; connection_id: number }>
   /** Task 11a: the name is a Route 53 record the providers step makes (DNS mode route53). */
   dns_record?: boolean
+  /** Full domains: the extra names that redirect to `hostname` (each gets its record too). */
+  extra_hostnames?: string[]
   /** Shared: the database connections this environment may hold on the deployment. */
   pool_max?: number
   database: CreationPlanDatabase
@@ -280,6 +287,12 @@ export interface CreationPlan {
   /** Where the app goes, by name (gap `create`). */
   target: { kind: CreationKind; name: string | null }
   environments: CreationPlanEnvironment[]
+  /**
+   * Full domains, an AWS location in load balancer mode: the ACM certificates (one per other
+   * domain, `*.d` + `d`) the providers step asks for and adds to the location's HTTPS listener.
+   * Shared parts of the location (Hub administrators only), free, kept for later apps.
+   */
+  location_certs?: Array<{ domain: string; zone_resource_id: number }>
 }
 
 export type CreationStepKey =

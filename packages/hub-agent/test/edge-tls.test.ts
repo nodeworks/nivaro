@@ -736,7 +736,7 @@ describe('HUB_AGENT_TRAEFIK_DYNAMIC_DIR', () => {
       facts
     ).health()
     expect((on.body as Record<string, unknown>).edge_tls).toBe(true)
-    expect((on.body as Record<string, unknown>).agent_version).toBe('0.2.6')
+    expect((on.body as Record<string, unknown>).agent_version).toBe('0.2.7')
     expect(JSON.stringify(on.body)).not.toContain('/srv/traefik')
     const off = await baseHandlers(load({}), facts).health()
     expect((off.body as Record<string, unknown>).edge_tls).toBe(false)

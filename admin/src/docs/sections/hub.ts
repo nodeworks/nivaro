@@ -2484,7 +2484,7 @@ export const hubAwsLocationsDocs: DocSection = {
         ],
         [
           'ACM and a load balancer',
-          'One wildcard certificate (`*.<domain>` and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only, and Traefik trusts forwarded headers only from the load balancer’s own subnets, so apps still see HTTPS (`X-Forwarded-Proto: https`) and nothing else in the network can pass for the load balancer. A name outside the wildcard is refused when you plan (`NAME_OUTSIDE_LOCATION_CERT`).',
+          'One wildcard certificate (`*.<domain>` and the apex) sits on the load balancer, which ends TLS. The machine takes plain HTTP from the load balancer only, and Traefik trusts forwarded headers only from the load balancer’s own subnets, so apps still see HTTPS (`X-Forwarded-Proto: https`) and nothing else in the network can pass for the load balancer. A name in another domain gets that domain’s own certificate on the same load balancer (next section). A name more than one label under its certificate’s domain is refused when you plan (`NAME_OUTSIDE_LOCATION_CERT`).',
           'The load balancer adds a fixed monthly charge plus usage on top of the machine.'
         ]
       ]
@@ -2492,6 +2492,48 @@ export const hubAwsLocationsDocs: DocSection = {
     {
       type: 'p',
       text: 'On either kind of location the location owns TLS. A Create app certificate part or an edge TLS binding is refused there (`TLS_BY_LOCATION`).'
+    },
+    { type: 'h2', id: 'hub-aws-locations-names', text: 'Full domains and extra names' },
+    {
+      type: 'p',
+      text: 'An app on a location is not limited to `<app>.<domain>`. In Create app (and on an environment’s edit form) the **Main name** may be:'
+    },
+    {
+      type: 'ul',
+      items: [
+        'any name under the location’s domain, the bare domain itself included (`apps.example.com`);',
+        'any name in another **public** Route 53 hosted zone the Hub manages (made or adopted on Shared infra) on the same AWS connection, that zone’s apex included (`nivaro.dev`).'
+      ]
+    },
+    {
+      type: 'p',
+      text: 'Anything else is refused when you plan (`HOSTNAME_NOT_ALLOWED`), and the message names the zones that would work. **Extra names (redirect to the main name)** takes up to 4 more names under the same rules (`www.nivaro.dev`): each answers a 301 to `https://<main name>`, path and query kept. Sign-in redirect addresses, the base URL and links always use the main name; there is no mode that serves the app on every name.'
+    },
+    {
+      type: 'table',
+      head: ['What', 'How the Hub does it'],
+      rows: [
+        [
+          'DNS',
+          'Every name gets its own Route 53 record in its own zone, made through the change engine and removed with the app. A zone apex cannot be a CNAME, so it gets an A record to the machine’s elastic IP (Let’s Encrypt mode) or an alias A record to the load balancer (load balancer mode); other names keep the usual record.'
+        ],
+        [
+          'Certificates, Let’s Encrypt mode',
+          'Traefik asks Let’s Encrypt for each name, extra names included.'
+        ],
+        [
+          'Certificates, load balancer mode',
+          'A name in another domain needs that domain’s certificate on the load balancer: the Hub asks ACM for one (`*.<domain>` and `<domain>`, validated in its zone), waits until AWS issues it (up to 30 minutes, else `CERTIFICATE_NOT_ISSUED`; Retry waits again) and adds it to the HTTPS listener as an extra certificate. It is a shared part of the location: made once per domain, re-used by later apps, shown on the location’s page with its cost (public ACM certificates are free), made by Hub administrators only (`SHARED_ADMIN_ONLY`), never deleted while an app on the location uses a name in that domain (`SHARED_IN_USE`) and removed with the location.'
+        ],
+        [
+          'The agent',
+          'Redirects and names outside the agent’s own domain need Hub agent 0.2.7 (`AGENT_TOO_OLD` on an older one: use Update agent on the location’s page). Before it deploys, the Hub tells the agent which zones it may route (`PUT /v1/self/zones`, only on a machine the Hub built). A single name under the location’s domain still works on 0.2.6.'
+        ]
+      ]
+    },
+    {
+      type: 'p',
+      text: 'Extra names work on any Docker deploy location with Traefik in front and an https main name on port 443, not only on AWS: there they sit under the driver’s own domain, one label deep. A published-port edge, a stack certificate binding, a GitLab or GitHub target and a shared deployment refuse them (`EXTRA_NAMES_UNSUPPORTED`). Extra names added later on the edit form take effect when the stack is applied; their DNS records are made by Create app only, so point a later name at the same edge yourself (or add its record on the app’s Resources).'
     },
     { type: 'h2', id: 'hub-aws-locations-exposure', text: 'What is open to the internet' },
     {
@@ -2581,7 +2623,7 @@ export const hubAwsLocationsDocs: DocSection = {
         'IPv4 only.',
         'Docker on the machine keeps 100.64.0.0/15 for its own networks (swarm overlays in 100.64.0.0/16, bridges in 100.65.0.0/16), so no app container ever holds an address in your network or one Traefik trusts. A network, or a load balancer subnet, that overlaps it is refused when you plan (`ADDRESS_POOL_OVERLAP`).',
         'No registry login and no company CA on the machine: the Hub stores neither registry pull credentials nor a company CA bundle, so enrolment sends none. App images must be pullable without credentials (a public registry, or one the machine reaches without a login), and no company CA bundle is installed for the apps (an app cannot verify a service whose certificate a company CA signs).',
-        'One certificate per load balancer (one wildcard for the location).',
+        'One wildcard certificate per domain on the load balancer: the location’s own, plus one per other domain its apps use (full domains). ALB takes up to 25 certificates per listener.',
         'Only machines the Hub made can be a location; enrolling an existing EC2 machine is not offered.',
         'A location key is never reused, even after its location is removed: the plan refuses it (`KEY_TAKEN`) and says a removed location used it.',
         'The location’s agent, Traefik, Redis and PostgreSQL images are pinned by digest in each Hub release. A release whose pins are not published yet still plans and prices a location, so you can see what it would cost, but refuses to start it and refuses an agent update (`IMAGES_NOT_RELEASED`), so nothing is made that could not start.',

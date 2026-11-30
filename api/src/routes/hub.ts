@@ -29,6 +29,7 @@ import {
   updateComponent,
   validateComponentInput
 } from '../services/hub/components.js'
+import { extraNamesOf } from '../services/hub/create/extra-names.js'
 import {
   CreationError,
   deleteCreationRows,
@@ -529,6 +530,18 @@ function environmentPatch(
       return { code: 'BAD_HOSTNAMES', error: 'hostnames must be a list of host names' }
     patch.hostnames = list
   }
+  // Full domains (migration 588): up to 4 names that answer 301 to the main name over https.
+  if (b.extra_hostnames !== undefined) {
+    let main: string | null = null
+    try {
+      main = typeof patch.base_url === 'string' ? new URL(patch.base_url).hostname : null
+    } catch {
+      main = null
+    }
+    const extras = extraNamesOf(b.extra_hostnames, main)
+    if (!extras.ok) return { code: 'BAD_EXTRA_NAMES', error: extras.message }
+    patch.extra_hostnames = extras.names.length ? JSON.stringify(extras.names) : null
+  }
   if (b.placement_id !== undefined) {
     if (b.placement_id !== null && idParam(b.placement_id) === null)
       return { code: 'BAD_PLACEMENT', error: 'placement_id must be a placement id or null' }
@@ -687,10 +700,37 @@ function environmentRoutes(app: FastifyInstance) {
     const checked = environmentPatch(b, false)
     if ('error' in checked) return fail(reply, 400, checked.code, checked.error)
     const { patch } = checked
+    // Full domains: an extra name is none of the environment's own names, and no other
+    // environment's (base host, hostnames or extra names).
+    if (typeof patch.extra_hostnames === 'string') {
+      const extras = JSON.parse(patch.extra_hostnames) as string[]
+      const { environmentNames } = await import('../services/hub/docker/render-spec.js')
+      const own = environmentNames(
+        environmentFromRow({ ...current, ...patch, extra_hostnames: null })
+      )
+      const mine = extras.find((x) => own.includes(x))
+      if (mine)
+        return fail(
+          reply,
+          400,
+          'BAD_EXTRA_NAMES',
+          `${mine} is already one of this environment's own names: list only names that redirect to it.`
+        )
+      const { otherEnvironmentNames } = await import('../services/hub/docker/stack-settings.js')
+      const others = await otherEnvironmentNames(id)
+      const taken = extras.find((x) => others.has(x))
+      if (taken)
+        return fail(
+          reply,
+          409,
+          'HOSTNAME_TAKEN',
+          `${taken} already belongs to another Hub environment.`
+        )
+    }
     // Final review moves I-2 (P6-37): an open move (an interrupted one holds no lock) relies on
     // the environment's placement, stack and names staying as it found them.
     if (
-      ['placement_id', 'key', 'hostnames', 'base_url', 'version_pin'].some(
+      ['placement_id', 'key', 'hostnames', 'extra_hostnames', 'base_url', 'version_pin'].some(
         (f) => patch[f as keyof typeof patch] !== undefined
       ) ||
       (b.hub_token !== undefined && b.hub_token !== HUB_MASK)

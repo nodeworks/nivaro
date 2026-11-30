@@ -139,6 +139,10 @@ export interface LocationSummary {
   suspended: boolean
   /** The ranges the agent port is open to now (the driver's list, not the planned one). */
   hub_cidrs: string[]
+  /** Full domains: app names sit under this domain (the bare domain too)… */
+  domain?: string | null
+  /** …or in one of these public Route 53 zones the Hub manages on the same AWS connection. */
+  zones?: string[]
   monthly_cents: number | null
   error_code: string | null
   created_at: string | null
@@ -583,7 +587,15 @@ const ROLE_WORDS: Record<string, string> = {
   elastic_ip: 'the elastic IP'
 }
 
-export const roleWords = (role: string) => ROLE_WORDS[role] ?? role.replace(/_/g, ' ')
+export const roleWords = (role: string) => {
+  // Full domains: another domain's certificate on the load balancer, and its place on the listener.
+  const m = /^(domain_cert|listener_cert):(.+)$/.exec(role)
+  if (m)
+    return m[1] === 'domain_cert'
+      ? `the certificate for ${m[2]}`
+      : `the certificate for ${m[2]} on the HTTPS listener`
+  return ROLE_WORDS[role] ?? role.replace(/_/g, ' ')
+}
 
 /** A step's label: build steps, and a removal's `driver` and `part:<role>` steps. */
 export function locationStepLabel(k: string): string {
@@ -692,6 +704,7 @@ export const PART_LABELS: Record<string, string> = {
   'aws.target_group': 'Target group',
   'aws.load_balancer': 'Load balancer',
   'aws.listener': 'Listener',
+  'aws.listener_certificate': 'Listener certificate',
   'aws.rds_subnet_group': 'RDS subnet group',
   'aws.rds_instance': 'RDS database server',
   'aws.ec2_instance': 'EC2 machine',

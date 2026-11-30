@@ -64,6 +64,13 @@ export type StackSpec = {
    * resolver. App owners on the traefik edge only; the leaf must cover every hostname.
    */
   edge_tls?: EdgeTls
+  /**
+   * 0.2.7: extra names that answer with a 301 to `https://<hostnames[0]>` (path and query kept).
+   * App owners on the traefik edge only, at least one hostname, at most MAX_REDIRECT_HOSTNAMES,
+   * each allowed like a hostname and none of the stack's own hostnames. Absent = no redirect
+   * router: the spec (and its hash) is exactly what 0.2.6 made.
+   */
+  redirect_hostnames?: string[]
 }
 
 /** The part of AgentConfig validation reads (a full AgentConfig satisfies it). */
@@ -88,6 +95,12 @@ export type SpecConfig = {
   traefikDynamicDir?: string | null
   /** HUB_AGENT_EDGE_TLS; false = a load balancer ends TLS, no stack certificate. Absent = true. */
   edgeTls?: boolean
+  /**
+   * 0.2.7: DNS zones the Hub declared for a box it built (PUT /v1/self/zones, self-update on
+   * only): a name equal to a zone or under it is allowed beside the host suffixes. Absent/empty =
+   * the host suffixes alone, as before.
+   */
+  hubZones?: readonly string[]
 }
 
 export type FieldCode =
@@ -157,7 +170,8 @@ const TOP_FIELDS = new Set([
   'uploads_folder',
   'files_subfolder',
   'run_as',
-  'edge_tls'
+  'edge_tls',
+  'redirect_hostnames'
 ])
 const ROLE_FIELDS = new Set(['role', 'replicas', 'cpus', 'memory_mb', 'env'])
 
@@ -166,6 +180,8 @@ const MAX_TOTAL_REPLICAS = 30
 const MAX_ENV = 200
 const MAX_SECRETS = 50
 const MAX_HOSTNAMES = 10
+/** 0.2.7: names a stack may redirect to its first hostname. */
+export const MAX_REDIRECT_HOSTNAMES = 4
 const MAX_EXTENSIONS = 20
 const MAX_ENV_BYTES = 4096
 const MAX_SECRET_BYTES = 65536
@@ -409,6 +425,20 @@ function underSuffix(h: string, suffixes: readonly string[]): boolean {
   })
 }
 
+/** 0.2.7: the name is one of the Hub's zones or sits under one (the zone's apex included). */
+export function inHubZone(h: string, zones: readonly string[] | undefined): boolean {
+  if (!zones?.length) return false
+  return zones.some((z) => {
+    const zone = z.toLowerCase()
+    return h === zone || (h.length > zone.length + 1 && h.endsWith(`.${zone}`))
+  })
+}
+
+/** A name the traefik edge may route: under a host suffix, or in a Hub zone (0.2.7). */
+function nameAllowed(h: string, cfg: SpecConfig): boolean {
+  return underSuffix(h, cfg.hostSuffixes) || inHubZone(h, cfg.hubZones)
+}
+
 /** The name is one of the suffixes itself (without its leading dot). */
 function isSuffix(h: string, suffixes: readonly string[]): boolean {
   return suffixes.some((s) => (s.startsWith('.') ? s.slice(1) : s).toLowerCase() === h)
@@ -650,11 +680,33 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
     body.hostnames.forEach((h: unknown, i: number) => {
       const f = `hostnames[${i}]`
       if (typeof h !== 'string' || !isDnsName(h)) bad(f, 'HOSTNAME_NOT_ALLOWED')
-      else if (cfg.edge === 'traefik' && !underSuffix(h, cfg.hostSuffixes)) {
+      else if (cfg.edge === 'traefik' && !nameAllowed(h, cfg)) {
         bad(f, 'HOSTNAME_NOT_ALLOWED')
       } else if (hostnames.includes(h)) bad(f, 'HOSTNAME_NOT_ALLOWED')
       else hostnames.push(h)
     })
+  }
+
+  // redirect_hostnames (0.2.7): extra names that redirect to hostnames[0]. App owners on the
+  // traefik edge only, with at least one hostname; never one of the stack's own names.
+  const redirects: string[] = []
+  if (has('redirect_hostnames')) {
+    const list = body.redirect_hostnames
+    if (!Array.isArray(list) || list.length === 0) bad('redirect_hostnames', 'REQUIRED')
+    else if (sharedKey !== null || cfg.edge !== 'traefik')
+      bad('redirect_hostnames', 'HOSTNAME_NOT_ALLOWED')
+    else if (!Array.isArray(body.hostnames) || body.hostnames.length === 0)
+      bad('hostnames', 'REQUIRED')
+    else if (list.length > MAX_REDIRECT_HOSTNAMES) bad('redirect_hostnames', 'TOO_MANY')
+    else
+      list.forEach((h: unknown, i: number) => {
+        const f = `redirect_hostnames[${i}]`
+        if (typeof h !== 'string' || !isDnsName(h) || !nameAllowed(h, cfg))
+          bad(f, 'HOSTNAME_NOT_ALLOWED')
+        else if (redirects.includes(h) || (body.hostnames as unknown[]).includes(h))
+          bad(f, 'HOSTNAME_NOT_ALLOWED')
+        else redirects.push(h)
+      })
   }
 
   // host_pattern: shared owners on the traefik edge only, inside the agent's suffixes, and only
@@ -732,6 +784,8 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
   let edgeTls: EdgeTls | undefined
   if (has('edge_tls')) {
     if (sharedKey !== null) bad('edge_tls', 'TLS_NOT_FOR_SHARED')
+    // 0.2.7: a stack's own certificate covers its hostnames only, never redirect names.
+    else if (has('redirect_hostnames')) bad('redirect_hostnames', 'TLS_NAME_NOT_COVERED')
     else if (cfg.edge !== 'traefik') bad('edge_tls', 'TLS_NEEDS_TRAEFIK')
     else if (!cfg.traefikDynamicDir || cfg.edgeTls === false) bad('edge_tls', 'TLS_NOT_CONFIGURED')
     else {
@@ -765,5 +819,6 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
   if (filesSubfolder !== undefined) spec.files_subfolder = filesSubfolder
   if (runAs !== undefined) spec.run_as = runAs
   if (edgeTls !== undefined) spec.edge_tls = edgeTls
+  if (redirects.length > 0) spec.redirect_hostnames = redirects
   return { ok: true, spec }
 }

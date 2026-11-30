@@ -341,6 +341,37 @@ and Self-update, each below. Health answers `mode: 'enrol'` while enrolling,
 Stack hashes change only for a stack with `database: 'bundled'` or on an agent
 running with `HUB_AGENT_EDGE_TLS=off`, so upgrading needs no re-apply.
 
+**0.2.7 (full domains).** Redirect names and Hub zones, below. A spec without
+`redirect_hostnames` validates, renders and hashes exactly as on 0.2.6, and a
+hand-run agent (self-update off) never reads or takes zones, so upgrading needs
+no re-apply.
+
+## Redirect names (0.2.7)
+
+A stack spec may carry `redirect_hostnames`: up to 4 more names that answer
+`301` to `https://<hostnames[0]>`, path and query kept. App owners on the
+traefik edge only, with at least one hostname; each name passes the same rule as
+a hostname (a host suffix, or a Hub zone below) and is none of the stack's own
+hostnames; never beside `edge_tls` (`TLS_NAME_NOT_COVERED`). The web service
+gets one more router, `nvh_rd_<stack>`, with the names and a `redirectregex`
+middleware of the same name; its TLS is the other routers' (the cert resolver
+asks Let's Encrypt for each name; with `HUB_AGENT_EDGE_TLS=off` it sits on plain
+`web` behind the load balancer and still redirects to https). The names are
+claimed like hostnames: another stack routing one is `HOSTNAME_TAKEN`, and they
+join `nivaro.hub.hosts`. Health answers `redirects: true`.
+
+## Hub zones (0.2.7)
+
+On a machine the Hub built (`HUB_AGENT_SELF_UPDATE=1`), `PUT /v1/self/zones`
+with `{zones: [...]}` (at most 20 lower-case DNS names of two labels or more)
+replaces the zones the Hub manages for the box: a name equal to a zone or under
+it may be routed beside `HUB_AGENT_HOST_SUFFIXES` (the bare domain, a name in
+another hosted zone). The list is written to `<HUB_AGENT_STATE_DIR>/hub-zones.json`
+(0600, temp file renamed) and read at start; a file that cannot be read is no
+zones. A bad body is `400 ZONES_INVALID` and writes nothing. With self-update off
+the route is `404` and the file is never read: a hand-run agent routes its host
+suffixes only. Health answers `hub_zones` (the list, or `null` without the route).
+
 ## Enrol mode (0.2.6)
 
 A machine the Hub builds (an AWS deploy location) starts its agent before any
@@ -620,7 +651,8 @@ path; `false` with `HUB_AGENT_EDGE_TLS=off`). From 0.2.6 `postgres_offered` says
 whether `HUB_AGENT_POSTGRES_IMAGE` is set and `traefik_image` is the image
 `HUB_AGENT_TRAEFIK_SERVICE` names in its spec (null when not set, not found or the
 Engine does not answer within 3 s; the requested image, not proof Traefik runs
-it — see Self-update). In enrol mode
+it — see Self-update). From 0.2.7 `redirects` is `true` and `hub_zones` is the
+Hub zones list (null on a hand-run agent). In enrol mode
 health needs no token and answers only `{mode: 'enrol', agent_version}`.
 
 ## Storage health

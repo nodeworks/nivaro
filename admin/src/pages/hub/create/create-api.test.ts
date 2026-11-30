@@ -43,6 +43,9 @@ const SOURCES = [
   'services/hub/create/provider-parts.ts',
   'services/hub/create/dns.ts',
   'services/hub/create/dns-route53.ts',
+  // Full domains
+  'services/hub/create/extra-names.ts',
+  'services/hub/create/location-certs.ts',
   'services/hub/secrets.ts',
   'services/hub/gitlab-write.ts',
   'services/hub/db/databases.ts',

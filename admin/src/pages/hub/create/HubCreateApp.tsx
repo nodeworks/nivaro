@@ -39,10 +39,14 @@ import {
   createError,
   createKeys,
   defaultDbNames,
+  extraNamesList,
+  extraNamesProblem,
   fetchTargets,
   isCreatableKey,
   isGithubTarget,
   KIND_WORDS,
+  MAX_EXTRA_NAMES,
+  namesHint,
   previewPlan,
   startCreate,
   VERSION_RE,
@@ -90,6 +94,8 @@ interface EnvDraft {
   loginName: string
   databaseId: string
   hostname: string
+  /** Full domains: names that redirect to the main one (comma, space or line separated). */
+  extraNames: string
   /** Docker, published-port edge: this environment's port. */
   publishPort: string
   /** Task 11: provider parts made for this environment. */
@@ -107,6 +113,7 @@ const emptyEnv = (key: string): EnvDraft => ({
   loginName: '',
   databaseId: '',
   hostname: '',
+  extraNames: '',
   publishPort: '',
   parts: []
 })
@@ -423,7 +430,12 @@ export function HubCreateApp({
         ...(e.parts.length && kind !== 'shared'
           ? { providers: partsPayload(e.parts, providerTypes.data) }
           : {}),
-        ...(manual && e.hostname.trim() ? { hostname: e.hostname.trim() } : {}),
+        ...((manual || kind === 'docker') && e.hostname.trim()
+          ? { hostname: e.hostname.trim() }
+          : {}),
+        ...(kind === 'docker' && extraNamesList(e.extraNames).length
+          ? { extra_hostnames: extraNamesList(e.extraNames) }
+          : {}),
         ...(kind === 'docker' && e.publishPort.trim()
           ? { publish_port: Number(e.publishPort) }
           : {}),
@@ -568,6 +580,7 @@ export function HubCreateApp({
     hostnames: envs.map((e) =>
       manual && !e.hostname.trim() ? 'Enter the hostname you will request' : ''
     ),
+    extras: envs.map((e) => (kind === 'docker' ? extraNamesProblem(e.extraNames) : '')),
     rds: envs.map((e) =>
       dbModeOf(e) !== 'rds_own'
         ? ''
@@ -602,6 +615,7 @@ export function HubCreateApp({
     !!local.settings ||
     local.ports.some(Boolean) ||
     local.hostnames.some(Boolean) ||
+    local.extras.some(Boolean) ||
     local.parts.some(Boolean) ||
     local.rds.some(Boolean) ||
     !picked
@@ -1401,7 +1415,42 @@ export function HubCreateApp({
                         noTls={!!awsLocation}
                       />
                     )}
-                    {manual ? null : auto ? (
+                    {kind === 'docker' && !manual && picked && (
+                      <Field
+                        id={id('main')}
+                        label='Main name (optional)'
+                        hint={`Leave empty for the name made automatically. ${namesHint(awsLocation, wildcard)}`}
+                      >
+                        <Input
+                          id={id('main')}
+                          value={e.hostname}
+                          onChange={(ev) => setEnv(i, { hostname: ev.target.value })}
+                          placeholder={auto ?? 'orders.example.com'}
+                          className='h-8 font-mono text-[13px]'
+                          autoCapitalize='off'
+                          spellCheck={false}
+                        />
+                      </Field>
+                    )}
+                    {kind === 'docker' && picked && (
+                      <Field
+                        id={id('extra')}
+                        label='Extra names (redirect to the main name)'
+                        hint={`Up to ${MAX_EXTRA_NAMES}, separated by commas. Each answers 301 to the main name over https, path kept. ${namesHint(awsLocation, wildcard)}`}
+                        error={local.extras[i] || null}
+                      >
+                        <Input
+                          id={id('extra')}
+                          value={e.extraNames}
+                          onChange={(ev) => setEnv(i, { extraNames: ev.target.value })}
+                          placeholder='www.example.com'
+                          className='h-8 font-mono text-[13px]'
+                          autoCapitalize='off'
+                          spellCheck={false}
+                        />
+                      </Field>
+                    )}
+                    {manual || (kind === 'docker' && e.hostname.trim()) ? null : auto ? (
                       <p className='m-0 text-[12px] text-slate-600 sm:col-span-2 dark:text-slate-300'>
                         Hostname: <code className='font-mono text-[12px]'>{auto}</code>{' '}
                         <span className='text-slate-500 dark:text-muted-foreground'>

@@ -413,6 +413,11 @@ export const hubProvidersAwsDocs: DocSection = {
           'Load balancer carries `cost`; target and listener changes are `downtime`. Listener rules are not modelled.'
         ],
         [
+          '`aws.listener_certificate`',
+          'shared (a deploy location’s), app',
+          'One more ACM certificate on an HTTPS listener, served by SNI beside its default one (full domains: a deploy location adds one per other domain its apps use). Id `<listener ARN>|<certificate ARN>`; no tags and no update (another certificate is a replace); the certificate must be ISSUED first.'
+        ],
+        [
           '`aws.acm_certificate`',
           'app',
           'DNS validation: the adapter creates the validation records and waits (bounded). The validation records are left in place on delete because certificates can share them.'

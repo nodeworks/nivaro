@@ -207,6 +207,12 @@ export const realtimePathRule = (): string => `(${REALTIME_PATHS.map(pathMatcher
 
 export const webRouterName = (stack: string) => `nvh_web_${stack}`
 export const realtimeRouterName = (stack: string) => `nvh_rt_${stack}`
+/**
+ * 0.2.7: the router (and its middleware) of a stack's redirect names: every request on them
+ * answers 301 to `https://<first hostname>` with the path and query kept.
+ */
+export const redirectRouterName = (stack: string) => `nvh_rd_${stack}`
+
 /** A shared deployment's catch-all router (phase 6); it serves through the web service. */
 export const patternRouterName = (stack: string) => `nvh_pat_${stack}`
 /** A shared deployment's catch-all for the live paths (0.2.2); it serves through realtime. */
@@ -233,7 +239,8 @@ function traefikLabels(
   hostnames: string[],
   pattern: string | undefined,
   cfg: RenderConfig,
-  fileCert: boolean
+  fileCert: boolean,
+  redirects: readonly string[] = []
 ): Record<string, string> {
   if (cfg.edge !== 'traefik' || (hostnames.length === 0 && !pattern)) return {}
   const hosts = hostnames.map((h) => `Host(\`${h}\`)`).join(' || ')
@@ -270,6 +277,22 @@ function traefikLabels(
         [`traefik.http.routers.${r}.rule`]: hosts,
         ...tls(r),
         [`traefik.http.routers.${r}.service`]: r
+      })
+    }
+    if (redirects.length > 0 && hostnames.length > 0) {
+      // 0.2.7: the redirect names get their own router (its own certificate from the resolver,
+      // or plain `web` behind a load balancer) whose middleware answers 301 to the first
+      // hostname over https, path and query kept. The service is never reached.
+      const d = redirectRouterName(stack)
+      const mw = `traefik.http.middlewares.${d}.redirectregex`
+      Object.assign(out, {
+        [`traefik.http.routers.${d}.rule`]: redirects.map((h) => `Host(\`${h}\`)`).join(' || '),
+        ...tls(d),
+        [`traefik.http.routers.${d}.middlewares`]: d,
+        [`traefik.http.routers.${d}.service`]: r,
+        [`${mw}.regex`]: '^https?://[^/]+(.*)$',
+        [`${mw}.replacement`]: `https://${hostnames[0]}\${1}`,
+        [`${mw}.permanent`]: 'true'
       })
     }
     if (pattern) {
@@ -339,6 +362,12 @@ export function renderServices(
   for (const h of spec.hostnames) {
     if (!HOSTNAME_RE.test(h)) throw new Error('renderServices: bad hostname')
   }
+  const redirects = spec.redirect_hostnames ?? []
+  for (const h of redirects) {
+    if (!HOSTNAME_RE.test(h)) throw new Error('renderServices: bad hostname')
+  }
+  if (redirects.length > 0 && !('app' in spec.owner))
+    throw new Error('renderServices: redirect names are for an app stack only')
   if (spec.host_pattern !== undefined) {
     if (!('shared' in spec.owner)) throw new Error('renderServices: a pattern needs a shared owner')
     if (!HOST_PATTERN_RE.test(spec.host_pattern)) {
@@ -465,12 +494,13 @@ export function renderServices(
           spec.hostnames,
           spec.host_pattern,
           cfg,
-          spec.edge_tls !== undefined
+          spec.edge_tls !== undefined,
+          redirects
         ),
         // The host claim the template's forced command reads (LABEL_HOSTS), on the service that
-        // serves the names, whatever the edge.
+        // serves the names, whatever the edge. 0.2.7: the redirect names are claimed too.
         ...((r.role === 'web' || r.role === 'all') && spec.hostnames.length > 0
-          ? { [LABEL_HOSTS]: spec.hostnames.join(',') }
+          ? { [LABEL_HOSTS]: [...spec.hostnames, ...redirects].join(',') }
           : {})
       },
       TaskTemplate: {

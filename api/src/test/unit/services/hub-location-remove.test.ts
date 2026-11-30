@@ -1,5 +1,6 @@
 import type { Knex } from 'knex'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ChangeOrigin } from '../../../services/hub/providers/engine/contract.js'
 
 // Remove an AWS deploy location (spec 5.9): the plan lists every part the build made with its
 // monthly cost and refuses while apps or databases still live on the location; the run deletes
@@ -165,7 +166,7 @@ function fakeEngine(calls: Call[], over: Over = () => null) {
     }
     const forced = await over(call)
     if (forced) return forced
-    await judgeOrigin(o.origin, {
+    await judgeOrigin(o.origin as ChangeOrigin, {
       scope: o.req.scope,
       appId: null,
       environmentId: null,

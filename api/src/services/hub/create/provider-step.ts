@@ -32,6 +32,7 @@
 // location's connection; this step then runs BEFORE the database step, which links the instance
 // as a server and creates the database on it. The instance's id is kept in `made.rds_resource_id`.
 
+import { isIP } from 'node:net'
 import type { HubActor, PlanRequest, PlanRequestOp } from '../providers/engine/contract.js'
 import { hubActorForUser, runCarriedChange } from '../providers/hooks/carried.js'
 import { type HubResourceRow, listResources, readConnection } from '../providers/store.js'
@@ -44,6 +45,9 @@ import {
   route53Zone,
   zoneResourceIdOf
 } from './dns-route53.js'
+import { locationNameVerdict } from './extra-names.js'
+import { ensureLocationCerts, type LocationCertDeps } from './location-certs.js'
+import type { LocationRules } from './location-rules.js'
 import {
   type CreateProviderPart,
   ENTRA_APP_TYPE,
@@ -67,6 +71,35 @@ export interface ProviderNaming {
   wildcard_domain?: string | null
   /** What a record points at: a Docker driver's edge_target, a target's edge_address. */
   edge?: string | null
+  /**
+   * Full domains: the AWS deploy location the driver is (location-rules.ts), read when the step
+   * runs; absent = not a location. Its names may sit in other managed zones (each record in its
+   * own zone, a zone apex as an A record or an alias to the load balancer) and, behind a load
+   * balancer, another domain gets its certificate on the listener first (location-certs.ts).
+   */
+  location?: () => Promise<LocationRules | null>
+  /** Full domains: the certificate waits and changes (tests). */
+  certDeps?: Partial<LocationCertDeps>
+}
+
+/** Full domains: a zone apex behind a load balancer: an alias A record to it (no CNAME there). */
+function aliasOp(
+  zoneResourceId: number,
+  name: string,
+  lb: { dnsName: string; zoneId: string }
+): PlanRequestOp {
+  return {
+    action: 'create',
+    type: 'aws.route53_record',
+    fields: {
+      zone: { resourceId: zoneResourceId },
+      name,
+      record_type: 'A',
+      alias_dns_name: lb.dnsName,
+      alias_zone_id: lb.zoneId,
+      alias_evaluate_health: false
+    }
+  }
 }
 
 /** The `providers` step. `naming` = the driver / target the environment is named by. */
@@ -132,10 +165,13 @@ export async function stepProviders(
   }
 
   // Route 53 (Task 11a) or Cloudflare (Task 33): the environment's name record in the zone.
+  // Full domains: its extra names get theirs too, each in its own zone on an AWS location.
+  const loc = naming?.location ? await naming.location() : null
+  const host = planned?.hostname ?? ctx.env.hostnames[0] ?? ''
+  const names = host ? [host, ...(ctx.env.extra_hostnames ?? []).filter((x) => x !== host)] : []
   if (isManagedDnsMode(naming?.dns_mode)) {
     const mode = naming.dns_mode
     const zoneId = zoneResourceIdOf(naming.dns_zone_resource_id)
-    const host = planned?.hostname ?? ctx.env.hostnames[0] ?? ''
     if (!zoneId || !host || !naming.edge)
       throw new StepFailure(
         'DNS_ZONE_MISSING',
@@ -143,8 +179,28 @@ export async function stepProviders(
       )
     const zone = await route53Zone(zoneId, naming.wildcard_domain ?? null, mode)
     if (!zone.ok) throw new StepFailure('DNS_ZONE_MISSING', zone.message)
-    const op = recordOp(zone.zoneResourceId, host, naming.edge, mode)
-    if (!made(String(op.type), zone.connectionId, op.fields?.name)) add(zone.connectionId, op)
+    for (const n of names) {
+      let op: PlanRequestOp
+      let conn = zone.connectionId
+      if (loc && mode === 'route53') {
+        const v = locationNameVerdict(n, loc)
+        if (!v.ok) throw new StepFailure(v.code, v.message)
+        const z = v.zone ?? { resourceId: zone.zoneResourceId, name: zone.zoneName }
+        conn = Number(loc.connectionId ?? zone.connectionId)
+        if (n === z.name && loc.tlsMode === 'load_balancer') {
+          if (!loc.loadBalancer)
+            throw new StepFailure(
+              'DNS_ZONE_MISSING',
+              `${n} is a zone apex: its record is an alias to the location's load balancer, whose address the Hub has not read yet. Retry once the location page shows it.`
+            )
+          op = aliasOp(z.resourceId, n, loc.loadBalancer)
+        } else if (n === z.name && loc.elasticIp && !isIP(naming.edge.replace(/^\[|]$/g, '')))
+          // An apex is never a CNAME: the box's elastic IP (letsencrypt mode).
+          op = recordOp(z.resourceId, n, loc.elasticIp, mode)
+        else op = recordOp(z.resourceId, n, naming.edge, mode)
+      } else op = recordOp(zone.zoneResourceId, n, naming.edge, mode)
+      if (!made(String(op.type), conn, op.fields?.name)) add(conn, op)
+    }
   }
   // Spec 5.10 A: the app's own RDS instance in the location's network (last in its change, so the
   // refs inside it are counted from what the change already holds).
@@ -185,7 +241,14 @@ export async function stepProviders(
   const bindsSomething = parts.some(
     (p) => PART_BINDINGS[p.type]?.length || partBindings(p.type).length
   )
-  if (!ops.size && !bindsSomething && !rdsName)
+  const needsCerts =
+    !!loc &&
+    loc.tlsMode === 'load_balancer' &&
+    names.some((n) => {
+      const v = locationNameVerdict(n, loc)
+      return v.ok && !(loc.certDomains ?? []).includes(v.certDomain) && v.certDomain !== loc.domain
+    })
+  if (!ops.size && !bindsSomething && !rdsName && !needsCerts)
     return { status: 'done', note: 'No provider parts for this environment.' }
 
   const actor = await hubActorForUser(ctx.creation.started_by)
@@ -229,6 +292,21 @@ export async function stepProviders(
   }
   if (done.length) ctx.log(`provider parts: changes ${done.join(', ')} applied`)
   if (rdsName) await keepOwnRds(ctx, rdsConn, rdsName)
+  // Full domains: another domain's certificate on the location's load balancer (shared parts).
+  if (loc && needsCerts) {
+    const certDomains = await ensureLocationCerts(ctx, loc, names, actor, {
+      runCarried: runCarriedChange,
+      certificateStatus: async (connectionId, region, arn) => {
+        const { awsCtxForConnection, certificateStatus } = await import('../providers/aws/reads.js')
+        const { ctx: aws } = await awsCtxForConnection(connectionId)
+        return certificateStatus(aws, region, arn)
+      },
+      sleep: ctx.deps.sleep,
+      now: ctx.deps.now,
+      ...naming?.certDeps
+    })
+    if (certDomains.length) done.push(`certificates ${certDomains.join(', ')}`)
+  }
   const bound = parts.some((p) => PART_BINDINGS[p.type]?.length)
     ? await bindParts(ctx, parts, actor)
     : 0

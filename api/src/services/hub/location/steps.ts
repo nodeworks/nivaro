@@ -93,6 +93,7 @@ const LABELS: Record<string, string> = {
   'aws.target_group': 'Target group',
   'aws.load_balancer': 'Load balancer',
   'aws.listener': 'Listener',
+  'aws.listener_certificate': 'Listener certificate',
   'aws.rds_subnet_group': 'RDS subnet group',
   'aws.rds_instance': 'RDS instance',
   'aws.rds_parameter_group': 'RDS parameter group',

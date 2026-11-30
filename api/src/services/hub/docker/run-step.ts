@@ -16,6 +16,7 @@ import {
   AgentError,
   agentApply,
   agentHealth,
+  agentSetZones,
   agentStack,
   describeAgentError
 } from './agent-client.js'
@@ -24,6 +25,7 @@ import { agentOrigin } from './driver-config.js'
 import { lookName, type NameState, nameRequest } from './name-check.js'
 import {
   hostnameRefusals,
+  redirectHostnames,
   renderStackSpec,
   StackRenderError,
   stackHostnames
@@ -109,6 +111,18 @@ export interface AgentOps {
   agentHealth: typeof agentHealth
   agentStack: typeof agentStack
   agentApply: typeof agentApply
+  /** Full domains (agent 0.2.7): tells a box the Hub built which zones it may route. */
+  agentSetZones: typeof agentSetZones
+}
+
+/**
+ * Full domains: the zones an AWS deploy location's agent may be told (its domain and the managed
+ * public zones of its connection); null = not a location. Loaded on call (create/ imports this
+ * module's neighbours).
+ */
+async function defaultLocationZones(driver: DockerDriverRow): Promise<string[] | null> {
+  const { locationZoneNames } = await import('../create/location-rules.js')
+  return locationZoneNames(driver)
 }
 
 export interface DockerOpsDeps {
@@ -124,6 +138,8 @@ export interface DockerOpsDeps {
   dnsLookup?: (host: string) => Promise<unknown>
   /** Every name the OTHER Hub environments claim (HOSTNAME_TAKEN). */
   otherEnvironmentNames?: (envId: number) => Promise<Set<string>>
+  /** Full domains: the zones a location's agent may route (default location-rules.ts). */
+  locationZones?: (driver: DockerDriverRow) => Promise<string[] | null>
   /** The Hub's own origin; default deployment-mode.ts hubPublicOrigin() (ruling X-5). */
   hubPublicUrl?: () => string | null
   /**
@@ -222,7 +238,8 @@ function fitProblems(
   driver: DockerDriverRow,
   health: AgentHealth,
   row: StackSettingsRow,
-  taken: Set<string>
+  taken: Set<string>,
+  zones?: readonly string[]
 ): Array<{ code: string; text: string }> {
   const out: Array<{ code: string; text: string }> = []
   const images = Array.isArray(health.images) ? health.images : []
@@ -238,11 +255,16 @@ function fitProblems(
         text: `the agent no longer allows extension ${id} (${repoOf(pin)})`
       })
   const edge = health.edge === 'publish' ? 'publish' : 'traefik'
-  for (const p of hostnameRefusals(stackHostnames(env, edge), driver.config, {
-    taken,
-    hostSuffixes: edge === 'traefik' ? health.host_suffixes : undefined,
-    edge
-  }))
+  for (const p of hostnameRefusals(
+    [...stackHostnames(env, edge), ...redirectHostnames(env, edge)],
+    driver.config,
+    {
+      taken,
+      hostSuffixes: edge === 'traefik' ? health.host_suffixes : undefined,
+      edge,
+      ...(zones ? { zones } : {})
+    }
+  ))
     out.push({
       code: p.code === 'HOSTNAME_TAKEN' ? 'HOSTNAME_TAKEN' : 'HOSTNAME_NOT_ALLOWED',
       text: p.message
@@ -264,7 +286,7 @@ export async function prepareStackSpec(
   want: StackWant,
   deps: DockerOpsDeps = {}
 ): Promise<PreparedStack> {
-  const agent: AgentOps = { agentHealth, agentStack, agentApply, ...deps.agent }
+  const agent: AgentOps = { agentHealth, agentStack, agentApply, agentSetZones, ...deps.agent }
   const extensions = strictPinMap(want.extensions)
   if (!STACK_NAME_RE.test(want.name) || !PIN_RE.test(want.image) || !extensions)
     throw new PromotionError(
@@ -314,7 +336,20 @@ export async function prepareStackSpec(
     throw asPromotionError(err, { stack: want.name })
   }
   const taken = await (deps.otherEnvironmentNames ?? otherEnvironmentNames)(envId)
-  const problems = fitProblems({ ...want, extensions }, env, driver, health, row, taken)
+  // Full domains: an AWS location's agent that takes the Hub's zones (0.2.7, `hub_zones` is a
+  // list) may route the location's domain and its connection's managed public zones.
+  const zones = Array.isArray(health.hub_zones)
+    ? await (deps.locationZones ?? defaultLocationZones)(driver)
+    : null
+  const problems = fitProblems(
+    { ...want, extensions },
+    env,
+    driver,
+    health,
+    row,
+    taken,
+    zones ?? undefined
+  )
   if (problems.length)
     throw new PromotionError(
       problems[0].code,
@@ -392,6 +427,24 @@ export async function prepareStackSpec(
   } catch (err) {
     throw asPromotionError(err, { stack: want.name })
   }
+  // Full domains: before the spec goes out, the agent learns the zones its names need (the bare
+  // domain, a name in another zone). Idempotent; only what is missing makes a call.
+  if (zones) {
+    const { zonesNeeded } = await import('../create/extra-names.js')
+    const have = health.hub_zones ?? []
+    const need = zonesNeeded(
+      [...spec.hostnames, ...(spec.redirect_hostnames ?? [])],
+      health.host_suffixes ?? [],
+      zones
+    )
+    if (need.some((z) => !have.includes(z))) {
+      try {
+        await agent.agentSetZones(driver, [...new Set([...have, ...need])].sort())
+      } catch (err) {
+        throw asPromotionError(err, { stack: want.name })
+      }
+    }
+  }
   return { env, app, driver, origin, health, row, spec }
 }
 
@@ -430,7 +483,7 @@ async function servedBefore(envId: number, deployId: number): Promise<boolean> {
 export function defaultDockerOps(deps: DockerOpsDeps = {}): DockerStepOps {
   const sleep = deps.sleep ?? realSleep
   const now = deps.now ?? Date.now
-  const agent: AgentOps = { agentHealth, agentStack, agentApply, ...deps.agent }
+  const agent: AgentOps = { agentHealth, agentStack, agentApply, agentSetZones, ...deps.agent }
   const read = deps.readServedField ?? ((url: string, field: string) => readServedField(url, field))
   const readStatus =
     deps.readStatus ?? ((env: HubStatusTarget) => readEnvironmentStatus(env, { fresh: true }))
