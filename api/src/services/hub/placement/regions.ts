@@ -457,6 +457,12 @@ export async function placeEnvironment(
   if (d.kind !== 'docker') throw bad('NOT_A_HOST', 'Only a Docker driver is a host.')
   const taken = await placementStackRefusal(driverId, { stack })
   if (taken) throw new PlacementError(taken.code, taken.message, 409)
+  {
+    // loccost: production never lands on a spot location.
+    const { spotEnvironmentRefusal } = await import('../location/spot.js')
+    const spot = await spotEnvironmentRefusal(envId, driverId)
+    if (spot) throw new PlacementError(spot.code, spot.message, spot.status)
+  }
   return db.transaction(async (trx) => {
     const p = await createPlacement(
       { kind: 'dedicated', driver_id: driverId, target: { stack } },

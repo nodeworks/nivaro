@@ -26,11 +26,29 @@ async function tableThere(t: string): Promise<boolean> {
 /** The live reboot row on this driver (heartbeat-fresh), or null. */
 export async function rebootLiveOn(driverId: number, now = Date.now()): Promise<number | null> {
   if (!(await tableThere(BUILDS))) return null
-  const row = (await db(BUILDS)
-    .where({ driver_id: driverId, kind: 'reboot', status: 'running' })
+  const rows = (await db(BUILDS)
+    .where({ driver_id: driverId, status: 'running' })
+    // A resize or a machine replacement restarts or replaces the box too (loccost).
+    .whereIn('kind', ['reboot', 'resize', 'machine_replace'])
     .where('heartbeat_at', '>=', new Date(now - REBOOT_FRESH_MS))
-    .first('id')) as { id: number } | undefined
-  return row ? Number(row.id) : null
+    .select('id', 'made')) as Array<{ id: number; made: unknown }>
+  // A new machine that is done with the box (re-pinned) and only re-applies its stacks no longer
+  // holds stack writes back: its own Apply now must run (loccost, made.machine_done).
+  const live = rows.find((r) => !machineDone(r.made))
+  return live ? Number(live.id) : null
+}
+
+/** True when a machine run's `made` says it is done with the box (`machine_done`). */
+export function machineDone(made: unknown): boolean {
+  let m = made
+  if (typeof m === 'string') {
+    try {
+      m = JSON.parse(m)
+    } catch {
+      return false
+    }
+  }
+  return !!m && typeof m === 'object' && (m as { machine_done?: unknown }).machine_done === true
 }
 
 /**

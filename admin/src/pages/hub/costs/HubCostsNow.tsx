@@ -39,6 +39,7 @@ import {
   saveCostSettings,
   signedCents
 } from './cost-api'
+import { LocationSavingsCard } from './LocationSavingsCard'
 import { useLiveCosts } from './use-costs'
 
 /**
@@ -67,6 +68,7 @@ export function HubCostsNow({ isAdmin }: { isAdmin: boolean }) {
       <Summary d={d} />
       <ForecastCard appId={appId} />
       <AnomaliesCard appId={appId} isAdmin={isAdmin} />
+      {isAdmin && appId == null && <LocationSavingsCard />}
       <SectionCard
         title='Per app'
         description={

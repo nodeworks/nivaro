@@ -339,6 +339,8 @@ export function ec2Estimate(
     const region = regionOf(ctx, f)
     if (!type || !region)
       return unknownEstimate('Pick an instance type and a region to see a price.')
+    // A spot instance bills the spot price, which moves; the on-demand list price is its ceiling.
+    const spot = f?.market === 'spot'
     // A stopped instance bills no compute (its disks stay on their own volume lines).
     const stopped = !desired && observed?.status === 'stopped'
     const p = stopped ? null : await price(ctx, ec2Sku(type), region)
@@ -347,7 +349,9 @@ export function ec2Estimate(
     const lines: CostLine[] = []
     if (p)
       lines.push({
-        label: `EC2 ${type} (Linux, on-demand)`,
+        label: spot
+          ? `EC2 ${type} (Linux, spot: at most the on-demand price)`
+          : `EC2 ${type} (Linux, on-demand)`,
         qty: HOURS_PER_MONTH,
         unit: 'hour',
         unitCents: perUnit(p),
@@ -376,6 +380,8 @@ export function ec2Estimate(
       priceAsOf: older(older(p?.asOf ?? null, out?.asOf ?? null), root?.asOf ?? null),
       note: join(
         stopped && 'Stopped: no compute is billed.',
+        spot &&
+          'Spot: AWS bills the spot price of the hour, usually far below this on-demand ceiling.',
         'Linux on-demand list price for a 730-hour month; other disks are billed on their own volumes.',
         rootGb > 0 && !root && 'The root disk price could not be read, so that line is left out.',
         !ctx.traffic && 'Data transfer out is extra; none is assumed.',

@@ -26,6 +26,7 @@ import { useAuth } from '@/lib/auth'
 import { useGoBack } from '@/lib/nav'
 import { cn, formatRelative } from '@/lib/utils'
 import { dangerArmed, ghostButton, SectionCard, ToneChip } from '../hub-parts'
+import { CheaperMachineCard, REPLACE_STEP_ORDER, RESIZE_STEP_ORDER } from './LocationCost'
 import { MachineUpdatesCard } from './LocationUpkeep'
 import {
   ADDRESS_BANNER,
@@ -158,7 +159,11 @@ function Heading({ d }: { d: LocationDetail }) {
             ? `Removing ${d.name}`
             : d.kind === 'reboot'
               ? `Reboot of ${d.name}`
-              : d.name}
+              : d.kind === 'resize'
+                ? `Resize of ${d.name}`
+                : d.kind === 'machine_replace'
+                  ? `New machine for ${d.name}`
+                  : d.name}
         </span>
       </h1>
       <ToneChip tone={LOCATION_STATUS_TONE[d.status] ?? 'neutral'}>
@@ -293,9 +298,10 @@ function Body({ d }: { d: LocationDetail }) {
       {d.error_code && <RunError d={d} />}
 
       {ready && !d.suspended && <MachineUpdatesCard d={d} />}
+      {ready && d.provider !== 'azure' && <CheaperMachineCard d={d} />}
 
       <SectionCard
-        title={d.kind === 'removal' ? 'Removal' : d.kind === 'reboot' ? 'Reboot' : 'Build'}
+        title={runTitle(d.kind)}
         description={
           d.updated_at
             ? `${locationStatusWords(d.status, d.kind)} · ${formatRelative(d.updated_at)}`
@@ -304,7 +310,7 @@ function Body({ d }: { d: LocationDetail }) {
       >
         <div className='space-y-3 px-4 py-3'>
           <HubRunTimeline
-            what={d.kind === 'removal' ? 'Removal' : d.kind === 'reboot' ? 'Reboot' : 'Build'}
+            what={runTitle(d.kind)}
             live={isLiveLocation(d.status)}
             steps={stepsOf(d).map((s) => ({
               key: s.key,
@@ -322,7 +328,7 @@ function Body({ d }: { d: LocationDetail }) {
         </div>
       </SectionCard>
 
-      {d.kind !== 'reboot' && (
+      {(d.kind === 'build' || d.kind === 'removal') && (
         <SectionCard
           title='What it made'
           description={
@@ -385,10 +391,30 @@ function Runs({
   )
 }
 
+/** The run section's title for a row of this kind. */
+function runTitle(kind: LocationDetail['kind']): string {
+  return kind === 'removal'
+    ? 'Removal'
+    : kind === 'reboot'
+      ? 'Reboot'
+      : kind === 'resize'
+        ? 'Resize'
+        : kind === 'machine_replace'
+          ? 'New machine'
+          : 'Build'
+}
+
 function stepsOf(d: LocationDetail): LocationStepState[] {
   if (d.steps.length) return d.steps
   const planned = d.plan?.steps?.map((s) => s.key)
-  const order = d.kind === 'reboot' ? REBOOT_STEP_ORDER : LOCATION_STEP_ORDER
+  const order =
+    d.kind === 'reboot'
+      ? REBOOT_STEP_ORDER
+      : d.kind === 'resize'
+        ? RESIZE_STEP_ORDER
+        : d.kind === 'machine_replace'
+          ? REPLACE_STEP_ORDER
+          : LOCATION_STEP_ORDER
   return (planned?.length ? planned : order).map((key) => ({
     key,
     status: 'pending' as const,

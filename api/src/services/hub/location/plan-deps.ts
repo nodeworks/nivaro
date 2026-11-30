@@ -15,6 +15,7 @@ import {
   latestAl2023Ami,
   subnetsPublic
 } from '../providers/aws/reads.js'
+import { spotPriceHourly } from '../providers/aws/spot.js'
 import { estimateProvider } from '../providers/costs-live.js'
 import type { HubActor } from '../providers/engine/contract.js'
 import { listResources, readConnection, readResource } from '../providers/store.js'
@@ -81,6 +82,10 @@ export function defaultLocationPlanDeps(
 
     async resolveAmi({ connectionId, region, arch }) {
       return latestAl2023Ami(await ctxFor(connectionId), region, arch)
+    },
+
+    async spotPrice({ connectionId, region, instanceType }) {
+      return spotPriceHourly(await ctxFor(connectionId), region, instanceType)
     },
 
     async readNeonConnection(connectionId) {

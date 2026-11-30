@@ -103,6 +103,7 @@ export const CORE_CRON_SCOPES: Record<string, CronScope> = {
   'hub-dr-tick': 'app', // Hub disaster recovery: the Hub's OWN self-backup, drill, standby pull and self-fence (HUB=on only, never shared)
   'hub-resources-observe': 'app', // Hub providers: drift check of the Hub's own resource rows (HUB=on only, never shared)
   'hub-location-stale': 'app', // Hub AWS deploy locations: half-made build issues + address updates (HUB=on only, never shared)
+  'hub-location-spot': 'app', // Hub AWS deploy locations: spot machine interruptions + production-on-spot backstop (HUB=on only, never shared)
   'hub-location-reboot': 'app', // Hub AWS deploy locations: automatic OS-update reboots inside a location's own window (HUB=on only, never shared)
   'hub-provider-costs': 'app', // Hub providers: daily cost feed into the Hub's own rows (HUB=on only, never shared)
   'hub-cost-watch': 'app', // Hub cost watch: daily cost anomalies (HUB=on only, never shared)

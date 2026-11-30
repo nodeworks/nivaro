@@ -235,6 +235,15 @@ export function hubPeopleRoutes(app: FastifyInstance) {
     const v = body(req).production
     if (v !== true && v !== false && v !== null)
       return fail(reply, 400, 'BAD_PRODUCTION', 'production must be true, false or null')
+    {
+      // loccost: the app as it will be with this flag never puts production on a spot location
+      // (a flag on an earlier environment makes later ones production too: spot.ts).
+      const { spotProductionRefusal } = await import('../services/hub/location/spot.js')
+      const refused = await spotProductionRefusal(Number(row.app_id), [
+        { env: { id: Number(row.id), production: v } }
+      ])
+      if (refused) return fail(reply, refused.status, refused.code, refused.message)
+    }
     await db('nivaro_hub_environments').where({ id: row.id }).update({ production: v })
     await logActivity({
       action: 'update',

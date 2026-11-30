@@ -198,7 +198,7 @@ export interface RebootDeps {
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
-async function defaultBanner(
+export async function defaultBanner(
   env: BannerEnv,
   banner: Parameters<typeof import('../incident/banner.js').pushBanner>[1]
 ): Promise<BannerState> {
@@ -206,17 +206,17 @@ async function defaultBanner(
   return pushBanner(env, banner)
 }
 
-async function defaultFreeze(appIds: number[]): Promise<FreezeRefusal | null> {
+export async function defaultFreeze(appIds: number[]): Promise<FreezeRefusal | null> {
   const { freezeRefusal } = await import('../releases/freeze.js')
   return freezeRefusal({ appIds, action: 'reboot', skipWindows: true })
 }
 
-async function defaultWindows(appId: number, envId: number): Promise<FreezeRefusal | null> {
+export async function defaultWindows(appId: number, envId: number): Promise<FreezeRefusal | null> {
   const { windowRefusal } = await import('../releases/windows.js')
   return windowRefusal({ appIds: [appId], action: 'reboot', envId })
 }
 
-async function defaultOpenIncidentApps(): Promise<Set<number>> {
+export async function defaultOpenIncidentApps(): Promise<Set<number>> {
   try {
     if (!(await db.schema.hasTable('nivaro_hub_incidents'))) return new Set()
     const { openIncidents } = await import('../incident/store.js')
@@ -227,7 +227,7 @@ async function defaultOpenIncidentApps(): Promise<Set<number>> {
   }
 }
 
-async function defaultSmoke(
+export async function defaultSmoke(
   envId: number,
   rowId: number,
   actor: string | null,
@@ -264,7 +264,7 @@ async function defaultSmoke(
 
 // ── what is on the box ──
 
-interface EnvRow {
+export interface EnvRow {
   id: number
   key: string
   app_id: number
@@ -276,7 +276,7 @@ interface EnvRow {
   shared: string | null
 }
 
-async function environmentsOn(driverId: number): Promise<EnvRow[]> {
+export async function environmentsOn(driverId: number): Promise<EnvRow[]> {
   const select = [
     'e.id',
     'e.key',
@@ -344,7 +344,7 @@ async function environmentsOn(driverId: number): Promise<EnvRow[]> {
 }
 
 /** The shared deployments (not retired) whose stack runs on this driver. */
-async function sharedIdsOn(driverId: number): Promise<number[]> {
+export async function sharedIdsOn(driverId: number): Promise<number[]> {
   if (!(await db.schema.hasTable('nivaro_hub_shared_deployments'))) return []
   const rows = (await db('nivaro_hub_shared_deployments')
     .where({ driver_id: driverId })
@@ -354,7 +354,10 @@ async function sharedIdsOn(driverId: number): Promise<number[]> {
 }
 
 /** The stacks running converged with every replica up, or null when the agent could not say. */
-async function healthyStacks(driver: DockerDriverRow, deps: RebootDeps): Promise<string[] | null> {
+export async function healthyStacks(
+  driver: DockerDriverRow,
+  deps: RebootDeps
+): Promise<string[] | null> {
   try {
     const list = await (deps.agent?.listStacks ?? agentListStacks)(driver)
     const out: string[] = []
@@ -368,7 +371,7 @@ async function healthyStacks(driver: DockerDriverRow, deps: RebootDeps): Promise
   }
 }
 
-const stackHealthy = (st: StackStatus | null): boolean =>
+export const stackHealthy = (st: StackStatus | null): boolean =>
   !!st &&
   st.state === 'converged' &&
   st.services.every((x) => Number(x.replicas?.running) >= Number(x.replicas?.desired))
@@ -605,7 +608,7 @@ async function audit(
 }
 
 /** Suspends the driver (its certificate changed): nothing else is sent until a person looked. */
-async function suspend(driverId: number): Promise<void> {
+export async function suspend(driverId: number): Promise<void> {
   await db.transaction(async (trx) => {
     const row = (await trx('nivaro_hub_drivers').where({ id: driverId }).first('config')) as
       | { config?: unknown }

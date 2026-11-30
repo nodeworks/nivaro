@@ -622,3 +622,6 @@ export async function resumeLocationBuild(
     )
   launchLeg(id, actor, resolve(actor, deps), from)
 }
+
+/** The run deps with every default filled (machine-replace.ts reuses the wait / pin / enrol steps). */
+export { resolve as resolveLocationDeps }

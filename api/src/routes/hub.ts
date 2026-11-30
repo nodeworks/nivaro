@@ -110,6 +110,7 @@ import { hubPhase3Routes } from './hub-create.js'
 import { hubDataRoutes } from './hub-data.js'
 import { hubDockerRoutes } from './hub-docker.js'
 import { hubDrRoutes } from './hub-dr.js'
+import { hubLocationCostRoutes } from './hub-location-cost.js'
 import { hubLocationRoutes } from './hub-locations.js'
 import { hubMoveRoutes } from './hub-move.js'
 import { hubPeopleRoutes } from './hub-people.js'
@@ -156,6 +157,7 @@ export async function hubRoutes(app: FastifyInstance) {
   promotionRoutes(app)
   hubDockerRoutes(app) // phase 4
   hubLocationRoutes(app) // AWS deploy locations: build, remove, agent update, Hub address, reboots
+  hubLocationCostRoutes(app) // AWS deploy locations: spot machines, right-sizing, resize, new machine
   hubRegistryRoutes(app) // private registry images per Docker driver (#15, agent 0.2.8)
   hubPhase3Routes(app)
   hubSharedRoutes(app) // phase 6
@@ -639,6 +641,19 @@ async function placementRefusal(
   return null
 }
 
+/**
+ * loccost: the app as it will be after an environment write, judged by THE production rule; an
+ * environment that would count as production on a spot location refuses (services/hub/location/
+ * spot.ts — a sibling write can flip one too, so the whole app is judged).
+ */
+async function spotEnvRefusal(
+  appId: number,
+  writes: import('../services/hub/location/spot.js').EnvWrite[]
+) {
+  const { spotProductionRefusal } = await import('../services/hub/location/spot.js')
+  return spotProductionRefusal(appId, writes)
+}
+
 /** Phase 6: the kind of placement `id` (null = none, or no such placement). */
 async function placementKind(id: number | null | undefined): Promise<string | null> {
   if (id == null) return null
@@ -664,6 +679,20 @@ function environmentRoutes(app: FastifyInstance) {
       return fail(reply, 409, 'KEY_TAKEN', `This app already has an environment "${patch.key}"`)
     const refused = await placementRefusal(patch.placement_id, null)
     if (refused) return fail(reply, refused.status, refused.code, refused.error)
+    {
+      // loccost: production never lands on a spot location (spot.ts).
+      const spot = await spotEnvRefusal(appId, [
+        {
+          env: {
+            id: -1,
+            key: String(patch.key),
+            ...(patch.position !== undefined ? { position: patch.position as number } : {}),
+            placement_id: (patch.placement_id as number | null | undefined) ?? null
+          }
+        }
+      ])
+      if (spot) return fail(reply, spot.status, spot.code, spot.message)
+    }
     // Phase 6: an environment reaches a shared deployment only through place-shared (or a move).
     if ((await placementKind(patch.placement_id as number | null | undefined)) === 'shared')
       return fail(
@@ -843,6 +872,27 @@ function environmentRoutes(app: FastifyInstance) {
       return fail(reply, 409, 'KEY_TAKEN', `This app already has an environment "${patch.key}"`)
     const refused = await placementRefusal(patch.placement_id, id)
     if (refused) return fail(reply, refused.status, refused.code, refused.error)
+    if (
+      patch.placement_id !== undefined ||
+      patch.position !== undefined ||
+      patch.key !== undefined
+    ) {
+      // loccost: the app as it will be (this environment's placement, key, position) never puts
+      // production on a spot location (spot.ts).
+      const spot = await spotEnvRefusal(Number(current.app_id), [
+        {
+          env: {
+            id,
+            ...(patch.key !== undefined ? { key: String(patch.key) } : {}),
+            ...(patch.position !== undefined ? { position: patch.position as number } : {}),
+            ...(patch.placement_id !== undefined
+              ? { placement_id: patch.placement_id as number | null }
+              : {})
+          }
+        }
+      ])
+      if (spot) return fail(reply, spot.status, spot.code, spot.message)
+    }
     if (await linkTokenInUse(sent, id))
       return fail(reply, 409, 'TOKEN_IN_USE', 'Another environment already uses this hub token')
     // The stored token never follows the app to another address: a new origin needs the token
@@ -902,6 +952,11 @@ function environmentRoutes(app: FastifyInstance) {
       // environment and its placements to resume or roll back.
       const open = await moveOpenRefusal({ envIds: [id] })
       if (open) return fail(reply, open.status, open.code, open.message)
+      {
+        // loccost: deleting one can make another, on a spot location, the app's last (production).
+        const spot = await spotEnvRefusal(Number(current.app_id), [{ remove: id }])
+        if (spot) return fail(reply, spot.status, spot.code, spot.message)
+      }
       let stackRefusal: DeleteRefusal | null
       try {
         stackRefusal = await dockerEnvironmentDeleteRefusal(id)
@@ -1156,6 +1211,10 @@ function placementRoutes(app: FastifyInstance) {
     if (moved) {
       const mixed = await placementDriverRefusal(id, checked.row.driver_id)
       if (mixed) return fail(reply, mixed.status, mixed.code, mixed.message)
+      // loccost: production never lands on a spot location (spot.ts).
+      const { spotPlacementDriverRefusal } = await import('../services/hub/location/spot.js')
+      const spot = await spotPlacementDriverRefusal(id, checked.row.driver_id)
+      if (spot) return fail(reply, spot.status, spot.code, spot.message)
     }
     // P4-31: the Hub finds a running stack through this placement's driver and stack name.
     const stackMoved = (checked.row.target?.stack ?? null) !== (existing.target?.stack ?? null)

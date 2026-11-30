@@ -730,7 +730,11 @@ function runsOf(build: LocationBuildRow, all: LocationBuildRow[]): LocationBuild
       ((r.kind === 'removal' && removalBuildId(r) === build.id) ||
         (build.driver_id != null &&
           r.driver_id === build.driver_id &&
-          (r.kind === 'agent_update' || r.kind === 'address_update' || r.kind === 'reboot')))
+          (r.kind === 'agent_update' ||
+            r.kind === 'address_update' ||
+            r.kind === 'reboot' ||
+            r.kind === 'resize' ||
+            r.kind === 'machine_replace')))
   )
 }
 

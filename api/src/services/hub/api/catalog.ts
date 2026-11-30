@@ -547,6 +547,136 @@ export const HUB_ROUTES: HubRoute[] = [
     }
   ),
 
+  // ─── Cheaper location machines (loccost: spot, right-sizing) ───────────────
+  r(
+    'GET',
+    '/locations/cost',
+    'Locations',
+    'admin',
+    'read',
+    'Spot state and right-size suggestions of every location',
+    {
+      notes:
+        'Per location: whether its machine runs on spot, the spot watch’s state (interrupted = degraded), whether an environment on a spot location now counts as production, and how many right-size suggestions it has with their combined monthly saving.'
+    }
+  ),
+  r(
+    'GET',
+    '/locations/:id/cost',
+    'Locations',
+    'admin',
+    'read',
+    'Spot state and right-sizing of one location',
+    {
+      notes:
+        'The spot watch row, the right-size picture of the machine and the shared RDS (evidence: days of figures, p95 CPU and memory; suggestions with the saving; dismissed ones), and the last resize and new-machine runs. Suggestions need at least 14 days of figures.'
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/rightsizing/dismiss',
+    'Locations',
+    'admin',
+    'write',
+    'Dismiss a right-size suggestion',
+    {
+      notes: 'Hides one suggestion of one machine or database for some days, or for good.',
+      body: {
+        target_kind: s('machine | database', { required: true }),
+        target_id: n('The machine’s or database’s resource id', { required: true }),
+        suggestion: s('The suggestion id, like smaller:t3.small', { required: true }),
+        days: n('1–365; absent = for good'),
+        note: s('Why (up to 500 characters)')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/rightsizing/restore',
+    'Locations',
+    'admin',
+    'write',
+    'Bring a dismissed right-size suggestion back',
+    {
+      body: {
+        target_kind: s('machine | database', { required: true }),
+        target_id: n('The machine’s or database’s resource id', { required: true }),
+        suggestion: s('The suggestion id', { required: true })
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/resize/plan',
+    'Locations',
+    'admin',
+    'plan',
+    'Plan a type change of the location’s machine or shared database',
+    {
+      notes:
+        'Answers from → to, the downtime, the environments and apps, who is told, the window, the price now and after, and blockers (OUTSIDE_WINDOW — never overridable for a resize —, FROZEN, INCIDENT_OPEN, SPOT_TYPE_FIXED, BAD_TYPE for another CPU kind, RUN_IN_PROGRESS, ALREADY_RUNNING, LOCATION_SUSPENDED) and plan_hash.',
+      body: {
+        target: s('machine | database', { required: true }),
+        to_type: s('The new EC2 instance type or RDS class', { required: true })
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/resize',
+    'Locations',
+    'admin',
+    'write',
+    'Change the type of the location’s machine or shared database',
+    {
+      sensitive: true,
+      accepted: true,
+      notes:
+        'Runs in the background (notify, banner, the type change through the change engine, the agent answers with the same pinned certificate, stacks healthy, smoke, banner cleared). Only inside the window. 409 STALE_PLAN when the location changed since the plan.',
+      body: {
+        target: s('machine | database', { required: true }),
+        to_type: s('The new type, as planned', { required: true }),
+        plan_hash: s('plan_hash of the resize plan', { required: true })
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/machine/plan',
+    'Locations',
+    'admin',
+    'plan',
+    'Plan a new machine for the location (Retry machine)',
+    {
+      notes:
+        'Answers the new type and market, the image, what is lost (data kept only on the old machine), the environments, the price now and after (and the spot saving), and blockers (SPOT_PRODUCTION, IMAGES_NOT_RELEASED and the window, freeze and incident rules — which a location whose spot machine AWS stopped skips) and plan_hash.',
+      body: {
+        instance_type: s('The new EC2 instance type (absent = as now)'),
+        market: s('spot | on_demand (absent = as now)')
+      }
+    }
+  ),
+  r(
+    'POST',
+    '/locations/:id/machine',
+    'Locations',
+    'admin',
+    'write',
+    'Give the location a new machine (Retry machine)',
+    {
+      sensitive: true,
+      accepted: true,
+      notes:
+        'Runs in the background: the new machine is made, the elastic IP moves to it, the old one is removed (its spot request cancelled), the new agent is pinned and enrolled like a build’s, the driver follows it and every dedicated stack is applied again. 400 CONFIRM_REQUIRED without the location key.',
+      body: {
+        instance_type: s('As planned'),
+        market: s('As planned'),
+        plan_hash: s('plan_hash of the machine plan', { required: true }),
+        confirm: s('The location key', { required: true })
+      }
+    }
+  ),
+
   // ─── Private registries ─────────────────────────────────────────────────────
   r(
     'GET',

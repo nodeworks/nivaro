@@ -29,7 +29,14 @@ export type LocationStatus =
   | 'removed'
   | 'interrupted'
 
-export type LocationKind = 'build' | 'removal' | 'agent_update' | 'address_update' | 'reboot'
+export type LocationKind =
+  | 'build'
+  | 'removal'
+  | 'agent_update'
+  | 'address_update'
+  | 'reboot'
+  | 'resize'
+  | 'machine_replace'
 
 export type LocationStepKey =
   | 'network'
@@ -48,6 +55,11 @@ export type LocationStepKey =
   | 'stacks'
   | 'smoke'
   | 'banner_clear'
+  // A resize's and a new machine's steps (loccost).
+  | 'resize'
+  | 'retire'
+  | 'move'
+  | 'repin'
 
 /** A reboot row's steps in run order. */
 export const REBOOT_STEP_ORDER: LocationStepKey[] = [
@@ -102,6 +114,8 @@ export interface LocationInput {
   hub_cidrs: string[]
   shared_database?: SharedDatabaseInput | null
   agent_version?: string
+  /** loccost: 'spot' = the machine runs on spot capacity; absent = on demand. */
+  market?: 'spot'
 }
 
 /** The shared database: an RDS server in the location's network, or a Neon project. */
@@ -143,7 +157,19 @@ export interface LocationPlan {
    * release sets its image digests). Start is refused while there is one.
    */
   blockers?: Array<{ code: string; message: string }>
+  /** A spot machine: the expected price against on demand (loccost). */
+  spot?: SpotSaving
   plan_hash: string
+}
+
+/** What a spot machine is expected to cost against the same machine on demand. */
+export interface SpotSaving {
+  spot_hourly_usd: number | null
+  on_demand_monthly_cents: number | null
+  spot_monthly_cents: number | null
+  saving_monthly_cents: number | null
+  saving_pct: number | null
+  words: string
 }
 
 /** A part a build made (or would remove), with what it costs a month. */
@@ -765,7 +791,11 @@ export const LOCATION_STEP_LABELS: Record<LocationStepKey, string> = {
   reboot: 'Ask the machine to reboot',
   stacks: 'Check the stacks',
   smoke: 'Run smoke checks',
-  banner_clear: 'Take the banner down'
+  banner_clear: 'Take the banner down',
+  resize: 'Change the type',
+  retire: 'Remove the old machine',
+  move: 'Move the address to the new machine',
+  repin: 'Pin the new machine'
 }
 
 /** A part by its role in the location ("the machine", "the agent's security group"). */
@@ -822,7 +852,9 @@ export const RUN_KIND_WORDS: Record<LocationKind, string> = {
   removal: 'Removal',
   agent_update: 'Agent update',
   address_update: 'Hub address update',
-  reboot: 'Reboot'
+  reboot: 'Reboot',
+  resize: 'Resize',
+  machine_replace: 'New machine'
 }
 
 /** An address-update change's part, in words. */
@@ -862,6 +894,22 @@ export function locationStatusWords(s: LocationStatus, kind: LocationKind = 'bui
           : 'Removing'
   if (kind === 'agent_update')
     return s === 'ready' ? 'Agent updated' : s === 'failed' ? 'Update failed' : 'Updating the agent'
+  if (kind === 'resize')
+    return s === 'ready'
+      ? 'Resized'
+      : s === 'failed'
+        ? 'Resize needs a look'
+        : s === 'interrupted'
+          ? 'Resize interrupted'
+          : 'Resizing'
+  if (kind === 'machine_replace')
+    return s === 'ready'
+      ? 'New machine running'
+      : s === 'failed'
+        ? 'New machine needs a look'
+        : s === 'interrupted'
+          ? 'New machine interrupted'
+          : 'Making a new machine'
   if (kind === 'reboot')
     return s === 'ready'
       ? 'Rebooted'
@@ -969,6 +1017,56 @@ type Copy = { title: string; hint?: string; detail?: boolean }
 
 /** Refusals and run errors of AWS and Azure deploy locations, in plain words. */
 export const LOCATION_CODE_COPY: Record<string, Copy> = {
+  // Cheaper machines (loccost): spot, resize, new machine.
+  SPOT_PRODUCTION: {
+    title: 'A spot location never carries production',
+    hint: 'AWS may stop a spot machine at any time. Use an on-demand location, or mark the environment “not production” if it is not.',
+    detail: true
+  },
+  SPOT_TYPE_FIXED: {
+    title: 'AWS cannot change the type of a spot machine',
+    hint: 'Make a new machine with the type you want instead (New machine…).'
+  },
+  SAME_MACHINE: { title: 'It already runs that type' },
+  BAD_TYPE: {
+    title: 'That type cannot be used here',
+    hint: 'Another kind of CPU needs a new machine (New machine…); an older Xen type is not supported.',
+    detail: true
+  },
+  NO_DATABASE: { title: 'This location has nothing of that kind to resize', detail: true },
+  RESIZE_TIMEOUT: {
+    title: 'The machine did not come back after its type change',
+    hint: 'Check it in the AWS console.'
+  },
+  STACKS_NOT_STARTED: {
+    title: 'Apply now did not start on every stack',
+    hint: 'Press Apply now on the environments named here.',
+    detail: true
+  },
+  NOT_AWS: { title: 'This is for AWS deploy locations only' },
+  OLD_MACHINE_LIVE: {
+    title: 'The old machine could not be proven gone',
+    hint: 'No stack was put on the new machine. Delete the old instance, then Retry machine.',
+    detail: true
+  },
+  STACKS_FAILED: {
+    title: 'Some stacks did not come back on the new machine',
+    hint: 'Press Apply now on the environments named here.',
+    detail: true
+  },
+  MACHINE_STOPPED: {
+    title: 'The machine is stopped after its type change',
+    hint: 'Plan the resize to the same type again: it only starts the machine.'
+  },
+  NEW_MACHINE_NO_ADDRESS: {
+    title: 'The new machine has no public address of its own',
+    hint: 'The old machine still serves. Remove the new one; a new machine needs a subnet that gives public addresses.',
+    detail: true
+  },
+  LOCK_LOST: {
+    title: 'The run lost its lock',
+    hint: 'Check the machine and its apps; plan again if it is still needed.'
+  },
   SUBSCRIPTION_NOT_ALLOWED: {
     title: 'That subscription is not on the connection’s list',
     hint: 'Add it to the Azure connection under Outside accounts, or pick one it lists.'

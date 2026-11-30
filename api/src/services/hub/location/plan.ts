@@ -57,6 +57,7 @@ import {
   LOCATION_TRAEFIK_IMAGE,
   unreleasedLocationImages
 } from './images.js'
+import { type SpotSaving, spotSaving } from './spot-price.js'
 import type { LocationStepKey } from './types.js'
 import { cidrsOverlap, DOCKER_ADDRESS_RANGE, renderUserData } from './user-data.js'
 
@@ -89,6 +90,12 @@ export type LocationInput = {
   hub_cidrs: string[]
   shared_database?: SharedDatabase | null
   agent_version?: string
+  /**
+   * 'spot' = the box runs on EC2 spot capacity (persistent request, stops when interrupted;
+   * spot.ts). Absent = on demand, so a plan without it hashes exactly as before. Never for
+   * production: refused wherever a production environment would land on it (spot.ts).
+   */
+  market?: 'spot'
 }
 
 /**
@@ -175,6 +182,8 @@ export type LocationPlan = {
    * the page shows them beside the estimate. Never hashed.
    */
   blockers: Array<{ code: LocationPlanCode; message: string }>
+  /** A spot machine: the expected price and the saving against on demand (spot.ts). Never hashed. */
+  spot?: SpotSaving
   plan_hash: string
 }
 
@@ -229,6 +238,15 @@ export interface LocationPlanDeps {
   rdsCaReady?(): boolean
   /** The image refs still pinned to a placeholder digest (default: images.ts). */
   unreleasedImages?(refs: readonly string[]): string[]
+  /**
+   * The spot price of an instance type in the region, in US dollars an hour (the newest Linux/UNIX
+   * price per zone, averaged); null when AWS gave none. Read only for a spot plan.
+   */
+  spotPrice?(a: {
+    connectionId: number
+    region: string
+    instanceType: string
+  }): Promise<number | null>
   // ── Azure locations (azure-plan.ts); unused for AWS ──
   /** The newest Ubuntu 24.04 LTS image reference in the region (publisher:offer:sku:version). */
   resolveImage?(a: {
@@ -486,6 +504,9 @@ function check(input: LocationInput): LocationInput {
       `This Hub has no pinned image for agent ${agentVersion} (it ships ${LOCATION_AGENT_VERSION}).`
     )
 
+  if (input.market != null && input.market !== 'spot')
+    refuse('BAD_INPUT', 'The machine runs on demand (leave the market out) or on spot.')
+
   // The normalised input: what the plan (and its hash) is made of.
   return {
     key: input.key,
@@ -501,7 +522,9 @@ function check(input: LocationInput): LocationInput {
     acme_email: input.tls_mode === 'letsencrypt' ? acme : null,
     hub_cidrs: [...input.hub_cidrs],
     shared_database: db,
-    agent_version: agentVersion
+    agent_version: agentVersion,
+    // Only when spot: an on-demand plan's input (and so its hash) is the one it always was.
+    ...(input.market === 'spot' ? { market: 'spot' as const } : {})
   }
 }
 
@@ -815,6 +838,7 @@ function buildSteps(
     security_groups: [agentSg, edgeSg],
     ...(input.key_name ? { key_name: input.key_name } : {}),
     root_volume_gb: input.root_volume_gb,
+    ...(input.market === 'spot' ? { market: 'spot' } : {}),
     user_data: renderUserData(locationUserDataInput(input, domain, PLAN_ENROL_HASH, trusted))
   })
   m.create('elastic_ip', 'aws.elastic_ip', { region, name: `${p}-ip`, instance: box })
@@ -1048,6 +1072,25 @@ export async function planLocation(
 
   const steps = buildSteps(input, ami, domain, zones, perZone, trusted)
   const estimate = await estimateSteps(steps, input, deps)
+  const spot =
+    input.market === 'spot'
+      ? await spotSaving(input, {
+          onDemandMonthlyCents: async () =>
+            (
+              await deps.estimate(
+                [
+                  {
+                    action: 'create',
+                    type: 'aws.ec2_instance',
+                    fields: { name: `nvr-${input.key}`, instance_type: input.instance_type }
+                  }
+                ],
+                { connectionId: input.connection_id, region: input.region }
+              )
+            ).monthly_cents,
+          spotPrice: deps.spotPrice
+        })
+      : undefined
   return {
     input,
     ami,
@@ -1056,6 +1099,7 @@ export async function planLocation(
     estimate,
     removes: removesOf(steps),
     blockers,
+    ...(spot ? { spot } : {}),
     plan_hash: locationPlanHash(input, ami, steps)
   }
 }

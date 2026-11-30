@@ -624,6 +624,30 @@ export async function judgeOrigin(
     if (!c.actions.length) throw bad('A location build change must do something.')
     const b = await locationBuildParts(origin.buildId)
     const ids = c.resourceIds ?? []
+    if (b && MACHINE_RUN_KINDS.has(b.kind)) {
+      if (b.status !== 'running')
+        throw bad('The machine run this change belongs to is not running.')
+      const fields = MACHINE_RUN_FIELDS[b.kind] ?? []
+      for (const [i, a] of c.actions.entries()) {
+        if (a === 'create' && b.kind === 'machine_replace') continue
+        if (
+          a === 'delete' &&
+          b.kind === 'machine_replace' &&
+          ids[i] != null &&
+          b.own.has(Number(ids[i]))
+        )
+          continue
+        if (
+          a === 'update' &&
+          ids[i] != null &&
+          b.own.has(Number(ids[i])) &&
+          (c.fieldKeys?.[i] ?? []).every((k) => fields.includes(k))
+        )
+          continue
+        throw bad('A machine run changes only its own machine, address and target group.')
+      }
+      return
+    }
     if (b?.status === 'running') {
       const wrong = c.actions.find((a) => !LOCATION_BUILD_ACTIONS.includes(a))
       if (wrong) throw bad(`A running location build cannot ${wrong} resources.`)
@@ -837,13 +861,36 @@ export function assertRenewalOps(
  */
 async function locationBuildParts(
   buildId: number
-): Promise<{ status: string; own: Set<number>; adopted: Set<number> } | null> {
+): Promise<{ status: string; kind: string; own: Set<number>; adopted: Set<number> } | null> {
   const b = await locationBuildSource(Number(buildId))
   if (!b) return null
   const adopted = new Set(b.made.adopted.map(Number).filter(Number.isInteger))
   const own = new Set(b.made_resource_ids.filter((id) => Number.isInteger(id) && !adopted.has(id)))
-  return { status: b.status, own, adopted }
+  return { status: b.status, kind: b.kind, own, adopted }
 }
+
+/**
+ * loccost: what a running machine run (a resize, or a new machine) may do through the location
+ * origin. Its row's `made.resources` lists exactly the parts it may touch at that step.
+ *   resize          update its one instance (instance_type, running) or RDS (instance_class)
+ *   machine_replace create a new aws.ec2_instance; update the location's elastic IP (instance) or
+ *                   target group (targets); delete an instance listed as its own (the old box)
+ * Nothing else: never a replace, never another type, never a part not listed.
+ */
+const MACHINE_RUN_KINDS: ReadonlySet<string> = new Set(['resize', 'machine_replace'])
+const MACHINE_RUN_FIELDS: Record<string, readonly string[]> = {
+  resize: ['instance_type', 'instance_class', 'running'],
+  machine_replace: ['instance', 'targets']
+}
+const MACHINE_RUN_TYPES: Record<string, { create: string[]; update: string[]; delete: string[] }> =
+  {
+    resize: { create: [], update: ['aws.ec2_instance', 'aws.rds_instance'], delete: [] },
+    machine_replace: {
+      create: ['aws.ec2_instance'],
+      update: ['aws.elastic_ip', 'aws.target_group'],
+      delete: ['aws.ec2_instance']
+    }
+  }
 
 /**
  * After the adapter has planned (and again at start/resume): a location build's change does only
@@ -867,6 +914,27 @@ export async function assertLocationOps(
   const own = (o: { resourceId: number | null }) =>
     o.resourceId != null && !!b?.own.has(Number(o.resourceId))
   const real = ops.filter((o) => o.kind !== 'noop')
+  if (b && MACHINE_RUN_KINDS.has(b.kind)) {
+    // The planned ops (an adapter may plan an update as a replace): only the machine run's own.
+    const allow = MACHINE_RUN_TYPES[b.kind]
+    const fields = MACHINE_RUN_FIELDS[b.kind] ?? []
+    const ok = (o: (typeof real)[number]) =>
+      o.kind === 'create'
+        ? allow.create.includes(String(o.type))
+        : o.kind === 'delete'
+          ? allow.delete.includes(String(o.type)) && own(o)
+          : o.kind === 'update'
+            ? allow.update.includes(String(o.type)) &&
+              own(o) &&
+              (o.changes ?? []).every((ch) => fields.includes(ch.field))
+            : false
+    if (b.status !== 'running' || !real.every(ok))
+      throw refuse(
+        'ORIGIN_INVALID',
+        'A machine run changes only its own machine, address and target group; this change would do more.'
+      )
+    return
+  }
   if (b?.status === 'running') {
     if (real.some((o) => o.kind === 'delete' || (o.kind === 'replace' && !own(o))))
       throw refuse(

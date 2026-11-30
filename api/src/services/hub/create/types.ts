@@ -148,6 +148,12 @@ export interface CreateAppInput {
     /** Spec 5.10: where the database lives (absent = `database` decides). */
     database_choice?: DatabaseChoice
     /**
+     * loccost: the admin's production flag written with the environment (true / false; absent =
+     * automatic). `false` is how an app is created on a spot deploy location, which never
+     * carries production.
+     */
+    production?: boolean | null
+    /**
      * Task 11a: parts the Hub makes for this environment through a provider connection (a Vercel
      * project, an Auth0 application, a Route 53 record, an RDS instance) — provider-step.ts.
      * Field values may hold a secret: the list is sealed at the start, never answered.
@@ -235,6 +241,8 @@ export interface SharedCreationFacts {
   poolUsed: number
   /** Explicit names the deployment's newest successful run routed (beside its pattern). */
   routed: string[]
+  /** loccost: the deployment's stack runs on this spot location (no production there). */
+  spotLocation?: string
 }
 
 export interface CreationBlocker {
@@ -273,6 +281,8 @@ export interface CreationPlanEnvironment {
   source_branch: string
   /** The swarm stack (`<app>--<env>`, hashed past 40 characters); null when the keys are bad. */
   stack_name: string | null
+  /** loccost: the production flag the environment is created with (absent = automatic). */
+  production?: boolean
   /** Docker: the stack's size and Redis mode, and its published port on a publish edge. */
   stack?: { size: string; redis: string; publish_port: number | null }
   /** Task 11a: the provider parts the providers step makes (types and connections only). */

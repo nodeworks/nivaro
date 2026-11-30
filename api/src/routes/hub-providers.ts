@@ -11,6 +11,7 @@ import {
   targetsOfConnection
 } from '../services/hub/create/connection-targets.js'
 import { registerRebootCron } from '../services/hub/location/reboot.js'
+import { registerSpotWatchCron } from '../services/hub/location/spot-watch.js'
 import { registerLocationWatchCron } from '../services/hub/location/watch.js'
 import { hubModeEnabled } from '../services/hub/mode.js'
 import { generateAccountKeyPem } from '../services/hub/providers/acme/client.js'
@@ -587,6 +588,7 @@ export async function hubProviderRoutes(app: FastifyInstance) {
   // Half-made AWS deploy locations and Hub address updates (hourly at :20).
   registerLocationWatchCron(app)
   registerRebootCron(app)
+  registerSpotWatchCron(app)
 
   // ── Types ──
 
