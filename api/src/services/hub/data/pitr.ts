@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { db } from '../../../db/index.js'
 import type { HubDbConnection } from '../db/connection.js'
 import { getServerRow, openAdminSecret } from '../db/servers.js'
@@ -8,10 +8,13 @@ import type { HubResourceRow } from '../providers/store.js'
 import { appChannelFor } from './app-calls.js'
 import {
   type Art,
+  confirmSwitch,
   deleteListed,
   listed,
+  liveProof,
   neonHost,
   neonPassword,
+  refuseRetire,
   removeRecords,
   runActor,
   runChange,
@@ -33,7 +36,13 @@ import {
 } from './db-shape.js'
 import { assertNotBundled, type EnvData, envData, errText } from './env-db.js'
 import { assertGate, readGate } from './gate.js'
-import { type EnvHold, holdEnvs, type InstantDeps, switchBackBody } from './instant-refresh.js'
+import {
+  type EnvHold,
+  holdEnvs,
+  type InstantDeps,
+  switchBackBody,
+  windowChecks
+} from './instant-refresh.js'
 import { type RefreshCheck, ROLLBACK_HOURS, setMaintenance } from './refresh.js'
 import { type RunCtx, resumeDataRun, startDataRun } from './runner.js'
 import { openRunFor, patchRun, readRun } from './runs.js'
@@ -344,6 +353,8 @@ export async function planRestore(
     })
   const switchWhy = await (deps.switchable ?? switchRefusal)(envId)
   if (switchWhy) checks.push({ id: 'switch', state: 'fail', text: switchWhy })
+  if (d.database)
+    checks.push(...(await windowChecks(envId, d.database.id, Number(body.resuming_run ?? 0))))
   let shape = await (deps.shape ?? readDbShape)(d)
   // RDS: read the instance again so its latest restorable time is current (a read).
   if (shape.kind === 'rds' && deps.observe !== undefined) {
@@ -367,6 +378,25 @@ export async function planRestore(
   let cost: RestorePlan['cost'] = null
   const changes: string[] = []
   let downtime = ''
+  // Review: a copy must never carry other tenants' data into this environment.
+  if (shape.kind === 'neon' && shape.others > 0)
+    checks.push({
+      id: 'shared_source',
+      state: 'fail',
+      text: `This Neon branch also holds ${shape.others} other Hub database${shape.others === 1 ? '' : 's'}: a branch of it would copy them into ${d.env.key}. Restore from a backup instead.`
+    })
+  if (
+    shape.kind === 'rds' &&
+    (shape.instance.scope !== 'app' ||
+      shape.instance.app_id !== d.app.id ||
+      shape.instance.environment_id !== d.env.id ||
+      shape.others > 0)
+  )
+    checks.push({
+      id: 'shared_source',
+      state: 'fail',
+      text: `${shape.instance.identifier} is not ${d.env.key}’s own instance (it is shared, app-wide or holds ${shape.others} other Hub database${shape.others === 1 ? '' : 's'}): RDS restores a whole instance, which would copy other environments’ data. Restore the database from a backup instead.`
+    })
   if (shape.kind === 'neon') {
     if (!shape.login)
       checks.push({ id: 'no_login', state: 'fail', text: 'The database record names no login.' })
@@ -577,8 +607,7 @@ function restoreBody(
           shape,
           plan.at,
           name,
-          admin?.password ??
-            `nvr-${createHash('sha256').update(`${ctx.id}:${Date.now()}`).digest('hex').slice(0, 32)}`
+          admin?.password ?? `nvr-${randomBytes(24).toString('base64url')}`
         )
         if ('problem' in made) throw new DataError('PLAN_BLOCKED', made.problem)
         const change = await runChange(
@@ -653,8 +682,7 @@ function restoreBody(
       })
     }
     await ctx.step('switch', async () => {
-      await ctx.patch({ expiresAt: new Date(Date.now() + ROLLBACK_HOURS * 3600_000) })
-      return switchDatabase(
+      const note = await switchDatabase(
         art,
         save,
         'switch',
@@ -665,10 +693,18 @@ function restoreBody(
           by,
           from: shape.record_id,
           to: Number(art.new_record_id),
-          beforeApply: () => hold.release(d.env.id)
+          beforeApply: () => hold.release(d.env.id),
+          // A restore is treated like a rollback: freezes and deploy windows do not stop it.
+          freezeExempt: true
         },
         deps
       )
+      // The rollback window opens only once the app answers on the copy (review CRITICAL).
+      const sure = await confirmSwitch(ctx, art, save, {
+        envId: d.env.id,
+        answers: () => ch.version()
+      })
+      return sure ? note : { warn: true, note: `${note} The app has not answered on it yet.` }
     })
     await ctx.step('maintenance_off', async () => {
       try {
@@ -681,9 +717,16 @@ function restoreBody(
       }
     })
     await ctx.step('verify', async () => {
-      const v = await ch.version()
-      if (!v) return { warn: true, note: 'The environment did not answer its link yet.' }
-      return `The environment answers on the restored database (Nivaro ${v}).`
+      const sure = await confirmSwitch(ctx, art, save, {
+        envId: d.env.id,
+        answers: () => ch.version()
+      })
+      if (!sure)
+        return {
+          warn: true,
+          note: 'The environment did not answer on the restored copy yet: both databases are kept (no window, no clean-up) until it does — roll back, or resume to check again.'
+        }
+      return `The environment answers on the restored database; the old one is kept ${ROLLBACK_HOURS} h.`
     })
     return { artifact: { ...art } }
   }
@@ -821,7 +864,7 @@ export async function newestRestoreRun(envId: number): Promise<DataRun | null> {
   const { runFromRow } = await import('./runs.js')
   const r = (await db('nivaro_hub_data_runs')
     .where({ environment_id: envId })
-    .whereIn('kind', ['pitr', 'pitr_rollback'])
+    .whereIn('kind', ['refresh', 'refresh_rollback', 'pitr', 'pitr_rollback'])
     .orderBy('id', 'desc')
     .first()) as Record<string, unknown> | undefined
   return r ? runFromRow(r) : null
@@ -836,13 +879,16 @@ export function restoreRollbackRefusal(
   if (run.kind !== 'pitr') return 'Only a restore rolls back this way.'
   if (run.status === 'running' || run.status === 'waiting') return 'The restore is still running.'
   if (newest && newest.id !== run.id)
-    return 'A newer restore or rollback ran on this environment since: only the newest can be rolled back.'
+    return 'A newer refresh, restore or rollback ran on this environment since: only the newest can be rolled back.'
   const art = run.artifact ?? {}
   if (art.rolled_back_at) return 'This restore was already rolled back.'
   if (art.retired_at) return 'Its old database is gone: the window ended.'
-  if ((art.switch as { deploy_id?: unknown } | undefined)?.deploy_id == null)
+  if (art.window_closed_at) return 'Its rollback window was closed.'
+  const sw = (art.switch as { deploy_id?: unknown; confirmed_at?: unknown } | undefined) ?? {}
+  if (sw.deploy_id == null)
     return 'The environment was never switched: nothing to roll back (abandon the run instead).'
-  if (!run.expires_at || Date.parse(run.expires_at) < now.getTime())
+  // An unconfirmed switch (the app never answered on the copy) can always be switched back.
+  if (sw.confirmed_at && (!run.expires_at || Date.parse(run.expires_at) < now.getTime()))
     return 'The rollback window has ended.'
   return null
 }
@@ -958,6 +1004,13 @@ export async function retireRestore(
   const save: Save = async (extra) => {
     Object.assign(art, extra)
     await patchRun(run.id, { artifact: { ...art } })
+  }
+  // Review CRITICAL: delete the OLD database only when the environment is proven to run on the
+  // copy, read now from its record — never from what the run thinks is old.
+  const proof = await liveProof(run)
+  if (!proof.ok) {
+    await refuseRetire(run, proof.why, by !== null)
+    return (await readRun(run.id)) as DataRun
   }
   const kept: string[] = []
   const { holdDatabase } = await import('../db/databases.js')

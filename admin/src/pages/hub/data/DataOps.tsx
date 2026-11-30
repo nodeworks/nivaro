@@ -492,7 +492,7 @@ function RollbackBlock({ v }: { v: EnvDataView }) {
       {rollback.isError && (
         <ErrorNotice description={hubError(rollback.error, 'Could not roll back')} />
       )}
-      {rb.method === 'neon_branch' && !rb.refusal && (
+      {rb.method === 'neon_branch' && !rb.refusal && rb.retirable && (
         <RetireOld v={v} runId={rb.run_id} what='refresh' />
       )}
     </div>
@@ -804,7 +804,7 @@ function RestoreRollback({ v }: { v: EnvDataView }) {
               Roll back the restore
             </ConfirmButton>
           </div>
-          <RetireOld v={v} runId={rb.run_id} what='restore' />
+          {rb.retirable && <RetireOld v={v} runId={rb.run_id} what='restore' />}
         </>
       )}
       {rollback.isError && (

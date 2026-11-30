@@ -1115,7 +1115,8 @@ export async function resumeRefresh(runId: number, deps: RefreshDeps = {}): Prom
 export async function newestRefreshRun(envId: number): Promise<DataRun | null> {
   const r = (await db('nivaro_hub_data_runs')
     .where({ environment_id: envId })
-    .whereIn('kind', ['refresh', 'refresh_rollback'])
+    // A restore and a refresh both switch or replace the database: the newest of any decides.
+    .whereIn('kind', ['refresh', 'refresh_rollback', 'pitr', 'pitr_rollback'])
     .orderBy('id', 'desc')
     .first()) as Record<string, unknown> | undefined
   return r ? runFromRow(r) : null
@@ -1131,13 +1132,16 @@ export function instantRollbackRefusal(
     return 'Only an instant refresh rolls back this way.'
   if (run.status === 'running' || run.status === 'waiting') return 'The refresh is still running.'
   if (newest && newest.id !== run.id)
-    return 'A newer refresh or rollback ran on this environment since: only the newest can be rolled back.'
+    return 'A newer refresh, restore or rollback ran on this environment since: only the newest can be rolled back.'
   const art = run.artifact ?? {}
   if (art.rolled_back_at) return 'This refresh was already rolled back.'
   if (art.retired_at) return 'Its old database is gone: the window ended.'
-  if ((art.switch as { deploy_id?: unknown } | undefined)?.deploy_id == null)
+  if (art.window_closed_at) return 'Its rollback window was closed.'
+  const sw = (art.switch as { deploy_id?: unknown; confirmed_at?: unknown } | undefined) ?? {}
+  if (sw.deploy_id == null)
     return 'The target was never switched: nothing to roll back (abandon the run instead).'
-  if (!run.expires_at || Date.parse(run.expires_at) < now.getTime())
+  // An unconfirmed switch (the app never answered on the copy) can always be switched back.
+  if (sw.confirmed_at && (!run.expires_at || Date.parse(run.expires_at) < now.getTime()))
     return 'The rollback window has ended.'
   return null
 }
@@ -1152,7 +1156,7 @@ export function rollbackRefusal(
   if (run.plan?.method === 'neon_branch') return instantRollbackRefusal(run, now, newest)
   if (run.status === 'running' || run.status === 'waiting') return 'The refresh is still running.'
   if (newest && newest.id !== run.id)
-    return 'A newer refresh or rollback ran on this environment since: only the newest can be rolled back.'
+    return 'A newer refresh, restore or rollback ran on this environment since: only the newest can be rolled back.'
   if (typeof run.artifact?.rollback_file !== 'string') return 'This refresh made no rollback point.'
   if (run.artifact?.rollback_deleted_at || run.artifact?.rolled_back_at)
     return run.artifact?.rolled_back_at
@@ -1436,6 +1440,8 @@ export async function abandonRun(
   await patchRun(runId, {
     status: 'cancelled',
     finished: true,
+    // An abandoned run never opens or keeps a window (review CRITICAL).
+    expiresAt: null,
     artifact: { ...art, abandoned_at: new Date().toISOString() },
     error: run.error ?? 'Abandoned by an administrator.'
   })

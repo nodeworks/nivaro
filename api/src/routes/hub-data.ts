@@ -232,6 +232,9 @@ export function hubDataRoutes(app: FastifyInstance) {
       const { readDbShape } = await import('../services/hub/data/db-shape.js')
       const { restoreWindow } = await import('../services/hub/data/pitr.js')
       const shape = await readDbShape(d).catch(() => null)
+      const { liveProof } = await import('../services/hub/data/copy-switch.js')
+      // "Remove the old database now" only when the Hub can prove which database is live.
+      const retirable = async (r: typeof pitr) => (r ? (await liveProof(r)).ok : false)
       const win = shape ? restoreWindow(shape) : null
       return {
         data: {
@@ -266,7 +269,8 @@ export function hubDataRoutes(app: FastifyInstance) {
                 expires_at: refresh.expires_at,
                 // The rollback confirm names the database the refresh replaced (pinned at plan).
                 database: typeof pinned === 'string' ? pinned : null,
-                method: refresh.plan?.method === 'neon_branch' ? 'neon_branch' : 'copy'
+                method: refresh.plan?.method === 'neon_branch' ? 'neon_branch' : 'copy',
+                retirable: refresh.plan?.method === 'neon_branch' && (await retirable(refresh))
               }
             : null,
           // hubx neon: point-in-time restore — where the database lives, the window, the newest run.
@@ -287,7 +291,8 @@ export function hubDataRoutes(app: FastifyInstance) {
                   refusal: restoreRollbackRefusal(pitr, new Date(), newestPitr),
                   expires_at: pitr.expires_at,
                   confirm: d.env.key,
-                  retired: !!pitr.artifact?.retired_at
+                  retired: !!pitr.artifact?.retired_at,
+                  retirable: await retirable(pitr)
                 }
               : null
           },

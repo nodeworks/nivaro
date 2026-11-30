@@ -21,10 +21,14 @@ import { type AppChannel, appChannelFor } from './app-calls.js'
 import {
   type Art,
   type CopyDeps,
+  confirmSwitch,
   deleteListed,
   listed,
+  liveProof,
   neonHost,
   neonPassword,
+  openWindowRun,
+  refuseRetire,
   removeRecords,
   runActor,
   type Save,
@@ -166,6 +170,12 @@ export function instantFit(
       why: 'The Neon project belongs to one environment only: the target cannot make a branch in it.'
     }
   if (!s.login) return { fits: false, why: 'The source’s database record names no login.' }
+  // A branch copies everything on it: never another environment's or app's databases (review).
+  if (s.others > 0)
+    return {
+      fits: false,
+      why: `The source’s Neon branch also holds ${s.others} other Hub database${s.others === 1 ? '' : 's'}: a branch of it would copy them into ${'the target'}.`
+    }
   return { fits: true, source: s, target: t }
 }
 
@@ -239,6 +249,20 @@ export async function planInstantRefresh(
   }
   const switchWhy = await (deps.switchable ?? switchRefusal)(target.env.id)
   if (switchWhy) checks.push({ id: 'switch', state: 'fail', text: switchWhy })
+  checks.push(
+    ...(await windowChecks(target.env.id, fit.target.record_id, Number(body.resuming_run ?? 0)))
+  )
+  // An instant refresh restarts the target through its Apply now: freezes and deploy windows
+  // apply to it like to any Apply now (only restores and rollbacks are exempt).
+  {
+    const { freezeRefusal } = await import('../releases/freeze.js')
+    const frozen = await freezeRefusal({
+      appIds: [target.app.id],
+      action: 'apply',
+      envId: target.env.id
+    })
+    if (frozen) checks.push({ id: 'frozen', state: 'fail', text: frozen.message })
+  }
   const time = parseBranchTime(body.at, fit.source.project.retention_s)
   if (time.problem) checks.push({ id: 'time', state: 'fail', text: time.problem })
 
@@ -349,6 +373,35 @@ export async function planInstantRefresh(
     }
   }
   return { ...plan, plan_hash: instantHash(plan) }
+}
+
+/**
+ * Review: a second refresh or restore of an environment waits for the first one's window (its
+ * old database is still kept), and never switches away from a record another run holds.
+ */
+export async function windowChecks(
+  envId: number,
+  recordId: number,
+  exceptRunId = 0
+): Promise<RefreshCheck[]> {
+  const out: RefreshCheck[] = []
+  const open = await openWindowRun(envId, exceptRunId)
+  if (open)
+    out.push({
+      id: 'window_open',
+      state: 'fail',
+      text: `${open.kind === 'pitr' ? 'Restore' : 'Refresh'} run ${open.id} still keeps this environment’s previous database (its rollback window is open): roll it back or remove its old database first.`
+    })
+  const held = (await db('nivaro_hub_databases').where({ id: recordId }).first('held_by_run')) as
+    | { held_by_run: unknown }
+    | undefined
+  if (held?.held_by_run != null && Number(held.held_by_run) !== exceptRunId && !open)
+    out.push({
+      id: 'held',
+      state: 'fail',
+      text: `Data run ${Number(held.held_by_run)} keeps this database for its rollback window: roll it back or remove its old database first.`
+    })
+  return out
 }
 
 // ─── locks ───────────────────────────────────────────────────────────────────
@@ -570,8 +623,7 @@ function instantBody(c: InstantCtx, hold: EnvHold, deps: InstantDeps) {
       }
     })
     await ctx.step('switch', async () => {
-      await ctx.patch({ expiresAt: new Date(Date.now() + ROLLBACK_HOURS * 3600_000) })
-      return switchDatabase(
+      const note = await switchDatabase(
         art,
         save,
         'switch',
@@ -582,10 +634,18 @@ function instantBody(c: InstantCtx, hold: EnvHold, deps: InstantDeps) {
           by: c.by,
           from: tFit.record_id,
           to: Number(art.new_record_id),
-          beforeApply: () => hold.release(c.target.env.id)
+          beforeApply: () => hold.release(c.target.env.id),
+          // An instant refresh is an ordinary Apply now: freezes and deploy windows apply.
+          freezeExempt: false
         },
         deps
       )
+      // The rollback window opens only once the app answers on the copy (review CRITICAL).
+      const sure = await confirmSwitch(ctx, art, save, {
+        envId: c.target.env.id,
+        answers: () => ch.version()
+      })
+      return sure ? note : { warn: true, note: `${note} The app has not answered on it yet.` }
     })
     await ctx.step('maintenance_off', async () => {
       try {
@@ -598,9 +658,16 @@ function instantBody(c: InstantCtx, hold: EnvHold, deps: InstantDeps) {
       }
     })
     await ctx.step('verify', async () => {
-      const v = await ch.version()
-      if (!v) return { warn: true, note: 'The target did not answer its link yet.' }
-      return `The target answers on the copy (Nivaro ${v}).`
+      const sure = await confirmSwitch(ctx, art, save, {
+        envId: c.target.env.id,
+        answers: () => ch.version()
+      })
+      if (!sure)
+        return {
+          warn: true,
+          note: 'The target did not answer on the copy yet: both databases are kept (no window, no clean-up) until it does — roll back, or resume to check again.'
+        }
+      return `The target answers on the copy; the old database is kept ${ROLLBACK_HOURS} h.`
     })
     return { artifact: { ...art } }
   }
@@ -788,7 +855,9 @@ export function switchBackBody(
           by: o.by,
           from: newRecord,
           to: oldRecord,
-          beforeApply: () => o.hold.release(o.envId)
+          beforeApply: () => o.hold.release(o.envId),
+          // Switching back is a rollback: freezes and deploy windows do not stop it.
+          freezeExempt: true
         },
         deps
       )
@@ -962,6 +1031,13 @@ export async function retireInstant(
   const save: Save = async (extra) => {
     Object.assign(art, extra)
     await patchRun(run.id, { artifact: { ...art } })
+  }
+  // Review CRITICAL: delete the OLD database only when the environment is proven to run on the
+  // copy, read now from its record — never from what the run thinks is old.
+  const proof = await liveProof(run)
+  if (!proof.ok) {
+    await refuseRetire(run, proof.why, by !== null)
+    return (await readRun(run.id)) as DataRun
   }
   const kept: string[] = []
   const { holdDatabase } = await import('../db/databases.js')

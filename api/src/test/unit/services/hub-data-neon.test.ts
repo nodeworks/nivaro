@@ -457,7 +457,8 @@ beforeEach(async () => {
       .where({ id: env })
       .update({ db_ref: `hub-db:${rec}` })
   await db('nivaro_hub_databases').update({ held_by_run: null })
-  await db('nivaro_hub_data_runs').update({ status: 'done' })
+  // Earlier tests' runs never keep a window open for the next one.
+  await db('nivaro_hub_data_runs').update({ status: 'done', artifact: null, expires_at: null })
   await db('nivaro_hub_resources')
     .whereIn('id', [stgBranch, stgEndpoint, rdsRow])
     .update({ deleted_at: null })
@@ -494,10 +495,15 @@ describe('instantFit: which shapes get an instant refresh, and why not', () => {
       environment_id: 23
     },
     endpoint: null,
+    others: 0,
     ...over
   })
   it('fits two branches of one project on one connection', () => {
     expect(instant.instantFit(neon(), neon(), 22, 2).fits).toBe(true)
+    // A source branch that also holds other databases never fits (it would copy them).
+    expect((instant.instantFit(neon({ others: 2 }), neon(), 22, 2) as { why: string }).why).toMatch(
+      /2 other Hub databases/
+    )
   })
   it('falls back with a reason for every other shape', () => {
     const why = (s: any, t: any) => (instant.instantFit(s, t, 22, 2) as { why: string }).why
@@ -856,13 +862,15 @@ describe('instant refresh on Neon', () => {
       engine: 'pg',
       database_name: 'shop',
       login_name: 'shop_app',
-      held_by_run: runId
+      // Confirmed (the app answered on it): the live copy is not held, a next run plans cleanly.
+      held_by_run: null
     })
     expect(rec.host).toMatch(/-pooler\./)
     expect(String(rec.connection)).not.toContain('n3w-pass')
     expect((await db('nivaro_hub_databases').where({ id: 11 }).first()).held_by_run).toBe(runId)
     // The switch is an Apply now, freeze-exempt like a rollback.
-    expect(appliedCalls).toEqual([{ envId: 22, freezeExempt: 'data', confirm: 'staging' }])
+    // An instant refresh's Apply now is ordinary: freezes and deploy windows apply to it.
+    expect(appliedCalls).toEqual([{ envId: 22, freezeExempt: undefined, confirm: 'staging' }])
     expect(maintenance).toEqual([
       { env: 22, on: true },
       { env: 22, on: false }
@@ -1172,5 +1180,288 @@ describe('point-in-time restore', () => {
       deletion_protection: false
     })
     expect(await db('nivaro_hub_databases').where({ id: 12 }).first()).toBeUndefined()
+    // Put the seed back for the next tests.
+    await db('nivaro_hub_db_servers').insert({
+      id: 12,
+      name: 'rds-dev',
+      engine: 'pg',
+      host: 'rds-dev.test',
+      provision_mode: 'automatic',
+      ssl_mode: 'require',
+      trust_server_cert: false,
+      resource_id: rdsRow,
+      admin_secret: sealSecret(JSON.stringify({ user: 'nivaro', password: 'm4ster' }))
+    })
+    await db('nivaro_hub_databases').insert({
+      id: 12,
+      server_id: 12,
+      engine: 'pg',
+      host: 'shop-dev-db.rds.test',
+      port: 5432,
+      database_name: 'shop',
+      login_name: 'shop_app',
+      status: 'ready'
+    })
+  })
+})
+
+// ─── review: the live database is never deleted ──────────────────────────────
+
+async function instantRun(over: Record<string, unknown> = {}) {
+  const plan = await planInstant()
+  expect(plan.blocked).toBe(false)
+  return refresh.startRefresh(
+    22,
+    { source_env_id: 23, plan_hash: plan.plan_hash, confirm: 'shop' },
+    ADMIN,
+    deps(over) as any
+  )
+}
+const stagingRef = async () =>
+  (await db('nivaro_hub_environments').where({ id: 22 }).first('db_ref')).db_ref
+const expire = async (runId: number) => {
+  await patchRun(runId, { expiresAt: new Date(Date.now() - 1000) })
+  carriedCalls.length = 0
+  await refresh.expireRefresh((await readRun(runId)) as any, deps() as any)
+  return readRun(runId)
+}
+
+describe('review: window-end clean-up only removes a database proven not live', () => {
+  it('a run that failed at its switch never opens a window; a forced expiry deletes nothing', async () => {
+    applyFails = true
+    const runId = await instantRun()
+    const run = await readRun(runId)
+    expect(run?.status).toBe('failed')
+    expect(run?.expires_at).toBeNull()
+    const after = await expire(runId)
+    expect(carriedCalls).toHaveLength(0)
+    expect(after?.artifact?.retire_refused).toMatch(/ended failed/)
+    expect(after?.artifact?.window_closed_at).toBeTruthy()
+    expect(await stagingRef()).toBe('hub-db:11')
+    expect((await readResource(stgBranch))?.deleted_at).toBeFalsy()
+    expect(await db('nivaro_hub_databases').where({ id: 11 }).first()).toBeTruthy()
+  })
+
+  it('an abandoned run clears its window; a forced expiry deletes nothing', async () => {
+    applyFails = true
+    const runId = await instantRun()
+    await refresh.abandonRun(runId, 'shop', deps() as any)
+    expect((await readRun(runId))?.expires_at).toBeNull()
+    const after = await expire(runId)
+    expect(carriedCalls).toHaveLength(0)
+    expect(after?.artifact?.retire_refused).toMatch(/ended cancelled|abandoned/)
+    expect((await readResource(stgBranch))?.deleted_at).toBeFalsy()
+  })
+
+  it('a second refresh inside the first one’s window is refused at its plan', async () => {
+    const first = await instantRun()
+    expect((await readRun(first))?.status).toBe('done')
+    const second = await planInstant()
+    expect(second.blocked).toBe(true)
+    expect(second.checks.find((c) => c.id === 'window_open')?.text).toMatch(
+      new RegExp(`Refresh run ${first} still keeps`)
+    )
+    // The live copy is free (confirmed), the old record still held by the first run.
+    const live = Number((await readRun(first))?.artifact?.new_record_id)
+    expect((await db('nivaro_hub_databases').where({ id: live }).first()).held_by_run).toBeNull()
+    expect((await db('nivaro_hub_databases').where({ id: 11 }).first()).held_by_run).toBe(first)
+    await refresh.startRefreshRollback(first, { confirm: 'shop' }, ADMIN, deps() as any)
+  })
+
+  it('after a rollback the window end deletes nothing (the old database is live again)', async () => {
+    const runId = await instantRun()
+    await refresh.startRefreshRollback(runId, { confirm: 'shop' }, ADMIN, deps() as any)
+    expect(await stagingRef()).toBe('hub-db:11')
+    const after = await expire(runId)
+    expect(carriedCalls).toHaveLength(0)
+    expect(after?.artifact?.retire_refused).toMatch(/rolled back/)
+    expect((await readResource(stgBranch))?.deleted_at).toBeFalsy()
+  })
+
+  it('an environment switched away from the copy since: refused, nothing deleted', async () => {
+    const runId = await instantRun()
+    await db('nivaro_hub_environments').where({ id: 22 }).update({ db_ref: 'hub-db:11' })
+    // A person asking to remove it now is refused outright.
+    await expect(
+      instant.retireInstant((await readRun(runId)) as any, ADMIN, deps() as any)
+    ).rejects.toMatchObject({ code: 'NO_ROLLBACK' })
+    const after = await expire(runId)
+    expect(carriedCalls).toHaveLength(0)
+    expect(after?.artifact?.retire_refused).toMatch(/does not run on this run’s copy/)
+    expect((await readResource(stgBranch))?.deleted_at).toBeFalsy()
+  })
+
+  it('a switch the app never answered on opens no window and can still be rolled back', async () => {
+    let answers = true
+    const quiet = channel()
+    const runId = await instantRun({
+      channel: async (envId: number) => {
+        const ch = await quiet(envId)
+        return {
+          ...ch,
+          async version() {
+            // Answers for the plan and the source, then the target goes quiet after its switch.
+            return envId === 22 && !answers ? null : '0.3.230'
+          }
+        }
+      },
+      apply: async (envId: number, req: any) => {
+        const r = await fakeApply(envId, req)
+        answers = false
+        return r
+      }
+    })
+    const run = await readRun(runId)
+    expect(run?.status).toBe('done')
+    expect(run?.expires_at).toBeNull()
+    expect(run?.steps.find((s) => s.key === 'verify')?.state).toBe('warn')
+    expect(refresh.rollbackRefusal(run as any, new Date(), run)).toBeNull()
+    await expect(instant.retireInstant(run as any, ADMIN, deps() as any)).rejects.toMatchObject({
+      code: 'NO_ROLLBACK'
+    })
+    await refresh.startRefreshRollback(runId, { confirm: 'shop' }, ADMIN, deps() as any)
+    expect(await stagingRef()).toBe('hub-db:11')
+  })
+
+  it('the last guard: a listed resource an environment’s database lives on is never deleted', async () => {
+    const { deleteListed } = await import('../../../services/hub/data/copy-switch.js')
+    const [runId] = (await db('nivaro_hub_data_runs').insert({
+      kind: 'refresh',
+      environment_id: 22,
+      status: 'done',
+      steps: '[]',
+      started_via: 'person',
+      artifact: JSON.stringify({ retire: { resources: [stgBranch, stgEndpoint] } })
+    })) as number[]
+    carriedCalls.length = 0
+    const note = await deleteListed(
+      { id: runId },
+      {},
+      async () => {},
+      'retire',
+      [stgBranch, stgEndpoint],
+      { id: ADMIN, isAdmin: true, via: 'session' },
+      deps() as any
+    )
+    expect(carriedCalls).toHaveLength(0)
+    expect(note).toMatch(/Kept resources .*an environment’s database lives there now/)
+  })
+})
+
+describe('review: copies never carry other tenants, nor bypass freezes', () => {
+  it('an RDS restore of an app-wide or shared instance, or one with other databases, is refused', async () => {
+    const at = new Date(Date.now() - 3600_000).toISOString()
+    await db('nivaro_hub_resources').where({ id: rdsRow }).update({ environment_id: null })
+    try {
+      const plan = await pitr.planRestore(21, { at }, deps() as any)
+      expect(plan.blocked).toBe(true)
+      expect(plan.checks.find((c) => c.id === 'shared_source')?.text).toMatch(
+        /not development’s own instance/
+      )
+    } finally {
+      await db('nivaro_hub_resources').where({ id: rdsRow }).update({ environment_id: 21 })
+    }
+    await db('nivaro_hub_databases').insert({
+      id: 99,
+      server_id: 12,
+      engine: 'pg',
+      host: 'x',
+      database_name: 'billing',
+      status: 'ready'
+    })
+    try {
+      const plan = await pitr.planRestore(21, { at }, deps() as any)
+      expect(plan.checks.find((c) => c.id === 'shared_source')?.text).toMatch(
+        /1 other Hub database/
+      )
+    } finally {
+      await db('nivaro_hub_databases').where({ id: 99 }).del()
+    }
+    // The engine never lets a run declare an RDS source either.
+    const [runId] = (await db('nivaro_hub_data_runs').insert({
+      kind: 'pitr',
+      environment_id: 22,
+      status: 'running',
+      steps: '[]',
+      started_via: 'person',
+      plan: JSON.stringify({ copy_source_row: rdsRow })
+    })) as number[]
+    const rows = new Map((await store.listResources({})).map((r) => [r.id, r] as const))
+    expect(
+      (
+        await copySourceRefusal({
+          type: 'aws.rds_instance',
+          fields: { restore_from: { resourceId: rdsRow } },
+          rowsById: rows,
+          peers: [],
+          appId: 2,
+          envId: 22,
+          origin: { kind: 'data', runId }
+        })
+      )?.message
+    ).toMatch(/another app or environment/)
+  })
+
+  it('resetting a branch from another environment’s branch is refused; from its own, allowed', async () => {
+    const peers = await store.listResources({ connectionId: conn })
+    const branchRow = (parent: string) =>
+      ({
+        ...(peers.find((r) => r.id === stgBranch) as any),
+        observed: obs('neon.branch', 'prj-1/br-stg', { name: 'staging', parent })
+      }) as any
+    const judge = (parent: string) =>
+      copySourceRefusal({
+        type: 'neon.branch',
+        fields: { resetFromParent: true },
+        rowsById: new Map(),
+        peers,
+        appId: 2,
+        envId: 22,
+        origin: null,
+        resetOf: branchRow(parent)
+      })
+    expect((await judge('br-prod'))?.message).toMatch(/another app or environment/)
+    expect((await judge('br-unknown'))?.message).toMatch(/branch the Hub manages/)
+    expect(await judge('br-stg')).toBeNull()
+    // An update that copies nothing (no reset) is never judged; an RDS update neither.
+    expect(
+      await copySourceRefusal({
+        type: 'neon.branch',
+        fields: { name: 'x' },
+        rowsById: new Map(),
+        peers,
+        appId: 2,
+        envId: 22,
+        origin: null,
+        resetOf: branchRow('br-prod')
+      })
+    ).toBeNull()
+  })
+
+  it('an instant refresh respects a freeze; a restore does not', async () => {
+    const m565 = await import('../../../db/migrations/565_hub_release_ops.js')
+    await m565.up(db)
+    if (!(await db.schema.hasColumn('nivaro_hub_freezes', 'source')))
+      await db.schema.alterTable('nivaro_hub_freezes', (t) => t.string('source', 64).nullable())
+    await db('nivaro_hub_freezes').insert({
+      app_id: 2,
+      name: 'Month end',
+      recurrence: 'none',
+      starts_at: new Date(Date.now() - 3600_000),
+      ends_at: new Date(Date.now() + 3600_000)
+    })
+    try {
+      const plan = await planInstant()
+      expect(plan.blocked).toBe(true)
+      expect(plan.checks.find((c) => c.id === 'frozen')).toBeTruthy()
+      const restore = await pitr.planRestore(
+        23,
+        { at: new Date(Date.now() - 3600_000).toISOString() },
+        deps() as any
+      )
+      expect(restore.checks.find((c) => c.id === 'frozen')).toBeUndefined()
+    } finally {
+      await db('nivaro_hub_freezes').del()
+    }
   })
 })

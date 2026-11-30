@@ -175,8 +175,10 @@ export interface StoredChangePlan {
  *               App scope only. While the run is `running`: create / adopt / update (an update
  *               only of a resource the run made or adopted); deletes only of resources the run
  *               LISTED itself (artifact `made` + `retire`, written by Hub code), also after it
- *               ended (the window end removes the old copy). Freezes and deploy windows were
- *               judged when the run started (a data switch is treated like a rollback).
+ *               ended (the window end removes the old copy). A restore and a rollback are
+ *               treated like a rollback (freezes and deploy windows do not stop them); an instant
+ *               refresh is judged against freezes and deploy windows like any change, its plan
+ *               included.
  */
 export type ChangeOrigin =
   | { kind: 'promotion'; deployId: number }

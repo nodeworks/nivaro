@@ -49,6 +49,8 @@ export interface NeonShape {
   }
   /** The compute the branch runs on (sizes copied onto a new branch's compute). */
   endpoint: { min_cu: number | null; max_cu: number | null; suspend_s: number | null } | null
+  /** Other Hub database records on servers linked to the same branch / project (copied too). */
+  others: number
 }
 
 export interface RdsShape {
@@ -169,7 +171,8 @@ export function shapeOf(o: {
             max_cu: num(ep.maxCu),
             suspend_s: num(ep.suspendTimeoutSeconds)
           }
-        : null
+        : null,
+      others: o.others
     }
   }
   if (resource.type === 'aws.rds_instance') {

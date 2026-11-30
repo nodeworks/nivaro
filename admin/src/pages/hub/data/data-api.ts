@@ -190,6 +190,8 @@ export interface EnvDataView {
     database: string | null
     /** hubx neon: `neon_branch` = an instant refresh (its old branch can be removed early). */
     method?: 'copy' | 'neon_branch'
+    /** The Hub can prove which database is live: the old one may be removed now. */
+    retirable?: boolean
   } | null
   /** hubx neon: point-in-time restore (absent from older Hubs). */
   restore?: RestoreView
@@ -219,6 +221,8 @@ export interface RestoreView {
     /** What a person types: the environment key. */
     confirm: string
     retired: boolean
+    /** The Hub can prove which database is live: the old one may be removed now. */
+    retirable?: boolean
   } | null
 }
 

@@ -48,7 +48,8 @@ export interface CopyDeps extends RunnerDeps {
     req: {
       confirm: string
       user: { id: string } | null
-      freezeExempt: 'data'
+      /** Only a restore and a rollback (never an instant refresh: it respects freezes). */
+      freezeExempt?: 'data'
       hooks: {
         onLocked?: () => Promise<void>
         onEnd?: (ok: boolean, deployId: number | null) => Promise<void>
@@ -455,6 +456,11 @@ export async function switchDatabase(
     to: number
     /** Lets go of what the run holds before the Apply now takes the environment's lock. */
     beforeApply?: () => Promise<void>
+    /**
+     * A restore or a rollback switches like a rollback (freezes and deploy windows do not stop
+     * it); an instant refresh's switch is an ordinary Apply now (false).
+     */
+    freezeExempt: boolean
   },
   deps: CopyDeps
 ): Promise<string> {
@@ -506,7 +512,7 @@ export async function switchDatabase(
     started = await apply(o.envId, {
       confirm: o.envKey,
       user: o.by ? { id: o.by } : null,
-      freezeExempt: 'data',
+      ...(o.freezeExempt ? { freezeExempt: 'data' as const } : {}),
       hooks: {
         onLocked: async () => {
           await attachDatabase(o.to, o.envId, undefined, { expect: ['ready'], heldBy: o.runId })
@@ -593,12 +599,21 @@ export async function deleteListed(
   deps: CopyDeps
 ): Promise<string> {
   const read = await readResourceOf(deps)
+  // Last guard: never a resource any environment's CURRENT database lives on, whatever the run
+  // listed (re-read now, never taken from the run).
+  const inUse = await liveResources()
+  const spared: number[] = []
   const live: HubResourceRow[] = []
   for (const id of rows) {
     const r = await read(id)
-    if (r && !r.deleted_at) live.push(r)
+    if (!r || r.deleted_at) continue
+    if (inUse.has(r.id) || (await refsLive(r.id, inUse, read))) spared.push(r.id)
+    else live.push(r)
   }
-  if (!live.length) return 'Nothing left to delete.'
+  const sparedNote = spared.length
+    ? ` Kept resource${spared.length === 1 ? '' : 's'} ${spared.join(', ')}: an environment’s database lives there now.`
+    : ''
+  if (!live.length) return `Nothing left to delete.${sparedNote}`
   // Children first is the engine's own order (refs); group by the scope a change is judged in.
   const groups = new Map<string, HubResourceRow[]>()
   for (const r of live) {
@@ -647,5 +662,179 @@ export async function deleteListed(
     n += g.length
     gi++
   }
-  return `${n} provider resource${n === 1 ? '' : 's'} deleted.`
+  return `${n} provider resource${n === 1 ? '' : 's'} deleted.${sparedNote}`
+}
+
+/** A row that hangs off a live resource (a compute / role / database of a live branch). */
+async function refsLive(
+  rowId: number,
+  inUse: Set<number>,
+  read: (id: number) => Promise<HubResourceRow | null>
+): Promise<boolean> {
+  const r = await read(rowId)
+  return !!r?.refs.some((x) => x.field === 'branch' && inUse.has(x.resourceId))
+}
+
+// ─── Live proof (review CRITICAL) ────────────────────────────────────────────
+
+/** Statuses after which a forward run's switch can be relied on. */
+export const ROLLBACK_WINDOW_HOURS = 24
+
+/**
+ * After a switch: confirmed only when the environment's record IS the copy and the app answers.
+ * Then (and only then) the rollback window opens (`expires_at`) and the copy stops being held, so
+ * a later run plans cleanly. Answers whether it is confirmed.
+ */
+export async function confirmSwitch(
+  ctx: Pick<RunCtx, 'patch'>,
+  art: Art,
+  save: Save,
+  o: { envId: number; answers: () => Promise<string | null> }
+): Promise<boolean> {
+  const sw = (art.switch as Record<string, unknown> | undefined) ?? {}
+  if (sw.confirmed_at) return true
+  if (!sw.done_at) return false
+  const newRecord = Number(art.new_record_id)
+  const env = (await db('nivaro_hub_environments').where({ id: o.envId }).first('db_ref')) as
+    | { db_ref: string | null }
+    | undefined
+  if (!newRecord || env?.db_ref !== `hub-db:${newRecord}`) return false
+  const v = await o.answers().catch(() => null)
+  if (!v) return false
+  await save({ switch: { ...sw, confirmed_at: new Date().toISOString() } })
+  await ctx.patch({ expiresAt: new Date(Date.now() + ROLLBACK_WINDOW_HOURS * 3600_000) })
+  const { holdDatabase } = await import('../db/databases.js')
+  await holdDatabase(newRecord, null).catch(() => undefined)
+  return true
+}
+
+/**
+ * Whether the Hub can PROVE which database an environment runs on after this run: the run ended
+ * `done`, its switch deploy succeeded and was confirmed (the app answered on the copy), it was not
+ * rolled back, abandoned or retired, and the environment's record — read now, never from the run —
+ * is the copy. Only then is the OTHER (old) database safe to remove. Answers the reason otherwise.
+ */
+export async function liveProof(run: {
+  id: number
+  status: string
+  environment_id: number
+  artifact: Record<string, unknown> | null
+}): Promise<{ ok: true; live: number; old: number } | { ok: false; why: string }> {
+  const art = (run.artifact ?? {}) as Art
+  const sw = (art.switch as Record<string, unknown> | undefined) ?? {}
+  if (run.status !== 'done') return { ok: false, why: `the run ended ${run.status}` }
+  if (art.rolled_back_at) return { ok: false, why: 'the run was rolled back' }
+  if (art.abandoned_at) return { ok: false, why: 'the run was abandoned' }
+  if (art.retired_at) return { ok: false, why: 'its old database is already gone' }
+  if (!sw.done_at || !sw.confirmed_at)
+    return { ok: false, why: 'its switch was never confirmed (deploy done and the app answering)' }
+  const live = Number(art.new_record_id)
+  const old = Number(art.old_record_id)
+  if (!live || !old || live === old) return { ok: false, why: 'the run names no copy' }
+  const env = (await db('nivaro_hub_environments')
+    .where({ id: run.environment_id })
+    .first('db_ref')) as { db_ref: string | null } | undefined
+  if (env?.db_ref !== `hub-db:${live}`)
+    return {
+      ok: false,
+      why: 'the environment does not run on this run’s copy any more (another run or a person switched it)'
+    }
+  if (await attachedAnywhere(old))
+    return { ok: false, why: 'an environment uses the old database again' }
+  return { ok: true, live, old }
+}
+
+async function attachedAnywhere(recordId: number): Promise<boolean> {
+  return !!(await db('nivaro_hub_environments')
+    .where({ db_ref: `hub-db:${recordId}` })
+    .first('id'))
+}
+
+/** Provider resources that any environment's CURRENT database lives on (never deleted). */
+export async function liveResources(): Promise<Set<number>> {
+  const envs = (await db('nivaro_hub_environments')
+    .where('db_ref', 'like', 'hub-db:%')
+    .select('db_ref')) as Array<{ db_ref: string }>
+  const ids = envs
+    .map((e) => Number(/^hub-db:(\d+)$/.exec(String(e.db_ref))?.[1]))
+    .filter((n) => Number.isSafeInteger(n))
+  if (!ids.length) return new Set()
+  const rows = (await db('nivaro_hub_databases as d')
+    .join('nivaro_hub_db_servers as s', 's.id', 'd.server_id')
+    .whereIn('d.id', ids)
+    .whereNotNull('s.resource_id')
+    .select('s.resource_id')) as Array<{ resource_id: unknown }>
+  return new Set(rows.map((r) => Number(r.resource_id)))
+}
+
+/**
+ * Another run of this environment whose rollback window is open (or whose switch is unconfirmed):
+ * a second refresh or restore waits for it (roll it back, or remove its old database first).
+ */
+export async function openWindowRun(
+  envId: number,
+  exceptRunId = 0
+): Promise<{ id: number; kind: string } | null> {
+  const rows = (await db('nivaro_hub_data_runs')
+    .where({ environment_id: envId })
+    .whereIn('kind', ['refresh', 'pitr'])
+    .whereNot({ id: exceptRunId })
+    .orderBy('id', 'desc')
+    .limit(20)
+    .select('id', 'kind', 'artifact', 'expires_at')) as Array<Record<string, unknown>>
+  for (const r of rows) {
+    let art: Record<string, unknown> = {}
+    try {
+      art = typeof r.artifact === 'string' ? JSON.parse(r.artifact) : ((r.artifact as never) ?? {})
+    } catch {
+      art = {}
+    }
+    const sw = (art.switch as Record<string, unknown> | undefined) ?? {}
+    if (sw.deploy_id == null) continue
+    if (art.rolled_back_at || art.retired_at || art.abandoned_at || art.window_closed_at) continue
+    return { id: Number(r.id), kind: String(r.kind) }
+  }
+  return null
+}
+
+/**
+ * The clean-up cannot prove which database is live: nothing is deleted. A person's request is
+ * refused; the window-end tick closes the window, lets go of the holds (a person tidies up), and
+ * alerts the Hub's administrators.
+ */
+export async function refuseRetire(
+  run: { id: number; environment_id: number; artifact: Record<string, unknown> | null },
+  why: string,
+  person: boolean
+): Promise<void> {
+  if (person)
+    throw new DataError(
+      'NO_ROLLBACK',
+      `The old database is kept: the Hub cannot prove which database ${'this environment'} runs on (${why}).`
+    )
+  const art = (run.artifact ?? {}) as Art
+  const { patchRun } = await import('./runs.js')
+  await patchRun(run.id, {
+    expiresAt: null,
+    keepSecret: null,
+    artifact: {
+      ...art,
+      window_closed_at: new Date().toISOString(),
+      retire_refused: why.slice(0, 300)
+    }
+  })
+  const { holdDatabase } = await import('../db/databases.js')
+  for (const id of [Number(art.old_record_id), Number(art.new_record_id)])
+    if (id) await holdDatabase(id, null).catch(() => undefined)
+  try {
+    const { hubNotify } = await import('../providers/notify-hook.js')
+    hubNotify('backup.failed', {
+      envId: run.environment_id,
+      title: 'Old database kept: clean-up refused',
+      detail: `data run ${run.id}: ${why}`.slice(0, 200),
+      link: '/hub/data'
+    })
+  } catch {
+    // the run row says it too
+  }
 }

@@ -1174,8 +1174,9 @@ export async function computePlan(
     }
     // hubx neon: a copy of a database (an RDS restore, a Neon branch) only of this environment's
     // own database, or of the source a Hub data run declared (never what a request names).
-    if (action === 'create' && fields) {
+    if ((action === 'create' || (action === 'update' && row)) && fields) {
       const why = await copySourceRefusal({
+        resetOf: action === 'update' ? row : null,
         type: type.key,
         fields,
         rowsById,

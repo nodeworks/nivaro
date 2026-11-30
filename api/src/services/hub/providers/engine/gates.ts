@@ -254,10 +254,14 @@ export async function judgeChangeGates(o: ChangeGateInput): Promise<ChangeGateAn
   const appIds = o.appId != null ? [o.appId] : []
   const envOpt = o.environmentId != null ? { envId: o.environmentId } : {}
   let frozen: Awaited<ReturnType<typeof freezeRefusal>>
-  if (origin?.kind === 'promotion' || origin?.kind === 'data') {
+  if (
+    origin?.kind === 'promotion' ||
+    (origin?.kind === 'data' && (await dataRunIsRollbackLike(origin.runId)))
+  ) {
     // The promotion judged its freezes and windows (a rollback is exempt from freezes); only a
-    // retired app is refused here, as the promotion's own start refuses it. A Hub data run (an
-    // instant refresh or a point-in-time restore) is treated like a rollback the same way.
+    // retired app is refused here, as the promotion's own start refuses it. A Hub point-in-time
+    // restore and a refresh / restore rollback are treated like a rollback the same way; an
+    // instant refresh is not (it is judged below like any change).
     frozen = await archivedRefusal({ appIds, envId: o.environmentId ?? null })
   } else if (origin?.kind === 'retirement') {
     // As the retirement's own steps: action `retire` (no ENV_ARCHIVED), its own freeze left out.
@@ -278,7 +282,7 @@ export async function judgeChangeGates(o: ChangeGateInput): Promise<ChangeGateAn
         origin?.kind === 'promotion'
           ? 'Part of a promotion: its freezes and deploy windows were judged when it started.'
           : origin?.kind === 'data'
-            ? 'Part of a data run (a refresh or a restore): treated like a rollback, so freezes and deploy windows do not stop it.'
+            ? 'Part of a data run: a restore or a rollback is treated like a rollback; anything else was judged against freezes and deploy windows.'
             : 'No freeze or closed deploy window.'
     })
 
@@ -346,6 +350,14 @@ const ORIGIN_ACTIONS: Record<ChangeOrigin['kind'], readonly PlanAction[]> = {
   location: ['create', 'adopt', 'update', 'delete'],
   // Narrowed in judgeOrigin: writes only while the run runs, deletes only of what it listed.
   data: ['create', 'adopt', 'update', 'delete']
+}
+
+/** A restore, its rollback or a refresh rollback (freeze-exempt like a rollback); not a refresh. */
+async function dataRunIsRollbackLike(runId: number): Promise<boolean> {
+  const r = (await db('nivaro_hub_data_runs')
+    .where({ id: Number(runId) })
+    .first('kind')) as { kind: string } | undefined
+  return !!r && ['pitr', 'pitr_rollback', 'refresh_rollback'].includes(String(r.kind))
 }
 
 /** The data run kinds that may carry provider changes (services/hub/data). */
@@ -436,7 +448,15 @@ export async function copySourceRefusal(o: {
   appId: number | null
   envId: number | null
   origin: ChangeOrigin | null
+  /**
+   * Review: an UPDATE that copies another branch's data into this one — a branch's
+   * `resetFromParent` — is judged too: the branch row being reset (its Neon parent is the source).
+   */
+  resetOf?: HubResourceRow | null
 }): Promise<{ field: string; message: string } | null> {
+  // Only a create copies an RDS instance (restore_from is create-only); an update of a restored
+  // instance (deletion protection, size) copies nothing.
+  if (o.resetOf && o.type !== 'neon.branch') return null
   let field: string
   let source: HubResourceRow | null = null
   /** The project row a primary-branch copy reads (a data run may declare it). */
@@ -452,6 +472,18 @@ export async function copySourceRefusal(o: {
     source = Number.isSafeInteger(id) && id > 0 ? (o.rowsById.get(id) ?? null) : null
     if (source?.type !== 'aws.rds_instance' || source.deleted_at)
       return { field, message: 'must point at an RDS instance the Hub manages' }
+  } else if (o.type === 'neon.branch' && o.resetOf) {
+    if (o.fields.resetFromParent !== true) return null
+    field = 'resetFromParent'
+    const row = o.resetOf
+    const [proj] = String(row.external_id ?? '').split('/')
+    const parent = row.observed?.fields?.parent
+    if (typeof parent !== 'string' || !parent || !proj)
+      return { field, message: 'resets from a parent branch the Hub does not know' }
+    source =
+      o.peers.find(
+        (r) => r.type === 'neon.branch' && !r.deleted_at && r.external_id === `${proj}/${parent}`
+      ) ?? null
   } else if (o.type === 'neon.branch') {
     field = 'parent'
     const p = o.fields.project
@@ -495,7 +527,10 @@ export async function copySourceRefusal(o: {
     } catch {
       declared = null
     }
+    // An RDS restore copies a WHOLE instance: only ever the environment's own (no declared
+    // exception — review). A Neon branch may copy the source a refresh declared.
     if (
+      o.type === 'neon.branch' &&
       declared != null &&
       Number(r?.environment_id) === o.envId &&
       (source?.id === declared ||
