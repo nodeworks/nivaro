@@ -20,7 +20,15 @@
  *
  * In a dry run it reads the SOURCE (what will land) and writes nothing.
  */
-import { qcol, qtable, type SavedKeepSet, type SqlRunner, sqlError } from './keep-set.js'
+import {
+  flagLit,
+  qcol,
+  qtable,
+  type SavedKeepSet,
+  type SqlRunner,
+  sqlError,
+  tableColumns
+} from './keep-set.js'
 
 /**
  * Every table the safety pass changes — the outbound guard test (env-refresh-registry.test.ts)
@@ -124,6 +132,7 @@ export function decideExternalApis(
 }
 
 async function columnsOf(sql: SqlRunner, db: string, table: string): Promise<string[]> {
+  if (sql.dialect === 'pg') return tableColumns(sql, db, table)
   const rows = await sql.raw(
     `SELECT c.name AS name FROM [${db}].sys.columns c JOIN [${db}].sys.tables t ON t.object_id = c.object_id WHERE t.name = ?`,
     [table]
@@ -149,6 +158,11 @@ export async function runSafetyPass(
 ): Promise<SafetyAction[]> {
   const actions: SafetyAction[] = []
   const db = o.dry ? o.readDb : o.writeDb
+  const dial = sql.dialect ?? 'mssql'
+  const c = (x: string) => qcol(x, dial)
+  const ON = flagLit(true, dial)
+  const OFF = flagLit(false, dial)
+  const ISNULL = dial === 'pg' ? 'COALESCE' : 'ISNULL'
   type Outcome = { count: number; names?: string[] }
   const step = async (id: string, label: string, fn: () => Promise<Outcome>) => {
     const a: SafetyAction = { id, label, count: 0 }
@@ -169,12 +183,12 @@ export async function runSafetyPass(
     const have = await columnsOf(sql, db, 'nivaro_settings')
     const cols = TEST_MODES.filter((c) => have.includes(c))
     if (!cols.length) return none
-    const T = qtable(db, 'nivaro_settings')
+    const T = qtable(db, 'nivaro_settings', dial)
     const n = await count(
-      `SELECT COUNT(*) AS n FROM ${T} WHERE ${cols.map((c) => `ISNULL(${qcol(c)}, 0) = 0`).join(' OR ')}`
+      `SELECT COUNT(*) AS n FROM ${T} WHERE ${cols.map((col) => `${ISNULL}(${c(col)}, ${OFF}) = ${OFF}`).join(' OR ')}`
     )
     if (!o.dry && n)
-      await sql.raw(`UPDATE ${T} SET ${cols.map((c) => `${qcol(c)} = 1`).join(', ')}`)
+      await sql.raw(`UPDATE ${T} SET ${cols.map((col) => `${c(col)} = ${ON}`).join(', ')}`)
     return { count: n, names: cols }
   })
 
@@ -187,10 +201,10 @@ export async function runSafetyPass(
     async () => {
       const have = await columnsOf(sql, db, 'nivaro_external_apis')
       if (!have.length) return none
-      const T = qtable(db, 'nivaro_external_apis')
+      const T = qtable(db, 'nivaro_external_apis', dial)
       const mock = have.includes('mock_config')
       const rows = await sql.raw(
-        `SELECT [id], [name], ${mock ? '[mock_config]' : 'NULL AS mock_config'}, [enabled] FROM ${T}`
+        `SELECT ${c('id')}, ${c('name')}, ${mock ? c('mock_config') : 'NULL AS mock_config'}, ${c('enabled')} FROM ${T}`
       )
       const decisions = decideExternalApis(
         rows as Array<{ id: unknown; name: unknown; mock_config?: unknown; enabled?: unknown }>,
@@ -200,8 +214,12 @@ export async function runSafetyPass(
       if (!o.dry)
         for (const d of decisions) {
           if (d.mock_config !== undefined)
-            await sql.raw(`UPDATE ${T} SET [mock_config] = ? WHERE [id] = ?`, [d.mock_config, d.id])
-          else await sql.raw(`UPDATE ${T} SET [enabled] = 0 WHERE [id] = ?`, [d.id])
+            await sql.raw(`UPDATE ${T} SET ${c('mock_config')} = ? WHERE ${c('id')} = ?`, [
+              d.mock_config,
+              d.id
+            ])
+          else
+            await sql.raw(`UPDATE ${T} SET ${c('enabled')} = ${OFF} WHERE ${c('id')} = ?`, [d.id])
         }
       return { count: decisions.length, names: decisions.map((d) => d.name) }
     }
@@ -234,8 +252,10 @@ export async function runSafetyPass(
     await step(id, label, async () => {
       const have = await columnsOf(sql, db, table)
       if (!have.includes(flag) || !have.includes('name')) return none
-      const T = qtable(db, table)
-      const rows = await sql.raw(`SELECT [id], [name] FROM ${T} WHERE ${qcol(flag)} = 1`)
+      const T = qtable(db, table, dial)
+      const rows = await sql.raw(
+        `SELECT ${c('id')}, ${c('name')} FROM ${T} WHERE ${c(flag)} = ${ON}`
+      )
       const names = keptNames(o.saved, entry)
       const off = rows.filter(
         (r) =>
@@ -247,7 +267,7 @@ export async function runSafetyPass(
       )
       if (!o.dry)
         for (const r of off)
-          await sql.raw(`UPDATE ${T} SET ${qcol(flag)} = 0 WHERE [id] = ?`, [r.id])
+          await sql.raw(`UPDATE ${T} SET ${c(flag)} = ${OFF} WHERE ${c('id')} = ?`, [r.id])
       return { count: off.length, names: off.map((r) => String(r.name)) }
     })
   }
@@ -256,20 +276,22 @@ export async function runSafetyPass(
   await step('erp-retries', 'Partner submissions waiting to be re-sent — held', async () => {
     const have = await columnsOf(sql, db, 'nivaro_erp_submissions')
     if (!have.includes('next_retry_at')) return none
-    const T = qtable(db, 'nivaro_erp_submissions')
-    const n = await count(`SELECT COUNT(*) AS n FROM ${T} WHERE [next_retry_at] IS NOT NULL`)
+    const T = qtable(db, 'nivaro_erp_submissions', dial)
+    const n = await count(`SELECT COUNT(*) AS n FROM ${T} WHERE ${c('next_retry_at')} IS NOT NULL`)
     if (!o.dry && n)
-      await sql.raw(`UPDATE ${T} SET [next_retry_at] = NULL WHERE [next_retry_at] IS NOT NULL`)
+      await sql.raw(
+        `UPDATE ${T} SET ${c('next_retry_at')} = NULL WHERE ${c('next_retry_at')} IS NOT NULL`
+      )
     return { count: n }
   })
   await step('outbox', 'Pending event deliveries from the source — held', async () => {
     const have = await columnsOf(sql, db, 'nivaro_outbox')
     if (!have.includes('status')) return none
-    const T = qtable(db, 'nivaro_outbox')
-    const n = await count(`SELECT COUNT(*) AS n FROM ${T} WHERE [status] = 'pending'`)
+    const T = qtable(db, 'nivaro_outbox', dial)
+    const n = await count(`SELECT COUNT(*) AS n FROM ${T} WHERE ${c('status')} = 'pending'`)
     if (!o.dry && n)
       await sql.raw(
-        `UPDATE ${T} SET [status] = 'dead'${have.includes('last_error') ? ", [last_error] = 'held by an environment refresh'" : ''} WHERE [status] = 'pending'`
+        `UPDATE ${T} SET ${c('status')} = 'dead'${have.includes('last_error') ? `, ${c('last_error')} = 'held by an environment refresh'` : ''} WHERE ${c('status')} = 'pending'`
       )
     return { count: n }
   })
@@ -277,9 +299,10 @@ export async function runSafetyPass(
   await step('mail-retries', 'Failed emails waiting for an automatic retry — held', async () => {
     const have = await columnsOf(sql, db, 'nivaro_mail_log')
     if (!have.includes('retry_at')) return none
-    const T = qtable(db, 'nivaro_mail_log')
-    const n = await count(`SELECT COUNT(*) AS n FROM ${T} WHERE [retry_at] IS NOT NULL`)
-    if (!o.dry && n) await sql.raw(`UPDATE ${T} SET [retry_at] = NULL WHERE [retry_at] IS NOT NULL`)
+    const T = qtable(db, 'nivaro_mail_log', dial)
+    const n = await count(`SELECT COUNT(*) AS n FROM ${T} WHERE ${c('retry_at')} IS NOT NULL`)
+    if (!o.dry && n)
+      await sql.raw(`UPDATE ${T} SET ${c('retry_at')} = NULL WHERE ${c('retry_at')} IS NOT NULL`)
     return { count: n }
   })
 
@@ -301,16 +324,16 @@ export async function runSafetyPass(
     await step(id, label, async () => {
       const have = await columnsOf(sql, db, table)
       if (!have.includes('id')) return none
-      const T = qtable(db, table)
+      const T = qtable(db, table, dial)
       const ids = keptIds(o.saved, entry)
-      const foreign = (await sql.raw(`SELECT [id] FROM ${T}`)).filter(
+      const foreign = (await sql.raw(`SELECT ${c('id')} FROM ${T}`)).filter(
         (r) => !ids.has(String(r.id).toLowerCase())
       )
       if (!o.dry)
         for (let i = 0; i < foreign.length; i += 500) {
           const chunk = foreign.slice(i, i + 500)
           await sql.raw(
-            `DELETE FROM ${T} WHERE [id] IN (${chunk.map(() => '?').join(', ')})`,
+            `DELETE FROM ${T} WHERE ${c('id')} IN (${chunk.map(() => '?').join(', ')})`,
             chunk.map((r) => r.id)
           )
         }
@@ -321,9 +344,11 @@ export async function runSafetyPass(
   await step('agent-triggers', 'Agent triggers the target never had — switched off', async () => {
     const have = await columnsOf(sql, db, 'nivaro_agent_triggers')
     if (!have.includes('enabled') || !have.includes('name')) return none
-    const T = qtable(db, 'nivaro_agent_triggers')
+    const T = qtable(db, 'nivaro_agent_triggers', dial)
     const names = keptNames(o.saved, 'core:agent-triggers')
-    const off = (await sql.raw(`SELECT [id], [name] FROM ${T} WHERE [enabled] = 1`)).filter(
+    const off = (
+      await sql.raw(`SELECT ${c('id')}, ${c('name')} FROM ${T} WHERE ${c('enabled')} = ${ON}`)
+    ).filter(
       (r) =>
         !names.has(
           String(r.name ?? '')
@@ -332,7 +357,8 @@ export async function runSafetyPass(
         )
     )
     if (!o.dry)
-      for (const r of off) await sql.raw(`UPDATE ${T} SET [enabled] = 0 WHERE [id] = ?`, [r.id])
+      for (const r of off)
+        await sql.raw(`UPDATE ${T} SET ${c('enabled')} = ${OFF} WHERE ${c('id')} = ?`, [r.id])
     return { count: off.length, names: off.map((r) => String(r.name)) }
   })
   await step(
@@ -341,12 +367,12 @@ export async function runSafetyPass(
     async () => {
       const have = await columnsOf(sql, db, 'nivaro_agent_trigger_deliveries')
       if (!have.includes('status')) return none
-      const T = qtable(db, 'nivaro_agent_trigger_deliveries')
-      const pending = "[status] IN ('retrying', 'sending')"
+      const T = qtable(db, 'nivaro_agent_trigger_deliveries', dial)
+      const pending = `${c('status')} IN ('retrying', 'sending')`
       const n = await count(`SELECT COUNT(*) AS n FROM ${T} WHERE ${pending}`)
       if (!o.dry && n)
         await sql.raw(
-          `UPDATE ${T} SET [status] = 'dead'${have.includes('last_error') ? ", [last_error] = 'held by an environment refresh'" : ''}${have.includes('next_attempt_at') ? ', [next_attempt_at] = NULL' : ''} WHERE ${pending}`
+          `UPDATE ${T} SET ${c('status')} = 'dead'${have.includes('last_error') ? `, ${c('last_error')} = 'held by an environment refresh'` : ''}${have.includes('next_attempt_at') ? `, ${c('next_attempt_at')} = NULL` : ''} WHERE ${pending}`
         )
       return { count: n }
     }
@@ -360,10 +386,10 @@ export async function runSafetyPass(
       const have = await columnsOf(sql, db, 'nivaro_flows')
       const ops = await columnsOf(sql, db, 'nivaro_flow_operations')
       if (!have.includes('status') || !ops.includes('type')) return none
-      const F = qtable(db, 'nivaro_flows')
-      const O = qtable(db, 'nivaro_flow_operations')
+      const F = qtable(db, 'nivaro_flows', dial)
+      const O = qtable(db, 'nivaro_flow_operations', dial)
       const rows = await sql.raw(
-        `SELECT f.[id], f.[name] FROM ${F} f WHERE f.[status] = 'active' AND EXISTS (SELECT 1 FROM ${O} o WHERE o.[flow] = f.[id] AND o.[type] IN (${OUTBOUND_FLOW_OPS.map((t) => `'${t}'`).join(', ')}))`
+        `SELECT f.${c('id')}, f.${c('name')} FROM ${F} f WHERE f.${c('status')} = 'active' AND EXISTS (SELECT 1 FROM ${O} o WHERE o.${c('flow')} = f.${c('id')} AND o.${c('type')} IN (${OUTBOUND_FLOW_OPS.map((t) => `'${t}'`).join(', ')}))`
       )
       const names = keptNames(o.saved, 'core:flows')
       const off = rows.filter(
@@ -376,7 +402,7 @@ export async function runSafetyPass(
       )
       if (!o.dry)
         for (const r of off)
-          await sql.raw(`UPDATE ${F} SET [status] = 'inactive' WHERE [id] = ?`, [r.id])
+          await sql.raw(`UPDATE ${F} SET ${c('status')} = 'inactive' WHERE ${c('id')} = ?`, [r.id])
       return { count: off.length, names: off.map((r) => String(r.name)) }
     }
   )
@@ -390,15 +416,17 @@ export async function runSafetyPass(
     async () => {
       const have = await columnsOf(sql, db, 'nivaro_users')
       if (!have.includes('static_token')) return none
-      const T = qtable(db, 'nivaro_users')
-      const ids = (await sql.raw(`SELECT [id] FROM ${T} WHERE [static_token] IS NOT NULL`))
+      const T = qtable(db, 'nivaro_users', dial)
+      const ids = (
+        await sql.raw(`SELECT ${c('id')} FROM ${T} WHERE ${c('static_token')} IS NOT NULL`)
+      )
         .map((r) => r.id)
         .filter((id) => !keptUsers.has(String(id).toLowerCase()))
       if (!o.dry)
         for (let i = 0; i < ids.length; i += 500) {
           const chunk = ids.slice(i, i + 500)
           await sql.raw(
-            `UPDATE ${T} SET [static_token] = NULL WHERE [id] IN (${chunk.map(() => '?').join(', ')})`,
+            `UPDATE ${T} SET ${c('static_token')} = NULL WHERE ${c('id')} IN (${chunk.map(() => '?').join(', ')})`,
             chunk
           )
         }
@@ -408,14 +436,16 @@ export async function runSafetyPass(
   await step('api-keys', 'API keys the target does not keep — switched off', async () => {
     const have = await columnsOf(sql, db, 'nivaro_api_keys')
     if (!have.includes('is_active')) return none
-    const T = qtable(db, 'nivaro_api_keys')
-    const rows = await sql.raw(`SELECT [id], [name] FROM ${T} WHERE [is_active] = 1`)
+    const T = qtable(db, 'nivaro_api_keys', dial)
+    const rows = await sql.raw(
+      `SELECT ${c('id')}, ${c('name')} FROM ${T} WHERE ${c('is_active')} = ${ON}`
+    )
     const off = rows.filter((r) => !keptKeys.has(String(r.id).toLowerCase()))
     if (!o.dry)
       for (let i = 0; i < off.length; i += 500) {
         const chunk = off.slice(i, i + 500)
         await sql.raw(
-          `UPDATE ${T} SET [is_active] = 0 WHERE [id] IN (${chunk.map(() => '?').join(', ')})`,
+          `UPDATE ${T} SET ${c('is_active')} = ${OFF} WHERE ${c('id')} IN (${chunk.map(() => '?').join(', ')})`,
           chunk.map((r) => r.id)
         )
       }
@@ -424,7 +454,7 @@ export async function runSafetyPass(
   await step('sessions', 'Sign-in sessions copied from the source — removed', async () => {
     const have = await columnsOf(sql, db, 'nivaro_sessions')
     if (!have.length) return none
-    const T = qtable(db, 'nivaro_sessions')
+    const T = qtable(db, 'nivaro_sessions', dial)
     const n = await count(`SELECT COUNT(*) AS n FROM ${T}`)
     if (!o.dry && n) await sql.raw(`DELETE FROM ${T}`)
     return { count: n }
