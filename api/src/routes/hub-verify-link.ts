@@ -109,7 +109,13 @@ async function browserKey(
     return reply.send(
       end
         ? await endBrowserKey(req.body)
-        : await mintBrowserKey({ ip: req.ip, ttlSeconds: ttl, needsConsent: shared })
+        : await mintBrowserKey({
+            ip: req.ip,
+            socketIp: req.socket?.remoteAddress ?? null,
+            forwardedFor: req.headers['x-forwarded-for'],
+            ttlSeconds: ttl,
+            needsConsent: shared
+          })
     )
   } catch (err) {
     if (err instanceof SmokeIdentityError) return refuse(reply, 409, err.message, err.code)

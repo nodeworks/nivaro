@@ -17,6 +17,7 @@ import {
   BROWSER_KEY_RATE_PER_MIN,
   journeyKeyAllowlist,
   journeyKeyTtlSeconds,
+  journeyKeyUnbindable,
   MAX_LIVE_BROWSER_KEYS
 } from './journey-key.js'
 import { readOnlySqlRefusal } from './read-only-sql.js'
@@ -648,8 +649,11 @@ export async function setBrowserJourneysAllowed(enabled: boolean, userId: string
 }
 
 export interface BrowserKeyOptions {
-  /** The address the Hub called from: the key works from there only (IPv4; else unbound). */
+  /** The address the Hub called from: the key works from there only (IPv4; else refused). */
   ip?: string | null
+  /** The connection's own address and the request's X-Forwarded-For (an untrusted proxy refuses). */
+  socketIp?: string | null
+  forwardedFor?: unknown
   /** Requested lifetime in seconds, clamped to 20–150 (journey-key.ts). */
   ttlSeconds?: unknown
   /** A Hub shared deployment: refused unless this app allowed browser journeys. */
@@ -660,9 +664,11 @@ export interface BrowserKeyOptions {
  * A Hub browser journey's sign-in: a temporary READ-ONLY key for the smoke identity, bound as
  * tightly as the run allows —
  *  - scope read, the shortest lifetime the run asked for (≤ 150 s), 600 requests a minute;
- *  - bound to the address the Hub called from (when it is an IPv4 address);
- *  - every request with it passes journeyKeyRefusal (authenticate.ts): no export, file download,
- *    GraphQL, MCP, writes (bulk/batch included), credential or Hub-link routes.
+ *  - bound to the address the Hub called from — refused (409 JOURNEY_KEY_UNBINDABLE) when that
+ *    address cannot be bound: not IPv4, or an untrusted proxy in front (journeyKeyUnbindable);
+ *    a key is never minted with an empty address list;
+ *  - every request with it passes journeyKeyRefusal (authenticate.ts), an allow-list of the GET
+ *    reads a screen needs: no export, file download, GraphQL, MCP, writes, tickets or tokens.
  * At most MAX_LIVE_BROWSER_KEYS live at once (429 JOURNEY_KEYS_BUSY), counted and inserted in one
  * transaction that first takes a write lock on the identity's own stored row, so two mints at once
  * cannot both pass the count. Expired journey keys are removed in the same transaction. On a Hub
@@ -679,9 +685,20 @@ export async function mintBrowserKey(opts: BrowserKeyOptions = {}): Promise<{
       'This app has not allowed Hub browser journeys (an administrator of the app turns them on)',
       403
     )
+  const unbindable = journeyKeyUnbindable({
+    ip: opts.ip,
+    socketIp: opts.socketIp ?? opts.ip,
+    forwardedFor: opts.forwardedFor
+  })
+  const allow = journeyKeyAllowlist(opts.ip)
+  if (unbindable || !allow?.length)
+    throw new SmokeQueryRefusal(
+      'JOURNEY_KEY_UNBINDABLE',
+      unbindable ?? 'The Hub’s address cannot be bound to a journey key',
+      409
+    )
   const userId = await smokeIdentity()
   const ttlS = journeyKeyTtlSeconds(opts.ttlSeconds)
-  const allow = journeyKeyAllowlist(opts.ip)
   const minted = await db.transaction(async (trx) => {
     const now = new Date()
     // The lock: every journey mint writes the identity's own row first, so mints run one by one.
@@ -704,7 +721,7 @@ export async function mintBrowserKey(opts: BrowserKeyOptions = {}): Promise<{
     return mintKey(userId, {
       name: BROWSER_KEY_NAME,
       ttlMs: ttlS * 1000,
-      ipAllowlist: allow ?? [],
+      ipAllowlist: allow,
       ratePerMinute: BROWSER_KEY_RATE_PER_MIN,
       k: trx
     })

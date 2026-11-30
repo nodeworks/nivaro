@@ -521,18 +521,47 @@ describe('hub link: browser journey key binding', () => {
   })
 
   it('on a shared deployment, refuses until the app allowed journeys', async () => {
-    await expect(verify.mintBrowserKey({ needsConsent: true })).rejects.toMatchObject({
+    await expect(
+      verify.mintBrowserKey({ needsConsent: true, ip: '10.0.0.7' })
+    ).rejects.toMatchObject({
       code: 'JOURNEYS_NOT_ALLOWED',
       status: 403
     })
     await verify.setBrowserJourneysAllowed(true, 'ADMIN-1')
     expect((await verify.browserJourneysAllowed()).enabled).toBe(true)
-    const k = await verify.mintBrowserKey({ needsConsent: true })
+    const k = await verify.mintBrowserKey({ needsConsent: true, ip: '10.0.0.7' })
     expect(k.key).toMatch(/^nvk_/)
     await verify.setBrowserJourneysAllowed(false, 'ADMIN-1')
-    await expect(verify.mintBrowserKey({ needsConsent: true })).rejects.toMatchObject({
+    await expect(
+      verify.mintBrowserKey({ needsConsent: true, ip: '10.0.0.7' })
+    ).rejects.toMatchObject({
       code: 'JOURNEYS_NOT_ALLOWED'
     })
     await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+  })
+})
+
+describe('hub link: a journey key is never minted unbound', () => {
+  it('refuses an IPv6 caller and an untrusted proxy in front (409 JOURNEY_KEY_UNBINDABLE)', async () => {
+    await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).delete()
+    const v6 = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: auth,
+      payload: {},
+      remoteAddress: '2001:db8::5'
+    })
+    expect(v6.statusCode).toBe(409)
+    expect(v6.json().code).toBe('JOURNEY_KEY_UNBINDABLE')
+    const proxied = await app.inject({
+      method: 'POST',
+      url: '/api/hub-link/verify/browser-key',
+      headers: { ...auth, 'x-forwarded-for': '203.0.113.9' },
+      payload: {},
+      remoteAddress: '10.0.0.3'
+    })
+    expect(proxied.statusCode).toBe(409)
+    expect(proxied.json().code).toBe('JOURNEY_KEY_UNBINDABLE')
+    expect(await db('nivaro_api_keys').where({ name: verify.BROWSER_KEY_NAME }).first()).toBeFalsy()
   })
 })
