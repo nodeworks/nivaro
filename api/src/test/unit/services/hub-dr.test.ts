@@ -41,6 +41,7 @@ const state = await import('../../../services/hub/dr/state.js')
 const peer = await import('../../../services/hub/dr/peer.js')
 const standby = await import('../../../services/hub/dr/standby.js')
 const { hubDrTick } = await import('../../../services/hub/dr/tick.js')
+const { memoryDataLock } = await import('../../../services/hub/data/lock.js')
 
 const BACKUP_KEY = 'b'.repeat(40)
 const ENC_KEY = 'e'.repeat(64)
@@ -143,6 +144,7 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'hub-dr-'))
   process.env.HUB_SELF_BACKUP_DIRS = dir
   roleCache.setHubDrRole('primary')
+  roleCache.setHubDrHeld(false)
   _resetDrLockForTests()
   await db('nivaro_hub_dr_runs').del()
   await db('nivaro_hub_dr_state').del()
@@ -255,7 +257,10 @@ describe('what a backup holds, and the round trip', () => {
       const p = dump.parsePayload(payload)
       dump.assertFits(await dump.fitOf(standbyDb, p), p)
       const report = await dump.restorePayload(standbyDb, p)
-      expect(report.renamed.map((r) => r.table).sort()).toEqual(['nivaro_roles', 'nivaro_users'])
+      expect([...new Set(report.renamed.map((r) => r.table))].sort()).toEqual([
+        'nivaro_roles',
+        'nivaro_users'
+      ])
 
       const apps = await standbyDb('nivaro_hub_apps').select('id', 'key')
       expect(apps).toEqual([{ id: 41, key: 'efp' }])
@@ -553,19 +558,42 @@ describe('promotion and the fence', () => {
     expect(plan.confirm_word).toBe('hub.example.com')
     expect(plan.new_epoch).toBe(2)
     await expect(
-      standby.promote({ plan_hash: 'x', confirm: 'hub.example.com', fence: 'call' }, null, {
-        fetch: net.fetch,
-        env: env()
-      })
+      standby.promote(
+        {
+          plan_hash: 'x',
+          confirm: 'hub.example.com',
+          fence: 'call',
+          checklist: { old_stopped: true, not_restarted: true, outside_systems: true }
+        },
+        null,
+        {
+          fetch: net.fetch,
+          env: env()
+        }
+      )
     ).rejects.toMatchObject({ code: 'PLAN_CHANGED' })
     await expect(
-      standby.promote({ plan_hash: plan.plan_hash, confirm: 'nope', fence: 'call' }, null, {
-        fetch: net.fetch,
-        env: env()
-      })
+      standby.promote(
+        {
+          plan_hash: plan.plan_hash,
+          confirm: 'nope',
+          fence: 'call',
+          checklist: { old_stopped: true, not_restarted: true, outside_systems: true }
+        },
+        null,
+        {
+          fetch: net.fetch,
+          env: env()
+        }
+      )
     ).rejects.toMatchObject({ code: 'CONFIRM_MISMATCH' })
     const out = await standby.promote(
-      { plan_hash: plan.plan_hash, confirm: 'hub.example.com', fence: 'call' },
+      {
+        plan_hash: plan.plan_hash,
+        confirm: 'hub.example.com',
+        fence: 'call',
+        checklist: { old_stopped: true, not_restarted: true, outside_systems: true }
+      },
       null,
       { fetch: net.fetch, env: env() }
     )
@@ -582,7 +610,12 @@ describe('promotion and the fence', () => {
     const plan = await standby.planPromotion({ fetch: net.fetch, env: env() })
     await expect(
       standby.promote(
-        { plan_hash: plan.plan_hash, confirm: 'hub.example.com', fence: 'call' },
+        {
+          plan_hash: plan.plan_hash,
+          confirm: 'hub.example.com',
+          fence: 'call',
+          checklist: { old_stopped: true, not_restarted: true, outside_systems: true }
+        },
         null,
         { fetch: net.fetch, env: env() }
       )
@@ -630,13 +663,16 @@ describe('promotion and the fence', () => {
     roleCache.setHubDrRole('primary')
     await state.patchState({ epoch: 3 })
     await expect(peer.fenceSelf({ epoch: 2 })).rejects.toMatchObject({ code: 'STALE_EPOCH' })
-    expect(await peer.fenceSelf({ epoch: 4, note: 'promoted' })).toEqual({ fenced: true, epoch: 4 })
+    expect(await peer.fenceSelf({ epoch: 4, note: 'promoted' })).toMatchObject({
+      fenced: true,
+      epoch: 4
+    })
     expect(roleCache.hubDrRoleSync()).toBe('fenced')
     expect(drRefusal('POST', '/api/hub/environments/1/promote/start')).toMatchObject({
       code: 'HUB_FENCED'
     })
     // The same fence again is fine (the standby may retry).
-    expect(await peer.fenceSelf({ epoch: 4 })).toEqual({ fenced: true, epoch: 4 })
+    expect(await peer.fenceSelf({ epoch: 4 })).toMatchObject({ fenced: true, epoch: 4 })
     await peer.liftFence(null)
     expect(roleCache.hubDrRoleSync()).toBe('primary')
   })
@@ -867,13 +903,15 @@ describe('review fixes: no rollback by rename or replay', () => {
       const curBytes = await readFile(join(dir, String(cur.file_name)))
       await standby.restoreFile(curBytes, String(cur.file_name), {
         knex: standbyDb,
-        sha256: cur.sha256
+        sha256: cur.sha256,
+        env: { ...process.env, HUB_STANDBY: dir }
       })
       const oldBytes = await readFile(join(dir, String(old.file_name)))
       await expect(
         standby.restoreFile(oldBytes, String(old.file_name), {
           knex: standbyDb,
-          sha256: old.sha256
+          sha256: old.sha256,
+          env: { ...process.env, HUB_STANDBY: dir }
         })
       ).rejects.toMatchObject({ code: 'STALE_BACKUP' })
       await expect(
@@ -891,5 +929,255 @@ describe('review fixes: no rollback by rename or replay', () => {
     } finally {
       await standbyDb.destroy()
     }
+  })
+})
+
+describe('review 2: promotion holds the new primary and interrupts copied runs', () => {
+  const env = () => ({
+    ...process.env,
+    HUB_STANDBY: 'https://hub-primary.example.com',
+    HUB_URL: 'https://hub.example.com',
+    PUBLIC_URL: 'https://hub-standby.example.com'
+  })
+  const ALL = { old_stopped: true, not_restarted: true, outside_systems: true }
+
+  it('marks copied open runs interrupted, starts on hold (no jobs, no boot heals) until released', async () => {
+    if (!(await db.schema.hasTable('nivaro_hub_scale_runs')))
+      await db.schema.createTable('nivaro_hub_scale_runs', (t) => {
+        t.increments('id')
+        t.string('status')
+        t.dateTime('heartbeat_at').nullable()
+        t.string('error', 1000).nullable()
+      })
+    await db('nivaro_hub_scale_runs').del()
+    await db('nivaro_hub_scale_runs').insert([
+      { status: 'running', heartbeat_at: new Date() },
+      { status: 'success' }
+    ])
+    roleCache.setHubDrRole('standby')
+    const net = fakeNetwork()
+    const plan = await standby.planPromotion({ fetch: net.fetch, env: env() })
+    // Every mode needs the checklist now.
+    await expect(
+      standby.promote(
+        { plan_hash: plan.plan_hash, confirm: 'hub.example.com', fence: 'call' },
+        null,
+        { fetch: net.fetch, env: env(), lock: memoryDrLock }
+      )
+    ).rejects.toMatchObject({ code: 'CHECKLIST_INCOMPLETE' })
+    const out = await standby.promote(
+      { plan_hash: plan.plan_hash, confirm: 'hub.example.com', fence: 'call', checklist: ALL },
+      null,
+      { fetch: net.fetch, env: env(), lock: memoryDrLock }
+    )
+    expect(out.interrupted).toEqual([
+      { table: 'nivaro_hub_scale_runs', label: 'scaling runs', count: 1 }
+    ])
+    expect(await db('nivaro_hub_scale_runs').orderBy('id').pluck('status')).toEqual([
+      'interrupted',
+      'success'
+    ])
+    expect(roleCache.hubDrRoleSync()).toBe('primary')
+    expect(roleCache.hubDrHeldSync()).toBe(true)
+    expect(roleCache.hubDrJobAllowed('hub-releases-tick')).toBe(false)
+    expect(roleCache.hubDrJobAllowed('hub-dr-tick')).toBe(true)
+    const r = await hubDrTick({ env: env() })
+    expect(r.started).toEqual([])
+    await state.patchState({ held_at: null })
+    await state.refreshRole(env())
+    expect(roleCache.hubDrJobAllowed('hub-releases-tick')).toBe(true)
+    await db.schema.dropTable('nivaro_hub_scale_runs')
+  })
+
+  it('a held primary picks no run up at boot', async () => {
+    roleCache.setHubDrRole('primary')
+    await state.patchState({ held_at: new Date().toISOString() })
+    expect(await state.primaryAtBoot()).toBe(false)
+    await state.patchState({ held_at: null })
+    expect(await state.primaryAtBoot()).toBe(true)
+  })
+
+  it('a promotion waits for a running restore (one recovery run at a time)', async () => {
+    roleCache.setHubDrRole('standby')
+    const token = await memoryDrLock.take()
+    try {
+      await expect(
+        standby.promote({}, null, { env: env(), lock: memoryDrLock })
+      ).rejects.toMatchObject({ code: 'DR_BUSY' })
+    } finally {
+      await memoryDrLock.release(String(token))
+    }
+  })
+
+  it('a restore that finds the Hub promoted meanwhile writes nothing', async () => {
+    await saveSettings({ target: { kind: 'dir', path: dir } }, null)
+    const id = await backupNow()
+    const run = await readRun(id)
+    roleCache.setHubDrRole('standby')
+    const standbyDb = await newStandbyDb()
+    try {
+      await standbyDb('nivaro_hub_apps').insert({
+        id: 1,
+        key: 'kept',
+        name: 'Kept',
+        created_at: new Date()
+      })
+      await standbyDb('nivaro_hub_dr_state').insert({ id: 1, epoch: 2, override: 'promoted' })
+      const { readFile } = await import('node:fs/promises')
+      const bytes = await readFile(join(dir, String(run?.file_name)))
+      await expect(
+        standby.restoreFile(bytes, String(run?.file_name), {
+          knex: standbyDb,
+          sha256: run?.sha256,
+          env: { ...process.env, HUB_STANDBY: dir }
+        })
+      ).rejects.toMatchObject({ code: 'NOT_STANDBY' })
+      expect(await standbyDb('nivaro_hub_apps').pluck('key')).toEqual(['kept'])
+    } finally {
+      await standbyDb.destroy()
+    }
+  })
+
+  it('folder mode: "down" needs the typed sentence as well as the checklist', async () => {
+    roleCache.setHubDrRole('standby')
+    const fenv = { ...env(), HUB_STANDBY: dir }
+    const plan = await standby.planPromotion({ env: fenv })
+    expect(plan.fence_modes).toEqual(['down'])
+    expect(plan.gone_phrase).toBe('the old Hub is gone')
+    await expect(
+      standby.promote(
+        { plan_hash: plan.plan_hash, confirm: 'hub.example.com', fence: 'down', checklist: ALL },
+        null,
+        { env: fenv, lock: memoryDrLock }
+      )
+    ).rejects.toMatchObject({ code: 'CHECKLIST_INCOMPLETE' })
+    const out = await standby.promote(
+      {
+        plan_hash: plan.plan_hash,
+        confirm: 'hub.example.com',
+        fence: 'down',
+        checklist: ALL,
+        gone: 'The old Hub is gone'
+      },
+      null,
+      { env: fenv, lock: memoryDrLock }
+    )
+    expect(out.fence).toBe('down')
+  })
+})
+
+describe('review 2: fail closed, fenced runs stop, split brain', () => {
+  it('an unknown role refuses writes and jobs; the stored role opens it', async () => {
+    roleCache.setHubDrRole('unknown')
+    expect(drRefusal('POST', '/api/hub/apps')).toMatchObject({ code: 'HUB_STARTING' })
+    expect(drRefusal('GET', '/api/hub/oidc/ping')).toMatchObject({ code: 'HUB_STARTING' })
+    expect(roleCache.hubDrJobAllowed('hub-data-tick')).toBe(false)
+    expect(roleCache.hubDrRunsStopped()).toBe(true)
+    expect(await state.refreshRole({ ...process.env })).toBe('primary')
+    expect(drRefusal('POST', '/api/hub/apps')).toBeNull()
+  })
+
+  it('a fenced Hub’s runs lose their lock at the next renewal', async () => {
+    const token = (await memoryDataLock.take(9)) as string
+    expect(await memoryDataLock.renew(9, token)).toBe(true)
+    roleCache.setHubDrRole('fenced')
+    expect(await memoryDataLock.renew(9, token)).toBe(false)
+    roleCache.setHubDrRole('primary')
+    await memoryDataLock.release(9, token)
+  })
+
+  it('a peer answering primary with a lower epoch raises split brain and is told to fence itself', async () => {
+    roleCache.setHubDrRole('primary')
+    await state.patchState({ epoch: 3, peer_origin: 'https://hub-old.example.com' })
+    const calls: string[] = []
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push(`${init.method ?? 'GET'} ${url}`)
+      if (url.endsWith('/api/hub/dr/peer')) return Response.json({ role: 'primary', epoch: 2 })
+      return Response.json({ fenced: true, epoch: 3 })
+    }) as never
+    expect(await peer.peerCheck({ fetch: fetchImpl, env: process.env })).toBe('split_brain')
+    expect(calls).toContain('POST https://hub-old.example.com/api/hub/dr/feed/fence')
+    expect((await state.readState()).split_brain_at).not.toBeNull()
+    expect(roleCache.hubDrRoleSync()).toBe('primary')
+  })
+})
+
+describe('review 2: restore liveness and scrubbed errors', () => {
+  it('with foreign keys ON: a local role other rows point at is kept, swapped names restore', async () => {
+    const { payload } = await dump.exportHub(db, { epoch: 1 })
+    const p = dump.parsePayload(payload)
+    const standbyDb = await newStandbyDb()
+    try {
+      const fk = (await standbyDb.raw('PRAGMA foreign_keys')) as Array<{ foreign_keys: number }>
+      expect(fk[0].foreign_keys).toBe(1)
+      await standbyDb.schema.createTable('nivaro_tree_permissions', (t) => {
+        t.increments('id')
+        t.uuid('role').notNullable().references('id').inTable('nivaro_roles')
+      })
+      const LOCAL = '55555555-5555-4555-8555-555555555555'
+      await standbyDb('nivaro_roles').insert({ id: LOCAL, name: 'Local editors' })
+      await standbyDb('nivaro_tree_permissions').insert({ role: LOCAL })
+      // Two roles whose names the primary swapped.
+      const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const Bid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      await standbyDb('nivaro_roles').insert([
+        { id: A, name: 'Second' },
+        { id: Bid, name: 'First' }
+      ])
+      const t = p.tables.nivaro_roles
+      const idAt = t.columns.indexOf('id')
+      const nameAt = t.columns.indexOf('name')
+      const row = (id: string, name: string) => {
+        const r = new Array(t.columns.length).fill(null)
+        r[idAt] = id
+        r[nameAt] = name
+        return r
+      }
+      t.rows.push(row(A, 'First'), row(Bid, 'Second'))
+      const report = await dump.restorePayload(standbyDb, p)
+      expect(await standbyDb('nivaro_roles').where({ id: A }).first()).toMatchObject({
+        name: 'First'
+      })
+      expect(await standbyDb('nivaro_roles').where({ id: Bid }).first()).toMatchObject({
+        name: 'Second'
+      })
+      const kept = await standbyDb('nivaro_roles').where({ id: LOCAL }).first()
+      expect(kept.name).toMatch(/^Standby-local role/)
+      expect(report.skipped).toEqual(
+        expect.arrayContaining([expect.objectContaining({ table: 'nivaro_roles', id: LOCAL })])
+      )
+    } finally {
+      await standbyDb.destroy()
+    }
+  })
+
+  it('a refused write names the table and code, never a value', async () => {
+    const { payload } = await dump.exportHub(db, { epoch: 1 })
+    const p = dump.parsePayload(payload)
+    const t = p.tables.nivaro_api_keys
+    const r = new Array(t.columns.length).fill(null)
+    r[t.columns.indexOf('id')] = 77
+    r[t.columns.indexOf('name')] = 'SECRET-VALUE-XYZ'
+    // key_hash NOT NULL: the insert is refused.
+    t.rows.push(r)
+    const standbyDb = await newStandbyDb()
+    try {
+      const err = await dump.restorePayload(standbyDb, p).catch((e) => e)
+      expect(err).toMatchObject({ code: 'RESTORE_FAILED' })
+      expect(String(err.message)).toContain('nivaro_api_keys')
+      expect(String(err.message)).not.toContain('SECRET-VALUE-XYZ')
+      expect(JSON.stringify(err.extra)).not.toContain('SECRET-VALUE-XYZ')
+    } finally {
+      await standbyDb.destroy()
+    }
+  })
+
+  it('pulls that keep failing count up and are said', async () => {
+    roleCache.setHubDrRole('standby')
+    await writeFile(join(dir, 'nivaro-hub-backup-20991231T000000Z-1.nhb'), Buffer.from('x'))
+    const env = { ...process.env, HUB_STANDBY: dir }
+    for (let i = 0; i < standby.DR_FAIL_ALERT; i++)
+      expect((await standby.syncStandby({ env, lock: memoryDrLock })).state).toBe('failed')
+    expect((await state.readState()).fail_streak).toBe(standby.DR_FAIL_ALERT)
   })
 })

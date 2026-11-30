@@ -86,11 +86,25 @@ export const DR_ROUTES: HubRoute[] = [
       plan_hash: s('From the plan', { required: true }),
       confirm: s('This Hub’s host name, typed', { required: true }),
       fence: s('How the old Hub is fenced', { required: true, enum: ['call', 'down'] }),
-      checklist: o('{old_stopped, not_restarted, outside_systems}: all true for fence down')
+      checklist: o('{old_stopped, not_restarted, outside_systems}: all true, every fence'),
+      gone: s('Folder source only: the sentence the plan names, typed')
     },
     notes:
-      'Own browser session only (403 OWN_SESSION_ONLY). 409 PLAN_CHANGED (with a fresh plan), FENCE_FAILED, PRIMARY_NOT_DOWN; 400 CHECKLIST_INCOMPLETE, CONFIRM_MISMATCH.'
+      'Own browser session only (403 OWN_SESSION_ONLY). Takes the recovery lock (409 DR_BUSY while a standby restore runs). 409 PLAN_CHANGED (with a fresh plan), FENCE_FAILED, PRIMARY_NOT_DOWN; 400 CHECKLIST_INCOMPLETE, CONFIRM_MISMATCH. Answers the copied runs it marked interrupted; the Hub starts on hold.'
   }),
+  r(
+    'POST',
+    '/dr/hold/release',
+    'admin',
+    'write',
+    'Release a promoted Hub’s hold (jobs, boot heals)',
+    {
+      sensitive: true,
+      body: { confirm: s('This Hub’s host name, typed', { required: true }) },
+      notes:
+        'Own browser session only. A promotion starts on hold: copied open runs are marked interrupted and no scheduled job runs until this.'
+    }
+  ),
   r('POST', '/dr/fence/lift', 'admin', 'write', 'Lift a fence put on this Hub by mistake', {
     sensitive: true,
     body: { confirm: s('This Hub’s host name, typed', { required: true }) },

@@ -6,9 +6,10 @@ import { openBackup, sha256Hex } from './crypto.js'
 import { sealedSample } from './drill.js'
 import { assertFits, fitOf, parsePayload, restorePayload } from './dump.js'
 import { drToken, standbySource } from './env.js'
+import { interruptCopiedRuns, type OpenRunCount } from './open-runs.js'
 import type { FeedAnswer, PeerFetch } from './peer.js'
 import { hubDrRoleSync } from './role-cache.js'
-import { type DrLock, startDrRun } from './runner.js'
+import { type DrLock, defaultDrLock, startDrRun } from './runner.js'
 import { createRun, patchRun, readRun } from './runs.js'
 import { patchState, readState, refreshRole } from './state.js'
 import { isoStamp, listFolderBackups, nameStamp, readFolderFile, readFolderSha } from './target.js'
@@ -34,6 +35,10 @@ import { DrError } from './types.js'
  */
 
 export const DOWN_MINUTES = 10
+/** Failed pulls / restores in a row before a standby raises an issue and a banner. */
+export const DR_FAIL_ALERT = 5
+/** What a person types, with a folder source, to say the old Hub is gone (nothing proves it). */
+export const GONE_PHRASE = 'the old Hub is gone'
 export const CHECKLIST = [
   {
     key: 'old_stopped',
@@ -135,7 +140,7 @@ export type SyncOutcome =
 export async function restoreFile(
   file: Buffer,
   name: string,
-  o: { knex?: Knex; sha256: string | null | undefined }
+  o: { knex?: Knex; sha256: string | null | undefined; env?: NodeJS.ProcessEnv }
 ): Promise<Record<string, unknown>> {
   const key = assertBackupKey()
   if (!o.sha256 || !/^[0-9a-f]{64}$/.test(o.sha256))
@@ -173,7 +178,20 @@ export async function restoreFile(
   const p = parsePayload(payload)
   const knex = o.knex ?? db
   assertFits(await fitOf(knex, p), p)
-  const report = await restorePayload(knex, p)
+  // Inside the restore's own transaction: still a standby (a promotion made meanwhile wins and
+  // this restore is rolled back — it must never write over a new primary).
+  const report = await restorePayload(knex, p, {
+    guard: async (trx) => {
+      const row = (await trx('nivaro_hub_dr_state').where({ id: 1 }).first('override')) as
+        | { override?: string | null }
+        | undefined
+      if (!standbySource(o.env ?? process.env) || row?.override === 'promoted')
+        throw new DrError(
+          'NOT_STANDBY',
+          'This Hub was promoted while the restore ran: it is not restored.'
+        )
+    }
+  })
   const sealed = sealedSample(p)
   const summary = {
     name,
@@ -202,7 +220,39 @@ function newer(createdAt: string | null | undefined, restoredAt: string | null):
   return !restoredAt || Date.parse(createdAt) > Date.parse(restoredAt)
 }
 
+/**
+ * One pull: syncOnce, then the failure streak. A standby that fails DR_FAIL_ALERT pulls or
+ * restores in a row raises an issue (and the banner says it) — a stale standby is never silent.
+ * Any good answer (restored, up to date, nothing to restore yet) clears the streak.
+ */
 export async function syncStandby(deps: SyncDeps = {}): Promise<SyncOutcome> {
+  const out = await syncOnce(deps)
+  try {
+    const s = await readState()
+    if (out.state !== 'failed') {
+      if (s.fail_streak) await patchState({ fail_streak: 0 })
+      return out
+    }
+    const streak = s.fail_streak + 1
+    await patchState({ fail_streak: streak })
+    if (streak >= DR_FAIL_ALERT) {
+      const { stableIssueKey, trackError } = await import('../../error-tracking.js')
+      await trackError({
+        source: 'server',
+        route: 'hub/dr',
+        severity: 'high',
+        message: `The standby Hub has failed to pull or restore the primary's backups ${streak} times in a row (${out.code}): its copy is getting old.`,
+        fingerprint: stableIssueKey('hub-dr-standby-failing'),
+        refreshDetails: true
+      }).catch(() => undefined)
+    }
+  } catch {
+    // the outcome stands; the streak is best effort
+  }
+  return out
+}
+
+async function syncOnce(deps: SyncDeps = {}): Promise<SyncOutcome> {
   const env = deps.env ?? process.env
   const now = (deps.now ?? (() => new Date()))()
   const src = standbySource(env)
@@ -280,7 +330,7 @@ export async function syncStandby(deps: SyncDeps = {}): Promise<SyncOutcome> {
     async (ctx) => {
       const file = await fetchFile()
       await ctx.beat()
-      const summary = await restoreFile(file, name, { knex: deps.knex, sha256: await sha() })
+      const summary = await restoreFile(file, name, { knex: deps.knex, sha256: await sha(), env })
       return { file_name: name, bytes: file.length, sha256: sha256Hex(file), result: summary }
     },
     { lock: deps.lock }
@@ -313,6 +363,10 @@ export interface PromotionPlan {
   /** Why `down` is not offered yet (the primary answered, or not long enough). */
   down_blocked: string | null
   checklist: ReadonlyArray<{ key: string; label: string }>
+  /** Folder source: nothing proves the old Hub is down, so a person types this too. */
+  gone_phrase: string | null
+  /** Runs the old Hub still had open when asked (each stops at its next lock renewal). */
+  primary_open_runs: OpenRunCount[]
   new_epoch: number
   confirm_word: string
   warnings: string[]
@@ -331,17 +385,24 @@ export function confirmWord(env: NodeJS.ProcessEnv = process.env): string {
 async function probePrimary(
   origin: string,
   deps: SyncDeps
-): Promise<{ ok: boolean; role: string | null; epoch: number | null; error: string | null }> {
+): Promise<{
+  ok: boolean
+  role: string | null
+  epoch: number | null
+  error: string | null
+  open_runs: OpenRunCount[]
+}> {
   try {
     const feed = await askFeed(origin, deps, null)
     return {
       ok: true,
       role: typeof feed.role === 'string' ? feed.role : null,
       epoch: Number.isInteger(feed.epoch) ? feed.epoch : null,
-      error: null
+      error: null,
+      open_runs: Array.isArray(feed.open_runs) ? feed.open_runs : []
     }
   } catch (e) {
-    return { ok: false, role: null, epoch: null, error: (e as Error).message }
+    return { ok: false, role: null, epoch: null, error: (e as Error).message, open_runs: [] }
   }
 }
 
@@ -355,7 +416,7 @@ export async function planPromotion(deps: SyncDeps = {}): Promise<PromotionPlan>
   const probe =
     src.kind === 'origin'
       ? await probePrimary(src.origin, deps)
-      : { ok: false, role: null, epoch: null, error: null }
+      : { ok: false, role: null, epoch: null, error: null, open_runs: [] as OpenRunCount[] }
   if (src.kind === 'origin' && !probe.ok)
     await noteDown(probe.error ?? 'no answer', now).catch(() => undefined)
   const fresh = await readState()
@@ -384,6 +445,22 @@ export async function planPromotion(deps: SyncDeps = {}): Promise<PromotionPlan>
       warnings.push(`The newest copy here is ${lagMin} minutes old: changes after it are lost.`)
   }
   if (probe.ok && probe.role === 'fenced') modes.push('down')
+  if (src.kind === 'folder')
+    warnings.push(
+      'This standby reads a folder: nothing here can prove the old Hub is down. Make sure it is, then type the sentence below.'
+    )
+  if (probe.open_runs.length)
+    warnings.push(
+      `The old Hub still has open runs (${probe.open_runs.map((r) => `${r.count} ${r.label}`).join(', ')}). Fenced, each stops at its next step; their copies here are marked interrupted for you to check.`
+    )
+  const sealed = (state.restored_summary?.sealed ?? null) as {
+    tried?: number
+    opened?: number
+  } | null
+  if (sealed?.tried && (sealed.opened ?? 0) < sealed.tried)
+    warnings.push(
+      `${sealed.tried - (sealed.opened ?? 0)} of ${sealed.tried} sealed values in the last restore do not open with this Hub’s ENCRYPTION_KEY: agent tokens, provider credentials and sign-in keys would not work. Set the primary’s ENCRYPTION_KEY here first.`
+    )
   const plan = {
     source: { kind: src.kind, where: src.kind === 'origin' ? src.origin : src.path },
     primary: {
@@ -402,6 +479,8 @@ export async function planPromotion(deps: SyncDeps = {}): Promise<PromotionPlan>
     fence_modes: [...new Set(modes)],
     down_blocked: modes.includes('down') ? null : downBlocked,
     checklist: CHECKLIST,
+    gone_phrase: src.kind === 'folder' ? GONE_PHRASE : null,
+    primary_open_runs: probe.open_runs,
     new_epoch: newEpoch,
     confirm_word: confirmWord(env),
     warnings
@@ -423,7 +502,33 @@ export async function promote(
   body: Record<string, unknown>,
   by: string | null,
   deps: SyncDeps = {}
-): Promise<{ run: number; epoch: number; fence: 'call' | 'down' }> {
+): Promise<{
+  run: number
+  epoch: number
+  fence: 'call' | 'down'
+  interrupted: OpenRunCount[]
+}> {
+  // One recovery run at a time: never beside a standby restore (that restore would write over
+  // the new primary), and it re-checks the role inside its own transaction as well.
+  const lock = deps.lock ?? defaultDrLock()
+  const token = await lock.take()
+  if (!token)
+    throw new DrError(
+      'DR_BUSY',
+      'A standby restore is running: promote when it has finished (a minute or two).'
+    )
+  try {
+    return await promoteLocked(body, by, deps)
+  } finally {
+    await lock.release(token)
+  }
+}
+
+async function promoteLocked(
+  body: Record<string, unknown>,
+  by: string | null,
+  deps: SyncDeps
+): Promise<{ run: number; epoch: number; fence: 'call' | 'down'; interrupted: OpenRunCount[] }> {
   const env = deps.env ?? process.env
   const plan = await planPromotion(deps)
   if (body.plan_hash !== plan.plan_hash)
@@ -446,10 +551,23 @@ export async function promote(
       { plan }
     )
   const ticks = (body.checklist ?? {}) as Record<string, unknown>
-  if (fence === 'down' && CHECKLIST.some((c) => ticks[c.key] !== true))
+  // Every mode: a fenced Hub stops its runs only at their next step, and GitLab / providers
+  // cannot be fenced from here.
+  if (CHECKLIST.some((c) => ticks[c.key] !== true))
     throw new DrError(
       'CHECKLIST_INCOMPLETE',
       'Tick every item: they are what keeps two Hubs from driving the same apps.',
+      400
+    )
+  if (
+    plan.gone_phrase &&
+    String(body.gone ?? '')
+      .trim()
+      .toLowerCase() !== plan.gone_phrase.toLowerCase()
+  )
+    throw new DrError(
+      'CHECKLIST_INCOMPLETE',
+      `Nothing here proves the old Hub is down: type "${plan.gone_phrase}" once you are sure.`,
       400
     )
   let evidence: Record<string, unknown>
@@ -481,7 +599,13 @@ export async function promote(
     evidence = {
       fence: 'call',
       primary: origin,
-      primary_answer: { fenced: true, epoch: plan.new_epoch }
+      primary_answer: {
+        fenced: true,
+        epoch: plan.new_epoch,
+        open_runs: Array.isArray((answer as { open_runs?: unknown }).open_runs)
+          ? (answer as { open_runs: unknown[] }).open_runs
+          : []
+      }
     }
   } else {
     evidence = {
@@ -492,11 +616,26 @@ export async function promote(
       checklist: CHECKLIST.map((c) => c.key)
     }
   }
-  await patchState({
-    override: 'promoted',
-    override_at: new Date().toISOString(),
-    override_by: by,
-    epoch: plan.new_epoch
+  // In ONE step: the copied open runs become interrupted (a person checks each: the old Hub may
+  // have gone on with it after the last backup) and this Hub is promoted ON HOLD — no scheduled
+  // job and no boot heal until an administrator releases it (POST /dr/hold/release).
+  const knex = deps.knex ?? db
+  const interrupted = await knex.transaction(async (trx) => {
+    const n = await interruptCopiedRuns(trx)
+    const now = new Date()
+    const patch = {
+      override: 'promoted',
+      override_at: now,
+      override_by: by && /^[0-9a-f-]{36}$/i.test(by) ? by : null,
+      epoch: plan.new_epoch,
+      held_at: now,
+      held_note:
+        'Promoted: scheduled jobs and boot heals wait until an administrator releases them.',
+      updated_at: now
+    }
+    const done = await trx('nivaro_hub_dr_state').where({ id: 1 }).update(patch)
+    if (!done) await trx('nivaro_hub_dr_state').insert({ id: 1, ...patch })
+    return n
   })
   const run = await createRun({
     kind: 'promote',
@@ -506,8 +645,14 @@ export async function promote(
     source: plan.source.where
   })
   await patchRun(run, {
-    result: { ...evidence, epoch: plan.new_epoch, restored: plan.restored.name }
+    result: {
+      ...evidence,
+      epoch: plan.new_epoch,
+      restored: plan.restored.name,
+      interrupted,
+      held: true
+    }
   })
   await refreshRole(env)
-  return { run, epoch: plan.new_epoch, fence }
+  return { run, epoch: plan.new_epoch, fence, interrupted }
 }

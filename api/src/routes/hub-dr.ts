@@ -5,9 +5,9 @@ import { logActivity } from '../services/activity.js'
 import { ownSession } from '../services/hub/changes/emergency.js'
 import { nextRunAfter } from '../services/hub/data/policy.js'
 import { startSelfBackup } from '../services/hub/dr/backup.js'
-import { startDrill } from '../services/hub/dr/drill.js'
+import { startDrill, sweepDrillScratch } from '../services/hub/dr/drill.js'
 import { backupKeyProblem, drToken, selfBackupDirs, standbySource } from '../services/hub/dr/env.js'
-import { FENCED_MESSAGE, STANDBY_MESSAGE } from '../services/hub/dr/guard.js'
+import { refusalOf } from '../services/hub/dr/guard.js'
 import {
   bearerOk,
   feedAnswer,
@@ -17,11 +17,22 @@ import {
   noteStandbyPull,
   peerAnswer
 } from '../services/hub/dr/peer.js'
-import { DR_ROLE_REFRESH_MS, hubDrRoleSync, setHubDrRole } from '../services/hub/dr/role-cache.js'
+import {
+  DR_ROLE_REFRESH_MS,
+  hubDrHeldSync,
+  hubDrRoleSync,
+  setHubDrRole
+} from '../services/hub/dr/role-cache.js'
 import { keptBackups, listRuns, newestBackup, newestRun, readRun } from '../services/hub/dr/runs.js'
 import { publicSettings, readSettings, saveSettings } from '../services/hub/dr/settings.js'
-import { confirmWord, planPromotion, promote, syncStandby } from '../services/hub/dr/standby.js'
-import { readState, refreshRole } from '../services/hub/dr/state.js'
+import {
+  confirmWord,
+  DR_FAIL_ALERT,
+  planPromotion,
+  promote,
+  syncStandby
+} from '../services/hub/dr/standby.js'
+import { patchState, readState, refreshRole } from '../services/hub/dr/state.js'
 import { DR_TICK_CRON, hubDrTick } from '../services/hub/dr/tick.js'
 import { DrError, type DrRunKind } from '../services/hub/dr/types.js'
 import { HubSecretError } from '../services/hub/secrets.js'
@@ -136,7 +147,7 @@ export async function drOverview(now = new Date()) {
     role,
     epoch: state.epoch,
     hub_host: confirmWord(),
-    message: role === 'standby' ? STANDBY_MESSAGE : role === 'fenced' ? FENCED_MESSAGE : null,
+    message: role === 'primary' ? null : refusalOf(role).message,
     env: {
       standby_source:
         src && src.kind !== 'bad'
@@ -175,6 +186,13 @@ export async function drOverview(now = new Date()) {
             summary: state.restored_summary
           }
         : null,
+    held: state.held_at ? { at: state.held_at, note: state.held_note } : null,
+    fail_streak: state.fail_streak,
+    failing: state.fail_streak >= DR_FAIL_ALERT,
+    split_brain: state.split_brain_at
+      ? { at: state.split_brain_at, note: state.split_brain_note }
+      : null,
+    encryption_key_problem: sealedProblem(state.restored_summary),
     fence: {
       override: state.override,
       at: state.override_at,
@@ -198,12 +216,50 @@ export async function drOverview(now = new Date()) {
   }
 }
 
+/** The last restore's sealed sample did not open with this Hub's ENCRYPTION_KEY: why, or null. */
+function sealedProblem(summary: Record<string, unknown> | null): string | null {
+  const s = (summary?.sealed ?? null) as { tried?: number; opened?: number } | null
+  if (!s?.tried || (s.opened ?? 0) >= s.tried) return null
+  return `${s.tried - (s.opened ?? 0)} of ${s.tried} sealed values in the last restore do not open with this Hub’s ENCRYPTION_KEY: set the primary’s ENCRYPTION_KEY here.`
+}
+
+/** The banner's one sentence for a role / hold / failing pulls / split brain, or null. */
+function bannerOf(
+  role: string,
+  held: boolean,
+  st: { fail_streak: number; split_brain_at: string | null; split_brain_note: string | null } | null
+): { tone: 'info' | 'danger'; message: string } | null {
+  if (st?.split_brain_at)
+    return {
+      tone: 'danger',
+      message: `Two Hubs answer as primary: ${st.split_brain_note ?? ''}`.trim()
+    }
+  if (role !== 'primary')
+    return { tone: role === 'standby' ? 'info' : 'danger', message: refusalOf(role).message }
+  if (held)
+    return {
+      tone: 'danger',
+      message:
+        'Promoted on hold: no scheduled job or boot heal runs until an administrator checks the interrupted runs and releases the hold.'
+    }
+  if (st && st.fail_streak >= DR_FAIL_ALERT)
+    return {
+      tone: 'danger',
+      message: `This standby failed to pull or restore ${st.fail_streak} times in a row: its copy is getting old.`
+    }
+  return null
+}
+
 export function hubDrRoutes(app: FastifyInstance) {
   const admin = { preHandler: requireAdmin }
-  // Before any job can tick: a standby by configuration is one from the first moment.
-  setHubDrRole(standbySource() ? 'standby' : 'primary')
+  // Before any job can tick, CLOSED: a standby by configuration is one from the first moment, and
+  // every other Hub is `unknown` (no writes, no jobs) until its stored role was read once — a
+  // fenced Hub restarted by its orchestrator never acts as primary meanwhile. A failed read keeps
+  // it closed; the refresher below tries again every 10 s.
+  setHubDrRole(standbySource() ? 'standby' : 'unknown')
   let refresher: NodeJS.Timeout | null = null
   app.addHook('onReady', async () => {
+    await sweepDrillScratch().catch(() => 0)
     await refreshRole().catch(() => undefined)
     refresher = setInterval(() => {
       refreshRole().catch(() => undefined)
@@ -216,14 +272,33 @@ export function hubDrRoutes(app: FastifyInstance) {
 
   app.get('/dr/role', { preHandler: requireAuth }, async (_req, reply) => {
     const role = hubDrRoleSync()
+    const held = hubDrHeldSync()
+    const st = await readState().catch(() => null)
+    const banner = bannerOf(role, held, st)
     reply.header('Cache-Control', 'no-store')
-    return {
-      data: {
-        role,
-        message: role === 'standby' ? STANDBY_MESSAGE : role === 'fenced' ? FENCED_MESSAGE : null
-      }
-    }
+    return { data: { role, held, message: banner?.message ?? null, tone: banner?.tone ?? null } }
   })
+
+  app.post('/dr/hold/release', admin, async (req, reply) =>
+    guarded(reply, async () => {
+      ownSessionOnly(req)
+      needRole('primary')
+      if (!hubDrHeldSync()) throw new DrError('NOT_HELD', 'This Hub is not on hold.')
+      const word = confirmWord()
+      const b = body(req)
+      if (typeof b.confirm !== 'string' || b.confirm.trim() !== word)
+        throw new DrError('CONFIRM_MISMATCH', `Type ${word} to release the hold.`, 400)
+      await patchState({ held_at: null, held_note: null })
+      await refreshRole()
+      await audit(
+        req,
+        'hold-release',
+        null,
+        'scheduled jobs and boot heals released after a promotion'
+      )
+      return { data: { held: hubDrHeldSync() } }
+    })
+  )
 
   app.get('/dr', admin, async (_req, reply) => {
     reply.header('Cache-Control', 'no-store')

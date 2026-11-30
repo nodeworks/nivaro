@@ -2,7 +2,7 @@ import { isDue } from '../data/policy.js'
 import { startSelfBackup } from './backup.js'
 import { startDrill } from './drill.js'
 import { peerCheck } from './peer.js'
-import { DR_JOB } from './role-cache.js'
+import { DR_JOB, hubDrHeldSync } from './role-cache.js'
 import { createRun, healStale, lastStarted, patchRun } from './runs.js'
 import { readSettings } from './settings.js'
 import { type SyncDeps, type SyncOutcome, syncStandby } from './standby.js'
@@ -59,6 +59,9 @@ export async function hubDrTick(
     report.role = role
     return report
   }
+  // A promoted Hub on hold makes no backup or drill either until an administrator releases it
+  // (the split-brain watch above still runs).
+  if (hubDrHeldSync()) return report
   const s = await readSettings()
   const anchor = s.updated_at ? new Date(s.updated_at) : now
   const jobs = [

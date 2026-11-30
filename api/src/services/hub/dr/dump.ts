@@ -6,6 +6,7 @@ import {
   liveColumnNames,
   resyncIdentity
 } from '../../../db/dialect/h1.js'
+import { rawRows } from '../../../db/raw-rows.js'
 import { type SqlDialect, sqlDialect } from '../../../db/sql-dialect.js'
 import { NIVARO_VERSION } from '../../../version.js'
 import { USER_CREDENTIAL_FIELDS } from '../../user-credentials.js'
@@ -119,11 +120,11 @@ export async function exportHub(
   const out: Payload['tables'] = {}
   const entries: TableEntry[] = []
   for (const t of tables) {
-    const columns = await liveColumnNames(knex, t)
+    const columns = await dbStep(t, 'reading its columns', () => liveColumnNames(knex, t))
     const hasId = columns.includes('id')
-    const rows = (await (hasId ? knex(t).select('*').orderBy('id') : knex(t).select('*'))) as Array<
-      Record<string, unknown>
-    >
+    const rows = (await dbStep(t, 'a read', () =>
+      hasId ? knex(t).select('*').orderBy('id') : knex(t).select('*')
+    )) as Array<Record<string, unknown>>
     out[t] = { columns, rows: rows.map((r) => columns.map((c) => packCell(r[c]))) }
     entries.push({ name: t, rows: rows.length, columns })
   }
@@ -218,7 +219,9 @@ export function assertFits(fit: FitReport, p: Payload): void {
 
 export interface RestoreReport {
   tables: Array<{ name: string; rows: number; mode: 'replace' | 'merge' }>
+  /** Local rows moved out of the way of a unique value the backup holds (parked). */
   renamed: Array<{ table: string; id: string; why: string }>
+  /** Rows not touched, and why (a local-only row other rows still point at). */
   skipped: Array<{ table: string; id: string; why: string }>
   /** Local rows the backup does not hold: deleted (people: disabled). */
   removed: Array<{ table: string; count: number; how: 'deleted' | 'disabled' }>
@@ -226,6 +229,33 @@ export interface RestoreReport {
 
 const qt = (d: SqlDialect, n: string) =>
   d === 'mssql' ? `[${n}]` : d === 'mysql' ? `\`${n}\`` : `"${n}"`
+
+/**
+ * A database error during a restore or export, as people (and the log) may see it: the table,
+ * the step and the driver's code — NEVER the message, which knex fills with every bound value
+ * (password hashes, tokens, sealed blobs of a whole chunk of rows).
+ */
+export function scrubbedDbError(table: string, step: string, err: unknown): DrError {
+  if (err instanceof DrError) return err
+  const e = (err ?? {}) as { code?: unknown; number?: unknown; errno?: unknown; name?: unknown }
+  const code = [e.code, e.number, e.errno, e.name].find(
+    (v) => (typeof v === 'string' && v.length <= 40) || typeof v === 'number'
+  )
+  return new DrError(
+    'RESTORE_FAILED',
+    `The database refused ${step} on ${table}${code != null ? ` (${String(code)})` : ''}.`,
+    500,
+    { table, step, db_code: code ?? null }
+  )
+}
+
+async function dbStep<T>(table: string, step: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (err) {
+    throw scrubbedDbError(table, step, err)
+  }
+}
 
 async function insertRows(
   trx: Knex.Transaction,
@@ -240,19 +270,23 @@ async function insertRows(
   const chunk = Math.max(1, Math.min(d === 'mssql' ? 1000 : 500, Math.floor(2000 / perRow)))
   for (let i = 0; i < rows.length; i += chunk) {
     const part = rows.slice(i, i + chunk).map((r) => r.map(unpackCell))
-    if (d === 'mssql') {
-      const cols = columns.map((c) => qt(d, c)).join(', ')
-      const values = part.map(() => `(${columns.map(() => '?').join(', ')})`).join(', ')
-      const insert = `INSERT INTO ${qt(d, table)} (${cols}) VALUES ${values};`
-      await trx.raw(
-        identity
-          ? `SET IDENTITY_INSERT ${qt(d, table)} ON; ${insert} SET IDENTITY_INSERT ${qt(d, table)} OFF;`
-          : insert,
-        part.flat() as never[]
-      )
-    } else {
-      await trx(table).insert(part.map((r) => Object.fromEntries(columns.map((c, j) => [c, r[j]]))))
-    }
+    await dbStep(table, 'an insert', async () => {
+      if (d === 'mssql') {
+        const cols = columns.map((c) => qt(d, c)).join(', ')
+        const values = part.map(() => `(${columns.map(() => '?').join(', ')})`).join(', ')
+        const insert = `INSERT INTO ${qt(d, table)} (${cols}) VALUES ${values};`
+        await trx.raw(
+          identity
+            ? `SET IDENTITY_INSERT ${qt(d, table)} ON; ${insert} SET IDENTITY_INSERT ${qt(d, table)} OFF;`
+            : insert,
+          part.flat() as never[]
+        )
+      } else {
+        await trx(table).insert(
+          part.map((r) => Object.fromEntries(columns.map((c, j) => [c, r[j]])))
+        )
+      }
+    })
   }
 }
 
@@ -261,60 +295,68 @@ async function replaceTable(
   table: string,
   data: { columns: string[]; rows: unknown[][] }
 ): Promise<void> {
-  await trx(table).del()
+  await dbStep(table, 'emptying the table', () => trx(table).del())
   const identity = data.columns.includes('id') && (await hasIdentityColumn(trx, table, 'id'))
   await insertRows(trx, table, data.columns, data.rows, identity)
-  if (identity) await resyncIdentity(trx, table, 'id')
+  if (identity) await dbStep(table, 'moving its id counter', () => resyncIdentity(trx, table, 'id'))
 }
 
 const LOCAL_TAG = (id: string) => `standby-${id.replace(/[^0-9a-z]/gi, '').slice(0, 12)}`
 
-/** Moves a local row that collides on a unique value out of the way (never deletes it). */
-async function clearCollisions(
+/** The unique columns of the merged core tables (besides their key). */
+const UNIQUES: Record<string, readonly string[]> = {
+  nivaro_roles: ['name'],
+  nivaro_users: ['email', 'entra_oid'],
+  nivaro_api_keys: ['key_hash']
+}
+
+/** The value a parked row holds in a unique column (unique itself: it carries the row's id). */
+function parkValue(table: string, col: string, id: string): string | null {
+  if (col === 'entra_oid') return null
+  if (table === 'nivaro_users' && col === 'email')
+    return `${LOCAL_TAG(id)}-${id.slice(-6)}@local.invalid`
+  return `__dr_park_${id}`.slice(0, 250)
+}
+
+/**
+ * Phase one of a core-table merge: every LOCAL row holding a unique value (role name, email,
+ * Entra id, key hash) that the backup gives to ANOTHER row is parked first (its value replaced by
+ * one carrying its own id). Updates and inserts then never collide — two people who swapped
+ * email addresses on the primary, or two renamed roles, restore cleanly. A parked row the backup
+ * holds gets its real value back in phase two; one it does not hold is pruned.
+ */
+async function parkCollisions(
   trx: Knex.Transaction,
   table: string,
-  row: Record<string, unknown>,
-  cols: Set<string>,
+  data: { columns: string[]; rows: unknown[][] },
   report: RestoreReport
 ): Promise<void> {
-  const id = String(row.id)
-  if (table === 'nivaro_roles' && cols.has('name') && row.name != null) {
-    const other = (await trx(table)
-      .where({ name: row.name })
-      .whereNot({ id: row.id as string })
-      .first('id')) as { id: string } | undefined
-    if (other) {
-      await trx(table)
-        .where({ id: other.id })
-        .update({ name: `${String(row.name).slice(0, 200)} (${LOCAL_TAG(String(other.id))})` })
-      report.renamed.push({ table, id: String(other.id), why: `role name "${row.name}"` })
+  const idAt = data.columns.indexOf('id')
+  if (idAt < 0) return
+  for (const col of UNIQUES[table] ?? []) {
+    const at = data.columns.indexOf(col)
+    if (at < 0) continue
+    const owner = new Map<string, string>()
+    for (const r of data.rows) {
+      const v = unpackCell(r[at])
+      if (v != null && v !== '') owner.set(String(v), String(unpackCell(r[idAt])))
     }
-  }
-  if (table === 'nivaro_users') {
-    for (const c of ['email', 'entra_oid']) {
-      if (!cols.has(c) || row[c] == null || row[c] === '') continue
-      const other = (await trx(table)
-        .where({ [c]: row[c] })
-        .whereNot({ id: row.id as string })
-        .first('id')) as { id: string } | undefined
-      if (!other) continue
-      const patch: Record<string, unknown> = {
-        email: `${LOCAL_TAG(String(other.id))}@local.invalid`
+    const values = [...owner.keys()]
+    for (let i = 0; i < values.length; i += 500) {
+      const part = values.slice(i, i + 500)
+      const local = (await dbStep(table, 'reading unique values', () =>
+        trx(table).whereIn(col, part).select('id', col)
+      )) as Array<Record<string, unknown>>
+      for (const l of local) {
+        const id = String(l.id)
+        if (owner.get(String(l[col])) === id) continue
+        await dbStep(table, 'parking a unique value', () =>
+          trx(table)
+            .where({ id: l.id as string })
+            .update({ [col]: parkValue(table, col, id) })
+        )
+        report.renamed.push({ table, id, why: `${col} given to another row by the backup` })
       }
-      if (cols.has('entra_oid')) patch.entra_oid = null
-      if (cols.has('status')) patch.status = 'suspended'
-      await trx(table).where({ id: other.id }).update(patch)
-      report.renamed.push({ table, id: String(other.id), why: `same ${c} as ${id}` })
-    }
-  }
-  if (table === 'nivaro_api_keys' && cols.has('key_hash') && row.key_hash != null) {
-    const other = (await trx(table)
-      .where({ key_hash: row.key_hash })
-      .whereNot({ id: row.id as number })
-      .first('id')) as { id: number } | undefined
-    if (other) {
-      await trx(table).where({ id: other.id }).del()
-      report.renamed.push({ table, id: String(other.id), why: 'same key (removed locally)' })
     }
   }
 }
@@ -332,6 +374,7 @@ async function mergeTable(
     report.skipped.push({ table, id: '*', why: 'the backup lacks this table’s key columns' })
     return
   }
+  await parkCollisions(trx, table, data, report)
   const cols = new Set(data.columns)
   const keyIsId = key.length === 1 && key[0] === 'id'
   const identity = cols.has('id') && (await hasIdentityColumn(trx, table, 'id'))
@@ -339,15 +382,15 @@ async function mergeTable(
   for (const packed of data.rows) {
     const row = Object.fromEntries(data.columns.map((c, j) => [c, unpackCell(packed[j])]))
     const where = Object.fromEntries(key.map((k) => [k, row[k]]))
-    const existing = await trx(table).where(where).first(key[0])
+    const existing = await dbStep(table, 'a read', () => trx(table).where(where).first(key[0]))
     if (existing) {
       const patch = Object.fromEntries(
         Object.entries(row).filter(([c]) => !key.includes(c) && c !== 'id')
       )
-      if (Object.keys(patch).length) await trx(table).where(where).update(patch)
+      if (Object.keys(patch).length)
+        await dbStep(table, 'an update', () => trx(table).where(where).update(patch))
       continue
     }
-    await clearCollisions(trx, table, row, cols, report)
     // A natural-key table (extension settings) numbers its own rows here.
     const values = keyIsId
       ? row
@@ -363,7 +406,8 @@ async function mergeTable(
     )
     if (keyIsId && identity) insertedWithId = true
   }
-  if (insertedWithId) await resyncIdentity(trx, table, 'id')
+  if (insertedWithId)
+    await dbStep(table, 'moving its id counter', () => resyncIdentity(trx, table, 'id'))
 }
 
 /**
@@ -371,20 +415,70 @@ async function mergeTable(
  * keys, `extension_id|key` for extension settings). EMPTY on purpose: a restore is
  * authoritative — a key revoked, a policy or role removed, a person deleted on the primary is
  * gone on the standby after its next restore, and so is anything made locally on the standby.
- * Add an entry only for a row the standby must own itself, and say why.
+ * Add an entry only for a row the standby must own itself, and say why. (A local-only row that
+ * other rows still point at is kept and reported — see pruneTable — never forced.)
  */
 export const STANDBY_LOCAL_KEEP: Readonly<Record<string, readonly string[]>> = {}
 
 const keyOf = (key: string[], row: Record<string, unknown>) =>
   key.map((k) => String(row[k] ?? '')).join('|')
 
+/** Every (table, column) whose foreign key points at `table` (the catalog of each engine). */
+export async function referencingColumns(
+  knex: Knex | Knex.Transaction,
+  table: string
+): Promise<Array<{ parent: string; column: string }>> {
+  const d = sqlDialect(knex)
+  const sql =
+    d === 'sqlite'
+      ? `SELECT m.name AS parent, f."from" AS col FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
+          WHERE m.type = 'table' AND f."table" = ?`
+      : d === 'pg'
+        ? `SELECT pt.relname AS parent, a.attname AS col
+             FROM pg_constraint con
+             JOIN pg_class pt ON pt.oid = con.conrelid
+             JOIN pg_namespace n ON n.oid = pt.relnamespace
+             JOIN pg_class rt ON rt.oid = con.confrelid
+             CROSS JOIN LATERAL unnest(con.conkey) AS k(attnum)
+             JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+            WHERE con.contype = 'f' AND n.nspname = current_schema() AND rt.relname = ?`
+        : d === 'mysql'
+          ? `SELECT table_name AS parent, column_name AS col FROM information_schema.key_column_usage
+              WHERE table_schema = DATABASE() AND referenced_table_name = ?`
+          : `SELECT OBJECT_NAME(fkc.parent_object_id) AS parent, c.name AS col
+               FROM sys.foreign_key_columns fkc
+               JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id
+              WHERE fkc.referenced_object_id = OBJECT_ID(?)`
+  return rawRows<{ parent: string; col: string }>(await knex.raw(sql, [table])).map((r) => ({
+    parent: String(r.parent),
+    column: String(r.col)
+  }))
+}
+
+/** Of `ids`, those some row of another table still points at (through `refs`). */
+async function stillReferenced(
+  trx: Knex.Transaction,
+  refs: Array<{ parent: string; column: string }>,
+  ids: Array<string | number>
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  for (const r of refs) {
+    const hit = (await dbStep(r.parent, 'a reference check', () =>
+      trx(r.parent).whereIn(r.column, ids).distinct(r.column)
+    )) as Array<Record<string, unknown>>
+    for (const h of hit) if (!out.has(String(h[r.column]))) out.set(String(h[r.column]), r.parent)
+  }
+  return out
+}
+
 /**
  * The authoritative half of a core-table restore (after the merge): every local row whose key
  * the backup does not hold is removed — deleted, except people, who are DISABLED instead
- * (status suspended, password and Entra id cleared, email moved out of the way): audit rows on
- * other tables keep foreign keys to them. A role is deleted after its people lose it and its
- * policies go. Runs inside the restore's transaction; a refused delete fails the whole restore,
- * so the previous copy stays (never a half-authoritative standby).
+ * (status suspended, every credential cleared, email moved out of the way): audit rows on other
+ * tables keep foreign keys to them. A role loses its people and policies first. A local-only
+ * row that some OTHER table still points at (the catalog's foreign keys — tree permissions,
+ * approval steps, queues, help videos …) is KEPT and reported instead of failing the restore
+ * forever; a parked one is given a readable name.
  */
 async function pruneTable(
   trx: Knex.Transaction,
@@ -401,60 +495,100 @@ async function pruneTable(
     data.rows.map((r) => idx.map((i) => String(unpackCell(r[i]) ?? '')).join('|'))
   )
   const keep = new Set(STANDBY_LOCAL_KEEP[table] ?? [])
-  const local = (await trx(table).select(...key)) as Array<Record<string, unknown>>
+  const local = (await dbStep(table, 'a read', () => trx(table).select(...key))) as Array<
+    Record<string, unknown>
+  >
   const gone = local.filter((r) => !want.has(keyOf(key, r)) && !keep.has(keyOf(key, r)))
   if (!gone.length) return
   const cols = new Set(await liveColumnNames(trx, table))
-  for (let i = 0; i < gone.length; i += 200) {
-    const part = gone.slice(i, i + 200)
-    if (table === 'nivaro_users') {
-      for (const r of part) {
-        const patch: Record<string, unknown> = { email: `${LOCAL_TAG(String(r.id))}@local.invalid` }
-        if (cols.has('status')) patch.status = 'suspended'
-        // Every way to sign in goes: password, static token, TOTP, IdP subject, Entra id.
-        for (const c of [...USER_CREDENTIAL_FIELDS, 'password', 'entra_oid'])
-          if (cols.has(c)) patch[c] = null
-        await trx(table)
+  if (table === 'nivaro_users') {
+    for (const r of gone) {
+      const patch: Record<string, unknown> = {
+        email: `${LOCAL_TAG(String(r.id))}-${String(r.id).slice(-6)}@local.invalid`
+      }
+      if (cols.has('status')) patch.status = 'suspended'
+      // Every way to sign in goes: password, static token, TOTP, IdP subject, Entra id.
+      for (const c of [...USER_CREDENTIAL_FIELDS, 'password', 'entra_oid'])
+        if (cols.has(c)) patch[c] = null
+      await dbStep(table, 'disabling a local account', () =>
+        trx(table)
           .where({ id: r.id as string })
           .update(patch)
-      }
-      report.removed.push({ table, count: part.length, how: 'disabled' })
-      continue
+      )
     }
-    if (key.length === 1) {
-      const ids = part.map((r) => r[key[0]] as string | number)
-      if (table === 'nivaro_roles') {
-        await trx('nivaro_users')
-          .whereIn('role', ids as string[])
-          .update({ role: null })
-        await trx('nivaro_policies')
-          .whereIn('role', ids as string[])
-          .del()
-      }
-      await trx(table).whereIn(key[0], ids).del()
-    } else {
-      for (const r of part)
-        await trx(table)
+    report.removed.push({ table, count: gone.length, how: 'disabled' })
+    return
+  }
+  if (key.length !== 1) {
+    for (const r of gone)
+      await dbStep(table, 'a delete', () =>
+        trx(table)
           .where(Object.fromEntries(key.map((k) => [k, r[k]])))
           .del()
-    }
-    report.removed.push({ table, count: part.length, how: 'deleted' })
+      )
+    report.removed.push({ table, count: gone.length, how: 'deleted' })
+    return
   }
+  const k = key[0]
+  const refs = (await referencingColumns(trx, table).catch(() => [])).filter(
+    (r) =>
+      r.parent !== table &&
+      !(table === 'nivaro_roles' && (r.parent === 'nivaro_users' || r.parent === 'nivaro_policies'))
+  )
+  let deleted = 0
+  for (let i = 0; i < gone.length; i += 200) {
+    const ids = gone.slice(i, i + 200).map((r) => r[k] as string | number)
+    if (table === 'nivaro_roles') {
+      await dbStep('nivaro_users', 'clearing a local role', () =>
+        trx('nivaro_users')
+          .whereIn('role', ids as string[])
+          .update({ role: null })
+      )
+      await dbStep('nivaro_policies', 'a delete', () =>
+        trx('nivaro_policies')
+          .whereIn('role', ids as string[])
+          .del()
+      )
+    }
+    const held = await stillReferenced(trx, refs, ids)
+    const free = ids.filter((id) => !held.has(String(id)))
+    for (const [id, by] of held) {
+      report.skipped.push({ table, id, why: `local only, kept: ${by} still points at it` })
+      if (table === 'nivaro_roles')
+        await dbStep(table, 'naming a kept local role', () =>
+          trx(table)
+            .where({ id })
+            .update({ name: `Standby-local role ${LOCAL_TAG(id)}` })
+        )
+    }
+    if (free.length) {
+      await dbStep(table, 'a delete', () => trx(table).whereIn(k, free).del())
+      deleted += free.length
+    }
+  }
+  if (deleted) report.removed.push({ table, count: deleted, how: 'deleted' })
 }
 
 /**
  * Writes a backup into `knex` in ONE transaction: Hub tables replaced (every row not in the
- * backup gone), core tables merged then pruned (STANDBY_LOCAL_KEEP aside, every local row the
- * backup does not hold is deleted, or disabled for people). The caller has checked the fit
+ * backup gone), core tables parked, merged, then pruned (STANDBY_LOCAL_KEEP aside, every local
+ * row the backup does not hold is deleted — or disabled for people, or kept and reported while
+ * another row points at it). `guard` runs first and last inside the transaction (a standby
+ * checks it is still one). Errors are scrubbed (scrubbedDbError). The caller has checked the fit
  * (assertFits). Answers what was done.
  */
-export async function restorePayload(knex: Knex, p: Payload): Promise<RestoreReport> {
+export async function restorePayload(
+  knex: Knex,
+  p: Payload,
+  opts: { guard?: (trx: Knex.Transaction) => Promise<void> } = {}
+): Promise<RestoreReport> {
   const report: RestoreReport = { tables: [], renamed: [], skipped: [], removed: [] }
   const hub = Object.keys(p.tables)
     .filter((t) => t.toLowerCase().startsWith(HUB_PREFIX) && !EXCLUDED[t.toLowerCase()])
     .sort()
   const core = CORE_TABLES.map((t) => t.name).filter((t) => p.tables[t])
   await knex.transaction(async (trx) => {
+    if (opts.guard) await opts.guard(trx)
     for (const t of hub) {
       await replaceTable(trx, t, p.tables[t])
       report.tables.push({ name: t, rows: p.tables[t].rows.length, mode: 'replace' })
@@ -465,6 +599,7 @@ export async function restorePayload(knex: Knex, p: Payload): Promise<RestoreRep
     }
     // Then authoritative: children first (keys, policies, settings), people, roles last.
     for (const t of [...core].reverse()) await pruneTable(trx, t, p.tables[t], report)
+    if (opts.guard) await opts.guard(trx)
   })
   return report
 }

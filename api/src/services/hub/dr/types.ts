@@ -107,6 +107,8 @@ export type DrCode =
   | 'STALE_EPOCH'
   | 'FEED_FAILED'
   | 'STALE_BACKUP'
+  | 'RESTORE_FAILED'
+  | 'NOT_HELD'
 
 export class DrError extends Error {
   code: DrCode

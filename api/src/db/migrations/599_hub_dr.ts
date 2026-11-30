@@ -60,6 +60,14 @@ export async function up(knex: Knex): Promise<void> {
       t.dateTime('restored_created_at').nullable()
       t.dateTime('restored_at').nullable()
       longText(t, knex, 'restored_summary').nullable()
+      // After a promotion: every scheduled job and boot heal waits until an admin releases it.
+      t.dateTime('held_at').nullable()
+      t.string('held_note', 500).nullable()
+      // Standby pulls / restores failed in a row (an issue + banner from DR_FAIL_ALERT on).
+      t.integer('fail_streak').notNullable().defaultTo(0)
+      // A peer answered "primary" with a lower epoch (split brain): issue + banner, fence retried.
+      t.dateTime('split_brain_at').nullable()
+      t.string('split_brain_note', 500).nullable()
       t.dateTime('updated_at').nullable().defaultTo(utcNow(knex))
     })
   }

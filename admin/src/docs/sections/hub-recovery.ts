@@ -60,7 +60,7 @@ export const hubRecoveryDocs: DocSection = {
     { type: 'h2', id: 'hub-recovery-fence', text: 'Promotion and the fence' },
     {
       type: 'p',
-      text: 'Two Hubs must never drive the same agents, GitLab projects or provider accounts. Every Hub has an epoch (1 to start); promotion takes the higher of its own and the primary’s, plus one. Promotion runs plan → plan hash → typed confirm (the Hub’s host name) and only for an administrator on their own browser session. It fences the old Hub first, one of two ways:'
+      text: 'Two Hubs must never drive the same agents, GitLab projects or provider accounts. Every Hub has an epoch (1 to start); promotion takes the higher of its own and the primary’s, plus one. Promotion runs plan → plan hash → typed confirm (the Hub’s host name) and only for an administrator on their own browser session; it takes the recovery lock (`DR_BUSY` while a standby restore runs, and a restore re-checks inside its own transaction that the Hub is still a standby). In every mode the administrator ticks that the old Hub’s process is stopped, that it will never start again on its old database, and that no change is half-way at GitLab or a provider (`CHECKLIST_INCOMPLETE` otherwise). It fences the old Hub first, one of two ways:'
     },
     {
       type: 'table',
@@ -69,22 +69,26 @@ export const hubRecoveryDocs: DocSection = {
         [
           'Tell it to stop (`call`)',
           'The primary answers',
-          'The standby calls `POST /api/hub/dr/feed/fence` with the new epoch. The primary records the fence in its own database and from then on refuses every change (503 `HUB_FENCED`), runs no job and answers apps as down. It must confirm before the standby takes over (`FENCE_FAILED` otherwise, nothing changes).'
+          'The standby calls `POST /api/hub/dr/feed/fence` with the new epoch. The primary records the fence in its own database and from then on refuses every change (503 `HUB_FENCED`), runs no job and answers apps as down. Its runs still open stop at their next step (every Hub run lock answers “lost” on a Hub that is not primary) and the answer lists them. It must confirm before the standby takes over (`FENCE_FAILED` otherwise, nothing changes).'
         ],
         [
           'It is down (`down`)',
-          'The primary has not answered for 10 minutes (or the standby reads a folder)',
-          'The administrator ticks that the old Hub’s process is stopped, that it will never start again on its old database, and that no change is half-way at GitLab or a provider (`CHECKLIST_INCOMPLETE` otherwise).'
+          'The primary has not answered for 10 minutes, or the standby reads a folder',
+          'Nothing can tell the old Hub. With a folder source nothing even proves it is down: the administrator also types “the old Hub is gone”.'
         ]
       ]
     },
     {
       type: 'p',
-      text: 'Self-fence: a primary that has seen a standby pull asks it every minute (`GET /api/hub/dr/peer`). When the standby answers “primary” with a higher epoch — the old primary came back after a network split — it fences itself at once. A fenced Hub is used again by redeploying it as a standby of the new primary; Lift the fence (typed confirm, own session) is only for a fence put on by mistake.'
+      text: 'Self-fence: a primary that has seen a standby pull asks it every minute (`GET /api/hub/dr/peer`). When the standby answers “primary” with a higher epoch — the old primary came back after a network split — it fences itself at once. The other way round, a new primary that finds its peer answering “primary” with a LOWER epoch (the old Hub restarted after a down promotion) raises a critical issue and a banner and tells it to fence itself, every minute until it does; the same epoch on both (two standbys promoted) is an issue and a banner for a person to settle. A fenced Hub is used again by redeploying it as a standby of the new primary; Lift the fence (typed confirm, own session) is only for a fence put on by mistake.'
     },
     {
       type: 'p',
-      text: 'After promotion the Hub writes, runs its jobs and answers apps at once. Point the Hub’s name at it (DNS or the proxy route) and remove `HUB_STANDBY` at its next deploy (the stored promotion is then cleared, so setting `HUB_STANDBY` again later really makes it a standby).'
+      text: 'After promotion the Hub writes and answers apps at once, ON HOLD: in the same step every run its copy shows as open (promotions, moves, creations, location builds, shared upgrades, scaling, config promotions, provider changes, data runs) is marked interrupted — the old Hub may have finished it after the last backup — and no scheduled job (schedules, trains, rollback rules, autoscaling, backups) and no boot heal runs until an administrator checks those runs and releases the hold (Hub recovery → Release the hold, typed host name, own session). Point the Hub’s name at it (DNS or the proxy route) and remove `HUB_STANDBY` at its next deploy (the stored promotion is then cleared, so setting `HUB_STANDBY` again later really makes it a standby).'
+    },
+    {
+      type: 'p',
+      text: 'A Hub starts closed: until it has read its stored role once it refuses every change and runs no scheduled job (503 `HUB_STARTING`), and a failed read keeps it closed — a fenced Hub restarted by its orchestrator never acts as primary meanwhile. A standby that fails to pull or restore 5 times in a row raises an issue and a banner. A refused database write in a backup or restore is reported and logged as the table and the driver code only, never a value.'
     },
     { type: 'h2', id: 'hub-recovery-objectives', text: 'RPO and RTO' },
     {
@@ -145,6 +149,7 @@ export const hubRecoveryDocs: DocSection = {
           'admin, own session',
           'Plan and promote'
         ],
+        ['`POST /api/hub/dr/hold/release`', 'admin, own session', 'Release a promoted Hub’s hold'],
         ['`POST /api/hub/dr/fence/lift`', 'admin, own session', 'Lift a mistaken fence'],
         ['`GET /api/hub/dr/role`', 'signed in', 'The banner'],
         [

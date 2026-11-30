@@ -1,7 +1,7 @@
 import { db } from '../../../db/index.js'
 import { parseJson } from '../../pipeline-engine.js'
 import { standbySource } from './env.js'
-import { setHubDrRole } from './role-cache.js'
+import { setHubDrHeld, setHubDrRole } from './role-cache.js'
 import type { DrRole } from './types.js'
 
 /**
@@ -17,6 +17,13 @@ import type { DrRole } from './types.js'
  *
  * EPOCH: 1 on a new Hub; a promotion takes max(own, the primary's) + 1. A fence names the epoch
  * that fenced it.
+ *
+ * HOLD (`held_at`): set by a promotion; a held primary runs no scheduled job (but hub-dr-tick)
+ * and no boot heal until an administrator releases it (routes/hub-dr.ts POST /dr/hold/release).
+ *
+ * FAIL CLOSED: the cached role opens only on a successful read. A read that fails keeps the
+ * current (closed) role; a database that has no state table yet (migration 599 not run) has no
+ * stored role, so the environment decides.
  */
 
 const TABLE = 'nivaro_hub_dr_state'
@@ -40,6 +47,11 @@ export interface DrState {
   restored_created_at: string | null
   restored_at: string | null
   restored_summary: Record<string, unknown> | null
+  held_at: string | null
+  held_note: string | null
+  fail_streak: number
+  split_brain_at: string | null
+  split_brain_note: string | null
 }
 
 const iso = (v: unknown): string | null => {
@@ -74,7 +86,12 @@ function fromRow(r: Record<string, unknown> | undefined): DrState {
     restored_summary:
       summary && typeof summary === 'object' && !Array.isArray(summary)
         ? (summary as Record<string, unknown>)
-        : null
+        : null,
+    held_at: iso(r?.held_at),
+    held_note: str(r?.held_note),
+    fail_streak: num(r?.fail_streak) ?? 0,
+    split_brain_at: iso(r?.split_brain_at),
+    split_brain_note: str(r?.split_brain_note)
   }
 }
 
@@ -111,15 +128,27 @@ export function effectiveRole(s: DrState, env: NodeJS.ProcessEnv = process.env):
   return s.override === 'fenced' ? 'fenced' : 'primary'
 }
 
-/** Reads the stored state, settles the role and puts it in the process cache. */
+/**
+ * Reads the stored state, settles the role and puts it (and the hold) in the process cache. A
+ * failed read throws and leaves the cache as it was (closed at boot); only a database without
+ * the state table yet counts as "nothing stored".
+ */
 export async function refreshRole(env: NodeJS.ProcessEnv = process.env): Promise<DrRole> {
-  const s = await readState()
+  let s: DrState
+  try {
+    s = await readState()
+  } catch (err) {
+    const exists = await db.schema.hasTable(TABLE).catch(() => true)
+    if (exists) throw err
+    s = fromRow(undefined)
+  }
   if (!standbySource(env) && s.override === 'promoted') {
     await patchState({ override: null })
     s.override = null
   }
   const role = effectiveRole(s, env)
   setHubDrRole(role)
+  setHubDrHeld(role === 'primary' && !!s.held_at)
   return role
 }
 
@@ -131,9 +160,12 @@ export async function refreshRole(env: NodeJS.ProcessEnv = process.env): Promise
  */
 export async function primaryAtBoot(): Promise<boolean> {
   try {
-    return (await refreshRole()) === 'primary'
+    const role = await refreshRole()
+    // A promoted Hub on hold picks nothing up: its copied runs were marked interrupted and wait
+    // for a person.
+    return role === 'primary' && !(await readState().catch(() => fromRow(undefined))).held_at
   } catch {
-    // The state table cannot be read (not migrated yet): the environment alone decides.
-    return !standbySource()
+    // The stored role could not be read: closed (a fenced Hub must never resume its runs).
+    return false
   }
 }

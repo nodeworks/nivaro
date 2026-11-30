@@ -129,7 +129,7 @@ describe('the bearer feed', () => {
       payload: { epoch: 2, note: 'test' }
     })
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toEqual({ fenced: true, epoch: 2 })
+    expect(res.json()).toMatchObject({ fenced: true, epoch: 2, open_runs: [] })
     expect(roleCache.hubDrRoleSync()).toBe('fenced')
     expect(m.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'hub-dr-fenced' }))
     const role = await app.inject({ url: '/api/hub/dr/role', headers: ADMIN })
@@ -213,5 +213,18 @@ describe('machine endpoints fail closed on a standby', () => {
     expect(post.statusCode).toBe(503)
     roleCache.setHubDrRole('fenced')
     expect((await app.inject({ url: '/api/hub/oidc/ping' })).json().code).toBe('HUB_FENCED')
+  })
+})
+
+describe('boot: closed until the stored role is read', () => {
+  it('a Hub without HUB_STANDBY registers as unknown and opens only after the read', async () => {
+    roleCache.setHubDrRole('primary')
+    const fresh = Fastify()
+    await fresh.register(async (f) => hubDrRoutes(f), { prefix: '/api/hub' })
+    expect(roleCache.hubDrRoleSync()).toBe('unknown')
+    expect(roleCache.hubDrJobAllowed('hub-data-tick')).toBe(false)
+    await fresh.ready()
+    expect(roleCache.hubDrRoleSync()).toBe('primary')
+    await fresh.close()
   })
 })

@@ -124,7 +124,15 @@ export async function startDrRun(
         e instanceof DrError
           ? e.message
           : 'The run failed unexpectedly. The Hub log has the details.'
-      if (!(e instanceof DrError)) console.error('[hub-dr] run failed', o.kind, id, e)
+      // Never the error itself: a database error's message carries every bound value (password
+      // hashes, tokens, sealed blobs). The kind, the run and the driver's code only.
+      if (!(e instanceof DrError)) {
+        const x = (e ?? {}) as { code?: unknown; number?: unknown; name?: unknown }
+        const code = [x.code, x.number, x.name].find(
+          (v) => typeof v === 'number' || (typeof v === 'string' && v.length <= 40)
+        )
+        console.error('[hub-dr] run failed', o.kind, id, code ?? 'unknown')
+      }
       await patchRun(id, {
         status: 'failed',
         error: message,

@@ -6,7 +6,7 @@ import { api } from '@/lib/api'
  * fence. Types, query keys and fetchers for /api/hub/dr/*. The S3 key pair reads as '••••••'.
  */
 
-export type DrRole = 'primary' | 'standby' | 'fenced'
+export type DrRole = 'primary' | 'standby' | 'fenced' | 'unknown'
 export type DrRunKind = 'backup' | 'drill' | 'restore' | 'promote' | 'fence'
 export type DrRunStatus = 'running' | 'done' | 'failed' | 'refused'
 
@@ -88,6 +88,12 @@ export interface DrOverview {
     last_feed_error: string | null
     summary: Record<string, unknown> | null
   } | null
+  /** A promoted Hub waits for an administrator before any scheduled job or boot heal. */
+  held: { at: string; note: string | null } | null
+  fail_streak: number
+  failing: boolean
+  split_brain: { at: string; note: string | null } | null
+  encryption_key_problem: string | null
   fence: { override: string | null; at: string | null; epoch: number | null; note: string | null }
   objectives: {
     rpo_target_minutes: number | null
@@ -112,6 +118,8 @@ export interface PromotionPlan {
   fence_modes: Array<'call' | 'down'>
   down_blocked: string | null
   checklist: Array<{ key: string; label: string }>
+  gone_phrase: string | null
+  primary_open_runs: Array<{ table: string; label: string; count: number }>
   new_epoch: number
   confirm_word: string
   warnings: string[]
@@ -145,7 +153,8 @@ export const KIND_LABEL: Record<DrRunKind, string> = {
 export const ROLE_LABEL: Record<DrRole, string> = {
   primary: 'Primary',
   standby: 'Standby',
-  fenced: 'Fenced'
+  fenced: 'Fenced',
+  unknown: 'Starting'
 }
 
 /** "12 min", "3 h", "2 days". */

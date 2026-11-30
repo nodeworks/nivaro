@@ -94,6 +94,8 @@ function RecoveryAdmin() {
       <div className='space-y-4 p-4 sm:p-6'>
         <Heading v={v} />
         <RoleStrip v={v} />
+        <Alerts v={v} />
+        {v.role === 'primary' && v.held && <HoldCard v={v} />}
         <Objectives v={v} />
         <Readiness v={v} />
         {v.role === 'standby' && <PromoteCard v={v} />}
@@ -106,7 +108,16 @@ function RecoveryAdmin() {
 }
 
 function Heading({ v }: { v: DrOverview }) {
-  const tone = v.role === 'primary' ? 'ok' : v.role === 'standby' ? 'live' : 'down'
+  const tone =
+    v.role === 'primary'
+      ? v.held
+        ? 'warn'
+        : 'ok'
+      : v.role === 'standby'
+        ? 'live'
+        : v.role === 'unknown'
+          ? 'neutral'
+          : 'down'
   return (
     <header className='flex flex-wrap items-center gap-x-3 gap-y-1'>
       <h2 className='m-0 text-[18px] font-semibold tracking-[-0.015em] text-slate-900 dark:text-foreground'>
@@ -134,6 +145,12 @@ function RoleStrip({ v }: { v: DrOverview }) {
     }
   })
   if (v.role === 'primary') return null
+  if (v.role === 'unknown')
+    return (
+      <div className='rounded-md border border-slate-200 bg-white px-4 py-3 text-[13px] text-slate-800 dark:border-border dark:bg-card dark:text-foreground'>
+        {v.message}
+      </div>
+    )
   if (v.role === 'standby') {
     const s = v.standby
     return (
@@ -196,6 +213,90 @@ function RoleStrip({ v }: { v: DrOverview }) {
         </div>
       )}
     </div>
+  )
+}
+
+/** What needs saying beside the role: two primaries, failing pulls, the wrong ENCRYPTION_KEY. */
+function Alerts({ v }: { v: DrOverview }) {
+  const items: string[] = []
+  if (v.split_brain) items.push(`Two Hubs answer as primary. ${v.split_brain.note ?? ''}`.trim())
+  if (v.failing)
+    items.push(
+      `This standby failed to pull or restore ${v.fail_streak} times in a row: its copy is getting old.${v.standby?.last_feed_error ? ` Last: ${v.standby.last_feed_error}` : ''}`
+    )
+  if (v.encryption_key_problem) items.push(v.encryption_key_problem)
+  if (!items.length) return null
+  return (
+    <div
+      role='alert'
+      className='space-y-1 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-950 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-100'
+    >
+      {items.map((t) => (
+        <p key={t} className='m-0 flex items-start gap-2'>
+          <AlertTriangle className='mt-0.5 h-3.5 w-3.5 shrink-0' aria-hidden />
+          {t}
+        </p>
+      ))}
+    </div>
+  )
+}
+
+/** A promoted Hub on hold: check the interrupted runs, then release scheduled jobs. */
+function HoldCard({ v }: { v: DrOverview }) {
+  const qc = useQueryClient()
+  const [word, setWord] = useState('')
+  const release = useMutation({
+    mutationFn: () => api.post('/hub/dr/hold/release', { confirm: word }),
+    onSuccess: () => {
+      toast.success('Hold released: scheduled jobs run again')
+      void qc.invalidateQueries({ queryKey: drKeys.all })
+    }
+  })
+  const promotion = v.runs.find((r) => r.kind === 'promote')
+  const interrupted = (promotion?.result?.interrupted ?? []) as Array<{
+    label: string
+    count: number
+  }>
+  return (
+    <SectionCard
+      title='On hold after the promotion'
+      description='No scheduled job (promotions, trains, rollbacks, scaling, backups) and no boot heal runs until you release the hold.'
+    >
+      <div className='space-y-3 p-4'>
+        <p className='m-0 text-[13px] text-slate-800 dark:text-foreground'>
+          {interrupted.length
+            ? `Marked interrupted from the copy: ${interrupted.map((r) => `${r.count} ${r.label}`).join(', ')}. The old Hub may have finished them after the last backup: check each where it ran, then resume or abandon it.`
+            : 'The copy showed no open runs.'}{' '}
+          Schedules that came due while the Hub was down run once the hold is released: look at
+          Releases and Scaling first.
+        </p>
+        <div className='flex flex-wrap items-end gap-2'>
+          <Field id='dr-release' label={`Type ${v.hub_host} to release the hold`}>
+            <Input
+              id='dr-release'
+              value={word}
+              onChange={(e) => setWord(e.target.value)}
+              autoComplete='off'
+              spellCheck={false}
+              className='h-8 w-[260px] max-w-full font-mono text-[13px]'
+            />
+          </Field>
+          <ConfirmButton
+            title='Release the hold'
+            confirmLabel='Release it?'
+            className={cn(ghostButton, 'border border-slate-300 dark:border-border')}
+            armedClassName={dangerArmed}
+            disabled={word.trim() !== v.hub_host || release.isPending}
+            onConfirm={() => release.mutate()}
+          >
+            Release the hold
+          </ConfirmButton>
+        </div>
+        {release.isError && (
+          <ErrorNotice description={hubError(release.error, 'Could not release the hold')} />
+        )}
+      </div>
+    </SectionCard>
   )
 }
 
@@ -697,6 +798,7 @@ function PromoteCard({ v }: { v: DrOverview }) {
   const [fence, setFence] = useState<'call' | 'down' | null>(null)
   const [ticks, setTicks] = useState<Record<string, boolean>>({})
   const [word, setWord] = useState('')
+  const [gone, setGone] = useState('')
   const sync = useMutation({
     mutationFn: () => api.post('/hub/dr/standby/sync', {}),
     onSuccess: () => {
@@ -714,6 +816,7 @@ function PromoteCard({ v }: { v: DrOverview }) {
       setFence(p.fence_modes[0] ?? null)
       setTicks({})
       setWord('')
+      setGone('')
     }
   })
   const go = useMutation({
@@ -722,10 +825,11 @@ function PromoteCard({ v }: { v: DrOverview }) {
         plan_hash: plan?.plan_hash,
         confirm: word,
         fence,
-        checklist: ticks
+        checklist: ticks,
+        ...(plan?.gone_phrase ? { gone } : {})
       }),
     onSuccess: () => {
-      toast.success('This Hub is now the primary')
+      toast.success('This Hub is now the primary, on hold until you release it')
       setPlan(null)
       void qc.invalidateQueries({ queryKey: drKeys.all })
     },
@@ -735,8 +839,8 @@ function PromoteCard({ v }: { v: DrOverview }) {
     }
   })
   const allTicked = plan?.checklist.every((c) => ticks[c.key]) ?? false
-  const ready =
-    !!plan && !!fence && word.trim() === plan.confirm_word && (fence === 'call' || allTicked)
+  const goneOk = !plan?.gone_phrase || gone.trim().toLowerCase() === plan.gone_phrase.toLowerCase()
+  const ready = !!plan && !!fence && word.trim() === plan.confirm_word && allTicked && goneOk
   return (
     <SectionCard
       title='Promote this standby'
@@ -855,11 +959,11 @@ function PromoteCard({ v }: { v: DrOverview }) {
                 )}
                 <p className='m-0 text-[12px] text-slate-600 dark:text-muted-foreground'>
                   {fence === 'call'
-                    ? 'The primary still answers: it is told to stop changing anything and must confirm before this Hub takes over.'
+                    ? 'The primary still answers: it is told to stop changing anything and must confirm before this Hub takes over. Its open runs stop at their next step. Confirm each of these too:'
                     : 'The primary cannot be told. Confirm each of these yourself:'}
                 </p>
               </fieldset>
-              {fence === 'down' && (
+              {
                 <ul className='m-0 list-none space-y-2 p-0'>
                   {plan.checklist.map((c) => (
                     <li key={c.key}>
@@ -878,7 +982,27 @@ function PromoteCard({ v }: { v: DrOverview }) {
                     </li>
                   ))}
                 </ul>
+              }
+              {plan.gone_phrase && (
+                <Field
+                  id='dr-gone'
+                  label={`Type “${plan.gone_phrase}”`}
+                  hint='This standby reads a folder: nothing here can prove the old Hub is down.'
+                >
+                  <Input
+                    id='dr-gone'
+                    value={gone}
+                    onChange={(e) => setGone(e.target.value)}
+                    autoComplete='off'
+                    spellCheck={false}
+                    className='h-8 w-[260px] max-w-full text-[13px]'
+                  />
+                </Field>
               )}
+              <p className='m-0 text-[12px] text-slate-600 dark:text-muted-foreground'>
+                Promoted, this Hub starts on hold: the runs its copy shows as open are marked
+                interrupted for you to check, and no scheduled job runs until you release the hold.
+              </p>
               <div className='flex flex-wrap items-end gap-2'>
                 <Field id='dr-confirm' label={`Type ${plan.confirm_word} to promote`}>
                   <Input
@@ -1024,8 +1148,9 @@ function Runbook({ v }: { v: DrOverview }) {
     standby: [
       'Check the apps first: they keep running, and people sign in to them directly while the Hub is gone. Nothing is urgent for them.',
       'Open Hub recovery on the standby and press Plan the promotion.',
-      'If the old Hub still answers, choose Tell it to stop. If it does not, wait until it has been silent 10 minutes, stop its process (scale it to 0, or turn its host off), then choose It is down and tick each item.',
-      `Type ${host} and press Promote to primary. This Hub starts writing, running jobs and answering apps at once.`,
+      'If the old Hub still answers, choose Tell it to stop. If it does not, wait until it has been silent 10 minutes, stop its process (scale it to 0, or turn its host off), then choose It is down. Tick each item either way.',
+      `Type ${host} and press Promote to primary. This Hub takes changes and answers apps at once, ON HOLD: runs its copy showed as open are marked interrupted and no scheduled job runs yet.`,
+      'Check each interrupted run where it ran (a stack, GitLab, a provider): the old Hub may have finished it. Resume or abandon each, look at Releases and Scaling for schedules that came due, then Release the hold.',
       `Point the Hub’s name (${host}) at this Hub: DNS or the proxy route. Apps sign in through it again within a minute of the name moving.`,
       'At the next deploy of this Hub, remove HUB_STANDBY. Leave HUB_BACKUP_KEY, HUB_DR_TOKEN and ENCRYPTION_KEY as they are.',
       'Bring the old machine back only as a standby of this one: deploy it with HUB_STANDBY set to this Hub’s address and an empty database.'
@@ -1035,8 +1160,8 @@ function Runbook({ v }: { v: DrOverview }) {
       'Copy the backup files to a folder the new Hub can read (from the bucket: aws s3 sync, or mount the share) and set HUB_STANDBY to that folder.',
       'Start it. Within a minute it restores the newest backup on its own; Hub recovery shows the copy and its age.',
       'Sign in (people and roles come back with the backup) and check the apps, environments and deploy locations are there.',
-      'Make sure the lost Hub cannot start again on its old database, then plan the promotion and choose It is down.',
-      `Type ${host}, promote, move the Hub’s name to this Hub and remove HUB_STANDBY at its next deploy.`,
+      'Make sure the lost Hub cannot start again on its old database, then plan the promotion, tick each item and type “the old Hub is gone”.',
+      `Type ${host}, promote, check the interrupted runs and release the hold, move the Hub’s name to this Hub and remove HUB_STANDBY at its next deploy.`,
       'Set up Hub recovery again on the new primary: settings come back with the backup; a standby is set up the same way as before.'
     ],
     setup: [

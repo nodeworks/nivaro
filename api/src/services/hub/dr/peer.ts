@@ -1,6 +1,8 @@
 import { timingSafeEqual } from 'node:crypto'
+import { safeFetch } from '../../../lib/ssrf.js'
 import { NIVARO_VERSION } from '../../../version.js'
 import { cleanPeerOrigin, drToken } from './env.js'
+import { countOpenRuns, type OpenRunCount } from './open-runs.js'
 import { hubDrRoleSync } from './role-cache.js'
 import { createRun, newestBackup, patchRun, readRun } from './runs.js'
 import { readSettings } from './settings.js'
@@ -34,9 +36,11 @@ export function bearerOk(header: unknown, env: NodeJS.ProcessEnv = process.env):
 }
 
 export interface FeedAnswer {
-  role: DrRole
+  role: DrRole | 'unknown'
   epoch: number
   hub_version: string
+  /** Runs this Hub still has open (a fenced Hub's stop at their next lock renewal). */
+  open_runs: OpenRunCount[]
   latest: {
     id: number
     file_name: string
@@ -49,11 +53,16 @@ export interface FeedAnswer {
 }
 
 export async function feedAnswer(): Promise<FeedAnswer> {
-  const [state, latest] = await Promise.all([readState(), newestBackup()])
+  const [state, latest, open] = await Promise.all([
+    readState(),
+    newestBackup(),
+    countOpenRuns().catch(() => [])
+  ])
   return {
     role: hubDrRoleSync(),
     epoch: state.epoch,
     hub_version: NIVARO_VERSION,
+    open_runs: open,
     latest:
       latest?.file_name != null
         ? {
@@ -106,12 +115,13 @@ export async function fenceSelf(o: {
   note?: unknown
   by?: string | null
   via?: DrRun['started_via']
-}): Promise<{ fenced: true; epoch: number }> {
+}): Promise<{ fenced: true; epoch: number; open_runs: OpenRunCount[] }> {
   const epoch = Number(o.epoch)
   if (!Number.isInteger(epoch) || epoch < 1)
     throw new DrError('STALE_EPOCH', 'A fence names the new Hub’s epoch (a whole number).', 400)
   const state = await readState()
-  if (state.override === 'fenced' && state.fence_epoch === epoch) return { fenced: true, epoch }
+  if (state.override === 'fenced' && state.fence_epoch === epoch)
+    return { fenced: true, epoch, open_runs: await countOpenRuns().catch(() => []) }
   if (epoch <= state.epoch)
     throw new DrError(
       'STALE_EPOCH',
@@ -135,10 +145,15 @@ export async function fenceSelf(o: {
   })
   await patchRun(id, { result: { fenced: true, epoch, note } })
   await refreshRole()
-  return { fenced: true, epoch }
+  // Each still-open run loses its lock at its next renewal and stops (role-cache).
+  return { fenced: true, epoch, open_runs: await countOpenRuns().catch(() => []) }
 }
 
-export async function peerAnswer(): Promise<{ role: DrRole; epoch: number; hub_version: string }> {
+export async function peerAnswer(): Promise<{
+  role: DrRole | 'unknown'
+  epoch: number
+  hub_version: string
+}> {
   const state = await readState()
   return { role: hubDrRoleSync(), epoch: state.epoch, hub_version: NIVARO_VERSION }
 }
@@ -146,20 +161,58 @@ export async function peerAnswer(): Promise<{ role: DrRole; epoch: number; hub_v
 export type PeerFetch = (url: string, init: RequestInit) => Promise<Response>
 
 /**
- * The self-fence: a primary that knows a peer asks it every minute. A peer that answers
- * "primary" with a HIGHER epoch replaced this Hub while it could not hear: fence at once.
+ * The peer origin was LEARNED (a header a token holder sent), so it is fetched through the SSRF
+ * guard (pinned, checked address; a private one needs SSRF_ALLOW_HOSTS), never plain fetch.
+ */
+const guardedFetch: PeerFetch = (url, init) =>
+  safeFetch(url, {
+    ...(init as Record<string, unknown>),
+    redirect: 'error',
+    timeoutMs: 5_000
+  } as never)
+
+async function raiseSplitBrain(note: string): Promise<void> {
+  await patchState({
+    split_brain_at: new Date().toISOString(),
+    split_brain_note: note.slice(0, 500)
+  })
+  try {
+    const { stableIssueKey, trackError } = await import('../../error-tracking.js')
+    await trackError({
+      source: 'server',
+      route: 'hub/dr',
+      severity: 'critical',
+      message: `Two Hubs answer as primary: ${note}`,
+      fingerprint: stableIssueKey('hub-dr-split-brain'),
+      refreshDetails: true
+    })
+  } catch {
+    // the banner (split_brain_at) still says it
+  }
+}
+
+/**
+ * The self-fence and the split-brain watch: a primary that knows a peer asks it every minute.
+ *  - the peer answers "primary" with a HIGHER epoch: it replaced this Hub while it could not
+ *    hear → fence this Hub at once;
+ *  - the peer answers "primary" with a LOWER epoch: the old Hub is running again (restarted after
+ *    a "down" promotion, or a lifted fence) → raise a critical issue + banner and tell it to
+ *    fence itself (it accepts a strictly newer epoch), again on every tick until it does;
+ *  - the SAME epoch: two Hubs promoted from one primary → critical issue + banner (no automatic
+ *    winner: a person decides).
  */
 export async function peerCheck(
   deps: { fetch?: PeerFetch; env?: NodeJS.ProcessEnv } = {}
-): Promise<'fenced' | 'ok' | 'no_peer' | 'unreachable'> {
+): Promise<'fenced' | 'ok' | 'no_peer' | 'unreachable' | 'split_brain'> {
   if (hubDrRoleSync() !== 'primary') return 'no_peer'
   const env = deps.env ?? process.env
   const token = drToken(env)
   const state = await readState()
   if (!token || !state.peer_origin) return 'no_peer'
+  const call = deps.fetch ?? guardedFetch
   let body: { role?: unknown; epoch?: unknown } | null = null
   try {
-    const res = await (deps.fetch ?? fetch)(`${state.peer_origin}/api/hub/dr/peer`, {
+    const res = await call(`${state.peer_origin}/api/hub/dr/peer`, {
       headers: { Authorization: `Bearer ${token}` },
       redirect: 'error',
       signal: AbortSignal.timeout(5_000)
@@ -177,7 +230,11 @@ export async function peerCheck(
     peer_role: typeof body?.role === 'string' ? body.role.slice(0, 16) : null,
     peer_epoch: Number.isInteger(epoch) ? epoch : null
   }).catch(() => undefined)
-  if (body?.role === 'primary' && Number.isInteger(epoch) && epoch > state.epoch) {
+  if (body?.role !== 'primary' || !Number.isInteger(epoch)) {
+    if (state.split_brain_at) await patchState({ split_brain_at: null, split_brain_note: null })
+    return 'ok'
+  }
+  if (epoch > state.epoch) {
     await fenceSelf({
       epoch,
       note: `The Hub at ${state.peer_origin} answered as primary with a newer epoch (${epoch}).`,
@@ -185,7 +242,28 @@ export async function peerCheck(
     })
     return 'fenced'
   }
-  return 'ok'
+  if (epoch === state.epoch) {
+    await raiseSplitBrain(
+      `this Hub and ${state.peer_origin} both answer as primary at epoch ${epoch}. Stop one of them and redeploy it as a standby.`
+    )
+    return 'split_brain'
+  }
+  await raiseSplitBrain(
+    `the old Hub at ${state.peer_origin} answers as primary (epoch ${epoch}, this Hub ${state.epoch}). This Hub is telling it to fence itself; stop its process if it does not.`
+  )
+  try {
+    const res = await call(`${state.peer_origin}/api/hub/dr/feed/fence`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ epoch: state.epoch, note: 'A newer primary found this Hub running.' }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000)
+    })
+    await res.body?.cancel().catch(() => undefined)
+  } catch {
+    // tried again next tick
+  }
+  return 'split_brain'
 }
 
 /** Lifts a fence (a mistaken one): administrator, own session, typed confirm (route). */

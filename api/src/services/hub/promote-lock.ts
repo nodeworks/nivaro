@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { getApp } from '../io-holder.js'
+import { hubDrRunsStopped } from './dr/role-cache.js'
 import type { PromotionBlocker } from './promote-types.js'
 
 /**
@@ -235,6 +236,9 @@ export function redisPromoteLock(redis: PromoteRedis): PromoteLock {
       return ok === 'OK' ? token : null
     },
     async renew(envId, token) {
+      // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+      // here and stop at their next checkpoint.
+      if (hubDrRunsStopped()) return false
       try {
         return (
           Number(
@@ -309,6 +313,9 @@ export const memoryPromoteLock: PromoteLock = {
     return token
   },
   async renew(envId, token) {
+    // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+    // here and stop at their next checkpoint.
+    if (hubDrRunsStopped()) return false
     const held = memLocks.get(hubPromoteLockKey(envId))
     if (held?.token !== token) return false
     held.until = Date.now() + LOCK_TTL_MS
@@ -436,6 +443,9 @@ export function sharedLock(redis: PromoteRedis | null): SharedLock {
         return held && held.until > Date.now() ? sharedHolderOf(held.token) : null
       },
       async renew(id, token) {
+        // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+        // here and stop at their next checkpoint.
+        if (hubDrRunsStopped()) return false
         const held = memShared.get(hubSharedLockKey(id))
         if (held?.token !== token) return false
         held.until = Date.now() + LOCK_TTL_MS
@@ -472,6 +482,9 @@ export function sharedLock(redis: PromoteRedis | null): SharedLock {
       return sharedHolderOf(value)
     },
     async renew(id, token) {
+      // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+      // here and stop at their next checkpoint.
+      if (hubDrRunsStopped()) return false
       try {
         return (
           Number(await redis.eval(RENEW_SCRIPT, 1, hubSharedLockKey(id), token, LOCK_TTL_MS)) === 1
@@ -557,6 +570,9 @@ export function branchLock(redis: PromoteRedis | null): BranchLock {
         return held && held.until > Date.now() ? branchHolderOf(held.token) : null
       },
       async renew(ref, token) {
+        // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+        // here and stop at their next checkpoint.
+        if (hubDrRunsStopped()) return false
         const held = memBranch.get(hubBranchLockKey(ref))
         if (held?.token !== token) return false
         held.until = Date.now() + LOCK_TTL_MS
@@ -592,6 +608,9 @@ export function branchLock(redis: PromoteRedis | null): BranchLock {
       return branchHolderOf(value)
     },
     async renew(ref, token) {
+      // Hub disaster recovery: a fenced (or not yet known) Hub's runs lose their lock
+      // here and stop at their next checkpoint.
+      if (hubDrRunsStopped()) return false
       try {
         return (
           Number(await redis.eval(RENEW_SCRIPT, 1, hubBranchLockKey(ref), token, LOCK_TTL_MS)) === 1

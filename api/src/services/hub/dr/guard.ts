@@ -38,6 +38,8 @@ const WRITE_OPEN = [
 
 export const STANDBY_MESSAGE =
   'This Hub is a standby copy of the primary Hub: it accepts no changes. Make changes on the primary, or promote this Hub under Hub recovery if the primary is lost.'
+export const STARTING_MESSAGE =
+  'This Hub has not read its recovery role yet (standby, fenced or primary): it accepts no changes until it has. Try again in a moment.'
 export const FENCED_MESSAGE =
   'This Hub was replaced by another Hub (fenced): it accepts no changes and runs no jobs. See Hub recovery.'
 
@@ -70,6 +72,15 @@ export function normalizePath(url: string): string {
   return `/${out.join('/')}`.toLowerCase()
 }
 
+export type DrRefusalCode = 'HUB_STANDBY' | 'HUB_FENCED' | 'HUB_STARTING'
+
+/** The code and sentence a non-primary role answers. */
+export function refusalOf(role: string): { code: DrRefusalCode; message: string } {
+  if (role === 'standby') return { code: 'HUB_STANDBY', message: STANDBY_MESSAGE }
+  if (role === 'fenced') return { code: 'HUB_FENCED', message: FENCED_MESSAGE }
+  return { code: 'HUB_STARTING', message: STARTING_MESSAGE }
+}
+
 const isMachine = (p: string) => MACHINE.some((re) => re.test(p))
 
 /**
@@ -81,11 +92,10 @@ export function drRefusal(
   method: string,
   url: string,
   routeUrl?: string | null
-): { status: 503; code: 'HUB_STANDBY' | 'HUB_FENCED'; message: string } | null {
+): { status: 503; code: DrRefusalCode; message: string } | null {
   const role = hubDrRoleSync()
   if (role === 'primary') return null
-  const code = role === 'standby' ? ('HUB_STANDBY' as const) : ('HUB_FENCED' as const)
-  const message = role === 'standby' ? STANDBY_MESSAGE : FENCED_MESSAGE
+  const { code, message } = refusalOf(role)
   const paths = [normalizePath(url), ...(routeUrl ? [normalizePath(routeUrl)] : [])]
   if (paths.some(isMachine)) return { status: 503, code, message }
   const m = method.toUpperCase()
@@ -107,11 +117,7 @@ function send(reply: FastifyReply, r: NonNullable<ReturnType<typeof drRefusal>>)
 export async function drMachineGate(_req: FastifyRequest, reply: FastifyReply) {
   const role = hubDrRoleSync()
   if (role === 'primary') return
-  send(reply, {
-    status: 503,
-    code: role === 'standby' ? 'HUB_STANDBY' : 'HUB_FENCED',
-    message: role === 'standby' ? STANDBY_MESSAGE : FENCED_MESSAGE
-  })
+  send(reply, { status: 503, ...refusalOf(role) })
   return reply
 }
 

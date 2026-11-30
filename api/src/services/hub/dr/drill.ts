@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -88,7 +88,11 @@ async function sqliteScratch(
   } catch {
     return null
   }
-  const file = join(tmpdir(), `nivaro-hub-drill-${process.pid}-${id}.sqlite`)
+  // The scratch copy is the DECRYPTED Hub database (password hashes, tokens): a private folder
+  // (0700) and file (0600), removed after the drill; a crash leaves it to sweepDrillScratch.
+  const dir = await mkdtemp(join(tmpdir(), `${SCRATCH_PREFIX}${id}-`))
+  const file = join(dir, 'drill.sqlite')
+  await writeFile(file, '', { mode: 0o600 })
   const knex = knexFactory({
     client: 'better-sqlite3',
     connection: { filename: file },
@@ -99,9 +103,30 @@ async function sqliteScratch(
     knex,
     done: async () => {
       await knex.destroy().catch(() => undefined)
-      for (const f of [file, `${file}-wal`, `${file}-shm`]) await rm(f, { force: true })
+      await rm(dir, { recursive: true, force: true })
     }
   }
+}
+
+export const SCRATCH_PREFIX = 'nivaro-hub-drill-'
+
+/**
+ * Removes scratch folders a drill that crashed left behind (boot, and older than an hour — a
+ * drill running in another process on the same host is never touched). Answers how many.
+ */
+export async function sweepDrillScratch(dir = tmpdir(), olderThanMs = 3600_000): Promise<number> {
+  let n = 0
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!name.startsWith(SCRATCH_PREFIX)) continue
+    const at = await stat(join(dir, name)).then(
+      (x) => x.mtimeMs,
+      () => Date.now()
+    )
+    if (Date.now() - at < olderThanMs) continue
+    await rm(join(dir, name), { recursive: true, force: true }).catch(() => undefined)
+    n++
+  }
+  return n
 }
 
 /** Makes the backup's tables in the scratch database: its columns, no constraints. */
