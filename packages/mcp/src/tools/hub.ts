@@ -423,7 +423,7 @@ export function registerHubTools(
     {
       title: 'Plan changes to provider resources',
       description:
-        'Plans (never runs) creating, changing, deleting or adopting provider resources: reads the provider and answers what would happen — operations, risks, blockers — and the link to the change where a person starts it. Never put secret values (keys, tokens, passwords) in fields: a person sends those from the Hub.',
+        'Plans (never runs) creating, changing, deleting, adopting or unadopting provider resources: reads the provider and answers what would happen — operations, risks, blockers — and the link to the change where a person starts it. unadopt (resource_id) plans the Hub to stop managing a resource it adopted: nothing changes at the provider and nothing is read there. Never put secret values (keys, tokens, passwords) in fields: a person sends those from the Hub.',
       inputSchema: {
         connection_id: id('connection'),
         scope: z.enum(['app', 'shared']),
@@ -432,7 +432,15 @@ export function registerHubTools(
         ops: z
           .array(
             z.object({
-              action: z.enum(['create', 'update', 'delete', 'adopt', 'reapply', 'accept']),
+              action: z.enum([
+                'create',
+                'update',
+                'delete',
+                'adopt',
+                'reapply',
+                'accept',
+                'unadopt'
+              ]),
               resource_id: z.number().int().optional().describe('The managed resource id.'),
               type: z.string().min(1).max(100).optional().describe('Resource type key.'),
               fields: z.record(z.string(), z.unknown()).optional(),

@@ -63,6 +63,7 @@ import {
   judgeChangeGates,
   judgeOrigin
 } from './gates.js'
+import { unadoptBlockers, unadoptReason } from './unadopt.js'
 
 /**
  * Hub provider changes, step 1 — the plan (spec "The change engine"). Reads the provider
@@ -685,14 +686,16 @@ function orderWork(work: Work[]): Work[] {
       }
     }
   }
-  // Deletes: a delete of a resource runs before the delete of anything it points at.
+  // Deletes (and unadopts): a resource goes before anything it points at.
   for (const w of work) {
-    if (w.action !== 'delete' || !w.row) continue
+    if ((w.action !== 'delete' && w.action !== 'unadopt') || !w.row) continue
     for (const r of w.row.refs) {
       const parent = byRow.get(r.resourceId)
-      if (parent?.action === 'delete') after.get(parent.index)?.add(w.index)
+      if (parent && parent !== w && parent.action === w.action)
+        after.get(parent.index)?.add(w.index)
     }
-    for (const other of work) if (other.action !== 'delete') after.get(w.index)?.add(other.index)
+    if (w.action === 'delete')
+      for (const other of work) if (other.action !== 'delete') after.get(w.index)?.add(other.index)
   }
   const out: Work[] = []
   const state = new Map<number, 'visiting' | 'done'>()
@@ -936,7 +939,7 @@ export async function computePlan(
   const seenRows = new Set<number>()
   for (const [i, op] of req.ops.entries()) {
     const action = op.action
-    if (!['create', 'update', 'delete', 'adopt', 'reapply', 'accept'].includes(action))
+    if (!['create', 'update', 'delete', 'adopt', 'reapply', 'accept', 'unadopt'].includes(action))
       throw refuse('INVALID_FIELDS', `Operation ${i + 1}: unknown action ${String(action)}.`)
     let row: HubResourceRow | null = null
     if (action === 'create' || action === 'adopt') {
@@ -957,6 +960,16 @@ export async function computePlan(
     opRows.push(row)
     opTypes.push(type)
   }
+  // Unadopt forgets rows and calls no provider: it is planned on its own, never beside a change
+  // that writes (several unadopts together are fine — parents with their children).
+  const unadopting = new Set<number>()
+  for (const [i, op] of req.ops.entries())
+    if (op.action === 'unadopt' && opRows[i]) unadopting.add((opRows[i] as HubResourceRow).id)
+  if (unadopting.size && req.ops.some((o) => o.action !== 'unadopt'))
+    throw refuse(
+      'INVALID_FIELDS',
+      'Stop managing is planned on its own: plan the other operations as a separate change.'
+    )
 
   // Access BEFORE any provider call.
   const access = await judgeAccess(
@@ -1067,6 +1080,9 @@ export async function computePlan(
       if (typeof op.externalId !== 'string' || !op.externalId.trim())
         sub.push({ field: 'externalId', message: 'is required' })
       else stored.externalId = op.externalId.trim()
+    } else if (action === 'unadopt') {
+      for (const k of Object.keys(inFields))
+        sub.push({ field: k, message: 'is not an option of stop managing' })
     }
     let deleteAll = false
     if (action === 'delete') {
@@ -1222,7 +1238,8 @@ export async function computePlan(
     let ctx = contextFor(conn, region)
     let costFor: { desired: DesiredResource | null } | null = null
     let observed: Observed | null = null
-    if (w.externalId && w.action !== 'create') {
+    // Unadopt never calls the provider, not even to read.
+    if (w.externalId && w.action !== 'create' && w.action !== 'unadopt') {
       try {
         observed = await conn.adapter.observe(ctx, w.type.key, w.externalId)
       } catch (e) {
@@ -1241,7 +1258,25 @@ export async function computePlan(
       }
     }
     let planned: PlannedOp[]
-    if (w.action === 'adopt') {
+    if (w.action === 'unadopt') {
+      const row = w.row as HubResourceRow
+      // The Hub made it: forgetting it would orphan a part that may bill. That is a delete.
+      if (!row.adopted)
+        throw refuse(
+          'NOT_ADOPTED',
+          `The Hub made ${w.type.label} ${row.name ?? row.external_id ?? row.id}; it was not adopted. Delete it instead — the Hub never forgets a resource it made.`
+        )
+      for (const b of await unadoptBlockers(row, unadopting)) blockers.push(b)
+      planned = [
+        engineOp(
+          'noop',
+          w,
+          unadoptReason(w.type.label, row.name ?? row.external_id ?? `#${row.id}`),
+          {},
+          'unadopt'
+        )
+      ]
+    } else if (w.action === 'adopt') {
       if (!observed) throw refuse('NOT_FOUND', 'The provider does not have that resource.')
       if (rowOf(w.type.key, w.externalId as string) != null)
         throw refuse('RESOURCE_ALREADY_MANAGED', 'The Hub already manages this resource.')

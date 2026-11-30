@@ -161,7 +161,7 @@ export const PROVIDER_ROUTES: HubRoute[] = [
       environmentId: n('The environment of the app'),
       ops: list(
         'object',
-        '{action: create|update|delete|adopt|reapply|accept, resourceId?, type?, fields?, externalId?}'
+        '{action: create|update|delete|adopt|reapply|accept|unadopt, resourceId?, type?, fields?, externalId?}. unadopt (resourceId) stops managing an ADOPTED resource: the Hub forgets its row and calls nothing at the provider; refused NOT_ADOPTED, HAS_DEPENDENTS, IN_USE or LOCATION_USES_IT'
       )
     }
   }),

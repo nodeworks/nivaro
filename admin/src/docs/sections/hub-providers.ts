@@ -70,10 +70,37 @@ export const hubProvidersDocs: DocSection = {
         'A create that never reached the provider leaves a row with no provider id, shown as "Creating…" or "Create failed". Resume continues it when the engine would; Discard (`POST /api/hub/resources/:id/discard`, two-press) drops the row and closes its failed change as cancelled. Discard makes no provider call, is refused while the change runs (`RESOURCE_BUSY`) and for a resource the provider has (`BAD_STATUS`).'
       ]
     },
+    { type: 'h3', id: 'hub-providers-unadopt', text: 'Stop managing an adopted resource' },
+    {
+      type: 'p',
+      text: 'Stop managing (on the row of an adopted resource, next to its other actions) is the way back from Adopt: the Hub forgets the resource and changes nothing at the provider. It stays there exactly as it is, but the Hub no longer watches it for drift, tracks its cost or changes it; its outputs, bindings and domain watch go with the row. It runs through the change flow like adopt (plan, gates, a two-press start, the change history and audit `hub-resource-unadopt`) as the operation `unadopt` with a `resourceId`, and makes no provider call at all, not even a read. Who may: the same people who may adopt there — an app’s owners for its own resources through an allowed connection (production as the owner rule says), Hub administrators for shared ones. It cannot be undone; adopt the resource again from the connection’s Not managed list.'
+    },
+    {
+      type: 'table',
+      head: ['Refused with', 'When'],
+      rows: [
+        [
+          '`NOT_ADOPTED`',
+          'The Hub made the resource. Letting go of it would leave a part that may still bill: delete it instead.'
+        ],
+        [
+          '`HAS_DEPENDENTS`',
+          'Another managed resource points at it (named). Stop managing or delete those first, or stop managing them in the same change.'
+        ],
+        [
+          '`IN_USE`',
+          'An app or environment uses it: an output binding, a database server record, a deploy component, a notify route, or a deploy location or new-app target that puts its DNS names in it (named).'
+        ],
+        [
+          '`LOCATION_USES_IT`',
+          'An AWS deploy location that is not removed lists it as a part it made or adopted. Remove the location first; its removal leaves adopted parts at the provider.'
+        ]
+      ]
+    },
     { type: 'h2', id: 'hub-providers-flow', text: 'The change flow' },
     {
       type: 'p',
-      text: 'Nothing at a provider changes outside a reviewed plan. A person (or the API) asks for a plan of one or more operations on one connection: create, update, delete, adopt, reapply (put the provider back) or accept (take the provider’s values). The Hub reads the provider, works out what would happen, and stores a planned change. Nothing is written at the provider while planning.'
+      text: 'Nothing at a provider changes outside a reviewed plan. A person (or the API) asks for a plan of one or more operations on one connection: create, update, delete, adopt, reapply (put the provider back), accept (take the provider’s values) or unadopt (stop managing an adopted resource; no provider call). The Hub reads the provider, works out what would happen, and stores a planned change. Nothing is written at the provider while planning.'
     },
     {
       type: 'table',
@@ -97,7 +124,7 @@ export const hubProvidersDocs: DocSection = {
         ],
         [
           'Undo',
-          'Offered on an applied change, only while it is the newest change of its resources. It plans the way back (create becomes delete, update goes back to the stored before-state, delete becomes create from it) as a new planned change that passes every gate again. Adopt and accept are not undone, and a field the type calls non-reversible refuses the undo (`NOT_REVERSIBLE`).'
+          'Offered on an applied change, only while it is the newest change of its resources. It plans the way back (create becomes delete, update goes back to the stored before-state, delete becomes create from it) as a new planned change that passes every gate again. Adopt, accept and stop managing are not undone, and a field the type calls non-reversible refuses the undo (`NOT_REVERSIBLE`).'
         ],
         [
           'Cancel, discard',
@@ -771,7 +798,7 @@ export const hubProvidersApiDocs: DocSection = {
     },
     {
       type: 'p',
-      text: 'Answers carry the route’s `data` envelope. A refusal carries a code: `STALE_PLAN`, `CONFIRM_MISMATCH`, `FROZEN`, `OUTSIDE_WINDOW`, `MOVE_OPEN`, `CHECKLIST_REQUIRED`, `CONNECTION_NOT_ALLOWED`, `SHARED_ADMIN_ONLY`, `SHARED_IN_USE`, `PRODUCTION_ADMIN_ONLY`, `ADMIN_ONLY`, `RESOURCE_BUSY`, `PRECONDITION_CHANGED`, `ALREADY_EXISTS`, `NOT_REVERSIBLE`, `ORIGIN_INVALID`, `HUB_WRITE_NOT_FOR_AGENTS`, `DELEGATED_NO_WRITE` and others; a provider failure is 502 `PROVIDER_ERROR` or `AUTH_FAILED`. Secret fields are never answered: a connection shows a mask, a fingerprint and the secret field names; a stored change shows secrets as `{secret: true, fingerprint}` and never carries a sealed value.'
+      text: 'Answers carry the route’s `data` envelope. A refusal carries a code: `STALE_PLAN`, `CONFIRM_MISMATCH`, `FROZEN`, `OUTSIDE_WINDOW`, `MOVE_OPEN`, `CHECKLIST_REQUIRED`, `CONNECTION_NOT_ALLOWED`, `SHARED_ADMIN_ONLY`, `SHARED_IN_USE`, `PRODUCTION_ADMIN_ONLY`, `ADMIN_ONLY`, `RESOURCE_BUSY`, `PRECONDITION_CHANGED`, `ALREADY_EXISTS`, `NOT_REVERSIBLE`, `NOT_ADOPTED`, `HAS_DEPENDENTS`, `IN_USE`, `LOCATION_USES_IT`, `ORIGIN_INVALID`, `HUB_WRITE_NOT_FOR_AGENTS`, `DELEGATED_NO_WRITE` and others; a provider failure is 502 `PROVIDER_ERROR` or `AUTH_FAILED`. Secret fields are never answered: a connection shows a mask, a fingerprint and the secret field names; a stored change shows secrets as `{secret: true, fingerprint}` and never carries a sealed value.'
     },
     { type: 'h2', id: 'hub-providers-api-graphql', text: 'GraphQL' },
     {

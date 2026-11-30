@@ -283,13 +283,144 @@ describe('ResourcesPanel', () => {
     await waitFor(() => expect(h.post).toHaveBeenCalledWith('/hub/resources/10/discard', undefined))
   })
 
+  it('Stop managing shows only on an adopted resource; it plans, shows the plan, then confirms and starts', async () => {
+    const adopted = res({
+      id: 7,
+      provider: 'aws',
+      type: 'aws.s3_bucket',
+      external_id: 'arn:aws:s3:::legacy',
+      name: 'legacy-bucket',
+      adopted: true,
+      observed: null
+    })
+    const made = res({
+      id: 8,
+      provider: 'aws',
+      type: 'aws.s3_bucket',
+      external_id: 'arn:aws:s3:::made',
+      name: 'made-bucket',
+      observed: null
+    })
+    routes([adopted, made], [conn])
+    const op = {
+      kind: 'noop',
+      action: 'unadopt',
+      type: 'aws.s3_bucket',
+      resourceId: 7,
+      externalId: 'arn:aws:s3:::legacy',
+      reason:
+        'Stop managing S3 bucket legacy-bucket. Nothing changes at the provider: it stays there as it is. The Hub forgets it and will no longer watch, cost-track or change it.',
+      changes: [],
+      preconditions: {},
+      risk: []
+    }
+    const plan = {
+      changeId: 50,
+      planHash: 'h-unadopt',
+      status: 'planned',
+      ops: [op],
+      gates: [],
+      needsConfirm: null,
+      needsApproval: false,
+      blockers: []
+    }
+    const row = (status: string) => ({
+      id: 50,
+      status,
+      plan_hash: 'h-unadopt',
+      plan: { ops: [op], gates: [], needsConfirm: null, needsApproval: false, blockers: [] },
+      steps: []
+    })
+    let stored = row('planned')
+    const get = h.get.getMockImplementation() as (url: string) => Promise<unknown>
+    h.get.mockImplementation((url: string) =>
+      url === '/hub/resource-changes/50' ? Promise.resolve({ data: { data: stored } }) : get(url)
+    )
+    h.post.mockImplementation((url: string) => {
+      if (url === '/hub/resources/plan') return Promise.resolve({ data: { data: plan } })
+      stored = row('applied')
+      return Promise.resolve({ data: { data: { ...plan, status: 'applied' } } })
+    })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: /Outside resources/ }))
+    await screen.findByText('legacy-bucket')
+    expect(screen.queryByRole('button', { name: 'Stop managing made-bucket' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop managing legacy-bucket' }))
+    await waitFor(() =>
+      expect(h.post).toHaveBeenCalledWith('/hub/resources/plan', {
+        connectionId: 2,
+        scope: 'app',
+        appId: 4,
+        environmentId: 5,
+        ops: [{ action: 'unadopt', resourceId: 7 }]
+      })
+    )
+    // The plan says plainly that nothing changes at the provider.
+    expect(await screen.findByText(/Nothing changes at the provider/)).toBeTruthy()
+    // Two presses: nothing starts on the first.
+    const start = screen.getByRole('button', { name: /^Stop managing \(nothing changes/ })
+    fireEvent.click(start)
+    expect(h.post).not.toHaveBeenCalledWith('/hub/resource-changes/50/start', expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: 'Stop managing it?' }))
+    await waitFor(() =>
+      expect(h.post).toHaveBeenCalledWith('/hub/resource-changes/50/start', {
+        planHash: 'h-unadopt'
+      })
+    )
+    // Applied: nothing to undo (nothing happened at the provider).
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Plan undo/ })).toBeNull())
+  })
+
+  it('a refusal of Stop managing shows the server’s words', async () => {
+    const adopted = res({
+      id: 7,
+      provider: 'aws',
+      type: 'aws.s3_bucket',
+      external_id: 'arn:aws:s3:::legacy',
+      name: 'legacy-bucket',
+      adopted: true,
+      observed: null
+    })
+    routes([adopted], [conn])
+    h.post.mockRejectedValue({
+      response: {
+        status: 409,
+        data: {
+          code: 'IN_USE',
+          error:
+            'S3 bucket legacy-bucket is in use by the binding UPLOADS_BUCKET on staging. Remove that first.'
+        }
+      }
+    })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: /Outside resources/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop managing legacy-bucket' }))
+    expect(await screen.findByText('This is still in use')).toBeTruthy()
+    expect(screen.getByText(/binding UPLOADS_BUCKET on staging/)).toBeTruthy()
+  })
+
   it('without the right to deploy here, no actions show', async () => {
-    routes(resources, [conn])
+    routes(
+      [
+        ...resources,
+        res({
+          id: 12,
+          provider: 'aws',
+          type: 'aws.s3_bucket',
+          external_id: 'arn:aws:s3:::old',
+          name: 'old-bucket',
+          adopted: true,
+          observed: null
+        })
+      ],
+      [conn]
+    )
     mount(false)
     fireEvent.click(await screen.findByRole('button', { name: /Outside resources/ }))
     await screen.findByRole('region', { name: 'Hosting and servers' })
     expect(screen.queryByRole('button', { name: /Re-apply/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Stop managing/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Add resource/ })).toBeNull()
   })
 })

@@ -140,7 +140,7 @@ export interface HubResourcePlanRequest {
   scope: 'app' | 'shared'
   appId?: number
   environmentId?: number
-  /** `{action: create|update|delete|adopt|reapply|accept, resourceId?, type?, fields?, externalId?}` */
+  /** `{action: create|update|delete|adopt|reapply|accept|unadopt, resourceId?, type?, fields?, externalId?}` (unadopt: stop managing an adopted resource; nothing changes at the provider) */
   ops: Array<Record<string, unknown>>
 }
 

@@ -264,6 +264,31 @@ describe('Hub MCP tools', () => {
     })
   })
 
+  it('plans an unadopt (stop managing) like any other op, through the plan route only', async () => {
+    await setup()
+    const planned = textOf(
+      await mcp.callTool({
+        name: 'hub_plan_resources',
+        arguments: {
+          connection_id: 7,
+          scope: 'app',
+          app_id: 3,
+          environment_id: 11,
+          ops: [{ action: 'unadopt', resource_id: 42 }]
+        }
+      })
+    )
+    expect(planned.note).toBe(PLAN_ONLY_NOTE)
+    expect(calls.map((c) => `${c._method} ${c._path}`)).toEqual(['POST /hub/resources/plan'])
+    expect(calls[0]._body).toEqual({
+      connectionId: 7,
+      scope: 'app',
+      appId: 3,
+      environmentId: 11,
+      ops: [{ action: 'unadopt', resourceId: 42 }]
+    })
+  })
+
   it('no Hub tool ever calls a route that starts, cancels or changes something', async () => {
     await setup({ adminTools: true })
     for (const name of [...HUB_TOOL_NAMES, ...HUB_ADMIN_TOOL_NAMES]) {

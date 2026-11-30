@@ -21,7 +21,8 @@ import { createPlannedChange } from './run.js'
  *    change added are cleared); every changed field must be reversible for the type;
  *  - a delete by creating it again from its before-state (a type with a snapshot keeps the
  *    snapshot ref on the original step; restoring from it is the adapter's own create);
- *  - adopt / accept change nothing at the provider and are not undone.
+ *  - adopt / accept / unadopt change nothing at the provider and are not undone (an unadopted
+ *    resource is adopted again from the connection's Not managed list).
  * Only the newest change of its resources can be undone (NOT_REVERSIBLE otherwise).
  */
 

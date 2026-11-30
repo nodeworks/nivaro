@@ -97,6 +97,7 @@ import { HUB_MASK } from '../services/hub/secrets.js'
  *   GET|PUT /apps/:id/connections           owner | admin the app's allowed connections
  *   GET    /resources, /resources/:id       owners: only their apps' resources
  *   POST   /resources/plan                  signed in     the engine judges who may plan what
+ *                                                         (unadopt = stop managing an adopted resource)
  *   POST   /resources/:id/discard           signed in     drop a create that never reached the provider
  *   GET    /resource-changes[/:id]          owners: only their apps' changes
  *   POST   /resource-changes/:id/{start,cancel,resume,undo}   signed in (the engine judges)
@@ -491,7 +492,15 @@ function activityLog(
 
 // ── Plan input ──
 
-const PLAN_ACTIONS = new Set(['create', 'update', 'delete', 'adopt', 'reapply', 'accept'])
+const PLAN_ACTIONS = new Set([
+  'create',
+  'update',
+  'delete',
+  'adopt',
+  'reapply',
+  'accept',
+  'unadopt'
+])
 const MAX_OPS = 100
 
 function planRequestOf(b: Body): PlanRequest | string {
@@ -510,7 +519,7 @@ function planRequestOf(b: Body): PlanRequest | string {
   for (const raw of b.ops) {
     const o = plainObject(raw)
     if (!o || typeof o.action !== 'string' || !PLAN_ACTIONS.has(o.action))
-      return 'Every op needs an action: create, update, delete, adopt, reapply or accept.'
+      return 'Every op needs an action: create, update, delete, adopt, reapply, accept or unadopt.'
     const op: PlanRequestOp = { action: o.action as PlanRequestOp['action'] }
     if (o.resourceId !== undefined && o.resourceId !== null) {
       const id = idParam(o.resourceId)

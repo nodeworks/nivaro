@@ -144,6 +144,7 @@ const LABELS: Record<string, string> = {
   'hub-resource-delete': 'Resource deleted',
   'hub-resource-adopt': 'Resource adopted',
   'hub-resource-accept': 'Resource: provider state accepted',
+  'hub-resource-unadopt': 'Resource no longer managed (left at the provider)',
   'hub-resource-action': 'Resource: operation run'
 }
 

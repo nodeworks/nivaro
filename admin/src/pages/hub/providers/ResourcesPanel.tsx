@@ -1,6 +1,15 @@
 import { ConfirmButton, ErrorNotice } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, ExternalLink, KeyRound, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import {
+  ChevronRight,
+  ExternalLink,
+  KeyRound,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Unlink
+} from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ProductionGuard } from '@/components/hub-brand/HubBits'
@@ -408,6 +417,7 @@ export function ResourceRow({
   const del: RowAction = { kind: 'plan', resource: r, action: 'delete' }
   const reapply: RowAction = { kind: 'plan', resource: r, action: 'reapply' }
   const accept: RowAction = { kind: 'plan', resource: r, action: 'accept' }
+  const unadopt: RowAction = { kind: 'plan', resource: r, action: 'unadopt' }
   const outputs: RowAction = { kind: 'outputs', resource: r }
   const hasOutputs = showOutputs && !pending && (type?.outputs?.length ?? 0) > 0
   return (
@@ -544,6 +554,18 @@ export function ResourceRow({
             <Pencil className='h-3.5 w-3.5' aria-hidden />
           </button>
         )}
+        {canDeploy && !pending && r.adopted && (
+          <button
+            type='button'
+            aria-label={`Stop managing ${name}`}
+            aria-pressed={pressed(unadopt)}
+            data-tip='The Hub forgets it; nothing changes at the provider'
+            className={cn(ghostButton, pressed(unadopt) && 'bg-accent')}
+            onClick={() => onAction(unadopt)}
+          >
+            <Unlink className='h-3.5 w-3.5' aria-hidden /> Stop managing
+          </button>
+        )}
         {canDeploy && !pending && type?.capabilities.delete && (
           <button
             type='button'
@@ -569,7 +591,10 @@ export function ResourceRow({
   )
 }
 
-/** Plans one action on a resource as soon as it opens (delete, re-apply, accept), then the view. */
+/**
+ * Plans one action on a resource as soon as it opens (delete, re-apply, accept, stop managing),
+ * then the view.
+ */
 export function PlanNow({
   resource,
   action,
@@ -616,7 +641,7 @@ export function PlanNow({
   return (
     <div role='status' className='space-y-1.5'>
       <p className='m-0 text-[12px] text-slate-600 dark:text-slate-300'>
-        Reading the provider to plan it…
+        {action === 'unadopt' ? 'Checking what still uses it…' : 'Reading the provider to plan it…'}
       </p>
       <Skeleton className='h-12 w-full' />
     </div>

@@ -25,7 +25,7 @@ export interface HubActor {
 
 // ── Plan input ──
 
-export type PlanAction = 'create' | 'update' | 'delete' | 'adopt' | 'reapply' | 'accept'
+export type PlanAction = 'create' | 'update' | 'delete' | 'adopt' | 'reapply' | 'accept' | 'unadopt'
 
 export interface PlanRequestOp {
   /**
@@ -35,6 +35,9 @@ export interface PlanRequestOp {
    * adopt   — bind `externalId` of `type` to the scope, no provider write.
    * reapply — plan `resourceId` back to its desired state (after drift).
    * accept  — desired := observed for `resourceId` (after drift), no provider write.
+   * unadopt — the Hub stops managing `resourceId`, a resource it ADOPTED: its row is forgotten
+   *           (soft-deleted, outputs / bindings / watch state dropped). No provider call, ever:
+   *           the resource stays at the provider as it is (engine/unadopt.ts).
    */
   action: PlanAction
   resourceId?: number
@@ -246,6 +249,13 @@ export const RESOURCE_CHANGE_CODES = {
   AMBIGUOUS_OWN: 409,
   // Task 11a: a carried change whose run is not (or no longer) the one it names.
   ORIGIN_INVALID: 409,
+  // Unadopt (engine/unadopt.ts): the Hub made this resource (a delete, never an unadopt), other
+  // managed resources point at it, an app / environment / Hub record uses it, or a deploy
+  // location's build lists it as its own.
+  NOT_ADOPTED: 409,
+  HAS_DEPENDENTS: 409,
+  IN_USE: 409,
+  LOCATION_USES_IT: 409,
   NOT_IMPLEMENTED: 501,
   // Task 3b: the provider refused the connection's credentials (never retryable — fix the keys).
   AUTH_FAILED: 502,

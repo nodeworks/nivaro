@@ -124,10 +124,16 @@ export function ChangeView({
 
   const blocked = model.blockers.length > 0
   const confirmOk = !model.needsConfirm || confirm.trim() === model.needsConfirm
-  const reversible = model.ops.every((op) => {
-    const t = idx.type(op.type)
-    return t?.reversible !== false
-  })
+  // Engine ops (adopt, accept, stop managing) change nothing at the provider: nothing to undo.
+  const reversible =
+    model.ops.some((op) => op.kind !== 'noop') &&
+    model.ops.every((op) => {
+      const t = idx.type(op.type)
+      return t?.reversible !== false
+    })
+  const startable = model.ops.some((o) => o.kind !== 'noop' || isEngineOp(o.action))
+  // Stop managing: a two-press start that says once more that the provider is left as it is.
+  const unadopting = model.ops.length > 0 && model.ops.every((o) => o.action === 'unadopt')
   const steps = model.steps
   const resumable = isResumable(status, steps, model.resumable)
   const failedStep = [...steps].reverse().find((s) => s.status === 'failed') ?? null
@@ -258,7 +264,7 @@ export function ChangeView({
       )}
 
       {/* ── Actions by status ── */}
-      {status === 'planned' && !blocked && model.ops.some((o) => o.kind !== 'noop') && (
+      {status === 'planned' && !blocked && startable && (
         <div className='space-y-2'>
           {model.needsConfirm && (
             <div className='space-y-1.5'>
@@ -286,26 +292,51 @@ export function ChangeView({
             </p>
           )}
           <div className='flex flex-wrap items-center gap-2'>
-            <Button
-              size='sm'
-              className='h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
-              disabled={!confirmOk || act.isPending}
-              onClick={() =>
-                act.mutate({
-                  verb: 'start',
-                  body: {
-                    planHash: model.planHash,
-                    ...(model.needsConfirm ? { confirm: confirm.trim() } : {})
-                  }
-                })
-              }
-            >
-              {act.isPending
-                ? 'Starting…'
-                : model.needsApproval
-                  ? 'Request approval'
-                  : 'Start change'}
-            </Button>
+            {unadopting && !model.needsApproval ? (
+              <ConfirmButton
+                title='Stop managing (nothing changes at the provider)'
+                confirmLabel={
+                  model.ops.length === 1
+                    ? 'Stop managing it?'
+                    : `Stop managing ${model.ops.length}?`
+                }
+                className='inline-flex h-8 items-center gap-1.5 rounded-md bg-nvr-cyan px-3 text-[13px] font-medium text-white hover:bg-nvr-cyan/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50 disabled:opacity-50'
+                armedClassName='bg-nvr-cyan/90 ring-2 ring-nvr-cyan/40'
+                disabled={!confirmOk || act.isPending}
+                onConfirm={() =>
+                  act.mutate({
+                    verb: 'start',
+                    body: {
+                      planHash: model.planHash,
+                      ...(model.needsConfirm ? { confirm: confirm.trim() } : {})
+                    }
+                  })
+                }
+              >
+                {act.isPending ? 'Starting…' : 'Stop managing'}
+              </ConfirmButton>
+            ) : (
+              <Button
+                size='sm'
+                className='h-8 bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
+                disabled={!confirmOk || act.isPending}
+                onClick={() =>
+                  act.mutate({
+                    verb: 'start',
+                    body: {
+                      planHash: model.planHash,
+                      ...(model.needsConfirm ? { confirm: confirm.trim() } : {})
+                    }
+                  })
+                }
+              >
+                {act.isPending
+                  ? 'Starting…'
+                  : model.needsApproval
+                    ? 'Request approval'
+                    : 'Start change'}
+              </Button>
+            )}
             <Button
               size='sm'
               variant='ghost'
@@ -625,7 +656,13 @@ function ChangeValue({ spec, value }: { spec: FieldSpec | null; value: unknown }
   return <span className={cn(!words && 'hub-fact font-mono')}>{text}</span>
 }
 
+/** Ops the engine runs itself: no provider write, still a step to start (adopt, accept, unadopt). */
+const isEngineOp = (a: string | undefined) => a === 'adopt' || a === 'accept' || a === 'unadopt'
+
 const ACTION_WORDS: Record<string, string> = {
+  adopt: 'Adopt',
+  accept: 'Accept',
+  unadopt: 'Stop managing',
   dispatch: 'Run workflow',
   promote: 'Promote',
   rollback: 'Roll back',

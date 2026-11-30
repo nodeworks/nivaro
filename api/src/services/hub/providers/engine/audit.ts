@@ -27,6 +27,7 @@ export type ResourceAuditAction =
   | 'hub-resource-delete'
   | 'hub-resource-adopt'
   | 'hub-resource-accept'
+  | 'hub-resource-unadopt'
   | 'hub-resource-action'
   | 'hub-resource-discard'
 
@@ -60,6 +61,7 @@ export async function auditChange(
 export function opAuditAction(op: PlannedOp): ResourceAuditAction {
   if (op.action === 'adopt') return 'hub-resource-adopt'
   if (op.action === 'accept') return 'hub-resource-accept'
+  if (op.action === 'unadopt') return 'hub-resource-unadopt'
   if (op.action) return 'hub-resource-action'
   if (op.kind === 'create') return 'hub-resource-create'
   if (op.kind === 'delete') return 'hub-resource-delete'

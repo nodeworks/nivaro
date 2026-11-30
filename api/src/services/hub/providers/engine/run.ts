@@ -87,6 +87,7 @@ import {
   withDefaults
 } from './plan.js'
 import { AUTH_FAILED, changeResumable } from './resume-rule.js'
+import { forgetAdopted, unadoptBlockers } from './unadopt.js'
 
 /**
  * Hub provider changes, steps 2–4 — confirm, apply, after (spec "The change engine"):
@@ -717,13 +718,59 @@ async function execute(changeId: number, runKey: string, hold: ResourceHold): Pr
           message: `The type ${op.type} is no longer registered.`,
           retryable: false
         })
-      if (op.kind === 'noop' && op.action !== 'adopt' && op.action !== 'accept') {
+      if (
+        op.kind === 'noop' &&
+        op.action !== 'adopt' &&
+        op.action !== 'accept' &&
+        op.action !== 'unadopt'
+      ) {
         steps[i] = { ...steps[i], status: 'skipped', finishedAt: now() }
         await persist()
         return
       }
       let resId = steps[i].resourceId ?? p.resourceIds[i] ?? created.get(source) ?? null
       let res: HubResourceRow | null = resId != null ? await readResource(resId) : null
+      // ── Unadopt: the Hub forgets an adopted row. No provider call of any kind. ──
+      if (op.action === 'unadopt') {
+        if (!res)
+          return failStep(i, {
+            code: 'NOT_FOUND',
+            message: 'The resource row is gone.',
+            retryable: false
+          })
+        // Already forgotten (a resumed run): done.
+        if (res.deleted_at)
+          return finishStep(
+            i,
+            op,
+            res.id,
+            res.external_id,
+            { ok: true, externalId: res.external_id, observed: null, answer: { forgotten: true } },
+            null
+          )
+        if (!res.adopted)
+          return failStep(i, {
+            code: 'NOT_ADOPTED',
+            message: 'The Hub made this resource; it was not adopted. Delete it instead.',
+            retryable: false
+          })
+        // Judged again now: something may have started using it since the start.
+        const together = new Set(p.resourceIds.filter((x): x is number => x != null))
+        const blocked = (await unadoptBlockers(res, together))[0]
+        if (blocked)
+          return failStep(i, { code: blocked.code, message: blocked.message, retryable: false })
+        steps[i] = { ...steps[i], before: res.observed ?? null, beforeDesired: res.desired ?? null }
+        await persist()
+        await forgetAdopted(res.id)
+        return finishStep(
+          i,
+          op,
+          res.id,
+          res.external_id,
+          { ok: true, externalId: res.external_id, observed: null, answer: { forgotten: true } },
+          null
+        )
+      }
       const region = regionFor(
         conn.row.config,
         isRecord(reqOp?.fields) ? reqOp.fields : (res?.desired ?? null),

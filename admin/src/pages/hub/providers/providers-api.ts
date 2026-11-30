@@ -248,7 +248,15 @@ export interface ListPage {
 
 // ─── Contract mirror (engine/contract.ts) ────────────────────────────────────
 
-export type PlanAction = 'create' | 'update' | 'delete' | 'adopt' | 'reapply' | 'accept'
+export type PlanAction =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'adopt'
+  | 'reapply'
+  | 'accept'
+  /** Stop managing an adopted resource: the Hub forgets it, nothing changes at the provider. */
+  | 'unadopt'
 
 export interface PlanRequestOp {
   action: PlanAction
@@ -844,6 +852,14 @@ export const PROVIDER_CODE_COPY: Record<string, { title: string; hint?: string }
     title: 'Something with that name already exists at the provider',
     hint: 'The Hub did not make it. Adopt it from the connection’s Not managed list instead.'
   },
+  // Unadopt ("Stop managing"). The last three carry the server's sentence (it names what uses it).
+  NOT_ADOPTED: {
+    title: 'The Hub made this resource',
+    hint: 'Only an adopted resource can be let go. Delete it instead, so nothing is left billing at the provider.'
+  },
+  HAS_DEPENDENTS: { title: 'Other resources still point at this' },
+  IN_USE: { title: 'This is still in use' },
+  LOCATION_USES_IT: { title: 'A deploy location uses this' },
   ORIGIN_INVALID: {
     title: 'The run this change belongs to has ended',
     hint: 'It was made by a promotion, a creation or a retirement that is no longer running. Start that again, or plan the change yourself.'
@@ -965,6 +981,14 @@ export const PROVIDER_CODE_COPY: Record<string, { title: string; hint?: string }
   }
 }
 
+/** Refusals whose server sentence names what is in the way: shown as the hint, as sent. */
+const SERVER_SENTENCE_CODES = new Set([
+  'CONNECTION_IN_USE',
+  'HAS_DEPENDENTS',
+  'IN_USE',
+  'LOCATION_USES_IT'
+])
+
 /** A provider refusal that waiting will not fix (not retryable): no "try again" in the hint. */
 const PROVIDER_REFUSED_HINT =
   'The provider said no; trying again will not change that. Details for support has what it said.'
@@ -990,7 +1014,7 @@ export function providerError(
     const words = problems.filter((p): p is string => typeof p === 'string' && !isRawErrorText(p))
     if (words.length) out.hint = words.join(' ')
   } else if (
-    d.code === 'CONNECTION_IN_USE' &&
+    SERVER_SENTENCE_CODES.has(d.code ?? '') &&
     typeof body?.error === 'string' &&
     !isRawErrorText(body.error)
   )
