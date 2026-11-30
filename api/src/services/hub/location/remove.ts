@@ -26,6 +26,13 @@
 // `heartbeat_at`, build row `updated_at`) every minute; a lost lock stops the run at the next
 // safe point and writes nothing (the row stays `removing` with a stale heartbeat for the watcher
 // to resume). A failed removal leaves the build `removing`; starting again resumes the same row.
+//
+// Azure locations (Hub program 2, idea #11): the same run, in the order VM → network interface →
+// public IP → PostgreSQL server → network security group → subnet → virtual network → resource
+// group (refused by the adapter while it still holds anything). The Azure DNS zone is never
+// deleted. Azure's delete waits for its own long-running operation, so a part's row going is the
+// answer; Azure's "still in use" refusals (`IN_USE`, `GROUP_NOT_EMPTY`) are tried again until the
+// part's deadline, as AWS's DependencyViolation is.
 import { createHash } from 'node:crypto'
 import { db } from '../../../db/index.js'
 import { defaultKeyedLock, type KeyedLock } from '../create/store.js'
@@ -130,6 +137,10 @@ const REMOVE_ORDER: readonly string[] = [
   // A Neon shared database stands alone (its database server record went in the driver step).
   'neon_project',
   'instance',
+  // Azure: the VM's interface, then its address (the interface holds both).
+  'nic',
+  'public_ip',
+  'postgres_server',
   'elastic_ip',
   // Full domains: another domain's certificate on the HTTPS listener (`listener_cert:<domain>`,
   // `domain_cert:<domain>`) goes before the listener; the certificate itself with the others.
@@ -152,7 +163,11 @@ const REMOVE_ORDER: readonly string[] = [
   'internet_gateway',
   'subnet_b',
   'subnet_a',
-  'vpc'
+  'vpc',
+  // Azure: the subnet, its network, and last the resource group they all sat in.
+  'subnet',
+  'vnet',
+  'resource_group'
 ]
 
 /** Where a part with no known role (made by a build change, not recorded by role) goes. */
@@ -172,11 +187,26 @@ const TYPE_SLOT: Record<string, string> = {
   'aws.internet_gateway': 'internet_gateway',
   'aws.subnet': 'subnet_a',
   'aws.vpc': 'vpc',
-  'neon.project': 'neon_project'
+  'neon.project': 'neon_project',
+  'azure.virtual_machine': 'instance',
+  'azure.network_interface': 'nic',
+  'azure.public_ip': 'public_ip',
+  'azure.postgres_server': 'postgres_server',
+  'azure.network_security_group': 'agent_sg',
+  'azure.subnet': 'subnet',
+  'azure.virtual_network': 'vnet',
+  'azure.resource_group': 'resource_group'
 }
 
 /** Picked by the person, never made by a build: a removal never deletes one. */
-const NEVER_DELETED_TYPES: ReadonlySet<string> = new Set(['aws.route53_zone'])
+const NEVER_DELETED_TYPES: ReadonlySet<string> = new Set(['aws.route53_zone', 'azure.dns_zone'])
+
+/**
+ * Refusals of a provider whose delete waits for itself (Azure) that mean "something still uses
+ * this part" (azure/infra.ts IN_USE; a resource group that still holds a part going away): wait
+ * and try again until the part's deadline.
+ */
+const WAIT_AGAIN_CODES: ReadonlySet<string> = new Set(['IN_USE', 'GROUP_NOT_EMPTY'])
 
 const RDS_TYPE = 'aws.rds_instance'
 
@@ -592,7 +622,7 @@ export async function startLocationRemoval(
     if (confirm !== build.key)
       throw new LocationRemovalError(
         'CONFIRM_REQUIRED',
-        `Type the location key (${build.key}) to remove it and everything it made at AWS. This cannot be undone.`
+        `Type the location key (${build.key}) to remove it and everything it made at ${(build.plan as { provider?: unknown } | null)?.provider === 'azure' ? 'Azure' : 'AWS'}. This cannot be undone.`
       )
     if (build.status === 'removed')
       throw new LocationRemovalError('ALREADY_REMOVED', 'This location is already removed.')
@@ -843,14 +873,23 @@ export async function runLocationRemoval(
         // A part made on another connection (a Neon project): deleted there; the engine's delete
         // waits for Neon's own operations, so its row going is the answer.
         if (row.provider !== 'aws') {
-          const out = await carry(role, { action: 'delete', resourceId }, row.connection_id)
-          if (await rowGone(resourceId)) return 'deleted'
-          if (out.status === 'applied')
-            throw new StepFailure(
-              'PART_REMAINS',
-              `${row.name ?? role} is still there after its delete.`
-            )
-          throw failureOf(out)
+          // Azure answers a delete once its own operation ends (azure/infra.ts), so the row going
+          // is the answer; a part something still uses is tried again until the deadline.
+          const until = now() + deadlineMs
+          for (;;) {
+            checkpoint()
+            const out = await carry(role, { action: 'delete', resourceId }, row.connection_id)
+            if (await rowGone(resourceId)) return 'deleted'
+            if (out.status === 'applied')
+              throw new StepFailure(
+                'PART_REMAINS',
+                `${row.name ?? role} is still there after its delete.`
+              )
+            const code =
+              out.status === 'failed' && out.changeId ? await failureCode(out.changeId) : null
+            if (!code || !WAIT_AGAIN_CODES.has(code) || now() >= until) throw failureOf(out)
+            await sleep(pollMs)
+          }
         }
         // The id is read again each time: a pending part (no id yet) gets one when its delete
         // finds it at AWS by the Hub's tag, and the wait below must then wait for THAT.

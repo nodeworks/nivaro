@@ -1,4 +1,4 @@
-// Hub deploy location (AWS): upkeep settings and the host's reboot status (Hub agent 0.2.8).
+// Hub deploy location (AWS and Azure): upkeep settings and the host's reboot status (Hub agent 0.2.8).
 //
 // One `nivaro_hub_location_upkeep` row per location driver (none = the defaults: no automatic
 // reboot, no window of its own). It keeps:

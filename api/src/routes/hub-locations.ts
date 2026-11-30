@@ -67,7 +67,9 @@ import { ProviderError } from '../services/hub/providers/types.js'
 import { actorOf } from './hub-providers.js'
 
 /**
- * Hub deploy locations on AWS (HUB=on only, mounted by hubRoutes under /api/hub, admin only):
+ * Hub deploy locations on AWS and Azure (HUB=on only, mounted by hubRoutes under /api/hub, admin
+ * only). An Azure location is the same routes with `provider: 'azure'` in the planned input (Hub
+ * program 2, idea #11); every row answers its `provider`:
  *
  *   GET  /locations                            builds: region, TLS mode, shared database, driver,
  *                                              current hub_cidrs, status, suspension, run-rate,
@@ -557,7 +559,7 @@ function refusal(reply: FastifyReply, err: unknown) {
       reply,
       502,
       CODE.test(err.code) ? err.code : 'PROVIDER_ERROR',
-      'AWS refused or did not answer; check the connection and try again.'
+      'The cloud provider refused or did not answer; check the connection and try again.'
     )
   reply.log.error({ err: (err as Error | null)?.name ?? typeof err }, 'hub location route failed')
   return fail(reply, 500, 'HUB_ERROR', 'The Hub could not do that; see the server log.')
@@ -708,6 +710,10 @@ function runRate(parts: Part[]): number | null {
   return known.length ? known.reduce((n, p) => n + (p.monthly_cents as number), 0) : null
 }
 
+/** The cloud a build is on (its plan's `provider`; absent = aws). */
+const providerOfRow = (row: LocationBuildRow): 'aws' | 'azure' =>
+  (row.plan as { provider?: unknown } | null)?.provider === 'azure' ? 'azure' : 'aws'
+
 const inputOf = (row: LocationBuildRow): Partial<LocationInput> =>
   ((row.plan as { input?: Partial<LocationInput> } | null)?.input ?? {}) as Partial<LocationInput>
 
@@ -752,11 +758,17 @@ async function listLocations() {
   // Full domains: the managed public zones of each connection (Create app's zone-aware hint).
   const { managedPublicZones } = await import('../services/hub/create/location-rules.js')
   const zonesBy = new Map<number, string[]>()
-  for (const c of new Set(builds.map((b) => b.connection_id)))
-    zonesBy.set(
-      c,
-      (await managedPublicZones(c)).map((z) => z.name)
-    )
+  for (const b of builds)
+    if (!zonesBy.has(b.connection_id))
+      zonesBy.set(
+        b.connection_id,
+        (
+          await managedPublicZones(
+            b.connection_id,
+            providerOfRow(b) === 'azure' ? 'azure.dns_zone' : 'aws.route53_zone'
+          )
+        ).map((z) => z.name)
+      )
   return builds.map((b) => {
     const input = inputOf(b)
     const runs = runsOf(b, all)
@@ -764,6 +776,7 @@ async function listLocations() {
     return {
       id: b.id,
       key: b.key,
+      provider: providerOfRow(b),
       name: input.name ?? b.key,
       region: input.region ?? null,
       tls_mode: input.tls_mode ?? null,
@@ -774,7 +787,9 @@ async function listLocations() {
           ? null
           : input.shared_database.provider === 'neon'
             ? 'neon'
-            : 'rds',
+            : input.shared_database.provider === 'azure'
+              ? 'azure'
+              : 'rds',
       connection_id: b.connection_id,
       status: b.status,
       error_code: b.error_code,
@@ -818,6 +833,7 @@ async function detailOf(row: LocationBuildRow) {
   const parts = (await partsOf([row])).get(row.id) ?? []
   return withoutSealed({
     ...row,
+    provider: providerOfRow(row),
     suspended: driver?.suspended ?? false,
     driver,
     parts,

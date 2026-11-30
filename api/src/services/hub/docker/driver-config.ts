@@ -1,6 +1,12 @@
 import { isIP } from 'node:net'
 import { plainHttpAllowed } from '../../render-peer.js'
-import { httpAllowed, route53ConfigProblem, zoneResourceIdOf } from '../create/dns.js'
+import {
+  DNS_MODES,
+  httpAllowed,
+  isManagedDnsMode,
+  route53ConfigProblem,
+  zoneResourceIdOf
+} from '../create/dns.js'
 import type { DockerDriverRow, Validation } from '../drivers.js'
 import { nextSecret } from '../secrets.js'
 
@@ -15,7 +21,7 @@ export interface DockerDriverConfig {
    * automatic = a wildcard DNS name already points at the edge; manual = someone adds each name;
    * route53 (Task 11a) = the Hub makes each name's Route 53 record in a hosted zone it manages.
    */
-  dns_mode: 'automatic' | 'manual' | 'route53' | 'cloudflare'
+  dns_mode: 'automatic' | 'manual' | 'route53' | 'cloudflare' | 'azure_dns'
   /** route53: the managed `aws.route53_zone` resource (nivaro_hub_resources.id) names go in. */
   dns_zone_resource_id?: number | null
   /** automatic: every hostname ends with `.<wildcard_domain>`. */
@@ -129,9 +135,9 @@ export function checkDockerConfig(
     )
   }
 
-  const mode = pick('dns_mode')
-  if (mode !== 'automatic' && mode !== 'manual' && mode !== 'route53' && mode !== 'cloudflare') {
-    return bad('Config dns_mode must be automatic, manual, route53 or cloudflare.')
+  const mode = pick('dns_mode') as DockerDriverConfig['dns_mode']
+  if (!(DNS_MODES as readonly unknown[]).includes(mode)) {
+    return bad('Config dns_mode must be automatic, manual, route53, cloudflare or azure_dns.')
   }
 
   let wildcard = optionalText(pick('wildcard_domain'))
@@ -225,7 +231,7 @@ export function checkDockerConfig(
       ...(fingerprint ? { agent_fingerprint: fingerprint } : {}),
       ...(hubCidrs ? { hub_cidrs: hubCidrs } : {}),
       ...(suspended ? { suspended: true } : {}),
-      ...(mode === 'route53' || mode === 'cloudflare' ? { dns_zone_resource_id: zoneId } : {})
+      ...(isManagedDnsMode(mode) ? { dns_zone_resource_id: zoneId } : {})
     }
   }
 }

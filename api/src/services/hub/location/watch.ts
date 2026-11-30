@@ -16,6 +16,11 @@
 // The driver config's `hub_cidrs` follows the change, not the plan: the engine has no after-apply
 // hook for a location, so `settleAddressUpdates` (run by the hourly job, and callable by the route
 // that starts the change) copies the cidrs into the driver once the change reads `applied`.
+//
+// An Azure location (Hub program 2, idea #11) keeps its agent port and its web ports in ONE
+// network security group (Azure takes one per interface): its address update replaces only the
+// agent-port rules, and its shared PostgreSQL server's Hub firewall rules (`hub-<n>`; the box's
+// own rule stays), in the same shared-scope change.
 
 import type { FastifyInstance } from 'fastify'
 import { db } from '../../../db/index.js'
@@ -172,9 +177,10 @@ export async function staleLocationTick(
     const name = (b.plan as { input?: { name?: string } } | null)?.input?.name || b.key
     const cents = await d.monthlyCents(b, live)
     const cost = cents == null ? 'cost not yet known' : `${dollars(cents)}/month`
+    const cloud = (b.plan as { provider?: unknown } | null)?.provider === 'azure' ? 'Azure' : 'AWS'
     const message = removal
-      ? `AWS location ${name} removal stopped: ${cents == null ? cost : `${dollars(cents)}/month`} still billing`
-      : `AWS location ${name} left half made: ${cost}`
+      ? `${cloud} location ${name} removal stopped: ${cents == null ? cost : `${dollars(cents)}/month`} still billing`
+      : `${cloud} location ${name} left half made: ${cost}`
     // One open issue per build: the key never changes, so every tick bumps the same issue.
     await d.raise({
       source: 'server',
@@ -323,7 +329,7 @@ export async function planHubAddressUpdate(
   )
   const sg = source?.made.resources.agent_sg
   if (!source || sg == null)
-    throw new LocationPlanError('BAD_INPUT', 'No built AWS location belongs to this driver.')
+    throw new LocationPlanError('BAD_INPUT', 'No built deploy location belongs to this driver.')
 
   // One address update at a time: a second one planned beside an open one would race it for the
   // same groups and the driver's list. An open one older than a day is abandoned (its changes
@@ -344,6 +350,81 @@ export async function planHubAddressUpdate(
       error_code: 'ADDRESS_UPDATE_ABANDONED',
       error_text: 'Not finished within 24 hours; a newer address update replaced it.'
     })
+  }
+
+  const actorOf = (): HubActor =>
+    deps.actor ?? { id: source.created_by ?? '', isAdmin: true, via: 'session' }
+  const record = async (planHash: string, changeIds: Record<string, number>) => {
+    const n = all.filter((b) => b.driver_id === driverId && b.kind === 'address_update').length + 1
+    await insertLocationBuild({
+      key: `${source.key}-address-${n}`,
+      connection_id: source.connection_id,
+      kind: 'address_update',
+      driver_id: driverId,
+      status: 'planned',
+      plan: { hub_cidrs: cidrs },
+      plan_hash: planHash,
+      made: { resources: {}, adopted: [], change_ids: changeIds },
+      steps: [],
+      created_by: actorOf().id || null
+    })
+  }
+
+  // Azure: one change on the location's own parts (no app-owned database groups there).
+  if ((source.plan as { provider?: unknown } | null)?.provider === 'azure') {
+    const read = deps.readResource ?? readResource
+    const ops: PlanRequestOp[] = []
+    const nsg = await read(Number(sg))
+    const kept = (
+      Array.isArray(nsg?.desired?.ingress) ? (nsg?.desired?.ingress as SgRuleLike[]) : []
+    ).filter((r) => Number(r.from_port) !== AGENT_PORT)
+    ops.push({
+      action: 'update',
+      resourceId: Number(sg),
+      fields: {
+        ingress: [
+          ...cidrs.map((c) => ({
+            protocol: 'tcp',
+            from_port: AGENT_PORT,
+            to_port: AGENT_PORT,
+            cidr: c
+          })),
+          ...kept
+        ]
+      }
+    })
+    const skipped: number[] = []
+    const pg = source.made.resources.postgres_server
+    if (pg != null) {
+      if (coversEveryone(cidrs))
+        throw new LocationPlanError(
+          'DB_NEEDS_HUB_ADDRESS',
+          'This location has a database the Hub reaches by address. Give the Hub’s own address, not the whole internet.'
+        )
+      const row = await read(Number(pg))
+      const rules = Array.isArray(row?.desired?.firewall_rules)
+        ? (row?.desired?.firewall_rules as Array<Record<string, unknown>>)
+        : null
+      if (row && rules)
+        ops.push({
+          action: 'update',
+          resourceId: row.id,
+          fields: {
+            firewall_rules: [
+              ...rules.filter((r) => !/^hub-\d+$/.test(String(r.name ?? ''))),
+              ...cidrs.map((c, i) => ({ name: `hub-${i + 1}`, ...firewallRange(c) }))
+            ]
+          }
+        })
+      else if (row) skipped.push(row.id)
+    }
+    const plan = await planResourceChange(
+      { connectionId: source.connection_id, scope: 'shared', ops },
+      actorOf()
+    )
+    const changeIds = { address: plan.changeId }
+    await record(plan.planHash, changeIds)
+    return { changeId: plan.changeId, planHash: plan.planHash, changeIds, skipped }
   }
 
   // Every database group that lets the Hub in follows the Hub's address: the location's own
@@ -454,6 +535,14 @@ export async function planHubAddressUpdate(
 
 const FAILED_CHANGE = new Set(['failed', 'interrupted', 'cancelled', 'declined', 'stale'])
 
+/** An IPv4 CIDR as an Azure firewall rule's first and last address. */
+function firewallRange(cidr: string): { start_ip: string; end_ip: string } {
+  const [n, prefix] = ipv4Cidr(cidr) as [number, number]
+  const size = prefix === 0 ? 2 ** 32 : 2 ** (32 - prefix)
+  const ip = (x: number) => [24, 16, 8, 0].map((s) => (x >>> s) & 255).join('.')
+  return { start_ip: ip(n), end_ip: ip(n + size - 1) }
+}
+
 /**
  * Follows each open address update to its change: applied → the driver's `hub_cidrs` becomes the
  * new list and the row is ready; failed / cancelled / declined / stale → the row is failed and the
@@ -522,7 +611,7 @@ export function registerLocationWatchCron(app: FastifyInstance): void {
       quiet: true,
       idempotent: 'safe',
       description:
-        'Hourly at :20 (Hub only) — raises one issue per AWS deploy location build left half made for more than 24 hours (parts made, status failed / interrupted / planned; the monthly cost comes from the cost run-rate) and tells the Hub administrators once; also closes finished Hub-address updates by copying the new address list into the driver.'
+        'Hourly at :20 (Hub only) — raises one issue per AWS or Azure deploy location build left half made for more than 24 hours (parts made, status failed / interrupted / planned; the monthly cost comes from the cost run-rate) and tells the Hub administrators once; also closes finished Hub-address updates by copying the new address list into the driver.'
     }
   )
 }
