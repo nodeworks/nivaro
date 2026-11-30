@@ -2633,7 +2633,7 @@ export const HUB_ROUTES: HubRoute[] = [
         writes_reason: s('Why (at least 10 characters) when writes_allowed')
       },
       notes:
-        '409 JOURNEY_LIMIT past 5 per environment; 409 JOURNEY_WRITES_ON_PRODUCTION for a fill or submit step on production without writes_allowed.'
+        '409 JOURNEY_LIMIT past 5 per environment; 409 JOURNEY_WRITES_ON_PRODUCTION for a fill or submit step on production without writes_allowed; 409 JOURNEY_SCHEDULE_FULL when the Hub cannot keep the schedule.'
     }
   ),
   r('PUT', '/journeys/:id', 'Verification', 'admin', 'write', 'Save a browser journey', {
@@ -2649,7 +2649,8 @@ export const HUB_ROUTES: HubRoute[] = [
   ),
   r('POST', '/journeys/:id/run', 'Verification', 'admin', 'write', 'Run a browser journey now', {
     accepted: true,
-    notes: 'Runs where this Hub has a browser; otherwise the run is settled unverified.'
+    notes:
+      'Runs where this Hub has a browser with Chromium’s sandbox (or HUB_JOURNEYS_UNSANDBOXED=on); otherwise the run is settled unverified (JOURNEY_SANDBOX_UNAVAILABLE). 409 JOURNEY_RUN_BUSY while one is waiting or running.'
   }),
   r(
     'GET',

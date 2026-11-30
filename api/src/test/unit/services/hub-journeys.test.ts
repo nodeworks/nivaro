@@ -122,7 +122,7 @@ function inProcess(launch: LaunchJourneyBrowser) {
   const fn = vi.fn(async (job: import('../../../services/hub/verify/journeys.js').IsolatedJob) => {
     jobs.push(job)
     const result = await runChildJob(
-      { ...job, executable_path: '/fake/chrome', sandbox: 'try' },
+      { ...job, executable_path: '/fake/chrome', sandbox: 'require', profile_dir: null },
       async (o) => launch(o)
     )
     // What the parent stores: real JPEG bytes.
@@ -308,14 +308,24 @@ describe('queueing journey runs', () => {
       input({ after_deploys: false, schedule_minutes: 5 }),
       USER
     )
-    expect(await J.queueScheduledRuns(clock)).toBe(1)
-    // Still waiting: the next slot is skipped.
-    expect(await J.queueScheduledRuns(clock + 5 * MIN)).toBe(0)
-    await db('nivaro_hub_journey_runs').update({ status: 'passed' })
-    expect(await J.queueScheduledRuns(clock + 5 * MIN)).toBe(1)
-    expect(await J.queueScheduledRuns(clock + 6 * MIN)).toBe(0) // same slot, already queued
-    await db('nivaro_hub_journey_runs').update({ status: 'passed' })
-    expect(await J.queueScheduledRuns(clock + 6 * MIN)).toBe(0) // same slot, already ran
+    const notify = vi.fn(async () => 1)
+    expect(await J.queueScheduledRuns(clock, { notify })).toBe(1)
+    // Still waiting: the next slot is not piled up — it is recorded missed, and said once.
+    expect(await J.queueScheduledRuns(clock + 5 * MIN, { notify })).toBe(0)
+    expect(await J.queueScheduledRuns(clock + 10 * MIN, { notify })).toBe(0)
+    const missed = await J.listJourneyRuns({ journeyIds: [j.id] })
+    expect(missed.filter((r) => r.status === 'missed')).toHaveLength(2)
+    expect(missed.find((r) => r.status === 'missed')?.reason).toBe(J.MISSED_BUSY)
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledWith(
+      appId,
+      expect.objectContaining({ subject: expect.stringMatching(/missed its schedule/) })
+    )
+    await db('nivaro_hub_journey_runs').where({ status: 'queued' }).update({ status: 'passed' })
+    expect(await J.queueScheduledRuns(clock + 15 * MIN, { notify })).toBe(1)
+    expect(await J.queueScheduledRuns(clock + 16 * MIN, { notify })).toBe(0) // same slot, queued
+    await db('nivaro_hub_journey_runs').where({ status: 'queued' }).update({ status: 'passed' })
+    expect(await J.queueScheduledRuns(clock + 16 * MIN, { notify })).toBe(0) // same slot, ran
     // An after-deploy-only journey never runs on a schedule.
     await db('nivaro_hub_journeys').where({ id: j.id }).update({ schedule_minutes: null })
     expect(await J.queueScheduledRuns(clock + 60 * MIN)).toBe(0)
@@ -453,6 +463,112 @@ describe('running a journey', () => {
         message: expect.stringMatching(/NOT rolled back/)
       })
     )
+  })
+})
+
+describe('fail closed, capacity and misses', () => {
+  it('refuses to run where Chromium’s sandbox cannot start: nothing spawned, no key minted', async () => {
+    const j = await J.createJourney(staging(), input(), USER)
+    const id = await J.queueManualJourneyRun(j, USER, clock)
+    const isolate = Object.assign(vi.fn(), {
+      refusal: { code: J.SANDBOX_UNAVAILABLE, message: J.SANDBOX_REFUSAL }
+    })
+    const { deps, link, notify } = runDeps({ isolate })
+    await J.executeJourneyRun(id, deps)
+    const run = await J.readJourneyRun(id)
+    expect(run?.status).toBe('unverified')
+    expect(run?.code).toBe('JOURNEY_SANDBOX_UNAVAILABLE')
+    expect(run?.reason).toMatch(/HUB_JOURNEYS_UNSANDBOXED=on/)
+    expect(isolate).not.toHaveBeenCalled()
+    expect(link.calls).toEqual([])
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the app’s refusal code when the key cannot be bound', async () => {
+    const j = await J.createJourney(staging(), input(), USER)
+    const id = await J.queueManualJourneyRun(j, USER, clock)
+    const { deps } = runDeps({
+      link: {
+        fetch: vi.fn(async () => ({
+          ok: false,
+          status: 409,
+          body: { code: 'JOURNEY_KEY_UNBINDABLE' }
+        }))
+      }
+    })
+    await J.executeJourneyRun(id, deps)
+    const run = await J.readJourneyRun(id)
+    expect(run?.status).toBe('unverified')
+    expect(run?.code).toBe('JOURNEY_KEY_UNBINDABLE')
+  })
+
+  it('sends a production journey to the browser as read-only unless writes are allowed', async () => {
+    const prod = { id: env.production, app_id: appId }
+    const ro = await J.createJourney(prod, input(), USER)
+    const f = fakeLaunch()
+    const { deps } = runDeps({ isolate: f.isolate })
+    await J.executeJourneyRun(await J.queueManualJourneyRun(ro, USER, clock), deps)
+    expect((f.isolate.jobs[0] as { read_only: boolean }).read_only).toBe(true)
+    const staged = await J.createJourney(staging(), input(), USER)
+    await J.executeJourneyRun(await J.queueManualJourneyRun(staged, USER, clock), deps)
+    expect((f.isolate.jobs[1] as { read_only: boolean }).read_only).toBe(false)
+  })
+
+  it('refuses a schedule the Hub cannot keep', async () => {
+    // 60 s every 5 minutes = 0.2 of a browser; the Hub gives schedules 1.0 in all.
+    for (let i = 0; i < 5; i++)
+      await J.createJourney(
+        staging(),
+        input({ name: `S${i}`, schedule_minutes: 5, max_seconds: 60 }),
+        USER
+      )
+    await expect(
+      J.createJourney(
+        { id: env.development, app_id: appId },
+        input({ schedule_minutes: 5, max_seconds: 60 }),
+        USER
+      )
+    ).rejects.toMatchObject({ code: 'JOURNEY_SCHEDULE_FULL' })
+    // After deploys only: no schedule, no load.
+    await expect(
+      J.createJourney({ id: env.development, app_id: appId }, input(), USER)
+    ).resolves.toBeTruthy()
+  })
+
+  it('a scheduled run nobody took in time is missed, said once; others stay unverified', async () => {
+    const j = await J.createJourney(staging(), input({ schedule_minutes: 15 }), USER)
+    const notify = vi.fn(async () => 1)
+    await J.queueScheduledRuns(clock, { notify })
+    await J.queueManualJourneyRun(j, USER, clock)
+    expect(await J.healJourneyRuns(clock + 11 * MIN, { notify })).toBe(2)
+    const runs = await J.listJourneyRuns({ journeyIds: [j.id] })
+    expect(runs.find((r) => r.trigger === 'schedule')).toMatchObject({
+      status: 'missed',
+      reason: J.MISSED_UNCLAIMED
+    })
+    expect(runs.find((r) => r.trigger === 'manual')?.status).toBe('unverified')
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('the tick runs due journeys two at a time, never more', async () => {
+    const j1 = await J.createJourney(staging(), input({ name: 'A' }), USER)
+    const j2 = await J.createJourney(staging(), input({ name: 'B' }), USER)
+    const j3 = await J.createJourney(staging(), input({ name: 'C' }), USER)
+    for (const j of [j1, j2, j3]) await J.queueManualJourneyRun(j, USER, clock)
+    let live = 0
+    let most = 0
+    const isolate = vi.fn(async () => {
+      live++
+      most = Math.max(most, live)
+      await new Promise((r) => setTimeout(r, 20))
+      live--
+      return { result: null, problem: 'x', killed: false }
+    })
+    const progress = vi.fn()
+    const { deps } = runDeps({ isolate })
+    expect(await J.runDueJourneyRuns(deps, 10, progress)).toBe(3)
+    expect(most).toBe(2)
+    expect(progress).toHaveBeenCalledTimes(3)
   })
 })
 

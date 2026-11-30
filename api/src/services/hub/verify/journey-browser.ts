@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Browser, HTTPRequest, Page } from 'puppeteer'
 import puppeteer, { Locator } from 'puppeteer'
+import { isReadPost } from '../../hub-link/journey-key.js'
 import {
   hostRules,
   type JourneyBrowser,
@@ -20,10 +21,10 @@ import type { StepTarget } from './journey-steps.js'
  * never on a slim image (journey-child.ts spawns only where the image has Chromium; this file also
  * answers null when the executable it was handed is not there). It imports nothing from the API.
  *
- * Chromium's own sandbox is ON unless the child was told the platform cannot give it (root, no user
- * namespaces) or a sandboxed start failed — then, and only inside the isolated child, it runs with
- * --no-sandbox (the run row records which). The PDF renderer (pdf-layout.ts) always runs without
- * it; nothing here is weaker than that.
+ * Chromium's own sandbox is ON. The child launches without it only when the operator opted in
+ * (HUB_JOURNEYS_UNSANDBOXED=on, reduced isolation); otherwise a sandbox that does not start ends
+ * the run (JOURNEY_SANDBOX_UNAVAILABLE, journey-child-main.ts). Downloads are refused, WebRTC sends
+ * no UDP, and an unmarked production journey's browser sends no write request (readOnly).
  *
  * Isolation: a fresh profile folder per run (removed afterwards, also after a kill), no extensions,
  * no sync, no background networking, no proxy. The network is the environment's origin only:
@@ -83,8 +84,12 @@ function asStepError(e: unknown, nav = false): JourneyStepError {
 export interface DriverLaunch extends LaunchInput {
   /** The Chromium the parent found (puppeteer's executablePath, checked there). */
   executablePath: string
-  /** true = Chromium's own sandbox on; false = --no-sandbox (isolated child only). */
+  /** true = Chromium's own sandbox on; false = --no-sandbox (isolated child, operator opt-in only). */
   sandbox: boolean
+  /** The profile folder the parent made (it removes it, even after a kill); null = make one here. */
+  profileDir?: string | null
+  /** Production and not marked writes allowed: abort every request that is not a read. */
+  readOnly?: boolean
 }
 
 /** Chromium's flags for one run (exported for its test). */
@@ -102,6 +107,10 @@ export function chromiumArgs(origin: URL, pin: LaunchInput['pin'], sandbox: bool
     '--mute-audio',
     '--no-proxy-server',
     '--disable-features=Translate,MediaRouter,OptimizationHints',
+    // WebRTC would reach IP literals past the resolver rules and the request interception: with
+    // no proxy, this policy sends no UDP at all.
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--webrtc-ip-handling-policy=disable_non_proxied_udp',
     `--host-resolver-rules=${hostRules(origin, pin)}`
   ]
 }
@@ -113,8 +122,10 @@ export async function launchJourneyBrowser(o: DriverLaunch): Promise<JourneyBrow
   const executablePath = o.executablePath
   if (!existsSync(executablePath)) return null
   const origin = new URL(o.origin)
-  const profile = await mkdtemp(join(tmpdir(), 'nivaro-journey-'))
-  const cleanup = () => rm(profile, { recursive: true, force: true }).catch(() => undefined)
+  const own = !o.profileDir
+  const profile = o.profileDir || (await mkdtemp(join(tmpdir(), 'nivaro-journey-')))
+  const cleanup = () =>
+    own ? rm(profile, { recursive: true, force: true }).catch(() => undefined) : Promise.resolve()
   let browser: Browser
   try {
     browser = await puppeteer.launch({
@@ -135,6 +146,9 @@ export async function launchJourneyBrowser(o: DriverLaunch): Promise<JourneyBrow
     await page.setViewport(VIEWPORTS[o.viewport])
     await page.setBypassServiceWorker(true)
     await page.setRequestInterception(true)
+    // No file is ever saved: a page cannot fill the Hub's disk through a download.
+    const cdp = await browser.target().createCDPSession()
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'deny' })
   } catch {
     browser.process()?.kill('SIGKILL')
     await cleanup()
@@ -152,7 +166,21 @@ export async function launchJourneyBrowser(o: DriverLaunch): Promise<JourneyBrow
       return
     }
     if (!u || u.origin !== origin.origin) {
-      if (u?.host && blocked.size < 10) blocked.add(u.host.slice(0, 100))
+      if (u?.host && blocked.size < 10) blocked.add(u.host.slice(0, 90))
+      void req.abort('blockedbyclient').catch(() => undefined)
+      return
+    }
+    // Production, not marked writes allowed: the browser itself sends no write — public forms and
+    // beacons included, which no key guards.
+    const m = req.method().toUpperCase()
+    if (
+      o.readOnly &&
+      m !== 'GET' &&
+      m !== 'HEAD' &&
+      m !== 'OPTIONS' &&
+      !(m === 'POST' && isReadPost(u.pathname))
+    ) {
+      if (blocked.size < 10) blocked.add(`write refused: ${m} ${u.pathname}`.slice(0, 90))
       void req.abort('blockedbyclient').catch(() => undefined)
       return
     }

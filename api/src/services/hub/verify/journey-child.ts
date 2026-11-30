@@ -1,11 +1,12 @@
 import { type ChildProcess, type SpawnOptions, spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { chown, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { ChildJob, ChildResult } from './journey-child-main.js'
 import type { JourneyOutcome, StepResult } from './journey-runner.js'
+import { type JourneyStep, stepWords } from './journey-steps.js'
 
 /**
  * Hub browser journeys, PARENT side of the isolation: every journey's browser runs in a child
@@ -20,9 +21,16 @@ import type { JourneyOutcome, StepResult } from './journey-runner.js'
  *    journey signs in) and answers one result line. The answer is untrusted (a compromised
  *    renderer could shape it): parseChildResult re-checks every field, caps the pictures (count,
  *    size, JPEG header) and the output (MAX_OUTPUT_BYTES).
- *  - Chromium's sandbox: `try` where the platform can give it (not root; on Linux user namespaces
- *    allowed), else `off`; the child falls back to --no-sandbox only inside itself and says which
- *    mode ran (stored on the run row, shown on the page).
+ *  - Chromium's sandbox is REQUIRED (fail closed): a run whose sandbox does not start ends
+ *    unverified with JOURNEY_SANDBOX_UNAVAILABLE and the page tells the operator what to do. Only
+ *    when the operator sets HUB_JOURNEYS_UNSANDBOXED=on (documented as reduced isolation) does the
+ *    child fall back to --no-sandbox; the run row records `sandbox` on|off.
+ *  - Privileges: a Hub running as root starts the child as `nobody` (uid/gid 65534) - it then
+ *    cannot read the Hub's /proc/<pid>/environ, root-only secret files or the Hub's own files. A
+ *    Hub already running as an unprivileged user cannot switch user (no CAP_SETUID): its child
+ *    runs as the same uid, which is why the unsandboxed mode needs the operator's explicit opt-in.
+ *  - The parent makes the browser profile folder and removes it after the child ends - killed
+ *    children included.
  *  - Hard time budget: the journey's own limit + CHILD_GRACE_MS, then SIGTERM to the child and,
  *    KILL_AFTER_TERM_MS later, SIGKILL to the child's and the browser's process groups.
  *
@@ -40,6 +48,34 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff])
 export function childEnv(): Record<string, string> {
   const tmp = tmpdir()
   return { HOME: tmp, TMPDIR: tmp }
+}
+
+/** The uid the child runs as: `nobody` when the Hub runs as root, else the Hub's own (null). */
+export const NOBODY = 65534
+export function childUid(uid: number | null = process.getuid?.() ?? null): number | null {
+  return uid === 0 ? NOBODY : null
+}
+
+/** The operator's explicit opt-in to unsandboxed journeys (reduced isolation). */
+export function unsandboxedAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    String(env.HUB_JOURNEYS_UNSANDBOXED ?? '')
+      .trim()
+      .toLowerCase() === 'on'
+  )
+}
+
+/**
+ * The job's sandbox mode: `require` (the default - sandbox or nothing), `fallback` / `off` only
+ * with HUB_JOURNEYS_UNSANDBOXED=on, or null = refuse the run before spawning (no sandbox possible
+ * here and no opt-in).
+ */
+export function sandboxMode(
+  choice: 'try' | 'off',
+  allowUnsandboxed: boolean
+): ChildJob['sandbox'] | null {
+  if (choice === 'try') return allowUnsandboxed ? 'fallback' : 'require'
+  return allowUnsandboxed ? 'off' : null
 }
 
 /** Whether Chromium can get its own sandbox here: not root, and (Linux) user namespaces allowed. */
@@ -97,15 +133,26 @@ export interface IsolationDeps {
 }
 
 const STATUSES = new Set(['passed', 'failed', 'unverified'])
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
+const CONTROL = /[\u0000-\u001f\u007f]/g
 
 const clip = (v: unknown, n: number): string | null =>
-  typeof v === 'string' ? v.slice(0, n) : null
+  typeof v === 'string' ? v.replace(CONTROL, ' ').slice(0, n) : null
 const intOrNull = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : null
 
-/** Re-checks a child's answer: fixed shapes, clipped texts, real JPEG pictures only. */
-export function parseChildResult(raw: unknown, steps: number): ChildResult | null {
-  const r = raw as { outcome?: Record<string, unknown>; shots?: unknown; sandbox?: unknown } | null
+/**
+ * Re-checks a child's answer: fixed shapes, clipped plain texts, real JPEG pictures only. Each
+ * step's id, kind and words come from the Hub's OWN steps (by position), never from the child;
+ * failed_step is bounded by the step count; the code is one the Hub knows.
+ */
+export function parseChildResult(raw: unknown, steps: JourneyStep[]): ChildResult | null {
+  const r = raw as {
+    outcome?: Record<string, unknown>
+    shots?: unknown
+    sandbox?: unknown
+    code?: unknown
+  } | null
   const o = r?.outcome
   if (!o || !STATUSES.has(String(o.status))) return null
   const list = Array.isArray(o.steps) ? (o.steps as Array<Record<string, unknown>>) : []
@@ -118,10 +165,10 @@ export function parseChildResult(raw: unknown, steps: number): ChildResult | nul
     const buf = Buffer.from(s, 'base64')
     shots.push(buf.subarray(0, 3).equals(JPEG) ? s : '')
   }
-  const stepResults: StepResult[] = list.slice(0, steps).map((s) => ({
-    id: clip(s.id, 16) ?? '',
-    kind: String(s.kind) as StepResult['kind'],
-    words: clip(s.words, 300) ?? '',
+  const stepResults: StepResult[] = list.slice(0, steps.length).map((s, i) => ({
+    id: steps[i].id,
+    kind: steps[i].kind,
+    words: stepWords(steps[i]),
     ok: s.ok === true ? true : s.ok === false ? false : null,
     judged: s.judged !== false,
     ms: intOrNull(s.ms),
@@ -137,12 +184,33 @@ export function parseChildResult(raw: unknown, steps: number): ChildResult | nul
     ms: intOrNull(o.ms) ?? 0,
     blocked_hosts: (Array.isArray(o.blocked_hosts) ? o.blocked_hosts : [])
       .slice(0, 10)
-      .map((h) => String(h).slice(0, 100)),
-    failed_step: intOrNull(o.failed_step),
+      .map((h) => String(h).replace(CONTROL, ' ').slice(0, 90)),
+    failed_step: boundedStep(o.failed_step, steps.length),
     reason: clip(o.reason, 1000) ?? '',
     shots: []
   }
-  return { outcome, shots, sandbox: r?.sandbox === 'on' ? 'on' : 'off' }
+  return {
+    outcome,
+    shots,
+    sandbox: r?.sandbox === 'on' ? 'on' : 'off',
+    code: r?.code === 'JOURNEY_SANDBOX_UNAVAILABLE' ? 'JOURNEY_SANDBOX_UNAVAILABLE' : null
+  }
+}
+
+function boundedStep(v: unknown, count: number): number | null {
+  const n = intOrNull(v)
+  return n != null && n >= 1 && n <= count ? n : null
+}
+
+/** Makes the run's profile folder (owned by the child's uid when it differs). */
+function makeProfile(uid: number | null): string | null {
+  try {
+    const dir = mkdtempSync(join(tmpdir(), 'nivaro-journey-'))
+    if (uid != null) chown(dir, uid, uid, () => undefined)
+    return dir
+  } catch {
+    return null
+  }
 }
 
 function killGroup(pid: number | null | undefined, signal: NodeJS.Signals): void {
@@ -159,7 +227,10 @@ function killGroup(pid: number | null | undefined, signal: NodeJS.Signals): void
 }
 
 /** Runs one journey job in its own child process (see the header). Never throws. */
-export function runJourneyIsolated(job: ChildJob, deps: IsolationDeps = {}): Promise<IsolatedRun> {
+export function runJourneyIsolated(
+  jobIn: Omit<ChildJob, 'profile_dir'>,
+  deps: IsolationDeps & { uid?: number | null } = {}
+): Promise<IsolatedRun> {
   const command = deps.command ?? childCommand()
   if (!command)
     return Promise.resolve({
@@ -168,6 +239,17 @@ export function runJourneyIsolated(job: ChildJob, deps: IsolationDeps = {}): Pro
       killed: false
     })
   const start = deps.spawn ?? spawn
+  const uid = deps.uid !== undefined ? deps.uid : childUid()
+  const profile = makeProfile(uid)
+  const job: ChildJob = { ...jobIn, profile_dir: profile }
+  const removeProfile = () => {
+    if (!profile) return
+    try {
+      rmSync(profile, { recursive: true, force: true })
+    } catch {
+      // gone already
+    }
+  }
   return new Promise((resolve) => {
     let child: ChildProcess
     try {
@@ -175,9 +257,11 @@ export function runJourneyIsolated(job: ChildJob, deps: IsolationDeps = {}): Pro
         env: childEnv(),
         stdio: ['pipe', 'pipe', 'ignore'],
         detached: process.platform !== 'win32',
-        windowsHide: true
+        windowsHide: true,
+        ...(uid != null ? { uid, gid: uid } : {})
       })
     } catch {
+      removeProfile()
       resolve({ result: null, problem: 'the journey runner could not start', killed: false })
       return
     }
@@ -205,6 +289,9 @@ export function runJourneyIsolated(job: ChildJob, deps: IsolationDeps = {}): Pro
       // A stopped child's browser group does not outlive the run (Chromium starts in a group of
       // its own). Only then: a finished child closed its browser itself.
       if (run.killed) killGroup(browserPid, 'SIGKILL')
+      // A killed child never cleaned its profile; the parent always does (once the browser is gone).
+      if (run.killed) setTimeout(removeProfile, 500)
+      else removeProfile()
       resolve(run)
     }
     timers.push(setTimeout(stop, job.max_seconds * 1000 + (deps.graceMs ?? CHILD_GRACE_MS)))
@@ -234,7 +321,7 @@ export function runJourneyIsolated(job: ChildJob, deps: IsolationDeps = {}): Pro
         try {
           const v = JSON.parse(line) as { result?: unknown }
           if (v && 'result' in v) {
-            result = parseChildResult(v.result, job.steps.length)
+            result = parseChildResult(v.result, job.steps)
             break
           }
         } catch {
@@ -252,19 +339,36 @@ export function runJourneyIsolated(job: ChildJob, deps: IsolationDeps = {}): Pro
   })
 }
 
+export interface Isolation {
+  executablePath: string
+  /** What the platform can give the child (sandboxChoice, for the child's own uid). */
+  choice: 'try' | 'off'
+  /** The job's mode, or null = journeys refused here (no sandbox, no operator opt-in). */
+  sandbox: ChildJob['sandbox'] | null
+  unsandboxedAllowed: boolean
+  /** The child's uid: `nobody` under a root Hub, else the Hub's own. */
+  runsAs: 'nobody' | 'hub'
+}
+
 /**
  * The isolation for this process, or null when the image has no Chromium (a slim process never
- * claims a journey run). Answers the job's Chromium path and sandbox choice.
+ * claims a journey run). Answers the Chromium path, the sandbox mode and who the child runs as.
  */
-export async function journeyIsolation(): Promise<{
-  executablePath: string
-  sandbox: 'try' | 'off'
-} | null> {
+export async function journeyIsolation(): Promise<Isolation | null> {
   const { hasLocalChromium } = await import('../../pdf-layout.js')
   if (!(await hasLocalChromium())) return null
   const puppeteer = (await import('puppeteer')).default
   const executablePath =
     process.env.PUPPETEER_EXECUTABLE_PATH?.trim() || (await puppeteer.executablePath())
   if (!executablePath || !existsSync(executablePath)) return null
-  return { executablePath, sandbox: sandboxChoice() }
+  const uid = childUid()
+  const choice = sandboxChoice({ uid: uid ?? process.getuid?.() ?? null })
+  const allowed = unsandboxedAllowed()
+  return {
+    executablePath,
+    choice,
+    sandbox: sandboxMode(choice, allowed),
+    unsandboxedAllowed: allowed,
+    runsAs: uid != null ? 'nobody' : 'hub'
+  }
 }

@@ -26,8 +26,18 @@ export interface ChildJob {
   viewport: Viewport
   max_seconds: number
   executable_path: string
-  /** try = start Chromium with its sandbox, fall back to --no-sandbox; off = no sandbox. */
-  sandbox: 'try' | 'off'
+  /**
+   * require  = Chromium's own sandbox or nothing: a sandboxed start that fails ends the run
+   *            (code JOURNEY_SANDBOX_UNAVAILABLE) — the default;
+   * fallback = try the sandbox, then --no-sandbox (only with the operator's
+   *            HUB_JOURNEYS_UNSANDBOXED=on);
+   * off      = --no-sandbox straight away (same opt-in; the platform cannot give a sandbox).
+   */
+  sandbox: 'require' | 'fallback' | 'off'
+  /** The run's browser profile folder (made, and removed after a kill, by the parent). */
+  profile_dir: string | null
+  /** Production and not marked writes allowed: the browser sends no write request at all. */
+  read_only: boolean
   key: string | null
   key_error: string | null
 }
@@ -37,7 +47,13 @@ export interface ChildResult {
   /** base64 JPEG, index = the outcome's picture index. */
   shots: string[]
   sandbox: 'on' | 'off'
+  /** A fixed code when the run could not start the way it must (JOURNEY_SANDBOX_UNAVAILABLE). */
+  code: string | null
 }
+
+export const SANDBOX_UNAVAILABLE = 'JOURNEY_SANDBOX_UNAVAILABLE'
+export const SANDBOX_WORDS =
+  'Chromium’s sandbox did not start on this Hub, and journeys do not run without it. The operator can give Chromium its sandbox (run the Hub as a non-root user with user namespaces allowed, e.g. a seccomp profile that permits them), or set HUB_JOURNEYS_UNSANDBOXED=on to accept reduced isolation.'
 
 type Launch = (o: DriverLaunch) => Promise<JourneyBrowser | null>
 
@@ -61,7 +77,9 @@ export function parseJob(raw: string): ChildJob | null {
       viewport: j.viewport === 'phone' ? 'phone' : 'desktop',
       max_seconds: max,
       executable_path: String(j.executable_path ?? ''),
-      sandbox: j.sandbox === 'try' ? 'try' : 'off',
+      sandbox: j.sandbox === 'fallback' ? 'fallback' : j.sandbox === 'off' ? 'off' : 'require',
+      profile_dir: typeof j.profile_dir === 'string' && j.profile_dir ? j.profile_dir : null,
+      read_only: j.read_only !== false,
       key: typeof j.key === 'string' && /^nvk_[a-f0-9]{32}$/.test(j.key) ? j.key : null,
       key_error: typeof j.key_error === 'string' ? j.key_error.slice(0, 300) : null
     }
@@ -78,6 +96,7 @@ export async function runChildJob(
 ): Promise<ChildResult> {
   const shots: string[] = []
   let mode: 'on' | 'off' = 'off'
+  let sandboxRefused = false
   const outcome = await runJourney(
     {
       origin: job.origin,
@@ -88,18 +107,30 @@ export async function runChildJob(
     },
     {
       launch: async (o) => {
-        const base = { ...o, executablePath: job.executable_path }
-        if (job.sandbox === 'try') {
+        const base = {
+          ...o,
+          executablePath: job.executable_path,
+          profileDir: job.profile_dir,
+          readOnly: job.read_only
+        }
+        if (job.sandbox !== 'off') {
+          let sandboxed: JourneyBrowser | null = null
           try {
-            const b = await launch({ ...base, sandbox: true })
-            if (b) {
-              mode = 'on'
-              return b
-            }
+            sandboxed = await launch({ ...base, sandbox: true })
           } catch {
-            // The platform would not give Chromium its sandbox: fall back, inside this child only.
+            sandboxed = null
+          }
+          if (sandboxed) {
+            mode = 'on'
+            return sandboxed
+          }
+          if (job.sandbox === 'require') {
+            // Fail closed: never --no-sandbox unless the operator opted in.
+            sandboxRefused = true
+            throw new Error('sandbox unavailable')
           }
         }
+        // Only with the operator's opt-in (HUB_JOURNEYS_UNSANDBOXED=on), inside this child only.
         const b = await launch({ ...base, sandbox: false })
         if (!b) throw new Error('no browser')
         mode = 'off'
@@ -120,7 +151,18 @@ export async function runChildJob(
       now: () => Date.now()
     }
   )
-  return { outcome, shots, sandbox: mode }
+  if (sandboxRefused) {
+    const steps = outcome.steps.map((r, i) =>
+      i === 0 ? { ...r, ok: false, judged: false, reason: 'Chromium’s sandbox did not start' } : r
+    )
+    return {
+      outcome: { ...outcome, status: 'unverified', steps, reason: SANDBOX_WORDS },
+      shots: [],
+      sandbox: 'off',
+      code: SANDBOX_UNAVAILABLE
+    }
+  }
+  return { outcome, shots, sandbox: mode, code: null }
 }
 
 async function readStdin(): Promise<string> {

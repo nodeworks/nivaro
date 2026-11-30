@@ -3,6 +3,7 @@ import { insertReturningId } from '../../../db/dialect/ef.js'
 import { db } from '../../../db/index.js'
 import { resolveCheckedHost } from '../../../lib/ssrf.js'
 import { logActivity } from '../../activity.js'
+import { noteCronProgress } from '../../cron-progress.js'
 import { deliverHubNotice, hubEventRecipients } from '../notify-events.js'
 import { flagOf, productionMap } from '../owner-access.js'
 import type { IsolatedRun } from './journey-child.js'
@@ -69,7 +70,15 @@ export const KEEP_RUNS_MS = 30 * 86_400_000
 export const JOURNEY_TICK_BUDGET_MS = 150_000
 
 export type JourneyTrigger = RunTrigger | 'schedule'
-export type JourneyRunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'unverified'
+/**
+ * `missed`: a SCHEDULED slot that did not run — the run before was still waiting or running, or no
+ * Hub process with a browser took it in time. Said so (and told once), never folded into
+ * `unverified`.
+ */
+export type JourneyRunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'unverified' | 'missed'
+
+/** Browser-seconds per second the schedules of every journey may ask for (half the slots). */
+export const SCHEDULE_CAPACITY = MAX_PARALLEL * 0.5
 
 export interface Journey extends JourneyInput {
   id: number
@@ -104,6 +113,8 @@ export interface JourneyRun {
   blocked_hosts: string[]
   /** Chromium's own sandbox for this run: on, off (--no-sandbox inside the isolated child), null = not started. */
   sandbox: 'on' | 'off' | null
+  /** A fixed code when the run could not go ahead (JOURNEY_SANDBOX_UNAVAILABLE, JOURNEY_KEY_UNBINDABLE…). */
+  code: string | null
   ms: number | null
   failed_step: number | null
   reason: string | null
@@ -196,6 +207,7 @@ export function journeyRunFromRow(r: Record<string, unknown>): JourneyRun {
     shots: parse<string[]>(r.shots, []).length,
     blocked_hosts: parse<string[]>(r.blocked_hosts, []),
     sandbox: r.sandbox === 'on' ? 'on' : r.sandbox === 'off' ? 'off' : null,
+    code: str(r.code),
     ms: num(r.ms),
     failed_step: num(r.failed_step),
     reason: str(r.reason),
@@ -274,9 +286,56 @@ function rowOf(input: JourneyInput, userId: string | null, prev: Journey | null,
 }
 
 /** Refuses a journey the environment may not take (production + typing without the mark). */
-async function assertAllowed(envId: number, input: JourneyInput): Promise<void> {
+async function assertAllowed(
+  envId: number,
+  input: JourneyInput,
+  journeyId: number | null
+): Promise<void> {
   const why = productionRefusal(input, await envIsProduction(envId))
   if (why) throw new JourneyError(409, why.code, why.message)
+  await assertScheduleCapacity(input, journeyId)
+}
+
+/** Browser-seconds per second one schedule asks for. */
+export const scheduleLoad = (
+  j: Pick<JourneyInput, 'enabled' | 'schedule_minutes' | 'max_seconds'>
+) => (j.enabled && j.schedule_minutes ? j.max_seconds / (j.schedule_minutes * 60) : 0)
+
+/**
+ * Refuses a schedule the Hub cannot keep (409 JOURNEY_SCHEDULE_FULL): every enabled schedule's
+ * longest run over its interval, summed over the whole Hub, stays under SCHEDULE_CAPACITY (half
+ * the browsers the Hub runs at once), so scheduled runs never queue up behind each other.
+ */
+export async function assertScheduleCapacity(
+  input: Pick<JourneyInput, 'enabled' | 'schedule_minutes' | 'max_seconds'>,
+  journeyId: number | null
+): Promise<void> {
+  const mine = scheduleLoad(input)
+  if (!mine) return
+  const q = db(JOURNEYS)
+    .where({ enabled: true })
+    .whereNotNull('schedule_minutes')
+    .select('id', 'schedule_minutes', 'max_seconds')
+  if (journeyId != null) q.whereNot({ id: journeyId })
+  const others = (await q) as Array<Record<string, unknown>>
+  const total =
+    mine +
+    others.reduce(
+      (sum, r) =>
+        sum +
+        scheduleLoad({
+          enabled: true,
+          schedule_minutes: Number(r.schedule_minutes),
+          max_seconds: Number(r.max_seconds)
+        }),
+      0
+    )
+  if (total > SCHEDULE_CAPACITY)
+    throw new JourneyError(
+      409,
+      'JOURNEY_SCHEDULE_FULL',
+      `The Hub cannot keep this schedule: scheduled journeys would need ${Math.round(total * 100)}% of the browser time it gives them (${Math.round(SCHEDULE_CAPACITY * 100)}%). Run it less often, shorten its time limit, or slow another schedule.`
+    )
 }
 
 export async function createJourney(
@@ -285,7 +344,7 @@ export async function createJourney(
   userId: string | null,
   now = new Date()
 ): Promise<Journey> {
-  await assertAllowed(env.id, input)
+  await assertAllowed(env.id, input, null)
   const have = (await db(JOURNEYS).where({ environment_id: env.id }).count('* as n').first()) as
     | { n?: number | string }
     | undefined
@@ -311,7 +370,7 @@ export async function updateJourney(
   userId: string | null,
   now = new Date()
 ): Promise<Journey> {
-  await assertAllowed(prev.environment_id, input)
+  await assertAllowed(prev.environment_id, input, prev.id)
   await db(JOURNEYS)
     .where({ id: prev.id })
     .update(rowOf(input, userId, prev, now))
@@ -392,7 +451,7 @@ export async function journeyTrends(
   if (!journeyIds.length) return []
   const rows = (await db(RUNS)
     .whereIn('journey_id', journeyIds)
-    .whereIn('status', ['passed', 'failed', 'unverified'])
+    .whereIn('status', ['passed', 'failed', 'unverified', 'missed'])
     .where('finished_at', '>=', new Date(now - 7 * 86_400_000))
     .orderBy('id', 'desc')
     .limit(6000)
@@ -402,7 +461,8 @@ export async function journeyTrends(
   return journeyIds.map((jid) => {
     const mine = rows.filter((r) => Number(r.journey_id) === jid)
     const day = mine.filter((r) => new Date(r.finished_at as string).getTime() >= now - 86_400_000)
-    const judged = (list: typeof mine) => list.filter((r) => r.status !== 'unverified')
+    const judged = (list: typeof mine) =>
+      list.filter((r) => r.status === 'passed' || r.status === 'failed')
     const times = mine
       .filter((r) => r.status === 'passed' && r.ms != null)
       .map((r) => Number(r.ms))
@@ -528,9 +588,13 @@ export async function queueDeployJourneyRuns(now = Date.now()): Promise<number> 
 /**
  * Queues the scheduled run of every enabled journey with a schedule whose current time slot has
  * none (`schedule:<journey>:<slot>`, slot = whole periods since the epoch). A journey with a run
- * still waiting or running skips the slot: synthetic monitoring never piles up.
+ * still waiting or running does not pile another one up: the slot is recorded `missed` and the
+ * app's people are told once (recordMissed).
  */
-export async function queueScheduledRuns(now = Date.now()): Promise<number> {
+export async function queueScheduledRuns(
+  now = Date.now(),
+  deps: Pick<AlertDeps, 'notify'> = {}
+): Promise<number> {
   const all = (
     (await db(JOURNEYS).where({ enabled: true }).whereNotNull('schedule_minutes')) as Array<
       Record<string, unknown>
@@ -541,12 +605,16 @@ export async function queueScheduledRuns(now = Date.now()): Promise<number> {
     const every = j.schedule_minutes
     if (!every) continue
     if (!(await liveEnv(j.environment_id))) continue
+    const slot = Math.floor(now / (every * 60_000))
     const busy = await db(RUNS)
       .where({ journey_id: j.id })
       .whereIn('status', ['queued', 'running'])
       .first('id')
-    if (busy) continue
-    const slot = Math.floor(now / (every * 60_000))
+    if (busy) {
+      // The slot is said, not skipped: a `missed` row for it, and one notice per run of misses.
+      await recordMissed(j, `schedule:${j.id}:${slot}`, now, MISSED_BUSY, deps)
+      continue
+    }
     if (
       await queueJourneyRun({
         journey: j,
@@ -558,6 +626,71 @@ export async function queueScheduledRuns(now = Date.now()): Promise<number> {
       queued++
   }
   return queued
+}
+
+export const MISSED_BUSY =
+  'The run before was still waiting or running when this scheduled run was due'
+export const MISSED_UNCLAIMED =
+  'No Hub process with a free browser took this scheduled run within 10 minutes'
+
+/**
+ * Records a scheduled slot that did not run (status `missed`, once per slot) and tells the app's
+ * people ONCE per run of misses (journeys.missed_notified_at; a scheduled pass clears it).
+ */
+export async function recordMissed(
+  j: Pick<Journey, 'id' | 'app_id' | 'environment_id' | 'name' | 'on_fail'>,
+  sourceKey: string,
+  now: number,
+  reason: string,
+  deps: Pick<AlertDeps, 'notify'> = {}
+): Promise<boolean> {
+  const key = sourceKey.slice(0, 120)
+  if (!(await db(RUNS).where({ source_key: key }).first('id'))) {
+    try {
+      await db(RUNS).insert({
+        journey_id: j.id,
+        app_id: j.app_id,
+        environment_id: j.environment_id,
+        source_key: key,
+        trigger_kind: 'schedule',
+        status: 'missed',
+        on_fail: j.on_fail,
+        reason,
+        due_at: new Date(now),
+        finished_at: new Date(now),
+        created_at: new Date(now)
+      })
+    } catch {
+      // another process recorded the same slot
+    }
+  }
+  return noteMissed(j, reason, now, deps)
+}
+
+async function noteMissed(
+  j: Pick<Journey, 'id' | 'app_id' | 'environment_id' | 'name'>,
+  reason: string,
+  now: number,
+  deps: Pick<AlertDeps, 'notify'> = {}
+): Promise<boolean> {
+  const claimed = await db(JOURNEYS)
+    .where({ id: j.id })
+    .whereNull('missed_notified_at')
+    .update({ missed_notified_at: new Date(now) })
+    .catch(() => 0)
+  if (!claimed) return false
+  const key = await envKey(j.environment_id)
+  await (deps.notify ?? notifyPeople)(j.app_id, {
+    subject: `Browser journey missed its schedule: ${j.name} on ${key}`,
+    message:
+      `${j.name} on ${key}: ${reason}. Scheduled monitoring is not running as set; check the Hub’s journey load on the Smoke checks page.`.slice(
+        0,
+        1000
+      ),
+    urgent: false,
+    path: `/hub/smoke?env=${j.environment_id}&journey=${j.id}`
+  }).catch(() => undefined)
+  return true
 }
 
 /** Queues a run of one journey now (Run now). */
@@ -638,16 +771,28 @@ export interface JourneyRunDeps extends AlertDeps {
 }
 
 /** A job as the Hub hands it over: the child adds the Chromium path and the sandbox choice. */
-export type IsolatedJob = Omit<ChildJob, 'executable_path' | 'sandbox'>
-export type IsolateFn = (job: IsolatedJob) => Promise<IsolatedRun>
+export type IsolatedJob = Omit<ChildJob, 'executable_path' | 'sandbox' | 'profile_dir'>
+export type IsolateFn = ((job: IsolatedJob) => Promise<IsolatedRun>) & {
+  /** Set when journeys may not run here at all (no Chromium sandbox, no operator opt-in). */
+  refusal?: { code: string; message: string } | null
+}
+
+export const SANDBOX_UNAVAILABLE = 'JOURNEY_SANDBOX_UNAVAILABLE'
+export const SANDBOX_REFUSAL =
+  'Chromium’s sandbox cannot start on this Hub (it runs as root, or user namespaces are off), and journeys do not run without it. The operator can run the Hub as a non-root user with user namespaces allowed (e.g. a seccomp profile that permits them), or set HUB_JOURNEYS_UNSANDBOXED=on to accept reduced isolation.'
 
 /** The real isolation, or null when this process has no Chromium (lazy: puppeteer stays off the import path). */
 export async function localIsolate(): Promise<IsolateFn | null> {
   const { journeyIsolation, runJourneyIsolated } = await import('./journey-child.js')
   const iso = await journeyIsolation()
   if (!iso) return null
-  return (job) =>
-    runJourneyIsolated({ ...job, executable_path: iso.executablePath, sandbox: iso.sandbox })
+  const mode = iso.sandbox
+  const fn: IsolateFn = (job) =>
+    mode
+      ? runJourneyIsolated({ ...job, executable_path: iso.executablePath, sandbox: mode })
+      : Promise.resolve({ result: null, problem: SANDBOX_REFUSAL, killed: false })
+  fn.refusal = mode ? null : { code: SANDBOX_UNAVAILABLE, message: SANDBOX_REFUSAL }
+  return fn
 }
 
 /** The lifetime a run asks its key for: the journey's limit plus a little (the app caps it). */
@@ -680,7 +825,14 @@ async function notifyPeople(
   })
 }
 
+/** App refusal codes of a journey key the run keeps as its own code. */
+const KEY_CODES = new Set(['JOURNEY_KEY_UNBINDABLE', 'JOURNEYS_NOT_ALLOWED', 'JOURNEY_KEYS_BUSY'])
+
 function keyWords(r: VerifyLinkResult): string {
+  if (r.code === 'JOURNEY_KEY_UNBINDABLE')
+    return 'the app cannot bind a sign-in key to the Hub’s address (an IPv6 address, or a proxy the app does not trust): sign-in refused'
+  if (r.code === 'JOURNEYS_NOT_ALLOWED')
+    return 'the app has not allowed Hub browser journeys (an administrator of the app turns them on)'
   switch (r.state) {
     case 'no_link':
       return 'the Hub has no link to this environment, so it cannot sign in'
@@ -721,13 +873,25 @@ const TRIGGER_WORDS: Record<JourneyTrigger, string> = {
   schedule: 'its scheduled run'
 }
 
-async function runningNow(now: number): Promise<number> {
-  const r = (await db(RUNS)
-    .where({ status: 'running' })
-    .where('heartbeat_at', '>=', new Date(now - RUN_STALE_MS))
-    .count('* as n')
-    .first()) as { n?: number | string } | undefined
-  return Number(r?.n ?? 0)
+/**
+ * Claims a queued run (queued → running) only while fewer than MAX_PARALLEL runs with a live
+ * heartbeat are running — the count is inside the same UPDATE (a derived table, so MySQL accepts
+ * it), so two claims at once cannot both pass it.
+ */
+async function claimRun(id: number, now: number): Promise<boolean> {
+  const n = await db(RUNS)
+    .where({ id, status: 'queued' })
+    .whereRaw(
+      `(SELECT COUNT(*) FROM (SELECT id FROM ${RUNS} WHERE status = ? AND heartbeat_at >= ?) busy) < ?`,
+      ['running', new Date(now - RUN_STALE_MS), MAX_PARALLEL]
+    )
+    .update({
+      status: 'running',
+      claimed_at: new Date(now),
+      heartbeat_at: new Date(now),
+      started_at: new Date(now)
+    })
+  return Number(n) > 0
 }
 
 async function envKey(envId: number): Promise<string> {
@@ -743,16 +907,7 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
   const isolate = deps.isolate === undefined ? await localIsolate() : deps.isolate
   if (!isolate) return false
   const now = deps.now()
-  if ((await runningNow(now)) >= MAX_PARALLEL) return false
-  const claimed = await db(RUNS)
-    .where({ id, status: 'queued' })
-    .update({
-      status: 'running',
-      claimed_at: new Date(now),
-      heartbeat_at: new Date(now),
-      started_at: new Date(now)
-    })
-  if (!claimed) return false
+  if (!(await claimRun(id, now))) return false
   const row = (await db(RUNS).where({ id }).first()) as Record<string, unknown>
   const run = journeyRunFromRow(row)
   const snap = parse<Snapshot | null>(row.journey, null)
@@ -762,6 +917,7 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
 
   let outcome: JourneyOutcome
   let sandbox: 'on' | 'off' | null = null
+  let code: string | null = null
   const early = (reason: string): JourneyOutcome => ({
     status: 'unverified',
     steps: [],
@@ -785,7 +941,11 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
   }
   if (!snap || !steps.length) outcome = early('The journey had no steps to run')
   else if (refused) outcome = early(`Refused: ${refused.message}`)
-  else if (!target || !origin) outcome = early('The environment has no usable address')
+  else if (isolate.refusal) {
+    // Fail closed: no sandbox, no operator opt-in — nothing is spawned, no key is minted.
+    outcome = early(isolate.refusal.message)
+    code = isolate.refusal.code
+  } else if (!target || !origin) outcome = early('The environment has no usable address')
   else {
     let pin: { address: string; family: 4 | 6 } | null = null
     let addressProblem: string | null = null
@@ -811,7 +971,10 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
         )
         const k = (res.body as { key?: unknown } | null)?.key
         if (res.state === 'ok' && typeof k === 'string' && /^nvk_[a-f0-9]{32}$/.test(k)) key = k
-        else keyError = keyWords(res)
+        else {
+          keyError = keyWords(res)
+          if (res.code && KEY_CODES.has(res.code)) code = res.code
+        }
       }
       const beat = setInterval(() => {
         void db(RUNS)
@@ -827,6 +990,8 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
           steps,
           viewport: snap.viewport === 'phone' ? 'phone' : 'desktop',
           max_seconds: snap.max_seconds,
+          // Production and not marked writes allowed: the browser itself sends no write.
+          read_only: production && snap.writes_allowed !== true,
           key,
           key_error: keyError
         })
@@ -850,23 +1015,36 @@ export async function executeJourneyRun(id: number, deps: JourneyRunDeps): Promi
         }
         outcome = { ...isolated.result.outcome, shots: stored }
         sandbox = isolated.result.sandbox
+        code = isolated.result.code ?? code
       } else outcome = early(`The journey could not run: ${isolated.problem ?? 'no answer'}`)
     }
   }
 
-  await db(RUNS)
+  const written = await db(RUNS)
     .where({ id, status: 'running' })
     .update({
       status: outcome.status,
       steps: JSON.stringify(outcome.steps),
       shots: JSON.stringify(outcome.shots),
-      blocked_hosts: JSON.stringify(outcome.blocked_hosts),
+      blocked_hosts: JSON.stringify(outcome.blocked_hosts.map((h) => h.slice(0, 90)).slice(0, 10)),
       ms: outcome.ms,
       failed_step: outcome.failed_step,
       reason: outcome.reason.slice(0, 1000),
       sandbox,
+      code,
       finished_at: new Date(deps.now())
     })
+  if (!Number(written)) {
+    // The run was healed or its journey deleted meanwhile: no row lists these pictures any more.
+    const storage = deps.storage ?? defaultStorage()
+    for (const k of outcome.shots) if (k) await storage.delete(k).catch(() => undefined)
+    return true
+  }
+  if (run.trigger === 'schedule' && outcome.status === 'passed')
+    await db(JOURNEYS)
+      .where({ id: run.journey_id })
+      .update({ missed_notified_at: null })
+      .catch(() => undefined)
   const name = snap?.name ?? `Journey ${run.journey_id}`
   await logActivity({
     action: `hub-journey-${outcome.status}`,
@@ -1070,10 +1248,29 @@ export async function afterScheduled(
 }
 
 /**
- * Settles what a stopped process or a browser-less Hub left: running runs whose heartbeat stopped,
- * and due runs nobody claimed within UNCLAIMED_MS. Both unverified (never a verdict on the app).
+ * Settles what a stopped process or a busy / browser-less Hub left: running runs whose heartbeat
+ * stopped (unverified — never a verdict on the app), and due runs nobody claimed within
+ * UNCLAIMED_MS: a SCHEDULED one is `missed` (said, and told once per run of misses), any other
+ * unverified.
  */
-export async function healJourneyRuns(now: number): Promise<number> {
+export async function healJourneyRuns(
+  now: number,
+  deps: Pick<AlertDeps, 'notify'> = {}
+): Promise<number> {
+  const lateScheduled = (await db(RUNS)
+    .where({ status: 'queued', trigger_kind: 'schedule' })
+    .where('due_at', '<', new Date(now - UNCLAIMED_MS))
+    .select('id', 'journey_id')) as Array<{ id: number; journey_id: number }>
+  let missed = 0
+  for (const r of lateScheduled) {
+    const n = await db(RUNS)
+      .where({ id: r.id, status: 'queued' })
+      .update({ status: 'missed', reason: MISSED_UNCLAIMED, finished_at: new Date(now) })
+    if (!Number(n)) continue
+    missed++
+    const j = await readJourney(Number(r.journey_id))
+    if (j) await noteMissed(j, MISSED_UNCLAIMED, now, deps)
+  }
   const stale = await db(RUNS)
     .where({ status: 'running' })
     .where('heartbeat_at', '<', new Date(now - RUN_STALE_MS))
@@ -1091,11 +1288,19 @@ export async function healJourneyRuns(now: number): Promise<number> {
         'No Hub process with a browser picked this run up within 10 minutes (journeys run only where the Hub image has Chromium)',
       finished_at: new Date(now)
     })
-  return Number(stale) + Number(unclaimed)
+  return Number(stale) + Number(unclaimed) + missed
 }
 
-/** Runs the queued runs that are due (oldest first, within JOURNEY_TICK_BUDGET_MS). */
-export async function runDueJourneyRuns(deps: JourneyRunDeps, max = 10): Promise<number> {
+/**
+ * Runs the queued runs that are due, oldest first, MAX_PARALLEL at a time (each lane takes the next
+ * one; the claim itself keeps the Hub-wide cap), starting none after JOURNEY_TICK_BUDGET_MS. Each
+ * finished run tells the cron watchdog the tick is making progress.
+ */
+export async function runDueJourneyRuns(
+  deps: JourneyRunDeps,
+  max = 10,
+  progress: () => void = noteCronProgress
+): Promise<number> {
   const started = deps.now()
   const due = (await db(RUNS)
     .where({ status: 'queued' })
@@ -1104,10 +1309,16 @@ export async function runDueJourneyRuns(deps: JourneyRunDeps, max = 10): Promise
     .limit(max)
     .select('id')) as Array<{ id: number }>
   let n = 0
-  for (const r of due) {
-    if (deps.now() - started > JOURNEY_TICK_BUDGET_MS) break
-    if (await executeJourneyRun(Number(r.id), deps)) n++
+  let next = 0
+  const lane = async () => {
+    while (next < due.length) {
+      if (deps.now() - started > JOURNEY_TICK_BUDGET_MS) return
+      const id = Number(due[next++].id)
+      if (await executeJourneyRun(id, deps).catch(() => false)) n++
+      progress()
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL, due.length) }, lane))
   return n
 }
 
@@ -1162,12 +1373,12 @@ export async function journeyTick(
   )
   await part(
     'schedule',
-    () => queueScheduledRuns(now),
+    () => queueScheduledRuns(now, deps),
     (n) => (out.queued += n)
   )
   await part(
     'heal',
-    () => healJourneyRuns(now),
+    () => healJourneyRuns(now, deps),
     (n) => (out.healed = n)
   )
   await part(

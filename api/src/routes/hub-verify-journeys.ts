@@ -107,6 +107,33 @@ function summary(j: Journey): string {
   }`.slice(0, 1000)
 }
 
+/**
+ * Whether journeys can run on this Hub and how: no Chromium here, the sandbox required and
+ * available, refused (no sandbox, no opt-in), or running with reduced isolation (opt-in).
+ */
+async function browserState(): Promise<{
+  available: boolean
+  sandbox: 'required' | 'refused' | 'unsandboxed_allowed'
+  runs_as: 'nobody' | 'hub' | null
+}> {
+  try {
+    const { journeyIsolation } = await import('../services/hub/verify/journey-child.js')
+    const iso = await journeyIsolation()
+    if (!iso) return { available: false, sandbox: 'required', runs_as: null }
+    return {
+      available: true,
+      sandbox: !iso.sandbox
+        ? 'refused'
+        : iso.unsandboxedAllowed
+          ? 'unsandboxed_allowed'
+          : 'required',
+      runs_as: iso.runsAs
+    }
+  } catch {
+    return { available: false, sandbox: 'required', runs_as: null }
+  }
+}
+
 export async function hubVerifyJourneyRoutes(app: FastifyInstance): Promise<void> {
   if (!hubModeEnabled()) return
 
@@ -154,6 +181,7 @@ export async function hubVerifyJourneyRoutes(app: FastifyInstance): Promise<void
       data: {
         production: await envIsProduction(envId),
         max_journeys: MAX_JOURNEYS_PER_ENV,
+        browser: await browserState(),
         journeys,
         trends: await journeyTrends(journeys.map((j) => j.id)),
         runs: await listJourneyRuns({ envIds: [envId], limit: 30 })
@@ -238,6 +266,13 @@ export async function hubVerifyJourneyRoutes(app: FastifyInstance): Promise<void
   app.post('/journeys/:id/run', { preHandler: hubRequireAdmin }, async (req, reply) => {
     const j = await readableJourney(req)
     if (!j) return notFound(reply)
+    // One waiting or running run per journey: each is a whole browser.
+    const busy = await db('nivaro_hub_journey_runs')
+      .where({ journey_id: j.id })
+      .whereIn('status', ['queued', 'running'])
+      .first('id')
+    if (busy)
+      return fail(reply, 409, 'JOURNEY_RUN_BUSY', 'This journey is already waiting or running')
     const runId = await queueManualJourneyRun(j, userId(req))
     await logActivity({
       action: 'hub-journey-run',
