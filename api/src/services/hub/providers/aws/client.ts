@@ -6,7 +6,7 @@ import {
   type ProviderContext,
   ProviderError
 } from '../types.js'
-import { type AwsCredentials, signAwsRequest } from './sigv4.js'
+import { type AwsCredentials, presignAwsUrl, signAwsRequest } from './sigv4.js'
 import { AwsXmlError, awsXmlError, parseAwsXml, type XmlObject, xmlChild, xmlText } from './xml.js'
 
 /**
@@ -538,6 +538,27 @@ export async function awsQuery(
     })
   )
   return unwrap(parseOk(ctx, res.text), action)
+}
+
+/**
+ * hubx failover: one Query API action as a presigned GET URL for `region` (RDS's `PreSignedUrl`
+ * for an encrypted cross-region read replica). Nothing is sent; the URL holds a signature, never
+ * the secret key, and is never logged or stored.
+ */
+export async function awsPresignedQuery(
+  ctx: ProviderContext,
+  service: 'rds',
+  action: string,
+  params: Record<string, unknown>,
+  region: string
+): Promise<string> {
+  const creds = await credentials(ctx)
+  const query = encodeQuery(action, params, true, QUERY_VERSION[service])
+  return presignAwsUrl(
+    { url: `https://${awsHost(service, region)}/?${query}`, service, region },
+    creds,
+    ctx.now()
+  )
 }
 
 // ── JSON 1.1 services (ACM, ECR, Secrets Manager) ──
