@@ -1157,3 +1157,132 @@ describe('steps through the real in-process call (injectFetch)', () => {
     expect(seen[0].user).toBe(OWNER)
   })
 })
+
+// ─── Re-review follow-ups: the approver against the stored plan; resume races ────
+
+describe('approver judged against the stored plan', () => {
+  it('an owner cannot approve an administrator’s run that includes the admin-only smoke step', async () => {
+    await defineRunbook('restart-check', {
+      approval: true,
+      steps: JSON.stringify([
+        { action: 'restart_stack', args: {}, on_fail: 'stop' },
+        { action: 'smoke', args: {}, on_fail: 'continue', if_not_allowed: 'skip' }
+      ])
+    })
+    // The administrator's plan runs the smoke step (not skipped for them).
+    const r = await start(asAdmin, 'restart-check')
+    expect(r.statusCode).toBe(202)
+    const id = r.json().data.id
+    const stored = await runOf(id)
+    expect(stored.plan[1]).toMatchObject({ action: 'smoke' })
+    expect(stored.plan[1].skip).toBeUndefined()
+    // For the owner the smoke step would be "skipped", but the requester WILL run it.
+    const a = await app.inject({
+      method: 'POST',
+      url: `/hub/runbook-runs/${id}/approve`,
+      headers: asOwner
+    })
+    expect(a.statusCode).toBe(403)
+    expect(a.json().code).toBe('APPROVER_MAY_NOT_RUN')
+    expect((await runOf(id)).status).toBe('awaiting_approval')
+  })
+
+  it('an owner may approve an owner’s run in which that step is skipped for the requester', async () => {
+    await defineRunbook('restart-check', {
+      approval: true,
+      steps: JSON.stringify([
+        { action: 'restart_stack', args: {}, on_fail: 'stop' },
+        { action: 'smoke', args: {}, on_fail: 'continue', if_not_allowed: 'skip' }
+      ])
+    })
+    const id = (await start(asOwner, 'restart-check')).json().data.id
+    expect((await runOf(id)).plan[1].skip).toBe(true)
+    const a = await app.inject({
+      method: 'POST',
+      url: `/hub/runbook-runs/${id}/approve`,
+      headers: asOwner2
+    })
+    expect(a.statusCode).toBe(200)
+  })
+})
+
+describe('resume races', () => {
+  const failedRun = async () => {
+    await defineRunbook('flaky')
+    refuseRestartOnce()
+    const id = (await start(asAdmin, 'flaky')).json().data.id
+    const run = await runOf(id)
+    expect(run.status).toBe('failed')
+    return run as { id: number; finished_at: string; start_log: string[] }
+  }
+  const anyLock = {
+    take: async () => 'token',
+    renew: async () => true,
+    release: async () => undefined,
+    held: async () => false
+  }
+
+  it('two claims at once: exactly one wins, the start_log gains exactly one entry', async () => {
+    const { claimRun } = await import('../../../services/hub/runbooks/run.js')
+    const { readRun } = await import('../../../services/hub/runbooks/store.js')
+    const run = await failedRun()
+    const snapshot = await readRun(run.id)
+    if (!snapshot) throw new Error('no run')
+    const out = await Promise.allSettled([
+      claimRun(snapshot, ['failed'], ADMIN, anyLock, Date.now(), {
+        expectFinishedAt: snapshot.finished_at
+      }),
+      claimRun(snapshot, ['failed'], OWNER, anyLock, Date.now(), {
+        expectFinishedAt: snapshot.finished_at
+      })
+    ])
+    expect(out.filter((o) => o.status === 'fulfilled')).toHaveLength(1)
+    const lost = out.find((o) => o.status === 'rejected') as PromiseRejectedResult
+    expect((lost.reason as { code?: string }).code).toBe('RUN_CHANGED')
+    const after = await readRun(run.id)
+    expect(after?.status).toBe('running')
+    expect(after?.start_log).toHaveLength(snapshot.start_log.length + 1)
+  })
+
+  it('a resume planned against an older stop is refused once the run stopped again', async () => {
+    const { claimRun } = await import('../../../services/hub/runbooks/run.js')
+    const { readRun } = await import('../../../services/hub/runbooks/store.js')
+    const run = await failedRun()
+    const stale = await readRun(run.id)
+    if (!stale) throw new Error('no run')
+    // Someone else resumed it meanwhile and it failed again (a newer stop time).
+    await db('nivaro_hub_runbook_runs')
+      .where({ id: run.id })
+      .update({ finished_at: new Date(Date.parse(run.finished_at) + 60_000) })
+    await expect(
+      claimRun(stale, ['failed'], ADMIN, anyLock, Date.now(), {
+        expectFinishedAt: stale.finished_at
+      })
+    ).rejects.toMatchObject({ code: 'RUN_CHANGED' })
+    expect((await readRun(run.id))?.status).toBe('failed')
+  })
+
+  it('two resume requests at the same moment: one runs, the other is refused', async () => {
+    const run = await failedRun()
+    const p = (
+      await app.inject({
+        method: 'POST',
+        url: `/hub/runbook-runs/${run.id}/resume/plan`,
+        headers: asAdmin
+      })
+    ).json().data.plan
+    const send = () =>
+      app.inject({
+        method: 'POST',
+        url: `/hub/runbook-runs/${run.id}/resume`,
+        headers: asAdmin,
+        payload: { confirm: p.confirm, plan_hash: p.plan_hash }
+      })
+    const [a, b] = await Promise.all([send(), send()])
+    expect([a.statusCode, b.statusCode].sort()).toEqual([202, 409])
+    const after = await runOf(run.id)
+    expect(after.status).toBe('succeeded')
+    expect(after.start_log).toHaveLength(2)
+    expect(calls.filter((c) => c.path.endsWith('/stack/restart'))).toHaveLength(2)
+  })
+})

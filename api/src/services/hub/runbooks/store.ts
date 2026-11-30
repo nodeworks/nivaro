@@ -268,6 +268,38 @@ export async function patchRun(
   return Number(await q.update(row)) > 0
 }
 
+/**
+ * Compare-and-set on a run row, in ONE transaction: re-reads the row, refuses (false) unless its
+ * status is one of `expect` and — when `expectFinishedAt` is given — it stopped at that same time
+ * (a run resumed and stopped again since the caller looked has a newer finished_at), then writes
+ * `patch(row)` guarded by the same status AND the finished_at it just read. Two callers at once:
+ * exactly one write lands, the other answers false. The patch sees the fresh row, so a start_log
+ * entry is appended to the committed log, never to a stale copy.
+ */
+export async function casRun(
+  id: number,
+  expect: readonly RunStatus[],
+  expectFinishedAt: string | null | undefined,
+  patch: (fresh: RunRow) => Record<string, unknown>
+): Promise<boolean> {
+  return db.transaction(async (trx) => {
+    const raw = (await trx(RUNS).where({ id }).first()) as Record<string, unknown> | undefined
+    if (!raw) return false
+    const fresh = runFromRow(raw)
+    if (!expect.includes(fresh.status)) return false
+    if (expectFinishedAt !== undefined && fresh.finished_at !== expectFinishedAt) return false
+    const row: Record<string, unknown> = { ...patch(fresh), updated_at: new Date() }
+    for (const k of ['steps', 'plan', 'params', 'start_log'])
+      if (k in row && typeof row[k] !== 'string') row[k] = JSON.stringify(row[k])
+    const q = trx(RUNS)
+      .where({ id })
+      .whereIn('status', [...expect])
+    if (raw.finished_at == null) q.whereNull('finished_at')
+    else q.where('finished_at', raw.finished_at as string)
+    return Number(await q.update(row)) > 0
+  })
+}
+
 export async function listRuns(o: {
   appIds?: number[] | null
   environmentId?: number | null

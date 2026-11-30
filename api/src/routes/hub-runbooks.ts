@@ -28,6 +28,7 @@ import {
 } from '../services/hub/runbooks/cache-throttle.js'
 import { defaultRunbookLock, type RunbookLock } from '../services/hub/runbooks/lock.js'
 import {
+  approverMayApprove,
   audienceOf,
   canRunRunbook,
   type PlanDeps,
@@ -46,6 +47,7 @@ import {
   resumableUntil
 } from '../services/hub/runbooks/run.js'
 import {
+  casRun,
   deleteRunbook,
   insertRun,
   insertRunbook,
@@ -631,10 +633,12 @@ export async function hubRunbookRoutes(
     if (run.requested_by && run.requested_by.toLowerCase() === userId(req).toLowerCase())
       return fail(reply, 403, 'APPROVE_OWN', 'Someone else approves your request.')
     try {
-      // The approver must be in the audience and allowed to run every step of THIS plan.
-      const plan = await replanStored(req, run)
-      const notAllowed = plan.steps.filter((s) => !s.allowed && !s.skip)
-      if (notAllowed.length)
+      // The plan must still be the one asked for (hash), and the approver must be in the
+      // audience and allowed every step the REQUESTER will run (the stored plan; the approver's
+      // own skip marks never excuse a step).
+      await replanStored(req, run)
+      const rb = await readRunbook(run.runbook_key)
+      if (!rb || !(await approverMayApprove(rb, run, viewerOf(req), opts.planDeps)))
         return fail(
           reply,
           403,
@@ -740,7 +744,7 @@ export async function hubRunbookRoutes(
       const approver = run.approved_by
         ? { userId: run.approved_by, isAdmin: await isHubAdmin(run.approved_by) }
         : null
-      if (!rb || !approver || !(await canRunRunbook(rb, run.app_id, approver, opts.planDeps)))
+      if (!rb || !approver || !(await approverMayApprove(rb, run, approver, opts.planDeps)))
         return fail(
           reply,
           409,
@@ -873,24 +877,20 @@ export async function hubRunbookRoutes(
             `${run.runbook_name} already has a request open here (run #${open.id}).`,
             { run_id: open.id }
           )
-        const ok = await patchRun(
-          run.id,
-          {
-            status: 'awaiting_approval',
-            plan: merged,
-            plan_hash: plan.plan_hash,
-            requested_by: userId(req) || null,
-            requested_at: new Date(),
-            approved_by: null,
-            approved_at: null,
-            declined_by: null,
-            decision_note: null,
-            error_code: null,
-            error: null,
-            finished_at: null
-          },
-          from
-        )
+        const ok = await casRun(run.id, from, run.finished_at, () => ({
+          status: 'awaiting_approval',
+          plan: merged,
+          plan_hash: plan.plan_hash,
+          requested_by: userId(req) || null,
+          requested_at: new Date(),
+          approved_by: null,
+          approved_at: null,
+          declined_by: null,
+          decision_note: null,
+          error_code: null,
+          error: null,
+          finished_at: null
+        }))
         if (!ok)
           return fail(reply, 409, 'RUN_CHANGED', 'The run changed meanwhile; look at it again.')
         await audit(
@@ -916,10 +916,14 @@ export async function hubRunbookRoutes(
           .code(202)
           .send({ data: (await withNames([(await readRun(run.id)) as RunRow]))[0] })
       }
-      if (!(await patchRun(run.id, { plan: merged, plan_hash: plan.plan_hash }, from)))
-        return fail(reply, 409, 'RUN_CHANGED', 'The run changed meanwhile; look at it again.')
+      // ONE compare-and-set (status + the stop time this plan was made against) writes the
+      // re-planned steps, `running` and the start_log entry together: of two resumes at once only
+      // one wins (the other: 409 RUN_CHANGED), and the hourly cap counts every resume.
+      const token = await claimRun(run, from, userId(req), lock(), Date.now(), {
+        expectFinishedAt: run.finished_at,
+        patch: { plan: merged, plan_hash: plan.plan_hash }
+      })
       const fresh = (await readRun(run.id)) as RunRow
-      const token = await claimRun(fresh, from, userId(req), lock())
       await audit(
         req,
         'hub-runbook-resume',
