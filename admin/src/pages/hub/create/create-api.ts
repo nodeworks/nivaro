@@ -595,6 +595,12 @@ type Copy = {
  * services/hub/db/codes.ts and fails on a code with no copy in either table.
  */
 export const CREATE_COPY: Record<string, Copy> = {
+  // loccost: a spot deploy location takes no production environment.
+  SPOT_PRODUCTION: {
+    title: 'A spot location never carries production',
+    hint: 'AWS may stop a spot machine at any time. Use an on-demand location, or mark the environment “not production” if it is not.',
+    detail: true
+  },
   // Plan blockers (the plan's own text is shown with them)
   BAD_KEY: {
     title: 'The app key is not valid',

@@ -39,6 +39,7 @@ import {
   planLocation,
   startLocation
 } from './locations-api'
+import { SpotPlanNote } from './SpotPlanNote'
 
 /**
  * Add an AWS deploy location (Hosting → Deploy locations, administrators): the form says what to
@@ -135,6 +136,8 @@ export interface LocationDraft {
   neonConnectionId: number | null
   /** PostgreSQL major version of the Neon project. */
   neonPg: string
+  /** loccost: the machine runs on spot capacity (never for production). */
+  spot: boolean
 }
 
 export const EMPTY_LOCATION_DRAFT: LocationDraft = {
@@ -160,7 +163,8 @@ export const EMPTY_LOCATION_DRAFT: LocationDraft = {
   dbClass: 'db.t4g.micro',
   dbStorage: '20',
   neonConnectionId: null,
-  neonPg: '17'
+  neonPg: '17',
+  spot: false
 }
 
 /** AWS regions Neon serves (Neon's `aws-<region>`; the project is made in the location's). */
@@ -258,6 +262,7 @@ export function locationInputOf(d: LocationDraft): LocationInput {
         : { vpc_id: d.vpcId ?? 0, subnet_ids: subnets },
     instance_type: d.instanceType.trim(),
     root_volume_gb: Number(d.rootGb),
+    ...(d.spot ? { market: 'spot' as const } : {}),
     ...(d.keyName.trim() ? { key_name: d.keyName.trim() } : {}),
     zone_resource_id: d.zoneId ?? 0,
     tls_mode: d.tlsMode,
@@ -533,6 +538,27 @@ function LocationForm({
             />
           </Field>
         </div>
+        <label
+          htmlFor={id('spot')}
+          className='flex items-start gap-2 border-t border-slate-200 px-4 py-3 dark:border-border'
+        >
+          <Checkbox
+            id={id('spot')}
+            className='mt-0.5'
+            checked={d.spot}
+            onCheckedChange={(v) => onChange({ spot: v === true })}
+          />
+          <span className='min-w-0'>
+            <span className='block text-[12.5px] text-slate-800 dark:text-foreground'>
+              Spot machine, for non-production only
+            </span>
+            <span className='block text-[12px] text-slate-500 dark:text-muted-foreground'>
+              Runs on spare AWS capacity, usually well under half the price. AWS may stop it at any
+              time and starts the same machine again when capacity returns; the Hub tells the owners
+              and offers a new machine meanwhile. Production environments are never placed here.
+            </span>
+          </span>
+        </label>
       </SectionCard>
 
       <SectionCard title='Names and certificates'>
@@ -1039,6 +1065,8 @@ export function PlanReview({
           </p>
         )}
       </SectionCard>
+
+      {i.market === 'spot' && <SpotPlanNote spot={plan.spot ?? null} />}
 
       {plan.exposure?.length ? <ExposureNote lines={plan.exposure.map(exposureWords)} /> : null}
 

@@ -59,6 +59,7 @@ export * from './sections/hub-fleet.js'
 export * from './sections/hub-incidents.js'
 export * from './sections/hub-insight.js'
 export * from './sections/hub-lifecycle.js'
+export * from './sections/hub-location-cost.js'
 export * from './sections/hub-ops.js'
 export * from './sections/hub-people.js'
 export * from './sections/hub-placement.js'
@@ -371,6 +372,7 @@ import { hubFleetDocs } from './sections/hub-fleet.js'
 import { hubIncidentsDocs } from './sections/hub-incidents.js'
 import { hubInsightDocs } from './sections/hub-insight.js'
 import { hubLifecycleDocs } from './sections/hub-lifecycle.js'
+import { hubLocationCostDocs } from './sections/hub-location-cost.js'
 import { hubIssuesDocs, hubSecretsDocs, hubStorageDocs } from './sections/hub-ops.js'
 import { hubPeopleDocs } from './sections/hub-people.js'
 import { hubPlacementDocs } from './sections/hub-placement.js'
@@ -1271,6 +1273,7 @@ export const navSections: NavGroup[] = [
       hubPlacementDocs,
       hubCostsLiveDocs,
       hubCostWatchDocs,
+      hubLocationCostDocs,
       hubIssuesDocs,
       hubSecretsDocs,
       hubStorageDocs,

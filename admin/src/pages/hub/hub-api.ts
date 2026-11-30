@@ -1452,6 +1452,9 @@ export function splitRunError(text: string): { code: string | null; sentence: st
 
 /** How a shared upgrade or a placement run stopped, per code (api shared/upgrade-run, place). */
 export const RUN_ERROR_COPY: Record<string, { title: string }> = {
+  LOCATION_REBOOTING: {
+    title: 'The machine of the deploy location is restarting (a reboot, resize or new machine)'
+  },
   SWARM_ROLLED_BACK: { title: 'Swarm put the previous version back' },
   SWARM_UPDATE_PAUSED: { title: 'Swarm paused the update' },
   SWARM_DEGRADED: { title: 'Swarm ran fewer copies of the new version than wanted' },
