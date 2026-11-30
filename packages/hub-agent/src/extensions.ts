@@ -26,6 +26,7 @@ import { engineFailed, StackError } from './errors.js'
 import { parsePinned } from './image-ref.js'
 import type { Log } from './log.js'
 import { isStackName, LABEL_MANAGED } from './names.js'
+import { requestCredential } from './pull-auth.js'
 import { EXTENSION_ID_RE } from './spec.js'
 
 export const EXTENSION_MAX_BYTES = 200 * 1024 * 1024
@@ -98,13 +99,23 @@ export function registryOf(repo: string): string {
 }
 
 /**
- * The X-Registry-Auth header for a repository, from the docker config.json
- * `auths` the agent was given — only when that registry matches. Never logged.
+ * The X-Registry-Auth header for a repository — only when that registry matches. First the
+ * credential the request itself carries (0.2.8, X-Hub-Pull-Auth, pull-auth.ts), then the docker
+ * config.json `auths` the agent was given. Never logged.
  */
 export function registryAuthHeader(cfg: AgentConfig, repo: string): string | undefined {
-  if (!cfg.registryAuth) return undefined
   const registry = registryOf(repo)
   const hub = registry === 'docker.io'
+  const carried = requestCredential(registry)
+  if (carried)
+    return Buffer.from(
+      JSON.stringify({
+        username: carried.username,
+        password: carried.password,
+        serveraddress: hub ? 'https://index.docker.io/v1/' : registry
+      })
+    ).toString('base64url')
+  if (!cfg.registryAuth) return undefined
   const names = hub ? ['docker.io', 'index.docker.io', 'registry-1.docker.io'] : [registry]
   for (const [key, auth] of Object.entries(cfg.registryAuth)) {
     const host = key

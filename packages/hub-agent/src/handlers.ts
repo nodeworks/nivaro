@@ -15,10 +15,13 @@ import type { AgentConfig } from './config.js'
 import { type Engine, EngineError, EngineForbiddenError } from './engine.js'
 import { StackError } from './errors.js'
 import type { ExtensionDeps } from './extensions.js'
+import { type HostDeps, HostRebootError, requestReboot } from './host.js'
+import { type ImagesFs, MAX_HUB_IMAGES, parseHubImages, writeHubImages } from './hub-images.js'
 import type { Log } from './log.js'
+import { withPullAuth } from './pull-auth.js'
 import { validateScaleRequest } from './scale.js'
 import { applySelfUpdate, planSelfUpdate, validateSelfUpdate } from './self-update.js'
-import type { HandlerResult, Handlers, OwnerQuery } from './server.js'
+import type { HandlerResult, Handlers, OwnerQuery, WriteOptions } from './server.js'
 import { OWNER_KEY_RE, validateStackSpec } from './spec.js'
 import {
   applyStack,
@@ -42,6 +45,10 @@ export type HandlerDeps = {
   extension?: ExtensionDeps
   /** 0.2.7: where PUT /v1/self/zones writes (tests); default the real file system. */
   zonesFs?: ZonesFs
+  /** 0.2.8: where PUT /v1/self/images writes (tests); default the real file system. */
+  imagesFs?: ImagesFs
+  /** 0.2.8: the host upkeep folder's file access, clock and boot id (tests). */
+  host?: HostDeps
 }
 
 const EXPECT_RE = /^[a-f0-9]{64}$/
@@ -133,11 +140,14 @@ export function makeHandlers(engine: Engine, cfg: AgentConfig, deps: HandlerDeps
         return { status: 200, body: await stackStatus(engine, name, q.expect) }
       }),
 
-    putStack: (name, body) =>
+    putStack: (name, body, opts?: WriteOptions) =>
       guarded('apply', name, async () => {
         const v = validateStackSpec(body, cfg)
         if (!v.ok) return refusal(400, 'SPEC_INVALID', 'The stack spec is not valid', v.fields)
-        const r = await serial(() => applyStack(engine, cfg, name, v.spec, stackDeps()))
+        // 0.2.8: the request's own pull credentials reach every pull and service write it makes.
+        const r = await withPullAuth(opts?.pullAuth, () =>
+          serial(() => applyStack(engine, cfg, name, v.spec, stackDeps()))
+        )
         log({
           t: new Date().toISOString(),
           level: 'info',
@@ -151,16 +161,18 @@ export function makeHandlers(engine: Engine, cfg: AgentConfig, deps: HandlerDeps
         return { status: 202, body: r }
       }),
 
-    restartStack: (name, body) =>
+    restartStack: (name, body, opts?: WriteOptions) =>
       guarded('restart', name, async () => {
         // Ruling P4-16: the restart carries the StackSpec; bodies are rendered fresh from it.
         const v = validateStackSpec(body, cfg)
         if (!v.ok) return refusal(400, 'SPEC_INVALID', 'The stack spec is not valid', v.fields)
-        const r = await serial(() => restartStack(engine, cfg, name, v.spec, stackDeps()))
+        const r = await withPullAuth(opts?.pullAuth, () =>
+          serial(() => restartStack(engine, cfg, name, v.spec, stackDeps()))
+        )
         return { status: 202, body: r }
       }),
 
-    scaleStack: (name, body) =>
+    scaleStack: (name, body, opts?: WriteOptions) =>
       guarded('scale', name, async () => {
         // 0.2.4: the spec the stack runs + the roles to change; scale.ts builds the next spec.
         const v = validateScaleRequest(body, cfg)
@@ -173,8 +185,8 @@ export function makeHandlers(engine: Engine, cfg: AgentConfig, deps: HandlerDeps
               : 'The scale request is not valid',
             v.fields
           )
-        const r = await serial(() =>
-          scaleStack(engine, cfg, name, v.request.spec, v.next, stackDeps())
+        const r = await withPullAuth(opts?.pullAuth, () =>
+          serial(() => scaleStack(engine, cfg, name, v.request.spec, v.next, stackDeps()))
         )
         log({
           t: new Date().toISOString(),
@@ -260,6 +272,55 @@ export function makeHandlers(engine: Engine, cfg: AgentConfig, deps: HandlerDeps
           zones: zones.length
         })
         return { status: 200, body: { zones } }
+      }),
+
+    setImages: (body) =>
+      guarded('images', null, async () => {
+        // 0.2.8: the Hub's image list for a box it built (hub-images.ts); one write at a time,
+        // like the stack writes, so an apply never reads a half-changed list.
+        const raw =
+          body && typeof body === 'object' && !Array.isArray(body)
+            ? (body as Record<string, unknown>)
+            : null
+        const images =
+          raw && Object.keys(raw).length === 1 && Object.hasOwn(raw, 'images')
+            ? parseHubImages(raw.images)
+            : null
+        if (!images || !cfg.hubImagesFile)
+          return refusal(
+            400,
+            'IMAGES_INVALID',
+            `Name images: at most ${MAX_HUB_IMAGES} repositories or registry prefixes ending in /`
+          )
+        const file = cfg.hubImagesFile
+        await serial(async () => {
+          writeHubImages(file, images, deps.imagesFs)
+          cfg.hubImages = images
+        })
+        log({
+          t: new Date().toISOString(),
+          level: 'info',
+          op: 'images',
+          stack: null,
+          images: images.length
+        })
+        return { status: 200, body: { images } }
+      }),
+
+    rebootHost: (body) =>
+      guarded('reboot', null, async () => {
+        // 0.2.8: one request file for the host's reboot unit (host.ts). In the write queue, so it
+        // is written only after any apply in flight has finished.
+        const dir = cfg.hostDir
+        if (!dir) return refusal(404, 'NOT_FOUND', 'Not found')
+        try {
+          const r = await serial(async () => requestReboot(dir, body, deps.host))
+          log({ t: new Date().toISOString(), level: 'info', op: 'reboot', stack: null })
+          return { status: 202, body: r }
+        } catch (err) {
+          if (err instanceof HostRebootError) return refusal(err.status, err.code, err.message)
+          throw err
+        }
       }),
 
     deleteStack: (name, q) =>

@@ -5,6 +5,7 @@
 // Pure: no I/O. Answers never echo a value, only field paths and codes.
 import { Buffer } from 'node:buffer'
 import { checkEdgeTls, type EdgeTls } from './edge-tls.js'
+import { repoAllowed } from './hub-images.js'
 import { parsePinned } from './image-ref.js'
 import { KNOWN_ENV_KEYS } from './known-env.js'
 import { ENV_KEY_RE } from './names.js'
@@ -76,6 +77,8 @@ export type StackSpec = {
 /** The part of AgentConfig validation reads (a full AgentConfig satisfies it). */
 export type SpecConfig = {
   images: readonly string[]
+  /** 0.2.8: the Hub's image list on a box it built (PUT /v1/self/images). Absent = none. */
+  hubImages?: readonly string[] | null
   edge: 'traefik' | 'publish'
   hostSuffixes: readonly string[]
   publishPorts: readonly [number, number] | null
@@ -403,11 +406,12 @@ function repoOf(ref: string): string {
   return colon > slash ? noDigest.slice(0, colon) : noDigest
 }
 
-function imageCode(ref: unknown, allowed: readonly string[]): FieldCode | null {
+function imageCode(ref: unknown, cfg: SpecConfig): FieldCode | null {
   if (typeof ref !== 'string') return 'REQUIRED'
   const pinned = pinnedRepo(ref)
-  if (pinned) return allowed.includes(pinned) ? null : 'IMAGE_NOT_ALLOWED'
-  return allowed.includes(repoOf(ref)) ? 'IMAGE_NOT_PINNED' : 'IMAGE_NOT_ALLOWED'
+  // 0.2.8: the operator's HUB_AGENT_IMAGES, or the Hub's list on a box it built (hub-images.ts).
+  if (pinned) return repoAllowed(cfg, pinned) ? null : 'IMAGE_NOT_ALLOWED'
+  return repoAllowed(cfg, repoOf(ref)) ? 'IMAGE_NOT_PINNED' : 'IMAGE_NOT_ALLOWED'
 }
 
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
@@ -505,7 +509,7 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
   // image
   if (!has('image')) bad('image', 'REQUIRED')
   else {
-    const c = imageCode(body.image, cfg.images)
+    const c = imageCode(body.image, cfg)
     if (c) bad('image', c)
   }
 
@@ -736,7 +740,7 @@ export function validateStackSpec(body: unknown, cfg: SpecConfig): SpecResult {
         bad(f, 'EXTENSION_ID_BAD')
         continue
       }
-      const c = imageCode(body.extensions[id], cfg.images)
+      const c = imageCode(body.extensions[id], cfg)
       if (c) bad(f, c)
       else extensions[id] = body.extensions[id] as string
     }
