@@ -1,7 +1,7 @@
 import { isIP } from 'node:net'
 import { plainHttpAllowed } from '../../render-peer.js'
 import {
-  DNS_MODES,
+  DRIVER_DNS_MODES,
   httpAllowed,
   isManagedDnsMode,
   route53ConfigProblem,
@@ -136,7 +136,7 @@ export function checkDockerConfig(
   }
 
   const mode = pick('dns_mode') as DockerDriverConfig['dns_mode']
-  if (!(DNS_MODES as readonly unknown[]).includes(mode)) {
+  if (!(DRIVER_DNS_MODES as readonly unknown[]).includes(mode)) {
     return bad('Config dns_mode must be automatic, manual, route53, cloudflare or azure_dns.')
   }
 

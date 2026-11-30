@@ -34,13 +34,11 @@ export function httpAllowed(name: string | null): boolean {
 // location's names).
 export type HubDnsMode = 'automatic' | 'manual' | 'route53' | 'cloudflare' | 'azure_dns'
 
-export const DNS_MODES: readonly HubDnsMode[] = [
-  'automatic',
-  'manual',
-  'route53',
-  'cloudflare',
-  'azure_dns'
-]
+/** The modes a creation target offers (GitLab, GitHub); admin dns-modes.ts mirrors this line. */
+export const DNS_MODES: readonly HubDnsMode[] = ['automatic', 'manual', 'route53', 'cloudflare']
+
+/** The modes a Docker driver may have: a target's, plus `azure_dns` (an Azure deploy location). */
+export const DRIVER_DNS_MODES: readonly HubDnsMode[] = [...DNS_MODES, 'azure_dns']
 
 /** The modes where the Hub makes each name's record in a zone it manages. */
 export type ManagedDnsMode = 'route53' | 'cloudflare' | 'azure_dns'
