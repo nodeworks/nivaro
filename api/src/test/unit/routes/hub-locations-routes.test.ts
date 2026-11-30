@@ -210,7 +210,7 @@ function routesInFile(): Array<[string, string]> {
 describe('hub location routes', () => {
   it('owner gets 403 on every route', async () => {
     const routes = routesInFile()
-    expect(routes).toHaveLength(14)
+    expect(routes).toHaveLength(18)
     for (const [method, path] of routes) {
       const url = `/api/hub${path.replace(':id', '1')}`
       const res = await app.inject({
@@ -850,7 +850,7 @@ describe('hub location routes', () => {
 
   it('catalog lists every route (hub-api-catalog guard passes)', () => {
     const routes = routesInFile()
-    expect(routes).toHaveLength(14)
+    expect(routes).toHaveLength(18)
     for (const [method, path] of routes) {
       const r = `${method} ${path}`
       const hit = HUB_ROUTES.find((e) => e.method === method && e.path === path)
