@@ -384,6 +384,31 @@ function send(
   })
 }
 
+describe('host reboot never waits behind a stack write (0.2.8)', () => {
+  it('is refused AGENT_BUSY while an apply runs, and written at once when none does', async () => {
+    const s = setup(SELF_ENV, '["a.io/g/"]')
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const orig = s.fake.call.bind(s.fake)
+    s.fake.call = (async (...args: Parameters<typeof orig>) => {
+      await gate
+      return orig(...args)
+    }) as typeof s.fake.call
+    const spec = { ...EXAMPLE, image: `a.io/g/app@${DIGEST}`, extensions: {} }
+    const apply = s.handlers.putStack('acme-prod', spec)
+    const busy = await s.handlers.rebootHost?.({ confirm: 'reboot', boot_id: BOOT })
+    expect(busy).toMatchObject({ status: 409, body: { code: 'AGENT_BUSY' } })
+    expect(s.host.writes).toEqual([])
+    release()
+    expect((await apply).status).toBe(202)
+    const ok = await s.handlers.rebootHost?.({ confirm: 'reboot', boot_id: BOOT })
+    expect(ok).toEqual({ status: 202, body: { rebooting: true, boot_id: BOOT } })
+    expect(s.host.writes).toHaveLength(1)
+  })
+})
+
 describe('host routes and health (0.2.8)', () => {
   it('a hand-run agent has no host block and no reboot route', async () => {
     const { HUB_AGENT_HOST_DIR: _h, HUB_AGENT_SELF_UPDATE: _s, ...env } = SELF_ENV

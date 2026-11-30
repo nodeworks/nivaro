@@ -80,9 +80,16 @@ export function makeHandlers(engine: Engine, cfg: AgentConfig, deps: HandlerDeps
   })
 
   /** One write at a time. */
+  /** Writes queued or running now (0.2.8: a reboot is refused while any is). */
+  let writes = 0
   function serial<T>(fn: () => Promise<T>): Promise<T> {
+    writes++
     const run = queue.then(fn, fn)
     queue = run.catch(() => {})
+    const done = () => {
+      writes--
+    }
+    void run.then(done, done)
     return run
   }
 
@@ -309,12 +316,19 @@ export function makeHandlers(engine: Engine, cfg: AgentConfig, deps: HandlerDeps
 
     rebootHost: (body) =>
       guarded('reboot', null, async () => {
-        // 0.2.8: one request file for the host's reboot unit (host.ts). In the write queue, so it
-        // is written only after any apply in flight has finished.
+        // 0.2.8: one request file for the host's reboot unit (host.ts). Answered at once, never
+        // queued: while any stack write is queued or running it is refused (409 AGENT_BUSY), so
+        // a request can never be written minutes after the Hub stopped waiting for it.
         const dir = cfg.hostDir
         if (!dir) return refusal(404, 'NOT_FOUND', 'Not found')
+        if (writes > 0)
+          return refusal(
+            409,
+            'AGENT_BUSY',
+            'A stack change is running on this machine; ask again once it has finished'
+          )
         try {
-          const r = await serial(async () => requestReboot(dir, body, deps.host))
+          const r = requestReboot(dir, body, deps.host)
           log({ t: new Date().toISOString(), level: 'info', op: 'reboot', stack: null })
           return { status: 202, body: r }
         } catch (err) {

@@ -709,8 +709,10 @@ earlier boot). `boot_id` is read by the agent itself
 from an old one without trusting the status file.
 
 `POST /v1/host/reboot {confirm: 'reboot', boot_id}` (the boot id health
-reported) writes the request (temp file renamed, 0600) after any write in
-flight and answers `202 {rebooting: true, boot_id}`. `400 REBOOT_INVALID` for
+reported) writes the request (temp file renamed, 0600) at once and answers
+`202 {rebooting: true, boot_id}`. It never waits behind a stack write: while
+an apply, restart, scale or removal is queued or running it answers `409
+AGENT_BUSY` and writes nothing. `400 REBOOT_INVALID` for
 any other body, `409 BOOT_CHANGED` when the box booted again since, `409
 REBOOT_PENDING` while a request younger than 15 minutes waits, `503
 HOST_UNKNOWN` when the agent cannot read the boot id. The Hub then waits for
