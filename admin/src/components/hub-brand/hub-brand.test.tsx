@@ -182,7 +182,8 @@ describe('top bar sections and fleet strip', () => {
         '/hub/access',
         '/hub/secrets',
         '/hub/connections',
-        '/hub/audit'
+        '/hub/audit',
+        '/hub/as-code'
       ])
     }
     const sections = visibleSections(owner)
@@ -215,6 +216,7 @@ describe('top bar sections and fleet strip', () => {
       'Releases',
       'Change calendar',
       'Smoke checks',
+      'Runbooks',
       'Extensions',
       'Code & pipelines'
     ])
