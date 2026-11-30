@@ -1130,11 +1130,17 @@ function RefusalList({ error }: { error: unknown }) {
 function RenameList({ items }: { items: NonNullable<PlanView['flags']> }) {
   return (
     <div className='rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200'>
-      <p className='m-0 font-medium'>Possibly a renamed flow — check before anything is removed</p>
+      <p className='m-0 font-medium'>Possibly renamed — check before anything is removed</p>
       <ul className='m-0 mt-1 list-disc space-y-0.5 pl-4'>
         {items.slice(0, 20).map((f) => (
           <li key={`${f.table}-${f.key}`}>
-            <span className='font-medium'>{f.label ?? `#${f.key}`}</span>: {f.reason}
+            <span className='font-medium'>
+              {f.label ?? `#${f.key}`}
+              {f.table !== 'nivaro_flows' && (
+                <span className='font-normal'> ({tableWords(f.table).replace(/s$/, '')})</span>
+              )}
+            </span>
+            : {f.reason}
           </li>
         ))}
       </ul>

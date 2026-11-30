@@ -7,12 +7,17 @@ import { SETTINGS_FROM_SOURCE } from './env-refresh/registry.js'
  * reference map (services/hub-link/config-promote-map.ts): rows are matched by name or key and
  * every reference is rewritten to the target's id, never carried as the source's id.
  *
- * Not offered (yet), on purpose:
- *  - forms / layouts and pipelines: their rows reference roles, steps, people, widgets, PDF
- *    templates and each other by id inside JSON (visibility rules, owner groups, transition
- *    actions); matching all of those by name is not built, and a raw id is never carried;
- *  - version-history tables (flow, payload-template, managed-procedure, workflow and owner-matrix
- *    versions, payload drafts): history belongs to each environment;
+ * Forms (layouts) and pipelines (hubx cfg): their ids inside JSON (role lists, rules on a relation
+ * field, a form's phone version, a move's people and external API, an owner group's record) go
+ * through one reference walker (services/hub-link/config-promote-json.ts); an id it cannot map
+ * refuses the plan.
+ *
+ * Not offered, on purpose:
+ *  - version-history tables (flow, payload-template, managed-procedure, workflow, layout and
+ *    owner-matrix versions, layout schedules and usage, payload drafts): history belongs to each
+ *    environment;
+ *  - owner-group people and teams, pipeline instances, history and instance owners: who owns work
+ *    and the records' own state are each environment's own;
  *  - the schema registry, people, User Scopes, per-environment tables.
  */
 
@@ -47,6 +52,31 @@ export const CONFIG_PROMOTION_GROUPS: readonly ConfigGroup[] = [
     label: 'Roles and policies',
     hint: 'Roles matched by name and their permission policies. People and their role assignments never travel.',
     tables: ['nivaro_roles', 'nivaro_policies']
+  },
+  {
+    key: 'layouts',
+    label: 'Forms and layouts',
+    hint: 'Record forms with their sections and fields, and the saved form and section templates, matched by collection and form name. Roles, other forms, PDF templates, widgets and records they name are matched by name. Pinned test records, a running A/B test and an edit freeze stay as they are here; form history stays per environment.',
+    tables: [
+      'nivaro_layout_templates',
+      'nivaro_collection_layouts',
+      'nivaro_field_groups',
+      'nivaro_layout_field_assignments',
+      'nivaro_layout_section_links'
+    ]
+  },
+  {
+    key: 'pipelines',
+    label: 'Pipelines',
+    hint: 'Pipelines with their steps, moves (who may make them, when they open, what they do), the collections they run on, owner-matrix dimensions and owner groups, matched by name and step key. People in owner groups never travel: a new owner group arrives empty. Records’ own steps and history stay as they are.',
+    tables: [
+      'nivaro_workflow_templates',
+      'nivaro_workflow_states',
+      'nivaro_workflow_transitions',
+      'nivaro_workflow_bindings',
+      'nivaro_pipeline_owner_dimensions',
+      'nivaro_pipeline_owner_groups'
+    ]
   },
   {
     key: 'settings',

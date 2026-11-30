@@ -341,7 +341,7 @@ describe('plan', () => {
     expect(await code(plan({ targetEnvId: 12 }))).toBe('NOT_FOUND')
     expect(await code(plan({ targetEnvId: 13 }))).toBe('ARCHIVED')
     expect(await code(plan({ targetEnvId: 10 }))).toBe('SAME_ENVIRONMENT')
-    expect(await code(plan({ groups: ['roles', 'layouts'] }))).toBe('BAD_GROUPS')
+    expect(await code(plan({ groups: ['roles', 'versions'] }))).toBe('BAD_GROUPS')
     expect(calls).toEqual([])
   })
 
