@@ -68,6 +68,7 @@ import {
 } from '../services/record-transition.js'
 import { labelSeatFilters } from '../services/seat-labels.js'
 import { skippedSendBackTargets, withoutSkippedSendBacks } from '../services/send-back-skips.js'
+import { permissionsForLists, roleListMatches } from '../services/role-list-access.js'
 import { loadSignOffs } from '../services/sign-offs.js'
 import { hasPermission } from '../services/special-permissions.js'
 import { parseIdList } from '../services/start-state.js'
@@ -2479,7 +2480,8 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string }
     const outline = await loadPipelineOutline(id, {
       isAdmin: req.isAdmin ?? false,
-      role: (req.user?.role as string | null | undefined) ?? null
+      role: (req.user?.role as string | null | undefined) ?? null,
+      userId: req.user?.id ? String(req.user.id) : null
     })
     if (!outline) return reply.code(404).send({ error: 'Not found' })
     return reply.send({ data: outline })
@@ -3040,10 +3042,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         if (isAdmin) return true
         const roles = parseJson(tx.required_roles) as string[] | null
         if (!roles || roles.length === 0) return true
-        return (
-          userRole !== null &&
-          roles.some((r) => String(r).toUpperCase() === String(userRole).toUpperCase())
-        )
+        return roleListMatches(roles, { role: userRole, isAdmin: false, permissions }, true)
       })
       .map(formatTransition)
 
@@ -3104,6 +3103,16 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         // Only what this person may read is named (the rest is "a condition
         // this record doesn't meet").
         const canRead = await ruleReadJudge({ user: judged, isAdmin }, collection, rules).catch(
+    // A `perm:` entry in required_roles admits its holders (special permissions). A role
+    // preview (`as_role`) has no person, so it holds none.
+    const permissions =
+      isAdmin || asRole || !judged?.id
+        ? undefined
+        : await permissionsForLists(
+            { id: String(judged.id), role: userRole },
+            candidateRows.map((tx) => tx.required_roles),
+            asPerson ? undefined : req
+          )
           () => () => false
         )
         const w = describeOpenWhen(rules, labels, canRead)
@@ -3154,7 +3163,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       : [
           ...new Set(
             candidateMoves
-              .filter((t) => !roleAllows(t, userRole))
+              .filter((t) => !roleAllows(t, userRole, permissions))
               .flatMap((t) => requiredRoleIds(t.required_roles))
               .filter((r) => UUID_RE.test(r))
               .map((r) => r.toUpperCase())
@@ -3245,6 +3254,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
           'ob.email as on_behalf_of_email'
         )
     const historyRows = await historyQ
+      permissions,
       .where('h.instance', instance.id)
       .orderBy('h.timestamp', 'desc')
       // A start row (#1219) and a skip-advance written in the same tick share

@@ -13,6 +13,7 @@ import {
 } from './pipeline-subject.js'
 import { bustRecordHeaderSignals } from './record-header-signals.js'
 import { markSpan, span } from './request-trace.js'
+import { permissionsForLists, roleListMatches } from './role-list-access.js'
 import { currentTenantKey } from './tenant-rooms.js'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1641,7 +1642,9 @@ export async function buildInstancePayload(
   instance: WorkflowInstance,
   userRoleId: string | null | undefined,
   isAdmin: boolean,
-  database: typeof db = db
+  database: typeof db = db,
+  /** The person asking: a `perm:` entry in required_roles admits its holders. */
+  who?: { id?: string | null } | null
 ) {
   const [states, allTransitions, history] = await Promise.all([
     database<WorkflowState>('nivaro_workflow_states')
@@ -1686,12 +1689,19 @@ export async function buildInstancePayload(
 
   const currentState = states.find((s) => s.id === instance.current_state)
 
+  const permissions =
+    isAdmin || !who?.id
+      ? undefined
+      : await permissionsForLists(
+          { id: String(who.id), role: userRoleId ?? null },
+          allTransitions.map((t) => t.required_roles)
+        )
   const availableTransitions = allTransitions.filter((t) => {
     if (t.from_state !== null && t.from_state !== instance.current_state) return false
     if (isAdmin) return true
     const roles = parseJson(t.required_roles) as string[] | null
     if (!roles || roles.length === 0) return true
-    return userRoleId != null && roles.includes(userRoleId)
+    return roleListMatches(roles, { role: userRoleId ?? null, isAdmin: false, permissions }, true)
   })
 
   const formattedHistory = history.map((h) => ({

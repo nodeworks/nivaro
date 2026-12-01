@@ -1,6 +1,7 @@
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { can, getAllowedFields } from './permissions.js'
+import { permKeyOf } from './role-list-rule.js'
 
 /**
  * The words a refused pipeline move answers with — ONE place for every path
@@ -254,7 +255,25 @@ export const stateLabel = (states: Map<string, string>, id: string | null | unde
 /** Role names for the role refusal: ids resolved through nivaro_roles, names kept as given. */
 export async function roleNames(roles: string[]): Promise<string[]> {
   const ids = roles.filter((r) => /^[0-9a-f-]{36}$/i.test(r))
-  if (ids.length === 0) return roles
+  // A `perm:<key>` entry (special permissions) reads as the permission's label.
+  const keys = roles.map((r) => permKeyOf(r)).filter((k): k is string => k !== null)
+  const labels = new Map<string, string>()
+  if (keys.length > 0) {
+    const rows = await quietly(
+      async () =>
+        (await db('nivaro_permissions').whereIn('key', keys).select('key', 'label')) as Array<{
+          key: string
+          label: string
+        }>,
+      []
+    )
+    for (const r of Array.isArray(rows) ? rows : []) labels.set(r.key, r.label)
+  }
+  const named = (r: string) => {
+    const key = permKeyOf(r)
+    return key === null ? r : `anyone with “${labels.get(key) ?? key}”`
+  }
+  if (ids.length === 0) return roles.map(named)
   const rows = await quietly(
     async () =>
       (await db('nivaro_roles').whereIn('id', ids).select('id', 'name')) as Array<{
@@ -266,5 +285,5 @@ export async function roleNames(roles: string[]): Promise<string[]> {
   const byId = new Map(
     (Array.isArray(rows) ? rows : []).map((r) => [String(r.id).toUpperCase(), r.name])
   )
-  return roles.map((r) => byId.get(r.toUpperCase()) ?? r)
+  return roles.map((r) => byId.get(r.toUpperCase()) ?? named(r))
 }

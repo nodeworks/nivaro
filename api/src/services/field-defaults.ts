@@ -22,9 +22,10 @@ import type { User } from '../types.js'
 import { logActivity } from './activity.js'
 import { selectInChunks } from './db-batch.js'
 import { readOne } from './items.js'
-import { roleAllows } from './layout-patch.js'
+import { layoutRoleLists, roleAllows } from './layout-patch.js'
 import { todayInInstance, windowOpen } from './layout-resolve-rules.js'
 import { can, getAllowedFields, isAdminRole } from './permissions.js'
+import { permissionsForLists } from './role-list-access.js'
 
 const TABLE = 'nivaro_user_field_defaults'
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -174,7 +175,7 @@ export async function allowedFieldsByCollection(
   const today = todayInInstance()
   let lq = db('nivaro_collection_layouts')
   if (collections) lq = lq.whereIn('collection', collections)
-  const layouts = (
+  const grouped = (
     (await lq.select(
       'id',
       'collection',
@@ -182,10 +183,14 @@ export async function allowedFieldsByCollection(
       'conditions',
       'parent_layout_id'
     )) as LayoutRow[]
-  ).filter(
+  ).filter((l) => l.layout_type == null || l.layout_type === 'grouped')
+  const perms = await permissionsForLists(
+    user,
+    layoutRoleLists(grouped as unknown as Record<string, unknown>[])
+  )
+  const layouts = grouped.filter(
     (l) =>
-      (l.layout_type == null || l.layout_type === 'grouped') &&
-      roleAllows(l as Record<string, unknown>, user.role, isAdmin) &&
+      roleAllows(l as Record<string, unknown>, user.role, isAdmin, perms) &&
       windowOpen(l.conditions, today)
   )
   if (layouts.length === 0) return out

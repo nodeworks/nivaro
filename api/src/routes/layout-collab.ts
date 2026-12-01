@@ -14,7 +14,7 @@ import {
   setLayoutWatch,
   whatsNewFor
 } from '../services/layout-notify.js'
-import { roleAllows } from '../services/layout-patch.js'
+import { layoutRoleLists, roleAllows } from '../services/layout-patch.js'
 import {
   addPreviewComment,
   cleanComment,
@@ -35,6 +35,7 @@ import {
   setFormReviewMonths
 } from '../services/layout-review.js'
 import { can, getAllowedFields } from '../services/permissions.js'
+import { permissionsForLists } from '../services/role-list-access.js'
 import type { User } from '../types.js'
 
 /**
@@ -64,7 +65,9 @@ async function layoutRow(id: string) {
 /** A non-admin reads a form's news only when they may read the collection AND open the form. */
 async function mayReadLayout(req: FastifyRequest, layout: { collection: string }) {
   if (req.isAdmin) return true
-  if (!roleAllows(layout as Record<string, unknown>, req.user?.role ?? null, false)) return false
+  const row = layout as Record<string, unknown>
+  const perms = await permissionsForLists(req.user, layoutRoleLists([row]), req)
+  if (!roleAllows(row, req.user?.role ?? null, false, perms)) return false
   return can(req.user!, 'read', layout.collection)
 }
 

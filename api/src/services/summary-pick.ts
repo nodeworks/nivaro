@@ -55,9 +55,11 @@ export function pickSummaryLayoutTraced(
   isAdmin: boolean,
   viewport: Viewport,
   forLayout?: number | null,
-  today: string = todayInInstance()
+  today: string = todayInInstance(),
+  /** The person's special-permission keys (a `perm:` entry in role_ids); absent = none. */
+  permissions?: ReadonlySet<string> | null
 ): { row: Row | null; reason: 'pinned' | 'default' | null } {
-  const allowed = candidates.filter((l) => roleAllows(l, roleId, isAdmin))
+  const allowed = candidates.filter((l) => roleAllows(l, roleId, isAdmin, permissions))
   const desktops = allowed.filter((l) => screenVersionOf(l.conditions) == null)
   let desktop: Row | undefined
   let reason: 'pinned' | 'default' | null = null
@@ -81,7 +83,16 @@ export function pickSummaryLayout(
   isAdmin: boolean,
   viewport: Viewport,
   forLayout?: number | null,
-  today?: string
+  today?: string,
+  permissions?: ReadonlySet<string> | null
 ): Row | null {
-  return pickSummaryLayoutTraced(candidates, roleId, isAdmin, viewport, forLayout, today).row
+  return pickSummaryLayoutTraced(
+    candidates,
+    roleId,
+    isAdmin,
+    viewport,
+    forLayout,
+    today,
+    permissions
+  ).row
 }

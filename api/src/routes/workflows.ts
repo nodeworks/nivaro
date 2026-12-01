@@ -11,6 +11,7 @@ import { writeStartHistory } from '../services/instance-start.js'
 import { manualTransitionRefusal } from '../services/manual-transition-gate.js'
 import { broadcastCollectionUpdate } from '../services/realtime.js'
 import { checkTransitionOwner, TRANSITION_OWNER_REQUIRED } from '../services/record-access.js'
+import { permissionsForLists, roleListMatches } from '../services/role-list-access.js'
 import { announceStateMoved } from '../services/state-moved.js'
 import { claimTransition, TransitionDuplicateError } from '../services/transition-guard.js'
 import { noteViewAsHistory } from '../services/view-as-attribution.js'
@@ -122,13 +123,16 @@ function isSplitConfigRow(tx: WorkflowTransition): boolean {
   return tx.group_label?.startsWith(SPLIT_PREFIX) ?? false
 }
 
-function transitionAllowed(tx: WorkflowTransition, req: FastifyRequest): boolean {
+function transitionAllowed(
+  tx: WorkflowTransition,
+  req: FastifyRequest,
+  permissions?: ReadonlySet<string>
+): boolean {
   if (req.isAdmin) return true
   if (!tx.required_roles) return true
   const roles = parseJson<string[]>(tx.required_roles)
   if (!roles || roles.length === 0) return true
-  const userRole = req.user?.role ?? null
-  return userRole !== null && roles.includes(userRole)
+  return roleListMatches(roles, { role: req.user?.role ?? null, isAdmin: false, permissions }, true)
 }
 
 /**
@@ -758,6 +762,13 @@ export async function workflowsRoutes(app: FastifyInstance) {
     const children = (await db('nivaro_workflow_instances')
       .whereIn('id', split.children)
       .select('*')) as WorkflowInstance[]
+    const permissions = req.isAdmin
+      ? undefined
+      : await permissionsForLists(
+          req.user,
+          transitions.map((tx) => tx.required_roles),
+          req
+        )
     // Preserve split order
     children.sort((a, b) => split.children.indexOf(a.id) - split.children.indexOf(b.id))
 
@@ -769,7 +780,7 @@ export async function workflowsRoutes(app: FastifyInstance) {
         : transitions
             .filter((tx) => !isSplitConfigRow(tx))
             .filter((tx) => tx.from_state === null || tx.from_state === child.current_state)
-            .filter((tx) => transitionAllowed(tx, req))
+            .filter((tx) => transitionAllowed(tx, req, permissions))
             .map((tx) => ({
               id: tx.id,
               label: tx.label,

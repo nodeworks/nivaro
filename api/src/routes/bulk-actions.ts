@@ -6,6 +6,8 @@ import { logActivity } from '../services/activity.js'
 import { markActivityBurst } from '../services/activity-scope.js'
 import {
   accessAllows,
+  accessAllowsFor,
+  accessPermissions,
   BUILTIN_KEYS,
   BULK_ACTION_KINDS,
   type BulkActionKind,
@@ -108,9 +110,13 @@ export async function bulkActionsRoutes(app: FastifyInstance) {
   app.get('/bulk-actions/registered', { preHandler: [requireAuth] }, async (req) => {
     const collection = (req.query as Record<string, string>).collection
     const actions = bulkActionRegistry.list(collection)
+    const permissions = await accessPermissions(
+      actions.map((a) => normalizeAccess(a.access)),
+      req
+    )
     return {
       data: actions
-        .filter((a) => accessAllows(normalizeAccess(a.access), req))
+        .filter((a) => accessAllows(normalizeAccess(a.access), req, permissions))
         .map(({ execute: _x, ...rest }) => rest)
     }
   })
@@ -131,7 +137,7 @@ export async function bulkActionsRoutes(app: FastifyInstance) {
     if (!collection || !Array.isArray(ids) || ids.length === 0) {
       return reply.status(400).send({ error: 'collection and ids are required' })
     }
-    if (!accessAllows(normalizeAccess(action.access), req))
+    if (!(await accessAllowsFor(normalizeAccess(action.access), req)))
       return reply.status(403).send({ error: 'You cannot run this action' })
     if (!req.isAdmin && !(await can(req.user as User, 'update', collection)))
       return reply.status(403).send({ error: 'Forbidden' })
@@ -234,7 +240,7 @@ export async function bulkActionsRoutes(app: FastifyInstance) {
       .first()
     if (!row) return reply.code(404).send({ error: 'Bulk action not found' })
     const def = formatRow(row as Record<string, unknown>)
-    if (!accessAllows(def.access, req))
+    if (!(await accessAllowsFor(def.access, req)))
       return reply.code(403).send({ error: 'You cannot run this action' })
     if (def.require_reason && !reason)
       return reply.code(400).send({ error: 'A reason is required for this action' })
@@ -276,7 +282,7 @@ export async function bulkActionsRoutes(app: FastifyInstance) {
       .first()
     if (!row) return reply.code(404).send({ error: 'Bulk action not found' })
     const def = formatRow(row as Record<string, unknown>)
-    if (!accessAllows(def.access, req))
+    if (!(await accessAllowsFor(def.access, req)))
       return reply.code(403).send({ error: 'You cannot run this action' })
     try {
       const result = await runDefinition(def, ids, null, req, { dryRun: true })

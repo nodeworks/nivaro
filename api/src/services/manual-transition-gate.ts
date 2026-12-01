@@ -4,6 +4,7 @@ import type { User } from '../types.js'
 import { WORKFLOW_FORCE_MOVE, WORKFLOW_SEND_BACK_ANY } from './core-permissions/records-workflow.js'
 import { adminOnlyStateOf, adminOnlyTransitionsFor } from './edit-lock.js'
 import { checkTransitionOwner, TRANSITION_OWNER_REQUIRED } from './record-access.js'
+import { permissionsForLists, roleListMatches } from './role-list-access.js'
 import { hasPermission } from './special-permissions.js'
 import { registeredTransitionRefusal } from './transition-checks.js'
 import {
@@ -283,7 +284,8 @@ export async function manualTransitionRefusal(opts: {
     const roles = rolesOf(transition.required_roles)
     if (roles && roles.length > 0) {
       const userRole = opts.user?.role ?? null
-      if (!userRole || !roles.includes(userRole)) {
+      const permissions = await permissionsForLists(opts.user, [roles])
+      if (!roleListMatches(roles, { role: userRole, isAdmin: false, permissions }, true)) {
         return refuse(403, roleMessage((await labels()).move, await roleNames(roles)), {
           code: TRANSITION_FORBIDDEN
         })

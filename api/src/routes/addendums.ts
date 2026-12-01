@@ -480,7 +480,9 @@ export async function addendumsRoutes(app: FastifyInstance) {
     const { canCreateAddendum } = await import('../services/addendum-approve.js')
     const gate = await canCreateAddendum(body.parent_collection, body.parent_id, {
       roleId: (req.user?.role as string | null) ?? null,
-      isAdmin: !!req.isAdmin
+      isAdmin: !!req.isAdmin,
+      user: req.user,
+      req
     })
     if (!gate.ok) return reply.code(403).send({ error: gate.reason ?? 'Addendums unavailable' })
     // Start-state config still read here (used further down for the workflow start).

@@ -26,6 +26,7 @@ import {
   type WorkflowTransition
 } from './pipeline-engine.js'
 import { checkTransitionOwner } from './record-access.js'
+import { permissionsForLists, roleListMatches } from './role-list-access.js'
 import { registeredTransitionRefusal } from './transition-checks.js'
 import {
   conditionsMessage,
@@ -342,13 +343,45 @@ export function summarize(
   return text[0].toUpperCase() + text.slice(1)
 }
 
-/** Does this request's user pass the action's access rule? (Admins always do.) */
-export function accessAllows(access: BulkActionAccess, req: FastifyRequest): boolean {
+/**
+ * Does this request's user pass the action's access rule? (Admins always do.) A `perm:<key>`
+ * entry in role_ids admits holders of that key: `permissions` = the caller's keys
+ * (accessPermissions); absent = holds none. An empty role list stays admins only.
+ */
+export function accessAllows(
+  access: BulkActionAccess,
+  req: FastifyRequest,
+  permissions?: ReadonlySet<string> | null
+): boolean {
   if (req.isAdmin) return true
   if (access.mode === 'everyone') return true
   if (access.mode === 'admin') return false
-  const role = req.user?.role ? String(req.user.role).toUpperCase() : null
-  return !!role && (access.role_ids ?? []).some((r) => String(r).toUpperCase() === role)
+  return roleListMatches(
+    access.role_ids ?? [],
+    { role: req.user?.role ?? null, isAdmin: false, permissions },
+    false
+  )
+}
+
+/** The caller's keys, read only when one of these access rules names a permission. */
+export function accessPermissions(
+  accesses: BulkActionAccess[],
+  req: FastifyRequest
+): Promise<ReadonlySet<string>> {
+  if (req.isAdmin) return Promise.resolve(new Set())
+  return permissionsForLists(
+    req.user,
+    accesses.map((a) => (a.mode === 'roles' ? a.role_ids : null)),
+    req
+  )
+}
+
+/** accessAllows for one rule, reading the caller's keys when it names a permission. */
+export async function accessAllowsFor(
+  access: BulkActionAccess,
+  req: FastifyRequest
+): Promise<boolean> {
+  return accessAllows(access, req, await accessPermissions([access], req))
 }
 
 /** Custom (non-builtin) definitions for a collection, in order. */
@@ -449,7 +482,7 @@ export async function builtinAllowed(
     .first('is_active', 'access')) as Record<string, unknown> | undefined
   if (o && !coerceBool(o.is_active)) return req.isAdmin === true
   const access = b.lockedAccess ? b.defaultAccess : o ? normalizeAccess(o.access) : b.defaultAccess
-  return accessAllows(access, req)
+  return accessAllowsFor(access, req)
 }
 
 function fromExtension(def: BulkActionDef, collection: string): AvailableBulkAction {
@@ -536,7 +569,11 @@ export async function listAvailable(
 ): Promise<AvailableBulkAction[]> {
   if (!req.isAdmin && !(await can(req.user as User, 'update', collection))) return []
   const all = await listAllForCollection(collection)
-  const shown = all.filter((a) => accessAllows(a.access, req))
+  const permissions = await accessPermissions(
+    all.map((a) => a.access),
+    req
+  )
+  const shown = all.filter((a) => accessAllows(a.access, req, permissions))
   // core.records.bulk_delete taken away: the built-in Delete is not offered (builtinAllowed refuses).
   if (
     shown.some((a) => a.kind === 'builtin' && a.key === 'delete') &&
@@ -772,7 +809,8 @@ export async function runDefinition(
         const roles = parseJson(transition.required_roles) as string[] | null
         if (roles && roles.length > 0) {
           const userRole = req.user?.role ?? null
-          if (!userRole || !roles.includes(userRole)) {
+          const permissions = await permissionsForLists(req.user, [roles], req)
+          if (!roleListMatches(roles, { role: userRole, isAdmin: false, permissions }, true)) {
             fail(item, roleMessage(transition.label ?? null, await roleNames(roles)))
             continue
           }

@@ -4,6 +4,7 @@ import { changeNoteColumnReady, normalizeChangeNote } from './layout-change-note
 import { emailSectionColumnReady, normalizeEmailSection } from './layout-email-section.js'
 import { entryConfigColumnReady, normalizeEntryConfig, parseEntryConfig } from './layout-entry.js'
 import { validateResolveConditions } from './layout-resolve-rules.js'
+import { listAllows, permKeyOf } from './role-list-rule.js'
 
 /**
  * Layout settings — the parsers, validators and the PATCH body → column
@@ -34,19 +35,62 @@ export function parseConditions(raw: unknown): LayoutConditions {
  * (?layout=<slug>), list, or drill into that layout — record-condition
  * matches included (a CAR still resolves the admin-only PUB layout for an
  * admin, and the next allowed layout for everyone else). Empty/absent list =
- * open to all. Admins always pass.
+ * open to all. Admins always pass. A `perm:<key>` entry (special permissions)
+ * admits whoever holds that key: `permissions` = the caller's keys
+ * (layoutPermissions / permissionsForLists); absent = holds none, so a site
+ * that judges a role rather than a person never lets a `perm:` entry through.
  */
 export function roleAllows(
   row: Record<string, unknown>,
   userRoleId: string | null | undefined,
-  isAdmin: boolean
+  isAdmin: boolean,
+  permissions?: ReadonlySet<string> | null
 ): boolean {
   if (isAdmin) return true
   const roleIds = parseConditions(row.conditions)?.role_ids
   if (!Array.isArray(roleIds) || roleIds.length === 0) return true
-  if (!userRoleId) return false
-  const want = String(userRoleId).toUpperCase()
-  return roleIds.some((r) => String(r).toUpperCase() === want)
+  return listAllows(
+    roleIds.map((r) => String(r)),
+    {
+      roleId: userRoleId ? String(userRoleId) : null,
+      isAdmin: false,
+      permissions: permissions ?? NO_PERMISSIONS
+    },
+    true
+  )
+}
+
+const NO_PERMISSIONS: ReadonlySet<string> = new Set()
+
+/** Each layout's `conditions.role_ids` (for permissionsForLists: read keys only when one names a permission). */
+export function layoutRoleLists(
+  rows: Iterable<Record<string, unknown> | null | undefined>
+): unknown[] {
+  const out: unknown[] = []
+  for (const row of rows) {
+    if (!row) continue
+    const ids = parseConditions(row.conditions)?.role_ids
+    if (Array.isArray(ids) && ids.length > 0) out.push(ids)
+  }
+  return out
+}
+
+/**
+ * Does the list name this person directly — their role id (exact, as the role-preference step
+ * always compared) or a `perm:` key they hold? Used where being listed wins a preference.
+ */
+export function listNamesPerson(
+  roleIds: unknown,
+  userRoleId: string | null | undefined,
+  permissions?: ReadonlySet<string> | null
+): boolean {
+  if (!Array.isArray(roleIds)) return false
+  if (userRoleId && roleIds.includes(userRoleId)) return true
+  if (!permissions || permissions.size === 0) return false
+  return roleIds.some((r) => {
+    const key = typeof r === 'string' ? permKeyOf(r) : null
+    return key !== null && permissions.has(key)
+  })
 }
 
 // Safely parse the record_conditions JSON text column into a rule array (or null).
