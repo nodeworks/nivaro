@@ -15,7 +15,7 @@ import {
   rotateWebhookSecret,
   saveConnection
 } from '../services/trackers/connections.js'
-import { mayCreateFrom } from '../services/trackers/create-access.js'
+import { mayCreateFrom, passesCreateRoles } from '../services/trackers/create-access.js'
 import {
   claimPersonFire,
   createRule,
@@ -342,13 +342,12 @@ export async function trackerSourceRoutes(app: FastifyInstance) {
       if (admin && !(await src.canRead(req.user, id, true))) return { data: [] }
       if (!(await src.canCreate(req.user, id, admin, req))) return { data: [] }
     }
-    const role = String(req.user?.role ?? '').toLowerCase()
     const out: Array<{ id: number; name: string; default_project_path: string | null }> = []
     for (const conn of await listConnections()) {
       if (!conn.is_active || !sourceOn(conn, kind)) continue
       if (!req.isAdmin) {
-        if (kind === 'issue' || !role) continue
-        if (!(conn.sync.create_roles ?? []).some((r) => String(r).toLowerCase() === role)) continue
+        if (kind === 'issue' || !req.user) continue
+        if (!(await passesCreateRoles(req, conn.sync.create_roles))) continue
       }
       out.push({ id: conn.id, name: conn.name, default_project_path: conn.default_project_path })
     }

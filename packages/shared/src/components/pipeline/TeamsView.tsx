@@ -491,11 +491,14 @@ function ActivityCard({ overview }: { overview: TeamOverview }) {
 function TeamDetail({
   team,
   canManage,
+  canAdminister = canManage,
   onChanged,
   onDeleted
 }: {
   team: TeamRow
   canManage: boolean
+  /** Team scopes stay with administrators (core.teams.manage never edits them). */
+  canAdminister?: boolean
   onChanged: () => void
   onDeleted: () => void
 }) {
@@ -738,7 +741,7 @@ function TeamDetail({
         <div className='space-y-4'>
           {overview && overview.roster.length > 0 && <ActivityCard overview={overview} />}
 
-          {canManage && (
+          {canAdminister && (
             <div className='rounded-lg border border-slate-200 bg-white p-5 dark:border-border dark:bg-card'>
               <TeamScopeEditor
                 teamId={team.id}
@@ -804,11 +807,17 @@ function TeamDetail({
 
 export function TeamsView({
   canManage = true,
+  canAdminister = canManage,
   compact = false,
   initialTeamId = null
 }: {
   /** Hide mutation controls for non-admin hosts (the server enforces anyway). */
   canManage?: boolean
+  /**
+   * Suggested teams and team scopes (administrators only). A core.teams.manage holder manages
+   * teams and members (canManage) but never these. Defaults to canManage.
+   */
+  canAdminister?: boolean
   /** Tighter rail for slide-over hosting. */
   compact?: boolean
   initialTeamId?: number | null
@@ -857,22 +866,24 @@ export function TeamsView({
             >
               <Plus className='h-3.5 w-3.5' /> New team
             </Button>
-            <Button
-              size='sm'
-              variant='ghost'
-              className={cn(
-                'mt-1 h-7 w-full gap-1.5 text-[12px]',
-                suggesting && 'bg-accent text-accent-foreground'
-              )}
-              onClick={() => {
-                setSuggesting(true)
-                setCreating(false)
-                setSelectedId(null)
-              }}
-              data-team-suggestions-open
-            >
-              <Sparkles className='h-3.5 w-3.5' /> Suggested teams
-            </Button>
+            {canAdminister && (
+              <Button
+                size='sm'
+                variant='ghost'
+                className={cn(
+                  'mt-1 h-7 w-full gap-1.5 text-[12px]',
+                  suggesting && 'bg-accent text-accent-foreground'
+                )}
+                onClick={() => {
+                  setSuggesting(true)
+                  setCreating(false)
+                  setSelectedId(null)
+                }}
+                data-team-suggestions-open
+              >
+                <Sparkles className='h-3.5 w-3.5' /> Suggested teams
+              </Button>
+            )}
           </div>
         )}
         <div className='min-h-0 flex-1 overflow-y-auto'>
@@ -924,7 +935,7 @@ export function TeamsView({
       </aside>
 
       <div className='min-h-0 flex-1 overflow-y-auto bg-slate-50 dark:bg-background'>
-        {suggesting && canManage ? (
+        {suggesting && canAdminister ? (
           <TeamSuggestionsPanel
             onApplied={(id) => {
               setSuggesting(false)
@@ -946,6 +957,7 @@ export function TeamsView({
             key={selected.id}
             team={selected}
             canManage={canManage}
+            canAdminister={canAdminister}
             onChanged={invalidate}
             onDeleted={() => {
               setSelectedId(null)

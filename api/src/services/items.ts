@@ -1421,8 +1421,13 @@ export async function dropServerSetFields(
     }
   }
   if (adminOnly.length > 0) {
-    let keep = false
-    if (phase === 'update' && ids && ids.length > 0) {
+    // Special permission core.fields.edit_admin_only: its holder keeps admin-only fields. Every
+    // other rule above (read-only, audit stamps, the role's field list) still dropped what it
+    // drops, and the write is judged as them.
+    const { hasPermission } = await import('./special-permissions.js')
+    const { FIELDS_EDIT_ADMIN_ONLY } = await import('./core-permissions/records-workflow.js')
+    let keep = await hasPermission(user, FIELDS_EDIT_ADMIN_ONLY, req).catch(() => false)
+    if (!keep && phase === 'update' && ids && ids.length > 0) {
       const { requirementWriteAllowed } = await import('./requirement-writes.js')
       keep = true
       for (const id of ids) {

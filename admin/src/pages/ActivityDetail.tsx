@@ -12,13 +12,14 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
 import { useMemo } from 'react'
-import { useNavigate, useParams } from 'react-router'
+import { Navigate, useNavigate, useParams } from 'react-router'
 import { RevisionsPanel } from '@/components/revisions-panel'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { type ActivityEntry, api } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { useGoBack } from '@/lib/nav'
 import { formatDateTime } from '@/lib/utils'
 
@@ -54,8 +55,23 @@ function Field({ label, value }: { label: string; value: React.ReactNode }) {
   )
 }
 
+/**
+ * GET /activity/:id is an administrator's read. Anyone else who reaches this address (a
+ * core.activity.read_all holder; the page guard sends everyone else away) opens the same entry
+ * in the Log tab's Table, which reads it through their own route.
+ */
+export function activityEntryTableHref(id: string): string {
+  return `/activity?${new URLSearchParams({ view: 'table', entry: id }).toString()}`
+}
+
 export function ActivityDetailPage() {
   const { id } = useParams<{ id: string }>()
+  const { user } = useAuth()
+  if (id && user && !user.is_admin) return <Navigate to={activityEntryTableHref(id)} replace />
+  return <AdminActivityDetail id={id} />
+}
+
+function AdminActivityDetail({ id }: { id: string | undefined }) {
   const navigate = useNavigate()
   const goBack = useGoBack('/activity')
 

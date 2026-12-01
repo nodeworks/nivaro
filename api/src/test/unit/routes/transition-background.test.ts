@@ -29,11 +29,14 @@ const auth = vi.hoisted(() => ({
     req.isAdmin = false
   }
 }))
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(auth.asCaller),
-  requireAuth: vi.fn(auth.asCaller),
-  requireAdmin: vi.fn(auth.asCaller)
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(auth.asCaller),
+    requireAuth: vi.fn(auth.asCaller),
+    requireAdmin: vi.fn(auth.asCaller)
+  }
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 vi.mock('../../../middleware/workspace.js', () => ({
   resolveWorkspace: vi.fn(async (req: { workspaceId?: string }) => {
     req.workspaceId = 'ws-1'

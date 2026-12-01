@@ -41,7 +41,7 @@ function useFollow() {
 }
 
 /** A record's room ('ord:ORD-1'), not a channel, General or a DM. */
-function isRecordRoom(room: string, globalRoom: string): boolean {
+export function isRecordRoom(room: string, globalRoom: string): boolean {
   return (
     !room.startsWith('dm:') && !room.startsWith('ch:') && room !== globalRoom && room.includes(':')
   )

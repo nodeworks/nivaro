@@ -5,6 +5,8 @@ import { logActivity } from './activity.js'
 import { deleteDefaultsForUser } from './field-defaults.js'
 import { noteUsersDeactivated } from './inactive-people-notice.js'
 import { isMachineAccount } from './machine-accounts.js'
+import { roleListMatches, roleListOf } from './role-list-access.js'
+import { permKeyOf } from './role-list-rule.js'
 
 export const DEFAULT_REDACT_FIELDS = [
   'first_name',
@@ -85,6 +87,8 @@ export interface RetentionSkips {
   excluded: number
   signed_in: number
   directory_present: number
+  /** Kept out because a `perm:` exclusion could not be checked for them (never redacted blind). */
+  permission_unknown?: number
 }
 
 const noSkips = (): RetentionSkips => ({
@@ -290,7 +294,77 @@ export async function findRetentionCandidates(
     )) as RetentionUserRow[]
 
   const { candidates, skipped } = judgeRetentionCandidates(users, policy, cutoff, now)
-  return { cutoff, candidates, skipped }
+  const { kept, excluded, unknown } = await withoutPermissionExclusions(
+    candidates,
+    users,
+    policy.exclusion_roles
+  )
+  skipped.excluded += excluded
+  if (unknown > 0) skipped.permission_unknown = unknown
+  return { cutoff, candidates: kept, skipped }
+}
+
+/**
+ * A `perm:<key>` entry in exclusion_roles (special permissions) keeps its holders out, like a
+ * role does. Judged after the pure pass, for the candidates only, in ONE batched read per run
+ * (keysHeldByOrThrow), so a policy without such an entry reads nothing more. Admins hold every
+ * key.
+ *
+ * Fails closed: redaction cannot be undone, so when the keys cannot be read (the read throws)
+ * nobody it would have judged is redacted on a guess — they are kept out and counted as
+ * `unknown`.
+ */
+export async function withoutPermissionExclusions(
+  candidates: RetentionCandidate[],
+  users: RetentionUserRow[],
+  exclusionRoles: unknown
+): Promise<{ kept: RetentionCandidate[]; excluded: number; unknown: number }> {
+  const entries = roleListOf(exclusionRoles).filter((e) => permKeyOf(e) !== null)
+  if (entries.length === 0 || candidates.length === 0)
+    return { kept: candidates, excluded: 0, unknown: 0 }
+  const byId = new Map(users.map((u) => [String(u.id).toLowerCase(), u]))
+  // account_kind rides along when the row has it (the sign-in rule reads it; else it reads it).
+  const who = candidates.map((c) => {
+    const u = byId.get(c.id.toLowerCase())
+    return {
+      id: c.id,
+      role: u?.role ?? null,
+      ...(u && u.account_kind !== undefined ? { account_kind: u.account_kind } : {})
+    }
+  })
+  let held: Map<string, Set<string>>
+  try {
+    // The evaluator's strict batch reader (special-permissions.ts). Missing = cannot judge.
+    const mod = (await import('./special-permissions.js')) as unknown as {
+      keysHeldByOrThrow?: (
+        users: Array<{ id: string; role: string | null; account_kind?: string | null }>,
+        keys: string[]
+      ) => Promise<Map<string, Set<string>>>
+    }
+    if (typeof mod.keysHeldByOrThrow !== 'function') throw new Error('no strict permission reader')
+    held = await mod.keysHeldByOrThrow(
+      who,
+      entries.map((e) => permKeyOf(e) as string)
+    )
+  } catch {
+    return { kept: [], excluded: 0, unknown: candidates.length }
+  }
+  const kept: RetentionCandidate[] = []
+  let excluded = 0
+  let unknown = 0
+  for (const c of candidates) {
+    const permissions = held.get(c.id.toLowerCase())
+    if (!permissions) {
+      unknown++
+      continue
+    }
+    if (roleListMatches(entries, { role: null, isAdmin: false, permissions }, false)) {
+      excluded++
+      continue
+    }
+    kept.push(c)
+  }
+  return { kept, excluded, unknown }
 }
 
 export async function executeRetentionPolicy(

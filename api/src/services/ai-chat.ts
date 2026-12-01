@@ -1354,10 +1354,11 @@ async function runChatTool(
 
     case 'propose_action': {
       const { proposeAction, RECORD_WRITE_ACTIONS } = await import('./ai-actions.js')
-      const { isAiAdminUnbounded } = await import('./ai-admin-mode.js')
-      if (isAiAdminUnbounded(user) && RECORD_WRITE_ACTIONS.has(String(input.action_type ?? ''))) {
-        // An administrator on their own session: no record limit, and the change runs as a
-        // one-step plan — in the background, with progress, Stop, history and undo.
+      const { isAiUnbounded } = await import('./ai-admin-mode.js')
+      if (isAiUnbounded(user) && RECORD_WRITE_ACTIONS.has(String(input.action_type ?? ''))) {
+        // An administrator (or a `core.ai.bulk_plans` holder) on their own session: no record
+        // limit, and the change runs as a one-step plan — in the background, with progress,
+        // Stop, history and undo.
         const { action_type: kind, title, ...rest } = input
         const plan = await proposePlan(user, {
           title: typeof title === 'string' ? title : undefined,
@@ -1963,6 +1964,9 @@ export const BUILTIN_TOOL_NAMES = new Set([...CHAT_TOOLS.map((t) => t.name), ...
 /** The asker is an administrator signed in as themselves (services/ai-admin-mode.ts). */
 export const ADMIN_UNBOUNDED_RULES = `Changes for this person — an administrator: there is NO record limit on what you propose. When they ask to change, create or delete records, look the records up, then call propose_action (or propose_plan) for the WHOLE set, even tens of thousands of records — never split it to fit a limit, never suggest an import, a script or asking an administrator because of how many records it is (they are the administrator). Use bulk_delete to delete and create_records to create several. Their change becomes a plan card that shows the exact count, a sample and what changes; once they approve it runs in the background with progress and a Stop button, every activity row says Ask AI did it for them, and every change can be undone from AI plan history for 30 days. Say that in one short sentence; do not claim anything ran.`
 
+/** A `core.ai.bulk_plans` holder (not an administrator) on their own session. */
+export const BULK_PLANS_RULES = `Changes for this person: there is NO record limit on what you propose for changing or creating records. When they ask to change or create records, look the records up, then call propose_action (or propose_plan) for the WHOLE set — never split it to fit a limit. Use create_records to create several. Records cannot be deleted through Ask AI for this person; for deleting, point them to the list's own delete. Their change becomes a plan card that shows the exact count, a sample and what changes; once they approve it runs in the background with progress and a Stop button, each record is changed as them with their own edit rights, and an administrator can undo it from AI plan history. Say that in one short sentence; do not claim anything ran.`
+
 /** Everyone else: the old limits, stated so the model explains them instead of guessing. */
 export const MEMBER_CHANGE_LIMITS = `Changes for this person: one proposal changes at most 200 records, and records cannot be deleted through Ask AI. When more match, say how many match and offer to narrow it (by a field such as region or status) or to split it into several proposals; for deleting, point them to the list's own delete.`
 
@@ -2080,9 +2084,9 @@ export async function buildChatSystemParts(
       : c.collection
   )
   const { today, tomorrow } = localDay(new Date(), zone)
-  const { isAiAdminUnbounded } = await import('./ai-admin-mode.js')
+  const { isAiAdminUnbounded, isAiBulkPlansHolder } = await import('./ai-admin-mode.js')
   const stable = `${CHAT_SYSTEM_PROMPT}
-${isAiAdminUnbounded(user) ? ADMIN_UNBOUNDED_RULES : MEMBER_CHANGE_LIMITS}
+${isAiAdminUnbounded(user) ? ADMIN_UNBOUNDED_RULES : isAiBulkPlansHolder(user) ? BULK_PLANS_RULES : MEMBER_CHANGE_LIMITS}
 
 Today is ${today} — resolve "this year", "last month" and similar against that date.
 

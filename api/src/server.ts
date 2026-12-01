@@ -1058,6 +1058,16 @@ export async function buildServer() {
   // run per app when each app is migrated (below), never on a static database.
   const hubShared = tenantSource() === 'hub'
   const selfHosted = !isMultiTenant()
+  // Special permissions (migration 600): core's are declared in EVERY mode, cloud included, so a
+  // tenant whose catalog has not been written yet still answers core's every-role keys from code
+  // (special-permissions.ts compute). Cloud tenants' catalogs are written by /admin/migrate
+  // (routes/admin/provision.ts). A bad definition is a code bug: logged, never fails the boot.
+  const corePermissions = await import('./services/core-permissions/index.js')
+  try {
+    corePermissions.declareCorePermissions()
+  } catch (err) {
+    app.log.warn({ err }, '[special-permissions] core declaration failed')
+  }
   if (selfHosted || hubShared) {
     setApp(app)
     // Core email types must exist before extensions add theirs.
@@ -1074,6 +1084,22 @@ export async function buildServer() {
     const { connectionHandlerCount, refuseExtensionSocketHandlers } = await import(
       './services/process-role.js'
     )
+    // Special permissions (migration 600): core's are declared before any extension adds its own.
+    // Written to the catalog only by a process that migrates the one database (self-hosted web /
+    // worker, like the migrations: never an importer / exporter, never SKIP_BOOT_MIGRATIONS=1). A
+    // Hub shared deployment writes each app's catalog when that app is migrated
+    // (services/tenancy/app-migrations.ts). Never fails the boot.
+    const writesPermissions =
+      selfHosted &&
+      processRole() !== 'importer' &&
+      processRole() !== 'exporter' &&
+      process.env.SKIP_BOOT_MIGRATIONS !== '1'
+    if (writesPermissions)
+      await bootPhase('Special permissions: core', () =>
+        corePermissions
+          .registerCorePermissions()
+          .catch((err) => app.log.warn({ err }, '[special-permissions] core registration failed'))
+      )
     const coreSocketHandlers = connectionHandlerCount(app.io as never)
     await bootPhase('Extensions', () =>
       loadExtensions({
@@ -1083,6 +1109,15 @@ export async function buildServer() {
         callExternalApi
       })
     )
+    // Every extension has declared its permissions: write them, then retire the code-defined keys
+    // nothing registered this boot (their grants stay).
+    if (writesPermissions)
+      await bootPhase('Special permissions: extensions + retire', async () => {
+        const { syncDeclaredPermissions } = await import('./services/special-permissions.js')
+        await syncDeclaredPermissions({ kinds: ['extension'], retire: true }).catch((err) =>
+          app.log.warn({ err }, '[special-permissions] extension registration failed')
+        )
+      })
     // Post-mortem 3.3 — with SOCKETS=off an extension's socket handler would never run.
     refuseExtensionSocketHandlers(coreSocketHandlers, connectionHandlerCount(app.io as never))
   }

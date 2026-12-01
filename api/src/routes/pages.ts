@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
@@ -6,6 +6,7 @@ import { activityNumberFormat } from '../services/activity-readable.js'
 import type { ActivityNumberFormat } from '../services/activity-sentence.js'
 import { aggregateItems, readItems } from '../services/items.js'
 import { can, getAllowedFields } from '../services/permissions.js'
+import { permissionsForLists, roleListMatches } from '../services/role-list-access.js'
 import { visibleRecordIds } from '../services/sla-visibility.js'
 import { clearGridTotalsFor } from '../services/sum-into.js'
 import { seesAllRecords } from '../services/user-scopes.js'
@@ -133,8 +134,17 @@ function slugify(input: string): string {
     .slice(0, 100)
 }
 
-/** Access rule: admins see everything; otherwise own pages + shared pages (optionally role-restricted). */
-function canAccessPage(user: User, isAdmin: boolean, page: PageRow): boolean {
+/**
+ * Access rule: admins see everything; otherwise own pages + shared pages (optionally
+ * role-restricted). A `perm:<key>` entry in allowed_roles admits its holders (`permissions`
+ * = the caller's keys, read by pagePermissions; absent = none).
+ */
+function canAccessPage(
+  user: User,
+  isAdmin: boolean,
+  page: PageRow,
+  permissions?: ReadonlySet<string>
+): boolean {
   if (isAdmin) return true
   if (page.created_by === user.id) return true
   if (!page.is_shared) return false
@@ -143,13 +153,31 @@ function canAccessPage(user: User, isAdmin: boolean, page: PageRow): boolean {
   if (page.allowed_roles) {
     try {
       const roles = JSON.parse(page.allowed_roles) as string[]
-      if (Array.isArray(roles) && roles.length > 0) return roles.includes(user.role ?? '')
+      if (Array.isArray(roles) && roles.length > 0)
+        return roleListMatches(
+          roles,
+          { role: user.role ?? null, isAdmin: false, permissions },
+          false
+        )
     } catch {
       /* fall through to the single-role check */
     }
   }
   if (page.role) return page.role === user.role
   return true
+}
+
+/** The caller's keys, read only when one of these pages' allowed_roles names a permission. */
+function pagePermissions(
+  req: FastifyRequest,
+  rows: Array<PageRow | undefined>
+): Promise<ReadonlySet<string>> {
+  if (req.isAdmin) return Promise.resolve(new Set())
+  return permissionsForLists(
+    req.user,
+    rows.map((r) => r?.allowed_roles ?? null),
+    req
+  )
 }
 
 /** Load a page by slug, or by numeric id when the param is all digits. */
@@ -259,7 +287,8 @@ export async function pagesRoutes(app: FastifyInstance) {
   app.get('/', async (req) => {
     const rows = (await db('nivaro_pages').orderBy('sort', 'asc').select('*')) as PageRow[]
     const user = req.user as User
-    const visible = rows.filter((p) => canAccessPage(user, !!req.isAdmin, p))
+    const permissions = await pagePermissions(req, rows)
+    const visible = rows.filter((p) => canAccessPage(user, !!req.isAdmin, p, permissions))
     return { data: visible.map(serialize) }
   })
 
@@ -267,7 +296,7 @@ export async function pagesRoutes(app: FastifyInstance) {
   app.get<{ Params: { slug: string } }>('/:slug', async (req, reply) => {
     const row = await loadPage(req.params.slug)
     if (!row) return reply.code(404).send({ error: 'Page not found' })
-    if (!canAccessPage(req.user as User, !!req.isAdmin, row)) {
+    if (!canAccessPage(req.user as User, !!req.isAdmin, row, await pagePermissions(req, [row]))) {
       return reply.code(403).send({ error: 'Forbidden' })
     }
     return { data: serialize(row) }
@@ -425,7 +454,7 @@ export async function pagesRoutes(app: FastifyInstance) {
       if (!row) return reply.code(404).send({ error: 'Page not found' })
 
       const user = req.user as User
-      if (!canAccessPage(user, !!req.isAdmin, row)) {
+      if (!canAccessPage(user, !!req.isAdmin, row, await pagePermissions(req, [row]))) {
         return reply.code(403).send({ error: 'Forbidden' })
       }
 

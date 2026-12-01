@@ -13,6 +13,7 @@ import {
 } from './pipeline-subject.js'
 import { bustRecordHeaderSignals } from './record-header-signals.js'
 import { markSpan, span } from './request-trace.js'
+import { permissionsForLists, roleListMatches } from './role-list-access.js'
 import { currentTenantKey } from './tenant-rooms.js'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1641,7 +1642,9 @@ export async function buildInstancePayload(
   instance: WorkflowInstance,
   userRoleId: string | null | undefined,
   isAdmin: boolean,
-  database: typeof db = db
+  database: typeof db = db,
+  /** The person asking: a `perm:` entry in required_roles admits its holders. */
+  who?: { id?: string | null } | null
 ) {
   const [states, allTransitions, history] = await Promise.all([
     database<WorkflowState>('nivaro_workflow_states')
@@ -1686,12 +1689,19 @@ export async function buildInstancePayload(
 
   const currentState = states.find((s) => s.id === instance.current_state)
 
+  const permissions =
+    isAdmin || !who?.id
+      ? undefined
+      : await permissionsForLists(
+          { id: String(who.id), role: userRoleId ?? null },
+          allTransitions.map((t) => t.required_roles)
+        )
   const availableTransitions = allTransitions.filter((t) => {
     if (t.from_state !== null && t.from_state !== instance.current_state) return false
     if (isAdmin) return true
     const roles = parseJson(t.required_roles) as string[] | null
     if (!roles || roles.length === 0) return true
-    return userRoleId != null && roles.includes(userRoleId)
+    return roleListMatches(roles, { role: userRoleId ?? null, isAdmin: false, permissions }, true)
   })
 
   const formattedHistory = history.map((h) => ({
@@ -1885,7 +1895,11 @@ export interface OwnerImpactPreview {
 export async function previewOwnerGroupImpact(
   templateId: string,
   stateId: string,
-  filters: unknown
+  filters: unknown,
+  opts: {
+    /** Narrow each collection's records to the ones the caller may see (a non-admin preview). */
+    visible?: (collection: string, items: string[]) => Promise<string[]>
+  } = {}
 ): Promise<OwnerImpactPreview> {
   const state = (await db('nivaro_workflow_states')
     .where({ id: stateId, template: templateId })
@@ -1905,11 +1919,27 @@ export async function previewOwnerGroupImpact(
   }
   const prepared = prepareOwnerGroups([synthetic])
 
-  const instances = (await db('nivaro_workflow_instances')
+  let instances = (await db('nivaro_workflow_instances')
     .where({ template: templateId, current_state: stateId })
     .whereNull('completed_at')
     .select('collection', 'item')
     .limit(2000)) as Array<{ collection: string; item: string }>
+  if (opts.visible && instances.length > 0) {
+    const kept: Array<{ collection: string; item: string }> = []
+    for (const c of [...new Set(instances.map((i) => i.collection))]) {
+      const seen = new Set(
+        (
+          await opts.visible(
+            c,
+            instances.filter((i) => i.collection === c).map((i) => String(i.item))
+          )
+        ).map((v) => String(v).toLowerCase())
+      )
+      for (const i of instances)
+        if (i.collection === c && seen.has(String(i.item).toLowerCase())) kept.push(i)
+    }
+    instances = kept
+  }
   if (instances.length === 0)
     return { state_key: state.key, matched: 0, total_in_state: 0, sample: [] }
 
@@ -1961,7 +1991,14 @@ export function instancesWithoutActingOwner<T extends { item: string }>(
   )
 }
 
-export async function analyzeOwnerGaps(templateId: string): Promise<OwnerGapCluster[]> {
+export async function analyzeOwnerGaps(
+  templateId: string,
+  opts: {
+    /** Narrow each collection's records to the ones the caller may see (a non-admin). A throw
+     *  counts as none visible: the narrowing never fails open. */
+    visible?: (collection: string, items: string[]) => Promise<string[]>
+  } = {}
+): Promise<OwnerGapCluster[]> {
   const bindings = (await db('nivaro_workflow_bindings')
     .where({ template: templateId })
     .select('collection')) as Array<{ collection: string }>
@@ -1992,9 +2029,22 @@ export async function analyzeOwnerGaps(templateId: string): Promise<OwnerGapClus
       item: string
       current_state: string
     }>
-    const instances = allInstances.filter(
+    let instances = allInstances.filter(
       (i) => !noOwnerStates.has(String(i.current_state).toUpperCase())
     )
+    if (opts.visible && instances.length > 0) {
+      const seen = new Set(
+        (
+          await opts
+            .visible(
+              b.collection,
+              instances.map((i) => String(i.item))
+            )
+            .catch(() => [] as string[])
+        ).map((v) => String(v).toLowerCase())
+      )
+      instances = instances.filter((i) => seen.has(String(i.item).toLowerCase()))
+    }
     if (instances.length === 0) continue
 
     const requests: OwnerResolutionRequest[] = instances.map((i) => ({

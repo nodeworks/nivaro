@@ -24,7 +24,16 @@ export function isUserId(v: unknown): v is string {
 export type UserCardRow = Record<string, unknown> & { id: string }
 
 /** Cards for `ids` (unknown / malformed ids are simply absent). Order is not guaranteed. */
-export async function readUserCards(ids: readonly string[]): Promise<UserCardRow[]> {
+/**
+ * What core.people.contact_details adds to a card (never anything else: credential columns stay
+ * out for everyone — services/system-collections.ts).
+ */
+export const CONTACT_DETAIL_COLS = ['city', 'state', 'country'] as const
+
+export async function readUserCards(
+  ids: readonly string[],
+  opts: { contactDetails?: boolean } = {}
+): Promise<UserCardRow[]> {
   const seen = new Set<string>()
   const wanted: string[] = []
   for (const id of ids) {
@@ -58,7 +67,8 @@ export async function readUserCards(ids: readonly string[]): Promise<UserCardRow
       // null = a person; integration / bot / service / placeholder are not people, and the card
       // offers Message and Email only to people (2026-11-17).
       'u.account_kind',
-      'u.is_redacted'
+      'u.is_redacted',
+      ...(opts.contactDetails ? CONTACT_DETAIL_COLS.map((c) => `u.${c}`) : [])
     )) as Array<Record<string, unknown>>
   return rows.map((row) => {
     const { is_redacted, ...card } = row

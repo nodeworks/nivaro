@@ -94,13 +94,20 @@ export function parseTableQuery(raw: Record<string, unknown>): {
  */
 export function boundedFilters(
   q: Pick<TableQuery, 'filters' | 'sort'>,
-  now = new Date()
+  now = new Date(),
+  restricted = false
 ): { filters: ActivityFilters; defaultedFrom: Date | null } {
   const w = activityWindow(q.filters, now)
   if (w.from) return { filters: q.filters, defaultedFrom: w.defaulted ? w.from : null }
   const f = q.filters
+  // A holder's reach (`restrict`) is an OR of semi-joins no index serves: windowed like the
+  // other unindexed filters, never a count over the whole log.
   const unindexed =
-    !!f.actor_kinds?.length || !!f.sources?.length || !!f.fields?.length || !!f.undoable
+    restricted ||
+    !!f.actor_kinds?.length ||
+    !!f.sources?.length ||
+    !!f.fields?.length ||
+    !!f.undoable
   const days = q.sort.key !== 'when' ? DEFAULT_SORT_DAYS : unindexed ? FILTER_DEFAULT_DAYS : 0
   if (!days) return { filters: f, defaultedFrom: null }
   const from = new Date((w.to ?? now).getTime() - days * DAY_MS)
@@ -165,14 +172,22 @@ export interface TablePage {
 }
 
 /** The id page + its total + each folded burst's size. */
-export async function readTablePage(q: TableQuery, now = new Date()): Promise<TablePage> {
+/** An extra condition every query of one read carries (a holder's reach: activity-holder-gate). */
+export type ActivityRestrict = (qb: Knex.QueryBuilder) => void
+
+export async function readTablePage(
+  q: TableQuery,
+  now = new Date(),
+  restrict?: ActivityRestrict
+): Promise<TablePage> {
   const mssql = isMssql(db)
   const columns = await optionalActivityColumns()
-  const { filters, defaultedFrom } = boundedFilters(q, now)
+  const { filters, defaultedFrom } = boundedFilters(q, now, !!restrict)
   const fold = q.fold && columns.has('group_key')
 
   const ids = activityListSource(db, mssql).select('a.id')
   applyActivityFilters(ids, filters, { mssql, columns, now })
+  restrict?.(ids)
   if (q.groupKey && columns.has('group_key')) ids.where('a.group_key', q.groupKey)
   if (fold) foldBursts(ids, filters, mssql, columns, now)
   applyTableSort(ids, q.sort)
@@ -180,9 +195,10 @@ export async function readTablePage(q: TableQuery, now = new Date()): Promise<Ta
 
   const count = activityListSource(db, mssql).count('* as n')
   applyActivityFilters(count, filters, { mssql, columns, now })
+  restrict?.(count)
   if (q.groupKey && columns.has('group_key')) count.where('a.group_key', q.groupKey)
 
-  const whole = !hasActivityFilter(filters) && !q.groupKey
+  const whole = !restrict && !hasActivityFilter(filters) && !q.groupKey
   const [rows, totalRows] = await Promise.all([
     ids as Promise<Array<{ id: number }>>,
     (whole ? wholeTableCount() : Promise.resolve(null)).then(
@@ -207,6 +223,7 @@ export async function readTablePage(q: TableQuery, now = new Date()): Promise<Ta
         .groupBy('a.group_key')
       whereInList(gc, 'a.group_key', keys)
       applyActivityFilters(gc, filters, { mssql, columns, now })
+      restrict?.(gc)
       for (const r of (await gc) as Array<{ group_key: string; n: number | string }>)
         groupCounts.set(String(r.group_key), Number(r.n) || 0)
     }
@@ -370,7 +387,8 @@ export function withoutDim(f: ActivityFilters, dim: FacetDim): ActivityFilters {
  */
 export async function readFacets(
   filters: ActivityFilters,
-  now = new Date()
+  now = new Date(),
+  restrict?: ActivityRestrict
 ): Promise<{ facets: Record<FacetDim, FacetValue[]>; from: string | null; defaulted: boolean }> {
   const mssql = isMssql(db)
   const columns = await optionalActivityColumns()
@@ -382,6 +400,7 @@ export async function readFacets(
     const f = withoutDim(bounded, dim)
     const q = activityListSource(db, mssql)
     applyActivityFilters(q, f, { mssql, columns, now })
+    restrict?.(q)
     let expr: string
     if (dim === 'actor_kind') expr = actorKindSql('a', columns, mssql)
     else if (dim === 'source') expr = activitySourceSql('a', columns, mssql)

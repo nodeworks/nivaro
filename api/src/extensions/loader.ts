@@ -112,6 +112,12 @@ import {
 import { announceRecordAspects } from '../services/record-events.js'
 import { runLongSql } from '../services/run-long.js'
 import { registerSearchScopes } from '../services/search-scopes.js'
+import {
+  declarePermission,
+  forgetDeclaredPermissions,
+  hasPermission,
+  markExtensionLoaded
+} from '../services/special-permissions.js'
 import { registerExtensionSignal, registerExtensionSignalAction } from './signal-registration.js'
 
 export type {
@@ -1173,6 +1179,21 @@ export function registrationMembers(
         }
       }
     },
+    // Special permissions (migration 600): declared here (no database); the boot writes them to
+    // the catalog after every extension loaded (self-hosted), or each app's catalog when that
+    // app is migrated (Hub shared deployment). A bad or taken key is logged and skipped.
+    permissions: {
+      register: (def) => {
+        note('permissions')
+        try {
+          const key = declarePermission(def, { kind: 'extension', extensionId: extId })
+          own('permissions', `${key} · ${def.label}`)
+        } catch (err) {
+          console.warn(`[extensions] ${extId}: permission skipped —`, (err as Error).message)
+        }
+      },
+      has: (user, key) => hasPermission(user as never, key)
+    },
     // The heavy-read gate for an extension's own expensive routes (staging
     // army test 2026-10-23: ~50 concurrent worksheet reads, none gated, took
     // every pool connection on every web replica for 30 s).
@@ -1715,6 +1736,7 @@ async function loadExtension(
     void import('../services/chat-commands.js').then((m) => m.unregisterChatCommands(extId))
     unregisterChatMessageActions(extId)
     unregisterCommentListeners(extId)
+    forgetDeclaredPermissions(extId)
     unregisterExtensionTools(extId)
     forgetRecordChangeListeners(extId)
 
@@ -1745,6 +1767,9 @@ async function loadExtension(
     }
 
     await ext.register(withDeprecationWarnings(extId, scopedCtx, scopedCtx.logger))
+    // Its register() finished: special permissions it no longer declares may now retire (an
+    // extension that failed above, or is absent, keeps its keys).
+    markExtensionLoaded(extId)
     // Schema steps the extension declared run now, in order, under the
     // migration lock (#826) — a failure is recorded, logged and does not
     // stop the extension loading: its readiness check says what is wrong.
@@ -2130,6 +2155,7 @@ export async function loadCloudExtensions(
       }
 
       await ext.register(withDeprecationWarnings(extId, scopedCtx, ctx.logger))
+      markExtensionLoaded(extId)
       await runSchemaSteps(extId, ctx.database, { logger: ctx.logger })
 
       // Load optional manifest.json for UI bundle support

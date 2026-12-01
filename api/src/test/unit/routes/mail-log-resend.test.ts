@@ -13,12 +13,29 @@ const state = vi.hoisted(() => ({
   calls: [] as Array<[string, unknown[]]>
 }))
 
-vi.mock('../../../middleware/authenticate.js', () => {
-  const sign = vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: 'u-admin', role: 'admin' }
-    req.isAdmin = true
-  })
-  return { authenticate: sign, requireAuth: sign, requireAdmin: sign }
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => {
+    const sign = vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: 'u-admin', role: 'admin' }
+      req.isAdmin = true
+    })
+    return { authenticate: sign, requireAuth: sign, requireAdmin: sign }
+  }
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
+  }
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
 })
 vi.mock('../../../db/index.js', () => {
   const builder = (): Record<string, unknown> => {

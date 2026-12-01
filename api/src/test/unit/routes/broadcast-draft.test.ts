@@ -14,14 +14,13 @@ vi.mock('../../../middleware/authenticate.js', () => {
     req.user = { id: who.admin ? 'ANA' : 'BOB' }
     req.isAdmin = who.admin
   }
-  return {
-    requireAuth: gate,
-    requireAdmin: async (req: { user?: unknown; isAdmin?: boolean }) => {
-      await gate(req)
-      if (!who.admin)
-        throw Object.assign(new Error('Forbidden'), { statusCode: 403, code: 'ADMIN_ONLY' })
-    }
+  const requireAdmin = async (req: { user?: unknown; isAdmin?: boolean }) => {
+    await gate(req)
+    if (!who.admin)
+      throw Object.assign(new Error('Forbidden'), { statusCode: 403, code: 'ADMIN_ONLY' })
   }
+  // Special permissions: nobody here holds core.announcements.post, so it is requireAdmin.
+  return { requireAuth: gate, requireAdmin, requireAdminOrPermission: () => requireAdmin }
 })
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
 vi.mock('../../../services/ai-client.js', () => ({

@@ -9,6 +9,9 @@ import { fixtureContext, G1 } from '../../fixtures/owner-matrix-sheet.js'
 vi.mock('../../../middleware/authenticate.js', () => ({
   requireAdmin: async (req: { user?: unknown }) => {
     req.user = { id: 'ADMIN-1' }
+  },
+  requireAdminOrPermission: () => async (req: { user?: unknown }) => {
+    req.user = { id: 'ADMIN-1' }
   }
 }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))

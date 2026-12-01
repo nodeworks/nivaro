@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useItemEditAuth } from '../../context'
 import { cn } from '../../lib/utils'
 import { PermissionSummaryCard } from '../access/PermissionSummary'
+import { PersonPermissions } from '../special-permissions/PersonPermissions'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import { DayTimelineCard } from './DayTimeline'
 import { DelegationCard } from './DelegationCard'
@@ -184,6 +185,14 @@ export function PersonProfile({
                 <ApiTokenCard profile={profile} />
               </div>
             </div>
+            {/* Full width: one row per permission with the three-way switch. */}
+            <PersonPermissions
+              className='mt-4'
+              userId={profile.id}
+              editable={isAdmin}
+              roleName={profile.role_name}
+              isAdminPerson={profile.role_admin}
+            />
           </TabsContent>
           <TabsContent value='activity' className='mt-4 focus-visible:outline-none'>
             {/* The tabs only render for administrators; Day reads an

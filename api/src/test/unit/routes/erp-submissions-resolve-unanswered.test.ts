@@ -28,14 +28,30 @@ vi.mock('../../../middleware/authenticate.js', () => {
     req.authMethod = h['x-auth'] ?? 'session'
     if (h['x-masq']) req.masqueradeAdminId = h['x-masq']
   }
+  const requireAdmin = vi.fn(async (req: Record<string, unknown>) => {
+    who(req)
+    if (!req.isAdmin) throw Object.assign(new Error('Forbidden'), { statusCode: 403 })
+  })
   return {
     authenticate: vi.fn(async (req: Record<string, unknown>) => who(req)),
-    requireAdmin: vi.fn(async (req: Record<string, unknown>) => {
-      who(req)
-      if (!req.isAdmin) throw Object.assign(new Error('Forbidden'), { statusCode: 403 })
-    })
+    requireAdmin,
+    // core.integrations.resolve_unanswered: x-holds = '1' holds it (not an administrator).
+    requireAdminOrPermission: () =>
+      vi.fn(async (req: Record<string, unknown>) => {
+        who(req)
+        if (req.isAdmin) return
+        if ((req.headers as Record<string, string>)['x-holds'] !== '1')
+          throw Object.assign(new Error('Forbidden'), { statusCode: 403 })
+      })
   }
 })
+
+// A holder's record is also judged for edit locks (services/erp-record-gate.ts): none here.
+vi.mock('../../../services/edit-lock.js', () => ({
+  assertNotEditLocked: vi.fn(async () => {}),
+  EditLockedError: class extends Error {},
+  EDIT_LOCKED: 'EDIT_LOCKED'
+}))
 
 function query(_name: string) {
   const filters: Array<(r: Row) => boolean> = []
@@ -225,6 +241,35 @@ describe('POST /:id/resolve-unanswered', () => {
   it('a non-admin gets 403', async () => {
     const res = await resolve({ outcome: 'received' }, {})
     expect(res.statusCode).toBe(403)
+    expect(store.rows[0].status).toBe('sending')
+  })
+
+  it('a holder of core.integrations.resolve_unanswered resolves, judged as them (update)', async () => {
+    const res = await resolve({ outcome: 'not_received' }, { 'x-holds': '1' })
+    expect(res.statusCode).toBe(200)
+    expect(store.rows[0].status).toBe('failed')
+    expect(assertInstanceAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'U-ROB' }),
+      false,
+      'inventory_request',
+      'r1',
+      undefined,
+      'update'
+    )
+  })
+
+  it('a holder on a token, View-as or a machine account gets 403; a hidden record is 404', async () => {
+    for (const headers of <Array<Record<string, string>>>[
+      { 'x-holds': '1', 'x-auth': 'static_token' },
+      { 'x-holds': '1', 'x-masq': 'U-OTHER' },
+      { 'x-holds': '1', 'x-kind': 'service' }
+    ]) {
+      const res = await resolve({ outcome: 'not_received' }, headers)
+      expect(res.statusCode).toBe(403)
+    }
+    expect(store.rows[0].status).toBe('sending')
+    store.hidden = true
+    expect((await resolve({ outcome: 'received' }, { 'x-holds': '1' })).statusCode).toBe(404)
     expect(store.rows[0].status).toBe('sending')
   })
 

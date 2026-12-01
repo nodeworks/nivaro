@@ -11,8 +11,9 @@ import {
 } from '../services/catalog-related-aggregate.js'
 import { getRelations } from '../services/collections.js'
 import { applyFilterToQuery, readOne } from '../services/items.js'
-import { roleAllows } from '../services/layout-patch.js'
+import { layoutRoleLists, roleAllows } from '../services/layout-patch.js'
 import { can } from '../services/permissions.js'
+import { permissionsForLists } from '../services/role-list-access.js'
 import { resolveLayout } from './collection-layouts.js'
 
 /** The layouts this caller's record (or a new one) opens with: the resolved
@@ -36,8 +37,9 @@ export async function layoutsForCaller(
   const summaries = (await db('nivaro_collection_layouts')
     .where({ collection, layout_type: 'summary', is_active: true })
     .select('*')) as Record<string, unknown>[]
+  const perms = await permissionsForLists(req.user, layoutRoleLists(summaries), req as never)
   for (const s of summaries)
-    if (roleAllows(s as never, req.user?.role ?? null, !!req.isAdmin)) ids.add(Number(s.id))
+    if (roleAllows(s as never, req.user?.role ?? null, !!req.isAdmin, perms)) ids.add(Number(s.id))
   return [...ids]
 }
 

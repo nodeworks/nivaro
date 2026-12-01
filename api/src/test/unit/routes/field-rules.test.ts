@@ -2,16 +2,22 @@ import Fastify from 'fastify'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // Same route-harness idiom as collection-layouts-active.test.ts.
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-user', role: 'user' }
-    req.isAdmin = false
-  }),
-  requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-admin' }
-    req.isAdmin = true
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(
+      async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
+        req.user = { id: 'test-user', role: 'user' }
+        req.isAdmin = false
+      }
+    ),
+    requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
+      req.user = { id: 'test-admin' }
+      req.isAdmin = true
+    })
+  }
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../services/permissions.js', () => ({ can: vi.fn(async () => true) }))

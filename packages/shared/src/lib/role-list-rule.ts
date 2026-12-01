@@ -1,0 +1,39 @@
+// Twin of api/src/services/role-list-rule.ts - keep the bodies identical (guard test).
+// The one rule for "may this person pass a role list": role ids and `perm:<key>` entries.
+export const PERM_PREFIX = 'perm:'
+
+/** A permission key's shape (letters, digits, `.`, `_`, `-`; up to 160). */
+export const PERM_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/
+
+/** A whole role-list entry naming a special permission: `perm:<key>`. */
+export const PERM_ENTRY_RE = /^perm:[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/
+
+export function isPermEntry(entry: string): boolean {
+  return typeof entry === 'string' && entry.startsWith(PERM_PREFIX)
+}
+
+export function permKeyOf(entry: string): string | null {
+  if (!isPermEntry(entry)) return null
+  const key = entry.slice(PERM_PREFIX.length)
+  return key.length > 0 ? key : null
+}
+
+export function listAllows(
+  list: readonly string[] | null | undefined,
+  who: { roleId: string | null; isAdmin: boolean; permissions: ReadonlySet<string> },
+  emptyMeans: boolean
+): boolean {
+  if (who.isAdmin) return true
+  if (!list || list.length === 0) return emptyMeans
+  const role = who.roleId ? who.roleId.toLowerCase() : null
+  for (const entry of list) {
+    if (typeof entry !== 'string' || entry === '') continue
+    if (isPermEntry(entry)) {
+      const key = permKeyOf(entry)
+      if (key && who.permissions.has(key)) return true
+    } else if (role && entry.toLowerCase() === role) {
+      return true
+    }
+  }
+  return false
+}

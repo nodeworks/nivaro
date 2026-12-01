@@ -26,7 +26,9 @@ import type { FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { hasColumn } from '../lib/column-probe.js'
 import type { User } from '../types.js'
+import { RECORDS_CREATE_IN_STEP } from './core-permissions/role-lists.js'
 import { isAdminRole } from './permissions.js'
+import { listAllows } from './role-list-rule.js'
 import { viewAsAdminOf } from './view-as-attribution.js'
 
 /** The payload key a REST create (or a before-hook) names the start step with. */
@@ -151,6 +153,11 @@ export interface StartStatePolicy {
   role: string | null
   roles: string[]
   allowed: string[]
+  /**
+   * The caller's special-permission keys: a `perm:` entry in `roles` admits its holders, and
+   * holding core.records.create_in_step admits them beside the list. Absent = none.
+   */
+  permissions?: ReadonlySet<string> | null
 }
 
 /**
@@ -170,8 +177,13 @@ export function startStateRefusalFor(
     )
   }
   if (policy.isAdmin) return null
-  const role = String(policy.role ?? '').toLowerCase()
-  if (!role || !policy.roles.some((r) => r.toLowerCase() === role)) {
+  const permissions = policy.permissions ?? new Set<string>()
+  const listed = listAllows(
+    policy.roles,
+    { roleId: policy.role ? String(policy.role) : null, isAdmin: false, permissions },
+    false
+  )
+  if (!listed && !permissions.has(RECORDS_CREATE_IN_STEP)) {
     return new StartStateRefusal(
       403,
       'START_STATE_FORBIDDEN',
@@ -258,19 +270,33 @@ export async function resolveStartState(input: {
     }
   }
   const isAdmin = req && typeof req.isAdmin === 'boolean' ? req.isAdmin : await isAdminRole(user)
+  const viewAs = viewAsAdminOf(req) !== null
   const refusal = startStateRefusalFor(
     {
       isAdmin,
-      viewAs: viewAsAdminOf(req) !== null,
+      viewAs,
       role: (user?.role as string | null | undefined) ?? null,
       roles: parseIdList(binding.start_state_roles),
-      allowed: parseIdList(binding.start_state_allowed)
+      allowed: parseIdList(binding.start_state_allowed),
+      // Read only when it can matter (a person who is not an admin, not viewing as someone).
+      permissions: isAdmin || viewAs ? null : await heldPermissions(user, req)
     },
     collection,
     target.state
   )
   if (refusal) throw refusal
   return target
+}
+
+/** The person's special-permission keys; a failed read holds none (fails closed). */
+async function heldPermissions(user: User, req?: FastifyRequest): Promise<ReadonlySet<string>> {
+  if (!user?.id) return new Set()
+  try {
+    const { permissionsOf } = await import('./special-permissions.js')
+    return await permissionsOf(user, req)
+  } catch {
+    return new Set()
+  }
 }
 
 /** `$state` (services/record-state.ts shape) for a record just started at `run`. */

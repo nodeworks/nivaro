@@ -8,7 +8,7 @@ import {
   useState
 } from 'react'
 import { flushSync } from 'react-dom'
-import { byOrder, FeatureBoundary, type Registered } from './registry'
+import { FeatureBoundary, forViewer, type Registered, useReadOnlyMap } from './registry'
 
 /**
  * Page-level panels (in-flight requests, compare views…) below the live events / hot entities
@@ -178,8 +178,9 @@ function useTwoColumns(): boolean {
 }
 
 export function PagePanels() {
+  const readOnly = useReadOnlyMap()
   const twoCols = useTwoColumns()
-  const panels = byOrder(pagePanels)
+  const panels = forViewer(pagePanels, readOnly)
   const els = useRef(new Map<string, HTMLDivElement>())
   const kept = useRef<{ visible: string; cols: Record<string, Col> } | null>(null)
   const [packed, setPacked] = useState<Packed | null>(null)

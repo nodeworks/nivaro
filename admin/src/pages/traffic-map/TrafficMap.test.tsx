@@ -10,6 +10,11 @@ import { register } from './registry/registry'
 
 const handlers = new Map<string, (p: unknown) => void>()
 const socketHandlers = new Map<string, () => void>()
+// Administrators get every plug-in; a core.traffic_map.view holder (not an admin) reads only.
+const tmUser = vi.hoisted(() => ({
+  user: { id: 'admin-1', is_admin: true } as { id: string; is_admin: boolean }
+}))
+vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: tmUser.user }) }))
 vi.mock('@/lib/socket', () => ({
   joinWatchRoom: vi.fn(() => vi.fn()),
   adminRealtime: {
@@ -865,6 +870,44 @@ describe('plug-in seams on the page', () => {
       await waitFor(() => expect(screen.getByText('Lens 300')).toBeTruthy())
       expect(document.querySelector('[data-tm-page-panels]')).not.toBeNull()
     } finally {
+      toolbarItems.splice(0)
+      pagePanels.splice(0)
+    }
+  })
+  it('a holder (not an admin) gets the map with no plug-in controls, panels or history', async () => {
+    const Act = () => <button type='button'>Pause this node</button>
+    const Panel = () => <section>Admin panel</section>
+    toolbarItems.push({ id: 'pause', Component: Act })
+    pagePanels.push({ id: 'admin-panel', Component: Panel })
+    tmUser.user = { id: 'holder-1', is_admin: false }
+    try {
+      mockApi()
+      renderPage()
+      await waitFor(() => expect(screen.getByTestId('tm-strip-rps').textContent).toBe('2.0'))
+      expect(screen.queryByText('Pause this node')).toBeNull()
+      expect(screen.queryByText('Admin panel')).toBeNull()
+      expect(document.querySelector('[data-tm-page-panels]')).toBeNull()
+      // Only holder routes were read (api routes/traffic-map.ts TRAFFIC_MAP_HOLDER_ROUTES).
+      const holderRoutes = [
+        '/snapshot',
+        '/catalog',
+        '/entity-detail',
+        '/topology',
+        '/source-detail',
+        '/environment',
+        '/node-info',
+        '/platform-nodes',
+        '/map-settings',
+        '/cluster-snapshot',
+        '/summary'
+      ]
+      for (const [url] of getMock.mock.calls as Array<[string]>) {
+        if (!String(url).startsWith('/traffic-map')) continue
+        const route = String(url).slice('/traffic-map'.length).split('?')[0]
+        expect(holderRoutes, String(url)).toContain(route)
+      }
+    } finally {
+      tmUser.user = { id: 'admin-1', is_admin: true }
       toolbarItems.splice(0)
       pagePanels.splice(0)
     }

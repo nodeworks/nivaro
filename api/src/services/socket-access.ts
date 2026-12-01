@@ -450,6 +450,9 @@ export interface RoomContext {
   bind?: SocketBind | null
   /** Cloud: the tenant id and slug the socket resolved to (its `tenant:` room). */
   tenantNames?: string[]
+  /** How the socket joined watch:traffic-map (socketio.ts admin:join sets socket.data): true =
+   *  as a holder (cleaned frames), false = as an administrator (full frames). */
+  trafficMapHolder?: boolean
 }
 
 /**
@@ -554,6 +557,23 @@ export async function roomStillAllowed(
         !(await deps.writeRefused(user, t.collection, t.item, t.field))
       )
     }
+    // The Traffic Map's live feed: administrators, and holders of core.traffic_map.view (never a
+    // key limited to named collections) — the join's own rule (socketio.ts admin:join). Re-gated
+    // on permissions:changed, so a holder who loses the key leaves it.
+    if (room === 'watch:traffic-map' || room.startsWith('watch:traffic-map:')) {
+      // What the socket is fed was decided at join (full frames for an administrator, cleaned
+      // for a holder): when that no longer matches who they are, the socket leaves and its
+      // rejoin is judged afresh — an administrator demoted to holder never keeps full frames.
+      const joinedAsHolder = ctx.trafficMapHolder === true
+      if (await isAdmin()) return !joinedAsHolder
+      if (!joinedAsHolder) return false
+      if ((user as { api_key_scopes?: unknown }).api_key_scopes) return false
+      const [{ hasPermission }, { TRAFFIC_MAP_VIEW }] = await Promise.all([
+        import('./special-permissions.js'),
+        import('./core-permissions/ai-comms-reports.js')
+      ])
+      return await hasPermission(user, TRAFFIC_MAP_VIEW)
+    }
     if (ADMIN_ROOMS.test(room)) return await isAdmin()
     // Page presence (who is on which page): any signed-in person, as the join allows.
     if (room.startsWith('presence:')) return true
@@ -576,7 +596,7 @@ function hooksOf(socket: Socket): SocketAccessHooks | null {
  */
 export type RoomVerdictMemo = Map<string, Promise<boolean>>
 
-const SOCKET_SPECIFIC_ROOM = /^(session:|masq:|tenant:|all$)/
+const SOCKET_SPECIFIC_ROOM = /^(session:|masq:|tenant:|all$|watch:traffic-map(:|$))/
 
 function verdictKey(user: User, bind: SocketBind | null | undefined, room: string): string | null {
   const bare = splitTenantRoom(room).room
@@ -601,7 +621,8 @@ export async function recheckSocketRooms(
   const left: string[] = []
   const ctx: RoomContext = {
     bind: (socket.data?.nvrBind as SocketBind | undefined) ?? null,
-    tenantNames: (socket.data?.nvrTenantNames as string[] | undefined) ?? []
+    tenantNames: (socket.data?.nvrTenantNames as string[] | undefined) ?? [],
+    trafficMapHolder: socket.data?.trafficMapHolder === true
   }
   for (const room of [...socket.rooms]) {
     if (room === socket.id) continue

@@ -48,6 +48,17 @@ vi.mock('../../../services/permissions.js', () => ({ can: vi.fn(async () => true
 // Breaks the approvals ↔ message-actions lazy import so no Teams card is attempted.
 vi.mock('../../../routes/message-actions.js', () => ({ sendApprovalCard: vi.fn(async () => {}) }))
 vi.mock('../../../db/index.js', () => ({ db: vi.fn() }))
+const perms = vi.hoisted(() => ({ holds: new Set<string>() }))
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(async (user: { id?: string } | null, key: string) =>
+    Boolean(user?.id && perms.holds.has(`${user.id}:${key}`))
+  )
+}))
+vi.mock('../../../services/record-access.js', () => ({
+  compileAccessGates: vi.fn(async () => ({ permitted: true })),
+  visibleIds: vi.fn(async (_g: unknown, ids: string[]) => new Set(ids)),
+  checkTransitionOwner: vi.fn(async () => ({ allowed: false, is_owner: false, message: '' }))
+}))
 
 import { db } from '../../../db/index.js'
 import { approvalsRoutes } from '../../../routes/approvals.js'
@@ -102,6 +113,7 @@ interface Fx {
   decisionInsert?: ReturnType<typeof vi.fn<(...args: any[]) => any>>
   instanceUpdate?: ReturnType<typeof vi.fn<(...args: any[]) => any>>
   roleUsers?: Array<{ id: string }>
+  recordReadFails?: boolean
 }
 
 function makeDbMock(fx: Fx) {
@@ -126,9 +138,30 @@ function makeDbMock(fx: Fx) {
         return { where: vi.fn(() => ({ orderBy: vi.fn(() => Promise.resolve(steps)) })) }
       case 'nivaro_approval_decisions':
         return {
-          where: vi.fn(() => ({ first: vi.fn(() => Promise.resolve(fx.priorDecision)) })),
+          where: vi.fn(() => ({
+            first: vi.fn(() => Promise.resolve(fx.priorDecision)),
+            select: vi.fn(() => Promise.resolve([]))
+          })),
           insert: decisionInsert
         }
+      case 'workflows':
+        return {
+          where: vi.fn(() => ({
+            first: vi.fn(() =>
+              fx.recordReadFails
+                ? Promise.reject(new Error('read failed'))
+                : Promise.resolve({ id: 'wf-1', user_created: 'user-creator' })
+            )
+          }))
+        }
+      case 'nivaro_workflow_instances':
+        return {
+          where: vi.fn(() => ({
+            whereNull: vi.fn(() => ({ first: vi.fn(async () => undefined) }))
+          }))
+        }
+      case 'nivaro_roles':
+        return { where: vi.fn(() => ({ first: vi.fn(async () => ({ name: 'Approver' })) })) }
       case 'nivaro_users':
         return {
           where: vi.fn(() => ({ select: vi.fn(() => Promise.resolve(fx.roleUsers ?? [])) }))
@@ -248,6 +281,47 @@ describe('POST /approvals/instances/:id/decide — who may decide', () => {
 
     const res = await decide({ decision: 'approved' })
     expect(res.statusCode).toBe(200)
+  })
+})
+
+describe('core.workflow.approve_on_behalf', () => {
+  afterEach(() => perms.holds.clear())
+
+  it('lets a holder decide a step they are not the approver of, logged as on behalf', async () => {
+    login('user-holder', 'role-other')
+    perms.holds.add('user-holder:core.workflow.approve_on_behalf')
+    const decisionInsert = vi.fn((_row: unknown) => Promise.resolve([1]))
+    installDb({ decisionInsert })
+    const res = await decide({ decision: 'approved' })
+    expect(res.statusCode).toBe(200)
+    // Recorded under their own name.
+    expect(decisionInsert.mock.calls[0]?.[0]).toMatchObject({ user: 'user-holder' })
+    const { logActivity } = await import('../../../services/activity.js')
+    const row = vi
+      .mocked(logActivity)
+      .mock.calls.map((c) => c[0] as { action: string; comment?: string })
+      .find((r) => r.action === 'approval-on-behalf')
+    expect(row?.comment).toMatch(/Approved Manager on behalf of the Approver role/)
+  })
+
+  it('refuses the holder on a request they started', async () => {
+    login('user-creator', 'role-other')
+    perms.holds.add('user-creator:core.workflow.approve_on_behalf')
+    installDb()
+    expect((await decide({ decision: 'approved' })).statusCode).toBe(403)
+  })
+
+  it('fails closed when a separation-of-duties read throws', async () => {
+    login('user-holder', 'role-other')
+    perms.holds.add('user-holder:core.workflow.approve_on_behalf')
+    installDb({ recordReadFails: true })
+    expect((await decide({ decision: 'approved' })).statusCode).toBe(403)
+  })
+
+  it('a non-holder who is not an approver stays refused', async () => {
+    login('user-holder', 'role-other')
+    installDb()
+    expect((await decide({ decision: 'approved' })).statusCode).toBe(403)
   })
 })
 

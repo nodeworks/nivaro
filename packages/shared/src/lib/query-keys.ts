@@ -27,6 +27,7 @@ import type { NivaroClient } from '@nivaro/sdk'
 import type { DataTag } from '@tanstack/react-query'
 import type { CMSField, CMSRelation } from '../components/item-edit/types'
 import { get } from './commands'
+import type { SpecialPermissionEntry } from './use-permission'
 
 /** What GET /collections/:c answers under `data`: the whole collection meta. */
 export interface CollectionMetaShape {
@@ -131,6 +132,11 @@ export const QUERY_KEY_SPECS: QueryKeySpec[] = [
     length: 1,
     shapes: ['GET /settings .data'],
     what: 'The settings singleton'
+  },
+  {
+    root: 'special-permissions',
+    shapes: ['GET /special-permissions .data'],
+    what: 'The special-permission catalog ARRAY (readers keep rows via normalizePermissionList)'
   }
 ]
 
@@ -155,6 +161,8 @@ export interface QueryKeyBuilders {
     ...layout: [layoutId?: string | number | null]
   ): SharedQueryKey<'field-config', CMSField[]>
   collections(): SharedQueryKey<'collections', Array<Record<string, unknown>>>
+  /** ['special-permissions', 'list'] — the catalog (page, role pickers, admin settings). */
+  specialPermissions(): SharedQueryKey<'special-permissions', SpecialPermissionEntry[]>
 }
 
 /**
@@ -166,7 +174,8 @@ export const queryKeys: QueryKeyBuilders = {
   collectionRelations: (collection) => tagged('collection-relations', collection),
   collectionDisplayMeta: (collection) => tagged('collection-display-meta', collection),
   fieldConfig: (collection, ...layout) => tagged('field-config', collection, ...layout),
-  collections: () => tagged('collections')
+  collections: () => tagged('collections'),
+  specialPermissions: () => tagged('special-permissions', 'list')
 }
 
 /** Builder name → root, for the scanner (keep in step with `queryKeys`). */
@@ -175,7 +184,8 @@ export const QUERY_KEY_BUILDERS: Record<string, string> = {
   collectionRelations: 'collection-relations',
   collectionDisplayMeta: 'collection-display-meta',
   fieldConfig: 'field-config',
-  collections: 'collections'
+  collections: 'collections',
+  specialPermissions: 'special-permissions'
 }
 
 /**

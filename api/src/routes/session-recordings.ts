@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { gunzipSync, gzipSync } from 'node:zlib'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { Knex } from 'knex'
 import { castBigint } from '../db/dialect/users-ai-config.js'
 import { db } from '../db/index.js'
 import { rawRows } from '../db/raw-rows.js'
 import { dateAdd, nowUtc, qi } from '../db/sql-dialect.js'
-import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { REPLAYS_WATCH } from '../services/core-permissions/admin-abilities.js'
 import {
   chainChunks,
   chainHasSeq,
@@ -212,7 +214,50 @@ async function recordingEnabled(): Promise<boolean> {
   }
 }
 
+/** Ids of people whose role is an administrator's (their sessions are administrators' only). */
+const adminUserIds = () =>
+  db('nivaro_users as au')
+    .join('nivaro_roles as ar', 'ar.id', 'au.role')
+    .where('ar.admin_access', true)
+    .select('au.id')
+
+/**
+ * What a holder of "Watch session replays" (not an administrator) may watch: never a session
+ * recorded under View-as, never an administrator's own session. A condition on recordings `r`.
+ */
+function holderRecordings(qb: Knex.QueryBuilder, alias = 'r'): void {
+  qb.whereNull(`${alias}.masquerade_admin`).where((w) =>
+    w.whereNull(`${alias}.user`).orWhereNotIn(`${alias}.user`, adminUserIds())
+  )
+}
+
+/** One recording (any part of a session): may this request watch it? Administrators always. */
+export async function mayWatchRecording(req: FastifyRequest, id: string): Promise<boolean> {
+  if (req.isAdmin) return true
+  const parts = await chainParts(id).catch(() => [])
+  const ids = parts.length ? parts.map((p) => String(p.id)) : [id]
+  const q = db('nivaro_session_recordings as r').whereIn('r.id', ids).count({ n: '*' })
+  holderRecordings(q)
+  const row = (await q.first()) as { n?: number | string } | undefined
+  // Every part must pass (a session is watched whole).
+  return Number(row?.n ?? 0) === ids.length
+}
+
+/**
+ * Only administrators see that an administrator was viewing as the person (gotchas: View-as):
+ * a holder of "Watch session replays" reads the recording as the person's own.
+ */
+function withoutViewAsAdmin(req: FastifyRequest, rec: Record<string, unknown>): void {
+  if (req.isAdmin) return
+  delete rec.masquerade_admin
+  delete rec.masquerade_admin_name
+}
+
 export async function sessionRecordingRoutes(app: FastifyInstance) {
+  // The reads (list, people, one recording, its events and rail) open to holders of "Watch
+  // session replays"; delete, the Playwright export, clips, shares and settings stay with
+  // administrators.
+  const watchReplays = requireAdminOrPermission(REPLAYS_WATCH)
   // Recorder asks whether it should run at all
   app.get('/enabled', { preHandler: requireAuth }, async (_req, reply) => {
     const row = await db('nivaro_settings')
@@ -466,10 +511,20 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
    */
   app.get<{ Querystring: { origins?: string } }>(
     '/people',
-    { preHandler: requireAdmin },
+    { preHandler: watchReplays },
     async (req, reply) => {
-      const { clause, binds } = originsClause(req.query.origins)
+      const origins = originsClause(req.query.origins)
       const U = qi(db, 'user')
+      // A holder: no View-as session, no administrator's session (holderRecordings, in SQL).
+      const holderSql = req.isAdmin
+        ? ''
+        : `r.masquerade_admin IS NULL AND (r.${U} IS NULL OR r.${U} NOT IN (SELECT au.id FROM nivaro_users au JOIN nivaro_roles ar ON ar.id = au.role WHERE ar.admin_access = ?))`
+      const clause = holderSql
+        ? origins.clause
+          ? `${origins.clause.replace(/^WHERE /, 'WHERE (')}) AND ${holderSql}`
+          : `WHERE ${holderSql}`
+        : origins.clause
+      const binds: Array<string | boolean> = holderSql ? [...origins.binds, true] : origins.binds
       const rows = rawRows<Record<string, unknown>>(
         await db.raw(
           `SELECT r.${U} AS ${U},
@@ -498,17 +553,20 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
   )
 
   /** Distinct recording origins with counts — feeds the environment filter. */
-  app.get('/origins', { preHandler: requireAdmin }, async (_req, reply) => {
-    const rows = await db('nivaro_session_recordings')
-      .groupBy('origin')
+  app.get('/origins', { preHandler: watchReplays }, async (req, reply) => {
+    const rows = await db('nivaro_session_recordings as r')
+      .modify((qb) => {
+        if (!req.isAdmin) holderRecordings(qb)
+      })
+      .groupBy('r.origin')
       .count({ c: '*' })
-      .select('origin')
+      .select('r.origin as origin')
     return reply.send({ data: rows })
   })
 
   app.get<{ Querystring: { user?: string; page?: string; origins?: string; sort?: string } }>(
     '/',
-    { preHandler: requireAdmin },
+    { preHandler: watchReplays },
     async (req, reply) => {
       const page = Math.max(1, Number(req.query.page) || 1)
       const limit = 50
@@ -543,6 +601,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
           )
         )
       if (req.query.user) q.where('r.user', req.query.user)
+      if (!req.isAdmin) holderRecordings(q)
       // A rolled-over session lists once, as its first part with the chain's totals.
       q.where((qb) => {
         qb.whereNull('r.meta').orWhere('r.meta', 'not like', '%"chain":"%')
@@ -560,6 +619,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
       const rows = await q.offset((page - 1) * limit).limit(limit)
       await withChainTotals(rows)
       await attachUserScopes(rows)
+      for (const r of rows) withoutViewAsAdmin(req, r)
       return reply.send({ data: rows, page })
     }
   )
@@ -570,7 +630,9 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
    * off the first page or hidden by the list's filters — matching only
    * against loaded rows silently landed on the bare list.
    */
-  app.get<{ Params: { id: string } }>('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get<{ Params: { id: string } }>('/:id', { preHandler: watchReplays }, async (req, reply) => {
+    if (!(await mayWatchRecording(req, req.params.id)))
+      return reply.code(404).send({ error: 'Not found' })
     // Any part of a rolled-over session opens the session (its first part).
     const parts = await chainParts(req.params.id)
     const headId = parts[0]?.id ?? req.params.id
@@ -602,6 +664,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
     if (!rec) return reply.code(404).send({ error: 'Not found' })
     if (parts.length > 1) Object.assign(rec, chainSummary(parts))
     await attachUserScopes([rec])
+    withoutViewAsAdmin(req, rec)
     return reply.send({ data: rec })
   })
 
@@ -668,8 +731,10 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string }; Querystring: { after_seq?: string } }>(
     '/:id/events',
-    { preHandler: requireAdmin },
+    { preHandler: watchReplays },
     async (req, reply) => {
+      if (!(await mayWatchRecording(req, req.params.id)))
+        return reply.code(404).send({ error: 'Not found' })
       // ?after_seq= powers live-follow: the player fetches only chunks newer
       // than what it already holds and feeds them into a liveMode Replayer.
       const afterSeq = Number(req.query?.after_seq)
@@ -721,8 +786,10 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
    */
   app.get<{ Params: { id: string } }>(
     '/:id/events-rail',
-    { preHandler: requireAdmin },
+    { preHandler: watchReplays },
     async (req, reply) => {
+      if (!(await mayWatchRecording(req, req.params.id)))
+        return reply.code(404).send({ error: 'Not found' })
       const rec = (await db('nivaro_session_recordings')
         .where({ id: req.params.id })
         .first('id', 'user', 'app', 'started_at', 'ended_at', 'last_event_at')) as

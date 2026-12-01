@@ -539,7 +539,7 @@ async function activityListGate(req: FastifyRequest, reply: FastifyReply) {
  * role may read the field (a value they could not open on the record never shows in its history
  * either).
  */
-async function forNonAdmin(
+export async function forNonAdmin(
   user: User,
   rows: Array<Record<string, unknown>>
 ): Promise<Array<Record<string, unknown>>> {

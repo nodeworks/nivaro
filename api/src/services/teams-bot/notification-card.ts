@@ -121,7 +121,8 @@ async function recordExtras(
   const { loadPipelineOutline } = await import('../pipeline-outline-load.js')
   const outline = await loadPipelineOutline(instance.template, {
     isAdmin,
-    role: (user.role as string | null | undefined) ?? null
+    role: (user.role as string | null | undefined) ?? null,
+    userId: user.id ? String(user.id) : null
   })
   if (!outline) return { ...none, recordLabel }
   const stateLabel = outline.states.find((s) => s.id === instance.current_state)?.label ?? null

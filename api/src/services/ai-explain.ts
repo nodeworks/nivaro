@@ -959,14 +959,19 @@ const gatherConfig: Gatherer = async (params) => {
       Array<Record<string, unknown>>
     ]
     const label = new Map(states.map((s) => [String(s.id), String(s.label)]))
-    const roleIds = [...new Set(transitions.flatMap((tr) => safeList(tr.required_roles)))]
-    const roles = roleIds.length
-      ? ((await db('nivaro_roles').whereIn('id', roleIds).select('id', 'name')) as Array<{
-          id: string
-          name: string
-        }>)
-      : []
-    const roleName = new Map(roles.map((r) => [String(r.id).toUpperCase(), r.name]))
+    const roleIds = [
+      ...new Set(transitions.flatMap((tr) => safeList(tr.required_roles).map(String)))
+    ]
+    // Role ids by name, a `perm:` entry by its permission's label (never a uuid lookup).
+    const { roleNames } = await import('./transition-refusal-words.js')
+    const named = roleIds.length ? await roleNames(roleIds) : []
+    const roleName = new Map(
+      roleIds
+        .map((id, i) => [id, named[i]] as const)
+        // An unknown role id comes back as itself: leave it out ("a role").
+        .filter(([id, name]) => name !== undefined && name !== id)
+        .map(([id, name]) => [id.toUpperCase(), name] as const)
+    )
     return {
       title: `Pipeline ${t.name}`,
       facts: {

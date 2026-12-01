@@ -1,11 +1,17 @@
 import Fastify from 'fastify'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  requireAdmin: vi.fn(async (req: { user?: { id: string } }) => {
+const authAs = vi.hoisted(() => ({ admin: true }))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const requireAdmin = vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
     req.user = { id: 'test-admin' }
+    // false = a core.traffic_map.view holder (the gate itself is tested in
+    // ai-comms-reports.security.test.ts); here only what the routes answer them.
+    req.isAdmin = authAs.admin
   })
-}))
+  // Special permissions: reads go through requireAdminOrPermission; an admin passes both.
+  return { requireAdmin, requireAdminOrPermission: () => requireAdmin }
+})
 vi.mock('../../../plugins/socketio.js', () => ({
   getRealtimeStats: () => ({
     sockets: [{ user: { id: 'u1' } }, { user: { id: 'u1' } }, { user: null }],
@@ -480,6 +486,32 @@ describe('GET /traffic-map/entity-detail (tap seam)', () => {
   })
   afterEach(() => {
     for (const t of trafficTaps()) unregisterTrafficTap(t.id)
+    authAs.admin = true
+  })
+  it('a core.traffic_map.view holder never sees View-as or the people/security taps', async () => {
+    registerTrafficTap({
+      id: 'masquerade',
+      entityDetail: () => ({ sessions: [{ admin: 'uADMIN', caller: 'uBETH' }] }),
+      snapshot: () => ({ sessions: [{ admin: 'uADMIN', caller: 'uBETH' }] })
+    })
+    registerTrafficTap({ id: 'person-trail', entityDetail: () => ({ steps: 1 }) })
+    registerTrafficTap({ id: 'sync', entityDetail: () => ({ n: 1 }), snapshot: () => ({ n: 1 }) })
+    noteRequest(req({}) as never)
+    const url = '/traffic-map/entity-detail?key=items/workflows&window=300'
+    expect(
+      Object.keys((await buildApp().inject({ method: 'GET', url })).json().data).sort()
+    ).toEqual(['masquerade', 'person-trail', 'sync'])
+    expect(
+      (await buildApp().inject({ method: 'GET', url: '/traffic-map/snapshot' })).json().data.ext
+    ).toHaveProperty('masquerade')
+    authAs.admin = false
+    expect((await buildApp().inject({ method: 'GET', url })).json().data).toEqual({
+      sync: { n: 1 }
+    })
+    const snap = (await buildApp().inject({ method: 'GET', url: '/traffic-map/snapshot' })).json()
+      .data
+    expect(snap.ext).toEqual({ sync: { n: 1 } })
+    expect(JSON.stringify(snap)).not.toContain('uADMIN')
   })
   it('collects every tap entityDetail by id; a failing or empty tap is left out', async () => {
     registerTrafficTap({

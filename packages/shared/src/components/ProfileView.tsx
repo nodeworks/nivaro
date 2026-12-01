@@ -74,6 +74,7 @@ import { UserScopesCard } from './profile/PersonAccess'
 import { PersonProfile } from './profile/PersonProfile'
 import { ConfirmButton, Field, SectionCard, Toggle } from './profile/primitives'
 import { SignedInDevices } from './profile/SignedInDevices'
+import { PersonPermissions } from './special-permissions/PersonPermissions'
 import { SupportEmailSwitch } from './support/SupportEmailSwitch'
 import { SimpleSelectXs } from './ui/SimpleSelect'
 
@@ -1800,6 +1801,14 @@ function OwnProfile({
           <SignedInDevices />
           <SecurityCard />
           <MyPermissionsCard />
+          {/* Read-only: what this person may do beyond their role, and why. */}
+          <PersonPermissions
+            userId={String(me.id)}
+            editable={false}
+            self
+            isAdminPerson={ownAuth.isAdmin}
+            hideWhenEmpty
+          />
           <MyMatrixSeatsCard />
           {extra}
         </div>

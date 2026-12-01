@@ -9,10 +9,11 @@ const A = 'AAAAAAAA-0000-4000-8000-000000000001'
 const B = 'BBBBBBBB-0000-4000-8000-000000000002'
 const R = 'CCCCCCCC-0000-4000-8000-000000000003'
 
-const who = vi.hoisted(() => ({ id: '', admin: false, authed: true }))
+const who = vi.hoisted(() => ({ id: '', admin: false, authed: true, contact: false }))
 const store = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
   whereIns: [] as string[][],
+  selects: [] as unknown[][],
   avatars: new Map<string, { avatar: string | null; is_redacted: boolean }>()
 }))
 
@@ -49,8 +50,12 @@ vi.mock('../../../db/index.js', () => {
         whereId = w.id.toUpperCase()
         return b
       },
-      select: async () =>
-        store.rows.filter((r) => ids.includes(String(r.id).toUpperCase())).map((r) => ({ ...r })),
+      select: async (...cols: unknown[]) => {
+        store.selects.push(cols)
+        return store.rows
+          .filter((r) => ids.includes(String(r.id).toUpperCase()))
+          .map((r) => ({ ...r }))
+      },
       first: async () => store.avatars.get(whereId)
     }
     return b
@@ -58,6 +63,12 @@ vi.mock('../../../db/index.js', () => {
   db.raw = (sql: string) => sql
   return { db }
 })
+
+// core.people.contact_details: held when the test says so.
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: async (_u: unknown, key: string) =>
+    key === 'core.people.contact_details' && who.contact
+}))
 
 import { usersRoutes } from '../../../routes/users.js'
 
@@ -92,8 +103,32 @@ beforeEach(() => {
   who.admin = false
   who.authed = true
   store.whereIns.length = 0
+  store.selects.length = 0
+  who.contact = false
   store.rows = [card(A), card(B), card(R, { is_redacted: true, first_name: 'Redacted' })]
   store.avatars.clear()
+})
+
+describe('core.people.contact_details', () => {
+  const credentials = ['password_hash', 'totp_secret', 'static_token', 'external_id']
+  const cols = () => store.selects.flat().map(String)
+
+  it('a non-holder gets the card without city, state or country', async () => {
+    const a = await app()
+    await a.inject({ method: 'POST', url: '/api/users/cards', payload: { ids: [A] } })
+    expect(cols()).not.toContain('u.city')
+    expect(cols()).not.toContain('u.country')
+  })
+
+  it('a holder gets city, state and country on both card routes — never a credential', async () => {
+    who.contact = true
+    const a = await app()
+    await a.inject({ method: 'POST', url: '/api/users/cards', payload: { ids: [A] } })
+    await a.inject({ method: 'GET', url: `/api/users/${B}/card` })
+    for (const c of ['u.city', 'u.state', 'u.country']) expect(cols()).toContain(c)
+    expect(store.selects).toHaveLength(2)
+    for (const c of credentials) expect(cols().some((x) => x.includes(c))).toBe(false)
+  })
 })
 
 describe('POST /users/cards', () => {

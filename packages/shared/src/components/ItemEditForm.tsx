@@ -159,6 +159,7 @@ import { isRecordPopout, openRecordPopout } from '../lib/record-popout'
 import { announceRecordTabs } from '../lib/record-tabs'
 import { invalidateRecordTasks } from '../lib/record-tasks'
 import { reimportAllowed } from '../lib/reimport-visibility'
+import { isPermEntry, listAllows, PERM_PREFIX } from '../lib/role-list-rule'
 import { recalcFeeds, useRollupRecalc } from '../lib/rollup-recalc'
 import { reportCodeError, userErrorMessage } from '../lib/safe-error'
 import {
@@ -186,6 +187,7 @@ import {
 import { hasRecordExtras, mayHavePipeline } from '../lib/system-collections'
 import { templateRelationPaths, withLinkedFields } from '../lib/template-paths'
 import { isReloadingForUpdate, useUnsavedWork } from '../lib/unsaved-work'
+import { useMyAccess } from '../lib/use-permission'
 import {
   choiceLabel,
   cn,
@@ -2152,6 +2154,21 @@ export function ItemEditForm(props: ItemEditFormProps) {
       <ItemEditFormView {...props} />
     </DesignCanvas>
   )
+}
+
+/**
+ * A field lock's role rule: "locked for these roles". Role ids only, any case — the twin of
+ * the server's lock evaluators (form-field-gate.ts, form-state.ts, layout-why.ts). A `perm:`
+ * entry is ignored here: the server does not judge one in a lock, so the browser must not lock
+ * on it (and admins, who hold every permission, would be locked out).
+ */
+export function lockRoleMatches(
+  roleIds: readonly string[] | null | undefined,
+  role: string | null | undefined
+): boolean {
+  if (!role || !roleIds?.length) return false
+  const me = role.toUpperCase()
+  return roleIds.some((r) => typeof r === 'string' && !isPermEntry(r) && r.toUpperCase() === me)
 }
 
 function ItemEditFormView({
@@ -6741,6 +6758,27 @@ function ItemEditFormView({
   const hasLockConditions = assignments.some((a) => a.lock_conditions)
 
   const addendumEnabled = !!colMeta?.addendums_enabled && !isNew
+  // Special permissions (`perm:<key>` in a role list) are read from /auth/me only when the
+  // addendum role list names one — every other form skips the read. Field locks match role
+  // ids only (lockRoleMatches), like the server.
+  const roleListsNamePermission =
+    addendumEnabled && !!colMeta?.addendum_allowed_roles?.includes(PERM_PREFIX)
+  const myAccess = useMyAccess({ enabled: roleListsNamePermission })
+  // Special permission core.fields.edit_admin_only: its holder edits admin-only fields (the
+  // server keeps their writes). Read only when this form has such a field and the viewer is not
+  // an administrator.
+  const hasAdminOnlyField = useMemo(
+    () =>
+      !isAdmin &&
+      (fieldConfig ?? []).some(
+        (f) => parseJson<{ admin_only_edit?: boolean }>(f.options)?.admin_only_edit === true
+      ),
+    [isAdmin, fieldConfig]
+  )
+  // Under View-as, /auth/me answers for the person viewed: a holder's form behaves as theirs.
+  const adminOnlyAccess = useMyAccess({ enabled: hasAdminOnlyField })
+  const editsAdminOnly =
+    hasAdminOnlyField && adminOnlyAccess.permissions.has('core.fields.edit_admin_only')
 
   // Summary-mode rules decide the opening mode by role and/or state; the two
   // lookups below only run when something needs them (locks, addendums, or a
@@ -6864,8 +6902,14 @@ function ItemEditFormView({
       try {
         const allowedRoles = JSON.parse(colMeta.addendum_allowed_roles) as string[]
         if (Array.isArray(allowedRoles) && allowedRoles.length > 0) {
-          const userRole = currentUserData?.role ?? null
-          if (!userRole || !allowedRoles.includes(userRole)) return false
+          // Twin of the server's addendum check: admins always may; a role id or a held
+          // special permission (`perm:<key>`) lets the person in.
+          const who = {
+            roleId: currentUserData?.role ?? null,
+            isAdmin,
+            permissions: myAccess.permissions
+          }
+          if (!listAllows(allowedRoles, who, true)) return false
         }
       } catch {
         /* malformed JSON — allow */
@@ -6899,6 +6943,8 @@ function ItemEditFormView({
     colMeta?.addendum_allowed_roles,
     colMeta?.addendum_allowed_states,
     currentUserData?.role,
+    isAdmin,
+    myAccess.permissions,
     pipelineInstanceData
   ])
 
@@ -11868,7 +11914,7 @@ function ItemEditFormView({
       const locked = conds.some((c) => {
         if (c.type === 'pipeline_state' && c.state_keys?.length)
           return c.state_keys.includes(currentStateKey ?? '')
-        if (c.type === 'role' && c.role_ids?.length) return c.role_ids.includes(currentRole ?? '')
+        if (c.type === 'role' && c.role_ids?.length) return lockRoleMatches(c.role_ids, currentRole)
         return false
       })
       if (locked) lockedFields.add(a.field)
@@ -11880,7 +11926,7 @@ function ItemEditFormView({
   // else sees them locked (the server drops their writes); admins are never
   // locked by this option.
   const adminOnlyFields = new Set<string>()
-  if (!isAdmin) {
+  if (!isAdmin && !editsAdminOnly) {
     for (const f of fieldConfig ?? []) {
       if (parseJson<{ admin_only_edit?: boolean }>(f.options)?.admin_only_edit === true) {
         adminOnlyFields.add(f.field)

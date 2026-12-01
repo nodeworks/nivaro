@@ -36,14 +36,31 @@ vi.mock('../../../db/index.js', () => {
   ;(db as unknown as Record<string, unknown>).raw = vi.fn((sql: string) => ({ sql }))
   return { db }
 })
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: async () => undefined,
-  requireAuth: async (req: { user?: unknown; masqueradeAdminId?: string }) => {
-    req.user = { id: 'U1' }
-    if (h.masqueradeAdmin) req.masqueradeAdminId = h.masqueradeAdmin
-  },
-  requireAdmin: async () => undefined
-}))
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => ({
+    authenticate: async () => undefined,
+    requireAuth: async (req: { user?: unknown; masqueradeAdminId?: string }) => {
+      req.user = { id: 'U1' }
+      if (h.masqueradeAdmin) req.masqueradeAdminId = h.masqueradeAdmin
+    },
+    requireAdmin: async () => undefined
+  })
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
+  }
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
+})
 // #1374 — the upload hands each stored chunk to the replay indexer.
 const scheduleReplayIndex = vi.hoisted(() => vi.fn())
 vi.mock('../../../services/session-replay-index.js', () => ({ scheduleReplayIndex }))

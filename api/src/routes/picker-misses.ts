@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { getCollection, getFields, getRelations } from '../services/collections.js'
-import { roleAllows } from '../services/layout-patch.js'
+import { layoutRoleLists, roleAllows } from '../services/layout-patch.js'
 import { layoutUsageInfo } from '../services/layout-usage.js'
 import { can } from '../services/permissions.js'
 import {
@@ -15,6 +15,7 @@ import {
   topPickerMisses,
   validMissField
 } from '../services/picker-misses.js'
+import { permissionsForLists } from '../services/role-list-access.js'
 import { takeWindowed } from '../services/windowed-limit.js'
 import { countOf } from './picker-narrowing.js'
 
@@ -63,7 +64,9 @@ export async function pickerMissRoutes(app: FastifyInstance) {
       try {
         const info = await layoutUsageInfo(layoutId)
         if (!info || info.collection !== collection) return reply.code(204).send()
-        if (!roleAllows(info, user.role ?? null, !!req.isAdmin)) return reply.code(204).send()
+        const perms = await permissionsForLists(user, layoutRoleLists([info]), req)
+        if (!roleAllows(info, user.role ?? null, !!req.isAdmin, perms))
+          return reply.code(204).send()
         if (!(await can(user, 'read', collection))) return reply.code(204).send()
         const fields = await getFields(collection)
         if (!fields.some((f) => f.field === field)) return reply.code(204).send()

@@ -39,6 +39,8 @@ export interface ProposalFieldContext {
   /** fields the lock leaves open — the person changes those directly */
   openFields: Set<string>
   isAdmin: boolean
+  /** Holds core.fields.edit_admin_only: admin-only fields count like any other. */
+  editsAdminOnly?: boolean
 }
 
 const AUDIT_SPECIALS = ['user-created', 'date-created', 'user-updated', 'date-updated']
@@ -83,7 +85,11 @@ export function proposalKindOf(
   if (ctx.writable && !ctx.writable.has(name)) return null
   if (ctx.readable && !ctx.readable.has(name)) return null
   if (meta.hidden === true || meta.readonly === true) return null
-  if (!ctx.isAdmin && (meta.options as { admin_only_edit?: unknown } | null)?.admin_only_edit)
+  if (
+    !ctx.isAdmin &&
+    !ctx.editsAdminOnly &&
+    (meta.options as { admin_only_edit?: unknown } | null)?.admin_only_edit
+  )
     return null
   const special = (meta.special ?? []).map((s) => String(s).toLowerCase())
   if (special.some((s) => AUDIT_SPECIALS.includes(s) || ALIAS_SPECIALS.includes(s))) return null

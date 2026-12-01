@@ -11,6 +11,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SimpleSelect } from '@/components/ui/simple-select'
 import { api } from '@/lib/api'
+// Feature registrations (registry/index.ts) run before the page renders.
+import { useAuth } from '@/lib/auth'
 import { adminRealtime, getSocket, joinWatchRoom } from '@/lib/socket'
 import { cn } from '@/lib/utils'
 import { TrafficMapContext, type TrafficMapContextValue } from './context'
@@ -47,13 +49,12 @@ import { InspectHost } from './inspect/InspectHost'
 import { closeInspect } from './inspect/stack'
 import { MapCanvas } from './MapCanvas'
 import { defaultFilters, laneOf, TrafficModel } from './model'
-// Feature registrations (registry/index.ts) run before the page renders.
 import './registry'
 import { RewindBar } from './RewindBar'
 import { hotRowsTransformed, transformHotRows } from './registry/hotColumns'
 import { PagePanels } from './registry/pagePanels'
 import { useActivePageView } from './registry/pageViews'
-import { FeatureBoundary } from './registry/registry'
+import { FeatureBoundary, ReadOnlyMapContext, useReadOnlyMap } from './registry/registry'
 import { ToolbarItems, toolbarItemsIn } from './registry/toolbarItems'
 import { viewParams } from './registry/viewParams'
 import { type StripData, SummaryStrip } from './SummaryStrip'
@@ -218,7 +219,8 @@ function LanesMenu({
 
 /** Set-once preferences (the daily summary) live here instead of on the toolbar. */
 function MoreMenu() {
-  if (toolbarItemsIn('menu').length === 0) return null
+  const readOnly = useReadOnlyMap()
+  if (toolbarItemsIn('menu', readOnly).length === 0) return null
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -258,7 +260,28 @@ function initialView() {
   }
 }
 
+/** The page's context plus whether this viewer only reads (a core.traffic_map.view holder). */
+function MapProviders({
+  readOnly,
+  ctx,
+  children
+}: {
+  readOnly: boolean
+  ctx: TrafficMapContextValue
+  children: React.ReactNode
+}) {
+  return (
+    <ReadOnlyMapContext.Provider value={readOnly}>
+      <TrafficMapContext.Provider value={ctx}>{children}</TrafficMapContext.Provider>
+    </ReadOnlyMapContext.Provider>
+  )
+}
+
 export default function TrafficMap() {
+  const { user } = useAuth()
+  // Not an administrator = a core.traffic_map.view holder (the page guard lets no one else in):
+  // the map reads only, no plug-in controls or inspector history (ReadOnlyMapContext below).
+  const readOnly = !user?.is_admin
   const modelRef = useRef(new TrafficModel())
   const linked = useRef(initialView())
   const [filters, setFilters] = useState<Filters>(() => linked.current.filters)
@@ -674,7 +697,7 @@ export default function TrafficMap() {
     () => (ready && selection ? describeSelection(m, selection, ef, catalog) : null),
     [m, ready, selection, ef, catalog, tick]
   )
-  const canHistory = historyAvailable(selection)
+  const canHistory = !readOnly && historyAvailable(selection)
   const historyQ = useQuery({
     queryKey: ['traffic-map', 'history', selection?.kind, selection?.id, hours],
     queryFn: async () => {
@@ -725,7 +748,7 @@ export default function TrafficMap() {
             : 'Live'
 
   return (
-    <TrafficMapContext.Provider value={ctx}>
+    <MapProviders readOnly={readOnly} ctx={ctx}>
       <div className='traffic-map flex min-h-0 flex-1 flex-col text-[13px]'>
         <EnvironmentBand frozen={frozen} loadingFrozen={!!frozenId && !frozen} />
         <header className='shrink-0 border-b border-slate-200 bg-white px-6 pb-3 pt-4 dark:border-border dark:bg-card'>
@@ -741,7 +764,7 @@ export default function TrafficMap() {
               </p>
             </div>
             {/* Wraps instead of running off the page when status chips (an armed drill, a
-                simulation) widen the row; live state + Pause stay together at the end. */}
+              simulation) widen the row; live state + Pause stay together at the end. */}
             <div className='flex min-w-0 flex-wrap items-center justify-end gap-2'>
               <ToolbarItems slot='status' />
               <ToolbarItems slot='actions' />
@@ -982,6 +1005,6 @@ export default function TrafficMap() {
           <InspectHost />
         </div>
       </div>
-    </TrafficMapContext.Provider>
+    </MapProviders>
   )
 }

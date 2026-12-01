@@ -1,15 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { runInBackgroundPool } from '../db/pool-context.js'
 import { sqlDialect } from '../db/sql-dialect.js'
 import { fitSqliteWriteValues } from '../db/sqlite-values.js'
 import { assertSafeUrl, safeFetch } from '../lib/ssrf.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { adminRefusal, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { fieldLabel } from '../services/access-words.js'
 import { logActivity } from '../services/activity.js'
 import { activityGroupKey, withActivityScope } from '../services/activity-scope.js'
 import { getFields } from '../services/collections.js'
+import { IMPORTS_RUN } from '../services/core-permissions/admin-abilities.js'
 import { selectInChunks, whereInList } from '../services/db-batch.js'
 import { importRowErrorText } from '../services/db-refusal-labels.js'
 import { isMultiTenant, isNivaroCloud } from '../services/deployment-mode.js'
@@ -47,6 +48,7 @@ import {
 } from '../services/import-match.js'
 import { ImportMatchIndex, MATCH_PREFETCH_CHUNK } from '../services/import-match-index.js'
 import { columnShapes, createOne, updateOne } from '../services/items.js'
+import { can, getAllowedFields } from '../services/permissions.js'
 import { announceRawWrites, BULK_CAP } from '../services/raw-write-announcer.js'
 import { tenantScopedRoom } from '../services/tenant-rooms.js'
 import type { User } from '../types.js'
@@ -1029,8 +1031,87 @@ function handOffImportJob(app: FastifyInstance, id: string): void {
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
+/**
+ * Collection imports open to holders of "Run imports" (special permission): their jobs always
+ * write through the items service as them (field rules, validation, User Scopes, edit locks),
+ * they need create on the collection (and update when matched rows are changed), and they reach
+ * only their own jobs. Fetching a file from a URL and rolling an import back stay with
+ * administrators; a holder's preview gives counts, never another record's values.
+ */
+async function holderImportRefusal(
+  req: FastifyRequest,
+  collection: string,
+  strategy: string | undefined,
+  matchFields: string[] = []
+): Promise<string | null> {
+  if (req.isAdmin) return null
+  const user = req.user as User
+  if (!(await can(user, 'create', collection).catch(() => false)))
+    return 'You cannot create records in this collection'
+  if (
+    strategy &&
+    strategy !== 'skip' &&
+    !(await can(user, 'update', collection).catch(() => false))
+  )
+    return 'You cannot change records in this collection — import with "skip" instead'
+  if (matchFields.length) {
+    // Matching on a field they cannot read would be an oracle on its values.
+    const readable = await getAllowedFields(user, 'read', collection).catch((): string[] => [])
+    if (readable !== null && !readable.includes('*')) {
+      const hidden = matchFields.filter((f) => f !== 'id' && !readable.includes(f))
+      if (hidden.length) return `You cannot match on ${hidden.join(', ')}: you cannot read it`
+    }
+  }
+  return null
+}
+
+/** The ids (of those given) the person can read in the collection, judged as them by the items
+ *  service (access, User Scopes, row filters). */
+async function readableIds(user: User, collection: string, ids: string[]): Promise<Set<string>> {
+  const out = new Set<string>()
+  const { readItems } = await import('../services/items.js')
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200)
+    try {
+      const res = (await readItems(user, collection, {
+        fields: ['id'],
+        filter: { id: { _in: chunk } },
+        limit: chunk.length,
+        count: false
+      })) as { data?: Array<{ id?: unknown }> }
+      for (const r of res.data ?? []) out.add(String(r.id))
+    } catch {
+      // Not readable at all: none of these.
+    }
+  }
+  return out
+}
+
+/** A route of this plugin that stays with administrators. */
+async function importsAdminOnly(req: FastifyRequest, reply: FastifyReply) {
+  const refusal = adminRefusal(req)
+  if (refusal) return reply.code(403).send(refusal)
+}
+
+/** A holder reaches only the jobs they started (administrators every job). */
+function notOwnJob(req: FastifyRequest, job: { created_by?: unknown } | undefined): boolean {
+  if (!job || req.isAdmin) return false
+  return String(job.created_by ?? '').toUpperCase() !== String(req.user?.id ?? '').toUpperCase()
+}
+
 export async function importsRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', requireAdmin)
+  app.addHook('preHandler', requireAdminOrPermission(IMPORTS_RUN))
+  // Every `/:id` route, present and future: a holder reaches only the jobs they started (404,
+  // never a hint that someone else's job exists). Administrators reach every job.
+  app.addHook('preHandler', async (req, reply) => {
+    if (req.isAdmin) return
+    const id = (req.params as { id?: unknown } | undefined)?.id
+    if (id == null) return
+    const job = (await db('nivaro_import_jobs')
+      .where({ id: String(id) })
+      .first('created_by')) as { created_by?: unknown } | undefined
+    if (!job || notOwnJob(req, job)) return reply.code(404).send({ error: 'Import job not found' })
+  })
 
   // GET / — list import jobs
   app.get('/', async (req, reply) => {
@@ -1118,6 +1199,13 @@ export async function importsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Invalid collection' })
     }
     if (!body.csv_data) return reply.code(400).send({ error: 'csv_data is required' })
+    const holderRefusal = await holderImportRefusal(
+      req,
+      collection,
+      body.duplicate_strategy,
+      parseMatchFields(body.match_fields ?? body.id_field)
+    )
+    if (holderRefusal) return reply.code(403).send({ error: holderRefusal, code: 'FORBIDDEN' })
 
     const lines = String(body.csv_data)
       .replace(/\r\n/g, '\n')
@@ -1244,6 +1332,8 @@ export async function importsRoutes(app: FastifyInstance) {
     // Rows the run will refuse anyway (a value or a link it cannot read) are not classified.
     const refused = (i: number) => valueErrorRows.has(i) || linkErrorRowSet.has(i)
     let ambiguous = 0
+    // Each row's one matched record (holders' counts are judged against what they can read).
+    const matchedIdOf = new Map<number, string>()
     const matchOf = mapped.map((r) => matchFields.map((f) => r[f]))
     if (matchFields.length === 0) {
       for (let i = 0; i < mapped.length; i++) {
@@ -1361,6 +1451,7 @@ export async function importsRoutes(app: FastifyInstance) {
           createRows.push(i)
           return
         }
+        matchedIdOf.set(i, String(existing.id))
         const fieldDiffs: Array<{ field: string; old: unknown; new: unknown }> = []
         for (const f of mappedFields) {
           if (matchFields.includes(f)) continue
@@ -1400,6 +1491,35 @@ export async function importsRoutes(app: FastifyInstance) {
           if (diffs.length < 50) {
             diffs.push({ row: i + 2, id: idStr, kind: 'changed', fields: fieldDiffs })
           }
+        }
+      })
+    }
+
+    // A holder of "Run imports" (not an administrator): row counts only, judged against the
+    // records they can read — never field counts, diffs, duplicate matches, link names or ids of
+    // records they cannot read (the match index above reads without their access).
+    if (!req.isAdmin) {
+      const ok = await readableIds(req.user as User, collection, [...new Set(matchedIdOf.values())])
+      let matched = 0
+      let unreadable = 0
+      for (const id of matchedIdOf.values()) {
+        if (ok.has(id)) matched++
+        else unreadable++
+      }
+      // Link problems are not shown: resolving a name reads the related records without
+      // their access. Value problems are about the file's own cells.
+      return reply.send({
+        data: {
+          total: mapped.length,
+          truncated,
+          // Rows the run would create: no match, or a match on a record they cannot read
+          // (treated as no match). Refused (value / link), ambiguous and repeated rows are in
+          // neither count.
+          new: createRows.length + unreadable,
+          matched,
+          value_error_rows: valueErrorRows.size,
+          value_problems: valueProblems,
+          match_fields: matchFields
         }
       })
     }
@@ -1459,6 +1579,13 @@ export async function importsRoutes(app: FastifyInstance) {
       confirmNoMatch: body.confirm_no_match === true
     })
     if (setup) return reply.code(400).send(setup)
+    const holderRefusal = await holderImportRefusal(
+      req,
+      String(collection),
+      duplicate_strategy,
+      parseMatchFields(id_field)
+    )
+    if (holderRefusal) return reply.code(403).send({ error: holderRefusal, code: 'FORBIDDEN' })
 
     const job = await createImportJob(
       {
@@ -1468,7 +1595,8 @@ export async function importsRoutes(app: FastifyInstance) {
         duplicate_strategy,
         id_field,
         file_name,
-        through_items: body.through_items === true,
+        // A holder of "Run imports" always writes through the items service, as themselves.
+        through_items: body.through_items === true || !req.isAdmin,
         created_by: req.user?.id ?? null
       },
       app
@@ -1488,7 +1616,7 @@ export async function importsRoutes(app: FastifyInstance) {
   // POST /from-url — fetch a remote CSV server-side, then continue like POST /.
   // With { preview: true } the CSV is fetched and returned without creating a job
   // (used by the wizard to load remote data into the mapping steps).
-  app.post('/from-url', async (req, reply) => {
+  app.post('/from-url', { preHandler: importsAdminOnly }, async (req, reply) => {
     const body = req.body as {
       url?: string
       preview?: boolean
@@ -1568,7 +1696,7 @@ export async function importsRoutes(app: FastifyInstance) {
     const job = await db('nivaro_import_jobs')
       .where({ id: (req.params as { id: string }).id })
       .first()
-    if (!job) return reply.code(404).send({ error: 'Import job not found' })
+    if (!job || notOwnJob(req, job)) return reply.code(404).send({ error: 'Import job not found' })
     const errors = parseJson<Array<{ row: number; error: string }>>(job.errors) ?? []
     if (errors.length === 0) return reply.send({ data: [] })
     const lines = String(job.csv_data ?? '')
@@ -1602,7 +1730,7 @@ export async function importsRoutes(app: FastifyInstance) {
     const job = await db('nivaro_import_jobs')
       .where({ id: (req.params as { id: string }).id })
       .first()
-    if (!job) return reply.code(404).send({ error: 'Import job not found' })
+    if (!job || notOwnJob(req, job)) return reply.code(404).send({ error: 'Import job not found' })
     const collection = String(job.collection)
     if (/^nivaro_/i.test(collection)) return reply.code(403).send({ error: 'System table' })
     const values = (req.body as { values?: Record<string, unknown> })?.values
@@ -1633,7 +1761,15 @@ export async function importsRoutes(app: FastifyInstance) {
       const index = await openMatchIndex(collection, matchFields, linkFields)
       const tuple = matchFields.map((f) => payload[f])
       if (index?.usable(tuple)) {
-        const found = await index.lookup(tuple)
+        const matched = await index.lookup(tuple)
+        // A holder of "Run imports": a match on a record they cannot read is no match at all
+        // (no AMBIGUOUS_MATCH and no id built on it).
+        const found = req.isAdmin
+          ? matched
+          : await (async () => {
+              const ok = await readableIds(req.user as User, collection, matched.map(String))
+              return matched.filter((m) => ok.has(String(m)))
+            })()
         if (found.length > 1) {
           const labelOf = await importFieldLabels(collection)
           return reply.code(409).send({
@@ -1720,7 +1856,7 @@ export async function importsRoutes(app: FastifyInstance) {
       .send(csv)
   })
 
-  app.post('/:id/rollback', async (req, reply) => {
+  app.post('/:id/rollback', { preHandler: importsAdminOnly }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const job = await db('nivaro_import_jobs').where({ id }).first()
     if (!job) return reply.code(404).send({ error: 'Import not found' })

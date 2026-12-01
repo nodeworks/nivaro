@@ -25,6 +25,7 @@
  */
 import { listPhrase } from './access-words.js'
 import { ownerOnlyMessage } from './record-access.js'
+import { listAllows } from './role-list-rule.js'
 import { isSendBackMove, type SendBackStateRow } from './send-back-skips.js'
 import { noTargetMessage } from './workflow-transitions.js'
 
@@ -61,11 +62,26 @@ export function requiredRoleIds(raw: unknown): string[] {
 }
 
 /** Does this role pass the move's role list (the panel's own case-blind test)? */
-export function roleAllows(move: Pick<BlockableMove, 'required_roles'>, role: unknown): boolean {
+export function roleAllows(
+  move: Pick<BlockableMove, 'required_roles'>,
+  role: unknown,
+  /** The person's special-permission keys: a `perm:` entry admits its holders. */
+  permissions?: ReadonlySet<string> | null
+): boolean {
   const roles = requiredRoleIds(move.required_roles)
   if (roles.length === 0) return true
-  return role != null && roles.some((r) => up(r) === up(role))
+  return listAllows(
+    roles,
+    {
+      roleId: role == null || role === '' ? null : String(role),
+      isAdmin: false,
+      permissions: permissions ?? NO_PERMISSIONS
+    },
+    true
+  )
 }
+
+const NO_PERMISSIONS: ReadonlySet<string> = new Set()
 
 /** "Only Admin can make this move." — role names, never ids. */
 export function roleOnlyMessage(roleNames: string[]): string {
@@ -87,6 +103,8 @@ export function blockedMoveReasons<T extends BlockableMove>(opts: {
   offeredIds: Set<string>
   isAdmin: boolean
   role: string | null
+  /** The caller's special-permission keys (a `perm:` entry in required_roles); absent = none. */
+  permissions?: ReadonlySet<string> | null
   /** Role id → name, for the roles the candidates require. */
   roleNames: Map<string, string>
   /** The owner-only verdict for this caller, null when not judged (admins, a role preview). */
@@ -119,7 +137,7 @@ export function blockedMoveReasons<T extends BlockableMove>(opts: {
   function reasonFor(move: T): MoveBlock | null {
     const lock = opts.adminOnly.get(String(move.id))
     if (lock) return { code: 'ADMIN_ONLY', reason: lock }
-    if (!opts.isAdmin && !roleAllows(move, opts.role)) {
+    if (!opts.isAdmin && !roleAllows(move, opts.role, opts.permissions)) {
       const names = requiredRoleIds(move.required_roles)
         .map((r) => opts.roleNames.get(up(r)))
         .filter((n): n is string => !!n)

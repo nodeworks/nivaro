@@ -29,6 +29,7 @@ import { Label } from '@/components/ui/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { cn, formatRelative } from '@/lib/utils'
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -321,11 +322,14 @@ function StatsPanel({
 function JobEditor({
   job,
   onSaved,
-  onDeleted
+  onDeleted,
+  readOnly = false
 }: {
   job: SyncJob | null // null = new
   onSaved: (id: number) => void
   onDeleted: () => void
+  /** A core.sync_jobs.run holder: sees the job and runs it now; changing it stays with admins. */
+  readOnly?: boolean
 }) {
   const qc = useQueryClient()
   const [form, setForm] = useState<JobForm>(job ? jobToForm(job) : EMPTY_FORM)
@@ -344,6 +348,7 @@ function JobEditor({
     queryKey: ['external-apis'],
     queryFn: () =>
       api.get<{ data: ExternalApiOption[] }>('/external-apis').then((r) => r.data.data),
+    enabled: !readOnly,
     staleTime: 60_000
   })
 
@@ -430,266 +435,271 @@ function JobEditor({
               Run now
             </Button>
           )}
-          <Button
-            size='sm'
-            className='gap-1.5'
-            onClick={() => save.mutate()}
-            disabled={!isValid || save.isPending}
-          >
-            <Save className='h-3.5 w-3.5' />
-            {save.isPending ? 'Saving…' : 'Save'}
-          </Button>
+          {!readOnly && (
+            <Button
+              size='sm'
+              className='gap-1.5'
+              onClick={() => save.mutate()}
+              disabled={!isValid || save.isPending}
+            >
+              <Save className='h-3.5 w-3.5' />
+              {save.isPending ? 'Saving…' : 'Save'}
+            </Button>
+          )}
         </div>
       </div>
 
-      {job && (
-        <StatsPanel
-          job={job}
-          onRefresh={() => qc.invalidateQueries({ queryKey: ['sync-jobs'] })}
-          refreshing={false}
-        />
-      )}
+      {/* Read-only for a run-now holder: every field shows, none changes. */}
+      <fieldset disabled={readOnly} className='m-0 min-w-0 space-y-5 border-0 p-0'>
+        {job && (
+          <StatsPanel
+            job={job}
+            onRefresh={() => qc.invalidateQueries({ queryKey: ['sync-jobs'] })}
+            refreshing={false}
+          />
+        )}
 
-      <div className='space-y-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-border dark:bg-card'>
-        <div className='grid grid-cols-2 gap-4'>
-          <div className='space-y-1.5'>
-            <Label className='text-[12px]'>Name *</Label>
-            <Input
-              value={form.name}
-              onChange={(e) => set('name', e.target.value)}
-              placeholder='e.g. Pull customers from ERP'
-              className='h-8 text-[13px]'
-            />
-          </div>
-          <div className='space-y-1.5'>
-            <Label className='text-[12px]'>Direction</Label>
-            <div className='flex h-8 overflow-hidden rounded-md border border-slate-200 dark:border-border'>
-              {(['pull', 'push'] as const).map((d) => (
-                <button
-                  key={d}
-                  type='button'
-                  onClick={() => set('direction', d)}
-                  className={cn(
-                    'flex flex-1 items-center justify-center gap-1.5 text-[12px] font-medium transition-colors',
-                    form.direction === d
-                      ? 'bg-nvr-cyan/15 text-nvr-navy dark:text-nvr-cyan'
-                      : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
-                  )}
-                >
-                  {d === 'pull' ? (
-                    <ArrowDownToLine className='h-3.5 w-3.5' />
-                  ) : (
-                    <ArrowUpFromLine className='h-3.5 w-3.5' />
-                  )}
-                  {d === 'pull' ? 'Pull (external → CMS)' : 'Push (CMS → external)'}
-                </button>
-              ))}
+        <div className='space-y-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-border dark:bg-card'>
+          <div className='grid grid-cols-2 gap-4'>
+            <div className='space-y-1.5'>
+              <Label className='text-[12px]'>Name *</Label>
+              <Input
+                value={form.name}
+                onChange={(e) => set('name', e.target.value)}
+                placeholder='e.g. Pull customers from ERP'
+                className='h-8 text-[13px]'
+              />
+            </div>
+            <div className='space-y-1.5'>
+              <Label className='text-[12px]'>Direction</Label>
+              <div className='flex h-8 overflow-hidden rounded-md border border-slate-200 dark:border-border'>
+                {(['pull', 'push'] as const).map((d) => (
+                  <button
+                    key={d}
+                    type='button'
+                    onClick={() => set('direction', d)}
+                    className={cn(
+                      'flex flex-1 items-center justify-center gap-1.5 text-[12px] font-medium transition-colors',
+                      form.direction === d
+                        ? 'bg-nvr-cyan/15 text-nvr-navy dark:text-nvr-cyan'
+                        : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
+                    )}
+                  >
+                    {d === 'pull' ? (
+                      <ArrowDownToLine className='h-3.5 w-3.5' />
+                    ) : (
+                      <ArrowUpFromLine className='h-3.5 w-3.5' />
+                    )}
+                    {d === 'pull' ? 'Pull (external → CMS)' : 'Push (CMS → external)'}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className='grid grid-cols-2 gap-4'>
-          <div className='space-y-1.5'>
-            <Label className='text-[12px]'>External API *</Label>
-            <Combobox
-              value={form.external_api}
-              onChange={(v) => set('external_api', v)}
-              options={apis.map((a) => ({ value: String(a.id), label: a.name }))}
-              placeholder='Select API…'
-            />
-          </div>
-          <div className='space-y-1.5'>
-            <Label className='text-[12px]'>Endpoint Path *</Label>
-            <Input
-              value={form.endpoint_path}
-              onChange={(e) => set('endpoint_path', e.target.value)}
-              placeholder='/v1/customers'
-              className='h-8 font-mono text-[12px]'
-            />
-          </div>
-        </div>
-
-        <div className='grid grid-cols-2 gap-4'>
-          <div className='space-y-1.5'>
-            <Label className='text-[12px]'>Collection *</Label>
-            <Combobox
-              value={form.collection}
-              onChange={(v) => set('collection', v)}
-              options={collectionsData.map((c) => ({ value: c.collection, label: c.collection }))}
-              placeholder='Select collection…'
-              mono
-            />
-          </div>
-          <div className='space-y-1.5'>
-            <Label className='text-[12px]'>Conflict Strategy</Label>
-            <Combobox
-              value={form.conflict_strategy}
-              onChange={(v) =>
-                set('conflict_strategy', (v || 'newest-wins') as JobForm['conflict_strategy'])
-              }
-              options={[
-                { value: 'newest-wins', label: 'Newest wins (compare timestamps)' },
-                { value: 'source-wins', label: 'Source wins (always overwrite)' },
-                { value: 'manual', label: 'Manual (skip + count conflict)' }
-              ]}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Field mapping */}
-      <div className='space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-border dark:bg-card'>
-        <div className='flex items-center justify-between'>
-          <div>
-            <Label className='text-[12px]'>Field Mapping</Label>
-            <p className='text-[11px] text-slate-400'>
-              External field {form.direction === 'pull' ? '→' : '←'} Nivaro field
-            </p>
-          </div>
-          <Button
-            variant='outline'
-            size='sm'
-            className='h-7 gap-1.5'
-            onClick={() => set('mapping', [...form.mapping, { external: '', nivaro: '' }])}
-          >
-            <Plus className='h-3 w-3' />
-            Add
-          </Button>
-        </div>
-        {form.mapping.map((row, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: positional list
-          <div key={i} className='flex items-center gap-2'>
-            <Input
-              placeholder='external.field'
-              value={row.external}
-              onChange={(e) => {
-                const next = [...form.mapping]
-                next[i] = { ...row, external: e.target.value }
-                set('mapping', next)
-              }}
-              className='h-8 flex-1 font-mono text-[12px]'
-            />
-            <span className='shrink-0 text-[12px] text-slate-400'>↔</span>
-            <div className='flex-1'>
+          <div className='grid grid-cols-2 gap-4'>
+            <div className='space-y-1.5'>
+              <Label className='text-[12px]'>External API *</Label>
               <Combobox
-                value={row.nivaro}
-                onChange={(v) => {
-                  const next = [...form.mapping]
-                  next[i] = { ...row, nivaro: v }
-                  set('mapping', next)
-                }}
-                options={fieldOptions}
-                placeholder={form.collection ? 'Nivaro field…' : 'Select collection first'}
-                disabled={!form.collection}
+                value={form.external_api}
+                onChange={(v) => set('external_api', v)}
+                options={apis.map((a) => ({ value: String(a.id), label: a.name }))}
+                placeholder='Select API…'
+              />
+            </div>
+            <div className='space-y-1.5'>
+              <Label className='text-[12px]'>Endpoint Path *</Label>
+              <Input
+                value={form.endpoint_path}
+                onChange={(e) => set('endpoint_path', e.target.value)}
+                placeholder='/v1/customers'
+                className='h-8 font-mono text-[12px]'
+              />
+            </div>
+          </div>
+
+          <div className='grid grid-cols-2 gap-4'>
+            <div className='space-y-1.5'>
+              <Label className='text-[12px]'>Collection *</Label>
+              <Combobox
+                value={form.collection}
+                onChange={(v) => set('collection', v)}
+                options={collectionsData.map((c) => ({ value: c.collection, label: c.collection }))}
+                placeholder='Select collection…'
                 mono
               />
             </div>
-            <button
-              type='button'
-              onClick={() =>
-                set(
-                  'mapping',
-                  form.mapping.filter((_, j) => j !== i)
-                )
-              }
-              className='text-slate-400 hover:text-red-500'
-              aria-label='Remove mapping'
-            >
-              <Trash2 className='h-3.5 w-3.5' />
-            </button>
-          </div>
-        ))}
-
-        <div className='grid grid-cols-2 gap-4 border-t border-slate-100 pt-3 dark:border-border'>
-          {form.direction === 'pull' && (
             <div className='space-y-1.5'>
-              <Label className='text-[12px]'>Response Path</Label>
+              <Label className='text-[12px]'>Conflict Strategy</Label>
+              <Combobox
+                value={form.conflict_strategy}
+                onChange={(v) =>
+                  set('conflict_strategy', (v || 'newest-wins') as JobForm['conflict_strategy'])
+                }
+                options={[
+                  { value: 'newest-wins', label: 'Newest wins (compare timestamps)' },
+                  { value: 'source-wins', label: 'Source wins (always overwrite)' },
+                  { value: 'manual', label: 'Manual (skip + count conflict)' }
+                ]}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Field mapping */}
+        <div className='space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-border dark:bg-card'>
+          <div className='flex items-center justify-between'>
+            <div>
+              <Label className='text-[12px]'>Field Mapping</Label>
+              <p className='text-[11px] text-slate-400'>
+                External field {form.direction === 'pull' ? '→' : '←'} Nivaro field
+              </p>
+            </div>
+            <Button
+              variant='outline'
+              size='sm'
+              className='h-7 gap-1.5'
+              onClick={() => set('mapping', [...form.mapping, { external: '', nivaro: '' }])}
+            >
+              <Plus className='h-3 w-3' />
+              Add
+            </Button>
+          </div>
+          {form.mapping.map((row, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: positional list
+            <div key={i} className='flex items-center gap-2'>
               <Input
-                value={form.response_path}
-                onChange={(e) => set('response_path', e.target.value)}
-                placeholder='data.items'
+                placeholder='external.field'
+                value={row.external}
+                onChange={(e) => {
+                  const next = [...form.mapping]
+                  next[i] = { ...row, external: e.target.value }
+                  set('mapping', next)
+                }}
+                className='h-8 flex-1 font-mono text-[12px]'
+              />
+              <span className='shrink-0 text-[12px] text-slate-400'>↔</span>
+              <div className='flex-1'>
+                <Combobox
+                  value={row.nivaro}
+                  onChange={(v) => {
+                    const next = [...form.mapping]
+                    next[i] = { ...row, nivaro: v }
+                    set('mapping', next)
+                  }}
+                  options={fieldOptions}
+                  placeholder={form.collection ? 'Nivaro field…' : 'Select collection first'}
+                  disabled={!form.collection}
+                  mono
+                />
+              </div>
+              <button
+                type='button'
+                onClick={() =>
+                  set(
+                    'mapping',
+                    form.mapping.filter((_, j) => j !== i)
+                  )
+                }
+                className='text-slate-400 hover:text-red-500'
+                aria-label='Remove mapping'
+              >
+                <Trash2 className='h-3.5 w-3.5' />
+              </button>
+            </div>
+          ))}
+
+          <div className='grid grid-cols-2 gap-4 border-t border-slate-100 pt-3 dark:border-border'>
+            {form.direction === 'pull' && (
+              <div className='space-y-1.5'>
+                <Label className='text-[12px]'>Response Path</Label>
+                <Input
+                  value={form.response_path}
+                  onChange={(e) => set('response_path', e.target.value)}
+                  placeholder='data.items'
+                  className='h-8 font-mono text-[12px]'
+                />
+                <p className='text-[11px] text-slate-400'>
+                  Dotted path to the record array in the response. Leave empty if the response is an
+                  array.
+                </p>
+              </div>
+            )}
+            {form.conflict_strategy === 'newest-wins' && (
+              <div className='space-y-1.5'>
+                <Label className='text-[12px]'>Updated-At Field</Label>
+                <Combobox
+                  value={form.updated_at_field}
+                  onChange={(v) => set('updated_at_field', v)}
+                  options={fieldOptions}
+                  placeholder={form.collection ? 'Timestamp field…' : 'Select collection first'}
+                  disabled={!form.collection}
+                  mono
+                />
+                <p className='text-[11px] text-slate-400'>
+                  Nivaro field compared to decide which side is newer.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Identity + schedule */}
+        <div className='space-y-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-border dark:bg-card'>
+          <div className='grid grid-cols-2 gap-4'>
+            <div className='space-y-1.5'>
+              <Label className='text-[12px]'>External ID Field</Label>
+              <Input
+                value={form.external_id_field}
+                onChange={(e) => set('external_id_field', e.target.value)}
+                placeholder='id'
                 className='h-8 font-mono text-[12px]'
               />
               <p className='text-[11px] text-slate-400'>
-                Dotted path to the record array in the response. Leave empty if the response is an
-                array.
+                Field in the external record holding its id.
               </p>
             </div>
-          )}
-          {form.conflict_strategy === 'newest-wins' && (
             <div className='space-y-1.5'>
-              <Label className='text-[12px]'>Updated-At Field</Label>
+              <Label className='text-[12px]'>Local ID Column</Label>
               <Combobox
-                value={form.updated_at_field}
-                onChange={(v) => set('updated_at_field', v)}
+                value={form.id_field}
+                onChange={(v) => set('id_field', v)}
                 options={fieldOptions}
-                placeholder={form.collection ? 'Timestamp field…' : 'Select collection first'}
+                placeholder={
+                  form.collection ? 'Column storing external id…' : 'Select collection first'
+                }
                 disabled={!form.collection}
                 mono
               />
               <p className='text-[11px] text-slate-400'>
-                Nivaro field compared to decide which side is newer.
+                Nivaro column where the external id is stored for matching.
               </p>
             </div>
-          )}
-        </div>
-      </div>
+          </div>
 
-      {/* Identity + schedule */}
-      <div className='space-y-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-border dark:bg-card'>
-        <div className='grid grid-cols-2 gap-4'>
-          <div className='space-y-1.5'>
-            <Label className='text-[12px]'>External ID Field</Label>
-            <Input
-              value={form.external_id_field}
-              onChange={(e) => set('external_id_field', e.target.value)}
-              placeholder='id'
-              className='h-8 font-mono text-[12px]'
-            />
-            <p className='text-[11px] text-slate-400'>
-              Field in the external record holding its id.
-            </p>
-          </div>
-          <div className='space-y-1.5'>
-            <Label className='text-[12px]'>Local ID Column</Label>
-            <Combobox
-              value={form.id_field}
-              onChange={(v) => set('id_field', v)}
-              options={fieldOptions}
-              placeholder={
-                form.collection ? 'Column storing external id…' : 'Select collection first'
-              }
-              disabled={!form.collection}
-              mono
-            />
-            <p className='text-[11px] text-slate-400'>
-              Nivaro column where the external id is stored for matching.
-            </p>
-          </div>
-        </div>
-
-        <div className='grid grid-cols-2 gap-4'>
-          <div className='space-y-1.5'>
-            <Label className='text-[12px]'>Cron Schedule</Label>
-            <Input
-              value={form.schedule}
-              onChange={(e) => set('schedule', e.target.value)}
-              placeholder='0 */6 * * * (optional)'
-              className='h-8 font-mono text-[12px]'
-            />
-            <p className='text-[11px] text-slate-400'>Leave empty for manual runs only.</p>
-          </div>
-          <div className='flex items-center justify-between rounded-md border border-slate-200 px-3 py-2.5 dark:border-border'>
-            <div>
-              <Label className='cursor-pointer text-[12px]'>Active</Label>
-              <p className='text-[11px] text-slate-400'>Inactive jobs are never scheduled.</p>
+          <div className='grid grid-cols-2 gap-4'>
+            <div className='space-y-1.5'>
+              <Label className='text-[12px]'>Cron Schedule</Label>
+              <Input
+                value={form.schedule}
+                onChange={(e) => set('schedule', e.target.value)}
+                placeholder='0 */6 * * * (optional)'
+                className='h-8 font-mono text-[12px]'
+              />
+              <p className='text-[11px] text-slate-400'>Leave empty for manual runs only.</p>
             </div>
-            <Switch checked={form.is_active} onCheckedChange={(v) => set('is_active', v)} />
+            <div className='flex items-center justify-between rounded-md border border-slate-200 px-3 py-2.5 dark:border-border'>
+              <div>
+                <Label className='cursor-pointer text-[12px]'>Active</Label>
+                <p className='text-[11px] text-slate-400'>Inactive jobs are never scheduled.</p>
+              </div>
+              <Switch checked={form.is_active} onCheckedChange={(v) => set('is_active', v)} />
+            </div>
           </div>
         </div>
-      </div>
+      </fieldset>
 
-      {job && (
+      {job && !readOnly && (
         <div className='flex justify-end'>
           {confirmDelete ? (
             <div className='flex items-center gap-2'>
@@ -727,6 +737,10 @@ function JobEditor({
 
 export function SyncJobsPage() {
   const [selectedId, setSelectedId] = useState<number | 'new' | null>(null)
+  // Not an administrator = a core.sync_jobs.run holder: the jobs of collections they read in
+  // full, and Run now. Creating, changing and removing jobs stay with administrators.
+  const { user } = useAuth()
+  const isAdmin = !!user?.is_admin
 
   const { data: jobs = [], isLoading } = useQuery<SyncJob[]>({
     queryKey: ['sync-jobs'],
@@ -741,14 +755,16 @@ export function SyncJobsPage() {
       <HubToolbar
         description='Two-way data sync between collections and external systems: pull records in or push them out, on a schedule or on demand.'
         actions={
-          <Button
-            size='sm'
-            className='h-8 gap-1.5 text-[12px]'
-            onClick={() => setSelectedId('new')}
-          >
-            <Plus className='h-3.5 w-3.5' />
-            New Sync Job
-          </Button>
+          isAdmin && (
+            <Button
+              size='sm'
+              className='h-8 gap-1.5 text-[12px]'
+              onClick={() => setSelectedId('new')}
+            >
+              <Plus className='h-3.5 w-3.5' />
+              New Sync Job
+            </Button>
+          )
         }
       />
 
@@ -835,12 +851,15 @@ export function SyncJobsPage() {
                 No sync job selected
               </p>
               <p className='mt-1 text-xs text-slate-400'>
-                Select a job on the left, or create a new one.
+                {isAdmin
+                  ? 'Select a job on the left, or create a new one.'
+                  : 'Select a job on the left.'}
               </p>
             </div>
           ) : (
             <JobEditor
               key={selectedId}
+              readOnly={!isAdmin}
               job={selectedJob}
               onSaved={(id) => setSelectedId(id)}
               onDeleted={() => setSelectedId(null)}

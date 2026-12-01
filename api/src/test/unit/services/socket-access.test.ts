@@ -38,6 +38,13 @@ const followGate = vi.hoisted(() => ({
   )
 }))
 vi.mock('../../../services/config-watch.js', () => followGate)
+const trafficHolders = vi.hoisted(() => new Set<string>())
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(
+    async (u: { id: string }, key: string) =>
+      key === 'core.traffic_map.view' && trafficHolders.has(u.id)
+  )
+}))
 vi.mock('../../../services/socket-tenant.js', () => ({
   inSocketTenant:
     (_s: unknown, fn: (...a: unknown[]) => Promise<void>) =>
@@ -140,6 +147,55 @@ function fakeIo(sockets: unknown[]) {
 
 beforeEach(() => mockDb())
 afterEach(() => vi.clearAllMocks())
+
+describe('Traffic Map watch room (core.traffic_map.view)', () => {
+  const holderCtx = { trafficMapHolder: true }
+  it('keeps a holder, lets one who lost the key go, never a collection-limited key', async () => {
+    const notAdmin = async () => false
+    trafficHolders.add('ANA')
+    expect(await roomStillAllowed(ANA, 'watch:traffic-map:s1', notAdmin, holderCtx)).toBe(true)
+    expect(await roomStillAllowed(ANA, 't:acme:watch:traffic-map', notAdmin, holderCtx)).toBe(true)
+    const scoped = { ...ANA, api_key_scopes: ['orders'] } as unknown as User
+    expect(await roomStillAllowed(scoped, 'watch:traffic-map:s1', notAdmin, holderCtx)).toBe(false)
+    trafficHolders.delete('ANA')
+    expect(await roomStillAllowed(ANA, 'watch:traffic-map:s1', notAdmin, holderCtx)).toBe(false)
+    // Other watch rooms stay administrators'.
+    trafficHolders.add('ANA')
+    expect(await roomStillAllowed(ANA, 'watch:imports', notAdmin)).toBe(false)
+    trafficHolders.delete('ANA')
+  })
+
+  it('a socket fed as one kind of watcher leaves when the person became the other', async () => {
+    const admin = async () => true
+    const notAdmin = async () => false
+    trafficHolders.add('ANA')
+    // Joined as an administrator (full frames), now only a holder: out, so the rejoin is judged
+    // afresh (as a holder: cleaned frames).
+    expect(
+      await roomStillAllowed(ANA, 'watch:traffic-map:s1', notAdmin, { trafficMapHolder: false })
+    ).toBe(false)
+    expect(await roomStillAllowed(ANA, 'watch:traffic-map:s1', notAdmin, {})).toBe(false)
+    // Joined as a holder, now an administrator: out too (rejoins with full frames).
+    expect(await roomStillAllowed(ANA, 'watch:traffic-map:s1', admin, holderCtx)).toBe(false)
+    expect(
+      await roomStillAllowed(ANA, 'watch:traffic-map:s1', admin, { trafficMapHolder: false })
+    ).toBe(true)
+    trafficHolders.delete('ANA')
+  })
+
+  it('recheckSocketRooms: an administrator demoted to holder leaves; a holder rejoin stays', async () => {
+    trafficHolders.add('ANA')
+    mockDb({ admin: false })
+    const asAdminJoin = fakeSocket(ANA, ['watch:traffic-map:s1'], { trafficMapHolder: false })
+    expect(await recheckSocketRooms(asAdminJoin.socket as never, ANA)).toEqual([
+      'watch:traffic-map:s1'
+    ])
+    // The rejoin as a holder (socketio.ts admin:join sets the flag) passes the next recheck.
+    const asHolderJoin = fakeSocket(ANA, ['watch:traffic-map:s1'], { trafficMapHolder: true })
+    expect(await recheckSocketRooms(asHolderJoin.socket as never, ANA)).toEqual([])
+    trafficHolders.delete('ANA')
+  })
+})
 
 describe('ticket presence rooms (#1882)', () => {
   it('admits only people who can open the ticket, and re-checks it', async () => {

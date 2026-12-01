@@ -28,6 +28,12 @@ vi.mock('../db/index.js', () => {
   return { db }
 })
 vi.mock('../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
+// core.mcp.connect (special permissions) is an every-role key the person holds here; the gate's
+// own refusals are covered by the MCP permission tests. This fake database has no catalog.
+vi.mock('../services/special-permissions.js', async (orig) => ({
+  ...(await orig<object>()),
+  hasPermission: vi.fn(async () => true)
+}))
 const policy = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
 vi.mock('../services/session-policy.js', async (orig) => ({
   ...(await orig<object>()),

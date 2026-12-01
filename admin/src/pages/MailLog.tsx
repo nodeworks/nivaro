@@ -22,6 +22,7 @@ import {
   retryNoteKind
 } from '@/components/mail-resend-trail'
 import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { cn, formatNumber } from '@/lib/utils'
 
 /**
@@ -84,7 +85,12 @@ const STATUS_HINT: Record<string, string> = {
 
 export default function MailLog() {
   const qc = useQueryClient()
-  const [view, setView] = useState<'delivery' | 'log' | 'suppressed'>('delivery')
+  // Not an administrator = a core.mail.resend holder: the Log of mail sent to them or about
+  // records they read, and Resend. The delivery board and suppressions stay with admins.
+  const { user } = useAuth()
+  const isAdmin = !!user?.is_admin
+  const [askedView, setView] = useState<'delivery' | 'log' | 'suppressed'>('delivery')
+  const view = isAdmin ? askedView : 'log'
   const [days, setDays] = useState<7 | 14 | 30>(30)
   const [template, setTemplate] = useState<string>('')
   const [status, setStatus] = useState<string>('')
@@ -266,29 +272,31 @@ export default function MailLog() {
       <HubToolbar
         description='Every outbound email attempt and its outcome: sent, failed, dropped by test mode, or deferred into a digest. Kept 30 days.'
         actions={
-          <div className='flex rounded-md border border-slate-200 p-0.5 dark:border-border'>
-            {(
-              [
-                ['delivery', 'Delivery'],
-                ['log', 'Log'],
-                ['suppressed', 'Suppressed addresses']
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type='button'
-                onClick={() => setView(k)}
-                className={cn(
-                  'rounded px-3 py-1 text-[12.5px] font-medium',
-                  view === k
-                    ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
-                    : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          isAdmin && (
+            <div className='flex rounded-md border border-slate-200 p-0.5 dark:border-border'>
+              {(
+                [
+                  ['delivery', 'Delivery'],
+                  ['log', 'Log'],
+                  ['suppressed', 'Suppressed addresses']
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type='button'
+                  onClick={() => setView(k)}
+                  className={cn(
+                    'rounded px-3 py-1 text-[12.5px] font-medium',
+                    view === k
+                      ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
+                      : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )
         }
       >
         {view === 'delivery' ? (

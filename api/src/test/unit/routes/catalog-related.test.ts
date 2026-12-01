@@ -25,7 +25,8 @@ vi.mock('../../../services/collections.js', () => ({
   ]
 }))
 vi.mock('../../../services/layout-patch.js', () => ({
-  roleAllows: (row: { roles?: string[] }, role: string) => !row.roles || row.roles.includes(role)
+  roleAllows: (row: { roles?: string[] }, role: string) => !row.roles || row.roles.includes(role),
+  layoutRoleLists: () => []
 }))
 vi.mock('../../../services/permissions.js', () => ({ can: async () => true }))
 vi.mock('../../../middleware/authenticate.js', () => ({ authenticate: vi.fn() }))

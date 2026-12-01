@@ -129,6 +129,8 @@ export interface UndoFieldMeta {
 
 export interface UndoDeps {
   isAdmin: boolean
+  /** Holds core.activity.undo_others: may undo other people's changes (never made admin). */
+  mayUndoOthers?: boolean
   userId: string
   loadActivity(id: number): Promise<UndoActivityRow | null>
   /** Same chain + action + collection + user (the bulk request), the row itself included. */
@@ -155,6 +157,12 @@ export interface UndoDeps {
     reason: string
   ): Promise<void>
   restore(trashId: number): Promise<void>
+  /**
+   * May the caller bring back SOMEONE ELSE's deleted record of `collection`? The trash ruling
+   * (services/trash-access.ts: core.records.restore, nothing narrows their reading there, they
+   * could read, change and create it). Absent = only an unrestricted administrator.
+   */
+  mayRestoreOthers?(collection: string): Promise<boolean>
   logUndo(entry: {
     collection: string
     item: string | null
@@ -327,7 +335,7 @@ function summarize(records: UndoRecordPlan[], pick: Set<string> | null) {
 }
 
 function assertMayUndo(deps: UndoDeps, row: UndoActivityRow): void {
-  if (deps.isAdmin) return
+  if (deps.isAdmin || deps.mayUndoOthers === true) return
   if (sameUser(row.user, deps.userId)) return
   throw new UndoError('Only an administrator or the person who made this change can undo it', 403)
 }
@@ -371,7 +379,18 @@ export async function previewUndo(
     const item = String(row.item)
     const base = { activity_id: row.id, collection, item, fields: [] }
     let rec: UndoRecordPlan
-    if (!(await deps.canCreate(collection)))
+    // Someone else's delete brings back a record the trash ruling must open to this person.
+    const othersDelete = !sameUser(row.user, deps.userId)
+    if (
+      othersDelete &&
+      !(deps.mayRestoreOthers ? await deps.mayRestoreOthers(collection) : deps.isAdmin)
+    )
+      rec = {
+        ...base,
+        status: 'refused',
+        reason: "You may not bring back other people's deleted records here"
+      }
+    else if (!(await deps.canCreate(collection)))
       rec = { ...base, status: 'refused', reason: `You may not create ${collection} records` }
     else if (await deps.recordExists(collection, item))
       rec = { ...base, status: 'refused', reason: 'A record with this id exists again' }

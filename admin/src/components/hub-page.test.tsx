@@ -4,8 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const who = vi.hoisted(() => ({ user: null as { id: string; is_admin: boolean } | null }))
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: who.user }) }))
+// Role UI settings and special permissions (lib/permission-pages.ts): none unless a test sets them.
+const gates = vi.hoisted(() => ({
+  disabled: new Set<string>(),
+  permissions: new Set<string>()
+}))
+vi.mock('@/lib/useUiPermissions', () => ({ useUiPermissions: () => gates.disabled }))
+vi.mock('@/lib/use-page-access', () => ({
+  usePageAccess: () => ({
+    access: { isAdmin: !!who.user?.is_admin, permissions: gates.permissions },
+    state: 'known'
+  })
+}))
 
-import { APPS_HUB, DATABASE_HUB } from '@/lib/hubs'
+import { APPS_HUB, DATABASE_HUB, HEALTH_HUB } from '@/lib/hubs'
 import { HubPage, HubRedirect } from './hub-page'
 
 // The shared setup stubs react-router's hooks; this file tests real routing.
@@ -79,6 +91,48 @@ describe('HubPage', () => {
   it('keeps one strip for a hub without groups', () => {
     renderAt('/database')
     expect(screen.getAllByRole('tablist')).toHaveLength(1)
+  })
+})
+
+describe('HubPage strip and special permissions', () => {
+  afterEach(() => {
+    gates.disabled = new Set()
+    gates.permissions = new Set()
+    who.user = null
+  })
+  const healthScreens = Object.fromEntries(
+    HEALTH_HUB.tabs.map((t) => [t.path, () => <p>{`${t.path || 'status'} body`}</p>])
+  )
+  const renderHealth = (url: string) =>
+    render(
+      <MemoryRouter initialEntries={[url]}>
+        <Routes>
+          <Route
+            path='health/*'
+            element={<HubPage hub={HEALTH_HUB} components={healthScreens} />}
+          />
+        </Routes>
+      </MemoryRouter>
+    )
+  const stripLabels = () => screen.getAllByRole('tab').map((t) => t.textContent)
+
+  it('a holder whose role hides the hub sees only the tabs their permission opens', () => {
+    who.user = { id: 'u1', is_admin: false }
+    gates.disabled = new Set(['/health', '/monitors', '/telemetry', '/health/errors'])
+    gates.permissions = new Set(['core.ops.view_health'])
+    renderHealth('/health')
+    expect(stripLabels()).toEqual(['Status', 'Monitors'])
+  })
+
+  it('a non-holder never gets a permission-only tab; administrators get every tab', () => {
+    who.user = { id: 'u1', is_admin: false }
+    renderHealth('/health/telemetry')
+    expect(stripLabels()).not.toContain('Status')
+    expect(stripLabels()).not.toContain('Monitors')
+    cleanup()
+    who.user = { id: 'a1', is_admin: true }
+    renderHealth('/health')
+    expect(stripLabels()).toEqual(HEALTH_HUB.tabs.map((t) => t.label))
   })
 })
 

@@ -6,7 +6,7 @@ import { db } from '../db/index.js'
 import { rawRows } from '../db/raw-rows.js'
 import { hasColumn } from '../lib/column-probe.js'
 import { UUID_RE } from '../lib/sql-value-fit.js'
-import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { activeAddendumInstances } from '../services/addendum-summary.js'
 import { buildApprovalBrief } from '../services/approval-brief.js'
@@ -22,14 +22,26 @@ import {
 import { chainFields } from '../services/chain-columns.js'
 import { getCollection } from '../services/collections.js'
 import { staleConfigRefusal } from '../services/config-watch.js'
+import { PIPELINES_EDIT } from '../services/core-permissions/integrations-people-ops.js'
+import {
+  PIPELINES_EDIT_OWNER_MATRIX,
+  RECORDS_REASSIGN_OWNERS
+} from '../services/core-permissions/records-workflow.js'
 import { getCumulativeFlow, parseCfdParams } from '../services/cumulative-flow.js'
 import { selectInChunks, whereInList } from '../services/db-batch.js'
 import { editLockVerdictFor } from '../services/edit-lock.js'
 import { idempotencyPreHandler } from '../services/idempotency.js'
 import { assertInstanceAccess, InstanceAccessError } from '../services/instance-guard.js'
 import { writeStartHistory } from '../services/instance-start.js'
-import { adminOnlyMoveMessages } from '../services/manual-transition-gate.js'
+import { adminOnlyMoveMessages, holdsForceMove } from '../services/manual-transition-gate.js'
 import { originFields, originSelect } from '../services/note-authorship.js'
+import { holderPipelineListFilter, pipelineEditGate } from '../services/ops-permission-gates.js'
+import {
+  canonicalTeamIds,
+  canonicalUserIds,
+  ownGroupEditRefusal,
+  selfAssignRefusal
+} from '../services/owner-self-assign.js'
 import { can, getAllowedFields } from '../services/permissions.js'
 import {
   notePreviewRead,
@@ -62,9 +74,11 @@ import {
   lockAckFrom,
   runRecordTransition
 } from '../services/record-transition.js'
+import { permissionsForLists, roleListMatches } from '../services/role-list-access.js'
 import { labelSeatFilters } from '../services/seat-labels.js'
 import { skippedSendBackTargets, withoutSkippedSendBacks } from '../services/send-back-skips.js'
 import { loadSignOffs } from '../services/sign-offs.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { parseIdList } from '../services/start-state.js'
 import {
   announceStateMoved,
@@ -672,6 +686,31 @@ export function pickInstancePerItem<
   return out
 }
 
+/** Bindings with their owner dimensions (flags and cascade parsed), in dimension order. */
+async function withOwnerDimensions<B extends { id: number }>(
+  bindings: B[]
+): Promise<Array<B & { dimensions: OwnerDimension[] }>> {
+  const bindingIds = bindings.map((b) => b.id)
+  const dimensions = bindingIds.length
+    ? await db<OwnerDimension>('nivaro_pipeline_owner_dimensions')
+        .whereIn('binding', bindingIds)
+        .orderBy('sort')
+        .select('*')
+    : []
+  const dimsByBinding = new Map<number, OwnerDimension[]>()
+  for (const d of dimensions) {
+    const arr = dimsByBinding.get(d.binding) ?? []
+    arr.push({
+      ...d,
+      is_row_axis: coerceBool(d.is_row_axis),
+      required: coerceBool(d.required),
+      cascade: parseJson(d.cascade ?? null)
+    } as unknown as OwnerDimension)
+    dimsByBinding.set(d.binding, arr)
+  }
+  return bindings.map((b) => ({ ...b, dimensions: dimsByBinding.get(b.id) ?? [] }))
+}
+
 /**
  * Who may add an owner to a record's pipeline: admins, and the people who own
  * its current step (checkTransitionOwner — groups, manual owners, delegates).
@@ -681,12 +720,19 @@ async function ownerAddRefusal(
   req: FastifyRequest,
   instance: Pick<WorkflowInstance, 'id' | 'collection' | 'item' | 'current_state'> & {
     completed_at?: Date | null
-  }
+  },
+  /** false = the key core.records.reassign_owners does not count (a self-add). */
+  opts: { viaKey?: boolean } = {}
 ): Promise<string | null> {
   if (req.isAdmin) return null
   if (!req.user) return 'Unauthorized'
   if (!instance.current_state || instance.completed_at)
     return 'This record has no current step to hand off'
+  if (
+    opts.viaKey !== false &&
+    (await mayReassignOwners(req, instance.collection, String(instance.item)))
+  )
+    return null
   const owner = await checkTransitionOwner({
     user: req.user,
     isAdmin: false,
@@ -695,6 +741,42 @@ async function ownerAddRefusal(
     instanceId: String(instance.id)
   })
   return owner.allowed ? null : 'Only the owners of the current step can add an owner'
+}
+
+/**
+ * Special permission core.records.reassign_owners: a non-admin holder may add owners to any step
+ * of a record and remove any added owner from it — on a record they may change (judged as them:
+ * visibility, update permission, row filters, User Scopes). Never makes them an administrator.
+ */
+async function mayReassignOwners(
+  req: FastifyRequest,
+  collection: string,
+  item: string
+): Promise<boolean> {
+  if (!req.user || !(await hasPermission(req.user, RECORDS_REASSIGN_OWNERS, req))) return false
+  try {
+    await assertInstanceAccess(req.user, false, collection, item)
+    return true
+  } catch (err) {
+    if (err instanceof InstanceAccessError) return false
+    throw err
+  }
+}
+
+/**
+ * Of `items` in `collection`, the ones the caller may see (role policy, row filter, User
+ * Scopes) — the owner-matrix previews' narrowing for a non-admin. Fails closed: an error = none.
+ */
+function visibleAsCaller(req: FastifyRequest) {
+  return async (collection: string, items: string[]): Promise<string[]> => {
+    try {
+      const gates = await compileAccessGates(req.user!, collection)
+      if (!gates.permitted) return []
+      return [...(await visibleIds(gates, items))]
+    } catch {
+      return []
+    }
+  }
 }
 
 /**
@@ -955,6 +1037,44 @@ export async function resolvedOwnerNames(collection: string, idList: string[]) {
 }
 
 export async function pipelinesRoutes(app: FastifyInstance) {
+  // core.pipelines.edit: a holder (never an administrator) edits steps, moves, bindings and
+  // skip rules of pipelines bound only to collections they can read. Deleting a pipeline,
+  // restoring a version, import/export, the owner matrix (its own permission), dimensions and
+  // record-moving tools stay administrators'.
+  //
+  // NOT REGISTERED in this release (controller ruling 2026-12-01): every one of these routes is
+  // administrators' only — plain requireAdmin, so neither a grant row nor an extension declaring
+  // the key can open them. The holder gates are kept (dormant, with their unit tests) for when
+  // the key is registered again: set PIPELINES_EDIT_SHIPS to true then.
+  const PIPELINES_EDIT_SHIPS = false as boolean
+  const dormant = <T>(holderGate: T) => (PIPELINES_EDIT_SHIPS ? holderGate : [requireAdmin])
+  const editPipelines = PIPELINES_EDIT_SHIPS
+    ? requireAdminOrPermission(PIPELINES_EDIT)
+    : requireAdmin
+  const editTemplate = dormant(pipelineEditGate(PIPELINES_EDIT, 'id'))
+  const editState = dormant(pipelineEditGate(PIPELINES_EDIT, 'stateId'))
+  const editTransition = dormant(pipelineEditGate(PIPELINES_EDIT, 'txId'))
+  const editBinding = dormant(pipelineEditGate(PIPELINES_EDIT, 'bindingId'))
+  const editBind = dormant(pipelineEditGate(PIPELINES_EDIT, 'id', { bindsBodyCollection: true }))
+  // A holder never sets or changes what a move does (actions, context, automatic trigger).
+  const newTransition = dormant(
+    pipelineEditGate(PIPELINES_EDIT, 'id', { transitionBody: 'create' })
+  )
+  const changeTransition = dormant(
+    pipelineEditGate(PIPELINES_EDIT, 'txId', { transitionBody: 'update' })
+  )
+  // The pipeline lists: a holder sees only pipelines whose collections pass their gate.
+  const holderList = { preHandler: editPipelines, onSend: holderPipelineListFilter }
+  // Special permission core.pipelines.edit_owner_matrix: the owner matrix's own routes (owner
+  // groups, their people, teams and filters, the matrix read, owner lint/gaps/cleanup/impact) are
+  // open to its holders as well as administrators; the rest of the pipeline editor stays admin.
+  // core.pipelines.edit_owner_matrix is NOT REGISTERED in this release (controller ruling
+  // 2026-12-01): plain requireAdmin, so neither a grant row nor an extension opens the owner
+  // matrix. The holder gate stays (dormant) for a narrower design: set OWNER_MATRIX_SHIPS then.
+  const OWNER_MATRIX_SHIPS = false as boolean
+  const ownerMxGuard = OWNER_MATRIX_SHIPS
+    ? requireAdminOrPermission(PIPELINES_EDIT_OWNER_MATRIX)
+    : requireAdmin
   // Before auth and every route's own checks: a non-uuid id never reaches SQL. Per route —
   // only the params that really are uuids there (uuidParamsOf). Must precede every route
   // declaration: onRoute only sees routes added after it.
@@ -1217,7 +1337,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   // Template reachability lint (#1241) — states nothing reaches, transitions
   // that can never fire, dead ends, autos that shadow manual exits.
-  app.get('/:id/lint', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/lint', { preHandler: editTemplate }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const r = await loadTemplateLint(id)
     if (!r) return reply.code(404).send({ error: 'Template not found' })
@@ -1240,14 +1360,16 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     }
   )
 
-  app.get('/:id/owner-gaps', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/owner-gaps', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const { analyzeOwnerGaps } = await import('../services/pipeline-engine.js')
     // Dead seats belong to the same question ("who actually covers this
     // pipeline?"), so the coverage surface reports both problem classes in
     // one response: unowned-record clusters + suspended/redacted seat holders.
+    // A non-admin (core.pipelines.edit_owner_matrix) sees the gaps among the records they may
+    // see only — counts, sample ids and values included.
     const [clusters, deadRows, instDead] = await Promise.all([
-      analyzeOwnerGaps(id),
+      analyzeOwnerGaps(id, req.isAdmin ? {} : { visible: visibleAsCaller(req) }),
       db('nivaro_pipeline_owner_group_users as gu')
         .join('nivaro_pipeline_owner_groups as g', 'g.id', 'gu.group')
         .join('nivaro_users as u', 'u.id', 'gu.user')
@@ -1293,7 +1415,8 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         clusters: explained,
         dead_seats: {
           group_seats: deadRows.reduce((sum, r) => sum + Number(r.seats), 0),
-          instance_seats: Number(instDead?.c ?? 0),
+          // Counted over every record: not told to a non-admin.
+          instance_seats: req.isAdmin ? Number(instDead?.c ?? 0) : 0,
           users: (() => {
             // Redacted users have no meaningful name left — collapsing them
             // into one anonymous entry beats a wall of "Redacted Redacted".
@@ -1469,15 +1592,25 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   })
 
   // ── Bulk matrix membership (#387) ────────────────────────────────────────
-  app.post('/:id/owner-groups/bulk-add', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/owner-groups/bulk-add', { preHandler: ownerMxGuard }, async (req, reply) => {
     const body = req.body as { user_id?: string; group_ids?: number[] }
-    const userId = String(body?.user_id ?? '')
+    const rawUserId = body?.user_id
     const groupIds = Array.isArray(body?.group_ids)
       ? body.group_ids.map(Number).filter(Number.isFinite)
       : []
-    if (!userId || groupIds.length === 0)
+    if (!rawUserId || groupIds.length === 0)
       return reply.code(400).send({ error: 'user_id and group_ids are required' })
     if (groupIds.length > 500) return reply.code(422).send({ error: 'cap is 500 groups per call' })
+    // The person as the database stores them: what is checked is what is written.
+    const who = await canonicalUserIds([rawUserId])
+    if (!('ids' in who))
+      return reply
+        .code(400)
+        .send({ error: 'user_id must be the id of a person', code: 'INVALID_USER_ID' })
+    const userId = who.ids[0]
+    // A non-admin holder of the owner matrix never makes themselves an owner.
+    const selfAdd = await selfAssignRefusal(req, { users: [userId] })
+    if (selfAdd) return reply.code(403).send(selfAdd)
     let added = 0
     for (const gid of groupIds) {
       const exists = await db('nivaro_pipeline_owner_group_users')
@@ -1637,7 +1770,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     return reply.send({ data: { migrated } })
   })
 
-  app.get('/', { preHandler: requireAdmin }, async (_req, reply) => {
+  app.get('/', holderList, async (_req, reply) => {
     const templates = await db<WorkflowTemplate>('nivaro_workflow_templates').orderBy(
       'updated_at',
       'desc'
@@ -1669,7 +1802,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   })
 
   // Get single template with full detail
-  app.get('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id', { preHandler: editTemplate }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const template = await db<WorkflowTemplate>('nivaro_workflow_templates').where({ id }).first()
     if (!template) return reply.code(404).send({ error: 'Not found' })
@@ -1685,29 +1818,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       .orderBy('label')
 
     const bindings = await db<WorkflowBinding>('nivaro_workflow_bindings').where({ template: id })
-
-    const bindingIds = bindings.map((b) => b.id)
-    const dimensions = bindingIds.length
-      ? await db<OwnerDimension>('nivaro_pipeline_owner_dimensions')
-          .whereIn('binding', bindingIds)
-          .orderBy('sort')
-          .select('*')
-      : []
-    const dimsByBinding = new Map<number, OwnerDimension[]>()
-    for (const d of dimensions) {
-      const arr = dimsByBinding.get(d.binding) ?? []
-      arr.push({
-        ...d,
-        is_row_axis: coerceBool(d.is_row_axis),
-        required: coerceBool(d.required),
-        cascade: parseJson(d.cascade ?? null)
-      } as unknown as OwnerDimension)
-      dimsByBinding.set(d.binding, arr)
-    }
-    const bindingsWithDimensions = bindings.map((b) => ({
-      ...b,
-      dimensions: dimsByBinding.get(b.id) ?? []
-    }))
+    const bindingsWithDimensions = await withOwnerDimensions(bindings)
 
     return reply.send({
       data: {
@@ -1723,8 +1834,54 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     })
   })
 
+  // Special permission core.pipelines.edit_owner_matrix: what the owner matrix needs to open in
+  // the admin (a holder never reads the rest of the editor). The pipelines by name, then one
+  // pipeline's steps and bindings with their owner dimensions — no moves, actions or settings.
+  // Everything here is already readable to a holder through the matrix routes themselves.
+  app.get('/owner-matrix/templates', { preHandler: ownerMxGuard }, async (_req, reply) => {
+    const templates = await db<WorkflowTemplate>('nivaro_workflow_templates')
+      .select('id', 'name', 'description', 'color', 'icon')
+      .orderBy('name')
+    const bindingRows = await db<WorkflowBinding>('nivaro_workflow_bindings').select(
+      'template',
+      'collection'
+    )
+    const bindingsMap = new Map<string, string[]>()
+    for (const b of bindingRows) {
+      const arr = bindingsMap.get(b.template) ?? []
+      arr.push(b.collection)
+      bindingsMap.set(b.template, arr)
+    }
+    return reply.send({
+      data: templates.map((t) => ({ ...t, collections: bindingsMap.get(t.id) ?? [] }))
+    })
+  })
+
+  app.get('/:id/owner-matrix/outline', { preHandler: ownerMxGuard }, async (req, reply) => {
+    const { id } = req.params as { id: string }
+    const template = await db<WorkflowTemplate>('nivaro_workflow_templates')
+      .where({ id })
+      .select('id', 'name', 'description', 'color', 'icon')
+      .first()
+    if (!template) return reply.code(404).send({ error: 'Not found' })
+    const states = await db<WorkflowState>('nivaro_workflow_states')
+      .where({ template: id })
+      .orderBy('sort')
+      .orderBy('label')
+    const bindings = await db<WorkflowBinding>('nivaro_workflow_bindings')
+      .where({ template: id })
+      .select('id', 'template', 'collection')
+    return reply.send({
+      data: {
+        ...template,
+        states: states.map(formatState),
+        bindings: await withOwnerDimensions(bindings)
+      }
+    })
+  })
+
   // Create template
-  app.post('/', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/', { preHandler: editPipelines }, async (req, reply) => {
     const body = req.body as Pick<WorkflowTemplate, 'name' | 'description' | 'color' | 'icon'>
     if (!body.name?.trim()) return reply.code(400).send({ error: 'name is required' })
 
@@ -1753,7 +1910,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   })
 
   // Update template
-  app.patch('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/:id', { preHandler: editTemplate }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const body = req.body as Partial<WorkflowTemplate>
     const existing = await db<WorkflowTemplate>('nivaro_workflow_templates').where({ id }).first()
@@ -1888,7 +2045,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   // ─── States ───────────────────────────────────────────────────────────────
 
-  app.post('/:id/states', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/states', { preHandler: editTemplate }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const template = await db<WorkflowTemplate>('nivaro_workflow_templates').where({ id }).first()
     if (!template) return reply.code(404).send({ error: 'Template not found' })
@@ -1941,7 +2098,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     return reply.code(201).send({ data: state ? formatState(state) : state })
   })
 
-  app.patch('/states/:stateId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/states/:stateId', { preHandler: editState }, async (req, reply) => {
     const { stateId } = req.params as { stateId: string }
     const state = await db<WorkflowState>('nivaro_workflow_states').where({ id: stateId }).first()
     if (!state) return reply.code(404).send({ error: 'Not found' })
@@ -2004,7 +2161,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     return reply.send({ data: updated ? formatState(updated) : updated })
   })
 
-  app.delete('/states/:stateId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.delete('/states/:stateId', { preHandler: editState }, async (req, reply) => {
     const { stateId } = req.params as { stateId: string }
     const existingState = await db<WorkflowState>('nivaro_workflow_states')
       .where({ id: stateId })
@@ -2064,7 +2221,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   // ─── Transitions ──────────────────────────────────────────────────────────
 
-  app.post('/:id/transitions', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/transitions', { preHandler: newTransition }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const template = await db<WorkflowTemplate>('nivaro_workflow_templates').where({ id }).first()
     if (template) await snapshotTemplateVersion(id, req.user?.id, 'before transition create')
@@ -2149,7 +2306,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
    * keyed on `transition_label`. History rows FK the transition id, so they
    * need nothing. `dry_run` answers what would change without writing.
    */
-  app.post('/:id/transitions/rename', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/transitions/rename', { preHandler: editTemplate }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const body = (req.body ?? {}) as { from?: string; to?: string; dry_run?: boolean }
     const from = String(body.from ?? '').trim()
@@ -2193,7 +2350,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     })
   })
 
-  app.patch('/transitions/:txId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/transitions/:txId', { preHandler: changeTransition }, async (req, reply) => {
     const { txId } = req.params as { txId: string }
     const tx = await db<WorkflowTransition>('nivaro_workflow_transitions')
       .where({ id: txId })
@@ -2266,7 +2423,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     return reply.send({ data: updated ? formatTransition(updated) : updated })
   })
 
-  app.delete('/transitions/:txId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.delete('/transitions/:txId', { preHandler: editTransition }, async (req, reply) => {
     const { txId } = req.params as { txId: string }
     const existingTx = await db<WorkflowTransition>('nivaro_workflow_transitions')
       .where({ id: txId })
@@ -2296,7 +2453,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   // ─── Bindings ─────────────────────────────────────────────────────────────
 
-  app.post('/:id/bind', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/bind', { preHandler: editBind }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const template = await db<WorkflowTemplate>('nivaro_workflow_templates').where({ id }).first()
     if (!template) return reply.code(404).send({ error: 'Template not found' })
@@ -2369,7 +2526,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     return reply.code(201).send({ data: binding })
   })
 
-  app.delete('/bindings/:bindingId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.delete('/bindings/:bindingId', { preHandler: editBinding }, async (req, reply) => {
     const { bindingId } = req.params as { bindingId: string }
     const existingBinding = await db<WorkflowBinding>('nivaro_workflow_bindings')
       .where({ id: bindingId })
@@ -2390,7 +2547,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     return reply.code(204).send()
   })
 
-  app.patch('/bindings/:bindingId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/bindings/:bindingId', { preHandler: editBinding }, async (req, reply) => {
     const { bindingId } = req.params as { bindingId: string }
     const body = req.body as Partial<
       Pick<
@@ -2449,7 +2606,8 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string }
     const outline = await loadPipelineOutline(id, {
       isAdmin: req.isAdmin ?? false,
-      role: (req.user?.role as string | null | undefined) ?? null
+      role: (req.user?.role as string | null | undefined) ?? null,
+      userId: req.user?.id ? String(req.user.id) : null
     })
     if (!outline) return reply.code(404).send({ error: 'Not found' })
     return reply.send({ data: outline })
@@ -2810,6 +2968,14 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     // Condition values are echoed only for fields the caller's policy reads.
     const readable = isAdmin ? null : await getAllowedFields(req.user!, 'read', collection)
     const mayRead = (f: string) => !readable || readable.includes('*') || readable.includes(f)
+    // The gate's own rule: role ids case-blind, a held `perm:` entry passes.
+    const simPermissions = isAdmin
+      ? undefined
+      : await permissionsForLists(
+          req.user,
+          transitions.map((tx) => tx.required_roles),
+          req
+        )
 
     const simTransitions = transitions.map((tx) => {
       const fromOk = tx.from_state === null || tx.from_state === currentState
@@ -2826,7 +2992,12 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       const conditionsPass = ruleResults.every((r) => r.passed)
       const roles = (parseJson(tx.required_roles) as string[] | null) ?? []
       const rolePass =
-        isAdmin || roles.length === 0 || (userRole != null && roles.includes(userRole))
+        isAdmin ||
+        roleListMatches(
+          roles,
+          { role: userRole, isAdmin: false, permissions: simPermissions },
+          true
+        )
       return {
         id: tx.id,
         label: tx.label,
@@ -3002,6 +3173,16 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       return true
     })
     const candidateMoves = candidateRows.map(formatTransition)
+    // A `perm:` entry in required_roles admits its holders (special permissions). A role
+    // preview (`as_role`) has no person, so it holds none.
+    const permissions =
+      isAdmin || asRole || !judged?.id
+        ? undefined
+        : await permissionsForLists(
+            { id: String(judged.id), role: userRole },
+            candidateRows.map((tx) => tx.required_roles),
+            asPerson ? undefined : req
+          )
 
     const availableTransitions = candidateRows
       .filter((tx) => {
@@ -3010,10 +3191,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         if (isAdmin) return true
         const roles = parseJson(tx.required_roles) as string[] | null
         if (!roles || roles.length === 0) return true
-        return (
-          userRole !== null &&
-          roles.some((r) => String(r).toUpperCase() === String(userRole).toUpperCase())
-        )
+        return roleListMatches(roles, { role: userRole, isAdmin: false, permissions }, true)
       })
       .map(formatTransition)
 
@@ -3033,7 +3211,16 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     const instanceSteps = () =>
       stepsOfInstanceTemplate(String(instance.template), String(effectiveBinding.template), states)
     let steps: Array<{ key: string; label: string | null }> = []
-    if (!isAdmin && !asRole && judged && availableTransitions.some((t) => t.require_owner)) {
+    // core.workflow.force_move: owner-only moves stay on offer to its holder (the gate lets them
+    // through too). A role preview holds no permissions.
+    const forceMove = !isAdmin && !asRole && !!judged && (await holdsForceMove(judged))
+    if (
+      !isAdmin &&
+      !asRole &&
+      judged &&
+      !forceMove &&
+      availableTransitions.some((t) => t.require_owner)
+    ) {
       steps = await instanceSteps()
       actor = await checkTransitionOwner({
         user: judged,
@@ -3078,7 +3265,9 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       isAdmin,
       collection,
       item,
-      transitions: candidateMoves
+      transitions: candidateMoves,
+      // core.workflow.send_back_any: its holder is offered them (a role preview holds none).
+      user: asRole ? null : judged
     })
     if (adminOnly.size > 0)
       offeredTransitions = offeredTransitions.filter((t) => !adminOnly.has(String(t.id)))
@@ -3113,7 +3302,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       : [
           ...new Set(
             candidateMoves
-              .filter((t) => !roleAllows(t, userRole))
+              .filter((t) => !roleAllows(t, userRole, permissions))
               .flatMap((t) => requiredRoleIds(t.required_roles))
               .filter((r) => UUID_RE.test(r))
               .map((r) => r.toUpperCase())
@@ -3132,6 +3321,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       offeredIds: new Set(offeredTransitions.map((t) => String(t.id))),
       isAdmin,
       role: userRole,
+      permissions,
       roleNames,
       actor,
       adminOnly,
@@ -3785,14 +3975,14 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   })
 
   // List all bindings (for collection browser / admin use)
-  app.get('/bindings', { preHandler: requireAdmin }, async (_req, reply) => {
+  app.get('/bindings', holderList, async (_req, reply) => {
     const bindings = await db<WorkflowBinding>('nivaro_workflow_bindings').select('*')
     return reply.send({ data: bindings })
   })
 
   // ─── Owner groups (admin only) ────────────────────────────────────────────
 
-  app.get('/states/:stateId/owner-groups', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/states/:stateId/owner-groups', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { stateId } = req.params as { stateId: string }
 
     const groups = await db<OwnerGroup>('nivaro_pipeline_owner_groups')
@@ -3837,7 +4027,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   })
 
   // Batch: all owner groups for all states in a template, keyed by state id.
-  app.get('/:id/owner-groups', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/owner-groups', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
 
     const template = await db('nivaro_workflow_templates').where({ id }).first()
@@ -3946,7 +4136,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     return reply.send({ data: result })
   })
 
-  app.post('/states/:stateId/owner-groups', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/states/:stateId/owner-groups', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { stateId } = req.params as { stateId: string }
     const state = await db<WorkflowState>('nivaro_workflow_states').where({ id: stateId }).first()
     if (!state) return reply.code(404).send({ error: 'State not found' })
@@ -3987,7 +4177,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     })
   })
 
-  app.patch('/owner-groups/:groupId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/owner-groups/:groupId', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { groupId } = req.params as { groupId: string }
     const existing = await db<OwnerGroup>('nivaro_pipeline_owner_groups')
       .where({ id: groupId })
@@ -4001,6 +4191,14 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       sort?: number
       priority?: number
       max_wip?: number | null
+    }
+    // What decides which records the group owns: never for a group the holder owns through.
+    if (
+      body &&
+      (body.filters !== undefined || body.is_default !== undefined || body.priority !== undefined)
+    ) {
+      const own = await ownGroupEditRefusal(req, [groupId])
+      if (own) return reply.code(403).send(own)
     }
     await db('nivaro_pipeline_owner_groups')
       .where({ id: groupId })
@@ -4030,8 +4228,12 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     })
   })
 
-  app.delete('/owner-groups/:groupId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.delete('/owner-groups/:groupId', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { groupId } = req.params as { groupId: string }
+    // Deleting a group re-routes its cells to the step's other groups: never in a step the
+    // holder owns in.
+    const own = await ownGroupEditRefusal(req, [groupId])
+    if (own) return reply.code(403).send(own)
     const deleted = await db('nivaro_pipeline_owner_groups').where({ id: groupId }).delete()
     if (!deleted) return reply.code(404).send({ error: 'Not found' })
     await logActivity({
@@ -4047,15 +4249,23 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // Link a whole TEAM (nivaro_user_groups) to an owner-group cell — its
   // roster resolves as owners at read time, so team edits apply everywhere
   // the team is assigned without touching individual cells.
-  app.post('/owner-groups/:groupId/teams', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/owner-groups/:groupId/teams', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { groupId } = req.params as { groupId: string }
-    const { team_id } = (req.body ?? {}) as { team_id?: number }
-    if (!team_id) return reply.code(400).send({ error: 'team_id is required' })
+    const { team_id: rawTeamId } = (req.body ?? {}) as { team_id?: number }
+    if (!rawTeamId) return reply.code(400).send({ error: 'team_id is required' })
+    const teamIds = await canonicalTeamIds([rawTeamId])
+    if ('bad' in teamIds)
+      return reply.code(400).send({ error: 'team_id must be a team id', code: 'INVALID_TEAM_ID' })
+    if ('missing' in teamIds) return reply.code(404).send({ error: 'Group or team not found' })
+    const team_id = teamIds.ids[0]
     const [group, team] = await Promise.all([
       db('nivaro_pipeline_owner_groups').where({ id: groupId }).first('id'),
       db('nivaro_user_groups').where({ id: team_id }).first('id', 'name')
     ])
     if (!group || !team) return reply.code(404).send({ error: 'Group or team not found' })
+    // A non-admin holder never links a team they are in (that makes them an owner).
+    const selfAdd = await selfAssignRefusal(req, { teams: [team_id] })
+    if (selfAdd) return reply.code(403).send(selfAdd)
     const existing = await db('nivaro_pipeline_owner_group_teams')
       .where({ group: groupId, team_id })
       .first('id')
@@ -4077,7 +4287,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   app.delete(
     '/owner-groups/:groupId/teams/:teamId',
-    { preHandler: requireAdmin },
+    { preHandler: ownerMxGuard },
     async (req, reply) => {
       const { groupId, teamId } = req.params as { groupId: string; teamId: string }
       const deleted = await db('nivaro_pipeline_owner_group_teams')
@@ -4102,7 +4312,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // states would silently reassign responsibility.
   app.post(
     '/owner-groups/:groupId/merge-into',
-    { preHandler: requireAdmin },
+    { preHandler: ownerMxGuard },
     async (req, reply) => {
       const { groupId } = req.params as { groupId: string }
       const { target_group_id } = (req.body ?? {}) as { target_group_id?: string }
@@ -4120,6 +4330,9 @@ export async function pipelinesRoutes(app: FastifyInstance) {
           error: 'Groups belong to different states — merge only covers duplicates within one state'
         })
       }
+      // Moving the holder's own group (they own through it) onto another group's records.
+      const own = await ownGroupEditRefusal(req, [String(groupId)])
+      if (own) return reply.code(403).send(own)
       await snapshotTemplateVersion(
         String(source.template),
         req.user?.id,
@@ -4157,10 +4370,18 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     }
   )
 
-  app.post('/owner-groups/:groupId/users', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/owner-groups/:groupId/users', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { groupId } = req.params as { groupId: string }
-    const body = req.body as { user: string }
-    if (!body.user) return reply.code(400).send({ error: 'user is required' })
+    const sent = req.body as { user: string }
+    if (!sent?.user) return reply.code(400).send({ error: 'user is required' })
+    // The person as the database stores them: what is checked is what is written.
+    const who = await canonicalUserIds([sent.user])
+    if ('bad' in who)
+      return reply
+        .code(400)
+        .send({ error: 'user must be the id of a person', code: 'INVALID_USER_ID' })
+    if ('missing' in who) return reply.code(400).send({ error: 'User not found' })
+    const body = { user: who.ids[0] }
 
     const group = await db<OwnerGroup>('nivaro_pipeline_owner_groups')
       .where({ id: groupId })
@@ -4169,6 +4390,9 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
     const user = await db('nivaro_users').where({ id: body.user }).first()
     if (!user) return reply.code(400).send({ error: 'User not found' })
+    // A non-admin holder of the owner matrix never adds themselves.
+    const selfAdd = await selfAssignRefusal(req, { users: [body.user] })
+    if (selfAdd) return reply.code(403).send(selfAdd)
 
     // Ignore duplicate (group, user) — return the existing/new link either way.
     const existing = await db<OwnerGroupUser>('nivaro_pipeline_owner_group_users')
@@ -4212,7 +4436,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     })
   })
 
-  app.delete('/owner-group-users/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.delete('/owner-group-users/:id', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const deleted = await db('nivaro_pipeline_owner_group_users').where({ id }).delete()
     if (!deleted) return reply.code(404).send({ error: 'Not found' })
@@ -4228,7 +4452,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   // ─── Owner dimensions (admin only) ────────────────────────────────────────
 
-  app.get('/bindings/:bindingId/dimensions', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/bindings/:bindingId/dimensions', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { bindingId } = req.params as { bindingId: string }
     const dims = await db<OwnerDimension>('nivaro_pipeline_owner_dimensions')
       .where({ binding: bindingId })
@@ -4401,9 +4625,15 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         'u.last_name',
         'u.email'
       )
-    // Whether "Add owner" may be offered: the POST's own rule, asked once.
+    // Whether "Add owner" may be offered: the POST's own rule. `can_add` = adding someone else
+    // (core.records.reassign_owners counts); `can_add_self` = adding yourself, which the POST
+    // judges by the owner rule alone (the key never admits a self-add), so the picker leaves
+    // the viewer out when it is false.
     const canAdd = (await ownerAddRefusal(req, instance)) === null
-    return reply.send({ data: owners, meta: { can_add: canAdd } })
+    const canAddSelf = req.isAdmin
+      ? canAdd
+      : canAdd && (await ownerAddRefusal(req, instance, { viaKey: false })) === null
+    return reply.send({ data: owners, meta: { can_add: canAdd, can_add_self: canAddSelf } })
   })
 
   app.post(
@@ -4414,8 +4644,11 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       if (!(await recordReadGate(req, reply, collection, String(item)))) return reply
       const body = (req.body ?? {}) as { user?: string; state?: string | null }
       if (!body.user) return reply.code(400).send({ error: 'user is required' })
-      if (!UUID_SHAPE.test(String(body.user)))
-        return reply.code(400).send({ error: 'User not found' })
+      // The person as the database stores them (a strict 36-character id that exists): the
+      // self-add check and the write both use this canonical id, never the sent spelling.
+      const who = await canonicalUserIds([body.user])
+      if (!('ids' in who)) return reply.code(400).send({ error: 'User not found' })
+      body.user = who.ids[0]
 
       const instance = await findRecordInstance<WorkflowInstance>(collection, item)
       if (!instance) return reply.code(404).send({ error: 'No pipeline instance for this item' })
@@ -4425,14 +4658,29 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       // owners and delegates — the require_owner answer) may, and a
       // non-admin hands off the current step only. Adding yourself is no
       // exception: it would let anyone who can read a record approve it.
-      const refusal = await ownerAddRefusal(req, instance)
-      if (refusal) return reply.code(403).send({ error: refusal })
-      if (!req.isAdmin) {
+      // core.records.reassign_owners never admits a self-add: adding yourself follows the
+      // owner rule alone (as before this permission), and a holder refused by it hears
+      // SELF_ASSIGN_NOT_ALLOWED.
+      const selfAdd =
+        !req.isAdmin && String(body.user).toLowerCase() === String(req.user!.id).toLowerCase()
+      const viaKey =
+        !req.isAdmin && !selfAdd && (await mayReassignOwners(req, collection, String(item)))
+      const holderSelf = selfAdd && (await hasPermission(req.user!, RECORDS_REASSIGN_OWNERS, req))
+      const selfRefused = () =>
+        reply.code(403).send({
+          error: 'You cannot add yourself as an owner',
+          code: 'SELF_ASSIGN_NOT_ALLOWED'
+        })
+      const refusal = await ownerAddRefusal(req, instance, { viaKey: !selfAdd })
+      if (refusal) return holderSelf ? selfRefused() : reply.code(403).send({ error: refusal })
+      if (!req.isAdmin && !viaKey) {
         if (
           body.state &&
           String(body.state).toUpperCase() !== String(instance.current_state ?? '').toUpperCase()
         )
-          return reply.code(403).send({ error: 'You can hand off only the current step' })
+          return holderSelf
+            ? selfRefused()
+            : reply.code(403).send({ error: 'You can hand off only the current step' })
         body.state = instance.current_state
       }
       if (body.state && !UUID_SHAPE.test(String(body.state)))
@@ -4513,11 +4761,16 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
       if (!ownerRow) return reply.code(404).send({ error: 'Not found' })
 
-      // Non-admins may only remove: (a) themselves, or (b) rows they added.
+      // Non-admins may only remove: (a) themselves, or (b) rows they added — or any row on a
+      // record they may change when they hold core.records.reassign_owners.
       if (!req.isAdmin) {
         const isSelf = ownerRow.user === req.user!.id
         const isAdder = ownerRow.added_by === req.user!.id
-        if (!isSelf && !isAdder) {
+        if (
+          !isSelf &&
+          !isAdder &&
+          !(await mayReassignOwners(req, ownerRow.collection, String(ownerRow.item)))
+        ) {
           return reply.code(403).send({ error: 'Forbidden' })
         }
       }
@@ -4539,7 +4792,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   // ─── Skip criteria (admin only) ───────────────────────────────────────────
 
-  app.patch('/states/:stateId/skip', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/states/:stateId/skip', { preHandler: editState }, async (req, reply) => {
     const { stateId } = req.params as { stateId: string }
     const state = await db<WorkflowState>('nivaro_workflow_states').where({ id: stateId }).first()
     if (!state) return reply.code(404).send({ error: 'Not found' })
@@ -4567,7 +4820,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // Full owner matrix for a template: all states → groups → users.
   // No record context — returns the raw configured groups.
   // Useful for SDK / admin reporting. Admin-only: group filters + member emails.
-  app.get('/:id/matrix', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/matrix', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const template = await db('nivaro_workflow_templates').where({ id }).first()
     if (!template) return reply.code(404).send({ error: 'Not found' })
@@ -4800,7 +5053,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // ─── Export a pipeline template as a portable nivaro/pipeline document ────────
   // ─── Template versions (config snapshots + restore) ───────────────────────
 
-  app.get('/:id/versions', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/versions', { preHandler: editTemplate }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const rows = await db('nivaro_workflow_template_versions as v')
       .leftJoin('nivaro_users as u', 'v.created_by', 'u.id')
@@ -4817,7 +5070,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     return reply.send({ data: rows })
   })
 
-  app.get('/:id/versions/:versionId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/versions/:versionId', { preHandler: editTemplate }, async (req, reply) => {
     const { id, versionId } = req.params as { id: string; versionId: string }
     const row = await db('nivaro_workflow_template_versions')
       .where({ template: id, id: Number(versionId) })
@@ -4832,7 +5085,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // that can never resolve anyone (no members), redundant exact-duplicate
   // filter sets, filters on fields no dimension declares, and members who
   // can no longer act (suspended/redacted). Read-only; fixing stays manual.
-  app.get('/:id/owner-lint', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/owner-lint', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const states = (await db('nivaro_workflow_states')
       .where({ template: id })
@@ -4998,7 +5251,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // OOO users are NOT touched (delegation handles them), and removal never
   // deletes the group itself — an emptied group simply resolves nobody, which
   // coverage-gaps then reports honestly.
-  app.post('/:id/owner-cleanup', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/owner-cleanup', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     // Optional user_id scopes removal to ONE person's seats (per-chip ✕ in the
     // coverage card); omitted = every suspended/redacted member, as before.
@@ -5096,13 +5349,30 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   // Owner-matrix impact preview (#87): how many live records a proposed cell
   // (state + filters) would govern, before saving it.
-  app.post('/:id/owner-impact', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/owner-impact', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const body = req.body as { state_id?: string; filters?: unknown }
     if (!body?.state_id) return reply.code(400).send({ error: 'state_id is required' })
     try {
       const { previewOwnerGroupImpact } = await import('../services/pipeline-engine.js')
-      const data = await previewOwnerGroupImpact(id, body.state_id, body.filters ?? [])
+      // A non-admin (core.pipelines.edit_owner_matrix) previews as themselves: filters only on
+      // fields they may read, counted over the records they may see.
+      if (!req.isAdmin) {
+        const { ownerImpactFilterRefusal } = await import('../services/owner-impact-access.js')
+        const refused = await ownerImpactFilterRefusal(
+          req.user!,
+          id,
+          body.filters ?? [],
+          body.state_id
+        )
+        if (refused) return reply.code(403).send({ error: refused, code: 'FIELD_NOT_READABLE' })
+      }
+      const data = await previewOwnerGroupImpact(
+        id,
+        body.state_id,
+        body.filters ?? [],
+        req.isAdmin ? {} : { visible: visibleAsCaller(req) }
+      )
       return reply.send({ data })
     } catch (err) {
       const e = err as Error & { statusCode?: number }
@@ -5112,7 +5382,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   // Diff a version against the CURRENT config (default) or another version
   // (#72) — "what would restoring change", answered before the restore.
-  app.get('/:id/versions/:versionId/diff', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/versions/:versionId/diff', { preHandler: editTemplate }, async (req, reply) => {
     const { id, versionId } = req.params as { id: string; versionId: string }
     const { against } = req.query as { against?: string }
     const row = await db('nivaro_workflow_template_versions')

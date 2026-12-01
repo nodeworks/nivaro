@@ -23,6 +23,11 @@ const fakeAuth = async (req: {
   req.authMethod = 'oauth'
   req.oauthScopes = auth === 'Bearer chat-token' ? ['nivaro', 'chat'] : ['nivaro']
 }
+// core.mcp.connect (seeded to every role): held unless a test takes it away.
+const mcpHeld = vi.hoisted(() => ({ value: true }))
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: async (_u: unknown, key: string) => key !== 'core.mcp.connect' || mcpHeld.value
+}))
 vi.mock('../../../middleware/authenticate.js', () => ({
   authenticate: fakeAuth,
   requireAuth: fakeAuth,
@@ -113,6 +118,20 @@ describe('POST /api/mcp', () => {
     expect(res.headers['www-authenticate']).toBe(
       'Bearer resource_metadata="https://admin.nivaro.example/.well-known/oauth-protected-resource"'
     )
+  })
+
+  it('refuses a person core.mcp.connect was taken from, before anything runs', async () => {
+    mcpHeld.value = false
+    try {
+      const res = await rpc({ jsonrpc: '2.0', id: 7, method: 'tools/list' })
+      expect(res.statusCode).toBe(403)
+      expect(res.json()).toMatchObject({
+        id: 7,
+        error: { data: { code: 'PERMISSION_REQUIRED' } }
+      })
+    } finally {
+      mcpHeld.value = true
+    }
   })
 
   it('marks a bad token invalid_token', async () => {

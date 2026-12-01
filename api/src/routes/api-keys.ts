@@ -3,8 +3,15 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { hasColumn } from '../lib/column-probe.js'
 import type { ApiKeyScope } from '../middleware/authenticate.js'
-import { credentialMintRefusal, requireAdmin } from '../middleware/authenticate.js'
+import {
+  adminRefusal,
+  authenticate,
+  credentialMintRefusal,
+  requireAdminOrPermission
+} from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { apiKeyFieldShapeError, apiKeyLoosening } from '../services/api-key-tighten.js'
+import { API_KEYS_CREATE_OWN } from '../services/core-permissions/integrations-people-ops.js'
 import { hubScopeRefusal } from '../services/hub/api/scopes.js'
 import { bumpUserAccessVersion, permissionCacheEnabled } from '../services/permission-cache.js'
 import {
@@ -130,12 +137,47 @@ function phoneMintRefusal(
   return reply.code(403).send({ error, code: 'CREDENTIAL_MINT_REFUSED' })
 }
 
+/** The caller's own key (an administrator: any key). A holder never sees anyone else's. */
+function ownKey(req: FastifyRequest, row: Record<string, unknown> | undefined): boolean {
+  if (!row) return false
+  if (req.isAdmin) return true
+  const me = req.user?.id
+  return !!me && String(row.user ?? '').toLowerCase() === String(me).toLowerCase()
+}
+
 export async function apiKeysRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', requireAdmin)
+  // Administrators manage every key. A holder of core.api_keys.create_own (not an administrator)
+  // lists, creates, changes, revokes and deletes only keys that act as THEMSELVES — so a key can
+  // never reach further than they do; its scopes still narrow it. Preview and Run as stay
+  // administrators' (adminRefusal below).
+  //
+  // Seeing and switching off what you already have is never taken away: a person without the
+  // key (Removed from it, or never given it) still lists, opens, revokes and deletes their OWN
+  // keys (the handlers below narrow a non-admin to their own). Creating and changing need it.
+  const keyGate = requireAdminOrPermission(API_KEYS_CREATE_OWN)
+  const OWN_CLEANUP = [
+    /^GET \S*\/api-keys\/?$/,
+    /^GET \S*\/api-keys\/:id$/,
+    /^POST \S*\/api-keys\/:id\/revoke$/,
+    /^DELETE \S*\/api-keys\/:id$/
+  ]
+  app.addHook('preHandler', async function apiKeysGate(req, reply) {
+    const route = `${req.method} ${req.routeOptions.url ?? ''}`
+    if (!OWN_CLEANUP.some((r) => r.test(route))) return keyGate.call(this, req, reply)
+    await authenticate(req, reply)
+    // A key limited to named collections stays out, as on every other route here.
+    if (req.user?.api_key_scopes)
+      return reply.code(403).send({
+        error: 'This API key is limited to named collections and cannot use administrator routes',
+        code: 'API_KEY_SCOPE_MISSING'
+      })
+  })
 
   // List keys (never returns key_hash)
-  app.get('/', async (_req, reply) => {
-    const rows = await db('nivaro_api_keys').orderBy('created_at', 'desc')
+  app.get('/', async (req, reply) => {
+    const q = db('nivaro_api_keys').orderBy('created_at', 'desc')
+    if (!req.isAdmin) q.where({ user: req.user!.id })
+    const rows = await q
     return reply.send({ data: rows.map((r: Record<string, unknown>) => sanitize(r)) })
   })
 
@@ -143,7 +185,7 @@ export async function apiKeysRoutes(app: FastifyInstance) {
   app.get('/:id', async (req, reply) => {
     const { id } = req.params as { id: string }
     const row = await db('nivaro_api_keys').where({ id }).first()
-    if (!row) return reply.code(404).send({ error: 'API key not found' })
+    if (!ownKey(req, row)) return reply.code(404).send({ error: 'API key not found' })
     return reply.send({ data: sanitize(row) })
   })
 
@@ -154,6 +196,17 @@ export async function apiKeysRoutes(app: FastifyInstance) {
     if (mintRefusal) return reply.code(403).send(mintRefusal)
     const body = (req.body ?? {}) as ApiKeyBody
     if (!body.name?.trim()) return reply.code(400).send({ error: 'name is required' })
+    const shapeError = apiKeyFieldShapeError(body as Record<string, unknown>)
+    if (shapeError) return reply.code(400).send({ error: shapeError })
+    // A holder's key is always their own.
+    if (
+      !req.isAdmin &&
+      body.user != null &&
+      String(body.user).toLowerCase() !== String(req.user!.id).toLowerCase()
+    )
+      return reply
+        .code(403)
+        .send({ error: 'You can only create API keys for yourself', code: 'OWN_KEYS_ONLY' })
     if (body.scopes !== undefined && !validScopes(body.scopes)) {
       return reply.code(400).send({ error: 'scopes must be an array of { collection, actions[] }' })
     }
@@ -173,7 +226,7 @@ export async function apiKeysRoutes(app: FastifyInstance) {
       name: body.name.trim(),
       key_hash: keyHash,
       prefix: key.slice(0, 8),
-      user: body.user ?? req.user!.id,
+      user: req.isAdmin ? (body.user ?? req.user!.id) : req.user!.id,
       scopes: toJsonStr(body.scopes ?? [{ collection: '*', actions: ['*'] }]),
       expires_at: body.expires_at ? new Date(body.expires_at) : null,
       rate_limit_per_minute: body.rate_limit_per_minute ?? null,
@@ -219,7 +272,21 @@ export async function apiKeysRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string }
     const body = (req.body ?? {}) as ApiKeyBody
     const existing = await db('nivaro_api_keys').where({ id }).first()
-    if (!existing) return reply.code(404).send({ error: 'API key not found' })
+    if (!ownKey(req, existing)) return reply.code(404).send({ error: 'API key not found' })
+    // Every judged field must already be the exact value that is stored (true, not 1 / 'true'):
+    // the tighten check below and the write read the same values.
+    const shapeError = apiKeyFieldShapeError(body as Record<string, unknown>)
+    if (shapeError) return reply.code(400).send({ error: shapeError })
+    // A holder only tightens their key: an administrator may have narrowed it.
+    if (!req.isAdmin) {
+      const loosened = apiKeyLoosening(existing, body as Record<string, unknown>)
+      if (loosened)
+        return reply.code(403).send({
+          error: `Only an administrator can loosen ${loosened.replace(/_/g, ' ')} on this key.`,
+          code: 'KEY_LIMIT_LOOSENED',
+          field: loosened
+        })
+    }
     if (body.scopes !== undefined && !validScopes(body.scopes)) {
       return reply.code(400).send({ error: 'scopes must be an array of { collection, actions[] }' })
     }
@@ -301,6 +368,8 @@ export async function apiKeysRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string }; Body: { collections?: string[] } }>(
     '/:id/preview',
     async (req, reply) => {
+      const refused = adminRefusal(req)
+      if (refused) return reply.code(403).send(refused)
       const key = (await db('nivaro_api_keys')
         .where({ id: Number(req.params.id) })
         .first()) as Record<string, unknown> | undefined
@@ -345,7 +414,7 @@ export async function apiKeysRoutes(app: FastifyInstance) {
   app.post('/:id/revoke', async (req, reply) => {
     const { id } = req.params as { id: string }
     const existing = await db('nivaro_api_keys').where({ id }).first()
-    if (!existing) return reply.code(404).send({ error: 'API key not found' })
+    if (!ownKey(req, existing)) return reply.code(404).send({ error: 'API key not found' })
 
     await db('nivaro_api_keys').where({ id }).update({ is_active: false })
     bumpUserAccessVersion(existing.user)
@@ -366,6 +435,8 @@ export async function apiKeysRoutes(app: FastifyInstance) {
   // bearer. The key's own identity and limits bind every request made with
   // it; nothing is counted against the key. 15 minutes, then it lapses.
   app.post('/:id/simulate-token', async (req, reply) => {
+    const refused = adminRefusal(req)
+    if (refused) return reply.code(403).send(refused)
     if (phoneMintRefusal(req, reply, 'Run as an API key from the web app.')) return reply
     const mintRefusal = credentialMintRefusal(req)
     if (mintRefusal) return reply.code(403).send(mintRefusal)
@@ -394,9 +465,14 @@ export async function apiKeysRoutes(app: FastifyInstance) {
   // Delete
   app.delete('/:id', async (req, reply) => {
     const { id } = req.params as { id: string }
-    const owner = permissionCacheEnabled()
-      ? ((await db('nivaro_api_keys').where({ id }).first('user')) as { user?: string } | undefined)
-      : undefined
+    const owner =
+      permissionCacheEnabled() || !req.isAdmin
+        ? ((await db('nivaro_api_keys').where({ id }).first('user')) as
+            | { user?: string }
+            | undefined)
+        : undefined
+    if (!req.isAdmin && !ownKey(req, owner))
+      return reply.code(404).send({ error: 'API key not found' })
     const deleted = await db('nivaro_api_keys').where({ id }).delete()
     if (!deleted) return reply.code(404).send({ error: 'API key not found' })
     bumpUserAccessVersion(owner?.user)

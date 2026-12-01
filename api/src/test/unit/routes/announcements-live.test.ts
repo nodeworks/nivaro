@@ -20,7 +20,8 @@ vi.mock('../../../middleware/authenticate.js', () => {
     req.user = { id: 'U-BETH' }
     req.isAdmin = true
   }
-  return { requireAuth: gate, requireAdmin: gate }
+  // Special permissions: the admin gate stands in for requireAdminOrPermission too.
+  return { requireAuth: gate, requireAdmin: gate, requireAdminOrPermission: () => gate }
 })
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
 vi.mock('../../../services/user-sync.js', () => ({

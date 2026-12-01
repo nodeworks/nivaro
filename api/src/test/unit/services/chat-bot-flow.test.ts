@@ -53,6 +53,10 @@ function builder(table: string) {
 
 vi.mock('../../../db/index.js', () => ({ db: vi.fn((t: string) => builder(t)) }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn() }))
+// Every role holds core.ai.ask on day one (special permissions).
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(async () => true)
+}))
 vi.mock('../../../services/user-time.js', () => ({
   userTimeZone: async () => 'UTC',
   formatForPerson: () => 'Mon, Oct 12 at 1:00 PM UTC'

@@ -93,11 +93,33 @@ async function limitRegion(req: FastifyRequest, pinned = false): Promise<void> {
   }
 }
 
+/**
+ * Special permission `core.command_center.view` (every role on day one). Judged on the person a
+ * request reads as: the signed-in person, or a wallboard link's creator (a link stops working
+ * when its creator loses it).
+ */
+async function assertMayView(req: FastifyRequest, user: FastifyRequest['user']): Promise<void> {
+  if (req.isAdmin && !req.ccKiosk) return
+  const { hasPermission } = await import('../special-permissions.js')
+  const { COMMAND_CENTER_VIEW } = await import('../core-permissions/ai-comms-reports.js')
+  if (await hasPermission(user, COMMAND_CENTER_VIEW, req)) return
+  throw httpError(
+    403,
+    req.ccKiosk
+      ? 'This wallboard link no longer works. Ask an administrator for a new one.'
+      : 'You do not have access to the Command Center',
+    'PERMISSION_REQUIRED'
+  )
+}
+
 export async function ccReadAuth(req: FastifyRequest, reply: FastifyReply): Promise<void> {
   const kiosk = kioskParam(req)
   if (kiosk === null) {
     await requireAuth(req, reply)
-    if (req.user) await limitRegion(req)
+    if (req.user) {
+      await assertMayView(req, req.user)
+      await limitRegion(req)
+    }
     return
   }
   const refusal = kioskRefusal(req)
@@ -116,6 +138,7 @@ export async function ccReadAuth(req: FastifyRequest, reply: FastifyReply): Prom
   // record permissions, but every administrator-only block stays off (ccIsAdmin is false).
   req.isAdmin = false
   req.ccKiosk = { linkId: p.linkId, meta: p.meta, expires_at: p.expires_at }
+  await assertMayView(req, p.user)
   // The board the link opens on is the link's, whatever the query says.
   if (!req.query || typeof req.query !== 'object') (req as { query: unknown }).query = {}
   const q = req.query as Record<string, unknown>
@@ -130,5 +153,6 @@ export async function ccWriteAuth(req: FastifyRequest, reply: FastifyReply): Pro
   if (kioskParam(req) !== null || req.ccKiosk) {
     throw httpError(403, 'A wallboard link is read-only', 'KIOSK_NOT_ALLOWED')
   }
-  return requireAuth(req, reply)
+  await requireAuth(req, reply)
+  if (req.user) await assertMayView(req, req.user)
 }

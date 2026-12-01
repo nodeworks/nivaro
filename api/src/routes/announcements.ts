@@ -1,9 +1,11 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { Knex } from 'knex'
 import { config } from '../config.js'
 import { db } from '../db/index.js'
-import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { checkAudienceConfirm, logAudienceConfirm } from '../services/audience-gate.js'
+import { ANNOUNCEMENTS_POST } from '../services/core-permissions/ai-comms-reports.js'
 import {
   type MomentCard,
   momentCard,
@@ -622,9 +624,22 @@ export async function openedCounts(ids: number[]): Promise<Map<number, number>> 
   return out
 }
 
+/**
+ * Special permission `core.announcements.post`: an administrator, or a holder who may compose,
+ * send and manage the announcements THEY sent (another person's stay with administrators).
+ */
+const mayPost = requireAdminOrPermission(ANNOUNCEMENTS_POST)
+
+/** Narrows an announcements read to the caller's own rows unless they are an administrator. */
+function ownUnlessAdmin(req: FastifyRequest) {
+  return (q: Knex.QueryBuilder) => {
+    if (!req.isAdmin) q.where('created_by', String(req.user?.id ?? ''))
+  }
+}
+
 export async function announcementRoutes(app: FastifyInstance): Promise<void> {
   /** What the compose form can offer on this instance. */
-  app.get('/config', { preHandler: requireAdmin }, async () => {
+  app.get('/config', { preHandler: mayPost }, async () => {
     return { data: { sms_enabled: await smsConfigured() } }
   })
 
@@ -818,8 +833,11 @@ export async function announcementRoutes(app: FastifyInstance): Promise<void> {
   )
 
   // ── Admin: list / send / manage ───────────────────────────────────────────
-  app.get('/', { preHandler: requireAdmin }, async () => {
-    const rows = await db('nivaro_announcements').orderBy('id', 'desc').limit(100)
+  app.get('/', { preHandler: mayPost }, async (req) => {
+    const rows = await db('nivaro_announcements')
+      .modify(ownUnlessAdmin(req))
+      .orderBy('id', 'desc')
+      .limit(100)
     const ackCounts = (await db('nivaro_announcement_acks')
       .groupBy('announcement')
       .count({ c: '*' })
@@ -842,7 +860,7 @@ export async function announcementRoutes(app: FastifyInstance): Promise<void> {
     }
   })
 
-  app.post('/', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/', { preHandler: mayPost }, async (req, reply) => {
     const b = req.body as {
       subject?: string
       message?: string
@@ -1104,7 +1122,7 @@ export async function announcementRoutes(app: FastifyInstance): Promise<void> {
     }
   )
 
-  app.post('/preview-audience', { preHandler: requireAdmin }, async (req) => {
+  app.post('/preview-audience', { preHandler: mayPost }, async (req) => {
     const b = req.body as { audience?: Audience }
     const users = await resolveAudienceUsers(b.audience ?? {})
     const named = users
@@ -1219,9 +1237,12 @@ export async function announcementRoutes(app: FastifyInstance): Promise<void> {
    *  send-channel outcome per user. */
   app.get<{ Params: { id: string } }>(
     '/:id/receipts',
-    { preHandler: requireAdmin },
+    { preHandler: mayPost },
     async (req, reply) => {
-      const row = await db('nivaro_announcements').where('id', req.params.id).first('id')
+      const row = await db('nivaro_announcements')
+        .where('id', req.params.id)
+        .modify(ownUnlessAdmin(req))
+        .first('id')
       if (!row) return reply.code(404).send({ error: 'Not found' })
       const [acks, deliveries] = await Promise.all([
         db('nivaro_announcement_acks as a')
@@ -1262,12 +1283,13 @@ export async function announcementRoutes(app: FastifyInstance): Promise<void> {
    */
   app.get<{ Params: { id: string } }>(
     '/:id/receipts/summary',
-    { preHandler: requireAdmin },
+    { preHandler: mayPost },
     async (req, reply) => {
       const id = Number(req.params.id)
-      const row = (await db('nivaro_announcements').where('id', id).first('id', 'channels')) as
-        | { id: number; channels: string | null }
-        | undefined
+      const row = (await db('nivaro_announcements')
+        .where('id', id)
+        .modify(ownUnlessAdmin(req))
+        .first('id', 'channels')) as { id: number; channels: string | null } | undefined
       if (!row) return reply.code(404).send({ error: 'Not found' })
       const deliveries = (await db('nivaro_announcement_deliveries as d')
         .leftJoin('nivaro_notifications as n', 'n.id', 'd.notification_id')
@@ -1473,64 +1495,62 @@ export async function announcementRoutes(app: FastifyInstance): Promise<void> {
     }
   )
 
-  app.patch<{ Params: { id: string } }>(
-    '/:id',
-    { preHandler: requireAdmin },
-    async (req, reply) => {
-      const row = await db('nivaro_announcements').where('id', req.params.id).first()
-      if (!row) return reply.code(404).send({ error: 'Not found' })
-      const b = req.body as Record<string, unknown>
-      const patch: Record<string, unknown> = { updated_at: new Date() }
-      if (b.message !== undefined) patch.message = String(b.message)
-      if (b.severity !== undefined && ['info', 'warn', 'critical'].includes(String(b.severity))) {
-        patch.severity = b.severity
-      }
-      if (b.ends_at !== undefined) patch.ends_at = b.ends_at ? new Date(String(b.ends_at)) : null
-      if (b.is_active !== undefined) patch.is_active = !!b.is_active
-      // The attached video (#1528a): null clears it; a new id is checked.
-      if (b.help_video_id !== undefined || b.help_video_t_ms !== undefined) {
-        const videoRef = await parseBroadcastVideo({
-          help_video_id: b.help_video_id === undefined ? row.help_video_id : b.help_video_id,
-          help_video_t_ms: b.help_video_t_ms === undefined ? row.help_video_t_ms : b.help_video_t_ms
+  app.patch<{ Params: { id: string } }>('/:id', { preHandler: mayPost }, async (req, reply) => {
+    const row = await db('nivaro_announcements')
+      .where('id', req.params.id)
+      .modify(ownUnlessAdmin(req))
+      .first()
+    if (!row) return reply.code(404).send({ error: 'Not found' })
+    const b = req.body as Record<string, unknown>
+    const patch: Record<string, unknown> = { updated_at: new Date() }
+    if (b.message !== undefined) patch.message = String(b.message)
+    if (b.severity !== undefined && ['info', 'warn', 'critical'].includes(String(b.severity))) {
+      patch.severity = b.severity
+    }
+    if (b.ends_at !== undefined) patch.ends_at = b.ends_at ? new Date(String(b.ends_at)) : null
+    if (b.is_active !== undefined) patch.is_active = !!b.is_active
+    // The attached video (#1528a): null clears it; a new id is checked.
+    if (b.help_video_id !== undefined || b.help_video_t_ms !== undefined) {
+      const videoRef = await parseBroadcastVideo({
+        help_video_id: b.help_video_id === undefined ? row.help_video_id : b.help_video_id,
+        help_video_t_ms: b.help_video_t_ms === undefined ? row.help_video_t_ms : b.help_video_t_ms
+      })
+      if (typeof videoRef === 'string') return reply.code(400).send({ error: videoRef })
+      if (!(await canCarryVideo())) {
+        return reply.code(409).send({
+          error: 'Attaching a video needs the latest database migration (416).',
+          code: 'HELP_VIDEO_SETTINGS_MIGRATION_PENDING'
         })
-        if (typeof videoRef === 'string') return reply.code(400).send({ error: videoRef })
-        if (!(await canCarryVideo())) {
-          return reply.code(409).send({
-            error: 'Attaching a video needs the latest database migration (416).',
-            code: 'HELP_VIDEO_SETTINGS_MIGRATION_PENDING'
-          })
-        }
-        Object.assign(patch, videoRef)
       }
-      await db('nivaro_announcements').where('id', row.id).update(patch)
-      announceBannersChanged()
-      await logActivity({
-        action: 'announcement-update',
-        user: req.user?.id,
-        collection: 'nivaro_announcements',
-        item: String(row.id),
-        req
-      })
-      return { data: { id: row.id } }
+      Object.assign(patch, videoRef)
     }
-  )
+    await db('nivaro_announcements').where('id', row.id).update(patch)
+    announceBannersChanged()
+    await logActivity({
+      action: 'announcement-update',
+      user: req.user?.id,
+      collection: 'nivaro_announcements',
+      item: String(row.id),
+      req
+    })
+    return { data: { id: row.id } }
+  })
 
-  app.delete<{ Params: { id: string } }>(
-    '/:id',
-    { preHandler: requireAdmin },
-    async (req, reply) => {
-      const row = await db('nivaro_announcements').where('id', req.params.id).first('id')
-      if (!row) return reply.code(404).send({ error: 'Not found' })
-      await db('nivaro_announcements').where('id', row.id).del()
-      announceBannersChanged()
-      await logActivity({
-        action: 'announcement-delete',
-        user: req.user?.id,
-        collection: 'nivaro_announcements',
-        item: String(row.id),
-        req
-      })
-      return { data: { deleted: true } }
-    }
-  )
+  app.delete<{ Params: { id: string } }>('/:id', { preHandler: mayPost }, async (req, reply) => {
+    const row = await db('nivaro_announcements')
+      .where('id', req.params.id)
+      .modify(ownUnlessAdmin(req))
+      .first('id')
+    if (!row) return reply.code(404).send({ error: 'Not found' })
+    await db('nivaro_announcements').where('id', row.id).del()
+    announceBannersChanged()
+    await logActivity({
+      action: 'announcement-delete',
+      user: req.user?.id,
+      collection: 'nivaro_announcements',
+      item: String(row.id),
+      req
+    })
+    return { data: { deleted: true } }
+  })
 }

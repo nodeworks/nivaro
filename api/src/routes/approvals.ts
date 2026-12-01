@@ -3,11 +3,13 @@ import { insertReturningRow } from '../db/dialect/ef.js'
 import { db } from '../db/index.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { WORKFLOW_APPROVE_ON_BEHALF } from '../services/core-permissions/records-workflow.js'
 import { notifyUser } from '../services/notification-channels.js'
 import { can } from '../services/permissions.js'
-import { compileAccessGates, visibleIds } from '../services/record-access.js'
+import { checkTransitionOwner, compileAccessGates, visibleIds } from '../services/record-access.js'
 import { recordDisplayRef } from '../services/record-display-ref.js'
 import { announceRecordAspect } from '../services/record-events.js'
+import { hasPermission } from '../services/special-permissions.js'
 import type { User } from '../types.js'
 
 interface ApprovalChain {
@@ -90,6 +92,91 @@ async function isStepApprover(step: ApprovalChainStep, user: User, isAdmin: bool
   if (step.approver && step.approver === user.id) return true
   if (step.approver_role && user.role === step.approver_role) return true
   return false
+}
+
+const sameId = (a: unknown, b: unknown) =>
+  a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase()
+
+/**
+ * Special permission core.workflow.approve_on_behalf: its holder decides a step they are not an
+ * approver of — only on a record they can open (judged as them: role policy, row filter, User
+ * Scopes) and never their own work (separation of duties): not on a request they started, not
+ * on a record they created or own the current pipeline step of, not when they already decided an
+ * earlier step of the same request, and only while it is pending. The decision is recorded under
+ * their own name and logged as on behalf of the step's approver. Never makes them an admin.
+ * Exported for tests.
+ */
+export async function mayDecideOnBehalf(
+  user: User,
+  instance: Pick<ApprovalInstance, 'id' | 'collection' | 'item' | 'status' | 'started_by'> & {
+    current_step?: number
+  }
+): Promise<boolean> {
+  if (!user?.id) return false
+  if (instance.status !== 'pending') return false
+  if (!(await hasPermission(user, WORKFLOW_APPROVE_ON_BEHALF).catch(() => false))) return false
+  if (sameId(instance.started_by, user.id)) return false
+  const collection = String(instance.collection)
+  const item = String(instance.item)
+  try {
+    const gates = await compileAccessGates(user, collection)
+    if (!gates.permitted) return false
+    const seen = await visibleIds(gates, [item])
+    if (![...seen].some((v) => sameId(v, item))) return false
+    // An earlier step of this same request decided by them.
+    const earlier = (await db('nivaro_approval_decisions')
+      .where({ instance: instance.id })
+      .select('user', 'step_order')) as Array<{ user: string; step_order: number }>
+    if (earlier.some((d) => sameId(d.user, user.id))) return false
+    // The record's creator. Every read here fails closed: a throw refuses (the catch below).
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) return false
+    const row = (await db(collection).where({ id: item }).first()) as
+      | Record<string, unknown>
+      | undefined
+    for (const col of ['user_created', 'created_by', 'creator'])
+      if (row && sameId(row[col], user.id)) return false
+    // An owner of the record's current pipeline step.
+    const wi = (await db('nivaro_workflow_instances')
+      .where({ collection, item })
+      .whereNull('completed_at')
+      .first('id')) as { id: string } | undefined
+    if (wi) {
+      const owner = await checkTransitionOwner({
+        user,
+        isAdmin: false,
+        collection,
+        item,
+        instanceId: String(wi.id)
+      })
+      if (owner.allowed && (owner as { is_owner?: boolean }).is_owner === true) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Who a step waits on, in words: the named approver, or the role's name. */
+async function stepApproverWords(step: ApprovalChainStep): Promise<string> {
+  if (step.approver) {
+    const u = (await db('nivaro_users')
+      .where({ id: step.approver })
+      .first('first_name', 'last_name', 'email')
+      .catch(() => null)) as
+      | { first_name: string | null; last_name: string | null; email: string | null }
+      | null
+      | undefined
+    const n = `${u?.first_name ?? ''} ${u?.last_name ?? ''}`.trim()
+    return n || u?.email || 'the approver'
+  }
+  if (step.approver_role) {
+    const r = (await db('nivaro_roles')
+      .where({ id: step.approver_role })
+      .first('name')
+      .catch(() => null)) as { name: string | null } | null | undefined
+    return r?.name ? `the ${r.name} role` : 'the approver role'
+  }
+  return 'the approver'
 }
 
 /** Notify all approvers of a step (in-app + email) and post a Teams action card when configured. */
@@ -195,8 +282,11 @@ export async function applyApprovalDecision(opts: {
   const currentStep = steps.find((s) => s.step_order === instance.current_step)
   if (!currentStep) return { ok: false, status: 409, error: 'Current step not found' }
 
+  let onBehalf = false
   if (!(await isStepApprover(currentStep, user, isAdmin))) {
-    return { ok: false, status: 403, error: 'You are not an approver for the current step' }
+    if (!(await mayDecideOnBehalf(user, instance)))
+      return { ok: false, status: 403, error: 'You are not an approver for the current step' }
+    onBehalf = true
   }
 
   // Guard against double-deciding the same step by the same user
@@ -214,6 +304,17 @@ export async function applyApprovalDecision(opts: {
     comment: comment ?? null,
     decided_at: decidedAt
   })
+  if (onBehalf) {
+    // core.workflow.approve_on_behalf: the decision says whose step it was.
+    const who = await stepApproverWords(currentStep)
+    await logActivity({
+      action: 'approval-on-behalf',
+      user: user.id,
+      collection: 'nivaro_approval_instances',
+      item: String(instance.id),
+      comment: `${decision === 'approved' ? 'Approved' : 'Rejected'} ${currentStep.label ?? `step ${currentStep.step_order + 1}`} on behalf of ${who} (${instance.collection} ${instance.item})`
+    })
+  }
 
   // The step's other approval requests read "Approved by <who>" / "Rejected by
   // <who>" and count as read — before the next step's approvers are asked.
@@ -654,8 +755,37 @@ export async function approvalsRoutes(app: FastifyInstance) {
         )
         .orderBy('s.step_order', 'asc')) as Array<ApprovalChainStep & Record<string, unknown>>
 
+      // can_decide: the decide route's own rule, so Approve / Reject show only where the decision
+      // would land — pending, a current step, approver / admin / core.workflow.approve_on_behalf,
+      // and not already decided by this person (the route's 409). At most 4 checks at once.
+      const canDecide = new Map<unknown, boolean>()
+      const pending = instances.filter((i) => i.status === 'pending')
+      const decideOne = async (inst: (typeof instances)[number]) => {
+        const step = steps.find((s) => s.chain === inst.chain && s.step_order === inst.current_step)
+        if (!step) return false
+        const decided = decisions.some(
+          (d) =>
+            d.instance === inst.id &&
+            Number(d.step_order) === Number(inst.current_step) &&
+            sameId(d.user, req.user!.id)
+        )
+        if (decided) return false
+        if (await isStepApprover(step, req.user!, !!req.isAdmin)) return true
+        return mayDecideOnBehalf(req.user!, inst).catch(() => false)
+      }
+      let next = 0
+      await Promise.all(
+        Array.from({ length: Math.min(4, pending.length) }, async () => {
+          while (next < pending.length) {
+            const inst = pending[next++]
+            canDecide.set(inst.id, await decideOne(inst))
+          }
+        })
+      )
+
       const data = instances.map((inst) => ({
         ...inst,
+        can_decide: canDecide.get(inst.id) ?? false,
         started_by_name: [inst.starter_first, inst.starter_last].filter(Boolean).join(' ') || null,
         starter_first: undefined,
         starter_last: undefined,

@@ -266,10 +266,30 @@ export function PickList({
 }
 
 /** A removable name chip (roles, fields). */
-export function Chip({ label, onRemove }: { label: string; onRemove?: () => void }) {
+export function Chip({
+  label,
+  onRemove,
+  icon,
+  note,
+  tip
+}: {
+  label: string
+  onRemove?: () => void
+  /** A small glyph before the label (a key for a special permission). */
+  icon?: ReactNode
+  /** Quiet words after the label ("retired"). */
+  note?: string
+  /** Instant tooltip (TipLayer). */
+  tip?: string
+}) {
   return (
-    <span className='inline-flex max-w-full items-center gap-1 rounded bg-nvr-cyan/10 px-1.5 py-0.5 text-[12px] font-medium text-nvr-navy dark:text-nvr-cyan'>
+    <span
+      data-tip={tip}
+      className='inline-flex max-w-full items-center gap-1 rounded bg-nvr-cyan/10 px-1.5 py-0.5 text-[12px] font-medium text-nvr-navy dark:text-nvr-cyan'
+    >
+      {icon}
       <span className='truncate'>{label}</span>
+      {note && <span className='shrink-0 font-normal opacity-70'>{note}</span>}
       {onRemove && (
         <button
           type='button'

@@ -86,6 +86,15 @@ vi.mock('../../../services/permissions.js', () => ({
   getAllowedFields: vi.fn(async () => null),
   getRowFilter: vi.fn(async () => null)
 }))
+// Special permissions (Task 13): who holds which key; loaded lazily by role-list-access.
+const heldKeys = vi.hoisted(() => new Map<string, Set<string>>())
+vi.mock('../../../services/special-permissions.js', () => ({
+  permissionsOf: vi.fn(async (u: { id: string }) => heldKeys.get(String(u.id)) ?? new Set()),
+  hasPermission: vi.fn(
+    async (u: { id: string } | null, key: string) =>
+      !!u && (heldKeys.get(String(u.id))?.has(key) ?? false)
+  )
+}))
 vi.mock('../../../services/ai-link-labels.js', () => ({
   linkLabelsAsUser: vi.fn(async () => ({}))
 }))
@@ -827,5 +836,26 @@ describe('the plan engine gate', () => {
     }
     await expect(plans.runPlan(user, PLAN2)).rejects.toThrow('Waiting for a second approval')
     expect(updates.filter((u) => u.v.status === 'running')).toEqual([])
+  })
+})
+
+describe('core.ai.task_do beside the allowed roles (special permissions)', () => {
+  beforeEach(() => heldKeys.clear())
+
+  it('a holder passes where the role list alone refuses; Removed refused; members unaffected', async () => {
+    settings({ allowed_roles: ['R9'] })
+    heldKeys.set('U1', new Set(['core.ai.task_do']))
+    expect((await td.taskDoAccess(user, task)).ok).toBe(true)
+    heldKeys.clear() // Removed from the key: only the key let them in
+    expect((await td.taskDoAccess(user, task)).code).toBe('role')
+    settings({ allowed_roles: ['r1'] }) // their role listed (any case): the key does not matter
+    expect((await td.taskDoAccess(user, task)).ok).toBe(true)
+  })
+
+  it('a perm: entry in allowed_roles admits its holders only', async () => {
+    settings({ allowed_roles: ['perm:custom.ai_helpers'] })
+    expect((await td.taskDoAccess(user, task)).code).toBe('role')
+    heldKeys.set('U1', new Set(['custom.ai_helpers']))
+    expect((await td.taskDoAccess(user, task)).ok).toBe(true)
   })
 })

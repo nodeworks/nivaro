@@ -13,7 +13,7 @@ import { dateAdd, nowUtc } from '../db/sql-dialect.js'
 import { findDuplicates, getAiCollectionSettings, runAiValidation } from '../hooks/ai-validation.js'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
-import { aiUserFor } from '../services/ai-admin-mode.js'
+import { aiUserFor, noteAiBulkPlans } from '../services/ai-admin-mode.js'
 import { MAX_ROUNDS, runChatLoop } from '../services/ai-chat-loop.js'
 import {
   cheapClientFor,
@@ -41,6 +41,7 @@ import {
   userHasSocket
 } from '../services/ai-stream-delivery.js'
 import { loadProposal, saveProposal } from '../services/autofill-store.js'
+import { AI_ASK, AI_AUTOFILL } from '../services/core-permissions/ai-comms-reports.js'
 import { proposeFromDocuments } from '../services/document-autofill.js'
 import { ACCEPTED_EXTENSIONS, extractDocumentText } from '../services/document-extract.js'
 import { getFile, readFileBuffer, uploadFileBuffer } from '../services/files.js'
@@ -49,6 +50,7 @@ import { notifyUser } from '../services/notification-channels.js'
 import { can, getAllowedFields } from '../services/permissions.js'
 import { getLabels } from '../services/queues.js'
 import { currentTraceMeta, runInTrace } from '../services/request-trace.js'
+import { hasPermission } from '../services/special-permissions.js'
 import {
   isSecretColumn,
   isSystemCollection,
@@ -1832,6 +1834,12 @@ Respond with ONLY a JSON array (no prose): [{"severity":"error"|"warning"|"sugge
   })
 
   app.post('/chat', { preHandler: authenticate }, async (req, reply) => {
+    // Ask AI is a special permission every role holds until an administrator takes it away.
+    if (!req.isAdmin && !(await hasPermission(req.user, AI_ASK, req))) {
+      return reply
+        .code(403)
+        .send({ error: 'You do not have access to Ask AI', code: 'PERMISSION_REQUIRED' })
+    }
     const { chatModel, answerCacheMinutes } = await getAiModelSettings()
     const settings = { model: chatModel }
     const client = await getAiClient({ model: chatModel })
@@ -1987,6 +1995,8 @@ Respond with ONLY a JSON array (no prose): [{"severity":"error"|"warning"|"sugge
         })
     // An administrator on their own session gets the unbounded-proposal rules in the prompt
     // and their proposals carry the mark (services/ai-admin-mode.ts); everyone else as before.
+    // A `core.ai.bulk_plans` holder on their own session gets the weaker no-limit mark.
+    await noteAiBulkPlans(req)
     const askingUser = aiUserFor(req)
     const promptParts = await buildChatSystemParts(askingUser, {
       playbooks: formatPlaybooksForPrompt(playbooks, String(req.user!.id)),
@@ -2363,6 +2373,7 @@ Respond with ONLY a JSON array (no prose): [{"severity":"error"|"warning"|"sugge
         settings.document_autofill &&
         (await aiFeatureEnabled('extract-record')) &&
         (req.isAdmin || (await can(req.user!, 'create', collection))) &&
+        (req.isAdmin || (await hasPermission(req.user, AI_AUTOFILL, req))) &&
         (await getAiClient()) != null
       return reply.send({ data: { enabled, accept: ACCEPTED_EXTENSIONS } })
     }
@@ -2461,6 +2472,12 @@ Respond with ONLY a JSON array (no prose): [{"severity":"error"|"warning"|"sugge
   app.post('/extract-record', { preHandler: authenticate }, async (req, reply) => {
     if (!(await aiFeatureEnabled('extract-record'))) {
       return reply.code(403).send({ error: 'Document autofill is turned off for this instance' })
+    }
+    if (!req.isAdmin && !(await hasPermission(req.user, AI_AUTOFILL, req))) {
+      return reply.code(403).send({
+        error: 'You do not have access to filling a record from a document',
+        code: 'PERMISSION_REQUIRED'
+      })
     }
     // Every `file` part (a SOW and its quote read together) plus the plain
     // fields; `file_ids` names documents already stored by an earlier run.

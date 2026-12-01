@@ -133,7 +133,13 @@ function instanceEventsAsSubscriber(
         .where({ id: ev.instance_id as WorkflowInstance['id'] })
         .first()
       if (!instance) return null
-      const payload = await buildInstancePayload(instance, user.role, ctx.isAdmin ?? false)
+      const payload = await buildInstancePayload(
+        instance,
+        user.role,
+        ctx.isAdmin ?? false,
+        undefined,
+        user
+      )
       return { [field]: { collection: ev.collection, item: ev.item, instance: payload } }
     })
   }
@@ -471,7 +477,13 @@ export const domainQueryFields: GraphQLFieldConfigMap<unknown, GQLContext> = {
       if (!(await mayReadRecord(ctx, args.collection, args.item))) return null
       const instance = await findRecordInstance<WorkflowInstance>(args.collection, args.item)
       if (!instance) return null
-      return buildInstancePayload(instance, ctx.user?.role, ctx.isAdmin ?? false)
+      return buildInstancePayload(
+        instance,
+        ctx.user?.role,
+        ctx.isAdmin ?? false,
+        undefined,
+        ctx.user
+      )
     }
   },
 
@@ -485,7 +497,9 @@ export const domainQueryFields: GraphQLFieldConfigMap<unknown, GQLContext> = {
       })
       const instances = await visibleInstances(ctx, user, args.collection, all)
       return Promise.all(
-        instances.map((i) => buildInstancePayload(i, ctx.user?.role, ctx.isAdmin ?? false))
+        instances.map((i) =>
+          buildInstancePayload(i, ctx.user?.role, ctx.isAdmin ?? false, undefined, ctx.user)
+        )
       )
     }
   },
@@ -536,7 +550,13 @@ export const domainQueryFields: GraphQLFieldConfigMap<unknown, GQLContext> = {
       const instance = await findRecordInstance<WorkflowInstance>(args.collection, args.item)
       if (!instance) return null
 
-      const payload = await buildInstancePayload(instance, ctx.user?.role, ctx.isAdmin ?? false)
+      const payload = await buildInstancePayload(
+        instance,
+        ctx.user?.role,
+        ctx.isAdmin ?? false,
+        undefined,
+        ctx.user
+      )
       const states = await db<WorkflowState>('nivaro_workflow_states')
         .where({ template: instance.template })
         .orderBy('sort')
@@ -956,7 +976,13 @@ export const domainMutationFields: GraphQLFieldConfigMap<unknown, GQLContext> = 
       const instance = await db<WorkflowInstance>('nivaro_workflow_instances')
         .where({ id: instanceId })
         .first()
-      const payload = await buildInstancePayload(instance!, user.role, ctx.isAdmin ?? false)
+      const payload = await buildInstancePayload(
+        instance!,
+        user.role,
+        ctx.isAdmin ?? false,
+        undefined,
+        user
+      )
       // Ids only: each subscriber's resolver reads the instance as THAT subscriber.
       pubsub.publish(topics.workflowStateChanged(collection, item), {
         workflowStateChanged: { collection, item, instance_id: instance!.id }
@@ -984,7 +1010,13 @@ export const domainMutationFields: GraphQLFieldConfigMap<unknown, GQLContext> = 
             .where({ id: instance.current_state })
             .first()
         : undefined
-      const payload = await buildInstancePayload(instance, user.role, ctx.isAdmin ?? false)
+      const payload = await buildInstancePayload(
+        instance,
+        user.role,
+        ctx.isAdmin ?? false,
+        undefined,
+        user
+      )
       // Ids only: each subscriber's resolver reads the instance as THAT subscriber.
       // (applyTransition already announced the move to open records, lists and queues.)
       pubsub.publish(topics.workflowStateChanged(collection, item), {
@@ -1088,7 +1120,13 @@ export const domainMutationFields: GraphQLFieldConfigMap<unknown, GQLContext> = 
       const instance = await db<WorkflowInstance>('nivaro_workflow_instances')
         .where({ id: instanceId })
         .first()
-      const payload = await buildInstancePayload(instance!, user.role, ctx.isAdmin ?? false)
+      const payload = await buildInstancePayload(
+        instance!,
+        user.role,
+        ctx.isAdmin ?? false,
+        undefined,
+        user
+      )
       // Ids only: each subscriber's resolver reads the instance as THAT subscriber.
       pubsub.publish(topics.pipelineStateChanged(collection, item), {
         pipelineStateChanged: { collection, item, instance_id: instance!.id }
@@ -1111,7 +1149,13 @@ export const domainMutationFields: GraphQLFieldConfigMap<unknown, GQLContext> = 
       const user = requireUser(ctx)
       const { collection, item } = args
       const instance = await runGraphqlMove(ctx, args)
-      const payload = await buildInstancePayload(instance, user.role, ctx.isAdmin ?? false)
+      const payload = await buildInstancePayload(
+        instance,
+        user.role,
+        ctx.isAdmin ?? false,
+        undefined,
+        user
+      )
       // Ids only: each subscriber's resolver reads the instance as THAT subscriber.
       // (applyTransition already announced the move to open records, lists and queues.)
       pubsub.publish(topics.pipelineStateChanged(collection, item), {

@@ -1,18 +1,11 @@
-import { Check, ChevronsUpDown, Plus, Trash2, TriangleAlert, X } from 'lucide-react'
+import { RolesPicker } from '@nivaro/shared'
+import { Plus, Trash2, TriangleAlert } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList
-} from '@/components/ui/command'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
+import { useSpecialPermissionCatalog } from '@/lib/use-special-permissions'
 import { cn, formatDateTime } from '@/lib/utils'
 import {
   duplicateLabels,
@@ -156,85 +149,6 @@ export function Segmented<T extends string>({
   )
 }
 
-function RolePicker({
-  roles,
-  value,
-  onChange
-}: {
-  roles: Role[]
-  value: string[]
-  onChange: (v: string[]) => void
-}) {
-  const [open, setOpen] = useState(false)
-  const has = (id: string) => value.some((v) => v.toLowerCase() === id.toLowerCase())
-  const nameOf = (id: string) =>
-    roles.find((r) => r.id.toLowerCase() === id.toLowerCase())?.name ?? id
-  return (
-    <div className='flex min-h-8 max-w-xl flex-wrap items-center gap-1 rounded-md border border-input bg-background px-1.5 py-1'>
-      {value.map((id) => (
-        <span
-          key={id}
-          className='inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 py-px pl-1.5 pr-0.5 text-[11.5px] text-slate-700 dark:border-border dark:bg-muted/40 dark:text-slate-200'
-        >
-          {nameOf(id)}
-          <button
-            type='button'
-            aria-label={`Remove ${nameOf(id)}`}
-            onClick={() => onChange(value.filter((v) => v !== id))}
-            className='rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50 dark:hover:bg-muted dark:hover:text-slate-100'
-          >
-            <X className='h-3 w-3' />
-          </button>
-        </span>
-      ))}
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <button
-            type='button'
-            role='combobox'
-            aria-expanded={open}
-            aria-label='Roles that can create GitLab issues'
-            className='inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/50 dark:text-muted-foreground dark:hover:bg-muted dark:hover:text-foreground'
-          >
-            {value.length ? <Plus className='h-3 w-3' /> : null}
-            {value.length ? 'Add role' : 'Admins only — add a role'}
-            <ChevronsUpDown className='h-3 w-3 opacity-50' />
-          </button>
-        </PopoverTrigger>
-        <PopoverContent className='w-[260px] p-0' align='start'>
-          <Command>
-            <CommandInput placeholder='Find a role…' className='h-8 text-[12px]' />
-            <CommandList>
-              <CommandEmpty className='px-3 py-4 text-center text-[12px] text-muted-foreground'>
-                No role matches.
-              </CommandEmpty>
-              <CommandGroup>
-                {roles.map((r) => (
-                  <CommandItem
-                    key={r.id}
-                    value={r.name}
-                    onSelect={() =>
-                      onChange(has(r.id) ? value.filter((v) => v !== r.id) : [...value, r.id])
-                    }
-                  >
-                    <span className='flex-1 truncate text-[12px]'>{r.name}</span>
-                    <Check
-                      className={cn(
-                        'h-3.5 w-3.5 text-nvr-cyan',
-                        has(r.id) ? 'opacity-100' : 'opacity-0'
-                      )}
-                    />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            </CommandList>
-          </Command>
-        </PopoverContent>
-      </Popover>
-    </div>
-  )
-}
-
 const LABEL_NAMES: Record<string, string> = {
   low: 'Low',
   medium: 'Medium',
@@ -370,6 +284,7 @@ export function SyncOptionsCard({
   unavailable?: string | null
   onChange: Patch
 }) {
+  const permissions = useSpecialPermissionCatalog()
   const source = (k: keyof SyncOptions['sources'], v: boolean) =>
     onChange({ sources: { ...sync.sources, [k]: v } })
   return (
@@ -489,14 +404,17 @@ export function SyncOptionsCard({
       <div className='border-t border-slate-100 dark:border-border' />
 
       <Group title='Who can create GitLab issues from tickets and records'>
-        <RolePicker
+        <RolesPicker
           roles={roles}
           value={sync.create_roles}
+          permissions={permissions}
           onChange={(v) => onChange({ create_roles: v })}
+          emptyLabel='Admins only'
+          ariaLabel='Add role or special permission that can create GitLab issues'
         />
         <p className='text-[11px] text-slate-500 dark:text-muted-foreground'>
-          Admins always can. People in these roles can send a ticket or record they may edit; the
-          issue log stays admin-only.
+          Admins always can. People in these roles, or holding these special permissions, can send a
+          ticket or record they may edit; the issue log stays admin-only.
         </p>
       </Group>
     </SettingsCard>

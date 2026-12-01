@@ -15,11 +15,12 @@ import {
   type OutputField,
   parseHelpSheet
 } from '../services/layout-output.js'
-import { roleAllows } from '../services/layout-patch.js'
+import { layoutRoleLists, roleAllows } from '../services/layout-patch.js'
 import { htmlToPdf } from '../services/pdf-layout.js'
 import { can, getAllowedFields } from '../services/permissions.js'
 import { resolvePathValues } from '../services/queues.js'
 import { compileAccessGates, visibleIds } from '../services/record-access.js'
+import { permissionsForLists } from '../services/role-list-access.js'
 import type { User } from '../types.js'
 
 /**
@@ -77,11 +78,18 @@ async function loadHead(idParam: string): Promise<LayoutHead | null> {
 export function mayUseLayout(
   head: LayoutHead,
   user: Pick<User, 'role'>,
-  isAdmin: boolean
+  isAdmin: boolean,
+  /** The caller's special-permission keys (layoutPermissionsFor); absent = none. */
+  permissions?: ReadonlySet<string> | null
 ): boolean {
   const type = head.layout_type == null ? 'grouped' : String(head.layout_type)
   if (type !== 'grouped') return false
-  return roleAllows(head as unknown as Record<string, unknown>, user.role ?? null, isAdmin)
+  return roleAllows(
+    head as unknown as Record<string, unknown>,
+    user.role ?? null,
+    isAdmin,
+    permissions
+  )
 }
 
 /**
@@ -138,7 +146,19 @@ export async function registerLayoutOutputRoutes(app: FastifyInstance): Promise<
     const { id } = req.params as { id: string }
     const user = req.user as User
     const head = await loadHead(id)
-    if (!head || !mayUseLayout(head, user, !!req.isAdmin))
+    if (
+      !head ||
+      !mayUseLayout(
+        head,
+        user,
+        !!req.isAdmin,
+        await permissionsForLists(
+          user,
+          layoutRoleLists([head as unknown as Record<string, unknown>]),
+          req
+        )
+      )
+    )
       return reply.code(404).send({ error: 'Layout not found' })
     if (!(await can(user, 'create', head.collection)))
       return reply.code(403).send({ error: 'Forbidden' })
@@ -172,7 +192,19 @@ export async function registerLayoutOutputRoutes(app: FastifyInstance): Promise<
     const { id } = req.params as { id: string }
     const user = req.user as User
     const head = await loadHead(id)
-    if (!head || !mayUseLayout(head, user, !!req.isAdmin))
+    if (
+      !head ||
+      !mayUseLayout(
+        head,
+        user,
+        !!req.isAdmin,
+        await permissionsForLists(
+          user,
+          layoutRoleLists([head as unknown as Record<string, unknown>]),
+          req
+        )
+      )
+    )
       return reply.code(404).send({ error: 'Layout not found' })
     const body = (req.body ?? {}) as {
       ids?: unknown
@@ -295,7 +327,19 @@ export async function registerLayoutOutputRoutes(app: FastifyInstance): Promise<
     const { id } = req.params as { id: string }
     const user = req.user as User
     const head = await loadHead(id)
-    if (!head || !mayUseLayout(head, user, !!req.isAdmin))
+    if (
+      !head ||
+      !mayUseLayout(
+        head,
+        user,
+        !!req.isAdmin,
+        await permissionsForLists(
+          user,
+          layoutRoleLists([head as unknown as Record<string, unknown>]),
+          req
+        )
+      )
+    )
       return reply.code(404).send({ error: 'Layout not found' })
     if (!(await can(user, 'create', head.collection)))
       return reply.code(403).send({ error: 'Forbidden' })

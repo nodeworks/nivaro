@@ -6,6 +6,7 @@ import { findRecordInstance } from './branch-instances.js'
 import { applyRowFilter, can, getRowFilter } from './permissions.js'
 import { parseJson } from './pipeline-engine.js'
 import { type AccessReason, checkTransitionOwner } from './record-access.js'
+import { permissionsForLists, roleListMatches } from './role-list-access.js'
 
 /**
  * #1867 — "Why?" for a refused read, save, delete or transition.
@@ -238,13 +239,19 @@ export async function explainDenied(
         message: `"${tx.label}" does not start from the record's current step`
       })
     }
-    const roles = (parseJson(tx.required_roles) as string[] | null) ?? []
-    if (!isAdmin && roles.length > 0 && !(user.role && roles.includes(String(user.role)))) {
-      const rows = (await db('nivaro_roles')
-        .whereIn('id', roles)
-        .select('name')
-        .catch(() => [])) as Array<{ name: string }>
-      requiredRoleNames = rows.map((r) => r.name)
+    const roles = ((parseJson(tx.required_roles) as unknown[] | null) ?? []).map(String)
+    // The gate's own rule: role ids case-blind, a held `perm:` entry passes.
+    const permissions = isAdmin ? undefined : await permissionsForLists(user, [roles])
+    if (
+      !isAdmin &&
+      roles.length > 0 &&
+      !roleListMatches(roles, { role: user.role ?? null, isAdmin: false, permissions }, true)
+    ) {
+      // Names only: role ids by name, `perm:` entries by label (never a uuid lookup with them).
+      const { roleNames } = await import('./transition-refusal-words.js')
+      requiredRoleNames = (await roleNames(roles).catch(() => [] as string[])).filter(
+        (n) => !/^[0-9a-f-]{36}$/i.test(n)
+      )
       reasons.push({
         type: 'transition_roles',
         message: `"${tx.label}" is limited to ${listPhrase(requiredRoleNames, 'or') || 'other roles'}`

@@ -1,6 +1,12 @@
 import type { ComponentType } from 'react'
 import type { InspectPanelProps, InspectRef } from './inspectables'
-import { byOrder, FeatureBoundary, type Registered, safeApplies } from './registry'
+import {
+  FeatureBoundary,
+  forViewer,
+  type Registered,
+  safeApplies,
+  useReadOnlyMap
+} from './registry'
 
 /**
  * Sections rendered under every investigation panel (the Related rail — Task 7). Each gets the
@@ -14,9 +20,10 @@ export interface InspectFooter extends Registered {
 export const inspectFooters: InspectFooter[] = []
 
 export function InspectFooters(props: InspectPanelProps) {
+  const readOnly = useReadOnlyMap()
   if (inspectFooters.length === 0) return null
   const ref = props.inspectRef
-  const list = byOrder(inspectFooters).filter(
+  const list = forViewer(inspectFooters, readOnly).filter(
     (f) => !f.applies || safeApplies(() => f.applies?.(ref) ?? true)
   )
   if (list.length === 0) return null

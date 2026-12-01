@@ -151,6 +151,7 @@ import {
   parseWsTokenValue,
   RECHECK_EVENT,
   type RecheckTarget,
+  requestAccessRecheck,
   runLocalRecheck,
   type SocketAccessHooks,
   type SocketBind,
@@ -905,6 +906,18 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
   app.addHook('onClose', async () => {
     stopRetireClose()
   })
+  // Special permissions: when what someone holds changes (permissions:changed), their sockets'
+  // rooms are re-gated at once — a Traffic Map holder who lost core.traffic_map.view leaves
+  // watch:traffic-map (services/socket-access.ts roomStillAllowed) instead of watching on.
+  let stopPermissionRecheck: (() => void) | null = null
+  void import('../services/special-permissions.js')
+    .then(({ onPermissionsChanged }) => {
+      stopPermissionRecheck = onPermissionsChanged((userIds) => requestAccessRecheck({ userIds }))
+    })
+    .catch(() => undefined)
+  app.addHook('onClose', async () => {
+    stopPermissionRecheck?.()
+  })
   // Cloud: personal `user:<id>` rooms are per tenant (services/cloud-user-rooms.ts).
   scopeUserRoomsPerTenant(io)
   // #2460 / #2488 / #2779 / #2462 — buffer growth samples and this process's figures for the
@@ -1500,13 +1513,31 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
       await watchGate.join(
         room,
         async () => {
+          // A key limited to named collections never watches the Traffic Map (as its routes).
+          if (room === 'traffic-map' && (user as { api_key_scopes?: unknown }).api_key_scopes)
+            return false
           const role = await db('nivaro_roles').where({ id: user.role }).first()
-          return !!role?.admin_access
+          if (role?.admin_access) {
+            if (room === 'traffic-map') socket.data.trafficMapHolder = false
+            return true
+          }
+          // Special permission `core.traffic_map.view`: the Traffic Map's live feed only, as a
+          // holder (per-frame copies without View-as or the people/security taps).
+          if (room !== 'traffic-map') return false
+          const { hasPermission } = await import('../services/special-permissions.js')
+          const { TRAFFIC_MAP_VIEW } = await import(
+            '../services/core-permissions/ai-comms-reports.js'
+          )
+          const holds = await hasPermission(user, TRAFFIC_MAP_VIEW)
+          if (holds) socket.data.trafficMapHolder = true
+          return holds
         },
         () => {
           // Post-mortem 3.1: a Traffic Map page that reads `traffic-map:batch` says so on join
           // (traffic-map-batch.ts); one without the flag keeps per-frame events.
-          if (room === 'traffic-map') socket.data.trafficMapBatch = payload?.frames === 'batch'
+          if (room === 'traffic-map')
+            socket.data.trafficMapBatch =
+              payload?.frames === 'batch' && socket.data.trafficMapHolder !== true
           socket.join(name)
         }
       )

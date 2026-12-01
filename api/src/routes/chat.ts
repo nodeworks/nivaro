@@ -59,6 +59,7 @@ import {
 } from '../services/chat-send.js'
 import { parseTimeRefs } from '../services/chat-time-refs.js'
 import { commentCreated } from '../services/comment-listeners.js'
+import { CHAT_CREATE_PUBLIC_CHANNEL } from '../services/core-permissions/ai-comms-reports.js'
 import { embeddingProvider } from '../services/embeddings.js'
 import { mcpAppLabel } from '../services/mcp-config.js'
 import {
@@ -70,6 +71,7 @@ import {
   patchOpensOpsRoom
 } from '../services/ops-room-guard.js'
 import { announceRecordAspect, emitRecordEvent } from '../services/record-events.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { tenantScopedRoom } from '../services/tenant-rooms.js'
 import { commentWritten } from '../services/trackers/comment-out-hook.js'
 import { announceChatRead } from '../services/user-sync.js'
@@ -1322,6 +1324,16 @@ export async function chatRoutes(app: FastifyInstance) {
     if (visibility === 'role' && !b.role) {
       return reply.code(400).send({ error: 'A role-scoped channel needs a role' })
     }
+    // Special permission `core.chat.create_public_channel` (every role on day one): an open or
+    // role-wide channel needs it; a private one needs nothing.
+    if (visibility !== 'private' && !req.isAdmin) {
+      if (!(await hasPermission(req.user, CHAT_CREATE_PUBLIC_CHANNEL, req))) {
+        return reply.code(403).send({
+          error: 'You can create private channels only — ask an administrator for a public one',
+          code: 'PERMISSION_REQUIRED'
+        })
+      }
+    }
 
     const extras = await channelExtrasPatch(b as Record<string, unknown>, !!req.isAdmin)
     if ('error' in extras) return reply.code(400).send({ error: extras.error })
@@ -1412,6 +1424,18 @@ export async function chatRoutes(app: FastifyInstance) {
     Object.assign(patch, extras.patch)
     if (patch.visibility === 'role' && !(patch.role ?? row.role)) {
       return reply.code(400).send({ error: 'A role-scoped channel needs a role' })
+    }
+    // Widening who can see a channel (private → open/role, role → open, or a role channel
+    // moved to another role) is making a public one: `core.chat.create_public_channel`.
+    if (
+      !req.isAdmin &&
+      channelPatchWidens(row, patch) &&
+      !(await hasPermission(req.user, CHAT_CREATE_PUBLIC_CHANNEL, req))
+    ) {
+      return reply.code(403).send({
+        error: 'You cannot open this channel to everyone — ask an administrator',
+        code: 'PERMISSION_REQUIRED'
+      })
     }
     if (patch.visibility && patch.visibility !== 'role') patch.role = null
     if (
@@ -2364,6 +2388,26 @@ function generalSettingsPatch(
       : []
   }
   return { patch }
+}
+
+/**
+ * Does this change to a channel reach people it did not reach before? Any change to a
+ * non-private visibility that differs from the current one, and any change of the role on a
+ * channel that is (or becomes) role-wide. Role ids compare case-insensitively.
+ */
+export function channelPatchWidens(
+  row: { visibility?: unknown; role?: unknown },
+  patch: { visibility?: unknown; role?: unknown }
+): boolean {
+  const before = String(row.visibility ?? '')
+  const after = patch.visibility === undefined ? before : String(patch.visibility ?? '')
+  if (after !== 'private' && after !== before) return true
+  if (after === 'role' && patch.role !== undefined) {
+    const was = String(row.role ?? '').toLowerCase()
+    const now = String(patch.role ?? '').toLowerCase()
+    if (now !== was) return true
+  }
+  return false
 }
 
 async function channelExtrasPatch(

@@ -12,6 +12,7 @@ import { cacheSetting } from '../services/cache-config.js'
 import { registerCache } from '../services/cache-registry.js'
 import { assertAppStorageRoom } from '../services/capacity/enforce.js'
 import { markConfigRead, nameConfigCollection } from '../services/config-live.js'
+import { LAYOUTS_EDIT } from '../services/core-permissions/integrations-people-ops.js'
 import { isMultiTenant } from '../services/deployment-mode.js'
 import { assertNotEditLocked } from '../services/edit-lock.js'
 import { canUpdateItem, ForbiddenError, ItemNotFoundError, readOne } from '../services/items.js'
@@ -29,6 +30,8 @@ import {
   LAYOUT_NAME_TAKEN,
   LAYOUT_TYPES,
   type LayoutPatchBody,
+  layoutRoleLists,
+  listNamesPerson,
   normalizeLayoutPatch,
   parseConditions,
   parseDefaultValues,
@@ -64,10 +67,17 @@ import {
   snapshotLayoutVersion,
   versionsHaveName
 } from '../services/layout-versions.js'
+import {
+  collectionByParam,
+  collectionFromBody,
+  holderOfKeyForCollection,
+  layoutRefFieldsGate
+} from '../services/ops-permission-gates.js'
 import { generatePdfFromLayout, pdfTextContext } from '../services/pdf-layout.js'
 import { classicTheme, executiveTheme, minimalTheme } from '../services/pdf-layout-themes.js'
 import { can } from '../services/permissions.js'
 import { registerReadinessCheck } from '../services/readiness.js'
+import { mentionsPermission, permissionsForLists } from '../services/role-list-access.js'
 import { getStorage, getStorageProviderName } from '../services/storage/index.js'
 import {
   pickSummaryLayout,
@@ -76,6 +86,7 @@ import {
   screenVersionFor
 } from '../services/summary-pick.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
+import type { User } from '../types.js'
 import { registerLayoutAnalysisRoutes } from './layout-analysis.js'
 import { layoutBulkRoutes } from './layout-bulk.js'
 import { registerLayoutCrossformRoutes } from './layout-crossform.js'
@@ -441,7 +452,16 @@ export type PickResult = {
  * What else decides the pick: the day (active dates, #2714), the screen (phone
  * version, #2715) and the person asking (their half of an A/B test, #2614).
  */
-export type ResolveContext = { today?: string; viewport?: Viewport; userId?: string | null }
+export type ResolveContext = {
+  today?: string
+  viewport?: Viewport
+  userId?: string | null
+  /**
+   * The person's special-permission keys (migration 600): a form whose `role_ids` names
+   * `perm:<key>` is open to — and listed for — whoever holds it. Absent = holds none.
+   */
+  permissions?: ReadonlySet<string> | null
+}
 
 /** `viewport` from a query string: 'phone' or 'tablet' (#3183); anything else = desktop. */
 export const parseViewport = parseViewportRule
@@ -530,7 +550,8 @@ export function pickBestLayoutTraced(
   // default fallback. So do forms outside their active dates (#2714).
   const variants = liveVariants(allCandidates)
   const allowed = allCandidates.filter(
-    (row) => roleAllows(row, userRoleId, isAdmin) && windowOpen(row.conditions, today)
+    (row) =>
+      roleAllows(row, userRoleId, isAdmin, ctx.permissions) && windowOpen(row.conditions, today)
   )
   // A phone (#2715) or tablet (#3183) version never wins on its own either: it
   // stands in for its desktop form after that one won, on a smaller screen.
@@ -566,12 +587,12 @@ export function pickBestLayoutTraced(
     }
   }
 
-  if (!picked && userRoleId) {
+  if (!picked && (userRoleId || (ctx.permissions && ctx.permissions.size > 0))) {
     let best: { row: (typeof layouts)[number]; matches: number } | null = null
     for (const row of fallbackPool) {
       const cond = parseConditions(row.conditions)
       const roleIds = cond?.role_ids
-      if (Array.isArray(roleIds) && roleIds.includes(userRoleId)) {
+      if (Array.isArray(roleIds) && listNamesPerson(roleIds, userRoleId, ctx.permissions)) {
         roleListed.add(row)
         const matches = roleIds.length
         if (!best || matches > best.matches) best = { row, matches }
@@ -597,7 +618,7 @@ export function pickBestLayoutTraced(
   const test = abFor(picked, variants, userRoleId, isAdmin, ctx.userId ?? null)
   const ab =
     test &&
-    roleAllows(test.variant, userRoleId, isAdmin) &&
+    roleAllows(test.variant, userRoleId, isAdmin, ctx.permissions) &&
     windowOpen(test.variant.conditions, today)
       ? test.applied
       : null
@@ -694,7 +715,7 @@ export function pickBestLayoutTraced(
       const why = `${winWhy(variant ? reason?.desktop_kind : reason?.kind)}${datesNote(row)}`
       return { layout_id, matched: true, why: `${why}${phoneNote(row)}` }
     }
-    if (!roleAllows(row, userRoleId, isAdmin))
+    if (!roleAllows(row, userRoleId, isAdmin, ctx.permissions))
       return { layout_id, matched: false, why: 'Restricted to other roles' }
     const win = activeWindowOf(row.conditions)
     if (win && !windowOpen(row.conditions, today))
@@ -755,12 +776,27 @@ export async function resolveLayout(opts: {
    * they are the whole record (a new one).
    */
   recordOverride?: Record<string, unknown> | null
+  /**
+   * The person's special-permission keys, when the caller has them. Absent: read for `userId`
+   * (with `role`) only when a candidate form names a `perm:` entry; no userId = holds none.
+   */
+  permissions?: ReadonlySet<string> | null
 }): Promise<PickResult> {
   const { collection, slug, item, role, isAdmin } = opts
   const ctx: ResolveContext = {
     today: opts.today ?? todayInInstance(),
     viewport: opts.viewport,
     userId: opts.userId ?? null
+  }
+  // Read once, and only when a form this call looks at names a permission.
+  let permsRead: Promise<ReadonlySet<string> | null> | null = null
+  const permsFor = (rows: Array<Record<string, unknown> | null | undefined>) => {
+    if (opts.permissions !== undefined) return Promise.resolve(opts.permissions ?? null)
+    if (isAdmin || !opts.userId) return Promise.resolve(null)
+    const lists = layoutRoleLists(rows)
+    if (!mentionsPermission(lists)) return Promise.resolve(null)
+    permsRead ??= permissionsForLists({ id: opts.userId, role } as User, lists)
+    return permsRead
   }
   // Explicit slug pins a specific layout (any type — detail layouts use this
   // for drill-down rendering), bypassing role- and record-conditional resolution.
@@ -770,7 +806,7 @@ export async function resolveLayout(opts: {
     pinned = await db('nivaro_collection_layouts').where({ collection, slug }).first()
     // A pinned slug the caller's role may not open (queue row_click,
     // ?layout= links, CBV) silently falls through to normal resolution.
-    if (pinned && !roleAllows(pinned, role, isAdmin)) {
+    if (pinned && !roleAllows(pinned, role, isAdmin, await permsFor([pinned]))) {
       slugChecks.push({
         layout_id: Number(pinned.id),
         matched: false,
@@ -795,9 +831,11 @@ export async function resolveLayout(opts: {
     const grouped = !pinned.layout_type || pinned.layout_type === 'grouped'
     if (ctx.viewport && grouped && screenVersionOf(pinned.conditions) == null) {
       const pinnedId = Number(pinned.id)
-      const openable = (
-        (await fetchLayoutsForCollection(collection)) as Record<string, unknown>[]
-      ).filter((l) => roleAllows(l, role, isAdmin) && windowOpen(l.conditions, ctx.today as string))
+      const all = (await fetchLayoutsForCollection(collection)) as Record<string, unknown>[]
+      const perms = await permsFor(all)
+      const openable = all.filter(
+        (l) => roleAllows(l, role, isAdmin, perms) && windowOpen(l.conditions, ctx.today as string)
+      )
       const screen = screenVersionFor(openable, pinnedId, ctx.viewport)
       if (screen) {
         const variant = screen.row
@@ -859,6 +897,7 @@ export async function resolveLayout(opts: {
     for (const f of ruleFields) if (f in opts.recordOverride) over[f] = opts.recordOverride[f]
     if (Object.keys(over).length > 0) record = { ...(record ?? {}), ...over }
   }
+  ctx.permissions = await permsFor(layouts as Record<string, unknown>[])
   const res = pickBestLayoutTraced(layouts, userRoleId, record, isAdmin, ctx)
   return {
     ...res,
@@ -879,13 +918,26 @@ export async function legitimatePinForRecord(opts: {
   slug: string
   item: string
   role: string | null
+  /** The person asking: a form whose `role_ids` names a `perm:` key opens for its holders. */
+  userId?: string | null
 }): Promise<Record<string, unknown> | null> {
   const { collection, slug, item, role } = opts
   const row = (await db('nivaro_collection_layouts')
     .where({ collection, slug })
     .where((b) => b.where({ layout_type: 'grouped' }).orWhereNull('layout_type'))
     .first()) as Record<string, unknown> | undefined
-  if (!row || !roleAllows(row, role, false)) return null
+  if (
+    !row ||
+    !roleAllows(
+      row,
+      role,
+      false,
+      opts.userId
+        ? await permissionsForLists({ id: opts.userId, role } as User, layoutRoleLists([row]))
+        : null
+    )
+  )
+    return null
   const rules = parseRecordConditions(row.record_conditions)
   if (!rules) return row
   // Same guards as resolveLayout: a registered collection only, and only the
@@ -1237,18 +1289,9 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
     })
     let reason = res.reason
     if (reason?.role_ids?.length) {
-      const names = new Map(
-        (
-          (await db('nivaro_roles').whereIn('id', reason.role_ids).select('id', 'name')) as Array<{
-            id: string
-            name: string
-          }>
-        ).map((r) => [String(r.id).toUpperCase(), r.name])
-      )
-      reason = {
-        ...reason,
-        role_names: reason.role_ids.map((id) => names.get(id.toUpperCase()) ?? id)
-      }
+      // Role ids by name, a `perm:` entry by its permission's label (never a uuid lookup).
+      const { roleNames } = await import('../services/transition-refusal-words.js')
+      reason = { ...reason, role_names: await roleNames(reason.role_ids.map(String)) }
     }
     // The Summary this form gets (summary per form): same picker, the form's desktop id.
     let summary: { layout_id: number; name: string; reason: 'pinned' | 'default' } | null = null
@@ -1264,7 +1307,10 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
         isAdmin,
         parseViewport(viewport),
         desktopId,
-        at || undefined
+        at || undefined,
+        userId
+          ? await permissionsForLists({ id: userId, role } as User, layoutRoleLists(summaries))
+          : null
       )
       if (pickedSummary.row && pickedSummary.reason)
         summary = {
@@ -1413,13 +1459,23 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
       layout = await db('nivaro_collection_layouts')
         .where({ id: Number(layout_id), collection, layout_type: 'detail' })
         .first()
-      if (layout && !roleAllows(layout, roleId, isAdmin)) layout = undefined
+      if (
+        layout &&
+        !roleAllows(
+          layout,
+          roleId,
+          isAdmin,
+          await permissionsForLists(req.user, layoutRoleLists([layout]), req)
+        )
+      )
+        layout = undefined
     }
     if (!layout) {
       const candidates = (await db('nivaro_collection_layouts')
         .where({ collection, layout_type: 'detail' })
         .orderByRaw('is_active desc, sort asc')) as Record<string, unknown>[]
-      layout = candidates.find((l) => roleAllows(l, roleId, isAdmin))
+      const perms = await permissionsForLists(req.user, layoutRoleLists(candidates), req)
+      layout = candidates.find((l) => roleAllows(l, roleId, isAdmin, perms))
     }
     if (!layout) return reply.send({ data: null })
     layout.header_fields = parseQuickPicker(layout.header_fields)
@@ -1453,7 +1509,9 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
       roleId,
       isAdmin,
       parseViewport(viewport),
-      for_layout ? await desktopFormFor(collection, for_layout) : null
+      for_layout ? await desktopFormFor(collection, for_layout) : null,
+      undefined,
+      await permissionsForLists(req.user, layoutRoleLists(candidates), req)
     )
     const layout = picked.row
     if (!layout) return reply.send({ data: null })
@@ -1545,8 +1603,10 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
 
     // Non-admins never see role-restricted layouts they cannot open (New-item
     // menus, queue builders, drill pickers all read this list).
-    const rows = (await q).filter((row: Record<string, unknown>) =>
-      roleAllows(row, req.user?.role ?? null, !!req.isAdmin)
+    const listed = (await q) as Record<string, unknown>[]
+    const perms = await permissionsForLists(req.user, layoutRoleLists(listed), req)
+    const rows = listed.filter((row: Record<string, unknown>) =>
+      roleAllows(row, req.user?.role ?? null, !!req.isAdmin, perms)
     )
     for (const row of rows) {
       row.conditions = shownConditions(parseConditions(row.conditions), !!req.isAdmin)
@@ -1561,7 +1621,29 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // POST /collection-layouts
-  app.post('/', { preHandler: requireAdmin }, async (req, reply) => {
+  // core.layouts.edit: a holder (never an administrator) creates and changes forms of
+  // collections they see and change in full; never a form's addendum form, pipeline or PDF
+  // template (layoutRefFieldsGate). Analysis, drift, role previews and restoring a version stay
+  // administrators'.
+  //
+  // NOT REGISTERED in this release (controller ruling 2026-12-01): these routes are
+  // administrators' only — plain requireAdmin, so neither a grant row nor an extension declaring
+  // the key can open them. The holder gates are kept (dormant) for when the key is registered
+  // again: set LAYOUTS_EDIT_SHIPS to true then.
+  const LAYOUTS_EDIT_SHIPS = false as boolean
+  const newLayout = LAYOUTS_EDIT_SHIPS
+    ? [...holderOfKeyForCollection(LAYOUTS_EDIT, collectionFromBody()), layoutRefFieldsGate]
+    : [requireAdmin]
+  const editLayout = LAYOUTS_EDIT_SHIPS
+    ? [
+        ...holderOfKeyForCollection(
+          LAYOUTS_EDIT,
+          collectionByParam('nivaro_collection_layouts', 'id', 'int')
+        ),
+        layoutRefFieldsGate
+      ]
+    : [requireAdmin]
+  app.post('/', { preHandler: newLayout }, async (req, reply) => {
     const body = req.body as {
       collection: string
       name: string
@@ -1670,7 +1752,15 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   app.get('/:id', { preHandler: authenticate }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const row = await db('nivaro_collection_layouts').where({ id }).first()
-    if (!row || !roleAllows(row, req.user?.role ?? null, !!req.isAdmin)) {
+    if (
+      !row ||
+      !roleAllows(
+        row,
+        req.user?.role ?? null,
+        !!req.isAdmin,
+        await permissionsForLists(req.user, layoutRoleLists([row]), req)
+      )
+    ) {
       return reply.code(404).send({ error: 'Not found' })
     }
     row.conditions = shownConditions(parseConditions(row.conditions), !!req.isAdmin)
@@ -1685,7 +1775,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // PATCH /collection-layouts/:id
-  app.patch('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/:id', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     if (!isRowId(id)) return reply.code(400).send({ error: 'id must be a number' })
     const existing = await db('nivaro_collection_layouts').where({ id }).first()
@@ -1745,7 +1835,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
 
   // DELETE /collection-layouts/:id — blocked if it is the only layout for the
   // collection, or while another layout or an addendum still points at it.
-  app.delete('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.delete('/:id', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const existing = await db('nivaro_collection_layouts').where({ id }).first()
     if (!existing) return reply.code(404).send({ error: 'Not found' })
@@ -1852,7 +1942,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // POST /collection-layouts/:id/activate
-  app.post('/:id/activate', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/activate', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const existing = await db('nivaro_collection_layouts').where({ id }).first()
     if (!existing) return reply.code(404).send({ error: 'Not found' })
@@ -1874,7 +1964,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
     return reply.send({ data: updated })
   })
 
-  app.get('/:id/preview-html', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/preview-html', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const layout = await db('nivaro_collection_layouts').where({ id }).first()
     if (!layout || layout.layout_type !== 'file')
@@ -2440,7 +2530,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // POST /collection-layouts/:id/clone
-  app.post('/:id/clone', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/clone', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const source = await db('nivaro_collection_layouts').where({ id }).first()
     if (!source) return reply.code(404).send({ error: 'Not found' })
@@ -2553,7 +2643,15 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   app.get('/:id/assignments', { preHandler: authenticate }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const layout = await db('nivaro_collection_layouts').where({ id }).first()
-    if (!layout || !roleAllows(layout, req.user?.role ?? null, !!req.isAdmin))
+    if (
+      !layout ||
+      !roleAllows(
+        layout,
+        req.user?.role ?? null,
+        !!req.isAdmin,
+        await permissionsForLists(req.user, layoutRoleLists([layout]), req)
+      )
+    )
       return reply.code(404).send({ error: 'Not found' })
     const rows = await db('nivaro_layout_field_assignments')
       .where({ layout_id: Number(id) })
@@ -2582,7 +2680,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // PATCH /collection-layouts/:id/ungrouped-sort — update only the __ungrouped_pos__ row
-  app.patch('/:id/ungrouped-sort', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/:id/ungrouped-sort', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const { ungrouped_sort } = req.body as { ungrouped_sort: number }
     await db('nivaro_layout_field_assignments')
@@ -2598,7 +2696,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // GET /collection-layouts/:id/versions — snapshot history (see migration 211)
-  app.get('/:id/versions', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/versions', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const named = await versionsHaveName()
     const rows = await db('nivaro_layout_versions as v')
@@ -2623,7 +2721,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
 
   // GET /collection-layouts/:id/versions/:versionId — the snapshot itself
   // (the 09-16 col_span recovery had to read the row via SQL; never again).
-  app.get('/:id/versions/:versionId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/versions/:versionId', { preHandler: editLayout }, async (req, reply) => {
     const { id, versionId } = req.params as { id: string; versionId: string }
     const v = await getLayoutVersion(Number(id), Number(versionId))
     if (!v) return reply.code(404).send({ error: 'Version not found' })
@@ -2633,7 +2731,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   // GET /collection-layouts/:id/versions/:versionId/diff?against=current|<versionId>
   // — what changed between a version and now (or another version); with
   // versionId 'newest' this is "what did the last save change" (#521).
-  app.get('/:id/versions/:versionId/diff', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/versions/:versionId/diff', { preHandler: editLayout }, async (req, reply) => {
     const { id, versionId } = req.params as { id: string; versionId: string }
     const { against } = req.query as { against?: string }
     const from = versionId === 'newest' ? ('newest' as const) : Number(versionId)
@@ -2681,7 +2779,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // PUT /collection-layouts/:id/assignments — bulk replace
-  app.put('/:id/assignments', { preHandler: requireAdmin }, async (req, reply) => {
+  app.put('/:id/assignments', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const layout = await db('nivaro_collection_layouts').where({ id }).first()
     if (!layout) return reply.code(404).send({ error: 'Not found' })
@@ -2800,7 +2898,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   // ─── Layout editor save model: bundle + atomic ops ────────────────────────
   // GET /collection-layouts/:id/bundle — the layout, its groups and placements
   // as the editor edits them, with the rev its next ops batch must name.
-  app.get('/:id/bundle', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/bundle', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     if (!isRowId(id)) return reply.code(400).send({ error: 'id must be a number' })
     const bundle = await loadLayoutBundle(db, Number(id))
@@ -2811,7 +2909,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   // POST /collection-layouts/:id/ops — { ops, base_rev, note? } applied all or
   // nothing; 409 { error: 'stale', bundle } when the layout changed since
   // base_rev, 400 { error, op_index } when an op is refused.
-  app.post('/:id/ops', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/ops', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     if (!isRowId(id)) return reply.code(400).send({ error: 'id must be a number' })
     const body = (req.body ?? {}) as {

@@ -111,6 +111,6 @@ describe('hub journeys consent', () => {
       (await import('node:path')).join(import.meta.dirname, '../../../services/mcp-config.ts'),
       'utf8'
     )
-    expect(src).toMatch(/hub\\\/signin\|hub-journeys\)/)
+    expect(src).toMatch(/hub\\\/signin\|hub-journeys[|)]/)
   })
 })

@@ -1,7 +1,16 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render as rtlRender, screen } from '@testing-library/react'
+import { type ReactElement, type ReactNode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { SyncOptions } from './api'
 import { LabelsCard, PriorityLanesCard, SimilarCard, SyncOptionsCard } from './SyncCards'
+
+// The create-roles picker reads the special-permission catalog (react-query).
+function QC({ children }: { children: ReactNode }) {
+  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+  return <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+}
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: QC })
 
 const SYNC: SyncOptions = {
   status_map: { closed: 'resolved' },

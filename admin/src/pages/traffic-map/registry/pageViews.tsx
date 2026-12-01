@@ -1,5 +1,5 @@
 import { type ComponentType, useSyncExternalStore } from 'react'
-import { byOrder, type Registered } from './registry'
+import { forViewer, type Registered, useReadOnlyMap } from './registry'
 
 /**
  * Whole-page views (#2244): a feature can replace the map's technical body (strip, canvas,
@@ -27,8 +27,9 @@ function subscribe(fn: () => void): () => void {
 
 /** The active page view, or null for the map. */
 export function useActivePageView(): PageView | null {
+  const readOnly = useReadOnlyMap()
   useSyncExternalStore(subscribe, () => version)
-  for (const v of byOrder(pageViews)) {
+  for (const v of forViewer(pageViews, readOnly)) {
     try {
       if (v.active()) return v
     } catch {

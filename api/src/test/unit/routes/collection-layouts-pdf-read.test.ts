@@ -5,16 +5,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // it, and it changes no configuration, so the config-write hook (routes/index.ts) must neither
 // flush the metadata caches nor push config:update to every open form for it.
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-user', role: 'user' }
-    req.isAdmin = false
-  }),
-  requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-admin' }
-    req.isAdmin = true
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(
+      async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
+        req.user = { id: 'test-user', role: 'user' }
+        req.isAdmin = false
+      }
+    ),
+    requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
+      req.user = { id: 'test-admin' }
+      req.isAdmin = true
+    })
+  } as Record<string, unknown>
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin ?? (async () => {}) }
+})
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../db/index.js', () => {
   // Every read finds nothing: the layout is gone, so the handlers answer 404.

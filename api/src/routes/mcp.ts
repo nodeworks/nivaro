@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { adminBaseUrl } from '../admin-base.js'
 import { authenticate, enforceRateLimit, requireAuth } from '../middleware/authenticate.js'
 import { activityGroupKey, withActivityScope } from '../services/activity-scope.js'
+import { MCP_CONNECT } from '../services/core-permissions/integrations-people-ops.js'
 import { isMultiTenant } from '../services/deployment-mode.js'
 import { mcpHubAccess } from '../services/hub/mcp-access.js'
 import {
@@ -26,6 +27,7 @@ import {
   mcpPublicOrigin
 } from '../services/mcp-config.js'
 import { requestIssuer } from '../services/request-origin.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { mcpLiveRoutes, resolveLiveSession, subscriptionHost } from './mcp-live.js'
 
 /**
@@ -343,6 +345,20 @@ async function authenticateMcp(
       return null
     }
     throw err
+  }
+  // Special permission core.mcp.connect (every role holds it from its first seeding): a person
+  // it was taken from connects no AI app, and a connection they already made stops working.
+  if (!(await hasPermission(req.user, MCP_CONNECT, req))) {
+    reply.code(403).send({
+      jsonrpc: '2.0',
+      error: {
+        code: -32003,
+        message: 'You do not have permission to connect AI apps to Nivaro',
+        data: { code: 'PERMISSION_REQUIRED' }
+      },
+      id: rpcId
+    })
+    return null
   }
   return token
 }

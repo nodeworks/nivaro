@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Knex } from 'knex'
 import { db } from '../db/index.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { logActivity, logActivityThrottled } from '../services/activity.js'
 import { linkLabelsAsUser } from '../services/ai-link-labels.js'
+import { REPORTS_BUILD } from '../services/core-permissions/ai-comms-reports.js'
 import { aggregateItems } from '../services/items.js'
 import { can } from '../services/permissions.js'
 import { inferDrillTarget } from '../services/report-drill.js'
@@ -22,6 +23,7 @@ import {
 } from '../services/report-studio.js'
 import { deriveAlertMetric } from '../services/report-studio-jobs.js'
 import { restoreReportVersion, snapshotReportVersion } from '../services/report-versions.js'
+import { hasPermission } from '../services/special-permissions.js'
 
 /**
  * Report Studio â€” user-composed widget reports over any collection.
@@ -48,6 +50,19 @@ function canReadReport(report: ReportRow, req: FastifyRequest): boolean {
   if (report.owner === req.user!.id) return true
   if (!report.is_shared) return false
   return !report.role_id || report.role_id === (req.user!.role ?? null)
+}
+
+/**
+ * Special permission `core.reports.build` (every role on day one): creating, copying and changing
+ * reports. Reading and running shared reports needs nothing. Runs after requireAuth.
+ */
+async function requireBuild(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  await requireAuth(req, reply)
+  if (req.isAdmin || (await hasPermission(req.user, REPORTS_BUILD, req))) return
+  throw Object.assign(new Error('You cannot build reports in Report Studio'), {
+    statusCode: 403,
+    code: 'PERMISSION_REQUIRED'
+  })
 }
 
 function canEditReport(report: ReportRow, req: FastifyRequest): boolean {
@@ -243,7 +258,7 @@ export async function reportStudioRoutes(app: FastifyInstance) {
 
   app.post<{ Body: { name?: string; icon?: string; description?: string } }>(
     '/',
-    { preHandler: requireAuth },
+    { preHandler: requireBuild },
     async (req, reply) => {
       const name = String(req.body?.name ?? '').trim()
       if (!name) return reply.code(400).send({ error: 'name is required' })
@@ -299,7 +314,7 @@ export async function reportStudioRoutes(app: FastifyInstance) {
       role_id?: string | null
       global_filters?: unknown
     }
-  }>('/:id', { preHandler: requireAuth }, async (req, reply) => {
+  }>('/:id', { preHandler: requireBuild }, async (req, reply) => {
     const report = await loadReport(req.params.id)
     if (!report) return reply.code(404).send({ error: 'Report not found' })
     if (!canEditReport(report, req)) return reply.code(403).send({ error: 'Forbidden' })
@@ -371,7 +386,7 @@ export async function reportStudioRoutes(app: FastifyInstance) {
         h?: number
       }>
     }
-  }>('/:id/widgets', { preHandler: requireAuth }, async (req, reply) => {
+  }>('/:id/widgets', { preHandler: requireBuild }, async (req, reply) => {
     const report = await loadReport(req.params.id)
     if (!report) return reply.code(404).send({ error: 'Report not found' })
     if (!canEditReport(report, req)) return reply.code(403).send({ error: 'Forbidden' })
@@ -562,7 +577,7 @@ export async function reportStudioRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string } }>(
     '/:id/clone',
-    { preHandler: requireAuth },
+    { preHandler: requireBuild },
     async (req, reply) => {
       const report = await loadReport(req.params.id)
       if (!report) return reply.code(404).send({ error: 'Report not found' })
@@ -1242,7 +1257,7 @@ export async function reportStudioRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string }; Body: { prompt?: string } }>(
     '/:id/ai-build',
-    { preHandler: requireAuth },
+    { preHandler: requireBuild },
     async (req, reply) => {
       const report = await loadReport(req.params.id)
       if (!report) return reply.code(404).send({ error: 'Report not found' })
@@ -1426,7 +1441,7 @@ Entity filter fields MUST be among: ${fieldList.join(', ') || '(none available â
 
   app.post<{ Params: { id: string; versionId: string } }>(
     '/:id/versions/:versionId/restore',
-    { preHandler: requireAuth },
+    { preHandler: requireBuild },
     async (req, reply) => {
       const report = await loadReport(req.params.id)
       if (!report) return reply.code(404).send({ error: 'Report not found' })
@@ -1859,7 +1874,7 @@ Entity filter fields MUST be among: ${fieldList.join(', ') || '(none available â
 
   app.post<{ Body: { template_id?: number; name?: string } }>(
     '/from-template',
-    { preHandler: requireAuth },
+    { preHandler: requireBuild },
     async (req, reply) => {
       const tpl = await db('nivaro_report_templates')
         .where({ id: Number(req.body?.template_id) })
@@ -1937,7 +1952,7 @@ Entity filter fields MUST be among: ${fieldList.join(', ') || '(none available â
 
   app.post<{ Params: { id: string; widgetId: string }; Body: { target_report_id?: string } }>(
     '/:id/widgets/:widgetId/copy',
-    { preHandler: requireAuth },
+    { preHandler: requireBuild },
     async (req, reply) => {
       const report = await loadReport(req.params.id)
       if (!report) return reply.code(404).send({ error: 'Report not found' })

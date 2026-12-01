@@ -11,6 +11,8 @@ import type { RoleRef } from './ai-design/layout-explain-field.js'
 import { type LayoutFacts, loadLayoutFacts } from './ai-design/layout-facts.js'
 import { mergeInherited } from './layout-lint.js'
 import { HEADER_GROUP_KEY, UNGROUPED_KEY } from './layout-ops-apply.js'
+import { layoutRoleLists } from './layout-patch.js'
+import { permissionsForLists } from './role-list-access.js'
 import { isSystemCollection } from './system-collections.js'
 import { applyValidationRule, type ValidationRule } from './validation-rules.js'
 import { matchesVisibleWhen } from './visible-when.js'
@@ -529,7 +531,15 @@ export async function computeFormState(
       | undefined
     if (!row || String(row.collection) !== collection)
       throw new FormStateError(404, 'Layout not found')
-    if (!callerIsAdmin && !roleAllows(row, roleId, false))
+    if (
+      !callerIsAdmin &&
+      !roleAllows(
+        row,
+        roleId,
+        false,
+        role ? null : await permissionsForLists(caller, layoutRoleLists([row]))
+      )
+    )
       throw new FormStateError(403, 'That form is for other roles')
     layoutRef = { id: Number(row.id), name: String(row.name ?? row.id), why: 'asked for by id' }
   } else {

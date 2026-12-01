@@ -1,7 +1,11 @@
 import { ChevronDown, Headphones } from 'lucide-react'
 import type React from 'react'
-import { canOpenChatRoom, openChatRoom } from '../chat-core'
+import { useContext } from 'react'
+import { useItemEditAuth } from '../../../context'
+import { usePermission } from '../../../lib/use-permission'
+import { CHAT_DEFAULTS, ChatConfigContext, canOpenChatRoom, openChatRoom } from '../chat-core'
 import { PreJoinCheck } from './HuddleAudioUi'
+import { isRecordRoom } from './HuddleCollab'
 import { peerSummary } from './huddle-store'
 import type { HuddleHandle } from './useHuddle'
 import { useHuddleSpeaking } from './useHuddleAudio'
@@ -50,6 +54,12 @@ export function HuddleControls({
   const { enabled, state, roster, inThis, inOther } = huddle
   // #2845: who is talking right now (the "In a huddle" pill pulses with it).
   const speaking = useHuddleSpeaking()
+  // Starting a huddle in a record's room needs core.chat.record_huddle (every role on day one);
+  // joining one already running never does. The server judges; this only hides the Start.
+  const globalRoom = useContext(ChatConfigContext)?.globalRoom ?? CHAT_DEFAULTS.globalRoom
+  const { isAdmin } = useItemEditAuth()
+  const holdsRecordHuddle = usePermission('core.chat.record_huddle')
+  const mayStart = isAdmin || holdsRecordHuddle || !isRecordRoom(room, globalRoom)
   if (!enabled) return null
   const anyoneSpeaking = speaking.selfSpeaking || Object.keys(speaking.speaking).length > 0
 
@@ -112,6 +122,7 @@ export function HuddleControls({
     )
   }
 
+  if (!mayStart) return null
   return (
     <span className='flex items-center'>
       <button

@@ -1,9 +1,10 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
-import knex from 'knex'
+import knex, { type Knex } from 'knex'
 import { maskConnectionString } from '../../db/connection-url.js'
 import { migrationSource } from '../../db/index.js'
 import { checkServerFlavor, knexClientFor } from '../../db/mysql-flavor.js'
+import { runWithTenantDb } from '../../db/tenant-context.js'
 import { insertAdministratorRole } from '../../services/admin-role.js'
 import { cleanRelayUrl, RELAY_KEY_MASK, storeTenantRelay } from '../../services/push-relay.js'
 
@@ -20,6 +21,57 @@ export function provisionSecretMatches(
   const a = createHash('sha256').update(given).digest()
   const b = createHash('sha256').update(expected).digest()
   return timingSafeEqual(a, b)
+}
+
+/**
+ * Special permissions (migration 600): writes the catalog this process's code declares (core:
+ * cloud loads no extensions) to a tenant's database right after its migrations, run as that
+ * tenant (its knex in the tenant context, so every read and write lands there). Without it a
+ * cloud tenant could not switch off or Remove a code-defined key. Never fails the migrate: a
+ * failure is logged and the tenant still answers core's keys from code until the next migrate.
+ */
+export async function syncTenantPermissions(
+  tenantDb: Knex,
+  connectionString: string,
+  ident: { slug?: unknown; tenantId?: unknown },
+  log: { warn: (obj: unknown, msg: string) => void }
+): Promise<void> {
+  const slug = typeof ident.slug === 'string' && ident.slug ? ident.slug : ''
+  // Tenant-keyed caches (app-state) need an id: the cloud's own when it sends one, else a stable
+  // one derived from the connection (never the connection string itself).
+  const tenantId =
+    typeof ident.tenantId === 'string' && ident.tenantId
+      ? ident.tenantId
+      : `provision:${createHash('sha256').update(connectionString).digest('hex').slice(0, 24)}`
+  try {
+    const { syncDeclaredPermissions } = await import('../../services/special-permissions.js')
+    const result = await new Promise<{ failed: string[] }>((resolve, reject) =>
+      runWithTenantDb(
+        tenantDb,
+        slug,
+        () => void syncDeclaredPermissions().then(resolve, reject),
+        tenantId
+      )
+    )
+    if (result.failed.length > 0)
+      log.warn(
+        { slug, failed: result.failed },
+        '[special-permissions] tenant catalog: some keys not written'
+      )
+  } catch (err) {
+    const e = err as { name?: string; code?: string; message?: string }
+    log.warn(
+      {
+        slug,
+        err: {
+          name: e?.name,
+          code: e?.code,
+          message: maskConnectionString(String(e?.message ?? ''))
+        }
+      },
+      '[special-permissions] tenant catalog sync failed'
+    )
+  }
 }
 
 /** The database clients a tenant may be provisioned on. */
@@ -101,6 +153,7 @@ export async function adminProvisionRoutes(app: FastifyInstance) {
       if (flavor) return reply.code(400).send({ error: flavor })
       const [batch, migrations] = await db.migrate.latest()
       app.log.info({ batch, count: migrations.length }, 'Tenant migrations applied')
+      await syncTenantPermissions(db, connectionString, req.body as never, app.log)
       return { ok: true, batch, migrations }
     } catch (err: any) {
       app.log.error({ err }, 'Tenant migration failed')
@@ -178,6 +231,9 @@ export async function adminProvisionRoutes(app: FastifyInstance) {
         .update({ project_name: name })
         .catch(() => {})
 
+      // After the Administrator role exists (admins hold every key anyway); every-role keys
+      // reach roles made later through the catalog's standing rule.
+      await syncTenantPermissions(db, connectionString, { slug }, app.log)
       app.log.info({ slug }, 'Tenant provisioned — migrations and seed complete')
       return { ok: true, userId, workspaceId, staticToken }
     } catch (err: any) {

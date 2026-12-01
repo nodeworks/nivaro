@@ -4,16 +4,24 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // Route harness: the admin gate is stubbed and the fact-reading half of the
 // detail service is replaced, so the route + the REAL pure assembly run over
 // hand-built facts with no database.
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async (req: { user?: { id: string } }) => {
-    req.user = { id: 'test-admin' }
-  }),
-  requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-admin' }
-    req.isAdmin = true
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(async (req: { user?: { id: string } }) => {
+      req.user = { id: 'test-admin' }
+    }),
+    requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
+      req.user = { id: 'test-admin' }
+      req.isAdmin = true
+    })
+  }
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 vi.mock('../../../db/index.js', () => ({ db: vi.fn() }))
+// core.integrations.retry is seeded to every role: these people hold it.
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(async () => true)
+}))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
 vi.mock('../../../services/permissions.js', () => ({ can: vi.fn(async () => true) }))
 vi.mock('../../../services/external-apis.js', () => ({ callExternalApi: vi.fn() }))

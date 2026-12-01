@@ -86,15 +86,32 @@ vi.mock('../../../services/session-replay-storage.js', () => ({
   purgeColdObjects: vi.fn(async () => 0)
 }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: async () => undefined,
-  requireAuth: async (req: { user?: unknown }) => {
-    req.user = { id: 'U1' }
-  },
-  requireAdmin: async (req: { user?: unknown }) => {
-    req.user = { id: 'ADMIN' }
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => ({
+    authenticate: async () => undefined,
+    requireAuth: async (req: { user?: unknown }) => {
+      req.user = { id: 'U1' }
+    },
+    requireAdmin: async (req: { user?: unknown }) => {
+      req.user = { id: 'ADMIN' }
+    }
+  })
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
   }
-}))
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
+})
 
 import { sessionRecordingRoutes } from '../../../routes/session-recordings.js'
 import { rollOver } from '../../../services/session-recording-chain.js'

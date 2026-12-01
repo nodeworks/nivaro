@@ -6,14 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // SCHEDULE_IS_DEPLOYMENT_WIDE. An app job still runs for the caller's app. Self-hosted and
 // Nivaro Cloud run both as before.
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  requireAuth: vi.fn(async () => {}),
-  authenticate: vi.fn(async () => {}),
-  requireAdmin: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: 'admin-1' }
-    req.isAdmin = true
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    requireAuth: vi.fn(async () => {}),
+    authenticate: vi.fn(async () => {}),
+    requireAdmin: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: 'admin-1' }
+      req.isAdmin = true
+    })
+  }
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../services/job-runs.js', () => ({
   startJobRun: vi.fn(async () => ({

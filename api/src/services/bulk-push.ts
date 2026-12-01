@@ -138,7 +138,9 @@ export async function runItemActionOver(opts: {
           const { canCreateAddendum } = await import('./addendum-approve.js')
           const gate = await canCreateAddendum(collection, item, {
             roleId: (req.user?.role as string | null) ?? null,
-            isAdmin: !!req.isAdmin
+            isAdmin: !!req.isAdmin,
+            user: req.user,
+            req
           })
           if (!gate.ok) {
             rec.skip(item, gate.reason ?? 'addendums unavailable here')

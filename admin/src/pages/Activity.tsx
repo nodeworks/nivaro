@@ -104,7 +104,12 @@ function filtersFromUrl(p: URLSearchParams): ActivityFilters {
 
 export function ActivityPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const view: LogView = searchParams.get('view') === 'table' ? 'table' : 'timeline'
+  // Not an administrator = a core.activity.read_all holder (the page guard lets no one else in):
+  // the Table, which is what their permission opens; the whole-log Timeline, saved views and
+  // the search box read routes that stay with administrators.
+  const { user } = useAuth()
+  const tableOnly = !user?.is_admin
+  const view: LogView = tableOnly || searchParams.get('view') === 'table' ? 'table' : 'timeline'
   const switchTo = (next: LogView, filters: ActivityFilters) => {
     const p = new URLSearchParams()
     if (next === 'table') {
@@ -118,7 +123,7 @@ export function ActivityPage() {
     setSearchParams(p)
   }
   return view === 'table' ? (
-    <ActivityTableView onSwitch={(f) => switchTo('timeline', f)} />
+    <ActivityTableView onSwitch={tableOnly ? null : (f) => switchTo('timeline', f)} />
   ) : (
     <ActivityTimelineView
       key={searchParams.get('view') ?? 'timeline'}
@@ -128,7 +133,12 @@ export function ActivityPage() {
 }
 
 /** The Table view: its whole state lives in the URL (filters, sort, page, open entry). */
-function ActivityTableView({ onSwitch }: { onSwitch: (f: ActivityFilters) => void }) {
+function ActivityTableView({
+  onSwitch
+}: {
+  /** null = no Timeline to switch to, and no saved views or search box (a holder). */
+  onSwitch: ((f: ActivityFilters) => void) | null
+}) {
   const [searchParams, setSearchParams] = useSearchParams()
   const [activeViewId, setActiveViewId] = useState<number | null>(null)
   const state = useMemo(() => tableStateFromParams(searchParams), [searchParams])
@@ -148,7 +158,9 @@ function ActivityTableView({ onSwitch }: { onSwitch: (f: ActivityFilters) => voi
       <HubToolbar
         description='Every entry as a row: sort any column, filter with the chips, open a row for everything it recorded. Bulk changes fold into one row — open it to see each record.'
         actions={
-          <ViewToggle view='table' onChange={() => onSwitch(state.filters as ActivityFilters)} />
+          onSwitch && (
+            <ViewToggle view='table' onChange={() => onSwitch(state.filters as ActivityFilters)} />
+          )
         }
       />
       <div className='flex min-h-0 flex-1 flex-col bg-slate-50 p-3 sm:p-4 dark:bg-background'>
@@ -157,22 +169,26 @@ function ActivityTableView({ onSwitch }: { onSwitch: (f: ActivityFilters) => voi
           onStateChange={setState}
           storageKey='activity-log-table'
           toolbarStart={
-            <ActivitySearchBox
-              onParsed={(r) => {
-                setActiveViewId(null)
-                setFilters(r.filters)
-              }}
-            />
+            onSwitch && (
+              <ActivitySearchBox
+                onParsed={(r) => {
+                  setActiveViewId(null)
+                  setFilters(r.filters)
+                }}
+              />
+            )
           }
           toolbarEnd={
-            <SavedViewsMenu
-              filters={cleanFilters(state.filters as ActivityFilters)}
-              activeId={activeViewId}
-              onApply={(v) => {
-                setActiveViewId(v?.id ?? null)
-                setFilters(v ? v.filters : {})
-              }}
-            />
+            onSwitch && (
+              <SavedViewsMenu
+                filters={cleanFilters(state.filters as ActivityFilters)}
+                activeId={activeViewId}
+                onApply={(v) => {
+                  setActiveViewId(v?.id ?? null)
+                  setFilters(v ? v.filters : {})
+                }}
+              />
+            )
           }
         />
       </div>

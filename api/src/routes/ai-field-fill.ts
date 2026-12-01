@@ -14,8 +14,9 @@ import {
 } from '../services/ai-design/field-fill.js'
 import { AiUnavailableError, defaultComplete, titleCase } from '../services/ai-design/model.js'
 import { canUpdateItem, readOne } from '../services/items.js'
-import { parseRecordConditions, roleAllows } from '../services/layout-patch.js'
+import { layoutRoleLists, parseRecordConditions, roleAllows } from '../services/layout-patch.js'
 import { can, getAllowedFields } from '../services/permissions.js'
+import { permissionsForLists } from '../services/role-list-access.js'
 import { isSystemCollection } from '../services/system-collections.js'
 import { matchesRecordConditions } from './collection-layouts.js'
 
@@ -87,7 +88,16 @@ export async function aiFieldFillRoutes(app: FastifyInstance) {
       .first()) as Record<string, unknown> | undefined
     if (!layout) return reply.code(404).send({ error: 'Layout not found' })
     const type = layout.layout_type == null ? 'grouped' : String(layout.layout_type)
-    if (type !== 'grouped' || !roleAllows(layout, user.role ?? null, !!req.isAdmin)) return denied()
+    if (
+      type !== 'grouped' ||
+      !roleAllows(
+        layout,
+        user.role ?? null,
+        !!req.isAdmin,
+        await permissionsForLists(user, layoutRoleLists([layout]), req)
+      )
+    )
+      return denied()
 
     const config = readAiFill(await placementOverrides(layoutId, field))
     if (!config?.enabled || !config.prompt) return denied()

@@ -6,8 +6,9 @@ import { config } from '../config.js'
 import { db } from '../db/index.js'
 import { getTenantId } from '../db/tenant-context.js'
 import { describeTls, type TlsSettings } from '../db/tls-options.js'
-import { authenticate, requireAdmin } from '../middleware/authenticate.js'
+import { authenticate, requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { bootState } from '../services/boot-phases.js'
+import { OPS_VIEW_HEALTH } from '../services/core-permissions/integrations-people-ops.js'
 import {
   hubSharedConfig,
   isMultiTenant,
@@ -270,7 +271,7 @@ export async function healthRoutes(app: FastifyInstance) {
   // #666 — availability, p95 and error-budget burn per instance vs targets.
   app.get(
     '/health/slo',
-    { preHandler: [requireAdmin, refuseOnSharedDeployment] },
+    { preHandler: [requireAdminOrPermission(OPS_VIEW_HEALTH), refuseOnSharedDeployment] },
     async (_req, reply) => {
       const { computeSlo } = await import('../services/slo.js')
       return reply.send({ data: await computeSlo() })
@@ -279,7 +280,7 @@ export async function healthRoutes(app: FastifyInstance) {
 
   app.get(
     '/health/detailed',
-    { preHandler: [requireAdmin, refuseOnSharedDeployment] },
+    { preHandler: [requireAdminOrPermission(OPS_VIEW_HEALTH), refuseOnSharedDeployment] },
     async (_req, reply) => {
       // DB latency
       const dbStart = Date.now()

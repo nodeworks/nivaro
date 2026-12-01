@@ -15,8 +15,10 @@ import { type M2MFieldInfo, m2mFields } from './bulk-m2m.js'
 import { getFields, getRelations } from './collections.js'
 import { selectInChunks } from './db-batch.js'
 import { readItems } from './items.js'
+import { layoutRoleLists } from './layout-patch.js'
 import { todayInInstance } from './layout-resolve-rules.js'
 import { getAllowedFields } from './permissions.js'
+import { permissionsForLists } from './role-list-access.js'
 
 /**
  * #2722 — bulk "Update field" by form. The bulk bar offers only the fields on
@@ -239,7 +241,16 @@ export async function resolveFormsForRecords(
     for (const r of found) rows.set(idKey(r.id), r)
   }
   const userRoleId = isAdmin ? null : roleId
-  const ctx = { userId, today: todayInInstance(), viewport: null }
+  const permissions =
+    isAdmin || !userId
+      ? null
+      : await permissionsForLists({ id: userId, role: roleId } as User, layoutRoleLists(layouts))
+  const ctx = {
+    userId,
+    today: todayInInstance(),
+    viewport: null,
+    ...(permissions && permissions.size > 0 ? { permissions } : {})
+  }
   for (const id of ids) {
     const record = rows.get(idKey(id)) ?? (columns.length > 1 ? null : { id })
     out.set(idKey(id), pickBestLayoutTraced(layouts, userRoleId, record, isAdmin, ctx).row)

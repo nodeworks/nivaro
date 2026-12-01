@@ -1,8 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { Knex } from 'knex'
 import { isMssql } from '../db/dialect.js'
 import { db } from '../db/index.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { adminRefusal, requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { applyActivityFilters, normalizeActivityFilters } from '../services/activity-filters.js'
+import {
+  activityFilterRefusal,
+  holderActivityRows,
+  holderActivityScope
+} from '../services/activity-holder-gate.js'
 import { activityLabelsFor, optionalActivityColumns } from '../services/activity-readable.js'
 import {
   largestBurstOf,
@@ -25,6 +31,8 @@ import {
   reportFilters
 } from '../services/activity-report-filters.js'
 import { activityLabelRefs } from '../services/activity-sentence.js'
+import { boundedFilters, FILTER_DEFAULT_DAYS } from '../services/activity-table.js'
+import { ACTIVITY_READ_ALL } from '../services/core-permissions/admin-abilities.js'
 import { selectInChunks } from '../services/db-batch.js'
 import {
   assertExportDiskRoom,
@@ -47,6 +55,7 @@ import {
   startExportRun
 } from '../services/export-runs.js'
 import { clientGoneSignal } from '../services/read-gate.js'
+import { hasPermission } from '../services/special-permissions.js'
 import type { User } from '../types.js'
 import { pageRows } from './activity.js'
 
@@ -72,75 +81,83 @@ function toCSV(rows: Record<string, unknown>[], columns?: readonly string[]): st
 
 export async function reportsRoutes(app: FastifyInstance) {
   // GET /api/reports/activity
-  app.get('/activity', { preHandler: requireAdmin }, async (req, reply) => {
-    const q = req.query as Record<string, string>
-    // The Audit report's export: GET /api/activity's filters, sentences + raw columns.
-    if (q.format === 'csv' && (q.readable === '1' || q.readable === 'true')) {
-      return readableCsv(app, req, reply, q)
-    }
-    const page = Math.max(1, q.page ? Number(q.page) : 1)
-    const limit = Math.min(q.limit ? Number(q.limit) : 50, 500)
-    const offset = (page - 1) * limit
-    const format = q.format === 'csv' ? 'csv' : 'json'
+  app.get(
+    '/activity',
+    { preHandler: requireAdminOrPermission(ACTIVITY_READ_ALL) },
+    async (req, reply) => {
+      const q = req.query as Record<string, string>
+      // The Audit report's export: GET /api/activity's filters, sentences + raw columns. Also
+      // open to holders of "Read the full activity log" (read as them, no View-as administrator);
+      // the raw list below stays with administrators.
+      if (q.format === 'csv' && (q.readable === '1' || q.readable === 'true')) {
+        return readableCsv(app, req, reply, q)
+      }
+      const refusal = adminRefusal(req)
+      if (refusal) return reply.code(403).send(refusal)
+      const page = Math.max(1, q.page ? Number(q.page) : 1)
+      const limit = Math.min(q.limit ? Number(q.limit) : 50, 500)
+      const offset = (page - 1) * limit
+      const format = q.format === 'csv' ? 'csv' : 'json'
 
-    const base = () => db('nivaro_activity as a').leftJoin('nivaro_users as u', 'a.user', 'u.id')
+      const base = () => db('nivaro_activity as a').leftJoin('nivaro_users as u', 'a.user', 'u.id')
 
-    const query = base()
-      .select(
-        'a.id',
-        'a.action',
-        'a.collection',
-        'a.item',
-        'a.timestamp',
-        'a.user as user_id',
-        'u.first_name',
-        'u.last_name',
-        'u.email as user_email'
-      )
-      .orderBy('a.timestamp', 'desc')
+      const query = base()
+        .select(
+          'a.id',
+          'a.action',
+          'a.collection',
+          'a.item',
+          'a.timestamp',
+          'a.user as user_id',
+          'u.first_name',
+          'u.last_name',
+          'u.email as user_email'
+        )
+        .orderBy('a.timestamp', 'desc')
 
-    const countQuery = base().count('a.id as count')
+      const countQuery = base().count('a.id as count')
 
-    if (q.collection) {
-      query.where('a.collection', q.collection)
-      countQuery.where('a.collection', q.collection)
-    }
-    if (q.user) {
-      query.where('a.user', q.user)
-      countQuery.where('a.user', q.user)
-    }
-    if (q.action) {
-      query.where('a.action', q.action)
-      countQuery.where('a.action', q.action)
-    }
-    const from = parseReportDate(q.from, 'start')
-    const to = parseReportDate(q.to, 'end')
-    if (from === 'invalid' || to === 'invalid') {
-      return reply.status(400).send({ error: '`from` / `to` must be valid dates' })
-    }
-    if (from) {
-      query.where('a.timestamp', '>=', from)
-      countQuery.where('a.timestamp', '>=', from)
-    }
-    if (to) {
-      query.where('a.timestamp', '<=', to)
-      countQuery.where('a.timestamp', '<=', to)
-    }
+      if (q.collection) {
+        query.where('a.collection', q.collection)
+        countQuery.where('a.collection', q.collection)
+      }
+      if (q.user) {
+        query.where('a.user', q.user)
+        countQuery.where('a.user', q.user)
+      }
+      if (q.action) {
+        query.where('a.action', q.action)
+        countQuery.where('a.action', q.action)
+      }
+      const from = parseReportDate(q.from, 'start')
+      const to = parseReportDate(q.to, 'end')
+      if (from === 'invalid' || to === 'invalid') {
+        return reply.status(400).send({ error: '`from` / `to` must be valid dates' })
+      }
+      if (from) {
+        query.where('a.timestamp', '>=', from)
+        countQuery.where('a.timestamp', '>=', from)
+      }
+      if (to) {
+        query.where('a.timestamp', '<=', to)
+        countQuery.where('a.timestamp', '<=', to)
+      }
 
-    if (format === 'csv') {
-      // No pagination for CSV export — fetch all matching rows
-      const rows = (await query) as Record<string, unknown>[]
-      const csv = toCSV(rows)
-      reply.header('Content-Type', 'text/csv')
-      reply.header('Content-Disposition', 'attachment; filename="activity-report.csv"')
-      return reply.send(csv)
-    }
+      if (format === 'csv') {
+        // No pagination for CSV export — fetch all matching rows
+        const rows = (await query) as Record<string, unknown>[]
+        const csv = toCSV(rows)
+        reply.header('Content-Type', 'text/csv')
+        reply.header('Content-Disposition', 'attachment; filename="activity-report.csv"')
+        return reply.send(csv)
+      }
 
-    query.limit(limit).offset(offset)
-    const [data, countRows] = await Promise.all([query, countQuery])
-    const total = Number((countRows[0] as { count: string | number }).count)
-    return reply.send({ data, total, page, limit })
-  })
+      query.limit(limit).offset(offset)
+      const [data, countRows] = await Promise.all([query, countQuery])
+      const total = Number((countRows[0] as { count: string | number }).count)
+      return reply.send({ data, total, page, limit })
+    }
+  )
 
   // GET /api/reports/summary
   // Always windowed (last SUMMARY_DEFAULT_DAYS days when no `from`); aggregates read
@@ -213,6 +230,21 @@ export async function reportsRoutes(app: FastifyInstance) {
  * or one that usually takes long) answers 202 and runs the same build as a job — progress and
  * Cancel in the Jobs tray, the file saved privately for the administrator.
  */
+/**
+ * A holder of "Read the full activity log" (not an administrator) with no date filter: the same
+ * default window as their activity table (their reach is unindexed — never a scan of the whole
+ * log). Null windowFrom = no window applied (an administrator, or a date was given).
+ */
+function holderCsvWindow(
+  isAdmin: boolean,
+  filters: ActivityFilters,
+  now = new Date()
+): { filters: ActivityFilters; windowFrom: Date | null } {
+  if (isAdmin) return { filters, windowFrom: null }
+  const b = boundedFilters({ filters, sort: { key: 'when', dir: 'desc' } }, now, true)
+  return { filters: b.filters, windowFrom: b.defaultedFrom }
+}
+
 async function readableCsv(
   app: FastifyInstance,
   req: FastifyRequest,
@@ -221,6 +253,12 @@ async function readableCsv(
 ) {
   const parsed = normalizeActivityFilters(q)
   if (parsed.errors.length) return reply.status(400).send({ error: parsed.errors.join('; ') })
+  // A holder of "Read the full activity log": the same filter gate as the table and facets.
+  const filterRefusal = await activityFilterRefusal(req.user as User, !!req.isAdmin, parsed.filters)
+  if (filterRefusal)
+    return reply
+      .status(filterRefusal.status)
+      .send({ error: filterRefusal.error, code: filterRefusal.code })
   const mode = parseBackgroundMode(q.background)
   const refusal = mode === 'off' ? null : backgroundRefusal(req)
   if (mode === 'always' && refusal)
@@ -228,7 +266,10 @@ async function readableCsv(
   const user = req.user!
   const isAdmin = !!req.isAdmin
   if (mode !== 'off' && !refusal) {
-    const ids = await readableCsvIds(parsed.filters)
+    const ids = await readableCsvIds(
+      holderCsvWindow(isAdmin, parsed.filters).filters,
+      isAdmin ? undefined : await holderActivityScope(user, parsed.filters, { cacheOn: req })
+    )
     const rows = Math.min(ids.length, READABLE_CSV_MAX)
     if (
       await decideBackground(mode, {
@@ -274,9 +315,17 @@ async function readableCsv(
   noteExportDuration('audit', 'audit', Date.now() - startedAt, app.redis ?? null)
   reply.header('X-Export-Rows', String(file.rows))
   reply.header('X-Export-Truncated', file.truncated ? '1' : '0')
-  reply.header('Access-Control-Expose-Headers', 'X-Export-Rows, X-Export-Truncated')
+  // A holder's default window, said in the answer and the file name (audit-report-…-last-30-days).
+  const { windowFrom } = holderCsvWindow(isAdmin, parsed.filters)
+  if (windowFrom) reply.header('X-Export-Window-From', windowFrom.toISOString())
+  reply.header(
+    'Access-Control-Expose-Headers',
+    'X-Export-Rows, X-Export-Truncated, X-Export-Window-From'
+  )
   // Streamed from the temp file, which is removed once sent (services/export-files.ts).
-  return sendExportFile(reply, file, { disposition: 'attachment; filename="audit-report.csv"' })
+  return sendExportFile(reply, file, {
+    disposition: `attachment; filename="${windowFrom ? file.filename : 'audit-report.csv'}"`
+  })
 }
 
 /** A background audit CSV, rebuilt from its job (services/export-kinds.ts). */
@@ -285,21 +334,27 @@ export async function auditExportFromJob(
   who: ExportPrincipal,
   ctx: ExportContext
 ): Promise<ExportFile> {
-  // The report is for administrators (requireAdmin): judged again for the person as they are now.
-  if (!who.isAdmin) throw new ExportRunError(403, 'The audit report is for administrators')
+  // Administrators and holders of "Read the full activity log": judged again as they are now.
+  if (!who.isAdmin && !(await hasPermission(who.user, ACTIVITY_READ_ALL)))
+    throw new ExportRunError(403, 'The audit report is for administrators')
   const q = ((job.params as { query?: Record<string, string> }).query ?? {}) as Record<
     string,
     string
   >
   const parsed = normalizeActivityFilters(q)
   if (parsed.errors.length) throw new ExportRunError(400, parsed.errors.join('; '))
+  const refusal = await activityFilterRefusal(who.user, who.isAdmin, parsed.filters)
+  if (refusal) throw new ExportRunError(refusal.status, refusal.error, refusal.code)
   return buildReadableCsv(who.user, who.isAdmin, parsed.filters, q.tz, ctx)
 }
 
 type ActivityFilters = ReturnType<typeof normalizeActivityFilters>['filters']
 
 /** The matching entry ids, newest first, one past the cap (so the cap can be told). */
-async function readableCsvIds(filters: ActivityFilters): Promise<number[]> {
+async function readableCsvIds(
+  filters: ActivityFilters,
+  restrict?: (qb: Knex.QueryBuilder) => void
+): Promise<number[]> {
   const idQuery = db('nivaro_activity as a')
     .select('a.id')
     .orderBy([
@@ -311,6 +366,8 @@ async function readableCsvIds(filters: ActivityFilters): Promise<number[]> {
     mssql: isMssql(db),
     columns: await optionalActivityColumns()
   })
+  // A holder of "Read the full activity log": only their reach (activity-holder-gate).
+  restrict?.(idQuery)
   return ((await idQuery) as Array<{ id: number | string }>).map((r) => Number(r.id))
 }
 
@@ -324,7 +381,11 @@ export async function buildReadableCsv(
   opts: { signal?: AbortSignal } = {}
 ): Promise<ExportFile> {
   await assertExportDiskRoom()
-  const all = await readableCsvIds(filters)
+  const window = holderCsvWindow(isAdmin, filters)
+  const all = await readableCsvIds(
+    window.filters,
+    isAdmin ? undefined : await holderActivityScope(user, filters)
+  )
   const truncated = all.length > READABLE_CSV_MAX
   const ids = truncated ? all.slice(0, READABLE_CSV_MAX) : all
   const timeZone = csvTimeZone(tz)
@@ -339,7 +400,10 @@ export async function buildReadableCsv(
     for (let i = 0; i < ids.length; i += READABLE_CSV_CHUNK) {
       if (opts.signal?.aborted) throw new ExportAborted()
       await ctx?.throwIfCancelled()
-      const rows = await pageRows(ids.slice(i, i + READABLE_CSV_CHUNK))
+      const page = await pageRows(ids.slice(i, i + READABLE_CSV_CHUNK))
+      // A holder of "Read the full activity log": no IP / user agent, no View-as administrator
+      // (and no View-as move attribution row), as GET /api/activity reads for a non-admin.
+      const rows = isAdmin ? page : await holderActivityRows(user, page)
       const labels = await activityLabelsFor(user, activityLabelRefs(rows as never), {
         isAdmin
       }).catch(() => ({}))
@@ -358,7 +422,9 @@ export async function buildReadableCsv(
     await out.close()
     return {
       path: out.path,
-      filename: `audit-report-${new Date().toISOString().slice(0, 10)}.csv`,
+      filename: `audit-report-${new Date().toISOString().slice(0, 10)}${
+        window.windowFrom ? `-last-${FILTER_DEFAULT_DAYS}-days` : ''
+      }.csv`,
       contentType: 'text/csv; charset=utf-8',
       rows: done,
       truncated

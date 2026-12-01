@@ -45,6 +45,7 @@ vi.mock('../../../middleware/authenticate.js', () => {
     authenticate: vi.fn(set),
     requireAuth: vi.fn(set),
     requireAdmin: vi.fn(set),
+    requireAdminOrPermission: () => vi.fn(set),
     credentialMintRefusal
   }
 })

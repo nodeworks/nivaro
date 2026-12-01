@@ -4,12 +4,29 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // R1: both deploy routes judge the procedure name outside comments, so a decoy comment naming
 // one procedure cannot get another procedure's header deployed.
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async () => {}),
-  requireAdmin: vi.fn(async (req: { user?: unknown }) => {
-    req.user = { id: 'admin', email: 'a@x' }
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => ({
+    authenticate: vi.fn(async () => {}),
+    requireAdmin: vi.fn(async (req: { user?: unknown }) => {
+      req.user = { id: 'admin', email: 'a@x' }
+    })
   })
-}))
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
+  }
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
+})
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 
 // The config store and import definitions in memory (the Procedures page writes through config).

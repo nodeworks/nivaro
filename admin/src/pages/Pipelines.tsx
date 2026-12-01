@@ -204,7 +204,12 @@ function DeletePipelineDialog({
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 
+/** Administrators only (the owner-matrix permission is not in this release). */
 export function PipelinesPage() {
+  return <AdminPipelinesPage />
+}
+
+function AdminPipelinesPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const importInputRef = useRef<HTMLInputElement>(null)

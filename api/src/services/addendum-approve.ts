@@ -1,7 +1,9 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { refreshAddendumRollups } from './addendum-rollups.js'
+import { ADDENDUMS_CREATE } from './core-permissions/role-lists.js'
+import { holdsPermission, permissionsForLists, roleListMatches } from './role-list-access.js'
 
 /**
  * Addendum approval — the ONE apply-back implementation, shared by:
@@ -784,7 +786,16 @@ export async function revertAddendumApproval(
 export async function canCreateAddendum(
   parentCollection: string,
   parentId: string | number,
-  opts: { roleId?: string | null; isAdmin?: boolean } = {}
+  opts: {
+    roleId?: string | null
+    isAdmin?: boolean
+    /**
+     * The person asking (special permissions): a `perm:` entry in the allowed roles admits its
+     * holders, and core.addendums.create admits them beside the list. Absent = role only.
+     */
+    user?: User | null
+    req?: FastifyRequest
+  } = {}
 ): Promise<{ ok: boolean; reason?: string }> {
   const col = (await db('nivaro_collections')
     .where({ collection: parentCollection })
@@ -803,7 +814,14 @@ export async function canCreateAddendum(
   if (!opts.isAdmin && col?.addendum_allowed_roles) {
     const allowedRoles = parseJsonSafe(col.addendum_allowed_roles) as string[] | null
     if (Array.isArray(allowedRoles) && allowedRoles.length > 0) {
-      if (!opts.roleId || !allowedRoles.includes(opts.roleId)) {
+      const who = opts.user ? { ...opts.user, role: opts.roleId ?? opts.user.role } : null
+      const permissions = await permissionsForLists(who, [allowedRoles], opts.req)
+      const listed = roleListMatches(
+        allowedRoles,
+        { role: opts.roleId ?? null, isAdmin: false, permissions },
+        true
+      )
+      if (!listed && !(await holdsPermission(who, ADDENDUMS_CREATE, opts.req))) {
         return {
           ok: false,
           reason: 'Your role is not allowed to create addendums for this collection'

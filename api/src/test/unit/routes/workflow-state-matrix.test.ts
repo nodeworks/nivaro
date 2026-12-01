@@ -34,20 +34,23 @@ function login(role: string | null, isAdmin = false) {
   currentUser.isAdmin = isAdmin
 }
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  requireAuth: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: currentUser.id, role: currentUser.role }
-    req.isAdmin = currentUser.isAdmin
-  }),
-  requireAdmin: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: currentUser.id, role: currentUser.role }
-    req.isAdmin = currentUser.isAdmin
-  }),
-  authenticate: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: currentUser.id, role: currentUser.role }
-    req.isAdmin = currentUser.isAdmin
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    requireAuth: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: currentUser.id, role: currentUser.role }
+      req.isAdmin = currentUser.isAdmin
+    }),
+    requireAdmin: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: currentUser.id, role: currentUser.role }
+      req.isAdmin = currentUser.isAdmin
+    }),
+    authenticate: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: currentUser.id, role: currentUser.role }
+      req.isAdmin = currentUser.isAdmin
+    })
+  }
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../services/queue-materialization.js', () => ({

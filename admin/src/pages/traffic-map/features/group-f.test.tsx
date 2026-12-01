@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 
+vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: { id: 'admin-1', is_admin: true } }) }))
 vi.mock('@/lib/socket', () => ({
   joinWatchRoom: vi.fn(() => vi.fn()),
   adminRealtime: {

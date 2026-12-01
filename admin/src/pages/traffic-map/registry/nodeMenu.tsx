@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { type NavigateFunction, useInRouterContext, useNavigate } from 'react-router'
 import { cn } from '@/lib/utils'
 import type { Selection } from '../types'
-import { byOrder, type Registered } from './registry'
+import { forViewer, type Registered } from './registry'
 
 /**
  * Node context menu (#2851): right-click a node on the map for actions on it ("Simulate down",
@@ -37,9 +37,9 @@ export interface NodeMenuProvider extends Registered {
 export const nodeMenuProviders: NodeMenuProvider[] = []
 
 /** Every entry the providers offer for `sel`, in provider order (a throwing provider adds none). */
-export function nodeMenuEntries(sel: Selection): NodeMenuEntry[] {
+export function nodeMenuEntries(sel: Selection, readOnly = false): NodeMenuEntry[] {
   const out: NodeMenuEntry[] = []
-  for (const p of byOrder(nodeMenuProviders)) {
+  for (const p of forViewer(nodeMenuProviders, readOnly)) {
     try {
       out.push(...p.entries(sel))
     } catch {

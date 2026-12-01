@@ -1,6 +1,7 @@
 import { db } from '../../db/index.js'
 import { registerAppKeyed } from '../app-forget.js'
 import { instanceKey } from '../instance-key.js'
+import { PERM_ENTRY_RE } from '../role-list-rule.js'
 import { currentTenantKey } from '../tenant-rooms.js'
 import { ChaosError } from './gate.js'
 
@@ -81,7 +82,9 @@ export const CHAOS_SETTINGS_DEFAULTS: ChaosSettings = {
   monkey: MONKEY_DEFAULTS
 }
 
-const UUID_RE = /^[0-9a-f-]{36}$/i
+/** An operator_roles entry: a role id, or `perm:<key>` (a special permission). */
+const ROLE_ID_RE = /^[0-9a-fA-F-]{36}$/
+const OPERATOR_RE = { test: (s: string) => ROLE_ID_RE.test(s) || PERM_ENTRY_RE.test(s) }
 const FAULT_KEY_RE = /^[a-z][a-z0-9_:-]{1,80}$/
 const ENV_KEY_RE = /^[\w.-]{1,60}$/
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -100,7 +103,7 @@ function capNum(raw: unknown, min: number, max: number): number | null {
   return Math.round(Math.min(max, Math.max(min, n)))
 }
 
-function keyList(raw: unknown, re: RegExp, limit = 100): string[] {
+function keyList(raw: unknown, re: { test(s: string): boolean }, limit = 100): string[] {
   const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[\s,]+/) : []
   const out: string[] = []
   for (const v of list) {
@@ -167,7 +170,10 @@ export function normalizeChaosSettings(raw: unknown): ChaosSettings {
     if (ENV_KEY_RE.test(k)) environments[k] = normalizeCaps(v)
   }
   return {
-    operator_roles: keyList(src.operator_roles, UUID_RE, 50).map((s) => s.toLowerCase()),
+    // Role ids lower-cased; `perm:<key>` entries (special permissions) kept as saved.
+    operator_roles: keyList(src.operator_roles, OPERATOR_RE, 50).map((s) =>
+      s.startsWith('perm:') ? s : s.toLowerCase()
+    ),
     environments,
     monkey: normalizeMonkey(src.monkey)
   }
@@ -184,8 +190,8 @@ export function mergeChaosPatch(stored: ChaosSettings, patch: unknown): ChaosSet
     if (!['operator_roles', 'environments', 'monkey'].includes(k)) bad.push(`unknown key ${k}`)
   if (p.operator_roles !== undefined) {
     if (!Array.isArray(p.operator_roles)) bad.push('operator_roles must be a list of role ids')
-    else if (p.operator_roles.some((r) => !UUID_RE.test(String(r))))
-      bad.push('operator_roles must hold role ids')
+    else if (p.operator_roles.some((r) => !OPERATOR_RE.test(String(r))))
+      bad.push('operator_roles must hold role ids or special permissions')
   }
   if (p.environments !== undefined) {
     const envs = obj(p.environments)

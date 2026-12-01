@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { PIPELINES_EDIT } from '../services/core-permissions/integrations-people-ops.js'
 import {
   evaluateRowRules,
   evaluateRulesForTrigger,
@@ -21,6 +22,11 @@ import {
   readOne,
   updateOne
 } from '../services/items.js'
+import {
+  collectionByParam,
+  collectionFromBody,
+  holderOfKeyForCollection
+} from '../services/ops-permission-gates.js'
 import { can, getAllowedFields } from '../services/permissions.js'
 import { getLabels } from '../services/queues.js'
 import { planRowRuleChanges } from '../services/row-rules-apply.js'
@@ -173,7 +179,18 @@ export async function fieldRulesRoutes(app: FastifyInstance) {
   )
 
   // POST /field-rules — create rule (admin only)
-  app.post('/', { preHandler: requireAdmin }, async (req, reply) => {
+  // Administrators; holders of core.pipelines.edit for collections they can read.
+  // core.pipelines.edit is NOT REGISTERED in this release (controller ruling 2026-12-01): plain
+  // requireAdmin, so neither a grant row nor an extension declaring the key opens these. The
+  // holder gates stay (dormant) for when it is registered again: set PIPELINES_EDIT_SHIPS then.
+  const PIPELINES_EDIT_SHIPS = false as boolean
+  const editRuleById = PIPELINES_EDIT_SHIPS
+    ? holderOfKeyForCollection(PIPELINES_EDIT, collectionByParam('nivaro_field_rules', 'id', 'int'))
+    : [requireAdmin]
+  const newRule = PIPELINES_EDIT_SHIPS
+    ? holderOfKeyForCollection(PIPELINES_EDIT, collectionFromBody())
+    : [requireAdmin]
+  app.post('/', { preHandler: newRule }, async (req, reply) => {
     const body = req.body as FieldRuleBody
 
     if (!body.collection || body.trigger_field == null || body.target_field == null) {
@@ -231,7 +248,7 @@ export async function fieldRulesRoutes(app: FastifyInstance) {
   // PATCH /field-rules/:id — update rule (admin only)
   app.patch<{ Params: { id: string } }>(
     '/:id',
-    { preHandler: requireAdmin },
+    { preHandler: editRuleById },
     async (req, reply) => {
       const id = Number(req.params.id)
       const existing = await db('nivaro_field_rules').where({ id }).first()
@@ -298,7 +315,7 @@ export async function fieldRulesRoutes(app: FastifyInstance) {
   // DELETE /field-rules/:id — delete rule (admin only)
   app.delete<{ Params: { id: string } }>(
     '/:id',
-    { preHandler: requireAdmin },
+    { preHandler: editRuleById },
     async (req, reply) => {
       const id = Number(req.params.id)
       const existing = await db('nivaro_field_rules').where({ id }).first()

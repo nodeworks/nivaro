@@ -24,6 +24,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, type Dashboard } from '@/lib/api'
+import { useHolds } from '@/lib/use-page-access'
 import { cn, formatDate } from '@/lib/utils'
 
 // ─── Create dialog ────────────────────────────────────────────────────────────
@@ -150,6 +151,9 @@ function CreateDashboardDialog({
 
 export function DashboardsPage() {
   const navigate = useNavigate()
+  // core.dashboards.create (every role on day one): New and Draft with AI. Opening the
+  // dashboards shared with you needs nothing.
+  const canCreate = useHolds('core.dashboards.create')
   const queryClient = useQueryClient()
   const [showCreate, setShowCreate] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
@@ -186,21 +190,23 @@ export function DashboardsPage() {
               </span>
             )}
           </div>
-          <div className='flex items-center gap-2'>
-            <Button
-              size='sm'
-              variant='outline'
-              onClick={() => navigate('/dashboards/draft')}
-              data-tip='Describe it and get a preview built from data you can read'
-            >
-              <Sparkles className='mr-1.5 h-3.5 w-3.5' />
-              Draft with AI
-            </Button>
-            <Button size='sm' onClick={() => setShowCreate(true)}>
-              <Plus className='mr-1.5 h-3.5 w-3.5' />
-              New Dashboard
-            </Button>
-          </div>
+          {canCreate === true && (
+            <div className='flex items-center gap-2'>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => navigate('/dashboards/draft')}
+                data-tip='Describe it and get a preview built from data you can read'
+              >
+                <Sparkles className='mr-1.5 h-3.5 w-3.5' />
+                Draft with AI
+              </Button>
+              <Button size='sm' onClick={() => setShowCreate(true)}>
+                <Plus className='mr-1.5 h-3.5 w-3.5' />
+                New Dashboard
+              </Button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -227,11 +233,17 @@ export function DashboardsPage() {
               No dashboards yet
             </h3>
             <p className='mt-1.5 max-w-xs text-center text-[13px] text-slate-400'>
-              Create a dashboard and add KPI widgets to monitor your collections.
+              {canCreate === undefined
+                ? null
+                : canCreate
+                  ? 'Create a dashboard and add KPI widgets to monitor your collections.'
+                  : 'Dashboards shared with you show here.'}
             </p>
-            <Button className='mt-6' onClick={() => setShowCreate(true)}>
-              <Plus className='mr-1.5 h-3.5 w-3.5' /> Create your first dashboard
-            </Button>
+            {canCreate === true && (
+              <Button className='mt-6' onClick={() => setShowCreate(true)}>
+                <Plus className='mr-1.5 h-3.5 w-3.5' /> Create your first dashboard
+              </Button>
+            )}
           </div>
         ) : (
           <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'>

@@ -1,8 +1,9 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify'
 import { db } from '../db/index.js'
 import { loadedExtensionLabels } from '../extensions/loader.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { getRealtimeStats } from '../plugins/socketio.js'
+import { TRAFFIC_MAP_VIEW } from '../services/core-permissions/ai-comms-reports.js'
 import { selectInChunks } from '../services/db-batch.js'
 import { isMultiTenant, perAppJobs } from '../services/deployment-mode.js'
 import { currentSeq } from '../services/event-journal.js'
@@ -15,6 +16,7 @@ import {
   entityTapDetails,
   HistoryUnavailableError
 } from '../services/traffic-entity-history.js'
+import { forTrafficHolder, holderExt } from '../services/traffic-holder-view.js'
 import {
   buildSnapshot,
   seenCallerKeys,
@@ -224,13 +226,55 @@ function cloudAllowed(req: { routeOptions?: { url?: string; config?: unknown } }
   return CLOUD_ROUTES.has(cut >= 0 ? url.slice(cut + '/traffic-map'.length) : url)
 }
 
+/**
+ * The read-only routes the map itself needs to render (paths under /api/traffic-map). A holder of
+ * `core.traffic_map.view` may call exactly these with GET/HEAD; the live feed is the
+ * `traffic-map` socket room (plugins/socketio.ts). Every other route, read or write (inspectors,
+ * security and people lenses, credentials, history, probes, debug windows, snapshots,
+ * investigations, actions, settings changes), stays administrator-only.
+ */
+export const TRAFFIC_MAP_HOLDER_ROUTES: readonly string[] = Object.freeze([
+  '/snapshot',
+  '/catalog',
+  '/entity-detail',
+  '/topology',
+  '/source-detail',
+  '/environment',
+  '/node-info',
+  '/platform-nodes',
+  '/map-settings',
+  '/cluster-snapshot',
+  '/summary'
+])
+
+/** The route template relative to /api/traffic-map ('' when it has none). */
+function mapRouteOf(url: string | undefined): string {
+  const u = url ?? ''
+  const cut = u.indexOf('/traffic-map')
+  return cut >= 0 ? u.slice(cut + '/traffic-map'.length) : u
+}
+
+/**
+ * Who may use /api/traffic-map: administrators, as before; a holder of the special permission
+ * `core.traffic_map.view` may READ the routes in TRAFFIC_MAP_HOLDER_ROUTES, and nothing else.
+ */
+export function trafficMapAccess(): preHandlerAsyncHookHandler {
+  const viewGate = requireAdminOrPermission(TRAFFIC_MAP_VIEW)
+  return async function trafficMapGate(req, reply) {
+    const read = req.method === 'GET' || req.method === 'HEAD'
+    if (read && TRAFFIC_MAP_HOLDER_ROUTES.includes(mapRouteOf(req.routeOptions?.url)))
+      return viewGate.call(this, req, reply)
+    return requireAdmin(req, reply)
+  }
+}
+
 export async function trafficMapRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('onRequest', async (req, reply) => {
     // Cloud: only tenant-aware routes, and only inside a tenant request (#1132).
     if (isMultiTenant() && (!cloudAllowed(req) || currentStoreId() === NO_STORE))
       return reply.code(404).send({ error: 'Not found' })
   })
-  app.addHook('preHandler', requireAdmin)
+  app.addHook('preHandler', trafficMapAccess())
 
   app.get<{ Querystring: { window?: string } }>('/snapshot', async (req, reply) => {
     const windowS = Number(req.query.window ?? 60)
@@ -241,7 +285,9 @@ export async function trafficMapRoutes(app: FastifyInstance): Promise<void> {
     }
     const journalSeq = await currentSeq().catch(() => null)
     const { count, users } = socketCounts()
-    return { data: buildSnapshot(windowS as 60 | 300 | 900, { sockets: count, users, journalSeq }) }
+    const snap = buildSnapshot(windowS as 60 | 300 | 900, { sockets: count, users, journalSeq })
+    // A `core.traffic_map.view` holder never sees View-as or the people/security taps.
+    return { data: req.isAdmin ? snap : forTrafficHolder(snap) }
   })
 
   app.get('/catalog', async () => {
@@ -294,7 +340,8 @@ export async function trafficMapRoutes(app: FastifyInstance): Promise<void> {
           .code(400)
           .send({ error: 'key or window is not valid', code: 'ENTITY_DETAIL_PARAMS_INVALID' })
       }
-      return { data: await entityTapDetails(key, windowS, (o, m) => req.log.warn(o, m)) }
+      const details = await entityTapDetails(key, windowS, (o, m) => req.log.warn(o, m))
+      return { data: req.isAdmin ? details : holderExt(details) }
     }
   )
 

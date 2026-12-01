@@ -9,13 +9,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   authorRoles: vi.fn(),
   setAuthorRoles: vi.fn(),
-  rolesRequest: vi.fn()
+  rolesRequest: vi.fn(),
+  permissionsRequest: vi.fn()
 }))
 
-vi.mock('../../../context', () => ({
-  useItemEditAuth: () => ({ isAdmin: true, userId: 'U1' }),
-  useNivaroClient: () => ({ request: h.rolesRequest })
-}))
+vi.mock('../../../context', async (orig) => {
+  const real = await orig<typeof import('../../../context')>()
+  // /special-permissions answers the permission catalog; every other read is the roles list.
+  const client = {
+    request: (cmd: { _path?: string }) =>
+      cmd?._path === '/special-permissions' ? h.permissionsRequest(cmd) : h.rolesRequest(cmd)
+  }
+  return {
+    ...real,
+    useItemEditAuth: () => ({ isAdmin: true, userId: 'U1' }),
+    useNivaroClient: () => client,
+    useOptionalNivaroClient: () => client
+  }
+})
 vi.mock('../api', () => ({
   helpVideoApi: () => ({ authorRoles: h.authorRoles, setAuthorRoles: h.setAuthorRoles }),
   helpVideoKeys: { all: ['help-videos'] }
@@ -54,7 +65,7 @@ vi.mock('../editor/PickerCombo', async () => {
       options,
       onPick
     }: {
-      options: Array<{ value: string; label: string }>
+      options: Array<{ value: string; label: string; group?: string }>
       onPick: (v: string) => void
     }) =>
       e(
@@ -63,7 +74,12 @@ vi.mock('../editor/PickerCombo', async () => {
         options.map((o) =>
           e(
             'button',
-            { key: o.value, 'data-pick': o.value, onClick: () => onPick(o.value) },
+            {
+              key: o.value,
+              'data-pick': o.value,
+              'data-group': o.group ?? '',
+              onClick: () => onPick(o.value)
+            },
             o.label
           )
         )
@@ -94,6 +110,11 @@ const ROLES = [
   { id: 'R3', name: 'Role Three' }
 ]
 
+const PERMS = [
+  { key: 'videos.record', label: 'Record help videos' },
+  { key: 'old.key', label: 'Old key', retired_at: '2026-11-01T00:00:00Z' }
+]
+
 let root: ReturnType<typeof createRoot> | null = null
 let el: HTMLElement
 
@@ -117,7 +138,13 @@ async function mountOpen() {
   })
   await flush()
 }
-const chips = () => [...el.querySelectorAll('[data-chip]')].map((c) => c.firstChild?.textContent)
+const chips = () =>
+  [...el.querySelectorAll('[data-chip]')].map((c) =>
+    [...c.childNodes]
+      .filter((n) => n.nodeName !== 'BUTTON')
+      .map((n) => n.textContent)
+      .join('')
+  )
 const click = async (sel: string) => {
   await act(async () => {
     el.querySelector<HTMLElement>(sel)?.click()
@@ -128,6 +155,7 @@ beforeEach(() => {
   h.authorRoles.mockReset().mockResolvedValue(['R1'])
   h.setAuthorRoles.mockReset().mockResolvedValue({})
   h.rolesRequest.mockReset().mockResolvedValue({ data: ROLES })
+  h.permissionsRequest.mockReset().mockResolvedValue({ data: PERMS })
 })
 afterEach(() => {
   act(() => root?.unmount())
@@ -197,5 +225,27 @@ describe('AuthorRolesButton', () => {
     await click('[data-trigger]')
     await flush()
     expect(el.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('offers live special permissions in their own group and stores perm:<key>', async () => {
+    let stored = ['R1']
+    h.authorRoles.mockImplementation(async () => stored)
+    h.setAuthorRoles.mockImplementation(async (list: string[]) => {
+      stored = list
+      return {}
+    })
+    await mountOpen()
+    const pick = el.querySelector<HTMLElement>('[data-pick="perm:videos.record"]')
+    expect(pick?.dataset.group).toBe('Special permissions')
+    expect(pick?.textContent).toBe('Record help videos')
+    expect(el.querySelector('[data-pick="perm:old.key"]')).toBeNull()
+    expect(el.querySelector<HTMLElement>('[data-pick="R2"]')?.dataset.group).toBe('Roles')
+    await click('[data-pick="perm:videos.record"]')
+    await flush()
+    expect(h.setAuthorRoles).toHaveBeenLastCalledWith(['R1', 'perm:videos.record'])
+    // Shown by label with its key glyph, and no longer offered.
+    expect(chips()).toEqual(['Role One', 'Record help videos'])
+    expect(el.querySelector('[data-chip] svg')).not.toBeNull()
+    expect(el.querySelector('[data-pick="perm:videos.record"]')).toBeNull()
   })
 })

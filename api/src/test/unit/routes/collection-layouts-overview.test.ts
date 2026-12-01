@@ -81,16 +81,24 @@ const fake = vi.hoisted(() => {
   return { db, tables, inserts, reset, failInsertInto }
 })
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-user', role: 'user' }
-    req.isAdmin = false
-  }),
-  requireAdmin: vi.fn(async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-admin', role: 'admin-role' }
-    req.isAdmin = true
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(
+      async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
+        req.user = { id: 'test-user', role: 'user' }
+        req.isAdmin = false
+      }
+    ),
+    requireAdmin: vi.fn(
+      async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
+        req.user = { id: 'test-admin', role: 'admin-role' }
+        req.isAdmin = true
+      }
+    )
+  } as Record<string, unknown>
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin ?? (async () => {}) }
+})
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../services/permissions.js', () => ({
   can: vi.fn(async () => true),
@@ -119,7 +127,7 @@ const layouts: Row[] = [
     is_active: 0,
     sort: 2,
     slug: 'ops',
-    conditions: JSON.stringify({ role_ids: ['ops-role'] })
+    conditions: JSON.stringify({ role_ids: ['0a5e0000-0000-4000-8000-0000000000aa'] })
   },
   {
     id: 24,
@@ -138,7 +146,7 @@ beforeEach(() =>
     nivaro_collections: [{ collection: 'inventory_request' }],
     inventory_request: [{ id: 9, is_sparing: true }],
     nivaro_roles: [
-      { id: 'ops-role', name: 'Operations', admin_access: false },
+      { id: '0a5e0000-0000-4000-8000-0000000000aa', name: 'Operations', admin_access: false },
       { id: 'admin-role', name: 'Administrator', admin_access: true }
     ]
   })
@@ -160,12 +168,12 @@ describe('GET /collection-layouts/explain', () => {
 
   it('tests as a role: role preference wins with role names', async () => {
     fake.tables.inventory_request = [{ id: 9, is_sparing: false }]
-    const res = await call('GET', '/explain?collection=inventory_request&item=9&role_id=ops-role')
+    const res = await call('GET', '/explain?collection=inventory_request&item=9&role_id=0a5e0000-0000-4000-8000-0000000000aa')
     const { data } = JSON.parse(res.body)
     expect(data.layout_id).toBe(30)
     expect(data.reason).toEqual({
       kind: 'role',
-      role_ids: ['ops-role'],
+      role_ids: ['0a5e0000-0000-4000-8000-0000000000aa'],
       role_names: ['Operations']
     })
   })
@@ -191,7 +199,7 @@ describe('GET /collection-layouts/preview-as-role — the live path', () => {
   })
 
   it('a plain role gets its role-preference layout', async () => {
-    const res = await call('GET', '/preview-as-role?collection=inventory_request&role_id=ops-role')
+    const res = await call('GET', '/preview-as-role?collection=inventory_request&role_id=0a5e0000-0000-4000-8000-0000000000aa')
     expect(JSON.parse(res.body).data.layout.id).toBe(30)
   })
 })

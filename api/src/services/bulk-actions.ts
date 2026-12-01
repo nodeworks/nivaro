@@ -13,7 +13,11 @@ import {
   parseJsonLoose,
   renderTemplate
 } from './action-guards.js'
-import { adminOnlyTransitionRefusal, commentMissing } from './manual-transition-gate.js'
+import {
+  adminOnlyTransitionRefusal,
+  commentMissing,
+  holdsForceMove
+} from './manual-transition-gate.js'
 import { can } from './permissions.js'
 import {
   coerceBool,
@@ -22,6 +26,7 @@ import {
   type WorkflowTransition
 } from './pipeline-engine.js'
 import { checkTransitionOwner } from './record-access.js'
+import { permissionsForLists, roleListMatches } from './role-list-access.js'
 import { registeredTransitionRefusal } from './transition-checks.js'
 import {
   conditionsMessage,
@@ -338,13 +343,45 @@ export function summarize(
   return text[0].toUpperCase() + text.slice(1)
 }
 
-/** Does this request's user pass the action's access rule? (Admins always do.) */
-export function accessAllows(access: BulkActionAccess, req: FastifyRequest): boolean {
+/**
+ * Does this request's user pass the action's access rule? (Admins always do.) A `perm:<key>`
+ * entry in role_ids admits holders of that key: `permissions` = the caller's keys
+ * (accessPermissions); absent = holds none. An empty role list stays admins only.
+ */
+export function accessAllows(
+  access: BulkActionAccess,
+  req: FastifyRequest,
+  permissions?: ReadonlySet<string> | null
+): boolean {
   if (req.isAdmin) return true
   if (access.mode === 'everyone') return true
   if (access.mode === 'admin') return false
-  const role = req.user?.role ? String(req.user.role).toUpperCase() : null
-  return !!role && (access.role_ids ?? []).some((r) => String(r).toUpperCase() === role)
+  return roleListMatches(
+    access.role_ids ?? [],
+    { role: req.user?.role ?? null, isAdmin: false, permissions },
+    false
+  )
+}
+
+/** The caller's keys, read only when one of these access rules names a permission. */
+export function accessPermissions(
+  accesses: BulkActionAccess[],
+  req: FastifyRequest
+): Promise<ReadonlySet<string>> {
+  if (req.isAdmin) return Promise.resolve(new Set())
+  return permissionsForLists(
+    req.user,
+    accesses.map((a) => (a.mode === 'roles' ? a.role_ids : null)),
+    req
+  )
+}
+
+/** accessAllows for one rule, reading the caller's keys when it names a permission. */
+export async function accessAllowsFor(
+  access: BulkActionAccess,
+  req: FastifyRequest
+): Promise<boolean> {
+  return accessAllows(access, req, await accessPermissions([access], req))
 }
 
 /** Custom (non-builtin) definitions for a collection, in order. */
@@ -423,6 +460,15 @@ export async function setBuiltin(
  * queue claim/release) so a switched-off or restricted built-in cannot be
  * driven from a stale client. Unknown key = allowed (nothing to restrict).
  */
+/** core.records.bulk_delete (every role on day one); admins always. Also asked by GraphQL
+ *  delete_<collection>_items. */
+export async function holdsBulkDelete(req: FastifyRequest): Promise<boolean> {
+  if (req.isAdmin === true) return true
+  const { hasPermission } = await import('./special-permissions.js')
+  const { RECORDS_BULK_DELETE } = await import('./core-permissions/records-workflow.js')
+  return hasPermission(req.user, RECORDS_BULK_DELETE, req).catch(() => false)
+}
+
 export async function builtinAllowed(
   collection: string,
   key: string,
@@ -430,12 +476,29 @@ export async function builtinAllowed(
 ): Promise<boolean> {
   const b = BUILTIN_BULK_ACTIONS.find((x) => x.key === key)
   if (!b) return true
+  // Special permission core.records.bulk_delete (every role on day one): taken away = no bulk
+  // Delete for that person, whatever the list's own access says. Each record is still judged.
+  if (key === 'delete' && !(await holdsBulkDelete(req))) return false
   const o = (await db('nivaro_bulk_actions')
     .where({ collection, key, kind: 'builtin' })
     .first('is_active', 'access')) as Record<string, unknown> | undefined
   if (o && !coerceBool(o.is_active)) return req.isAdmin === true
   const access = b.lockedAccess ? b.defaultAccess : o ? normalizeAccess(o.access) : b.defaultAccess
-  return accessAllows(access, req)
+  if (await accessAllowsFor(access, req)) return true
+  // Special permission core.records.bulk_edit: Update field and Transition where the collection
+  // keeps them for administrators or named roles (never a switched-off one, above). Each record
+  // is still judged as the caller by the route (access, edit locks, transition rules).
+  return BULK_EDIT_KEYS.has(key) && (await holdsBulkEdit(req))
+}
+
+/** The built-ins "Bulk edit from lists" (core.records.bulk_edit) opens. */
+const BULK_EDIT_KEYS: ReadonlySet<string> = new Set(['update-field', 'transition'])
+
+async function holdsBulkEdit(req: FastifyRequest): Promise<boolean> {
+  if (req.isAdmin === true) return true
+  const { hasPermission } = await import('./special-permissions.js')
+  const { RECORDS_BULK_EDIT } = await import('./core-permissions/admin-abilities.js')
+  return hasPermission(req.user, RECORDS_BULK_EDIT, req).catch(() => false)
 }
 
 function fromExtension(def: BulkActionDef, collection: string): AvailableBulkAction {
@@ -522,7 +585,28 @@ export async function listAvailable(
 ): Promise<AvailableBulkAction[]> {
   if (!req.isAdmin && !(await can(req.user as User, 'update', collection))) return []
   const all = await listAllForCollection(collection)
-  return all.filter((a) => accessAllows(a.access, req))
+  const permissions = await accessPermissions(
+    all.map((a) => a.access),
+    req
+  )
+  const bulkEdit = all.some(
+    (a) =>
+      a.kind === 'builtin' && BULK_EDIT_KEYS.has(a.key) && !accessAllows(a.access, req, permissions)
+  )
+    ? await holdsBulkEdit(req)
+    : false
+  const shown = all.filter(
+    (a) =>
+      accessAllows(a.access, req, permissions) ||
+      (bulkEdit && a.kind === 'builtin' && BULK_EDIT_KEYS.has(a.key))
+  )
+  // core.records.bulk_delete taken away: the built-in Delete is not offered (builtinAllowed refuses).
+  if (
+    shown.some((a) => a.kind === 'builtin' && a.key === 'delete') &&
+    !(await holdsBulkDelete(req))
+  )
+    return shown.filter((a) => !(a.kind === 'builtin' && a.key === 'delete'))
+  return shown
 }
 
 /** Manual (non-auto) transition labels on the collection's bound template. */
@@ -727,7 +811,8 @@ export async function runDefinition(
         isAdmin: !!req.isAdmin,
         collection,
         item,
-        transitionId: String(transition.id)
+        transitionId: String(transition.id),
+        user: req.user
       })
       if (adminOnly) {
         fail(item, String(adminOnly.body.error ?? 'Only administrators can make this move here.'))
@@ -750,7 +835,8 @@ export async function runDefinition(
         const roles = parseJson(transition.required_roles) as string[] | null
         if (roles && roles.length > 0) {
           const userRole = req.user?.role ?? null
-          if (!userRole || !roles.includes(userRole)) {
+          const permissions = await permissionsForLists(req.user, [roles], req)
+          if (!roleListMatches(roles, { role: userRole, isAdmin: false, permissions }, true)) {
             fail(item, roleMessage(transition.label ?? null, await roleNames(roles)))
             continue
           }
@@ -758,7 +844,11 @@ export async function runDefinition(
       }
       // Owner-only (#794): the single-item route's gate, per record (open_when
       // included — checkTransitionOwner judges it).
-      if (!req.isAdmin && coerceBool(transition.require_owner)) {
+      if (
+        !req.isAdmin &&
+        coerceBool(transition.require_owner) &&
+        !(await holdsForceMove(req.user))
+      ) {
         const owner = req.user
           ? await checkTransitionOwner({
               user: req.user,

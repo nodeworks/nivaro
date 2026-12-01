@@ -1,4 +1,5 @@
-import { allowedHubTabs, hubAtBase, hubTabPath, isPathDisabled } from '@/lib/hubs'
+import { hubAtBase, hubTabPath } from '@/lib/hubs'
+import { isPageHidden, type PageAccess, visibleHubTabs } from '@/lib/permission-pages'
 import { HUB_ONLY_NAV, type NavCategory, type NavItem } from './nav-config'
 
 /**
@@ -93,12 +94,15 @@ export function effectiveNavLayout(
  * of its tabs is allowed and opens the first allowed one; any other entry
  * goes when its path is disabled (by prefix, the same rule the page guard uses).
  * An entry (or hub) that needs a server feature goes unless `features` (GET
- * /api/app-info) has it — none known yet means not shown.
+ * /api/app-info) has it — none known yet means not shown. `access` (the person's special
+ * permissions, lib/permission-pages.ts) shows a holder the pages their permission opens and
+ * hides a permission-only page from everyone else; without it, role settings alone decide.
  */
 export function permittedCategories(
   categories: NavCategory[],
   disabled: Set<string>,
-  features: ReadonlySet<string> = new Set()
+  features: ReadonlySet<string> = new Set(),
+  access?: PageAccess | null
 ): KeyedNavCategory[] {
   return categories
     .map((cat) => ({
@@ -108,8 +112,8 @@ export function permittedCategories(
         const needs = item.feature ?? hub?.feature
         if (needs && !features.has(needs)) return []
         if (features.has('hub_only') && !HUB_ONLY_NAV.has(item.to)) return []
-        if (!hub) return isPathDisabled(item.to, disabled) ? [] : [{ ...item, key: item.to }]
-        const tabs = allowedHubTabs(hub, disabled)
+        if (!hub) return isPageHidden(item.to, disabled, access) ? [] : [{ ...item, key: item.to }]
+        const tabs = visibleHubTabs(hub, disabled, access)
         return tabs.length === 0 ? [] : [{ ...item, key: item.to, to: hubTabPath(hub, tabs[0]) }]
       })
     }))

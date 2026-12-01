@@ -31,6 +31,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { SimpleSelect } from '@/components/ui/simple-select'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { cn, formatFileSize, formatNumber, formatRelative } from '@/lib/utils'
 import { offsetInto } from './session-replays/frustrationLogic'
 import { HeatTab } from './session-replays/HeatTab'
@@ -283,6 +284,10 @@ export function SessionReplaysPage() {
 
 function SessionReplaysAdmin() {
   const queryClient = useQueryClient()
+  // Not an administrator = a core.replays.watch holder (the page guard lets no one else in):
+  // they list and watch; settings, delete, scripts, exports, shares and notes stay with admins.
+  const { user } = useAuth()
+  const isAdmin = !!user?.is_admin
   const [playing, setPlaying] = useState<Recording | null>(null)
   const [startAt, setStartAt] = useState<number | null>(null)
   // The open player's playhead, for Share's "Copy link at m:ss".
@@ -303,7 +308,9 @@ function SessionReplaysAdmin() {
   // environment this admin is running in. null = all environments.
   const [envFilter, setEnvFilter] = useState<string | null | undefined>(undefined)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
-  const [tab, setTab] = useReplayTab()
+  const [askedTab, setTab] = useReplayTab()
+  // Search, Library, Heat and Worst sessions read routes that stay with administrators.
+  const tab: ReplayTab = isAdmin ? askedTab : 'list'
   // Worst sessions (#1388): open the overlapping recording at the session's start.
   const watchFromSession = (recordingId: string, sessionStart: string | null) => {
     void api
@@ -447,6 +454,7 @@ function SessionReplaysAdmin() {
   }, [playing])
 
   const { data: settings } = useQuery({
+    enabled: isAdmin,
     queryKey: ['session-recording-retention'],
     queryFn: () =>
       api
@@ -558,57 +566,61 @@ function SessionReplaysAdmin() {
           // Reads the setting rather than restating a number that is now
           // configurable: copy that contradicts the control beside it is
           // worse than no copy.
-          `Watch what people saw, with inputs masked. Recordings are kept ${retention} day${retention === 1 ? '' : 's'}.`
+          isAdmin
+            ? `Watch what people saw, with inputs masked. Recordings are kept ${retention} day${retention === 1 ? '' : 's'}.`
+            : 'Watch what people saw, with inputs masked.'
         }
         actions={
-          <>
-            {/* Beside the on/off switch: how long recordings live is the other
+          isAdmin && (
+            <>
+              {/* Beside the on/off switch: how long recordings live is the other
               half of the same decision, and it was previously a code constant. */}
-            <label className='flex items-center gap-1.5 whitespace-nowrap text-[12px] text-slate-600 dark:text-slate-300'>
-              Keep for
-              <SimpleSelect
-                value={String(retention)}
-                onChange={(v) => setRetention.mutate(Number(v))}
-                disabled={setRetention.isPending}
-                className='h-8 w-auto rounded-md border-slate-200 bg-white px-1.5 text-[12px] dark:border-border dark:bg-card'
-                options={[1, 3, 7, 14, 30, 60, 90, 180, 365].map((d) => ({
-                  value: String(d),
-                  label: `${d} day${d === 1 ? '' : 's'}`
-                }))}
-              />
-            </label>
-            <label className='flex items-center gap-2 whitespace-nowrap text-[12px] text-slate-600 dark:text-slate-300'>
-              Recording {enabled ? 'on' : 'off'}
-              <Switch
-                checked={!!enabled}
-                onCheckedChange={(v) => toggle.mutate({ session_recording_enabled: v })}
-                disabled={toggle.isPending}
-              />
-            </label>
-            <label
-              className='flex items-center gap-2 whitespace-nowrap text-[12px] text-slate-600 dark:text-slate-300'
-              title='Keeps a rolling in-memory buffer (last ~60s, inputs masked, nothing uploaded) and attaches it to the issue log when a client error is reported — support sees what happened without continuous recording.'
-            >
-              Error clips {errorReplay ? 'on' : 'off'}
-              <Switch
-                checked={!!errorReplay}
-                onCheckedChange={(v) => toggle.mutate({ error_replay_enabled: v })}
-                disabled={toggle.isPending}
-              />
-            </label>
-            <div
-              className='flex items-center gap-2 whitespace-nowrap text-[12px] text-slate-600 dark:text-slate-300'
-              title='When someone rage-clicks, a burst of their clicks does nothing, an ops monitor flips to failing or a breaker opens, the people affected record the next 3 minutes (labelled auto:<signal>, inputs masked) even with recording off. Capped per hour.'
-            >
-              Auto-record on signals {autoSignals ? 'on' : 'off'}
-              <Switch
-                checked={autoSignals}
-                aria-label='Auto-record on signals'
-                onCheckedChange={(v) => toggle.mutate({ replay_auto_signals: v })}
-                disabled={toggle.isPending}
-              />
-            </div>
-          </>
+              <label className='flex items-center gap-1.5 whitespace-nowrap text-[12px] text-slate-600 dark:text-slate-300'>
+                Keep for
+                <SimpleSelect
+                  value={String(retention)}
+                  onChange={(v) => setRetention.mutate(Number(v))}
+                  disabled={setRetention.isPending}
+                  className='h-8 w-auto rounded-md border-slate-200 bg-white px-1.5 text-[12px] dark:border-border dark:bg-card'
+                  options={[1, 3, 7, 14, 30, 60, 90, 180, 365].map((d) => ({
+                    value: String(d),
+                    label: `${d} day${d === 1 ? '' : 's'}`
+                  }))}
+                />
+              </label>
+              <label className='flex items-center gap-2 whitespace-nowrap text-[12px] text-slate-600 dark:text-slate-300'>
+                Recording {enabled ? 'on' : 'off'}
+                <Switch
+                  checked={!!enabled}
+                  onCheckedChange={(v) => toggle.mutate({ session_recording_enabled: v })}
+                  disabled={toggle.isPending}
+                />
+              </label>
+              <label
+                className='flex items-center gap-2 whitespace-nowrap text-[12px] text-slate-600 dark:text-slate-300'
+                title='Keeps a rolling in-memory buffer (last ~60s, inputs masked, nothing uploaded) and attaches it to the issue log when a client error is reported — support sees what happened without continuous recording.'
+              >
+                Error clips {errorReplay ? 'on' : 'off'}
+                <Switch
+                  checked={!!errorReplay}
+                  onCheckedChange={(v) => toggle.mutate({ error_replay_enabled: v })}
+                  disabled={toggle.isPending}
+                />
+              </label>
+              <div
+                className='flex items-center gap-2 whitespace-nowrap text-[12px] text-slate-600 dark:text-slate-300'
+                title='When someone rage-clicks, a burst of their clicks does nothing, an ops monitor flips to failing or a breaker opens, the people affected record the next 3 minutes (labelled auto:<signal>, inputs masked) even with recording off. Capped per hour.'
+              >
+                Auto-record on signals {autoSignals ? 'on' : 'off'}
+                <Switch
+                  checked={autoSignals}
+                  aria-label='Auto-record on signals'
+                  onCheckedChange={(v) => toggle.mutate({ replay_auto_signals: v })}
+                  disabled={toggle.isPending}
+                />
+              </div>
+            </>
+          )
         }
       >
         {(apps.length > 1 || envBuckets.size > 1) && (
@@ -675,21 +687,27 @@ function SessionReplaysAdmin() {
           </div>
         )}
       </HubToolbar>
-      <ScrollTabStrip
-        variant='sub'
-        className='shrink-0 border-b border-slate-200 bg-slate-50 dark:border-border dark:bg-background'
-        tabs={REPLAY_TABS.map((t) => ({ id: t.key, label: t.label }))}
-        active={tab}
-        onSelect={(id) => setTab(id as ReplayTab)}
-        ariaLabel='Session replay views'
-        tabDomId={replayTabId}
-        panelId='session-replays-panel'
-      />
+      {isAdmin && (
+        <ScrollTabStrip
+          variant='sub'
+          className='shrink-0 border-b border-slate-200 bg-slate-50 dark:border-border dark:bg-background'
+          tabs={REPLAY_TABS.filter((t) => isAdmin || t.key === 'list').map((t) => ({
+            id: t.key,
+            label: t.label
+          }))}
+          active={tab}
+          onSelect={(id) => setTab(id as ReplayTab)}
+          ariaLabel='Session replay views'
+          tabDomId={replayTabId}
+          panelId='session-replays-panel'
+        />
+      )}
 
       <div
         id='session-replays-panel'
         role='tabpanel'
-        aria-labelledby={replayTabId(tab)}
+        aria-labelledby={isAdmin ? replayTabId(tab) : undefined}
+        aria-label={isAdmin ? undefined : 'Sessions'}
         className='flex flex-1 min-h-0 flex-col'
       >
         {tab === 'library' && <ReplayLibrary />}
@@ -898,7 +916,7 @@ function SessionReplaysAdmin() {
                           >
                             <Play className='h-3 w-3' /> Watch
                           </Button>
-                          {confirmDelete === rec.id ? (
+                          {!isAdmin ? null : confirmDelete === rec.id ? (
                             <Button
                               size='sm'
                               variant='outline'
@@ -918,17 +936,19 @@ function SessionReplaysAdmin() {
                               <Trash2 className='h-3.5 w-3.5' />
                             </button>
                           )}
-                          <button
-                            type='button'
-                            title='Download a Playwright script that replays this session'
-                            className='p-1 text-slate-300 opacity-0 transition-opacity hover:text-nvr-cyan group-hover:opacity-100'
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              void downloadReplayScript(rec.id)
-                            }}
-                          >
-                            <Code2 className='h-3.5 w-3.5' />
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type='button'
+                              title='Download a Playwright script that replays this session'
+                              className='p-1 text-slate-300 opacity-0 transition-opacity hover:text-nvr-cyan group-hover:opacity-100'
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void downloadReplayScript(rec.id)
+                              }}
+                            >
+                              <Code2 className='h-3.5 w-3.5' />
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -979,7 +999,7 @@ function SessionReplaysAdmin() {
               <span className='text-[12px] font-normal text-slate-400'>
                 {playing && formatRelative(playing.started_at)}
               </span>
-              {playing && (
+              {playing && isAdmin && (
                 <span className='ml-auto mr-8 flex items-center gap-2'>
                   <ShareRecordingLink recordingId={playing.id} controlsRef={playerControls} />
                   <RecordingExport recordingId={playing.id} />
@@ -990,6 +1010,7 @@ function SessionReplaysAdmin() {
           {playing && (
             <ReplayPlayer
               recordingId={playing.id}
+              readOnly={!isAdmin}
               startAt={startAt}
               live={isLive(playing)}
               controlsRef={playerControls}

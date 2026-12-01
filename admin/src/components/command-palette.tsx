@@ -57,7 +57,9 @@ import { useAuth } from '@/lib/auth'
 import { showContrastAudit } from '@/lib/contrast-audit'
 import { useHubProductFlag } from '@/lib/hub-product'
 import { APPS_HUB, hubSearchPages } from '@/lib/hubs'
+import { pagePermissionVerdict } from '@/lib/permission-pages'
 import { recordHref, useRecentViews } from '@/lib/recent-views'
+import { usePageAccess } from '@/lib/use-page-access'
 import { useServerFeatures } from '@/lib/useServerFeatures'
 import { formatNumber, formatRelative, titleCase } from '@/lib/utils'
 import {
@@ -508,6 +510,9 @@ export function CommandPalette() {
   const hubLook = useHubProductFlag()
   const { user: hubUser } = useAuth()
   const hubAdmin = hubUser ? !!(hubUser as { is_admin?: boolean }).is_admin : undefined
+  // Pages only a special permission opens are offered to their holders only (lib/permission-pages.ts).
+  const { access: pageAccess } = usePageAccess()
+  const offered = (pg: { path: string }) => pagePermissionVerdict(pg.path, pageAccess) !== 'closed'
   const { data: hubApps } = useQuery({
     queryKey: ['command-palette-hub-apps'],
     queryFn: () =>
@@ -546,7 +551,7 @@ export function CommandPalette() {
         ),
         ...extPages
       ]
-    : [...PAGES, ...extPages, ...hubPages]
+    : [...PAGES.filter(offered), ...extPages, ...hubPages]
   const pageMatches = q
     ? allPages.filter((p) => matchesQuery(p, q)).slice(0, 8)
     : allPages.slice(0, 8)

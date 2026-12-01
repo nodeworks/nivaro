@@ -5,13 +5,30 @@ import Fastify from 'fastify'
 import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async () => {}),
-  requireAuth: vi.fn(async () => {}),
-  requireAdmin: vi.fn(async () => {}),
-  cidrMatch: vi.fn(() => true),
-  checkApiKeyScope: vi.fn(() => true)
-}))
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => ({
+    authenticate: vi.fn(async () => {}),
+    requireAuth: vi.fn(async () => {}),
+    requireAdmin: vi.fn(async () => {}),
+    cidrMatch: vi.fn(() => true),
+    checkApiKeyScope: vi.fn(() => true)
+  })
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
+  }
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
+})
 // The realtime server on shared starts the Hub tenant source: no Hub is called from a test.
 vi.mock('../../../services/tenancy/hub-source.js', async (orig) => ({
   ...(await orig<object>()),

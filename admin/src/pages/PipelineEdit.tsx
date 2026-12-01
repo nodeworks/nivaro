@@ -14,13 +14,17 @@ import { useGoBack } from '@/lib/nav'
 // as CollectionBrowserV2Page / ItemEdit.
 const client = createNivaro(window.location.origin, { timeoutMs: 90_000 })
 
+/** Administrators only (the owner-matrix permission is not in this release). */
 export function PipelineEditPage() {
   const { id } = useParams<{ id: string }>()
+  if (!id) return null
+  return <AdminPipelineEdit id={id} />
+}
+
+function AdminPipelineEdit({ id }: { id: string }) {
   const goBack = useGoBack('/pipelines')
   const { user } = useAuth()
   const [view, setView] = useState<EditorView>('editor')
-
-  if (!id) return null
   return (
     <NivaroProvider client={client}>
       <ItemEditAuthContext.Provider value={{ isAdmin: !!user?.is_admin, userId: user?.id ?? '' }}>

@@ -41,6 +41,8 @@ const fakeAuth = async (req: FastifyRequest) => {
   req.oauthScopes = ['nivaro']
   await auth.apply?.(req)
 }
+// core.mcp.connect is seeded to every role: this person holds it.
+vi.mock('../../../services/special-permissions.js', () => ({ hasPermission: async () => true }))
 vi.mock('../../../middleware/authenticate.js', () => ({
   authenticate: fakeAuth,
   requireAuth: fakeAuth,

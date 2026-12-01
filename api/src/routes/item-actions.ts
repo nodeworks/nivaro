@@ -31,7 +31,9 @@ export async function itemActionsRoutes(app: FastifyInstance) {
                   const { canCreateAddendum } = await import('../services/addendum-approve.js')
                   const gate = await canCreateAddendum(collection, item, {
                     roleId: (req.user?.role as string | null) ?? null,
-                    isAdmin: !!req.isAdmin
+                    isAdmin: !!req.isAdmin,
+                    user: req.user,
+                    req
                   })
                   if (!gate.ok) return null
                 } catch {
@@ -251,7 +253,9 @@ export async function itemActionsRoutes(app: FastifyInstance) {
       const { canCreateAddendum } = await import('../services/addendum-approve.js')
       const gate = await canCreateAddendum(collection, itemId, {
         roleId: (user.role as string | null) ?? null,
-        isAdmin: !!req.isAdmin
+        isAdmin: !!req.isAdmin,
+        user,
+        req
       })
       if (!gate.ok) return reply.status(403).send({ error: gate.reason ?? 'Addendums unavailable' })
     }

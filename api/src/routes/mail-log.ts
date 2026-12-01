@@ -1,7 +1,8 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
-import { authenticate, requireAdmin } from '../middleware/authenticate.js'
+import { authenticate, requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { MAIL_RESEND } from '../services/core-permissions/admin-abilities.js'
 import { isPrivateMail } from '../services/delivery-analytics/model.js'
 import type { sendRawMail } from '../services/mail.js'
 import {
@@ -37,8 +38,46 @@ import { registerReadinessCheck } from '../services/readiness.js'
 let relayCheckRegistered = false
 let retryCheckRegistered = false
 
+/** The addresses a logged send went to, lower-cased (the `to` column may list several). */
+function recipientsOf(to: unknown): string[] {
+  return String(to ?? '')
+    .split(/[,;]/)
+    .map((s) => s.replace(/.*</, '').replace(/>.*/, '').trim().toLowerCase())
+    .filter(Boolean)
+}
+
+/**
+ * How far a holder of "Resend emails" (not an administrator) reaches one row: `recipient` = it
+ * was sent to them (body included); `record` = it is about a record they can read (headers
+ * only, and Resend); null = not at all. Administrators reach every row, body and all.
+ */
+async function holderReach(
+  req: FastifyRequest,
+  row: { to?: unknown; collection?: unknown; item?: unknown }
+): Promise<'admin' | 'recipient' | 'record' | null> {
+  if (req.isAdmin) return 'admin'
+  const own = String(req.user?.email ?? '')
+    .trim()
+    .toLowerCase()
+  if (own && recipientsOf(row.to).includes(own)) return 'recipient'
+  const collection = row.collection ? String(row.collection) : ''
+  const item = row.item != null ? String(row.item) : ''
+  if (!collection || !item || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) return null
+  const { recordRefusal } = await import('../services/erp-record-gate.js')
+  const refusal = await recordRefusal(req, collection, item, 'read').catch(() => ({ code: 403 }))
+  return refusal ? null : 'record'
+}
+
+/** The routes a holder of "Resend emails" reaches (the rest stay with administrators). */
+const HOLDER_ROUTES = new Set(['GET /', 'GET /:id', 'POST /:id/resend'])
+
 export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
-  app.addHook('preHandler', requireAdmin)
+  const resendGate = requireAdminOrPermission(MAIL_RESEND)
+  app.addHook('preHandler', async function mailLogGate(req, reply) {
+    const url = String(req.routeOptions?.url ?? '').replace(/^.*?\/mail-log/, '') || '/'
+    if (HOLDER_ROUTES.has(`${req.method} ${url}`)) return resendGate.call(this, req, reply)
+    return requireAdmin(req, reply)
+  })
 
   // Relay health (#781): the newest attempts, judged as one — registered
   // from the route plugin so it exists in cloud mode too.
@@ -131,6 +170,19 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
     const trail = await hasResendColumns()
     let q = db('nivaro_mail_log').orderBy('id', 'desc')
     let countQ = db('nivaro_mail_log')
+    // A holder of "Resend emails" lists the mail sent to them (a record's mail is on the
+    // record's own Communications view, GET /mail-log/record/:collection/:item).
+    const own = String(req.user?.email ?? '')
+      .trim()
+      .toLowerCase()
+    if (!req.isAdmin) {
+      // A loose LIKE (an address's `_` matches any one character: a superset), then the exact
+      // recipient check on the page below.
+      const mine = own && !own.includes('[') ? `%${own}%` : null
+      const w = (qb: typeof q) => (mine ? qb.where('to', 'like', mine) : qb.whereRaw('1 = 0'))
+      q = w(q)
+      countQ = w(countQ)
+    }
     if (req.query.status && ['sent', 'failed', 'dropped', 'deferred'].includes(req.query.status)) {
       q = q.where({ status: req.query.status })
       countQ = countQ.where({ status: req.query.status })
@@ -167,25 +219,45 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
     if (trail) cols.push('resend_of')
     // Migration 536: a failed original's pending automatic retry ("Retrying at 4:15 PM").
     if (await hasRetryColumns()) cols.push('retry_at', 'retry_count')
-    const [rows, totalRow] = await Promise.all([
-      q
-        .offset((page - 1) * limit)
-        .limit(limit)
-        .select(cols) as Promise<Array<Record<string, unknown> & { id: number }>>,
-      countQ.count({ c: '*' }).first()
-    ])
+    let rows: Array<Record<string, unknown> & { id: number }>
+    let total: number
+    if (req.isAdmin) {
+      const [r, totalRow] = await Promise.all([
+        q
+          .offset((page - 1) * limit)
+          .limit(limit)
+          .select(cols) as Promise<Array<Record<string, unknown> & { id: number }>>,
+        countQ.count({ c: '*' }).first()
+      ])
+      rows = r
+      total = Number((totalRow as { c?: number | string } | undefined)?.c ?? 0)
+    } else {
+      // A holder: the exact recipient check decides the page AND the total (one set). The
+      // loose LIKE above only narrows the candidates to their own mail.
+      const candidates = (await q.clone().select('id', 'to')) as Array<{ id: number; to: unknown }>
+      const mine = candidates.filter((r) => recipientsOf(r.to).includes(own)).map((r) => r.id)
+      total = mine.length
+      const ids = mine.slice((page - 1) * limit, page * limit)
+      rows = ids.length
+        ? ((await db('nivaro_mail_log')
+            .whereIn('id', ids)
+            .orderBy('id', 'desc')
+            .select(cols)) as Array<Record<string, unknown> & { id: number }>)
+        : []
+    }
     // One windowed read for the page's originals, never a query per row.
     const originals = rows.filter((r) => r.resend_of == null).map((r) => Number(r.id))
     const summaries = trail ? await resendSummaries(originals) : new Map()
+    const shown = rows
     return {
-      data: rows.map((r) => ({
+      data: shown.map((r) => ({
         ...r,
         resend_of: r.resend_of == null ? null : Number(r.resend_of),
         resends: summaries.get(Number(r.id)) ?? null,
         retry_at: isoOrNull(r.retry_at),
         retry_count: r.retry_count == null ? null : Number(r.retry_count)
       })),
-      total: Number((totalRow as { c?: number | string } | undefined)?.c ?? 0),
+      total,
       page
     }
   })
@@ -193,8 +265,28 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>('/:id', async (req, reply) => {
     const row = await db('nivaro_mail_log').where('id', req.params.id).first()
     if (!row) return reply.code(404).send({ error: 'Not found' })
+    const reach = await holderReach(req, row)
+    if (!reach || (reach === 'record' && isPrivateMail(row)))
+      return reply.code(404).send({ error: 'Not found' })
     // An original lists its resends (who, when, how it went); a resend names its original.
     const resends = row.resend_of == null ? await resendsOf(Number(row.id)) : []
+    if (reach !== 'admin') {
+      // A holder of "Resend emails": their own email whole; a record's email as headers only
+      // (it was written for its recipient, with their access).
+      const own = reach === 'recipient'
+      return {
+        data: {
+          ...row,
+          body: own ? row.body : null,
+          body_withheld: !own && row.body != null,
+          private_chat: isPrivateMail(row),
+          resend_of: row.resend_of == null ? null : Number(row.resend_of),
+          resends,
+          retry_at: isoOrNull(row.retry_at),
+          retry_count: row.retry_count == null ? null : Number(row.retry_count)
+        }
+      }
+    }
     // An email quoting a DM / private channel (chat mention, unread-DM email) opens only
     // on an explicit, logged compliance view — like the chat admin reader.
     const privateChat = isPrivateMail(row)
@@ -233,6 +325,10 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
   }>('/:id/resend', async (req, reply) => {
     const row = await db('nivaro_mail_log').where('id', req.params.id).first()
     if (!row) return reply.code(404).send({ error: 'Not found' })
+    // A holder of "Resend emails": mail sent to them, or about a record they can read.
+    const reach = await holderReach(req, row)
+    if (!reach || (reach === 'record' && isPrivateMail(row)))
+      return reply.code(404).send({ error: 'Not found' })
     if (!row.body)
       return reply.code(400).send({
         error: 'This send has no stored copy to resend',

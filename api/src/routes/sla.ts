@@ -4,11 +4,13 @@ import { db } from '../db/index.js'
 import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { appDate } from '../services/chaos/clock.js'
+import { SLA_ADJUST } from '../services/core-permissions/records-workflow.js'
 import { selectInChunks, whereInList } from '../services/db-batch.js'
 import { can } from '../services/permissions.js'
 import { getLabels } from '../services/queues.js'
 import { announceRecordAspect } from '../services/record-events.js'
 import { canSeeRecord, visibleRecordIds } from '../services/sla-visibility.js'
+import { hasPermission } from '../services/special-permissions.js'
 
 interface SlaRule {
   id: number
@@ -498,7 +500,7 @@ export function ruleEscalates(
   return rule.escalation_user != null && String(rule.escalation_user) !== ''
 }
 
-async function canAdjustClock(
+export async function canAdjustClock(
   req: FastifyRequest,
   collection: string,
   item: string,
@@ -509,7 +511,7 @@ async function canAdjustClock(
   const owner = await isStepOwner(req, collection, item, 'adjust this clock')
   if (owner.ok) {
     // The late owner never extends their own clock — even one who also
-    // manages another owner of the step.
+    // manages another owner of the step, or holds core.sla.adjust.
     if (breached === null) {
       const st = await computeStatus(collection, item).catch(() => null)
       breached = st?.status === 'breached'
@@ -518,6 +520,9 @@ async function canAdjustClock(
   }
   // An owner's manager may move the clock, late or not (Rob 2026-11-08).
   if (await managesAStepOwner(req.user.id, collection, item)) return { ok: true }
+  // Special permission core.sla.adjust: its holder adjusts the clock on any record they can see
+  // (every caller checks canSeeRecord first, as them) — never their own step's. Never admin.
+  if (await hasPermission(req.user, SLA_ADJUST, req).catch(() => false)) return { ok: true }
   return owner
 }
 

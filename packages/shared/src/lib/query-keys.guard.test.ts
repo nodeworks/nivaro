@@ -95,6 +95,19 @@ describe('the query-key scanner', () => {
     expect(shapes).toEqual(['GET /x .data', 'GET /x .data', 'GET /x .data →filter'])
   })
 
+  it('reads a shape-keeping normalizer as the body it wraps', () => {
+    const shapes = scan(`
+      useQuery({ queryKey: ['k'], queryFn: () => client.request(get('/special-permissions')).then((r) => normalizePermissionList(r?.data)) })
+      useQuery({ queryKey: ['k'], queryFn: () => api.get('/special-permissions').then((r) => normalizePermissionList(r.data?.data)) })
+      useQuery({ queryKey: ['k'], queryFn: () => api.get('/special-permissions').then((r) => reshape(r.data.data)) })
+    `).map((s) => s.shape)
+    expect(shapes.slice(0, 2)).toEqual([
+      'GET /special-permissions .data',
+      'GET /special-permissions .data'
+    ])
+    expect(shapes[2]?.startsWith('?')).toBe(true)
+  })
+
   it('reads registry builders as their root', () => {
     const [s] = scan(
       'useQuery({ queryKey: queryKeys.collectionRelations(c), queryFn: () => fetchCollectionRelations(client, c) })',
@@ -177,6 +190,19 @@ describe('shared query keys', () => {
       wrong,
       'Registry keys hold one shape (lib/query-keys.ts): use the shared fetcher, a plain `.then(r => r.data)`, or `select` to narrow'
     ).toEqual([])
+  })
+
+  it('every special-permission catalog reader is built from the registry and checked', () => {
+    const readers = sites.filter((x) => x.kind === 'read' && x.root === 'special-permissions')
+    expect(readers.map((x) => x.file).sort()).toEqual([
+      'admin/src/lib/use-special-permissions.ts',
+      'packages/shared/src/components/special-permissions/api.ts',
+      'packages/shared/src/lib/use-permission.ts'
+    ])
+    for (const r of readers) {
+      expect(r.builder, fmt(r)).toBe('specialPermissions')
+      expect(r.shape, fmt(r)).toBe('GET /special-permissions .data')
+    }
   })
 
   it('the builders and the scanner map agree', () => {

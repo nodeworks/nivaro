@@ -6,6 +6,7 @@ import { logActivity } from '../services/activity.js'
 import { perAppJobs } from '../services/deployment-mode.js'
 import { bustFormulaContextCache } from '../services/formula-context.js'
 import { sendRawMail } from '../services/mail.js'
+import { PERM_ENTRY_RE } from '../services/role-list-rule.js'
 import {
   applyReplaySettingsPatch,
   REPLAY_SETTINGS_KEYS
@@ -394,8 +395,16 @@ export async function settingsRoutes(app: FastifyInstance) {
         }
         return null
       })()
-      if (!list || list.some((v) => typeof v !== 'string' || !/^[0-9a-f-]{36}$/i.test(v))) {
-        return reply.code(400).send({ error: 'help_video_author_roles must be a list of role ids' })
+      // Role ids, or `perm:<key>` entries (special permissions) kept exactly as sent.
+      if (
+        !list ||
+        list.some(
+          (v) => typeof v !== 'string' || !(/^[0-9a-f-]{36}$/i.test(v) || PERM_ENTRY_RE.test(v))
+        )
+      ) {
+        return reply.code(400).send({
+          error: 'help_video_author_roles must be a list of role ids or special permissions'
+        })
       }
       patch.help_video_author_roles = list.length ? JSON.stringify([...new Set(list)]) : null
       const { bustAuthorRoleCache } = await import('../services/help-videos.js')
@@ -658,8 +667,7 @@ export async function settingsRoutes(app: FastifyInstance) {
       }
     }
     if ('teams_bot_app_secret' in patch) {
-      const v =
-        patch.teams_bot_app_secret == null ? '' : String(patch.teams_bot_app_secret).trim()
+      const v = patch.teams_bot_app_secret == null ? '' : String(patch.teams_bot_app_secret).trim()
       const { AppKeyMissingError, encryptValue } = await import('../services/encryption.js')
       try {
         patch.teams_bot_app_secret = v ? encryptValue(v) : null

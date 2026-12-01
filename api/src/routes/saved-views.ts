@@ -1,11 +1,14 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { insertReturningRow } from '../db/dialect/ef.js'
 import { db } from '../db/index.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { logActivity, logActivityThrottled } from '../services/activity.js'
 import { markViewOpened, readViewOpened } from '../services/changed-filter.js'
+import { VIEWS_SHARE_GLOBAL } from '../services/core-permissions/records-workflow.js'
 import { forgetListWeightReport } from '../services/list-weight.js'
+import { can } from '../services/permissions.js'
 import { writeRevision } from '../services/revisions.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { announceMineChanged } from '../services/user-sync.js'
 import { viewAsAdminOf } from '../services/view-as-attribution.js'
 
@@ -72,6 +75,18 @@ async function claimRoleDefault(
   if (exceptId != null) q.whereNot('id', exceptId)
   await q.update({ default_for_role: null })
   return null
+}
+
+/**
+ * May set a list's default view or a role's default view (everyone's list layout): an
+ * administrator, or a holder of core.views.share_global (special permission; on their own views —
+ * editing someone else's view stays with administrators).
+ */
+async function maySaveForEveryone(req: FastifyRequest, collection: string): Promise<boolean> {
+  if (req.isAdmin) return true
+  if (!(await hasPermission(req.user, VIEWS_SHARE_GLOBAL, req).catch(() => false))) return false
+  // Only on a list they may read themselves.
+  return can(req.user!, 'read', collection).catch(() => false)
 }
 
 export async function savedViewsRoutes(app: FastifyInstance) {
@@ -152,7 +167,8 @@ export async function savedViewsRoutes(app: FastifyInstance) {
     if (!name?.trim()) return reply.code(400).send({ error: 'name is required' })
     // The collection default is a shared, admin-controlled concept.
     const wantsDefault = !!body.is_default
-    if (wantsDefault && !req.isAdmin) {
+    const global = await maySaveForEveryone(req, collection)
+    if (wantsDefault && !global) {
       return reply.code(403).send({ error: 'Only admins can set the default view' })
     }
     if (wantsDefault) {
@@ -160,8 +176,7 @@ export async function savedViewsRoutes(app: FastifyInstance) {
     }
     const roleDefault = body.default_for_role || null
     if (roleDefault) {
-      if (!req.isAdmin)
-        return reply.code(403).send({ error: 'Only admins can set a role default view' })
+      if (!global) return reply.code(403).send({ error: 'Only admins can set a role default view' })
       const err = await claimRoleDefault(collection, roleDefault, null)
       if (err) return reply.code(400).send({ error: err })
     }
@@ -220,7 +235,7 @@ export async function savedViewsRoutes(app: FastifyInstance) {
 
     const update: Record<string, unknown> = {}
     if (body.default_for_role !== undefined) {
-      if (!req.isAdmin)
+      if (!(await maySaveForEveryone(req, view.collection)))
         return reply.code(403).send({ error: 'Only admins can set a role default view' })
       const roleDefault = body.default_for_role || null
       const err = await claimRoleDefault(view.collection, roleDefault, view.id)
@@ -233,7 +248,7 @@ export async function savedViewsRoutes(app: FastifyInstance) {
       }
     }
     if (body.is_default !== undefined) {
-      if (!req.isAdmin) {
+      if (!(await maySaveForEveryone(req, view.collection))) {
         return reply.code(403).send({ error: 'Only admins can set the default view' })
       }
       if (body.is_default) {
@@ -365,7 +380,10 @@ export async function savedViewsRoutes(app: FastifyInstance) {
     // A collection or role default is everyone's list layout: only an
     // administrator removes it, even when someone else owns the row (the
     // workflows Default went with one stray click on prod, 2026-11-09).
-    if (!req.isAdmin && (view.is_default || view.default_for_role)) {
+    if (
+      (view.is_default || view.default_for_role) &&
+      !(await maySaveForEveryone(req, view.collection))
+    ) {
       return reply.code(403).send({
         error: 'Only an administrator can delete a default view.',
         code: 'DEFAULT_VIEW_ADMIN_ONLY'

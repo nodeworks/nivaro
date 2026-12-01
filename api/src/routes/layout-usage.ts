@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { readItems, readOne } from '../services/items.js'
 import { abArmOf, abTestsForCollection } from '../services/layout-ab.js'
-import { roleAllows } from '../services/layout-patch.js'
+import { layoutRoleLists, roleAllows } from '../services/layout-patch.js'
 import {
   collectionCoChanges,
   KEEP_DAYS,
@@ -17,6 +17,7 @@ import {
   usageToday
 } from '../services/layout-usage.js'
 import { can } from '../services/permissions.js'
+import { permissionsForLists } from '../services/role-list-access.js'
 import { takeWindowed } from '../services/windowed-limit.js'
 import type { User } from '../types.js'
 
@@ -102,7 +103,8 @@ export async function layoutUsageRoutes(app: FastifyInstance) {
           // the sender's role, and the sender must be able to read that collection.
           const info = await layoutUsageInfo(ev.layout_id)
           if (!info || info.collection !== ev.collection) continue
-          if (!roleAllows(info, user.role ?? null, !!req.isAdmin)) continue
+          const perms = await permissionsForLists(user, layoutRoleLists([info]), req)
+          if (!roleAllows(info, user.role ?? null, !!req.isAdmin, perms)) continue
           if (!allowed.has(ev.collection))
             allowed.set(ev.collection, await can(user, 'read', ev.collection))
           if (!allowed.get(ev.collection)) continue

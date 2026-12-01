@@ -23,6 +23,10 @@ vi.mock('../../../db/index.js', () => {
 vi.mock('../../../services/permissions.js', () => ({
   can: async (u: { id: string }, _a: string, c: string) => !(u.id === 'LIMITED' && c === 'payroll')
 }))
+// Every role holds core.dashboards.create on day one (special permissions).
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: async () => true
+}))
 vi.mock('../../../services/dashboard-widgets.js', () => ({
   widgetSourceRefusal: async (user: unknown, widget: Record<string, unknown>) => {
     state.checked.push({ user, widget })

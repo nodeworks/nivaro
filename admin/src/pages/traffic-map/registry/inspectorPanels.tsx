@@ -1,7 +1,13 @@
 import type { ComponentType } from 'react'
 import type { InspectorData } from '../Inspector'
 import type { Selection } from '../types'
-import { byOrder, FeatureBoundary, type Registered, safeApplies } from './registry'
+import {
+  FeatureBoundary,
+  forViewer,
+  type Registered,
+  safeApplies,
+  useReadOnlyMap
+} from './registry'
 
 /**
  * Inspector panels: extra sections a feature adds to the inspector for the selections it
@@ -33,11 +39,12 @@ export function InspectorPanels({
   /** The panels that asked to come first (`top: true`) instead of the rest. */
   top?: boolean
 }) {
+  const readOnly = useReadOnlyMap()
   if (inspectorPanels.length === 0) return null
   const resetKey = `${sel.kind}:${sel.id}`
   return (
     <>
-      {byOrder(inspectorPanels)
+      {forViewer(inspectorPanels, readOnly)
         .filter((p) => (mode === 'live' ? p.live !== false : p.history === true))
         .filter((p) => (p.top === true) === top)
         .filter((p) => safeApplies(() => p.applies(sel, d)))

@@ -14,7 +14,9 @@ import { db } from '../../db/index.js'
 import { rawRows } from '../../db/raw-rows.js'
 import type { User } from '../../types.js'
 import { getCollection, getFields, getRelations } from '../collections.js'
+import { RECORDS_MERGE } from '../core-permissions/records-workflow.js'
 import { can, getAllowedFields, isAdminRole } from '../permissions.js'
+import { hasPermission } from '../special-permissions.js'
 import {
   ATTACHED_KINDS,
   fieldTitle,
@@ -476,6 +478,13 @@ export async function buildMergePlan(
       403,
       'MERGE_OFF',
       `Merging is turned off for ${plural}. An administrator can turn it on in the Data Model.`
+    )
+  // Special permission core.records.merge (every role on day one): taken away = no merging here.
+  if (!(await hasPermission(user, RECORDS_MERGE, req)))
+    throw new MergeRefusal(
+      403,
+      'MERGE_NOT_ALLOWED',
+      'You do not have the Merge duplicate records permission. Ask an administrator.'
     )
   const ids = parseIds(rawIds)
   // A create form's unsaved record (the duplicate notice) is the second column: one id.

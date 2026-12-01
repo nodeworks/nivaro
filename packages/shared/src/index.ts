@@ -739,6 +739,10 @@ export { type StaleBuild, StaleBuildChip } from './components/StaleBuildChip'
 export { SendViewButton } from './components/send-view/SendViewButton'
 export { SentViewCards } from './components/send-view/SentViewCards'
 export {
+  SpecialPermissionsView,
+  type SpecialPermissionsViewProps
+} from './components/special-permissions/SpecialPermissionsView'
+export {
   buildReportPayload,
   ReportProblemButton,
   type ReportProblemPayload
@@ -1502,6 +1506,7 @@ export {
   withGetCoalescing
 } from './lib/request-gate'
 export { restoreSkippedNote } from './lib/restore-skipped'
+export { isPermEntry, listAllows, PERM_PREFIX, permKeyOf } from './lib/role-list-rule'
 export { coarseCollectionUpdate, createRoomGapTracker, refetchEventsFor } from './lib/room-gaps'
 export { ROW_HIGHLIGHT_TINTS, rowHighlightClass, rowHighlightTextClass } from './lib/row-highlight'
 export { rumRouteChange, rumWidget, startRum } from './lib/rum'
@@ -1664,6 +1669,23 @@ export {
   usePresenceStates
 } from './lib/use-online-users'
 export { pageAtPayload, usePageAt } from './lib/use-page-at'
+export {
+  accessFromMe,
+  MY_ACCESS_QUERY_KEY,
+  type MyAccess,
+  normalizePermissionList,
+  PERMISSIONS_CHANGED_EVENT,
+  permEntryFor,
+  permissionsChangeConcerns,
+  roleListEntryLabel,
+  SPECIAL_PERMISSIONS_QUERY_KEY,
+  type SpecialPermissionEntry,
+  useMyAccess,
+  useMyPermissions,
+  usePermission,
+  useRoleListLabels,
+  useSpecialPermissionsList
+} from './lib/use-permission'
 export { useQueryEntryState } from './lib/use-query-entry'
 export {
   announceLocalPrefs,

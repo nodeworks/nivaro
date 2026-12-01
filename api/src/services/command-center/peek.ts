@@ -196,7 +196,13 @@ export async function offeredTransitions(
       if (!Array.isArray(roles) || roles.length === 0) return true
       return role !== null && roles.some((r) => String(r).toUpperCase() === role)
     })
-    if (!isAdmin && offered.some((t) => on(t.require_owner))) {
+    const { holdsForceMove, withoutAdminOnlyMoves } = await import('../manual-transition-gate.js')
+    if (
+      !isAdmin &&
+      offered.some((t) => on(t.require_owner)) &&
+      // core.workflow.force_move: owner-only moves stay on offer to its holder.
+      !(await holdsForceMove(user))
+    ) {
       const { checkTransitionOwner, movesToOpen, offeredToActor } = await import(
         '../record-access.js'
       )
@@ -222,8 +228,7 @@ export async function offeredTransitions(
       offered = offeredToActor(offered, actor, openIds)
     }
     // Post-approval lock: never offer a move the gate would refuse.
-    const { withoutAdminOnlyMoves } = await import('../manual-transition-gate.js')
-    offered = await withoutAdminOnlyMoves({ isAdmin, collection, item, transitions: offered })
+    offered = await withoutAdminOnlyMoves({ isAdmin, collection, item, transitions: offered, user })
     return offered.slice(0, 8).map((t) => ({ key: String(t.id), label: t.label }))
   } catch {
     return []

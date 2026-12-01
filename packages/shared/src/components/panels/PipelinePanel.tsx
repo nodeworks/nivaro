@@ -48,13 +48,7 @@ import { plainSendReason } from '../../lib/send-status'
 import { type TrackTravel, travelPlan, useTrackTravel } from '../../lib/track-travel'
 import type { UnseenChange } from '../../lib/unseen-changes'
 import { useStartsOpen } from '../../lib/use-starts-open'
-import {
-  cn,
-  formatDateTime,
-  humanHours,
-  titleCase,
-  toLocalDateString
-} from '../../lib/utils'
+import { cn, formatDateTime, humanHours, titleCase, toLocalDateString } from '../../lib/utils'
 import { StepForLine } from '../InStep'
 import { PushReadinessChip } from '../integrations/RecordIntegrationPreview'
 import { SendStatusLines, useRecordSendStatus } from '../integrations/SendStatus'
@@ -2046,14 +2040,19 @@ function OwnersSection({
 
   // `meta.can_add` is the POST's own rule (admins + the current step's
   // owners): seeded beside the shared owners cache, whose shape stays a list.
+  // `meta.can_add_self` (false = the POST refuses adding yourself: a reassign-owners holder who
+  // does not own the step) keeps the viewer out of the picker.
   const canAddKey = ['pipeline-owners-can-add', collection, item]
+  const canAddSelfKey = ['pipeline-owners-can-add-self', collection, item]
   const ownersRead = () =>
     client
-      .request<{ data: PipelineInstanceOwner[]; meta?: { can_add?: boolean } }>(
-        get(`/pipelines/instance/${collection}/${item}/owners`)
-      )
+      .request<{
+        data: PipelineInstanceOwner[]
+        meta?: { can_add?: boolean; can_add_self?: boolean }
+      }>(get(`/pipelines/instance/${collection}/${item}/owners`))
       .then((r) => {
         queryClient.setQueryData(canAddKey, r.meta?.can_add ?? null)
+        queryClient.setQueryData(canAddSelfKey, r.meta?.can_add_self ?? null)
         return r
       })
   const { data: owners, isLoading: ownersLoading } = useQuery<PipelineInstanceOwner[]>({
@@ -2069,6 +2068,13 @@ function OwnersSection({
   // Offered only when the add would land — an approver's Add answered 403 every time.
   // An older server without the flag: admins only.
   const canAddOwner = typeof canAddAnswer === 'boolean' ? canAddAnswer : isAdmin
+  const { data: canAddSelfAnswer } = useQuery<boolean | null>({
+    queryKey: canAddSelfKey,
+    queryFn: () => ownersRead().then((r) => r.meta?.can_add_self ?? null),
+    enabled: !ownersLoading,
+    staleTime: 30_000
+  })
+  const hideSelf = canAddSelfAnswer === false && !!viewerId
 
   // Resolved owners per state (owner-group derived) — same key/data as the
   // Approval Chain popover, so the cache is shared between the two.
@@ -2405,7 +2411,11 @@ function OwnersSection({
       {adding && (
         <div className='mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50 dark:bg-slate-900/30 dark:border-border p-3'>
           <p className='text-[11px] font-semibold text-slate-500'>Add owner</p>
-          <AsyncUserPicker value={userId} onChange={setUserId} />
+          <AsyncUserPicker
+            value={userId}
+            onChange={setUserId}
+            excludeIds={hideSelf ? [viewerId] : undefined}
+          />
           {!isAdmin ? (
             <p className='text-[11px] text-slate-500 dark:text-slate-400'>
               Hands off the current step.

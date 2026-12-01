@@ -2,13 +2,15 @@
  * Binding setting: who may create a record of the bound collection straight
  * into a later step (`$start_state` on REST, `start_state` on GraphQL —
  * api services/start-state.ts, migration 531). Administrators always may;
- * the roles listed here may too, limited to the steps listed (none = any).
+ * the roles and special permissions (`perm:<key>`) listed here may too,
+ * limited to the steps listed (none = any).
  */
 import { useQuery } from '@tanstack/react-query'
 import { ChevronsUpDown, Plus, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useNivaroClient } from '../../context'
 import { get } from '../../lib/commands'
+import { RolesPicker } from '../layout-editor/editors/RolesPicker'
 import {
   Command,
   CommandEmpty,
@@ -33,6 +35,27 @@ export function parseStartList(value: unknown): string[] {
   }
   if (!Array.isArray(v)) return []
   return [...new Set(v.map((x) => String(x ?? '').trim()).filter(Boolean))]
+}
+
+export interface PipelineRoleRow {
+  id: string
+  name: string
+  admin_access?: boolean
+}
+
+/** The roles the pipeline editor's role pickers offer (one cached read for all of them). */
+export function usePipelineRoleRows(): PipelineRoleRow[] | undefined {
+  const client = useNivaroClient()
+  const { data } = useQuery({
+    queryKey: ['pipeline-start-state-roles'],
+    queryFn: () =>
+      client
+        .request<{ data: PipelineRoleRow[] }>(get('/roles'))
+        .then((r) => r.data)
+        .catch(() => [] as PipelineRoleRow[]),
+    staleTime: 5 * 60_000
+  })
+  return data
 }
 
 interface Option {
@@ -146,23 +169,9 @@ export function BindingStartStateSettings({
   states: Array<{ id: string; key: string; label: string; is_initial?: boolean }>
   onSave: (body: { start_state_roles?: string[]; start_state_allowed?: string[] }) => void
 }) {
-  const client = useNivaroClient()
   const roles = parseStartList(rolesValue)
   const allowed = parseStartList(allowedValue)
-  const { data: roleRows } = useQuery({
-    queryKey: ['pipeline-start-state-roles'],
-    queryFn: () =>
-      client
-        .request<{ data: Array<{ id: string; name: string; admin_access?: boolean }> }>(
-          get('/roles')
-        )
-        .then((r) => r.data)
-        .catch(() => [] as Array<{ id: string; name: string; admin_access?: boolean }>),
-    staleTime: 5 * 60_000
-  })
-  const roleOptions: Option[] = (roleRows ?? [])
-    .filter((r) => !r.admin_access)
-    .map((r) => ({ value: String(r.id), label: r.name }))
+  const roleRows = usePipelineRoleRows()
   const stateOptions: Option[] = states
     .filter((s) => !s.is_initial)
     .map((s) => ({ value: s.key, label: s.label, hint: s.key }))
@@ -179,15 +188,14 @@ export function BindingStartStateSettings({
           transition runs, so its actions (partner pushes, emails set on the move) do not.
         </p>
         <div className='mt-1.5'>
-          <ChipPicker
-            label='Roles that may create records in a later step'
+          <RolesPicker
             value={roles}
-            options={roleOptions}
+            roles={roleRows ?? []}
+            offerRole={(r) => !r.admin_access}
             onChange={(next) => onSave({ start_state_roles: next })}
             addLabel='Add a role'
-            findLabel='Find a role'
-            emptyText='No role matches.'
-            noneText='Administrators only'
+            emptyLabel='Administrators only'
+            ariaLabel='Add a role or special permission that may create records in a later step'
           />
         </div>
       </div>
@@ -197,7 +205,7 @@ export function BindingStartStateSettings({
             Which steps
           </div>
           <p className='mt-0.5 max-w-[72ch] text-[11.5px] text-slate-500 dark:text-slate-400'>
-            The steps those roles may start a record in. Leave empty to allow any step.
+            The steps they may start a record in. Leave empty to allow any step.
           </p>
           <div className='mt-1.5'>
             <ChipPicker

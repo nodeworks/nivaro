@@ -709,3 +709,47 @@ describe('huddles are for people at a screen (realtime audit H2)', () => {
     expect(lines).toEqual([])
   })
 })
+
+describe('core.chat.record_huddle — starting a huddle in a record room', () => {
+  let redis: ReturnType<typeof fakeRedis>
+  beforeEach(() => {
+    redis = fakeRedis()
+  })
+  const mayStart = (allowed: Set<string>) => async (u: User) => allowed.has(String(u.id))
+
+  it('a person without it cannot start one in a record room; nothing is written', async () => {
+    const io = fakeIo()
+    const { d, lines } = deps(redis, { mayStartRecordHuddle: mayStart(new Set()) })
+    const a = fakeSocket('S1')
+    registerHuddle(io as never, a.socket as never, () => rob, scope, d)
+    await a.fire('huddle:join', { room: 'ord:ORD-1' })
+    expect(a.emitted).toEqual([
+      { event: 'huddle:denied', payload: { room: 'ord:ORD-1', reason: 'no-permission' } }
+    ])
+    expect(a.joined.size).toBe(0)
+    expect(lines).toEqual([])
+    expect(await huddlePeers(redis, null, 'ord:ORD-1')).toEqual([])
+  })
+
+  it('a holder starts it, and someone without it may still JOIN the running huddle', async () => {
+    const io = fakeIo()
+    const { d } = deps(redis, { mayStartRecordHuddle: mayStart(new Set(['U-ROB'])) })
+    const a = fakeSocket('S1')
+    const b = fakeSocket('S2')
+    registerHuddle(io as never, a.socket as never, () => rob, scope, d)
+    registerHuddle(io as never, b.socket as never, () => amy, scope, d)
+    await a.fire('huddle:join', { room: 'ord:ORD-1' })
+    expect(a.emitted[0].event).toBe('huddle:joined')
+    await b.fire('huddle:join', { room: 'ord:ORD-1' })
+    expect(b.emitted[0].event).toBe('huddle:joined')
+  })
+
+  it('channels, General and DMs never ask for it', async () => {
+    const io = fakeIo()
+    const { d } = deps(redis, { mayStartRecordHuddle: mayStart(new Set()) })
+    const a = fakeSocket('S1')
+    registerHuddle(io as never, a.socket as never, () => rob, scope, d)
+    await a.fire('huddle:join', { room: 'ch:ops' })
+    expect(a.emitted[0].event).toBe('huddle:joined')
+  })
+})

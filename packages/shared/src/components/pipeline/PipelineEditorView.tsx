@@ -98,6 +98,7 @@ import { PipelineSkipCriteria } from './PipelineSkipCriteria'
 import { PipelineStateOwners } from './PipelineStateOwners'
 import { extractTemplateFields, findM2ORelation, renderDisplayTemplate } from './relations'
 import { TeamsView } from './TeamsView'
+import { TransitionWhoField, useTransitionWhoLabels } from './TransitionWhoField'
 import { rankTeamForFilters, tierOrder, useScopeDimensions } from './teamScopes'
 import type {
   CMSField,
@@ -2230,7 +2231,7 @@ function TransitionActionsSection({
   )
 }
 
-function TransitionForm({
+export function TransitionForm({
   initial,
   states,
   collection,
@@ -2293,6 +2294,7 @@ function TransitionForm({
   const { data: txFieldRows } = useCollectionBody(collection, {
     select: (b) => (Array.isArray(b?.fields) ? b.fields : [])
   })
+  const whoLabels = useTransitionWhoLabels(form.required_roles)
   const readBack = describeTransition(
     {
       ...form,
@@ -2301,6 +2303,7 @@ function TransitionForm({
       open_when: form.require_owner ? openWhenFromDraft(openDraft) : null
     },
     sentenceLabelsFromFields(txFieldRows ?? [], [], collection, {
+      roles: whoLabels,
       // By id (from/to) and by key ($state rules).
       states: Object.fromEntries(
         states.flatMap((s) => [
@@ -2474,6 +2477,12 @@ function TransitionForm({
           data-transition-in-row-menu
         />
       </label>
+
+      <TransitionWhoField
+        value={form.required_roles}
+        onChange={(next) => set('required_roles', next)}
+        requireOwner={form.require_owner}
+      />
 
       <label className='flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2'>
         <div>

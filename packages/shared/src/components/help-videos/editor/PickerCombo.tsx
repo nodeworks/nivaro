@@ -1,6 +1,13 @@
 import { Plus, X } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '../../ui/command'
+import { Fragment, type ReactNode, useState } from 'react'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList
+} from '../../ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover'
 
 const focusRing =
@@ -14,7 +21,8 @@ export function PickerCombo({
   ariaLabel,
   emptyText = 'Nothing matches.'
 }: {
-  options: Array<{ value: string; label: string; hint?: string }>
+  /** `group` splits the list under headings in first-seen order; `icon` sits before the label. */
+  options: Array<{ value: string; label: string; hint?: string; group?: string; icon?: ReactNode }>
   onPick: (value: string) => void
   placeholder: string
   ariaLabel: string
@@ -38,26 +46,47 @@ export function PickerCombo({
           <CommandInput placeholder='Search…' />
           <CommandList>
             <CommandEmpty>{emptyText}</CommandEmpty>
-            {options.map((o) => (
-              <CommandItem
-                key={o.value}
-                value={`${o.label} ${o.value}`}
-                onSelect={() => {
-                  onPick(o.value)
-                  setOpen(false)
-                }}
-              >
-                <span className='truncate'>{o.label}</span>
-                {o.hint && (
-                  <span className='ml-auto text-[11px] text-muted-foreground'>{o.hint}</span>
-                )}
-              </CommandItem>
-            ))}
+            {groupsOf(options).map(([heading, rows]) => {
+              const items = rows.map((o) => (
+                <CommandItem
+                  key={o.value}
+                  value={`${o.label} ${o.value}`}
+                  onSelect={() => {
+                    onPick(o.value)
+                    setOpen(false)
+                  }}
+                >
+                  {o.icon}
+                  <span className='truncate'>{o.label}</span>
+                  {o.hint && (
+                    <span className='ml-auto text-[11px] text-muted-foreground'>{o.hint}</span>
+                  )}
+                </CommandItem>
+              ))
+              return heading ? (
+                <CommandGroup key={heading} heading={heading}>
+                  {items}
+                </CommandGroup>
+              ) : (
+                <Fragment key=''>{items}</Fragment>
+              )
+            })}
           </CommandList>
         </Command>
       </PopoverContent>
     </Popover>
   )
+}
+
+function groupsOf<T extends { group?: string }>(options: T[]): Array<[string, T[]]> {
+  const out = new Map<string, T[]>()
+  for (const o of options) {
+    const g = o.group ?? ''
+    const rows = out.get(g)
+    if (rows) rows.push(o)
+    else out.set(g, [o])
+  }
+  return [...out]
 }
 
 /** A chosen item with a remove button. */

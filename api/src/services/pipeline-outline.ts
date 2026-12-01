@@ -11,6 +11,7 @@
  * GET /pipelines/instance/:collection/:item). Per-record gates (from-state,
  * condition rules, owner-only) still run when a transition is executed.
  */
+import { listAllows } from './role-list-rule.js'
 import { hasOpenWhen } from './transition-open-when.js'
 
 export interface OutlineStateRow {
@@ -54,21 +55,34 @@ function parseRoles(raw: string | null): string[] {
 }
 
 /** Whether a caller with this role may run a transition with these required roles. */
-export function roleMayRun(
-  requiredRoles: string | null,
-  caller: { isAdmin: boolean; role: string | null }
-): boolean {
+export function roleMayRun(requiredRoles: string | null, caller: OutlineCaller): boolean {
   if (caller.isAdmin) return true
   const roles = parseRoles(requiredRoles)
   if (roles.length === 0) return true
-  const mine = caller.role ? String(caller.role).toUpperCase() : null
-  return mine !== null && roles.some((r) => r.toUpperCase() === mine)
+  return listAllows(
+    roles,
+    {
+      roleId: caller.role ? String(caller.role) : null,
+      isAdmin: false,
+      permissions: caller.permissions ?? NO_PERMISSIONS
+    },
+    true
+  )
+}
+
+const NO_PERMISSIONS: ReadonlySet<string> = new Set()
+
+/** Who the outline is for: a `perm:` entry admits holders of that key (`permissions`). */
+export type OutlineCaller = {
+  isAdmin: boolean
+  role: string | null
+  permissions?: ReadonlySet<string> | null
 }
 
 export function pipelineOutline(
   states: OutlineStateRow[],
   transitions: OutlineTransitionRow[],
-  caller: { isAdmin: boolean; role: string | null }
+  caller: OutlineCaller
 ) {
   return {
     states: states.map((s) => ({

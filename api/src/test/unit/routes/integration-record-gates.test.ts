@@ -8,14 +8,37 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // (own unit tests in services/erp-record-gate.test.ts); this file proves each
 // route asks it, refuses on its answer, and serves an allowed caller.
 
-vi.mock('../../../middleware/authenticate.js', () => {
-  const sign = vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: 'approver', role: 'r1' }
-    req.isAdmin = false
-  })
-  return { authenticate: sign, requireAuth: sign, requireAdmin: sign }
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => {
+    const sign = vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: 'approver', role: 'r1' }
+      req.isAdmin = false
+    })
+    return { authenticate: sign, requireAuth: sign, requireAdmin: sign }
+  }
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
+  }
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
 })
 vi.mock('../../../db/index.js', () => ({ db: vi.fn() }))
+// core.integrations.replay is an every-role key this caller holds; its refusals are covered by
+// the integrations permission tests. This file is about the record gate.
+vi.mock('../../../services/special-permissions.js', async (orig) => ({
+  ...(await orig<object>()),
+  hasPermission: vi.fn(async () => true)
+}))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
 vi.mock('../../../services/permissions.js', () => ({
   can: vi.fn(async () => true),

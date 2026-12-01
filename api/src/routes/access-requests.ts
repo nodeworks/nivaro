@@ -1,6 +1,6 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { type AccessReason, explainAccess } from '../services/access-explain.js'
 import {
   accessRequestSubject,
@@ -9,10 +9,14 @@ import {
   reasonAboutRequester
 } from '../services/access-request-text.js'
 import { logActivity } from '../services/activity.js'
+import { ACCESS_REQUESTS_APPROVE } from '../services/core-permissions/integrations-people-ops.js'
 import { type DigestSection, registerDigestSection } from '../services/daily-digest.js'
+import { assertInstanceAccess } from '../services/instance-guard.js'
 import { notifyUser } from '../services/notification-channels.js'
+import { readsAllCollections, readsCollectionsInFull } from '../services/ops-permission-gates.js'
 import { ACCESS_REQUEST_NOTIFY_CATEGORY } from '../services/portal-access-request.js'
 import { noteRolePermissionChange } from '../services/security-alerts.js'
+import { requestAccessRecheck } from '../services/socket-access.js'
 import { bustUserScopeCache, listScopeDimensions } from '../services/user-scopes.js'
 import { resolveFriendlyId } from '../services/workflow-transitions.js'
 
@@ -261,8 +265,36 @@ export async function accessRequestRoutes(app: FastifyInstance) {
     return reply.send({ data: row ? mineAnswer(row) : null })
   })
 
+  /**
+   * May this holder of core.access_requests.approve (not an administrator) see and decide this
+   * request? Never their own; only a collection they can read, and a record they can see. A
+   * grant that adds a role policy also needs the collection read in full (every row and field):
+   * the new policy is unfiltered, so it must not open more than the holder reaches.
+   */
+  const holderMay = async (
+    req: FastifyRequest,
+    row: Record<string, unknown>,
+    granting: { policy: boolean } | null
+  ): Promise<boolean> => {
+    if (req.isAdmin) return true
+    const me = String(req.user?.id ?? '').toUpperCase()
+    if (!me || String(row.user ?? '').toUpperCase() === me) return false
+    const collection = String(row.collection ?? '')
+    if (!(await readsAllCollections(req.user, [collection]))) return false
+    if (row.item != null && row.item !== '') {
+      try {
+        await assertInstanceAccess(req.user, false, collection, String(row.item), undefined, 'read')
+      } catch {
+        return false
+      }
+    }
+    if (granting?.policy && !(await readsCollectionsInFull(req.user, [collection]))) return false
+    return true
+  }
+  const approve = requireAdminOrPermission(ACCESS_REQUESTS_APPROVE)
+
   /** Pending grant queue (#55) — admin list + one-click grant/deny. */
-  app.get('/access-requests', { preHandler: requireAdmin }, async (req) => {
+  app.get('/access-requests', { preHandler: approve }, async (req) => {
     const q = req.query as { status?: string }
     const status = ['pending', 'granted', 'denied'].includes(String(q.status))
       ? String(q.status)
@@ -283,6 +315,7 @@ export async function accessRequestRoutes(app: FastifyInstance) {
       .catch(() => [])) as Array<Record<string, unknown>>
     const data = []
     for (const r of rows) {
+      if (!(await holderMay(req, r, null))) continue
       const reasons = parseReasons(r.reasons)
       const item = r.item == null ? null : String(r.item)
       data.push({
@@ -303,7 +336,7 @@ export async function accessRequestRoutes(app: FastifyInstance) {
    *  admin click. Wider grants stay a Roles-page decision. */
   app.post<{ Params: { id: string }; Body: { decision?: string } }>(
     '/access-requests/:id/resolve',
-    { preHandler: requireAdmin },
+    { preHandler: approve },
     async (req, reply) => {
       const row = (await db('nivaro_access_requests')
         .where({ id: req.params.id, status: 'pending' })
@@ -312,6 +345,29 @@ export async function accessRequestRoutes(app: FastifyInstance) {
       const decision = req.body?.decision === 'grant' ? 'granted' : 'denied'
       const collection = String(row.collection)
       const item = row.item == null ? null : String(row.item)
+      if (!req.isAdmin) {
+        if (!(await holderMay(req, row, null)))
+          return reply.code(404).send({ error: 'Pending request not found' })
+        const plan =
+          decision === 'granted'
+            ? planGrant(collection, item ? parseReasons(row.reasons) : null)
+            : []
+        // Widening someone's User Scope is an administrator's call: the holder could open values
+        // they never hold themselves. Left pending for an administrator.
+        if (plan.some((a) => a.type === 'scope'))
+          return reply.code(403).send({
+            error:
+              "Granting this widens the person's User Scope. Only an administrator can do that, so it stays waiting for one.",
+            code: 'SCOPE_GRANT_ADMIN_ONLY'
+          })
+        const policy = plan.some((a) => a.type === 'policy')
+        if (policy && !(await holderMay(req, row, { policy })))
+          return reply.code(403).send({
+            error:
+              'Granting this adds read access for the whole role. You can only see part of this collection, so an administrator has to grant it.',
+            code: 'GRANT_WIDER_THAN_YOU'
+          })
+      }
       const requesterId = String(row.user)
       let policyAdded = false
       const done: string[] = []
@@ -407,6 +463,8 @@ export async function accessRequestRoutes(app: FastifyInstance) {
       await db('nivaro_access_requests')
         .where({ id: row.id })
         .update({ status: decision, resolved_by: req.user?.id ?? null, resolved_at: new Date() })
+      // A holder's write is not an administrator's, so routes/index.ts skips its everyone-pass.
+      if (!req.isAdmin && decision === 'granted') requestAccessRecheck({ userIds: [requesterId] })
       await logActivity({
         action: decision === 'granted' ? 'access-request-grant' : 'access-request-deny',
         user: req.user?.id,

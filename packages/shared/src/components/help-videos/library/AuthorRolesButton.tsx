@@ -3,7 +3,14 @@ import { Users } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useItemEditAuth, useNivaroClient } from '../../../context'
 import { get } from '../../../lib/commands'
+import { isPermEntry } from '../../../lib/role-list-rule'
 import { userErrorMessage } from '../../../lib/safe-error'
+import {
+  permEntryFor,
+  roleListEntryLabel,
+  useSpecialPermissionsList
+} from '../../../lib/use-permission'
+import { PermissionGlyph } from '../../layout-editor/editors/RolesPicker'
 import { Button } from '../../ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover'
 import { helpVideoApi, helpVideoKeys } from '../api'
@@ -43,12 +50,16 @@ export function AuthorRolesButton() {
     queryFn: async () =>
       (await client.request(get<{ data: Array<{ id: string; name: string }> }>('/chat/roles'))).data
   })
+  // Special permissions (`perm:<key>`) may sit beside roles: anyone holding one may record.
+  const permissions = useSpecialPermissionsList({ enabled: isAdmin && open })
   if (!isAdmin) return null
   const ids = current.data ?? []
   const name = (id: string) => {
+    if (isPermEntry(id)) return roleListEntryLabel(id, [], permissions).label
     if (roles.isPending) return 'Loading…'
     return roles.data?.find((r) => r.id.toUpperCase() === id.toUpperCase())?.name ?? 'Unknown role'
   }
+  const chosen = new Set(ids.map((x) => x.toUpperCase()))
   // Saves run one at a time, each carrying the list as the person last saw it,
   // so two quick picks cannot drop the first. A failed save skips the ones
   // queued behind it and, once the queue drains, shows the confirmed list.
@@ -81,7 +92,8 @@ export function AuthorRolesButton() {
       })
   }
   if (queued.current === 0) latest.current = ids
-  const removeLabel = (id: string) => (roles.isPending ? 'Remove role' : `Remove ${name(id)}`)
+  const removeLabel = (id: string) =>
+    roles.isPending && !isPermEntry(id) ? 'Remove role' : `Remove ${name(id)}`
   return (
     <Popover
       open={open}
@@ -97,8 +109,8 @@ export function AuthorRolesButton() {
       </PopoverTrigger>
       <PopoverContent align='end' className='w-[min(320px,calc(100vw-2rem))] space-y-3 text-[13px]'>
         <p className='text-muted-foreground'>
-          Administrators can always record and edit videos. Add roles to let their members do it
-          too.
+          Administrators can always record and edit videos. Add roles, or a special permission, to
+          let more people do it.
         </p>
         {current.isPending ? (
           <p className={noteClass} role='status'>
@@ -121,6 +133,7 @@ export function AuthorRolesButton() {
                 removeLabel={removeLabel(id)}
                 onRemove={() => save((list) => list.filter((x) => x !== id))}
               >
+                {isPermEntry(id) && <PermissionGlyph className='mr-1 h-3 w-3' />}
                 {name(id)}
               </RemovableChip>
             ))}
@@ -134,9 +147,19 @@ export function AuthorRolesButton() {
                     ? 'Roles could not be loaded.'
                     : 'Nothing matches.'
               }
-              options={(roles.data ?? [])
-                .filter((r) => !ids.some((x) => x.toUpperCase() === r.id.toUpperCase()))
-                .map((r) => ({ value: r.id, label: r.name }))}
+              options={[
+                ...(roles.data ?? [])
+                  .filter((r) => !chosen.has(r.id.toUpperCase()))
+                  .map((r) => ({ value: r.id, label: r.name, group: 'Roles' })),
+                ...(permissions ?? [])
+                  .filter((p) => !p.retired_at && !chosen.has(permEntryFor(p.key).toUpperCase()))
+                  .map((p) => ({
+                    value: permEntryFor(p.key),
+                    label: p.label || p.key,
+                    group: 'Special permissions',
+                    icon: <PermissionGlyph className='h-3.5 w-3.5 text-muted-foreground' />
+                  }))
+              ]}
               onPick={(v) => save((list) => [...list, v])}
             />
           </div>

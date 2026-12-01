@@ -1,9 +1,14 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
+import { hasColumn } from '../lib/column-probe.js'
 import { assertSafeUrl, safeFetch } from '../lib/ssrf.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { adminRefusal, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { appBox } from '../services/app-state.js'
+import { WEBHOOKS_MANAGE } from '../services/core-permissions/integrations-people-ops.js'
+import { selectInChunks, whereInList } from '../services/db-batch.js'
+import { assertInstanceAccess, InstanceAccessError } from '../services/instance-guard.js'
+import { readsAllCollections, readsCollectionsInFull } from '../services/ops-permission-gates.js'
 import {
   dispatchWebhook,
   fireWebhooks,
@@ -118,15 +123,112 @@ async function conditionsColumn(raw: unknown): Promise<{ conditions?: string | n
   return { conditions: rules.length ? JSON.stringify(rules) : null }
 }
 
+/** A non-admin's new webhook carries its maker (migration 600 columns, when present). */
+async function permissionMade(
+  req: FastifyRequest
+): Promise<{ created_via_permission?: boolean; created_by?: string }> {
+  if (req.isAdmin === true || !req.user?.id) return {}
+  const [flag, by] = await Promise.all([
+    hasColumn('nivaro_webhooks', 'created_via_permission'),
+    hasColumn('nivaro_webhooks', 'created_by')
+  ])
+  return {
+    ...(flag ? { created_via_permission: true } : {}),
+    ...(by ? { created_by: String(req.user.id) } : {})
+  }
+}
+
 // ─── Routes ─────────────────────────────────────────────────────────────────
 
 export async function webhooksRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', requireAdmin)
+  // Administrators, or holders of core.webhooks.manage. A holder is not an administrator: a
+  // webhook sends WHOLE records out, past row filters, User Scopes and field lists, so a holder
+  // reaches only webhooks whose collections they read in full (every row, every field). A
+  // webhook over every collection is an administrator's, and so is replaying an activity.
+  app.addHook('preHandler', requireAdminOrPermission(WEBHOOKS_MANAGE))
+  // A holder reaches only a webhook they created (its create in the activity log names them —
+  // a webhook whose create entry is gone is nobody's but an administrator's) over collections
+  // they read in full.
+  /**
+   * Who made each webhook: the NEWEST create entry for its id, and nobody when a delete entry
+   * for that id comes after it (a reused id never goes to the earlier creator). One batched read.
+   */
+  const madeBy = async (ids: number[]): Promise<Map<string, string | null>> => {
+    const out = new Map<string, string | null>()
+    const keys = [...new Set(ids.map(String))]
+    if (keys.length === 0) return out
+    const rows = (await selectInChunks(keys, 1000, (chunk) =>
+      whereInList(
+        db('nivaro_activity')
+          .where({ collection: 'nivaro_webhooks' })
+          .whereIn('action', ['create', 'delete']),
+        'item',
+        chunk
+      ).select('id', 'item', 'action', 'user')
+    ).catch(() => [])) as Array<{ id: number; item: string; action: string; user: string | null }>
+    const last = new Map<string, { id: number; action: string; user: string | null }>()
+    for (const r of rows) {
+      const k = String(r.item)
+      const had = last.get(k)
+      if (!had || Number(r.id) > had.id)
+        last.set(k, { id: Number(r.id), action: r.action, user: r.user })
+    }
+    for (const k of keys) {
+      const l = last.get(k)
+      out.set(k, l?.action === 'create' && l.user ? String(l.user) : null)
+    }
+    return out
+  }
+  const reachable = async (req: FastifyRequest, rows: WebhookRow[]): Promise<WebhookRow[]> => {
+    if (req.isAdmin === true) return rows
+    const makers = await madeBy(rows.map((r) => r.id))
+    const me = String(req.user?.id ?? '').toLowerCase()
+    const out: WebhookRow[] = []
+    for (const row of rows) {
+      const maker = makers.get(String(row.id))
+      if (!maker || maker.toLowerCase() !== me) continue
+      if (await readsCollectionsInFull(req.user, parseJson<string[]>(row.collections) ?? []))
+        out.push(row)
+    }
+    return out
+  }
+  const reaches = async (req: FastifyRequest, row: WebhookRow | undefined): Promise<boolean> =>
+    !!row && (await reachable(req, [row])).length === 1
+  /** What a person sees of a webhook: a non-admin never sees a header value or a secret. */
+  const shown = (req: FastifyRequest, row: WebhookRow) => {
+    const out = maskWebhook(row)
+    if (req.isAdmin || !out.headers) return out
+    return {
+      ...out,
+      headers: Object.fromEntries(Object.keys(out.headers).map((k) => [k, MASK]))
+    }
+  }
+  /** null = may name them; else the refusal. */
+  const namingRefusal = async (
+    req: FastifyRequest,
+    collections: unknown
+  ): Promise<{ error: string; code: string } | null> => {
+    if (req.isAdmin === true) return null
+    if (!Array.isArray(collections) || !(await readsAllCollections(req.user, collections)))
+      return {
+        error: 'Name the collections this webhook covers: only collections you can read',
+        code: 'WEBHOOK_COLLECTIONS_REQUIRED'
+      }
+    if (!(await readsCollectionsInFull(req.user, collections)))
+      return {
+        error:
+          'A webhook sends every record and every field of its collections. You can only see part of one of them, so an administrator has to set this webhook up.',
+        code: 'WEBHOOK_COLLECTION_RESTRICTED'
+      }
+    return null
+  }
 
   // List all
-  app.get('/', async () => {
+  app.get('/', async (req) => {
     const rows = (await db('nivaro_webhooks').orderBy('name', 'asc')) as WebhookRow[]
-    return { data: rows.map(maskWebhook) }
+    if (req.isAdmin) return { data: rows.map(maskWebhook) }
+    const mine = await reachable(req, rows)
+    return { data: mine.map((row) => shown(req, row)) }
   })
 
   // Single
@@ -134,8 +236,8 @@ export async function webhooksRoutes(app: FastifyInstance) {
     const row = (await db('nivaro_webhooks')
       .where({ id: Number(req.params.id) })
       .first()) as WebhookRow | undefined
-    if (!row) return reply.code(404).send({ error: 'Not found' })
-    return { data: maskWebhook(row) }
+    if (!(await reaches(req, row))) return reply.code(404).send({ error: 'Not found' })
+    return { data: shown(req, row as WebhookRow) }
   })
 
   // Create
@@ -159,6 +261,8 @@ export async function webhooksRoutes(app: FastifyInstance) {
     }
     const conditionError = validateConditions(body.conditions)
     if (conditionError) return reply.code(400).send({ error: conditionError })
+    const naming = await namingRefusal(req, body.collections)
+    if (naming) return reply.code(403).send(naming)
     const now = new Date()
     const [inserted] = await db('nivaro_webhooks')
       .insert({
@@ -172,6 +276,9 @@ export async function webhooksRoutes(app: FastifyInstance) {
         signing_secret: body.signing_secret ?? null,
         enabled: body.enabled ?? true,
         ...(await conditionsColumn(body.conditions)),
+        // Made through core.webhooks.manage: it sends only while its maker still may
+        // (services/webhook-dispatch.ts makerMayStillSend). Admin-made: NULL, unchanged.
+        ...(await permissionMade(req)),
         created_at: now,
         updated_at: now
       })
@@ -191,7 +298,7 @@ export async function webhooksRoutes(app: FastifyInstance) {
       user: req.user?.id,
       req
     })
-    return reply.code(201).send({ data: maskWebhook(row) })
+    return reply.code(201).send({ data: shown(req, row) })
   })
 
   // Update
@@ -212,9 +319,13 @@ export async function webhooksRoutes(app: FastifyInstance) {
   }>('/:id', async (req, reply) => {
     const id = Number(req.params.id)
     const existing = (await db('nivaro_webhooks').where({ id }).first()) as WebhookRow | undefined
-    if (!existing) return reply.code(404).send({ error: 'Not found' })
+    if (!(await reaches(req, existing))) return reply.code(404).send({ error: 'Not found' })
 
     const body = req.body ?? {}
+    if (body.collections !== undefined) {
+      const naming = await namingRefusal(req, body.collections)
+      if (naming) return reply.code(403).send(naming)
+    }
     const patch: Record<string, unknown> = { updated_at: new Date() }
 
     if (body.name !== undefined) patch.name = body.name
@@ -237,6 +348,27 @@ export async function webhooksRoutes(app: FastifyInstance) {
     if (body.signing_secret !== undefined && body.signing_secret !== MASK) {
       patch.signing_secret = body.signing_secret
     }
+    // A holder never sees stored header values or secrets. A masked header keeps its stored
+    // value only while the webhook still goes where it went; a new address or method sends no
+    // stored header or secret along — they have to be entered again.
+    if (!req.isAdmin && existing) {
+      const moved =
+        (body.url !== undefined && body.url !== existing.url) ||
+        (body.method !== undefined &&
+          body.method.toUpperCase() !== String(existing.method ?? 'POST').toUpperCase())
+      const stored = parseJson<Record<string, string>>(existing.headers) ?? {}
+      if (body.headers !== undefined) {
+        const next: Record<string, string> = {}
+        for (const [k, v] of Object.entries(body.headers ?? {})) {
+          if (v !== MASK) next[k] = v
+          else if (!moved && k in stored) next[k] = stored[k]
+        }
+        patch.headers = Object.keys(next).length > 0 ? toJsonStr(next) : null
+      } else if (moved && existing.headers) patch.headers = null
+      if (moved && (body.secret === undefined || body.secret === MASK)) patch.secret = null
+      if (moved && (body.signing_secret === undefined || body.signing_secret === MASK))
+        patch.signing_secret = null
+    }
 
     await db('nivaro_webhooks').where({ id }).update(patch)
     const row = (await db('nivaro_webhooks').where({ id }).first()) as WebhookRow
@@ -247,11 +379,17 @@ export async function webhooksRoutes(app: FastifyInstance) {
       user: req.user?.id,
       req
     })
-    return { data: maskWebhook(row) }
+    return { data: shown(req, row) }
   })
 
   // Delete
   app.delete<{ Params: { id: string } }>('/:id', async (req, reply) => {
+    if (!req.isAdmin) {
+      const row = (await db('nivaro_webhooks')
+        .where({ id: Number(req.params.id) })
+        .first()) as WebhookRow | undefined
+      if (!(await reaches(req, row))) return reply.code(404).send({ error: 'Not found' })
+    }
     // Deliveries FK the webhook (NO ACTION) — a webhook that has fired once
     // could never be deleted before this cleared its log first.
     await db('nivaro_webhook_deliveries')
@@ -288,13 +426,33 @@ export async function webhooksRoutes(app: FastifyInstance) {
     const row = (await db('nivaro_webhooks')
       .where({ id: Number(req.params.id) })
       .first()) as WebhookRow | undefined
-    if (!row) return reply.code(404).send({ error: 'Not found' })
+    if (!(await reaches(req, row)) || !row) return reply.code(404).send({ error: 'Not found' })
     const body = req.body ?? {}
     const collection = String(body.collection ?? '')
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection) || /^nivaro_/i.test(collection))
       return reply.code(400).send({ error: 'collection must be a business collection' })
     if (body.item == null || body.item === '')
       return reply.code(400).send({ error: 'item is required' })
+    // A holder judges only a record they can read themselves, of a collection they read in full
+    // (conditions name any field).
+    if (!req.isAdmin) {
+      if (!(await readsCollectionsInFull(req.user, [collection])))
+        return reply.code(404).send({ error: 'No such record' })
+      try {
+        await assertInstanceAccess(
+          req.user,
+          false,
+          collection,
+          String(body.item),
+          undefined,
+          'read'
+        )
+      } catch (err) {
+        if (err instanceof InstanceAccessError)
+          return reply.code(404).send({ error: 'No such record' })
+        throw err
+      }
+    }
     if (body.conditions !== undefined) {
       const conditionError = validateConditions(body.conditions)
       if (conditionError) return reply.code(400).send({ error: conditionError })
@@ -333,13 +491,23 @@ export async function webhooksRoutes(app: FastifyInstance) {
     const row = (await db('nivaro_webhooks')
       .where({ id: Number(req.params.id) })
       .first()) as WebhookRow | undefined
-    if (!row) return reply.code(404).send({ error: 'Not found' })
+    if (!(await reaches(req, row)) || !row) return reply.code(404).send({ error: 'Not found' })
 
     const collections = parseJson<string[]>(row.collections) ?? []
     // #33 — test with a REAL payload: a captured delivery's request body
     // (delivery_id) or an edited body the admin pasted (payload). Without
     // either, the sample stub as before.
     const body = (req.body ?? {}) as { delivery_id?: number | string; payload?: unknown }
+    // A holder test-fires the sample only: a stored delivery or an edited body is an
+    // administrator's (it would be signed with the stored secret).
+    if (
+      !req.isAdmin &&
+      ((body.delivery_id != null && body.delivery_id !== '') || body.payload !== undefined)
+    )
+      return reply.code(403).send({
+        error: 'Only an administrator can test with a stored or edited payload.',
+        code: 'ADMIN_ONLY'
+      })
     let payload: unknown = {
       event: 'test',
       collection: collections[0] ?? 'test',
@@ -439,7 +607,7 @@ export async function webhooksRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const id = Number(req.params.id)
       const webhook = (await db('nivaro_webhooks').where({ id }).first()) as WebhookRow | undefined
-      if (!webhook) return reply.code(404).send({ error: 'Not found' })
+      if (!(await reaches(req, webhook))) return reply.code(404).send({ error: 'Not found' })
 
       const limit = Math.min(Math.max(Number(req.query.limit ?? 25) || 25, 1), 100)
       const offset = Math.max(Number(req.query.offset ?? 0) || 0, 0)
@@ -475,9 +643,21 @@ export async function webhooksRoutes(app: FastifyInstance) {
         | WebhookRow
         | undefined
       if (!webhook) return reply.code(404).send({ error: 'Webhook no longer exists' })
+      if (!(await reaches(req, webhook)))
+        return reply.code(404).send({ error: 'Delivery not found' })
       // #55 — replay with an EDITED payload: the body overrides the stored one
       // (re-signed like any dispatch); absent = the stored body as-is.
       const edited = (req.body ?? {}) as { payload?: unknown }
+      if (
+        !req.isAdmin &&
+        edited.payload !== undefined &&
+        edited.payload !== null &&
+        edited.payload !== ''
+      )
+        return reply.code(403).send({
+          error: 'Only an administrator can send a delivery again with an edited payload.',
+          code: 'ADMIN_ONLY'
+        })
       let bodyToSend: string | null = delivery.request_body
       if (edited.payload !== undefined && edited.payload !== null && edited.payload !== '') {
         bodyToSend =
@@ -509,6 +689,9 @@ export async function webhooksRoutes(app: FastifyInstance) {
 
   // ── Replay an activity event — re-fires webhooks + extension flow triggers ─
   app.post<{ Params: { activityId: string } }>('/replay/:activityId', async (req, reply) => {
+    // An administrator's: it re-fires every webhook of the activity's collection.
+    const refused = adminRefusal(req)
+    if (refused) return reply.code(403).send(refused)
     const activity = (await db('nivaro_activity')
       .where({ id: Number(req.params.activityId) })
       .first()) as

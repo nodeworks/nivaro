@@ -314,6 +314,13 @@ export const navCategories: NavCategory[] = [
         section: 'Access',
         keywords: 'permissions policies rbac'
       },
+      {
+        icon: KeyRound,
+        label: 'Special permissions',
+        to: '/special-permissions',
+        section: 'Access',
+        keywords: 'special permissions grants abilities exceptions allow deny who has'
+      },
       { icon: SlidersHorizontal, label: 'User Scopes', to: '/scope-dimensions', section: 'Access' },
       {
         icon: ShieldCheck,

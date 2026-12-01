@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
-import { authenticate, requireAdmin } from '../middleware/authenticate.js'
+import { authenticate, requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { clearAutoFailures } from '../services/auto-transition-memory.js'
 import {
@@ -13,6 +13,10 @@ import {
 } from '../services/body-secrets.js'
 import { withChainStep } from '../services/chain.js'
 import { chainFields } from '../services/chain-columns.js'
+import {
+  INTEGRATIONS_RESOLVE_UNANSWERED,
+  INTEGRATIONS_RETRY
+} from '../services/core-permissions/integrations-people-ops.js'
 import { recordRefusal } from '../services/erp-record-gate.js'
 import { requesterInsertFields } from '../services/erp-requester-columns.js'
 import { hasResendableBody, NO_BODY, NoBodyToResendError } from '../services/erp-resend-guard.js'
@@ -33,6 +37,7 @@ import { callExternalApi } from '../services/external-apis.js'
 import { assertInstanceAccess, InstanceAccessError } from '../services/instance-guard.js'
 import { explainSubmissions } from '../services/integration-error-context.js'
 import { maintenanceExemptCaller } from '../services/maintenance-freeze.js'
+import { adminOrHolds, signedInAsThemselves } from '../services/ops-permission-gates.js'
 import { compileAccessGates, visibleIds } from '../services/record-access.js'
 import { maskBodySecrets, sameLoggedBody } from '../services/secret-mask.js'
 import { readSendStatuses, SEND_STATUS_MAX_IDS } from '../services/send-status.js'
@@ -128,6 +133,12 @@ function serialize(row: ErpSubmissionRow) {
 const RESENDABLE = new Set<ErpStatus>(['failed', 'rejected'])
 
 /** What a retry of a send with no answer gets (409): the partner may already have it. */
+/** A person whose role (or own exception) no longer holds core.integrations.retry. */
+const RETRY_NOT_HELD = {
+  error: 'You do not have permission to retry partner sends',
+  code: 'PERMISSION_REQUIRED'
+} as const
+
 const UNANSWERED_RETRY = {
   error:
     'This send got no answer, so the other system may already have it. Check there first, then mark it received or not received.',
@@ -647,7 +658,8 @@ export async function erpSubmissionsRoutes(app: FastifyInstance) {
           const refusal = await recordRefusal(req, collection, ids[0], 'update', {
             adminOnlyTier: false
           }).catch(() => ({ code: 403 }))
-          for (const f of resendable) f.can_resend = !refusal
+          const holds = await adminOrHolds(req, INTEGRATIONS_RETRY).catch(() => false)
+          for (const f of resendable) f.can_resend = !refusal && holds
         }
       }
       const data: Record<string, unknown> = {}
@@ -823,6 +835,9 @@ export async function erpSubmissionsRoutes(app: FastifyInstance) {
         | ErpSubmissionRow
         | undefined
       if (!row) return reply.code(404).send({ error: 'Not found' })
+      // Special permission core.integrations.retry (every role holds it from its first seeding).
+      if (!(await adminOrHolds(req, INTEGRATIONS_RETRY)))
+        return reply.code(403).send(RETRY_NOT_HELD)
       // A retry re-sends the stored payload, like the record's Push button: the
       // post-approval admin-only tier does not hold it (the approval tier does).
       const refusal = await recordRefusal(req, row.collection, String(row.item), 'update', {
@@ -889,6 +904,8 @@ export async function erpSubmissionsRoutes(app: FastifyInstance) {
         .filter((n) => Number.isFinite(n))
         .slice(0, 100)
       if (ids.length === 0) return reply.code(400).send({ error: 'No submission ids' })
+      if (!(await adminOrHolds(req, INTEGRATIONS_RETRY)))
+        return reply.code(403).send(RETRY_NOT_HELD)
       const results: Array<{ id: number; status: string; error?: string }> = []
       for (const id of ids) {
         const row = (await db('nivaro_erp_submissions').where({ id }).first()) as
@@ -957,126 +974,146 @@ export async function erpSubmissionsRoutes(app: FastifyInstance) {
   app.post<{
     Params: { id: string }
     Body: { outcome?: unknown; order_ref?: unknown; note?: unknown }
-  }>('/:id/resolve-unanswered', { preHandler: requireAdmin }, async (req, reply) => {
-    if (!maintenanceExemptCaller(req)) {
-      return reply.code(403).send({
-        error: 'Only an administrator signed in as themselves can mark a send received or not.',
-        code: 'PERSON_ONLY'
-      })
-    }
-    const outcome = req.body?.outcome
-    if (outcome !== 'received' && outcome !== 'not_received') {
-      return reply.code(400).send({ error: "outcome must be 'received' or 'not_received'" })
-    }
-    const text = (v: unknown, max: number) =>
-      typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null
-    const orderRef = text(req.body?.order_ref, 255)
-    const note = text(req.body?.note, 500)
-    const raw = String(req.params.id)
-    const id = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
-    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(404).send({ error: 'Not found' })
-    const row = (await db('nivaro_erp_submissions').where({ id }).first()) as
-      | (ErpSubmissionRow & { error_class?: string | null })
-      | undefined
-    if (!row) return reply.code(404).send({ error: 'Not found' })
-    // The record judged as this administrator: a restricting User Scope binds admins too.
-    try {
-      await assertInstanceAccess(
-        req.user,
-        true,
-        row.collection,
-        String(row.item),
-        undefined,
-        'read'
-      )
-    } catch (err) {
-      if (err instanceof InstanceAccessError) {
-        return err.statusCode === 404
-          ? reply.code(404).send({ error: 'Not found' })
-          : reply.code(403).send({ error: 'Forbidden' })
+  }>(
+    '/:id/resolve-unanswered',
+    { preHandler: requireAdminOrPermission(INTEGRATIONS_RESOLVE_UNANSWERED) },
+    async (req, reply) => {
+      // An administrator — or a holder of core.integrations.resolve_unanswered — signed in as
+      // themselves: never a key, a token, a View-as or a connected app.
+      if (req.isAdmin ? !maintenanceExemptCaller(req) : !signedInAsThemselves(req)) {
+        return reply.code(403).send({
+          error: 'Only a person signed in as themselves can mark a send received or not.',
+          code: 'PERSON_ONLY'
+        })
       }
-      throw err
-    }
-    if (row.status !== SENDING_STATUS) {
-      return reply.code(409).send({
-        error: `This send already has an outcome (${row.status}).`,
-        code: 'NOT_UNANSWERED'
+      const outcome = req.body?.outcome
+      if (outcome !== 'received' && outcome !== 'not_received') {
+        return reply.code(400).send({ error: "outcome must be 'received' or 'not_received'" })
+      }
+      const text = (v: unknown, max: number) =>
+        typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null
+      const orderRef = text(req.body?.order_ref, 255)
+      const note = text(req.body?.note, 500)
+      const raw = String(req.params.id)
+      const id = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+      if (!Number.isSafeInteger(id) || id <= 0) return reply.code(404).send({ error: 'Not found' })
+      const row = (await db('nivaro_erp_submissions').where({ id }).first()) as
+        | (ErpSubmissionRow & { error_class?: string | null })
+        | undefined
+      if (!row) return reply.code(404).send({ error: 'Not found' })
+      // A holder (not an administrator): the record judged as them, as a retry is — they must be
+      // able to change it.
+      if (!req.isAdmin) {
+        const refusal = await recordRefusal(req, row.collection, String(row.item), 'update', {
+          adminOnlyTier: false
+        })
+        if (refusal) return reply.code(refusal.code).send(refusal.body)
+      }
+      // The record judged as this administrator: a restricting User Scope binds admins too.
+      if (req.isAdmin) {
+        try {
+          await assertInstanceAccess(
+            req.user,
+            true,
+            row.collection,
+            String(row.item),
+            undefined,
+            'read'
+          )
+        } catch (err) {
+          if (err instanceof InstanceAccessError) {
+            return err.statusCode === 404
+              ? reply.code(404).send({ error: 'Not found' })
+              : reply.code(403).send({ error: 'Forbidden' })
+          }
+          throw err
+        }
+      }
+      if (row.status !== SENDING_STATUS) {
+        return reply.code(409).send({
+          error: `This send already has an outcome (${row.status}).`,
+          code: 'NOT_UNANSWERED'
+        })
+      }
+      if (!isUnansweredStale(row)) {
+        return reply.code(409).send({
+          error: 'This send may still get its answer. Wait a few minutes, then check again.',
+          code: 'STILL_SENDING',
+          answer_by: new Date(answerDeadline(row)).toISOString()
+        })
+      }
+      const u = req.user as {
+        first_name?: string | null
+        last_name?: string | null
+        email?: string
+      }
+      const name =
+        [u?.first_name, u?.last_name].filter(Boolean).join(' ') || u?.email || 'an administrator'
+      const received = outcome === 'received'
+      const status: ErpStatus = received ? 'accepted' : 'failed'
+      const won = Number(
+        await db('nivaro_erp_submissions')
+          .where({ id, status: SENDING_STATUS })
+          .update(
+            received
+              ? {
+                  status,
+                  external_ref: orderRef ?? row.external_ref ?? null,
+                  last_error: null,
+                  error_class: null,
+                  response: JSON.stringify({
+                    checked_by: name,
+                    outcome: 'received',
+                    order_ref: orderRef,
+                    note
+                  }),
+                  updated_at: new Date()
+                }
+              : {
+                  status,
+                  last_error: `Checked by ${name}: not received${note ? `. ${note}` : ''}`,
+                  // Never picked up by an automatic resend: the next press of the move sends it.
+                  error_class: 'validation',
+                  updated_at: new Date()
+                }
+          )
+      )
+      if (won !== 1) {
+        return reply.code(409).send({
+          error: 'Someone else marked this send a moment ago.',
+          code: 'NOT_UNANSWERED'
+        })
+      }
+      await propagateSubmissionStatus({
+        submissionId: id,
+        status,
+        error: received ? null : `Checked by ${name}: not received`,
+        obligationId: row.obligation_id
       })
-    }
-    if (!isUnansweredStale(row)) {
-      return reply.code(409).send({
-        error: 'This send may still get its answer. Wait a few minutes, then check again.',
-        code: 'STILL_SENDING',
-        answer_by: new Date(answerDeadline(row)).toISOString()
+      const { announceSubmissionAspect } = await import('../services/record-events.js')
+      void announceSubmissionAspect(id)
+      // A held automatic move may run again: what it was waiting on is settled.
+      await clearAutoFailures({ collection: row.collection, item: String(row.item) })
+      await logActivity({
+        action: 'update',
+        collection: 'nivaro_erp_submissions',
+        item: String(id),
+        user: req.user?.id,
+        req,
+        comment:
+          `unanswered send marked ${received ? 'received' : 'not received'} (${row.collection}/${row.item})${
+            orderRef ? ` — order ${orderRef}` : ''
+          }${note ? ` — ${note}` : ''}`.slice(0, 500)
       })
+      const updated = (await db('nivaro_erp_submissions').where({ id }).first()) as ErpSubmissionRow
+      return {
+        data: serialize(updated),
+        message: received
+          ? "Marked as received. The record's own fields (order number, status) were not changed: set them on the record."
+          : 'Marked as not received. It is sent again the next time the move is pressed.'
+      }
     }
-    const u = req.user as { first_name?: string | null; last_name?: string | null; email?: string }
-    const name =
-      [u?.first_name, u?.last_name].filter(Boolean).join(' ') || u?.email || 'an administrator'
-    const received = outcome === 'received'
-    const status: ErpStatus = received ? 'accepted' : 'failed'
-    const won = Number(
-      await db('nivaro_erp_submissions')
-        .where({ id, status: SENDING_STATUS })
-        .update(
-          received
-            ? {
-                status,
-                external_ref: orderRef ?? row.external_ref ?? null,
-                last_error: null,
-                error_class: null,
-                response: JSON.stringify({
-                  checked_by: name,
-                  outcome: 'received',
-                  order_ref: orderRef,
-                  note
-                }),
-                updated_at: new Date()
-              }
-            : {
-                status,
-                last_error: `Checked by ${name}: not received${note ? `. ${note}` : ''}`,
-                // Never picked up by an automatic resend: the next press of the move sends it.
-                error_class: 'validation',
-                updated_at: new Date()
-              }
-        )
-    )
-    if (won !== 1) {
-      return reply.code(409).send({
-        error: 'Someone else marked this send a moment ago.',
-        code: 'NOT_UNANSWERED'
-      })
-    }
-    await propagateSubmissionStatus({
-      submissionId: id,
-      status,
-      error: received ? null : `Checked by ${name}: not received`,
-      obligationId: row.obligation_id
-    })
-    const { announceSubmissionAspect } = await import('../services/record-events.js')
-    void announceSubmissionAspect(id)
-    // A held automatic move may run again: what it was waiting on is settled.
-    await clearAutoFailures({ collection: row.collection, item: String(row.item) })
-    await logActivity({
-      action: 'update',
-      collection: 'nivaro_erp_submissions',
-      item: String(id),
-      user: req.user?.id,
-      req,
-      comment:
-        `unanswered send marked ${received ? 'received' : 'not received'} (${row.collection}/${row.item})${
-          orderRef ? ` — order ${orderRef}` : ''
-        }${note ? ` — ${note}` : ''}`.slice(0, 500)
-    })
-    const updated = (await db('nivaro_erp_submissions').where({ id }).first()) as ErpSubmissionRow
-    return {
-      data: serialize(updated),
-      message: received
-        ? "Marked as received. The record's own fields (order number, status) were not changed: set them on the record."
-        : 'Marked as not received. It is sent again the next time the move is pressed.'
-    }
-  })
+  )
 
   // Manual status override — for webhook-driven updates from the ERP side
   app.patch<{

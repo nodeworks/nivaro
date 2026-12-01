@@ -93,6 +93,7 @@ import { can, getAllowedFields } from '../services/permissions.js'
 import { parseJson, type WorkflowTransition } from '../services/pipeline-engine.js'
 import { clientGoneSignal, withReadGate } from '../services/read-gate.js'
 import { queueForeignAspect } from '../services/related-announce.js'
+import { permissionsForLists, roleListMatches } from '../services/role-list-access.js'
 import {
   isSecretColumn,
   isSystemCollection,
@@ -1163,7 +1164,8 @@ export async function itemsRoutes(app: FastifyInstance) {
       const roles = parseJson(transitionForRoles.required_roles) as string[] | null
       if (roles && roles.length > 0) {
         const userRole = req.user?.role ?? null
-        if (!userRole || !roles.includes(userRole)) {
+        const permissions = await permissionsForLists(req.user, [roles], req)
+        if (!roleListMatches(roles, { role: userRole, isAdmin: false, permissions }, true)) {
           return reply.code(403).send({
             error: roleMessage(transitionForRoles.label ?? null, await roleNames(roles)),
             code: TRANSITION_FORBIDDEN

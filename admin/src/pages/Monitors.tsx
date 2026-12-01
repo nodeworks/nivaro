@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 import { detailWithoutCause, StallCausePanel, type StallCauses } from './monitors/StallCausePanel'
 
@@ -583,6 +584,10 @@ function CreateForm({ onDone }: { onDone: () => void }) {
 
 export default function Monitors() {
   const qc = useQueryClient()
+  // Not an administrator = a core.ops.view_health holder: they read monitors and their state;
+  // creating, checking, pausing, deleting and subscribers stay with administrators.
+  const { user } = useAuth()
+  const isAdmin = !!user?.is_admin
   const [showCreate, setShowCreate] = useState(false)
   const [checking, setChecking] = useState<number | null>(null)
 
@@ -623,13 +628,15 @@ export default function Monitors() {
       <HubToolbar
         description='Always-on checks, evaluated every 5 minutes: data freshness, post-deploy performance, synthetic probes, SSL certificates, realtime delivery, event-loop stalls and route rate jumps. Failures raise issues and notify the creator plus any subscribers.'
         actions={
-          <button
-            type='button'
-            onClick={() => setShowCreate((v) => !v)}
-            className='h-8 rounded-md bg-nvr-cyan px-3.5 text-[12.5px] font-medium text-white'
-          >
-            {showCreate ? 'Close' : '＋ New monitor'}
-          </button>
+          isAdmin && (
+            <button
+              type='button'
+              onClick={() => setShowCreate((v) => !v)}
+              className='h-8 rounded-md bg-nvr-cyan px-3.5 text-[12.5px] font-medium text-white'
+            >
+              {showCreate ? 'Close' : '＋ New monitor'}
+            </button>
+          )
         }
       />
 
@@ -702,42 +709,50 @@ export default function Monitors() {
                   Checked {rel(m.last_checked_at)}
                 </p>
               </div>
-              <div className='flex shrink-0 flex-wrap items-center gap-2'>
-                <SubscribersControl monitorId={m.id} />
-                <button
-                  type='button'
-                  disabled={checking === m.id}
-                  onClick={() => checkNow(m)}
-                  className='inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11.5px] text-slate-600 hover:border-slate-300 disabled:opacity-50 dark:border-border dark:text-muted-foreground'
-                >
-                  <RefreshCw
-                    className={cn('h-3 w-3', checking === m.id && 'animate-spin')}
-                    strokeWidth={2}
-                  />
-                  Check now
-                </button>
-                <button
-                  type='button'
-                  onClick={() => patch.mutate({ id: m.id, body: { is_active: !m.is_active } })}
-                  className={cn(
-                    'rounded-full border px-2 py-0.5 text-[11px] font-medium',
-                    m.is_active
-                      ? 'border-emerald-300 text-emerald-700 dark:border-emerald-500/40 dark:text-emerald-400'
-                      : 'border-slate-200 text-slate-400 dark:border-border'
-                  )}
-                >
-                  {m.is_active ? 'Active' : 'Paused'}
-                </button>
-                <button
-                  type='button'
-                  onClick={() => {
-                    if (window.confirm(`Delete monitor "${m.name}"?`)) remove.mutate(m.id)
-                  }}
-                  className='text-[13px] text-slate-300 transition-colors hover:text-red-500'
-                >
-                  ✕
-                </button>
-              </div>
+              {isAdmin ? (
+                <div className='flex shrink-0 flex-wrap items-center gap-2'>
+                  <SubscribersControl monitorId={m.id} />
+                  <button
+                    type='button'
+                    disabled={checking === m.id}
+                    onClick={() => checkNow(m)}
+                    className='inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11.5px] text-slate-600 hover:border-slate-300 disabled:opacity-50 dark:border-border dark:text-muted-foreground'
+                  >
+                    <RefreshCw
+                      className={cn('h-3 w-3', checking === m.id && 'animate-spin')}
+                      strokeWidth={2}
+                    />
+                    Check now
+                  </button>
+                  <button
+                    type='button'
+                    onClick={() => patch.mutate({ id: m.id, body: { is_active: !m.is_active } })}
+                    className={cn(
+                      'rounded-full border px-2 py-0.5 text-[11px] font-medium',
+                      m.is_active
+                        ? 'border-emerald-300 text-emerald-700 dark:border-emerald-500/40 dark:text-emerald-400'
+                        : 'border-slate-200 text-slate-400 dark:border-border'
+                    )}
+                  >
+                    {m.is_active ? 'Active' : 'Paused'}
+                  </button>
+                  <button
+                    type='button'
+                    onClick={() => {
+                      if (window.confirm(`Delete monitor "${m.name}"?`)) remove.mutate(m.id)
+                    }}
+                    className='text-[13px] text-slate-300 transition-colors hover:text-red-500'
+                  >
+                    ✕
+                  </button>
+                </div>
+              ) : (
+                !m.is_active && (
+                  <span className='shrink-0 rounded-full border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-border dark:text-muted-foreground'>
+                    Paused
+                  </span>
+                )
+              )}
             </div>
           ))}
         </div>

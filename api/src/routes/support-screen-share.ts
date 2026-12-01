@@ -119,7 +119,9 @@ export async function supportScreenShareRoutes(app: FastifyInstance) {
     const t = await loadShareTicket(id, currentTenantKey())
     if (!t) return null
     const full = (await db('nivaro_tasks').where({ id }).first()) as never
-    if (!full || !(await canSeeTicket(viewerOf(req), full))) return null
+    // A screen share is the requester's with the ticket's assignee and team only: holding
+    // "Work the support desk" does not add watchers (as administrators get no access).
+    if (!full || !(await canSeeTicket({ ...viewerOf(req), desk: false }, full))) return null
     return t
   }
 

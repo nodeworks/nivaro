@@ -33,6 +33,7 @@ import {
   sameUser
 } from './record-access.js'
 import { pickInstance } from './record-state.js'
+import { permissionsForLists, roleListMatches } from './role-list-access.js'
 import { isAdminRole } from './user-scopes.js'
 
 export const INSTANCE_FIELD = '$workflow_instance'
@@ -107,6 +108,9 @@ export interface Viewer {
   isAdmin: boolean
   /** Owner-only transitions are judged against this person; absent = not an owner. */
   userId?: string | null
+  /** Special-permission keys: a `perm:` entry in required_roles admits its holders (read
+   *  for `userId` by loadCurrentInstances when a move names one; absent = none). */
+  permissions?: ReadonlySet<string> | null
 }
 
 /** Owners of one instance's current step, keyed by instance id. */
@@ -324,9 +328,10 @@ function availableFor(
     if (viewer.isAdmin) return true
     const roles = parseRoles(t.required_roles)
     if (roles.length === 0) return true
-    return (
-      viewer.role != null &&
-      roles.some((r) => r.toLowerCase() === String(viewer.role).toLowerCase())
+    return roleListMatches(
+      roles,
+      { role: viewer.role ?? null, isAdmin: false, permissions: viewer.permissions },
+      true
     )
   })
 }
@@ -402,6 +407,16 @@ export async function loadCurrentInstances(
     else transitionsByTemplate.set(t.template, [t])
   }
   const enteredBy = new Map(entered.map((e) => [e.instance, e.at]))
+  const judged: Viewer =
+    viewer.isAdmin || viewer.permissions !== undefined || !viewer.userId
+      ? viewer
+      : {
+          ...viewer,
+          permissions: await permissionsForLists(
+            { id: viewer.userId, role: viewer.role ?? null },
+            transitions.map((t) => t.required_roles)
+          )
+        }
 
   for (const [k, instance] of chosen) {
     const tplStates = statesByTemplate.get(instance.template) ?? new Map<string, StateRow>()
@@ -409,7 +424,7 @@ export async function loadCurrentInstances(
       instance,
       state: instance.current_state ? (tplStates.get(instance.current_state) ?? null) : null,
       enteredAt: enteredBy.get(instance.id) ?? instance.started_at,
-      available: availableFor(instance, transitionsByTemplate.get(instance.template) ?? [], viewer),
+      available: availableFor(instance, transitionsByTemplate.get(instance.template) ?? [], judged),
       states: tplStates
     })
   }

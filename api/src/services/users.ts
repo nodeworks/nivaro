@@ -421,6 +421,9 @@ export async function getUserWithCredentials(id: string): Promise<User | undefin
 
 const USER_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/** What core.people.contact_details adds to the people directory. */
+const DIRECTORY_CONTACT_COLS = ['phone', 'city', 'state', 'country'] as const
+
 const USER_COLS = [
   'id',
   'first_name',
@@ -487,6 +490,8 @@ export async function listUsers(
     filter?: Record<string, unknown>
     /** Reduced, non-admin-safe projection (see DIRECTORY_USER_COLS). */
     directory?: boolean
+    /** With `directory`: also phone, city, state and country (core.people.contact_details). */
+    contactDetails?: boolean
     /** Management surfaces only — pickers must never see suspended users. */
     includeSuspended?: boolean
     /** Admin audit view: ONLY the accounts every other listing hides
@@ -509,6 +514,7 @@ export async function listUsers(
     sort,
     filter,
     directory,
+    contactDetails,
     includeSuspended,
     hiddenOnly,
     peopleOnly,
@@ -584,7 +590,11 @@ export async function listUsers(
   // Directory rows also SELECT preferences — but only to derive `timezone`
   // (#175 local-time chips); the raw blob is stripped before the response so
   // the withheld column still never leaves the server.
-  const projection: readonly string[] = directory ? DIRECTORY_USER_COLS : USER_COLS
+  const projection: readonly string[] = directory
+    ? contactDetails
+      ? [...DIRECTORY_USER_COLS, ...DIRECTORY_CONTACT_COLS]
+      : DIRECTORY_USER_COLS
+    : USER_COLS
   const narrowed =
     fields && fields.length > 0
       ? ['id', ...projection.filter((c) => c !== 'id' && fields.includes(c))]

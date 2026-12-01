@@ -1,17 +1,11 @@
+import { RolesPicker } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Lock, Plus, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { Lock } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import {
-  Command,
-  CommandEmpty,
-  CommandInput,
-  CommandItem,
-  CommandList
-} from '@/components/ui/command'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/api'
+import { useSpecialPermissionCatalog } from '@/lib/use-special-permissions'
 import { cn } from '@/lib/utils'
 import { type Catalog, chaosKeys, errText, fetchCatalog } from './api'
 import {
@@ -172,6 +166,7 @@ function SettingsForm() {
     queryKey: ['roles'],
     queryFn: () => api.get<{ data: Role[] }>('/roles').then((r) => r.data.data ?? [])
   })
+  const permissions = useSpecialPermissionCatalog()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -230,12 +225,25 @@ function SettingsForm() {
         >
           <Row
             label='Chaos operators'
-            help='Pick roles, not people. Only administrators change this list.'
+            help='Pick roles or special permissions, not people. Only administrators change this list.'
           >
-            <OperatorRoles
+            <RolesPicker
               roles={roles}
+              // Administrators already may; offering their roles would only add noise.
+              offerRole={(r) => !r.admin_access}
               value={draft.operator_roles}
-              onChange={(operator_roles) => setDraft({ ...draft, operator_roles })}
+              permissions={permissions}
+              emptyLabel='Administrators only'
+              ariaLabel='Add role or special permission for chaos operators'
+              // The server keeps role ids lower-case and perm:<key> entries as written.
+              onChange={(operator_roles) =>
+                setDraft({
+                  ...draft,
+                  operator_roles: operator_roles.map((e) =>
+                    e.startsWith('perm:') ? e : e.toLowerCase()
+                  )
+                })
+              }
             />
           </Row>
         </Section>
@@ -369,81 +377,6 @@ function SettingsForm() {
           setError(null)
         }}
       />
-    </div>
-  )
-}
-
-/** Role chips + an anchored searchable picker (no native select). */
-function OperatorRoles({
-  roles,
-  value,
-  onChange
-}: {
-  roles: Role[]
-  value: string[]
-  onChange: (ids: string[]) => void
-}) {
-  const [open, setOpen] = useState(false)
-  const byId = useMemo(() => new Map(roles.map((r) => [r.id.toLowerCase(), r])), [roles])
-  // Administrators already may; offering their roles would only add noise.
-  const pickable = roles
-    .filter((r) => !r.admin_access && !value.includes(r.id.toLowerCase()))
-    .sort((a, b) => a.name.localeCompare(b.name))
-  return (
-    <div className='flex flex-wrap items-center gap-1.5'>
-      {value.length === 0 && (
-        <span className='text-[12.5px] text-slate-500 dark:text-muted-foreground'>
-          Administrators only
-        </span>
-      )}
-      {value.map((id) => (
-        <span
-          key={id}
-          className='inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 py-0.5 pl-2 pr-1 text-[12.5px] text-slate-800 dark:border-border dark:bg-muted dark:text-foreground'
-        >
-          {byId.get(id)?.name ?? 'Unknown role'}
-          <button
-            type='button'
-            aria-label={`Remove ${byId.get(id)?.name ?? 'role'}`}
-            onClick={() => onChange(value.filter((x) => x !== id))}
-            className='rounded p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan dark:text-muted-foreground dark:hover:bg-background dark:hover:text-foreground'
-          >
-            <X className='h-3 w-3' />
-          </button>
-        </span>
-      ))}
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <button
-            type='button'
-            className='inline-flex h-7 items-center gap-1 rounded-md border border-dashed border-slate-300 px-2 text-[12.5px] text-slate-600 hover:border-nvr-cyan hover:text-nvr-navy focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan dark:border-border dark:text-muted-foreground dark:hover:text-nvr-cyan'
-          >
-            <Plus className='h-3.5 w-3.5' aria-hidden />
-            Add role
-          </button>
-        </PopoverTrigger>
-        <PopoverContent className='w-64 p-0' align='start'>
-          <Command>
-            <CommandInput placeholder='Search roles…' className='h-9 text-[12.5px]' />
-            <CommandList>
-              <CommandEmpty className='py-4 text-center text-[12px]'>No other roles</CommandEmpty>
-              {pickable.map((r) => (
-                <CommandItem
-                  key={r.id}
-                  value={r.name}
-                  onSelect={() => {
-                    onChange([...value, r.id.toLowerCase()])
-                    setOpen(false)
-                  }}
-                  className='text-[12.5px]'
-                >
-                  {r.name}
-                </CommandItem>
-              ))}
-            </CommandList>
-          </Command>
-        </PopoverContent>
-      </Popover>
     </div>
   )
 }

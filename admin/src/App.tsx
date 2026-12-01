@@ -63,6 +63,9 @@ const ItemEditPage = lazy(() =>
 const LoginPage = lazy(() => import('@/pages/Login').then((m) => ({ default: m.LoginPage })))
 const SetupPage = lazy(() => import('@/pages/Setup').then((m) => ({ default: m.SetupPage })))
 const RolesPage = lazy(() => import('@/pages/Roles').then((m) => ({ default: m.RolesPage })))
+const SpecialPermissionsPage = lazy(() =>
+  import('@/pages/SpecialPermissions').then((m) => ({ default: m.SpecialPermissionsPage }))
+)
 const SettingsPage = lazy(() =>
   import('@/pages/Settings').then((m) => ({ default: m.SettingsPage }))
 )
@@ -487,6 +490,7 @@ export default function App() {
                   <Route path='users' element={<UsersPage />} />
                   <Route path='users/:id' element={<UserEditPage />} />
                   <Route path='roles' element={<RolesPage />} />
+                  <Route path='special-permissions' element={<SpecialPermissionsPage />} />
                   <Route path='flows/:id' element={<FlowEditPage />} />
                   <Route path='files' element={<FilesPage />} />
                   <Route path='activity/:id' element={<ActivityDetailPage />} />

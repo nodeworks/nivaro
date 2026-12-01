@@ -1,10 +1,12 @@
 import type { FastifyInstance, FastifyRequest, RouteOptions } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { PIPELINES_EDIT_OWNER_MATRIX } from '../services/core-permissions/records-workflow.js'
 import {
   diffOwnerMatrix,
   loadOwnerMatrixVersion,
+  normalizeSnapshot,
   OWNER_MATRIX_VERSIONS_TABLE,
   type OwnerMatrixDiff,
   ownerMatrixVersionsReady,
@@ -12,12 +14,23 @@ import {
   restoreOwnerMatrixVersion,
   snapshotOwnerMatrixVersion
 } from '../services/owner-matrix-versions.js'
+import { matrixSelfAssignRefusal } from '../services/owner-self-assign.js'
+import { hasPermission } from '../services/special-permissions.js'
+
+/** Admins, or holders of core.pipelines.edit_owner_matrix (special permission; never made admin). */
+// core.pipelines.edit_owner_matrix is NOT REGISTERED in this release (controller ruling
+// 2026-12-01): plain requireAdmin, so neither a grant row nor an extension opens the owner
+// matrix. The holder gate stays (dormant) for a narrower design: set OWNER_MATRIX_SHIPS then.
+const OWNER_MATRIX_SHIPS = false as boolean
+const ownerMxGuard = OWNER_MATRIX_SHIPS
+  ? requireAdminOrPermission(PIPELINES_EDIT_OWNER_MATRIX)
+  : requireAdmin
 
 // ─── Owner matrix versions (#833) ────────────────────────────────────────────
 //
 // ONE capture point: an onRoute hook on the pipelines router appends a
 // preHandler to every owner-mutating route — after the route's own
-// requireAdmin, so an unauthenticated request never pays for a snapshot — that
+// requireAdmin (or requireAdminOrPermission), so an unauthenticated request never pays for a snapshot — that
 // resolves the route's template and snapshots its owner matrix first. A new
 // owner route only needs an entry in OWNER_ROUTES.
 
@@ -152,7 +165,8 @@ export function registerOwnerMatrixCapture(app: FastifyInstance): void {
     const entry = methods.map((m) => ownerRouteFor(String(m), opts.url)).find(Boolean)
     if (!entry) return
     const capture = async (req: FastifyRequest) => {
-      if (!req.isAdmin) return
+      // The route's own preHandler (admin, or core.pipelines.edit_owner_matrix) already ran.
+      if (!req.isAdmin && !(await hasPermission(req.user, PIPELINES_EDIT_OWNER_MATRIX, req))) return
       try {
         const template = await entry.resolve((req.params ?? {}) as Record<string, string>)
         if (template) await snapshotOwnerMatrixVersion(template, req.user?.id, entry.note)
@@ -225,7 +239,7 @@ async function diffNames(diff: OwnerMatrixDiff) {
 }
 
 export async function ownerMatrixVersionRoutes(app: FastifyInstance) {
-  app.get('/:id/owner-matrix/versions', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/owner-matrix/versions', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     if (!(await ownerMatrixVersionsReady())) return reply.send({ data: [] })
     const rows = await db(`${OWNER_MATRIX_VERSIONS_TABLE} as v`)
@@ -246,7 +260,7 @@ export async function ownerMatrixVersionRoutes(app: FastifyInstance) {
   })
 
   // Capture the matrix as it stands now (a deliberate checkpoint, never coalesced).
-  app.post('/:id/owner-matrix/versions', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/owner-matrix/versions', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const { note } = (req.body ?? {}) as { note?: string }
     const template = await db('nivaro_workflow_templates').where({ id }).first('id')
@@ -259,7 +273,7 @@ export async function ownerMatrixVersionRoutes(app: FastifyInstance) {
 
   app.get(
     '/:id/owner-matrix/versions/:versionId/diff',
-    { preHandler: requireAdmin },
+    { preHandler: ownerMxGuard },
     async (req, reply) => {
       const { id, versionId } = req.params as { id: string; versionId: string }
       const { against } = req.query as { against?: string }
@@ -284,11 +298,22 @@ export async function ownerMatrixVersionRoutes(app: FastifyInstance) {
 
   app.post(
     '/:id/owner-matrix/versions/:versionId/restore',
-    { preHandler: requireAdmin },
+    { preHandler: ownerMxGuard },
     async (req, reply) => {
       const { id, versionId } = req.params as { id: string; versionId: string }
       const target = await loadOwnerMatrixVersion(id, Number(versionId))
       if (!target) return reply.code(404).send({ error: 'Version not found' })
+      // A non-admin holder never restores themselves into ownership (core.pipelines.
+      // edit_owner_matrix): their memberships and the groups they own through must stay as now.
+      if (!req.isAdmin) {
+        const refusal = await readOwnerMatrix(id)
+          .then((live) => matrixSelfAssignRefusal(req, live, normalizeSnapshot(target.snapshot)))
+          .catch(() => ({
+            error: 'Could not check this restore. Try again, or ask an administrator.',
+            code: 'SELF_ASSIGN_CHECK_FAILED'
+          }))
+        if (refusal) return reply.code(403).send(refusal)
+      }
       // The CURRENT matrix first — restoring is itself reversible.
       await snapshotOwnerMatrixVersion(id, req.user?.id, 'before restore', { force: true })
       let result: Awaited<ReturnType<typeof restoreOwnerMatrixVersion>>

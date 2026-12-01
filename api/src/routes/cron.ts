@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { getTenantId } from '../db/tenant-context.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { JobBusyError, previewCronRuns } from '../plugins/cron.js'
 import { logActivity } from '../services/activity.js'
 import {
@@ -8,7 +8,12 @@ import {
   forgetAppJobSettings,
   setAppJobPaused
 } from '../services/app-job-settings.js'
+import {
+  JOBS_RUN_NOW,
+  OPS_VIEW_HEALTH
+} from '../services/core-permissions/integrations-people-ops.js'
 import { perAppJobs } from '../services/deployment-mode.js'
+import { requireAdminOrAnyPermission } from '../services/ops-permission-gates.js'
 
 type OverrideRow = {
   /** Absent when only the zone is overridden (#831). */
@@ -104,25 +109,30 @@ async function writeChains(map: Record<string, string>): Promise<void> {
 // the only practical way to exercise a cron-driven integration on demand.
 
 export async function cronRoutes(app: FastifyInstance) {
-  app.get('/', { preHandler: requireAdmin }, async () => {
-    const overrides = await readOverrides()
-    // Hub phase 5 — on a shared deployment `paused` is this app's own pause (a process-wide
-    // pause still stops the job everywhere, so it shows too).
-    const appSet = perAppJobs() ? await appPausedCrons() : null
-    return {
-      data: app.cron.list().map((j) => ({
-        ...j,
-        ...(appSet ? { paused: j.paused || appSet.has(j.id) } : {}),
-        override: overrides[j.id] ?? null
-      }))
+  // The job list: administrators, and holders of core.ops.view_health or core.jobs.run_now.
+  app.get(
+    '/',
+    { preHandler: requireAdminOrAnyPermission([OPS_VIEW_HEALTH, JOBS_RUN_NOW]) },
+    async () => {
+      const overrides = await readOverrides()
+      // Hub phase 5 — on a shared deployment `paused` is this app's own pause (a process-wide
+      // pause still stops the job everywhere, so it shows too).
+      const appSet = perAppJobs() ? await appPausedCrons() : null
+      return {
+        data: app.cron.list().map((j) => ({
+          ...j,
+          ...(appSet ? { paused: j.paused || appSet.has(j.id) } : {}),
+          override: overrides[j.id] ?? null
+        }))
+      }
     }
-  })
+  )
 
   // Next fire times for an expression — the editor's live preview. Invalid
   // expressions answer 400 with croner's own message.
   app.get<{ Querystring: { expression?: string; timezone?: string } }>(
     '/preview',
-    { preHandler: requireAdmin },
+    { preHandler: requireAdminOrPermission(OPS_VIEW_HEALTH) },
     async (req, reply) => {
       const expression = String(req.query.expression ?? '').trim()
       if (!expression) return reply.code(400).send({ error: 'expression is required' })
@@ -338,7 +348,8 @@ export async function cronRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string } }>(
     '/:id/run',
-    { preHandler: requireAdmin },
+    // Administrators, and holders of core.jobs.run_now (the job runs as the system).
+    { preHandler: requireAdminOrPermission(JOBS_RUN_NOW) },
     async (req, reply) => {
       const { id } = req.params
       const known = app.cron.list().some((j) => j.id === id)

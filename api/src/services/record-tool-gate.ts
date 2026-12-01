@@ -67,7 +67,13 @@ export async function recordToolRefusal(
     if (kind === 'phone' || kind === 'tablet') granted = !!small.row?.[grant]
   }
   if (!granted && opts.layout) {
-    const pin = await legitimatePinForRecord({ collection, slug: opts.layout, item: itemId, role })
+    const pin = await legitimatePinForRecord({
+      collection,
+      slug: opts.layout,
+      item: itemId,
+      role,
+      userId: user.id ? String(user.id) : null
+    })
     granted = !!pin?.[grant]
   }
   if (!granted) return denied

@@ -96,7 +96,8 @@ const SKIP_LABELS: Record<string, string> = {
   machine: 'integration / service accounts',
   excluded: 'protected addresses or roles',
   signed_in: 'signed in since the cutoff',
-  directory_present: 'still in the directory (or not checked recently)'
+  directory_present: 'still in the directory (or not checked recently)',
+  permission_unknown: 'special permissions could not be checked (kept, not redacted)'
 }
 
 // ─── Policy form ──────────────────────────────────────────────────────────────

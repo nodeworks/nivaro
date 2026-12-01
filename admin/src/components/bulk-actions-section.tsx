@@ -1,3 +1,4 @@
+import { RolesPicker, roleListEntryLabel, type SpecialPermissionEntry } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowDown,
@@ -28,6 +29,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
+import { useSpecialPermissionCatalog } from '@/lib/use-special-permissions'
 import { cn } from '@/lib/utils'
 
 /**
@@ -336,6 +338,7 @@ function BulkActionForm({
     queryFn: () => api.get('/roles').then((r) => r.data.data ?? []),
     staleTime: 300_000
   })
+  const permissions = useSpecialPermissionCatalog()
   const fieldOptions = useMemo(
     () => fields.map((x) => ({ value: x.field, label: x.label || x.field, hint: x.type })),
     [fields]
@@ -596,28 +599,17 @@ function BulkActionForm({
             onChange={(accessMode) => patch({ accessMode })}
           />
           {f.accessMode === 'roles' && (
-            <div className='flex flex-wrap gap-x-4 gap-y-1.5'>
-              {roles
-                .filter((r) => !r.admin_access)
-                .map((r) => (
-                  <label
-                    key={r.id}
-                    htmlFor={`ba-role-${r.id}`}
-                    className='flex cursor-pointer items-center gap-1.5 text-[12.5px]'
-                  >
-                    <Checkbox
-                      id={`ba-role-${r.id}`}
-                      checked={f.roleIds.includes(r.id)}
-                      onCheckedChange={(on) =>
-                        patch({
-                          roleIds: on ? [...f.roleIds, r.id] : f.roleIds.filter((x) => x !== r.id)
-                        })
-                      }
-                    />
-                    {r.name}
-                  </label>
-                ))}
-              <span className='text-[11px] text-slate-500'>Admins always can.</span>
+            <div className='space-y-1' data-ba-access-roles>
+              <RolesPicker
+                value={f.roleIds}
+                roles={roles.filter((r) => !r.admin_access)}
+                permissions={permissions}
+                emptyLabel='No one yet'
+                onChange={(roleIds) => patch({ roleIds })}
+              />
+              <p className='text-[11px] text-slate-500 dark:text-muted-foreground'>
+                Roles, or anyone holding a special permission. Admins always can.
+              </p>
             </div>
           )}
         </div>
@@ -707,7 +699,8 @@ function AccessPicker({
   onChange: (next: { mode: AccessMode; role_ids?: string[] }) => void
 }) {
   const [open, setOpen] = useState(false)
-  const label = accessLabel(value, roles)
+  const permissions = useSpecialPermissionCatalog()
+  const label = accessLabel(value, roles, permissions)
   if (locked)
     return (
       <span
@@ -744,33 +737,17 @@ function AccessPicker({
           }
         />
         {value.mode === 'roles' && (
-          <div className='mt-2 flex flex-col gap-1'>
-            {roles
-              .filter((r) => !r.admin_access)
-              .map((r) => {
-                const id = `ba-bi-role-${r.id}`
-                const ids = value.role_ids ?? []
-                return (
-                  <label
-                    key={r.id}
-                    htmlFor={id}
-                    className='flex cursor-pointer items-center gap-1.5 text-[12.5px]'
-                  >
-                    <Checkbox
-                      id={id}
-                      checked={ids.includes(r.id)}
-                      onCheckedChange={(on) =>
-                        onChange({
-                          mode: 'roles',
-                          role_ids: on ? [...ids, r.id] : ids.filter((x) => x !== r.id)
-                        })
-                      }
-                    />
-                    {r.name}
-                  </label>
-                )
-              })}
-            <span className='text-[11px] text-slate-500'>Admins always can.</span>
+          <div className='mt-2 space-y-1.5'>
+            <RolesPicker
+              value={value.role_ids ?? []}
+              roles={roles.filter((r) => !r.admin_access)}
+              permissions={permissions}
+              emptyLabel='No one yet'
+              onChange={(role_ids) => onChange({ mode: 'roles', role_ids })}
+            />
+            <span className='block text-[11px] text-slate-500 dark:text-muted-foreground'>
+              Admins always can.
+            </span>
           </div>
         )}
       </PopoverContent>
@@ -852,10 +829,14 @@ function BuiltinRows({ tableName, roles }: { tableName: string; roles: RoleMeta[
 
 // ─── Section (list) ───────────────────────────────────────────────────────────
 
-function accessLabel(a: BulkActionDef['access'], roles: RoleMeta[]): string {
+function accessLabel(
+  a: BulkActionDef['access'],
+  roles: RoleMeta[],
+  permissions: SpecialPermissionEntry[] | undefined
+): string {
   if (a.mode === 'admin') return 'Admins'
   if (a.mode === 'roles') {
-    const names = (a.role_ids ?? []).map((id) => roles.find((r) => r.id === id)?.name ?? '?')
+    const names = (a.role_ids ?? []).map((id) => roleListEntryLabel(id, roles, permissions).label)
     return names.length ? names.join(', ') : 'No roles'
   }
   return 'Everyone'
@@ -889,6 +870,7 @@ export function BulkActionsSection({ tableName }: { tableName: string }) {
     queryFn: () => api.get('/roles').then((r) => r.data.data ?? []),
     staleTime: 300_000
   })
+  const permissions = useSpecialPermissionCatalog()
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['bulk-actions-defs', tableName] })
     void qc.invalidateQueries({ queryKey: ['bulk-actions-catalog'] })
@@ -1020,7 +1002,7 @@ export function BulkActionsSection({ tableName }: { tableName: string }) {
                         ) : (
                           <Lock className='h-3 w-3' />
                         )}
-                        {accessLabel(a.access, roles)}
+                        {accessLabel(a.access, roles, permissions)}
                       </span>
                       {a.require_reason && (
                         <span className='inline-flex items-center gap-1 rounded-full border border-slate-200 px-1.5 py-0.5 text-[10.5px] text-slate-600'>

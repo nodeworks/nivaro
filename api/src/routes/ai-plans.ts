@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { type FlowRecords, planToFlow } from '../services/ai-plan-flow.js'
 import '../services/ai-plan-integrity.js'
-import { aiUserFor } from '../services/ai-admin-mode.js'
+import { aiPlanUserFor } from '../services/ai-admin-mode.js'
 import { changeReportXlsx, planChangeReport } from '../services/ai-plan-report.js'
 import { schedulePlan, unschedulePlan } from '../services/ai-plan-schedule.js'
 import { listPlanStepKinds } from '../services/ai-plan-steps.js'
@@ -80,7 +80,7 @@ export async function aiPlanRoutes(app: FastifyInstance) {
     { preHandler: authenticate },
     async (req, reply) => {
       try {
-        return { data: await getPlan(aiUserFor(req), req.params.id) }
+        return { data: await getPlan(await aiPlanUserFor(req), req.params.id) }
       } catch (err) {
         return fail(reply, err)
       }
@@ -95,7 +95,7 @@ export async function aiPlanRoutes(app: FastifyInstance) {
       try {
         return reply
           .code(202)
-          .send({ data: await runPlan(aiUserFor(req), req.params.id, { mode }) })
+          .send({ data: await runPlan(await aiPlanUserFor(req), req.params.id, { mode }) })
       } catch (err) {
         return fail(reply, err)
       }
@@ -107,7 +107,7 @@ export async function aiPlanRoutes(app: FastifyInstance) {
     { preHandler: authenticate },
     async (req, reply) => {
       try {
-        return { data: await recheckPlan(aiUserFor(req), req.params.id) }
+        return { data: await recheckPlan(await aiPlanUserFor(req), req.params.id) }
       } catch (err) {
         return fail(reply, err)
       }
@@ -166,7 +166,9 @@ export async function aiPlanRoutes(app: FastifyInstance) {
     { preHandler: authenticate },
     async (req, reply) => {
       try {
-        return { data: await schedulePlan(aiUserFor(req), req.params.id, req.body?.run_at) }
+        return {
+          data: await schedulePlan(await aiPlanUserFor(req), req.params.id, req.body?.run_at)
+        }
       } catch (err) {
         return fail(reply, err)
       }
@@ -190,7 +192,7 @@ export async function aiPlanRoutes(app: FastifyInstance) {
     { preHandler: requireAdmin },
     async (req, reply) => {
       try {
-        return { data: await undoCheck(aiUserFor(req), req.params.id) }
+        return { data: await undoCheck(await aiPlanUserFor(req), req.params.id) }
       } catch (err) {
         return fail(reply, err)
       }
@@ -202,9 +204,14 @@ export async function aiPlanRoutes(app: FastifyInstance) {
     Body: { step_id?: string; overwrite?: boolean } | undefined
   }>('/plans/:id/undo', { preHandler: requireAdmin }, async (req, reply) => {
     try {
-      const data = await undoPlan(aiUserFor(req), req.params.id, req.body?.step_id ?? null, {
-        overwrite: req.body?.overwrite === true
-      })
+      const data = await undoPlan(
+        await aiPlanUserFor(req),
+        req.params.id,
+        req.body?.step_id ?? null,
+        {
+          overwrite: req.body?.overwrite === true
+        }
+      )
       // A big undo answers at once and goes on in the background.
       return reply.code(data.running ? 202 : 200).send({ data })
     } catch (err) {
