@@ -107,6 +107,10 @@ GET    /api/special-permissions/users/:id              # admin: one person's per
 }`
     },
     {
+      type: 'p',
+      text: "A record button (`ctx.itemActions.register`) may name a permission with `permission: 'my_ext.push_orders'`: administrators and holders of that key get the button and may run it (choices, preflight, execute and the bulk run all judge it on the server); everyone else gets no button and a 403 `ADMIN_ONLY`. A holder never becomes an administrator, so every record gate still judges them. Keep `admin_only: true` beside it, so an API older than special permissions, which ignores `permission`, still offers the button to administrators only."
+    },
+    {
       type: 'warn',
       text: 'Register only keys that something actually checks. A switch that looks on but that no code reads misleads admins.'
     }

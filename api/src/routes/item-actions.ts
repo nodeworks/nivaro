@@ -4,6 +4,7 @@ import { describeDbRefusal, messageWithoutSql } from '../lib/db-refusal.js'
 import { authenticate, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { callAsCallerFor } from '../services/caller-inject.js'
+import { itemActionRefusal, mayUseItemAction } from '../services/item-action-access.js'
 
 export async function itemActionsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -13,10 +14,11 @@ export async function itemActionsRoutes(app: FastifyInstance) {
     const q = req.query as Record<string, string>
     const collection = q.collection
     const item = q.item
-    // An administrators-only action is never offered to anyone else.
-    const actions = itemActionRegistry
-      .list(collection)
-      .filter((a) => !a.admin_only || !!req.isAdmin)
+    // An administrators-only action is never offered to anyone else — unless it names a special
+    // permission the caller holds (item-action-access.ts).
+    const listed = itemActionRegistry.list(collection)
+    const usable = await Promise.all(listed.map((a) => mayUseItemAction(a, req)))
+    const actions = listed.filter((_a, i) => usable[i])
     // With ?item=, per-record applicability gates run so the client only
     // renders buttons that can actually do something on THIS record.
     const kept = item
@@ -67,10 +69,8 @@ export async function itemActionsRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const action = itemActionRegistry.get(req.params.id)
       if (!action) return reply.status(404).send({ error: 'Item action not found' })
-      if (action.admin_only && !req.isAdmin)
-        return reply
-          .status(403)
-          .send({ error: `${action.label} is for administrators only`, code: 'ADMIN_ONLY' })
+      if (!(await mayUseItemAction(action, req)))
+        return reply.status(403).send(itemActionRefusal(action))
       const collection = String(req.query.collection ?? '')
       const item = String(req.query.item ?? '')
       if (!collection || !item)
@@ -124,10 +124,8 @@ export async function itemActionsRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const action = itemActionRegistry.get(req.params.id)
       if (!action) return reply.status(404).send({ error: 'Item action not found' })
-      if (action.admin_only && !req.isAdmin)
-        return reply
-          .status(403)
-          .send({ error: `${action.label} is for administrators only`, code: 'ADMIN_ONLY' })
+      if (!(await mayUseItemAction(action, req)))
+        return reply.status(403).send(itemActionRefusal(action))
       const collection = String(req.query.collection ?? '')
       const item = String(req.query.item ?? '')
       if (!collection || !item)
@@ -202,10 +200,8 @@ export async function itemActionsRoutes(app: FastifyInstance) {
   }>('/item-actions/:id/execute', { preHandler: [requireAuth] }, async (req, reply) => {
     const action = itemActionRegistry.get(req.params.id)
     if (!action) return reply.status(404).send({ error: 'Item action not found' })
-    if (action.admin_only && !req.isAdmin)
-      return reply
-        .status(403)
-        .send({ error: `${action.label} is for administrators only`, code: 'ADMIN_ONLY' })
+    if (!(await mayUseItemAction(action, req)))
+      return reply.status(403).send(itemActionRefusal(action))
 
     const { collection, itemId, payload } = req.body ?? ({} as typeof req.body)
     if (!collection || itemId == null || String(itemId).trim() === '') {

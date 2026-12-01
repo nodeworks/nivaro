@@ -102,6 +102,11 @@ export interface ItemActionDef {
   /** Administrators only: the button is hidden from everyone else and the
    *  execute, choices and bulk routes refuse them (403). Default false. */
   admin_only?: boolean
+  /** A special permission (`ctx.permissions.register`) that also opens the action: an
+   *  administrator, or a person holding this key, gets the button and may run it; everyone
+   *  else is refused like `admin_only`. Keep `admin_only: true` beside it, so an API older
+   *  than special permissions (which ignores this) still offers it to administrators only. */
+  permission?: string
   /** Per-record applicability; the client hides inapplicable buttons. Errors
    *  count as applicable — a broken check must not hide a working action. */
   applicable?(ctx: { collection: string; itemId: string | number }): Promise<boolean>
