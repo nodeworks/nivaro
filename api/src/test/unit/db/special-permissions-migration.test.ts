@@ -20,7 +20,8 @@ const PERM_COLS = [
   'retired_at',
   'seeded_at',
   'sensitive',
-  'registered_version'
+  'registered_version',
+  'default_all_roles'
 ]
 const GRANT_COLS = [
   'id',
@@ -66,6 +67,7 @@ describe('migration 600: special permissions', () => {
     })
     const perm = await db('nivaro_permissions').where({ key: 'a.b' }).first()
     expect(Boolean(perm.sensitive)).toBe(false)
+    expect(Boolean(perm.default_all_roles)).toBe(false)
     const row = await db('nivaro_permission_grants').first()
     expect(row.effect).toBe('allow')
     expect(row.granted_at).toBeTruthy()
@@ -81,7 +83,7 @@ describe('migration 600: special permissions', () => {
     ).rejects.toThrow()
   })
 
-  it('adds sensitive + registered_version to a catalog made by an earlier draft', async () => {
+  it('adds the later columns to a catalog made by an earlier draft', async () => {
     await down(db)
     await db.schema.createTable('nivaro_permissions', (t) => {
       t.string('key', 160).notNullable()
@@ -92,6 +94,7 @@ describe('migration 600: special permissions', () => {
     const row = await db('nivaro_permissions').where({ key: 'old.one' }).first()
     expect(Boolean(row.sensitive)).toBe(false)
     expect(row.registered_version).toBeNull()
+    expect(Boolean(row.default_all_roles)).toBe(false)
   })
 
   it('down drops both', async () => {

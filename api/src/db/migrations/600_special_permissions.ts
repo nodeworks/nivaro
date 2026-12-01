@@ -12,7 +12,9 @@ import { longText } from '../portable-ddl.js'
  *                              seeded_at once the first seed has run on this database,
  *                              sensitive = code marks it as one to give with care (shown as such),
  *                              registered_version = the Nivaro version that last registered it (an
- *                              older process never retires a key a newer one registered)
+ *                              older process never retires a key a newer one registered),
+ *                              default_all_roles = every role that may sign in holds it (a
+ *                              standing rule from code's defaultRoles '*'; an admin may turn it off)
  *  - nivaro_permission_grants  who holds what: subject_kind role | user, effect allow | deny
  *                              (deny only for a user), expires_at (user only), one row per
  *                              permission + subject
@@ -32,6 +34,7 @@ export async function up(knex: Knex): Promise<void> {
       t.dateTime('seeded_at').nullable()
       t.boolean('sensitive').notNullable().defaultTo(false)
       t.string('registered_version', 32).nullable()
+      t.boolean('default_all_roles').notNullable().defaultTo(false)
     })
   } else {
     // A database that ran an earlier draft of this migration (unreleased) gets the columns too.
@@ -42,6 +45,10 @@ export async function up(knex: Knex): Promise<void> {
     if (!(await knex.schema.hasColumn('nivaro_permissions', 'registered_version')))
       await knex.schema.alterTable('nivaro_permissions', (t) => {
         t.string('registered_version', 32).nullable()
+      })
+    if (!(await knex.schema.hasColumn('nivaro_permissions', 'default_all_roles')))
+      await knex.schema.alterTable('nivaro_permissions', (t) => {
+        t.boolean('default_all_roles').notNullable().defaultTo(false)
       })
   }
 
@@ -62,9 +69,26 @@ export async function up(knex: Knex): Promise<void> {
       t.index(['subject_kind', 'subject_id'], 'ix_nivaro_permission_grants_holder')
     })
   }
+
+  // A public submission form a NON-admin made through core.forms.create_public: it takes
+  // submissions only while its creator still holds the key (NULL = every older form, unchanged).
+  if (
+    (await knex.schema.hasTable('nivaro_submission_forms')) &&
+    !(await knex.schema.hasColumn('nivaro_submission_forms', 'created_via_permission'))
+  )
+    await knex.schema.alterTable('nivaro_submission_forms', (t) => {
+      t.boolean('created_via_permission').nullable()
+    })
 }
 
 export async function down(knex: Knex): Promise<void> {
+  if (
+    (await knex.schema.hasTable('nivaro_submission_forms')) &&
+    (await knex.schema.hasColumn('nivaro_submission_forms', 'created_via_permission'))
+  )
+    await knex.schema.alterTable('nivaro_submission_forms', (t) => {
+      t.dropColumn('created_via_permission')
+    })
   await knex.schema.dropTableIfExists('nivaro_permission_grants')
   await knex.schema.dropTableIfExists('nivaro_permissions')
 }

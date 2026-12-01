@@ -93,6 +93,7 @@ async function freshSchema(): Promise<void> {
     t.string('id', 36).primary()
     t.string('name', 100)
     t.boolean('admin_access').notNullable().defaultTo(false)
+    t.boolean('app_access').notNullable().defaultTo(true)
   })
   await db.schema.createTable('nivaro_users', (t) => {
     t.string('id', 36).primary()
@@ -469,6 +470,7 @@ describe('one person', () => {
         label: 'Create PUB Request',
         source: 'extension',
         sensitive: false,
+        default_all_roles: false,
         state: 'removed',
         effect_by_role: true,
         expires_at: null,
@@ -480,6 +482,7 @@ describe('one person', () => {
         label: 'Other',
         source: 'custom',
         sensitive: false,
+        default_all_roles: false,
         state: 'none',
         effect_by_role: false,
         expires_at: null,
@@ -500,5 +503,71 @@ describe('one person', () => {
     const other = await call('GET', `/users/${C1}`, asViewer)
     expect(other.statusCode).toBe(403)
     expect(other.json().code).toBe('ADMIN_ONLY')
+  })
+})
+
+describe('every role (default_all_roles)', () => {
+  const ASK = 'core.ask_ai'
+  beforeEach(async () => {
+    // Sign-in off for Viewer: an every-role key does not reach it.
+    await db('nivaro_roles').where({ id: VIEWER_ROLE }).update({ app_access: false })
+    await sp.registerPermission({ key: ASK, label: 'Ask AI', defaultRoles: '*' }, { kind: 'core' })
+  })
+
+  it('list and detail carry default_all_roles; holders show the roles that may sign in', async () => {
+    const list = (await call('GET', '/')).json().data
+    expect(list.find((p: { key: string }) => p.key === ASK)).toMatchObject({
+      default_all_roles: true,
+      role_count: 0
+    })
+    expect(list.find((p: { key: string }) => p.key === PUB).default_all_roles).toBe(false)
+    const detail = (await call('GET', `/${ASK}`)).json().data
+    expect(detail.default_all_roles).toBe(true)
+    // Admin + three creators; the viewer's role cannot sign in.
+    expect(detail.holders_total).toBe(4)
+    const holders = (await call('GET', `/${ASK}/holders?state=role`)).json()
+    expect(holders.total).toBe(4)
+    expect(holders.data.every((r: { state: string }) => r.state === 'role')).toBe(true)
+    expect(holders.data.map((r: { user_id: string }) => r.user_id)).not.toContain(VIEWER)
+  })
+
+  it('a person Removed is listed as removed and not counted', async () => {
+    expect((await call('PUT', `/${ASK}/users/${C1}`, asAdmin, { effect: 'deny' })).statusCode).toBe(
+      200
+    )
+    const detail = (await call('GET', `/${ASK}`)).json().data
+    expect(detail.holders_total).toBe(3)
+    const removed = (await call('GET', `/${ASK}/holders?state=removed`)).json()
+    expect(removed.data.map((r: { user_id: string }) => r.user_id)).toEqual([C1])
+  })
+
+  it('GET /users/:id shows an every-role key as from the role', async () => {
+    const data = (await call('GET', `/users/${C2}`)).json().data
+    expect(data.find((p: { key: string }) => p.key === ASK)).toMatchObject({
+      default_all_roles: true,
+      state: 'role',
+      effect_by_role: true,
+      has: true
+    })
+    const viewer = (await call('GET', `/users/${VIEWER}`)).json().data
+    expect(viewer.find((p: { key: string }) => p.key === ASK)).toMatchObject({
+      state: 'none',
+      has: false
+    })
+  })
+
+  it('PATCH default_all_roles works on a code-defined key; text fields there stay refused', async () => {
+    const off = await call('PATCH', `/${ASK}`, asAdmin, { default_all_roles: false })
+    expect(off.statusCode).toBe(200)
+    expect(off.json().data.default_all_roles).toBe(false)
+    // Nobody holds it through a role any more (admins are not counted: they hold every key).
+    expect((await call('GET', `/${ASK}`)).json().data.holders_total).toBe(0)
+    expect(
+      (await call('PATCH', `/${ASK}`, asAdmin, { default_all_roles: 'yes' })).json().code
+    ).toBe('INVALID_BODY')
+    expect((await call('PATCH', `/${ASK}`, asAdmin, { label: 'X' })).json().code).toBe('NOT_CUSTOM')
+    expect((await call('PATCH', `/${ASK}`, asViewer, { default_all_roles: true })).statusCode).toBe(
+      403
+    )
   })
 })

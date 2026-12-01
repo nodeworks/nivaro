@@ -7,6 +7,7 @@ import { onAccessStampBump } from './access-stamp.js'
 import { logActivity } from './activity.js'
 import { appMap } from './app-state.js'
 import { ownUserRoom } from './cloud-user-rooms.js'
+import { selectInChunks, whereInList } from './db-batch.js'
 import { getIo } from './io-holder.js'
 import { onPermissionCacheReset } from './permission-cache.js'
 import { usedBy } from './permission-usage.js'
@@ -56,6 +57,12 @@ export interface PermissionRow {
   sensitive: boolean
   /** The Nivaro version that last registered it (code-defined); null for admin-made. */
   registered_version?: string | null
+  /**
+   * Every role holds it (a standing rule, not grant rows): any person whose role may sign in
+   * (app_access not false), unless Removed. Set by code's `defaultRoles: '*'` on the first
+   * registration; an admin may switch it off (then role grants decide).
+   */
+  default_all_roles: boolean
 }
 
 export interface PermissionDef {
@@ -64,8 +71,8 @@ export interface PermissionDef {
   description?: string
   unlocks?: string
   /**
-   * Role NAMES, seeded as role grants the first time this key is registered on a database;
-   * '*' = every role that exists at that moment (roles made later get nothing).
+   * Role NAMES, seeded as role grants the first time this key is registered on a database.
+   * '*' = every role, now and later, that may sign in (a standing rule: default_all_roles).
    */
   defaultRoles?: string[] | '*'
   /** Give with care: the admin page marks it. Stored on every registration. */
@@ -128,16 +135,49 @@ function timeOf(v: unknown): number | null {
   return Number.isNaN(t) ? null : t
 }
 
-async function activeKeys(): Promise<Set<string>> {
-  const rows = (await db(PERMS).whereNull('retired_at').select('key')) as Array<{ key: string }>
-  return new Set(rows.map((r) => r.key))
+/** A stored boolean from any engine (true / 1 / '1'). */
+function truthy(v: unknown): boolean {
+  return v === true || v === 1 || v === '1'
+}
+
+/** A role's app_access as stored: only an explicit false (0 / '0') turns sign-in off. */
+function signInOff(v: unknown): boolean {
+  return v === false || v === 0 || v === '0'
+}
+
+/** May people of this role sign in (role exists, app_access not false)? No role = no. */
+async function roleMaySignIn(role: unknown): Promise<boolean> {
+  if (role == null || role === '') return false
+  const row = (await db('nivaro_roles')
+    .where({ id: String(role) })
+    .first('app_access')) as { app_access?: unknown } | undefined
+  return !!row && !signInOff(row.app_access)
+}
+
+/** Keys code declares with `defaultRoles: '*'` in this process. */
+function declaredEveryRole(): string[] {
+  const out: string[] = []
+  for (const { def } of declared.values()) if (def.defaultRoles === '*') out.push(def.key)
+  return out
 }
 
 async function compute(user: User): Promise<{ set: Set<string>; until: number }> {
   const now = Date.now()
   let until = now + TTL_MS
-  const active = await activeKeys()
-  if (await isAdminRole(user)) return { set: active, until }
+  const catalogRows = (await db(PERMS).select('key', 'retired_at', 'default_all_roles')) as Array<{
+    key: string
+    retired_at: unknown
+    default_all_roles: unknown
+  }>
+  const inCatalog = new Set(catalogRows.map((r) => r.key))
+  const live = catalogRows.filter((r) => r.retired_at == null)
+  const active = new Set(live.map((r) => r.key))
+  // Every role holds these: the catalog's rule, or — for a key this app's catalog does not have
+  // yet (a tenant not synced) — what code declares in this process.
+  const everyRole = new Set(live.filter((r) => truthy(r.default_all_roles)).map((r) => r.key))
+  const fromCode = [...declared.keys()].filter((k) => !inCatalog.has(k))
+  for (const k of declaredEveryRole()) if (!inCatalog.has(k)) everyRole.add(k)
+  if (await isAdminRole(user)) return { set: new Set([...active, ...fromCode]), until }
   const uid = String(user.id).toLowerCase()
   const role = user.role ? String(user.role).toLowerCase() : null
   const rows = (await db(GRANTS)
@@ -165,10 +205,12 @@ async function compute(user: User): Promise<{ set: Set<string>; until: number }>
       byRole.add(g.permission_key)
     }
   }
+  const maySignIn = everyRole.size > 0 ? await roleMaySignIn(user.role) : false
   const set = new Set<string>()
-  for (const key of active) {
+  for (const key of new Set([...active, ...everyRole])) {
     if (deny.has(key)) continue
-    if (allow.has(key) || byRole.has(key)) set.add(key)
+    if (everyRole.has(key) && maySignIn) set.add(key)
+    else if (active.has(key) && (allow.has(key) || byRole.has(key))) set.add(key)
   }
   return { set, until }
 }
@@ -182,8 +224,9 @@ async function cachedSet(user: User): Promise<Set<string>> {
   try {
     out = await compute(user)
   } catch {
-    // Tables not there yet (an app behind migration 600) or the read failed: holds nothing.
-    return new Set()
+    // Tables not there yet (an app behind migration 600) or the read failed: every key fails
+    // closed except the ones code opens to every role — they were open before (not cached).
+    return new Set(declaredEveryRole())
   }
   if (gen === fillGeneration) {
     if (cache.size >= 20_000) cache.clear()
@@ -202,6 +245,124 @@ export function permissionsOf(user: User, req?: FastifyRequest): Promise<Set<str
   const p = cachedSet(user)
   perRequest.set(req, { who, p })
   return p
+}
+
+const STRICT_CHUNK = 500
+
+/**
+ * Which of `keys` each person holds — the same rules as the check (admins hold every key;
+ * retired → no; person Removed → no; Added, a role grant, or an every-role key with a role that
+ * may sign in → yes; a key this app's catalog lacks: only an every-role key code declares here).
+ * For a caller that must not act on an unknown answer (retention): a fixed number of reads, any
+ * read error THROWS, nothing is cached and there is no "open before" fallback. Answers a map by
+ * lower-case user id (every person passed in has an entry).
+ */
+export async function keysHeldByOrThrow(
+  users: Array<{ id: string; role: string | null }>,
+  keys: string[]
+): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>()
+  const people = users.filter((u) => u?.id != null && String(u.id) !== '')
+  for (const u of people) out.set(String(u.id).toLowerCase(), new Set())
+  const wanted = [...new Set(keys.filter((k) => typeof k === 'string' && k !== ''))]
+  if (people.length === 0 || wanted.length === 0) return out
+  const now = Date.now()
+
+  const catalog = await selectInChunks(
+    wanted,
+    STRICT_CHUNK,
+    async (chunk) =>
+      (await whereInList(db(PERMS), 'key', chunk).select(
+        'key',
+        'retired_at',
+        'default_all_roles'
+      )) as Array<{ key: string; retired_at: unknown; default_all_roles: unknown }>
+  )
+  const byKey = new Map(catalog.map((r) => [r.key, r]))
+  const declaredStar = new Set(declaredEveryRole())
+  const everyRole = new Set<string>()
+  const live = new Set<string>()
+  for (const k of wanted) {
+    const row = byKey.get(k)
+    if (row) {
+      if (row.retired_at != null) continue
+      live.add(k)
+      if (truthy(row.default_all_roles)) everyRole.add(k)
+    } else if (declaredStar.has(k)) {
+      everyRole.add(k)
+    }
+  }
+
+  const roleIds = [...new Set(people.map((u) => u.role).filter((r): r is string => !!r))]
+  const roles = await selectInChunks(
+    roleIds,
+    STRICT_CHUNK,
+    async (chunk) =>
+      (await whereInList(db('nivaro_roles'), 'id', chunk).select(
+        'id',
+        'admin_access',
+        'app_access'
+      )) as Array<{ id: string; admin_access: unknown; app_access: unknown }>
+  )
+  const roleBy = new Map(roles.map((r) => [String(r.id).toLowerCase(), r]))
+
+  const grants = live.size
+    ? await selectInChunks(
+        [...live],
+        STRICT_CHUNK,
+        async (chunk) =>
+          (await whereInList(db(GRANTS), 'permission_key', chunk).select(
+            'permission_key',
+            'subject_kind',
+            'subject_id',
+            'effect',
+            'expires_at'
+          )) as Array<{
+            permission_key: string
+            subject_kind: string
+            subject_id: string
+            effect: string
+            expires_at: unknown
+          }>
+      )
+    : []
+  const personal = new Map<string, Map<string, string>>()
+  const roleHas = new Map<string, Set<string>>()
+  for (const g of grants) {
+    const sid = String(g.subject_id).toLowerCase()
+    if (g.subject_kind === 'user') {
+      const exp = timeOf(g.expires_at)
+      if (exp != null && exp <= now) continue
+      const m = personal.get(sid) ?? new Map<string, string>()
+      m.set(g.permission_key, g.effect)
+      personal.set(sid, m)
+    } else if (g.subject_kind === 'role' && g.effect !== 'deny') {
+      const set = roleHas.get(sid) ?? new Set<string>()
+      set.add(g.permission_key)
+      roleHas.set(sid, set)
+    }
+  }
+
+  for (const u of people) {
+    const uid = String(u.id).toLowerCase()
+    const held = out.get(uid) as Set<string>
+    const rid = u.role ? String(u.role).toLowerCase() : null
+    const role = rid ? roleBy.get(rid) : undefined
+    if (role && truthy(role.admin_access)) {
+      for (const k of wanted) held.add(k)
+      continue
+    }
+    const maySignIn = !!role && !signInOff(role.app_access)
+    const mine = personal.get(uid)
+    const viaRole = rid ? roleHas.get(rid) : undefined
+    for (const k of wanted) {
+      const effect = mine?.get(k)
+      if (effect === 'deny') continue
+      if (everyRole.has(k) && maySignIn) held.add(k)
+      else if (live.has(k) && (effect === 'allow' || viaRole?.has(k))) held.add(k)
+    }
+  }
+  return out
 }
 
 export async function hasPermission(
@@ -296,8 +457,11 @@ async function holdersOf(keys: string[]): Promise<string[]> {
 
 /** A catalog row as read from any engine: `sensitive` comes back as 0/1, '0'/'1' or a boolean. */
 export function permissionRowOf(row: Record<string, unknown>): PermissionRow {
-  const v = row.sensitive
-  return { ...(row as unknown as PermissionRow), sensitive: v === true || v === 1 || v === '1' }
+  return {
+    ...(row as unknown as PermissionRow),
+    sensitive: truthy(row.sensitive),
+    default_all_roles: truthy(row.default_all_roles)
+  }
 }
 
 async function readPermission(key: string): Promise<PermissionRow | null> {
@@ -538,26 +702,29 @@ async function seedDefaults(key: string, label: string, names: string[] | '*'): 
   const wanted = [...new Set(list.map((n) => String(n ?? '').trim()).filter(Boolean))]
   if (!every && wanted.length === 0) return
   try {
-    // '*' never reaches a role with sign-in turned off (First Access / Needs Authorization).
-    const withAccess = every && (await db.schema.hasColumn('nivaro_roles', 'app_access'))
-    const roles = (await db('nivaro_roles').select(
-      withAccess ? ['id', 'name', 'app_access'] : ['id', 'name']
-    )) as Array<{ id: string; name: string | null; app_access?: unknown }>
+    if (every) {
+      // '*' is a standing rule, never grant rows: every role, now and later, that may sign in.
+      await db(PERMS).where({ key }).update({ default_all_roles: true })
+      await logActivity({
+        action: 'permission-every-role-on',
+        user: null,
+        collection: PERMS,
+        item: key,
+        comment: `Gave special permission "${label}" (${key}) to every role (default)`
+      })
+      return
+    }
+    const roles = (await db('nivaro_roles').select('id', 'name')) as Array<{
+      id: string
+      name: string | null
+    }>
     const byName = new Map(roles.map((r) => [String(r.name ?? '').toLowerCase(), r]))
     const missing: string[] = []
     const targets: Array<{ id: string; name: string | null }> = []
-    if (every) {
-      // '*': every role there is right now that may sign in (by id, so two roles of one name
-      // both get it).
-      targets.push(
-        ...roles.filter((r) => r.app_access !== false && r.app_access !== 0 && r.app_access !== '0')
-      )
-    } else {
-      for (const name of wanted) {
-        const role = byName.get(name.toLowerCase())
-        if (role) targets.push(role)
-        else missing.push(name)
-      }
+    for (const name of wanted) {
+      const role = byName.get(name.toLowerCase())
+      if (role) targets.push(role)
+      else missing.push(name)
     }
     for (const role of targets) {
       const roleId = String(role.id).toLowerCase()
@@ -700,6 +867,37 @@ function mustBeCustom(row: PermissionRow): void {
       'NOT_CUSTOM',
       'This permission is defined in code; only admin-made permissions can be changed or deleted'
     )
+}
+
+/**
+ * An admin switches a key's "every role" rule on or off (any source: core, extension, custom).
+ * Off: only role grants and person grants decide. Everyone may be affected, so everyone hears.
+ */
+export async function setDefaultAllRoles(
+  key: string,
+  on: boolean,
+  by: User,
+  req?: FastifyRequest
+): Promise<PermissionRow> {
+  const row = await mustRead(key)
+  if (row.default_all_roles === on) return row
+  await db(PERMS).where({ key }).update({ default_all_roles: on })
+  dropPermissionCache()
+  await logActivity({
+    action: on ? 'permission-every-role-on' : 'permission-every-role-off',
+    user: by?.id,
+    collection: PERMS,
+    item: key,
+    comment: on
+      ? `Gave special permission "${row.label}" (${key}) to every role`
+      : `Took special permission "${row.label}" (${key}) away from every role; role grants decide`,
+    req
+  })
+  const people = (await db('nivaro_users')
+    .select('id')
+    .catch(() => [])) as Array<{ id: string }>
+  announce(people.map((p) => String(p.id)))
+  return (await readPermission(key)) as PermissionRow
 }
 
 export async function updateCustom(

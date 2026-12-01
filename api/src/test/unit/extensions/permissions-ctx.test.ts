@@ -22,6 +22,10 @@ vi.mock('../../../db/index.js', async (orig) => {
   return { ...real, db: h.knex }
 })
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
+vi.mock('../../../services/permissions.js', async (orig) => ({
+  ...(await orig<object>()),
+  isAdminRole: async () => false
+}))
 
 const { runWithTenantDb } = await import('../../../db/tenant-context.js')
 const { up } = await import('../../../db/migrations/600_special_permissions.js')
@@ -108,13 +112,25 @@ describe('ctx.permissions', () => {
       ['efp.everyone', 'extension', 'efp', false, null]
     ])
     const grants = await k('nivaro_permission_grants').orderBy(['permission_key', 'subject_id'])
+    // Named roles get grant rows; '*' is the standing every-role rule (no rows).
     expect(grants.map((g) => [g.permission_key, g.subject_id])).toEqual([
-      ['efp.budget.override', 'aaaaaaaa-0000-4000-8000-00000000000a'],
-      ['efp.everyone', 'aaaaaaaa-0000-4000-8000-00000000000a'],
-      ['efp.everyone', 'bbbbbbbb-0000-4000-8000-00000000000b']
+      ['efp.budget.override', 'aaaaaaaa-0000-4000-8000-00000000000a']
     ])
     const listed = await inApp(() => sp.listPermissions())
     expect(listed.find((p) => p.key === 'efp.budget.override')?.sensitive).toBe(true)
+    expect(listed.find((p) => p.key === 'efp.everyone')?.default_all_roles).toBe(true)
+    expect(listed.find((p) => p.key === 'efp.budget.override')?.default_all_roles).toBe(false)
+    // Every role that may sign in holds it; the First Access role (app_access false) does not.
+    const staff = {
+      id: 'dddddddd-0000-4000-8000-00000000000d',
+      role: 'bbbbbbbb-0000-4000-8000-00000000000b'
+    }
+    const first = {
+      id: 'eeeeeeee-0000-4000-8000-00000000000e',
+      role: 'cccccccc-0000-4000-8000-00000000000c'
+    }
+    expect(await inApp(() => sp.hasPermission(staff as never, 'efp.everyone'))).toBe(true)
+    expect(await inApp(() => sp.hasPermission(first as never, 'efp.everyone'))).toBe(false)
   })
 
   it('a reload forgets the old declarations; the next sync retires a key nothing declares', async () => {

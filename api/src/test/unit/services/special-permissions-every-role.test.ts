@@ -1,0 +1,247 @@
+import type { Knex } from 'knex'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { User } from '../../../types.js'
+
+// Special permissions "every role" (default_all_roles): code's `defaultRoles: '*'` is a standing
+// rule, not grant rows — every role that may sign in holds it, now and later, unless the person is
+// Removed or an admin switches the rule off. A key the app's catalog lacks (a tenant not synced)
+// falls back to what code declares; a read error keeps '*' keys open and the rest closed. Plus the
+// strict reader keysHeldByOrThrow (retention): same rules, throws on a read error, no fallback.
+
+const h = vi.hoisted(() => ({ knex: null as unknown }))
+
+vi.mock('../../../db/index.js', async (orig) => {
+  const real = await orig<typeof import('../../../db/index.js')>()
+  const knex = (await import('knex')).default
+  const { sqliteAfterCreate, sqliteCompat } = await import('../../../db/sqlite.js')
+  sqliteCompat()
+  h.knex = knex({
+    client: 'better-sqlite3',
+    connection: { filename: ':memory:' },
+    useNullAsDefault: true,
+    pool: { min: 1, max: 1, afterCreate: sqliteAfterCreate }
+  })
+  return { ...real, db: h.knex }
+})
+vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
+vi.mock('../../../services/io-holder.js', () => ({ getIo: () => null }))
+vi.mock('../../../services/permissions.js', async () => {
+  const { db } = await import('../../../db/index.js')
+  return {
+    isAdminRole: async (user: { role?: string | null }) => {
+      if (!user?.role) return false
+      const row = await db('nivaro_roles').where({ id: user.role }).first('admin_access')
+      return !!row?.admin_access
+    }
+  }
+})
+
+const { up, down } = await import('../../../db/migrations/600_special_permissions.js')
+const sp = await import('../../../services/special-permissions.js')
+const { logActivity } = await import('../../../services/activity.js')
+
+const k = () => h.knex as Knex
+
+const ADMIN_ROLE = 'a0000000-0000-4000-8000-000000000001'
+const STAFF = 'a0000000-0000-4000-8000-000000000002'
+const LATER = 'a0000000-0000-4000-8000-000000000003'
+const WAITING = 'a0000000-0000-4000-8000-000000000004'
+const U_ADMIN = 'b0000000-0000-4000-8000-000000000001'
+const U_STAFF = 'b0000000-0000-4000-8000-000000000002'
+const U_LATER = 'b0000000-0000-4000-8000-000000000003'
+const U_WAIT = 'b0000000-0000-4000-8000-000000000004'
+const U_NOROLE = 'b0000000-0000-4000-8000-000000000005'
+
+const person = (id: string, role: string | null) => ({ id, role }) as unknown as User
+const admin = person(U_ADMIN, ADMIN_ROLE)
+const staff = person(U_STAFF, STAFF)
+const later = person(U_LATER, LATER)
+const waiting = person(U_WAIT, WAITING)
+const noRole = person(U_NOROLE, null)
+
+const STAR = 'core.ask_ai'
+const PLAIN = 'core.export'
+
+beforeEach(async () => {
+  vi.mocked(logActivity).mockClear()
+  for (const ext of ['t21']) sp.forgetDeclaredPermissions(ext)
+  sp.dropPermissionCache()
+  await down(k())
+  for (const t of ['nivaro_roles', 'nivaro_users']) await k().schema.dropTableIfExists(t)
+  await up(k())
+  await k().schema.createTable('nivaro_roles', (t) => {
+    t.uuid('id')
+    t.string('name')
+    t.boolean('admin_access').notNullable().defaultTo(false)
+    t.boolean('app_access').notNullable().defaultTo(true)
+  })
+  await k().schema.createTable('nivaro_users', (t) => {
+    t.uuid('id')
+    t.uuid('role')
+    t.string('first_name')
+    t.string('last_name')
+    t.string('email')
+  })
+  await k()('nivaro_roles').insert([
+    { id: ADMIN_ROLE, name: 'Administrator', admin_access: true, app_access: true },
+    { id: STAFF, name: 'Staff', admin_access: false, app_access: true },
+    { id: WAITING, name: 'Needs Authorization', admin_access: false, app_access: false }
+  ])
+  await k()('nivaro_users').insert([
+    { id: U_ADMIN, role: ADMIN_ROLE },
+    { id: U_STAFF, role: STAFF },
+    { id: U_WAIT, role: WAITING },
+    { id: U_NOROLE, role: null }
+  ])
+})
+afterAll(async () => {
+  sp.forgetDeclaredPermissions('t21')
+  await k().destroy()
+})
+
+const ext = { kind: 'extension' as const, extensionId: 't21' }
+const registerStar = () =>
+  sp.registerPermission({ key: STAR, label: 'Ask AI', defaultRoles: '*' }, ext)
+const registerPlain = () =>
+  sp.registerPermission({ key: PLAIN, label: 'Export', defaultRoles: ['Staff'] }, ext)
+
+describe('every role (default_all_roles)', () => {
+  it("'*' sets the rule, writes no grant rows, and a role made later holds it", async () => {
+    await registerStar()
+    const row = await k()('nivaro_permissions').where({ key: STAR }).first()
+    expect(Boolean(row.default_all_roles)).toBe(true)
+    expect(await k()('nivaro_permission_grants').where({ permission_key: STAR })).toHaveLength(0)
+    expect(vi.mocked(logActivity).mock.calls.map((c) => c[0].action)).toContain(
+      'permission-every-role-on'
+    )
+    // A role made after the registration.
+    await k()('nivaro_roles').insert({ id: LATER, name: 'Later', app_access: true })
+    await k()('nivaro_users').insert({ id: U_LATER, role: LATER })
+    sp.dropPermissionCache()
+    expect(await sp.hasPermission(later, STAR)).toBe(true)
+    expect(await sp.hasPermission(staff, STAR)).toBe(true)
+    // Sign-in off, or no role: not reached.
+    expect(await sp.hasPermission(waiting, STAR)).toBe(false)
+    expect(await sp.hasPermission(noRole, STAR)).toBe(false)
+    expect(await sp.hasPermission(admin, STAR)).toBe(true)
+  })
+
+  it('a person Removed still loses it', async () => {
+    await registerStar()
+    await sp.setUserGrant(STAR, U_STAFF, 'deny', {}, admin)
+    expect(await sp.hasPermission(staff, STAR)).toBe(false)
+    expect(await sp.hasPermission(later, STAR)).toBe(false) // no such role yet
+  })
+
+  it('an admin switching "every role" off leaves only granted roles; it sticks on re-register', async () => {
+    await registerStar()
+    await sp.setRoleGrant(STAR, LATER, true, admin).catch(() => undefined) // unknown role: refused
+    await k()('nivaro_roles').insert({ id: LATER, name: 'Later', app_access: true })
+    await k()('nivaro_users').insert({ id: U_LATER, role: LATER })
+    await sp.setRoleGrant(STAR, LATER, true, admin)
+    const row = await sp.setDefaultAllRoles(STAR, false, admin)
+    expect(row.default_all_roles).toBe(false)
+    expect(vi.mocked(logActivity).mock.calls.at(-1)?.[0]).toMatchObject({
+      action: 'permission-every-role-off',
+      item: STAR
+    })
+    expect(await sp.hasPermission(staff, STAR)).toBe(false)
+    expect(await sp.hasPermission(later, STAR)).toBe(true)
+    // A later boot does not turn it back on (seeded once).
+    await registerStar()
+    sp.dropPermissionCache()
+    expect(await sp.hasPermission(staff, STAR)).toBe(false)
+    // Back on: everyone who may sign in again.
+    await sp.setDefaultAllRoles(STAR, true, admin)
+    expect(await sp.hasPermission(staff, STAR)).toBe(true)
+    // No-op: no activity row.
+    vi.mocked(logActivity).mockClear()
+    await sp.setDefaultAllRoles(STAR, true, admin)
+    expect(vi.mocked(logActivity)).not.toHaveBeenCalled()
+  })
+
+  it('works for any key source (core included)', async () => {
+    await sp.registerPermission({ key: 'core.plain', label: 'Plain' }, { kind: 'core' })
+    await sp.setDefaultAllRoles('core.plain', true, admin)
+    expect(await sp.hasPermission(staff, 'core.plain')).toBe(true)
+    await expect(sp.setDefaultAllRoles('no.such', true, admin)).rejects.toMatchObject({
+      code: 'PERMISSION_NOT_FOUND'
+    })
+  })
+
+  it('a key the catalog lacks: a declared "*" key is held, any other is not', async () => {
+    sp.declarePermission({ key: STAR, label: 'Ask AI', defaultRoles: '*' }, ext)
+    sp.declarePermission({ key: PLAIN, label: 'Export', defaultRoles: ['Staff'] }, ext)
+    expect(await k()('nivaro_permissions')).toHaveLength(0)
+    expect(await sp.hasPermission(staff, STAR)).toBe(true)
+    expect(await sp.hasPermission(staff, PLAIN)).toBe(false)
+    expect(await sp.hasPermission(waiting, STAR)).toBe(false)
+    expect([...(await sp.permissionsOf(staff))]).toEqual([STAR])
+    // Admins hold every key, declared-only ones included (core keys from other tests too).
+    expect([...(await sp.permissionsOf(admin))]).toEqual(expect.arrayContaining([PLAIN, STAR]))
+  })
+
+  it('a read error: "*" keys stay open, the rest fail closed (not cached)', async () => {
+    await registerStar()
+    await registerPlain()
+    expect(await sp.hasPermission(staff, PLAIN)).toBe(true)
+    sp.dropPermissionCache()
+    await k().schema.dropTable('nivaro_permission_grants')
+    expect(await sp.hasPermission(staff, STAR)).toBe(true)
+    expect(await sp.hasPermission(staff, PLAIN)).toBe(false)
+  })
+})
+
+describe('keysHeldByOrThrow', () => {
+  it('answers each person by the same rules, in a fixed number of reads', async () => {
+    await registerStar()
+    await registerPlain()
+    await sp.registerPermission({ key: 'core.old', label: 'Old' }, { kind: 'core' })
+    await sp.setUserGrant('core.old', U_STAFF, 'allow', {}, admin)
+    await sp.retireUnregistered(new Set([STAR, PLAIN]), { version: '999.0.0' })
+    await sp.setUserGrant(PLAIN, U_WAIT, 'allow', {}, admin)
+    sp.declarePermission({ key: 'core.unsynced_star', label: 'U', defaultRoles: '*' }, ext)
+    const held = await sp.keysHeldByOrThrow(
+      [
+        { id: U_ADMIN, role: ADMIN_ROLE },
+        { id: U_STAFF.toUpperCase(), role: STAFF.toUpperCase() },
+        { id: U_WAIT, role: WAITING },
+        { id: U_NOROLE, role: null }
+      ],
+      [STAR, PLAIN, 'core.old', 'core.unsynced_star', 'never.declared']
+    )
+    expect([...(held.get(U_ADMIN) ?? [])].sort()).toEqual(
+      [STAR, PLAIN, 'core.old', 'core.unsynced_star', 'never.declared'].sort()
+    )
+    expect([...(held.get(U_STAFF) ?? [])].sort()).toEqual(
+      [STAR, PLAIN, 'core.unsynced_star'].sort()
+    )
+    expect([...(held.get(U_WAIT) ?? [])]).toEqual([PLAIN])
+    expect([...(held.get(U_NOROLE) ?? [])]).toEqual([])
+  })
+
+  it('a person Removed is out of an every-role key; an expired Remove is ignored', async () => {
+    await registerStar()
+    await sp.setUserGrant(STAR, U_STAFF, 'deny', {}, admin)
+    let held = await sp.keysHeldByOrThrow([{ id: U_STAFF, role: STAFF }], [STAR])
+    expect(held.get(U_STAFF)?.has(STAR)).toBe(false)
+    await k()('nivaro_permission_grants')
+      .where({ permission_key: STAR })
+      .update({ expires_at: new Date(Date.now() - 60_000) })
+    held = await sp.keysHeldByOrThrow([{ id: U_STAFF, role: STAFF }], [STAR])
+    expect(held.get(U_STAFF)?.has(STAR)).toBe(true)
+  })
+
+  it('throws on a read error — no "open before" fallback', async () => {
+    await registerStar()
+    await k().schema.dropTable('nivaro_permissions')
+    await expect(sp.keysHeldByOrThrow([{ id: U_STAFF, role: STAFF }], [STAR])).rejects.toThrow()
+  })
+
+  it('no people or no keys: one empty entry per person, no reads', async () => {
+    expect(await sp.keysHeldByOrThrow([], [STAR])).toEqual(new Map())
+    expect(await sp.keysHeldByOrThrow([{ id: U_STAFF, role: STAFF }], [])).toEqual(
+      new Map([[U_STAFF, new Set()]])
+    )
+  })
+})
