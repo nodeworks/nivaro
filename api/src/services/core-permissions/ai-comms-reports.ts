@@ -9,14 +9,15 @@ import type { CorePermissionDef } from './index.js'
  *     seeds every role that exists when the key is first registered, so day one is unchanged; a
  *     role left out (or a person Removed) loses exactly that ability.
  *   - administrator-only until now (Ask AI plans past the 200-record limit, announcements, notify
- *     a whole audience, email templates, public submission forms, other people's notification
+ *     a whole audience, public submission forms, other people's notification
  *     rules, editing someone else's shared dashboard, the Traffic Map): nobody holds them on day
  *     one; a holder gets that one ability and is never an administrator.
  *
- * Not registered (nothing to switch): custom queries are raw SQL that runs on the API's own
- * database login, so creating one or running SQL in one would let a holder read or change any
- * table (their own role included). They stay administrator-only until a scoped query builder
- * exists.
+ * Not registered, so administrator-only as before:
+ *   - core.mail.edit_templates (dropped from this release; see MAIL_EDIT_TEMPLATES).
+ *   - core.queries.create / core.queries.run_sql: custom queries are raw SQL that runs on the
+ *     API's own database login, so creating one or running SQL in one would let a holder read or
+ *     change any table (their own role included). They wait for a scoped query builder.
  */
 export const AI_ASK = 'core.ai.ask'
 export const AI_BULK_PLANS = 'core.ai.bulk_plans'
@@ -25,6 +26,12 @@ export const ANNOUNCEMENTS_POST = 'core.announcements.post'
 export const NOTIFICATIONS_BROADCAST = 'core.notifications.broadcast'
 export const CHAT_CREATE_PUBLIC_CHANNEL = 'core.chat.create_public_channel'
 export const CHAT_RECORD_HUDDLE = 'core.chat.record_huddle'
+/**
+ * NOT registered in this release (controller ruling 2026-12-01): a template a non-admin could
+ * edit is trusted mail to everyone, and every check on it was bypassed in review. Unregistered =
+ * hasPermission is false for every non-admin, so email templates stay administrator-only. The
+ * holder checks in routes/mail-templates.ts stay (dormant, tested) for when it comes back.
+ */
 export const MAIL_EDIT_TEMPLATES = 'core.mail.edit_templates'
 export const FORMS_CREATE_PUBLIC = 'core.forms.create_public'
 export const NOTIFICATIONS_MANAGE_OTHERS = 'core.notifications.manage_others'
@@ -89,14 +96,6 @@ export const PERMISSIONS: CorePermissionDef[] = [
     unlocks:
       "Starting a huddle in a record's room. Joining one someone else started needs nothing extra; the room's own access still applies.",
     defaultRoles: '*'
-  },
-  {
-    key: MAIL_EDIT_TEMPLATES,
-    label: 'Edit email templates',
-    description: 'Change the wording and layout of the emails Nivaro sends.',
-    unlocks:
-      'Viewing, editing, previewing and reverting email templates, and sending a test to their own address. Give with care: these are the emails everyone receives from this app, so a changed template is trusted mail. A holder cannot change the email frame (base) or link to or load anything from another site.',
-    sensitive: true
   },
   {
     key: FORMS_CREATE_PUBLIC,

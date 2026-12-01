@@ -44,7 +44,10 @@ describe('addresses a mail client would follow', () => {
     ['<p>See https://docs.example for help</p>'],
     ["{% if x == 'https://evil.example' %}{% endif %}"],
     ['{% comment %}//evil.example{% endcomment %}'],
-    ['<p>data:text/html,hi</p>']
+    ['<p>data:text/html,hi</p>'],
+    ['<a href="https:evil.example">x</a>'],
+    ['<a href="http:/evil.example">x</a>'],
+    ['<img src="https:evil.example/p.png">']
   ])('refuses %s', (html) => {
     expect(refused(html)).not.toBeNull()
   })

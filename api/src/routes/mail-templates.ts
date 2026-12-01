@@ -155,7 +155,15 @@ function offSite(raw: string, hosts: readonly string[]): string | null {
   if (scheme && ['mailto', 'tel', 'cid'].includes(scheme)) return null
   let resolved: URL
   try {
-    resolved = new URL(v, `https://${hosts[0] ?? 'app.invalid'}`)
+    if (scheme) {
+      // An absolute address is parsed on its own, never against a base: `https:evil.example`
+      // resolved against an https base reads as a path on this app. http(s) must say `//host`.
+      if ((scheme === 'http' || scheme === 'https') && !/^https?:\/\//i.test(v)) return raw
+      resolved = new URL(v)
+    } else {
+      // Relative (`/x`, `x`, `?a`) or protocol-relative (`//host`): resolved against this app.
+      resolved = new URL(v, `https://${hosts[0] ?? 'app.invalid'}`)
+    }
   } catch {
     return raw
   }
@@ -370,7 +378,8 @@ async function holderTemplateRefusal(name: string, body: string): Promise<string
   try {
     rendered = await previewMailBody(body, data)
   } catch {
-    return null // a body that does not render is refused by nothing here; the editor shows why
+    // Fail closed: what cannot be rendered with sample data cannot be checked.
+    return 'the template could not be rendered with sample data, so it could not be checked'
   }
   // Second net: what the rendered email links to or loads, beyond what the current version
   // of this template already does (the frame's own logo, say).

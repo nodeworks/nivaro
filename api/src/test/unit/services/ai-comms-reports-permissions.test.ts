@@ -74,10 +74,12 @@ beforeEach(() => {
 describe('group 5 definitions', () => {
   const byKey = new Map(defs.PERMISSIONS.map((d) => [d.key, d]))
 
-  it('registers the fifteen abilities that exist, and never the raw-SQL ones', () => {
-    expect(defs.PERMISSIONS).toHaveLength(15)
+  it('registers fourteen abilities; never the raw-SQL ones or email templates (this release)', () => {
+    expect(defs.PERMISSIONS).toHaveLength(14)
     expect(byKey.has('core.queries.create')).toBe(false)
     expect(byKey.has('core.queries.run_sql')).toBe(false)
+    // Unregistered = hasPermission false for every non-admin: templates stay admin-only.
+    expect(byKey.has(defs.MAIL_EDIT_TEMPLATES)).toBe(false)
   })
 
   it('every role keeps what was open to everyone on day one', () => {
@@ -99,7 +101,6 @@ describe('group 5 definitions', () => {
       defs.AI_BULK_PLANS,
       defs.ANNOUNCEMENTS_POST,
       defs.NOTIFICATIONS_BROADCAST,
-      defs.MAIL_EDIT_TEMPLATES,
       defs.FORMS_CREATE_PUBLIC,
       defs.NOTIFICATIONS_MANAGE_OTHERS,
       defs.DASHBOARDS_EDIT_SHARED,
@@ -109,7 +110,6 @@ describe('group 5 definitions', () => {
     }
     for (const k of [
       defs.NOTIFICATIONS_BROADCAST,
-      defs.MAIL_EDIT_TEMPLATES,
       defs.TRAFFIC_MAP_VIEW,
       defs.ANNOUNCEMENTS_POST
     ]) {

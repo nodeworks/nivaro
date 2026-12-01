@@ -331,7 +331,10 @@ describe('core.notifications.broadcast', () => {
 
 // ─── core.mail.edit_templates ────────────────────────────────────────────────
 
-describe('core.mail.edit_templates', () => {
+// core.mail.edit_templates is NOT registered in this release (unregistered = hasPermission false
+// for every non-admin). Its holder checks stay in place, dormant; the holder tests below grant
+// the key through the mock to keep them proven for when it comes back.
+describe('core.mail.edit_templates (dormant)', () => {
   const KEY = 'core.mail.edit_templates'
   let app: FastifyInstance
 
@@ -352,6 +355,38 @@ describe('core.mail.edit_templates', () => {
     const res = await app.inject({ method: 'GET', url: '/mail-templates/sample-data' })
     expect(res.statusCode).toBe(403)
     expect(res.json()).toMatchObject({ code: 'ADMIN_ONLY' })
+  })
+
+  it('this release: a non-admin cannot save a template; an administrator can', async () => {
+    const { PERMISSIONS } = await import('../../../services/core-permissions/ai-comms-reports.js')
+    expect(PERMISSIONS.some((d) => d.key === KEY)).toBe(false)
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/mail-templates/message',
+      payload: { body: '<p>x</p>' }
+    })
+    expect(res.statusCode).toBe(403)
+    expect(res.json()).toMatchObject({ code: 'ADMIN_ONLY' })
+    as('admin')
+    const ok = await app.inject({
+      method: 'PUT',
+      url: '/mail-templates/message',
+      payload: { body: "{% layout 'base' %}{% block content %}<p>x</p>{% endblock %}" }
+    })
+    expect(ok.statusCode, ok.body).toBe(200)
+    await db()('nivaro_mail_templates').where({ name: 'message' }).del()
+  })
+
+  it('(dormant) a holder template that cannot be rendered is refused, never let through', async () => {
+    hold(KEY)
+    as('holder')
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/mail-templates/message',
+      payload: { body: "{% layout 'base' %}{% block content %}{% if x %}<p>x</p>{% endblock %}" }
+    })
+    expect(res.statusCode, res.body).toBe(400)
+    expect(res.json()).toMatchObject({ code: 'EXTERNAL_URL_NOT_ALLOWED' })
   })
 
   it('a holder opens the editor but tests only to their own address', async () => {
