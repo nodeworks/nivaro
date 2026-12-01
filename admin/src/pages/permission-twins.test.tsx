@@ -10,7 +10,7 @@ const who = vi.hoisted(() => ({ admin: false, perms: new Set<string>() }))
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: { id: 'u-1', is_admin: who.admin } }) }))
 vi.mock('@/lib/use-page-access', () => ({
   useHolds: (key: string) => who.admin || who.perms.has(key),
-  usePageAccess: () => ({ access: { isAdmin: who.admin, permissions: who.perms }, ready: true })
+  usePageAccess: () => ({ access: { isAdmin: who.admin, permissions: who.perms }, state: 'known' })
 }))
 
 import { ApprovalsPage } from './Approvals'

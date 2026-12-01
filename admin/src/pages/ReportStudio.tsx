@@ -143,7 +143,7 @@ export function ReportStudioPage() {
                 Cancel
               </Button>
             </form>
-          ) : canBuild ? (
+          ) : canBuild === true ? (
             <Button size='sm' className='h-8 text-[12px]' onClick={() => setCreating(true)}>
               <Plus className='mr-1.5 h-3.5 w-3.5' aria-hidden /> New report
             </Button>
@@ -164,9 +164,9 @@ export function ReportStudioPage() {
             </h2>
             <p className='mt-1.5 text-[12.5px] leading-relaxed text-slate-500'>
               A report is a grid of widgets — counts, sums, charts and tables — built over your
-              collections.{canBuild ? ' Create one and add your first widget.' : ''}
+              collections.{canBuild === true ? ' Create one and add your first widget.' : ''}
             </p>
-            {canBuild && (
+            {canBuild === true && (
               <Button size='sm' className='mt-4' onClick={() => setCreating(true)}>
                 <Plus className='mr-1.5 h-3.5 w-3.5' /> New report
               </Button>
@@ -296,7 +296,7 @@ export function ReportStudioPage() {
                   placeholder='Folder'
                   className='h-6 w-28 rounded border border-slate-200 bg-white px-1.5 text-[11px] dark:border-border dark:bg-card dark:text-slate-200'
                 />
-              ) : !canBuild ? null : (
+              ) : canBuild !== true ? null : (
                 <button
                   type='button'
                   title={r.folder ? `Folder: ${r.folder}` : 'Put in a folder'}

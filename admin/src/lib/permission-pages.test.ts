@@ -26,6 +26,37 @@ const everyNavPath = new Set(navCategories.flatMap((c) => c.items.map((i) => i.t
 const everyHubTab = new Set(HUBS.flatMap((h) => h.tabs.map((t) => t.legacy ?? hubTabPath(h, t))))
 const hideEverything = new Set([...everyNavPath, ...everyHubTab])
 
+/**
+ * The pages a signed-in person who is not an administrator and holds no key may no longer be
+ * offered. Each names what answered them before special permissions (base a6cc48895): a page is
+ * listed only because its own read refused them there, or (`'*'` keys) because a person without
+ * the key exists only once an administrator took it away, and the route now refuses them.
+ */
+const MAY_DISAPPEAR_FOR_NON_HOLDERS: Record<string, string> = {
+  '/ask': "'*' core.ai.ask: open to all at base; refused once taken away (Ask AI routes)",
+  '/command': "'*' core.command_center.view: open at base; ccReadAuth refuses once taken away",
+  '/imports': 'imports.ts addHook(preHandler, requireAdmin)',
+  '/submission-forms': "submission-forms.ts GET '/' requireAdmin",
+  '/data-integrity/people': 'inactive-user-links.ts addHook(preHandler, requireAdmin)',
+  '/pipelines': "pipelines.ts GET '/' requireAdmin",
+  '/access': 'access-requests.ts GET /access-requests requireAdmin',
+  '/announcements': "announcements.ts GET '/' requireAdmin",
+  '/delivery': 'mail-log.ts addHook(preHandler, requireAdmin)',
+  '/reports/scheduled': 'scheduled-reports.ts addHook(preHandler, requireAdmin)',
+  '/activity':
+    "activity.ts GET '/' activityListGate (whole log admin-only), activity-table.ts /table requireAdmin",
+  '/analytics/replays': "session-recordings.ts GET '/' and /people requireAdmin",
+  '/connections/webhooks': 'webhooks.ts addHook(preHandler, requireAdmin)',
+  '/webhooks': 'webhooks.ts addHook(preHandler, requireAdmin)',
+  '/connections/sync-jobs': 'sync-jobs.ts addHook(preHandler, requireAdmin)',
+  '/health': 'health.ts GET /health/detailed requireAdmin',
+  '/health/monitors': 'monitors.ts addHook(preHandler, requireAdmin)',
+  '/jobs': "job-runs.ts addHook(preHandler, requireAdmin), cron.ts GET '/' requireAdmin",
+  '/jobs/timeline': "cron-timeline.ts GET '/' requireAdmin",
+  '/traffic-map': 'traffic-map.ts addHook(preHandler, requireAdmin)',
+  '/api-keys': 'api-keys.ts addHook(preHandler, requireAdmin)'
+}
+
 describe('permission page table', () => {
   it('names only registered keys and real pages', () => {
     const unregistered = [
@@ -79,24 +110,23 @@ describe('nav filter with special permissions', () => {
     expect(navPaths(none, admin)).toEqual(navPaths(none))
   })
 
-  it('a non-holder: unchanged except pages only a permission opens', () => {
-    const before = navPaths(none)
-    const after = navPaths(none, member())
-    const gone = before.filter((p) => !after.includes(p))
-    // A hub entry may now open on a later tab ('/health' → '/health/telemetry'); every other
-    // page that went is a permission-only page.
-    for (const p of gone) {
-      const hub = HUBS.find((h) => h.base === p)
-      if (hub)
-        expect(
-          after.some((a) => a.startsWith(`${hub.base}/`)),
-          p
-        ).toBe(true)
-      else expect(pagePermissionVerdict(p, member()), p).toBe('closed')
-    }
-    expect(after).not.toContain('/traffic-map')
-    expect(after).not.toContain('/api-keys')
+  it('a non-holder loses only the pages on the allow-list, and still sees Teams', () => {
+    const keys = (access?: PageAccess) =>
+      permittedCategories(navCategories, none, new Set(), access).flatMap((c) =>
+        c.items.map((i) => i.key)
+      )
+    const before = keys()
+    const after = keys(member())
+    const gone = before.filter((k) => !after.includes(k))
+    for (const k of gone) expect(MAY_DISAPPEAR_FOR_NON_HOLDERS, k).toHaveProperty(k)
+    expect(after).toContain('/user-groups')
     expect(after).toContain('/collections')
+    expect(after).not.toContain('/traffic-map')
+  })
+
+  it('every gate page is on the allow-list (a new one must say what answered 403)', () => {
+    for (const p of PERMISSION_PAGES)
+      if (p.kind === 'gate') expect(MAY_DISAPPEAR_FOR_NON_HOLDERS, p.path).toHaveProperty(p.path)
   })
 
   it('a holder whose role hides everything sees exactly their pages', () => {

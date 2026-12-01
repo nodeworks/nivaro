@@ -52,7 +52,8 @@ import { usePresenceOnlinePoll } from '../../lib/presence-live'
 import { fullHref, presencePlaceHref, type StuckState, stuckText } from '../../lib/presence-state'
 import { invalidateRecordTasks } from '../../lib/record-tasks'
 import { userErrorMessage } from '../../lib/safe-error'
-import { usePermission } from '../../lib/use-permission'
+import { MY_ACCESS_QUERY_KEY, usePermission } from '../../lib/use-permission'
+import { useQueryEntryState } from '../../lib/use-query-entry'
 import { userCardQuery } from '../../lib/user-cards'
 import { cn, formatRelative, getDisplayTimezone, toLocalDateString } from '../../lib/utils'
 import { CustomStatusEditor } from '../CustomStatusEditor'
@@ -77,6 +78,7 @@ import {
   useSearchFilterState
 } from './ChatViews'
 import { ChatComposer, type ComposerHandle } from './Composer'
+import { channelVisibilityChoices, mayOfferPublicChannel } from './channel-visibility'
 import {
   CHAT_DEFAULTS,
   type ChannelMeta,
@@ -2915,7 +2917,13 @@ export function ChatChannelSettings({
   const { isAdmin } = useItemEditAuth()
   // Opening a channel to everyone or a role needs core.chat.create_public_channel (every role
   // on day one); keeping it as it is or making it invite-only never does. The server judges.
-  const canPublic = usePermission('core.chat.create_public_channel') || isAdmin
+  // Until the person's list is known nothing is narrowed (no forced 'private' while it loads).
+  const accessKnown = useQueryEntryState(MY_ACCESS_QUERY_KEY)?.data !== undefined
+  const canPublic = mayOfferPublicChannel(
+    usePermission('core.chat.create_public_channel'),
+    isAdmin,
+    accessKnown
+  )
   const roles = useChatRoles()
   const { members, loading } = useChannelMembers(channel.id)
   const { update, addMember, removeMember } = useChannelAdmin(channel.id)
@@ -3009,7 +3017,9 @@ export function ChatChannelSettings({
                       ['private', 'Invite only']
                     ] as const
                   )
-                    .filter(([v]) => canPublic || v === 'private' || v === channel.visibility)
+                    .filter(([v]) =>
+                      channelVisibilityChoices(canPublic, channel.visibility).includes(v)
+                    )
                     .map(([v, l]) => (
                       <button
                         key={v}
@@ -3793,7 +3803,13 @@ export function ChatChannelBrowser({
   const { isAdmin } = useItemEditAuth()
   // A channel everyone or a role can see needs core.chat.create_public_channel; without it a
   // new channel is invite-only (the server refuses the rest).
-  const canPublic = usePermission('core.chat.create_public_channel') || isAdmin
+  // Until the person's list is known nothing is narrowed (no forced 'private' while it loads).
+  const accessKnown = useQueryEntryState(MY_ACCESS_QUERY_KEY)?.data !== undefined
+  const canPublic = mayOfferPublicChannel(
+    usePermission('core.chat.create_public_channel'),
+    isAdmin,
+    accessKnown
+  )
   const [chosenVisibility, setVisibility] = useState<'open' | 'role' | 'private'>('open')
   const visibility = canPublic ? chosenVisibility : 'private'
   const [role, setRole] = useState('')
@@ -3876,7 +3892,7 @@ export function ChatChannelBrowser({
                 ['private', 'Invite only']
               ] as const
             )
-              .filter(([v]) => canPublic || v === 'private')
+              .filter(([v]) => channelVisibilityChoices(canPublic).includes(v))
               .map(([v, l]) => (
                 <button
                   key={v}

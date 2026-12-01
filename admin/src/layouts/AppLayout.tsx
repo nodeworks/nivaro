@@ -649,7 +649,7 @@ export function AppLayout() {
   const disabledPaths = useUiPermissions()
   // Special permissions (lib/permission-pages.ts): a holder is offered the admin pages their
   // permission opens; on those pages the guard waits for the list rather than send a holder away.
-  const { access: pageAccess, ready: pageAccessReady } = usePageAccess()
+  const { access: pageAccess, state: pageAccessState } = usePageAccess()
   const serverFeatures = useServerFeatures()
   // A hub's tabs are one page: switching tabs keeps the hub mounted (no
   // page-enter replay, focus stays on the tab strip) and swaps only its body.
@@ -1246,7 +1246,8 @@ export function AppLayout() {
                 />
                 <PageErrorBoundary key={pageKey}>
                   <Suspense fallback={null}>
-                    {!pageAccessReady && permissionPageFor(location.pathname) ? null : isPageHidden(
+                    {pageAccessState === 'loading' &&
+                    permissionPageFor(location.pathname) ? null : isPageHidden(
                         location.pathname,
                         disabledPaths,
                         pageAccess

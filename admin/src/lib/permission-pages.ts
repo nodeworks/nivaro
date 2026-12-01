@@ -37,7 +37,8 @@ export const PERMISSION_PAGES: readonly PermissionPage[] = [
   // Workflow
   { path: '/pipelines', keys: ['core.pipelines.edit_owner_matrix'], kind: 'gate' },
   // People and access
-  { path: '/user-groups', keys: ['core.teams.manage'], kind: 'gate' },
+  // Teams read for everyone (GET /user-groups is requireAuth); a holder also manages them.
+  { path: '/user-groups', keys: ['core.teams.manage'], kind: 'opens' },
   { path: '/access', keys: ['core.access_requests.approve'], kind: 'gate' },
   // Communication
   { path: '/announcements', keys: ['core.announcements.post'], kind: 'gate' },

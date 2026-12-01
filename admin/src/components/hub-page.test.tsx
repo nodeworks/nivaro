@@ -13,7 +13,7 @@ vi.mock('@/lib/useUiPermissions', () => ({ useUiPermissions: () => gates.disable
 vi.mock('@/lib/use-page-access', () => ({
   usePageAccess: () => ({
     access: { isAdmin: !!who.user?.is_admin, permissions: gates.permissions },
-    ready: true
+    state: 'known'
   })
 }))
 

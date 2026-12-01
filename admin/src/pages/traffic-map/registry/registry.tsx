@@ -1,4 +1,4 @@
-import { Component, type ReactNode } from 'react'
+import { Component, createContext, type ReactNode, useContext } from 'react'
 
 /**
  * Shared plumbing for the Traffic Map plug-in registries (one file per registry beside this one).
@@ -30,7 +30,7 @@ export function byOrder<T extends Registered>(list: readonly T[]): T[] {
  * may read only the map itself (api routes/traffic-map.ts TRAFFIC_MAP_HOLDER_ROUTES). Every
  * plug-in control, panel, tile, menu and inspector part is left out — they act, or read routes
  * that stay with administrators — except these, which only change the view or read holder routes.
- * TrafficMap.tsx sets it on every render from the signed-in person.
+ * TrafficMap.tsx provides it (ReadOnlyMapContext) from the signed-in person.
  */
 const READ_ONLY_SAFE: ReadonlySet<string> = new Set([
   'nodes',
@@ -39,18 +39,16 @@ const READ_ONLY_SAFE: ReadonlySet<string> = new Set([
   'export-image',
   'copy-view'
 ])
-let readOnlyMap = false
-export function setReadOnlyMap(on: boolean): void {
-  readOnlyMap = on
-}
-export function isReadOnlyMap(): boolean {
-  return readOnlyMap
+/** True on a holder's read-only map. TrafficMap.tsx provides it; nothing writes module state. */
+export const ReadOnlyMapContext = createContext(false)
+export function useReadOnlyMap(): boolean {
+  return useContext(ReadOnlyMapContext)
 }
 
 /** `byOrder`, minus what a read-only viewer never gets. Every UI registry reads through this. */
-export function forViewer<T extends Registered>(list: readonly T[]): T[] {
+export function forViewer<T extends Registered>(list: readonly T[], readOnly: boolean): T[] {
   const ordered = byOrder(list)
-  return readOnlyMap ? ordered.filter((x) => READ_ONLY_SAFE.has(x.id)) : ordered
+  return readOnly ? ordered.filter((x) => READ_ONLY_SAFE.has(x.id)) : ordered
 }
 
 /** `applies` that throws counts as not applying. */

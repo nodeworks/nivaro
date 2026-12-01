@@ -32,7 +32,7 @@ export function UserGroupsPage() {
         </div>
       </header>
       <NivaroProvider client={client}>
-        <TeamsView canManage={isAdmin || managesTeams} canAdminister={isAdmin} />
+        <TeamsView canManage={isAdmin || managesTeams === true} canAdminister={isAdmin} />
       </NivaroProvider>
     </div>
   )

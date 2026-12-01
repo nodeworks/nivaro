@@ -9,7 +9,7 @@ import { api } from '@/lib/api'
 const who = vi.hoisted(() => ({ admin: false, perms: new Set<string>() }))
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: { id: 'u-1', is_admin: who.admin } }) }))
 vi.mock('@/lib/use-page-access', () => ({
-  usePageAccess: () => ({ access: { isAdmin: who.admin, permissions: who.perms }, ready: true })
+  usePageAccess: () => ({ access: { isAdmin: who.admin, permissions: who.perms }, state: 'known' })
 }))
 vi.mock('@nivaro/shared', async (orig) => ({
   ...(await orig<object>()),

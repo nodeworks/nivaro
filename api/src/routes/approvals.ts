@@ -755,18 +755,33 @@ export async function approvalsRoutes(app: FastifyInstance) {
         )
         .orderBy('s.step_order', 'asc')) as Array<ApprovalChainStep & Record<string, unknown>>
 
-      // can_decide: the decide route's own rule (step approver, admin, or core.workflow.
-      // approve_on_behalf), so Approve / Reject show only where the decision would land.
+      // can_decide: the decide route's own rule, so Approve / Reject show only where the decision
+      // would land — pending, a current step, approver / admin / core.workflow.approve_on_behalf,
+      // and not already decided by this person (the route's 409). At most 4 checks at once.
       const canDecide = new Map<unknown, boolean>()
-      for (const inst of instances) {
-        if (inst.status !== 'pending') continue
+      const pending = instances.filter((i) => i.status === 'pending')
+      const decideOne = async (inst: (typeof instances)[number]) => {
         const step = steps.find((s) => s.chain === inst.chain && s.step_order === inst.current_step)
-        const mine = !!step && (await isStepApprover(step, req.user!, !!req.isAdmin))
-        canDecide.set(
-          inst.id,
-          mine || (!!step && (await mayDecideOnBehalf(req.user!, inst).catch(() => false)))
+        if (!step) return false
+        const decided = decisions.some(
+          (d) =>
+            d.instance === inst.id &&
+            Number(d.step_order) === Number(inst.current_step) &&
+            sameId(d.user, req.user!.id)
         )
+        if (decided) return false
+        if (await isStepApprover(step, req.user!, !!req.isAdmin)) return true
+        return mayDecideOnBehalf(req.user!, inst).catch(() => false)
       }
+      let next = 0
+      await Promise.all(
+        Array.from({ length: Math.min(4, pending.length) }, async () => {
+          while (next < pending.length) {
+            const inst = pending[next++]
+            canDecide.set(inst.id, await decideOne(inst))
+          }
+        })
+      )
 
       const data = instances.map((inst) => ({
         ...inst,

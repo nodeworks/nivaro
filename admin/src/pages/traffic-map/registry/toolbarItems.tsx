@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import { FeatureBoundary, forViewer, type Registered } from './registry'
+import { FeatureBoundary, forViewer, type Registered, useReadOnlyMap } from './registry'
 
 /**
  * Where a header extra sits:
@@ -18,12 +18,12 @@ export interface ToolbarItem extends Registered {
 
 export const toolbarItems: ToolbarItem[] = []
 
-export function toolbarItemsIn(slot: ToolbarSlot): ToolbarItem[] {
-  return forViewer(toolbarItems).filter((t) => (t.slot ?? 'filters') === slot)
+export function toolbarItemsIn(slot: ToolbarSlot, readOnly = false): ToolbarItem[] {
+  return forViewer(toolbarItems, readOnly).filter((t) => (t.slot ?? 'filters') === slot)
 }
 
 export function ToolbarItems({ slot = 'filters' }: { slot?: ToolbarSlot }) {
-  const list = toolbarItemsIn(slot)
+  const list = toolbarItemsIn(slot, useReadOnlyMap())
   if (list.length === 0) return null
   return (
     <>

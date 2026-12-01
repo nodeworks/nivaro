@@ -62,6 +62,7 @@ import {
   sideBadges
 } from './registry/canvasLayers'
 import { NodeMenu, type NodeMenuState, nodeMenuEntries } from './registry/nodeMenu'
+import { useReadOnlyMap } from './registry/registry'
 import { makeColorParser, type RGBA } from './render/color'
 import { GlMapRenderer, webgl2Supported } from './render/glRenderer'
 import { buildGlScene, particleRects } from './render/glScene'
@@ -618,6 +619,7 @@ export function MapCanvas({
   paused,
   stale
 }: MapCanvasProps) {
+  const readOnlyMap = useReadOnlyMap()
   const boxRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rootRef = useRef<HTMLElement>(null)
@@ -1885,7 +1887,7 @@ export function MapCanvas({
               onContextMenu={(e) => {
                 // #2851 node actions (registry/nodeMenu); the browser menu everywhere else
                 const h = pointer(e)
-                const entries = h ? nodeMenuEntries(h) : []
+                const entries = h ? nodeMenuEntries(h, readOnlyMap) : []
                 if (!h || !entries.length) return
                 e.preventDefault()
                 setNodeMenu({ sel: h, x: e.clientX, y: e.clientY, entries })

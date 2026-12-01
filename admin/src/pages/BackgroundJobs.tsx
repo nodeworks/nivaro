@@ -138,9 +138,10 @@ export default function BackgroundJobs() {
   // sees the jobs and starts one now. Scheduling, pausing, chaining and dry runs stay with
   // administrators (lib/permission-pages.ts lets only these people in).
   const { access } = usePageAccess()
-  const isAdmin = access.isAdmin
-  const canView = isAdmin || access.permissions.has('core.ops.view_health')
-  const canRunNow = isAdmin || access.permissions.has('core.jobs.run_now')
+  // No list (a failed /auth/me): offer as the page always did; the server judges.
+  const isAdmin = !!access?.isAdmin
+  const canView = isAdmin || (access ? access.permissions.has('core.ops.view_health') : true)
+  const canRunNow = isAdmin || (access ? access.permissions.has('core.jobs.run_now') : true)
   const [kind, setKind] = useState('')
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')

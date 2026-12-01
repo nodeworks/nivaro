@@ -190,7 +190,7 @@ export function DashboardsPage() {
               </span>
             )}
           </div>
-          {canCreate && (
+          {canCreate === true && (
             <div className='flex items-center gap-2'>
               <Button
                 size='sm'
@@ -233,11 +233,13 @@ export function DashboardsPage() {
               No dashboards yet
             </h3>
             <p className='mt-1.5 max-w-xs text-center text-[13px] text-slate-400'>
-              {canCreate
-                ? 'Create a dashboard and add KPI widgets to monitor your collections.'
-                : 'Dashboards shared with you show here.'}
+              {canCreate === undefined
+                ? null
+                : canCreate
+                  ? 'Create a dashboard and add KPI widgets to monitor your collections.'
+                  : 'Dashboards shared with you show here.'}
             </p>
-            {canCreate && (
+            {canCreate === true && (
               <Button className='mt-6' onClick={() => setShowCreate(true)}>
                 <Plus className='mr-1.5 h-3.5 w-3.5' /> Create your first dashboard
               </Button>

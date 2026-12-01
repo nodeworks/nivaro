@@ -37,9 +37,9 @@ export interface NodeMenuProvider extends Registered {
 export const nodeMenuProviders: NodeMenuProvider[] = []
 
 /** Every entry the providers offer for `sel`, in provider order (a throwing provider adds none). */
-export function nodeMenuEntries(sel: Selection): NodeMenuEntry[] {
+export function nodeMenuEntries(sel: Selection, readOnly = false): NodeMenuEntry[] {
   const out: NodeMenuEntry[] = []
-  for (const p of forViewer(nodeMenuProviders)) {
+  for (const p of forViewer(nodeMenuProviders, readOnly)) {
     try {
       out.push(...p.entries(sel))
     } catch {
