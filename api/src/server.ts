@@ -1058,6 +1058,16 @@ export async function buildServer() {
   // run per app when each app is migrated (below), never on a static database.
   const hubShared = tenantSource() === 'hub'
   const selfHosted = !isMultiTenant()
+  // Special permissions (migration 600): core's are declared in EVERY mode, cloud included, so a
+  // tenant whose catalog has not been written yet still answers core's every-role keys from code
+  // (special-permissions.ts compute). Cloud tenants' catalogs are written by /admin/migrate
+  // (routes/admin/provision.ts). A bad definition is a code bug: logged, never fails the boot.
+  const corePermissions = await import('./services/core-permissions/index.js')
+  try {
+    corePermissions.declareCorePermissions()
+  } catch (err) {
+    app.log.warn({ err }, '[special-permissions] core declaration failed')
+  }
   if (selfHosted || hubShared) {
     setApp(app)
     // Core email types must exist before extensions add theirs.
@@ -1084,19 +1094,12 @@ export async function buildServer() {
       processRole() !== 'importer' &&
       processRole() !== 'exporter' &&
       process.env.SKIP_BOOT_MIGRATIONS !== '1'
-    const corePermissions = await import('./services/core-permissions/index.js')
     if (writesPermissions)
       await bootPhase('Special permissions: core', () =>
         corePermissions
           .registerCorePermissions()
           .catch((err) => app.log.warn({ err }, '[special-permissions] core registration failed'))
       )
-    else
-      try {
-        corePermissions.declareCorePermissions()
-      } catch (err) {
-        app.log.warn({ err }, '[special-permissions] core declaration failed')
-      }
     const coreSocketHandlers = connectionHandlerCount(app.io as never)
     await bootPhase('Extensions', () =>
       loadExtensions({
