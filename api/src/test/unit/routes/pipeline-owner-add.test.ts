@@ -66,8 +66,19 @@ vi.mock('../../../services/record-access.js', async (orig) => ({
 vi.mock('../../../db/index.js', () => {
   const db = vi.fn((_t: string) => {
     const c: Record<string, unknown> = {}
-    for (const m of ['where', 'join', 'select', 'leftJoin']) c[m] = vi.fn(() => c)
+    for (const m of ['where', 'whereIn', 'join', 'select', 'leftJoin']) c[m] = vi.fn(() => c)
     c.first = vi.fn(async () => ({ id: 'x' }))
+    // People as the database stores them (upper case here): the canonical id lookup reads them.
+    // biome-ignore lint/suspicious/noThenProperty: knex builders are thenable
+    c.then = (res: (v: unknown) => unknown) =>
+      Promise.resolve(
+        _t === 'nivaro_users'
+          ? [
+              { id: 'AAAAAAAA-0000-4000-8000-000000000001' },
+              { id: 'BBBBBBBB-0000-4000-8000-000000000002' }
+            ]
+          : []
+      ).then(res)
     c.insert = vi.fn((row: Record<string, unknown>) => {
       inserts.push(row)
       return { returning: vi.fn(async () => [{ id: 9 }]) }
@@ -217,5 +228,23 @@ describe('GET /pipelines/instance/:collection/:item/owners flags', () => {
     expect(await flags()).toEqual({ can_add: false, can_add_self: false })
     who.admin = true
     expect(await flags()).toEqual({ can_add: true, can_add_self: true })
+  })
+})
+
+describe('owner ids are canonical (core.records.reassign_owners self-add)', () => {
+  it('a holder spelling their own id differently is still refused; odd spellings are a 400', async () => {
+    who.reassign = true
+    const lower = await add({ user: ME.toLowerCase(), state: LATER })
+    expect(lower.statusCode).toBe(403)
+    expect(lower.json().code).toBe('SELF_ASSIGN_NOT_ALLOWED')
+    for (const odd of [`{${ME}}`, ` ${ME}`, ME.replace(/-/g, ''), `urn:uuid:${ME}`, [ME]])
+      expect((await add({ user: odd, state: LATER })).statusCode).toBe(400)
+    expect(inserts).toEqual([])
+  })
+
+  it('the stored spelling is what is written', async () => {
+    who.admin = true
+    expect((await add({ user: OTHER.toLowerCase() })).statusCode).toBe(201)
+    expect(inserts[0]).toMatchObject({ user: OTHER })
   })
 })

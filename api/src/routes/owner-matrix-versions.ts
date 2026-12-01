@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest, RouteOptions } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdminOrPermission } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { PIPELINES_EDIT_OWNER_MATRIX } from '../services/core-permissions/records-workflow.js'
 import {
@@ -18,7 +18,13 @@ import { matrixSelfAssignRefusal } from '../services/owner-self-assign.js'
 import { hasPermission } from '../services/special-permissions.js'
 
 /** Admins, or holders of core.pipelines.edit_owner_matrix (special permission; never made admin). */
-const ownerMxGuard = requireAdminOrPermission(PIPELINES_EDIT_OWNER_MATRIX)
+// core.pipelines.edit_owner_matrix is NOT REGISTERED in this release (controller ruling
+// 2026-12-01): plain requireAdmin, so neither a grant row nor an extension opens the owner
+// matrix. The holder gate stays (dormant) for a narrower design: set OWNER_MATRIX_SHIPS then.
+const OWNER_MATRIX_SHIPS = false as boolean
+const ownerMxGuard = OWNER_MATRIX_SHIPS
+  ? requireAdminOrPermission(PIPELINES_EDIT_OWNER_MATRIX)
+  : requireAdmin
 
 // ─── Owner matrix versions (#833) ────────────────────────────────────────────
 //

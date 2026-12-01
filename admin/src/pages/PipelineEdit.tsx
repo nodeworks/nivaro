@@ -8,19 +8,17 @@ import { PagePresence } from '@/components/page-presence'
 import { exportPipeline } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useGoBack } from '@/lib/nav'
-import { OwnerMatrixOnlyEditor } from './pipelines/OwnerMatrixHolder'
 
 // The pipeline editor lives in @nivaro/shared (PipelineEditorView) so headless
 // frontends can host it too — this page is the thin admin host, same pattern
 // as CollectionBrowserV2Page / ItemEdit.
 const client = createNivaro(window.location.origin, { timeoutMs: 90_000 })
 
-/** Administrators get the editor; an owner-matrix holder gets that pipeline's matrix only. */
+/** Administrators only (the owner-matrix permission is not in this release). */
 export function PipelineEditPage() {
   const { id } = useParams<{ id: string }>()
-  const { user } = useAuth()
   if (!id) return null
-  return user?.is_admin ? <AdminPipelineEdit id={id} /> : <OwnerMatrixOnlyEditor templateId={id} />
+  return <AdminPipelineEdit id={id} />
 }
 
 function AdminPipelineEdit({ id }: { id: string }) {

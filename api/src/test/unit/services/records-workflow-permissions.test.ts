@@ -83,12 +83,14 @@ describe('the records + workflow catalog', () => {
   const byKey = new Map(PERMISSIONS.map((p) => [p.key, p]))
 
   it('registers only abilities that exist', () => {
-    expect(byKey.size).toBe(14)
-    // Not built (nothing to switch) / already opened by core.people.set_ooo_others.
+    expect(byKey.size).toBe(13)
+    // Not built (nothing to switch) / already opened by core.people.set_ooo_others / dropped this
+    // release (the owner matrix stays administrators').
     for (const k of [
       'core.records.reopen',
       'core.workflow.change_pipeline',
-      'core.workflow.delegate_others'
+      'core.workflow.delegate_others',
+      'core.pipelines.edit_owner_matrix'
     ])
       expect(byKey.has(k)).toBe(false)
   })
@@ -101,7 +103,6 @@ describe('the records + workflow catalog', () => {
     ).toEqual([
       'core.activity.undo_others',
       'core.fields.edit_admin_only',
-      'core.pipelines.edit_owner_matrix',
       'core.records.purge',
       'core.records.reassign_owners',
       'core.workflow.approve_on_behalf',

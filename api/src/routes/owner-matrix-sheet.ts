@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdminOrPermission } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { markConfigRead } from '../services/config-live.js'
 import { PIPELINES_EDIT_OWNER_MATRIX } from '../services/core-permissions/records-workflow.js'
@@ -31,7 +31,13 @@ import { bustOwnerGroupCache } from '../services/pipeline-engine.js'
 import { buildXlsx } from '../services/xlsx-writer.js'
 
 /** Admins, or holders of core.pipelines.edit_owner_matrix (special permission; never made admin). */
-const ownerMxGuard = requireAdminOrPermission(PIPELINES_EDIT_OWNER_MATRIX)
+// core.pipelines.edit_owner_matrix is NOT REGISTERED in this release (controller ruling
+// 2026-12-01): plain requireAdmin, so neither a grant row nor an extension opens the owner
+// matrix. The holder gate stays (dormant) for a narrower design: set OWNER_MATRIX_SHIPS then.
+const OWNER_MATRIX_SHIPS = false as boolean
+const ownerMxGuard = OWNER_MATRIX_SHIPS
+  ? requireAdminOrPermission(PIPELINES_EDIT_OWNER_MATRIX)
+  : requireAdmin
 
 /**
  * Owner matrix as a spreadsheet (idea 29), admin only:
@@ -187,15 +193,12 @@ export async function ownerMatrixSheetRoutes(app: FastifyInstance): Promise<void
       })
       const own =
         selfAdd ??
-        (await ownGroupEditRefusal(
-          req,
-          [
-            ...plan.ops.updates
-              .filter((u) => MATCH_FIELDS.some((f) => u.set[f] !== undefined))
-              .map((u) => u.id),
-            ...plan.ops.deletes
-          ]
-        ))
+        (await ownGroupEditRefusal(req, [
+          ...plan.ops.updates
+            .filter((u) => MATCH_FIELDS.some((f) => u.set[f] !== undefined))
+            .map((u) => u.id),
+          ...plan.ops.deletes
+        ]))
       if (own) return reply.code(403).send(own)
     }
 

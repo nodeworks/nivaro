@@ -38,7 +38,6 @@ const MAY_DISAPPEAR_FOR_NON_HOLDERS: Record<string, string> = {
   '/imports': 'imports.ts addHook(preHandler, requireAdmin)',
   '/submission-forms': "submission-forms.ts GET '/' requireAdmin",
   '/data-integrity/people': 'inactive-user-links.ts addHook(preHandler, requireAdmin)',
-  '/pipelines': "pipelines.ts GET '/' requireAdmin",
   '/access': 'access-requests.ts GET /access-requests requireAdmin',
   '/announcements': "announcements.ts GET '/' requireAdmin",
   '/delivery': 'mail-log.ts addHook(preHandler, requireAdmin)',
@@ -80,7 +79,8 @@ describe('permission page table', () => {
     expect(permissionPageFor('/health')?.keys).toEqual(['core.ops.view_health'])
     expect(permissionPageFor('/health/telemetry')).toBeNull()
     expect(permissionPageFor('/imports/12')?.path).toBe('/imports')
-    expect(permissionPageFor('/pipelines/abc')?.path).toBe('/pipelines')
+    // The owner matrix is administrators' again this release (key dropped): no page entry.
+    expect(permissionPageFor('/pipelines/abc')).toBeNull()
     expect(permissionPageFor('/traffic-map/')?.path).toBe('/traffic-map')
     expect(permissionPageFor('/collections')).toBeNull()
   })

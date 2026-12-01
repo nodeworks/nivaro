@@ -31,6 +31,12 @@ export const WORKFLOW_FORCE_MOVE = 'core.workflow.force_move'
 export const WORKFLOW_SEND_BACK_ANY = 'core.workflow.send_back_any'
 export const WORKFLOW_APPROVE_ON_BEHALF = 'core.workflow.approve_on_behalf'
 export const SLA_ADJUST = 'core.sla.adjust'
+/**
+ * Not registered in this release (controller ruling 2026-12-01, after repeated self-assignment
+ * paths): unregistered = nobody but an administrator holds it, and every owner-matrix route uses
+ * plain requireAdmin. Kept so the dormant gates (services/owner-self-assign.ts) and their unit
+ * tests stay in place for a narrower design.
+ */
 export const PIPELINES_EDIT_OWNER_MATRIX = 'core.pipelines.edit_owner_matrix'
 
 export const PERMISSIONS: CorePermissionDef[] = [
@@ -133,13 +139,5 @@ export const PERMISSIONS: CorePermissionDef[] = [
     description: "Pause, extend or clear a record's deadline clock.",
     unlocks:
       'Adjusting the deadline clock on any record you can open. Step owners and their managers could always adjust theirs.'
-  },
-  {
-    key: PIPELINES_EDIT_OWNER_MATRIX,
-    label: 'Edit the owner matrix',
-    description: 'Change who owns each pipeline step: owner groups, their people and teams.',
-    unlocks:
-      "Reading and editing pipelines' owner matrices: owner groups, their filters, people and teams, the sheet import and its versions. Never yourself: you cannot add yourself or a team you are in, or change a group you own through. The rest of the pipeline editor stays with administrators.",
-    sensitive: true
   }
 ]

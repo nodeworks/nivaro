@@ -1068,7 +1068,13 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // Special permission core.pipelines.edit_owner_matrix: the owner matrix's own routes (owner
   // groups, their people, teams and filters, the matrix read, owner lint/gaps/cleanup/impact) are
   // open to its holders as well as administrators; the rest of the pipeline editor stays admin.
-  const ownerMxGuard = requireAdminOrPermission(PIPELINES_EDIT_OWNER_MATRIX)
+  // core.pipelines.edit_owner_matrix is NOT REGISTERED in this release (controller ruling
+  // 2026-12-01): plain requireAdmin, so neither a grant row nor an extension opens the owner
+  // matrix. The holder gate stays (dormant) for a narrower design: set OWNER_MATRIX_SHIPS then.
+  const OWNER_MATRIX_SHIPS = false as boolean
+  const ownerMxGuard = OWNER_MATRIX_SHIPS
+    ? requireAdminOrPermission(PIPELINES_EDIT_OWNER_MATRIX)
+    : requireAdmin
   // Before auth and every route's own checks: a non-uuid id never reaches SQL. Per route —
   // only the params that really are uuids there (uuidParamsOf). Must precede every route
   // declaration: onRoute only sees routes added after it.
@@ -4638,8 +4644,11 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       if (!(await recordReadGate(req, reply, collection, String(item)))) return reply
       const body = (req.body ?? {}) as { user?: string; state?: string | null }
       if (!body.user) return reply.code(400).send({ error: 'user is required' })
-      if (!UUID_SHAPE.test(String(body.user)))
-        return reply.code(400).send({ error: 'User not found' })
+      // The person as the database stores them (a strict 36-character id that exists): the
+      // self-add check and the write both use this canonical id, never the sent spelling.
+      const who = await canonicalUserIds([body.user])
+      if (!('ids' in who)) return reply.code(400).send({ error: 'User not found' })
+      body.user = who.ids[0]
 
       const instance = await findRecordInstance<WorkflowInstance>(collection, item)
       if (!instance) return reply.code(404).send({ error: 'No pipeline instance for this item' })

@@ -7,9 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, exportPipeline, importPipeline, type PipelineTemplate } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
 import { formatRelative } from '@/lib/utils'
-import { OwnerMatrixPipelineList } from './pipelines/OwnerMatrixHolder'
 
 // ─── List row ─────────────────────────────────────────────────────────────────
 // Clicking a row opens the editor directly — export/delete ride the row as
@@ -206,11 +204,9 @@ function DeletePipelineDialog({
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 
-/** Administrators get the full list; an owner-matrix holder (the only other person the page
- *  guard lets in, lib/permission-pages.ts) gets the pipelines by name, opening their matrix. */
+/** Administrators only (the owner-matrix permission is not in this release). */
 export function PipelinesPage() {
-  const { user } = useAuth()
-  return user?.is_admin ? <AdminPipelinesPage /> : <OwnerMatrixPipelineList />
+  return <AdminPipelinesPage />
 }
 
 function AdminPipelinesPage() {
