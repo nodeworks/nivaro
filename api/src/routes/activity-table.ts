@@ -1,8 +1,12 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
-import { authenticate, requireAdmin } from '../middleware/authenticate.js'
+import { authenticate, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { guardFieldFilter } from '../services/activity-field-guard.js'
-import { activitySourceOf, normalizeActivityFilters } from '../services/activity-filters.js'
+import {
+  activitySourceOf,
+  normalizeActivityFilters,
+  VIEW_AS_MOVE_ACTION
+} from '../services/activity-filters.js'
 import {
   changedFieldsFor,
   fieldChanges,
@@ -14,10 +18,12 @@ import {
   requestsFor,
   revisionFor
 } from '../services/activity-table.js'
+import { ACTIVITY_READ_ALL } from '../services/core-permissions/admin-abilities.js'
+import { getAllowedFields } from '../services/permissions.js'
 import { withReadGate } from '../services/read-gate.js'
 import { isStatementTimeout } from '../services/request-trace.js'
 import type { User } from '../types.js'
-import { pageRows } from './activity.js'
+import { forNonAdmin, pageRows } from './activity.js'
 
 /**
  * The Activity log's Table view (administrators — the same audience as GET /api/activity):
@@ -38,10 +44,40 @@ import { pageRows } from './activity.js'
  * natural-language search and the audit CSV speak the same shape. Reads go through the read
  * gate; a statement timeout is "too broad right now" (503 ACTIVITY_BUSY), never a 500.
  */
+/** Only administrators may tell a View-as write apart (filter or facet). */
+function viewAsFilterRefusal(isAdmin: boolean, filters: { actor_kinds?: string[] }) {
+  if (isAdmin || !filters.actor_kinds?.includes('view_as')) return null
+  return { error: 'Filtering by View-as is for administrators', code: 'FILTER_NOT_ALLOWED' }
+}
+
+/** A page as a holder of "Read the full activity log" reads it (see readAll below). */
+async function holderRows(
+  user: User,
+  rows: Array<Record<string, unknown>>
+): Promise<Array<Record<string, unknown>>> {
+  const shown = await forNonAdmin(user, rows)
+  const allowed = new Map<string, string[] | null>()
+  for (const c of new Set(rows.map((r) => String(r.collection ?? '')))) {
+    if (c) allowed.set(c, await getAllowedFields(user, 'read', c).catch(() => []))
+  }
+  return shown.map((r) => {
+    const fields = allowed.get(String(r.collection ?? ''))
+    if (fields === null || !Array.isArray(r.fields_changed)) return r
+    const ok = new Set(fields ?? [])
+    if (ok.has('*')) return r
+    return { ...r, fields_changed: (r.fields_changed as string[]).filter((f) => ok.has(f)) }
+  })
+}
+
 export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authenticate)
+  // Administrators, and holders of "Read the full activity log" (special permission). A holder
+  // reads every entry, but as a non-administrator: no IP / user agent, no administrator behind
+  // a View-as (and no View-as filter or facet that would tell), field names and values only
+  // where their role may read the field.
+  const readAll = requireAdminOrPermission(ACTIVITY_READ_ALL)
 
-  app.get('/table', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/table', { preHandler: readAll }, async (req, reply) => {
     const raw = req.query as Record<string, unknown>
     const { query, errors } = parseTableQuery(raw)
     if (errors.length) return reply.code(400).send({ error: errors.join('; ') })
@@ -50,6 +86,8 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
       return reply
         .code(guard.refusal.status)
         .send({ error: guard.refusal.error, code: guard.refusal.code })
+    const viewAs = viewAsFilterRefusal(!!req.isAdmin, query.filters)
+    if (viewAs) return reply.code(403).send(viewAs)
     try {
       const page = await withReadGate(req.user?.id, () => readTablePage(query), {
         label: 'activity-table'
@@ -71,7 +109,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
         }
       })
       return reply.send({
-        data,
+        data: req.isAdmin ? data : await holderRows(req.user as User, data),
         total: page.total,
         has_more: page.hasMore,
         limit: query.limit,
@@ -90,7 +128,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
     }
   })
 
-  app.get('/table/facets', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/table/facets', { preHandler: readAll }, async (req, reply) => {
     const parsed = normalizeActivityFilters(req.query)
     if (parsed.errors.length) return reply.code(400).send({ error: parsed.errors.join('; ') })
     const guard = await guardFieldFilter(req.user as User, !!req.isAdmin, parsed.filters, 'refuse')
@@ -98,13 +136,18 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
       return reply
         .code(guard.refusal.status)
         .send({ error: guard.refusal.error, code: guard.refusal.code })
+    const viewAs = viewAsFilterRefusal(!!req.isAdmin, parsed.filters)
+    if (viewAs) return reply.code(403).send(viewAs)
     const data = await withReadGate(req.user?.id, () => readFacets(parsed.filters), {
       label: 'activity-facets'
     })
+    // A holder: no View-as bucket (only administrators see that an admin viewed as someone).
+    if (!req.isAdmin)
+      data.facets.actor_kind = data.facets.actor_kind.filter((v) => v.value !== 'view_as')
     return reply.send({ data })
   })
 
-  app.get('/:id/detail', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/detail', { preHandler: readAll }, async (req, reply) => {
     const { id } = req.params as { id: string }
     if (!/^[0-9]{1,15}$/.test(id)) return reply.code(404).send({ error: 'Not found' })
     const n = Number(id)
@@ -114,7 +157,15 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
         { user_agent?: string | null } | undefined
       >
     ])
-    const entry = rows[0]
+    const asAdmin = !!req.isAdmin
+    // A View-as move's attribution row names the administrator: administrators only.
+    const hidden = (r: Record<string, unknown> | undefined) =>
+      !asAdmin && !!r && r.action === VIEW_AS_MOVE_ACTION
+    const entry = hidden(rows[0])
+      ? undefined
+      : asAdmin
+        ? rows[0]
+        : (await holderRows(req.user as User, rows))[0]
     if (!entry) return reply.code(404).send({ error: 'Not found' })
     const collection = entry.collection ? String(entry.collection) : null
     const item = entry.item != null ? String(entry.item) : null
@@ -129,8 +180,13 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
       requestsFor([n]),
       changedFieldsFor([n])
     ])
-    // Administrators read every field (the route is theirs); secrets are withheld regardless.
-    const allowed: string[] | null = null
+    // Administrators read every field (the route is theirs); a holder of "Read the full activity
+    // log" only the fields their role may read. Secrets are withheld regardless.
+    const allowed: string[] | null = asAdmin
+      ? null
+      : collection
+        ? await getAllowedFields(req.user as User, 'read', collection).catch(() => [])
+        : []
     const ids = related
       ? [
           ...related.sameRequest,
@@ -139,7 +195,13 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
           ...(related.after ? [related.after] : [])
         ]
       : []
-    const relatedRows = new Map((await pageRows([...new Set(ids)])).map((r) => [Number(r.id), r]))
+    const relatedPage = (await pageRows([...new Set(ids)])).filter((r) => !hidden(r))
+    const relatedRows = new Map(
+      (asAdmin ? relatedPage : await holderRows(req.user as User, relatedPage)).map((r) => [
+        Number(r.id),
+        r
+      ])
+    )
     const pick = (list: number[]) =>
       list.map((x) => relatedRows.get(x)).filter((r): r is Record<string, unknown> => !!r)
     let person: Record<string, unknown> | null = null
@@ -168,7 +230,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
       data: {
         entry: {
           ...entry,
-          user_agent: ua?.user_agent ?? null,
+          user_agent: asAdmin ? (ua?.user_agent ?? null) : null,
           source: activitySourceOf(entry),
           fields_changed: fields.get(n) ?? [],
           request: requests.get(n) ?? null

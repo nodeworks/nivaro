@@ -1,8 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { isMssql } from '../db/dialect.js'
 import { db } from '../db/index.js'
-import { requireAdmin } from '../middleware/authenticate.js'
-import { applyActivityFilters, normalizeActivityFilters } from '../services/activity-filters.js'
+import { adminRefusal, requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
+import {
+  applyActivityFilters,
+  normalizeActivityFilters,
+  VIEW_AS_MOVE_ACTION
+} from '../services/activity-filters.js'
 import { activityLabelsFor, optionalActivityColumns } from '../services/activity-readable.js'
 import {
   largestBurstOf,
@@ -25,6 +29,7 @@ import {
   reportFilters
 } from '../services/activity-report-filters.js'
 import { activityLabelRefs } from '../services/activity-sentence.js'
+import { ACTIVITY_READ_ALL } from '../services/core-permissions/admin-abilities.js'
 import { selectInChunks } from '../services/db-batch.js'
 import {
   assertExportDiskRoom,
@@ -47,8 +52,9 @@ import {
   startExportRun
 } from '../services/export-runs.js'
 import { clientGoneSignal } from '../services/read-gate.js'
+import { hasPermission } from '../services/special-permissions.js'
 import type { User } from '../types.js'
-import { pageRows } from './activity.js'
+import { forNonAdmin, pageRows } from './activity.js'
 
 /** One cell of the activity CSVs: a leading formula character is neutralised, then quoted. */
 function escapeCell(v: unknown): string {
@@ -72,75 +78,83 @@ function toCSV(rows: Record<string, unknown>[], columns?: readonly string[]): st
 
 export async function reportsRoutes(app: FastifyInstance) {
   // GET /api/reports/activity
-  app.get('/activity', { preHandler: requireAdmin }, async (req, reply) => {
-    const q = req.query as Record<string, string>
-    // The Audit report's export: GET /api/activity's filters, sentences + raw columns.
-    if (q.format === 'csv' && (q.readable === '1' || q.readable === 'true')) {
-      return readableCsv(app, req, reply, q)
-    }
-    const page = Math.max(1, q.page ? Number(q.page) : 1)
-    const limit = Math.min(q.limit ? Number(q.limit) : 50, 500)
-    const offset = (page - 1) * limit
-    const format = q.format === 'csv' ? 'csv' : 'json'
+  app.get(
+    '/activity',
+    { preHandler: requireAdminOrPermission(ACTIVITY_READ_ALL) },
+    async (req, reply) => {
+      const q = req.query as Record<string, string>
+      // The Audit report's export: GET /api/activity's filters, sentences + raw columns. Also
+      // open to holders of "Read the full activity log" (read as them, no View-as administrator);
+      // the raw list below stays with administrators.
+      if (q.format === 'csv' && (q.readable === '1' || q.readable === 'true')) {
+        return readableCsv(app, req, reply, q)
+      }
+      const refusal = adminRefusal(req)
+      if (refusal) return reply.code(403).send(refusal)
+      const page = Math.max(1, q.page ? Number(q.page) : 1)
+      const limit = Math.min(q.limit ? Number(q.limit) : 50, 500)
+      const offset = (page - 1) * limit
+      const format = q.format === 'csv' ? 'csv' : 'json'
 
-    const base = () => db('nivaro_activity as a').leftJoin('nivaro_users as u', 'a.user', 'u.id')
+      const base = () => db('nivaro_activity as a').leftJoin('nivaro_users as u', 'a.user', 'u.id')
 
-    const query = base()
-      .select(
-        'a.id',
-        'a.action',
-        'a.collection',
-        'a.item',
-        'a.timestamp',
-        'a.user as user_id',
-        'u.first_name',
-        'u.last_name',
-        'u.email as user_email'
-      )
-      .orderBy('a.timestamp', 'desc')
+      const query = base()
+        .select(
+          'a.id',
+          'a.action',
+          'a.collection',
+          'a.item',
+          'a.timestamp',
+          'a.user as user_id',
+          'u.first_name',
+          'u.last_name',
+          'u.email as user_email'
+        )
+        .orderBy('a.timestamp', 'desc')
 
-    const countQuery = base().count('a.id as count')
+      const countQuery = base().count('a.id as count')
 
-    if (q.collection) {
-      query.where('a.collection', q.collection)
-      countQuery.where('a.collection', q.collection)
-    }
-    if (q.user) {
-      query.where('a.user', q.user)
-      countQuery.where('a.user', q.user)
-    }
-    if (q.action) {
-      query.where('a.action', q.action)
-      countQuery.where('a.action', q.action)
-    }
-    const from = parseReportDate(q.from, 'start')
-    const to = parseReportDate(q.to, 'end')
-    if (from === 'invalid' || to === 'invalid') {
-      return reply.status(400).send({ error: '`from` / `to` must be valid dates' })
-    }
-    if (from) {
-      query.where('a.timestamp', '>=', from)
-      countQuery.where('a.timestamp', '>=', from)
-    }
-    if (to) {
-      query.where('a.timestamp', '<=', to)
-      countQuery.where('a.timestamp', '<=', to)
-    }
+      if (q.collection) {
+        query.where('a.collection', q.collection)
+        countQuery.where('a.collection', q.collection)
+      }
+      if (q.user) {
+        query.where('a.user', q.user)
+        countQuery.where('a.user', q.user)
+      }
+      if (q.action) {
+        query.where('a.action', q.action)
+        countQuery.where('a.action', q.action)
+      }
+      const from = parseReportDate(q.from, 'start')
+      const to = parseReportDate(q.to, 'end')
+      if (from === 'invalid' || to === 'invalid') {
+        return reply.status(400).send({ error: '`from` / `to` must be valid dates' })
+      }
+      if (from) {
+        query.where('a.timestamp', '>=', from)
+        countQuery.where('a.timestamp', '>=', from)
+      }
+      if (to) {
+        query.where('a.timestamp', '<=', to)
+        countQuery.where('a.timestamp', '<=', to)
+      }
 
-    if (format === 'csv') {
-      // No pagination for CSV export — fetch all matching rows
-      const rows = (await query) as Record<string, unknown>[]
-      const csv = toCSV(rows)
-      reply.header('Content-Type', 'text/csv')
-      reply.header('Content-Disposition', 'attachment; filename="activity-report.csv"')
-      return reply.send(csv)
-    }
+      if (format === 'csv') {
+        // No pagination for CSV export — fetch all matching rows
+        const rows = (await query) as Record<string, unknown>[]
+        const csv = toCSV(rows)
+        reply.header('Content-Type', 'text/csv')
+        reply.header('Content-Disposition', 'attachment; filename="activity-report.csv"')
+        return reply.send(csv)
+      }
 
-    query.limit(limit).offset(offset)
-    const [data, countRows] = await Promise.all([query, countQuery])
-    const total = Number((countRows[0] as { count: string | number }).count)
-    return reply.send({ data, total, page, limit })
-  })
+      query.limit(limit).offset(offset)
+      const [data, countRows] = await Promise.all([query, countQuery])
+      const total = Number((countRows[0] as { count: string | number }).count)
+      return reply.send({ data, total, page, limit })
+    }
+  )
 
   // GET /api/reports/summary
   // Always windowed (last SUMMARY_DEFAULT_DAYS days when no `from`); aggregates read
@@ -285,8 +299,9 @@ export async function auditExportFromJob(
   who: ExportPrincipal,
   ctx: ExportContext
 ): Promise<ExportFile> {
-  // The report is for administrators (requireAdmin): judged again for the person as they are now.
-  if (!who.isAdmin) throw new ExportRunError(403, 'The audit report is for administrators')
+  // Administrators and holders of "Read the full activity log": judged again as they are now.
+  if (!who.isAdmin && !(await hasPermission(who.user, ACTIVITY_READ_ALL)))
+    throw new ExportRunError(403, 'The audit report is for administrators')
   const q = ((job.params as { query?: Record<string, string> }).query ?? {}) as Record<
     string,
     string
@@ -339,7 +354,15 @@ export async function buildReadableCsv(
     for (let i = 0; i < ids.length; i += READABLE_CSV_CHUNK) {
       if (opts.signal?.aborted) throw new ExportAborted()
       await ctx?.throwIfCancelled()
-      const rows = await pageRows(ids.slice(i, i + READABLE_CSV_CHUNK))
+      const page = await pageRows(ids.slice(i, i + READABLE_CSV_CHUNK))
+      // A holder of "Read the full activity log": no IP / user agent, no View-as administrator
+      // (and no View-as move attribution row), as GET /api/activity reads for a non-admin.
+      const rows = isAdmin
+        ? page
+        : await forNonAdmin(
+            user,
+            page.filter((r) => r.action !== VIEW_AS_MOVE_ACTION)
+          )
       const labels = await activityLabelsFor(user, activityLabelRefs(rows as never), {
         isAdmin
       }).catch(() => ({}))

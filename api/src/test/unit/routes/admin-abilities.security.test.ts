@@ -44,8 +44,76 @@ vi.mock('../../../services/special-permissions.js', async (orig) => ({
     Boolean(user?.id && h.holds.has(`${user.id}:${key}`))
   )
 }))
+// Activity reads (core.activity.read_all): two entries, one an update made under View-as that
+// changed a readable and an unreadable field, one a View-as move's attribution row.
+const ACTIVITY_ROWS = [
+  {
+    id: 1,
+    action: 'update',
+    collection: 'things',
+    item: '7',
+    user: 'cccccccc-0000-4000-8000-00000000000c',
+    ip: '10.0.0.1',
+    user_agent: 'UA',
+    auth_method: 'masquerade',
+    actor: JSON.stringify({ kind: 'view_as', id: 'x', on_behalf_of: 'admin' })
+  },
+  { id: 2, action: 'view-as-move', collection: 'nivaro_workflow_history', item: '9' }
+]
+vi.mock('../../../routes/activity.js', async (orig) => ({
+  ...(await orig<object>()),
+  pageRows: vi.fn(async (ids: number[]) =>
+    ACTIVITY_ROWS.filter((r) => ids.includes(r.id)).map((r) => ({ ...r }))
+  )
+}))
+vi.mock('../../../services/activity-table.js', async (orig) => ({
+  ...(await orig<object>()),
+  readTablePage: vi.fn(async () => ({
+    ids: [1],
+    total: 1,
+    hasMore: false,
+    groupCounts: new Map(),
+    defaultedFrom: null
+  })),
+  changedFieldsFor: vi.fn(
+    async (ids: number[]) => new Map(ids.map((i) => [i, ['name', 'salary']]))
+  ),
+  requestsFor: vi.fn(async () => new Map()),
+  revisionFor: vi.fn(async () => ({
+    id: 1,
+    previous_id: null,
+    delta: JSON.stringify({ name: 'B', salary: 99 }),
+    previous_data: JSON.stringify({ name: 'A', salary: 1 }),
+    data: JSON.stringify({ name: 'B', salary: 99 })
+  })),
+  relatedIds: vi.fn(async () => ({
+    sameRequest: [2],
+    sameGroup: { count: 0, ids: [] },
+    before: null,
+    after: null,
+    onRecord: 1
+  })),
+  readFacets: vi.fn(async () => ({
+    facets: {
+      action: [],
+      collection: [],
+      user: [],
+      source: [],
+      actor_kind: [
+        { value: 'person', count: 3 },
+        { value: 'view_as', count: 1 }
+      ]
+    },
+    from: null,
+    defaulted: false
+  }))
+}))
 vi.mock('../../../services/permissions.js', async (orig) => ({
   ...(await orig<object>()),
+  // Holder and other read `name` in `things`, never `salary`.
+  getAllowedFields: vi.fn(async (_u: unknown, _a: string, c: string) =>
+    c === 'things' ? ['id', 'name'] : []
+  ),
   // Holder and other may create (and update) records in `things` only.
   can: vi.fn(
     async (user: { id?: string } | null, action: string, collection: string) =>
@@ -629,5 +697,126 @@ describe('core.dashboards.share_public', () => {
     h.holds.add(`${HOLDER}:${KEY}`)
     as('holder', { viewAs: true })
     expect((await link(HOLDER_DASH)).statusCode).toBe(200)
+  })
+})
+
+// ─── core.activity.read_all ──────────────────────────────────────────────────
+
+describe('core.activity.read_all', () => {
+  const KEY = 'core.activity.read_all'
+  let app: FastifyInstance
+
+  beforeAll(async () => {
+    await db().schema.createTable('nivaro_activity', (t) => {
+      t.integer('id')
+      t.string('user_agent')
+    })
+    await db()('nivaro_activity').insert([
+      { id: 1, user_agent: 'UA' },
+      { id: 2, user_agent: 'UA' }
+    ])
+    if (!(await db().schema.hasTable('nivaro_users')))
+      await db().schema.createTable('nivaro_users', (t) => {
+        t.uuid('id')
+        t.string('first_name')
+        t.string('last_name')
+        t.string('email')
+        t.uuid('role')
+        t.string('status')
+      })
+    for (const c of ['is_redacted', 'account_kind', 'is_placeholder'])
+      if (!(await db().schema.hasColumn('nivaro_users', c)))
+        await db().schema.alterTable('nivaro_users', (t) => {
+          t.string(c)
+        })
+    if (!(await db().schema.hasTable('nivaro_roles')))
+      await db().schema.createTable('nivaro_roles', (t) => {
+        t.uuid('id')
+        t.string('name')
+      })
+    const { activityTableRoutes } = await import('../../../routes/activity-table.js')
+    const { reportsRoutes } = await import('../../../routes/reports.js')
+    app = Fastify()
+    await app.register(activityTableRoutes, { prefix: '/activity' })
+    await app.register(reportsRoutes, { prefix: '/reports' })
+    await app.ready()
+  })
+  afterAll(async () => app.close())
+
+  const holder = () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder')
+  }
+
+  it('a non-holder is refused exactly as before', async () => {
+    for (const url of ['/activity/table', '/activity/table/facets', '/activity/1/detail']) {
+      const res = await app.inject({ url })
+      expect(res.statusCode, url).toBe(403)
+      expect(res.json().code).toBe('ADMIN_ONLY')
+    }
+  })
+
+  it('a holder reads the table as a non-admin: no IP, no View-as admin, readable fields only', async () => {
+    holder()
+    const res = await app.inject({ url: '/activity/table' })
+    expect(res.statusCode).toBe(200)
+    const row = res.json().data[0]
+    expect(row).not.toHaveProperty('ip')
+    expect(row).not.toHaveProperty('user_agent')
+    expect(row).not.toHaveProperty('auth_method')
+    expect(JSON.stringify(row.actor ?? null)).not.toContain('view_as')
+    expect(row.fields_changed).toEqual(['name'])
+  })
+
+  it('a holder gets no View-as filter, facet or attribution row', async () => {
+    holder()
+    expect((await app.inject({ url: '/activity/table?actor_kind=view_as' })).statusCode).toBe(403)
+    const facets = await app.inject({ url: '/activity/table/facets' })
+    expect(facets.json().data.facets.actor_kind.map((v: { value: string }) => v.value)).toEqual([
+      'person'
+    ])
+    expect((await app.inject({ url: '/activity/2/detail' })).statusCode).toBe(404)
+  })
+
+  it('a holder’s entry detail shows only readable field values', async () => {
+    holder()
+    const res = await app.inject({ url: '/activity/1/detail' })
+    expect(res.statusCode, res.body).toBe(200)
+    const data = res.json().data
+    expect(data.changes.map((c: { field: string }) => c.field)).toEqual(['name'])
+    expect(Object.keys(data.snapshot)).toEqual(['name'])
+    expect(data.entry.user_agent).toBe(null)
+    expect(data.related.same_request).toEqual([])
+  })
+
+  it('an administrator is unchanged', async () => {
+    as('admin')
+    const res = await app.inject({ url: '/activity/table' })
+    expect(res.json().data[0].fields_changed).toEqual(['name', 'salary'])
+    expect((await app.inject({ url: '/activity/2/detail' })).statusCode).toBe(200)
+    const facets = await app.inject({ url: '/activity/table/facets' })
+    expect(facets.json().data.facets.actor_kind).toHaveLength(2)
+  })
+
+  it('a background audit CSV is judged again: a non-holder is refused', async () => {
+    const { auditExportFromJob } = await import('../../../routes/reports.js')
+    const job = { params: { query: { format: 'csv' } } } as never
+    await expect(
+      auditExportFromJob(job, { user: { id: OTHER } as never, isAdmin: false }, {} as never)
+    ).rejects.toMatchObject({ statusCode: 403 })
+  })
+
+  it('a holder gets nothing else: the raw activity report and summary stay admin-only', async () => {
+    holder()
+    expect((await app.inject({ url: '/reports/activity' })).statusCode).toBe(403)
+    expect((await app.inject({ url: '/reports/summary' })).statusCode).toBe(403)
+  })
+
+  it('View-as of a holder behaves as the holder; a scoped key stays out', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder', { viewAs: true })
+    expect((await app.inject({ url: '/activity/table' })).statusCode).toBe(200)
+    as('holder', { scopedKey: true })
+    expect((await app.inject({ url: '/activity/table' })).json().code).toBe('API_KEY_SCOPE_MISSING')
   })
 })
