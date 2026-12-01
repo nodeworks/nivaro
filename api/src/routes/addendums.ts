@@ -11,7 +11,10 @@ import { syncAddendumInQueues } from '../services/queue-materialization.js'
 import { compileAccessGates, visibleIds } from '../services/record-access.js'
 import { announceAddendumChange } from '../services/record-events.js'
 import { seesAllRecords } from '../services/user-scopes.js'
-import { emitWorkflowStartEvent } from '../services/workflow-transitions.js'
+import {
+  emitWorkflowStartEvent,
+  resolveTransitionTarget
+} from '../services/workflow-transitions.js'
 
 function parseJsonSafe(val: unknown): unknown {
   if (typeof val !== 'string') return val
@@ -644,6 +647,22 @@ export async function addendumsRoutes(app: FastifyInstance) {
             startState = (await db('nivaro_workflow_states')
               .where({ template: body.workflow_template_id, is_initial: 1 })
               .first()) as { id: string } | undefined
+          }
+          // The configured start state obeys the step's skip rules like any
+          // move into it: a start step nobody owns for this record (skip if no
+          // owners) hands the addendum on to the next step, exactly as a
+          // transition would. Starting IN a skipped step left it waiting with
+          // no owner (prod CR26-79604, 2026-12-01). Rules read the parent.
+          if (startState) {
+            const landed = await resolveTransitionTarget(
+              String(startState.id),
+              String(body.workflow_template_id),
+              'nivaro_addendums',
+              String(insertedId),
+              null,
+              db
+            ).catch(() => null)
+            if (landed?.id) startState = { id: String(landed.id) }
           }
           if (startState) {
             await db('nivaro_workflow_instances').insert({

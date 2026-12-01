@@ -44,8 +44,11 @@ vi.mock('../../../services/queue-materialization.js', () => ({
 vi.mock('../../../services/record-events.js', () => ({
   announceAddendumChange: vi.fn(async () => {})
 }))
+const landing = vi.hoisted(() => ({ to: null as string | null }))
 vi.mock('../../../services/workflow-transitions.js', () => ({
-  emitWorkflowStartEvent: vi.fn(async () => {})
+  emitWorkflowStartEvent: vi.fn(async () => {}),
+  // The start step's skip rules: null = the step itself, else where it hands on to.
+  resolveTransitionTarget: vi.fn(async (id: string) => ({ id: landing.to ?? id }))
 }))
 vi.mock('../../../services/instance-start.js', () => ({ writeStartHistory: vi.fn(async () => {}) }))
 vi.mock('../../../services/record-access.js', () => ({
@@ -59,6 +62,8 @@ vi.mock('../../../db/index.js', () => ({
     const rows: Record<string, unknown[]> = {
       nivaro_collections: [{ addendum_start_states: null }],
       nivaro_collection_layouts: [{ workflow_template_id: 'TPL-ADD' }],
+      nivaro_workflow_templates: [{ id: 'tpl-add' }],
+      nivaro_workflow_states: [{ id: 'L1' }],
       nivaro_addendums: [
         {
           id: 3,
@@ -100,6 +105,7 @@ async function call(method: 'POST' | 'PATCH', url: string, payload: unknown) {
 beforeEach(() => {
   who.hidden.clear()
   who.status = 'draft'
+  landing.to = null
   inserts.length = 0
   updates.length = 0
   vi.clearAllMocks()
@@ -129,6 +135,19 @@ describe('POST / (create)', () => {
     })
     expect(res.statusCode).toBe(201)
     expect(inserts.some((i) => i.table === 'nivaro_addendums')).toBe(true)
+  })
+  it('starts the pipeline where the start step hands on to when nobody owns it (CR26-79604)', async () => {
+    landing.to = 'L2'
+    const res = await call('POST', '/', { ...create, workflow_template_id: 'tpl-add' })
+    expect(res.statusCode).toBe(201)
+    const started = inserts.find((i) => i.table === 'nivaro_workflow_instances')
+    expect(started?.row).toMatchObject({ collection: 'nivaro_addendums', current_state: 'L2' })
+  })
+  it('starts in the start step itself when it is not skipped', async () => {
+    const res = await call('POST', '/', { ...create, workflow_template_id: 'tpl-add' })
+    expect(res.statusCode).toBe(201)
+    const started = inserts.find((i) => i.table === 'nivaro_workflow_instances')
+    expect(started?.row).toMatchObject({ current_state: 'L1' })
   })
 })
 
