@@ -99,6 +99,14 @@ async function codeAccessFor(user: User, isAdmin: boolean) {
 export async function aiFeatureRoutes(app: FastifyInstance) {
   // ── #2456 Background research ─────────────────────────────────────────────
   app.post('/research', { preHandler: authenticate }, async (req, reply) => {
+    // Background research is Ask AI: special permission `core.ai.ask`.
+    const { hasPermission } = await import('../services/special-permissions.js')
+    const { AI_ASK } = await import('../services/core-permissions/ai-comms-reports.js')
+    if (!req.isAdmin && !(await hasPermission(req.user, AI_ASK, req))) {
+      return reply
+        .code(403)
+        .send({ error: 'You do not have access to Ask AI', code: 'PERMISSION_REQUIRED' })
+    }
     const body = (req.body ?? {}) as { question?: unknown; conversation_id?: unknown }
     const { startResearch } = await import('../services/ai-research.js')
     try {

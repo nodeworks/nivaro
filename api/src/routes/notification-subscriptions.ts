@@ -87,6 +87,44 @@ async function mayManageOthers(req: FastifyRequest): Promise<boolean> {
   return (await adminOrPermissionRefusal(req, NOTIFICATIONS_MANAGE_OTHERS)) === null
 }
 
+/**
+ * Another person's rules as a `core.notifications.manage_others` holder may see them: only rules
+ * on collections (and queues) the holder can read themselves. An administrator sees every rule.
+ */
+async function readableRules<T extends { collection?: unknown; queue_id?: unknown }>(
+  req: FastifyRequest,
+  rows: T[]
+): Promise<T[]> {
+  if (req.isAdmin) return rows
+  const collections = new Map<string, boolean>()
+  const queueIds = [
+    ...new Set(
+      rows
+        .map((r) => r.queue_id)
+        .filter((q) => q != null)
+        .map(String)
+    )
+  ]
+  const queues = queueIds.length
+    ? ((await db('nivaro_queues').whereIn('id', queueIds).select('*')) as QueueRow[])
+    : []
+  const readableQueue = new Set(
+    queues.filter((q) => canReadQueue(q, req)).map((q) => String((q as { id: unknown }).id))
+  )
+  const out: T[] = []
+  for (const r of rows) {
+    if (r.queue_id != null) {
+      if (readableQueue.has(String(r.queue_id))) out.push(r)
+      continue
+    }
+    const c = String(r.collection ?? '')
+    if (!c || /^(nivaro_|directus_)/i.test(c)) continue
+    if (!collections.has(c)) collections.set(c, await can(req.user!, 'read', c))
+    if (collections.get(c)) out.push(r)
+  }
+  return out
+}
+
 export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireAuth)
 
@@ -151,7 +189,8 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
       .orderBy('created_at', 'desc')
       .select('*')
 
-    return reply.send({ data: rows.map(serialize) })
+    const shown = targetUser === userId ? rows : await readableRules(req, rows)
+    return reply.send({ data: shown.map(serialize) })
   })
 
   // POST / — create subscription
@@ -399,14 +438,15 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
   app.get(
     '/admin/all',
     { preHandler: [requireAdminOrPermission(NOTIFICATIONS_MANAGE_OTHERS)] },
-    async (_req, reply) => {
-      const rows = await db('nivaro_notification_subscriptions as ns')
+    async (req, reply) => {
+      const all = await db('nivaro_notification_subscriptions as ns')
         .join('nivaro_users as u', 'ns.user', 'u.id')
         .orderBy('ns.created_at', 'desc')
         .select(
           'ns.id',
           'ns.user',
           'ns.collection',
+          'ns.queue_id',
           'ns.event_type',
           'ns.filter_field',
           'ns.filter_value',
@@ -418,6 +458,7 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
           'u.first_name',
           'u.last_name'
         )
+      const rows = await readableRules(req, all)
 
       return reply.send({
         data: rows.map((row) => ({
@@ -433,12 +474,19 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
   app.get(
     '/admin/stats',
     { preHandler: [requireAdminOrPermission(NOTIFICATIONS_MANAGE_OTHERS)] },
-    async (_req, reply) => {
-      const rows = await db('nivaro_notification_subscriptions')
+    async (req, reply) => {
+      const counted = await db('nivaro_notification_subscriptions')
         .where({ is_active: true })
         .groupBy('collection', 'event_type')
         .select('collection', 'event_type')
         .count<{ collection: string; event_type: string; count: string | number }[]>({ count: '*' })
+      // A holder counts only collections they can read (queue rules have no collection).
+      const rows = req.isAdmin
+        ? counted
+        : await readableRules(
+            req,
+            counted.filter((r) => r.collection != null)
+          )
 
       // Group by collection
       const byCollection: Record<string, Record<string, number>> = {}

@@ -107,7 +107,14 @@ describe('group 5 definitions', () => {
     ]) {
       expect(byKey.get(k)?.defaultRoles, k).toBeUndefined()
     }
-    expect(byKey.get(defs.NOTIFICATIONS_BROADCAST)?.sensitive).toBe(true)
+    for (const k of [
+      defs.NOTIFICATIONS_BROADCAST,
+      defs.MAIL_EDIT_TEMPLATES,
+      defs.TRAFFIC_MAP_VIEW,
+      defs.ANNOUNCEMENTS_POST
+    ]) {
+      expect(byKey.get(k)?.sensitive, k).toBe(true)
+    }
   })
 })
 
@@ -176,6 +183,23 @@ describe('core.ai.bulk_plans — the holder mark', () => {
     expect(() => assertUnboundedCaller(holderPlan, admin, 'run')).not.toThrow()
     expect(() => assertUnboundedCaller(holderPlan, PERSON, 'run')).toThrow(/no record limit/)
     expect(() => assertUnboundedCaller(adminPlan, holder, 'run')).toThrow(/administrator/)
+  })
+})
+
+describe('core.ai.ask — the chat assistant and the Teams bot', () => {
+  it('answers someone left out plainly and privately, before any AI call', async () => {
+    const { answerAssistantQuestion } = await import('../../../services/chat-bot.js')
+    const out = await answerAssistantQuestion({} as never, PERSON, 'How many open orders?', {
+      context: '',
+      room: 'ch:ops',
+      record: null,
+      opsOn: false
+    } as never)
+    expect(out).toEqual({
+      text: "Ask AI isn't available to you.",
+      verdict: 'private',
+      stopped: false
+    })
   })
 })
 

@@ -1257,7 +1257,7 @@ export async function reportStudioRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string }; Body: { prompt?: string } }>(
     '/:id/ai-build',
-    { preHandler: requireAuth },
+    { preHandler: requireBuild },
     async (req, reply) => {
       const report = await loadReport(req.params.id)
       if (!report) return reply.code(404).send({ error: 'Report not found' })
@@ -1952,7 +1952,7 @@ Entity filter fields MUST be among: ${fieldList.join(', ') || '(none available â
 
   app.post<{ Params: { id: string; widgetId: string }; Body: { target_report_id?: string } }>(
     '/:id/widgets/:widgetId/copy',
-    { preHandler: requireAuth },
+    { preHandler: requireBuild },
     async (req, reply) => {
       const report = await loadReport(req.params.id)
       if (!report) return reply.code(404).send({ error: 'Report not found' })

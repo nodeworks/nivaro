@@ -154,6 +154,11 @@ async function resolveField(collection: string, field: string): Promise<boolean>
 
 // ─── Special permissions ────────────────────────────────────────────────────
 
+/** Role ids compare case-insensitively (SQL Server returns uuids in upper case). */
+function sameRole(a: string | null | undefined, b: string | null | undefined): boolean {
+  return !!a && !!b && a.toLowerCase() === b.toLowerCase()
+}
+
 /** `core.dashboards.create` (every role on day one): may this person make a new dashboard? */
 async function mayCreateDashboard(req: FastifyRequest): Promise<boolean> {
   return !!req.isAdmin || hasPermission(req.user, DASHBOARDS_CREATE, req)
@@ -166,7 +171,7 @@ async function mayCreateDashboard(req: FastifyRequest): Promise<boolean> {
  */
 async function mayEditDashboard(req: FastifyRequest, row: DashboardRow): Promise<boolean> {
   if (req.isAdmin || row.user === req.user!.id) return true
-  const roleOk = !row.role_id || row.role_id === (req.user!.role ?? '')
+  const roleOk = !row.role_id || sameRole(row.role_id, req.user!.role)
   if (!row.is_shared || !roleOk) return false
   return hasPermission(req.user, DASHBOARDS_EDIT_SHARED, req)
 }
@@ -251,7 +256,7 @@ export async function dashboardsRoutes(app: FastifyInstance) {
       | undefined
 
     if (!row) return reply.code(404).send({ error: 'Not found' })
-    const roleOk = !row.role_id || row.role_id === (req.user!.role ?? '')
+    const roleOk = !row.role_id || sameRole(row.role_id, req.user!.role)
     if (!req.isAdmin && row.user !== userId && !(row.is_shared && roleOk)) {
       return reply.code(403).send({ error: 'Forbidden' })
     }
@@ -751,7 +756,7 @@ Respond ONLY with JSON: {"name":"...","widgets":[{"type":"count","title":"...","
     if (
       !req.isAdmin &&
       dashboard.user !== userId &&
-      !(dashboard.is_shared && (!dashboard.role_id || dashboard.role_id === (req.user!.role ?? '')))
+      !(dashboard.is_shared && (!dashboard.role_id || sameRole(dashboard.role_id, req.user!.role)))
     ) {
       return reply.code(403).send({ error: 'Forbidden' })
     }
@@ -824,7 +829,7 @@ Respond ONLY with JSON: {"name":"...","widgets":[{"type":"count","title":"...","
     if (
       !req.isAdmin &&
       dashboard.user !== userId &&
-      !(dashboard.is_shared && (!dashboard.role_id || dashboard.role_id === (req.user!.role ?? '')))
+      !(dashboard.is_shared && (!dashboard.role_id || sameRole(dashboard.role_id, req.user!.role)))
     ) {
       return reply.code(403).send({ error: 'Forbidden' })
     }

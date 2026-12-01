@@ -1500,6 +1500,9 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
       await watchGate.join(
         room,
         async () => {
+          // A key limited to named collections never watches the Traffic Map (as its routes).
+          if (room === 'traffic-map' && (user as { api_key_scopes?: unknown }).api_key_scopes)
+            return false
           const role = await db('nivaro_roles').where({ id: user.role }).first()
           if (role?.admin_access) return true
           // Special permission `core.traffic_map.view`: the Traffic Map's live feed only.

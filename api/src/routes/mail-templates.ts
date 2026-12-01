@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify'
+import { config } from '../config.js'
 import { db } from '../db/index.js'
 import { requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
@@ -38,6 +39,141 @@ const SAMPLE_DATA: Record<string, unknown> = {
     { subject: 'Another entry', snippet: 'More detail…' }
   ],
   generated_at: new Date().toISOString()
+}
+
+/**
+ * Special permission `core.mail.edit_templates` limits (an administrator has none): `base` is the
+ * chrome of every email, so a holder never changes it; and a holder's template may not point at
+ * another site (links, images, styles) — a branded email from this app must not lead elsewhere.
+ */
+const HOLDER_LOCKED_TEMPLATES = Object.freeze(['base'])
+
+/** Attributes whose value a mail client follows or loads. */
+const URL_ATTR_RE =
+  /\b(src|href|srcset|action|formaction|data|ping|background|poster|xlink:href|content)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi
+/** CSS references: url(...) and @import "...". */
+const CSS_REF_RE =
+  /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')/gi
+/** Anything that reads as a network address: `scheme://host` or `//host`, in any text. */
+const ADDRESS_RE = /(?:\b[a-z][a-z0-9+.-]*:)?\/\/([^\s"'<>/?#\\)`]*)/gi
+/** The one Liquid form a holder may put in a URL attribute: a single variable, no filters. */
+const SINGLE_VAR_RE = /^\{\{\s*[a-z_][a-z0-9_.]*\s*\}\}$/i
+
+/** The app's own hosts (PUBLIC_URL, ADMIN_URL), lower case. */
+function ownHosts(): string[] {
+  const out: string[] = []
+  for (const u of [config.PUBLIC_URL, config.ADMIN_URL]) {
+    try {
+      if (u) out.push(new URL(u).host.toLowerCase())
+    } catch {
+      /* an unparsable setting adds nothing */
+    }
+  }
+  return out
+}
+
+/** One literal URL value: null when it stays in this app, else the value. */
+function offSite(v: string, hosts: readonly string[]): string | null {
+  if (!v || v.startsWith('#')) return null
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(v)?.[1]?.toLowerCase()
+  if (scheme && ['mailto', 'tel', 'cid'].includes(scheme)) return null
+  if (!scheme && !v.startsWith('//')) return null // relative to this app
+  if (scheme && scheme !== 'http' && scheme !== 'https') return v
+  try {
+    const host = new URL(v.startsWith('//') ? `https:${v}` : v).host.toLowerCase()
+    return hosts.includes(host) ? null : v
+  } catch {
+    return v
+  }
+}
+
+/** A URL-bearing value as written in a template (it may hold Liquid). */
+function badUrlValue(raw: string, attr: string, hosts: readonly string[]): string | null {
+  let value = raw.trim()
+  if (attr === 'content') {
+    // Only a refresh (`5; url=…`) carries an address in `content`.
+    const m = /url\s*=\s*(.*)$/i.exec(value)
+    if (!m) return null
+    value = m[1].trim()
+  }
+  if (value.includes('{{') || value.includes('{%')) {
+    // Exactly one plain variable (app data, filled at send) or nothing at all.
+    return SINGLE_VAR_RE.test(value) ? null : value
+  }
+  const parts = attr === 'srcset' ? value.split(',') : [value]
+  for (const part of parts) {
+    const bad = offSite(part.trim().split(/\s+/)[0] ?? '', hosts)
+    if (bad) return bad
+  }
+  return null
+}
+
+/**
+ * Every place in `body` that links to or loads from another site, or that builds an address
+ * with Liquid a holder may not use (filters, tags, mixed text in a URL attribute), as written.
+ */
+export function externalReferences(body: string, hosts: readonly string[] = ownHosts()): string[] {
+  const out: string[] = []
+  for (const m of body.matchAll(URL_ATTR_RE)) {
+    const raw = m[2] ?? m[3] ?? m[4] ?? ''
+    const bad = badUrlValue(raw, m[1].toLowerCase(), hosts)
+    if (bad) out.push(bad)
+  }
+  for (const m of body.matchAll(CSS_REF_RE)) {
+    const raw = (m.slice(1).find((v) => v !== undefined) ?? '').trim()
+    const bad = raw.includes('{{') || raw.includes('{%') ? raw : offSite(raw, hosts)
+    if (bad) out.push(bad)
+  }
+  // A literal address anywhere (text, Liquid strings, comments): only this app's own hosts.
+  for (const m of body.matchAll(ADDRESS_RE)) {
+    const host = (m[1] ?? '').toLowerCase()
+    if (!host || !hosts.includes(host)) out.push(m[0])
+  }
+  return out
+}
+
+/** The first such place, or null. */
+export function externalReference(
+  body: string,
+  hosts: readonly string[] = ownHosts()
+): string | null {
+  return externalReferences(body, hosts)[0] ?? null
+}
+
+/** Sample data whose addresses point at this app (what real sends carry). */
+function ownSampleData(): Record<string, unknown> {
+  const origin = (() => {
+    try {
+      return new URL(config.ADMIN_URL || config.PUBLIC_URL).origin
+    } catch {
+      return ''
+    }
+  })()
+  return { ...SAMPLE_DATA, action_url: `${origin}/collections/workflows/1` }
+}
+
+/**
+ * Why a holder (not an administrator) may not save this template body, or null. The source is
+ * checked as written, then rendered with sample data: the rendered email may hold no
+ * address to another site that the current version of the template does not already have
+ * (the email frame's own logo, say).
+ */
+async function holderTemplateRefusal(name: string, body: string): Promise<string | null> {
+  const hosts = ownHosts()
+  const written = externalReference(body, hosts)
+  if (written) return written
+  const { previewMailBody } = await import('../services/mail.js')
+  const data = ownSampleData()
+  let rendered: string
+  try {
+    rendered = await previewMailBody(body, data)
+  } catch {
+    return null // a body that does not render is refused by nothing here; the editor shows why
+  }
+  const before = new Set(
+    externalReferences(await renderMailTemplate(name, data).catch(() => ''), hosts)
+  )
+  return externalReferences(rendered, hosts).find((r) => !before.has(r)) ?? null
 }
 
 export async function mailTemplateRoutes(app: FastifyInstance): Promise<void> {
@@ -85,6 +221,19 @@ export async function mailTemplateRoutes(app: FastifyInstance): Promise<void> {
     if (!NAME_RE.test(req.params.name)) return reply.code(400).send({ error: 'Invalid name' })
     const body = String(req.body?.body ?? '')
     if (!body.trim()) return reply.code(400).send({ error: 'body is required' })
+    if (!req.isAdmin) {
+      if (HOLDER_LOCKED_TEMPLATES.includes(req.params.name.toLowerCase()))
+        return reply.code(403).send({
+          error: 'The email frame is for administrators to change',
+          code: 'TEMPLATE_ADMIN_ONLY'
+        })
+      const ext = await holderTemplateRefusal(req.params.name, body)
+      if (ext)
+        return reply.code(400).send({
+          error: `Templates cannot link to or load from other sites (${ext.slice(0, 120)})`,
+          code: 'EXTERNAL_URL_NOT_ALLOWED'
+        })
+    }
     if ((await readFileTemplate(req.params.name)) === null) {
       return reply.code(404).send({ error: 'Template not found' })
     }
@@ -115,6 +264,11 @@ export async function mailTemplateRoutes(app: FastifyInstance): Promise<void> {
   /** Revert to the file default. */
   app.delete<{ Params: { name: string } }>('/:name', async (req, reply) => {
     if (!NAME_RE.test(req.params.name)) return reply.code(400).send({ error: 'Invalid name' })
+    if (!req.isAdmin && HOLDER_LOCKED_TEMPLATES.includes(req.params.name.toLowerCase()))
+      return reply.code(403).send({
+        error: 'The email frame is for administrators to change',
+        code: 'TEMPLATE_ADMIN_ONLY'
+      })
     const deleted = await db('nivaro_mail_templates').where({ name: req.params.name }).del()
     bustMailTemplateOverrides()
     bustNotificationTemplateCache()

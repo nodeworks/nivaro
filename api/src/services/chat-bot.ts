@@ -505,6 +505,11 @@ async function answerQuestion(
   opts: AnswerOptions
 ): Promise<BotAnswer> {
   const { room, record, opsOn, stream } = opts
+  // Special permission `core.ai.ask`, judged on the asker (chat @assistant and the Teams bot).
+  const { hasPermission } = await import('./special-permissions.js')
+  const { AI_ASK } = await import('./core-permissions/ai-comms-reports.js')
+  if (!(await hasPermission(asker, AI_ASK)))
+    return { text: "Ask AI isn't available to you.", verdict: 'private', stopped: false }
   const { getAiModelSettings } = await import('./ai-client.js')
   const { chatModel: model } = await getAiModelSettings()
   const client = await getAiClient({ model })

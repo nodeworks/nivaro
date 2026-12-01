@@ -63,7 +63,8 @@ export const PERMISSIONS: CorePermissionDef[] = [
     label: 'Post announcements',
     description: 'Send announcements and banners to people.',
     unlocks:
-      'Composing and sending announcements, and seeing, changing or removing the ones they sent. Announcements other people sent stay with administrators.'
+      'Composing and sending announcements, and seeing, changing or removing the ones they sent. Give with care: an announcement can reach everyone, as a banner, in the inbox, by email or by text. Announcements other people sent stay with administrators.',
+    sensitive: true
   },
   {
     key: NOTIFICATIONS_BROADCAST,
@@ -94,7 +95,8 @@ export const PERMISSIONS: CorePermissionDef[] = [
     label: 'Edit email templates',
     description: 'Change the wording and layout of the emails Nivaro sends.',
     unlocks:
-      'Viewing, editing, previewing and reverting email templates, and sending a test to their own address.'
+      'Viewing, editing, previewing and reverting email templates, and sending a test to their own address. Give with care: these are the emails everyone receives from this app, so a changed template is trusted mail. A holder cannot change the email frame (base) or link to or load anything from another site.',
+    sensitive: true
   },
   {
     key: FORMS_CREATE_PUBLIC,
@@ -145,6 +147,7 @@ export const PERMISSIONS: CorePermissionDef[] = [
     label: 'View the Traffic Map',
     description: "Watch the live map of this instance's API traffic.",
     unlocks:
-      'Opening the Traffic Map and its live feed: who is calling what, how fast, and what failed. Its actions (alerts, pausing callers, circuit breakers, replays) stay with administrators.'
+      'Opening the Traffic Map and its live feed: who is calling what, how fast, and what failed. Give with care: it shows who is signed in and what they are doing. Its inspectors, people and security lenses, history and every action stay with administrators.',
+    sensitive: true
   }
 ]

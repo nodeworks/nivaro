@@ -6,6 +6,7 @@ const scryptAsync = promisify(scrypt)
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Knex } from 'knex'
 import { db } from '../db/index.js'
+import { hasColumn } from '../lib/column-probe.js'
 import { requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { FORMS_CREATE_PUBLIC } from '../services/core-permissions/ai-comms-reports.js'
@@ -187,8 +188,18 @@ async function collectionRefusal(req: FastifyRequest, collection: string): Promi
     : 'You can only make a form for a collection you can create records in'
 }
 
-/** The form's creator may still take submissions: an administrator, or still a holder. */
-async function creatorMayPublish(creator: User): Promise<boolean> {
+/**
+ * May this form still take submissions as its creator? Only a form a non-admin made through
+ * `core.forms.create_public` (created_via_permission, stored at create time) needs its creator to
+ * still hold the key (or be an administrator now). Every other form keeps the old rule exactly:
+ * an active creator is enough.
+ */
+async function creatorMayPublish(
+  creator: User,
+  form: { created_via_permission?: unknown }
+): Promise<boolean> {
+  const flagged = form.created_via_permission === true || Number(form.created_via_permission) === 1
+  if (!flagged) return true
   const { hasPermission } = await import('../services/special-permissions.js')
   return hasPermission(creator, FORMS_CREATE_PUBLIC)
 }
@@ -269,6 +280,10 @@ export async function submissionFormsRoutes(app: FastifyInstance) {
       is_active: body.is_active !== false ? 1 : 0,
       success_message: body.success_message ?? null,
       layout_id: body.layout_id ?? null,
+      // Made by a non-admin through the special permission: it stops when they lose it.
+      ...(!req.isAdmin && (await hasColumn('nivaro_submission_forms', 'created_via_permission'))
+        ? { created_via_permission: true }
+        : {}),
       created_by: req.user?.id ?? null,
       created_at: new Date(),
       updated_at: new Date()
@@ -558,7 +573,7 @@ export async function submissionFormsRoutes(app: FastifyInstance) {
           | User
           | undefined)
       : undefined
-    if (!creator || !(await creatorMayPublish(creator))) {
+    if (!creator || !(await creatorMayPublish(creator, form))) {
       req.log.warn(
         { form: form.id },
         'public submission refused: the form has no active creator who may publish forms'
