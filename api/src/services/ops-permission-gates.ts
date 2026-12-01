@@ -305,6 +305,27 @@ export function pipelineEditGate(
           'You can edit pipelines only of collections you can see and change in full. An administrator has to change this one.',
         code: 'PIPELINE_ADMIN_ONLY'
       })
+    // Binding is an upsert: it would take the collection from the pipeline it is bound to now.
+    if (opts.bindsBodyCollection) {
+      const c = (req.body as Record<string, unknown> | null | undefined)?.collection
+      const current =
+        typeof c === 'string' && c.trim()
+          ? ((await db('nivaro_workflow_bindings')
+              .where({ collection: c.trim() })
+              .first('template')
+              .catch(() => null)) as { template?: string } | null | undefined)
+          : undefined
+      if (
+        current === null ||
+        (current?.template &&
+          String(current.template).toLowerCase() !== String(template).toLowerCase())
+      )
+        return reply.code(403).send({
+          error:
+            'That collection already uses another pipeline. Only an administrator can move it to this one.',
+          code: 'COLLECTION_ALREADY_BOUND'
+        })
+    }
     // Binding or unbinding a pipeline whose moves carry automation would run admin-built
     // actions on records nobody chose: an administrator's.
     if (opts.bindsBodyCollection || param === 'bindingId') {
@@ -334,8 +355,10 @@ export function pipelineEditGate(
     }
     if (opts.transitionBody) {
       const body = (req.body ?? {}) as Record<string, unknown>
-      // A new move goes between steps of this same pipeline (from: a step, or any step).
-      if (opts.transitionBody === 'create') {
+      // A move goes between steps of this same pipeline (from: a step, or any step) — a new one
+      // always, a changed one whenever it names a step.
+      const create = opts.transitionBody === 'create'
+      if (create || 'to_state' in body || 'from_state' in body) {
         const steps = new Set(
           (
             (await db('nivaro_workflow_states')
@@ -345,12 +368,12 @@ export function pipelineEditGate(
           ).map((s) => String(s).toLowerCase())
         )
         const inTemplate = (v: unknown) => typeof v === 'string' && steps.has(v.toLowerCase())
-        if (
-          !inTemplate(body.to_state) ||
-          (body.from_state != null && body.from_state !== '' && !inTemplate(body.from_state))
-        )
+        const toBad = (create || 'to_state' in body) && !inTemplate(body.to_state)
+        const fromBad =
+          body.from_state != null && body.from_state !== '' && !inTemplate(body.from_state)
+        if (toBad || fromBad)
           return reply.code(403).send({
-            error: 'A new move must go between steps of this pipeline.',
+            error: 'A move must go between steps of this pipeline.',
             code: 'TRANSITION_STATE_OUTSIDE'
           })
       }

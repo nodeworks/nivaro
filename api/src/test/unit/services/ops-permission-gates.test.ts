@@ -86,6 +86,7 @@ const TX2 = '22222222-0000-4000-8000-000000000002'
 const S1 = '44444444-0000-4000-8000-000000000001'
 const S2 = '44444444-0000-4000-8000-000000000002'
 const S_OTHER = '44444444-0000-4000-8000-000000000009'
+const S_SOLO = '44444444-0000-4000-8000-000000000003'
 const ME = { id: '33333333-0000-4000-8000-000000000001', role: 'r' } as never
 
 const asHolder = { 'x-user': '33333333-0000-4000-8000-000000000001', 'x-holds': `${KEY},${LKEY}` }
@@ -159,6 +160,8 @@ afterAll(async () => {
 beforeEach(async () => {
   h.access = {
     orders: { read: true, update: true },
+    shipments: { read: true, update: true },
+    invoices: { read: true, update: true },
     payroll: { read: true, update: true, rowFilter: { team: 1 } }
   }
   for (const t of [
@@ -180,7 +183,8 @@ beforeEach(async () => {
   await db('nivaro_workflow_states').insert([
     { id: S1, template: T_FULL },
     { id: S2, template: T_FULL },
-    { id: S_OTHER, template: T_PART }
+    { id: S_OTHER, template: T_PART },
+    { id: S_SOLO, template: T_SOLO }
   ])
   await db.schema.createTable('nivaro_workflow_transitions', (t) => {
     t.string('id', 36).primary()
@@ -215,7 +219,7 @@ beforeEach(async () => {
     context: null,
     auto_trigger: false
   })
-  await db('nivaro_workflow_bindings').insert({ template: T_SOLO, collection: 'orders' })
+  await db('nivaro_workflow_bindings').insert({ template: T_SOLO, collection: 'invoices' })
   await db('nivaro_collection_layouts').insert([
     { collection: 'orders', addendum_layout_id: 7 },
     { collection: 'payroll' }
@@ -277,7 +281,7 @@ describe('pipelineEditGate (core.pipelines.edit)', () => {
 
   it('binding: the new collection must pass too; an unbound pipeline may be bound', async () => {
     expect(
-      (await send('POST', `/t/${T_NONE}/bind`, asHolder, { collection: 'orders' })).statusCode
+      (await send('POST', `/t/${T_NONE}/bind`, asHolder, { collection: 'shipments' })).statusCode
     ).toBe(200)
     expect(
       (await send('POST', `/t/${T_NONE}/bind`, asHolder, { collection: 'payroll' })).statusCode
@@ -285,6 +289,30 @@ describe('pipelineEditGate (core.pipelines.edit)', () => {
     expect(
       (await send('POST', `/t/${T_FULL}/bind`, asHolder, { collection: 'payroll' })).statusCode
     ).toBe(403)
+  })
+
+  it('binding never takes a collection from the pipeline it uses now', async () => {
+    const res = await send('POST', `/t/${T_NONE}/bind`, asHolder, { collection: 'orders' })
+    expect(res.statusCode).toBe(403)
+    expect(res.json().code).toBe('COLLECTION_ALREADY_BOUND')
+    // Re-binding its own collection (the upsert of its own binding) is fine.
+    expect(
+      (await send('POST', `/t/${T_SOLO}/bind`, asHolder, { collection: 'invoices' })).statusCode
+    ).toBe(200)
+    expect(
+      (await send('POST', `/t/${T_NONE}/bind`, asAdmin, { collection: 'orders' })).statusCode
+    ).toBe(200)
+  })
+
+  it('a changed move still goes between steps of its own pipeline', async () => {
+    for (const body of [{ to_state: S1 }, { from_state: S_OTHER }, { to_state: null }]) {
+      const res = await send('PATCH', `/tx/${TX2}`, asHolder, body)
+      expect(res.statusCode).toBe(403)
+      expect(res.json().code).toBe('TRANSITION_STATE_OUTSIDE')
+    }
+    expect((await send('PATCH', `/tx/${TX2}`, asHolder, { to_state: S_SOLO })).statusCode).toBe(200)
+    expect((await send('PATCH', `/tx/${TX2}`, asHolder, { from_state: null })).statusCode).toBe(200)
+    expect((await send('PATCH', `/tx/${TX2}`, asAdmin, { to_state: S1 })).statusCode).toBe(200)
   })
 
   it('a holder never sets or changes actions, context or the automatic trigger', async () => {
