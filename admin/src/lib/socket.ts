@@ -417,6 +417,16 @@ export function getSocket(): Socket {
   socket.on('access:changed', (p: { rooms_left?: string[] }) => {
     forgetSettledReads()
     if (!p?.rooms_left?.length) return
+    // The Traffic Map feed was taken because the person changed (admin ↔ core.traffic_map.view
+    // holder): ask again, so the server judges the join afresh and feeds what they are now.
+    if (
+      (!leaderHandle || leaderHandle.isLeader()) &&
+      trafficMapRejoinNeeded(
+        p.rooms_left,
+        leaderWatchRefs.has('traffic-map') || localWatchRefs.has('traffic-map')
+      )
+    )
+      socket?.emit('admin:join', watchJoinPayload('traffic-map'))
     for (const r of p.rooms_left) accessRoomsLeft.add(r)
     later('access', () => {
       const rooms_left = [...accessRoomsLeft]
@@ -895,6 +905,16 @@ export const adminRealtime: RealtimeAdapter = {
  * without batches ignores the flag and keeps sending `traffic-map:frame`, which the page also
  * reads. Twin: packages/shared socket-realtime.ts (the SharedWorker path).
  */
+/**
+ * After an access recheck took rooms away (`access:changed`): does this tab, still watching the
+ * Traffic Map, need to join it again? Yes when the feed was among them — the server took it
+ * because the person changed (administrator ↔ core.traffic_map.view holder), and a fresh join is
+ * judged afresh (full or cleaned frames, or refused).
+ */
+export function trafficMapRejoinNeeded(roomsLeft: readonly string[], watching: boolean): boolean {
+  return watching && roomsLeft.some((r) => /(^|:)watch:traffic-map(:|$)/.test(r))
+}
+
 export function watchJoinPayload(room: string): { room: string; frames?: 'batch' } {
   return room === 'traffic-map' ? { room, frames: 'batch' } : { room }
 }

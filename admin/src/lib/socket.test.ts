@@ -79,7 +79,8 @@ import {
   adminRealtime,
   emitRecordRoom,
   joinWatchRoom,
-  subscribeChatRooms
+  subscribeChatRooms,
+  trafficMapRejoinNeeded
 } from './socket'
 
 const watchEmits = () =>
@@ -120,6 +121,15 @@ describe('watch rooms are reference counted across tabs', () => {
     ])
     f()
     expect(watchEmits().at(-1)).toBe('admin:leave firehose')
+  })
+})
+
+describe('Traffic Map feed taken by an access recheck', () => {
+  it('joins again only when the feed was taken and this tab still watches it', () => {
+    expect(trafficMapRejoinNeeded(['t:acme:watch:traffic-map:s1'], true)).toBe(true)
+    expect(trafficMapRejoinNeeded(['watch:traffic-map'], true)).toBe(true)
+    expect(trafficMapRejoinNeeded(['watch:traffic-map:s1'], false)).toBe(false)
+    expect(trafficMapRejoinNeeded(['collection:orders', 'watch:traffic'], true)).toBe(false)
   })
 })
 
