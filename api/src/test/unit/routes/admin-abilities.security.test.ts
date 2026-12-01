@@ -567,3 +567,67 @@ describe('core.reports.schedule', () => {
     expect(res.json().code).toBe('API_KEY_SCOPE_MISSING')
   })
 })
+
+// ─── core.dashboards.share_public (every role on day one: case b) ────────────
+
+describe('core.dashboards.share_public', () => {
+  const KEY = 'core.dashboards.share_public'
+  let app: FastifyInstance
+  const HOLDER_DASH = '33333333-0000-4000-8000-000000000001'
+  const OTHER_DASH = '33333333-0000-4000-8000-000000000002'
+
+  beforeAll(async () => {
+    await db().schema.createTable('nivaro_dashboards', (t) => {
+      t.uuid('id')
+      t.uuid('user')
+      t.string('name')
+    })
+    await db().schema.createTable('nivaro_dashboard_links', (t) => {
+      t.increments('id')
+      t.uuid('dashboard')
+      t.string('token')
+      t.datetime('expires_at')
+      t.boolean('is_active')
+      t.integer('view_count')
+      t.uuid('created_by')
+      t.datetime('created_at')
+    })
+    await db()('nivaro_dashboards').insert([
+      { id: HOLDER_DASH, user: HOLDER, name: 'Mine' },
+      { id: OTHER_DASH, user: OTHER, name: 'Theirs' }
+    ])
+    const { dashboardLinkRoutes } = await import('../../../routes/dashboard-links.js')
+    app = Fastify()
+    await app.register(dashboardLinkRoutes, { prefix: '/dashboard-links' })
+    await app.ready()
+  })
+  afterAll(async () => app.close())
+
+  const link = (dashboard_id: string) =>
+    app.inject({ method: 'POST', url: '/dashboard-links', payload: { dashboard_id } })
+
+  it('someone without it (Removed, or a role it was taken from) makes no public link', async () => {
+    as('other')
+    const res = await link(OTHER_DASH)
+    expect(res.statusCode).toBe(403)
+    expect(res.json().code).toBe('PERMISSION_REQUIRED')
+  })
+
+  it('a holder links their own dashboard, never someone else’s', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder')
+    expect((await link(HOLDER_DASH)).statusCode).toBe(200)
+    expect((await link(OTHER_DASH)).statusCode).toBe(403)
+  })
+
+  it('an administrator is unchanged', async () => {
+    as('admin')
+    expect((await link(OTHER_DASH)).statusCode).toBe(200)
+  })
+
+  it('View-as of a holder behaves as the holder', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder', { viewAs: true })
+    expect((await link(HOLDER_DASH)).statusCode).toBe(200)
+  })
+})

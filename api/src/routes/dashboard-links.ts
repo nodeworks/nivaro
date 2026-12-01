@@ -4,8 +4,10 @@ import { db } from '../db/index.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { appNowForAuth } from '../services/chaos/clock.js'
+import { DASHBOARDS_SHARE_PUBLIC } from '../services/core-permissions/admin-abilities.js'
 import { computeWidgetData } from '../services/dashboard-widgets.js'
 import { clientGoneSignal, gateServerTiming, sharedGatedRead } from '../services/read-gate.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
 import type { User } from '../types.js'
 
@@ -67,6 +69,14 @@ export async function dashboardLinkRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const { dashboard_id, expires_in_days } = req.body ?? {}
       if (!dashboard_id) return reply.code(400).send({ error: 'dashboard_id is required' })
+      // "Share dashboards publicly" (special permission, every role on day one): someone
+      // Removed from it, or a role it was taken from, makes no new public links. Existing links,
+      // the list and Revoke are unchanged.
+      if (!req.isAdmin && !(await hasPermission(req.user, DASHBOARDS_SHARE_PUBLIC, req)))
+        return reply.code(403).send({
+          error: 'You cannot make public links to dashboards',
+          code: 'PERMISSION_REQUIRED'
+        })
       const owned = await ownedDashboard(req, dashboard_id)
       if (owned.error) {
         return reply
