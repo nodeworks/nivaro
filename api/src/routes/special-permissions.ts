@@ -10,11 +10,12 @@ import {
   createCustom,
   deleteCustom,
   permissionsOf,
+  roleMaySignIn,
   SpecialPermissionError,
-  setDefaultAllRoles,
   setRoleGrant,
   setUserGrant,
-  updateCustom
+  updatePermission,
+  whereRoleSignInAllowed
 } from '../services/special-permissions.js'
 import type { User } from '../types.js'
 
@@ -202,22 +203,33 @@ function grantTests(key: string, now: Date) {
       .where('g.subject_kind', 'role')
       .whereNot('g.effect', 'deny')
       .whereRaw('g.subject_id = u.role')
-  // "Every role" (default_all_roles): the person's role exists and may sign in.
+  // "Every role" (default_all_roles): the person's role exists and may sign in (the service's
+  // one rule, in SQL).
   const everyRole = (qb: Knex.QueryBuilder) =>
+    whereRoleSignInAllowed(
+      qb.select(db.raw('1')).from('nivaro_roles as rr').whereRaw('rr.id = u.role'),
+      'rr.app_access'
+    )
+  // Administrators hold every permission: never counted or listed as holding it from a role.
+  const admin = (qb: Knex.QueryBuilder) =>
     qb
       .select(db.raw('1'))
-      .from('nivaro_roles as rr')
-      .whereRaw('rr.id = u.role')
-      .where('rr.app_access', true)
-  return { allow: person('allow'), deny: person('deny'), role, everyRole }
+      .from('nivaro_roles as ra')
+      .whereRaw('ra.id = u.role')
+      .where('ra.admin_access', true)
+  return { allow: person('allow'), deny: person('deny'), role, everyRole, admin }
 }
 
-/** "Has it from a role": a role grant, or — for an every-role key — a role that may sign in. */
+/**
+ * "Has it from a role": a role grant, or — for an every-role key — a role that may sign in.
+ * Never an administrator (the same whether every-role is on or off).
+ */
 function fromRole(t: ReturnType<typeof grantTests>, everyRole: boolean) {
   return (w: Knex.QueryBuilder) =>
-    everyRole
+    (everyRole
       ? w.where((x) => x.whereExists(t.role).orWhereExists(t.everyRole))
       : w.whereExists(t.role)
+    ).whereNotExists(t.admin)
 }
 
 /** People in the "Who has it" list: from a role, Added, or Removed (one state, or all three). */
@@ -237,12 +249,14 @@ function holdersQuery(
   return q
 }
 
-/** How many people actually hold it: (role and not Removed) or Added. */
+/** How many people actually hold it: (role and not Removed) or Added — administrators left out
+ *  (they hold every permission), whether every-role is on or off. */
 async function holdersTotal(key: string, now: Date, everyRole = false): Promise<number> {
   const t = grantTests(key, now)
   const role = fromRole(t, everyRole)
   const row = (await db('nivaro_users as u')
     .where((w) => w.where((x) => x.where(role).whereNotExists(t.deny)).orWhereExists(t.allow))
+    .whereNotExists(t.admin)
     .count({ n: '*' })
     .first()) as { n?: unknown } | undefined
   return Number(row?.n ?? 0)
@@ -324,16 +338,7 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
         .first('id', 'role', 'first_name', 'last_name', 'email')) as Row | undefined
       if (!target) return noUser(reply)
       // Every-role keys reach this person when their role exists and may sign in.
-      const roleRow = target.role
-        ? ((await db('nivaro_roles')
-            .where({ id: String(target.role) })
-            .first('app_access')) as Row | undefined)
-        : undefined
-      const roleMaySignIn =
-        !!roleRow &&
-        roleRow.app_access !== false &&
-        roleRow.app_access !== 0 &&
-        roleRow.app_access !== '0'
+      const signInAllowed = await roleMaySignIn(target.role)
 
       const now = Date.now()
       const uid = lower(target.id)
@@ -360,7 +365,7 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
           const key = String(r.key)
           const g = personal.get(key)
           const everyRole = bool(r.default_all_roles)
-          const effectByRole = byRole.has(key) || (everyRole && roleMaySignIn)
+          const effectByRole = byRole.has(key) || (everyRole && signInAllowed)
           const state = g
             ? g.effect === 'deny'
               ? 'removed'
@@ -586,11 +591,14 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
       if (description !== undefined) patch.description = description
       if (unlocks !== undefined) patch.unlocks = unlocks
       try {
-        // Text fields: admin-made keys only (NOT_CUSTOM otherwise). "Every role": any key.
-        if (Object.keys(patch).length > 0 || everyRole === undefined)
-          await updateCustom(String(req.params.key), patch, req.user!, req)
-        if (typeof everyRole === 'boolean')
-          await setDefaultAllRoles(String(req.params.key), everyRole, req.user!, req)
+        // One write: text fields (admin-made keys only, NOT_CUSTOM otherwise) and "every role"
+        // (any key) change together or not at all.
+        await updatePermission(
+          String(req.params.key),
+          { ...patch, ...(typeof everyRole === 'boolean' ? { default_all_roles: everyRole } : {}) },
+          req.user!,
+          req
+        )
         return reply.send({ data: await catalogItemFor(String(req.params.key)) })
       } catch (err) {
         return refuse(reply, err)

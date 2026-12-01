@@ -93,6 +93,10 @@ beforeEach(async () => {
     { id: U_WAIT, role: WAITING },
     { id: U_NOROLE, role: null }
   ])
+  // A good read for each person resets what this process last knew about them (memos are per
+  // app and outlive a test's fresh tables).
+  for (const p of [staff, waiting, noRole]) await sp.permissionsOf(p)
+  sp.dropPermissionCache()
 })
 afterAll(async () => {
   sp.forgetDeclaredPermissions('t21')
@@ -181,7 +185,7 @@ describe('every role (default_all_roles)', () => {
     expect([...(await sp.permissionsOf(admin))]).toEqual(expect.arrayContaining([PLAIN, STAR]))
   })
 
-  it('a read error: "*" keys stay open, the rest fail closed (not cached)', async () => {
+  it('a read error with no last answer: non-sensitive "*" keys stay open, the rest fail closed', async () => {
     await registerStar()
     await registerPlain()
     expect(await sp.hasPermission(staff, PLAIN)).toBe(true)
@@ -190,10 +194,86 @@ describe('every role (default_all_roles)', () => {
     expect(await sp.hasPermission(staff, STAR)).toBe(true)
     expect(await sp.hasPermission(staff, PLAIN)).toBe(false)
   })
+
+  it('a read error and the role read fails too: nothing', async () => {
+    await registerStar()
+    sp.dropPermissionCache()
+    await k().schema.dropTable('nivaro_roles')
+    expect([...(await sp.permissionsOf(staff))]).toEqual([])
+  })
+
+  it('a read error for a person whose role cannot sign in: nothing', async () => {
+    await registerStar()
+    sp.dropPermissionCache()
+    await k().schema.dropTable('nivaro_permission_grants')
+    expect([...(await sp.permissionsOf(waiting))]).toEqual([])
+    expect([...(await sp.permissionsOf(noRole))]).toEqual([])
+    expect([...(await sp.permissionsOf(staff))]).toEqual([STAR])
+  })
+
+  it('a read error never reopens a key switched off (this read, or the last good one)', async () => {
+    await registerStar()
+    await sp.setDefaultAllRoles(STAR, false, admin)
+    await k().schema.dropTable('nivaro_permission_grants')
+    expect(await sp.hasPermission(staff, STAR)).toBe(false)
+    // The catalog cannot be read either: the app's last good catalog read still says closed.
+    await k().schema.dropTable('nivaro_permissions')
+    sp.dropPermissionCache()
+    expect(await sp.hasPermission(staff, STAR)).toBe(false)
+  })
+
+  it('a read error never reopens a key for a person known Removed (no last answer)', async () => {
+    await registerStar()
+    await sp.setUserGrant(STAR, U_STAFF, 'deny', {}, admin) // drops the cache; this process knows
+    await k().schema.dropTable('nivaro_permission_grants')
+    expect(await sp.hasPermission(staff, STAR)).toBe(false)
+  })
+
+  it('a read error keeps sensitive "*" keys closed', async () => {
+    await registerStar()
+    await sp.registerPermission(
+      { key: 'core.share_public', label: 'Share publicly', defaultRoles: '*', sensitive: true },
+      ext
+    )
+    expect(await sp.hasPermission(staff, 'core.share_public')).toBe(true)
+    sp.dropPermissionCache()
+    await k().schema.dropTable('nivaro_permission_grants')
+    expect(await sp.hasPermission(staff, 'core.share_public')).toBe(false)
+    expect(await sp.hasPermission(staff, STAR)).toBe(true)
+  })
+
+  it("a read error serves this person's last good answer, even expired", async () => {
+    await registerStar()
+    await registerPlain()
+    expect(await sp.hasPermission(staff, PLAIN)).toBe(true) // good answer, cached
+    const real = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 120_000) // the answer is stale
+    try {
+      await k().schema.dropTable('nivaro_permission_grants')
+      expect(await sp.hasPermission(staff, PLAIN)).toBe(true)
+      expect(await sp.hasPermission(staff, STAR)).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it("a read error never reopens a key this person's last good answer lacked (Removed)", async () => {
+    await registerStar()
+    await sp.setUserGrant(STAR, U_STAFF, 'deny', {}, admin)
+    expect(await sp.hasPermission(staff, STAR)).toBe(false) // good answer, cached
+    const real = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 120_000) // the answer is stale
+    try {
+      await k().schema.dropTable('nivaro_permission_grants')
+      expect(await sp.hasPermission(staff, STAR)).toBe(false)
+    } finally {
+      clock.mockRestore()
+    }
+  })
 })
 
 describe('keysHeldByOrThrow', () => {
-  it('answers each person by the same rules, in a fixed number of reads', async () => {
+  it('answers each person by the same rules, in three reads (catalog, roles, grants)', async () => {
     await registerStar()
     await registerPlain()
     await sp.registerPermission({ key: 'core.old', label: 'Old' }, { kind: 'core' })
@@ -201,15 +281,21 @@ describe('keysHeldByOrThrow', () => {
     await sp.retireUnregistered(new Set([STAR, PLAIN]), { version: '999.0.0' })
     await sp.setUserGrant(PLAIN, U_WAIT, 'allow', {}, admin)
     sp.declarePermission({ key: 'core.unsynced_star', label: 'U', defaultRoles: '*' }, ext)
-    const held = await sp.keysHeldByOrThrow(
-      [
-        { id: U_ADMIN, role: ADMIN_ROLE },
-        { id: U_STAFF.toUpperCase(), role: STAFF.toUpperCase() },
-        { id: U_WAIT, role: WAITING },
-        { id: U_NOROLE, role: null }
-      ],
-      [STAR, PLAIN, 'core.old', 'core.unsynced_star', 'never.declared']
-    )
+    const queries: string[] = []
+    const onQuery = (q: { sql: string }) => queries.push(q.sql)
+    k().on('query', onQuery)
+    const held = await sp
+      .keysHeldByOrThrow(
+        [
+          { id: U_ADMIN, role: ADMIN_ROLE },
+          { id: U_STAFF.toUpperCase(), role: STAFF.toUpperCase() },
+          { id: U_WAIT, role: WAITING },
+          { id: U_NOROLE, role: null }
+        ],
+        [STAR, PLAIN, 'core.old', 'core.unsynced_star', 'never.declared']
+      )
+      .finally(() => k().off('query', onQuery))
+    expect(queries).toHaveLength(3)
     expect([...(held.get(U_ADMIN) ?? [])].sort()).toEqual(
       [STAR, PLAIN, 'core.old', 'core.unsynced_star', 'never.declared'].sort()
     )
@@ -239,9 +325,17 @@ describe('keysHeldByOrThrow', () => {
   })
 
   it('no people or no keys: one empty entry per person, no reads', async () => {
-    expect(await sp.keysHeldByOrThrow([], [STAR])).toEqual(new Map())
-    expect(await sp.keysHeldByOrThrow([{ id: U_STAFF, role: STAFF }], [])).toEqual(
-      new Map([[U_STAFF, new Set()]])
-    )
+    const queries: string[] = []
+    const onQuery = (q: { sql: string }) => queries.push(q.sql)
+    k().on('query', onQuery)
+    try {
+      expect(await sp.keysHeldByOrThrow([], [STAR])).toEqual(new Map())
+      expect(await sp.keysHeldByOrThrow([{ id: U_STAFF, role: STAFF }], [])).toEqual(
+        new Map([[U_STAFF, new Set()]])
+      )
+    } finally {
+      k().off('query', onQuery)
+    }
+    expect(queries).toHaveLength(0)
   })
 })

@@ -97,6 +97,33 @@ describe('migration 600: special permissions', () => {
     expect(Boolean(row.default_all_roles)).toBe(false)
   })
 
+  it('adds nivaro_submission_forms.created_via_permission (nullable) when the table exists; down drops it', async () => {
+    await down(db)
+    await db.schema.dropTableIfExists('nivaro_submission_forms')
+    // No forms table: nothing to add, no error.
+    await up(db)
+    expect(await db.schema.hasTable('nivaro_submission_forms')).toBe(false)
+    await down(db)
+    await db.schema.createTable('nivaro_submission_forms', (t) => {
+      t.increments('id')
+      t.string('name')
+    })
+    await db('nivaro_submission_forms').insert({ name: 'Older form' })
+    await up(db)
+    await up(db)
+    expect(await db.schema.hasColumn('nivaro_submission_forms', 'created_via_permission')).toBe(
+      true
+    )
+    // Every older form keeps NULL (unchanged behaviour).
+    expect((await db('nivaro_submission_forms').first()).created_via_permission).toBeNull()
+    await down(db)
+    expect(await db.schema.hasColumn('nivaro_submission_forms', 'created_via_permission')).toBe(
+      false
+    )
+    await db.schema.dropTable('nivaro_submission_forms')
+    await up(db)
+  })
+
   it('down drops both', async () => {
     await down(db)
     expect(await db.schema.hasTable('nivaro_permissions')).toBe(false)

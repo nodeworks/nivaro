@@ -523,12 +523,14 @@ describe('every role (default_all_roles)', () => {
     expect(list.find((p: { key: string }) => p.key === PUB).default_all_roles).toBe(false)
     const detail = (await call('GET', `/${ASK}`)).json().data
     expect(detail.default_all_roles).toBe(true)
-    // Admin + three creators; the viewer's role cannot sign in.
-    expect(detail.holders_total).toBe(4)
+    // Three creators; the viewer's role cannot sign in; administrators are never counted.
+    expect(detail.holders_total).toBe(3)
     const holders = (await call('GET', `/${ASK}/holders?state=role`)).json()
-    expect(holders.total).toBe(4)
+    expect(holders.total).toBe(3)
     expect(holders.data.every((r: { state: string }) => r.state === 'role')).toBe(true)
-    expect(holders.data.map((r: { user_id: string }) => r.user_id)).not.toContain(VIEWER)
+    expect(holders.data.map((r: { user_id: string }) => r.user_id).sort()).toEqual(
+      [C1, C2, C3].sort()
+    )
   })
 
   it('a person Removed is listed as removed and not counted', async () => {
@@ -536,7 +538,7 @@ describe('every role (default_all_roles)', () => {
       200
     )
     const detail = (await call('GET', `/${ASK}`)).json().data
-    expect(detail.holders_total).toBe(3)
+    expect(detail.holders_total).toBe(2)
     const removed = (await call('GET', `/${ASK}/holders?state=removed`)).json()
     expect(removed.data.map((r: { user_id: string }) => r.user_id)).toEqual([C1])
   })
@@ -569,5 +571,34 @@ describe('every role (default_all_roles)', () => {
     expect((await call('PATCH', `/${ASK}`, asViewer, { default_all_roles: true })).statusCode).toBe(
       403
     )
+  })
+
+  it('admins are left out of holders the same way with every-role off (a role grant to Admin)', async () => {
+    await call('PATCH', `/${ASK}`, asAdmin, { default_all_roles: false })
+    await call('PUT', `/${ASK}/roles/${ADMIN_ROLE}`)
+    await call('PUT', `/${ASK}/roles/${CREATOR_ROLE}`)
+    expect((await call('GET', `/${ASK}`)).json().data.holders_total).toBe(3)
+    const holders = (await call('GET', `/${ASK}/holders?state=role`)).json()
+    expect(holders.data.map((r: { user_id: string }) => r.user_id)).not.toContain(ADMIN)
+  })
+
+  it('PATCH text + default_all_roles is one write: both change, or neither', async () => {
+    const made = (await call('POST', '/', asAdmin, { label: 'Night shift' })).json().data
+    const both = await call('PATCH', `/${made.key}`, asAdmin, {
+      label: 'Night crew',
+      default_all_roles: true
+    })
+    expect(both.statusCode).toBe(200)
+    expect(both.json().data).toMatchObject({ label: 'Night crew', default_all_roles: true })
+    // A code-defined key refuses the text, and the rule does not move either.
+    const refused = await call('PATCH', `/${ASK}`, asAdmin, {
+      label: 'Ask',
+      default_all_roles: false
+    })
+    expect(refused.json().code).toBe('NOT_CUSTOM')
+    expect((await call('GET', `/${ASK}`)).json().data).toMatchObject({
+      label: 'Ask AI',
+      default_all_roles: true
+    })
   })
 })

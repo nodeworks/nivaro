@@ -1,4 +1,5 @@
 import type { FastifyRequest } from 'fastify'
+import type { Knex } from 'knex'
 import { db } from '../db/index.js'
 import { isUniqueViolation } from '../lib/unique-violation.js'
 import type { User } from '../types.js'
@@ -140,18 +141,28 @@ function truthy(v: unknown): boolean {
   return v === true || v === 1 || v === '1'
 }
 
-/** A role's app_access as stored: only an explicit false (0 / '0') turns sign-in off. */
-function signInOff(v: unknown): boolean {
-  return v === false || v === 0 || v === '0'
+/**
+ * THE "role may sign in" rule for every-role keys: a role row's app_access as stored, where only
+ * an explicit false (false / 0 / '0') turns sign-in off. The evaluator, the strict reader, the
+ * routes and the SQL twin below all use it.
+ */
+export function roleSignInAllowed(appAccess: unknown): boolean {
+  return !(appAccess === false || appAccess === 0 || appAccess === '0')
 }
 
-/** May people of this role sign in (role exists, app_access not false)? No role = no. */
-async function roleMaySignIn(role: unknown): Promise<boolean> {
+/** The same rule in SQL, on a `nivaro_roles` alias's app_access column (null counts as allowed). */
+export function whereRoleSignInAllowed<Q extends Knex.QueryBuilder>(qb: Q, column: string): Q {
+  return qb.where((w) => w.whereNull(column).orWhereNot(column, false)) as Q
+}
+
+/** May people of this role sign in (role exists, app_access not false)? No role = no. Throws on
+ *  a read error. */
+export async function roleMaySignIn(role: unknown): Promise<boolean> {
   if (role == null || role === '') return false
   const row = (await db('nivaro_roles')
     .where({ id: String(role) })
     .first('app_access')) as { app_access?: unknown } | undefined
-  return !!row && !signInOff(row.app_access)
+  return !!row && roleSignInAllowed(row.app_access)
 }
 
 /** Keys code declares with `defaultRoles: '*'` in this process. */
@@ -161,7 +172,33 @@ function declaredEveryRole(): string[] {
   return out
 }
 
-async function compute(user: User): Promise<{ set: Set<string>; until: number }> {
+/**
+ * What one evaluation learned before a read failed: used by the read-error answer (readError)
+ * so it never reopens what is known to be closed.
+ */
+interface Facts {
+  /** Keys the catalog has that are NOT open to every role (switched off, or retired). */
+  closed?: Set<string>
+  /** This person's live Removed keys. */
+  denied?: Set<string>
+  /** Whether this person's role exists and may sign in. */
+  maySignIn?: boolean
+}
+
+/** Per app: the closed set from the last catalog read that worked (see Facts.closed). */
+const lastClosed = appMap<'closed', Set<string>>()
+/** Per app: each person's Removed keys as last known here (lower-case user id). */
+const lastDenied = appMap<string, Set<string>>()
+
+function noteDenied(uid: string, deny: Set<string>): void {
+  if (lastDenied.size >= 20_000) lastDenied.clear()
+  lastDenied.set(uid, deny)
+}
+
+async function compute(
+  user: User,
+  facts: Facts = {}
+): Promise<{ set: Set<string>; until: number }> {
   const now = Date.now()
   let until = now + TTL_MS
   const catalogRows = (await db(PERMS).select('key', 'retired_at', 'default_all_roles')) as Array<{
@@ -169,6 +206,12 @@ async function compute(user: User): Promise<{ set: Set<string>; until: number }>
     retired_at: unknown
     default_all_roles: unknown
   }>
+  facts.closed = new Set(
+    catalogRows
+      .filter((r) => r.retired_at != null || !truthy(r.default_all_roles))
+      .map((r) => r.key)
+  )
+  lastClosed.set('closed', facts.closed)
   const inCatalog = new Set(catalogRows.map((r) => r.key))
   const live = catalogRows.filter((r) => r.retired_at == null)
   const active = new Set(live.map((r) => r.key))
@@ -205,7 +248,10 @@ async function compute(user: User): Promise<{ set: Set<string>; until: number }>
       byRole.add(g.permission_key)
     }
   }
+  facts.denied = deny
+  noteDenied(uid, deny)
   const maySignIn = everyRole.size > 0 ? await roleMaySignIn(user.role) : false
+  if (everyRole.size > 0) facts.maySignIn = maySignIn
   const set = new Set<string>()
   for (const key of new Set([...active, ...everyRole])) {
     if (deny.has(key)) continue
@@ -220,19 +266,55 @@ async function cachedSet(user: User): Promise<Set<string>> {
   const hit = cache.get(key)
   if (hit && hit.until > Date.now()) return hit.set
   const gen = fillGeneration
+  const facts: Facts = {}
   let out: { set: Set<string>; until: number }
   try {
-    out = await compute(user)
+    out = await compute(user, facts)
   } catch {
-    // Tables not there yet (an app behind migration 600) or the read failed: every key fails
-    // closed except the ones code opens to every role — they were open before (not cached).
-    return new Set(declaredEveryRole())
+    // Tables not there yet (an app behind migration 600) or a read failed (never cached).
+    return readError(user, facts, hit?.set ?? null)
   }
   if (gen === fillGeneration) {
     if (cache.size >= 20_000) cache.clear()
     cache.set(key, out)
   }
   return out.set
+}
+
+/**
+ * The answer when a read failed (never cached), in order:
+ *  1. this person's last good answer in this app, even if expired;
+ *  2. else, only when this person's role read worked and the role may sign in: the keys code
+ *     opens to every role (they were open before) MINUS every sensitive one, and minus any key
+ *     known to be closed — switched off or retired in a catalog read that worked (this
+ *     evaluation's, else the app's last) — or Removed for this person (this evaluation's grants
+ *     read, else what this process last knew, including its own writes);
+ *  3. else nothing.
+ */
+async function readError(
+  user: User,
+  facts: Facts,
+  stale: Set<string> | null
+): Promise<Set<string>> {
+  if (stale) return new Set(stale)
+  let maySignIn = facts.maySignIn
+  if (maySignIn === undefined) {
+    try {
+      maySignIn = await roleMaySignIn(user.role)
+    } catch {
+      return new Set()
+    }
+  }
+  if (!maySignIn) return new Set()
+  const closed = facts.closed ?? lastClosed.get('closed') ?? new Set<string>()
+  const denied = facts.denied ?? lastDenied.get(String(user.id).toLowerCase())
+  const out = new Set<string>()
+  for (const { def } of declared.values()) {
+    if (def.defaultRoles !== '*' || def.sensitive === true) continue
+    if (closed.has(def.key) || denied?.has(def.key)) continue
+    out.add(def.key)
+  }
+  return out
 }
 
 /** The person's effective keys. Admins: every non-retired key. */
@@ -352,7 +434,7 @@ export async function keysHeldByOrThrow(
       for (const k of wanted) held.add(k)
       continue
     }
-    const maySignIn = !!role && !signInOff(role.app_access)
+    const maySignIn = !!role && roleSignInAllowed(role.app_access)
     const mine = personal.get(uid)
     const viaRole = rid ? roleHas.get(rid) : undefined
     for (const k of wanted) {
@@ -870,44 +952,28 @@ function mustBeCustom(row: PermissionRow): void {
 }
 
 /**
- * An admin switches a key's "every role" rule on or off (any source: core, extension, custom).
- * Off: only role grants and person grants decide. Everyone may be affected, so everyone hears.
+ * An admin changes a permission in one write: the text (label, description, unlocks — admin-made
+ * keys only, NOT_CUSTOM otherwise; also when nothing at all is sent) and/or the "every role"
+ * rule (any key source; off = only role and person grants decide). One UPDATE statement, so the
+ * text and the rule change together or not at all; activity rows, the cache drop and
+ * permissions:changed (to everyone, when the rule moved) follow it.
  */
-export async function setDefaultAllRoles(
+export async function updatePermission(
   key: string,
-  on: boolean,
+  patch: {
+    label?: string
+    description?: string | null
+    unlocks?: string | null
+    default_all_roles?: boolean
+  },
   by: User,
   req?: FastifyRequest
 ): Promise<PermissionRow> {
   const row = await mustRead(key)
-  if (row.default_all_roles === on) return row
-  await db(PERMS).where({ key }).update({ default_all_roles: on })
-  dropPermissionCache()
-  await logActivity({
-    action: on ? 'permission-every-role-on' : 'permission-every-role-off',
-    user: by?.id,
-    collection: PERMS,
-    item: key,
-    comment: on
-      ? `Gave special permission "${row.label}" (${key}) to every role`
-      : `Took special permission "${row.label}" (${key}) away from every role; role grants decide`,
-    req
-  })
-  const people = (await db('nivaro_users')
-    .select('id')
-    .catch(() => [])) as Array<{ id: string }>
-  announce(people.map((p) => String(p.id)))
-  return (await readPermission(key)) as PermissionRow
-}
-
-export async function updateCustom(
-  key: string,
-  patch: { label?: string; description?: string | null; unlocks?: string | null },
-  by: User,
-  req?: FastifyRequest
-): Promise<PermissionRow> {
-  const row = await mustRead(key)
-  mustBeCustom(row)
+  const textGiven =
+    patch?.label !== undefined || patch?.description !== undefined || patch?.unlocks !== undefined
+  const everyGiven = typeof patch?.default_all_roles === 'boolean'
+  if (textGiven || !everyGiven) mustBeCustom(row)
   const next: Record<string, unknown> = {}
   if (patch?.label !== undefined) {
     const label = text(patch.label, 200)
@@ -916,20 +982,71 @@ export async function updateCustom(
   }
   if (patch?.description !== undefined) next.description = text(patch.description)
   if (patch?.unlocks !== undefined) next.unlocks = text(patch.unlocks)
+  const textKeys = Object.keys(next)
+  const on = patch?.default_all_roles === true
+  const everyMoved = everyGiven && row.default_all_roles !== on
+  if (everyMoved) next.default_all_roles = on
   if (Object.keys(next).length === 0) return row
   await db(PERMS).where({ key }).update(next)
+  if (everyMoved) {
+    const closed = new Set(lastClosed.get('closed') ?? [])
+    if (on) closed.delete(key)
+    else closed.add(key)
+    lastClosed.set('closed', closed)
+  }
   dropPermissionCache()
-  await logActivity({
-    action: 'permission-update',
-    user: by?.id,
-    collection: PERMS,
-    item: key,
-    comment: `Changed special permission "${String(next.label ?? row.label)}" (${key}): ${Object.keys(
-      next
-    ).join(', ')}`,
-    req
-  })
+  const label = String(next.label ?? row.label)
+  if (textKeys.length > 0)
+    await logActivity({
+      action: 'permission-update',
+      user: by?.id,
+      collection: PERMS,
+      item: key,
+      comment: `Changed special permission "${label}" (${key}): ${textKeys.join(', ')}`,
+      req
+    })
+  if (everyMoved) {
+    await logActivity({
+      action: on ? 'permission-every-role-on' : 'permission-every-role-off',
+      user: by?.id,
+      collection: PERMS,
+      item: key,
+      comment: on
+        ? `Gave special permission "${label}" (${key}) to every role`
+        : `Took special permission "${label}" (${key}) away from every role; role grants decide`,
+      req
+    })
+    const people = (await db('nivaro_users')
+      .select('id')
+      .catch(() => [])) as Array<{ id: string }>
+    announce(people.map((p) => String(p.id)))
+  }
   return (await readPermission(key)) as PermissionRow
+}
+
+/** An admin switches a key's "every role" rule on or off (any key source). */
+export function setDefaultAllRoles(
+  key: string,
+  on: boolean,
+  by: User,
+  req?: FastifyRequest
+): Promise<PermissionRow> {
+  return updatePermission(key, { default_all_roles: on }, by, req)
+}
+
+/** An admin changes an admin-made permission's text (NOT_CUSTOM for a code-defined one). */
+export function updateCustom(
+  key: string,
+  patch: { label?: string; description?: string | null; unlocks?: string | null },
+  by: User,
+  req?: FastifyRequest
+): Promise<PermissionRow> {
+  return updatePermission(
+    key,
+    { label: patch?.label, description: patch?.description, unlocks: patch?.unlocks },
+    by,
+    req
+  )
 }
 
 /** Refused while a role list names it (PERMISSION_IN_USE, with where). */
@@ -1036,6 +1153,7 @@ export async function setUserGrant(
   if (effect === null) {
     if (!existing) return
     await db(GRANTS).where(where).delete()
+    lastDenied.get(subject)?.delete(key)
     dropPermissionCache()
     await logActivity({
       action: 'permission-clear-user',
@@ -1074,6 +1192,12 @@ export async function setUserGrant(
       if (!isUniqueViolation(err)) throw err
       await db(GRANTS).where(where).update(fields)
     }
+  }
+  {
+    const known = new Set(lastDenied.get(subject) ?? [])
+    if (effect === 'deny') known.add(key)
+    else known.delete(key)
+    noteDenied(subject, known)
   }
   dropPermissionCache()
   await logActivity({
