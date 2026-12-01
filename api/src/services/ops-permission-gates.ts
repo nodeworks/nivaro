@@ -155,3 +155,58 @@ export function requireAdminOrAnyPermission(keys: readonly string[]): preHandler
     throw Object.assign(new Error('Forbidden'), { statusCode: 403, code: 'ADMIN_ONLY' })
   }
 }
+
+/** Where a pipeline route names its template: the template itself, or a row that carries it. */
+const TEMPLATE_OF = {
+  id: null,
+  stateId: { table: 'nivaro_workflow_states', kind: 'uuid' },
+  txId: { table: 'nivaro_workflow_transitions', kind: 'uuid' },
+  bindingId: { table: 'nivaro_workflow_bindings', kind: 'int' }
+} as const
+
+/**
+ * requireAdminOrPermission(key), then — for a holder only — every collection the pipeline is
+ * bound to must be one they can read (an unbound pipeline: none to check), and a new binding's
+ * collection too (`bindsBodyCollection`). `param` names where the route carries the template.
+ * Administrators pass exactly as before.
+ */
+export function pipelineEditGate(
+  key: string,
+  param: keyof typeof TEMPLATE_OF,
+  opts: { bindsBodyCollection?: boolean } = {}
+): preHandlerAsyncHookHandler[] {
+  const gate = requireAdminOrPermission(key)
+  const templateGate: preHandlerAsyncHookHandler = async function pipelineTemplateGate(
+    req: FastifyRequest,
+    reply: FastifyReply
+  ) {
+    if (req.isAdmin) return
+    const raw = (req.params as Record<string, unknown> | undefined)?.[param]
+    const via = TEMPLATE_OF[param]
+    let template: string | null = null
+    if (typeof raw === 'string') {
+      if (via === null) template = ID_SHAPE.uuid.test(raw) ? raw : null
+      else if (ID_SHAPE[via.kind].test(raw)) {
+        const row = (await db(via.table)
+          .where({ id: via.kind === 'int' ? Number(raw) : raw })
+          .first('template')
+          .catch(() => undefined)) as { template?: string | null } | undefined
+        template = row?.template ? String(row.template) : null
+      }
+    }
+    if (!template) return reply.code(404).send({ error: 'Not found' })
+    const bound = (await db('nivaro_workflow_bindings')
+      .where({ template })
+      .pluck('collection')
+      .catch(() => null)) as string[] | null
+    if (bound === null) return reply.code(403).send({ error: 'Forbidden', code: 'ADMIN_ONLY' })
+    const wanted = [...bound]
+    if (opts.bindsBodyCollection) {
+      const c = (req.body as Record<string, unknown> | null | undefined)?.collection
+      if (typeof c === 'string' && c.trim()) wanted.push(c.trim())
+    }
+    if (wanted.length > 0 && !(await readsAllCollections(req.user, wanted)))
+      return reply.code(403).send({ error: 'Forbidden', code: 'ADMIN_ONLY' })
+  }
+  return [gate, templateGate]
+}

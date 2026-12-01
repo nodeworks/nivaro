@@ -6,6 +6,12 @@ import { configEpochNow, onConfigWrite } from '../db/config-epoch.js'
 import { db } from '../db/index.js'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { LAYOUTS_EDIT } from '../services/core-permissions/integrations-people-ops.js'
+import {
+  collectionByParam,
+  collectionFromBody,
+  holderOfKeyForCollection
+} from '../services/ops-permission-gates.js'
 import { buildAddendumRenderOverlay } from '../services/addendum-render.js'
 import { registerAppKeyed } from '../services/app-forget.js'
 import { cacheSetting } from '../services/cache-config.js'
@@ -1561,7 +1567,14 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // POST /collection-layouts
-  app.post('/', { preHandler: requireAdmin }, async (req, reply) => {
+  // core.layouts.edit: a holder (never an administrator) creates and changes forms of
+  // collections they can read. Analysis, drift and role previews stay administrators'.
+  const newLayout = holderOfKeyForCollection(LAYOUTS_EDIT, collectionFromBody())
+  const editLayout = holderOfKeyForCollection(
+    LAYOUTS_EDIT,
+    collectionByParam('nivaro_collection_layouts', 'id', 'int')
+  )
+  app.post('/', { preHandler: newLayout }, async (req, reply) => {
     const body = req.body as {
       collection: string
       name: string
@@ -1685,7 +1698,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // PATCH /collection-layouts/:id
-  app.patch('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/:id', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     if (!isRowId(id)) return reply.code(400).send({ error: 'id must be a number' })
     const existing = await db('nivaro_collection_layouts').where({ id }).first()
@@ -1745,7 +1758,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
 
   // DELETE /collection-layouts/:id — blocked if it is the only layout for the
   // collection, or while another layout or an addendum still points at it.
-  app.delete('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.delete('/:id', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const existing = await db('nivaro_collection_layouts').where({ id }).first()
     if (!existing) return reply.code(404).send({ error: 'Not found' })
@@ -1852,7 +1865,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // POST /collection-layouts/:id/activate
-  app.post('/:id/activate', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/activate', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const existing = await db('nivaro_collection_layouts').where({ id }).first()
     if (!existing) return reply.code(404).send({ error: 'Not found' })
@@ -1874,7 +1887,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
     return reply.send({ data: updated })
   })
 
-  app.get('/:id/preview-html', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/preview-html', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const layout = await db('nivaro_collection_layouts').where({ id }).first()
     if (!layout || layout.layout_type !== 'file')
@@ -2440,7 +2453,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // POST /collection-layouts/:id/clone
-  app.post('/:id/clone', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/clone', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const source = await db('nivaro_collection_layouts').where({ id }).first()
     if (!source) return reply.code(404).send({ error: 'Not found' })
@@ -2582,7 +2595,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // PATCH /collection-layouts/:id/ungrouped-sort — update only the __ungrouped_pos__ row
-  app.patch('/:id/ungrouped-sort', { preHandler: requireAdmin }, async (req, reply) => {
+  app.patch('/:id/ungrouped-sort', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const { ungrouped_sort } = req.body as { ungrouped_sort: number }
     await db('nivaro_layout_field_assignments')
@@ -2598,7 +2611,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // GET /collection-layouts/:id/versions — snapshot history (see migration 211)
-  app.get('/:id/versions', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/versions', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const named = await versionsHaveName()
     const rows = await db('nivaro_layout_versions as v')
@@ -2623,7 +2636,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
 
   // GET /collection-layouts/:id/versions/:versionId — the snapshot itself
   // (the 09-16 col_span recovery had to read the row via SQL; never again).
-  app.get('/:id/versions/:versionId', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/versions/:versionId', { preHandler: editLayout }, async (req, reply) => {
     const { id, versionId } = req.params as { id: string; versionId: string }
     const v = await getLayoutVersion(Number(id), Number(versionId))
     if (!v) return reply.code(404).send({ error: 'Version not found' })
@@ -2633,7 +2646,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   // GET /collection-layouts/:id/versions/:versionId/diff?against=current|<versionId>
   // — what changed between a version and now (or another version); with
   // versionId 'newest' this is "what did the last save change" (#521).
-  app.get('/:id/versions/:versionId/diff', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/versions/:versionId/diff', { preHandler: editLayout }, async (req, reply) => {
     const { id, versionId } = req.params as { id: string; versionId: string }
     const { against } = req.query as { against?: string }
     const from = versionId === 'newest' ? ('newest' as const) : Number(versionId)
@@ -2649,7 +2662,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
 
   // POST /collection-layouts/:id/versions/:versionId/restore — id-preserving,
   // captures a 'before restore' version first so the restore is reversible.
-  app.post('/:id/versions/:versionId/restore', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/versions/:versionId/restore', { preHandler: editLayout }, async (req, reply) => {
     const { id, versionId } = req.params as { id: string; versionId: string }
     const current = await db('nivaro_collection_layouts')
       .where({ id: Number(id) })
@@ -2681,7 +2694,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   })
 
   // PUT /collection-layouts/:id/assignments — bulk replace
-  app.put('/:id/assignments', { preHandler: requireAdmin }, async (req, reply) => {
+  app.put('/:id/assignments', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const layout = await db('nivaro_collection_layouts').where({ id }).first()
     if (!layout) return reply.code(404).send({ error: 'Not found' })
@@ -2800,7 +2813,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   // ─── Layout editor save model: bundle + atomic ops ────────────────────────
   // GET /collection-layouts/:id/bundle — the layout, its groups and placements
   // as the editor edits them, with the rev its next ops batch must name.
-  app.get('/:id/bundle', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/bundle', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     if (!isRowId(id)) return reply.code(400).send({ error: 'id must be a number' })
     const bundle = await loadLayoutBundle(db, Number(id))
@@ -2811,7 +2824,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   // POST /collection-layouts/:id/ops — { ops, base_rev, note? } applied all or
   // nothing; 409 { error: 'stale', bundle } when the layout changed since
   // base_rev, 400 { error, op_index } when an op is refused.
-  app.post('/:id/ops', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/ops', { preHandler: editLayout }, async (req, reply) => {
     const { id } = req.params as { id: string }
     if (!isRowId(id)) return reply.code(400).send({ error: 'id must be a number' })
     const body = (req.body ?? {}) as {
