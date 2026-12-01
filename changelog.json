@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-01T19:51:34.024Z",
+  "generated_at": "2026-12-01T22:46:06.913Z",
   "releases": [
+    {
+      "version": "0.3.230",
+      "tag": "v0.3.230",
+      "date": "2026-12-01T17:45:46-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "links",
+              "text": "settle mirror syncs and never add a link twice",
+              "hash": "b25aca29a"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "hub",
+              "text": "known env list carries JUNCTION_SYNC_SETTLE_MS",
+              "hash": "e53376964"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.229",
       "tag": "v0.3.229",
-      "date": "2026-12-01T14:51:03-05:00",
+      "date": "2026-12-01T14:51:34-05:00",
       "sections": [
         {
           "label": "Added",
