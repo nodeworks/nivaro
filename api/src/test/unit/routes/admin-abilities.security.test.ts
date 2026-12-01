@@ -1051,3 +1051,72 @@ describe('core.support.work_desk', () => {
     expect(await s.canWorkTicket(viewer, ticket)).toBe(true)
   })
 })
+
+// ─── core.records.bulk_edit ──────────────────────────────────────────────────
+
+describe('core.records.bulk_edit', () => {
+  const KEY = 'core.records.bulk_edit'
+
+  beforeAll(async () => {
+    await db().schema.createTable('nivaro_bulk_actions', (t) => {
+      t.increments('id')
+      for (const c of ['collection', 'key', 'kind', 'label', 'icon', 'variant', 'access'])
+        t.string(c)
+      for (const c of ['config', 'guard', 'confirm_text']) t.text(c)
+      t.boolean('is_active')
+      t.boolean('require_reason')
+      t.integer('sort')
+      t.uuid('created_by')
+    })
+    const admin = JSON.stringify({ mode: 'admin' })
+    await db()('nivaro_bulk_actions').insert([
+      {
+        collection: 'things',
+        key: 'update-field',
+        kind: 'builtin',
+        access: admin,
+        is_active: true
+      },
+      { collection: 'things', key: 'transition', kind: 'builtin', access: admin, is_active: true },
+      { collection: 'off', key: 'update-field', kind: 'builtin', access: admin, is_active: false }
+    ])
+  })
+
+  const reqFor = (who: 'holder' | 'other' | 'admin') => {
+    as(who)
+    return { user: { ...h.who }, isAdmin: h.admin } as unknown as FastifyRequest
+  }
+
+  it('a non-holder is refused exactly as before', async () => {
+    const { builtinAllowed } = await import('../../../services/bulk-actions.js')
+    const req = reqFor('other')
+    expect(await builtinAllowed('things', 'update-field', req)).toBe(false)
+    expect(await builtinAllowed('things', 'transition', req)).toBe(false)
+  })
+
+  it('a holder gets Update field and Transition where they are kept for admins', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    const { builtinAllowed, listAvailable } = await import('../../../services/bulk-actions.js')
+    const req = reqFor('holder')
+    expect(await builtinAllowed('things', 'update-field', req)).toBe(true)
+    expect(await builtinAllowed('things', 'transition', req)).toBe(true)
+    const keys = (await listAvailable('things', req)).map((a) => a.key)
+    expect(keys).toEqual(expect.arrayContaining(['update-field', 'transition']))
+    expect(req.isAdmin).toBe(false)
+  })
+
+  it('a holder gets nothing else: merge stays locked, a switched-off action stays off', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    const { builtinAllowed } = await import('../../../services/bulk-actions.js')
+    const req = reqFor('holder')
+    expect(await builtinAllowed('things', 'merge', req)).toBe(false)
+    expect(await builtinAllowed('off', 'update-field', req)).toBe(false)
+  })
+
+  it('an administrator is unchanged', async () => {
+    const { builtinAllowed } = await import('../../../services/bulk-actions.js')
+    const req = reqFor('admin')
+    expect(await builtinAllowed('things', 'update-field', req)).toBe(true)
+    expect(await builtinAllowed('off', 'update-field', req)).toBe(true)
+  })
+})

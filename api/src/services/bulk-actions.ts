@@ -482,7 +482,21 @@ export async function builtinAllowed(
     .first('is_active', 'access')) as Record<string, unknown> | undefined
   if (o && !coerceBool(o.is_active)) return req.isAdmin === true
   const access = b.lockedAccess ? b.defaultAccess : o ? normalizeAccess(o.access) : b.defaultAccess
-  return accessAllowsFor(access, req)
+  if (await accessAllowsFor(access, req)) return true
+  // Special permission core.records.bulk_edit: Update field and Transition where the collection
+  // keeps them for administrators or named roles (never a switched-off one, above). Each record
+  // is still judged as the caller by the route (access, edit locks, transition rules).
+  return BULK_EDIT_KEYS.has(key) && (await holdsBulkEdit(req))
+}
+
+/** The built-ins "Bulk edit from lists" (core.records.bulk_edit) opens. */
+const BULK_EDIT_KEYS: ReadonlySet<string> = new Set(['update-field', 'transition'])
+
+async function holdsBulkEdit(req: FastifyRequest): Promise<boolean> {
+  if (req.isAdmin === true) return true
+  const { hasPermission } = await import('./special-permissions.js')
+  const { RECORDS_BULK_EDIT } = await import('./core-permissions/admin-abilities.js')
+  return hasPermission(req.user, RECORDS_BULK_EDIT, req).catch(() => false)
 }
 
 function fromExtension(def: BulkActionDef, collection: string): AvailableBulkAction {
@@ -573,7 +587,17 @@ export async function listAvailable(
     all.map((a) => a.access),
     req
   )
-  const shown = all.filter((a) => accessAllows(a.access, req, permissions))
+  const bulkEdit = all.some(
+    (a) =>
+      a.kind === 'builtin' && BULK_EDIT_KEYS.has(a.key) && !accessAllows(a.access, req, permissions)
+  )
+    ? await holdsBulkEdit(req)
+    : false
+  const shown = all.filter(
+    (a) =>
+      accessAllows(a.access, req, permissions) ||
+      (bulkEdit && a.kind === 'builtin' && BULK_EDIT_KEYS.has(a.key))
+  )
   // core.records.bulk_delete taken away: the built-in Delete is not offered (builtinAllowed refuses).
   if (
     shown.some((a) => a.kind === 'builtin' && a.key === 'delete') &&
