@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react'
 import type { TrafficEventWire } from '../types'
-import { byOrder, FeatureBoundary, type Registered, safeApplies } from './registry'
+import { FeatureBoundary, forViewer, type Registered, safeApplies } from './registry'
 
 /**
  * Per-row trailing actions in the live events list (open the logged request, show the event
@@ -15,7 +15,7 @@ export const eventActions: EventAction[] = []
 
 export function EventActions({ ev }: { ev: TrafficEventWire }) {
   if (eventActions.length === 0) return null
-  const list = byOrder(eventActions).filter((a) => safeApplies(() => a.applies(ev)))
+  const list = forViewer(eventActions).filter((a) => safeApplies(() => a.applies(ev)))
   if (list.length === 0) return null
   return (
     <span className='inline-flex shrink-0 items-center gap-1' data-tm-event-actions=''>

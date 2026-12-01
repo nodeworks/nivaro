@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import { byOrder, FeatureBoundary, type Registered } from './registry'
+import { FeatureBoundary, forViewer, type Registered } from './registry'
 
 /**
  * Extra summary-strip tiles, appended after the built-in six. Each reads what it needs from
@@ -15,7 +15,7 @@ export function StripTiles() {
   if (stripTiles.length === 0) return null
   return (
     <>
-      {byOrder(stripTiles).map((t) => (
+      {forViewer(stripTiles).map((t) => (
         <FeatureBoundary key={t.id} id={t.id}>
           <t.Component />
         </FeatureBoundary>

@@ -1,6 +1,6 @@
 import { entityLabel, fmtCount, fmtMs, fmtPct, fmtRate } from './EventTicker'
 import { hotCell, hotColumns, hotHeaderItems } from './registry/hotColumns'
-import { byOrder, FeatureBoundary } from './registry/registry'
+import { FeatureBoundary, forViewer } from './registry/registry'
 import { Sparkline } from './Sparkline'
 import type { Lane, TrafficCatalog } from './types'
 import { LANE_LABEL } from './types'
@@ -52,7 +52,7 @@ export function HotEntities({
         </div>
         {hotHeaderItems.length > 0 && (
           <div className='flex flex-wrap items-center gap-1.5'>
-            {byOrder(hotHeaderItems).map((h) => (
+            {forViewer(hotHeaderItems).map((h) => (
               <FeatureBoundary key={h.id} id={h.id}>
                 <h.Component />
               </FeatureBoundary>

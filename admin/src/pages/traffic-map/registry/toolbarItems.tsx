@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import { byOrder, FeatureBoundary, type Registered } from './registry'
+import { FeatureBoundary, forViewer, type Registered } from './registry'
 
 /**
  * Where a header extra sits:
@@ -19,7 +19,7 @@ export interface ToolbarItem extends Registered {
 export const toolbarItems: ToolbarItem[] = []
 
 export function toolbarItemsIn(slot: ToolbarSlot): ToolbarItem[] {
-  return byOrder(toolbarItems).filter((t) => (t.slot ?? 'filters') === slot)
+  return forViewer(toolbarItems).filter((t) => (t.slot ?? 'filters') === slot)
 }
 
 export function ToolbarItems({ slot = 'filters' }: { slot?: ToolbarSlot }) {

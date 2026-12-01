@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react'
 import type { InspectorData } from '../Inspector'
 import type { Selection } from '../types'
-import { byOrder, FeatureBoundary, type Registered, safeApplies } from './registry'
+import { FeatureBoundary, forViewer, type Registered, safeApplies } from './registry'
 
 /**
  * Inspector panels: extra sections a feature adds to the inspector for the selections it
@@ -37,7 +37,7 @@ export function InspectorPanels({
   const resetKey = `${sel.kind}:${sel.id}`
   return (
     <>
-      {byOrder(inspectorPanels)
+      {forViewer(inspectorPanels)
         .filter((p) => (mode === 'live' ? p.live !== false : p.history === true))
         .filter((p) => (p.top === true) === top)
         .filter((p) => safeApplies(() => p.applies(sel, d)))

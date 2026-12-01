@@ -25,6 +25,34 @@ export function byOrder<T extends Registered>(list: readonly T[]): T[] {
     .map((e) => e.x)
 }
 
+/**
+ * Read-only map (special permission core.traffic_map.view, not an administrator): the holder
+ * may read only the map itself (api routes/traffic-map.ts TRAFFIC_MAP_HOLDER_ROUTES). Every
+ * plug-in control, panel, tile, menu and inspector part is left out — they act, or read routes
+ * that stay with administrators — except these, which only change the view or read holder routes.
+ * TrafficMap.tsx sets it on every render from the signed-in person.
+ */
+const READ_ONLY_SAFE: ReadonlySet<string> = new Set([
+  'nodes',
+  'pins-only',
+  'topology-poller',
+  'export-image',
+  'copy-view'
+])
+let readOnlyMap = false
+export function setReadOnlyMap(on: boolean): void {
+  readOnlyMap = on
+}
+export function isReadOnlyMap(): boolean {
+  return readOnlyMap
+}
+
+/** `byOrder`, minus what a read-only viewer never gets. Every UI registry reads through this. */
+export function forViewer<T extends Registered>(list: readonly T[]): T[] {
+  const ordered = byOrder(list)
+  return readOnlyMap ? ordered.filter((x) => READ_ONLY_SAFE.has(x.id)) : ordered
+}
+
 /** `applies` that throws counts as not applying. */
 export function safeApplies(fn: () => boolean): boolean {
   try {

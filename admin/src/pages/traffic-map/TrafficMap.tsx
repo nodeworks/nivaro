@@ -11,6 +11,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SimpleSelect } from '@/components/ui/simple-select'
 import { api } from '@/lib/api'
+// Feature registrations (registry/index.ts) run before the page renders.
+import { useAuth } from '@/lib/auth'
 import { adminRealtime, getSocket, joinWatchRoom } from '@/lib/socket'
 import { cn } from '@/lib/utils'
 import { TrafficMapContext, type TrafficMapContextValue } from './context'
@@ -47,13 +49,12 @@ import { InspectHost } from './inspect/InspectHost'
 import { closeInspect } from './inspect/stack'
 import { MapCanvas } from './MapCanvas'
 import { defaultFilters, laneOf, TrafficModel } from './model'
-// Feature registrations (registry/index.ts) run before the page renders.
 import './registry'
 import { RewindBar } from './RewindBar'
 import { hotRowsTransformed, transformHotRows } from './registry/hotColumns'
 import { PagePanels } from './registry/pagePanels'
 import { useActivePageView } from './registry/pageViews'
-import { FeatureBoundary } from './registry/registry'
+import { FeatureBoundary, setReadOnlyMap } from './registry/registry'
 import { ToolbarItems, toolbarItemsIn } from './registry/toolbarItems'
 import { viewParams } from './registry/viewParams'
 import { type StripData, SummaryStrip } from './SummaryStrip'
@@ -259,6 +260,11 @@ function initialView() {
 }
 
 export default function TrafficMap() {
+  // Not an administrator = a core.traffic_map.view holder (the page guard lets no one else in):
+  // the map reads only, no plug-in controls or inspector history (registry/registry.tsx).
+  const { user } = useAuth()
+  const readOnly = !user?.is_admin
+  setReadOnlyMap(readOnly)
   const modelRef = useRef(new TrafficModel())
   const linked = useRef(initialView())
   const [filters, setFilters] = useState<Filters>(() => linked.current.filters)
@@ -674,7 +680,7 @@ export default function TrafficMap() {
     () => (ready && selection ? describeSelection(m, selection, ef, catalog) : null),
     [m, ready, selection, ef, catalog, tick]
   )
-  const canHistory = historyAvailable(selection)
+  const canHistory = !readOnly && historyAvailable(selection)
   const historyQ = useQuery({
     queryKey: ['traffic-map', 'history', selection?.kind, selection?.id, hours],
     queryFn: async () => {

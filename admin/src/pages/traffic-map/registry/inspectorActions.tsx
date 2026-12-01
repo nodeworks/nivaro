@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react'
 import type { InspectorData } from '../Inspector'
 import type { Selection } from '../types'
-import { byOrder, FeatureBoundary, type Registered, safeApplies } from './registry'
+import { FeatureBoundary, forViewer, type Registered, safeApplies } from './registry'
 
 /**
  * Inspector header actions: small buttons in one compact row right under the inspector header
@@ -16,7 +16,7 @@ export const inspectorActions: InspectorAction[] = []
 
 export function InspectorActions({ sel, d }: { sel: Selection; d: InspectorData }) {
   if (inspectorActions.length === 0) return null
-  const list = byOrder(inspectorActions).filter((a) => safeApplies(() => a.applies(sel, d)))
+  const list = forViewer(inspectorActions).filter((a) => safeApplies(() => a.applies(sel, d)))
   if (list.length === 0) return null
   const resetKey = `${sel.kind}:${sel.id}`
   return (

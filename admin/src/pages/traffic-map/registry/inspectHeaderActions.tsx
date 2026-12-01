@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react'
 import type { InspectPanelProps, InspectRef } from './inspectables'
-import { byOrder, FeatureBoundary, type Registered, safeApplies } from './registry'
+import { FeatureBoundary, forViewer, type Registered, safeApplies } from './registry'
 
 /**
  * Small buttons in the investigation panel header, for the current level (rewind, explain,
@@ -17,7 +17,7 @@ export const inspectHeaderActions: InspectHeaderAction[] = []
 export function InspectHeaderActions(props: InspectPanelProps) {
   if (inspectHeaderActions.length === 0) return null
   const ref = props.inspectRef
-  const list = byOrder(inspectHeaderActions).filter(
+  const list = forViewer(inspectHeaderActions).filter(
     (a) => !a.applies || safeApplies(() => a.applies?.(ref) ?? true)
   )
   if (list.length === 0) return null
