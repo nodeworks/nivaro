@@ -27,17 +27,34 @@ vi.mock('../../../services/activity.js', () => ({
     return 1
   }
 }))
-vi.mock('../../../middleware/authenticate.js', () => ({
-  requireAdmin: async (
-    req: { headers: Record<string, string>; user?: unknown; isAdmin?: boolean },
-    reply: { code: (n: number) => { send: (b: unknown) => unknown } }
-  ) => {
-    const who = req.headers['x-test-user']
-    if (!who?.startsWith('admin')) return reply.code(403).send({ error: 'Admin only' })
-    req.user = { id: who === 'admin2' ? ADMIN2 : ADMIN }
-    req.isAdmin = true
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => ({
+    requireAdmin: async (
+      req: { headers: Record<string, string>; user?: unknown; isAdmin?: boolean },
+      reply: { code: (n: number) => { send: (b: unknown) => unknown } }
+    ) => {
+      const who = req.headers['x-test-user']
+      if (!who?.startsWith('admin')) return reply.code(403).send({ error: 'Admin only' })
+      req.user = { id: who === 'admin2' ? ADMIN2 : ADMIN }
+      req.isAdmin = true
+    }
+  })
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
   }
-}))
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
+})
 vi.mock('../../../services/traffic-inspect/actions-store.js', () => ({
   INVESTIGATIONS_TABLE: 'nivaro_traffic_investigations',
   investigationsReady: async () => true,

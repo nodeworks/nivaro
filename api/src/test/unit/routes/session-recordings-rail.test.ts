@@ -4,15 +4,32 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // Route-harness idiom (external-apis-logs.test.ts): mock the admin gate and
 // the db module before importing the route, then answer each table's query
 // chain with canned rows. The rail service runs for real.
-vi.mock('../../../middleware/authenticate.js', () => ({
-  requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-admin' }
-    req.isAdmin = true
-  }),
-  requireAuth: vi.fn(async (req: { user?: { id: string } }) => {
-    req.user = { id: 'test-user' }
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => ({
+    requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
+      req.user = { id: 'test-admin' }
+      req.isAdmin = true
+    }),
+    requireAuth: vi.fn(async (req: { user?: { id: string } }) => {
+      req.user = { id: 'test-user' }
+    })
   })
-}))
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
+  }
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
+})
 vi.mock('../../../db/index.js', () => ({ db: vi.fn() }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn() }))
 

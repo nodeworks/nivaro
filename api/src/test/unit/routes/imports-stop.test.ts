@@ -24,18 +24,40 @@ vi.mock('../../../db/index.js', async () => {
   return { db: h.mem }
 })
 vi.mock('../../../db/pool-context.js', () => ({ runInBackgroundPool: <T>(fn: () => T) => fn() }))
-vi.mock('../../../middleware/authenticate.js', () => {
-  const sign = async (req: {
-    headers: Record<string, string | undefined>
-    user?: unknown
-    isAdmin?: boolean
-  }) => {
-    const id = req.headers['x-user']
-    if (!id) throw Object.assign(new Error('Unauthorized'), { statusCode: 401 })
-    req.user = { id, status: 'active' }
-    req.isAdmin = req.headers['x-admin'] === '1'
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => {
+    const sign = async (req: {
+      headers: Record<string, string | undefined>
+      user?: unknown
+      isAdmin?: boolean
+    }) => {
+      const id = req.headers['x-user']
+      if (!id) throw Object.assign(new Error('Unauthorized'), { statusCode: 401 })
+      req.user = { id, status: 'active' }
+      req.isAdmin = req.headers['x-admin'] === '1'
+    }
+    return { requireAuth: vi.fn(sign), requireAdmin: vi.fn(sign), authenticate: vi.fn(sign) }
   }
-  return { requireAuth: vi.fn(sign), requireAdmin: vi.fn(sign), authenticate: vi.fn(sign) }
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
+  }
+  return {
+    ...mod,
+    requireAdminOrPermission: () => asAdmin,
+    adminRefusal: (req: { isAdmin?: boolean }) =>
+      req.isAdmin ? null : { error: 'Administrators only', code: 'ADMIN_ONLY' }
+  }
 })
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
 vi.mock('../../../services/collections.js', () => ({
@@ -423,7 +445,8 @@ describe('POST /imports/:id/cancel', () => {
       url: '/imports/mine/cancel',
       headers: { 'x-user': OTHER }
     })
-    expect(other.statusCode).toBe(403)
+    // Someone else's job does not exist for them (special permissions: never a hint).
+    expect(other.statusCode).toBe(404)
     const own = await app.inject({
       method: 'POST',
       url: '/imports/mine/cancel',
@@ -492,7 +515,7 @@ describe('GET /imports/:id/file', () => {
     ).toBe(200)
     expect(
       (await app.inject({ url: '/imports/f/file', headers: { 'x-user': OTHER } })).statusCode
-    ).toBe(403)
+    ).toBe(404)
     expect((await app.inject({ url: '/imports/nope/file', headers: ADMIN })).statusCode).toBe(404)
     expect((await app.inject({ url: '/imports/empty/file', headers: ADMIN })).statusCode).toBe(404)
   })

@@ -29,6 +29,8 @@ export const CONFIG_TABLES: string[] = [
   // identity & access
   'nivaro_roles',
   'nivaro_policies',
+  'nivaro_permissions', //            special permissions catalog (migration 600)
+  'nivaro_permission_grants', //      role grants + person exceptions (person rows: refresh keeps the target's)
   'nivaro_users',
   'nivaro_scope_dimensions',
   'nivaro_user_scopes',

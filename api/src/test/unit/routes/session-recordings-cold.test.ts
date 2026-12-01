@@ -33,13 +33,30 @@ vi.mock('../../../db/index.js', () => {
   ;(db as unknown as Record<string, unknown>).raw = vi.fn((sql: string) => ({ sql }))
   return { db }
 })
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: async () => undefined,
-  requireAuth: async () => undefined,
-  requireAdmin: async (req: { user?: unknown }) => {
-    req.user = { id: 'ADMIN' }
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = () => ({
+    authenticate: async () => undefined,
+    requireAuth: async () => undefined,
+    requireAdmin: async (req: { user?: unknown }) => {
+      req.user = { id: 'ADMIN' }
+    }
+  })
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
   }
-}))
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
+})
 
 import { sessionRecordingRoutes } from '../../../routes/session-recordings.js'
 

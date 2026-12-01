@@ -97,7 +97,9 @@ describe('pickerToggleRefusal — "Hide from pickers" for all users', () => {
       collection: 'orders',
       slug: 'granting-form',
       item: '7',
-      role: 'R1'
+      role: 'R1',
+      // The person too: a pin's role list may name a special permission (perm:<key>).
+      userId: 'U1'
     })
   })
 

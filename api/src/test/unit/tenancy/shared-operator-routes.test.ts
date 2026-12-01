@@ -5,11 +5,28 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // operator route answers an app's administrator 403 SHARED_OPERATOR_ONLY (one gate,
 // services/shared-operator.ts). Self-hosted and Nivaro Cloud are unchanged.
 
-vi.mock('../../../middleware/authenticate.js', async (orig) => ({
-  ...(await orig<object>()),
-  // The caller is an administrator of their app: the gate is what is under test.
-  requireAdmin: async () => {}
-}))
+vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
+  const factory = async (orig) => ({
+    ...(await orig<object>()),
+    // The caller is an administrator of their app: the gate is what is under test.
+    requireAdmin: async () => {}
+  })
+  const mod = (await (factory as unknown as (...a: unknown[]) => unknown)(...mockArgs)) as Record<
+    string,
+    unknown
+  >
+  // Special permissions: routes gated requireAdminOrPermission(key) behave as requireAdmin here.
+  // Like the real requireAdmin: a caller it lets through is an administrator unless it said not.
+  const asAdmin = async (
+    req: { isAdmin?: boolean },
+    reply: { sent?: boolean }
+  ): Promise<unknown> => {
+    const out = await (mod.requireAdmin as (a: unknown, b: unknown) => unknown)(req, reply)
+    if (req.isAdmin === undefined && !reply?.sent) req.isAdmin = true
+    return out
+  }
+  return { ...mod, requireAdminOrPermission: () => asAdmin }
+})
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
 
 const { opsRuntimeRoutes } = await import('../../../routes/ops-runtime.js')

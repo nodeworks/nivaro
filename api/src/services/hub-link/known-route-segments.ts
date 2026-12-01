@@ -224,6 +224,7 @@ export const KNOWN_ROUTE_SEGMENTS: readonly string[] = [
   'signin',
   'sla-rules',
   'smoke',
+  'special-permissions',
   'sql-checks',
   'sql-scratchpad',
   'starter-kits',

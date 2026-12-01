@@ -388,6 +388,17 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
   },
   {
     source: 'core',
+    id: 'core:permission-person-grants',
+    label: 'Special permissions added or removed for one person',
+    reason:
+      'The permission catalog and role grants follow the source like other configuration; who was Added or Removed on this environment (testers, trial access) stays as this environment had it.',
+    table: 'nivaro_permission_grants',
+    kind: 'rows',
+    key: ['permission_key', 'subject_kind', 'subject_id'],
+    where: `[subject_kind] = 'user'`
+  },
+  {
+    source: 'core',
     id: 'core:api-keys',
     label: 'API keys of service and integration accounts',
     reason:
