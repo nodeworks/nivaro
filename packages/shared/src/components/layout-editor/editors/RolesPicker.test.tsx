@@ -42,7 +42,11 @@ async function flush() {
     })
 }
 
-async function mount(value: string[], answer: unknown = { data: PERMS }) {
+async function mount(
+  value: string[],
+  answer: unknown = { data: PERMS },
+  extra: Record<string, unknown> = {}
+) {
   const onChange = vi.fn()
   const request = vi.fn(async (cmd: { _path: string }) => {
     if (cmd._path === '/special-permissions') {
@@ -64,7 +68,7 @@ async function mount(value: string[], answer: unknown = { data: PERMS }) {
         createElement(
           NivaroProvider,
           { client: client as never } as never,
-          createElement(RolesPicker, { value, roles: ROLES, onChange })
+          createElement(RolesPicker, { value, roles: ROLES, onChange, ...extra })
         )
       )
     )
@@ -116,5 +120,23 @@ describe('RolesPicker — special permissions group', () => {
     expect(groupLabels()).toEqual(['Roles'])
     // Catalog unknown: the stored entry shows its key rather than claiming it is unknown.
     expect(host.textContent).toContain('efp.create_pub_request')
+  })
+})
+
+describe('RolesPicker — Task 20 props', () => {
+  it('permissionsGroup={false}: roles only, and the catalog is never read', async () => {
+    const { request } = await mount([], { data: PERMS }, { permissionsGroup: false })
+    await openPicker()
+    expect(groupLabels()).toEqual(['Roles'])
+    expect(document.querySelector('[data-option^="perm:"]')).toBeNull()
+    expect(request.mock.calls.some(([c]) => c._path === '/special-permissions')).toBe(false)
+  })
+
+  it('offerRole narrows the roles offered; a stored role still shows its name', async () => {
+    await mount(['r-eng'], { data: PERMS }, { offerRole: (r: { id: string }) => r.id !== 'r-eng' })
+    expect(host.textContent).toContain('Engineering')
+    await openPicker()
+    expect(option('r-fin')).not.toBeNull()
+    expect(option('r-eng')).toBeNull()
   })
 })

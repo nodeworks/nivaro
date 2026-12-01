@@ -1,3 +1,4 @@
+import { RolesPicker } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Check,
@@ -27,13 +28,22 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
+import { useSpecialPermissionCatalog } from '@/lib/use-special-permissions'
 import { cn, formatRelative } from '@/lib/utils'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface PageWidget {
   id: string
-  type: 'table' | 'kpi' | 'markdown' | 'iframe' | 'recent-activity' | 'query' | 'matrix' | 'record-grid'
+  type:
+    | 'table'
+    | 'kpi'
+    | 'markdown'
+    | 'iframe'
+    | 'recent-activity'
+    | 'query'
+    | 'matrix'
+    | 'record-grid'
   x: number
   y: number
   w: number
@@ -171,7 +181,7 @@ function RoleCombobox({
 
 // ─── Meta form (create + edit) ────────────────────────────────────────────────
 
-function PageMetaForm({
+export function PageMetaForm({
   initial,
   roles,
   saving,
@@ -187,6 +197,7 @@ function PageMetaForm({
   onCancel?: () => void
 }) {
   const [form, setForm] = useState<PageForm>(initial)
+  const permissions = useSpecialPermissionCatalog()
   const [slugTouched, setSlugTouched] = useState(
     !!initial.slug && initial.slug !== slugify(initial.name)
   )
@@ -275,34 +286,19 @@ function PageMetaForm({
 
       {form.is_shared && (
         <div className='space-y-1.5'>
-          <Label>Restrict to roles (optional)</Label>
+          <Label>Who can open it (optional)</Label>
           <p className='text-[11px] text-slate-400'>
-            Check one or more roles — only those roles (and admins) can open the page. Nothing
-            checked = everyone.
+            Only these roles, people holding these special permissions, and admins can open the
+            page. Nothing chosen = everyone.
           </p>
-          <div className='max-h-40 overflow-y-auto rounded-md border border-slate-200 p-1 dark:border-border'>
-            {roles.map((r) => (
-              <label
-                key={r.id}
-                className='flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-[12.5px] hover:bg-muted'
-              >
-                <input
-                  type='checkbox'
-                  checked={form.allowed_roles.includes(r.id)}
-                  onChange={(e) =>
-                    set(
-                      'allowed_roles',
-                      e.target.checked
-                        ? [...form.allowed_roles, r.id]
-                        : form.allowed_roles.filter((x) => x !== r.id)
-                    )
-                  }
-                  className='rounded'
-                />
-                {r.name}
-              </label>
-            ))}
-          </div>
+          <RolesPicker
+            value={form.allowed_roles}
+            roles={roles}
+            permissions={permissions}
+            emptyLabel='Everyone'
+            ariaLabel='Add role or special permission that can open the page'
+            onChange={(ids) => set('allowed_roles', ids)}
+          />
         </div>
       )}
 

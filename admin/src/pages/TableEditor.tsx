@@ -20,6 +20,7 @@ import {
   LayoutOverview,
   normalizeInlineEdit,
   queryKeys,
+  RolesPicker,
   sentenceLabelsFromFields,
   Term,
   TipLayer
@@ -124,6 +125,7 @@ import {
   type RelationType,
   schemaApi
 } from '@/lib/schema-api'
+import { useSpecialPermissionCatalog } from '@/lib/use-special-permissions'
 import { cn, formatNumber, formatRelative, titleCase } from '@/lib/utils'
 import { TreeSection } from '@/pages/DataModel'
 import { FieldRulesSection } from '@/pages/FieldRulesSection'
@@ -6951,7 +6953,7 @@ function AddendumStartStateRow({
   )
 }
 
-function AddendumsSection({ tableName }: { tableName: string }) {
+export function AddendumsSection({ tableName }: { tableName: string }) {
   const qc = useQueryClient()
 
   const { data: col } = useQuery({
@@ -7125,6 +7127,7 @@ function AddendumsSection({ tableName }: { tableName: string }) {
     staleTime: 60_000,
     enabled: enabled && !!tableName
   })
+  const addendumPermissions = useSpecialPermissionCatalog(enabled && !!tableName)
 
   return (
     <div className='overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-border dark:bg-card'>
@@ -7227,7 +7230,7 @@ function AddendumsSection({ tableName }: { tableName: string }) {
                   Role restrictions
                 </p>
                 <p className='text-[11px] text-slate-500 dark:text-slate-400 mt-0.5'>
-                  Roles allowed to create addendums. Leave all unchecked to allow any role.
+                  Roles and special permissions allowed to create addendums. None chosen = any role.
                 </p>
               </div>
               <Button
@@ -7240,29 +7243,16 @@ function AddendumsSection({ tableName }: { tableName: string }) {
                 Save
               </Button>
             </div>
-            {allRoles.length === 0 ? (
-              <p className='mt-2 text-[11px] text-slate-400 italic'>No roles defined.</p>
-            ) : (
-              <div className='grid grid-cols-2 gap-x-4 gap-y-1 mt-2'>
-                {allRoles.map((role) => (
-                  <label
-                    key={role.id}
-                    className='flex items-center gap-1.5 text-[11px] cursor-pointer select-none'
-                  >
-                    <input
-                      type='checkbox'
-                      checked={allowedRoles.includes(role.id)}
-                      onChange={(e) => {
-                        if (e.target.checked) setAllowedRoles((prev) => [...prev, role.id])
-                        else setAllowedRoles((prev) => prev.filter((r) => r !== role.id))
-                      }}
-                      className='rounded'
-                    />
-                    <span className='text-slate-700 dark:text-slate-300'>{role.name}</span>
-                  </label>
-                ))}
-              </div>
-            )}
+            <div className='mt-2'>
+              <RolesPicker
+                value={allowedRoles}
+                roles={allRoles}
+                permissions={addendumPermissions}
+                emptyLabel='Any role'
+                ariaLabel='Add role or special permission that may create addendums'
+                onChange={setAllowedRoles}
+              />
+            </div>
           </div>
         </div>
       )}

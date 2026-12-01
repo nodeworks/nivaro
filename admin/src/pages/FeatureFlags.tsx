@@ -1,3 +1,4 @@
+import { RolesPicker } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, ToggleLeft, Trash2 } from 'lucide-react'
 import { useState } from 'react'
@@ -7,10 +8,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
+import { useSpecialPermissionCatalog } from '@/lib/use-special-permissions'
 
-// Feature flags (#651): ship features dark, turn them on per role or as a
-// stable percentage rollout. Clients read GET /feature-flags/mine; this page
-// is the admin registry.
+// Feature flags (#651): ship features dark, turn them on per role (or special
+// permission, `perm:<key>`) or as a stable percentage rollout. Clients read
+// GET /feature-flags/mine; this page is the admin registry.
 
 interface Flag {
   id: number
@@ -39,10 +41,12 @@ export function FeatureFlagsPage() {
     queryKey: ['roles-lite'],
     queryFn: () => api.get<{ data: Role[] }>('/roles').then((r) => r.data.data)
   })
+  const permissions = useSpecialPermissionCatalog()
   const invalidate = () => void qc.invalidateQueries({ queryKey: ['feature-flags'] })
 
   const create = useMutation({
-    mutationFn: () => api.post('/feature-flags', { key: newKey.trim(), label: newLabel.trim() || null }),
+    mutationFn: () =>
+      api.post('/feature-flags', { key: newKey.trim(), label: newLabel.trim() || null }),
     onSuccess: () => {
       setNewKey('')
       setNewLabel('')
@@ -79,7 +83,8 @@ export function FeatureFlagsPage() {
         </div>
         <p className='mt-0.5 max-w-[72ch] text-[12.5px] text-slate-500 dark:text-muted-foreground'>
           Ship features dark and turn them on per role or as a gradual percentage. Clients read
-          their effective set from <code className='font-mono text-[11.5px]'>/feature-flags/mine</code>.
+          their effective set from{' '}
+          <code className='font-mono text-[11.5px]'>/feature-flags/mine</code>.
         </p>
       </header>
       <div className='min-h-0 flex-1 overflow-y-auto p-6'>
@@ -165,34 +170,15 @@ export function FeatureFlagsPage() {
                     />
                   </div>
                   <div className='flex flex-wrap items-center gap-1.5'>
-                    <span className='text-[11px] text-slate-500'>Roles</span>
-                    {roles.map((r) => {
-                      const on = f.role_ids.includes(r.id)
-                      return (
-                        <button
-                          key={r.id}
-                          type='button'
-                          onClick={() =>
-                            patch.mutate({
-                              id: f.id,
-                              role_ids: on
-                                ? f.role_ids.filter((x) => x !== r.id)
-                                : [...f.role_ids, r.id]
-                            })
-                          }
-                          className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
-                            on
-                              ? 'border-nvr-cyan bg-nvr-cyan/10 font-medium text-nvr-navy dark:text-nvr-cyan'
-                              : 'border-slate-200 text-slate-500 hover:border-slate-300 dark:border-border'
-                          }`}
-                        >
-                          {r.name}
-                        </button>
-                      )
-                    })}
-                    {f.role_ids.length === 0 && (
-                      <span className='text-[11px] text-slate-400'>every role</span>
-                    )}
+                    <span className='text-[11px] text-slate-500'>Who</span>
+                    <RolesPicker
+                      value={f.role_ids}
+                      roles={roles}
+                      permissions={permissions}
+                      emptyLabel='Every role'
+                      ariaLabel={`Add role or special permission for ${f.label || f.key}`}
+                      onChange={(role_ids) => patch.mutate({ id: f.id, role_ids })}
+                    />
                   </div>
                 </div>
               </div>
