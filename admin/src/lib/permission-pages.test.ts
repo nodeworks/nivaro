@@ -70,7 +70,7 @@ describe('permission page table', () => {
     expect(isPageHidden('/chaos', new Set(['/chaos']), member('core.chaos.operate'))).toBe(false)
     expect(isPageHidden('/chaos', new Set(['/chaos']), member())).toBe(true)
     expect(isPageHidden('/chaos', none, member())).toBe(false)
-    expect(isPageHidden('/activity', none, member())).toBe(false)
+    expect(isPageHidden('/activity', none, member('core.activity.read_all'))).toBe(false)
   })
 })
 

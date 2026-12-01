@@ -5,6 +5,7 @@ import { useNivaroClient } from '../context'
 import { del, get, patch, post } from '../lib/commands'
 import { useLiveOps } from '../lib/live-ops'
 import { useLiveRefetchInterval } from '../lib/live-queries'
+import { useMyAccess } from '../lib/use-permission'
 import { cn, formatDateTime, formatNumber } from '../lib/utils'
 import {
   AudienceConfirmPanel,
@@ -70,6 +71,9 @@ const SEVERITY_DOT: Record<string, string> = {
 export function BroadcastView({ className }: { className?: string }) {
   const client = useNivaroClient()
   const qc = useQueryClient()
+  // A core.announcements.post holder composes and sends; AI drafts, test sends and templates
+  // read routes that stay with administrators, so only administrators get them.
+  const isAdmin = useMyAccess().isAdmin
 
   const [subject, setSubject] = useState('')
   const [message, setMessage] = useState('')
@@ -235,6 +239,7 @@ export function BroadcastView({ className }: { className?: string }) {
         }>(get('/announcements/templates'))
         .then((r) => r.data ?? [])
         .catch(() => []),
+    enabled: isAdmin,
     staleTime: 60_000
   })
   const saveTemplate = useMutation({
@@ -374,15 +379,17 @@ export function BroadcastView({ className }: { className?: string }) {
       <div className='max-w-[760px] rounded-lg border border-slate-200 bg-white p-4 dark:border-border dark:bg-card'>
         <p className='text-[13px] font-semibold text-slate-800 dark:text-foreground'>Message</p>
         {/* #2379 — AI drafts per channel from a few bullets; the sender edits and sends. */}
-        <BroadcastDraftPanel
-          audience={fullAudience}
-          channels={channels}
-          severity={severity}
-          onUse={(d) => {
-            if (d.subject !== undefined) setSubject(d.subject)
-            setMessage(d.message)
-          }}
-        />
+        {isAdmin && (
+          <BroadcastDraftPanel
+            audience={fullAudience}
+            channels={channels}
+            severity={severity}
+            onUse={(d) => {
+              if (d.subject !== undefined) setSubject(d.subject)
+              setMessage(d.message)
+            }}
+          />
+        )}
         <input
           value={subject}
           onChange={(e) => setSubject(e.target.value)}
@@ -607,7 +614,7 @@ export function BroadcastView({ className }: { className?: string }) {
               className='h-7 rounded-md border border-slate-200 bg-background px-1.5 text-[12px] dark:border-border'
             />
           </label>
-          {channels.some((c) => c !== 'banner') && (
+          {isAdmin && channels.some((c) => c !== 'banner') && (
             <button
               type='button'
               disabled={!canSend || testSend.isPending}
@@ -633,7 +640,7 @@ export function BroadcastView({ className }: { className?: string }) {
           >
             {send.isPending ? 'Sending…' : 'Send'}
           </button>
-          {savingTemplate ? (
+          {!isAdmin ? null : savingTemplate ? (
             <span className='flex items-center gap-1'>
               <input
                 value={templateName}

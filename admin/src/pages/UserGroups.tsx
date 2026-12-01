@@ -1,7 +1,8 @@
-import { NivaroProvider, TeamsView } from '@nivaro/shared'
 import { createNivaro } from '@nivaro/sdk'
+import { NivaroProvider, TeamsView } from '@nivaro/shared'
 import { Users2 } from 'lucide-react'
 import { useAuth } from '@/lib/auth'
+import { useHolds } from '@/lib/use-page-access'
 
 // Teams live in @nivaro/shared (TeamsView) so headless frontends and the
 // Owner Matrix "Manage teams" slide-over host the same surface — this page is
@@ -11,6 +12,8 @@ const client = createNivaro(window.location.origin, { timeoutMs: 90_000 })
 export function UserGroupsPage() {
   const { user } = useAuth()
   const isAdmin = Boolean(user?.is_admin)
+  // core.teams.manage: teams and their members; suggested teams and scopes stay with admins.
+  const managesTeams = useHolds('core.teams.manage')
 
   return (
     <div className='flex flex-1 min-h-0 flex-col'>
@@ -29,7 +32,7 @@ export function UserGroupsPage() {
         </div>
       </header>
       <NivaroProvider client={client}>
-        <TeamsView canManage={isAdmin} />
+        <TeamsView canManage={isAdmin || managesTeams} canAdminister={isAdmin} />
       </NivaroProvider>
     </div>
   )

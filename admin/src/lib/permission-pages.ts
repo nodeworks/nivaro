@@ -44,11 +44,15 @@ export const PERMISSION_PAGES: readonly PermissionPage[] = [
   { path: '/delivery', keys: ['core.mail.resend'], kind: 'gate' },
   // Reports and activity
   { path: '/reports/scheduled', keys: ['core.reports.schedule'], kind: 'gate' },
-  { path: '/activity', keys: ['core.activity.read_all'], kind: 'opens' },
-  { path: '/activity/audit', keys: ['core.activity.read_all'], kind: 'gate' },
+  // The Log tab (its Table; the Timeline and /activity/:id answer 403 to anyone else). The
+  // Audit report tab stays as it was: its list is an administrator's, and the Table exports
+  // the same audit CSV.
+  { path: '/activity', keys: ['core.activity.read_all'], kind: 'gate' },
   { path: '/analytics/replays', keys: ['core.replays.watch'], kind: 'gate' },
   // Connections
   { path: '/connections/webhooks', keys: ['core.webhooks.manage'], kind: 'gate' },
+  // A webhook's own page (/webhooks/:id; '/webhooks' itself redirects to the tab above).
+  { path: '/webhooks', keys: ['core.webhooks.manage'], kind: 'gate' },
   { path: '/connections/sync-jobs', keys: ['core.sync_jobs.run'], kind: 'gate' },
   // Operations
   { path: '/health', keys: ['core.ops.view_health'], kind: 'gate' },
