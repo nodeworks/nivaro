@@ -395,6 +395,58 @@ describe('core.webhooks.manage', () => {
     expect((await call('GET', '/api/webhooks', asAdmin)).json().data).toHaveLength(4)
   })
 
+  it('a webhook with no create entry is nobody’s but an administrator’s (fail closed)', async () => {
+    h.access.orders = { read: true }
+    await db('nivaro_webhooks').insert({
+      name: 'orphan',
+      collections: '["orders"]',
+      url: 'https://o.test',
+      enabled: true
+    })
+    const id = ((await db('nivaro_webhooks').first('id')) as { id: number }).id
+    expect((await call('GET', '/api/webhooks', as('core.webhooks.manage'))).json().data).toEqual([])
+    expect((await call('GET', `/api/webhooks/${id}`, as('core.webhooks.manage'))).statusCode).toBe(
+      404
+    )
+    expect((await call('GET', `/api/webhooks/${id}`, asAdmin)).statusCode).toBe(200)
+  })
+
+  it('a reused id never goes to the earlier creator: newest create wins, a later delete ends it', async () => {
+    h.access.orders = { read: true }
+    await db('nivaro_webhooks').insert({
+      name: 'reused',
+      collections: '["orders"]',
+      url: 'https://r.test',
+      enabled: true
+    })
+    const id = String(((await db('nivaro_webhooks').first('id')) as { id: number }).id)
+    const entry = (action: string, user: string) => ({
+      action,
+      collection: 'nivaro_webhooks',
+      item: id,
+      user
+    })
+    // The holder made it once, it was deleted, an administrator made the id again.
+    await db('nivaro_activity').insert(entry('create', HOLDER))
+    await db('nivaro_activity').insert(entry('delete', ADMIN))
+    await db('nivaro_activity').insert(entry('create', ADMIN))
+    expect((await call('GET', `/api/webhooks/${id}`, as('core.webhooks.manage'))).statusCode).toBe(
+      404
+    )
+    // Deleted after the holder's create, nothing since: not theirs either.
+    await db('nivaro_activity').where({ item: id }).delete()
+    await db('nivaro_activity').insert(entry('create', HOLDER))
+    await db('nivaro_activity').insert(entry('delete', HOLDER))
+    expect((await call('GET', `/api/webhooks/${id}`, as('core.webhooks.manage'))).statusCode).toBe(
+      404
+    )
+    // Their newest create, nothing after it: theirs.
+    await db('nivaro_activity').insert(entry('create', HOLDER))
+    expect((await call('GET', `/api/webhooks/${id}`, as('core.webhooks.manage'))).statusCode).toBe(
+      200
+    )
+  })
+
   it("a holder's own webhook: headers and secrets never shown, a new address drops them", async () => {
     h.access.orders = { read: true }
     const made = await call('POST', '/api/webhooks', as('core.webhooks.manage'), {

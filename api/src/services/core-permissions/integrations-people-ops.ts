@@ -69,7 +69,7 @@ export const PERMISSIONS: CorePermissionDef[] = [
     label: 'Manage webhooks',
     description: 'Create, change, test and remove webhooks.',
     unlocks:
-      'Managing the webhooks you create yourself, over collections you read in full (every record, every field): a webhook sends whole records out of Nivaro, past User Scopes and field limits. Header values and secrets are never shown back; a new address needs them entered again. Webhooks others made, and sending again with an edited payload, stay with administrators.',
+      'Managing the webhooks you create yourself, over collections you read in full (every record, every field): a webhook sends whole records out of Nivaro, past User Scopes and field limits. Header values and secrets are never shown back; a new address needs them entered again. Webhooks others made, and sending again with an edited payload, stay with administrators. Webhooks you made stop being yours to manage if their creation record is removed by activity retention.',
     sensitive: true
   },
   {

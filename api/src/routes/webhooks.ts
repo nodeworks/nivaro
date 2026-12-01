@@ -5,6 +5,7 @@ import { adminRefusal, requireAdminOrPermission } from '../middleware/authentica
 import { logActivity } from '../services/activity.js'
 import { appBox } from '../services/app-state.js'
 import { WEBHOOKS_MANAGE } from '../services/core-permissions/integrations-people-ops.js'
+import { selectInChunks, whereInList } from '../services/db-batch.js'
 import { assertInstanceAccess, InstanceAccessError } from '../services/instance-guard.js'
 import { readsAllCollections, readsCollectionsInFull } from '../services/ops-permission-gates.js'
 import {
@@ -132,21 +133,51 @@ export async function webhooksRoutes(app: FastifyInstance) {
   // A holder reaches only a webhook they created (its create in the activity log names them —
   // a webhook whose create entry is gone is nobody's but an administrator's) over collections
   // they read in full.
-  const madeBy = async (id: number): Promise<string | null> => {
-    const row = (await db('nivaro_activity')
-      .where({ collection: 'nivaro_webhooks', item: String(id), action: 'create' })
-      .orderBy('id', 'asc')
-      .first('user')
-      .catch(() => undefined)) as { user?: string | null } | undefined
-    return row?.user ? String(row.user) : null
+  /**
+   * Who made each webhook: the NEWEST create entry for its id, and nobody when a delete entry
+   * for that id comes after it (a reused id never goes to the earlier creator). One batched read.
+   */
+  const madeBy = async (ids: number[]): Promise<Map<string, string | null>> => {
+    const out = new Map<string, string | null>()
+    const keys = [...new Set(ids.map(String))]
+    if (keys.length === 0) return out
+    const rows = (await selectInChunks(keys, 1000, (chunk) =>
+      whereInList(
+        db('nivaro_activity')
+          .where({ collection: 'nivaro_webhooks' })
+          .whereIn('action', ['create', 'delete']),
+        'item',
+        chunk
+      ).select('id', 'item', 'action', 'user')
+    ).catch(() => [])) as Array<{ id: number; item: string; action: string; user: string | null }>
+    const last = new Map<string, { id: number; action: string; user: string | null }>()
+    for (const r of rows) {
+      const k = String(r.item)
+      const had = last.get(k)
+      if (!had || Number(r.id) > had.id)
+        last.set(k, { id: Number(r.id), action: r.action, user: r.user })
+    }
+    for (const k of keys) {
+      const l = last.get(k)
+      out.set(k, l?.action === 'create' && l.user ? String(l.user) : null)
+    }
+    return out
   }
-  const reaches = async (req: FastifyRequest, row: WebhookRow | undefined): Promise<boolean> => {
-    if (!row) return false
-    if (req.isAdmin === true) return true
-    const maker = await madeBy(row.id)
-    if (!maker || maker.toLowerCase() !== String(req.user?.id ?? '').toLowerCase()) return false
-    return readsCollectionsInFull(req.user, parseJson<string[]>(row.collections) ?? [])
+  const reachable = async (req: FastifyRequest, rows: WebhookRow[]): Promise<WebhookRow[]> => {
+    if (req.isAdmin === true) return rows
+    const makers = await madeBy(rows.map((r) => r.id))
+    const me = String(req.user?.id ?? '').toLowerCase()
+    const out: WebhookRow[] = []
+    for (const row of rows) {
+      const maker = makers.get(String(row.id))
+      if (!maker || maker.toLowerCase() !== me) continue
+      if (await readsCollectionsInFull(req.user, parseJson<string[]>(row.collections) ?? []))
+        out.push(row)
+    }
+    return out
   }
+  const reaches = async (req: FastifyRequest, row: WebhookRow | undefined): Promise<boolean> =>
+    !!row && (await reachable(req, [row])).length === 1
   /** What a person sees of a webhook: a non-admin never sees a header value or a secret. */
   const shown = (req: FastifyRequest, row: WebhookRow) => {
     const out = maskWebhook(row)
@@ -180,8 +211,7 @@ export async function webhooksRoutes(app: FastifyInstance) {
   app.get('/', async (req) => {
     const rows = (await db('nivaro_webhooks').orderBy('name', 'asc')) as WebhookRow[]
     if (req.isAdmin) return { data: rows.map(maskWebhook) }
-    const mine: WebhookRow[] = []
-    for (const row of rows) if (await reaches(req, row)) mine.push(row)
+    const mine = await reachable(req, rows)
     return { data: mine.map((row) => shown(req, row)) }
   })
 
