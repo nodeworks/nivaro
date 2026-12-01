@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-01T13:56:18.086Z",
+  "generated_at": "2026-12-01T14:48:36.008Z",
   "releases": [
+    {
+      "version": "0.3.228",
+      "tag": "v0.3.228",
+      "date": "2026-12-01T09:48:17-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "addendums",
+              "text": "an addendum's pipeline starts past skipped steps",
+              "hash": "570491a1f"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.227",
       "tag": "v0.3.227",
-      "date": "2026-12-01T08:55:58-05:00",
+      "date": "2026-12-01T08:56:18-05:00",
       "sections": [
         {
           "label": "Added",
