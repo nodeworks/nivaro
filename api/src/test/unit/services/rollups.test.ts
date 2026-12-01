@@ -439,3 +439,55 @@ describe('roundToScale', () => {
     expect(roundToScale(v, s)).toBe(want)
   })
 })
+
+describe('a text link column is matched with a text id (nivaro_addendums.parent_id)', () => {
+  const entry: RollupContributorEntry = {
+    parentCollection: 'workflows',
+    parentFk: 'parent_id',
+    rollupField: 'increase_amount',
+    sources: [
+      rollupSource({
+        related_collection: 'nivaro_addendums',
+        fk_field: 'parent_id',
+        value_field: 'new_amount',
+        filter: { parent_collection: 'workflows', status: 'approved' }
+      })
+    ]
+  }
+  const withTypes = (types: Record<string, string>) => {
+    ;(db as unknown as { raw: unknown }).raw = vi.fn(async (_sql: string, b: unknown[]) => {
+      const t = types[String(b?.[1])]
+      return t ? [{ t, s: null }] : []
+    })
+  }
+  afterEach(() => {
+    clearDecimalScaleCache()
+    delete (db as unknown as { raw?: unknown }).raw
+  })
+
+  it('binds the parent id as text for an nvarchar link column, so the index seeks', async () => {
+    withTypes({ parent_id: 'nvarchar', increase_amount: 'decimal' })
+    const child = aggregateChain(-11154)
+    const update = vi.fn().mockResolvedValue(1)
+    vi.mocked(db).mockImplementation((table: unknown) => {
+      if (table === 'nivaro_addendums') return child as never
+      if (table === 'workflows') return parentChain(null, 'increase_amount', update, []) as never
+      throw new Error(`unexpected table ${String(table)}`)
+    })
+    await recalcRollupsForParent(entry, 371590)
+    expect(child.where).toHaveBeenCalledWith('parent_id', '371590')
+    expect(update).toHaveBeenCalledWith({ increase_amount: -11154 })
+  })
+
+  it('leaves the id as it is for a numeric link column', async () => {
+    withTypes({ parent_id: 'int' })
+    const child = aggregateChain(5)
+    vi.mocked(db).mockImplementation((table: unknown) => {
+      if (table === 'nivaro_addendums') return child as never
+      if (table === 'workflows') return parentChain(5, 'increase_amount', vi.fn(), []) as never
+      throw new Error(`unexpected table ${String(table)}`)
+    })
+    await recalcRollupsForParent(entry, 371590)
+    expect(child.where).toHaveBeenCalledWith('parent_id', 371590)
+  })
+})

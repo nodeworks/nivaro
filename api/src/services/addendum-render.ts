@@ -1,5 +1,6 @@
 import { Parser } from 'expr-eval'
 import { db } from '../db/index.js'
+import { refreshAddendumRollups } from './addendum-rollups.js'
 import { loadAddendums } from './pipeline-subject.js'
 import { matchesParentFilter, parseRollupFormula } from './rollups.js'
 
@@ -259,6 +260,11 @@ export async function storeAddendumImpact(
     }
     if (!opts.keepCostImpact) patch.cost_impact = impact.delta
     await db('nivaro_addendums').where({ id: addendumId }).update(patch)
+    await refreshAddendumRollups({
+      id: addendumId,
+      parent_collection: collection,
+      parent_id: parentId
+    })
   } catch (err) {
     console.warn('[addendums] impact not stored:', (err as Error).message)
   }

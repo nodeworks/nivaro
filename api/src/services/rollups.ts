@@ -214,7 +214,7 @@ async function computeFormulaRollup(cfg: RollupSource, id: unknown): Promise<num
   const hopFks = [...new Set(dotted.map((d) => d.split('.')[0]))]
 
   const rows = (await db(cfg.related_collection)
-    .where(cfg.fk_field, id as Knex.Value)
+    .where(cfg.fk_field, await fkValue(cfg, id))
     .modify((q) => applyRollupFilter(q, cfg.filter))
     .select(['id', ...direct, ...hopFks])) as Array<Record<string, unknown>>
   if (rows.length === 0) return cfg.aggregate === 'count' ? 0 : null
@@ -383,7 +383,7 @@ OPTION (MAXRECURSION 100)`
 
     if (cfg.aggregate === 'count') {
       const r = (await db(cfg.related_collection)
-        .where(cfg.fk_field, id as Knex.Value)
+        .where(cfg.fk_field, await fkValue(cfg, id))
         .modify((q) => applyRollupFilter(q, cfg.filter))
         .count('* as v')
         .first()) as { v: number } | undefined
@@ -400,7 +400,7 @@ OPTION (MAXRECURSION 100)`
       const cols = [cfg.value_field]
       if (cfg.aggregate === 'weighted_avg' && cfg.weight_field) cols.push(cfg.weight_field)
       const rows = (await db(cfg.related_collection)
-        .where(cfg.fk_field, id as Knex.Value)
+        .where(cfg.fk_field, await fkValue(cfg, id))
         .modify((q) => applyRollupFilter(q, cfg.filter))
         .limit(10_000)
         .select(cols)) as Array<Record<string, unknown>>
@@ -428,7 +428,7 @@ OPTION (MAXRECURSION 100)`
     }
 
     const r = (await db(cfg.related_collection)
-      .where(cfg.fk_field, id as Knex.Value)
+      .where(cfg.fk_field, await fkValue(cfg, id))
       .modify((q) => applyRollupFilter(q, cfg.filter))
       [cfg.aggregate as 'sum' | 'avg' | 'min' | 'max'](`${cfg.value_field} as v`)
       .first()) as { v: number | null } | undefined
@@ -515,6 +515,8 @@ async function computeRollupValueBatch(
   try {
     const fk = cfg.fk_field
     const keyOf = (v: unknown) => String(v)
+    // The link column's own type: text ids for a text column (see fkValues).
+    const bindIds = await fkValues(cfg, ids)
     const empty = cfg.aggregate === 'count' ? 0 : null
 
     if (cfg.value_formula) {
@@ -527,7 +529,7 @@ async function computeRollupValueBatch(
       const dotted = [...new Set(refs.filter((r) => r.includes('.')))]
       const hopFks = [...new Set(dotted.map((d) => d.split('.')[0]))]
       const rows = await selectInChunks(
-        ids,
+        bindIds,
         BATCH_CHUNK,
         (chunk) =>
           db(cfg.related_collection)
@@ -583,7 +585,7 @@ async function computeRollupValueBatch(
 
     if (cfg.aggregate === 'median' || cfg.aggregate === 'distinct_count') {
       const rows = await selectInChunks(
-        ids,
+        bindIds,
         BATCH_CHUNK,
         (chunk) =>
           db(cfg.related_collection)
@@ -619,7 +621,7 @@ async function computeRollupValueBatch(
     // sum / avg / min / max / count — one GROUP BY per chunk.
     const agg = cfg.aggregate as 'sum' | 'avg' | 'min' | 'max' | 'count'
     const grouped = await selectInChunks(
-      ids,
+      bindIds,
       BATCH_CHUNK,
       (chunk) =>
         db(cfg.related_collection)
@@ -911,12 +913,29 @@ export function roundToScale(v: number, scale: number): number {
 }
 
 const DECIMAL_TYPES = new Set(['decimal', 'numeric', 'money', 'smallmoney'])
-const scaleCache = registerAppKeyed(new Map<string, Promise<number | null>>())
+const TEXT_TYPES = new Set([
+  'char',
+  'nchar',
+  'varchar',
+  'nvarchar',
+  'text',
+  'ntext',
+  'character',
+  'character varying',
+  'tinytext',
+  'mediumtext',
+  'longtext'
+])
+interface ColumnInfo {
+  type: string
+  scale: number | null
+}
+const columnInfoCache = registerAppKeyed(new Map<string, Promise<ColumnInfo | null>>())
 
-/** The scale of a decimal / numeric / money column; null for any other type or when unknown. */
-export function decimalScaleOf(collection: string, column: string): Promise<number | null> {
+/** A column's data type (lower case) and numeric scale, learnt once per app; null when unknown. */
+function columnInfoOf(collection: string, column: string): Promise<ColumnInfo | null> {
   const key = `${currentTenantKey()}\u0001${collection.toLowerCase()}\u0001${column.toLowerCase()}`
-  let hit = scaleCache.get(key)
+  let hit = columnInfoCache.get(key)
   if (!hit) {
     hit = (async () => {
       const row =
@@ -938,22 +957,46 @@ export function decimalScaleOf(collection: string, column: string): Promise<numb
               .first('data_type as t', 'numeric_scale as s')) as
               | { t?: unknown; s?: unknown }
               | undefined)
-      const type = String(row?.t ?? '').toLowerCase()
-      if (!DECIMAL_TYPES.has(type) || row?.s == null) return null
-      const n = Number(row.s)
-      return Number.isInteger(n) ? n : null
+      if (!row) return null
+      const n = row.s == null ? null : Number(row.s)
+      return {
+        type: String(row.t ?? '').toLowerCase(),
+        scale: n != null && Number.isInteger(n) ? n : null
+      }
     })().catch(() => {
-      scaleCache.delete(key)
+      columnInfoCache.delete(key)
       return null
     })
-    scaleCache.set(key, hit)
+    columnInfoCache.set(key, hit)
   }
   return hit
 }
 
+/** The scale of a decimal / numeric / money column; null for any other type or when unknown. */
+export async function decimalScaleOf(collection: string, column: string): Promise<number | null> {
+  const info = await columnInfoOf(collection, column)
+  if (!info || !DECIMAL_TYPES.has(info.type)) return null
+  return info.scale
+}
+
+/**
+ * The parent id(s) as the child's link column stores them. A text link column
+ * (nivaro_addendums.parent_id) compared with a number makes SQL Server convert
+ * the COLUMN on every row: no index seek, and an error on the first value that
+ * is not a number. Bind text for a text column; anything else is left as is.
+ */
+async function fkValues(cfg: RollupSource, ids: unknown[]): Promise<Knex.Value[]> {
+  const info = await columnInfoOf(cfg.related_collection, cfg.fk_field)
+  if (!info || !TEXT_TYPES.has(info.type)) return ids as Knex.Value[]
+  return ids.map((v) => (v == null ? v : String(v))) as Knex.Value[]
+}
+async function fkValue(cfg: RollupSource, id: unknown): Promise<Knex.Value> {
+  return (await fkValues(cfg, [id]))[0]
+}
+
 /** Forget learnt column scales (tests; a column altered at run time). */
 export function clearDecimalScaleCache(): void {
-  scaleCache.clear()
+  columnInfoCache.clear()
 }
 
 // A stored rollup can itself feed another stored rollup (lines → order total

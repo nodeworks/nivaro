@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
+import { refreshAddendumRollups } from './addendum-rollups.js'
 
 /**
  * Addendum approval — the ONE apply-back implementation, shared by:
@@ -527,6 +528,12 @@ async function applyClaimedApproval(
     approved_at: now,
     updated_at: now
   })
+  // Raw write: stored rollups that read approved addendums (Increase Amount) recalc here.
+  await refreshAddendumRollups({
+    id: addendumId,
+    parent_collection: parentCollection,
+    parent_id: parentId
+  })
 
   const existingOrder = await db('nivaro_addendum_approvals')
     .where({ addendum_id: addendumId })
@@ -753,6 +760,11 @@ export async function revertAddendumApproval(
   await db('nivaro_addendums').where({ id: addendumId }).update({
     status: 'reverted',
     updated_at: now
+  })
+  await refreshAddendumRollups({
+    id: addendumId,
+    parent_collection: parentCollection,
+    parent_id: parentId
   })
 
   return {

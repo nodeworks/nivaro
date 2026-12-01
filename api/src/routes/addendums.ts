@@ -3,6 +3,7 @@ import { insertReturningId } from '../db/dialect/ef.js'
 import { db } from '../db/index.js'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { refreshAddendumRollups } from '../services/addendum-rollups.js'
 import { addendumSummaryBatch } from '../services/addendum-summary.js'
 import { writeStartHistory } from '../services/instance-start.js'
 import { can } from '../services/permissions.js'
@@ -790,6 +791,7 @@ export async function addendumsRoutes(app: FastifyInstance) {
       patch.timeline_impact_days = body.timeline_impact_days ?? null
 
     await db('nivaro_addendums').where({ id }).update(patch)
+    await refreshAddendumRollups({ ...existing, id })
     if ('data' in body && patch.data) {
       // A line set the draft did not carry at create gets its base now, so
       // approval diffs it against the lines as they were when it was proposed.
@@ -866,6 +868,7 @@ export async function addendumsRoutes(app: FastifyInstance) {
     }
 
     await db('nivaro_addendums').where({ id }).delete()
+    await refreshAddendumRollups({ ...existing, id })
     void syncAddendumInQueues(id, String(existing.parent_collection), String(existing.parent_id))
     void announceAddendumChange(id, {
       collection: String(existing.parent_collection),
@@ -907,6 +910,7 @@ export async function addendumsRoutes(app: FastifyInstance) {
     }
 
     await db('nivaro_addendums').where({ id }).update({ status: 'review', updated_at: new Date() })
+    await refreshAddendumRollups({ ...existing, id })
 
     await logActivity({
       action: 'submit_review',
