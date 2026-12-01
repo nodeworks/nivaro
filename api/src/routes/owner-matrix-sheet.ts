@@ -22,6 +22,11 @@ import {
   OwnerSheetStaleError
 } from '../services/owner-matrix-sheet-db.js'
 import { snapshotOwnerMatrixVersion } from '../services/owner-matrix-versions.js'
+import {
+  MATCH_FIELDS,
+  ownGroupEditRefusal,
+  selfAssignRefusal
+} from '../services/owner-self-assign.js'
 import { bustOwnerGroupCache } from '../services/pipeline-engine.js'
 import { buildXlsx } from '../services/xlsx-writer.js'
 
@@ -166,6 +171,29 @@ export async function ownerMatrixSheetRoutes(app: FastifyInstance): Promise<void
         data: previewBody(plan, out.hash)
       })
     if (opsEmpty(plan.ops)) return reply.send({ data: { applied: false, version: null } })
+    // A non-admin holder of the owner matrix never makes themselves an owner through a sheet:
+    // no adding themselves or a team they are in, no re-matching a group they own through.
+    if (!req.isAdmin) {
+      const selfAdd = await selfAssignRefusal(req, {
+        users: [
+          ...plan.ops.inserts.flatMap((i) => i.users),
+          ...plan.ops.updates.flatMap((u) => u.add_users)
+        ],
+        teams: [
+          ...plan.ops.inserts.flatMap((i) => i.teams),
+          ...plan.ops.updates.flatMap((u) => u.add_teams)
+        ]
+      })
+      const own =
+        selfAdd ??
+        (await ownGroupEditRefusal(
+          req,
+          plan.ops.updates
+            .filter((u) => MATCH_FIELDS.some((f) => u.set[f] !== undefined))
+            .map((u) => u.id)
+        ))
+      if (own) return reply.code(403).send(own)
+    }
 
     // The undo: the matrix as it is now, stored as an owner-matrix version.
     const version = await snapshotOwnerMatrixVersion(

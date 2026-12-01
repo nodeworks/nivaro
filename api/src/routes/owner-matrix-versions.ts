@@ -6,6 +6,7 @@ import { PIPELINES_EDIT_OWNER_MATRIX } from '../services/core-permissions/record
 import {
   diffOwnerMatrix,
   loadOwnerMatrixVersion,
+  normalizeSnapshot,
   OWNER_MATRIX_VERSIONS_TABLE,
   type OwnerMatrixDiff,
   ownerMatrixVersionsReady,
@@ -13,6 +14,7 @@ import {
   restoreOwnerMatrixVersion,
   snapshotOwnerMatrixVersion
 } from '../services/owner-matrix-versions.js'
+import { matrixSelfAssignRefusal } from '../services/owner-self-assign.js'
 import { hasPermission } from '../services/special-permissions.js'
 
 /** Admins, or holders of core.pipelines.edit_owner_matrix (special permission; never made admin). */
@@ -295,6 +297,17 @@ export async function ownerMatrixVersionRoutes(app: FastifyInstance) {
       const { id, versionId } = req.params as { id: string; versionId: string }
       const target = await loadOwnerMatrixVersion(id, Number(versionId))
       if (!target) return reply.code(404).send({ error: 'Version not found' })
+      // A non-admin holder never restores themselves into ownership (core.pipelines.
+      // edit_owner_matrix): their memberships and the groups they own through must stay as now.
+      if (!req.isAdmin) {
+        const refusal = await readOwnerMatrix(id)
+          .then((live) => matrixSelfAssignRefusal(req, live, normalizeSnapshot(target.snapshot)))
+          .catch(() => ({
+            error: 'Could not check this restore. Try again, or ask an administrator.',
+            code: 'SELF_ASSIGN_CHECK_FAILED'
+          }))
+        if (refusal) return reply.code(403).send(refusal)
+      }
       // The CURRENT matrix first — restoring is itself reversible.
       await snapshotOwnerMatrixVersion(id, req.user?.id, 'before restore', { force: true })
       let result: Awaited<ReturnType<typeof restoreOwnerMatrixVersion>>

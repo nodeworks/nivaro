@@ -36,6 +36,7 @@ import { writeStartHistory } from '../services/instance-start.js'
 import { adminOnlyMoveMessages, holdsForceMove } from '../services/manual-transition-gate.js'
 import { originFields, originSelect } from '../services/note-authorship.js'
 import { holderPipelineListFilter, pipelineEditGate } from '../services/ops-permission-gates.js'
+import { ownGroupEditRefusal, selfAssignRefusal } from '../services/owner-self-assign.js'
 import { can, getAllowedFields } from '../services/permissions.js'
 import {
   notePreviewRead,
@@ -1576,6 +1577,9 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     if (!userId || groupIds.length === 0)
       return reply.code(400).send({ error: 'user_id and group_ids are required' })
     if (groupIds.length > 500) return reply.code(422).send({ error: 'cap is 500 groups per call' })
+    // A non-admin holder of the owner matrix never makes themselves an owner.
+    const selfAdd = await selfAssignRefusal(req, { users: [userId] })
+    if (selfAdd) return reply.code(403).send(selfAdd)
     let added = 0
     for (const gid of groupIds) {
       const exists = await db('nivaro_pipeline_owner_group_users')
@@ -4157,6 +4161,14 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       priority?: number
       max_wip?: number | null
     }
+    // What decides which records the group owns: never for a group the holder owns through.
+    if (
+      body &&
+      (body.filters !== undefined || body.is_default !== undefined || body.priority !== undefined)
+    ) {
+      const own = await ownGroupEditRefusal(req, [groupId])
+      if (own) return reply.code(403).send(own)
+    }
     await db('nivaro_pipeline_owner_groups')
       .where({ id: groupId })
       .update({
@@ -4211,6 +4223,9 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       db('nivaro_user_groups').where({ id: team_id }).first('id', 'name')
     ])
     if (!group || !team) return reply.code(404).send({ error: 'Group or team not found' })
+    // A non-admin holder never links a team they are in (that makes them an owner).
+    const selfAdd = await selfAssignRefusal(req, { teams: [team_id] })
+    if (selfAdd) return reply.code(403).send(selfAdd)
     const existing = await db('nivaro_pipeline_owner_group_teams')
       .where({ group: groupId, team_id })
       .first('id')
@@ -4275,6 +4290,9 @@ export async function pipelinesRoutes(app: FastifyInstance) {
           error: 'Groups belong to different states — merge only covers duplicates within one state'
         })
       }
+      // Moving the holder's own group (they own through it) onto another group's records.
+      const own = await ownGroupEditRefusal(req, [String(groupId)])
+      if (own) return reply.code(403).send(own)
       await snapshotTemplateVersion(
         String(source.template),
         req.user?.id,
@@ -4324,6 +4342,9 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
     const user = await db('nivaro_users').where({ id: body.user }).first()
     if (!user) return reply.code(400).send({ error: 'User not found' })
+    // A non-admin holder of the owner matrix never adds themselves.
+    const selfAdd = await selfAssignRefusal(req, { users: [body.user] })
+    if (selfAdd) return reply.code(403).send(selfAdd)
 
     // Ignore duplicate (group, user) — return the existing/new link either way.
     const existing = await db<OwnerGroupUser>('nivaro_pipeline_owner_group_users')

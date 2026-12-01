@@ -139,6 +139,7 @@ export const PERMISSIONS: CorePermissionDef[] = [
     label: 'Edit the owner matrix',
     description: 'Change who owns each pipeline step: owner groups, their people and teams.',
     unlocks:
-      "Reading and editing pipelines' owner matrices: owner groups, their filters, people and teams, the sheet import and its versions. The rest of the pipeline editor stays with administrators."
+      "Reading and editing pipelines' owner matrices: owner groups, their filters, people and teams, the sheet import and its versions. Never yourself: you cannot add yourself or a team you are in, or change a group you own through. The rest of the pipeline editor stays with administrators.",
+    sensitive: true
   }
 ]

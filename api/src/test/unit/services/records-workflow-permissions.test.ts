@@ -101,6 +101,7 @@ describe('the records + workflow catalog', () => {
     ).toEqual([
       'core.activity.undo_others',
       'core.fields.edit_admin_only',
+      'core.pipelines.edit_owner_matrix',
       'core.records.purge',
       'core.records.reassign_owners',
       'core.workflow.approve_on_behalf',

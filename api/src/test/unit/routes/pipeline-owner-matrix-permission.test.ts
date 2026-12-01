@@ -14,7 +14,11 @@ const s = vi.hoisted(() => ({
   impactOpts: null as null | { visible?: (c: string, items: string[]) => Promise<string[]> },
   gapsOpts: null as null | { visible?: (c: string, items: string[]) => Promise<string[]> },
   visible: new Set<string>(['1']),
-  gatesThrow: false
+  gatesThrow: false,
+  /** Per table: what .first() answers and what awaiting the builder answers. */
+  first: {} as Record<string, unknown>,
+  rows: {} as Record<string, unknown[]>,
+  inserted: [] as Array<{ table: string; row: unknown }>
 }))
 
 vi.mock('../../../middleware/authenticate.js', () => {
@@ -72,7 +76,8 @@ vi.mock('../../../services/record-access.js', async (orig) => ({
   )
 }))
 vi.mock('../../../db/index.js', () => {
-  const db = vi.fn(() => {
+  const db = vi.fn((table?: string) => {
+    const t = String(table ?? '').split(' ')[0]
     const c: Record<string, unknown> = {}
     for (const m of [
       'where',
@@ -86,9 +91,15 @@ vi.mock('../../../db/index.js', () => {
       'count'
     ])
       c[m] = vi.fn(() => c)
-    c.first = vi.fn(async () => undefined)
+    c.first = vi.fn(async () => s.first[t])
+    c.insert = vi.fn((row: unknown) => {
+      s.inserted.push({ table: t, row })
+      c.returning = vi.fn(async () => [{ id: 7 }])
+      return c
+    })
+    c.update = vi.fn(async () => 1)
     // biome-ignore lint/suspicious/noThenProperty: knex builders are thenable
-    c.then = (res: (v: unknown) => unknown) => Promise.resolve([]).then(res)
+    c.then = (res: (v: unknown) => unknown) => Promise.resolve(s.rows[t] ?? []).then(res)
     return c
   })
   return { db }
@@ -96,7 +107,7 @@ vi.mock('../../../db/index.js', () => {
 
 import { pipelinesRoutes } from '../../../routes/pipelines.js'
 
-async function call(method: 'GET' | 'POST' | 'DELETE', url: string, payload?: unknown) {
+async function call(method: 'GET' | 'POST' | 'DELETE' | 'PATCH', url: string, payload?: unknown) {
   const app = Fastify({ logger: false })
   await app.register(pipelinesRoutes, { prefix: '/pipelines' })
   return app.inject({ method, url, ...(payload ? { payload: payload as object } : {}) })
@@ -109,6 +120,9 @@ beforeEach(() => {
   s.gapsOpts = null
   s.visible = new Set(['1'])
   s.gatesThrow = false
+  s.first = {}
+  s.rows = {}
+  s.inserted = []
 })
 
 describe('owner matrix routes', () => {
@@ -167,5 +181,71 @@ describe('owner previews count only what the holder may see', () => {
     await call('GET', `/pipelines/${T}/owner-gaps`)
     expect(s.impactOpts?.visible).toBeUndefined()
     expect(s.gapsOpts?.visible).toBeUndefined()
+  })
+})
+
+describe('a holder never makes themselves an owner (SELF_ASSIGN_NOT_ALLOWED)', () => {
+  const G = 'CCCCCCCC-0000-4000-8000-000000000003'
+  const group = { id: G, template: T, state: S, filters: null, is_default: 0, priority: 0 }
+  const person = (id: string) => ({ id, email: `${id}@x`, first_name: 'P', last_name: 'X' })
+  const ownRefusal = (r: { statusCode: number; json: () => { code?: string } }) => {
+    expect(r.statusCode).toBe(403)
+    expect(r.json().code).toBe('SELF_ASSIGN_NOT_ALLOWED')
+  }
+
+  beforeEach(() => {
+    s.first.nivaro_pipeline_owner_groups = group
+    s.first.nivaro_user_groups = { id: 5, name: 'Ops' }
+  })
+
+  it('adding themselves to a group is refused; adding someone else works', async () => {
+    s.holds.add(KEY)
+    s.first.nivaro_users = person('p')
+    ownRefusal(await call('POST', `/pipelines/owner-groups/${G}/users`, { user: 'P' }))
+    expect(s.inserted.filter((i) => i.table === 'nivaro_pipeline_owner_group_users')).toEqual([])
+    s.first.nivaro_users = person('q')
+    expect(
+      (await call('POST', `/pipelines/owner-groups/${G}/users`, { user: 'q' })).statusCode
+    ).toBe(201)
+  })
+
+  it('bulk-add of themselves is refused', async () => {
+    s.holds.add(KEY)
+    ownRefusal(
+      await call('POST', `/pipelines/${T}/owner-groups/bulk-add`, { user_id: 'p', group_ids: [1] })
+    )
+  })
+
+  it('linking a team they are in is refused; another team is fine', async () => {
+    s.holds.add(KEY)
+    s.rows.nivaro_user_group_members = [{ group_id: 5 }]
+    ownRefusal(await call('POST', `/pipelines/owner-groups/${G}/teams`, { team_id: 5 }))
+    s.rows.nivaro_user_group_members = [{ group_id: 9 }]
+    expect(
+      (await call('POST', `/pipelines/owner-groups/${G}/teams`, { team_id: 5 })).statusCode
+    ).toBe(200)
+  })
+
+  it('changing the filters of a group they own through is refused; its name is not', async () => {
+    s.holds.add(KEY)
+    s.rows.nivaro_pipeline_owner_group_users = [{ group: G }]
+    ownRefusal(await call('PATCH', `/pipelines/owner-groups/${G}`, { filters: [] }))
+    ownRefusal(await call('PATCH', `/pipelines/owner-groups/${G}`, { is_default: true }))
+    expect(
+      (await call('PATCH', `/pipelines/owner-groups/${G}`, { name: 'Renamed' })).statusCode
+    ).toBe(200)
+    // A group they do not own through: filters may change.
+    s.rows.nivaro_pipeline_owner_group_users = []
+    expect((await call('PATCH', `/pipelines/owner-groups/${G}`, { filters: [] })).statusCode).toBe(
+      200
+    )
+  })
+
+  it('an administrator may add themselves', async () => {
+    s.isAdmin = true
+    s.first.nivaro_users = person('p')
+    expect(
+      (await call('POST', `/pipelines/owner-groups/${G}/users`, { user: 'p' })).statusCode
+    ).toBe(201)
   })
 })
