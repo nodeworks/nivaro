@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { REPLAYS_WATCH } from '../services/core-permissions/admin-abilities.js'
 import { isMultiTenant } from '../services/deployment-mode.js'
 import {
   appendNotebookEntry,
@@ -74,13 +75,26 @@ async function guard(id: string, reply: FastifyReply): Promise<boolean> {
 }
 
 export async function sessionReplayNotesRoutes(app: FastifyInstance): Promise<void> {
-  app.addHook('preHandler', requireAdmin)
+  // Reading a recording's notes also opens to holders of "Watch session replays"; writing them,
+  // and the issue / investigation targets, stay with administrators.
+  const readNotes = requireAdminOrPermission(REPLAYS_WATCH)
+  app.addHook('preHandler', async function notesGate(req, reply) {
+    if (req.method === 'GET' && req.routeOptions?.url?.endsWith('/:id/notes'))
+      return readNotes.call(this, req, reply)
+    return requireAdmin(req, reply)
+  })
 
   app.get<IdParams>('/:id/notes', async (req, reply) => {
     if (!isUuid(req.params.id)) return reply.code(404).send(NOT_FOUND)
     if (!(await notesReady())) {
       return reply.send({ data: [], targets: { issues: [], investigations: [] }, ready: false })
     }
+    if (!req.isAdmin)
+      return reply.send({
+        data: await listNotes(req.params.id),
+        targets: { issues: [], investigations: [] },
+        ready: true
+      })
     const [notes, issues, nb] = await Promise.all([
       listNotes(req.params.id),
       linkedIssues(req.params.id),

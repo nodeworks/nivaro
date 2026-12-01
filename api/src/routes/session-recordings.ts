@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { gunzipSync, gzipSync } from 'node:zlib'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { castBigint } from '../db/dialect/users-ai-config.js'
 import { db } from '../db/index.js'
 import { rawRows } from '../db/raw-rows.js'
 import { dateAdd, nowUtc, qi } from '../db/sql-dialect.js'
-import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { REPLAYS_WATCH } from '../services/core-permissions/admin-abilities.js'
 import {
   chainChunks,
   chainHasSeq,
@@ -212,7 +213,21 @@ async function recordingEnabled(): Promise<boolean> {
   }
 }
 
+/**
+ * Only administrators see that an administrator was viewing as the person (gotchas: View-as):
+ * a holder of "Watch session replays" reads the recording as the person's own.
+ */
+function withoutViewAsAdmin(req: FastifyRequest, rec: Record<string, unknown>): void {
+  if (req.isAdmin) return
+  delete rec.masquerade_admin
+  delete rec.masquerade_admin_name
+}
+
 export async function sessionRecordingRoutes(app: FastifyInstance) {
+  // The reads (list, people, one recording, its events and rail) open to holders of "Watch
+  // session replays"; delete, the Playwright export, clips, shares and settings stay with
+  // administrators.
+  const watchReplays = requireAdminOrPermission(REPLAYS_WATCH)
   // Recorder asks whether it should run at all
   app.get('/enabled', { preHandler: requireAuth }, async (_req, reply) => {
     const row = await db('nivaro_settings')
@@ -466,7 +481,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
    */
   app.get<{ Querystring: { origins?: string } }>(
     '/people',
-    { preHandler: requireAdmin },
+    { preHandler: watchReplays },
     async (req, reply) => {
       const { clause, binds } = originsClause(req.query.origins)
       const U = qi(db, 'user')
@@ -498,7 +513,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
   )
 
   /** Distinct recording origins with counts — feeds the environment filter. */
-  app.get('/origins', { preHandler: requireAdmin }, async (_req, reply) => {
+  app.get('/origins', { preHandler: watchReplays }, async (_req, reply) => {
     const rows = await db('nivaro_session_recordings')
       .groupBy('origin')
       .count({ c: '*' })
@@ -508,7 +523,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
 
   app.get<{ Querystring: { user?: string; page?: string; origins?: string; sort?: string } }>(
     '/',
-    { preHandler: requireAdmin },
+    { preHandler: watchReplays },
     async (req, reply) => {
       const page = Math.max(1, Number(req.query.page) || 1)
       const limit = 50
@@ -560,6 +575,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
       const rows = await q.offset((page - 1) * limit).limit(limit)
       await withChainTotals(rows)
       await attachUserScopes(rows)
+      for (const r of rows) withoutViewAsAdmin(req, r)
       return reply.send({ data: rows, page })
     }
   )
@@ -570,7 +586,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
    * off the first page or hidden by the list's filters — matching only
    * against loaded rows silently landed on the bare list.
    */
-  app.get<{ Params: { id: string } }>('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get<{ Params: { id: string } }>('/:id', { preHandler: watchReplays }, async (req, reply) => {
     // Any part of a rolled-over session opens the session (its first part).
     const parts = await chainParts(req.params.id)
     const headId = parts[0]?.id ?? req.params.id
@@ -602,6 +618,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
     if (!rec) return reply.code(404).send({ error: 'Not found' })
     if (parts.length > 1) Object.assign(rec, chainSummary(parts))
     await attachUserScopes([rec])
+    withoutViewAsAdmin(req, rec)
     return reply.send({ data: rec })
   })
 
@@ -668,7 +685,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string }; Querystring: { after_seq?: string } }>(
     '/:id/events',
-    { preHandler: requireAdmin },
+    { preHandler: watchReplays },
     async (req, reply) => {
       // ?after_seq= powers live-follow: the player fetches only chunks newer
       // than what it already holds and feeds them into a liveMode Replayer.
@@ -721,7 +738,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
    */
   app.get<{ Params: { id: string } }>(
     '/:id/events-rail',
-    { preHandler: requireAdmin },
+    { preHandler: watchReplays },
     async (req, reply) => {
       const rec = (await db('nivaro_session_recordings')
         .where({ id: req.params.id })
