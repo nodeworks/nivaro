@@ -355,6 +355,35 @@ describe('registry', () => {
     warn.mockRestore()
   })
 
+  it('bringing a retired key back is logged and announced to its holders', async () => {
+    await registerPub()
+    await sp.setUserGrant(PUB, VIEWER, 'allow', {}, admin)
+    await sp.retireUnregistered(new Set())
+    vi.mocked(logActivity).mockClear()
+    h.emits.length = 0
+
+    await registerPub()
+    const calls = vi.mocked(logActivity).mock.calls.map((c) => c[0])
+    expect(calls).toEqual([
+      expect.objectContaining({
+        action: 'permission-unretire',
+        collection: 'nivaro_permissions',
+        item: PUB
+      })
+    ])
+    expect(h.emits.map((e) => e.room).sort()).toEqual(
+      [`user:${CREATOR_1}`, `user:${CREATOR_2}`, `user:${VIEWER}`].sort()
+    )
+    expect(await sp.hasPermission(viewer, PUB)).toBe(true)
+
+    // a plain re-registration of a live key logs and announces nothing
+    vi.mocked(logActivity).mockClear()
+    h.emits.length = 0
+    await registerPub()
+    expect(vi.mocked(logActivity)).not.toHaveBeenCalled()
+    expect(h.emits).toHaveLength(0)
+  })
+
   it('code cannot register a custom.* key or take over an admin-made one', async () => {
     await expect(
       sp.registerPermission({ key: 'custom.x', label: 'X' }, { kind: 'core' })

@@ -337,7 +337,14 @@ export async function registerPermission(
       `"${key}" is an admin-made permission; code cannot take it over`
     )
   let created = false
+  let unretired = 0
   if (existing) {
+    // Bringing a retired key back gives access again to every holder: only the process whose
+    // update actually lifts retired_at logs and announces it (replicas boot together).
+    if (existing.retired_at != null)
+      unretired = Number(
+        await db(PERMS).where({ key }).whereNotNull('retired_at').update({ retired_at: null })
+      )
     await db(PERMS).where({ key }).update(fields)
   } else {
     try {
@@ -361,6 +368,16 @@ export async function registerPermission(
   }
   await seedDefaults(key, label, def.defaultRoles ?? [])
   dropPermissionCache()
+  if (unretired > 0) {
+    await logActivity({
+      action: 'permission-unretire',
+      user: null,
+      collection: PERMS,
+      item: key,
+      comment: `Brought back special permission "${label}" (${key}): registered by code again`
+    })
+    announce(await holdersOf([key]).catch(() => []))
+  }
 }
 
 async function seedDefaults(key: string, label: string, names: string[]): Promise<void> {
