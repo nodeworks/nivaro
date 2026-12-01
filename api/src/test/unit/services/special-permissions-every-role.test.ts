@@ -242,15 +242,60 @@ describe('every role (default_all_roles)', () => {
     expect(await sp.hasPermission(staff, STAR)).toBe(true)
   })
 
-  it("a read error serves this person's last good answer, even expired", async () => {
+  it("a read error serves this person's last good answer within ~60 s, minus sensitive keys", async () => {
+    await registerStar()
+    await registerPlain()
+    await sp.registerPermission(
+      { key: 'core.share_public', label: 'Share publicly', defaultRoles: '*', sensitive: true },
+      ext
+    )
+    expect([...(await sp.permissionsOf(staff))].sort()).toEqual(
+      [PLAIN, STAR, 'core.share_public'].sort()
+    ) // good answer, cached
+    const real = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 45_000) // stale, inside the window
+    try {
+      await k().schema.dropTable('nivaro_permission_grants')
+      // PLAIN comes only from the role grant: the last answer is what serves it.
+      expect(await sp.hasPermission(staff, PLAIN)).toBe(true)
+      expect(await sp.hasPermission(staff, STAR)).toBe(true)
+      expect(await sp.hasPermission(staff, 'core.share_public')).toBe(false)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('the last answer never keeps a timed Added past its end', async () => {
+    await registerPlain()
+    await sp.registerPermission({ key: 'core.timed', label: 'Timed' }, ext)
+    await sp.setUserGrant(
+      'core.timed',
+      U_STAFF,
+      'allow',
+      { expiresAt: new Date(Date.now() + 40_000).toISOString() },
+      admin
+    )
+    expect([...(await sp.permissionsOf(staff))].sort()).toEqual([PLAIN, 'core.timed'].sort())
+    const real = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 45_000) // the Added has ended
+    try {
+      await k().schema.dropTable('nivaro_permission_grants')
+      expect(await sp.hasPermission(staff, 'core.timed')).toBe(false)
+      expect(await sp.hasPermission(staff, PLAIN)).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('a last answer older than the window is not used (the "*" rule answers instead)', async () => {
     await registerStar()
     await registerPlain()
     expect(await sp.hasPermission(staff, PLAIN)).toBe(true) // good answer, cached
     const real = Date.now()
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 120_000) // the answer is stale
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 90_000) // past 2 × TTL
     try {
       await k().schema.dropTable('nivaro_permission_grants')
-      expect(await sp.hasPermission(staff, PLAIN)).toBe(true)
+      expect(await sp.hasPermission(staff, PLAIN)).toBe(false)
       expect(await sp.hasPermission(staff, STAR)).toBe(true)
     } finally {
       clock.mockRestore()
@@ -262,7 +307,7 @@ describe('every role (default_all_roles)', () => {
     await sp.setUserGrant(STAR, U_STAFF, 'deny', {}, admin)
     expect(await sp.hasPermission(staff, STAR)).toBe(false) // good answer, cached
     const real = Date.now()
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 120_000) // the answer is stale
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 45_000) // stale, inside the window
     try {
       await k().schema.dropTable('nivaro_permission_grants')
       expect(await sp.hasPermission(staff, STAR)).toBe(false)

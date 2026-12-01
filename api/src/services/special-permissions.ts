@@ -97,7 +97,7 @@ export class SpecialPermissionError extends Error {
 // ── cache ──
 
 /** Effective keys per person, per app: key = `<user id lower>\0<role lower>`. */
-const cache = appMap<string, { until: number; set: Set<string> }>()
+const cache = appMap<string, Answer>()
 /** One answer per request (View-as, API keys and OAuth tokens all reach here as the person). */
 const perRequest = new WeakMap<FastifyRequest, { who: string; p: Promise<Set<string>> }>()
 /** Moves on every drop: a fill that started before it is not stored. */
@@ -195,16 +195,35 @@ function noteDenied(uid: string, deny: Set<string>): void {
   lastDenied.set(uid, deny)
 }
 
-async function compute(
-  user: User,
-  facts: Facts = {}
-): Promise<{ set: Set<string>; until: number }> {
+/** One evaluated answer, as cached. */
+interface Answer {
+  set: Set<string>
+  /** Fresh until (min of TTL and the earliest person-grant end). */
+  until: number
+  /** When it was read (a read-error answer may lean on it only for a short while). */
+  at: number
+  /** Keys held ONLY through a person allow with an end date: when that ends. */
+  ends: Map<string, number>
+  /** Sensitive keys (catalog flag, or code's declaration for a key the catalog lacks). */
+  sensitive: Set<string>
+}
+
+/** How old a last good answer may be and still stand in for a failed read. */
+const STALE_MAX_MS = 2 * TTL_MS
+
+async function compute(user: User, facts: Facts = {}): Promise<Answer> {
   const now = Date.now()
   let until = now + TTL_MS
-  const catalogRows = (await db(PERMS).select('key', 'retired_at', 'default_all_roles')) as Array<{
+  const catalogRows = (await db(PERMS).select(
+    'key',
+    'retired_at',
+    'default_all_roles',
+    'sensitive'
+  )) as Array<{
     key: string
     retired_at: unknown
     default_all_roles: unknown
+    sensitive: unknown
   }>
   facts.closed = new Set(
     catalogRows
@@ -220,7 +239,11 @@ async function compute(
   const everyRole = new Set(live.filter((r) => truthy(r.default_all_roles)).map((r) => r.key))
   const fromCode = [...declared.keys()].filter((k) => !inCatalog.has(k))
   for (const k of declaredEveryRole()) if (!inCatalog.has(k)) everyRole.add(k)
-  if (await isAdminRole(user)) return { set: new Set([...active, ...fromCode]), until }
+  const sensitive = new Set(catalogRows.filter((r) => truthy(r.sensitive)).map((r) => r.key))
+  for (const k of fromCode) if (declared.get(k)?.def.sensitive === true) sensitive.add(k)
+  const ends = new Map<string, number>()
+  if (await isAdminRole(user))
+    return { set: new Set([...active, ...fromCode]), until, at: now, ends, sensitive }
   const uid = String(user.id).toLowerCase()
   const role = user.role ? String(user.role).toLowerCase() : null
   const rows = (await db(GRANTS)
@@ -235,6 +258,7 @@ async function compute(
     expires_at: unknown
   }>
   const allow = new Set<string>()
+  const allowEnds = new Map<string, number>()
   const deny = new Set<string>()
   const byRole = new Set<string>()
   for (const g of rows) {
@@ -243,7 +267,10 @@ async function compute(
       if (exp != null && exp <= now) continue
       if (exp != null && exp < until) until = exp
       if (g.effect === 'deny') deny.add(g.permission_key)
-      else if (g.effect === 'allow') allow.add(g.permission_key)
+      else if (g.effect === 'allow') {
+        allow.add(g.permission_key)
+        if (exp != null) allowEnds.set(g.permission_key, exp)
+      }
     } else if (g.subject_kind === 'role' && g.effect !== 'deny') {
       byRole.add(g.permission_key)
     }
@@ -256,9 +283,15 @@ async function compute(
   for (const key of new Set([...active, ...everyRole])) {
     if (deny.has(key)) continue
     if (everyRole.has(key) && maySignIn) set.add(key)
-    else if (active.has(key) && (allow.has(key) || byRole.has(key))) set.add(key)
+    else if (active.has(key) && byRole.has(key)) set.add(key)
+    else if (active.has(key) && allow.has(key)) {
+      set.add(key)
+      // Held only through a timed Added: it ends then.
+      const end = allowEnds.get(key)
+      if (end != null) ends.set(key, end)
+    }
   }
-  return { set, until }
+  return { set, until, at: now, ends, sensitive }
 }
 
 async function cachedSet(user: User): Promise<Set<string>> {
@@ -267,12 +300,12 @@ async function cachedSet(user: User): Promise<Set<string>> {
   if (hit && hit.until > Date.now()) return hit.set
   const gen = fillGeneration
   const facts: Facts = {}
-  let out: { set: Set<string>; until: number }
+  let out: Answer
   try {
     out = await compute(user, facts)
   } catch {
     // Tables not there yet (an app behind migration 600) or a read failed (never cached).
-    return readError(user, facts, hit?.set ?? null)
+    return readError(user, facts, hit ?? null)
   }
   if (gen === fillGeneration) {
     if (cache.size >= 20_000) cache.clear()
@@ -283,7 +316,9 @@ async function cachedSet(user: User): Promise<Set<string>> {
 
 /**
  * The answer when a read failed (never cached), in order:
- *  1. this person's last good answer in this app, even if expired;
+ *  1. this person's last good answer in this app if it is at most STALE_MAX_MS old (~60 s),
+ *     without its sensitive keys and without a key held only through a timed Added that has
+ *     ended since;
  *  2. else, only when this person's role read worked and the role may sign in: the keys code
  *     opens to every role (they were open before) MINUS every sensitive one, and minus any key
  *     known to be closed — switched off or retired in a catalog read that worked (this
@@ -291,12 +326,18 @@ async function cachedSet(user: User): Promise<Set<string>> {
  *     read, else what this process last knew, including its own writes);
  *  3. else nothing.
  */
-async function readError(
-  user: User,
-  facts: Facts,
-  stale: Set<string> | null
-): Promise<Set<string>> {
-  if (stale) return new Set(stale)
+async function readError(user: User, facts: Facts, stale: Answer | null): Promise<Set<string>> {
+  const now = Date.now()
+  if (stale && now - stale.at <= STALE_MAX_MS) {
+    const out = new Set<string>()
+    for (const key of stale.set) {
+      if (stale.sensitive.has(key)) continue
+      const end = stale.ends.get(key)
+      if (end != null && end <= now) continue
+      out.add(key)
+    }
+    return out
+  }
   let maySignIn = facts.maySignIn
   if (maySignIn === undefined) {
     try {
