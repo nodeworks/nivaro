@@ -1,6 +1,6 @@
 import { UserAvatar } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clapperboard, Code2, Play, Trash2, Users } from 'lucide-react'
+import { Clapperboard, Code2, Play, Search, Trash2, Users, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -34,6 +34,7 @@ import { api } from '@/lib/api'
 import { cn, formatFileSize, formatNumber, formatRelative } from '@/lib/utils'
 import { offsetInto } from './session-replays/frustrationLogic'
 import { HeatTab } from './session-replays/HeatTab'
+import { filterPeople } from './session-replays/people-filter'
 import { ReplayLibrary } from './session-replays/ReplayLibrary'
 import { ReplaySearchTab } from './session-replays/SearchTab'
 import { SharedReplay } from './session-replays/SharedReplay'
@@ -287,6 +288,8 @@ function SessionReplaysAdmin() {
   // The open player's playhead, for Share's "Copy link at m:ss".
   const playerControls = useRef<ReplayControls | null>(null)
   const [selectedUser, setSelectedUser] = useState<string | null>(null)
+  // People rail quick filter (name words or the start of a user id).
+  const [personQuery, setPersonQuery] = useState('')
   // ?recording=<id> deep link — the chat online list links straight to
   // someone's live session, which is worthless if it only opens the list.
   const [searchParams, setSearchParams] = useSearchParams()
@@ -511,6 +514,7 @@ function SessionReplaysAdmin() {
   }, [peopleAgg])
 
   const selected = people.find((p) => p.user === selectedUser) ?? people[0] ?? null
+  const shownPeople = useMemo(() => filterPeople(people, personQuery), [people, personQuery])
 
   // The selected person's sessions come from THEIR filtered fetch — the
   // newest 50 of that user, not whatever survived the global page.
@@ -703,53 +707,93 @@ function SessionReplaysAdmin() {
                 <p className='mt-2 text-[12px]'>No recordings yet.</p>
               </div>
             ) : (
-              people.map((p) => (
-                <button
-                  key={p.user}
-                  type='button'
-                  onClick={() => setSelectedUser(p.user)}
-                  className={cn(
-                    'flex w-full items-center gap-2.5 border-b border-slate-100 px-4 py-2.5 text-left dark:border-border/50',
-                    selected?.user === p.user
-                      ? 'bg-accent'
-                      : 'hover:bg-slate-50 dark:hover:bg-muted/40'
-                  )}
-                >
-                  <span className='relative'>
-                    <UserAvatar
-                      userId={p.user}
-                      alt={p.name}
-                      className='h-7 w-7'
-                      fallback={
-                        <Avatar className='h-7 w-7'>
-                          <AvatarFallback className='bg-nvr-navy text-[10px] text-white'>
-                            {initials(p.name)}
-                          </AvatarFallback>
-                        </Avatar>
-                      }
+              <>
+                <div className='sticky top-0 z-10 border-b border-slate-200 bg-white p-2 dark:border-border dark:bg-card'>
+                  <div className='relative'>
+                    <Search className='pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400' />
+                    <input
+                      type='search'
+                      value={personQuery}
+                      onChange={(e) => setPersonQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && shownPeople[0])
+                          setSelectedUser(shownPeople[0].user)
+                        if (e.key === 'Escape' && personQuery) {
+                          e.preventDefault()
+                          setPersonQuery('')
+                        }
+                      }}
+                      placeholder='Find a person'
+                      aria-label='Find a person'
+                      className='h-8 w-full rounded-md border border-slate-200 bg-white pl-8 pr-7 text-[12.5px] text-slate-800 placeholder:text-slate-400 focus:border-nvr-cyan focus:outline-none focus:ring-2 focus:ring-nvr-cyan/20 dark:border-border dark:bg-background dark:text-foreground [&::-webkit-search-cancel-button]:hidden'
                     />
-                    {p.live && (
-                      <span className='absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500 dark:border-card' />
+                    {personQuery && (
+                      <button
+                        type='button'
+                        onClick={() => setPersonQuery('')}
+                        aria-label='Clear'
+                        className='absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-muted hover:text-slate-600 dark:hover:text-foreground'
+                      >
+                        <X className='h-3.5 w-3.5' />
+                      </button>
                     )}
-                  </span>
-                  <span className='min-w-0 flex-1'>
-                    <span
-                      className={cn(
-                        'block truncate text-[13px]',
-                        selected?.user === p.user
-                          ? 'font-semibold text-nvr-navy dark:text-nvr-cyan'
-                          : 'font-medium text-slate-800 dark:text-foreground'
+                  </div>
+                  {personQuery.trim() && (
+                    <p className='mt-1.5 px-0.5 text-[11px] text-slate-400' aria-live='polite'>
+                      {shownPeople.length === 0
+                        ? 'Nobody matches'
+                        : `${formatNumber(shownPeople.length)} of ${formatNumber(people.length)} people`}
+                    </p>
+                  )}
+                </div>
+                {shownPeople.map((p) => (
+                  <button
+                    key={p.user}
+                    type='button'
+                    onClick={() => setSelectedUser(p.user)}
+                    className={cn(
+                      'flex w-full items-center gap-2.5 border-b border-slate-100 px-4 py-2.5 text-left dark:border-border/50',
+                      selected?.user === p.user
+                        ? 'bg-accent'
+                        : 'hover:bg-slate-50 dark:hover:bg-muted/40'
+                    )}
+                  >
+                    <span className='relative'>
+                      <UserAvatar
+                        userId={p.user}
+                        alt={p.name}
+                        className='h-7 w-7'
+                        fallback={
+                          <Avatar className='h-7 w-7'>
+                            <AvatarFallback className='bg-nvr-navy text-[10px] text-white'>
+                              {initials(p.name)}
+                            </AvatarFallback>
+                          </Avatar>
+                        }
+                      />
+                      {p.live && (
+                        <span className='absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500 dark:border-card' />
                       )}
-                    >
-                      {p.name}
                     </span>
-                    <span className='block text-[11px] text-slate-400'>
-                      {formatNumber(p.count)} session{p.count === 1 ? '' : 's'} ·{' '}
-                      {formatRelative(p.lastActive)}
+                    <span className='min-w-0 flex-1'>
+                      <span
+                        className={cn(
+                          'block truncate text-[13px]',
+                          selected?.user === p.user
+                            ? 'font-semibold text-nvr-navy dark:text-nvr-cyan'
+                            : 'font-medium text-slate-800 dark:text-foreground'
+                        )}
+                      >
+                        {p.name}
+                      </span>
+                      <span className='block text-[11px] text-slate-400'>
+                        {formatNumber(p.count)} session{p.count === 1 ? '' : 's'} ·{' '}
+                        {formatRelative(p.lastActive)}
+                      </span>
                     </span>
-                  </span>
-                </button>
-              ))
+                  </button>
+                ))}
+              </>
             )}
           </aside>
 

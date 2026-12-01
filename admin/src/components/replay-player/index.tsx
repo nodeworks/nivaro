@@ -23,6 +23,7 @@ import {
   activeIndex,
   appendReplayContext,
   fmtClock,
+  fmtWallClock,
   parseReplayContext,
   type RailItem,
   type RailKind,
@@ -133,6 +134,8 @@ export function ReplayPlayer({
   const [speed, setSpeed] = useState(1)
   const [time, setTime] = useState(0)
   const [total, setTotal] = useState(0)
+  // Epoch ms of the first event: the wall clock beside the playhead = firstTs + time.
+  const [firstTs, setFirstTs] = useState(0)
   const playingRef = useRef(false)
   playingRef.current = playing
   const lastSeqRef = useRef<number>(-1)
@@ -297,6 +300,7 @@ export function ReplayPlayer({
             )?.timestamp ?? 0
           )
           firstTsRef.current = first
+          setFirstTs(first)
           void railReq.then((d) => {
             if (cancelled || !d || !first) return
             setRail({ items: d.items ?? [], first, truncated: d.truncated_kinds ?? [] })
@@ -742,6 +746,15 @@ export function ReplayPlayer({
           <span className='w-10 text-right font-mono text-[11px] tabular-nums text-slate-500'>
             {fmtClock(time)}
           </span>
+          {firstTs > 0 && (
+            <span
+              className='whitespace-nowrap rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-slate-700 dark:bg-muted dark:text-foreground'
+              data-tip='When this happened, in your time zone'
+              data-replay-wall-clock=''
+            >
+              {fmtWallClock(firstTs + time)}
+            </span>
+          )}
           <div className='relative flex-1'>
             {/* Event ticks: routes sky, console warn amber, error red —
                 clickable, positioned by offset. */}
@@ -757,7 +770,7 @@ export function ReplayPlayer({
                       left: `${Math.min(100, Math.max(0, (m.offset / total) * 100))}%`,
                       background: m.color
                     }}
-                    data-tip={`${fmtClock(m.offset)} · ${m.tip}`}
+                    data-tip={`${fmtClock(m.offset)}${firstTs > 0 ? ` (${fmtWallClock(firstTs + m.offset)})` : ''} · ${m.tip}`}
                   />
                 ))}
             </div>

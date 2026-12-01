@@ -263,6 +263,7 @@ export const sessionReplayDocs: DocSection = {
         'Events batch every 10 seconds; a full DOM snapshot every 60 seconds keeps replays seekable.',
         'Nothing is recorded while nobody is at the tab: after five minutes without a click, a key, a scroll or a mouse move the recorder pauses, and the first input brings it back with a full snapshot, so a replay never plays an idle stretch. Back after 30 minutes or more, what follows is a new recording.',
         'A long session never stops recording: once a recording holds 15MB, the server carries on in a next part (opened with the last full snapshot), and the list, the player and exports show the parts as one recording. Error and support clips still stop at 15MB. Recordings purge after the retention period (7 days unless changed on the Session Replays page), a session with all its parts; after 3 days they move from the database to file storage.',
+        'The Sessions tab lists everyone who has recordings, most recently active first; Find a person above the list narrows it as you type (every word of the name, any order, or the start of a user id). Enter opens the first match, Escape clears the box.',
         'Watching, listing and deleting are admin-only; a recording can only be appended to by its own user.',
         'Tell your team before enabling — this records their screens.'
       ]
@@ -415,6 +416,7 @@ componentDidCatch(error, info) {
     {
       type: 'ul',
       items: [
+        'Beside the playhead’s position the player shows the moment it stands for, in your own time zone (10:43:53 AM EST; the date too when it is not today), and a tick’s tooltip names its moment the same way — so a replay lines up with what the activity log or a person says happened at a clock time.',
         'The player’s scrubber shows the markers as colored ticks — blue for route changes, red for console errors, amber for warnings. Clicking a tick seeks the replay to just before that moment. Info-level console lines are kept out of the scrubber to avoid clutter.',
         'Beside the player, a Console / Network panel lists the console lines and requests. The line at the playhead is highlighted, later lines are dimmed, and the list scrolls itself to follow the replay unless your pointer is over it or you have just scrolled it. Clicking a line seeks the replay to it. Console has a filter per level with counts. While you follow a session live, the panel stays open and new lines arrive as the person works; clicking a line then leaves live mode and opens the recording at that moment.',
         'On a narrow window, and in the Traffic Map’s Recording level, the panel sits under the player instead.',

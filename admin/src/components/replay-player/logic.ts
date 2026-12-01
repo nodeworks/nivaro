@@ -8,6 +8,39 @@ export function fmtClock(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
+/**
+ * The wall-clock moment a replay position stands for, in the viewer's own time zone
+ * (`10:43:53 AM EST`; `Dec 1, 10:43:53 AM EST` on another day; the year too in
+ * another year). `epochMs` = the recording's first event + the playhead.
+ */
+export function fmtWallClock(
+  epochMs: number,
+  opts: { now?: number; timeZone?: string; locale?: string } = {}
+): string {
+  if (!Number.isFinite(epochMs) || epochMs <= 0) return ''
+  const { timeZone, locale } = opts
+  const at = new Date(epochMs)
+  const now = new Date(opts.now ?? Date.now())
+  const ymd = (d: Date) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(d)
+  const sameDay = ymd(at) === ymd(now)
+  const sameYear = ymd(at).slice(0, 4) === ymd(now).slice(0, 4)
+  return new Intl.DateTimeFormat(locale, {
+    timeZone,
+    ...(sameDay ? {} : { month: 'short', day: 'numeric' }),
+    ...(sameYear ? {} : { year: 'numeric' }),
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZoneName: 'short'
+  }).format(at)
+}
+
 // ── Event rail (#1356) ───────────────────────────────────────────────────────
 
 export type RailKind = 'request' | 'error' | 'route' | 'transition'

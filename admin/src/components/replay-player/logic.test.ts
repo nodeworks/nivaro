@@ -3,6 +3,7 @@ import {
   activeIndex,
   appendReplayContext,
   fmtClock,
+  fmtWallClock,
   groupTip,
   markerTone,
   parseReplayContext,
@@ -15,6 +16,32 @@ import {
 
 const FIRST = Date.parse('2026-10-01T12:00:00.000Z')
 const at = (ms: number) => new Date(FIRST + ms).toISOString()
+
+describe('fmtWallClock', () => {
+  // 2026-12-01 15:43:53 UTC = 10:43:53 AM in New York.
+  const at = Date.UTC(2026, 11, 1, 15, 43, 53)
+  const ny = { timeZone: 'America/New_York', locale: 'en-US' }
+  it('shows the time in the viewer zone, with the zone, on the same day', () => {
+    expect(fmtWallClock(at, { ...ny, now: Date.UTC(2026, 11, 1, 20) })).toBe('10:43:53 AM EST')
+  })
+  it('adds the date on another day and the year in another year', () => {
+    expect(fmtWallClock(at, { ...ny, now: Date.UTC(2026, 11, 3, 12) })).toBe(
+      'Dec 1, 10:43:53 AM EST'
+    )
+    expect(fmtWallClock(at, { ...ny, now: Date.UTC(2027, 0, 2, 12) })).toBe(
+      'Dec 1, 2026, 10:43:53 AM EST'
+    )
+  })
+  it('follows the zone it is given', () => {
+    expect(fmtWallClock(at, { timeZone: 'America/Los_Angeles', locale: 'en-US', now: at })).toBe(
+      '7:43:53 AM PST'
+    )
+  })
+  it('answers nothing without a real moment', () => {
+    expect(fmtWallClock(0)).toBe('')
+    expect(fmtWallClock(Number.NaN)).toBe('')
+  })
+})
 
 describe('fmtClock', () => {
   it('reads m:ss', () => {
