@@ -757,6 +757,8 @@ export {
   type SnoozeInput,
   SnoozeMenu,
   SOMETHING_WENT_WRONG,
+  SpecialPermissionsView,
+  type SpecialPermissionsViewProps,
   type StartRecordingOptions,
   type StuckState,
   SubmissionRow,
