@@ -52,6 +52,7 @@ import { usePresenceOnlinePoll } from '../../lib/presence-live'
 import { fullHref, presencePlaceHref, type StuckState, stuckText } from '../../lib/presence-state'
 import { invalidateRecordTasks } from '../../lib/record-tasks'
 import { userErrorMessage } from '../../lib/safe-error'
+import { usePermission } from '../../lib/use-permission'
 import { userCardQuery } from '../../lib/user-cards'
 import { cn, formatRelative, getDisplayTimezone, toLocalDateString } from '../../lib/utils'
 import { CustomStatusEditor } from '../CustomStatusEditor'
@@ -2912,6 +2913,9 @@ export function ChatChannelSettings({
   const th = useTheme()
   const cfg = useChatConfig()
   const { isAdmin } = useItemEditAuth()
+  // Opening a channel to everyone or a role needs core.chat.create_public_channel (every role
+  // on day one); keeping it as it is or making it invite-only never does. The server judges.
+  const canPublic = usePermission('core.chat.create_public_channel') || isAdmin
   const roles = useChatRoles()
   const { members, loading } = useChannelMembers(channel.id)
   const { update, addMember, removeMember } = useChannelAdmin(channel.id)
@@ -3004,21 +3008,23 @@ export function ChatChannelSettings({
                       ['role', 'One role'],
                       ['private', 'Invite only']
                     ] as const
-                  ).map(([v, l]) => (
-                    <button
-                      key={v}
-                      type='button'
-                      onClick={() => setVisibility(v)}
-                      className={cn(
-                        'rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors',
-                        visibility === v
-                          ? th.accentSoft
-                          : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-muted'
-                      )}
-                    >
-                      {l}
-                    </button>
-                  ))}
+                  )
+                    .filter(([v]) => canPublic || v === 'private' || v === channel.visibility)
+                    .map(([v, l]) => (
+                      <button
+                        key={v}
+                        type='button'
+                        onClick={() => setVisibility(v)}
+                        className={cn(
+                          'rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors',
+                          visibility === v
+                            ? th.accentSoft
+                            : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-muted'
+                        )}
+                      >
+                        {l}
+                      </button>
+                    ))}
                 </div>
                 {visibility === 'role' && (
                   <SimpleSelect
@@ -3784,7 +3790,12 @@ export function ChatChannelBrowser({
   const [search, setSearch] = useState('')
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
-  const [visibility, setVisibility] = useState<'open' | 'role' | 'private'>('open')
+  const { isAdmin } = useItemEditAuth()
+  // A channel everyone or a role can see needs core.chat.create_public_channel; without it a
+  // new channel is invite-only (the server refuses the rest).
+  const canPublic = usePermission('core.chat.create_public_channel') || isAdmin
+  const [chosenVisibility, setVisibility] = useState<'open' | 'role' | 'private'>('open')
+  const visibility = canPublic ? chosenVisibility : 'private'
   const [role, setRole] = useState('')
   const [look, setLook] = useState<{ icon: string | null; color: string | null }>({
     icon: null,
@@ -3864,21 +3875,23 @@ export function ChatChannelBrowser({
                 ['role', 'One role'],
                 ['private', 'Invite only']
               ] as const
-            ).map(([v, l]) => (
-              <button
-                key={v}
-                type='button'
-                onClick={() => setVisibility(v)}
-                className={cn(
-                  'rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors',
-                  visibility === v
-                    ? th.accentSoft
-                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-muted'
-                )}
-              >
-                {l}
-              </button>
-            ))}
+            )
+              .filter(([v]) => canPublic || v === 'private')
+              .map(([v, l]) => (
+                <button
+                  key={v}
+                  type='button'
+                  onClick={() => setVisibility(v)}
+                  className={cn(
+                    'rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors',
+                    visibility === v
+                      ? th.accentSoft
+                      : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-muted'
+                  )}
+                >
+                  {l}
+                </button>
+              ))}
             <button
               type='submit'
               disabled={!name.trim() || create.isPending || (visibility === 'role' && !role)}
