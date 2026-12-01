@@ -755,8 +755,22 @@ export async function approvalsRoutes(app: FastifyInstance) {
         )
         .orderBy('s.step_order', 'asc')) as Array<ApprovalChainStep & Record<string, unknown>>
 
+      // can_decide: the decide route's own rule (step approver, admin, or core.workflow.
+      // approve_on_behalf), so Approve / Reject show only where the decision would land.
+      const canDecide = new Map<unknown, boolean>()
+      for (const inst of instances) {
+        if (inst.status !== 'pending') continue
+        const step = steps.find((s) => s.chain === inst.chain && s.step_order === inst.current_step)
+        const mine = !!step && (await isStepApprover(step, req.user!, !!req.isAdmin))
+        canDecide.set(
+          inst.id,
+          mine || (!!step && (await mayDecideOnBehalf(req.user!, inst).catch(() => false)))
+        )
+      }
+
       const data = instances.map((inst) => ({
         ...inst,
+        can_decide: canDecide.get(inst.id) ?? false,
         started_by_name: [inst.starter_first, inst.starter_last].filter(Boolean).join(' ') || null,
         starter_first: undefined,
         starter_last: undefined,

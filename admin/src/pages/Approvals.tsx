@@ -90,6 +90,8 @@ interface ApprovalInstance {
   created_at: string
   steps: InstanceStep[]
   decisions: InstanceDecision[]
+  /** The decide route's rule (approver, admin, or approve-on-behalf); absent on older servers. */
+  can_decide?: boolean
 }
 
 function userLabel(u: CmsUser): string {
@@ -471,32 +473,34 @@ function ActiveInstances() {
                   {inst.started_by_name ?? 'unknown'} · {formatDate(inst.created_at)}
                 </p>
               </div>
-              <div className='flex shrink-0 items-center gap-2'>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  className='border-green-500/30 text-green-700 hover:bg-green-500/10 dark:text-green-400'
-                  onClick={() => {
-                    setDecideTarget({ instance: inst, decision: 'approved' })
-                    setComment('')
-                  }}
-                >
-                  <Check className='h-3.5 w-3.5 mr-1.5' />
-                  Approve
-                </Button>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  className='border-red-500/30 text-red-700 hover:bg-red-500/10 dark:text-red-400'
-                  onClick={() => {
-                    setDecideTarget({ instance: inst, decision: 'rejected' })
-                    setComment('')
-                  }}
-                >
-                  <X className='h-3.5 w-3.5 mr-1.5' />
-                  Reject
-                </Button>
-              </div>
+              {inst.can_decide !== false && (
+                <div className='flex shrink-0 items-center gap-2'>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    className='border-green-500/30 text-green-700 hover:bg-green-500/10 dark:text-green-400'
+                    onClick={() => {
+                      setDecideTarget({ instance: inst, decision: 'approved' })
+                      setComment('')
+                    }}
+                  >
+                    <Check className='h-3.5 w-3.5 mr-1.5' />
+                    Approve
+                  </Button>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    className='border-red-500/30 text-red-700 hover:bg-red-500/10 dark:text-red-400'
+                    onClick={() => {
+                      setDecideTarget({ instance: inst, decision: 'rejected' })
+                      setComment('')
+                    }}
+                  >
+                    <X className='h-3.5 w-3.5 mr-1.5' />
+                    Reject
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
         ))
