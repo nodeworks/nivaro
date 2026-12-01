@@ -159,9 +159,8 @@ async function buildScope(user: User, wanted: string[] | null): Promise<ScopeFn>
       open.push(c)
       return
     }
-    const ids = db(c).select(
-      db.raw(`${castText(db, db.raw('??', [`${c}.id`]).toQuery(), 64)} as id`)
-    )
+    const idColumn = db.raw('??', [`${c}.id`]).toQuery()
+    const ids = db(c).select(db.raw(`${castText(db, idColumn, 64)} as id`))
     applyAccessGates(ids, g)
     gated.push({ collection: c, ids })
   })

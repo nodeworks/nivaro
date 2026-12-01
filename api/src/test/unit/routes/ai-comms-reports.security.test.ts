@@ -581,7 +581,7 @@ describe('core.notifications.manage_others', () => {
       })
       .returning('id')
     othersSub = Number(typeof row === 'object' ? (row as { id: number }).id : row)
-    const idOf = (r: unknown) => Number(typeof r === 'object' ? (r as { id: number }).id : r)
+    const normaliseId = (r: unknown) => Number(typeof r === 'object' ? (r as { id: number }).id : r)
     // A rule on a collection nobody but an administrator may read.
     const [s1] = await db()('nivaro_notification_subscriptions')
       .insert({
@@ -593,7 +593,7 @@ describe('core.notifications.manage_others', () => {
         created_at: new Date()
       })
       .returning('id')
-    secretSub = idOf(s1)
+    secretSub = normaliseId(s1)
     // A queue rule on a readable collection whose queue the holder cannot read.
     await db().schema.createTable('nivaro_queues', (t) => {
       t.string('id').primary()
@@ -611,7 +611,7 @@ describe('core.notifications.manage_others', () => {
         created_at: new Date()
       })
       .returning('id')
-    queueSub = idOf(s2)
+    queueSub = normaliseId(s2)
     const { notificationSubscriptionsRoutes } = await import(
       '../../../routes/notification-subscriptions.js'
     )
