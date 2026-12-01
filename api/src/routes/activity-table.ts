@@ -1,12 +1,16 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
 import { authenticate, requireAdminOrPermission } from '../middleware/authenticate.js'
-import { guardFieldFilter } from '../services/activity-field-guard.js'
 import {
   activitySourceOf,
   normalizeActivityFilters,
   VIEW_AS_MOVE_ACTION
 } from '../services/activity-filters.js'
+import {
+  activityFilterRefusal,
+  holderActivityRows,
+  readableFieldNames
+} from '../services/activity-holder-gate.js'
 import {
   changedFieldsFor,
   fieldChanges,
@@ -23,7 +27,7 @@ import { getAllowedFields } from '../services/permissions.js'
 import { withReadGate } from '../services/read-gate.js'
 import { isStatementTimeout } from '../services/request-trace.js'
 import type { User } from '../types.js'
-import { forNonAdmin, pageRows } from './activity.js'
+import { pageRows } from './activity.js'
 
 /**
  * The Activity log's Table view (administrators — the same audience as GET /api/activity):
@@ -44,31 +48,6 @@ import { forNonAdmin, pageRows } from './activity.js'
  * natural-language search and the audit CSV speak the same shape. Reads go through the read
  * gate; a statement timeout is "too broad right now" (503 ACTIVITY_BUSY), never a 500.
  */
-/** Only administrators may tell a View-as write apart (filter or facet). */
-function viewAsFilterRefusal(isAdmin: boolean, filters: { actor_kinds?: string[] }) {
-  if (isAdmin || !filters.actor_kinds?.includes('view_as')) return null
-  return { error: 'Filtering by View-as is for administrators', code: 'FILTER_NOT_ALLOWED' }
-}
-
-/** A page as a holder of "Read the full activity log" reads it (see readAll below). */
-async function holderRows(
-  user: User,
-  rows: Array<Record<string, unknown>>
-): Promise<Array<Record<string, unknown>>> {
-  const shown = await forNonAdmin(user, rows)
-  const allowed = new Map<string, string[] | null>()
-  for (const c of new Set(rows.map((r) => String(r.collection ?? '')))) {
-    if (c) allowed.set(c, await getAllowedFields(user, 'read', c).catch(() => []))
-  }
-  return shown.map((r) => {
-    const fields = allowed.get(String(r.collection ?? ''))
-    if (fields === null || !Array.isArray(r.fields_changed)) return r
-    const ok = new Set(fields ?? [])
-    if (ok.has('*')) return r
-    return { ...r, fields_changed: (r.fields_changed as string[]).filter((f) => ok.has(f)) }
-  })
-}
-
 export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authenticate)
   // Administrators, and holders of "Read the full activity log" (special permission). A holder
@@ -81,13 +60,9 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
     const raw = req.query as Record<string, unknown>
     const { query, errors } = parseTableQuery(raw)
     if (errors.length) return reply.code(400).send({ error: errors.join('; ') })
-    const guard = await guardFieldFilter(req.user as User, !!req.isAdmin, query.filters, 'refuse')
-    if (guard.refusal)
-      return reply
-        .code(guard.refusal.status)
-        .send({ error: guard.refusal.error, code: guard.refusal.code })
-    const viewAs = viewAsFilterRefusal(!!req.isAdmin, query.filters)
-    if (viewAs) return reply.code(403).send(viewAs)
+    const refusal = await activityFilterRefusal(req.user as User, !!req.isAdmin, query.filters)
+    if (refusal)
+      return reply.code(refusal.status).send({ error: refusal.error, code: refusal.code })
     try {
       const page = await withReadGate(req.user?.id, () => readTablePage(query), {
         label: 'activity-table'
@@ -109,7 +84,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
         }
       })
       return reply.send({
-        data: req.isAdmin ? data : await holderRows(req.user as User, data),
+        data: req.isAdmin ? data : await holderActivityRows(req.user as User, data),
         total: page.total,
         has_more: page.hasMore,
         limit: query.limit,
@@ -131,13 +106,9 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
   app.get('/table/facets', { preHandler: readAll }, async (req, reply) => {
     const parsed = normalizeActivityFilters(req.query)
     if (parsed.errors.length) return reply.code(400).send({ error: parsed.errors.join('; ') })
-    const guard = await guardFieldFilter(req.user as User, !!req.isAdmin, parsed.filters, 'refuse')
-    if (guard.refusal)
-      return reply
-        .code(guard.refusal.status)
-        .send({ error: guard.refusal.error, code: guard.refusal.code })
-    const viewAs = viewAsFilterRefusal(!!req.isAdmin, parsed.filters)
-    if (viewAs) return reply.code(403).send(viewAs)
+    const refusal = await activityFilterRefusal(req.user as User, !!req.isAdmin, parsed.filters)
+    if (refusal)
+      return reply.code(refusal.status).send({ error: refusal.error, code: refusal.code })
     const data = await withReadGate(req.user?.id, () => readFacets(parsed.filters), {
       label: 'activity-facets'
     })
@@ -165,7 +136,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
       ? undefined
       : asAdmin
         ? rows[0]
-        : (await holderRows(req.user as User, rows))[0]
+        : (await holderActivityRows(req.user as User, rows))[0]
     if (!entry) return reply.code(404).send({ error: 'Not found' })
     const collection = entry.collection ? String(entry.collection) : null
     const item = entry.item != null ? String(entry.item) : null
@@ -197,7 +168,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
       : []
     const relatedPage = (await pageRows([...new Set(ids)])).filter((r) => !hidden(r))
     const relatedRows = new Map(
-      (asAdmin ? relatedPage : await holderRows(req.user as User, relatedPage)).map((r) => [
+      (asAdmin ? relatedPage : await holderActivityRows(req.user as User, relatedPage)).map((r) => [
         Number(r.id),
         r
       ])
@@ -232,7 +203,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
           ...entry,
           user_agent: asAdmin ? (ua?.user_agent ?? null) : null,
           source: activitySourceOf(entry),
-          fields_changed: fields.get(n) ?? [],
+          fields_changed: readableFieldNames(fields.get(n) ?? [], allowed),
           request: requests.get(n) ?? null
         },
         changes: revision ? fieldChanges(revision.delta, revision.previous_data, allowed) : [],

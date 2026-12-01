@@ -56,7 +56,11 @@ const ACTIVITY_ROWS = [
     ip: '10.0.0.1',
     user_agent: 'UA',
     auth_method: 'masquerade',
-    actor: JSON.stringify({ kind: 'view_as', id: 'x', on_behalf_of: 'admin' })
+    actor: JSON.stringify({ kind: 'view_as', id: 'x', on_behalf_of: 'admin' }),
+    changes: [
+      { field: 'name', label: 'Name', from: 'A', to: 'B' },
+      { field: 'salary', label: 'Salary', from: '1', to: '99999' }
+    ]
   },
   { id: 2, action: 'view-as-move', collection: 'nivaro_workflow_history', item: '9' }
 ]
@@ -734,10 +738,12 @@ describe('core.activity.read_all', () => {
     await db().schema.createTable('nivaro_activity', (t) => {
       t.integer('id')
       t.string('user_agent')
+      for (const c of ['action', 'collection', 'item', 'user']) t.string(c)
+      t.datetime('timestamp')
     })
     await db()('nivaro_activity').insert([
-      { id: 1, user_agent: 'UA' },
-      { id: 2, user_agent: 'UA' }
+      { id: 1, user_agent: 'UA', action: 'update', timestamp: new Date() },
+      { id: 2, user_agent: 'UA', action: 'view-as-move', timestamp: new Date() }
     ])
     if (!(await db().schema.hasTable('nivaro_users')))
       await db().schema.createTable('nivaro_users', (t) => {
@@ -810,6 +816,7 @@ describe('core.activity.read_all', () => {
     expect(data.changes.map((c: { field: string }) => c.field)).toEqual(['name'])
     expect(Object.keys(data.snapshot)).toEqual(['name'])
     expect(data.entry.user_agent).toBe(null)
+    expect(data.entry.fields_changed).toEqual(['name'])
     expect(data.related.same_request).toEqual([])
   })
 
@@ -820,6 +827,43 @@ describe('core.activity.read_all', () => {
     expect((await app.inject({ url: '/activity/2/detail' })).statusCode).toBe(200)
     const facets = await app.inject({ url: '/activity/table/facets' })
     expect(facets.json().data.facets.actor_kind).toHaveLength(2)
+  })
+
+  it('the audit CSV gives a holder the same filter gate and no View-as administrator', async () => {
+    holder()
+    const csv = (q: string) =>
+      app.inject({ url: `/reports/activity?format=csv&readable=1&background=off${q}` })
+    const viewAs = await csv('&actor_kind=view_as')
+    expect(viewAs.statusCode).toBe(403)
+    expect(viewAs.json().code).toBe('FILTER_NOT_ALLOWED')
+    // A changed-field filter on a field they cannot read is no oracle.
+    expect((await csv('&collection=things&field=salary')).statusCode).toBe(403)
+    expect((await csv('&field=name')).statusCode).toBe(400)
+    const ok = await csv('')
+    expect(ok.statusCode, ok.body).toBe(200)
+    expect(ok.body).not.toContain('view_as')
+    expect(ok.body).not.toContain('view-as-move')
+    expect(ok.body).not.toContain('10.0.0.1')
+    // Value columns and sentences hold only fields their role may read.
+    expect(ok.body).not.toContain('Salary')
+    expect(ok.body).not.toContain('99999')
+  })
+
+  it('a background audit CSV runs the same gate for a holder', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    const { auditExportFromJob } = await import('../../../routes/reports.js')
+    const who = { user: { id: HOLDER, role: 'staff-role' } as never, isAdmin: false }
+    for (const query of [{ actor_kind: 'view_as' }, { collection: 'things', field: 'salary' }])
+      await expect(
+        auditExportFromJob({ params: { query } } as never, who, {} as never)
+      ).rejects.toMatchObject({ statusCode: expect.any(Number) })
+    await expect(
+      auditExportFromJob(
+        { params: { query: { actor_kind: 'view_as' } } } as never,
+        who,
+        {} as never
+      )
+    ).rejects.toMatchObject({ statusCode: 403, code: 'FILTER_NOT_ALLOWED' })
   })
 
   it('a background audit CSV is judged again: a non-holder is refused', async () => {

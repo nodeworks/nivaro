@@ -2,11 +2,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { isMssql } from '../db/dialect.js'
 import { db } from '../db/index.js'
 import { adminRefusal, requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
-import {
-  applyActivityFilters,
-  normalizeActivityFilters,
-  VIEW_AS_MOVE_ACTION
-} from '../services/activity-filters.js'
+import { applyActivityFilters, normalizeActivityFilters } from '../services/activity-filters.js'
+import { activityFilterRefusal, holderActivityRows } from '../services/activity-holder-gate.js'
 import { activityLabelsFor, optionalActivityColumns } from '../services/activity-readable.js'
 import {
   largestBurstOf,
@@ -54,7 +51,7 @@ import {
 import { clientGoneSignal } from '../services/read-gate.js'
 import { hasPermission } from '../services/special-permissions.js'
 import type { User } from '../types.js'
-import { forNonAdmin, pageRows } from './activity.js'
+import { pageRows } from './activity.js'
 
 /** One cell of the activity CSVs: a leading formula character is neutralised, then quoted. */
 function escapeCell(v: unknown): string {
@@ -235,6 +232,12 @@ async function readableCsv(
 ) {
   const parsed = normalizeActivityFilters(q)
   if (parsed.errors.length) return reply.status(400).send({ error: parsed.errors.join('; ') })
+  // A holder of "Read the full activity log": the same filter gate as the table and facets.
+  const filterRefusal = await activityFilterRefusal(req.user as User, !!req.isAdmin, parsed.filters)
+  if (filterRefusal)
+    return reply
+      .status(filterRefusal.status)
+      .send({ error: filterRefusal.error, code: filterRefusal.code })
   const mode = parseBackgroundMode(q.background)
   const refusal = mode === 'off' ? null : backgroundRefusal(req)
   if (mode === 'always' && refusal)
@@ -308,6 +311,8 @@ export async function auditExportFromJob(
   >
   const parsed = normalizeActivityFilters(q)
   if (parsed.errors.length) throw new ExportRunError(400, parsed.errors.join('; '))
+  const refusal = await activityFilterRefusal(who.user, who.isAdmin, parsed.filters)
+  if (refusal) throw new ExportRunError(refusal.status, refusal.error, refusal.code)
   return buildReadableCsv(who.user, who.isAdmin, parsed.filters, q.tz, ctx)
 }
 
@@ -357,12 +362,7 @@ export async function buildReadableCsv(
       const page = await pageRows(ids.slice(i, i + READABLE_CSV_CHUNK))
       // A holder of "Read the full activity log": no IP / user agent, no View-as administrator
       // (and no View-as move attribution row), as GET /api/activity reads for a non-admin.
-      const rows = isAdmin
-        ? page
-        : await forNonAdmin(
-            user,
-            page.filter((r) => r.action !== VIEW_AS_MOVE_ACTION)
-          )
+      const rows = isAdmin ? page : await holderActivityRows(user, page)
       const labels = await activityLabelsFor(user, activityLabelRefs(rows as never), {
         isAdmin
       }).catch(() => ({}))
