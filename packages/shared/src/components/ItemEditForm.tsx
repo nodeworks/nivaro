@@ -159,7 +159,7 @@ import { isRecordPopout, openRecordPopout } from '../lib/record-popout'
 import { announceRecordTabs } from '../lib/record-tabs'
 import { invalidateRecordTasks } from '../lib/record-tasks'
 import { reimportAllowed } from '../lib/reimport-visibility'
-import { listAllows, PERM_PREFIX } from '../lib/role-list-rule'
+import { isPermEntry, listAllows, PERM_PREFIX } from '../lib/role-list-rule'
 import { recalcFeeds, useRollupRecalc } from '../lib/rollup-recalc'
 import { reportCodeError, userErrorMessage } from '../lib/safe-error'
 import {
@@ -2154,6 +2154,21 @@ export function ItemEditForm(props: ItemEditFormProps) {
       <ItemEditFormView {...props} />
     </DesignCanvas>
   )
+}
+
+/**
+ * A field lock's role rule: "locked for these roles". Role ids only, any case — the twin of
+ * the server's lock evaluators (form-field-gate.ts, form-state.ts, layout-why.ts). A `perm:`
+ * entry is ignored here: the server does not judge one in a lock, so the browser must not lock
+ * on it (and admins, who hold every permission, would be locked out).
+ */
+export function lockRoleMatches(
+  roleIds: readonly string[] | null | undefined,
+  role: string | null | undefined
+): boolean {
+  if (!role || !roleIds?.length) return false
+  const me = role.toUpperCase()
+  return roleIds.some((r) => typeof r === 'string' && !isPermEntry(r) && r.toUpperCase() === me)
 }
 
 function ItemEditFormView({
@@ -6743,11 +6758,11 @@ function ItemEditFormView({
   const hasLockConditions = assignments.some((a) => a.lock_conditions)
 
   const addendumEnabled = !!colMeta?.addendums_enabled && !isNew
-  // Special permissions (`perm:<key>` in a role list) are read from /auth/me only when a lock
-  // or the addendum role list names one — every other form skips the read.
+  // Special permissions (`perm:<key>` in a role list) are read from /auth/me only when the
+  // addendum role list names one — every other form skips the read. Field locks match role
+  // ids only (lockRoleMatches), like the server.
   const roleListsNamePermission =
-    assignments.some((a) => a.lock_conditions?.includes(PERM_PREFIX)) ||
-    (addendumEnabled && !!colMeta?.addendum_allowed_roles?.includes(PERM_PREFIX))
+    addendumEnabled && !!colMeta?.addendum_allowed_roles?.includes(PERM_PREFIX)
   const myAccess = useMyAccess({ enabled: roleListsNamePermission })
 
   // Summary-mode rules decide the opening mode by role and/or state; the two
@@ -11884,14 +11899,7 @@ function ItemEditFormView({
       const locked = conds.some((c) => {
         if (c.type === 'pipeline_state' && c.state_keys?.length)
           return c.state_keys.includes(currentStateKey ?? '')
-        // A lock list is "locked for these": the person matches by role id (any case) or by a
-        // special permission they hold. Admins are matched like anyone else (never exempt).
-        if (c.type === 'role' && c.role_ids?.length)
-          return listAllows(
-            c.role_ids,
-            { roleId: currentRole, isAdmin: false, permissions: myAccess.permissions },
-            false
-          )
+        if (c.type === 'role' && c.role_ids?.length) return lockRoleMatches(c.role_ids, currentRole)
         return false
       })
       if (locked) lockedFields.add(a.field)
