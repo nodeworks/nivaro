@@ -322,14 +322,22 @@ export async function withoutPermissionExclusions(
   const entries = roleListOf(exclusionRoles).filter((e) => permKeyOf(e) !== null)
   if (entries.length === 0 || candidates.length === 0)
     return { kept: candidates, excluded: 0, unknown: 0 }
-  const roleOf = new Map(users.map((u) => [String(u.id).toLowerCase(), u.role ?? null]))
-  const who = candidates.map((c) => ({ id: c.id, role: roleOf.get(c.id.toLowerCase()) ?? null }))
+  const byId = new Map(users.map((u) => [String(u.id).toLowerCase(), u]))
+  // account_kind rides along when the row has it (the sign-in rule reads it; else it reads it).
+  const who = candidates.map((c) => {
+    const u = byId.get(c.id.toLowerCase())
+    return {
+      id: c.id,
+      role: u?.role ?? null,
+      ...(u && u.account_kind !== undefined ? { account_kind: u.account_kind } : {})
+    }
+  })
   let held: Map<string, Set<string>>
   try {
     // The evaluator's strict batch reader (special-permissions.ts). Missing = cannot judge.
     const mod = (await import('./special-permissions.js')) as unknown as {
       keysHeldByOrThrow?: (
-        users: Array<{ id: string; role: string | null }>,
+        users: Array<{ id: string; role: string | null; account_kind?: string | null }>,
         keys: string[]
       ) => Promise<Map<string, Set<string>>>
     }

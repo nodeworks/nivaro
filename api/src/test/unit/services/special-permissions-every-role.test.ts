@@ -51,6 +51,8 @@ const U_STAFF = 'b0000000-0000-4000-8000-000000000002'
 const U_LATER = 'b0000000-0000-4000-8000-000000000003'
 const U_WAIT = 'b0000000-0000-4000-8000-000000000004'
 const U_NOROLE = 'b0000000-0000-4000-8000-000000000005'
+const U_BOT = 'b0000000-0000-4000-8000-000000000006'
+const U_SMOKE = 'b0000000-0000-4000-8000-000000000007'
 
 const person = (id: string, role: string | null) => ({ id, role }) as unknown as User
 const admin = person(U_ADMIN, ADMIN_ROLE)
@@ -58,6 +60,10 @@ const staff = person(U_STAFF, STAFF)
 const later = person(U_LATER, LATER)
 const waiting = person(U_WAIT, WAITING)
 const noRole = person(U_NOROLE, null)
+// A machine account on a role that keeps people out (signs in with its own credential); the
+// kind is NOT on the object, so the evaluator reads it.
+const bot = person(U_BOT, WAITING)
+const smoke = person(U_SMOKE, STAFF)
 
 const STAR = 'core.ask_ai'
 const PLAIN = 'core.export'
@@ -81,6 +87,7 @@ beforeEach(async () => {
     t.string('first_name')
     t.string('last_name')
     t.string('email')
+    t.string('account_kind')
   })
   await k()('nivaro_roles').insert([
     { id: ADMIN_ROLE, name: 'Administrator', admin_access: true, app_access: true },
@@ -91,7 +98,9 @@ beforeEach(async () => {
     { id: U_ADMIN, role: ADMIN_ROLE },
     { id: U_STAFF, role: STAFF },
     { id: U_WAIT, role: WAITING },
-    { id: U_NOROLE, role: null }
+    { id: U_NOROLE, role: null },
+    { id: U_BOT, role: WAITING, account_kind: 'integration' },
+    { id: U_SMOKE, role: STAFF, account_kind: 'hub_smoke' }
   ])
   // A good read for each person resets what this process last knew about them (memos are per
   // app and outlive a test's fresh tables).
@@ -124,9 +133,15 @@ describe('every role (default_all_roles)', () => {
     sp.dropPermissionCache()
     expect(await sp.hasPermission(later, STAR)).toBe(true)
     expect(await sp.hasPermission(staff, STAR)).toBe(true)
-    // Sign-in off, or no role: not reached.
+    // Exactly "may sign in" (auth/role-sign-in.ts): a person on a role with sign-in off is not
+    // reached; a person with no role and a machine account on that role are; the Hub smoke
+    // identity never.
     expect(await sp.hasPermission(waiting, STAR)).toBe(false)
-    expect(await sp.hasPermission(noRole, STAR)).toBe(false)
+    expect(await sp.hasPermission(noRole, STAR)).toBe(true)
+    expect(await sp.hasPermission(bot, STAR)).toBe(true)
+    expect(
+      await sp.hasPermission({ ...smoke, account_kind: 'hub_smoke' } as unknown as User, STAR)
+    ).toBe(false)
     expect(await sp.hasPermission(admin, STAR)).toBe(true)
   })
 
@@ -134,7 +149,8 @@ describe('every role (default_all_roles)', () => {
     await registerStar()
     await sp.setUserGrant(STAR, U_STAFF, 'deny', {}, admin)
     expect(await sp.hasPermission(staff, STAR)).toBe(false)
-    expect(await sp.hasPermission(later, STAR)).toBe(false) // no such role yet
+    // A role id with no row: the sign-in gate lets such a person in, so they hold it too.
+    expect(await sp.hasPermission(later, STAR)).toBe(true)
   })
 
   it('an admin switching "every role" off leaves only granted roles; it sticks on re-register', async () => {
@@ -207,7 +223,7 @@ describe('every role (default_all_roles)', () => {
     sp.dropPermissionCache()
     await k().schema.dropTable('nivaro_permission_grants')
     expect([...(await sp.permissionsOf(waiting))]).toEqual([])
-    expect([...(await sp.permissionsOf(noRole))]).toEqual([])
+    expect([...(await sp.permissionsOf(noRole))]).toEqual([STAR])
     expect([...(await sp.permissionsOf(staff))]).toEqual([STAR])
   })
 
@@ -334,7 +350,7 @@ describe('keysHeldByOrThrow', () => {
         [
           { id: U_ADMIN, role: ADMIN_ROLE },
           { id: U_STAFF.toUpperCase(), role: STAFF.toUpperCase() },
-          { id: U_WAIT, role: WAITING },
+          { id: U_WAIT, role: WAITING, account_kind: null },
           { id: U_NOROLE, role: null }
         ],
         [STAR, PLAIN, 'core.old', 'core.unsynced_star', 'never.declared']
@@ -348,7 +364,38 @@ describe('keysHeldByOrThrow', () => {
       [STAR, PLAIN, 'core.unsynced_star'].sort()
     )
     expect([...(held.get(U_WAIT) ?? [])]).toEqual([PLAIN])
-    expect([...(held.get(U_NOROLE) ?? [])]).toEqual([])
+    // No role: may sign in, so every-role keys (catalog and declared-only).
+    expect([...(held.get(U_NOROLE) ?? [])].sort()).toEqual([STAR, 'core.unsynced_star'].sort())
+  })
+
+  it('a machine account on a role that keeps people out holds every-role keys (kind read once)', async () => {
+    await registerStar()
+    const queries: string[] = []
+    const onQuery = (q: { sql: string }) => queries.push(q.sql)
+    k().on('query', onQuery)
+    const held = await sp
+      .keysHeldByOrThrow(
+        [
+          { id: U_BOT, role: WAITING },
+          { id: U_WAIT, role: WAITING }
+        ],
+        [STAR]
+      )
+      .finally(() => k().off('query', onQuery))
+    expect(held.get(U_BOT)?.has(STAR)).toBe(true)
+    expect(held.get(U_WAIT)?.has(STAR)).toBe(false)
+    // catalog, roles, account kinds, grants
+    expect(queries).toHaveLength(4)
+    expect(
+      (
+        await sp.keysHeldByOrThrow(
+          [{ id: U_SMOKE, role: STAFF, account_kind: 'hub_smoke' }],
+          [STAR]
+        )
+      )
+        .get(U_SMOKE)
+        ?.has(STAR)
+    ).toBe(false)
   })
 
   it('a person Removed is out of an every-role key; an expired Remove is ignored', async () => {

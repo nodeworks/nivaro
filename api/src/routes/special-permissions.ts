@@ -10,12 +10,12 @@ import {
   createCustom,
   deleteCustom,
   permissionsOf,
-  roleMaySignIn,
+  personMaySignIn,
   SpecialPermissionError,
   setRoleGrant,
   setUserGrant,
   updatePermission,
-  whereRoleSignInAllowed
+  whereUserSignInAllowed
 } from '../services/special-permissions.js'
 import type { User } from '../types.js'
 
@@ -203,13 +203,9 @@ function grantTests(key: string, now: Date) {
       .where('g.subject_kind', 'role')
       .whereNot('g.effect', 'deny')
       .whereRaw('g.subject_id = u.role')
-  // "Every role" (default_all_roles): the person's role exists and may sign in (the service's
-  // one rule, in SQL).
-  const everyRole = (qb: Knex.QueryBuilder) =>
-    whereRoleSignInAllowed(
-      qb.select(db.raw('1')).from('nivaro_roles as rr').whereRaw('rr.id = u.role'),
-      'rr.app_access'
-    )
+  // "Every role" (default_all_roles): the person may sign in — the sign-in gate's rule, the
+  // service's one rule in SQL (a where clause on u, not a subquery).
+  const everyRole = (qb: Knex.QueryBuilder) => whereUserSignInAllowed(qb, 'u')
   // Administrators hold every permission: never counted or listed as holding it from a role.
   const admin = (qb: Knex.QueryBuilder) =>
     qb
@@ -227,7 +223,7 @@ function grantTests(key: string, now: Date) {
 function fromRole(t: ReturnType<typeof grantTests>, everyRole: boolean) {
   return (w: Knex.QueryBuilder) =>
     (everyRole
-      ? w.where((x) => x.whereExists(t.role).orWhereExists(t.everyRole))
+      ? w.where((x) => x.whereExists(t.role).orWhere(t.everyRole))
       : w.whereExists(t.role)
     ).whereNotExists(t.admin)
 }
@@ -335,10 +331,10 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
       if (!isUuid(req.params.userId)) return noUser(reply)
       const target = (await db('nivaro_users')
         .where({ id: String(req.params.userId) })
-        .first('id', 'role', 'first_name', 'last_name', 'email')) as Row | undefined
+        .first('id', 'role', 'first_name', 'last_name', 'email', 'account_kind')) as Row | undefined
       if (!target) return noUser(reply)
-      // Every-role keys reach this person when their role exists and may sign in.
-      const signInAllowed = await roleMaySignIn(target.role)
+      // Every-role keys reach this person exactly when they may sign in (the sign-in rule).
+      const signInAllowed = await personMaySignIn(target as never)
 
       const now = Date.now()
       const uid = lower(target.id)

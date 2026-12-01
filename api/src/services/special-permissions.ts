@@ -1,5 +1,6 @@
 import type { FastifyRequest } from 'fastify'
 import type { Knex } from 'knex'
+import { isHubSmokeAccount, roleAllowsSignIn } from '../auth/role-sign-in.js'
 import { db } from '../db/index.js'
 import { isUniqueViolation } from '../lib/unique-violation.js'
 import type { User } from '../types.js'
@@ -141,28 +142,66 @@ function truthy(v: unknown): boolean {
   return v === true || v === 1 || v === '1'
 }
 
+type SignInPerson = { id?: unknown; role?: unknown; account_kind?: string | null }
+
 /**
- * THE "role may sign in" rule for every-role keys: a role row's app_access as stored, where only
- * an explicit false (false / 0 / '0') turns sign-in off. The evaluator, the strict reader, the
- * routes and the SQL twin below all use it.
+ * THE rule for every-role keys: a person holds them exactly when they may sign in — the sign-in
+ * gate's own rule (auth/role-sign-in.ts roleAllowsSignIn): no role, or a role whose row is
+ * missing, or a role with app access on → yes; a role with app access off → only a machine
+ * account (account_kind set); the Hub smoke identity never. `role` is the person's role row (or
+ * undefined when they have none / it is missing). The evaluator, the strict reader, the routes
+ * and the SQL twin below all follow it.
  */
-export function roleSignInAllowed(appAccess: unknown): boolean {
-  return !(appAccess === false || appAccess === 0 || appAccess === '0')
+export function personSignInAllowed(
+  role: { app_access?: unknown } | null | undefined,
+  person: { account_kind?: string | null }
+): boolean {
+  if (isHubSmokeAccount(person)) return false
+  return roleAllowsSignIn(role, person)
 }
 
-/** The same rule in SQL, on a `nivaro_roles` alias's app_access column (null counts as allowed). */
-export function whereRoleSignInAllowed<Q extends Knex.QueryBuilder>(qb: Q, column: string): Q {
-  return qb.where((w) => w.whereNull(column).orWhereNot(column, false)) as Q
+/**
+ * The same rule in SQL on a `nivaro_users` alias (`u`): bound, no id lists. Used inside a
+ * `where` callback.
+ */
+export function whereUserSignInAllowed(w: Knex.QueryBuilder, u = 'u'): Knex.QueryBuilder {
+  const roleRow = (qb: Knex.QueryBuilder) =>
+    qb.select(db.raw('1')).from('nivaro_roles as rr').whereRaw(`rr.id = ${u}.role`)
+  return w
+    .where((x) =>
+      x.whereNull(`${u}.account_kind`).orWhereRaw(`LOWER(${u}.account_kind) <> ?`, ['hub_smoke'])
+    )
+    .where((x) =>
+      x
+        .whereNull(`${u}.role`)
+        .orWhereNotExists(roleRow)
+        .orWhereExists((qb) =>
+          roleRow(qb).where((r) => r.whereNull('rr.app_access').orWhereNot('rr.app_access', false))
+        )
+        .orWhere((m) => m.whereNotNull(`${u}.account_kind`).whereNot(`${u}.account_kind`, ''))
+    )
 }
 
-/** May people of this role sign in (role exists, app_access not false)? No role = no. Throws on
- *  a read error. */
-export async function roleMaySignIn(role: unknown): Promise<boolean> {
-  if (role == null || role === '') return false
-  const row = (await db('nivaro_roles')
-    .where({ id: String(role) })
+/**
+ * May this person sign in (personSignInAllowed), reading their role row — and, only when that
+ * role keeps people out and the caller did not pass `account_kind`, their own row. Throws on a
+ * read error.
+ */
+export async function personMaySignIn(person: SignInPerson): Promise<boolean> {
+  if (isHubSmokeAccount({ account_kind: person.account_kind ?? null })) return false
+  if (person.role == null || person.role === '') return personSignInAllowed(null, person)
+  const role = (await db('nivaro_roles')
+    .where({ id: String(person.role) })
     .first('app_access')) as { app_access?: unknown } | undefined
-  return !!row && roleSignInAllowed(row.app_access)
+  if (personSignInAllowed(role, { account_kind: null })) return true
+  let kind = person.account_kind
+  if (kind === undefined && person.id != null && person.id !== '') {
+    const row = (await db('nivaro_users')
+      .where({ id: String(person.id) })
+      .first('account_kind')) as { account_kind?: string | null } | undefined
+    kind = row?.account_kind ?? null
+  }
+  return personSignInAllowed(role, { account_kind: kind ?? null })
 }
 
 /** Keys code declares with `defaultRoles: '*'` in this process. */
@@ -277,7 +316,7 @@ async function compute(user: User, facts: Facts = {}): Promise<Answer> {
   }
   facts.denied = deny
   noteDenied(uid, deny)
-  const maySignIn = everyRole.size > 0 ? await roleMaySignIn(user.role) : false
+  const maySignIn = everyRole.size > 0 ? await personMaySignIn(user) : false
   if (everyRole.size > 0) facts.maySignIn = maySignIn
   const set = new Set<string>()
   for (const key of new Set([...active, ...everyRole])) {
@@ -341,7 +380,7 @@ async function readError(user: User, facts: Facts, stale: Answer | null): Promis
   let maySignIn = facts.maySignIn
   if (maySignIn === undefined) {
     try {
-      maySignIn = await roleMaySignIn(user.role)
+      maySignIn = await personMaySignIn(user)
     } catch {
       return new Set()
     }
@@ -381,7 +420,7 @@ const STRICT_CHUNK = 500
  * lower-case user id (every person passed in has an entry).
  */
 export async function keysHeldByOrThrow(
-  users: Array<{ id: string; role: string | null }>,
+  users: Array<{ id: string; role: string | null; account_kind?: string | null }>,
   keys: string[]
 ): Promise<Map<string, Set<string>>> {
   const out = new Map<string, Set<string>>()
@@ -428,6 +467,30 @@ export async function keysHeldByOrThrow(
       )) as Array<{ id: string; admin_access: unknown; app_access: unknown }>
   )
   const roleBy = new Map(roles.map((r) => [String(r.id).toLowerCase(), r]))
+  // The sign-in rule lets a machine account through a role that keeps people out: read the kind
+  // of anyone in such a role the caller did not give one for (one more read, only then).
+  const kindOf = new Map<string, string | null>()
+  for (const u of people)
+    if (u.account_kind !== undefined) kindOf.set(String(u.id).toLowerCase(), u.account_kind)
+  const needKind = people
+    .filter((u) => {
+      if (u.account_kind !== undefined || !u.role) return false
+      const r = roleBy.get(String(u.role).toLowerCase())
+      return !!r && !personSignInAllowed(r, { account_kind: null })
+    })
+    .map((u) => String(u.id))
+  if (needKind.length > 0) {
+    const rows = await selectInChunks(
+      needKind,
+      STRICT_CHUNK,
+      async (chunk) =>
+        (await whereInList(db('nivaro_users'), 'id', chunk).select('id', 'account_kind')) as Array<{
+          id: string
+          account_kind: string | null
+        }>
+    )
+    for (const r of rows) kindOf.set(String(r.id).toLowerCase(), r.account_kind ?? null)
+  }
 
   const grants = live.size
     ? await selectInChunks(
@@ -475,7 +538,7 @@ export async function keysHeldByOrThrow(
       for (const k of wanted) held.add(k)
       continue
     }
-    const maySignIn = !!role && roleSignInAllowed(role.app_access)
+    const maySignIn = personSignInAllowed(role, { account_kind: kindOf.get(uid) ?? null })
     const mine = personal.get(uid)
     const viaRole = rid ? roleHas.get(rid) : undefined
     for (const k of wanted) {

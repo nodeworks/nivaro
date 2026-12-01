@@ -101,6 +101,7 @@ async function freshSchema(): Promise<void> {
     t.string('last_name')
     t.string('email')
     t.string('role', 36)
+    t.string('account_kind')
   })
   await db('nivaro_roles').insert([
     { id: ADMIN_ROLE, name: 'Admin', admin_access: true },
@@ -556,6 +557,46 @@ describe('every role (default_all_roles)', () => {
       state: 'none',
       has: false
     })
+  })
+
+  it('holders follow the sign-in rule: no role and a machine account on a sign-in-off role count', async () => {
+    const NOROLE = '40000000-0000-0000-0000-000000000001'
+    const BOT = '40000000-0000-0000-0000-000000000002'
+    const SMOKE = '40000000-0000-0000-0000-000000000003'
+    await db('nivaro_users').insert([
+      { id: NOROLE, first_name: 'No', last_name: 'Role', email: 'n@x', role: null },
+      {
+        id: BOT,
+        first_name: 'Bot',
+        last_name: 'Feed',
+        email: 'b@x',
+        role: VIEWER_ROLE,
+        account_kind: 'integration'
+      },
+      {
+        id: SMOKE,
+        first_name: 'Hub',
+        last_name: 'Smoke',
+        email: 's@x',
+        role: CREATOR_ROLE,
+        account_kind: 'hub_smoke'
+      }
+    ])
+    const detail = (await call('GET', `/${ASK}`)).json().data
+    // Three creators + no-role person + the machine account; the viewer person and the Hub smoke
+    // identity never sign in, so they do not hold it.
+    expect(detail.holders_total).toBe(5)
+    const holders = (await call('GET', `/${ASK}/holders?state=role`)).json()
+    expect(holders.data.map((r: { user_id: string }) => r.user_id).sort()).toEqual(
+      [C1, C2, C3, NOROLE, BOT].sort()
+    )
+    for (const id of [NOROLE, BOT]) {
+      const data = (await call('GET', `/users/${id}`)).json().data
+      expect(data.find((p: { key: string }) => p.key === ASK)).toMatchObject({
+        effect_by_role: true,
+        has: true
+      })
+    }
   })
 
   it('PATCH default_all_roles works on a code-defined key; text fields there stay refused', async () => {
