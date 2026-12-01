@@ -151,6 +151,7 @@ import {
   parseWsTokenValue,
   RECHECK_EVENT,
   type RecheckTarget,
+  requestAccessRecheck,
   runLocalRecheck,
   type SocketAccessHooks,
   type SocketBind,
@@ -904,6 +905,18 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
   })
   app.addHook('onClose', async () => {
     stopRetireClose()
+  })
+  // Special permissions: when what someone holds changes (permissions:changed), their sockets'
+  // rooms are re-gated at once — a Traffic Map holder who lost core.traffic_map.view leaves
+  // watch:traffic-map (services/socket-access.ts roomStillAllowed) instead of watching on.
+  let stopPermissionRecheck: (() => void) | null = null
+  void import('../services/special-permissions.js')
+    .then(({ onPermissionsChanged }) => {
+      stopPermissionRecheck = onPermissionsChanged((userIds) => requestAccessRecheck({ userIds }))
+    })
+    .catch(() => undefined)
+  app.addHook('onClose', async () => {
+    stopPermissionRecheck?.()
   })
   // Cloud: personal `user:<id>` rooms are per tenant (services/cloud-user-rooms.ts).
   scopeUserRoomsPerTenant(io)

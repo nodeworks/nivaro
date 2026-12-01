@@ -38,6 +38,13 @@ const followGate = vi.hoisted(() => ({
   )
 }))
 vi.mock('../../../services/config-watch.js', () => followGate)
+const trafficHolders = vi.hoisted(() => new Set<string>())
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(
+    async (u: { id: string }, key: string) =>
+      key === 'core.traffic_map.view' && trafficHolders.has(u.id)
+  )
+}))
 vi.mock('../../../services/socket-tenant.js', () => ({
   inSocketTenant:
     (_s: unknown, fn: (...a: unknown[]) => Promise<void>) =>
@@ -140,6 +147,24 @@ function fakeIo(sockets: unknown[]) {
 
 beforeEach(() => mockDb())
 afterEach(() => vi.clearAllMocks())
+
+describe('Traffic Map watch room (core.traffic_map.view)', () => {
+  it('keeps a holder, lets one who lost the key go, never a collection-limited key', async () => {
+    const notAdmin = async () => false
+    trafficHolders.add('ANA')
+    expect(await roomStillAllowed(ANA, 'watch:traffic-map:s1', notAdmin)).toBe(true)
+    expect(await roomStillAllowed(ANA, 't:acme:watch:traffic-map', notAdmin)).toBe(true)
+    const scoped = { ...ANA, api_key_scopes: ['orders'] } as unknown as User
+    expect(await roomStillAllowed(scoped, 'watch:traffic-map:s1', notAdmin)).toBe(false)
+    trafficHolders.delete('ANA')
+    expect(await roomStillAllowed(ANA, 'watch:traffic-map:s1', notAdmin)).toBe(false)
+    expect(await roomStillAllowed(ANA, 'watch:traffic-map:s1', async () => true)).toBe(true)
+    // Other watch rooms stay administrators'.
+    trafficHolders.add('ANA')
+    expect(await roomStillAllowed(ANA, 'watch:imports', notAdmin)).toBe(false)
+    trafficHolders.delete('ANA')
+  })
+})
 
 describe('ticket presence rooms (#1882)', () => {
   it('admits only people who can open the ticket, and re-checks it', async () => {

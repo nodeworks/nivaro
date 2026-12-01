@@ -554,6 +554,18 @@ export async function roomStillAllowed(
         !(await deps.writeRefused(user, t.collection, t.item, t.field))
       )
     }
+    // The Traffic Map's live feed: administrators, and holders of core.traffic_map.view (never a
+    // key limited to named collections) — the join's own rule (socketio.ts admin:join). Re-gated
+    // on permissions:changed, so a holder who loses the key leaves it.
+    if (room === 'watch:traffic-map' || room.startsWith('watch:traffic-map:')) {
+      if (await isAdmin()) return true
+      if ((user as { api_key_scopes?: unknown }).api_key_scopes) return false
+      const [{ hasPermission }, { TRAFFIC_MAP_VIEW }] = await Promise.all([
+        import('./special-permissions.js'),
+        import('./core-permissions/ai-comms-reports.js')
+      ])
+      return await hasPermission(user, TRAFFIC_MAP_VIEW)
+    }
     if (ADMIN_ROOMS.test(room)) return await isAdmin()
     // Page presence (who is on which page): any signed-in person, as the join allows.
     if (room.startsWith('presence:')) return true
