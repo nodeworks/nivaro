@@ -28,10 +28,17 @@ export const specialPermissionsDocs: DocSection = {
         'To a role: everyone with that role holds the permission.',
         'To a person: Added gives it to them, Removed takes it away. The person beats the role, so someone in a role that holds the permission can still be Removed.',
         'A person-level grant can carry an end date. After it passes the grant is ignored (no job needed); the row stays for history.',
-        'Admins always hold every permission and cannot be switched off.',
+        'Admins always hold every permission (even a retired or unknown key) and cannot be switched off.',
+        'Every role (default_all_roles): some built-ins are open to everyone by default — what everyone could do before the permission existed. Such a key is held by every person who may sign in (a role with app access, no role, or a machine account), now and for roles made later, unless the person is Removed. An admin can switch "every role" off on the permission (then only the roles it is granted to hold it) and back on; a later boot never turns it back on.',
+        'Sensitive: built-ins marked Sensitive (purge records, connect AI apps, personal API keys and similar) open something to give with care. The page marks them, and while the permission tables cannot be read a sensitive key is never assumed held.',
         'Grants are global across workspaces. Nobody is notified when a permission is given or removed.',
         'Every grant change is written to the activity log: who changed what, and when.'
       ]
+    },
+    { type: 'h2', id: 'sp-not-in-release', text: 'Left out of this release' },
+    {
+      type: 'p',
+      text: 'Editing pipelines (`core.pipelines.edit`, field rules included), editing forms and layouts (`core.layouts.edit`), editing email templates (`core.mail.edit_templates`) and editing the owner matrix (`core.pipelines.edit_owner_matrix`) are not offered as permissions: each could reach further than the person holding it. Those screens stay administrators’ only, whatever grants exist. Keys starting with `core.` belong to Nivaro itself; an extension cannot declare one.'
     },
     { type: 'h2', id: 'sp-manage', text: 'Where to manage them' },
     {
@@ -50,15 +57,16 @@ export const specialPermissionsDocs: DocSection = {
     { type: 'h2', id: 'sp-environments', text: 'Between environments' },
     {
       type: 'p',
-      text: 'The permission list (custom permissions) and role grants are configuration and promote with the rest. Person-level grants stay on the environment where they were made, because people differ between environments.'
+      text: 'The permission list (custom permissions) and role grants are configuration and promote with the rest. Person-level grants stay on the environment where they were made, because people differ between environments. An environment refresh copies the catalog and role grants from the source and keeps the target’s own person-level grants. A cloud tenant’s catalog is written each time its migrations run.'
     },
     { type: 'h2', id: 'sp-api', text: 'API' },
     {
       type: 'pre',
       code: `GET    /api/special-permissions                        # admin: list, with role/person counts
-GET    /api/special-permissions/:key                   # admin: detail, holders, used by
+GET    /api/special-permissions/:key                   # admin: detail, head count, used by (used_by_failed when the scan failed)
+GET    /api/special-permissions/:key/holders           # admin: who has it, paged (?q, ?state=role|added|removed, ?offset, ?limit)
 POST   /api/special-permissions                        # admin: create a custom permission
-PATCH  /api/special-permissions/:key                   # admin: edit a custom permission
+PATCH  /api/special-permissions/:key                   # admin: { default_all_roles } on any key; label/description/unlocks on a custom one
 DELETE /api/special-permissions/:key                   # admin: delete a custom permission (409 while in use)
 PUT    /api/special-permissions/:key/roles/:roleId     # grant to a role
 DELETE /api/special-permissions/:key/roles/:roleId     # take it from a role
