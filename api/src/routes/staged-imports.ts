@@ -38,6 +38,7 @@ import { parseStagingColumns, parseValidationConfig } from '../services/staged-i
 import {
   describeSqlError,
   getImportDefinition,
+  type ImportDefinition,
   listImportDefinitions,
   parseImportFileAsync,
   parsePostRunFlows,
@@ -125,6 +126,21 @@ async function liveBody(proc: string): Promise<string | null> {
     [proc]
   )) as Array<{ definition: string | null }>
   return Array.isArray(mod) && mod[0]?.definition ? String(mod[0].definition) : null
+}
+
+/** A definition that runs a stored procedure (raw SQL over the file, no record judged as the
+ *  uploader) stays with administrators: a holder of "Run imports" may use only processor- and
+ *  service-backed ones, whose writes act as the person who queued the file. */
+function adminOnlyDefinition(
+  req: { isAdmin?: boolean },
+  definition: Pick<ImportDefinition, 'procedure' | 'processor'> | null | undefined
+): boolean {
+  return !req.isAdmin && !!definition && runsProcedure(definition, (k) => !!getImportProcessor(k))
+}
+
+const DEFINITION_ADMIN_ONLY = {
+  error: 'This import runs a stored procedure — only an administrator can run it',
+  code: 'IMPORT_DEFINITION_ADMIN_ONLY'
 }
 
 /** A run someone else queued (administrators reach every run). */
@@ -415,7 +431,7 @@ export async function stagedImportRoutes(app: FastifyInstance) {
   // names only (what the upload picker shows).
   app.get('/definitions', { preHandler: runImports }, async (req) => {
     if (!req.isAdmin) {
-      const rows = await listImportDefinitions(true)
+      const rows = (await listImportDefinitions(true)).filter((d) => !adminOnlyDefinition(req, d))
       return {
         data: rows.map((d) => ({
           id: d.id,
@@ -1560,6 +1576,7 @@ export async function stagedImportRoutes(app: FastifyInstance) {
     const definition = key ? await getImportDefinition(key) : null
     if (key && !definition)
       return reply.code(400).send({ error: `No import definition for "${key}"` })
+    if (adminOnlyDefinition(req, definition)) return reply.code(403).send(DEFINITION_ADMIN_ONLY)
 
     let rows: Array<Record<string, string>>
     try {
@@ -1583,8 +1600,17 @@ export async function stagedImportRoutes(app: FastifyInstance) {
     // run's counts without its samples (they quote existing records, read without their access).
     if (!req.isAdmin) {
       const { staging_table: _t, staging_columns: _c, ...rest } = preview
-      const dry = rest.dry_run ? { ...rest.dry_run } : null
-      if (dry) delete (dry as { samples?: unknown }).samples
+      // Counts only: the samples, the run log and the skip reasons can quote existing records.
+      const dry = rest.dry_run
+        ? {
+            created: rest.dry_run.created,
+            updated: rest.dry_run.updated,
+            unchanged: rest.dry_run.unchanged,
+            failed: rest.dry_run.failed,
+            skipped: {},
+            log: ''
+          }
+        : null
       return { data: { ...rest, staging_table: null, staging_columns: null, dry_run: dry } }
     }
     return { data: preview }
@@ -1610,6 +1636,7 @@ export async function stagedImportRoutes(app: FastifyInstance) {
     const definition = await getImportDefinition(key)
     if (!definition) return reply.code(400).send({ error: `No import definition for "${key}"` })
     if (!definition.is_active) return reply.code(400).send({ error: `"${key}" is inactive` })
+    if (adminOnlyDefinition(req, definition)) return reply.code(403).send(DEFINITION_ADMIN_ONLY)
     if (
       sqlDialect(db as unknown as Knex) === 'sqlite' &&
       runsProcedure(definition, (k) => !!getImportProcessor(k))
@@ -1668,6 +1695,11 @@ export async function stagedImportRoutes(app: FastifyInstance) {
         return reply.code(409).send({ error: 'That import is currently running' })
       }
       if (!row.file) return reply.code(400).send({ error: 'That run has no file to re-import' })
+      if (
+        !req.isAdmin &&
+        adminOnlyDefinition(req, await getImportDefinition(String(row.import_key)))
+      )
+        return reply.code(403).send(DEFINITION_ADMIN_ONLY)
       await db('nivaro_import_queue').where('id', row.id).update({
         status: 'queued',
         logs: null,

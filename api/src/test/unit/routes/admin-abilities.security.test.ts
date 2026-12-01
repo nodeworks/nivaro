@@ -136,11 +136,28 @@ vi.mock('../../../services/mail-resends.js', async (orig) => ({
   resendsOf: vi.fn(async () => []),
   deliveredAfter: vi.fn(async () => null)
 }))
+// The test database is SQLite, whatever the configured client says.
+vi.mock('../../../services/search-like.js', async (orig) => ({
+  ...(await orig<object>()),
+  onMssql: () => false
+}))
+// Reads as the holder: in `things` they can read record 1 only.
+vi.mock('../../../services/items.js', async (orig) => ({
+  ...(await orig<object>()),
+  readItems: vi.fn(
+    async (_u: unknown, c: string, q: { filter?: { id?: { _in?: unknown[] } } }) => ({
+      data: (q.filter?.id?._in ?? [])
+        .map(String)
+        .filter((id) => c === 'things' && id === '1')
+        .map((id) => ({ id }))
+    })
+  )
+}))
 vi.mock('../../../services/permissions.js', async (orig) => ({
   ...(await orig<object>()),
   // Holder and other read `name` in `things`, never `salary`.
   getAllowedFields: vi.fn(async (_u: unknown, _a: string, c: string) =>
-    c === 'things' ? ['id', 'name'] : []
+    c === 'things' ? ['id', 'name', 'code'] : []
   ),
   // Holder and other may create (and update) records in `things` only.
   can: vi.fn(
@@ -199,6 +216,22 @@ function as(
 beforeEach(() => {
   h.holds.clear()
   as('other')
+})
+
+// Shared tables every group may join, made once whatever describe runs first.
+beforeAll(async () => {
+  await db().schema.createTable('nivaro_users', (t) => {
+    t.uuid('id')
+    for (const c of ['first_name', 'last_name', 'email', 'status', 'account_kind']) t.string(c)
+    t.uuid('role')
+    t.boolean('is_redacted')
+    t.boolean('is_placeholder')
+  })
+  await db().schema.createTable('nivaro_roles', (t) => {
+    t.uuid('id')
+    t.string('name')
+    t.boolean('admin_access')
+  })
 })
 
 afterAll(async () => {
@@ -433,6 +466,73 @@ describe('core.imports.run', () => {
     expect(String(row.created_by).toLowerCase()).toBe(HOLDER)
   })
 
+  it('a holder preview gives row counts judged against what they can read', async () => {
+    if (!(await db().schema.hasTable('things')))
+      await db().schema.createTable('things', (t) => {
+        t.increments('id')
+        t.string('code')
+        t.string('name')
+        t.string('salary')
+      })
+    await db()('things').insert([
+      { id: 1, code: 'A', name: 'old', salary: '1' },
+      { id: 2, code: 'B', name: 'hidden', salary: '2' }
+    ])
+    holder()
+    const preview = (body: Record<string, unknown>) =>
+      app.inject({
+        method: 'POST',
+        url: '/imports/preview',
+        payload: {
+          collection: 'things',
+          csv_data: 'Code,Name\nA,x\nB,y\nC,z',
+          column_map: { Code: 'code', Name: 'name' },
+          match_fields: ['code'],
+          duplicate_strategy: 'skip',
+          ...body
+        }
+      })
+    const res = await preview({})
+    expect(res.statusCode, res.body).toBe(200)
+    const data = res.json().data
+    // B matches a record they cannot read: counted with the new rows, never as matched.
+    expect(data).toMatchObject({ total: 3, matched: 1, new: 2 })
+    for (const k of ['diffs', 'field_change_counts', 'changed', 'unchanged', 'conflicts'])
+      expect(data, k).not.toHaveProperty(k)
+    expect(JSON.stringify(data)).not.toContain('hidden')
+    // No matching on a field they cannot read.
+    const oracle = await preview({ column_map: { Code: 'salary' }, match_fields: ['salary'] })
+    expect(oracle.statusCode).toBe(403)
+    // An administrator still gets the full preview.
+    as('admin')
+    expect((await preview({})).json().data).toHaveProperty('diffs')
+  })
+
+  it('repair-row never names a record the holder cannot read', async () => {
+    if (!(await db().schema.hasTable('nivaro_relations')))
+      await db().schema.createTable('nivaro_relations', (t) => {
+        t.increments('id')
+        for (const c of ['many_collection', 'many_field', 'one_collection', 'one_field'])
+          t.string(c)
+        for (const c of ['junction_field', 'one_allowed_collections', 'one_collection_field'])
+          t.string(c)
+      })
+    await db()('nivaro_import_jobs')
+      .where({ id: MINE })
+      .update({ id_field: 'code', duplicate_strategy: 'skip' })
+    holder()
+    const repair = (code: string) =>
+      app.inject({
+        method: 'POST',
+        url: `/imports/${MINE}/repair-row`,
+        payload: { values: { code, name: 'q' } }
+      })
+    const hidden = await repair('B')
+    expect(hidden.statusCode, hidden.body).toBe(200)
+    expect(hidden.json()).toMatchObject({ outcome: 'skipped', data: { id: null } })
+    expect(String((await repair('A')).json().data.id)).toBe('1')
+  })
+
   it('a holder needs create on the collection', async () => {
     holder()
     const res = await app.inject({
@@ -479,21 +579,31 @@ describe('core.imports.run — staged imports', () => {
       t.string('filename_download')
       t.integer('filesize')
     })
-    await db()('nivaro_import_definitions').insert({
-      key: 'invoices',
-      label: 'Invoices',
-      procedure: 'sp_secret',
-      procedure_body: 'CREATE PROCEDURE sp_secret AS SELECT 1',
-      is_active: true,
-      sort: 1
-    })
+    await db()('nivaro_import_definitions').insert([
+      {
+        key: 'invoices',
+        label: 'Invoices',
+        procedure: 'sp_secret',
+        procedure_body: 'CREATE PROCEDURE sp_secret AS SELECT 1',
+        is_active: true,
+        sort: 1
+      },
+      { key: 'people', label: 'People', processor: 'service', is_active: true, sort: 2 }
+    ])
     await db()('nivaro_import_queue').insert([
-      { import_key: 'invoices', status: 'failed', created_by: HOLDER, created_at: new Date() },
+      {
+        import_key: 'invoices',
+        status: 'failed',
+        file: 'f1',
+        created_by: HOLDER,
+        created_at: new Date()
+      },
       { import_key: 'invoices', status: 'failed', created_by: OTHER, created_at: new Date() }
     ])
     const { stagedImportRoutes } = await import('../../../routes/staged-imports.js')
     app = Fastify()
     app.decorate('redis', null as never)
+    await app.register((await import('@fastify/multipart')).default)
     await app.register(stagedImportRoutes, { prefix: '/staged-imports' })
     await app.ready()
   })
@@ -511,7 +621,7 @@ describe('core.imports.run — staged imports', () => {
     h.holds.add(`${HOLDER}:${KEY}`)
     as('holder')
     const list = await app.inject({ url: '/staged-imports' })
-    expect(list.statusCode).toBe(200)
+    expect(list.statusCode, list.body).toBe(200)
     expect(list.json().total).toBe(1)
     expect(String(list.json().data[0].created_by).toLowerCase()).toBe(HOLDER)
     const theirs = await db()('nivaro_import_queue').where({ created_by: OTHER }).first()
@@ -527,14 +637,48 @@ describe('core.imports.run — staged imports', () => {
     )
   })
 
-  it('a holder sees definition names, never their procedures', async () => {
+  it('a holder sees processor definitions by name only, never procedure ones', async () => {
     h.holds.add(`${HOLDER}:${KEY}`)
     as('holder')
     const res = await app.inject({ url: '/staged-imports/definitions?all=true' })
     expect(res.statusCode).toBe(200)
     expect(res.json().data).toEqual([
-      { id: 1, key: 'invoices', label: 'Invoices', description: null, is_active: true }
+      { id: 2, key: 'people', label: 'People', description: null, is_active: true }
     ])
+  })
+
+  it('a holder never runs a procedure-backed definition (upload, preview, requeue)', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder')
+    const boundary = 'XBOUNDARY'
+    const body = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="import_key"',
+      '',
+      'invoices',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file"; filename="a.csv"',
+      'Content-Type: text/csv',
+      '',
+      'a,b',
+      '1,2',
+      `--${boundary}--`,
+      ''
+    ].join('\r\n')
+    for (const url of ['/staged-imports', '/staged-imports/preview']) {
+      const res = await app.inject({
+        method: 'POST',
+        url,
+        payload: body,
+        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` }
+      })
+      expect(res.statusCode, url).toBe(403)
+      expect(res.json().code).toBe('IMPORT_DEFINITION_ADMIN_ONLY')
+    }
+    const mine = await db()('nivaro_import_queue').where({ created_by: HOLDER }).first()
+    const rq = await app.inject({ method: 'POST', url: `/staged-imports/${mine.id}/requeue` })
+    expect(rq.statusCode).toBe(403)
+    expect((await db()('nivaro_import_queue').where({ id: mine.id }).first()).status).toBe('failed')
   })
 
   it('definitions, processors and rehearsals stay admin-only for a holder', async () => {

@@ -48,7 +48,7 @@ import {
 } from '../services/import-match.js'
 import { ImportMatchIndex, MATCH_PREFETCH_CHUNK } from '../services/import-match-index.js'
 import { columnShapes, createOne, updateOne } from '../services/items.js'
-import { can } from '../services/permissions.js'
+import { can, getAllowedFields } from '../services/permissions.js'
 import { announceRawWrites, BULK_CAP } from '../services/raw-write-announcer.js'
 import { tenantScopedRoom } from '../services/tenant-rooms.js'
 import type { User } from '../types.js'
@@ -1041,7 +1041,8 @@ function handOffImportJob(app: FastifyInstance, id: string): void {
 async function holderImportRefusal(
   req: FastifyRequest,
   collection: string,
-  strategy: string | undefined
+  strategy: string | undefined,
+  matchFields: string[] = []
 ): Promise<string | null> {
   if (req.isAdmin) return null
   const user = req.user as User
@@ -1053,7 +1054,37 @@ async function holderImportRefusal(
     !(await can(user, 'update', collection).catch(() => false))
   )
     return 'You cannot change records in this collection — import with "skip" instead'
+  if (matchFields.length) {
+    // Matching on a field they cannot read would be an oracle on its values.
+    const readable = await getAllowedFields(user, 'read', collection).catch(() => [])
+    if (readable !== null && !readable.includes('*')) {
+      const hidden = matchFields.filter((f) => f !== 'id' && !readable.includes(f))
+      if (hidden.length) return `You cannot match on ${hidden.join(', ')}: you cannot read it`
+    }
+  }
   return null
+}
+
+/** The ids (of those given) the person can read in the collection, judged as them by the items
+ *  service (access, User Scopes, row filters). */
+async function readableIds(user: User, collection: string, ids: string[]): Promise<Set<string>> {
+  const out = new Set<string>()
+  const { readItems } = await import('../services/items.js')
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200)
+    try {
+      const res = (await readItems(user, collection, {
+        fields: ['id'],
+        filter: { id: { _in: chunk } },
+        limit: chunk.length,
+        count: false
+      })) as { data?: Array<{ id?: unknown }> }
+      for (const r of res.data ?? []) out.add(String(r.id))
+    } catch {
+      // Not readable at all: none of these.
+    }
+  }
+  return out
 }
 
 /** A route of this plugin that stays with administrators. */
@@ -1168,7 +1199,12 @@ export async function importsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Invalid collection' })
     }
     if (!body.csv_data) return reply.code(400).send({ error: 'csv_data is required' })
-    const holderRefusal = await holderImportRefusal(req, collection, body.duplicate_strategy)
+    const holderRefusal = await holderImportRefusal(
+      req,
+      collection,
+      body.duplicate_strategy,
+      parseMatchFields(body.match_fields ?? body.id_field)
+    )
     if (holderRefusal) return reply.code(403).send({ error: holderRefusal, code: 'FORBIDDEN' })
 
     const lines = String(body.csv_data)
@@ -1296,6 +1332,8 @@ export async function importsRoutes(app: FastifyInstance) {
     // Rows the run will refuse anyway (a value or a link it cannot read) are not classified.
     const refused = (i: number) => valueErrorRows.has(i) || linkErrorRowSet.has(i)
     let ambiguous = 0
+    // Each row's one matched record (holders' counts are judged against what they can read).
+    const matchedIdOf = new Map<number, string>()
     const matchOf = mapped.map((r) => matchFields.map((f) => r[f]))
     if (matchFields.length === 0) {
       for (let i = 0; i < mapped.length; i++) {
@@ -1413,6 +1451,7 @@ export async function importsRoutes(app: FastifyInstance) {
           createRows.push(i)
           return
         }
+        matchedIdOf.set(i, String(existing.id))
         const fieldDiffs: Array<{ field: string; old: unknown; new: unknown }> = []
         for (const f of mappedFields) {
           if (matchFields.includes(f)) continue
@@ -1456,6 +1495,28 @@ export async function importsRoutes(app: FastifyInstance) {
       })
     }
 
+    // A holder of "Run imports" (not an administrator): row counts only, judged against the
+    // records they can read — never field counts, diffs, duplicate matches, link names or ids of
+    // records they cannot read (the match index above reads without their access).
+    if (!req.isAdmin) {
+      const ok = await readableIds(req.user as User, collection, [...new Set(matchedIdOf.values())])
+      let matched = 0
+      for (const id of matchedIdOf.values()) if (ok.has(id)) matched++
+      // Link problems are not shown: resolving a name reads the related records without
+      // their access. Value problems are about the file's own cells.
+      return reply.send({
+        data: {
+          total: mapped.length,
+          truncated,
+          new: mapped.length - valueErrorRows.size - matched,
+          matched,
+          value_error_rows: valueErrorRows.size,
+          value_problems: valueProblems,
+          match_fields: matchFields
+        }
+      })
+    }
+
     // New rows that copy an existing record (or an earlier row of the file) on the
     // collection's duplicate-check fields (services/duplicate-check.ts).
     const duplicates = await importDuplicateScan(
@@ -1468,14 +1529,12 @@ export async function importsRoutes(app: FastifyInstance) {
         total: mapped.length,
         truncated,
         new: newCount,
-        // A holder of "Run imports" (not an administrator) gets the counts only: the diffs and
-        // duplicate matches quote existing records, read here without their access.
-        duplicates: req.isAdmin ? duplicates : null,
+        duplicates,
         unchanged,
         changed,
         conflicts,
         field_change_counts: fieldChangeCounts,
-        diffs: req.isAdmin ? diffs : [],
+        diffs,
         link_error_rows: linkErrorRows,
         link_problems: linkProblems,
         value_error_rows: valueErrorRows.size,
@@ -1513,7 +1572,12 @@ export async function importsRoutes(app: FastifyInstance) {
       confirmNoMatch: body.confirm_no_match === true
     })
     if (setup) return reply.code(400).send(setup)
-    const holderRefusal = await holderImportRefusal(req, String(collection), duplicate_strategy)
+    const holderRefusal = await holderImportRefusal(
+      req,
+      String(collection),
+      duplicate_strategy,
+      parseMatchFields(id_field)
+    )
     if (holderRefusal) return reply.code(403).send({ error: holderRefusal, code: 'FORBIDDEN' })
 
     const job = await createImportJob(
@@ -1700,7 +1764,19 @@ export async function importsRoutes(app: FastifyInstance) {
         }
         if (found.length === 1) {
           if (job.duplicate_strategy !== 'overwrite' && job.duplicate_strategy !== 'merge')
-            return reply.send({ data: { id: found[0] }, outcome: 'skipped' })
+            return reply.send({
+              // A holder of "Run imports" never learns the id of a record they cannot read.
+              data: {
+                id:
+                  req.isAdmin ||
+                  (await readableIds(req.user as User, collection, [String(found[0])])).has(
+                    String(found[0])
+                  )
+                    ? found[0]
+                    : null
+              },
+              outcome: 'skipped'
+            })
           const updated = await updateOne(req.user!, collection, found[0], payload, req)
           return reply.send({ data: updated, outcome: 'updated' })
         }
