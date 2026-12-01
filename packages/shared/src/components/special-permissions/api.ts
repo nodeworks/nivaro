@@ -2,13 +2,16 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useCallback } from 'react'
 import { useNivaroClient } from '../../context'
 import { get } from '../../lib/commands'
+import { queryKeys } from '../../lib/query-keys'
+import { normalizePermissionList, type SpecialPermissionEntry } from '../../lib/use-permission'
 
 /**
  * Reads behind the Special permissions page and the profile section, all through the host's
  * Nivaro client (`/api/special-permissions`, admin; a person may read their own
- * `/users/:id`). Every key root here stores one shape (query-keys.ts rule): the list is the
- * raw array GET / answers under `data`, the same shape the role picker's
- * "Special permissions" group reads, so one write refreshes both.
+ * `/users/:id`). Every key root here stores one shape (query-keys.ts rule). The list lives
+ * under `queryKeys.specialPermissions()` as normalizePermissionList rows — the same entry the
+ * role pickers read — so one write refreshes both; the page fills in missing counts with
+ * `select` (never stored).
  */
 
 export type PermissionSource = 'core' | 'extension' | 'custom'
@@ -76,7 +79,6 @@ export const spPath = (key: string) => `${SP_BASE}/${encodeURIComponent(key)}`
 
 /** Query keys (one root = one shape). Prefix invalidation works on each root. */
 export const SP_KEYS = {
-  list: ['special-permissions', 'list'] as const,
   detail: (key: string) => ['special-permission', key] as const,
   holders: (key: string, q: string, state: HolderState | '', offset: number) =>
     ['special-permission-holders', key, q, state, offset] as const,
@@ -84,15 +86,34 @@ export const SP_KEYS = {
   roles: ['nvr-roles-lite'] as const
 }
 
-/** Every permission (GET /special-permissions), the raw array. */
+/** A catalog row with every field the page reads (older or partial rows read as empty). */
+function withDefaults(p: SpecialPermissionEntry): SpecialPermission {
+  return {
+    key: p.key,
+    label: p.label || p.key,
+    description: p.description ?? null,
+    unlocks: p.unlocks ?? null,
+    source: p.source ?? 'core',
+    extension_id: p.extension_id ?? null,
+    retired_at: p.retired_at ?? null,
+    role_count: p.role_count ?? 0,
+    allow_count: p.allow_count ?? 0,
+    deny_count: p.deny_count ?? 0
+  }
+}
+
+const fillRows = (rows: SpecialPermissionEntry[]) => rows.map(withDefaults)
+
+/** Every permission (GET /special-permissions): the shared catalog entry, filled in. */
 export function usePermissionList(enabled = true) {
   const client = useNivaroClient()
-  return useQuery<SpecialPermission[]>({
-    queryKey: SP_KEYS.list,
+  return useQuery({
+    queryKey: queryKeys.specialPermissions(),
     queryFn: () =>
       client
-        .request<{ data: SpecialPermission[] }>(get(SP_BASE))
-        .then((r) => (Array.isArray(r.data) ? r.data : [])),
+        .request<{ data?: unknown }>(get('/special-permissions'))
+        .then((r) => normalizePermissionList(r?.data)),
+    select: fillRows,
     enabled,
     staleTime: 30_000
   })

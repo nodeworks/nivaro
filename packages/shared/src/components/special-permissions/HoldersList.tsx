@@ -50,6 +50,10 @@ export function HoldersList({ permKey, total }: { permKey: string; total: number
       testId='holders'
       meta={`${total.toLocaleString('en-US')} ${total === 1 ? 'person' : 'people'}`}
     >
+      {/* The list counts grants only; administrators pass every check without one. */}
+      <p className='-mt-1 mb-3 text-[11.5px] text-slate-500 dark:text-slate-400' data-sp-admin-note>
+        Administrators hold every permission.
+      </p>
       <div className='mb-3 flex flex-col gap-2 sm:flex-row sm:items-center'>
         <label className='relative block sm:w-64'>
           <span className='sr-only'>Find a person</span>

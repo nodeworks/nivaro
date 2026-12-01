@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { useItemEditAuth, useOptionalNivaroClient } from '../context'
 import { get } from './commands'
 import { useLiveEvent } from './live'
+import { queryKeys } from './query-keys'
 import { PERM_PREFIX, permKeyOf } from './role-list-rule'
 
 /**
@@ -38,7 +39,8 @@ export interface SpecialPermissionEntry {
 
 /** One shape each (see query-keys.ts): `MyAccess`, and `SpecialPermissionEntry[]`. */
 export const MY_ACCESS_QUERY_KEY = ['nvr-my-access'] as const
-export const SPECIAL_PERMISSIONS_QUERY_KEY = ['special-permissions', 'list'] as const
+/** = `queryKeys.specialPermissions()`; readers use the builder so the key guard sees them. */
+export const SPECIAL_PERMISSIONS_QUERY_KEY: readonly unknown[] = queryKeys.specialPermissions()
 
 export const PERMISSIONS_CHANGED_EVENT = 'permissions:changed'
 
@@ -114,11 +116,11 @@ export function useSpecialPermissionsList(
 ): SpecialPermissionEntry[] | undefined {
   const client = useOptionalNivaroClient()
   const { data } = useQuery<SpecialPermissionEntry[]>({
-    queryKey: SPECIAL_PERMISSIONS_QUERY_KEY,
-    queryFn: async () => {
-      const r = await client!.request<{ data?: unknown }>(get('/special-permissions'))
-      return normalizePermissionList(r?.data)
-    },
+    queryKey: queryKeys.specialPermissions(),
+    queryFn: () =>
+      client!
+        .request<{ data?: unknown }>(get('/special-permissions'))
+        .then((r) => normalizePermissionList(r?.data)),
     enabled: opts.enabled !== false && !!client,
     staleTime: 60_000,
     retry: false

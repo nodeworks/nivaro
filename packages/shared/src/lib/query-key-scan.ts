@@ -81,6 +81,12 @@ export interface ScanOptions {
 
 const BODY_CLIENT_METHODS = new Set(['request'])
 const BODY_FUNCTIONS = new Set(['apiFetch', 'fetchJson', 'getJson'])
+/**
+ * Plain functions that only drop malformed rows and return the same shape. A reader wrapping
+ * its body in one (`.then((r) => normalizePermissionList(r.data))`) reads as the body itself,
+ * so readers that share a key compare by the endpoint. Add one only when it never reshapes.
+ */
+const SHAPE_KEEPING = new Set(['normalizePermissionList'])
 const HTTP_VERBS = new Set(['get', 'post', 'put', 'patch', 'delete', 'del', 'request'])
 const DERIVATIONS = new Set([
   'map',
@@ -342,6 +348,10 @@ function pathOf(e: ts.Expression, names: Map<string, string>, sf: ts.SourceFile)
       const inner = pathOf(callee.expression, names, sf)
       if (inner !== null) return `${inner} →${callee.name.text}`
     }
+    // `normalizePermissionList(r.data)` — a listed filter that keeps the shape (drops bad rows
+    // only) reads as its argument, like a `?? []` default.
+    if (ts.isIdentifier(callee) && SHAPE_KEEPING.has(callee.text) && x.arguments.length === 1)
+      return pathOf(x.arguments[0], names, sf)
   }
   return null
 }

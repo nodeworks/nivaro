@@ -1,20 +1,17 @@
-import {
-  normalizePermissionList,
-  SPECIAL_PERMISSIONS_QUERY_KEY,
-  type SpecialPermissionEntry
-} from '@nivaro/shared'
+import { normalizePermissionList, queryKeys, type SpecialPermissionEntry } from '@nivaro/shared'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 
 /**
  * The special-permission catalog for admin role pickers that sit outside a NivaroProvider
- * (`GET /api/special-permissions`, admin). Same key and shape as the shared
- * `useSpecialPermissionsList`, so both fill one cache entry. A failed read = no permissions
+ * (`GET /api/special-permissions`, admin). Same key (`queryKeys.specialPermissions()`) and
+ * shape (normalizePermissionList rows) as the shared `useSpecialPermissionsList` and the
+ * Special permissions page, so all fill one cache entry. A failed read = no permissions
  * group, the roles still work.
  */
 export function useSpecialPermissionCatalog(enabled = true): SpecialPermissionEntry[] | undefined {
   const { data } = useQuery<SpecialPermissionEntry[]>({
-    queryKey: SPECIAL_PERMISSIONS_QUERY_KEY,
+    queryKey: queryKeys.specialPermissions(),
     queryFn: () =>
       api
         .get<{ data?: unknown }>('/special-permissions')

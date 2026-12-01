@@ -97,48 +97,59 @@ function ExceptionRow({
         </span>
       )}
       <div className='flex flex-wrap items-center gap-2 sm:ml-auto'>
-        {readOnly ? (
-          <span className='text-[12px] font-medium text-slate-700 dark:text-slate-200'>
-            {person.effect === 'allow' ? 'Added' : 'Removed'}
+        {person.expired ? (
+          // Kept for history: what it was and why, never editable (the server refuses an end
+          // date in the past). To give it again, add the person anew.
+          <span className='text-[12px] text-slate-500 dark:text-slate-400' data-sp-history>
+            Was {person.effect === 'allow' ? 'Added' : 'Removed'}
+            {person.note && <> — “{person.note}”</>}
           </span>
         ) : (
-          <Segmented
-            label={`Exception for ${name}`}
-            value={person.effect}
-            options={EFFECT_OPTIONS}
-            disabled={busy}
-            onChange={(effect) => onSet({ ...bodyOf(person), effect })}
-          />
+          <>
+            {readOnly ? (
+              <span className='text-[12px] font-medium text-slate-700 dark:text-slate-200'>
+                {person.effect === 'allow' ? 'Added' : 'Removed'}
+              </span>
+            ) : (
+              <Segmented
+                label={`Exception for ${name}`}
+                value={person.effect}
+                options={EFFECT_OPTIONS}
+                disabled={busy}
+                onChange={(effect) => onSet({ ...bodyOf(person), effect })}
+              />
+            )}
+            <label className='flex items-center gap-1.5 text-[11.5px] text-slate-500 dark:text-slate-400'>
+              <span>Until</span>
+              <input
+                type='date'
+                aria-label={`End date for ${name}`}
+                className={cn(ROW_INPUT, 'w-[8.5rem]')}
+                value={toDateInput(person.expires_at)}
+                min={todayInput()}
+                disabled={readOnly || busy}
+                onChange={(e) =>
+                  onSet({ ...bodyOf(person), expires_at: fromDateInput(e.target.value) })
+                }
+              />
+            </label>
+            <input
+              type='text'
+              aria-label={`Note for ${name}`}
+              placeholder='Note (why)'
+              className={cn(ROW_INPUT, 'min-w-0 flex-1 sm:w-48 sm:flex-none')}
+              value={note}
+              maxLength={500}
+              disabled={readOnly || busy}
+              onChange={(e) => setNote(e.target.value)}
+              onBlur={commitNote}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                if (e.key === 'Escape') setNote(person.note ?? '')
+              }}
+            />
+          </>
         )}
-        <label className='flex items-center gap-1.5 text-[11.5px] text-slate-500 dark:text-slate-400'>
-          <span>Until</span>
-          <input
-            type='date'
-            aria-label={`End date for ${name}`}
-            className={cn(ROW_INPUT, 'w-[8.5rem]')}
-            value={toDateInput(person.expires_at)}
-            min={todayInput()}
-            disabled={readOnly || busy}
-            onChange={(e) =>
-              onSet({ ...bodyOf(person), expires_at: fromDateInput(e.target.value) })
-            }
-          />
-        </label>
-        <input
-          type='text'
-          aria-label={`Note for ${name}`}
-          placeholder='Note (why)'
-          className={cn(ROW_INPUT, 'min-w-0 flex-1 sm:w-48 sm:flex-none')}
-          value={note}
-          maxLength={500}
-          disabled={readOnly || busy}
-          onChange={(e) => setNote(e.target.value)}
-          onBlur={commitNote}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-            if (e.key === 'Escape') setNote(person.note ?? '')
-          }}
-        />
         {busy && (
           <Loader2 className='h-3.5 w-3.5 animate-spin text-slate-400' aria-label='Saving' />
         )}
@@ -184,6 +195,11 @@ export function PeopleExceptions({
 
   const remove = async (p: PermissionPerson) => {
     if (!(await clear(p.user_id))) return
+    // An ended exception cannot be put back as it was (its end date is in the past): no Undo.
+    if (p.expired) {
+      toast.success(`Removed ${p.name}'s ended exception`)
+      return
+    }
     toast.success(`${p.name} no longer has an exception`, {
       action: { label: 'Undo', onClick: () => void set(p.user_id, bodyOf(p)) }
     })

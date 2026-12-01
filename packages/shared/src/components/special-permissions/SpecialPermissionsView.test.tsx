@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn() })
+}))
+
+import { toast } from 'sonner'
 import { NavigationContext, NivaroProvider } from '../../context'
 import {
   allByRole,
@@ -205,6 +211,7 @@ beforeEach(() => {
   calls.length = 0
   deleteRefuses = false
   client.request.mockClear()
+  vi.mocked(toast.success).mockClear()
 })
 afterEach(cleanup)
 
@@ -250,6 +257,9 @@ describe('SpecialPermissionsView', () => {
     expect(expired.textContent).toContain('Ended Jan 5, 2026')
     await waitFor(() => document.querySelector('[data-sp-holder="u9"]'))
     expect(document.querySelector('[data-sp-holder="u9"]')?.textContent).toContain('From role')
+    expect(document.querySelector('[data-sp-admin-note]')?.textContent).toBe(
+      'Administrators hold every permission.'
+    )
   })
 
   it('adds and removes a role through the role grant endpoints', async () => {
@@ -296,6 +306,27 @@ describe('SpecialPermissionsView', () => {
 
     click(getByRole('button', 'Remove exception for Ben Ode'))
     await waitFor(() => writes().includes('DELETE /special-permissions/efp.pub_request/users/u2'))
+  })
+
+  it('keeps an ended exception read-only: no switch, date or note, removed without Undo', async () => {
+    render(true, 'efp.pub_request')
+    const ended = await waitFor(
+      () => document.querySelector('[data-sp-exception="u4"]') as HTMLElement | null
+    )
+    expect(ended.querySelector('[data-sp-history]')?.textContent).toBe('Was Added')
+    expect(queryByRole('group', 'Exception for Dee Old')).toBeNull()
+    expect(ended.querySelectorAll('input').length).toBe(0)
+    click(getByRole('button', 'Remove exception for Dee Old'))
+    await waitFor(() => writes().includes('DELETE /special-permissions/efp.pub_request/users/u4'))
+    await waitFor(() => vi.mocked(toast.success).mock.calls.length > 0)
+    const [msg, opts] = vi.mocked(toast.success).mock.calls.at(-1) ?? []
+    expect(msg).toBe("Removed Dee Old's ended exception")
+    expect((opts as { action?: unknown } | undefined)?.action).toBeUndefined()
+    // A live exception still offers Undo.
+    click(getByRole('button', 'Remove exception for Ben Ode'))
+    await waitFor(() => vi.mocked(toast.success).mock.calls.length > 1)
+    const [, live] = vi.mocked(toast.success).mock.calls.at(-1) ?? []
+    expect((live as { action?: { label: string } }).action?.label).toBe('Undo')
   })
 
   it('shows a retired permission muted, with why it no longer unlocks anything', async () => {
