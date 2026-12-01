@@ -42,7 +42,13 @@ export function whyText(
 ): string {
   if (opts.isAdminPerson) return 'Administrators hold every special permission'
   const whose = opts.self ? 'your' : 'their'
-  const roleLower = opts.roleName ? `${whose} role (${opts.roleName})` : `${whose} role`
+  // An "Every role" key the person's role may sign in for: every role is why, not their own.
+  const everyRole = r.default_all_roles === true && r.effect_by_role
+  const roleLower = everyRole
+    ? 'every role'
+    : opts.roleName
+      ? `${whose} role (${opts.roleName})`
+      : `${whose} role`
   const role = roleLower.charAt(0).toUpperCase() + roleLower.slice(1)
   const them = opts.self ? 'you' : 'them'
   const until = r.expires_at && !ended(r.expires_at) ? ` until ${formatDate(r.expires_at)}` : ''

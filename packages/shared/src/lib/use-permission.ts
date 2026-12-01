@@ -32,6 +32,10 @@ export interface SpecialPermissionEntry {
   source?: 'core' | 'extension' | 'custom'
   extension_id?: string | null
   retired_at?: string | null
+  /** Every role that may sign in holds it ("Every role"); role grants then add nothing. */
+  default_all_roles?: boolean
+  /** Give with care: the admin page marks it. */
+  sensitive?: boolean
   role_count?: number
   allow_count?: number
   deny_count?: number

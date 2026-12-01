@@ -2,6 +2,7 @@ import { ArrowLeft, KeyRound, Lock, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { cn } from '../../lib/utils'
 import { usePermissionList } from './api'
+import { compareGroups, permissionGroupOf } from './groups'
 import { PermissionDetail, PermissionForm, useCreatePermission } from './PermissionDetail'
 import { PermissionList } from './PermissionList'
 
@@ -45,13 +46,17 @@ export function SpecialPermissionsView({
     onSelectedChange?.(key)
   }
 
-  // Wide screens open the first permission so the detail is never a blank well.
+  // Wide screens open the first permission (as the grouped list shows it) so the detail is never a blank well.
   useEffect(() => {
     if (selected || creating || !data?.length) return
     if (typeof window !== 'undefined' && window.matchMedia?.('(min-width: 768px)').matches) {
       const first = [...data]
         .filter((p) => !p.retired_at)
-        .sort((a, b) => a.label.localeCompare(b.label))[0]
+        .sort(
+          (a, b) =>
+            compareGroups(permissionGroupOf(a), permissionGroupOf(b)) ||
+            a.label.localeCompare(b.label)
+        )[0]
       if (first) setSelected(first.key)
     }
   }, [data, selected, creating])

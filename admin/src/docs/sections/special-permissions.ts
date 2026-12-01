@@ -44,7 +44,8 @@ export const specialPermissionsDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'The Special permissions page: the list of permissions with source and how many roles and people hold each. Open one to see its roles, its people (Added / Removed, end date, note), Who has it (everyone, with From role / Added / Removed) and Used by (the role lists that name it).',
+        'The Special permissions page: the list of permissions grouped by purpose (Records & data, Workflow & approvals, AI, Communication, Reports & dashboards, Integrations, People & access, Operations; one group per extension, then Custom and Other), with how many roles and people hold each ("Every role" for an every-role key). Groups fold and stay folded on that browser; a search looks across every group. Open one to see its roles, its people (Added / Removed, end date, note), Who has it (everyone, with From role / Added / Removed) and Used by (the role lists that name it).',
+        'Every role on the page: an every-role key shows "Every role that can sign in holds this" with an Every role switch. Turning it off asks first, because only the roles listed then hold it, and offers to list every role that can sign in before it turns off so nobody loses it. With it off, "Give to every role" turns it back on.',
         "A person's profile, Access tab: every permission with the person's state (From role, Added, Removed, none), why, and an on / off / clear control with an end date. People viewing their own profile see the same list read-only.",
         'Roles page: each role shows its special permissions.'
       ]

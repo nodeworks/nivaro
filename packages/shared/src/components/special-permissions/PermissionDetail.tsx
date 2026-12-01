@@ -1,6 +1,7 @@
 import {
   Archive,
   ChevronsUpDown,
+  Globe2,
   Link2,
   Loader2,
   Pencil,
@@ -10,7 +11,7 @@ import {
   Users,
   X
 } from 'lucide-react'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useId, useState } from 'react'
 import { toast } from 'sonner'
 import { useNavigation, useNivaroClient } from '../../context'
 import { del, patch, post, put } from '../../lib/commands'
@@ -28,9 +29,12 @@ import {
 } from '../ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { Skeleton } from '../ui/skeleton'
+import { Switch } from '../ui/switch'
 import {
   type PermissionDetail as Detail,
+  joinNames,
   type PermissionUse,
+  plural,
   SP_BASE,
   type SpecialPermission,
   spPath,
@@ -38,7 +42,8 @@ import {
   usedByOf,
   usePermissionDetail,
   useRefreshPermissions,
-  useRolesLite
+  useRolesLite,
+  useSignInRoles
 } from './api'
 import { HoldersList } from './HoldersList'
 import { PeopleExceptions } from './PeopleExceptions'
@@ -175,10 +180,163 @@ export function useCreatePermission() {
 
 // ─── Roles ───────────────────────────────────────────────────────────────────
 
+/** Turns "Every role" on or off (PATCH default_all_roles); answers whether it saved. */
+function useSetEveryRole(key: string) {
+  const client = useNivaroClient()
+  const refresh = useRefreshPermissions()
+  const set = async (on: boolean, quiet = false): Promise<boolean> => {
+    try {
+      await client.request(patch(spPath(key), { default_all_roles: on }))
+      refresh()
+      if (!quiet)
+        toast.success(on ? 'Every role holds it now' : 'Every role turned off', {
+          action: { label: 'Undo', onClick: () => void set(!on, true) }
+        })
+      return true
+    } catch (err) {
+      toastError(err, on ? 'Could not give it to every role' : 'Could not turn off Every role')
+      return false
+    }
+  }
+  return set
+}
+
+/**
+ * "Every role" is on: one clear state, and (admins) a switch to turn it off. Turning it off
+ * asks first, saying only the roles listed will hold it, and offers to list every role that
+ * can sign in before it turns off so nobody loses it.
+ */
+function EveryRoleState({ detail, readOnly }: { detail: Detail; readOnly: boolean }) {
+  const client = useNivaroClient()
+  const setEveryRole = useSetEveryRole(detail.key)
+  const switchId = useId()
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState<'keep' | 'off' | null>(null)
+  const { data: signInRoles, isLoading: rolesLoading } = useSignInRoles(!readOnly && asking)
+  const held = new Set(detail.roles.map((r) => r.id.toLowerCase()))
+  const toAdd = (signInRoles ?? []).filter((r) => !held.has(r.id.toLowerCase()))
+  const listed = joinNames(detail.roles.map((r) => r.name))
+
+  const turnOff = async () => {
+    setBusy('off')
+    if (await setEveryRole(false)) setAsking(false)
+    setBusy(null)
+  }
+  const keepThenOff = async () => {
+    setBusy('keep')
+    try {
+      for (const r of toAdd) {
+        await client.request(put(`${spPath(detail.key)}/roles/${encodeURIComponent(r.id)}`))
+      }
+    } catch (err) {
+      toastError(err, 'Could not list every role, so Every role stays on')
+      setBusy(null)
+      return
+    }
+    if (await setEveryRole(false, true)) {
+      toast.success(`Every role turned off — ${plural(toAdd.length, 'role')} listed instead`)
+      setAsking(false)
+    }
+    setBusy(null)
+  }
+
+  return (
+    <div data-sp-every-role>
+      <div className='flex items-start gap-3'>
+        <Globe2 className='mt-0.5 h-4 w-4 shrink-0 text-nvr-cyan' aria-hidden />
+        <div className='min-w-0 flex-1'>
+          <p className='text-[13px] font-medium text-slate-800 dark:text-slate-100'>
+            Every role that can sign in holds this
+          </p>
+          <p className='mt-0.5 text-[12px] leading-relaxed text-slate-500 dark:text-slate-400'>
+            {listed
+              ? `Also listed: ${listed}. They keep it if Every role is turned off.`
+              : 'New roles get it too. Use the exceptions below to take it from one person.'}
+          </p>
+        </div>
+        {!readOnly && (
+          <span className='flex shrink-0 items-center gap-2'>
+            <label
+              htmlFor={switchId}
+              className='text-[12px] font-medium text-slate-600 dark:text-slate-300'
+            >
+              Every role
+            </label>
+            <Switch
+              id={switchId}
+              aria-label='Every role'
+              checked
+              disabled={busy !== null}
+              onCheckedChange={(on) => {
+                if (!on) setAsking(true)
+              }}
+              className='data-[state=checked]:bg-nvr-cyan'
+            />
+          </span>
+        )}
+      </div>
+      {!readOnly && asking && (
+        <div
+          role='alertdialog'
+          aria-label='Turn off Every role'
+          data-sp-every-role-confirm
+          className='mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 dark:border-amber-500/30 dark:bg-amber-500/10'
+        >
+          <p className='text-[12.5px] font-semibold text-amber-900 dark:text-amber-200'>
+            Turn off Every role?
+          </p>
+          <p className='mt-1 text-[12px] leading-relaxed text-amber-900/80 dark:text-amber-200/80'>
+            Only the roles listed here will hold it.{' '}
+            {listed
+              ? `Listed now: ${listed}.`
+              : 'No role is listed yet, so only administrators and people added below would keep it.'}
+          </p>
+          <div className='mt-3 flex flex-wrap items-center gap-2'>
+            {toAdd.length > 0 && (
+              <button
+                type='button'
+                className={PRIMARY}
+                disabled={busy !== null}
+                onClick={() => void keepThenOff()}
+              >
+                {busy === 'keep' && <Loader2 className='h-3.5 w-3.5 animate-spin' />}
+                List the {plural(toAdd.length, 'sign-in role')} first, then turn off
+              </button>
+            )}
+            <button
+              type='button'
+              className={cn(
+                GHOST,
+                'hover:text-amber-900 dark:hover:text-amber-100',
+                toAdd.length === 0 && 'bg-white dark:bg-card'
+              )}
+              disabled={busy !== null || rolesLoading}
+              onClick={() => void turnOff()}
+            >
+              {busy === 'off' && <Loader2 className='h-3.5 w-3.5 animate-spin' />}
+              {toAdd.length > 0 ? 'Just turn off' : 'Turn off'}
+            </button>
+            <button
+              type='button'
+              className={GHOST}
+              disabled={busy !== null}
+              onClick={() => setAsking(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function RolesPanel({ detail, readOnly }: { detail: Detail; readOnly: boolean }) {
   const client = useNivaroClient()
   const refresh = useRefreshPermissions()
-  const { data: roles } = useRolesLite(!readOnly)
+  const setEveryRole = useSetEveryRole(detail.key)
+  const everyRole = detail.default_all_roles === true
+  const { data: roles } = useRolesLite(!readOnly && !everyRole)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const held = new Set(detail.roles.map((r) => r.id.toLowerCase()))
@@ -211,11 +369,32 @@ function RolesPanel({ detail, readOnly }: { detail: Detail; readOnly: boolean })
     }
   }
 
+  if (everyRole) {
+    return (
+      <Panel title='Roles' testId='roles' meta='Every role'>
+        <EveryRoleState detail={detail} readOnly={readOnly} />
+      </Panel>
+    )
+  }
+
   return (
     <Panel
       title='Roles'
       testId='roles'
       meta={detail.roles.length ? `${detail.roles.length}` : undefined}
+      actions={
+        readOnly ? undefined : (
+          <ConfirmButton
+            onConfirm={() => void setEveryRole(true)}
+            title='Give to every role'
+            confirmLabel='Every role that can sign in?'
+            className='inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 dark:text-slate-400 dark:hover:bg-muted dark:hover:text-white'
+            armedClassName='bg-nvr-cyan/10 text-nvr-navy dark:text-nvr-cyan'
+          >
+            <Globe2 className='h-3 w-3' aria-hidden /> Give to every role
+          </ConfirmButton>
+        )
+      }
     >
       <div className='flex flex-wrap items-center gap-1.5'>
         {detail.roles.length === 0 && (

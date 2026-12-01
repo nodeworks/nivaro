@@ -24,6 +24,10 @@ export interface SpecialPermission {
   source: PermissionSource
   extension_id: string | null
   retired_at: string | null
+  /** "Every role": every role that may sign in holds it; role grants then add nothing. */
+  default_all_roles: boolean
+  /** Give with care: the list marks it. */
+  sensitive: boolean
   role_count: number
   allow_count: number
   deny_count: number
@@ -68,6 +72,8 @@ export interface PersonPermissionRow {
   key: string
   label: string
   source: PermissionSource
+  /** "Every role" key: `effect_by_role` then means the person's role may sign in. */
+  default_all_roles?: boolean
   state: 'role' | 'added' | 'removed' | 'none'
   effect_by_role: boolean
   expires_at: string | null
@@ -85,7 +91,8 @@ export const SP_KEYS = {
   holders: (key: string, q: string, state: HolderState | '', offset: number) =>
     ['special-permission-holders', key, q, state, offset] as const,
   person: (userId: string) => ['special-permissions-person', userId] as const,
-  roles: ['nvr-roles-lite'] as const
+  roles: ['nvr-roles-lite'] as const,
+  signInRoles: ['special-permission-sign-in-roles'] as const
 }
 
 /** A catalog row with every field the page reads (older or partial rows read as empty). */
@@ -98,6 +105,8 @@ function withDefaults(p: SpecialPermissionEntry): SpecialPermission {
     source: p.source ?? 'core',
     extension_id: p.extension_id ?? null,
     retired_at: p.retired_at ?? null,
+    default_all_roles: p.default_all_roles === true,
+    sensitive: p.sensitive === true,
     role_count: p.role_count ?? 0,
     allow_count: p.allow_count ?? 0,
     deny_count: p.deny_count ?? 0
@@ -188,6 +197,41 @@ export function useRolesLite(enabled = true) {
   })
 }
 
+/**
+ * Roles whose people may sign in and that are not administrator roles (those hold every
+ * permission anyway): what "Every role" covers, so turning it off can grant each one first.
+ * Own key — the role pickers' `nvr-roles-lite` entry keeps its id + name shape.
+ */
+export function useSignInRoles(enabled = true) {
+  const client = useNivaroClient()
+  return useQuery<Array<{ id: string; name: string }>>({
+    queryKey: SP_KEYS.signInRoles,
+    queryFn: () =>
+      client
+        .request<{
+          data: Array<{
+            id: string
+            name: string
+            app_access?: boolean | number | null
+            admin_access?: boolean | number | null
+          }>
+        }>(get('/roles'))
+        .then((r) =>
+          (r.data ?? [])
+            .filter(
+              (x) =>
+                x.app_access !== false &&
+                x.app_access !== 0 &&
+                x.admin_access !== true &&
+                x.admin_access !== 1
+            )
+            .map((x) => ({ id: String(x.id), name: String(x.name) }))
+        ),
+    enabled,
+    staleTime: 60_000
+  })
+}
+
 /** After any grant or catalog write: every reader of special permissions re-reads. */
 export function useRefreshPermissions() {
   const qc = useQueryClient()
@@ -221,21 +265,35 @@ export function joinNames(names: string[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 
-/** "3 roles · 2 people" — the list row's meta. */
-export function holdMeta(p: Pick<SpecialPermission, 'role_count' | 'allow_count' | 'deny_count'>) {
+/** "3 roles · 2 people" — the list row's meta; an every-role key reads "Every role". */
+export function holdMeta(
+  p: Pick<SpecialPermission, 'role_count' | 'allow_count' | 'deny_count'> & {
+    default_all_roles?: boolean
+  }
+) {
   const people = (p.allow_count ?? 0) + (p.deny_count ?? 0)
+  if (p.default_all_roles)
+    return people > 0 ? `Every role · ${plural(people, 'person', 'people')}` : 'Every role'
   return `${plural(p.role_count ?? 0, 'role')} · ${plural(people, 'person', 'people')}`
 }
 
+/** The summary line's name for "Every role". */
+export const EVERY_ROLE_LINE = 'Every role that can sign in'
+
 /**
  * The detail's plain-language answer: "Workflow Creator and Workflow Approver, plus 2 people
- * added, 1 removed — 852 people in all". Expired exceptions no longer count.
+ * added, 1 removed — 852 people in all" (an every-role key: "Every role that can sign in, …").
+ * Expired exceptions no longer count.
  */
-export function summaryLine(d: Pick<PermissionDetail, 'roles' | 'people' | 'holders_total'>) {
+export function summaryLine(
+  d: Pick<PermissionDetail, 'roles' | 'people' | 'holders_total'> & {
+    default_all_roles?: boolean
+  }
+) {
   const live = d.people.filter((p) => !p.expired)
   const added = live.filter((p) => p.effect === 'allow').length
   const removed = live.filter((p) => p.effect === 'deny').length
-  const roles = joinNames(d.roles.map((r) => r.name))
+  const roles = d.default_all_roles ? EVERY_ROLE_LINE : joinNames(d.roles.map((r) => r.name))
   const total = `${plural(d.holders_total ?? 0, 'person', 'people')} in all`
   if (!roles && added === 0) {
     return removed > 0 ? `No one — ${plural(removed, 'person', 'people')} removed` : 'No one yet'

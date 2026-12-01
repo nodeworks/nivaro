@@ -72,6 +72,44 @@ const LIST = [
     role_count: 1,
     allow_count: 0,
     deny_count: 0
+  },
+  {
+    key: 'core.everyone',
+    label: 'Everyone thing',
+    description: null,
+    unlocks: null,
+    source: 'core',
+    extension_id: null,
+    retired_at: null,
+    default_all_roles: true,
+    role_count: 0,
+    allow_count: 1,
+    deny_count: 2
+  },
+  {
+    key: 'core.records.merge',
+    label: 'Merge records',
+    description: null,
+    unlocks: null,
+    source: 'core',
+    extension_id: null,
+    retired_at: null,
+    sensitive: true,
+    role_count: 1,
+    allow_count: 0,
+    deny_count: 0
+  },
+  {
+    key: 'core.ai.ask',
+    label: 'Ask AI',
+    description: null,
+    unlocks: null,
+    source: 'core',
+    extension_id: null,
+    retired_at: null,
+    role_count: 3,
+    allow_count: 0,
+    deny_count: 0
   }
 ]
 
@@ -143,6 +181,46 @@ const OLD = {
   used_by: []
 }
 
+const EVERY = {
+  ...LIST[3],
+  roles: [] as Array<{ id: string; name: string }>,
+  people: [
+    {
+      user_id: 'u1',
+      name: 'Ana Lima',
+      effect: 'allow',
+      expires_at: null,
+      note: null,
+      granted_by: null,
+      granted_at: null,
+      expired: false
+    },
+    {
+      user_id: 'u3',
+      name: 'Cy Park',
+      effect: 'deny',
+      expires_at: null,
+      note: null,
+      granted_by: null,
+      granted_at: null,
+      expired: false
+    },
+    {
+      user_id: 'u5',
+      name: 'Di Moe',
+      effect: 'deny',
+      expires_at: null,
+      note: null,
+      granted_by: null,
+      granted_at: null,
+      expired: false
+    }
+  ],
+  holders_total: 640,
+  used_by: []
+}
+
+let everyRoles: Array<{ id: string; name: string }> = []
 let deleteRefuses = false
 let usedByFailed = false
 
@@ -169,6 +247,9 @@ const client = {
     if (p === '/special-permissions') return { data: LIST }
     if (p === '/special-permissions/efp.pub_request') return { data: PUB }
     if (p === '/special-permissions/custom.reviewers') return { data: CUSTOM }
+    if (p === '/special-permissions/core.records.merge')
+      return { data: { ...LIST[4], roles: [], people: [], holders_total: 0, used_by: [] } }
+    if (p === '/special-permissions/core.everyone') return { data: { ...EVERY, roles: everyRoles } }
     if (p === '/special-permissions/core.old_thing')
       return { data: usedByFailed ? { ...OLD, used_by_failed: true } : OLD }
     if (p.endsWith('/holders'))
@@ -181,9 +262,11 @@ const client = {
     if (p === '/roles')
       return {
         data: [
-          { id: 'R-CREATOR', name: 'Workflow Creator' },
-          { id: 'R-APPROVER', name: 'Workflow Approver' },
-          { id: 'R-PM', name: 'Project Manager' }
+          { id: 'R-CREATOR', name: 'Workflow Creator', app_access: true },
+          { id: 'R-APPROVER', name: 'Workflow Approver', app_access: null },
+          { id: 'R-PM', name: 'Project Manager', app_access: true },
+          { id: 'R-ADMIN', name: 'Admin', app_access: true, admin_access: true },
+          { id: 'R-KIOSK', name: 'Kiosk', app_access: false }
         ]
       }
     if (p === '/users')
@@ -207,10 +290,16 @@ function render(isAdmin = true, initialKey: string | null = null) {
   )
 }
 
-const writes = () => calls.filter((c) => c._method !== 'GET').map((c) => `${c._method} ${c._path}`)
+// POST /users/cards is a batch read (person cards), not a write.
+const writes = () =>
+  calls
+    .filter((c) => c._method !== 'GET' && c._path !== '/users/cards')
+    .map((c) => `${c._method} ${c._path}`)
 
 beforeEach(() => {
   calls.length = 0
+  everyRoles = []
+  localStorage.clear()
   deleteRefuses = false
   client.request.mockClear()
   vi.mocked(toast.success).mockClear()
@@ -227,6 +316,15 @@ describe('summaryLine', () => {
     ).toBe('Editor — 1 person in all')
     expect(summaryLine({ roles: [], people: [], holders_total: 0 } as never)).toBe('No one yet')
   })
+
+  it('reads an every-role key as every role that can sign in, never "No one yet"', () => {
+    expect(summaryLine(EVERY as never)).toBe(
+      'Every role that can sign in, plus 1 person added, 2 removed — 640 people in all'
+    )
+    expect(
+      summaryLine({ default_all_roles: true, roles: [], people: [], holders_total: 12 } as never)
+    ).toBe('Every role that can sign in — 12 people in all')
+  })
 })
 
 describe('SpecialPermissionsView', () => {
@@ -234,11 +332,16 @@ describe('SpecialPermissionsView', () => {
     render()
     await waitFor(() => document.querySelector('[data-sp-row="efp.pub_request"]'))
     const pub = document.querySelector('[data-sp-row="efp.pub_request"]') as HTMLElement
-    expect(pub.textContent).toContain('efp-ops')
     expect(pub.textContent).toContain('2 roles · 3 people')
+    // The group names the source, so the row carries no chip for it.
+    expect(pub.querySelector('[data-sp-source]')).toBeNull()
+    expect(document.querySelector('[data-sp-group="ext:efp-ops"]')?.textContent).toContain('EFP')
     const custom = document.querySelector('[data-sp-row="custom.reviewers"]') as HTMLElement
-    expect(custom.textContent).toContain('Custom')
     expect(custom.textContent).toContain('0 roles · 1 person')
+    // Other mixes sources: its rows keep the chip.
+    expect(
+      document.querySelector('[data-sp-row="core.everyone"] [data-sp-source]')?.textContent
+    ).toBe('Core')
     // Retired sinks into a folded group.
     expect(document.querySelector('[data-sp-row="core.old_thing"]')).toBeNull()
     click(getByRole('button', /Retired \(1\)/))
@@ -384,12 +487,146 @@ describe('SpecialPermissionsView', () => {
     })
   })
 
+  it('groups the list by purpose with a count per group, in purpose order', async () => {
+    render()
+    await waitFor(() => document.querySelector('[data-sp-group]'))
+    const groups = [...document.querySelectorAll<HTMLElement>('[data-sp-group]')].map((g) =>
+      g.getAttribute('data-sp-group')
+    )
+    expect(groups).toEqual(['records', 'ai', 'ext:efp-ops', 'custom', 'other'])
+    expect(getByRole('button', 'EFP (1)').getAttribute('aria-expanded')).toBe('true')
+    expect(getByRole('button', 'Other (1)')).toBeTruthy()
+    // The first permission in that order opens on a wide screen.
+    await waitFor(() => document.querySelector('[data-sp-detail="core.records.merge"]'))
+    // A sensitive key keeps its chip.
+    const merge = document.querySelector('[data-sp-row="core.records.merge"]') as HTMLElement
+    expect(merge.querySelector('[data-sp-sensitive]')?.textContent).toBe('Sensitive')
+    expect(document.querySelector('[data-sp-row="core.ai.ask"] [data-sp-sensitive]')).toBeNull()
+  })
+
+  it('folds a group and remembers it; the selected row’s group opens by itself', async () => {
+    render(true, 'efp.pub_request')
+    await waitFor(() => document.querySelector('[data-sp-row="core.ai.ask"]'))
+    click(getByRole('button', 'AI (1)'))
+    expect(document.querySelector('[data-sp-row="core.ai.ask"]')).toBeNull()
+    expect(JSON.parse(localStorage.getItem('nvr:sp-groups-collapsed') ?? '[]')).toEqual(['ai'])
+    // The open permission's group cannot hide it: folding EFP opens again on selection.
+    cleanup()
+    localStorage.setItem('nvr:sp-groups-collapsed', JSON.stringify(['ai', 'ext:efp-ops']))
+    render(true, 'efp.pub_request')
+    await waitFor(() => document.querySelector('[data-sp-row="efp.pub_request"]'))
+    expect(document.querySelector('[data-sp-row="core.ai.ask"]')).toBeNull()
+    expect(getByRole('button', 'EFP (1)').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('searches across groups, hiding the groups with no match and opening the rest', async () => {
+    localStorage.setItem('nvr:sp-groups-collapsed', JSON.stringify(['records']))
+    render(true, 'efp.pub_request')
+    await waitFor(() => document.querySelector('[data-sp-group]'))
+    const input = document.querySelector('input[type="search"]') as HTMLInputElement
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    const { act } = await import('react')
+    act(() => {
+      setValue?.call(input, 'merge')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const groups = [...document.querySelectorAll<HTMLElement>('[data-sp-group]')].map((g) =>
+      g.getAttribute('data-sp-group')
+    )
+    expect(groups).toEqual(['records'])
+    // Folded before the search, opened by it.
+    expect(document.querySelector('[data-sp-row="core.records.merge"]')).toBeTruthy()
+    expect(document.querySelector('[data-sp-retired-group]')).toBeNull()
+  })
+
+  it('reads an every-role key as "Every role" in the list and the detail', async () => {
+    render(true, 'core.everyone')
+    const row = await waitFor(
+      () => document.querySelector('[data-sp-row="core.everyone"]') as HTMLElement | null
+    )
+    expect(row.textContent).toContain('Every role · 3 people')
+    expect(row.textContent).not.toContain('0 roles')
+    const summary = await waitFor(() => document.querySelector('[data-sp-summary]'))
+    expect(summary.textContent).toBe(
+      'Every role that can sign in, plus 1 person added, 2 removed — 640 people in all'
+    )
+    const state = document.querySelector('[data-sp-every-role]') as HTMLElement
+    expect(state.textContent).toContain('Every role that can sign in holds this')
+    expect(document.body.textContent).not.toContain('No role holds it')
+    // The role chips and Add role belong to the off state.
+    expect(queryByRole('button', /Add role/)).toBeNull()
+    expect(getByRole('switch', 'Every role').getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('turns Every role off only after a confirm, listing the sign-in roles first', async () => {
+    everyRoles = [{ id: 'R-CREATOR', name: 'Workflow Creator' }]
+    render(true, 'core.everyone')
+    await waitFor(() => document.querySelector('[data-sp-every-role]'))
+    click(getByRole('switch', 'Every role'))
+    const confirm = await waitFor(() => document.querySelector('[data-sp-every-role-confirm]'))
+    expect(confirm.textContent).toContain('Only the roles listed here will hold it')
+    expect(confirm.textContent).toContain('Listed now: Workflow Creator.')
+    expect(writes()).toEqual([])
+    // Sign-in roles not yet listed: Approver (app_access unset) and PM — never Admin or Kiosk.
+    const keep = await waitFor(() =>
+      allByRole('button').find((b) => b.textContent?.includes('List the 2 sign-in roles first'))
+    )
+    click(keep)
+    await waitFor(() => writes().includes('PATCH /special-permissions/core.everyone'))
+    expect(writes()).toEqual([
+      'PUT /special-permissions/core.everyone/roles/R-APPROVER',
+      'PUT /special-permissions/core.everyone/roles/R-PM',
+      'PATCH /special-permissions/core.everyone'
+    ])
+    expect(calls.find((c) => c._method === 'PATCH')?._body).toEqual({ default_all_roles: false })
+  })
+
+  it('turns Every role off without listing roles, or leaves it on when cancelled', async () => {
+    render(true, 'core.everyone')
+    await waitFor(() => document.querySelector('[data-sp-every-role]'))
+    click(getByRole('switch', 'Every role'))
+    await waitFor(() => document.querySelector('[data-sp-every-role-confirm]'))
+    expect(document.querySelector('[data-sp-every-role-confirm]')?.textContent).toContain(
+      'No role is listed yet'
+    )
+    click(getByRole('button', 'Cancel'))
+    expect(document.querySelector('[data-sp-every-role-confirm]')).toBeNull()
+    expect(writes()).toEqual([])
+
+    click(getByRole('switch', 'Every role'))
+    const off = await waitFor(() =>
+      allByRole('button').find((b) => b.textContent === 'Just turn off')
+    )
+    click(off)
+    await waitFor(() => writes().includes('PATCH /special-permissions/core.everyone'))
+    expect(writes()).toEqual(['PATCH /special-permissions/core.everyone'])
+    expect(calls.find((c) => c._method === 'PATCH')?._body).toEqual({ default_all_roles: false })
+  })
+
+  it('gives a role-listed permission to every role after a second press', async () => {
+    render(true, 'efp.pub_request')
+    await waitFor(() => document.querySelector('[data-sp-role="R-CREATOR"]'))
+    click(getByRole('button', 'Give to every role'))
+    expect(writes()).toEqual([])
+    click(getByRole('button', 'Every role that can sign in?'))
+    await waitFor(() => writes().includes('PATCH /special-permissions/efp.pub_request'))
+    expect(calls.find((c) => c._method === 'PATCH')?._body).toEqual({ default_all_roles: true })
+  })
+
+  it('shows an every-role key read-only as text, with no switch', async () => {
+    render(false, 'core.everyone')
+    const state = await waitFor(() => document.querySelector('[data-sp-every-role]'))
+    expect(state.textContent).toContain('Every role that can sign in holds this')
+    expect(queryByRole('switch', 'Every role')).toBeNull()
+  })
+
   it('shows nothing editable to a non-administrator', async () => {
     render(false, 'efp.pub_request')
     await waitFor(() => document.querySelector('[data-sp-summary]'))
     expect(queryByRole('button', /New permission/)).toBeNull()
     expect(queryByRole('button', 'Remove Workflow Creator')).toBeNull()
     expect(queryByRole('button', /Add role/)).toBeNull()
+    expect(queryByRole('button', 'Give to every role')).toBeNull()
     expect(queryByRole('group', 'Exception for Ana Lima')).toBeNull()
     expect(document.querySelector('[data-sp-add-person]')).toBeNull()
     expect(queryByText('Read only')).toBeTruthy()

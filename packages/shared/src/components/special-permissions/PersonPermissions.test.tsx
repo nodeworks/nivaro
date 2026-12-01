@@ -105,6 +105,20 @@ describe('whyText', () => {
     expect(whyText(none, o)).toBe('Their role (Workflow Creator) does not have it')
     expect(whyText(role, { self: true })).toBe('Your role has it')
   })
+
+  it('names every role as the why on an every-role key', () => {
+    const [role, added, removed, none] = ROWS as Array<Record<string, unknown>>
+    const o = { roleName: 'Workflow Creator' }
+    const every = (r: Record<string, unknown>) => ({ ...r, default_all_roles: true }) as never
+    expect(whyText(every(role), o)).toBe('Every role has it')
+    expect(whyText(every(role), { self: true })).toBe('Every role has it')
+    expect(whyText(every(removed), o)).toBe('Removed for them; overrides every role')
+    // Their role may not sign in: every role does not reach them, so their own role is why.
+    expect(whyText(every(added), o)).toBe(
+      'Added for them until Mar 3, 2099; their role (Workflow Creator) does not'
+    )
+    expect(whyText(every(none), o)).toBe('Their role (Workflow Creator) does not have it')
+  })
 })
 
 describe('PersonPermissions', () => {
