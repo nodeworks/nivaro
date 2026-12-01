@@ -1,10 +1,518 @@
 {
-  "generated_at": "2026-11-30T21:18:48.488Z",
+  "generated_at": "2026-12-01T13:56:18.086Z",
   "releases": [
+    {
+      "version": "0.3.227",
+      "tag": "v0.3.227",
+      "date": "2026-12-01T08:55:58-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "Chromium's SUID sandbox helper for browser journeys",
+              "hash": "27ee3736d"
+            },
+            {
+              "section": "Added",
+              "scope": "admin",
+              "text": "journey sandbox notice, missed runs; docs for the review fixes",
+              "hash": "5c1e09f72"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-data",
+              "text": "restore to a point in time and instant refresh on Backups & data",
+              "hash": "652dfdcbb"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-data",
+              "text": "instant refresh on Neon and point-in-time restore",
+              "hash": "162789af4"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "a data-run origin for carried changes; freeze-exempt data switch",
+              "hash": "1ce82defb"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-providers",
+              "text": "Neon branch at a time, role password reset, RDS restore to a time",
+              "hash": "f05ca9989"
+            },
+            {
+              "section": "Added",
+              "scope": "env-refresh",
+              "text": "keep set and safety pass speak Postgres",
+              "hash": "bb785f0fc"
+            },
+            {
+              "section": "Added",
+              "scope": "admin",
+              "text": "Browser journeys card on the Hub smoke checks page",
+              "hash": "07ce1a51d"
+            },
+            {
+              "section": "Added",
+              "scope": "hub",
+              "text": "browser journeys (migration 593)",
+              "hash": "924c3a954"
+            },
+            {
+              "section": "Added",
+              "scope": "hub-link",
+              "text": "temporary read-only browser keys for Hub journeys",
+              "hash": "3647e600f"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "rollups",
+              "text": "stored rollups over Nivaro addendums stay fresh",
+              "hash": "366514c54"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "journey trigger words for failover and host reboot runs",
+              "hash": "be3a7429b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-link",
+              "text": "bind journey keys to HUB_EGRESS_IPS, refuse any untrusted proxy",
+              "hash": "274bb5147"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "journeys fail closed without Chromium's sandbox; schedule capacity",
+              "hash": "8edf370a5"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-link",
+              "text": "journey key allow-list, no unbound keys, consent on own session",
+              "hash": "690ee4d51"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-data",
+              "text": "an unconfirmed switch fails verify instead of ending done",
+              "hash": "832f1e198"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-data",
+              "text": "never delete a live database; no shared-tenant copies",
+              "hash": "2232b426a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "run each journey's browser in an isolated child process",
+              "hash": "9c3302c26"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub-link",
+              "text": "bind the browser-journey key and gate it per route",
+              "hash": "64c60ee37"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "a database copy reads only its own environment's database",
+              "hash": "18ab05323"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync www/docs.html and the docs index for Hub program 2",
+              "hash": "60a376fc0"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "Hub recovery",
+              "hash": "6322b2059"
+            },
+            {
+              "section": "Documentation",
+              "scope": "hub",
+              "text": "journey isolation, sandbox mode and key binding",
+              "hash": "03f4e3b2c"
+            },
+            {
+              "section": "Documentation",
+              "scope": "hub-data",
+              "text": "instant refresh on Neon and point-in-time restore",
+              "hash": "572a59c58"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "hub",
+              "text": "nav test knows Runbooks (owner page) and Hub as code (admin, Access)",
+              "hash": "2d1cd1a29"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Environment refresh: keep the browser journey tables",
+              "hash": "891ecdd51"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Environment refresh: keep the failover standby table",
+              "hash": "4358b025e"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub failover: re-review fixes (FAILOVER_OPEN, fence re-proof, abandon rules)",
+              "hash": "b024c0a3b"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub incidents: scroll to runbooks only where the browser can",
+              "hash": "2bee834d2"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub failover: a standby set up never adopts a placement by name",
+              "hash": "c13f62507"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Environment refresh: keep the spot and right-sizing tables",
+              "hash": "af3f40151"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub docs: spot machines and right-sizing after the review fixes",
+              "hash": "6f8b2f3f1"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Environment refresh: keep the Hub recovery tables",
+              "hash": "145f4f6ac"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub failover: review fixes (fence proof, locks, no automatic promote)",
+              "hash": "74f16bb53"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub recovery: peer check on private networks, fenced runs stop everywhere",
+              "hash": "15846c202"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub locations: review fixes for spot, resize and Retry machine",
+              "hash": "ff32f2cf0"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Azure location: apt lock wait, fast boot failure, fixed storage sizes",
+              "hash": "e85ae52c0"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Azure PostgreSQL: observe the firewall, wait out a create, keep TLS on",
+              "hash": "1ea1d3218"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub as code: review fixes (YAML limits, inert MR comments, auto-apply limits, real identity tests)",
+              "hash": "44566403f"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub recovery: promotion on hold, fail-closed boot, live restores, scrubbed errors",
+              "hash": "73917d80f"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Environment refresh: keep the reboot, registry and runbook tables",
+              "hash": "41d08e42e"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub failover: fail closed on a replica's source",
+              "hash": "48888c51c"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub failover: Standby and failover card, switch and docs",
+              "hash": "cc6c28b5f"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub admin: Cheaper machine card, spot option and docs",
+              "hash": "a3299b2bf"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub locations: spot machines, right-sizing, resize and Retry machine",
+              "hash": "bde08939a"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub as code: list the as-code admin path among known route segments",
+              "hash": "92c1d195f"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub guards: Azure location types sampled, azure route segment known",
+              "hash": "0c65b028e"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub as code page and docs",
+              "hash": "394dfc5b3"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Add an Azure deploy location, and docs",
+              "hash": "bc50b23d2"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub DNS: keep target modes apart from driver modes",
+              "hash": "15f478752"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub failover: standby in a second location, failover, failback, drills",
+              "hash": "8f008b42d"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub RDS: read replicas and their promotion",
+              "hash": "fcc5e6d56"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub recovery: authoritative restores, path-proof standby refusals, no rollback",
+              "hash": "f6e59535f"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Add an Azure deploy location (plan, run, removal, upkeep)",
+              "hash": "a07b3c24d"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Azure provider: deploy-location infrastructure and Azure DNS",
+              "hash": "2ff87ff3d"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub as code: auto-apply only tightens; the webhook reads GitLab, not its payload",
+              "hash": "7ce5af9f5"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub as code: keep its run and webhook tables on an environment refresh",
+              "hash": "e283cd88c"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub admin: Hub recovery page and the standby / fenced banner",
+              "hash": "6e13170af"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub disaster recovery: self-backups, drills, standby, promotion and fence",
+              "hash": "cdc14db26"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub as code: export the Hub's setup to Git, plan, apply through the routes",
+              "hash": "aa7b1ab04"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub reboots: one heartbeat for the whole run, exact sign-in hosts",
+              "hash": "d34f5969f"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub config promotion: re-review fixes (uid, list refill, changed owner groups, drift)",
+              "hash": "9b4d81a88"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub reboots and private images: review fixes",
+              "hash": "3e49a5910"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub agent 0.2.8: never queue a reboot behind a stack write",
+              "hash": "f2c9b1782"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub config promotion: review fixes for forms and pipelines",
+              "hash": "92c38b85b"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub runbooks: judge the approver against the stored plan; resume as one CAS",
+              "hash": "f3c51e0d2"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub runbooks UI: resume plan, close failed runs, skipped steps",
+              "hash": "0de37e3f1"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub runbooks: resume and cancel under every start check, throttles",
+              "hash": "167c7be72"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub location routes test: count the reboot and upkeep routes",
+              "hash": "01fea3858"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub cost watch: never project billed spend, review fixes",
+              "hash": "0a4b0961f"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub admin: machine updates on AWS locations, private registries on drivers",
+              "hash": "74eb52f40"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub config promotion: strip addresses and secrets in form and pipeline JSON",
+              "hash": "32053c67f"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub runbooks and incident copilot: admin UI and docs",
+              "hash": "32903f4d6"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub runbooks: link targets, post-mortem wording, route segment",
+              "hash": "5e635e25e"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub cost watch screens: forecast, unusual costs, budget alerts, docs",
+              "hash": "ab3b39621"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "reboot AWS location machines and run private registry images",
+              "hash": "d22c954ee"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub config promotion: carry forms (layouts) and pipelines",
+              "hash": "a40486b3a"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub cost watch: month-end forecast, cost anomalies, budget breach alerts",
+              "hash": "7f2068f9a"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub runbooks and incident copilot: API",
+              "hash": "c34c33258"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Hub agent 0.2.8: host reboots, Hub image list, pull credentials per request",
+              "hash": "45e066464"
+            }
+          ]
+        }
+      ],
+      "count": 80
+    },
     {
       "version": "0.3.226",
       "tag": "v0.3.226",
-      "date": "2026-11-30T16:17:58-05:00",
+      "date": "2026-11-30T16:18:48-05:00",
       "sections": [
         {
           "label": "Added",
