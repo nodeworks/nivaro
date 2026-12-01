@@ -459,6 +459,13 @@ export async function runScheduledReport(
   if (!creatorIsAdmin && report.report_type === 'ops_brief')
     return { sent: 0, error: 'Only an administrator’s schedule may send the operations brief' }
   if (!creatorIsAdmin) {
+    // A creator who cannot sign in (suspended, inactive, redacted) sends nothing more.
+    const c = creator as User & { status?: string | null; is_redacted?: unknown }
+    if ((c.status && c.status !== 'active') || c.is_redacted === true || c.is_redacted === 1) {
+      const reason = 'its creator is no longer active'
+      await pauseSchedule(report, reason)
+      return { sent: 0, error: `Paused: ${reason}` }
+    }
     // Judged again at every run: the creator must still hold "Schedule reports" and may still
     // send only to people they can see. Otherwise the schedule pauses with the reason.
     const { hasPermission } = await import('./special-permissions.js')

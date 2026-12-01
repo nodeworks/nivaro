@@ -94,13 +94,20 @@ export function parseTableQuery(raw: Record<string, unknown>): {
  */
 export function boundedFilters(
   q: Pick<TableQuery, 'filters' | 'sort'>,
-  now = new Date()
+  now = new Date(),
+  restricted = false
 ): { filters: ActivityFilters; defaultedFrom: Date | null } {
   const w = activityWindow(q.filters, now)
   if (w.from) return { filters: q.filters, defaultedFrom: w.defaulted ? w.from : null }
   const f = q.filters
+  // A holder's reach (`restrict`) is an OR of semi-joins no index serves: windowed like the
+  // other unindexed filters, never a count over the whole log.
   const unindexed =
-    !!f.actor_kinds?.length || !!f.sources?.length || !!f.fields?.length || !!f.undoable
+    restricted ||
+    !!f.actor_kinds?.length ||
+    !!f.sources?.length ||
+    !!f.fields?.length ||
+    !!f.undoable
   const days = q.sort.key !== 'when' ? DEFAULT_SORT_DAYS : unindexed ? FILTER_DEFAULT_DAYS : 0
   if (!days) return { filters: f, defaultedFrom: null }
   const from = new Date((w.to ?? now).getTime() - days * DAY_MS)
@@ -175,7 +182,7 @@ export async function readTablePage(
 ): Promise<TablePage> {
   const mssql = isMssql(db)
   const columns = await optionalActivityColumns()
-  const { filters, defaultedFrom } = boundedFilters(q, now)
+  const { filters, defaultedFrom } = boundedFilters(q, now, !!restrict)
   const fold = q.fold && columns.has('group_key')
 
   const ids = activityListSource(db, mssql).select('a.id')

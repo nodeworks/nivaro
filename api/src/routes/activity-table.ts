@@ -69,7 +69,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
       // A holder: their reach is one more condition on the page, the count and the bursts.
       const restrict = req.isAdmin
         ? undefined
-        : await holderActivityScope(req.user as User, query.filters)
+        : await holderActivityScope(req.user as User, query.filters, { cacheOn: req })
       const page = await withReadGate(
         req.user?.id,
         () => readTablePage(query, new Date(), restrict),
@@ -121,7 +121,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(refusal.status).send({ error: refusal.error, code: refusal.code })
     const restrict = req.isAdmin
       ? undefined
-      : await holderActivityScope(req.user as User, parsed.filters)
+      : await holderActivityScope(req.user as User, parsed.filters, { cacheOn: req })
     const data = await withReadGate(
       req.user?.id,
       () => readFacets(parsed.filters, new Date(), restrict),
@@ -149,7 +149,12 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
     const hidden = (r: Record<string, unknown> | undefined) =>
       !asAdmin && !!r && r.action === VIEW_AS_MOVE_ACTION
     // A holder reaches an entry only inside their reach (holderActivityScope).
-    const reach = asAdmin ? null : await holderActivityScope(req.user as User, {})
+    // Built for the entry's own collection only (its related rows elsewhere show when they are
+    // the holder's own).
+    const own = rows[0]?.collection ? [String(rows[0].collection)] : []
+    const reach = asAdmin
+      ? null
+      : await holderActivityScope(req.user as User, {}, { cacheOn: req, only: own })
     const inReach = async (list: number[]): Promise<Set<number>> => {
       if (!reach || list.length === 0) return new Set(list)
       const q = db('nivaro_activity as a').whereIn('a.id', list).select('a.id')
@@ -199,6 +204,14 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
         r
       ])
     )
+    // A holder: the burst's size counts only the rows inside their reach.
+    const groupCountInReach = async (whole: number): Promise<number> => {
+      if (!reach || !entry.group_key) return whole
+      const q = db('nivaro_activity as a').where('a.group_key', String(entry.group_key))
+      reach(q)
+      const row = (await q.count({ n: '*' }).first()) as { n?: number | string } | undefined
+      return Number(row?.n ?? 0)
+    }
     const pick = (list: number[]) =>
       list.map((x) => relatedRows.get(x)).filter((r): r is Record<string, unknown> => !!r)
     let person: Record<string, unknown> | null = null
@@ -242,7 +255,10 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
         related: related
           ? {
               same_request: pick(related.sameRequest),
-              same_group: { count: related.sameGroup.count, rows: pick(related.sameGroup.ids) },
+              same_group: {
+                count: await groupCountInReach(related.sameGroup.count),
+                rows: pick(related.sameGroup.ids)
+              },
               before: related.before ? (relatedRows.get(related.before) ?? null) : null,
               after: related.after ? (relatedRows.get(related.after) ?? null) : null,
               on_record: asAdmin ? related.onRecord : null

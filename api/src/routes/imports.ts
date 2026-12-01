@@ -1501,14 +1501,21 @@ export async function importsRoutes(app: FastifyInstance) {
     if (!req.isAdmin) {
       const ok = await readableIds(req.user as User, collection, [...new Set(matchedIdOf.values())])
       let matched = 0
-      for (const id of matchedIdOf.values()) if (ok.has(id)) matched++
+      let unreadable = 0
+      for (const id of matchedIdOf.values()) {
+        if (ok.has(id)) matched++
+        else unreadable++
+      }
       // Link problems are not shown: resolving a name reads the related records without
       // their access. Value problems are about the file's own cells.
       return reply.send({
         data: {
           total: mapped.length,
           truncated,
-          new: mapped.length - valueErrorRows.size - matched,
+          // Rows the run would create: no match, or a match on a record they cannot read
+          // (treated as no match). Refused (value / link), ambiguous and repeated rows are in
+          // neither count.
+          new: createRows.length + unreadable,
           matched,
           value_error_rows: valueErrorRows.size,
           value_problems: valueProblems,

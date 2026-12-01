@@ -53,6 +53,7 @@ const ACTIVITY_ROWS = [
     collection: 'things',
     item: '7',
     user: 'cccccccc-0000-4000-8000-00000000000c',
+    group_key: 'g1',
     ip: '10.0.0.1',
     user_agent: 'UA',
     auth_method: 'masquerade',
@@ -92,7 +93,7 @@ vi.mock('../../../services/activity-table.js', async (orig) => ({
   })),
   relatedIds: vi.fn(async () => ({
     sameRequest: [2],
-    sameGroup: { count: 0, ids: [] },
+    sameGroup: { count: 5, ids: [] },
     before: null,
     after: null,
     onRecord: 1
@@ -538,6 +539,9 @@ describe('core.imports.run', () => {
     for (const k of ['diffs', 'field_change_counts', 'changed', 'unchanged', 'conflicts'])
       expect(data, k).not.toHaveProperty(k)
     expect(JSON.stringify(data)).not.toContain('hidden')
+    // Repeated rows (C twice) are neither new nor matched.
+    const repeated = await preview({ csv_data: 'Code,Name\nA,x\nB,y\nC,z\nC,w' })
+    expect(repeated.json().data).toMatchObject({ total: 4, matched: 1, new: 1 })
     // No matching on a field they cannot read.
     const oracle = await preview({ column_map: { Code: 'salary' }, match_fields: ['salary'] })
     expect(oracle.statusCode).toBe(403)
@@ -873,6 +877,30 @@ describe('core.reports.schedule', () => {
     )
   })
 
+  it('a run pauses the schedule of a suspended non-admin creator', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    const { runScheduledReport } = await import('../../../services/scheduled-reports.js')
+    const [x] = await db()('nivaro_scheduled_reports')
+      .insert({
+        name: 'Gone',
+        report_type: 'collection',
+        collection: 'things',
+        recipients: '["holder@example.test"]',
+        cron_schedule: '0 9 * * 1',
+        is_active: true,
+        created_by: HOLDER
+      })
+      .returning('id')
+    const id = typeof x === 'object' ? (x as { id: number }).id : (x as number)
+    await db()('nivaro_users').where({ id: HOLDER }).update({ status: 'suspended' })
+    const r = await runScheduledReport(await db()('nivaro_scheduled_reports').where({ id }).first())
+    await db()('nivaro_users').where({ id: HOLDER }).update({ status: null })
+    expect(r.error).toBe('Paused: its creator is no longer active')
+    expect(Boolean((await db()('nivaro_scheduled_reports').where({ id }).first()).is_active)).toBe(
+      false
+    )
+  })
+
   it('an administrator still sees every schedule', async () => {
     as('admin')
     const list = await app.inject({ url: '/scheduled-reports' })
@@ -975,7 +1003,7 @@ describe('core.activity.read_all', () => {
     await db().schema.createTable('nivaro_activity', (t) => {
       t.integer('id')
       t.string('user_agent')
-      for (const c of ['action', 'collection', 'item', 'user']) t.string(c)
+      for (const c of ['action', 'collection', 'item', 'user', 'group_key']) t.string(c)
       t.datetime('timestamp')
     })
     await db()('nivaro_activity').insert([
@@ -986,6 +1014,17 @@ describe('core.activity.read_all', () => {
         collection: 'things',
         item: '1',
         user: 'cccccccc-0000-4000-8000-00000000000c',
+        group_key: 'g1',
+        timestamp: new Date()
+      },
+      // Same burst, on a record they cannot read.
+      {
+        id: 20,
+        user_agent: 'UA',
+        action: 'update',
+        collection: 'secrets',
+        item: '9',
+        group_key: 'g1',
         timestamp: new Date()
       },
       { id: 2, user_agent: 'UA', action: 'view-as-move', timestamp: new Date() }
@@ -1062,6 +1101,8 @@ describe('core.activity.read_all', () => {
     expect(data.entry.user_agent).toBe(null)
     expect(data.entry.fields_changed).toEqual(['name'])
     expect(data.related.same_request).toEqual([])
+    // The burst counts only rows inside their reach (5 in all, 1 they may see).
+    expect(data.related.same_group.count).toBe(1)
   })
 
   it('an administrator is unchanged', async () => {
@@ -1112,6 +1153,22 @@ describe('core.activity.read_all', () => {
     as('admin')
     await app.inject({ url: '/activity/table' })
     expect(vi.mocked(readTablePage).mock.lastCall?.[2]).toBeUndefined()
+    // The reach is built once per request and only for the collections asked.
+    const { compileAccessGates } = await import('../../../services/record-access.js')
+    vi.mocked(compileAccessGates).mockClear()
+    const bag = {}
+    await holderActivityScope(h.who as never, { collections: ['things'] }, { cacheOn: bag })
+    await holderActivityScope(h.who as never, { collections: ['things'] }, { cacheOn: bag })
+    expect(vi.mocked(compileAccessGates).mock.calls.map((c) => c[1])).toEqual(['things'])
+    // A holder's table is windowed (never a count over the whole log).
+    const { boundedFilters } = await vi.importActual<
+      typeof import('../../../services/activity-table.js')
+    >('../../../services/activity-table.js')
+    const sort = { key: 'when', dir: 'desc' } as const
+    expect(boundedFilters({ filters: {}, sort }).defaultedFrom).toBe(null)
+    expect(boundedFilters({ filters: {}, sort }, new Date(), true).defaultedFrom).toBeInstanceOf(
+      Date
+    )
     // An entry outside the reach does not open for a holder.
     holder()
     await db()('nivaro_activity').where('id', 1).update({ item: '2' })

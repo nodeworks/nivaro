@@ -108,32 +108,63 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
  */
 export async function holderActivityScope(
   user: User,
-  filters: ActivityFilters
+  filters: Pick<ActivityFilters, 'collections'>,
+  opts: { cacheOn?: object; only?: string[] } = {}
 ): Promise<(qb: Knex.QueryBuilder) => void> {
+  // One answer per request (the table's page, count and bursts, or a CSV, ask once each; a
+  // detail asks for one collection): cached on the request object, never module-wide.
+  const wanted = opts.only ?? (filters.collections?.length ? filters.collections : null)
+  const key = JSON.stringify([String(user.id), wanted])
+  const bag = opts.cacheOn as { [SCOPE_CACHE]?: Map<string, Promise<ScopeFn>> } | undefined
+  const cached = bag?.[SCOPE_CACHE]?.get(key)
+  if (cached) return cached
+  const made = buildScope(user, wanted)
+  if (bag) {
+    bag[SCOPE_CACHE] ??= new Map()
+    bag[SCOPE_CACHE].set(key, made)
+  }
+  return made
+}
+
+type ScopeFn = (qb: Knex.QueryBuilder) => void
+const SCOPE_CACHE = Symbol('holder-activity-scope')
+/** Collections whose gates are compiled at once (each is a few permission reads). */
+const GATE_WIDTH = 8
+
+async function buildScope(user: User, wanted: string[] | null): Promise<ScopeFn> {
   const me = String(user.id)
-  const asked = filters.collections?.length
-    ? filters.collections
+  // Only the collections this read can return: the filter's when it names some (`only` for a
+  // detail: the entry's own, [] = none); else every registered collection.
+  const asked = wanted
+    ? wanted
     : (
         (await db('nivaro_collections')
           .select('collection')
           .catch(() => [])) as Array<{ collection: string }>
       ).map((r) => String(r.collection))
+  const names = [...new Set(asked)].filter((c) => NAME.test(c) && !/^(nivaro_|directus_)/i.test(c))
+  const gates: Array<Awaited<ReturnType<typeof compileAccessGates>> | null> = []
+  for (let i = 0; i < names.length; i += GATE_WIDTH)
+    gates.push(
+      ...(await Promise.all(
+        names.slice(i, i + GATE_WIDTH).map((c) => compileAccessGates(user, c).catch(() => null))
+      ))
+    )
   const open: string[] = []
   const gated: Array<{ collection: string; ids: Knex.QueryBuilder }> = []
-  for (const c of new Set(asked)) {
-    if (!NAME.test(c) || /^(nivaro_|directus_)/i.test(c)) continue
-    const gates = await compileAccessGates(user, c).catch(() => null)
-    if (!gates?.permitted || gates.strict) continue
-    if (gates.bypass || (!gates.rowFilter && gates.scopes.length === 0)) {
+  names.forEach((c, i) => {
+    const g = gates[i]
+    if (!g?.permitted || g.strict) return
+    if (g.bypass || (!g.rowFilter && g.scopes.length === 0)) {
       open.push(c)
-      continue
+      return
     }
     const ids = db(c).select(
       db.raw(`${castText(db, db.raw('??', [`${c}.id`]).toQuery(), 64)} as id`)
     )
-    applyAccessGates(ids, gates)
+    applyAccessGates(ids, g)
     gated.push({ collection: c, ids })
-  }
+  })
   return (qb) => {
     qb.where((w) => {
       w.where('a.user', me)
