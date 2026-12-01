@@ -4,6 +4,7 @@ import { sqlDialect } from '../db/sql-dialect.js'
 import { logActivity } from '../services/activity.js'
 import { tenantState } from '../services/ai-tenant-state.js'
 import { tenantSource } from '../services/deployment-mode.js'
+import { linkExists } from '../services/junction-links.js'
 import { announceRawWrites } from '../services/raw-write-announcer.js'
 import { computeDelta, writeRevision } from '../services/revisions.js'
 import { withTriggerSafeReturning } from '../services/trigger-safe.js'
@@ -139,6 +140,8 @@ interface CrossTriggerState {
   adminRoleId: string | null
   /** Recursion guard: records whose sync is mid-flight. */
   inFlight: Set<string>
+  /** Junction-watch syncs waiting for their parent's links to settle (key = rule|parent|alias). */
+  pendingSyncs: Map<string, { timer: ReturnType<typeof setTimeout>; firstAt: number }>
 }
 const crossState = tenantState<CrossTriggerState>(() => ({
   ruleCache: new Map(),
@@ -147,7 +150,8 @@ const crossState = tenantState<CrossTriggerState>(() => ({
   junctionWatchTs: 0,
   junctionWatchLoading: null,
   adminRoleId: null,
-  inFlight: new Set()
+  inFlight: new Set(),
+  pendingSyncs: new Map()
 }))
 
 /** Drop the current app's cached rules and relations (a rule was saved). */
@@ -394,6 +398,9 @@ async function syncM2MSet(
     for (const v of sourceIds.map(idKey)) {
       if (!toAdd.includes(v)) continue
       try {
+        // Re-read right before the insert: another writer (a create_record
+        // action, the mirror rule) may have linked it since `existing` was read.
+        if (await linkExists(meta.junction, meta.fkToParent, targetId, meta.fkToTarget, v)) continue
         await createOne(writer, meta.junction, {
           [meta.fkToParent]: targetId,
           [meta.fkToTarget]: v
@@ -444,8 +451,27 @@ async function runM2MSync(
   }
 }
 
-/** A junction row was written: re-sync the watched alias for its parent. `busyAtWrite` = the
- *  records whose sync was in flight when the write landed (taken before any await). */
+// A record's links are written one junction row at a time (a create_record
+// action, an alias write, a sync). Syncing the mirror on EVERY row diffed a
+// half-written set onto the other side: completing a PUB wiped 71 of its
+// categories while its new project was still being linked (prod 2026-12-01,
+// PW27-81740). A watched write now only schedules the sync; it runs once the
+// parent's links have been quiet for JUNCTION_SYNC_SETTLE_MS (default 1.5 s),
+// and never later than JUNCTION_SYNC_MAX_WAIT_MS after the first write.
+const JUNCTION_SYNC_MAX_WAIT_MS = 10_000
+const JUNCTION_SYNC_RETRIES = 3
+
+function junctionSyncSettleMs(): number {
+  const raw = process.env.JUNCTION_SYNC_SETTLE_MS
+  if (raw == null || raw === '') return 1500
+  const v = Number(raw)
+  return Number.isFinite(v) && v >= 0 ? Math.min(v, JUNCTION_SYNC_MAX_WAIT_MS) : 1500
+}
+
+/** A junction row was written: schedule a re-sync of the watched alias for its parent.
+ *  The guard runs NOW (a write a sync made never re-syncs back); the sync runs once the
+ *  parent's links settle. `busyAtWrite` = the records whose sync was in flight when the
+ *  write landed (taken before any await). */
 async function processJunctionWrite(
   ctx: HookContext,
   watchers: JunctionWatch[],
@@ -464,29 +490,69 @@ async function processJunctionWrite(
     const key = `${w.sourceCollection}:${idKey(parentId)}`
     // Synchronous guard — a parent whose sync is mid-flight wrote this row.
     if (inFlight.has(key) || busyAtWrite?.has(key)) continue
-    if (inFlight.size >= MAX_DEPTH) continue
-    inFlight.add(key)
-    try {
-      const parent = (await db(w.sourceCollection).where({ id: parentId }).first()) as
-        | Record<string, unknown>
-        | undefined
-      if (!parent) continue
-      const rules = (await getRules(w.sourceCollection)).filter((r) => r.id === w.ruleId)
-      for (const rule of rules) {
-        if (!evaluateConditions(rule.conditions, parent)) continue
-        for (const act of rule.actions) {
-          if (act.type !== 'cross_collection' || act.operation !== 'update' || !act.m2m_map)
-            continue
-          if (!act.target_collection || act.target_collection.startsWith('nivaro_')) continue
-          const targetIds = await matchTargetIds(act, parent)
-          await runM2MSync(ctx, rule.id, act, w.sourceCollection, parentId, targetIds, w.alias)
-        }
+    scheduleJunctionSync(ctx, w, parentId, key, 0)
+  }
+}
+
+function scheduleJunctionSync(
+  ctx: HookContext,
+  w: JunctionWatch,
+  parentId: unknown,
+  key: string,
+  attempt: number
+) {
+  const { pendingSyncs } = crossState()
+  const pendingKey = `${w.ruleId}|${key}|${w.alias}`
+  const now = Date.now()
+  const prev = pendingSyncs.get(pendingKey)
+  if (prev) clearTimeout(prev.timer)
+  const firstAt = prev?.firstAt ?? now
+  const wait = Math.max(
+    0,
+    Math.min(junctionSyncSettleMs(), firstAt + JUNCTION_SYNC_MAX_WAIT_MS - now)
+  )
+  // The timer callback keeps this write's async context (tenant / app), as every
+  // other deferred hook does.
+  const timer = setTimeout(() => {
+    pendingSyncs.delete(pendingKey)
+    void runJunctionSync(ctx, w, parentId, key, attempt)
+  }, wait)
+  pendingSyncs.set(pendingKey, { timer, firstAt })
+}
+
+async function runJunctionSync(
+  ctx: HookContext,
+  w: JunctionWatch,
+  parentId: unknown,
+  key: string,
+  attempt: number
+) {
+  const { inFlight } = crossState()
+  // Another sync is writing this parent right now: wait for it, then diff the result.
+  if (inFlight.has(key) || inFlight.size >= MAX_DEPTH) {
+    if (attempt < JUNCTION_SYNC_RETRIES) scheduleJunctionSync(ctx, w, parentId, key, attempt + 1)
+    return
+  }
+  inFlight.add(key)
+  try {
+    const parent = (await db(w.sourceCollection).where({ id: parentId }).first()) as
+      | Record<string, unknown>
+      | undefined
+    if (!parent) return
+    const rules = (await getRules(w.sourceCollection)).filter((r) => r.id === w.ruleId)
+    for (const rule of rules) {
+      if (!evaluateConditions(rule.conditions, parent)) continue
+      for (const act of rule.actions) {
+        if (act.type !== 'cross_collection' || act.operation !== 'update' || !act.m2m_map) continue
+        if (!act.target_collection || act.target_collection.startsWith('nivaro_')) continue
+        const targetIds = await matchTargetIds(act, parent)
+        await runM2MSync(ctx, rule.id, act, w.sourceCollection, parentId, targetIds, w.alias)
       }
-    } catch (err) {
-      logError(err, { rule: w.ruleId, junction: ctx.collection, action: ctx.action })
-    } finally {
-      inFlight.delete(key)
     }
+  } catch (err) {
+    logError(err, { rule: w.ruleId, junction: ctx.collection, action: ctx.action })
+  } finally {
+    inFlight.delete(key)
   }
 }
 

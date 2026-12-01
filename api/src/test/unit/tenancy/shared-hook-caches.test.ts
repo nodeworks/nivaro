@@ -21,7 +21,9 @@ const SAVED = { ...process.env }
 Object.assign(process.env, {
   HUB_SHARED_DEPLOYMENT: 'shared-a',
   HUB_URL: 'https://hub.example',
-  HUB_DEPLOYMENT_TOKEN: 'x'.repeat(32)
+  HUB_DEPLOYMENT_TOKEN: 'x'.repeat(32),
+  // Junction-watch syncs wait for the parent's links to settle (1.5 s in production).
+  JUNCTION_SYNC_SETTLE_MS: '0'
 })
 
 const { db } = await import('../../../db/index.js')
@@ -276,6 +278,83 @@ describe('cross-triggers: the first junction write in an app after boot', () => 
     expect(created).toEqual([
       { table: 'workflows_zones', row: { workflows_id: 77, zones_id: '3' } }
     ])
+  })
+
+  it('waits until the parent’s links settle, then syncs ONCE (no link added twice)', async () => {
+    // Prod 2026-12-01 (PW27-81740): a new project was linked one row at a time and the mirror
+    // synced on every row — half-written sets, duplicate links, removed links.
+    process.env.JUNCTION_SYNC_SETTLE_MS = '60'
+    try {
+      const { registerCrossTriggerHooks } = await import('../../../hooks/cross-triggers.js')
+      registerCrossTriggerHooks()
+      const app = fakeDb({
+        nivaro_rules: [
+          {
+            id: 1,
+            name: 'Project zones to workflows',
+            collection: 'projects',
+            trigger: 'update',
+            enabled: true,
+            conditions: null,
+            actions: JSON.stringify([
+              {
+                type: 'cross_collection',
+                target_collection: 'workflows',
+                operation: 'update',
+                field_map: { project: '{{id}}' },
+                match_field: 'project',
+                m2m_map: { zones: 'zones' }
+              }
+            ])
+          }
+        ],
+        nivaro_roles: [{ id: 'ADMIN', admin_access: true }],
+        nivaro_relations: [
+          {
+            one_collection: 'projects',
+            one_field: 'zones',
+            many_collection: 'projects_zones',
+            many_field: 'projects_id',
+            junction_field: 'zones_id'
+          },
+          {
+            one_collection: 'workflows',
+            one_field: 'zones',
+            many_collection: 'workflows_zones',
+            many_field: 'workflows_id',
+            junction_field: 'zones_id'
+          }
+        ],
+        projects: [{ id: 5 }],
+        projects_zones: [
+          { id: 9, projects_id: 5, zones_id: 3 },
+          { id: 10, projects_id: 5, zones_id: 4 }
+        ],
+        workflows: [{ id: 77, project: 5 }],
+        workflows_zones: [{ id: 1, workflows_id: 77, zones_id: 3 }]
+      })
+      const write = (id: number, zone: number) =>
+        asApp('app-settle', app, () =>
+          hooks.trigger('after', {
+            collection: 'projects_zones',
+            action: 'create',
+            keys: [id],
+            payload: { projects_id: 5, zones_id: zone },
+            result: { id, projects_id: 5, zones_id: zone },
+            database: db as never
+          })
+        )
+      await write(9, 3)
+      await write(10, 4)
+      await sleep(20)
+      expect(created).toEqual([]) // still settling
+      await sleep(200)
+      expect(created).toEqual([
+        { table: 'workflows_zones', row: { workflows_id: 77, zones_id: '4' } }
+      ])
+    } finally {
+      process.env.JUNCTION_SYNC_SETTLE_MS = '0'
+    }
   })
 })
 

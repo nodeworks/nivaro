@@ -35,6 +35,7 @@ import {
   resolveObligation,
   skipReason
 } from './integration-obligations.js'
+import { linkExists } from './junction-links.js'
 import { m2aReadCollection, parseAllowedList } from './m2a-expand.js'
 import {
   addCalendarDays,
@@ -1846,8 +1847,23 @@ async function runCreateRecordAction(
           const ids = JSON.parse(listRendered)
           if (!Array.isArray(ids)) continue
           let rawJunctionWrites = false
+          const seenIds = new Set<string>()
           for (const rid of ids) {
             if (rid === null || rid === undefined || rid === '') continue
+            if (seenIds.has(String(rid))) continue
+            seenIds.add(String(rid))
+            // Another writer (the mirror rule, a second create run that found
+            // this record) may already have linked it — never a second row.
+            if (
+              await linkExists(
+                cfg.junction_collection,
+                cfg.parent_field,
+                targetId,
+                cfg.related_field,
+                rid
+              )
+            )
+              continue
             const link = { [cfg.parent_field]: targetId, [cfg.related_field]: rid }
             // Junction rows through the items service too — a junction write
             // recomputes the new record's auto-id prefix and its rollups. An

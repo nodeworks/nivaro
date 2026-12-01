@@ -110,6 +110,7 @@ import {
 } from './help-video-files.js'
 import { enforceContracts } from './integration-contracts.js'
 import { type AggregateRow, type AggregateSpec, runAggregate } from './item-aggregates.js'
+import { linkExists } from './junction-links.js'
 import { keysetSecret } from './keyset-secret.js'
 import { dropsRowGoal, withoutRowGoal } from './list-row-goal.js'
 import { rankColumns, searchRankOrder } from './list-search-rank.js'
@@ -6719,6 +6720,14 @@ async function applyAliasM2MWrites(
       }))
       for (const link of w.links) {
         if (have.some((h) => sameLink(h.link, link))) continue
+        // Re-read right before the insert (not for polymorphic links: the pair
+        // alone does not name them) — another writer on this record may have
+        // linked it since `existing` was read (services/junction-links.ts).
+        if (
+          !w.discriminator &&
+          (await linkExists(w.junction, w.parentFk, recordId, w.relatedFk, link.id))
+        )
+          continue
         const created = (await createOne(
           user,
           w.junction,
