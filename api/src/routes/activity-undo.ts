@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { applyUndo, previewUndo, UndoError, type UndoOptions } from '../services/activity-undo.js'
-import { realUndoDeps, undoableIds } from '../services/activity-undo-deps.js'
+import { mayUndoOthers, realUndoDeps, undoableIds } from '../services/activity-undo-deps.js'
 
 /**
  * Undo from the audit log (#22). Registered inside activityRoutes (signed in).
@@ -13,7 +13,9 @@ import { realUndoDeps, undoableIds } from '../services/activity-undo-deps.js'
  *        dry_run: false                  → apply through the items service as the caller; writes
  *                                         an `undo` activity entry linked to the original
  *
- * Administrators may undo any entry; everyone else only their own changes.
+ * Administrators may undo any entry; everyone else only their own changes — unless they hold
+ * core.activity.undo_others (special permission), which opens other people's changes too. The
+ * undo still runs as the caller: records they cannot see or change are skipped.
  */
 export function registerActivityUndoRoutes(app: FastifyInstance): void {
   app.post('/undoable', async (req, reply) => {
@@ -39,7 +41,7 @@ export function registerActivityUndoRoutes(app: FastifyInstance): void {
         : undefined
     }
     const redis = (app as unknown as { redis?: Parameters<typeof realUndoDeps>[1] }).redis ?? null
-    const deps = realUndoDeps(req, redis)
+    const deps = realUndoDeps(req, redis, { mayUndoOthers: await mayUndoOthers(req) })
     try {
       if (body.dry_run === false) {
         const result = await applyUndo(deps, id, opts)

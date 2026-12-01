@@ -3,11 +3,13 @@ import { insertReturningRow } from '../db/dialect/ef.js'
 import { db } from '../db/index.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { WORKFLOW_APPROVE_ON_BEHALF } from '../services/core-permissions/records-workflow.js'
 import { notifyUser } from '../services/notification-channels.js'
 import { can } from '../services/permissions.js'
 import { compileAccessGates, visibleIds } from '../services/record-access.js'
 import { recordDisplayRef } from '../services/record-display-ref.js'
 import { announceRecordAspect } from '../services/record-events.js'
+import { hasPermission } from '../services/special-permissions.js'
 import type { User } from '../types.js'
 
 interface ApprovalChain {
@@ -90,6 +92,28 @@ async function isStepApprover(step: ApprovalChainStep, user: User, isAdmin: bool
   if (step.approver && step.approver === user.id) return true
   if (step.approver_role && user.role === step.approver_role) return true
   return false
+}
+
+/**
+ * Special permission core.workflow.approve_on_behalf: its holder decides a step they are not an
+ * approver of — only on a record they can open (judged as them: role policy, row filter, User
+ * Scopes). The decision is recorded under their own name. Never makes them an administrator.
+ */
+async function mayDecideOnBehalf(
+  user: User,
+  instance: Pick<ApprovalInstance, 'collection' | 'item'>
+): Promise<boolean> {
+  if (!user?.id) return false
+  if (!(await hasPermission(user, WORKFLOW_APPROVE_ON_BEHALF).catch(() => false))) return false
+  try {
+    const gates = await compileAccessGates(user, String(instance.collection))
+    if (!gates.permitted) return false
+    const seen = await visibleIds(gates, [String(instance.item)])
+    const want = String(instance.item).toLowerCase()
+    return [...seen].some((v) => String(v).toLowerCase() === want)
+  } catch {
+    return false
+  }
 }
 
 /** Notify all approvers of a step (in-app + email) and post a Teams action card when configured. */
@@ -195,7 +219,10 @@ export async function applyApprovalDecision(opts: {
   const currentStep = steps.find((s) => s.step_order === instance.current_step)
   if (!currentStep) return { ok: false, status: 409, error: 'Current step not found' }
 
-  if (!(await isStepApprover(currentStep, user, isAdmin))) {
+  if (
+    !(await isStepApprover(currentStep, user, isAdmin)) &&
+    !(await mayDecideOnBehalf(user, instance))
+  ) {
     return { ok: false, status: 403, error: 'You are not an approver for the current step' }
   }
 

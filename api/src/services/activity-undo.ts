@@ -129,6 +129,8 @@ export interface UndoFieldMeta {
 
 export interface UndoDeps {
   isAdmin: boolean
+  /** Holds core.activity.undo_others: may undo other people's changes (never made admin). */
+  mayUndoOthers?: boolean
   userId: string
   loadActivity(id: number): Promise<UndoActivityRow | null>
   /** Same chain + action + collection + user (the bulk request), the row itself included. */
@@ -327,7 +329,7 @@ function summarize(records: UndoRecordPlan[], pick: Set<string> | null) {
 }
 
 function assertMayUndo(deps: UndoDeps, row: UndoActivityRow): void {
-  if (deps.isAdmin) return
+  if (deps.isAdmin || deps.mayUndoOthers === true) return
   if (sameUser(row.user, deps.userId)) return
   throw new UndoError('Only an administrator or the person who made this change can undo it', 403)
 }

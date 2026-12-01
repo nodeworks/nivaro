@@ -13,7 +13,11 @@ import {
   parseJsonLoose,
   renderTemplate
 } from './action-guards.js'
-import { adminOnlyTransitionRefusal, commentMissing } from './manual-transition-gate.js'
+import {
+  adminOnlyTransitionRefusal,
+  commentMissing,
+  holdsForceMove
+} from './manual-transition-gate.js'
 import { can } from './permissions.js'
 import {
   coerceBool,
@@ -456,6 +460,13 @@ function fromExtension(def: BulkActionDef, collection: string): AvailableBulkAct
 }
 
 function fromRow(
+async function holdsBulkDelete(req: FastifyRequest): Promise<boolean> {
+  if (req.isAdmin === true) return true
+  const { hasPermission } = await import('./special-permissions.js')
+  const { RECORDS_BULK_DELETE } = await import('./core-permissions/records-workflow.js')
+  return hasPermission(req.user, RECORDS_BULK_DELETE, req).catch(() => false)
+}
+
   row: BulkActionRow,
   labels: Record<string, string | null | undefined> = {}
 ): AvailableBulkAction {
@@ -463,6 +474,9 @@ function fromRow(
     key: row.key,
     source: 'db',
     collection: row.collection,
+  // Special permission core.records.bulk_delete (every role on day one): taken away = no bulk
+  // Delete for that person, whatever the list's own access says. Each record is still judged.
+  if (key === 'delete' && !(await holdsBulkDelete(req))) return false
     label: row.label,
     icon: row.icon,
     variant: row.variant,
@@ -522,7 +536,11 @@ export async function listAvailable(
 ): Promise<AvailableBulkAction[]> {
   if (!req.isAdmin && !(await can(req.user as User, 'update', collection))) return []
   const all = await listAllForCollection(collection)
-  return all.filter((a) => accessAllows(a.access, req))
+  const shown = all.filter((a) => accessAllows(a.access, req))
+  // core.records.bulk_delete taken away: the built-in Delete is not offered (builtinAllowed refuses).
+  if (shown.some((a) => a.kind === 'builtin' && a.key === 'delete') && !(await holdsBulkDelete(req)))
+    return shown.filter((a) => !(a.kind === 'builtin' && a.key === 'delete'))
+  return shown
 }
 
 /** Manual (non-auto) transition labels on the collection's bound template. */
@@ -727,7 +745,8 @@ export async function runDefinition(
         isAdmin: !!req.isAdmin,
         collection,
         item,
-        transitionId: String(transition.id)
+        transitionId: String(transition.id),
+        user: req.user
       })
       if (adminOnly) {
         fail(item, String(adminOnly.body.error ?? 'Only administrators can make this move here.'))
@@ -758,7 +777,11 @@ export async function runDefinition(
       }
       // Owner-only (#794): the single-item route's gate, per record (open_when
       // included — checkTransitionOwner judges it).
-      if (!req.isAdmin && coerceBool(transition.require_owner)) {
+      if (
+        !req.isAdmin &&
+        coerceBool(transition.require_owner) &&
+        !(await holdsForceMove(req.user))
+      ) {
         const owner = req.user
           ? await checkTransitionOwner({
               user: req.user,

@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { markConfigRead } from '../services/config-live.js'
+import { PIPELINES_EDIT_OWNER_MATRIX } from '../services/core-permissions/records-workflow.js'
 import { readSpreadsheet } from '../services/import-spreadsheet.js'
 import { announceOwnerChange, ownerChangeBaseline } from '../services/owner-change-live.js'
 import {
@@ -23,6 +24,9 @@ import {
 import { snapshotOwnerMatrixVersion } from '../services/owner-matrix-versions.js'
 import { bustOwnerGroupCache } from '../services/pipeline-engine.js'
 import { buildXlsx } from '../services/xlsx-writer.js'
+
+/** Admins, or holders of core.pipelines.edit_owner_matrix (special permission; never made admin). */
+const ownerMxGuard = requireAdminOrPermission(PIPELINES_EDIT_OWNER_MATRIX)
 
 /**
  * Owner matrix as a spreadsheet (idea 29), admin only:
@@ -111,7 +115,7 @@ function previewBody(plan: SheetPlan, hash: string) {
 }
 
 export async function ownerMatrixSheetRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/:id/owner-matrix/sheet', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/:id/owner-matrix/sheet', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const ctx = await loadOwnerSheetContext(id)
     if (!ctx) return reply.code(404).send({ error: 'Pipeline not found', code: 'NOT_FOUND' })
@@ -124,7 +128,7 @@ export async function ownerMatrixSheetRoutes(app: FastifyInstance): Promise<void
       .send(file)
   })
 
-  app.post('/:id/owner-matrix/sheet/preview', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/owner-matrix/sheet/preview', { preHandler: ownerMxGuard }, async (req, reply) => {
     markConfigRead(req)
     const { id } = req.params as { id: string }
     const upload = await readUpload(req, reply)
@@ -136,7 +140,7 @@ export async function ownerMatrixSheetRoutes(app: FastifyInstance): Promise<void
     return reply.send({ data: previewBody(out.plan, out.hash) })
   })
 
-  app.post('/:id/owner-matrix/sheet/apply', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/:id/owner-matrix/sheet/apply', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const { hash } = req.query as { hash?: string }
     if (!hash || !/^[a-f0-9]{64}$/.test(hash))

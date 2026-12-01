@@ -5,6 +5,7 @@ import { db } from '../db/index.js'
 import { rawRows } from '../db/raw-rows.js'
 import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { RECORDS_MERGE } from '../services/core-permissions/records-workflow.js'
 import { deleteOne } from '../services/items.js'
 import { announceRawWrites } from '../services/raw-write-announcer.js'
 import { announceRecordAspect } from '../services/record-events.js'
@@ -13,6 +14,7 @@ import { mergeCandidates } from '../services/record-merge/candidates.js'
 import { buildMergePlan, MergeRefusal, mergeCollection } from '../services/record-merge/plan.js'
 import { UNDO_WINDOW_MS, undoRefusal } from '../services/record-merge/rules.js'
 import { latestMergeInto, loadUndoLog } from '../services/record-merge/store.js'
+import { hasPermission } from '../services/special-permissions.js'
 
 /**
  * Merge records (Rob 2026-11-14, services/record-merge/*) — for anyone who may change and
@@ -68,9 +70,10 @@ export async function recordMergeRoutes(app: FastifyInstance): Promise<void> {
         const { allowed, noun, plural } = await mergeCollection(collection)
         const { can } = await import('../services/permissions.js')
         const user = req.user as never
-        const [mayUpdate, mayDelete] = await Promise.all([
+        const [mayUpdate, mayDelete, holdsMerge] = await Promise.all([
           can(user, 'update', collection).catch(() => false),
-          can(user, 'delete', collection).catch(() => false)
+          can(user, 'delete', collection).catch(() => false),
+          hasPermission(req.user, RECORDS_MERGE, req).catch(() => false)
         ])
         let undo: { merge_id: string; until: string; discarded: string[] } | null = null
         const item = String(req.query.item ?? '').trim()
@@ -87,7 +90,13 @@ export async function recordMergeRoutes(app: FastifyInstance): Promise<void> {
             }
         }
         return {
-          data: { allowed, may_merge: allowed && mayUpdate && mayDelete, noun, plural, undo }
+          data: {
+            allowed,
+            may_merge: allowed && mayUpdate && mayDelete && holdsMerge,
+            noun,
+            plural,
+            undo
+          }
         }
       } catch (err) {
         return sendRefusal(reply, err)

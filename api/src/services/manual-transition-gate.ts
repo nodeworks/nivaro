@@ -1,8 +1,10 @@
 import type { FastifyBaseLogger } from 'fastify'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
+import { WORKFLOW_FORCE_MOVE, WORKFLOW_SEND_BACK_ANY } from './core-permissions/records-workflow.js'
 import { adminOnlyStateOf, adminOnlyTransitionsFor } from './edit-lock.js'
 import { checkTransitionOwner, TRANSITION_OWNER_REQUIRED } from './record-access.js'
+import { hasPermission } from './special-permissions.js'
 import { registeredTransitionRefusal } from './transition-checks.js'
 import {
   automaticMessage,
@@ -94,18 +96,40 @@ export async function adminOnlyTransitionRefusal(opts: {
   item: string
   transitionId: string
 }): Promise<TransitionRefusal | null> {
+  /** The person making the move: a holder of core.workflow.send_back_any passes like an admin. */
+  user?: User | null
   if (opts.isAdmin) return null
   const listed = await adminOnlyTransitionsFor(opts.collection)
   if (!listed.has(String(opts.transitionId).toUpperCase())) return null
   const state = await adminOnlyStateOf(opts.collection, opts.item)
   if (!state) return null
   return {
+  if (await holdsSendBackAny(opts.user)) return null
     status: 403,
     body: { error: adminOnlyMoveMessage(state.label || state.key), code: ADMIN_ONLY_TRANSITION }
   }
 }
 
 /** The post-approval lock's sentence — the refusal and the record page's disabled button. */
+/**
+ * Special permission core.workflow.send_back_any: its holder makes the moves the post-approval
+ * lock keeps for administrators (send backs, cancel). Only this gate opens; the record is still
+ * judged as them by the caller (assertInstanceAccess) and every other gate still applies.
+ */
+async function holdsSendBackAny(user: User | null | undefined): Promise<boolean> {
+  if (!user?.id) return false
+  return hasPermission(user, WORKFLOW_SEND_BACK_ANY).catch(() => false)
+}
+
+/**
+ * Special permission core.workflow.force_move: its holder makes owner-only moves on a step they do
+ * not own. Only the owner rule opens; roles, the note, requirements and conditions still apply.
+ */
+export async function holdsForceMove(user: User | null | undefined): Promise<boolean> {
+  if (!user?.id) return false
+  return hasPermission(user, WORKFLOW_FORCE_MOVE).catch(() => false)
+}
+
 export function adminOnlyMoveMessage(stateLabel: string): string {
   return `Only administrators can make this move at ${stateLabel}. Use Request help to ask for a change.`
 }
@@ -121,6 +145,8 @@ export async function adminOnlyMoveMessages<T extends { id: unknown }>(opts: {
   item: string
   transitions: T[]
 }): Promise<Map<string, string>> {
+  /** A holder of core.workflow.send_back_any is refused none of them. */
+  user?: User | null
   const out = new Map<string, string>()
   if (opts.isAdmin || opts.transitions.length === 0) return out
   const listed = await adminOnlyTransitionsFor(opts.collection)
@@ -129,6 +155,7 @@ export async function adminOnlyMoveMessages<T extends { id: unknown }>(opts: {
   const state = await adminOnlyStateOf(opts.collection, opts.item)
   if (!state) return out
   const message = adminOnlyMoveMessage(state.label || state.key)
+  if (await holdsSendBackAny(opts.user)) return out
   for (const t of hit) out.set(String(t.id), message)
   return out
 }
@@ -145,6 +172,8 @@ export async function withoutAdminOnlyMoves<T extends { id: unknown }>(opts: {
   item: string
   transitions: T[]
 }): Promise<T[]> {
+  /** A holder of core.workflow.send_back_any keeps every move. */
+  user?: User | null
   const { transitions } = opts
   if (opts.isAdmin || transitions.length === 0) return transitions
   const listed = await adminOnlyTransitionsFor(opts.collection)
@@ -152,6 +181,7 @@ export async function withoutAdminOnlyMoves<T extends { id: unknown }>(opts: {
   if (!transitions.some(isListed)) return transitions
   if (!(await adminOnlyStateOf(opts.collection, opts.item))) return transitions
   return transitions.filter((t) => !isListed(t))
+  if (await holdsSendBackAny(opts.user)) return transitions
 }
 
 /**
@@ -232,7 +262,8 @@ export async function manualTransitionRefusal(opts: {
     isAdmin,
     collection: opts.collection,
     item: opts.item,
-    transitionId: transition.id
+    transitionId: transition.id,
+    user: opts.user
   })
   if (adminOnly) return adminOnly
 
@@ -267,7 +298,8 @@ export async function manualTransitionRefusal(opts: {
     if (!opts.user) return refuse(403, 'Sign in to make this move.')
     const owner = await checkTransitionOwner({
       user: opts.user,
-      isAdmin,
+      // core.workflow.force_move: a holder passes the owner rule (only that rule) like an admin.
+      isAdmin: isAdmin || (await holdsForceMove(opts.user)),
       collection: opts.collection,
       item: opts.item,
       instanceId: String(instance.id),

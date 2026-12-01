@@ -52,13 +52,30 @@ async function activityCols(): Promise<string[]> {
     : [...ACTIVITY_COLS]
 }
 
-export function realUndoDeps(req: FastifyRequest, redis?: RedisLike | null): UndoDeps {
+/**
+ * Special permission core.activity.undo_others: may this (non-admin) caller undo other people's
+ * changes? The undo itself still runs as them (readCurrent / canUpdate / the items service).
+ */
+export async function mayUndoOthers(req: FastifyRequest): Promise<boolean> {
+  if (req.isAdmin) return true
+  if (!req.user?.id) return false
+  const { hasPermission } = await import('./special-permissions.js')
+  const { ACTIVITY_UNDO_OTHERS } = await import('./core-permissions/records-workflow.js')
+  return hasPermission(req.user, ACTIVITY_UNDO_OTHERS, req).catch(() => false)
+}
+
+export function realUndoDeps(
+  req: FastifyRequest,
+  redis?: RedisLike | null,
+  opts: { mayUndoOthers?: boolean } = {}
+): UndoDeps {
   const user = req.user as User
   const workspaceId = req.workspaceId ?? undefined
   const claimKey = (id: number) => `nvr:undo:${currentTenantKey() || '-'}:${id}`
 
   return {
     isAdmin: !!req.isAdmin,
+    mayUndoOthers: opts.mayUndoOthers === true,
     userId: user.id,
 
     async loadActivity(id) {
@@ -262,8 +279,9 @@ export async function undoableIds(req: FastifyRequest, ids: number[]): Promise<n
       .select(...ACTIVITY_COLS)
   )) as UndoActivityRow[]
   const me = String(req.user?.id ?? '').toLowerCase()
+  const others = await mayUndoOthers(req)
   const candidates = rows.filter(
-    (r) => reversibleAction(r).ok && (req.isAdmin || String(r.user ?? '').toLowerCase() === me)
+    (r) => reversibleAction(r).ok && (others || String(r.user ?? '').toLowerCase() === me)
   )
   if (candidates.length === 0) return []
   const updates = candidates.filter((r) => r.action === 'update').map((r) => r.id)
@@ -274,7 +292,7 @@ export async function undoableIds(req: FastifyRequest, ids: number[]): Promise<n
       )) as Array<{ activity: number }>
     ).map((r) => Number(r.activity))
   )
-  const deps = realUndoDeps(req, null)
+  const deps = realUndoDeps(req, null, { mayUndoOthers: others })
   const out: number[] = []
   const byCollection = new Map<string, UndoActivityRow[]>()
   for (const r of candidates) {

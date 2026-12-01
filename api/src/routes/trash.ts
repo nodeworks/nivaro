@@ -1,10 +1,13 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { whereLikeCi } from '../db/dialect/items-query.js'
 import { db } from '../db/index.js'
 import { likeContains } from '../lib/filter-like.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { RECORDS_PURGE, RECORDS_RESTORE } from '../services/core-permissions/records-workflow.js'
 import { can } from '../services/permissions.js'
+import { compileAccessGates } from '../services/record-access.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { restoreTrashRow, type TrashRow } from '../services/trash.js'
 import { seesAllRecords } from '../services/user-scopes.js'
 
@@ -14,7 +17,54 @@ import { seesAllRecords } from '../services/user-scopes.js'
  *  POST   /trash/:id/restore  — re-insert with original id (create permission required)
  *  DELETE /trash/:id          — permanent purge (admin, or owner of the deletion)
  *  GET    /trash/record       — ?collection=&item= the latest deletion of one record
+ *
+ * Special permissions (records + workflow group): a holder of core.records.purge /
+ * core.records.restore may also purge / see and restore OTHER people's deletions, but only in
+ * collections where nothing narrows what they read (no row filter, no User Scope reaching it) and
+ * their role may delete / create there — a trash snapshot cannot be checked against a filter or a
+ * scope, so anything narrower stays their own deletions only. A holder never becomes admin.
  */
+
+type OthersAbility = 'purge' | 'restore'
+
+/** May this person act on OTHER people's trash entries of `collection` (special permission)? */
+async function othersTrashOpen(
+  req: FastifyRequest,
+  collection: string,
+  ability: OthersAbility
+): Promise<boolean> {
+  const user = req.user
+  if (!user?.id) return false
+  // A key narrowed to collections or actions stays with its own deletions.
+  if ((user.api_key_scope_restrictions?.length ?? 0) > 0 || (user.api_key_scopes?.length ?? 0) > 0)
+    return false
+  if (!(await hasPermission(user, ability === 'purge' ? RECORDS_PURGE : RECORDS_RESTORE, req)))
+    return false
+  if (!(await can(user, ability === 'purge' ? 'delete' : 'create', collection))) return false
+  const g = await compileAccessGates(user, collection)
+  return g.permitted && !g.rowFilter && g.scopes.length === 0 && !g.strict
+}
+
+/** The collections whose others' entries this (non-admin) person may see in the trash list. */
+async function othersTrashCollections(req: FastifyRequest): Promise<string[]> {
+  const user = req.user
+  if (!user?.id) return []
+  const [purge, restore] = await Promise.all([
+    hasPermission(user, RECORDS_PURGE, req),
+    hasPermission(user, RECORDS_RESTORE, req)
+  ])
+  if (!purge && !restore) return []
+  const rows = (await db('nivaro_trash').distinct('collection')) as Array<{ collection: string }>
+  const out: string[] = []
+  for (const c of [...new Set(rows.map((r) => String(r.collection)))]) {
+    if (
+      (purge && (await othersTrashOpen(req, c, 'purge'))) ||
+      (restore && (await othersTrashOpen(req, c, 'restore')))
+    )
+      out.push(c)
+  }
+  return out
+}
 
 function rowLabel(data: Record<string, unknown>): string {
   return String(
@@ -38,8 +88,14 @@ export async function trashRoutes(app: FastifyInstance) {
     // A restricted administrator (User Scope, 2026-11-08) sees only their own
     // deletions, like anyone: a trash snapshot cannot be checked against a scope.
     const fullAdmin = await seesAllRecords(req.isAdmin, req.user)
+    const others = fullAdmin ? [] : await othersTrashCollections(req)
+    const mineOrOthers = (qb: import('knex').Knex.QueryBuilder) =>
+      qb.where((w) => {
+        w.where({ deleted_by: req.user!.id })
+        if (others.length > 0) w.orWhereIn('collection', others)
+      })
     const q = db('nivaro_trash').orderBy('deleted_at', 'desc')
-    if (!fullAdmin) q.where({ deleted_by: req.user!.id })
+    if (!fullAdmin) mineOrOthers(q)
     if (req.query.collection) q.where({ collection: req.query.collection })
     const days = Number(req.query.days)
     if (Number.isFinite(days) && days > 0) {
@@ -80,7 +136,7 @@ export async function trashRoutes(app: FastifyInstance) {
     // derive it from the current (filtered) page of rows. NOTE: never
     // .distinct(col).pluck(col) on mssql — nested-array trap.
     const colQ = db('nivaro_trash').distinct('collection')
-    if (!fullAdmin) colQ.where({ deleted_by: req.user!.id })
+    if (!fullAdmin) mineOrOthers(colQ)
     const colRows = (await colQ) as Array<{ collection: string }>
     const collections = [...new Set(colRows.map((r) => String(r.collection)))].sort()
 
@@ -131,7 +187,8 @@ export async function trashRoutes(app: FastifyInstance) {
       const q = db('nivaro_trash')
         .where({ collection, item_id: item })
         .orderBy('deleted_at', 'desc')
-      if (!fullAdmin) q.where({ deleted_by: user.id })
+      if (!fullAdmin && !(await othersTrashOpen(req, collection, 'restore')))
+        q.where({ deleted_by: user.id })
       const row = (await q.first('id', 'deleted_by', 'deleted_at')) as
         | Pick<TrashRow, 'id' | 'deleted_by' | 'deleted_at'>
         | undefined
@@ -188,7 +245,11 @@ export async function trashRoutes(app: FastifyInstance) {
           results.push({ id: trashId, ok: false, error: 'Trash entry not found' })
           continue
         }
-        if (!fullAdmin && row.deleted_by !== req.user!.id) {
+        if (
+          !fullAdmin &&
+          row.deleted_by !== req.user!.id &&
+          !(await othersTrashOpen(req, row.collection, 'restore'))
+        ) {
           results.push({ id: trashId, ok: false, error: 'Forbidden' })
           continue
         }
@@ -231,7 +292,11 @@ export async function trashRoutes(app: FastifyInstance) {
       const trashId = Number(req.params.id)
       const row = (await db('nivaro_trash').where({ id: trashId }).first()) as TrashRow | undefined
       if (!row) return reply.code(404).send({ error: 'Trash entry not found' })
-      if (row.deleted_by !== req.user!.id && !(await seesAllRecords(req.isAdmin, req.user))) {
+      if (
+        row.deleted_by !== req.user!.id &&
+        !(await seesAllRecords(req.isAdmin, req.user)) &&
+        !(await othersTrashOpen(req, row.collection, 'restore'))
+      ) {
         return reply.code(403).send({ error: 'Forbidden' })
       }
       try {
@@ -254,7 +319,11 @@ export async function trashRoutes(app: FastifyInstance) {
       const trashId = Number(req.params.id)
       const row = (await db('nivaro_trash').where({ id: trashId }).first()) as TrashRow | undefined
       if (!row) return reply.code(404).send({ error: 'Trash entry not found' })
-      if (row.deleted_by !== req.user!.id && !(await seesAllRecords(req.isAdmin, req.user))) {
+      if (
+        row.deleted_by !== req.user!.id &&
+        !(await seesAllRecords(req.isAdmin, req.user)) &&
+        !(await othersTrashOpen(req, row.collection, 'purge'))
+      ) {
         return reply.code(403).send({ error: 'Forbidden' })
       }
       const hold = await db('nivaro_legal_holds')

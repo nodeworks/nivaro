@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { VIEWS_SHARE_GLOBAL } from '../services/core-permissions/records-workflow.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { announceMineChanged } from '../services/user-sync.js'
 
 interface PresetRow {
@@ -31,6 +33,15 @@ function parsePreset(row: PresetRow) {
  *  and devices (`mine:changed` kind 'presets'), as saved views do. Exported for tests. */
 export function presetWriteAnnounces(method: string, statusCode: number): boolean {
   return method !== 'GET' && method !== 'HEAD' && statusCode >= 200 && statusCode < 300
+}
+
+/**
+ * The list's default columns (a preset with no owner): an administrator, or a holder of
+ * core.views.share_global (special permission; never made admin).
+ */
+async function mayEditDefaultColumns(req: FastifyRequest): Promise<boolean> {
+  if (req.isAdmin) return true
+  return hasPermission(req.user, VIEWS_SHARE_GLOBAL, req).catch(() => false)
 }
 
 export async function presetsRoutes(app: FastifyInstance) {
@@ -100,10 +111,11 @@ export async function presetsRoutes(app: FastifyInstance) {
     }
   )
 
-  // PUT /presets/system-default — admin only; registered before /:id to avoid param collision
+  // PUT /presets/system-default — admin (or core.views.share_global); registered before /:id to
+  // avoid param collision
   app.put<{ Body: { collection: string; columns: string[] } }>(
     '/system-default',
-    { preHandler: requireAdmin },
+    { preHandler: requireAdminOrPermission(VIEWS_SHARE_GLOBAL) },
     async (req, reply) => {
       const { collection, columns } = req.body ?? {}
       if (!collection || !Array.isArray(columns)) {
@@ -204,7 +216,7 @@ export async function presetsRoutes(app: FastifyInstance) {
       if (!existing) return reply.code(404).send({ error: 'Not found' })
 
       if (existing.user_id === null) {
-        if (!req.isAdmin) return reply.code(403).send({ error: 'Forbidden' })
+        if (!(await mayEditDefaultColumns(req))) return reply.code(403).send({ error: 'Forbidden' })
       } else if (existing.user_id !== req.user!.id && !req.isAdmin) {
         return reply.code(403).send({ error: 'Forbidden' })
       }
@@ -238,7 +250,7 @@ export async function presetsRoutes(app: FastifyInstance) {
     if (!existing) return reply.code(404).send({ error: 'Not found' })
 
     if (existing.user_id === null) {
-      if (!req.isAdmin) return reply.code(403).send({ error: 'Forbidden' })
+      if (!(await mayEditDefaultColumns(req))) return reply.code(403).send({ error: 'Forbidden' })
     } else if (existing.user_id !== req.user!.id && !req.isAdmin) {
       return reply.code(403).send({ error: 'Forbidden' })
     }

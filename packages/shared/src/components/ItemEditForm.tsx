@@ -6764,6 +6764,22 @@ function ItemEditFormView({
   const roleListsNamePermission =
     addendumEnabled && !!colMeta?.addendum_allowed_roles?.includes(PERM_PREFIX)
   const myAccess = useMyAccess({ enabled: roleListsNamePermission })
+  // Special permission core.fields.edit_admin_only: its holder edits admin-only fields (the
+  // server keeps their writes). Read only when this form has such a field and the viewer is not
+  // an administrator.
+  const hasAdminOnlyField = useMemo(
+    () =>
+      !isAdmin &&
+      (fieldConfig ?? []).some(
+        (f) => parseJson<{ admin_only_edit?: boolean }>(f.options)?.admin_only_edit === true
+      ),
+    [isAdmin, fieldConfig]
+  )
+  const adminOnlyAccess = useMyAccess({ enabled: hasAdminOnlyField })
+  const editsAdminOnly =
+    hasAdminOnlyField &&
+    !viewAs.active &&
+    adminOnlyAccess.permissions.has('core.fields.edit_admin_only')
 
   // Summary-mode rules decide the opening mode by role and/or state; the two
   // lookups below only run when something needs them (locks, addendums, or a
@@ -11911,7 +11927,7 @@ function ItemEditFormView({
   // else sees them locked (the server drops their writes); admins are never
   // locked by this option.
   const adminOnlyFields = new Set<string>()
-  if (!isAdmin) {
+  if (!isAdmin && !editsAdminOnly) {
     for (const f of fieldConfig ?? []) {
       if (parseJson<{ admin_only_edit?: boolean }>(f.options)?.admin_only_edit === true) {
         adminOnlyFields.add(f.field)

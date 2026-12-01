@@ -1,9 +1,11 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Knex } from 'knex'
 import { db } from '../db/index.js'
 import { authenticate } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { TEMPLATES_SHARE } from '../services/core-permissions/records-workflow.js'
 import { can } from '../services/permissions.js'
+import { hasPermission } from '../services/special-permissions.js'
 
 function parseJsonSafe(val: unknown): unknown {
   if (typeof val !== 'string') return val
@@ -62,6 +64,16 @@ export function audienceRefusal(
   return null
 }
 
+/**
+ * May aim a template at any role or every role: an administrator, or a holder of
+ * core.templates.share (special permission; never made admin — the template's own collection
+ * rules still apply to them).
+ */
+async function mayShareWidely(req: FastifyRequest): Promise<boolean> {
+  if (req.isAdmin) return true
+  return hasPermission(req.user, TEMPLATES_SHARE, req).catch(() => false)
+}
+
 export async function recordTemplatesRoutes(app: FastifyInstance) {
   // GET /record-templates?collection= — list templates across collections (own + shared + role-scoped)
   app.get('/', { preHandler: authenticate }, async (req, reply) => {
@@ -116,7 +128,12 @@ export async function recordTemplatesRoutes(app: FastifyInstance) {
         return reply.code(403).send({ error: 'Forbidden' })
       }
     }
-    const refused = audienceRefusal(isAdmin, req.user!.role, body.role_id, !!body.is_shared)
+    const refused = audienceRefusal(
+      await mayShareWidely(req),
+      req.user!.role,
+      body.role_id,
+      !!body.is_shared
+    )
     if (refused) return reply.code(403).send({ error: refused })
 
     const now = new Date()
@@ -173,7 +190,7 @@ export async function recordTemplatesRoutes(app: FastifyInstance) {
     }>
 
     const refused = audienceRefusal(
-      isAdmin,
+      await mayShareWidely(req),
       req.user!.role,
       'role_id' in body ? body.role_id : (existing.role_id as string | null),
       body.is_shared !== undefined ? body.is_shared : !!existing.is_shared
