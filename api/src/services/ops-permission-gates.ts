@@ -242,6 +242,11 @@ export const layoutRefFieldsGate: preHandlerAsyncHookHandler = async function la
         })
 }
 
+/** Does this stored move run anything beyond moving (actions, context, automatic trigger)? */
+function carriesAutomation(move: Record<string, unknown>): boolean {
+  return TRANSITION_ADMIN_FIELDS.some((f) => sameMeaning(move[f]) !== 'null')
+}
+
 /** Where a pipeline route names its template: the template itself, or a row that carries it. */
 const TEMPLATE_OF = {
   id: null,
@@ -251,10 +256,12 @@ const TEMPLATE_OF = {
 } as const
 
 /**
- * requireAdminOrPermission(key), then — for a holder only — every collection the pipeline is
- * bound to must be one they can read (an unbound pipeline: none to check), and a new binding's
- * collection too (`bindsBodyCollection`). `param` names where the route carries the template.
- * Administrators pass exactly as before.
+ * requireAdminOrPermission(key), then — for a holder only — the pipeline must be bound and every
+ * bound collection (and a new binding's, `bindsBodyCollection`) must pass passesConfigGate; a
+ * move that carries automation is never changed or deleted, a pipeline with such moves is never
+ * bound or unbound (TRANSITION_HAS_ACTIONS); `transitionBody` = the route sets a move's fields:
+ * never its actions, context or automatic trigger, and a new move only between this pipeline's
+ * steps. `param` names where the route carries the template. Administrators pass as before.
  */
 export function pipelineEditGate(
   key: string,
@@ -298,8 +305,55 @@ export function pipelineEditGate(
           'You can edit pipelines only of collections you can see and change in full. An administrator has to change this one.',
         code: 'PIPELINE_ADMIN_ONLY'
       })
+    // Binding or unbinding a pipeline whose moves carry automation would run admin-built
+    // actions on records nobody chose: an administrator's.
+    if (opts.bindsBodyCollection || param === 'bindingId') {
+      const moves = (await db('nivaro_workflow_transitions')
+        .where({ template })
+        .select('*')
+        .catch(() => null)) as Array<Record<string, unknown>> | null
+      if (moves === null || moves.some(carriesAutomation))
+        return reply.code(403).send({
+          error:
+            'This pipeline has moves that run actions, so only an administrator can bind or unbind it.',
+          code: 'TRANSITION_HAS_ACTIONS'
+        })
+    }
+    // A move that carries automation is an administrator's to change or delete, in any part
+    // (who may make it, from and to where, its conditions): it decides where actions run.
+    if (param === 'txId' && typeof raw === 'string') {
+      const move = (await db('nivaro_workflow_transitions')
+        .where({ id: raw })
+        .first()
+        .catch(() => null)) as Record<string, unknown> | null | undefined
+      if (move === null || (move && carriesAutomation(move)))
+        return reply.code(403).send({
+          error: 'This move runs actions, so only an administrator can change or delete it.',
+          code: 'TRANSITION_HAS_ACTIONS'
+        })
+    }
     if (opts.transitionBody) {
       const body = (req.body ?? {}) as Record<string, unknown>
+      // A new move goes between steps of this same pipeline (from: a step, or any step).
+      if (opts.transitionBody === 'create') {
+        const steps = new Set(
+          (
+            (await db('nivaro_workflow_states')
+              .where({ template })
+              .pluck('id')
+              .catch(() => [])) as string[]
+          ).map((s) => String(s).toLowerCase())
+        )
+        const inTemplate = (v: unknown) => typeof v === 'string' && steps.has(v.toLowerCase())
+        if (
+          !inTemplate(body.to_state) ||
+          (body.from_state != null && body.from_state !== '' && !inTemplate(body.from_state))
+        )
+          return reply.code(403).send({
+            error: 'A new move must go between steps of this pipeline.',
+            code: 'TRANSITION_STATE_OUTSIDE'
+          })
+      }
       let stored: Record<string, unknown> = {}
       if (opts.transitionBody === 'update' && typeof raw === 'string')
         stored =

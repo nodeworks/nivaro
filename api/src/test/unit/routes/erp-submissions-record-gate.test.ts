@@ -9,18 +9,26 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // retries need what a PATCH would (recordRefusal 'update'); a non-admin only
 // re-sends failed/rejected pushes. No partner is ever called from this file.
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async (req: { user?: unknown; isAdmin?: boolean; headers: never }) => {
-    req.user = { id: 'approver', role: 'r1' }
-    req.isAdmin = (req.headers as Record<string, string>)['x-test-admin'] === '1'
-  }),
-  requireAdmin: vi.fn(async (req: { user?: unknown; isAdmin?: boolean; headers: never }) => {
-    req.user = { id: 'approver', role: 'r1' }
-    req.isAdmin = (req.headers as Record<string, string>)['x-test-admin'] === '1'
-    if (!req.isAdmin) throw Object.assign(new Error('Forbidden'), { statusCode: 403 })
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(async (req: { user?: unknown; isAdmin?: boolean; headers: never }) => {
+      req.user = { id: 'approver', role: 'r1' }
+      req.isAdmin = (req.headers as Record<string, string>)['x-test-admin'] === '1'
+    }),
+    requireAdmin: vi.fn(async (req: { user?: unknown; isAdmin?: boolean; headers: never }) => {
+      req.user = { id: 'approver', role: 'r1' }
+      req.isAdmin = (req.headers as Record<string, string>)['x-test-admin'] === '1'
+      if (!req.isAdmin) throw Object.assign(new Error('Forbidden'), { statusCode: 403 })
+    })
+  }
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 vi.mock('../../../db/index.js', () => ({ db: vi.fn() }))
+// core.integrations.retry is seeded to every role: these people hold it.
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(async () => true)
+}))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
 vi.mock('../../../services/external-apis.js', () => ({ callExternalApi: vi.fn() }))
 vi.mock('../../../services/erp-record-gate.js', () => ({ recordRefusal: vi.fn(async () => null) }))

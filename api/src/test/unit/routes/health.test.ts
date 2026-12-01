@@ -12,13 +12,17 @@ vi.mock('../../../config.js', () => ({
 }))
 
 // Mock the requireAdmin middleware so /health/detailed doesn't need auth in these tests
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async () => {}),
-  requireAuth: vi.fn(async () => {}),
-  requireAdmin: vi.fn(async () => {}),
-  cidrMatch: vi.fn(() => true),
-  checkApiKeyScope: vi.fn(() => true)
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(async () => {}),
+    requireAuth: vi.fn(async () => {}),
+    requireAdmin: vi.fn(async () => {}),
+    cidrMatch: vi.fn(() => true),
+    checkApiKeyScope: vi.fn(() => true)
+  }
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 
 import Fastify from 'fastify'
 import { db } from '../../../db/index.js'
@@ -27,7 +31,7 @@ import { healthRoutes } from '../../../routes/health.js'
 function buildApp(redisPing: () => Promise<'PONG'>) {
   const app = Fastify({ logger: false })
 
-  // @ts-ignore — test shim; partial Redis mock, not full ioredis instance
+  // @ts-expect-error — test shim; partial Redis mock, not full ioredis instance
   app.decorate('redis', { ping: redisPing })
 
   app.register(healthRoutes)

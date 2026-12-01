@@ -80,7 +80,12 @@ const LKEY = 'core.layouts.edit'
 const T_FULL = '11111111-0000-4000-8000-000000000001'
 const T_PART = '11111111-0000-4000-8000-000000000002'
 const T_NONE = '11111111-0000-4000-8000-000000000003'
+const T_SOLO = '11111111-0000-4000-8000-000000000004'
 const TX = '22222222-0000-4000-8000-000000000001'
+const TX2 = '22222222-0000-4000-8000-000000000002'
+const S1 = '44444444-0000-4000-8000-000000000001'
+const S2 = '44444444-0000-4000-8000-000000000002'
+const S_OTHER = '44444444-0000-4000-8000-000000000009'
 const ME = { id: '33333333-0000-4000-8000-000000000001', role: 'r' } as never
 
 const asHolder = { 'x-user': '33333333-0000-4000-8000-000000000001', 'x-holds': `${KEY},${LKEY}` }
@@ -107,6 +112,8 @@ beforeAll(async () => {
     { preHandler: gates.pipelineEditGate(KEY, 'txId', { transitionBody: 'update' }) },
     ok
   )
+  app.delete('/tx/:txId', { preHandler: gates.pipelineEditGate(KEY, 'txId') }, ok)
+  app.delete('/b/:bindingId', { preHandler: gates.pipelineEditGate(KEY, 'bindingId') }, ok)
   app.get(
     '/list',
     {
@@ -155,6 +162,7 @@ beforeEach(async () => {
     payroll: { read: true, update: true, rowFilter: { team: 1 } }
   }
   for (const t of [
+    'nivaro_workflow_states',
     'nivaro_workflow_bindings',
     'nivaro_workflow_transitions',
     'nivaro_collection_layouts'
@@ -165,6 +173,15 @@ beforeEach(async () => {
     t.string('template', 36)
     t.string('collection')
   })
+  await db.schema.createTable('nivaro_workflow_states', (t) => {
+    t.string('id', 36).primary()
+    t.string('template', 36)
+  })
+  await db('nivaro_workflow_states').insert([
+    { id: S1, template: T_FULL },
+    { id: S2, template: T_FULL },
+    { id: S_OTHER, template: T_PART }
+  ])
   await db.schema.createTable('nivaro_workflow_transitions', (t) => {
     t.string('id', 36).primary()
     t.string('template', 36)
@@ -190,13 +207,27 @@ beforeEach(async () => {
     context: null,
     auto_trigger: false
   })
+  // A plain move (no automation) on a pipeline with none: T_NONE stays unbound, T_SOLO is bound.
+  await db('nivaro_workflow_transitions').insert({
+    id: TX2,
+    template: T_SOLO,
+    actions: null,
+    context: null,
+    auto_trigger: false
+  })
+  await db('nivaro_workflow_bindings').insert({ template: T_SOLO, collection: 'orders' })
   await db('nivaro_collection_layouts').insert([
     { collection: 'orders', addendum_layout_id: 7 },
     { collection: 'payroll' }
   ])
 })
 
-const send = (method: 'GET' | 'PATCH' | 'POST', url: string, headers: object, payload?: object) =>
+const send = (
+  method: 'GET' | 'PATCH' | 'POST' | 'DELETE',
+  url: string,
+  headers: object,
+  payload?: object
+) =>
   app.inject({
     method,
     url,
@@ -259,37 +290,87 @@ describe('pipelineEditGate (core.pipelines.edit)', () => {
   it('a holder never sets or changes actions, context or the automatic trigger', async () => {
     const create = await send('POST', `/t/${T_FULL}/transitions`, asHolder, {
       label: 'Go',
+      to_state: S2,
       actions: [{ type: 'external_api' }]
     })
     expect(create.statusCode).toBe(403)
     expect(create.json().code).toBe('TRANSITION_ACTIONS_ADMIN_ONLY')
     expect(
-      (await send('POST', `/t/${T_FULL}/transitions`, asHolder, { label: 'Go', actions: [] }))
-        .statusCode
-    ).toBe(200)
-    // The stored actions sent back unchanged: fine. Changed, cleared, context, auto: refused.
-    expect(
       (
-        await send('PATCH', `/tx/${TX}`, asHolder, {
-          label: 'G',
-          actions: [{ type: 'erp_submit' }]
+        await send('POST', `/t/${T_FULL}/transitions`, asHolder, {
+          label: 'Go',
+          from_state: S1,
+          to_state: S2,
+          actions: []
         })
       ).statusCode
     ).toBe(200)
+    // A plain move: its label may change; actions, context or auto never set.
+    expect((await send('PATCH', `/tx/${TX2}`, asHolder, { label: 'G' })).statusCode).toBe(200)
     for (const body of [
-      { actions: [] },
       { actions: [{ type: 'create_record' }] },
       { context: { collection: 'payroll' } },
       { auto_trigger: true }
-    ])
-      expect((await send('PATCH', `/tx/${TX}`, asHolder, body)).statusCode).toBe(403)
+    ]) {
+      const res = await send('PATCH', `/tx/${TX2}`, asHolder, body)
+      expect(res.statusCode).toBe(403)
+      expect(res.json().code).toBe('TRANSITION_ACTIONS_ADMIN_ONLY')
+    }
+  })
+
+  it('a move that carries automation is never changed or deleted by a holder', async () => {
+    for (const body of [
+      { label: 'G' },
+      { required_roles: ['someone'] },
+      { from_state: S2 },
+      { actions: '[{"type":"erp_submit"}]' }
+    ]) {
+      const res = await send('PATCH', `/tx/${TX}`, asHolder, body)
+      expect(res.statusCode).toBe(403)
+      expect(res.json().code).toBe('TRANSITION_HAS_ACTIONS')
+    }
+    expect((await send('DELETE', `/tx/${TX}`, asHolder)).statusCode).toBe(403)
+    expect((await send('DELETE', `/tx/${TX2}`, asHolder)).statusCode).toBe(200)
     expect((await send('PATCH', `/tx/${TX}`, asAdmin, { actions: [] })).statusCode).toBe(200)
+    expect((await send('DELETE', `/tx/${TX}`, asAdmin)).statusCode).toBe(200)
+  })
+
+  it('a new move only goes between steps of the same pipeline', async () => {
+    for (const body of [
+      { label: 'Go', to_state: S_OTHER },
+      { label: 'Go', from_state: S_OTHER, to_state: S2 },
+      { label: 'Go' }
+    ]) {
+      const res = await send('POST', `/t/${T_FULL}/transitions`, asHolder, body)
+      expect(res.statusCode).toBe(403)
+      expect(res.json().code).toBe('TRANSITION_STATE_OUTSIDE')
+    }
+    expect(
+      (await send('POST', `/t/${T_FULL}/transitions`, asHolder, { label: 'Go', to_state: S2 }))
+        .statusCode
+    ).toBe(200)
+  })
+
+  it('a pipeline with automated moves is never bound or unbound by a holder', async () => {
+    const bind = await send('POST', `/t/${T_FULL}/bind`, asHolder, { collection: 'orders' })
+    expect(bind.statusCode).toBe(403)
+    expect(bind.json().code).toBe('TRANSITION_HAS_ACTIONS')
+    const fullBinding = (await db('nivaro_workflow_bindings')
+      .where({ template: T_FULL })
+      .first('id')) as { id: number }
+    expect((await send('DELETE', `/b/${fullBinding.id}`, asHolder)).statusCode).toBe(403)
+    const solo = (await db('nivaro_workflow_bindings').where({ template: T_SOLO }).first('id')) as {
+      id: number
+    }
+    expect((await send('DELETE', `/b/${solo.id}`, asHolder)).statusCode).toBe(200)
+    expect((await send('DELETE', `/b/${fullBinding.id}`, asAdmin)).statusCode).toBe(200)
   })
 
   it('a holder lists only pipelines whose collections pass; unbound ones are hidden', async () => {
     const res = await send('GET', '/list', asHolder)
     expect(res.json().data.map((r: { id: string }) => r.id)).toEqual([T_FULL])
     expect((await send('GET', '/list', asAdmin)).json().data).toHaveLength(3)
+    // (T_SOLO is not in this list's fixture rows.)
   })
 })
 

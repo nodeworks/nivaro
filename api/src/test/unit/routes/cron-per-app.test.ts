@@ -7,17 +7,21 @@ import type { FakeQuery } from '../../fake-sql.js'
 // the process roster; schedule edits answer 409 SCHEDULE_IS_DEPLOYMENT_WIDE; a settings time
 // zone save leaves the deployment's cron zone alone. Self-hosted and Nivaro Cloud are unchanged.
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  requireAuth: vi.fn(async () => {}),
-  authenticate: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: 'admin-1' }
-    req.isAdmin = true
-  }),
-  requireAdmin: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: 'admin-1' }
-    req.isAdmin = true
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    requireAuth: vi.fn(async () => {}),
+    authenticate: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: 'admin-1' }
+      req.isAdmin = true
+    }),
+    requireAdmin: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: 'admin-1' }
+      req.isAdmin = true
+    })
+  }
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../services/formula-context.js', () => ({ bustFormulaContextCache: vi.fn() }))
 vi.mock('../../../services/mail.js', () => ({ sendRawMail: vi.fn(), sendMail: vi.fn() }))
