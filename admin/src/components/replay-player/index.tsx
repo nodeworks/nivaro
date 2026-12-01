@@ -79,6 +79,7 @@ export function ReplayPlayer({
   minHeight = 400,
   panel = 'side',
   eventsUrl,
+  readOnly = false,
   span,
   onFloat,
   controlsRef
@@ -108,6 +109,12 @@ export function ReplayPlayer({
    * event rail and no range actions.
    */
   eventsUrl?: string
+  /**
+   * Watch only (special permission core.replays.watch, not an administrator): the notes rail
+   * reads, but no range actions (clips, shares), no watch party and no note writing — those
+   * routes stay with administrators.
+   */
+  readOnly?: boolean
   /** #1401 — shows a Float button; called with the playhead to hand over. */
   onFloat?: (time: number) => void
   /** Filled while the replay is ready: read / drive the playhead from the host. */
@@ -777,7 +784,9 @@ export function ReplayPlayer({
               truncated={rail?.truncated ?? []}
               onSeek={stableSeek}
             />
-            {!eventsUrl && <RangeTrack total={total} range={range} onChange={setRange} />}
+            {!eventsUrl && !readOnly && (
+              <RangeTrack total={total} range={range} onChange={setRange} />
+            )}
             {!eventsUrl && (
               <NotesRail notes={noteList ?? NO_NOTES} total={total} onSeek={stableSeek} />
             )}
@@ -818,7 +827,7 @@ export function ReplayPlayer({
           </span>
         </div>
       )}
-      {ready && !following && range && !eventsUrl && (
+      {ready && !following && range && !eventsUrl && !readOnly && (
         <RangeActions
           recordingId={recordingId}
           range={range}
@@ -835,7 +844,7 @@ export function ReplayPlayer({
           onSeek={stableSeek}
         />
       )}
-      {!eventsUrl && (
+      {!eventsUrl && !readOnly && (
         <WatchTogetherBar
           recordingId={recordingId}
           controlsRef={ownControlsRef}
@@ -843,7 +852,7 @@ export function ReplayPlayer({
         />
       )}
       {showPanel && !side && panelEl('stacked')}
-      {ready && !following && !eventsUrl && (
+      {ready && !following && !eventsUrl && !readOnly && (
         <ReplayNotesPanel recordingId={recordingId} getTime={getTime} onSeek={stableSeek} />
       )}
     </div>
