@@ -108,6 +108,30 @@ vi.mock('../../../services/activity-table.js', async (orig) => ({
     defaulted: false
   }))
 }))
+// Mail resend (core.mail.resend): a holder reads record things/7, never things/8; sending is faked.
+vi.mock('../../../services/erp-record-gate.js', () => ({
+  recordRefusal: vi.fn(async (req: { isAdmin?: boolean }, c: string, i: string) =>
+    req.isAdmin || (c === 'things' && i === '7')
+      ? null
+      : { code: 404, body: { error: 'Not found' } }
+  )
+}))
+vi.mock('../../../services/mail-retry.js', async (orig) => ({
+  ...(await orig<object>()),
+  takeSendLock: vi.fn(async () => async () => {}),
+  replayMailLogRow: vi.fn(async () => ({ status: 'sent', log_id: 999 }))
+}))
+vi.mock('../../../services/mail-retry-state.js', async (orig) => ({
+  ...(await orig<object>()),
+  clearPendingRetry: vi.fn(async () => {}),
+  hasRetryColumns: vi.fn(async () => false)
+}))
+vi.mock('../../../services/mail-resends.js', async (orig) => ({
+  ...(await orig<object>()),
+  hasResendColumns: vi.fn(async () => false),
+  resendsOf: vi.fn(async () => []),
+  deliveredAfter: vi.fn(async () => null)
+}))
 vi.mock('../../../services/permissions.js', async (orig) => ({
   ...(await orig<object>()),
   // Holder and other read `name` in `things`, never `salary`.
@@ -818,5 +842,109 @@ describe('core.activity.read_all', () => {
     expect((await app.inject({ url: '/activity/table' })).statusCode).toBe(200)
     as('holder', { scopedKey: true })
     expect((await app.inject({ url: '/activity/table' })).json().code).toBe('API_KEY_SCOPE_MISSING')
+  })
+})
+
+// ─── core.mail.resend ────────────────────────────────────────────────────────
+
+describe('core.mail.resend', () => {
+  const KEY = 'core.mail.resend'
+  let app: FastifyInstance
+  const rowId = { toMe: 0, aboutRecord: 0, aboutHidden: 0, chat: 0 }
+
+  beforeAll(async () => {
+    await db().schema.createTable('nivaro_mail_log', (t) => {
+      t.increments('id')
+      for (const c of ['to', 'subject', 'template', 'status', 'error', 'collection', 'item'])
+        t.string(c)
+      t.text('body')
+      t.integer('resend_of')
+      t.datetime('created_at')
+    })
+    const add = async (r: Record<string, unknown>) => {
+      const [x] = await db()('nivaro_mail_log')
+        .insert({ subject: 's', status: 'sent', body: '<p>secret</p>', ...r })
+        .returning('id')
+      return typeof x === 'object' ? (x as { id: number }).id : (x as number)
+    }
+    rowId.toMe = await add({ to: 'Holder@Example.test, x@y.test' })
+    rowId.aboutRecord = await add({ to: 'someone@else.test', collection: 'things', item: '7' })
+    rowId.aboutHidden = await add({ to: 'someone@else.test', collection: 'things', item: '8' })
+    rowId.chat = await add({ to: 'someone@else.test', collection: '__chat__', item: 'r1' })
+    const { mailLogRoutes } = await import('../../../routes/mail-log.js')
+    app = Fastify()
+    app.decorate('redis', null as never)
+    await app.register(mailLogRoutes, { prefix: '/mail-log' })
+    await app.ready()
+  })
+  afterAll(async () => app.close())
+
+  const holder = () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder')
+  }
+  const resend = (id: number) =>
+    app.inject({ method: 'POST', url: `/mail-log/${id}/resend`, payload: { force: true } })
+
+  it('a non-holder is refused exactly as before', async () => {
+    for (const url of ['/mail-log', `/mail-log/${rowId.toMe}`]) {
+      const res = await app.inject({ url })
+      expect(res.statusCode, url).toBe(403)
+      expect(res.json().code).toBe('ADMIN_ONLY')
+    }
+    expect((await resend(rowId.toMe)).statusCode).toBe(403)
+  })
+
+  it('a holder lists only mail sent to them', async () => {
+    holder()
+    const list = await app.inject({ url: '/mail-log' })
+    expect(list.statusCode).toBe(200)
+    expect(list.json().data.map((r: { id: number }) => r.id)).toEqual([rowId.toMe])
+  })
+
+  it('a holder reads their own mail whole, a readable record’s as headers only', async () => {
+    holder()
+    const mine = (await app.inject({ url: `/mail-log/${rowId.toMe}` })).json().data
+    expect(mine.body).toContain('secret')
+    const rec = await app.inject({ url: `/mail-log/${rowId.aboutRecord}` })
+    expect(rec.statusCode).toBe(200)
+    expect(rec.json().data.body).toBe(null)
+    expect(rec.json().data.body_withheld).toBe(true)
+  })
+
+  it('a holder never reaches another record’s or a private chat’s mail', async () => {
+    holder()
+    for (const id of [rowId.aboutHidden, rowId.chat]) {
+      expect((await app.inject({ url: `/mail-log/${id}` })).statusCode).toBe(404)
+      expect((await resend(id)).statusCode).toBe(404)
+    }
+  })
+
+  it('a holder resends their own mail and a readable record’s', async () => {
+    holder()
+    expect((await resend(rowId.toMe)).statusCode).toBe(200)
+    expect((await resend(rowId.aboutRecord)).statusCode).toBe(200)
+  })
+
+  it('a holder gets nothing else: relay and statistics stay admin-only', async () => {
+    holder()
+    for (const url of ['/mail-log/relay', '/mail-log/stats'])
+      expect((await app.inject({ url })).statusCode, url).toBe(403)
+  })
+
+  it('an administrator is unchanged', async () => {
+    as('admin')
+    expect((await app.inject({ url: '/mail-log' })).json().data).toHaveLength(4)
+    expect(
+      (await app.inject({ url: `/mail-log/${rowId.aboutHidden}` })).json().data.body
+    ).toContain('secret')
+  })
+
+  it('View-as of a holder behaves as the holder; a scoped key stays out', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder', { viewAs: true })
+    expect((await app.inject({ url: '/mail-log' })).statusCode).toBe(200)
+    as('holder', { scopedKey: true })
+    expect((await app.inject({ url: '/mail-log' })).json().code).toBe('API_KEY_SCOPE_MISSING')
   })
 })
