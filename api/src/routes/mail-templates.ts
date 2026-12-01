@@ -54,11 +54,40 @@ const URL_ATTR_RE =
 /** CSS references: url(...) and @import "...". */
 const CSS_REF_RE =
   /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')/gi
-/** Anything that reads as a network address: `scheme://host` or `//host`, in any text. */
-const ADDRESS_RE = /(?:\b[a-z][a-z0-9+.-]*:)?\/\/([^\s"'<>/?#\\)`]*)/gi
-/** The one Liquid form a holder may put in a URL attribute: a single variable, no filters. */
-const SINGLE_VAR_RE = /^\{\{\s*[a-z_][a-z0-9_.]*\s*\}\}$/i
-
+/** Exactly one Liquid variable, no filters. */
+const SINGLE_VAR_RE = /^\{\{-?\s*([a-z_][a-z0-9_.]*)\s*-?\}\}$/i
+/** Every Liquid tag and output in a template. */
+const LIQUID_RE = /\{%-?[\s\S]*?-?%\}|\{\{-?[\s\S]*?-?\}\}/g
+/**
+ * The address variables Nivaro itself fills when it sends (read from the shipped templates). A
+ * holder may put exactly one of these in a URL attribute or a partial's `*url` argument.
+ */
+const APP_URL_VARS = Object.freeze([
+  'action_url',
+  'record_url',
+  'secondary_url',
+  'manage_url',
+  'report_url',
+  'changes_url',
+  'tasks_url',
+  'rules_url',
+  'review_url',
+  'home_url',
+  'approve_url',
+  'reject_url',
+  'queue_url',
+  'login_url',
+  'chat_url',
+  'approvals_url',
+  'unsubscribe_url',
+  'decision.approve_url',
+  'decision.reject_url',
+  'app.url',
+  't.url',
+  'i.url',
+  'item.url',
+  'no_owner.url'
+])
 /** The app's own hosts (PUBLIC_URL, ADMIN_URL), lower case. */
 function ownHosts(): string[] {
   const out: string[] = []
@@ -72,19 +101,72 @@ function ownHosts(): string[] {
   return out
 }
 
-/** One literal URL value: null when it stays in this app, else the value. */
-function offSite(v: string, hosts: readonly string[]): string | null {
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  colon: ':',
+  sol: '/',
+  bsol: '\\',
+  period: '.',
+  tab: '\t',
+  newline: '\n',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  num: '#',
+  lpar: '(',
+  rpar: ')',
+  commat: '@',
+  quest: '?',
+  excl: '!',
+  equals: '=',
+  percnt: '%'
+}
+
+/** What a mail client reads: HTML entities decoded (twice, for `&amp;#…`). */
+function decodeEntities(v: string): string {
+  let out = v
+  for (let pass = 0; pass < 2; pass++) {
+    out = out.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);?/gi, (m, e: string) => {
+      if (e[0] === '#') {
+        const code =
+          e[1] === 'x' || e[1] === 'X' ? Number.parseInt(e.slice(2), 16) : Number(e.slice(1))
+        return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : m
+      }
+      return NAMED_ENTITIES[e.toLowerCase()] ?? m
+    })
+  }
+  return out
+}
+
+/**
+ * One literal URL value as a mail client would follow it: null when it stays in this app, else
+ * the value. Entities decoded, whitespace and control characters dropped, then resolved against
+ * the app's own origin; a value that still holds `&#` or a backslash is refused outright.
+ */
+function offSite(raw: string, hosts: readonly string[]): string | null {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this strips
+  const v = decodeEntities(raw).replace(/[\u0000- \u007f]+/g, '')
   if (!v || v.startsWith('#')) return null
+  if (v.includes('\\') || v.includes('&#') || /&[a-z]+;/i.test(v)) return raw
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(v)?.[1]?.toLowerCase()
   if (scheme && ['mailto', 'tel', 'cid'].includes(scheme)) return null
-  if (!scheme && !v.startsWith('//')) return null // relative to this app
-  if (scheme && scheme !== 'http' && scheme !== 'https') return v
+  let resolved: URL
   try {
-    const host = new URL(v.startsWith('//') ? `https:${v}` : v).host.toLowerCase()
-    return hosts.includes(host) ? null : v
+    resolved = new URL(v, `https://${hosts[0] ?? 'app.invalid'}`)
   } catch {
-    return v
+    return raw
   }
+  if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return raw
+  return hosts.includes(resolved.host.toLowerCase()) ? null : raw
+}
+
+/** One variable reference a holder may use as an address. */
+function isAppUrlVar(expr: string): boolean {
+  const m = SINGLE_VAR_RE.exec(expr.trim())
+  return !!m && APP_URL_VARS.includes(m[1].toLowerCase())
 }
 
 /** A URL-bearing value as written in a template (it may hold Liquid). */
@@ -92,16 +174,18 @@ function badUrlValue(raw: string, attr: string, hosts: readonly string[]): strin
   let value = raw.trim()
   if (attr === 'content') {
     // Only a refresh (`5; url=…`) carries an address in `content`.
-    const m = /url\s*=\s*(.*)$/i.exec(value)
+    const m = /url\s*=\s*(.*)$/i.exec(decodeEntities(value))
     if (!m) return null
     value = m[1].trim()
   }
   if (value.includes('{{') || value.includes('{%')) {
-    // Exactly one plain variable (app data, filled at send) or nothing at all.
-    return SINGLE_VAR_RE.test(value) ? null : value
+    // Exactly one address the app fills at send, or nothing built by the template.
+    return isAppUrlVar(value) ? null : value
   }
-  const parts = attr === 'srcset' ? value.split(',') : [value]
-  for (const part of parts) {
+  // srcset: comma-separated "address descriptor" pairs; anywhere else the whole value is one
+  // address (whitespace inside it is dropped by offSite, as a mail client would).
+  if (attr !== 'srcset') return offSite(value, hosts)
+  for (const part of value.split(',')) {
     const bad = offSite(part.trim().split(/\s+/)[0] ?? '', hosts)
     if (bad) return bad
   }
@@ -109,8 +193,9 @@ function badUrlValue(raw: string, attr: string, hosts: readonly string[]): strin
 }
 
 /**
- * Every place in `body` that links to or loads from another site, or that builds an address
- * with Liquid a holder may not use (filters, tags, mixed text in a URL attribute), as written.
+ * Every place in `body` that links to or loads from another site, or that puts anything but a
+ * literal in-app address or one of the app's own address variables where an address goes (URL
+ * attributes, CSS `url(`/`@import`).
  */
 export function externalReferences(body: string, hosts: readonly string[] = ownHosts()): string[] {
   const out: string[] = []
@@ -124,11 +209,6 @@ export function externalReferences(body: string, hosts: readonly string[] = ownH
     const bad = raw.includes('{{') || raw.includes('{%') ? raw : offSite(raw, hosts)
     if (bad) out.push(bad)
   }
-  // A literal address anywhere (text, Liquid strings, comments): only this app's own hosts.
-  for (const m of body.matchAll(ADDRESS_RE)) {
-    const host = (m[1] ?? '').toLowerCase()
-    if (!host || !hosts.includes(host)) out.push(m[0])
-  }
   return out
 }
 
@@ -138,6 +218,125 @@ export function externalReference(
   hosts: readonly string[] = ownHosts()
 ): string | null {
   return externalReferences(body, hosts)[0] ?? null
+}
+
+/** A Liquid tag or output as compared with the shipped template (whitespace and `-` ignored). */
+function liquidKey(t: string): string {
+  return t
+    .replace(/^\{([{%])-?/, '{$1')
+    .replace(/-?([}%])\}$/, '$1}')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** The inside of a tag or output: `{%- if x -%}` → `if x`. */
+function liquidInner(t: string): string {
+  return t
+    .replace(/^\{[{%]-?/, '')
+    .replace(/-?[}%]\}$/, '')
+    .trim()
+}
+
+/** A variable path: `name`, `a.b`, `rows[0].label`. */
+const VAR_PATH = String.raw`[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*|\[\d+\])*`
+/** A literal filter argument: a quoted string or a number. */
+const LITERAL = String.raw`(?:'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?)`
+/** Filters that only format a value (never build a string out of pieces). */
+const SAFE_FILTERS = Object.freeze([
+  'escape',
+  'escape_once',
+  'upcase',
+  'downcase',
+  'capitalize',
+  'date',
+  'default',
+  'truncate',
+  'truncatewords',
+  'round',
+  'floor',
+  'ceil',
+  'abs'
+])
+const OUTPUT_RE = new RegExp(
+  String.raw`^${VAR_PATH}(?:\s*\|\s*([a-z_]+)(?:\s*:\s*${LITERAL}(?:\s*,\s*${LITERAL})*)?)*$`,
+  'i'
+)
+const FILTER_NAME_RE = /\|\s*([a-z_]+)/gi
+/** A condition: variable paths, literals, comparison and logic words only. */
+const CONDITION_RE = new RegExp(
+  String.raw`^(?:${VAR_PATH}|${LITERAL}|==|!=|<>|<=|>=|<|>|and|or|contains|empty|blank|nil|null|true|false|\s+)+$`,
+  'i'
+)
+
+/** Why one Liquid tag or output is not on a holder's allowlist, or null. */
+function liquidPieceRefusal(piece: string): boolean {
+  const inner = liquidInner(piece)
+  if (piece.startsWith('{{')) {
+    if (!OUTPUT_RE.test(inner)) return true
+    for (const f of inner.matchAll(FILTER_NAME_RE))
+      if (!SAFE_FILTERS.includes(f[1].toLowerCase())) return true
+    return false
+  }
+  const tag = /^([a-z_]+)\b\s*([\s\S]*)$/i.exec(inner)
+  if (!tag) return true
+  const [, name, rest] = tag
+  switch (name.toLowerCase()) {
+    case 'if':
+    case 'elsif':
+    case 'unless':
+      return !rest.trim() || !CONDITION_RE.test(rest.trim())
+    case 'else':
+    case 'endif':
+    case 'endunless':
+    case 'comment':
+    case 'endcomment':
+    case 'endblock':
+      return rest.trim() !== ''
+    case 'layout':
+      return !/^(['"])base\1$/.test(rest.trim())
+    case 'block':
+      return !/^[a-z_][a-z0-9_]*$/i.test(rest.trim())
+    default:
+      return true
+  }
+}
+
+/**
+ * The Liquid a holder may not save (an administrator has no limit). A holder gets an ALLOWLIST:
+ * `if` / `elsif` / `else` / `endif`, `unless` / `endunless` with plain conditions, `comment`,
+ * `layout 'base'`, `block` / `endblock`, and outputs that are one variable path with only
+ * formatting filters (escape, upcase, downcase, capitalize, date, default, truncate, number
+ * rounding) and literal arguments. Anything else (for, render, include, assign, capture, raw,
+ * echo, liquid, cycle, tablerow, increment, string-building filters…) is refused, unless that
+ * exact tag or output (whitespace aside) is in the shipped file template of the same name, which
+ * only binds and passes what Nivaro wrote. Returns the offending piece or null.
+ */
+export function holderLiquidRefusal(body: string, shipped: string | null): string | null {
+  const trusted = new Set((shipped ?? '').match(LIQUID_RE)?.map(liquidKey) ?? [])
+  for (const piece of body.match(LIQUID_RE) ?? []) {
+    if (trusted.has(liquidKey(piece))) continue
+    if (liquidPieceRefusal(piece)) return piece
+  }
+  // A lone `{{` or `{%` that never closes is Liquid this check could not read.
+  const rest = body.replace(LIQUID_RE, '')
+  if (rest.includes('{{') || rest.includes('{%')) return rest.slice(rest.search(/\{[{%]/), 80)
+  return null
+}
+
+/** Every literal address anywhere in `body` (text, tags, comments, quoted strings) that is not
+ *  this app's own, after entity decoding. Namespace URIs (DOCTYPE, xmlns) are not addresses. */
+export function outsideAddresses(body: string, hosts: readonly string[] = ownHosts()): string[] {
+  const text = decodeEntities(body)
+    .replace(/<!DOCTYPE[^>]*>/gi, '')
+    .replace(/\bxmlns(?::[a-z0-9_-]+)?\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/\\/g, '/')
+  const out: string[] = []
+  for (const m of text.matchAll(/(?:\b[a-z][a-z0-9+.-]*:)?\/\/([^\s"'<>/?#)`]*)/gi)) {
+    const host = (m[1] ?? '').toLowerCase()
+    if (!host || !hosts.includes(host)) out.push(m[0])
+  }
+  for (const m of text.matchAll(/\b(?:javascript|vbscript|data|file):(?=\S)/gi)) out.push(m[0])
+  return out
 }
 
 /** Sample data whose addresses point at this app (what real sends carry). */
@@ -160,7 +359,10 @@ function ownSampleData(): Record<string, unknown> {
  */
 async function holderTemplateRefusal(name: string, body: string): Promise<string | null> {
   const hosts = ownHosts()
-  const written = externalReference(body, hosts)
+  const written =
+    holderLiquidRefusal(body, await readFileTemplate(name).catch(() => null)) ??
+    outsideAddresses(body, hosts)[0] ??
+    externalReference(body, hosts)
   if (written) return written
   const { previewMailBody } = await import('../services/mail.js')
   const data = ownSampleData()
@@ -170,10 +372,14 @@ async function holderTemplateRefusal(name: string, body: string): Promise<string
   } catch {
     return null // a body that does not render is refused by nothing here; the editor shows why
   }
-  const before = new Set(
-    externalReferences(await renderMailTemplate(name, data).catch(() => ''), hosts)
-  )
-  return externalReferences(rendered, hosts).find((r) => !before.has(r)) ?? null
+  // Second net: what the rendered email links to or loads, beyond what the current version
+  // of this template already does (the frame's own logo, say).
+  const refsOf = (html: string) => [
+    ...externalReferences(html, hosts),
+    ...outsideAddresses(html, hosts)
+  ]
+  const before = new Set(refsOf(await renderMailTemplate(name, data).catch(() => '')))
+  return refsOf(rendered).find((r) => !before.has(r)) ?? null
 }
 
 export async function mailTemplateRoutes(app: FastifyInstance): Promise<void> {
