@@ -4,7 +4,11 @@ import { describeDbRefusal, messageWithoutSql } from '../lib/db-refusal.js'
 import { authenticate, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { callAsCallerFor } from '../services/caller-inject.js'
-import { itemActionRefusal, mayUseItemAction } from '../services/item-action-access.js'
+import {
+  itemActionRefusal,
+  mayUseItemAction,
+  usableItemActions
+} from '../services/item-action-access.js'
 
 export async function itemActionsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -16,9 +20,7 @@ export async function itemActionsRoutes(app: FastifyInstance) {
     const item = q.item
     // An administrators-only action is never offered to anyone else — unless it names a special
     // permission the caller holds (item-action-access.ts).
-    const listed = itemActionRegistry.list(collection)
-    const usable = await Promise.all(listed.map((a) => mayUseItemAction(a, req)))
-    const actions = listed.filter((_a, i) => usable[i])
+    const actions = await usableItemActions(itemActionRegistry.list(collection), req)
     // With ?item=, per-record applicability gates run so the client only
     // renders buttons that can actually do something on THIS record.
     const kept = item

@@ -9,7 +9,9 @@ const state = vi.hoisted(() => ({
   actions: new Map<string, Record<string, unknown>>(),
   retry: vi.fn(),
   log: vi.fn(),
-  refusalOpts: [] as unknown[]
+  refusalOpts: [] as unknown[],
+  held: new Set<string>(),
+  permThrows: false
 }))
 
 vi.mock('../../../db/index.js', () => {
@@ -47,9 +49,16 @@ vi.mock('../../../extensions/item-actions.js', () => ({
   }
 }))
 vi.mock('../../../routes/erp-submissions.js', () => ({ retrySubmissionRow: state.retry }))
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: async (_u: unknown, key: string) => {
+    if (state.permThrows) throw new Error('db down')
+    return state.held.has(key)
+  }
+}))
 
 import {
   latestPerPartner,
+  pushActionsFor,
   retryFailedPushes,
   runItemActionOver
 } from '../../../services/bulk-push.js'
@@ -67,6 +76,8 @@ beforeEach(() => {
   state.actions = new Map()
   state.retry.mockReset()
   state.log.mockReset()
+  state.held = new Set()
+  state.permThrows = false
 })
 
 describe('runItemActionOver (#620 push)', () => {
@@ -78,6 +89,44 @@ describe('runItemActionOver (#620 push)', () => {
     await expect(
       runItemActionOver({ actionId: 'push-a', collection: 'orders', ids: ['1'], req })
     ).rejects.toMatchObject({ statusCode: 400 })
+  })
+
+  it('a permission-gated action runs for a holder only; scoped keys and a failing check are refused', async () => {
+    const execute = vi.fn(async () => ({ message: 'sent' }))
+    state.actions.set('push-f', {
+      id: 'push-f',
+      label: 'Push to Fusion',
+      admin_only: true,
+      permission: 'efp.fusion_push_production',
+      execute
+    })
+    const refused = { statusCode: 403, code: 'ADMIN_ONLY' }
+    const go = (r: unknown) =>
+      runItemActionOver({ actionId: 'push-f', collection: 'orders', ids: ['1'], req: r as never })
+    await expect(go(req)).rejects.toMatchObject({
+      ...refused,
+      message: '"Push to Fusion" needs a special permission you do not have'
+    })
+    state.held.add('efp.fusion_push_production')
+    expect((await go(req)).succeeded).toBe(1)
+    const scoped = {
+      user: {
+        id: 'U1',
+        role: 'R1',
+        api_key_scopes: [{ collection: 'orders', actions: ['update'] }]
+      },
+      isAdmin: false
+    }
+    await expect(go(scoped)).rejects.toMatchObject(refused)
+    state.permThrows = true
+    await expect(go(req)).rejects.toMatchObject(refused)
+    expect(execute).toHaveBeenCalledTimes(1)
+    // What the Push buttons offer follows the same rule.
+    state.permThrows = false
+    state.actions.set('open', { id: 'open', label: 'Refresh', execute })
+    expect((await pushActionsFor('orders', req)).map((a) => a.id)).toEqual(['push-f', 'open'])
+    state.held.clear()
+    expect((await pushActionsFor('orders', req)).map((a) => a.id)).toEqual(['open'])
   })
 
   it('a one-record action (bulk: false) runs on one record, never several', async () => {

@@ -7,12 +7,14 @@ const state = vi.hoisted(() => ({
   actions: new Map<string, Record<string, unknown>>(),
   isAdmin: false,
   held: new Set<string>(),
+  scopes: null as null | Array<{ collection: string; actions: string[] }>,
+  throws: false,
   asked: [] as Array<{ user: unknown; key: string }>
 }))
 
 vi.mock('../../../middleware/authenticate.js', () => ({
   authenticate: async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: 'U1', role: 'R1' }
+    req.user = { id: 'U1', role: 'R1', ...(state.scopes ? { api_key_scopes: state.scopes } : {}) }
     req.isAdmin = state.isAdmin
   },
   requireAuth: async () => {}
@@ -20,6 +22,7 @@ vi.mock('../../../middleware/authenticate.js', () => ({
 vi.mock('../../../services/special-permissions.js', () => ({
   hasPermission: async (user: unknown, key: string) => {
     state.asked.push({ user, key })
+    if (state.throws) throw new Error('db down')
     return state.held.has(key)
   }
 }))
@@ -41,6 +44,7 @@ vi.mock('../../../extensions/item-actions.js', () => ({
   }
 }))
 
+import { extensionRegistryRoutes } from '../../../routes/extension-registry.js'
 import { itemActionsRoutes } from '../../../routes/item-actions.js'
 import { itemActionRestricted } from '../../../services/item-action-access.js'
 
@@ -55,6 +59,8 @@ async function app() {
 beforeEach(() => {
   state.isAdmin = false
   state.held = new Set()
+  state.scopes = null
+  state.throws = false
   state.asked = []
   execute.mockReset().mockResolvedValue({ message: 'pushed' })
   state.actions = new Map<string, Record<string, unknown>>([
@@ -135,6 +141,39 @@ describe('item action permission', () => {
       expect(res.statusCode).toBe(403)
       expect(res.json().code).toBe('ADMIN_ONLY')
     }
+  })
+
+  it('a holder on an API key limited to named collections is refused, never asked', async () => {
+    state.held.add('efp.fusion_push_production')
+    state.scopes = [{ collection: 'workflows', actions: ['read', 'update'] }]
+    expect(await listed()).toEqual(['open'])
+    const res = await run('push')
+    expect(res.statusCode).toBe(403)
+    expect(execute).not.toHaveBeenCalled()
+    expect(state.asked).toEqual([])
+  })
+
+  it('a permission check that throws fails closed', async () => {
+    state.held.add('efp.fusion_push_production')
+    state.throws = true
+    expect(await listed()).toEqual(['open'])
+    expect((await run('push')).statusCode).toBe(403)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('/extension-registry offers restricted actions only to an administrator or a holder', async () => {
+    const a = Fastify()
+    await a.register(extensionRegistryRoutes)
+    const ids = async () =>
+      (
+        (await a.inject({ url: '/extension-registry?collection=workflows' })).json().data
+          .itemActions as Array<{ id: string }>
+      ).map((x) => x.id)
+    expect(await ids()).toEqual(['open'])
+    state.held.add('efp.fusion_push_production')
+    expect(await ids()).toEqual(['push', 'open'])
+    state.isAdmin = true
+    expect(await ids()).toEqual(['push', 'admin', 'open'])
   })
 
   it('restricted = admin_only or a named permission', () => {

@@ -25,8 +25,24 @@ export async function mayUseItemAction(
   if (req.isAdmin) return true
   const key = permissionOf(action)
   if (!key || !req.user) return false
-  const { hasPermission } = await import('./special-permissions.js')
-  return hasPermission(req.user, key, req).catch(() => false)
+  // A key limited to named collections stays out, holder or not — as requireAdminOrPermission
+  // (middleware/authenticate.ts adminOrPermissionRefusal).
+  if (req.user.api_key_scopes) return false
+  try {
+    const { hasPermission } = await import('./special-permissions.js')
+    return (await hasPermission(req.user, key, req)) === true
+  } catch {
+    return false
+  }
+}
+
+/** Of `actions`, the ones this caller may see and run. */
+export async function usableItemActions<T extends Pick<ItemActionDef, 'admin_only' | 'permission'>>(
+  actions: T[],
+  req: FastifyRequest
+): Promise<T[]> {
+  const ok = await Promise.all(actions.map((a) => mayUseItemAction(a, req)))
+  return actions.filter((_a, i) => ok[i])
 }
 
 /** The refusal body an action the caller may not use answers with (403). */

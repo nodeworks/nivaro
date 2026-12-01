@@ -4,7 +4,7 @@ import { itemActionRegistry } from '../extensions/item-actions.js'
 import { logActivity } from './activity.js'
 import type { BulkRunResult } from './bulk-actions.js'
 import { callAsCallerFor } from './caller-inject.js'
-import { itemActionRefusal, mayUseItemAction } from './item-action-access.js'
+import { itemActionRefusal, mayUseItemAction, usableItemActions } from './item-action-access.js'
 
 /**
  * #620 / #622 — integration pushes over a selection (collection browser,
@@ -84,9 +84,10 @@ async function pushRefusal(req: FastifyRequest, collection: string, item: string
   }
 }
 
-/** Item actions registered for the collection (what the Push buttons offer). */
-export function pushActionsFor(collection: string) {
-  return itemActionRegistry.list(collection)
+/** Item actions registered for the collection that this caller may run (what the Push buttons
+ *  offer): admin-only / permission-gated ones only for an administrator or a holder. */
+export function pushActionsFor(collection: string, req: FastifyRequest) {
+  return usableItemActions(itemActionRegistry.list(collection), req)
 }
 
 export async function runItemActionOver(opts: {

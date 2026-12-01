@@ -13,6 +13,7 @@ import { notificationChannelRegistry } from '../extensions/notification-channels
 import { storageAdapterRegistry } from '../extensions/storage-adapters.js'
 import { validatorRegistry } from '../extensions/validators.js'
 import { authenticate, requireAuth } from '../middleware/authenticate.js'
+import { usableItemActions } from '../services/item-action-access.js'
 
 export async function extensionRegistryRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -22,7 +23,11 @@ export async function extensionRegistryRoutes(app: FastifyInstance) {
     return {
       data: {
         bulkActions: bulkActionRegistry.list(collection).map(({ execute: _x, ...rest }) => rest),
-        itemActions: itemActionRegistry.list(collection).map(({ execute: _x, ...rest }) => rest),
+        // Admin-only / permission-gated actions only for an administrator or a holder
+        // (item-action-access.ts), like GET /item-actions/registered.
+        itemActions: (await usableItemActions(itemActionRegistry.list(collection), req)).map(
+          ({ execute: _x, ...rest }) => rest
+        ),
         notificationChannels: notificationChannelRegistry
           .list()
           .map(({ deliver: _x, ...rest }) => rest),
