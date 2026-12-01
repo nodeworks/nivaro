@@ -689,6 +689,8 @@ const RELAYED_EVENTS = new Set([
   // reaching a tab twice inside 150 ms is delivered once by useLiveEvent).
   'mine:changed',
   'pins:changed',
+  // Special permissions: this person's keys moved — every tab re-reads /auth/me (nav, guards).
+  'permissions:changed',
   // #1675 — pushed widgets: the figure computed as this sign-in, for this tab's own watch key.
   'widget:watching',
   'widget:data',

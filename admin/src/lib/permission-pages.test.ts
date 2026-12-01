@@ -1,0 +1,140 @@
+import { describe, expect, it } from 'vitest'
+import { navCategories } from '@/layouts/nav-config'
+import { permittedCategories } from '@/layouts/nav-layout'
+import { HEALTH_HUB, HUB_PATHS, HUBS, hubTabPath, JOBS_HUB } from './hubs'
+import {
+  isPageHidden,
+  type PageAccess,
+  PERMISSION_PAGES,
+  pagePermissionVerdict,
+  permissionPageFor,
+  visibleHubTabs
+} from './permission-pages'
+
+const admin: PageAccess = { isAdmin: true, permissions: new Set() }
+const member = (...keys: string[]): PageAccess => ({ isAdmin: false, permissions: new Set(keys) })
+const none = new Set<string>()
+
+/** Every nav path a person gets, flattened (hub entries as the tab they open). */
+const navPaths = (disabled: Set<string>, access?: PageAccess) =>
+  permittedCategories(navCategories, disabled, new Set(), access).flatMap((c) =>
+    c.items.map((i) => i.to)
+  )
+
+/** Every path the regular sidebar can show, so a role can hide them all. */
+const everyNavPath = new Set(navCategories.flatMap((c) => c.items.map((i) => i.to)))
+const everyHubTab = new Set(HUBS.flatMap((h) => h.tabs.map((t) => t.legacy ?? hubTabPath(h, t))))
+const hideEverything = new Set([...everyNavPath, ...everyHubTab])
+
+describe('permission page table', () => {
+  it('names only registered keys and real pages', () => {
+    const unregistered = [
+      'core.pipelines.edit',
+      'core.layouts.edit',
+      'core.mail.edit_templates',
+      'core.exports.unlimited',
+      'core.records.reopen',
+      'core.workflow.change_pipeline',
+      'core.workflow.delegate_others'
+    ]
+    for (const p of PERMISSION_PAGES) {
+      for (const k of p.keys) expect(unregistered, `${p.path} ${k}`).not.toContain(k)
+      // A hub path in the table must be a real tab (else it would silently match nothing).
+      const hubBase = HUBS.find((h) => p.path === h.base || p.path.startsWith(`${h.base}/`))
+      if (hubBase) expect(HUB_PATHS.has(p.path), p.path).toBe(true)
+    }
+  })
+
+  it('matches a hub tab exactly and other pages by prefix', () => {
+    expect(permissionPageFor('/health')?.keys).toEqual(['core.ops.view_health'])
+    expect(permissionPageFor('/health/telemetry')).toBeNull()
+    expect(permissionPageFor('/imports/12')?.path).toBe('/imports')
+    expect(permissionPageFor('/pipelines/abc')?.path).toBe('/pipelines')
+    expect(permissionPageFor('/traffic-map/')?.path).toBe('/traffic-map')
+    expect(permissionPageFor('/collections')).toBeNull()
+  })
+
+  it('administrators are never judged by it', () => {
+    for (const p of PERMISSION_PAGES) expect(pagePermissionVerdict(p.path, admin)).toBeNull()
+    expect(isPageHidden('/health', none, admin)).toBe(false)
+  })
+
+  it('a gate page is open to holders and closed to everyone else', () => {
+    expect(pagePermissionVerdict('/traffic-map', member('core.traffic_map.view'))).toBe('open')
+    expect(pagePermissionVerdict('/traffic-map', member())).toBe('closed')
+    expect(pagePermissionVerdict('/jobs', member('core.jobs.run_now'))).toBe('open')
+    expect(pagePermissionVerdict('/jobs/calendar', member('core.jobs.run_now'))).toBeNull()
+  })
+
+  it('an opens page is additive: holders always, others as their role says', () => {
+    expect(isPageHidden('/chaos', new Set(['/chaos']), member('core.chaos.operate'))).toBe(false)
+    expect(isPageHidden('/chaos', new Set(['/chaos']), member())).toBe(true)
+    expect(isPageHidden('/chaos', none, member())).toBe(false)
+    expect(isPageHidden('/activity', none, member())).toBe(false)
+  })
+})
+
+describe('nav filter with special permissions', () => {
+  it('administrators: unchanged', () => {
+    expect(navPaths(none, admin)).toEqual(navPaths(none))
+  })
+
+  it('a non-holder: unchanged except pages only a permission opens', () => {
+    const before = navPaths(none)
+    const after = navPaths(none, member())
+    const gone = before.filter((p) => !after.includes(p))
+    // A hub entry may now open on a later tab ('/health' → '/health/telemetry'); every other
+    // page that went is a permission-only page.
+    for (const p of gone) {
+      const hub = HUBS.find((h) => h.base === p)
+      if (hub)
+        expect(
+          after.some((a) => a.startsWith(`${hub.base}/`)),
+          p
+        ).toBe(true)
+      else expect(pagePermissionVerdict(p, member()), p).toBe('closed')
+    }
+    expect(after).not.toContain('/traffic-map')
+    expect(after).not.toContain('/api-keys')
+    expect(after).toContain('/collections')
+  })
+
+  it('a holder whose role hides everything sees exactly their pages', () => {
+    expect(navPaths(hideEverything, member())).toEqual([])
+    expect(navPaths(hideEverything, member('core.traffic_map.view'))).toEqual(['/traffic-map'])
+    expect(navPaths(hideEverything, member('core.ops.view_health')).sort()).toEqual(
+      ['/health', '/jobs'].sort()
+    )
+    expect(
+      navPaths(hideEverything, member('core.imports.run', 'core.api_keys.create_own')).sort()
+    ).toEqual(['/api-keys', '/imports'])
+  })
+
+  it('a hub shows a holder only the tabs their permission opens', () => {
+    expect(
+      visibleHubTabs(HEALTH_HUB, hideEverything, member('core.ops.view_health')).map((t) => t.path)
+    ).toEqual(['', 'monitors'])
+    expect(
+      visibleHubTabs(JOBS_HUB, hideEverything, member('core.jobs.run_now')).map((t) => t.path)
+    ).toEqual([''])
+    // Without the role hiding them, a holder keeps the hub's other tabs as before.
+    expect(visibleHubTabs(HEALTH_HUB, none, member('core.ops.view_health')).length).toBe(
+      HEALTH_HUB.tabs.length
+    )
+  })
+})
+
+describe('page guard', () => {
+  it('lets a holder through to exactly their pages', () => {
+    const holder = member('core.traffic_map.view')
+    expect(isPageHidden('/traffic-map', hideEverything, holder)).toBe(false)
+    expect(isPageHidden('/health', hideEverything, holder)).toBe(true)
+    expect(isPageHidden('/settings', hideEverything, holder)).toBe(true)
+  })
+
+  it('sends a non-holder away from a permission-only page; role settings decide the rest', () => {
+    expect(isPageHidden('/traffic-map', none, member())).toBe(true)
+    expect(isPageHidden('/settings', none, member())).toBe(false)
+    expect(isPageHidden('/settings', new Set(['/settings']), member())).toBe(true)
+  })
+})

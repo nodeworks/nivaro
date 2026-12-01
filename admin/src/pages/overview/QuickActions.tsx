@@ -13,7 +13,9 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { iconForPath, navCategories } from '@/layouts/nav-config'
 import { api } from '@/lib/api'
-import { hubForPath, isPathDisabled } from '@/lib/hubs'
+import { hubForPath } from '@/lib/hubs'
+import { isPageHidden } from '@/lib/permission-pages'
+import { usePageAccess } from '@/lib/use-page-access'
 import { useServerFeatures } from '@/lib/useServerFeatures'
 import { useUiPermissions } from '@/lib/useUiPermissions'
 import { cn } from '@/lib/utils'
@@ -48,6 +50,7 @@ export function QuickActionsSection({ isAdmin }: { isAdmin: boolean }) {
   const prefs = useOverviewPrefs()
   const update = useUpdateOverviewPrefs()
   const disabled = useUiPermissions()
+  const { access } = usePageAccess()
   const features = useServerFeatures()
   const usage = useQuery({
     queryKey: overviewKeys.usage,
@@ -60,7 +63,7 @@ export function QuickActionsSection({ isAdmin }: { isAdmin: boolean }) {
   })
   const [adding, setAdding] = useState(false)
 
-  const allowed = useCallback((p: string) => !isPathDisabled(p, disabled), [disabled])
+  const allowed = useCallback((p: string) => !isPageHidden(p, disabled, access), [disabled, access])
   const pinned = prefs.data?.pinned_actions ?? []
   const actions = useMemo(
     () =>

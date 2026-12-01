@@ -151,10 +151,12 @@ import {
   readableOn,
   useHubProduct
 } from '@/lib/hub-product'
-import { hubForPath, isPathDisabled } from '@/lib/hubs'
+import { hubForPath } from '@/lib/hubs'
 import { useT } from '@/lib/i18n'
 import { openViewAsTab, readMasquerade } from '@/lib/masquerade'
+import { isPageHidden, permissionPageFor } from '@/lib/permission-pages'
 import { registerThemePersist, useTheme } from '@/lib/theme'
+import { usePageAccess } from '@/lib/use-page-access'
 import { usePagePresence } from '@/lib/use-page-presence'
 import { useSessionRecorder } from '@/lib/use-session-recorder'
 import { useServerFeatures } from '@/lib/useServerFeatures'
@@ -645,6 +647,9 @@ export function AppLayout() {
   }
 
   const disabledPaths = useUiPermissions()
+  // Special permissions (lib/permission-pages.ts): a holder is offered the admin pages their
+  // permission opens; on those pages the guard waits for the list rather than send a holder away.
+  const { access: pageAccess, ready: pageAccessReady } = usePageAccess()
   const serverFeatures = useServerFeatures()
   // A hub's tabs are one page: switching tabs keeps the hub mounted (no
   // page-enter replay, focus stays on the tab strip) and swaps only its body.
@@ -687,7 +692,7 @@ export function AppLayout() {
   // rearranges what the role may open.
   const navLayout = useNavLayout()
   const [customizing, setCustomizing] = useState(false)
-  const permitted = permittedCategories(navCategories, disabledPaths, serverFeatures)
+  const permitted = permittedCategories(navCategories, disabledPaths, serverFeatures, pageAccess)
   // Main sections: the person's order, minus the ones they hid (never all of them).
   const visibleCategories = applyRail(
     applyNavLayout(permitted, navLayout.effective),
@@ -1241,7 +1246,11 @@ export function AppLayout() {
                 />
                 <PageErrorBoundary key={pageKey}>
                   <Suspense fallback={null}>
-                    {isPathDisabled(location.pathname, disabledPaths) ? (
+                    {!pageAccessReady && permissionPageFor(location.pathname) ? null : isPageHidden(
+                        location.pathname,
+                        disabledPaths,
+                        pageAccess
+                      ) ? (
                       <Navigate to='/' replace />
                     ) : (
                       <div

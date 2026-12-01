@@ -13,6 +13,9 @@ import {
   hubTabGroup,
   hubTabPath
 } from '@/lib/hubs'
+import { visibleHubTabs } from '@/lib/permission-pages'
+import { usePageAccess } from '@/lib/use-page-access'
+import { useUiPermissions } from '@/lib/useUiPermissions'
 import { cn } from '@/lib/utils'
 
 /**
@@ -35,6 +38,10 @@ export function HubPage({
   // Signed in and not an administrator = an app owner (unknown yet = show everything).
   const { user } = useAuth()
   const owner = !!user && !(user as { is_admin?: boolean }).is_admin
+  // The strip offers only the tabs the person may open: their role's UI settings and their
+  // special permissions (lib/permission-pages.ts); the open tab always stays.
+  const disabledPaths = useUiPermissions()
+  const { access } = usePageAccess()
   const match = hubForPath(pathname)
   const tabDomId = useCallback(
     (path: string) => `hub-tab${hub.base.replace(/\//g, '-')}-${path || 'index'}`,
@@ -77,6 +84,8 @@ export function HubPage({
       ? headingId
       : groupDomId(hub, (group as HubTabGroup).key)
   const Body = components[active.path]
+  const visible = new Set(visibleHubTabs(hub, disabledPaths, access))
+  const stripTabs = hub.tabs.filter((t) => t === active || visible.has(t))
   const Icon = hub.icon
 
   return (
@@ -115,7 +124,7 @@ export function HubPage({
         ) : (
           <ScrollTabStrip
             className='mt-1.5'
-            tabs={hub.tabs.map((t) => ({ id: t.path, label: t.label }))}
+            tabs={stripTabs.map((t) => ({ id: t.path, label: t.label }))}
             active={active.path}
             onSelect={(path) => {
               const tab = hub.tabs.find((t) => t.path === path)
