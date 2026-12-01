@@ -78,6 +78,9 @@ export interface AppSchemaDeps {
   /** The per-app seeds (services/app-seeds.ts), run inside the app after its migrations and when
    *  a migrated app is adopted here. */
   seeds?: () => Promise<unknown>
+  /** Writes the special permissions code declares (core + loaded extensions) to the app's catalog
+   *  and retires the ones nothing declares any more, inside the app (never fails the run). */
+  permissions?: () => Promise<unknown>
   /** Does the app's database hold the newest migration? true / false, or null when it could not
    *  be read (default: one read of its nivaro_migrations ledger, `ledgerHasMigration`). */
   schemaCurrent?: (t: TenantRecord) => Promise<boolean | null>
@@ -273,6 +276,12 @@ async function seedApp(t: TenantRecord, deps: AppSchemaDeps): Promise<void> {
   }
 }
 
+/** Special permissions (migration 600): the app's catalog from what this process's code declares. */
+async function defaultPermissions(): Promise<unknown> {
+  const { syncDeclaredPermissions } = await import('../special-permissions.js')
+  return syncDeclaredPermissions()
+}
+
 async function defaultExtensions(): Promise<string[]> {
   const { extensionsWithSchemaSteps } = await import('../extension-schema-steps.js')
   return extensionsWithSchemaSteps()
@@ -391,6 +400,15 @@ async function runEnsure(t: TenantRecord, deps: AppSchemaDeps): Promise<AppSchem
         for (const extId of exts) await steps(extId, k, { timeoutMs })
         // Boot-time seeds (payload templates…) reach this app's database now (never fail it).
         await (deps.seeds ?? defaultSeeds)()
+        // Its special-permission catalog (never fails it: a failure is logged, the next run retries).
+        try {
+          await (deps.permissions ?? defaultPermissions)()
+        } catch (err) {
+          // biome-ignore lint/suspicious/noConsole: an operator must see a failed catalog write in the server log
+          console.warn(
+            `[tenancy] app ${t.id}: special permissions not registered — ${scrubDbError(err, secretsOf(t))}`
+          )
+        }
       },
       t.origin
     )

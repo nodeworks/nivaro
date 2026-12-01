@@ -51,6 +51,8 @@ export interface PermissionRow {
   created_by: string | null
   retired_at: unknown
   seeded_at: unknown
+  /** Code marks it as one to give with care (the admin page says so). Admin-made: false. */
+  sensitive: boolean
 }
 
 export interface PermissionDef {
@@ -58,8 +60,13 @@ export interface PermissionDef {
   label: string
   description?: string
   unlocks?: string
-  /** Role NAMES, seeded as role grants the first time this key is registered on a database. */
-  defaultRoles?: string[]
+  /**
+   * Role NAMES, seeded as role grants the first time this key is registered on a database;
+   * '*' = every role that exists at that moment (roles made later get nothing).
+   */
+  defaultRoles?: string[] | '*'
+  /** Give with care: the admin page marks it. Stored on every registration. */
+  sensitive?: boolean
 }
 
 /** A refusal with the house shape: HTTP status + code + message (+ extras such as used_by). */
@@ -284,9 +291,21 @@ async function holdersOf(keys: string[]): Promise<string[]> {
 
 // ── catalog ──
 
+/** A catalog row as read from any engine: `sensitive` comes back as 0/1, '0'/'1' or a boolean. */
+export function permissionRowOf(row: Record<string, unknown>): PermissionRow {
+  const v = row.sensitive
+  return { ...(row as unknown as PermissionRow), sensitive: v === true || v === 1 || v === '1' }
+}
+
 async function readPermission(key: string): Promise<PermissionRow | null> {
-  const row = (await db(PERMS).where({ key }).first()) as PermissionRow | undefined
-  return row ?? null
+  const row = (await db(PERMS).where({ key }).first()) as Record<string, unknown> | undefined
+  return row ? permissionRowOf(row) : null
+}
+
+/** Every catalog row (retired ones too, flagged by retired_at), sorted by key. */
+export async function listPermissions(): Promise<PermissionRow[]> {
+  const rows = (await db(PERMS).select('*').orderBy('key', 'asc')) as Array<Record<string, unknown>>
+  return rows.map(permissionRowOf)
 }
 
 async function mustRead(key: string): Promise<PermissionRow> {
@@ -306,28 +325,115 @@ function nameOf(u: { first_name?: string | null; last_name?: string | null; emai
   return n || u.email || 'someone'
 }
 
+// ── code registry ──
+
+export type CodeSource = { kind: 'core' | 'extension'; extensionId?: string }
+
+/**
+ * What this process's code declares (core + loaded extensions), by key. The same code runs for
+ * every app of the process, so one registry serves them all; each app's catalog is written from
+ * it (syncDeclaredPermissions) on that app's own database.
+ */
+const declared = new Map<string, { def: PermissionDef; source: CodeSource }>()
+
+function checkedDef(def: PermissionDef): { key: string; label: string } {
+  const key = typeof def?.key === 'string' ? def.key.trim() : ''
+  if (!KEY_RE.test(key) || key.startsWith(CUSTOM_PREFIX))
+    throw new SpecialPermissionError(400, 'INVALID_KEY', `Invalid permission key "${key}"`)
+  const label = text(def.label, 200)
+  if (!label) throw new SpecialPermissionError(400, 'LABEL_REQUIRED', 'A permission needs a name')
+  if (
+    def.defaultRoles !== undefined &&
+    def.defaultRoles !== '*' &&
+    !(Array.isArray(def.defaultRoles) && def.defaultRoles.every((r) => typeof r === 'string'))
+  )
+    throw new SpecialPermissionError(
+      400,
+      'INVALID_DEFAULT_ROLES',
+      `"${key}": defaultRoles is a list of role names or '*'`
+    )
+  return { key, label }
+}
+
+function sameSource(a: CodeSource, b: CodeSource): boolean {
+  return a.kind === b.kind && (a.extensionId ?? null) === (b.extensionId ?? null)
+}
+
+/**
+ * Code declares a permission without touching a database (an extension's register(), core at
+ * boot). Refused: a bad key or name, and a key another source already declared (core first, then
+ * extensions in load order — the first one keeps it). The same source declaring again replaces
+ * its own definition (an extension reloaded).
+ */
+export function declarePermission(def: PermissionDef, source: CodeSource): string {
+  const { key } = checkedDef(def)
+  const had = declared.get(key)
+  if (had && !sameSource(had.source, source))
+    throw new SpecialPermissionError(
+      409,
+      'KEY_TAKEN',
+      `"${key}" is already declared by ${
+        had.source.kind === 'core' ? 'core' : `extension ${had.source.extensionId ?? '?'}`
+      }`
+    )
+  declared.set(key, { def: { ...def, key }, source })
+  return key
+}
+
+/** An extension unloaded or reloading: its declarations go (core's never do). */
+export function forgetDeclaredPermissions(extensionId: string): void {
+  for (const [key, d] of declared)
+    if (d.source.kind === 'extension' && d.source.extensionId === extensionId) declared.delete(key)
+}
+
+/** Every key code declares in this process (core + loaded extensions). */
+export function declaredPermissionKeys(): Set<string> {
+  return new Set(declared.keys())
+}
+
+/**
+ * Writes the declared permissions to the current database (registerPermission each; one bad
+ * definition is logged and skipped), then, unless `kinds` narrows the write, retires the
+ * code-defined keys nothing declares any more. Answers the keys that could not be written.
+ */
+export async function syncDeclaredPermissions(opts?: {
+  kinds?: Array<'core' | 'extension'>
+  retire?: boolean
+}): Promise<{ failed: string[] }> {
+  const failed: string[] = []
+  for (const { def, source } of [...declared.values()]) {
+    if (opts?.kinds && !opts.kinds.includes(source.kind)) continue
+    try {
+      await registerPermission(def, source)
+    } catch (err) {
+      failed.push(def.key)
+      // biome-ignore lint/suspicious/noConsole: a permission code declares but could not store must show in the server log
+      console.warn(
+        `[special-permissions] ${def.key}: not registered — ${(err as Error)?.message ?? err}`
+      )
+    }
+  }
+  if (opts?.retire ?? !opts?.kinds) await retireUnregistered(declaredPermissionKeys())
+  return { failed }
+}
+
 /**
  * Code registers a permission (core or an extension's register()). Upserts the catalog row and
  * clears retired_at; the first time the key is seen on this database its `defaultRoles` (role
  * names) are seeded as role grants and seeded_at is set — never again, so an admin's later
  * change sticks. A named role that does not exist is skipped with one warning.
  */
-export async function registerPermission(
-  def: PermissionDef,
-  source: { kind: 'core' | 'extension'; extensionId?: string }
-): Promise<void> {
-  const key = typeof def?.key === 'string' ? def.key.trim() : ''
-  if (!KEY_RE.test(key) || key.startsWith(CUSTOM_PREFIX))
-    throw new SpecialPermissionError(400, 'INVALID_KEY', `Invalid permission key "${key}"`)
-  const label = text(def.label, 200)
-  if (!label) throw new SpecialPermissionError(400, 'LABEL_REQUIRED', 'A permission needs a name')
+export async function registerPermission(def: PermissionDef, source: CodeSource): Promise<void> {
+  const { key, label } = checkedDef(def)
+  declarePermission(def, source)
   const fields = {
     label,
     description: text(def.description),
     unlocks: text(def.unlocks),
     source: source.kind,
     extension_id: source.kind === 'extension' ? text(source.extensionId, 100) : null,
-    retired_at: null
+    retired_at: null,
+    sensitive: def.sensitive === true
   }
   const existing = await readPermission(key)
   if (existing?.source === 'custom')
@@ -380,15 +486,17 @@ export async function registerPermission(
   }
 }
 
-async function seedDefaults(key: string, label: string, names: string[]): Promise<void> {
+async function seedDefaults(key: string, label: string, names: string[] | '*'): Promise<void> {
   // Claim the seed: only one process (and only once per database) gets past this update.
   const claimed = await db(PERMS)
     .where({ key })
     .whereNull('seeded_at')
     .update({ seeded_at: new Date() })
   if (!claimed) return
-  const wanted = [...new Set(names.map((n) => String(n ?? '').trim()).filter(Boolean))]
-  if (wanted.length === 0) return
+  const every = names === '*'
+  const list = Array.isArray(names) ? names : []
+  const wanted = [...new Set(list.map((n) => String(n ?? '').trim()).filter(Boolean))]
+  if (!every && wanted.length === 0) return
   try {
     const roles = (await db('nivaro_roles').select('id', 'name')) as Array<{
       id: string
@@ -396,12 +504,18 @@ async function seedDefaults(key: string, label: string, names: string[]): Promis
     }>
     const byName = new Map(roles.map((r) => [String(r.name ?? '').toLowerCase(), r]))
     const missing: string[] = []
-    for (const name of wanted) {
-      const role = byName.get(name.toLowerCase())
-      if (!role) {
-        missing.push(name)
-        continue
+    const targets: Array<{ id: string; name: string | null }> = []
+    if (every) {
+      // '*': every role there is right now (by id, so two roles of one name both get it).
+      targets.push(...roles)
+    } else {
+      for (const name of wanted) {
+        const role = byName.get(name.toLowerCase())
+        if (role) targets.push(role)
+        else missing.push(name)
       }
+    }
+    for (const role of targets) {
       const roleId = String(role.id).toLowerCase()
       try {
         await db(GRANTS).insert({
@@ -422,7 +536,7 @@ async function seedDefaults(key: string, label: string, names: string[]): Promis
         user: null,
         collection: GRANTS,
         item: key,
-        comment: `Gave special permission "${label}" (${key}) to role ${role.name} (default role)`
+        comment: `Gave special permission "${label}" (${key}) to role ${role.name ?? role.id} (default role)`
       })
     }
     if (missing.length > 0)

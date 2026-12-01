@@ -1,0 +1,136 @@
+import type { Knex } from 'knex'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+
+// ctx.permissions (special permissions, migration 600): an extension declares its own keys in
+// register() (no database), and the boot / each app's migration run writes them with source
+// `extension` + the extension's id. A bad or taken key is logged and skipped, never thrown.
+
+const h = vi.hoisted(() => ({ knex: null as unknown }))
+
+// The test setup mocks db/index.js; here `db` is one in-memory SQLite database.
+vi.mock('../../../db/index.js', async (orig) => {
+  const real = await orig<typeof import('../../../db/index.js')>()
+  const knex = (await import('knex')).default
+  const { sqliteAfterCreate, sqliteCompat } = await import('../../../db/sqlite.js')
+  sqliteCompat()
+  h.knex = knex({
+    client: 'better-sqlite3',
+    connection: { filename: ':memory:' },
+    useNullAsDefault: true,
+    pool: { min: 1, max: 1, afterCreate: sqliteAfterCreate }
+  })
+  return { ...real, db: h.knex }
+})
+vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
+
+const { runWithTenantDb } = await import('../../../db/tenant-context.js')
+const { up } = await import('../../../db/migrations/600_special_permissions.js')
+const { registrationMembers } = await import('../../../extensions/loader.js')
+const sp = await import('../../../services/special-permissions.js')
+
+let k: Knex
+const inApp = <T>(fn: () => Promise<T>) =>
+  new Promise<T>((res, rej) => {
+    runWithTenantDb(k, 'perm-app', () => void fn().then(res, rej), 'perm-app')
+  })
+
+beforeAll(async () => {
+  k = h.knex as Knex
+  await up(k)
+  await k.schema.createTable('nivaro_roles', (t) => {
+    t.uuid('id')
+    t.string('name')
+  })
+  await k('nivaro_roles').insert([
+    { id: 'aaaaaaaa-0000-4000-8000-00000000000a', name: 'Staff' },
+    { id: 'bbbbbbbb-0000-4000-8000-00000000000b', name: 'Viewer' }
+  ])
+})
+afterAll(async () => {
+  sp.forgetDeclaredPermissions('efp')
+  sp.forgetDeclaredPermissions('other')
+  await k.destroy()
+})
+
+const members = (extId: string, owned: string[], noted: string[]) =>
+  registrationMembers(
+    extId,
+    { app: {} as never, logger: {} as never, database: {} as never },
+    {
+      note: (c) => noted.push(c),
+      own: (kind, label) => owned.push(`${kind}: ${label}`),
+      cronPrefix: `ext:${extId}:`
+    }
+  )
+
+describe('ctx.permissions', () => {
+  it('declares with source extension + the extension id, stamps the ledger, skips bad keys', async () => {
+    const owned: string[] = []
+    const noted: string[] = []
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const m = members('efp', owned, noted)
+    const perms = m.permissions
+    if (!perms) throw new Error('ctx.permissions missing')
+    perms.register({
+      key: 'efp.budget.override',
+      label: 'Override budgets',
+      unlocks: 'Saving a budget over its cap',
+      defaultRoles: ['staff'],
+      sensitive: true
+    })
+    perms.register({ key: 'efp.everyone', label: 'Everyone', defaultRoles: '*' })
+    expect(() => perms.register({ key: 'custom.mine', label: 'Mine' })).not.toThrow()
+    expect(() => perms.register({ key: 'bad key!', label: 'Bad' })).not.toThrow()
+    expect(() => perms.register({ key: 'efp.nolabel', label: '' })).not.toThrow()
+    // Another extension cannot take a key efp declared.
+    const other = members('other', [], [])
+    expect(() =>
+      other.permissions?.register({ key: 'efp.everyone', label: 'Mine now' })
+    ).not.toThrow()
+    expect(warn).toHaveBeenCalledTimes(4)
+    warn.mockRestore()
+    expect(owned).toEqual([
+      'permissions: efp.budget.override · Override budgets',
+      'permissions: efp.everyone · Everyone'
+    ])
+    expect(noted.every((n) => n === 'permissions')).toBe(true)
+    expect(sp.declaredPermissionKeys()).toEqual(new Set(['efp.budget.override', 'efp.everyone']))
+
+    await inApp(() => sp.syncDeclaredPermissions())
+    const rows = await k('nivaro_permissions').orderBy('key').select('*')
+    expect(
+      rows.map((r) => [r.key, r.source, r.extension_id, Boolean(r.sensitive), r.unlocks])
+    ).toEqual([
+      ['efp.budget.override', 'extension', 'efp', true, 'Saving a budget over its cap'],
+      ['efp.everyone', 'extension', 'efp', false, null]
+    ])
+    const grants = await k('nivaro_permission_grants').orderBy(['permission_key', 'subject_id'])
+    expect(grants.map((g) => [g.permission_key, g.subject_id])).toEqual([
+      ['efp.budget.override', 'aaaaaaaa-0000-4000-8000-00000000000a'],
+      ['efp.everyone', 'aaaaaaaa-0000-4000-8000-00000000000a'],
+      ['efp.everyone', 'bbbbbbbb-0000-4000-8000-00000000000b']
+    ])
+    const listed = await inApp(() => sp.listPermissions())
+    expect(listed.find((p) => p.key === 'efp.budget.override')?.sensitive).toBe(true)
+  })
+
+  it('a reload forgets the old declarations; the next sync retires a key nothing declares', async () => {
+    sp.forgetDeclaredPermissions('efp')
+    members('efp', [], []).permissions?.register({ key: 'efp.everyone', label: 'Everyone' })
+    await inApp(() => sp.syncDeclaredPermissions())
+    const rows = await k('nivaro_permissions').orderBy('key').select('key', 'retired_at')
+    expect(rows.map((r) => [r.key, r.retired_at != null])).toEqual([
+      ['efp.budget.override', true],
+      ['efp.everyone', false]
+    ])
+    // Grants stay with the retired key.
+    expect(
+      await k('nivaro_permission_grants').where({ permission_key: 'efp.budget.override' })
+    ).toHaveLength(1)
+  })
+
+  it('has() asks the evaluator: no person = false', async () => {
+    const perms = members('efp', [], []).permissions
+    expect(await perms?.has(null, 'efp.everyone')).toBe(false)
+  })
+})

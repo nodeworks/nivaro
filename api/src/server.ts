@@ -1074,6 +1074,29 @@ export async function buildServer() {
     const { connectionHandlerCount, refuseExtensionSocketHandlers } = await import(
       './services/process-role.js'
     )
+    // Special permissions (migration 600): core's are declared before any extension adds its own.
+    // Written to the catalog only by a process that migrates the one database (self-hosted web /
+    // worker, like the migrations: never an importer / exporter, never SKIP_BOOT_MIGRATIONS=1). A
+    // Hub shared deployment writes each app's catalog when that app is migrated
+    // (services/tenancy/app-migrations.ts). Never fails the boot.
+    const writesPermissions =
+      selfHosted &&
+      processRole() !== 'importer' &&
+      processRole() !== 'exporter' &&
+      process.env.SKIP_BOOT_MIGRATIONS !== '1'
+    const corePermissions = await import('./services/core-permissions/index.js')
+    if (writesPermissions)
+      await bootPhase('Special permissions: core', () =>
+        corePermissions
+          .registerCorePermissions()
+          .catch((err) => app.log.warn({ err }, '[special-permissions] core registration failed'))
+      )
+    else
+      try {
+        corePermissions.declareCorePermissions()
+      } catch (err) {
+        app.log.warn({ err }, '[special-permissions] core declaration failed')
+      }
     const coreSocketHandlers = connectionHandlerCount(app.io as never)
     await bootPhase('Extensions', () =>
       loadExtensions({
@@ -1083,6 +1106,15 @@ export async function buildServer() {
         callExternalApi
       })
     )
+    // Every extension has declared its permissions: write them, then retire the code-defined keys
+    // nothing registered this boot (their grants stay).
+    if (writesPermissions)
+      await bootPhase('Special permissions: extensions + retire', async () => {
+        const { syncDeclaredPermissions } = await import('./services/special-permissions.js')
+        await syncDeclaredPermissions({ kinds: ['extension'], retire: true }).catch((err) =>
+          app.log.warn({ err }, '[special-permissions] extension registration failed')
+        )
+      })
     // Post-mortem 3.3 — with SOCKETS=off an extension's socket handler would never run.
     refuseExtensionSocketHandlers(coreSocketHandlers, connectionHandlerCount(app.io as never))
   }

@@ -217,6 +217,22 @@ export interface ExtensionLiveUsage {
   at: string
 }
 
+/** A special permission an extension defines (`ctx.permissions.register`). */
+export interface ExtensionPermissionDef {
+  /** Letters, digits, `.`, `_`, `-`; up to 160 characters; never `custom.` (admin-made). */
+  key: string
+  /** The name an admin sees. */
+  label: string
+  description?: string
+  /** What holding it opens, in a sentence. */
+  unlocks?: string
+  /** Role NAMES given it the first time the key is registered on a database (never again, so
+   *  an admin's later change sticks); '*' = every role that exists then. */
+  defaultRoles?: string[] | '*'
+  /** Give with care: the admin page marks it. */
+  sensitive?: boolean
+}
+
 export interface ExtensionContext {
   app: ExtensionApp
   database: Knex
@@ -501,6 +517,19 @@ export interface ExtensionContext {
    *  `ctx.search?.registerScopes(…)`. */
   search?: {
     registerScopes(map: Record<string, string>): void
+  }
+  /** Special permissions (named abilities an admin gives to roles or switches on/off per
+   *  person). `register` declares one of the extension's own; an admin then grants it on the
+   *  Special permissions page, and a role list may name it as `perm:<key>`. A key no longer
+   *  registered on a later boot is retired (its grants stay). Optional: older APIs do not offer
+   *  it — call `ctx.permissions?.register(…)`. A malformed definition is logged and skipped. */
+  permissions?: {
+    register(def: ExtensionPermissionDef): void
+    /** Does this person hold it? Admins hold every permission; no person = false. */
+    has(
+      user: { id: string; role?: string | null } | null | undefined,
+      key: string
+    ): Promise<boolean>
   }
   /** Layouts the extension's code opens (#2613), so the layout editor can show
    *  them before a layout is renamed, retyped or deleted. Name the layout by

@@ -18,7 +18,8 @@ const PERM_COLS = [
   'created_at',
   'created_by',
   'retired_at',
-  'seeded_at'
+  'seeded_at',
+  'sensitive'
 ]
 const GRANT_COLS = [
   'id',
@@ -62,6 +63,8 @@ describe('migration 600: special permissions', () => {
       subject_kind: 'user',
       subject_id: sid
     })
+    const perm = await db('nivaro_permissions').where({ key: 'a.b' }).first()
+    expect(Boolean(perm.sensitive)).toBe(false)
     const row = await db('nivaro_permission_grants').first()
     expect(row.effect).toBe('allow')
     expect(row.granted_at).toBeTruthy()
@@ -75,6 +78,18 @@ describe('migration 600: special permissions', () => {
     await expect(
       db('nivaro_permissions').insert({ key: 'a.b', label: 'dup', source: 'custom' })
     ).rejects.toThrow()
+  })
+
+  it('adds sensitive to a catalog made by an earlier draft', async () => {
+    await down(db)
+    await db.schema.createTable('nivaro_permissions', (t) => {
+      t.string('key', 160).notNullable()
+      t.string('label', 200).notNullable()
+    })
+    await db('nivaro_permissions').insert({ key: 'old.one', label: 'Old' })
+    await up(db)
+    const row = await db('nivaro_permissions').where({ key: 'old.one' }).first()
+    expect(Boolean(row.sensitive)).toBe(false)
   })
 
   it('down drops both', async () => {

@@ -978,6 +978,7 @@ const SHARED: Record<string, string> = {
   'services/socket-transport.ts :: lastParsed':
     'the last parsed frame of this process (a one-slot parse memo by encoded text; no lookup by app)',
   'services/special-permissions.ts :: changeListeners': REGISTRY,
+  'services/special-permissions.ts :: declared': REGISTRY,
   'services/special-permissions.ts :: fillGeneration': GEN,
   'services/special-permissions.ts :: perRequest': WEAK,
   'services/sql-checks/sqlfluff.ts :: transport': FN_SLOT,
