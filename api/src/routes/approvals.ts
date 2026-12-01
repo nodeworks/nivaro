@@ -128,21 +128,18 @@ export async function mayDecideOnBehalf(
       .where({ instance: instance.id })
       .select('user', 'step_order')) as Array<{ user: string; step_order: number }>
     if (earlier.some((d) => sameId(d.user, user.id))) return false
-    // The record's creator.
-    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) {
-      const row = (await db(collection)
-        .where({ id: item })
-        .first()
-        .catch(() => null)) as Record<string, unknown> | null | undefined
-      for (const col of ['user_created', 'created_by', 'creator'])
-        if (row && sameId(row[col], user.id)) return false
-    }
+    // The record's creator. Every read here fails closed: a throw refuses (the catch below).
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) return false
+    const row = (await db(collection).where({ id: item }).first()) as
+      | Record<string, unknown>
+      | undefined
+    for (const col of ['user_created', 'created_by', 'creator'])
+      if (row && sameId(row[col], user.id)) return false
     // An owner of the record's current pipeline step.
     const wi = (await db('nivaro_workflow_instances')
       .where({ collection, item })
       .whereNull('completed_at')
-      .first('id')
-      .catch(() => null)) as { id: string } | null | undefined
+      .first('id')) as { id: string } | undefined
     if (wi) {
       const owner = await checkTransitionOwner({
         user,
@@ -150,8 +147,8 @@ export async function mayDecideOnBehalf(
         collection,
         item,
         instanceId: String(wi.id)
-      }).catch(() => null)
-      if (owner?.allowed && (owner as { is_owner?: boolean }).is_owner === true) return false
+      })
+      if (owner.allowed && (owner as { is_owner?: boolean }).is_owner === true) return false
     }
     return true
   } catch {

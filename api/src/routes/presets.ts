@@ -4,6 +4,7 @@ import { db } from '../db/index.js'
 import { requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { VIEWS_SHARE_GLOBAL } from '../services/core-permissions/records-workflow.js'
+import { can } from '../services/permissions.js'
 import { hasPermission } from '../services/special-permissions.js'
 import { announceMineChanged } from '../services/user-sync.js'
 
@@ -39,9 +40,11 @@ export function presetWriteAnnounces(method: string, statusCode: number): boolea
  * The list's default columns (a preset with no owner): an administrator, or a holder of
  * core.views.share_global (special permission; never made admin).
  */
-async function mayEditDefaultColumns(req: FastifyRequest): Promise<boolean> {
+async function mayEditDefaultColumns(req: FastifyRequest, collection: string): Promise<boolean> {
   if (req.isAdmin) return true
-  return hasPermission(req.user, VIEWS_SHARE_GLOBAL, req).catch(() => false)
+  if (!(await hasPermission(req.user, VIEWS_SHARE_GLOBAL, req).catch(() => false))) return false
+  // Only on a list they may read themselves.
+  return can(req.user!, 'read', collection).catch(() => false)
 }
 
 export async function presetsRoutes(app: FastifyInstance) {
@@ -121,6 +124,9 @@ export async function presetsRoutes(app: FastifyInstance) {
       if (!collection || !Array.isArray(columns)) {
         return reply.code(400).send({ error: 'collection and columns are required' })
       }
+      // A core.views.share_global holder sets default columns only on a list they may read.
+      if (!req.isAdmin && !(await can(req.user!, 'read', String(collection))))
+        return reply.code(403).send({ error: 'Forbidden' })
 
       const existing = (await db('nivaro_collection_presets')
         .where({ collection })
@@ -216,7 +222,8 @@ export async function presetsRoutes(app: FastifyInstance) {
       if (!existing) return reply.code(404).send({ error: 'Not found' })
 
       if (existing.user_id === null) {
-        if (!(await mayEditDefaultColumns(req))) return reply.code(403).send({ error: 'Forbidden' })
+        if (!(await mayEditDefaultColumns(req, existing.collection)))
+          return reply.code(403).send({ error: 'Forbidden' })
       } else if (existing.user_id !== req.user!.id && !req.isAdmin) {
         return reply.code(403).send({ error: 'Forbidden' })
       }
@@ -250,7 +257,8 @@ export async function presetsRoutes(app: FastifyInstance) {
     if (!existing) return reply.code(404).send({ error: 'Not found' })
 
     if (existing.user_id === null) {
-      if (!(await mayEditDefaultColumns(req))) return reply.code(403).send({ error: 'Forbidden' })
+      if (!(await mayEditDefaultColumns(req, existing.collection)))
+        return reply.code(403).send({ error: 'Forbidden' })
     } else if (existing.user_id !== req.user!.id && !req.isAdmin) {
       return reply.code(403).send({ error: 'Forbidden' })
     }

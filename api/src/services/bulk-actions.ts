@@ -460,7 +460,9 @@ export async function setBuiltin(
  * queue claim/release) so a switched-off or restricted built-in cannot be
  * driven from a stale client. Unknown key = allowed (nothing to restrict).
  */
-async function holdsBulkDelete(req: FastifyRequest): Promise<boolean> {
+/** core.records.bulk_delete (every role on day one); admins always. Also asked by GraphQL
+ *  delete_<collection>_items. */
+export async function holdsBulkDelete(req: FastifyRequest): Promise<boolean> {
   if (req.isAdmin === true) return true
   const { hasPermission } = await import('./special-permissions.js')
   const { RECORDS_BULK_DELETE } = await import('./core-permissions/records-workflow.js')

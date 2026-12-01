@@ -83,6 +83,13 @@ vi.mock('../../../services/tree-permissions.js', async (orig) => ({
   ...(await orig<object>()),
   getTreePermission: vi.fn(async () => null)
 }))
+const perms = vi.hoisted(() => ({ holds: new Set<string>() }))
+vi.mock('../../../services/special-permissions.js', async (orig) => ({
+  ...(await orig<object>()),
+  hasPermission: vi.fn(async (user: { id?: string } | null, key: string) =>
+    Boolean(user?.id && perms.holds.has(`${user.id}:${key}`))
+  )
+}))
 vi.mock('../../../services/collections.js', async (orig) => ({
   ...(await orig<object>()),
   getCollection: vi.fn(async (c: string) => ({
@@ -255,6 +262,19 @@ describe('admin-only fields', () => {
     const dropped = await dropServerSetFields(paul, 'workflows', body, 'update', asCaller, true)
     expect(dropped).toEqual(['requisition_id'])
     expect(body).toEqual({ notes: 'x' })
+  })
+
+  it('core.fields.edit_admin_only: a holder keeps it, and nothing else opens', async () => {
+    perms.holds.add('U-PAUL:core.fields.edit_admin_only')
+    try {
+      const body = { ...idBody(), creator: 'U-OTHER', workflow_state: 'x' }
+      const dropped = await dropServerSetFields(paul, 'workflows', body, 'update', asCaller, true)
+      // The admin-only field stays; the audit stamp and the read-only field still drop.
+      expect(body).toEqual({ requisition_id: 'R1', notes: 'x' })
+      expect(dropped.sort()).toEqual(['creator', 'workflow_state'])
+    } finally {
+      perms.holds.clear()
+    }
   })
 
   it('an admin keeps it', async () => {

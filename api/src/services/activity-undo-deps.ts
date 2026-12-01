@@ -220,6 +220,13 @@ export function realUndoDeps(
       await restoreTrashRow(user, trashId, req)
     },
 
+    async mayRestoreOthers(collection) {
+      const { seesAllRecords } = await import('./user-scopes.js')
+      if (await seesAllRecords(req.isAdmin, user).catch(() => false)) return true
+      const { othersTrashOpen } = await import('./trash-access.js')
+      return othersTrashOpen(req, collection, 'restore')
+    },
+
     logUndo: (entry) =>
       logActivity({
         action: 'undo',
@@ -298,6 +305,13 @@ export async function undoableIds(req: FastifyRequest, ids: number[]): Promise<n
   for (const r of candidates) {
     if (r.action === 'update' && !withRev.has(r.id)) continue
     if (r.action === 'delete' && !(await deps.trashFor(r))) continue
+    // Someone else's delete: only where the trash ruling opens it to this person.
+    if (
+      r.action === 'delete' &&
+      String(r.user ?? '').toLowerCase() !== me &&
+      !(await deps.mayRestoreOthers?.(String(r.collection)))
+    )
+      continue
     const list = byCollection.get(String(r.collection)) ?? []
     list.push(r)
     byCollection.set(String(r.collection), list)

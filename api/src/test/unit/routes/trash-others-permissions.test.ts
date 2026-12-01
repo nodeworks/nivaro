@@ -9,6 +9,7 @@ const s = vi.hoisted(() => ({
   holds: new Set<string>(),
   user: { id: 'p', role: 'r1' } as Record<string, unknown>,
   isAdmin: false,
+  restricted: false,
   can: { read: true, update: true, delete: true, create: true } as Record<string, boolean>,
   rowFilter: null as unknown,
   scopes: [] as unknown[],
@@ -24,7 +25,7 @@ vi.mock('../../../middleware/authenticate.js', () => ({
   })
 }))
 vi.mock('../../../services/user-scopes.js', () => ({
-  seesAllRecords: vi.fn(async (isAdmin: unknown) => !!isAdmin)
+  seesAllRecords: vi.fn(async (isAdmin: unknown) => !!isAdmin && !s.restricted)
 }))
 vi.mock('../../../services/special-permissions.js', () => ({
   hasPermission: vi.fn(async (user: { id?: string } | null, key: string) =>
@@ -91,6 +92,7 @@ beforeEach(() => {
   s.holds.clear()
   s.user = { id: 'p', role: 'r1' }
   s.isAdmin = false
+  s.restricted = false
   s.can = { read: true, update: true, delete: true, create: true }
   s.rowFilter = null
   s.scopes = []
@@ -146,6 +148,16 @@ describe("someone else's trash entry", () => {
     s.user = { id: 'p', role: 'r1', api_key_scopes: [{ collection: 'orders' }] }
     expect((await purge()).statusCode).toBe(403)
   })
+})
+
+it("an administrator with a restrict User Scope is judged by it on others' entries", async () => {
+  s.isAdmin = true
+  s.restricted = true
+  s.holds.add('p:core.records.purge')
+  s.scopes = [{ dimension: 'zone' }]
+  expect((await purge()).statusCode).toBe(403)
+  s.scopes = []
+  expect((await purge()).statusCode).toBe(200)
 })
 
 it('their own deletion works for anyone, holder or not', async () => {

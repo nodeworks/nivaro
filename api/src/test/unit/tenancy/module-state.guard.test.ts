@@ -1191,6 +1191,7 @@ const SHARED: Record<string, string> = {
   'services/traffic-taps/workspaces.ts :: tap': TELEMETRY,
   'services/transition-checks.ts :: checks': REGISTRY,
   'services/transition-guard.ts :: _redis': CONN,
+  'services/trash-access.ts :: perRequest': WEAK,
   'services/unit-of-work.ts :: detachedOut': 'process count of detached effects (Task 13)',
   'services/user-scopes.ts :: resetGen': GEN,
   'services/users.ts :: FILTERABLE_USER_COLS': FIXED,

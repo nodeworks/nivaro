@@ -62,7 +62,8 @@ export const PERMISSIONS: CorePermissionDef[] = [
     label: 'Reassign record owners',
     description: "Add or remove a record's step owners without owning the step.",
     unlocks:
-      'Adding owners to any step of a record you can change, and removing any added owner from it. Owners of the current step could always hand it off.'
+      'Adding owners to any step of a record you can change, and removing any added owner from it. Never yourself. Owners of the current step could always hand it off.',
+    sensitive: true
   },
   {
     key: ACTIVITY_UNDO_OTHERS,

@@ -34,11 +34,11 @@ vi.mock('../../../db/index.js', () => ({
             ? h.bindings
             : table === 'nivaro_workflow_instances'
               ? h.instances
-            : table === 'nivaro_bulk_actions'
-              ? h.bulkRow
-                ? [h.bulkRow]
+              : table === 'nivaro_bulk_actions'
+                ? h.bulkRow
+                  ? [h.bulkRow]
+                  : []
                 : []
-              : []
       return (all as Array<Record<string, unknown>>).filter((r) =>
         filters.every((f) => Object.entries(f).every(([k, v]) => r[k] === undefined || r[k] === v))
       )
@@ -64,7 +64,7 @@ vi.mock('../../../db/index.js', () => ({
 
 import { previewUndo, type UndoDeps, UndoError } from '../../../services/activity-undo.js'
 import { mayUndoOthers } from '../../../services/activity-undo-deps.js'
-import { builtinAllowed } from '../../../services/bulk-actions.js'
+import { builtinAllowed, holdsBulkDelete } from '../../../services/bulk-actions.js'
 import { PERMISSIONS } from '../../../services/core-permissions/records-workflow.js'
 import { ownerImpactFilterRefusal } from '../../../services/owner-impact-access.js'
 
@@ -102,6 +102,7 @@ describe('the records + workflow catalog', () => {
       'core.activity.undo_others',
       'core.fields.edit_admin_only',
       'core.records.purge',
+      'core.records.reassign_owners',
       'core.workflow.approve_on_behalf',
       'core.workflow.force_move'
     ])
@@ -137,6 +138,53 @@ describe('core.activity.undo_others', () => {
     expect(out instanceof UndoError && out.statusCode === 403).toBe(false)
   })
 
+  const deleteDeps = (o: {
+    user: string
+    others: boolean
+    mayRestore?: boolean
+    isAdmin?: boolean
+  }): UndoDeps =>
+    ({
+      isAdmin: o.isAdmin ?? false,
+      mayUndoOthers: o.others,
+      userId: 'p',
+      loadActivity: async () => ({
+        id: 11,
+        action: 'delete',
+        user: o.user,
+        collection: 'orders',
+        item: '7',
+        timestamp: new Date()
+      }),
+      undoneIn: async () => new Map(),
+      trashFor: async () => ({ id: 99 }),
+      canCreate: async () => true,
+      recordExists: async () => false,
+      ...(o.mayRestore === undefined ? {} : { mayRestoreOthers: async () => o.mayRestore })
+    }) as unknown as UndoDeps
+
+  it("an undo_others holder cannot bring back someone else's deleted record outside the trash ruling", async () => {
+    const plan = await previewUndo(
+      deleteDeps({ user: 'other', others: true, mayRestore: false }),
+      11
+    )
+    expect(plan.reversible).toBe(false)
+    expect(plan.records[0]?.status).toBe('refused')
+  })
+
+  it('brings it back where the trash ruling opens it (core.records.restore, nothing narrows)', async () => {
+    const plan = await previewUndo(
+      deleteDeps({ user: 'other', others: true, mayRestore: true }),
+      11
+    )
+    expect(plan.reversible).toBe(true)
+  })
+
+  it('their own delete undoes as before, whatever the ruling', async () => {
+    const plan = await previewUndo(deleteDeps({ user: 'P', others: false, mayRestore: false }), 11)
+    expect(plan.reversible).toBe(true)
+  })
+
   it('reads the holding for the caller only, admins always', async () => {
     expect(await mayUndoOthers(req({ isAdmin: true, user: { id: 'a' } }))).toBe(true)
     expect(await mayUndoOthers(req({ isAdmin: false, user: { id: 'p' } }))).toBe(false)
@@ -168,6 +216,15 @@ describe('core.records.bulk_delete (every role on day one)', () => {
     expect(
       await builtinAllowed('orders', 'delete', req({ isAdmin: true, user: { id: 'a' } }))
     ).toBe(true)
+  })
+})
+
+describe('holdsBulkDelete (REST bulk delete and GraphQL delete_<c>_items ask it)', () => {
+  it('admins always, holders yes, a person it was taken from no', async () => {
+    expect(await holdsBulkDelete(req({ isAdmin: true, user: { id: 'a' } }))).toBe(true)
+    expect(await holdsBulkDelete(req({ isAdmin: false, user: { id: 'p' } }))).toBe(false)
+    h.holds.add('p:core.records.bulk_delete')
+    expect(await holdsBulkDelete(req({ isAdmin: false, user: { id: 'p' } }))).toBe(true)
   })
 })
 

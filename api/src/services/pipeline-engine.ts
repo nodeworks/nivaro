@@ -1991,7 +1991,14 @@ export function instancesWithoutActingOwner<T extends { item: string }>(
   )
 }
 
-export async function analyzeOwnerGaps(templateId: string): Promise<OwnerGapCluster[]> {
+export async function analyzeOwnerGaps(
+  templateId: string,
+  opts: {
+    /** Narrow each collection's records to the ones the caller may see (a non-admin). A throw
+     *  counts as none visible: the narrowing never fails open. */
+    visible?: (collection: string, items: string[]) => Promise<string[]>
+  } = {}
+): Promise<OwnerGapCluster[]> {
   const bindings = (await db('nivaro_workflow_bindings')
     .where({ template: templateId })
     .select('collection')) as Array<{ collection: string }>
@@ -2022,9 +2029,22 @@ export async function analyzeOwnerGaps(templateId: string): Promise<OwnerGapClus
       item: string
       current_state: string
     }>
-    const instances = allInstances.filter(
+    let instances = allInstances.filter(
       (i) => !noOwnerStates.has(String(i.current_state).toUpperCase())
     )
+    if (opts.visible && instances.length > 0) {
+      const seen = new Set(
+        (
+          await opts
+            .visible(
+              b.collection,
+              instances.map((i) => String(i.item))
+            )
+            .catch(() => [] as string[])
+        ).map((v) => String(v).toLowerCase())
+      )
+      instances = instances.filter((i) => seen.has(String(i.item).toLowerCase()))
+    }
     if (instances.length === 0) continue
 
     const requests: OwnerResolutionRequest[] = instances.map((i) => ({

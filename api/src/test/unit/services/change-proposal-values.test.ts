@@ -61,6 +61,8 @@ describe('proposalKindOf — which fields a person may propose', () => {
     const meta = f({ field: 'a', options: { admin_only_edit: true } })
     expect(proposalKindOf(meta, ctx())).toBe(null)
     expect(proposalKindOf(meta, ctx({ isAdmin: true }))).toBe('text')
+    // core.fields.edit_admin_only: a holder may propose them too.
+    expect(proposalKindOf(meta, ctx({ editsAdminOnly: true }))).toBe('text')
   })
 
   it('leaves out the lock open fields — those are changed directly', () => {

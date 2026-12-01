@@ -14,6 +14,12 @@ vi.mock('../../../middleware/authenticate.js', () => {
   return { authenticate: vi.fn(set), requireAuth: vi.fn(set), requireAdmin: vi.fn(set) }
 })
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
+const perms = vi.hoisted(() => ({ holds: new Set<string>() }))
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(async (user: { id?: string } | null, key: string) =>
+    Boolean(user?.id && perms.holds.has(`${user.id}:${key}`))
+  )
+}))
 vi.mock('../../../services/sla-visibility.js', () => ({
   canSeeRecord: vi.fn(async () => true),
   visibleRecordIds: vi.fn(async (_u: unknown, _c: string, ids: string[]) => ids)
@@ -53,7 +59,13 @@ vi.mock('../../../db/index.js', () => {
   return { db }
 })
 
-import { managesAStepOwner, ownerMayAdjust, ruleEscalates, slaRoutes } from '../../../routes/sla.js'
+import {
+  canAdjustClock,
+  managesAStepOwner,
+  ownerMayAdjust,
+  ruleEscalates,
+  slaRoutes
+} from '../../../routes/sla.js'
 
 async function app() {
   const a = Fastify()
@@ -66,6 +78,7 @@ beforeEach(() => {
   who.owner = false
   who.manager = false
   inserted.length = 0
+  perms.holds.clear()
 })
 
 describe('POST /sla/ack', () => {
@@ -123,5 +136,26 @@ describe('ownerMayAdjust / ruleEscalates', () => {
     expect(ruleEscalates({ escalation_ladder: null })).toBe(false)
     expect(ruleEscalates({ escalation_ladder: [{ after_hours: 4 }] })).toBe(true)
     expect(ruleEscalates({ escalation_ladder: [], escalation_user: 'u1' })).toBe(true)
+  })
+})
+
+describe('core.sla.adjust', () => {
+  const req = { isAdmin: false, user: { id: 'u-virginia', role: 'r-approver' } } as never
+
+  it('refuses a bystander who does not hold it, as before', async () => {
+    expect((await canAdjustClock(req, 'workflows', '1', false)).ok).toBe(false)
+  })
+
+  it('lets a holder adjust the clock of a record they can see', async () => {
+    perms.holds.add('u-virginia:core.sla.adjust')
+    expect((await canAdjustClock(req, 'workflows', '1', true)).ok).toBe(true)
+  })
+
+  it('never lets the late step owner extend their own clock, holder or not', async () => {
+    perms.holds.add('u-virginia:core.sla.adjust')
+    who.owner = true
+    expect((await canAdjustClock(req, 'workflows', '1', true)).ok).toBe(false)
+    // Not late: the owner rule (unchanged) lets them.
+    expect((await canAdjustClock(req, 'workflows', '1', false)).ok).toBe(true)
   })
 })

@@ -693,9 +693,9 @@ async function ownerAddRefusal(
 ): Promise<string | null> {
   if (req.isAdmin) return null
   if (!req.user) return 'Unauthorized'
-  if (await mayReassignOwners(req, instance.collection, String(instance.item))) return null
   if (!instance.current_state || instance.completed_at)
     return 'This record has no current step to hand off'
+  if (await mayReassignOwners(req, instance.collection, String(instance.item))) return null
   const owner = await checkTransitionOwner({
     user: req.user,
     isAdmin: false,
@@ -4527,6 +4527,23 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       // exception: it would let anyone who can read a record approve it.
       const refusal = await ownerAddRefusal(req, instance)
       if (refusal) return reply.code(403).send({ error: refusal })
+      // core.records.reassign_owners never lets its holder make themselves an owner: a
+      // non-admin adds themselves only as an owner of the current step already (above).
+      if (
+        !req.isAdmin &&
+        String(body.user).toLowerCase() === String(req.user!.id).toLowerCase() &&
+        (await mayReassignOwners(req, collection, String(item))) &&
+        !(
+          await checkTransitionOwner({
+            user: req.user!,
+            isAdmin: false,
+            collection,
+            item: String(item),
+            instanceId: String(instance.id)
+          })
+        ).allowed
+      )
+        return reply.code(403).send({ error: 'You cannot add yourself as an owner' })
       if (!req.isAdmin && !(await mayReassignOwners(req, collection, String(item)))) {
         if (
           body.state &&
@@ -5223,9 +5240,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         id,
         body.state_id,
         body.filters ?? [],
-        req.isAdmin
-          ? {}
-          : { visible: visibleAsCaller(req) }
+        req.isAdmin ? {} : { visible: visibleAsCaller(req) }
       )
       return reply.send({ data })
     } catch (err) {

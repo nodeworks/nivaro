@@ -166,6 +166,7 @@ import { restoreSkippedNote } from '../../lib/restore-skipped'
 import type { RuleProvenance } from '../../lib/rule-provenance'
 import { userErrorMessage } from '../../lib/safe-error'
 import { isFileCollection } from '../../lib/system-collections'
+import { useMyAccess } from '../../lib/use-permission'
 import { cn, formatNumber, formatRelative, titleCase, toLocalDateString } from '../../lib/utils'
 import { formulaInputsChanged } from '../../lib/write-formula'
 import { ImportFromFileButton } from '../import/ImportFromFileButton'
@@ -3470,13 +3471,18 @@ export function InlineTableField({
     []
   )
   const { isAdmin: viewerIsAdmin } = useItemEditAuth()
-  /** A column marked `options.admin_only_edit` is read-only for non-admins —
-   *  the server drops their writes to it (dropServerSetFields). */
+  // core.fields.edit_admin_only: its holder edits admin-only columns (the server keeps them).
+  const editsAdminOnly = useMyAccess({ enabled: !viewerIsAdmin }).permissions.has(
+    'core.fields.edit_admin_only'
+  )
+  /** A column marked `options.admin_only_edit` is read-only for non-admins without
+   *  core.fields.edit_admin_only — the server drops their writes to it (dropServerSetFields). */
   const adminOnlyLocked = useCallback(
     (c: CMSField) =>
       !viewerIsAdmin &&
+      !editsAdminOnly &&
       parseJson<{ admin_only_edit?: boolean }>(c.options)?.admin_only_edit === true,
-    [viewerIsAdmin]
+    [viewerIsAdmin, editsAdminOnly]
   )
   /** A closed column the endpoint marks locked is read-only for non-admins —
    *  the writer refuses anything but the actual there (the reconcile actions

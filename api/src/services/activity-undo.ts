@@ -157,6 +157,12 @@ export interface UndoDeps {
     reason: string
   ): Promise<void>
   restore(trashId: number): Promise<void>
+  /**
+   * May the caller bring back SOMEONE ELSE's deleted record of `collection`? The trash ruling
+   * (services/trash-access.ts: core.records.restore, nothing narrows their reading there, they
+   * could read, change and create it). Absent = only an unrestricted administrator.
+   */
+  mayRestoreOthers?(collection: string): Promise<boolean>
   logUndo(entry: {
     collection: string
     item: string | null
@@ -373,7 +379,18 @@ export async function previewUndo(
     const item = String(row.item)
     const base = { activity_id: row.id, collection, item, fields: [] }
     let rec: UndoRecordPlan
-    if (!(await deps.canCreate(collection)))
+    // Someone else's delete brings back a record the trash ruling must open to this person.
+    const othersDelete = !sameUser(row.user, deps.userId)
+    if (
+      othersDelete &&
+      !(deps.mayRestoreOthers ? await deps.mayRestoreOthers(collection) : deps.isAdmin)
+    )
+      rec = {
+        ...base,
+        status: 'refused',
+        reason: "You may not bring back other people's deleted records here"
+      }
+    else if (!(await deps.canCreate(collection)))
       rec = { ...base, status: 'refused', reason: `You may not create ${collection} records` }
     else if (await deps.recordExists(collection, item))
       rec = { ...base, status: 'refused', reason: 'A record with this id exists again' }

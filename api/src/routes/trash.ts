@@ -1,14 +1,12 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance } from 'fastify'
 import { whereLikeCi } from '../db/dialect/items-query.js'
 import { db } from '../db/index.js'
 import { likeContains } from '../lib/filter-like.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
-import { RECORDS_PURGE, RECORDS_RESTORE } from '../services/core-permissions/records-workflow.js'
 import { can, getAllowedFields } from '../services/permissions.js'
-import { compileAccessGates } from '../services/record-access.js'
-import { hasPermission } from '../services/special-permissions.js'
 import { restoreTrashRow, type TrashRow } from '../services/trash.js'
+import { othersTrashCollections, othersTrashOpen } from '../services/trash-access.js'
 import { seesAllRecords } from '../services/user-scopes.js'
 
 /**
@@ -23,50 +21,8 @@ import { seesAllRecords } from '../services/user-scopes.js'
  * collections where nothing narrows what they read (no row filter, no User Scope reaching it) and
  * their role may delete / create there — a trash snapshot cannot be checked against a filter or a
  * scope, so anything narrower stays their own deletions only. A holder never becomes admin.
+ * The ruling lives in services/trash-access.ts (undo of a delete uses it too).
  */
-
-type OthersAbility = 'purge' | 'restore'
-
-/** May this person act on OTHER people's trash entries of `collection` (special permission)? */
-async function othersTrashOpen(
-  req: FastifyRequest,
-  collection: string,
-  ability: OthersAbility
-): Promise<boolean> {
-  const user = req.user
-  if (!user?.id) return false
-  // A key narrowed to collections or actions stays with its own deletions.
-  if ((user.api_key_scope_restrictions?.length ?? 0) > 0 || (user.api_key_scopes?.length ?? 0) > 0)
-    return false
-  if (!(await hasPermission(user, ability === 'purge' ? RECORDS_PURGE : RECORDS_RESTORE, req)))
-    return false
-  if (!(await can(user, ability === 'purge' ? 'delete' : 'create', collection))) return false
-  // Judged as them as if the record were still live: they could have read and changed it.
-  if (!(await can(user, 'update', collection))) return false
-  const g = await compileAccessGates(user, collection)
-  return g.permitted && !g.rowFilter && g.scopes.length === 0 && !g.strict
-}
-
-/** The collections whose others' entries this (non-admin) person may see in the trash list. */
-async function othersTrashCollections(req: FastifyRequest): Promise<string[]> {
-  const user = req.user
-  if (!user?.id) return []
-  const [purge, restore] = await Promise.all([
-    hasPermission(user, RECORDS_PURGE, req),
-    hasPermission(user, RECORDS_RESTORE, req)
-  ])
-  if (!purge && !restore) return []
-  const rows = (await db('nivaro_trash').distinct('collection')) as Array<{ collection: string }>
-  const out: string[] = []
-  for (const c of [...new Set(rows.map((r) => String(r.collection)))]) {
-    if (
-      (purge && (await othersTrashOpen(req, c, 'purge'))) ||
-      (restore && (await othersTrashOpen(req, c, 'restore')))
-    )
-      out.push(c)
-  }
-  return out
-}
 
 function rowLabel(data: Record<string, unknown>): string {
   return String(
@@ -90,7 +46,7 @@ export async function trashRoutes(app: FastifyInstance) {
     // A restricted administrator (User Scope, 2026-11-08) sees only their own
     // deletions, like anyone: a trash snapshot cannot be checked against a scope.
     const fullAdmin = await seesAllRecords(req.isAdmin, req.user)
-    const others = fullAdmin ? [] : await othersTrashCollections(req)
+    const others = fullAdmin ? [] : await othersTrashCollections(req, req.query.collection)
     const mineOrOthers = (qb: import('knex').Knex.QueryBuilder) =>
       qb.where((w) => {
         w.where({ deleted_by: req.user!.id })

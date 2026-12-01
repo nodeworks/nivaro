@@ -9,7 +9,13 @@ const OTHER = 'BBBBBBBB-0000-4000-8000-000000000002'
 const CUR = 'CCCCCCCC-0000-4000-8000-000000000003'
 const LATER = 'DDDDDDDD-0000-4000-8000-000000000004'
 
-const who = vi.hoisted(() => ({ admin: false, owner: false, reassign: false, access: true }))
+const who = vi.hoisted(() => ({
+  admin: false,
+  owner: false,
+  reassign: false,
+  access: true,
+  completed: false
+}))
 const inserts = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 
 vi.mock('../../../middleware/authenticate.js', () => {
@@ -50,7 +56,7 @@ vi.mock('../../../services/branch-instances.js', () => ({
     collection: 'workflows',
     item: '42',
     current_state: 'CCCCCCCC-0000-4000-8000-000000000003',
-    completed_at: null
+    completed_at: who.completed ? new Date() : null
   }))
 }))
 vi.mock('../../../services/record-access.js', async (orig) => ({
@@ -88,6 +94,7 @@ beforeEach(() => {
   who.owner = false
   who.reassign = false
   who.access = true
+  who.completed = false
   inserts.length = 0
 })
 
@@ -135,6 +142,21 @@ describe('POST /pipelines/instance/:collection/:item/owners', () => {
   it('core.records.reassign_owners: refused on a record the holder may not change', async () => {
     who.reassign = true
     who.access = false
+    const res = await add({ user: OTHER, state: LATER })
+    expect(res.statusCode).toBe(403)
+    expect(inserts).toHaveLength(0)
+  })
+
+  it('core.records.reassign_owners: a holder never adds themselves', async () => {
+    who.reassign = true
+    const res = await add({ user: ME, state: LATER })
+    expect(res.statusCode).toBe(403)
+    expect(inserts).toHaveLength(0)
+  })
+
+  it('core.records.reassign_owners: nothing to reassign on a finished record', async () => {
+    who.reassign = true
+    who.completed = true
     const res = await add({ user: OTHER, state: LATER })
     expect(res.statusCode).toBe(403)
     expect(inserts).toHaveLength(0)

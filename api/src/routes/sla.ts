@@ -508,13 +508,10 @@ export async function canAdjustClock(
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   if (req.isAdmin) return { ok: true }
   if (!req.user) return { ok: false, reason: 'Sign in to adjust the SLA clock' }
-  // Special permission core.sla.adjust: its holder adjusts the clock on any record they can see
-  // (every caller checks canSeeRecord first, as them). Never makes them an administrator.
-  if (await hasPermission(req.user, SLA_ADJUST, req).catch(() => false)) return { ok: true }
   const owner = await isStepOwner(req, collection, item, 'adjust this clock')
   if (owner.ok) {
     // The late owner never extends their own clock — even one who also
-    // manages another owner of the step.
+    // manages another owner of the step, or holds core.sla.adjust.
     if (breached === null) {
       const st = await computeStatus(collection, item).catch(() => null)
       breached = st?.status === 'breached'
@@ -523,6 +520,9 @@ export async function canAdjustClock(
   }
   // An owner's manager may move the clock, late or not (Rob 2026-11-08).
   if (await managesAStepOwner(req.user.id, collection, item)) return { ok: true }
+  // Special permission core.sla.adjust: its holder adjusts the clock on any record they can see
+  // (every caller checks canSeeRecord first, as them) — never their own step's. Never admin.
+  if (await hasPermission(req.user, SLA_ADJUST, req).catch(() => false)) return { ok: true }
   return owner
 }
 

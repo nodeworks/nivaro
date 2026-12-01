@@ -164,6 +164,10 @@ export async function proposableFields(
   ])
   const labels = await fieldLabels(collection)
   const open = new Set(opts.openFields ?? [])
+  const { hasPermission } = await import('./special-permissions.js')
+  const { FIELDS_EDIT_ADMIN_ONLY } = await import('./core-permissions/records-workflow.js')
+  const editsAdminOnly =
+    !opts.isAdmin && (await hasPermission(user, FIELDS_EDIT_ADMIN_ONLY).catch(() => false))
   // Encrypted fields are never proposed: a proposal stores its values as plain JSON.
   const encrypted = new Set(await getEncryptedFields(collection).catch(() => [] as string[]))
   const out: ProposableField[] = []
@@ -184,7 +188,8 @@ export async function proposableFields(
       writable: asSet(writable),
       readable: asSet(readable),
       openFields: open,
-      isAdmin: opts.isAdmin
+      isAdmin: opts.isAdmin,
+      editsAdminOnly
     })
     if (!kind || encrypted.has(f.field)) continue
     out.push({

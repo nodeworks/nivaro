@@ -6775,11 +6775,10 @@ function ItemEditFormView({
       ),
     [isAdmin, fieldConfig]
   )
+  // Under View-as, /auth/me answers for the person viewed: a holder's form behaves as theirs.
   const adminOnlyAccess = useMyAccess({ enabled: hasAdminOnlyField })
   const editsAdminOnly =
-    hasAdminOnlyField &&
-    !viewAs.active &&
-    adminOnlyAccess.permissions.has('core.fields.edit_admin_only')
+    hasAdminOnlyField && adminOnlyAccess.permissions.has('core.fields.edit_admin_only')
 
   // Summary-mode rules decide the opening mode by role and/or state; the two
   // lookups below only run when something needs them (locks, addendums, or a

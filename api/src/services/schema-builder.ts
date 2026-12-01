@@ -2029,6 +2029,16 @@ export async function buildGraphQLSchema(): Promise<GraphQLSchema> {
           throw Object.assign(new Error('Unauthorized'), {
             extensions: { code: 'UNAUTHENTICATED' }
           })
+        // core.records.bulk_delete: the same permission REST bulk delete asks for.
+        const { holdsBulkDelete } = await import('./bulk-actions.js')
+        if (
+          !(await holdsBulkDelete(
+            ctx.req ?? ({ user: ctx.user, isAdmin: ctx.isAdmin === true } as FastifyRequest)
+          ))
+        )
+          throw Object.assign(new Error('Bulk delete is not available to you'), {
+            extensions: { code: 'FORBIDDEN' }
+          })
         if (await graphqlStrictMutations()) {
           const missing = await missingIds(ctx.user, name, ids)
           if (missing.length > 0) throw notFoundError(name, missing)
