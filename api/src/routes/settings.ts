@@ -6,6 +6,7 @@ import { logActivity } from '../services/activity.js'
 import { perAppJobs } from '../services/deployment-mode.js'
 import { bustFormulaContextCache } from '../services/formula-context.js'
 import { sendRawMail } from '../services/mail.js'
+import { PERM_ENTRY_RE } from '../services/role-list-rule.js'
 import {
   applyReplaySettingsPatch,
   REPLAY_SETTINGS_KEYS
@@ -21,9 +22,6 @@ import {
   withoutReservedKeys
 } from '../services/settings-overrides.js'
 import { sendSms } from '../services/sms.js'
-
-/** A role-list entry naming a special permission: `perm:<key>` (special-permissions KEY_RE). */
-const PERM_ENTRY_RE = /^perm:[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/
 
 const MASK = '••••••'
 

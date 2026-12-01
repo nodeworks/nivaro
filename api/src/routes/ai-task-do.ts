@@ -15,7 +15,8 @@ import {
   saveTaskDoSettings,
   type TaskDoAnswer,
   taskDoAccess,
-  taskDoAnalytics
+  taskDoAnalytics,
+  taskDoRoleAllows
 } from '../services/ai-task-do.js'
 import { isTaskParty } from '../services/tasks.js'
 
@@ -58,10 +59,8 @@ export async function aiTaskDoRoutes(app: FastifyInstance) {
 
   app.get('/task-do/me', { preHandler: authenticate }, async (req) => {
     const s = await getTaskDoSettings()
-    const role = String(req.user!.role ?? '')
-    const roleOk =
-      s.allowed_roles.length === 0 ||
-      s.allowed_roles.some((r) => r.toUpperCase() === role.toUpperCase())
+    // The server's own rule (taskDoAccess): perm: entries and core.ai.task_do included.
+    const roleOk = await taskDoRoleAllows(req.user!, s, req)
     return {
       data: {
         tasks: s.tasks_enabled && roleOk,

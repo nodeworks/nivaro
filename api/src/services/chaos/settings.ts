@@ -1,6 +1,7 @@
 import { db } from '../../db/index.js'
 import { registerAppKeyed } from '../app-forget.js'
 import { instanceKey } from '../instance-key.js'
+import { PERM_ENTRY_RE } from '../role-list-rule.js'
 import { currentTenantKey } from '../tenant-rooms.js'
 import { ChaosError } from './gate.js'
 
@@ -82,7 +83,8 @@ export const CHAOS_SETTINGS_DEFAULTS: ChaosSettings = {
 }
 
 /** An operator_roles entry: a role id, or `perm:<key>` (a special permission). */
-const OPERATOR_RE = /^(?:[0-9a-fA-F-]{36}|perm:[A-Za-z0-9][A-Za-z0-9._-]{0,159})$/
+const ROLE_ID_RE = /^[0-9a-fA-F-]{36}$/
+const OPERATOR_RE = { test: (s: string) => ROLE_ID_RE.test(s) || PERM_ENTRY_RE.test(s) }
 const FAULT_KEY_RE = /^[a-z][a-z0-9_:-]{1,80}$/
 const ENV_KEY_RE = /^[\w.-]{1,60}$/
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -101,7 +103,7 @@ function capNum(raw: unknown, min: number, max: number): number | null {
   return Math.round(Math.min(max, Math.max(min, n)))
 }
 
-function keyList(raw: unknown, re: RegExp, limit = 100): string[] {
+function keyList(raw: unknown, re: { test(s: string): boolean }, limit = 100): string[] {
   const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[\s,]+/) : []
   const out: string[] = []
   for (const v of list) {

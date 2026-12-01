@@ -317,3 +317,27 @@ describe('retention exclusion_roles', () => {
     expect(res.excluded).toBe(0)
   })
 })
+
+describe('naming a role list (refusals, /explain, AI explain)', () => {
+  it('role ids by name, perm: entries by label; a perm: entry never reaches nivaro_roles', async () => {
+    const { db } = await import('../../../db/index.js')
+    const { roleNames } = await import('../../../services/transition-refusal-words.js')
+    const asked: Array<[string, unknown[]]> = []
+    vi.mocked(db).mockImplementation(((table: string) => ({
+      whereIn: (_c: string, v: unknown[]) => {
+        asked.push([table, v])
+        return {
+          select: async () =>
+            table === 'nivaro_roles'
+              ? [{ id: ROLE, name: 'Approver' }]
+              : [{ key: 'efp.create_pub_request', label: 'Create PUB Request' }]
+        }
+      }
+    })) as never)
+    expect(await roleNames([ROLE.toLowerCase(), PERM])).toEqual([
+      'Approver',
+      'anyone with “Create PUB Request”'
+    ])
+    expect(asked.find(([t]) => t === 'nivaro_roles')?.[1]).toEqual([ROLE.toLowerCase()])
+  })
+})

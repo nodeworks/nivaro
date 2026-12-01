@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type Anthropic from '@anthropic-ai/sdk'
+import type { FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { logActivity } from './activity.js'
@@ -233,6 +234,26 @@ export async function reserveDraftAttempt(
   return used >= cap ? { ok: false, used } : { ok: true, used: used + 1 }
 }
 
+/**
+ * The role part of the gate — ONE answer for taskDoAccess and GET /task-do/me (which decides
+ * whether the button shows): the allowed roles (a `perm:<key>` entry admits its holders), or
+ * core.ai.task_do beside the list. An empty list = everyone, as before.
+ */
+export async function taskDoRoleAllows(
+  user: User,
+  settings: TaskDoSettings,
+  req?: FastifyRequest
+): Promise<boolean> {
+  if (settings.allowed_roles.length === 0) return true
+  const permissions = await permissionsForLists(user, [settings.allowed_roles], req)
+  const listed = roleListMatches(
+    settings.allowed_roles,
+    { role: user?.role ?? null, isAdmin: false, permissions },
+    true
+  )
+  return listed || (await holdsPermission(user, AI_TASK_DO, req))
+}
+
 export async function taskDoAccess(user: User, task: DoTask): Promise<TaskDoAccess> {
   const settings = await getTaskDoSettings()
   const kind = kindOf(task)
@@ -246,18 +267,8 @@ export async function taskDoAccess(user: User, task: DoTask): Promise<TaskDoAcce
   if (kind === 'ticket' ? !settings.tickets_enabled : !settings.tasks_enabled) {
     return no('off', `Let AI do this is off for ${kind === 'ticket' ? 'support tickets' : 'tasks'}`)
   }
-  // The allowed roles (a `perm:<key>` entry admits its holders), or core.ai.task_do beside
-  // the list. An empty list = everyone, as before.
-  if (settings.allowed_roles.length > 0) {
-    const permissions = await permissionsForLists(user, [settings.allowed_roles])
-    const listed = roleListMatches(
-      settings.allowed_roles,
-      { role: user?.role ?? null, isAdmin: false, permissions },
-      true
-    )
-    if (!listed && !(await holdsPermission(user, AI_TASK_DO)))
-      return no('role', 'Your role may not use Let AI do this')
-  }
+  if (!(await taskDoRoleAllows(user, settings)))
+    return no('role', 'Your role may not use Let AI do this')
   if (
     kind === 'ticket' &&
     settings.ticket_categories.length > 0 &&

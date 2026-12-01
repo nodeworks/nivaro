@@ -43,7 +43,12 @@ import {
   RECORDS_TAKE_OVER_LOCK,
   TRACKERS_CREATE_ISSUE
 } from '../../../services/core-permissions/role-lists.js'
-import { authorRoleIds, bustAuthorRoleCache, isAuthor } from '../../../services/help-videos.js'
+import {
+  authorRoleIds,
+  bustAuthorRoleCache,
+  isAuthor,
+  parseVisibility
+} from '../../../services/help-videos.js'
 import { passesCreateRoles } from '../../../services/trackers/create-access.js'
 
 const LISTED = 'aaaaaaaa-1111-4111-8111-111111111111'
@@ -101,6 +106,13 @@ describe('core.help_videos.author', () => {
     perms.held.set('h1', new Set(['custom.Video_Crew']))
     expect(await isAuthor(holder as never, false)).toBe(true)
     expect(await isAuthor(removed as never, false)).toBe(false)
+  })
+
+  it('video visibility keeps a perm: entry verbatim (role ids upper-cased as before)', () => {
+    const vis = parseVisibility(
+      JSON.stringify({ mode: 'roles', role_ids: [LISTED.toLowerCase(), 'perm:custom.Video_Crew'] })
+    )
+    expect(vis.role_ids).toEqual([LISTED.toUpperCase(), 'perm:custom.Video_Crew'])
   })
 })
 

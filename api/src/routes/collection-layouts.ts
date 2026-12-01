@@ -1289,18 +1289,9 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
     })
     let reason = res.reason
     if (reason?.role_ids?.length) {
-      const names = new Map(
-        (
-          (await db('nivaro_roles').whereIn('id', reason.role_ids).select('id', 'name')) as Array<{
-            id: string
-            name: string
-          }>
-        ).map((r) => [String(r.id).toUpperCase(), r.name])
-      )
-      reason = {
-        ...reason,
-        role_names: reason.role_ids.map((id) => names.get(id.toUpperCase()) ?? id)
-      }
+      // Role ids by name, a `perm:` entry by its permission's label (never a uuid lookup).
+      const { roleNames } = await import('../services/transition-refusal-words.js')
+      reason = { ...reason, role_names: await roleNames(reason.role_ids.map(String)) }
     }
     // The Summary this form gets (summary per form): same picker, the form's desktop id.
     let summary: { layout_id: number; name: string; reason: 'pinned' | 'default' } | null = null

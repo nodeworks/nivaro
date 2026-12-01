@@ -269,7 +269,9 @@ export {
  *  or unreadable value reads as everyone (every video is created with one). */
 export function parseVisibility(raw: unknown): Visibility {
   const v = json<Record<string, unknown> | null>(raw, null)
-  const ids = Array.isArray(v?.role_ids) ? (v?.role_ids as unknown[]).map(up).filter(Boolean) : []
+  const ids = Array.isArray(v?.role_ids)
+    ? (v?.role_ids as unknown[]).map(authorEntry).filter(Boolean)
+    : []
   if (v?.mode === 'roles') return { mode: 'roles', role_ids: [...new Set(ids)] }
   return { mode: 'everyone', role_ids: [] }
 }
@@ -334,8 +336,9 @@ export function bustAuthorRoleCache(): void {
   authorCache.value = null
 }
 /**
- * One stored author-roles entry: a role id upper-cased (how the list has always been compared),
- * a `perm:<key>` entry (special permissions) kept exactly as saved — a key is case-sensitive.
+ * One stored role-list entry (author roles, video visibility): a role id upper-cased (how they
+ * have always been compared), a `perm:<key>` entry (special permissions) kept exactly as
+ * saved — a key is case-sensitive.
  */
 function authorEntry(v: unknown): string {
   const s = String(v ?? '').trim()

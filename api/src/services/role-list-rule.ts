@@ -2,6 +2,12 @@
 // The one rule for "may this person pass a role list": role ids and `perm:<key>` entries.
 export const PERM_PREFIX = 'perm:'
 
+/** A permission key's shape (letters, digits, `.`, `_`, `-`; up to 160). */
+export const PERM_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/
+
+/** A whole role-list entry naming a special permission: `perm:<key>`. */
+export const PERM_ENTRY_RE = /^perm:[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/
+
 export function isPermEntry(entry: string): boolean {
   return typeof entry === 'string' && entry.startsWith(PERM_PREFIX)
 }

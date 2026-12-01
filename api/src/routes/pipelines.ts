@@ -727,6 +727,22 @@ async function mayReassignOwners(
 }
 
 /**
+ * Of `items` in `collection`, the ones the caller may see (role policy, row filter, User
+ * Scopes) — the owner-matrix previews' narrowing for a non-admin. Fails closed: an error = none.
+ */
+function visibleAsCaller(req: FastifyRequest) {
+  return async (collection: string, items: string[]): Promise<string[]> => {
+    try {
+      const gates = await compileAccessGates(req.user!, collection)
+      if (!gates.permitted) return []
+      return [...(await visibleIds(gates, items))]
+    } catch {
+      return []
+    }
+  }
+}
+
+/**
  * Read gate for the per-record pipeline reads (instance, owners, approval
  * brief): the caller must be able to read the record as themselves (the same
  * check the start/move paths use, with action 'read'). Sends the 403/404 and
@@ -1294,8 +1310,10 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     // Dead seats belong to the same question ("who actually covers this
     // pipeline?"), so the coverage surface reports both problem classes in
     // one response: unowned-record clusters + suspended/redacted seat holders.
+    // A non-admin (core.pipelines.edit_owner_matrix) sees the gaps among the records they may
+    // see only — counts, sample ids and values included.
     const [clusters, deadRows, instDead] = await Promise.all([
-      analyzeOwnerGaps(id),
+      analyzeOwnerGaps(id, req.isAdmin ? {} : { visible: visibleAsCaller(req) }),
       db('nivaro_pipeline_owner_group_users as gu')
         .join('nivaro_pipeline_owner_groups as g', 'g.id', 'gu.group')
         .join('nivaro_users as u', 'u.id', 'gu.user')
@@ -1341,7 +1359,8 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         clusters: explained,
         dead_seats: {
           group_seats: deadRows.reduce((sum, r) => sum + Number(r.seats), 0),
-          instance_seats: Number(instDead?.c ?? 0),
+          // Counted over every record: not told to a non-admin.
+          instance_seats: req.isAdmin ? Number(instDead?.c ?? 0) : 0,
           users: (() => {
             // Redacted users have no meaningful name left — collapsing them
             // into one anonymous entry beats a wall of "Redacted Redacted".
@@ -2859,6 +2878,14 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     // Condition values are echoed only for fields the caller's policy reads.
     const readable = isAdmin ? null : await getAllowedFields(req.user!, 'read', collection)
     const mayRead = (f: string) => !readable || readable.includes('*') || readable.includes(f)
+    // The gate's own rule: role ids case-blind, a held `perm:` entry passes.
+    const simPermissions = isAdmin
+      ? undefined
+      : await permissionsForLists(
+          req.user,
+          transitions.map((tx) => tx.required_roles),
+          req
+        )
 
     const simTransitions = transitions.map((tx) => {
       const fromOk = tx.from_state === null || tx.from_state === currentState
@@ -2875,7 +2902,12 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       const conditionsPass = ruleResults.every((r) => r.passed)
       const roles = (parseJson(tx.required_roles) as string[] | null) ?? []
       const rolePass =
-        isAdmin || roles.length === 0 || (userRole != null && roles.includes(userRole))
+        isAdmin ||
+        roleListMatches(
+          roles,
+          { role: userRole, isAdmin: false, permissions: simPermissions },
+          true
+        )
       return {
         id: tx.id,
         label: tx.label,
@@ -5193,13 +5225,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         body.filters ?? [],
         req.isAdmin
           ? {}
-          : {
-              visible: async (collection, items) => {
-                const gates = await compileAccessGates(req.user!, collection)
-                if (!gates.permitted) return []
-                return [...(await visibleIds(gates, items))]
-              }
-            }
+          : { visible: visibleAsCaller(req) }
       )
       return reply.send({ data })
     } catch (err) {
