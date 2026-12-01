@@ -35,17 +35,25 @@ vi.mock('../../../admin-base.js', async (orig) => ({
   servesAdminSpa: false
 }))
 // The consent page authenticates like every route; here the session's user stands in.
-vi.mock('../../../middleware/authenticate.js', () => ({
-  requireAuth: vi.fn(async () => {}),
-  authenticate: vi.fn(
-    async (req: { session?: { userId?: string }; authMethod?: string; user?: unknown }) => {
-      const id = req.session?.userId
-      if (!id) throw Object.assign(new Error('Unauthorized'), { statusCode: 401 })
-      req.authMethod = 'session'
-      req.user = { id, status: 'active', first_name: 'Pat', last_name: 'Lee' }
-    }
-  )
+// core.mcp.connect is seeded to every role: this person holds it.
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(async () => true)
 }))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    requireAuth: vi.fn(async () => {}),
+    authenticate: vi.fn(
+      async (req: { session?: { userId?: string }; authMethod?: string; user?: unknown }) => {
+        const id = req.session?.userId
+        if (!id) throw Object.assign(new Error('Unauthorized'), { statusCode: 401 })
+        req.authMethod = 'session'
+        req.user = { id, status: 'active', first_name: 'Pat', last_name: 'Lee' }
+      }
+    )
+  } as Record<string, unknown>
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin ?? (async () => {}) }
+})
 
 const { oauthPublicRoutes } = await import('../../../routes/oauth.js')
 const { resolveAccessToken, listGrants, revokeGrant } = await import(

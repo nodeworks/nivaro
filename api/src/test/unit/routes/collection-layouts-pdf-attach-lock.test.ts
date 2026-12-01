@@ -15,13 +15,17 @@ const t = vi.hoisted(() => ({
   updatable: true
 }))
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: 'U-APPROVER', role: 'R-WORKFLOW-APPROVERS', first_name: 'Ann' }
-    req.isAdmin = false
-  }),
-  requireAdmin: vi.fn(async () => {})
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: 'U-APPROVER', role: 'R-WORKFLOW-APPROVERS', first_name: 'Ann' }
+      req.isAdmin = false
+    }),
+    requireAdmin: vi.fn(async () => {})
+  } as Record<string, unknown>
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin ?? (async () => {}) }
+})
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
 vi.mock('../../../db/index.js', () => {
   // Per table (alias dropped): every read answers the table's rows; whereNull is honoured (an

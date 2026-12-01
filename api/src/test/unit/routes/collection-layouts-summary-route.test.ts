@@ -3,13 +3,19 @@ import { join } from 'node:path'
 import Fastify from 'fastify'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-user', role: 'r1' }
-    req.isAdmin = false
-  }),
-  requireAdmin: vi.fn(async () => {})
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(
+      async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
+        req.user = { id: 'test-user', role: 'r1' }
+        req.isAdmin = false
+      }
+    ),
+    requireAdmin: vi.fn(async () => {})
+  } as Record<string, unknown>
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin ?? (async () => {}) }
+})
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 
 // A tiny knex stand-in: rows per table, `where` filters by equality, thenable.

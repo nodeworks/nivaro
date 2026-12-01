@@ -81,16 +81,24 @@ const fake = vi.hoisted(() => {
   return { db, tables, inserts, reset, failInsertInto }
 })
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-user', role: 'user' }
-    req.isAdmin = false
-  }),
-  requireAdmin: vi.fn(async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-admin', role: 'admin-role' }
-    req.isAdmin = true
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(
+      async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
+        req.user = { id: 'test-user', role: 'user' }
+        req.isAdmin = false
+      }
+    ),
+    requireAdmin: vi.fn(
+      async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
+        req.user = { id: 'test-admin', role: 'admin-role' }
+        req.isAdmin = true
+      }
+    )
+  } as Record<string, unknown>
+  // Special permissions: a non-holder is refused as by requireAdmin.
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin ?? (async () => {}) }
+})
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../services/permissions.js', () => ({
   can: vi.fn(async () => true),
