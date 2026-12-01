@@ -689,13 +689,19 @@ async function ownerAddRefusal(
   req: FastifyRequest,
   instance: Pick<WorkflowInstance, 'id' | 'collection' | 'item' | 'current_state'> & {
     completed_at?: Date | null
-  }
+  },
+  /** false = the key core.records.reassign_owners does not count (a self-add). */
+  opts: { viaKey?: boolean } = {}
 ): Promise<string | null> {
   if (req.isAdmin) return null
   if (!req.user) return 'Unauthorized'
   if (!instance.current_state || instance.completed_at)
     return 'This record has no current step to hand off'
-  if (await mayReassignOwners(req, instance.collection, String(instance.item))) return null
+  if (
+    opts.viaKey !== false &&
+    (await mayReassignOwners(req, instance.collection, String(instance.item)))
+  )
+    return null
   const owner = await checkTransitionOwner({
     user: req.user,
     isAdmin: false,
@@ -4525,31 +4531,30 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       // owners and delegates — the require_owner answer) may, and a
       // non-admin hands off the current step only. Adding yourself is no
       // exception: it would let anyone who can read a record approve it.
-      const refusal = await ownerAddRefusal(req, instance)
-      if (refusal) return reply.code(403).send({ error: refusal })
-      // core.records.reassign_owners never lets its holder make themselves an owner: a
-      // non-admin adds themselves only as an owner of the current step already (above).
-      if (
-        !req.isAdmin &&
-        String(body.user).toLowerCase() === String(req.user!.id).toLowerCase() &&
-        (await mayReassignOwners(req, collection, String(item))) &&
-        !(
-          await checkTransitionOwner({
-            user: req.user!,
-            isAdmin: false,
-            collection,
-            item: String(item),
-            instanceId: String(instance.id)
-          })
-        ).allowed
-      )
-        return reply.code(403).send({ error: 'You cannot add yourself as an owner' })
-      if (!req.isAdmin && !(await mayReassignOwners(req, collection, String(item)))) {
+      // core.records.reassign_owners never admits a self-add: adding yourself follows the
+      // owner rule alone (as before this permission), and a holder refused by it hears
+      // SELF_ASSIGN_NOT_ALLOWED.
+      const selfAdd =
+        !req.isAdmin && String(body.user).toLowerCase() === String(req.user!.id).toLowerCase()
+      const viaKey =
+        !req.isAdmin && !selfAdd && (await mayReassignOwners(req, collection, String(item)))
+      const holderSelf =
+        selfAdd && (await hasPermission(req.user!, RECORDS_REASSIGN_OWNERS, req))
+      const selfRefused = () =>
+        reply.code(403).send({
+          error: 'You cannot add yourself as an owner',
+          code: 'SELF_ASSIGN_NOT_ALLOWED'
+        })
+      const refusal = await ownerAddRefusal(req, instance, { viaKey: !selfAdd })
+      if (refusal) return holderSelf ? selfRefused() : reply.code(403).send({ error: refusal })
+      if (!req.isAdmin && !viaKey) {
         if (
           body.state &&
           String(body.state).toUpperCase() !== String(instance.current_state ?? '').toUpperCase()
         )
-          return reply.code(403).send({ error: 'You can hand off only the current step' })
+          return holderSelf
+            ? selfRefused()
+            : reply.code(403).send({ error: 'You can hand off only the current step' })
         body.state = instance.current_state
       }
       if (body.state && !UUID_SHAPE.test(String(body.state)))

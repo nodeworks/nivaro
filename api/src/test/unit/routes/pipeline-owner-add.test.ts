@@ -151,7 +151,30 @@ describe('POST /pipelines/instance/:collection/:item/owners', () => {
     who.reassign = true
     const res = await add({ user: ME, state: LATER })
     expect(res.statusCode).toBe(403)
+    expect(res.json().code).toBe('SELF_ASSIGN_NOT_ALLOWED')
     expect(inserts).toHaveLength(0)
+  })
+
+  it('core.records.reassign_owners: a holder who owns the current step still cannot take a later one', async () => {
+    who.reassign = true
+    who.owner = true
+    const res = await add({ user: ME, state: LATER })
+    expect(res.statusCode).toBe(403)
+    expect(res.json().code).toBe('SELF_ASSIGN_NOT_ALLOWED')
+    expect(inserts).toHaveLength(0)
+  })
+
+  it('self-add without the key is exactly as before: an owner adds themselves to the current step only', async () => {
+    who.owner = true
+    expect((await add({ user: ME })).statusCode).toBe(201)
+    expect(inserts[0]).toMatchObject({ user: ME, state: CUR })
+    inserts.length = 0
+    const later = await add({ user: ME, state: LATER })
+    expect(later.statusCode).toBe(403)
+    expect(later.json()).toEqual({ error: 'You can hand off only the current step' })
+    // A holder who owns the step keeps that same owner path.
+    who.reassign = true
+    expect((await add({ user: ME })).statusCode).toBe(201)
   })
 
   it('core.records.reassign_owners: nothing to reassign on a finished record', async () => {
