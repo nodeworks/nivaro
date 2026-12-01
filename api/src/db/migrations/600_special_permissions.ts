@@ -18,6 +18,9 @@ import { longText } from '../portable-ddl.js'
  *  - nivaro_permission_grants  who holds what: subject_kind role | user, effect allow | deny
  *                              (deny only for a user), expires_at (user only), one row per
  *                              permission + subject
+ *  - nivaro_submission_forms.created_via_permission, nivaro_webhooks.created_via_permission +
+ *    created_by: what a non-admin made through a permission keeps working only while its maker
+ *    still holds it.
  */
 export async function up(knex: Knex): Promise<void> {
   if (!(await knex.schema.hasTable('nivaro_permissions'))) {
@@ -79,9 +82,29 @@ export async function up(knex: Knex): Promise<void> {
     await knex.schema.alterTable('nivaro_submission_forms', (t) => {
       t.boolean('created_via_permission').nullable()
     })
+
+  // A webhook a NON-admin made through core.webhooks.manage: it sends only while its maker
+  // (created_by) is an administrator or still holds the key and reads its collections in full
+  // (services/webhook-dispatch.ts makerMayStillSend). NULL = every other webhook, unchanged.
+  if (await knex.schema.hasTable('nivaro_webhooks')) {
+    if (!(await knex.schema.hasColumn('nivaro_webhooks', 'created_via_permission')))
+      await knex.schema.alterTable('nivaro_webhooks', (t) => {
+        t.boolean('created_via_permission').nullable()
+      })
+    if (!(await knex.schema.hasColumn('nivaro_webhooks', 'created_by')))
+      await knex.schema.alterTable('nivaro_webhooks', (t) => {
+        t.uuid('created_by').nullable()
+      })
+  }
 }
 
 export async function down(knex: Knex): Promise<void> {
+  if (await knex.schema.hasTable('nivaro_webhooks'))
+    for (const col of ['created_via_permission', 'created_by'])
+      if (await knex.schema.hasColumn('nivaro_webhooks', col))
+        await knex.schema.alterTable('nivaro_webhooks', (t) => {
+          t.dropColumn(col)
+        })
   if (
     (await knex.schema.hasTable('nivaro_submission_forms')) &&
     (await knex.schema.hasColumn('nivaro_submission_forms', 'created_via_permission'))

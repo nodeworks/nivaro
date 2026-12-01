@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
+import { hasColumn } from '../lib/column-probe.js'
 import { assertSafeUrl, safeFetch } from '../lib/ssrf.js'
 import { adminRefusal, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
@@ -120,6 +121,21 @@ async function conditionsColumn(raw: unknown): Promise<{ conditions?: string | n
   if (!conditionsColumnExists.value) return {}
   const rules = parseWebhookConditions(raw)
   return { conditions: rules.length ? JSON.stringify(rules) : null }
+}
+
+/** A non-admin's new webhook carries its maker (migration 600 columns, when present). */
+async function permissionMade(
+  req: FastifyRequest
+): Promise<{ created_via_permission?: boolean; created_by?: string }> {
+  if (req.isAdmin === true || !req.user?.id) return {}
+  const [flag, by] = await Promise.all([
+    hasColumn('nivaro_webhooks', 'created_via_permission'),
+    hasColumn('nivaro_webhooks', 'created_by')
+  ])
+  return {
+    ...(flag ? { created_via_permission: true } : {}),
+    ...(by ? { created_by: String(req.user.id) } : {})
+  }
 }
 
 // ─── Routes ─────────────────────────────────────────────────────────────────
@@ -260,6 +276,9 @@ export async function webhooksRoutes(app: FastifyInstance) {
         signing_secret: body.signing_secret ?? null,
         enabled: body.enabled ?? true,
         ...(await conditionsColumn(body.conditions)),
+        // Made through core.webhooks.manage: it sends only while its maker still may
+        // (services/webhook-dispatch.ts makerMayStillSend). Admin-made: NULL, unchanged.
+        ...(await permissionMade(req)),
         created_at: now,
         updated_at: now
       })

@@ -124,6 +124,32 @@ describe('migration 600: special permissions', () => {
     await up(db)
   })
 
+  it('adds nivaro_webhooks.created_via_permission + created_by (nullable) when the table exists; down drops them', async () => {
+    await down(db)
+    await db.schema.dropTableIfExists('nivaro_webhooks')
+    await up(db)
+    expect(await db.schema.hasTable('nivaro_webhooks')).toBe(false)
+    await down(db)
+    await db.schema.createTable('nivaro_webhooks', (t) => {
+      t.increments('id')
+      t.string('name')
+    })
+    await db('nivaro_webhooks').insert({ name: 'Admin-made' })
+    await up(db)
+    await up(db)
+    for (const col of ['created_via_permission', 'created_by'])
+      expect(await db.schema.hasColumn('nivaro_webhooks', col)).toBe(true)
+    // Every older webhook keeps NULL (unchanged: always sends).
+    const row = await db('nivaro_webhooks').first()
+    expect(row.created_via_permission).toBeNull()
+    expect(row.created_by).toBeNull()
+    await down(db)
+    for (const col of ['created_via_permission', 'created_by'])
+      expect(await db.schema.hasColumn('nivaro_webhooks', col)).toBe(false)
+    await db.schema.dropTable('nivaro_webhooks')
+    await up(db)
+  })
+
   it('down drops both', async () => {
     await down(db)
     expect(await db.schema.hasTable('nivaro_permissions')).toBe(false)

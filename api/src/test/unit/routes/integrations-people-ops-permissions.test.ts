@@ -224,6 +224,8 @@ beforeEach(async () => {
     t.string('signing_secret')
     t.boolean('enabled')
     t.text('conditions')
+    t.boolean('created_via_permission')
+    t.string('created_by', 36)
     t.timestamps()
   })
   await db.schema.createTable('nivaro_webhook_deliveries', (t) => {
@@ -322,6 +324,18 @@ describe('core.webhooks.manage', () => {
     h.access.orders = { read: true }
     const res = await call('POST', '/api/webhooks', as('core.webhooks.manage'), hook(['orders']))
     expect(res.statusCode).toBe(201)
+    // Made through the permission: it sends only while its maker still may (webhook-dispatch).
+    const row = await db('nivaro_webhooks').first('created_via_permission', 'created_by')
+    expect(Boolean(row.created_via_permission)).toBe(true)
+    expect(row.created_by).toBe(HOLDER)
+  })
+
+  it('an administrator-made webhook carries no maker flag (unchanged)', async () => {
+    const res = await call('POST', '/api/webhooks', asAdmin, hook(['orders']))
+    expect(res.statusCode).toBe(201)
+    const row = await db('nivaro_webhooks').first('created_via_permission', 'created_by')
+    expect(row.created_via_permission).toBeNull()
+    expect(row.created_by).toBeNull()
   })
 
   it.each([

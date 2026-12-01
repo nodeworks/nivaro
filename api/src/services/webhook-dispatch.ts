@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { db } from '../db/index.js'
 import { assertSafeUrl, safeFetch } from '../lib/ssrf.js'
+import { appMap, appSet } from './app-state.js'
 import { noteWebhookDelivery } from './traffic-taps/webhooks.js'
 import {
   type ConditionRule,
@@ -46,6 +47,80 @@ export interface DispatchableWebhook {
   enabled?: boolean
   /** JSON `[{field, op, value}]`, AND. Empty = every record. */
   conditions?: string | null
+  /** Made by a non-admin through core.webhooks.manage (migration 600): sends only while its
+   *  maker still may (makerMayStillSend). NULL = every other webhook, unchanged. */
+  created_via_permission?: unknown
+  /** Who made it (set with created_via_permission). */
+  created_by?: string | null
+}
+
+/** Per app: each permission-made webhook's verdict, for a short while (one write fires many). */
+const makerVerdicts = appMap<string, { ok: boolean; until: number }>()
+/** Per app: permission-made webhooks already logged as held back (logged once until they send
+ *  again). */
+const heldBackLogged = appSet<string>()
+const MAKER_VERDICT_MS = 15_000
+
+function flagged(v: unknown): boolean {
+  return v === true || v === 1 || v === '1'
+}
+
+/**
+ * May a webhook still send? Only one a non-admin made through core.webhooks.manage
+ * (created_via_permission) is judged: its maker must be an active person who is an administrator
+ * now, or who still holds core.webhooks.manage AND still reads every one of its collections in
+ * full (the rule the webhook routes apply when the maker manages it). A webhook that sends whole
+ * records must stop when the person who aimed it loses the right to. Any read error, a missing
+ * maker or no collections = held back. Every other webhook (admin-made) always may.
+ */
+export async function makerMayStillSend(wh: DispatchableWebhook): Promise<boolean> {
+  if (!flagged(wh.created_via_permission)) return true
+  const key = `${wh.id}\u0000${String(wh.created_by ?? '').toLowerCase()}`
+  const hit = makerVerdicts.get(key)
+  if (hit && hit.until > Date.now()) return hit.ok
+  let ok = false
+  try {
+    ok = await judgeMaker(wh)
+  } catch {
+    ok = false
+  }
+  if (makerVerdicts.size >= 5_000) makerVerdicts.clear()
+  makerVerdicts.set(key, { ok, until: Date.now() + MAKER_VERDICT_MS })
+  const id = String(wh.id)
+  if (ok) heldBackLogged.delete(id)
+  else if (!heldBackLogged.has(id)) {
+    heldBackLogged.add(id)
+    console.warn(
+      `[webhook] ${id}: not sent — its maker no longer manages webhooks over all of its collections (core.webhooks.manage)`
+    )
+  }
+  return ok
+}
+
+async function judgeMaker(wh: DispatchableWebhook): Promise<boolean> {
+  if (!wh.created_by) return false
+  const maker = (await db('nivaro_users')
+    .where({ id: String(wh.created_by) })
+    .first('id', 'role', 'status', 'account_kind')) as
+    | { id: string; role: string | null; status: string | null; account_kind: string | null }
+    | undefined
+  if (!maker || String(maker.status ?? '').toLowerCase() !== 'active') return false
+  const { isAdminRole } = await import('./permissions.js')
+  if (await isAdminRole(maker as never)) return true
+  const [{ hasPermission }, { WEBHOOKS_MANAGE }, { readsCollectionsInFull }] = await Promise.all([
+    import('./special-permissions.js'),
+    import('./core-permissions/integrations-people-ops.js'),
+    import('./ops-permission-gates.js')
+  ])
+  if (!(await hasPermission(maker as never, WEBHOOKS_MANAGE))) return false
+  const collections = parseJson<string[]>(wh.collections ?? null) ?? []
+  return readsCollectionsInFull(maker as never, collections)
+}
+
+/** Drop the maker verdicts (tests; a webhook or a grant changed). */
+export function forgetWebhookMakerVerdicts(): void {
+  makerVerdicts.clear()
+  heldBackLogged.clear()
 }
 
 export const WEBHOOK_CONDITION_OPS = [
@@ -394,6 +469,9 @@ export async function fireWebhooks(
           continue
         }
       }
+
+      // A webhook a non-admin made sends only while its maker still may (core.webhooks.manage).
+      if (!(await makerMayStillSend(wh))) continue
 
       // Fire-and-forget — never block the mutation.
       dispatchWebhook(wh, event, payload).catch((err: unknown) => {
