@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { apiKeyLoosening } from '../../../services/api-key-tighten.js'
+import { apiKeyFieldShapeError, apiKeyLoosening } from '../../../services/api-key-tighten.js'
 
 // core.api_keys.create_own: a holder changing their own key may only tighten it.
 
@@ -63,5 +63,63 @@ describe('apiKeyLoosening', () => {
         }
       )
     ).toBeNull()
+  })
+})
+
+describe('apiKeyFieldShapeError (runs before the tighten check and the write)', () => {
+  it.each([
+    [{ is_active: 1 }],
+    [{ is_active: 'true' }],
+    [{ sandbox: 0 }],
+    [{ rate_limit_per_minute: '600' }],
+    [{ rate_limit_per_minute: 1.5 }],
+    [{ rate_limit_per_minute: -1 }],
+    [{ expires_at: 'never' }],
+    [{ expires_at: 0 }],
+    [{ ip_allowlist: '10.0.0.1' }],
+    [{ ip_allowlist: [''] }],
+    [{ scope_restrictions: { dimension: 'zone' } }],
+    [{ scope_restrictions: [{ dimension: 'zone', values: [{}] }] }],
+    [{ scopes: 'all' }],
+    [{ scopes: [{ collection: '', actions: [] }] }]
+  ])('refuses %j', (body) => {
+    expect(apiKeyFieldShapeError(body)).not.toBeNull()
+  })
+
+  it('takes the exact stored shapes, and null where a limit may be cleared', () => {
+    expect(
+      apiKeyFieldShapeError({
+        is_active: false,
+        sandbox: true,
+        rate_limit_per_minute: 30,
+        expires_at: '2027-01-01T00:00:00.000Z',
+        ip_allowlist: ['10.0.0.1'],
+        scope_restrictions: [{ dimension: 'zone', values: [1, 'a'] }],
+        scopes: [{ collection: 'orders', actions: ['read'] }]
+      })
+    ).toBeNull()
+    expect(
+      apiKeyFieldShapeError({
+        rate_limit_per_minute: null,
+        expires_at: null,
+        ip_allowlist: null,
+        scope_restrictions: null
+      })
+    ).toBeNull()
+  })
+
+  it('a cleared limit (null) is still a loosening for a holder', () => {
+    expect(apiKeyLoosening({ rate_limit_per_minute: 60 }, { rate_limit_per_minute: null })).toBe(
+      'rate_limit_per_minute'
+    )
+    expect(apiKeyLoosening({ ip_allowlist: '["10.0.0.1"]' }, { ip_allowlist: null })).toBe(
+      'ip_allowlist'
+    )
+    expect(
+      apiKeyLoosening(
+        { scope_restrictions: '[{"dimension":"zone","values":[1]}]' },
+        { scope_restrictions: null }
+      )
+    ).toBe('scope_restrictions')
   })
 })

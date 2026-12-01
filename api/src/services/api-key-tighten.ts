@@ -41,6 +41,72 @@ function restrictionsWithin(next: Restriction[], had: Restriction[]): boolean {
   })
 }
 
+/**
+ * The shape check that runs BEFORE apiKeyLoosening and the write, for every caller: each field
+ * the tighten check judges must already be the exact value that will be stored (no 1 / 'true' /
+ * '60' standing in for a boolean or a number). Null = fine, else the 400 message.
+ */
+export function apiKeyFieldShapeError(body: Record<string, unknown>): string | null {
+  for (const f of ['is_active', 'sandbox'] as const)
+    if (body[f] !== undefined && typeof body[f] !== 'boolean') return `${f} must be true or false`
+  const rate = body.rate_limit_per_minute
+  if (
+    rate !== undefined &&
+    rate !== null &&
+    !(typeof rate === 'number' && Number.isInteger(rate) && rate >= 0)
+  )
+    return 'rate_limit_per_minute must be a whole number or null'
+  const exp = body.expires_at
+  if (
+    exp !== undefined &&
+    exp !== null &&
+    !(typeof exp === 'string' && Number.isFinite(new Date(exp).getTime()))
+  )
+    return 'expires_at must be a date or null'
+  const ips = body.ip_allowlist
+  if (
+    ips !== undefined &&
+    ips !== null &&
+    !(Array.isArray(ips) && ips.every((ip) => typeof ip === 'string' && ip.trim() !== ''))
+  )
+    return 'ip_allowlist must be a list of addresses or null'
+  const sr = body.scope_restrictions
+  if (
+    sr !== undefined &&
+    sr !== null &&
+    !(
+      Array.isArray(sr) &&
+      sr.every(
+        (r) =>
+          r &&
+          typeof r === 'object' &&
+          typeof (r as Restriction).dimension === 'string' &&
+          Array.isArray((r as Restriction).values) &&
+          (r as Restriction).values.every((v) => typeof v === 'string' || typeof v === 'number')
+      )
+    )
+  )
+    return 'scope_restrictions must be a list of { dimension, values[] }'
+  const sc = body.scopes
+  if (
+    sc !== undefined &&
+    !(
+      Array.isArray(sc) &&
+      sc.every(
+        (s) =>
+          s &&
+          typeof s === 'object' &&
+          typeof (s as Scope).collection === 'string' &&
+          (s as Scope).collection !== '' &&
+          Array.isArray((s as Scope).actions) &&
+          (s as Scope).actions.every((a) => typeof a === 'string')
+      )
+    )
+  )
+    return 'scopes must be a list of { collection, actions[] }'
+  return null
+}
+
 export function apiKeyLoosening(
   existing: Record<string, unknown>,
   body: Record<string, unknown>

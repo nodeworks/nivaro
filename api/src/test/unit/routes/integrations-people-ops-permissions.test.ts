@@ -536,6 +536,40 @@ describe('core.api_keys.create_own', () => {
       }
     )
     expect(tighter.statusCode).toBe(200)
+    // Look-alike values never reach the check: 400 before anything is judged or written.
+    await db('nivaro_api_keys').where({ id: mine.id }).update({ is_active: false })
+    for (const body of [
+      { is_active: 1 },
+      { is_active: 'true' },
+      { rate_limit_per_minute: '600' },
+      { expires_at: 'never' }
+    ]) {
+      const res = await call(
+        'PATCH',
+        `/api/api-keys/${mine.id}`,
+        as('core.api_keys.create_own'),
+        body
+      )
+      expect(res.statusCode).toBe(400)
+    }
+    const reactivate = await call(
+      'PATCH',
+      `/api/api-keys/${mine.id}`,
+      as('core.api_keys.create_own'),
+      { is_active: true }
+    )
+    expect(reactivate.statusCode).toBe(403)
+    const stillOff = (await db('nivaro_api_keys').where({ id: mine.id }).first('is_active')) as {
+      is_active: unknown
+    }
+    expect(Boolean(stillOff.is_active)).toBe(false)
+    const cleared = await call(
+      'PATCH',
+      `/api/api-keys/${mine.id}`,
+      as('core.api_keys.create_own'),
+      { rate_limit_per_minute: null }
+    )
+    expect(cleared.statusCode).toBe(403)
     // An administrator loosens freely.
     expect(
       (await call('PATCH', `/api/api-keys/${mine.id}`, asAdmin, { rate_limit_per_minute: 600 }))

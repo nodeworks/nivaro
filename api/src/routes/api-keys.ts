@@ -9,7 +9,7 @@ import {
   requireAdminOrPermission
 } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
-import { apiKeyLoosening } from '../services/api-key-tighten.js'
+import { apiKeyFieldShapeError, apiKeyLoosening } from '../services/api-key-tighten.js'
 import { API_KEYS_CREATE_OWN } from '../services/core-permissions/integrations-people-ops.js'
 import { hubScopeRefusal } from '../services/hub/api/scopes.js'
 import { bumpUserAccessVersion, permissionCacheEnabled } from '../services/permission-cache.js'
@@ -174,6 +174,8 @@ export async function apiKeysRoutes(app: FastifyInstance) {
     if (mintRefusal) return reply.code(403).send(mintRefusal)
     const body = (req.body ?? {}) as ApiKeyBody
     if (!body.name?.trim()) return reply.code(400).send({ error: 'name is required' })
+    const shapeError = apiKeyFieldShapeError(body as Record<string, unknown>)
+    if (shapeError) return reply.code(400).send({ error: shapeError })
     // A holder's key is always their own.
     if (
       !req.isAdmin &&
@@ -249,6 +251,10 @@ export async function apiKeysRoutes(app: FastifyInstance) {
     const body = (req.body ?? {}) as ApiKeyBody
     const existing = await db('nivaro_api_keys').where({ id }).first()
     if (!ownKey(req, existing)) return reply.code(404).send({ error: 'API key not found' })
+    // Every judged field must already be the exact value that is stored (true, not 1 / 'true'):
+    // the tighten check below and the write read the same values.
+    const shapeError = apiKeyFieldShapeError(body as Record<string, unknown>)
+    if (shapeError) return reply.code(400).send({ error: shapeError })
     // A holder only tightens their key: an administrator may have narrowed it.
     if (!req.isAdmin) {
       const loosened = apiKeyLoosening(existing, body as Record<string, unknown>)
