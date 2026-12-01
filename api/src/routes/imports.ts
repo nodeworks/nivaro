@@ -1754,7 +1754,15 @@ export async function importsRoutes(app: FastifyInstance) {
       const index = await openMatchIndex(collection, matchFields, linkFields)
       const tuple = matchFields.map((f) => payload[f])
       if (index?.usable(tuple)) {
-        const found = await index.lookup(tuple)
+        const matched = await index.lookup(tuple)
+        // A holder of "Run imports": a match on a record they cannot read is no match at all
+        // (no AMBIGUOUS_MATCH and no id built on it).
+        const found = req.isAdmin
+          ? matched
+          : await (async () => {
+              const ok = await readableIds(req.user as User, collection, matched.map(String))
+              return matched.filter((m) => ok.has(String(m)))
+            })()
         if (found.length > 1) {
           const labelOf = await importFieldLabels(collection)
           return reply.code(409).send({
@@ -1764,19 +1772,7 @@ export async function importsRoutes(app: FastifyInstance) {
         }
         if (found.length === 1) {
           if (job.duplicate_strategy !== 'overwrite' && job.duplicate_strategy !== 'merge')
-            return reply.send({
-              // A holder of "Run imports" never learns the id of a record they cannot read.
-              data: {
-                id:
-                  req.isAdmin ||
-                  (await readableIds(req.user as User, collection, [String(found[0])])).has(
-                    String(found[0])
-                  )
-                    ? found[0]
-                    : null
-              },
-              outcome: 'skipped'
-            })
+            return reply.send({ data: { id: found[0] }, outcome: 'skipped' })
           const updated = await updateOne(req.user!, collection, found[0], payload, req)
           return reply.send({ data: updated, outcome: 'updated' })
         }

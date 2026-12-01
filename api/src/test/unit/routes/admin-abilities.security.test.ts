@@ -144,6 +144,7 @@ vi.mock('../../../services/search-like.js', async (orig) => ({
 // Reads as the holder: in `things` they can read record 1 only.
 vi.mock('../../../services/items.js', async (orig) => ({
   ...(await orig<object>()),
+  createOne: vi.fn(async () => ({ id: 99 })),
   readItems: vi.fn(
     async (_u: unknown, c: string, q: { filter?: { id?: { _in?: unknown[] } } }) => ({
       data: (q.filter?.id?._in ?? [])
@@ -544,10 +545,18 @@ describe('core.imports.run', () => {
         url: `/imports/${MINE}/repair-row`,
         payload: { values: { code, name: 'q' } }
       })
+    // B matches only a record they cannot read: exactly like no match (a create, as them).
     const hidden = await repair('B')
     expect(hidden.statusCode, hidden.body).toBe(200)
-    expect(hidden.json()).toMatchObject({ outcome: 'skipped', data: { id: null } })
+    expect(hidden.json()).toMatchObject({ outcome: 'created', data: { id: 99 } })
     expect(String((await repair('A')).json().data.id)).toBe('1')
+    // A second record coded A they cannot read: no AMBIGUOUS_MATCH for them, an admin gets it.
+    await db()('things').insert({ id: 3, code: 'A', name: 'hidden twin' })
+    const twin = await repair('A')
+    expect(twin.json()).toMatchObject({ outcome: 'skipped', data: { id: '1' } })
+    as('admin')
+    expect((await repair('A')).json().code).toBe('AMBIGUOUS_MATCH')
+    await db()('things').where({ id: 3 }).delete()
   })
 
   it('a holder needs create on the collection', async () => {
