@@ -6,6 +6,7 @@ import { logActivity } from '../services/activity.js'
 import { appBox } from '../services/app-state.js'
 import { parseJson, toJsonStr } from '../services/pipeline-engine.js'
 import { announceToTenant } from '../services/record-events.js'
+import { permissionsForLists, roleListMatches } from '../services/role-list-access.js'
 
 /**
  * Feature flags (#651): ship dark, enable per role or percentage.
@@ -54,11 +55,16 @@ export async function featureFlagRoutes(app: FastifyInstance): Promise<void> {
     const userId = String(req.user?.id ?? '')
     const role = String(req.user?.role ?? '')
     const enabled: string[] = []
+    // A `perm:<key>` entry in role_ids opens the flag to holders of that key.
+    const permissions = await permissionsForLists(
+      req.user,
+      rows.filter((f) => f.enabled).map((f) => f.role_ids),
+      req
+    )
     for (const f of rows) {
       if (!f.enabled) continue
       const roles = (parseJson(f.role_ids) as string[] | null) ?? []
-      if (roles.length > 0 && !roles.map((r) => r.toUpperCase()).includes(role.toUpperCase()))
-        continue
+      if (!roleListMatches(roles, { role, isAdmin: false, permissions }, true)) continue
       if (f.percentage != null && f.percentage < 100 && bucketOf(userId, f.key) >= f.percentage)
         continue
       enabled.push(f.key)

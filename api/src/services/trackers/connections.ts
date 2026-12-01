@@ -90,7 +90,8 @@ function roleList(raw: unknown): string[] {
   const seen = new Set<string>()
   for (const v of raw) {
     if (typeof v !== 'string') continue
-    const id = v.trim().slice(0, 100)
+    // 200: a `perm:<key>` entry (special permissions) is up to 165 characters.
+    const id = v.trim().slice(0, 200)
     const key = id.toLowerCase()
     if (!id || seen.has(key)) continue
     seen.add(key)

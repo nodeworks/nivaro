@@ -303,7 +303,13 @@ export async function questionRecipients(
     .select('id')) as Array<{
     id: unknown
   }>
-  const roles = [...new Set([...(await authorRoleIds()), ...adminRoles.map((r) => up(r.id))])]
+  // Role ids only: a `perm:` entry is not a role (its holders are not looked up here).
+  const roles = [
+    ...new Set([
+      ...(await authorRoleIds()).filter((r) => !r.startsWith('perm:')),
+      ...adminRoles.map((r) => up(r.id))
+    ])
+  ]
   if (!roles.length) return []
   const found = (await db('nivaro_users')
     .whereIn('role', roles)

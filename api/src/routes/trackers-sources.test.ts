@@ -37,7 +37,11 @@ vi.mock('../db/index.js', () => {
   return { db }
 })
 vi.mock('../services/trackers/create-access.js', () => ({
-  mayCreateFrom: async () => ({ ok: true })
+  mayCreateFrom: async () => ({ ok: true }),
+  // The role half of the real rule (perm: entries are pinned in create-access-permissions.test.ts).
+  passesCreateRoles: async (req: { user?: { role?: string } }, roles: unknown[] | null) =>
+    !!req.user?.role &&
+    (roles ?? []).some((r) => String(r).toLowerCase() === String(req.user?.role).toLowerCase())
 }))
 
 const fullView = {

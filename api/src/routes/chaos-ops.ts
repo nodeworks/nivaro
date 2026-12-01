@@ -71,7 +71,7 @@ async function stillOperator(userId: string): Promise<boolean> {
       | { status?: string; role?: string | null; admin_access?: boolean | number | null }
       | undefined
     if (!row || row.status !== 'active') return false
-    return isChaosOperator({ role: row.role ?? null }, !!row.admin_access)
+    return isChaosOperator({ id: userId, role: row.role ?? null }, !!row.admin_access)
   } catch {
     return false
   }

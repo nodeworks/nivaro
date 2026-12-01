@@ -6,6 +6,7 @@ import { castText, qi, sqlDialect } from '../db/sql-dialect.js'
 import { authenticate, requireAdmin, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { registerAppKeyed } from '../services/app-forget.js'
+import { RECORDS_TAKE_OVER_LOCK } from '../services/core-permissions/role-lists.js'
 import { EDIT_LOCKED, lockHolderVerdict } from '../services/edit-lock.js'
 import { isAuthor, isUuid } from '../services/help-videos.js'
 import { isLockingEnabled, lockHolderName } from '../services/item-lock-guard.js'
@@ -23,6 +24,11 @@ import {
   lockWindowMs
 } from '../services/lock-presence.js'
 import { announceRecordAspect } from '../services/record-events.js'
+import {
+  holdsPermission,
+  permissionsForLists,
+  roleListMatches
+} from '../services/role-list-access.js'
 import { currentTenantKey, tenantScopedRoom } from '../services/tenant-rooms.js'
 
 /** The lock/queue `user` column as text for a case-insensitive id match (uuid columns off SQL Server). */
@@ -557,10 +563,14 @@ export async function callerCanEditRecord(req: FastifyRequest, collection: strin
 
 const NOT_EDITABLE = { error: 'You may not change this record', code: 'NOT_EDITABLE' }
 
-/** Takeover permission (#256): admins, and roles in settings.lock_takeover_roles. */
-async function mayTakeOver(
-  user: { role?: string | null } | undefined,
-  isAdmin: boolean
+/**
+ * Takeover permission (#256): admins, roles in settings.lock_takeover_roles (a `perm:<key>`
+ * entry there admits its holders), and holders of core.records.take_over_lock beside the list.
+ */
+export async function mayTakeOver(
+  user: { id?: string | null; role?: string | null } | undefined,
+  isAdmin: boolean,
+  req?: FastifyRequest
 ): Promise<boolean> {
   if (isAdmin) return true
   let allowed: string[] = []
@@ -574,8 +584,12 @@ async function mayTakeOver(
   } catch {
     allowed = []
   }
-  const mine = String(user?.role ?? '').toUpperCase()
-  return allowed.some((r) => String(r).toUpperCase() === mine)
+  if (!Array.isArray(allowed)) allowed = []
+  const who = user?.id ? { id: String(user.id), role: user.role ?? null } : null
+  const permissions = await permissionsForLists(who, [allowed], req)
+  if (roleListMatches(allowed, { role: user?.role ?? null, isAdmin: false, permissions }, false))
+    return true
+  return holdsPermission(who, RECORDS_TAKE_OVER_LOCK, req)
 }
 
 export async function itemLocksRoutes(app: FastifyInstance) {
@@ -728,7 +742,7 @@ export async function itemLocksRoutes(app: FastifyInstance) {
     const [locked_by_name, locked_by_idle_minutes, may_take_over] = await Promise.all([
       lockHolderName(lock.user),
       holderIdleMinutes(lock.user),
-      lock.user === req.user!.id ? false : mayTakeOver(req.user, !!req.isAdmin)
+      lock.user === req.user!.id ? false : mayTakeOver(req.user, !!req.isAdmin, req)
     ])
     return reply.send({
       data: {
@@ -832,7 +846,7 @@ export async function itemLocksRoutes(app: FastifyInstance) {
           locked_by_name: await lockHolderName(existing.user),
           note: existing.note ?? null,
           expires_at: existing.expires_at,
-          may_take_over: await mayTakeOver(req.user, !!req.isAdmin),
+          may_take_over: await mayTakeOver(req.user, !!req.isAdmin, req),
           taken_over: await wasTakenOverFrom(app, collection, item, me, existing.user)
         })
       }
@@ -864,7 +878,7 @@ export async function itemLocksRoutes(app: FastifyInstance) {
               locked_by_name: await lockHolderName(winner.user),
               note: winner.note ?? null,
               expires_at: winner.expires_at,
-              may_take_over: await mayTakeOver(req.user, !!req.isAdmin)
+              may_take_over: await mayTakeOver(req.user, !!req.isAdmin, req)
             })
           }
         }
@@ -1010,7 +1024,7 @@ export async function itemLocksRoutes(app: FastifyInstance) {
       if (!(await isLockingEnabled(collection))) {
         return reply.send({ data: null, locking_disabled: true })
       }
-      if (!(await mayTakeOver(req.user, !!req.isAdmin))) {
+      if (!(await mayTakeOver(req.user, !!req.isAdmin, req))) {
         return reply.code(403).send({ error: 'Your role may not take over locks' })
       }
       if (!(await callerCanEditRecord(req, collection, item))) {

@@ -5,6 +5,8 @@ import { logActivity } from './activity.js'
 import { deleteDefaultsForUser } from './field-defaults.js'
 import { noteUsersDeactivated } from './inactive-people-notice.js'
 import { isMachineAccount } from './machine-accounts.js'
+import { permissionsForLists, roleListMatches, roleListOf } from './role-list-access.js'
+import { permKeyOf } from './role-list-rule.js'
 
 export const DEFAULT_REDACT_FIELDS = [
   'first_name',
@@ -290,7 +292,32 @@ export async function findRetentionCandidates(
     )) as RetentionUserRow[]
 
   const { candidates, skipped } = judgeRetentionCandidates(users, policy, cutoff, now)
-  return { cutoff, candidates, skipped }
+  const kept = await withoutPermissionExclusions(candidates, users, policy.exclusion_roles)
+  skipped.excluded += candidates.length - kept.length
+  return { cutoff, candidates: kept, skipped }
+}
+
+/**
+ * A `perm:<key>` entry in exclusion_roles (special permissions) keeps its holders out, like a
+ * role does. Judged after the pure pass, for the candidates only (a person's keys are read per
+ * person), so a policy without such an entry reads nothing more. Admins hold every key.
+ */
+export async function withoutPermissionExclusions(
+  candidates: RetentionCandidate[],
+  users: RetentionUserRow[],
+  exclusionRoles: unknown
+): Promise<RetentionCandidate[]> {
+  const entries = roleListOf(exclusionRoles).filter((e) => permKeyOf(e) !== null)
+  if (entries.length === 0 || candidates.length === 0) return candidates
+  const roleOf = new Map(users.map((u) => [String(u.id).toLowerCase(), u.role ?? null]))
+  const out: RetentionCandidate[] = []
+  for (const c of candidates) {
+    const who = { id: c.id, role: roleOf.get(c.id.toLowerCase()) ?? null }
+    const permissions = await permissionsForLists(who, [entries])
+    if (roleListMatches(entries, { role: null, isAdmin: false, permissions }, false)) continue
+    out.push(c)
+  }
+  return out
 }
 
 export async function executeRetentionPolicy(

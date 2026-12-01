@@ -26,8 +26,10 @@ import {
   type StoredPlanDoc,
   sameId
 } from './ai-plans.js'
+import { AI_TASK_DO } from './core-permissions/role-lists.js'
 import { getApp } from './io-holder.js'
 import { announceRecordHelp } from './record-help.js'
+import { holdsPermission, permissionsForLists, roleListMatches } from './role-list-access.js'
 import { nameOf, notifyTicket, SUPPORT_KIND, type TicketRow } from './support-tickets.js'
 import { logTaskEvent, type TaskRow } from './tasks.js'
 
@@ -244,11 +246,18 @@ export async function taskDoAccess(user: User, task: DoTask): Promise<TaskDoAcce
   if (kind === 'ticket' ? !settings.tickets_enabled : !settings.tasks_enabled) {
     return no('off', `Let AI do this is off for ${kind === 'ticket' ? 'support tickets' : 'tasks'}`)
   }
-  if (
-    settings.allowed_roles.length > 0 &&
-    !settings.allowed_roles.some((r) => sameId(r, user.role))
-  )
-    return no('role', 'Your role may not use Let AI do this')
+  // The allowed roles (a `perm:<key>` entry admits its holders), or core.ai.task_do beside
+  // the list. An empty list = everyone, as before.
+  if (settings.allowed_roles.length > 0) {
+    const permissions = await permissionsForLists(user, [settings.allowed_roles])
+    const listed = roleListMatches(
+      settings.allowed_roles,
+      { role: user?.role ?? null, isAdmin: false, permissions },
+      true
+    )
+    if (!listed && !(await holdsPermission(user, AI_TASK_DO)))
+      return no('role', 'Your role may not use Let AI do this')
+  }
   if (
     kind === 'ticket' &&
     settings.ticket_categories.length > 0 &&

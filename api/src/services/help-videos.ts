@@ -8,6 +8,7 @@ import { logActivity } from './activity.js'
 import { appBox, appMap } from './app-state.js'
 import type { InstanceIdentity } from './branch-instances.js'
 import { appNowForAuth } from './chaos/clock.js'
+import { HELP_VIDEOS_AUTHOR } from './core-permissions/role-lists.js'
 import {
   cleanVersionNote,
   firstChange,
@@ -55,6 +56,8 @@ import {
 } from './help-video-walk.js'
 import { getApp } from './io-holder.js'
 import { grantKey } from './oauth-store.js'
+import { holdsPermission, permissionsForLists, roleListMatches } from './role-list-access.js'
+import { isPermEntry } from './role-list-rule.js'
 import { appBoundSigInput } from './tenancy/credential-binding.js'
 
 // Help videos: who may author and watch, and the video/version lifecycle.
@@ -296,7 +299,9 @@ export async function forgetHelpVideoRole(roleId: string): Promise<void> {
     .where({ id: 1 })
     .first('help_video_author_roles')
     .catch(() => null)
-  const authors = json<unknown[]>(settings?.help_video_author_roles, []).map(up).filter(Boolean)
+  const authors = json<unknown[]>(settings?.help_video_author_roles, [])
+    .map(authorEntry)
+    .filter(Boolean)
   if (authors.includes(rid)) {
     const rest = authors.filter((r) => r !== rid)
     await db('nivaro_settings')
@@ -328,20 +333,37 @@ const authorCache = appBox<{ at: number; ids: string[] } | null>(() => null)
 export function bustAuthorRoleCache(): void {
   authorCache.value = null
 }
+/**
+ * One stored author-roles entry: a role id upper-cased (how the list has always been compared),
+ * a `perm:<key>` entry (special permissions) kept exactly as saved — a key is case-sensitive.
+ */
+function authorEntry(v: unknown): string {
+  const s = String(v ?? '').trim()
+  return isPermEntry(s) ? s : up(s)
+}
+/** The author-roles list: role ids (upper-case) and `perm:<key>` entries (verbatim). */
 export async function authorRoleIds(): Promise<string[]> {
   if (authorCache.value && Date.now() - authorCache.value.at < 30_000) return authorCache.value.ids
   const row = await db('nivaro_settings')
     .where({ id: 1 })
     .first('help_video_author_roles')
     .catch(() => null)
-  const ids = json<unknown[]>(row?.help_video_author_roles, []).map(up).filter(Boolean)
+  const ids = json<unknown[]>(row?.help_video_author_roles, []).map(authorEntry).filter(Boolean)
   authorCache.value = { at: Date.now(), ids }
   return ids
 }
+/**
+ * Admins; people whose role is in the author roles; holders of a `perm:` entry there; and
+ * holders of core.help_videos.author (beside the list — a person Removed from it keeps a
+ * listed role).
+ */
 export async function isAuthor(user: User, isAdmin: boolean): Promise<boolean> {
   if (isAdmin) return true
-  if (!user.role) return false
-  return (await authorRoleIds()).includes(up(user.role))
+  const list = await authorRoleIds()
+  const permissions = await permissionsForLists(user, [list])
+  if (roleListMatches(list, { role: user?.role ?? null, isAdmin: false, permissions }, false))
+    return true
+  return holdsPermission(user, HELP_VIDEOS_AUTHOR)
 }
 
 type MasqueradeAuthor = { user: User; role: Record<string, unknown> | null; isAdmin: boolean }

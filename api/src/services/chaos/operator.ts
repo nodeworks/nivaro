@@ -1,5 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { authenticate } from '../../middleware/authenticate.js'
+import { CHAOS_OPERATE } from '../core-permissions/role-lists.js'
+import { holdsPermission, permissionsForLists, roleListMatches } from '../role-list-access.js'
 import { getChaosSettings } from './settings.js'
 
 /**
@@ -15,6 +17,7 @@ import { getChaosSettings } from './settings.js'
 export async function isChaosOperator(
   user:
     | {
+        id?: string | null
         role?: string | null
         admin_access?: boolean
       }
@@ -23,10 +26,20 @@ export async function isChaosOperator(
   isAdmin: boolean
 ): Promise<boolean> {
   if (isAdmin) return true
-  const role = user?.role ? String(user.role).toLowerCase() : null
-  if (!role) return false
   const settings = await getChaosSettings()
-  return settings.operator_roles.includes(role)
+  // A role in operator_roles, a `perm:<key>` entry there (its holders), or
+  // core.chaos.operate beside the list. The chaos gate (CHAOS_ENABLED, production) still applies.
+  const who = user?.id ? { id: String(user.id), role: user.role ?? null } : null
+  const permissions = await permissionsForLists(who, [settings.operator_roles])
+  if (
+    roleListMatches(
+      settings.operator_roles,
+      { role: user?.role ?? null, isAdmin: false, permissions },
+      false
+    )
+  )
+    return true
+  return holdsPermission(who, CHAOS_OPERATE)
 }
 
 export async function requireChaosOperator(
