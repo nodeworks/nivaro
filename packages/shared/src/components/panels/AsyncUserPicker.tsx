@@ -10,11 +10,14 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
  *  record's View as person bar). `value` is a user id, '' for none. */
 export function AsyncUserPicker({
   value,
-  onChange
+  onChange,
+  excludeIds
 }: {
   value: string
   /** `person` = the row that was picked (id + display name), absent when cleared. */
   onChange: (v: string, person?: { id: string; name: string }) => void
+  /** People never offered (compared case-insensitively), e.g. yourself where the server refuses it. */
+  excludeIds?: readonly string[]
 }) {
   const client = useNivaroClient()
   const [open, setOpen] = useState(false)
@@ -58,7 +61,8 @@ export function AsyncUserPicker({
     enabled: !!value,
     staleTime: 5 * 60_000
   })
-  const users = data ?? []
+  const excluded = new Set((excludeIds ?? []).map((id) => id.toUpperCase()))
+  const users = (data ?? []).filter((u) => !excluded.has(String(u.id).toUpperCase()))
   // The row the person just picked is kept as it was, so the field names them at once — the
   // search results go when the list closes and the card read may not have answered yet.
   const [pickedRow, setPickedRow] = useState<User | null>(null)

@@ -191,3 +191,31 @@ describe('POST /pipelines/instance/:collection/:item/owners', () => {
     expect(res.statusCode).toBe(400)
   })
 })
+
+describe('GET /pipelines/instance/:collection/:item/owners flags', () => {
+  async function flags() {
+    const app = Fastify({ logger: false })
+    await app.register(pipelinesRoutes, { prefix: '/pipelines' })
+    const res = await app.inject({ method: 'GET', url: '/pipelines/instance/workflows/42/owners' })
+    expect(res.statusCode).toBe(200)
+    return res.json().meta as { can_add: boolean; can_add_self: boolean }
+  }
+
+  it('a reassign-owners holder who does not own the step: others yes, self no (as the POST)', async () => {
+    who.reassign = true
+    expect(await flags()).toEqual({ can_add: true, can_add_self: false })
+    expect((await add({ user: ME })).statusCode).toBe(403)
+    expect((await add({ user: OTHER })).statusCode).toBe(201)
+  })
+
+  it('an owner of the step may add anyone, themselves included', async () => {
+    who.owner = true
+    expect(await flags()).toEqual({ can_add: true, can_add_self: true })
+  })
+
+  it('neither owner nor holder: nothing; an admin: everything', async () => {
+    expect(await flags()).toEqual({ can_add: false, can_add_self: false })
+    who.admin = true
+    expect(await flags()).toEqual({ can_add: true, can_add_self: true })
+  })
+})

@@ -128,6 +128,21 @@ describe('owner matrix routes', () => {
   })
 })
 
+describe('owner matrix outline (admin page for holders, Task 19)', () => {
+  it('a holder lists pipelines and reads one outline; a non-holder gets neither', async () => {
+    expect((await call('GET', '/pipelines/owner-matrix/templates')).statusCode).toBe(403)
+    expect((await call('GET', `/pipelines/${T}/owner-matrix/outline`)).statusCode).toBe(403)
+    s.holds.add(KEY)
+    const list = await call('GET', '/pipelines/owner-matrix/templates')
+    expect(list.statusCode).toBe(200)
+    expect(list.json()).toEqual({ data: [] })
+    // The mocked db finds no template: 404, never the full editor read.
+    expect((await call('GET', `/pipelines/${T}/owner-matrix/outline`)).statusCode).toBe(404)
+    expect((await call('GET', `/pipelines/${T}`)).statusCode).toBe(403)
+    expect((await call('GET', '/pipelines')).statusCode).toBe(403)
+  })
+})
+
 describe('owner previews count only what the holder may see', () => {
   it('owner impact narrows to visible records for a holder, fails closed on error', async () => {
     s.holds.add(KEY)

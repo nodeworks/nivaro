@@ -680,6 +680,31 @@ export function pickInstancePerItem<
   return out
 }
 
+/** Bindings with their owner dimensions (flags and cascade parsed), in dimension order. */
+async function withOwnerDimensions<B extends { id: number }>(
+  bindings: B[]
+): Promise<Array<B & { dimensions: OwnerDimension[] }>> {
+  const bindingIds = bindings.map((b) => b.id)
+  const dimensions = bindingIds.length
+    ? await db<OwnerDimension>('nivaro_pipeline_owner_dimensions')
+        .whereIn('binding', bindingIds)
+        .orderBy('sort')
+        .select('*')
+    : []
+  const dimsByBinding = new Map<number, OwnerDimension[]>()
+  for (const d of dimensions) {
+    const arr = dimsByBinding.get(d.binding) ?? []
+    arr.push({
+      ...d,
+      is_row_axis: coerceBool(d.is_row_axis),
+      required: coerceBool(d.required),
+      cascade: parseJson(d.cascade ?? null)
+    } as unknown as OwnerDimension)
+    dimsByBinding.set(d.binding, arr)
+  }
+  return bindings.map((b) => ({ ...b, dimensions: dimsByBinding.get(b.id) ?? [] }))
+}
+
 /**
  * Who may add an owner to a record's pipeline: admins, and the people who own
  * its current step (checkTransitionOwner — groups, manual owners, delegates).
@@ -1758,29 +1783,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       .orderBy('label')
 
     const bindings = await db<WorkflowBinding>('nivaro_workflow_bindings').where({ template: id })
-
-    const bindingIds = bindings.map((b) => b.id)
-    const dimensions = bindingIds.length
-      ? await db<OwnerDimension>('nivaro_pipeline_owner_dimensions')
-          .whereIn('binding', bindingIds)
-          .orderBy('sort')
-          .select('*')
-      : []
-    const dimsByBinding = new Map<number, OwnerDimension[]>()
-    for (const d of dimensions) {
-      const arr = dimsByBinding.get(d.binding) ?? []
-      arr.push({
-        ...d,
-        is_row_axis: coerceBool(d.is_row_axis),
-        required: coerceBool(d.required),
-        cascade: parseJson(d.cascade ?? null)
-      } as unknown as OwnerDimension)
-      dimsByBinding.set(d.binding, arr)
-    }
-    const bindingsWithDimensions = bindings.map((b) => ({
-      ...b,
-      dimensions: dimsByBinding.get(b.id) ?? []
-    }))
+    const bindingsWithDimensions = await withOwnerDimensions(bindings)
 
     return reply.send({
       data: {
@@ -1792,6 +1795,52 @@ export async function pipelinesRoutes(app: FastifyInstance) {
           id,
           bindings.map((b) => b.collection)
         )
+      }
+    })
+  })
+
+  // Special permission core.pipelines.edit_owner_matrix: what the owner matrix needs to open in
+  // the admin (a holder never reads the rest of the editor). The pipelines by name, then one
+  // pipeline's steps and bindings with their owner dimensions — no moves, actions or settings.
+  // Everything here is already readable to a holder through the matrix routes themselves.
+  app.get('/owner-matrix/templates', { preHandler: ownerMxGuard }, async (_req, reply) => {
+    const templates = await db<WorkflowTemplate>('nivaro_workflow_templates')
+      .select('id', 'name', 'description', 'color', 'icon')
+      .orderBy('name')
+    const bindingRows = await db<WorkflowBinding>('nivaro_workflow_bindings').select(
+      'template',
+      'collection'
+    )
+    const bindingsMap = new Map<string, string[]>()
+    for (const b of bindingRows) {
+      const arr = bindingsMap.get(b.template) ?? []
+      arr.push(b.collection)
+      bindingsMap.set(b.template, arr)
+    }
+    return reply.send({
+      data: templates.map((t) => ({ ...t, collections: bindingsMap.get(t.id) ?? [] }))
+    })
+  })
+
+  app.get('/:id/owner-matrix/outline', { preHandler: ownerMxGuard }, async (req, reply) => {
+    const { id } = req.params as { id: string }
+    const template = await db<WorkflowTemplate>('nivaro_workflow_templates')
+      .where({ id })
+      .select('id', 'name', 'description', 'color', 'icon')
+      .first()
+    if (!template) return reply.code(404).send({ error: 'Not found' })
+    const states = await db<WorkflowState>('nivaro_workflow_states')
+      .where({ template: id })
+      .orderBy('sort')
+      .orderBy('label')
+    const bindings = await db<WorkflowBinding>('nivaro_workflow_bindings')
+      .where({ template: id })
+      .select('id', 'template', 'collection')
+    return reply.send({
+      data: {
+        ...template,
+        states: states.map(formatState),
+        bindings: await withOwnerDimensions(bindings)
       }
     })
   })
@@ -4507,9 +4556,15 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         'u.last_name',
         'u.email'
       )
-    // Whether "Add owner" may be offered: the POST's own rule, asked once.
+    // Whether "Add owner" may be offered: the POST's own rule. `can_add` = adding someone else
+    // (core.records.reassign_owners counts); `can_add_self` = adding yourself, which the POST
+    // judges by the owner rule alone (the key never admits a self-add), so the picker leaves
+    // the viewer out when it is false.
     const canAdd = (await ownerAddRefusal(req, instance)) === null
-    return reply.send({ data: owners, meta: { can_add: canAdd } })
+    const canAddSelf = req.isAdmin
+      ? canAdd
+      : canAdd && (await ownerAddRefusal(req, instance, { viaKey: false })) === null
+    return reply.send({ data: owners, meta: { can_add: canAdd, can_add_self: canAddSelf } })
   })
 
   app.post(
@@ -4538,8 +4593,7 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         !req.isAdmin && String(body.user).toLowerCase() === String(req.user!.id).toLowerCase()
       const viaKey =
         !req.isAdmin && !selfAdd && (await mayReassignOwners(req, collection, String(item)))
-      const holderSelf =
-        selfAdd && (await hasPermission(req.user!, RECORDS_REASSIGN_OWNERS, req))
+      const holderSelf = selfAdd && (await hasPermission(req.user!, RECORDS_REASSIGN_OWNERS, req))
       const selfRefused = () =>
         reply.code(403).send({
           error: 'You cannot add yourself as an owner',
