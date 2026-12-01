@@ -73,6 +73,11 @@ vi.mock('../../../services/collections.js', async (orig) => ({
   getFields: vi.fn(async () => [{ field: 'name', type: 'string', special: [] }]),
   getRelations: vi.fn(async () => [])
 }))
+vi.mock('../../../routes/queues.js', async (orig) => ({
+  ...(await orig<object>()),
+  // Every queue is readable except Q-SECRET.
+  canReadQueue: (q: { id?: unknown }) => String(q.id) !== 'Q-SECRET'
+}))
 vi.mock('../../../services/windowed-limit.js', () => ({
   overWindowLimit: vi.fn(async () => false)
 }))
@@ -571,6 +576,8 @@ describe('core.notifications.manage_others', () => {
   const KEY = 'core.notifications.manage_others'
   let app: FastifyInstance
   let othersSub = 0
+  let secretSub = 0
+  let queueSub = 0
 
   beforeAll(async () => {
     await db().schema.createTable('nivaro_notification_subscriptions', (t) => {
@@ -601,15 +608,37 @@ describe('core.notifications.manage_others', () => {
       })
       .returning('id')
     othersSub = Number(typeof row === 'object' ? (row as { id: number }).id : row)
+    const idOf = (r: unknown) => Number(typeof r === 'object' ? (r as { id: number }).id : r)
     // A rule on a collection nobody but an administrator may read.
-    await db()('nivaro_notification_subscriptions').insert({
-      user: ADMIN,
-      collection: 'secrets',
-      event_type: 'create',
-      is_active: true,
-      digest_frequency: 'instant',
-      created_at: new Date()
+    const [s1] = await db()('nivaro_notification_subscriptions')
+      .insert({
+        user: ADMIN,
+        collection: 'secrets',
+        event_type: 'create',
+        is_active: true,
+        digest_frequency: 'instant',
+        created_at: new Date()
+      })
+      .returning('id')
+    secretSub = idOf(s1)
+    // A queue rule on a readable collection whose queue the holder cannot read.
+    await db().schema.createTable('nivaro_queues', (t) => {
+      t.string('id').primary()
+      t.string('name')
     })
+    await db()('nivaro_queues').insert({ id: 'Q-SECRET', name: 'Secret queue' })
+    const [s2] = await db()('nivaro_notification_subscriptions')
+      .insert({
+        user: ADMIN,
+        collection: 'things',
+        queue_id: 'Q-SECRET',
+        event_type: 'create',
+        is_active: true,
+        digest_frequency: 'daily',
+        created_at: new Date()
+      })
+      .returning('id')
+    queueSub = idOf(s2)
     const { notificationSubscriptionsRoutes } = await import(
       '../../../routes/notification-subscriptions.js'
     )
@@ -634,6 +663,36 @@ describe('core.notifications.manage_others', () => {
     expect(
       (await app.inject({ method: 'GET', url: '/notification-subscriptions/admin/all' })).statusCode
     ).toBe(403)
+  })
+
+  it('a holder cannot touch, see or count a rule they could not read themselves', async () => {
+    hold(KEY)
+    as('holder')
+    for (const id of [secretSub, queueSub]) {
+      const patched = await app.inject({
+        method: 'PATCH',
+        url: `/notification-subscriptions/${id}`,
+        payload: { label: 'x' }
+      })
+      expect(patched.statusCode, String(id)).toBe(404)
+      const deleted = await app.inject({
+        method: 'DELETE',
+        url: `/notification-subscriptions/${id}`
+      })
+      expect(deleted.statusCode, String(id)).toBe(404)
+    }
+    type Stat = { collection: string; events: Record<string, number> }
+    const stats = (
+      await app.inject({ method: 'GET', url: '/notification-subscriptions/admin/stats' })
+    ).json() as { data: Stat[] }
+    // Only the plain `things` rule: the queue rule on `things` sits behind an unreadable queue.
+    expect(stats.data).toEqual([{ collection: 'things', events: { create: 1 }, total: 1 }])
+    as('admin')
+    const all = (
+      await app.inject({ method: 'GET', url: '/notification-subscriptions/admin/stats' })
+    ).json() as { data: Stat[] }
+    expect(all.data.find((r) => r.collection === 'things')?.events.create).toBe(2)
+    expect(all.data.find((r) => r.collection === 'secrets')?.events.create).toBe(1)
   })
 
   it("a holder lists, changes and removes another person's rules", async () => {

@@ -345,6 +345,10 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
     if (existing.user !== userId && !(await mayManageOthers(req))) {
       return reply.code(403).send({ error: 'Forbidden' })
     }
+    // A holder acts only on another person's rule they could read themselves.
+    if (existing.user !== userId && (await readableRules(req, [existing])).length === 0) {
+      return reply.code(404).send({ error: 'Not found' })
+    }
 
     if (
       body.digest_frequency !== undefined &&
@@ -415,10 +419,14 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
 
     const existing = await db('nivaro_notification_subscriptions')
       .where({ id: Number(id) })
-      .first('id', 'user')
+      .first('id', 'user', 'collection', 'queue_id')
     if (!existing) return reply.code(404).send({ error: 'Not found' })
     if (existing.user !== userId && !(await mayManageOthers(req))) {
       return reply.code(403).send({ error: 'Forbidden' })
+    }
+    // A holder acts only on another person's rule they could read themselves.
+    if (existing.user !== userId && (await readableRules(req, [existing])).length === 0) {
+      return reply.code(404).send({ error: 'Not found' })
     }
 
     await db('nivaro_notification_subscriptions')
@@ -477,10 +485,18 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const counted = await db('nivaro_notification_subscriptions')
         .where({ is_active: true })
-        .groupBy('collection', 'event_type')
-        .select('collection', 'event_type')
-        .count<{ collection: string; event_type: string; count: string | number }[]>({ count: '*' })
-      // A holder counts only collections they can read (queue rules have no collection).
+        .groupBy('collection', 'event_type', 'queue_id')
+        .select('collection', 'event_type', 'queue_id')
+        .count<
+          {
+            collection: string
+            event_type: string
+            queue_id: string | null
+            count: string | number
+          }[]
+        >({ count: '*' })
+      // A holder counts only rules they could read themselves: the collection, and the queue for
+      // a queue rule (readableRules); rules with no collection are not counted for anyone.
       const rows = req.isAdmin
         ? counted
         : await readableRules(
@@ -488,11 +504,12 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
             counted.filter((r) => r.collection != null)
           )
 
-      // Group by collection
+      // Group by collection (queue splits summed back together)
       const byCollection: Record<string, Record<string, number>> = {}
       for (const row of rows) {
         if (!byCollection[row.collection]) byCollection[row.collection] = {}
-        byCollection[row.collection][row.event_type] = Number(row.count)
+        byCollection[row.collection][row.event_type] =
+          (byCollection[row.collection][row.event_type] ?? 0) + Number(row.count)
       }
 
       const stats = Object.entries(byCollection).map(([collection, events]) => ({

@@ -16,6 +16,7 @@ import {
   entityTapDetails,
   HistoryUnavailableError
 } from '../services/traffic-entity-history.js'
+import { forTrafficHolder, holderExt } from '../services/traffic-holder-view.js'
 import {
   buildSnapshot,
   seenCallerKeys,
@@ -284,7 +285,9 @@ export async function trafficMapRoutes(app: FastifyInstance): Promise<void> {
     }
     const journalSeq = await currentSeq().catch(() => null)
     const { count, users } = socketCounts()
-    return { data: buildSnapshot(windowS as 60 | 300 | 900, { sockets: count, users, journalSeq }) }
+    const snap = buildSnapshot(windowS as 60 | 300 | 900, { sockets: count, users, journalSeq })
+    // A `core.traffic_map.view` holder never sees View-as or the people/security taps.
+    return { data: req.isAdmin ? snap : forTrafficHolder(snap) }
   })
 
   app.get('/catalog', async () => {
@@ -337,7 +340,8 @@ export async function trafficMapRoutes(app: FastifyInstance): Promise<void> {
           .code(400)
           .send({ error: 'key or window is not valid', code: 'ENTITY_DETAIL_PARAMS_INVALID' })
       }
-      return { data: await entityTapDetails(key, windowS, (o, m) => req.log.warn(o, m)) }
+      const details = await entityTapDetails(key, windowS, (o, m) => req.log.warn(o, m))
+      return { data: req.isAdmin ? details : holderExt(details) }
     }
   )
 

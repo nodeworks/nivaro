@@ -1504,19 +1504,27 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
           if (room === 'traffic-map' && (user as { api_key_scopes?: unknown }).api_key_scopes)
             return false
           const role = await db('nivaro_roles').where({ id: user.role }).first()
-          if (role?.admin_access) return true
-          // Special permission `core.traffic_map.view`: the Traffic Map's live feed only.
+          if (role?.admin_access) {
+            if (room === 'traffic-map') socket.data.trafficMapHolder = false
+            return true
+          }
+          // Special permission `core.traffic_map.view`: the Traffic Map's live feed only, as a
+          // holder (per-frame copies without View-as or the people/security taps).
           if (room !== 'traffic-map') return false
           const { hasPermission } = await import('../services/special-permissions.js')
           const { TRAFFIC_MAP_VIEW } = await import(
             '../services/core-permissions/ai-comms-reports.js'
           )
-          return hasPermission(user, TRAFFIC_MAP_VIEW)
+          const holds = await hasPermission(user, TRAFFIC_MAP_VIEW)
+          if (holds) socket.data.trafficMapHolder = true
+          return holds
         },
         () => {
           // Post-mortem 3.1: a Traffic Map page that reads `traffic-map:batch` says so on join
           // (traffic-map-batch.ts); one without the flag keeps per-frame events.
-          if (room === 'traffic-map') socket.data.trafficMapBatch = payload?.frames === 'batch'
+          if (room === 'traffic-map')
+            socket.data.trafficMapBatch =
+              payload?.frames === 'batch' && socket.data.trafficMapHolder !== true
           socket.join(name)
         }
       )

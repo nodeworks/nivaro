@@ -26,6 +26,7 @@ import {
   type TrafficKind,
   type TrafficLane
 } from './traffic-entities.js'
+import { forTrafficHolder } from './traffic-holder-view.js'
 import {
   batchStoreIds,
   dropBatchState,
@@ -1463,8 +1464,24 @@ export function emitFrameToLegacy(
   frame: FrameWire
 ): void {
   if (!m.legacy.length) return
-  const target = m.legacy.length === m.all ? room : m.legacy
-  ;(io.local ?? io).to(target).emit(TRAFFIC_MAP_EVENT, frame)
+  // `core.traffic_map.view` holders (not administrators) get their own copy without View-as and
+  // the people/security taps (socket.data.trafficMapHolder, set on join; always per-frame).
+  const map = io.sockets?.sockets
+  const holders = map
+    ? m.legacy.filter(
+        (sid) =>
+          (map.get(sid)?.data as { trafficMapHolder?: unknown } | undefined)?.trafficMapHolder ===
+          true
+      )
+    : []
+  if (holders.length === 0) {
+    const target = m.legacy.length === m.all ? room : m.legacy
+    ;(io.local ?? io).to(target).emit(TRAFFIC_MAP_EVENT, frame)
+    return
+  }
+  const admins = m.legacy.filter((sid) => !holders.includes(sid))
+  if (admins.length) (io.local ?? io).to(admins).emit(TRAFFIC_MAP_EVENT, frame)
+  ;(io.local ?? io).to(holders).emit(TRAFFIC_MAP_EVENT, forTrafficHolder(frame))
 }
 
 /**

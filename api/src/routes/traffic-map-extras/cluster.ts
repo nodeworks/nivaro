@@ -1,10 +1,12 @@
 // api/src/routes/traffic-map-extras/cluster.ts
+
 import type { FastifyInstance } from 'fastify'
 import { getLocalRealtimeStats } from '../../plugins/socketio.js'
 import { startInflightCluster } from '../../services/inflight-cluster.js'
 import { INSTANCE_ID, listInstances } from '../../services/instance-roster.js'
 import { getIo } from '../../services/io-holder.js'
 import { startTrafficCluster, trafficClusterRelay } from '../../services/traffic-cluster.js'
+import { forTrafficHolder } from '../../services/traffic-holder-view.js'
 import { buildSnapshot, type TrafficSnapshot } from '../../services/traffic-map.js'
 import { mergeSnapshots } from '../../services/traffic-merge.js'
 import { currentStoreId } from '../../services/traffic-taps.js'
@@ -81,10 +83,12 @@ export async function clusterRoutes(app: FastifyInstance): Promise<void> {
             .code(404)
             .send({ error: 'That API process did not answer', code: 'NODE_NOT_FOUND' })
         }
-        return { data: { ...one, node: want }, nodes, self: INSTANCE_ID }
+        const data = { ...one, node: want }
+        return { data: req.isAdmin ? data : forTrafficHolder(data), nodes, self: INSTANCE_ID }
       }
-      const merged = mergeSnapshots([...all.values()])
-      return { data: { ...merged, node: INSTANCE_ID }, nodes, self: INSTANCE_ID }
+      const merged = { ...mergeSnapshots([...all.values()]), node: INSTANCE_ID }
+      // A `core.traffic_map.view` holder never sees View-as or the people/security taps.
+      return { data: req.isAdmin ? merged : forTrafficHolder(merged), nodes, self: INSTANCE_ID }
     }
   )
 }
