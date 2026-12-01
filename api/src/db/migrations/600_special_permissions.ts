@@ -10,7 +10,9 @@ import { longText } from '../portable-ddl.js'
  *                              came from (core | extension | custom), retired_at for a
  *                              code-defined key no longer registered (its grants stay),
  *                              seeded_at once the first seed has run on this database,
- *                              sensitive = code marks it as one to give with care (shown as such)
+ *                              sensitive = code marks it as one to give with care (shown as such),
+ *                              registered_version = the Nivaro version that last registered it (an
+ *                              older process never retires a key a newer one registered)
  *  - nivaro_permission_grants  who holds what: subject_kind role | user, effect allow | deny
  *                              (deny only for a user), expires_at (user only), one row per
  *                              permission + subject
@@ -29,12 +31,18 @@ export async function up(knex: Knex): Promise<void> {
       t.dateTime('retired_at').nullable()
       t.dateTime('seeded_at').nullable()
       t.boolean('sensitive').notNullable().defaultTo(false)
+      t.string('registered_version', 32).nullable()
     })
-  } else if (!(await knex.schema.hasColumn('nivaro_permissions', 'sensitive'))) {
-    // A database that ran an earlier draft of this migration (unreleased) gets the column too.
-    await knex.schema.alterTable('nivaro_permissions', (t) => {
-      t.boolean('sensitive').notNullable().defaultTo(false)
-    })
+  } else {
+    // A database that ran an earlier draft of this migration (unreleased) gets the columns too.
+    if (!(await knex.schema.hasColumn('nivaro_permissions', 'sensitive')))
+      await knex.schema.alterTable('nivaro_permissions', (t) => {
+        t.boolean('sensitive').notNullable().defaultTo(false)
+      })
+    if (!(await knex.schema.hasColumn('nivaro_permissions', 'registered_version')))
+      await knex.schema.alterTable('nivaro_permissions', (t) => {
+        t.string('registered_version', 32).nullable()
+      })
   }
 
   if (!(await knex.schema.hasTable('nivaro_permission_grants'))) {

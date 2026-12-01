@@ -16,7 +16,11 @@ export type CorePermissionDef = {
   description?: string
   /** What holding it opens, in a sentence. */
   unlocks?: string
-  /** Role NAMES seeded the first time the key is registered on a database; '*' = every role. */
+  /**
+   * Role NAMES seeded the first time the key is registered on a database (never again, so an
+   * admin's later change sticks). '*' = every role that exists at that moment AND may sign in:
+   * roles with app_access false (First Access / Needs Authorization style) are skipped.
+   */
   defaultRoles?: string[] | '*'
   /** Give with care: the admin page marks it. */
   sensitive?: boolean

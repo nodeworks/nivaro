@@ -115,7 +115,8 @@ import { registerSearchScopes } from '../services/search-scopes.js'
 import {
   declarePermission,
   forgetDeclaredPermissions,
-  hasPermission
+  hasPermission,
+  markExtensionLoaded
 } from '../services/special-permissions.js'
 import { registerExtensionSignal, registerExtensionSignalAction } from './signal-registration.js'
 
@@ -1766,6 +1767,9 @@ async function loadExtension(
     }
 
     await ext.register(withDeprecationWarnings(extId, scopedCtx, scopedCtx.logger))
+    // Its register() finished: special permissions it no longer declares may now retire (an
+    // extension that failed above, or is absent, keeps its keys).
+    markExtensionLoaded(extId)
     // Schema steps the extension declared run now, in order, under the
     // migration lock (#826) — a failure is recorded, logged and does not
     // stop the extension loading: its readiness check says what is wrong.
@@ -2151,6 +2155,7 @@ export async function loadCloudExtensions(
       }
 
       await ext.register(withDeprecationWarnings(extId, scopedCtx, ctx.logger))
+      markExtensionLoaded(extId)
       await runSchemaSteps(extId, ctx.database, { logger: ctx.logger })
 
       // Load optional manifest.json for UI bundle support

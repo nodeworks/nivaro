@@ -1347,7 +1347,10 @@ export async function authRoutes(app: FastifyInstance) {
         // (usePermission); the server still judges every action itself.
         permissions: await import('../services/special-permissions.js')
           .then(async (m) => [...(await m.permissionsOf(req.user as User, req))].sort())
-          .catch(() => [] as string[]),
+          .catch((err) => {
+            req.log.warn({ err }, '[special-permissions] /auth/me permissions failed')
+            return [] as string[]
+          }),
         // Still in the new-user flow (migration 330): 'first_access' (nothing asked yet) |
         // 'needs_authorization' (waiting for review) | null. By the settings' role ids, never a
         // role name — apps show the awaiting-authorization screen from it.

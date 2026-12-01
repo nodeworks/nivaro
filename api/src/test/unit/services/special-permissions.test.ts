@@ -180,6 +180,8 @@ async function registerPub(defaultRoles = ['Workflow Creator', 'Workflow Approve
     { key: PUB, label: 'Create PUB Request', defaultRoles },
     { kind: 'extension', extensionId: 'efp-ops' }
   )
+  // As the loader does once efp-ops' register() finished: its stale keys may retire.
+  sp.markExtensionLoaded('efp-ops')
 }
 
 const future = () => new Date(Date.now() + 86_400_000).toISOString()

@@ -2,6 +2,7 @@ import type { FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { isUniqueViolation } from '../lib/unique-violation.js'
 import type { User } from '../types.js'
+import { NIVARO_VERSION } from '../version.js'
 import { onAccessStampBump } from './access-stamp.js'
 import { logActivity } from './activity.js'
 import { appMap } from './app-state.js'
@@ -53,6 +54,8 @@ export interface PermissionRow {
   seeded_at: unknown
   /** Code marks it as one to give with care (the admin page says so). Admin-made: false. */
   sensitive: boolean
+  /** The Nivaro version that last registered it (code-defined); null for admin-made. */
+  registered_version?: string | null
 }
 
 export interface PermissionDef {
@@ -335,6 +338,12 @@ export type CodeSource = { kind: 'core' | 'extension'; extensionId?: string }
  * it (syncDeclaredPermissions) on that app's own database.
  */
 const declared = new Map<string, { def: PermissionDef; source: CodeSource }>()
+/**
+ * Extensions whose register() finished in this process. Only their keys may be retired: an
+ * extension that is absent here or failed to load keeps its keys (another process, or the next
+ * boot, may well have it).
+ */
+const loadedExtensions = new Set<string>()
 
 function checkedDef(def: PermissionDef): { key: string; label: string } {
   const key = typeof def?.key === 'string' ? def.key.trim() : ''
@@ -382,8 +391,38 @@ export function declarePermission(def: PermissionDef, source: CodeSource): strin
 
 /** An extension unloaded or reloading: its declarations go (core's never do). */
 export function forgetDeclaredPermissions(extensionId: string): void {
+  loadedExtensions.delete(extensionId)
   for (const [key, d] of declared)
     if (d.source.kind === 'extension' && d.source.extensionId === extensionId) declared.delete(key)
+}
+
+/** The loader: this extension's register() finished, so what it did not declare may retire. */
+export function markExtensionLoaded(extensionId: string): void {
+  loadedExtensions.add(extensionId)
+}
+
+/** Extensions whose register() finished in this process. */
+export function loadedPermissionExtensions(): Set<string> {
+  return new Set(loadedExtensions)
+}
+
+/** Strict `x.y.z` → numbers; anything else (`0.0.0-dev`, a pre-release, empty) is unknown. */
+function versionParts(v: unknown): [number, number, number] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(v ?? '').trim())
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+}
+
+/**
+ * May a process of version `mine` retire a key last registered by version `theirs`? Only when
+ * both are known and `theirs` is not newer: an older replica restarting mid-rollout never
+ * switches off what newer code added.
+ */
+export function mayRetireVersion(theirs: unknown, mine: unknown): boolean {
+  const a = versionParts(theirs)
+  const b = versionParts(mine)
+  if (!a || !b) return false
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i]
+  return true
 }
 
 /** Every key code declares in this process (core + loaded extensions). */
@@ -433,7 +472,8 @@ export async function registerPermission(def: PermissionDef, source: CodeSource)
     source: source.kind,
     extension_id: source.kind === 'extension' ? text(source.extensionId, 100) : null,
     retired_at: null,
-    sensitive: def.sensitive === true
+    sensitive: def.sensitive === true,
+    registered_version: text(NIVARO_VERSION, 32)
   }
   const existing = await readPermission(key)
   if (existing?.source === 'custom')
@@ -498,16 +538,20 @@ async function seedDefaults(key: string, label: string, names: string[] | '*'): 
   const wanted = [...new Set(list.map((n) => String(n ?? '').trim()).filter(Boolean))]
   if (!every && wanted.length === 0) return
   try {
-    const roles = (await db('nivaro_roles').select('id', 'name')) as Array<{
-      id: string
-      name: string | null
-    }>
+    // '*' never reaches a role with sign-in turned off (First Access / Needs Authorization).
+    const withAccess = every && (await db.schema.hasColumn('nivaro_roles', 'app_access'))
+    const roles = (await db('nivaro_roles').select(
+      withAccess ? ['id', 'name', 'app_access'] : ['id', 'name']
+    )) as Array<{ id: string; name: string | null; app_access?: unknown }>
     const byName = new Map(roles.map((r) => [String(r.name ?? '').toLowerCase(), r]))
     const missing: string[] = []
     const targets: Array<{ id: string; name: string | null }> = []
     if (every) {
-      // '*': every role there is right now (by id, so two roles of one name both get it).
-      targets.push(...roles)
+      // '*': every role there is right now that may sign in (by id, so two roles of one name
+      // both get it).
+      targets.push(
+        ...roles.filter((r) => r.app_access !== false && r.app_access !== 0 && r.app_access !== '0')
+      )
     } else {
       for (const name of wanted) {
         const role = byName.get(name.toLowerCase())
@@ -554,13 +598,34 @@ async function seedDefaults(key: string, label: string, names: string[] | '*'): 
   }
 }
 
-/** After extensions load: code-defined keys not registered this boot are retired (grants kept). */
-export async function retireUnregistered(registeredKeys: Set<string>): Promise<void> {
+/**
+ * After extensions load: code-defined keys not registered this boot are retired (grants kept).
+ * Never retired: a key an extension owns unless that extension loaded in this process (absent or
+ * failed = keep), and a key last registered by a newer version than this process's (or by an
+ * unknown version). `opts` overrides both for tests; the defaults are this process's own.
+ */
+export async function retireUnregistered(
+  registeredKeys: Set<string>,
+  opts?: { loadedExtensions?: ReadonlySet<string>; version?: string }
+): Promise<void> {
+  const loaded = opts?.loadedExtensions ?? loadedExtensions
+  const version = opts?.version ?? NIVARO_VERSION
   const rows = (await db(PERMS)
     .whereNot({ source: 'custom' })
     .whereNull('retired_at')
-    .select('key', 'label')) as Array<{ key: string; label: string }>
-  const gone = rows.filter((r) => !registeredKeys.has(r.key))
+    .select('key', 'label', 'source', 'extension_id', 'registered_version')) as Array<{
+    key: string
+    label: string
+    source: string
+    extension_id: string | null
+    registered_version: string | null
+  }>
+  const gone = rows.filter(
+    (r) =>
+      !registeredKeys.has(r.key) &&
+      (r.source !== 'extension' || (r.extension_id != null && loaded.has(r.extension_id))) &&
+      mayRetireVersion(r.registered_version, version)
+  )
   if (gone.length === 0) return
   const keys = gone.map((r) => r.key)
   await db(PERMS).whereIn('key', keys).update({ retired_at: new Date() })

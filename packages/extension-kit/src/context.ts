@@ -227,7 +227,8 @@ export interface ExtensionPermissionDef {
   /** What holding it opens, in a sentence. */
   unlocks?: string
   /** Role NAMES given it the first time the key is registered on a database (never again, so
-   *  an admin's later change sticks); '*' = every role that exists then. */
+   *  an admin's later change sticks); '*' = every role that exists then and may sign in
+   *  (roles with sign-in turned off are skipped). */
   defaultRoles?: string[] | '*'
   /** Give with care: the admin page marks it. */
   sensitive?: boolean

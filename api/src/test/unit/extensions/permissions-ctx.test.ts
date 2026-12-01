@@ -40,10 +40,13 @@ beforeAll(async () => {
   await k.schema.createTable('nivaro_roles', (t) => {
     t.uuid('id')
     t.string('name')
+    t.boolean('app_access').notNullable().defaultTo(true)
   })
   await k('nivaro_roles').insert([
-    { id: 'aaaaaaaa-0000-4000-8000-00000000000a', name: 'Staff' },
-    { id: 'bbbbbbbb-0000-4000-8000-00000000000b', name: 'Viewer' }
+    // Sign-in turned off: '*' never reaches it.
+    { id: 'cccccccc-0000-4000-8000-00000000000c', name: 'First Access', app_access: false },
+    { id: 'aaaaaaaa-0000-4000-8000-00000000000a', name: 'Staff', app_access: true },
+    { id: 'bbbbbbbb-0000-4000-8000-00000000000b', name: 'Viewer', app_access: true }
   ])
 })
 afterAll(async () => {
@@ -117,6 +120,13 @@ describe('ctx.permissions', () => {
   it('a reload forgets the old declarations; the next sync retires a key nothing declares', async () => {
     sp.forgetDeclaredPermissions('efp')
     members('efp', [], []).permissions?.register({ key: 'efp.everyone', label: 'Everyone' })
+    // Not loaded yet (register() still running, or it failed): nothing of efp's retires.
+    await inApp(() => sp.syncDeclaredPermissions())
+    expect(
+      (await k('nivaro_permissions').where({ key: 'efp.budget.override' }).first()).retired_at
+    ).toBeNull()
+    // The loader marks efp loaded once its register() finished: now the stale key retires.
+    sp.markExtensionLoaded('efp')
     await inApp(() => sp.syncDeclaredPermissions())
     const rows = await k('nivaro_permissions').orderBy('key').select('key', 'retired_at')
     expect(rows.map((r) => [r.key, r.retired_at != null])).toEqual([
@@ -127,6 +137,78 @@ describe('ctx.permissions', () => {
     expect(
       await k('nivaro_permission_grants').where({ permission_key: 'efp.budget.override' })
     ).toHaveLength(1)
+  })
+
+  it('an absent or failed extension keeps its keys', async () => {
+    // 'gone' registered on an earlier boot; this process never loaded it.
+    await k('nivaro_permissions').insert({
+      key: 'gone.feature',
+      label: 'Gone feature',
+      source: 'extension',
+      extension_id: 'gone',
+      registered_version: '0.0.1'
+    })
+    await inApp(() => sp.syncDeclaredPermissions())
+    expect(
+      (await k('nivaro_permissions').where({ key: 'gone.feature' }).first()).retired_at
+    ).toBeNull()
+    // Loaded this boot and no longer declaring it: retired.
+    await inApp(() =>
+      sp.retireUnregistered(sp.declaredPermissionKeys(), {
+        loadedExtensions: new Set(['gone']),
+        version: '0.0.1'
+      })
+    )
+    expect(
+      (await k('nivaro_permissions').where({ key: 'gone.feature' }).first()).retired_at
+    ).not.toBeNull()
+  })
+
+  it('never retires a key a newer (or unknown) version registered', async () => {
+    await k('nivaro_permissions').insert([
+      { key: 'core.newer', label: 'Newer', source: 'core', registered_version: '0.4.0' },
+      { key: 'core.unknown', label: 'Unknown', source: 'core', registered_version: null },
+      { key: 'core.dev', label: 'Dev', source: 'core', registered_version: '0.0.0-dev' },
+      { key: 'core.older', label: 'Older', source: 'core', registered_version: '0.3.9' },
+      { key: 'core.same', label: 'Same', source: 'core', registered_version: '0.3.10' }
+    ])
+    await inApp(() => sp.retireUnregistered(sp.declaredPermissionKeys(), { version: '0.3.10' }))
+    const rows = await k('nivaro_permissions')
+      .whereIn('key', ['core.newer', 'core.unknown', 'core.dev', 'core.older', 'core.same'])
+      .orderBy('key')
+      .select('key', 'retired_at')
+    expect(rows.map((r) => [r.key, r.retired_at != null])).toEqual([
+      ['core.dev', false],
+      ['core.newer', false],
+      ['core.older', true],
+      ['core.same', true],
+      ['core.unknown', false]
+    ])
+    // A process of unknown version retires nothing.
+    await k('nivaro_permissions').insert({
+      key: 'core.x',
+      label: 'X',
+      source: 'core',
+      registered_version: '0.1.0'
+    })
+    await inApp(() => sp.retireUnregistered(new Set(), { version: '0.0.0-dev' }))
+    expect((await k('nivaro_permissions').where({ key: 'core.x' }).first()).retired_at).toBeNull()
+  })
+
+  it('mayRetireVersion compares x.y.z numerically; anything else is unknown', () => {
+    expect(sp.mayRetireVersion('0.3.9', '0.3.10')).toBe(true)
+    expect(sp.mayRetireVersion('0.3.10', '0.3.10')).toBe(true)
+    expect(sp.mayRetireVersion('0.3.11', '0.3.10')).toBe(false)
+    expect(sp.mayRetireVersion('1.0.0', '0.99.99')).toBe(false)
+    expect(sp.mayRetireVersion(null, '0.3.10')).toBe(false)
+    expect(sp.mayRetireVersion('0.3.10', '0.0.0-dev')).toBe(false)
+    expect(sp.mayRetireVersion('0.3.10-rc.1', '0.3.10')).toBe(false)
+  })
+
+  it('a registration stores the version that made it', async () => {
+    const { NIVARO_VERSION } = await import('../../../version.js')
+    const row = await k('nivaro_permissions').where({ key: 'efp.everyone' }).first()
+    expect(row.registered_version).toBe(NIVARO_VERSION)
   })
 
   it('has() asks the evaluator: no person = false', async () => {

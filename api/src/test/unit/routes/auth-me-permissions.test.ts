@@ -130,3 +130,46 @@ describe('/auth/me permissions', () => {
     expect((await me()).permissions).toEqual(['ai.bulk'])
   })
 })
+
+describe('/auth/me permissions when the read fails', () => {
+  it('logs the failure and answers []', async () => {
+    const warn = vi.fn()
+    const logger = {
+      level: 'info',
+      info: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+      fatal: vi.fn(),
+      trace: vi.fn(),
+      silent: vi.fn(),
+      warn,
+      child() {
+        return logger
+      }
+    }
+    const logged = Fastify({ loggerInstance: logger as never })
+    logged.decorate('redis', {} as never)
+    await logged.register(authRoutes, { prefix: '/auth' })
+    await logged.ready()
+    try {
+      // A role the evaluator cannot read: permissionsOf throws before any cache.
+      h.user = {
+        id: PERSON,
+        role: {
+          toString() {
+            throw new Error('boom')
+          }
+        }
+      }
+      const res = await logged.inject({ url: '/auth/me' })
+      expect(res.statusCode).toBe(200)
+      expect(res.json().data.permissions).toEqual([])
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.any(Error) }),
+        '[special-permissions] /auth/me permissions failed'
+      )
+    } finally {
+      await logged.close()
+    }
+  })
+})
