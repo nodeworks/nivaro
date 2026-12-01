@@ -4,11 +4,14 @@ import { describe, expect, it, vi } from 'vitest'
 // pushes only) and the highlight rules a record matches (the "On hold" chip),
 // judged only on fields the caller may read.
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  authenticate: vi.fn(),
-  requireAuth: vi.fn(),
-  requireAdmin: vi.fn()
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    authenticate: vi.fn(),
+    requireAuth: vi.fn(),
+    requireAdmin: vi.fn()
+  }
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 vi.mock('../../../middleware/workspace.js', () => ({ resolveWorkspace: vi.fn(async () => {}) }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../services/readiness.js', () => ({ registerReadinessCheck: vi.fn() }))

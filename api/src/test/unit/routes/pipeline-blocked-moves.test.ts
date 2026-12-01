@@ -46,7 +46,12 @@ vi.mock('../../../middleware/authenticate.js', () => {
     req.authMethod = who.viewAs ? 'masquerade' : 'session'
     if (who.viewAs) req.masqueradeAdminId = 'u-rob'
   }
-  return { authenticate: vi.fn(set), requireAuth: vi.fn(set), requireAdmin: vi.fn(set) }
+  return {
+    authenticate: vi.fn(set),
+    requireAuth: vi.fn(set),
+    requireAdmin: vi.fn(set),
+    requireAdminOrPermission: () => vi.fn(set)
+  }
 })
 vi.mock('../../../middleware/workspace.js', () => ({ resolveWorkspace: vi.fn(async () => {}) }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))

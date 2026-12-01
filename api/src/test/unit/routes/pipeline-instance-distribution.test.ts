@@ -9,7 +9,12 @@ vi.mock('../../../middleware/authenticate.js', () => {
     req.user = { id: 'u-admin', role: 'role-admin' }
     req.isAdmin = true
   }
-  return { authenticate: vi.fn(set), requireAuth: vi.fn(set), requireAdmin: vi.fn(set) }
+  return {
+    authenticate: vi.fn(set),
+    requireAuth: vi.fn(set),
+    requireAdmin: vi.fn(set),
+    requireAdminOrPermission: () => vi.fn(set)
+  }
 })
 vi.mock('../../../middleware/workspace.js', () => ({ resolveWorkspace: vi.fn(async () => {}) }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))

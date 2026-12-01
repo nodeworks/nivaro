@@ -5,7 +5,7 @@ import { likeContains } from '../lib/filter-like.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { RECORDS_PURGE, RECORDS_RESTORE } from '../services/core-permissions/records-workflow.js'
-import { can } from '../services/permissions.js'
+import { can, getAllowedFields } from '../services/permissions.js'
 import { compileAccessGates } from '../services/record-access.js'
 import { hasPermission } from '../services/special-permissions.js'
 import { restoreTrashRow, type TrashRow } from '../services/trash.js'
@@ -41,6 +41,8 @@ async function othersTrashOpen(
   if (!(await hasPermission(user, ability === 'purge' ? RECORDS_PURGE : RECORDS_RESTORE, req)))
     return false
   if (!(await can(user, ability === 'purge' ? 'delete' : 'create', collection))) return false
+  // Judged as them as if the record were still live: they could have read and changed it.
+  if (!(await can(user, 'update', collection))) return false
   const g = await compileAccessGates(user, collection)
   return g.permitted && !g.rowFilter && g.scopes.length === 0 && !g.strict
 }
@@ -108,10 +110,28 @@ export async function trashRoutes(app: FastifyInstance) {
       // match everything.
       // Case-insensitive on every database (lib/filter-like.ts, db/dialect/items-query.ts).
       const like = likeContains(search)
-      q.where((qb) => {
-        whereLikeCi(qb, 'data', like)
-        whereLikeCi(qb, 'item_id', like, { or: true })
-      })
+      if (fullAdmin) {
+        q.where((qb) => {
+          whereLikeCi(qb, 'data', like)
+          whereLikeCi(qb, 'item_id', like, { or: true })
+        })
+      } else {
+        // Their own deletions: the whole snapshot. Someone else's (special permission): the
+        // record id only, so a search never probes the values of fields they may not read.
+        q.where((qb) => {
+          qb.where((mine) => {
+            mine.where({ deleted_by: req.user!.id }).where((w) => {
+              whereLikeCi(w, 'data', like)
+              whereLikeCi(w, 'item_id', like, { or: true })
+            })
+          })
+          if (others.length > 0)
+            qb.orWhere((o) => {
+              o.whereIn('collection', others).whereNot({ deleted_by: req.user!.id })
+              whereLikeCi(o, 'item_id', like)
+            })
+        })
+      }
     }
 
     const countQ = q.clone().clearOrder().count<{ c: number }[]>('id as c')
@@ -140,6 +160,17 @@ export async function trashRoutes(app: FastifyInstance) {
     const colRows = (await colQ) as Array<{ collection: string }>
     const collections = [...new Set(colRows.map((r) => String(r.collection)))].sort()
 
+    // Someone else's deletion (special permission) is labelled from fields this person may read.
+    const readable = new Map<string, Set<string> | '*'>()
+    if (!fullAdmin) {
+      for (const c of new Set(
+        rows.filter((r) => r.deleted_by !== req.user!.id).map((r) => String(r.collection))
+      )) {
+        const list = (await getAllowedFields(req.user!, 'read', c).catch(() => [])) as string[]
+        readable.set(c, list.includes('*') ? '*' : new Set(list))
+      }
+    }
+
     return reply.send({
       collections,
       data: rows.map((r) => {
@@ -149,6 +180,9 @@ export async function trashRoutes(app: FastifyInstance) {
         } catch {
           /* unreadable snapshot — label falls back to item_id */
         }
+        const may = readable.get(String(r.collection))
+        if (!fullAdmin && r.deleted_by !== req.user!.id && may !== '*')
+          data = Object.fromEntries(Object.entries(data).filter(([k]) => may?.has(k)))
         return {
           id: r.id,
           collection: r.collection,

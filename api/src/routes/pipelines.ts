@@ -5158,7 +5158,27 @@ export async function pipelinesRoutes(app: FastifyInstance) {
     if (!body?.state_id) return reply.code(400).send({ error: 'state_id is required' })
     try {
       const { previewOwnerGroupImpact } = await import('../services/pipeline-engine.js')
-      const data = await previewOwnerGroupImpact(id, body.state_id, body.filters ?? [])
+      // A non-admin (core.pipelines.edit_owner_matrix) previews as themselves: filters only on
+      // fields they may read, counted over the records they may see.
+      if (!req.isAdmin) {
+        const { ownerImpactFilterRefusal } = await import('../services/owner-impact-access.js')
+        const refused = await ownerImpactFilterRefusal(req.user!, id, body.filters ?? [])
+        if (refused) return reply.code(403).send({ error: refused, code: 'FIELD_NOT_READABLE' })
+      }
+      const data = await previewOwnerGroupImpact(
+        id,
+        body.state_id,
+        body.filters ?? [],
+        req.isAdmin
+          ? {}
+          : {
+              visible: async (collection, items) => {
+                const gates = await compileAccessGates(req.user!, collection)
+                if (!gates.permitted) return []
+                return [...(await visibleIds(gates, items))]
+              }
+            }
+      )
       return reply.send({ data })
     } catch (err) {
       const e = err as Error & { statusCode?: number }

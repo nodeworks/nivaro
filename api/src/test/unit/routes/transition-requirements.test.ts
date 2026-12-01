@@ -4,16 +4,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // Mock auth middleware so routes don't need real sessions in these tests.
 // requireAdmin backs the transition create/PATCH routes; requireAuth backs
 // the instance transition-execute route.
-vi.mock('../../../middleware/authenticate.js', () => ({
-  requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-admin' }
-    req.isAdmin = true
-  }),
-  requireAuth: vi.fn(async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
-    req.user = { id: 'test-user', role: 'user' }
-    req.isAdmin = false
-  })
-}))
+vi.mock('../../../middleware/authenticate.js', () => {
+  const m = {
+    requireAdmin: vi.fn(async (req: { user?: { id: string }; isAdmin?: boolean }) => {
+      req.user = { id: 'test-admin' }
+      req.isAdmin = true
+    }),
+    requireAuth: vi.fn(async (req: { user?: { id: string; role?: string }; isAdmin?: boolean }) => {
+      req.user = { id: 'test-user', role: 'user' }
+      req.isAdmin = false
+    })
+  }
+  return { ...m, requireAdminOrPermission: () => m.requireAdmin }
+})
 
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../services/queue-materialization.js', () => ({

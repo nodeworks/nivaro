@@ -9,7 +9,7 @@ const OTHER = 'BBBBBBBB-0000-4000-8000-000000000002'
 const CUR = 'CCCCCCCC-0000-4000-8000-000000000003'
 const LATER = 'DDDDDDDD-0000-4000-8000-000000000004'
 
-const who = vi.hoisted(() => ({ admin: false, owner: false }))
+const who = vi.hoisted(() => ({ admin: false, owner: false, reassign: false, access: true }))
 const inserts = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 
 vi.mock('../../../middleware/authenticate.js', () => {
@@ -17,14 +17,30 @@ vi.mock('../../../middleware/authenticate.js', () => {
     req.user = { id: 'AAAAAAAA-0000-4000-8000-000000000001', role: 'R' }
     req.isAdmin = who.admin
   }
-  return { authenticate: vi.fn(set), requireAuth: vi.fn(set), requireAdmin: vi.fn(set) }
+  return {
+    authenticate: vi.fn(set),
+    requireAuth: vi.fn(set),
+    requireAdmin: vi.fn(set),
+    requireAdminOrPermission: () => vi.fn(set)
+  }
 })
 vi.mock('../../../middleware/workspace.js', () => ({ resolveWorkspace: vi.fn(async () => {}) }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 vi.mock('../../../services/readiness.js', () => ({ registerReadinessCheck: vi.fn() }))
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(
+    async (_u: unknown, key: string) => key === 'core.records.reassign_owners' && who.reassign
+  )
+}))
 vi.mock('../../../services/instance-guard.js', () => ({
   InstanceAccessError: class extends Error {},
-  assertInstanceAccess: vi.fn(async () => {}),
+  assertInstanceAccess: vi.fn(async (...a: unknown[]) => {
+    // Readable, but (when `access` is off) not changeable by this person.
+    if (!a[1] && !who.access && a[5] !== 'read') {
+      const { InstanceAccessError } = await import('../../../services/instance-guard.js')
+      throw new InstanceAccessError(403, 'You cannot change this record')
+    }
+  }),
   instanceAccessAllowed: vi.fn(async () => true)
 }))
 vi.mock('../../../services/branch-instances.js', () => ({
@@ -70,6 +86,8 @@ async function add(body: Record<string, unknown>) {
 beforeEach(() => {
   who.admin = false
   who.owner = false
+  who.reassign = false
+  who.access = true
   inserts.length = 0
 })
 
@@ -105,6 +123,21 @@ describe('POST /pipelines/instance/:collection/:item/owners', () => {
     const res = await add({ user: OTHER, state: LATER })
     expect(res.statusCode).toBe(201)
     expect(inserts[0]).toMatchObject({ state: LATER })
+  })
+
+  it('core.records.reassign_owners: a holder adds an owner for any step, never as admin', async () => {
+    who.reassign = true
+    const res = await add({ user: OTHER, state: LATER })
+    expect(res.statusCode).toBe(201)
+    expect(inserts[0]).toMatchObject({ user: OTHER, state: LATER })
+  })
+
+  it('core.records.reassign_owners: refused on a record the holder may not change', async () => {
+    who.reassign = true
+    who.access = false
+    const res = await add({ user: OTHER, state: LATER })
+    expect(res.statusCode).toBe(403)
+    expect(inserts).toHaveLength(0)
   })
 
   it('answers 400 for a user id that is not one', async () => {

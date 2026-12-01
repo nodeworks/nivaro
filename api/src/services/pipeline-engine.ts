@@ -1895,7 +1895,11 @@ export interface OwnerImpactPreview {
 export async function previewOwnerGroupImpact(
   templateId: string,
   stateId: string,
-  filters: unknown
+  filters: unknown,
+  opts: {
+    /** Narrow each collection's records to the ones the caller may see (a non-admin preview). */
+    visible?: (collection: string, items: string[]) => Promise<string[]>
+  } = {}
 ): Promise<OwnerImpactPreview> {
   const state = (await db('nivaro_workflow_states')
     .where({ id: stateId, template: templateId })
@@ -1915,11 +1919,27 @@ export async function previewOwnerGroupImpact(
   }
   const prepared = prepareOwnerGroups([synthetic])
 
-  const instances = (await db('nivaro_workflow_instances')
+  let instances = (await db('nivaro_workflow_instances')
     .where({ template: templateId, current_state: stateId })
     .whereNull('completed_at')
     .select('collection', 'item')
     .limit(2000)) as Array<{ collection: string; item: string }>
+  if (opts.visible && instances.length > 0) {
+    const kept: Array<{ collection: string; item: string }> = []
+    for (const c of [...new Set(instances.map((i) => i.collection))]) {
+      const seen = new Set(
+        (
+          await opts.visible(
+            c,
+            instances.filter((i) => i.collection === c).map((i) => String(i.item))
+          )
+        ).map((v) => String(v).toLowerCase())
+      )
+      for (const i of instances)
+        if (i.collection === c && seen.has(String(i.item).toLowerCase())) kept.push(i)
+    }
+    instances = kept
+  }
   if (instances.length === 0)
     return { state_key: state.key, matched: 0, total_in_state: 0, sample: [] }
 

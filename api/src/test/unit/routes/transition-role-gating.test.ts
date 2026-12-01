@@ -55,7 +55,12 @@ vi.mock('../../../middleware/authenticate.js', () => ({
   requireAdmin: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
     req.user = { id: currentUser.id, role: currentUser.role }
     req.isAdmin = currentUser.isAdmin
-  })
+  }),
+  requireAdminOrPermission: () =>
+    vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
+      req.user = { id: currentUser.id, role: currentUser.role }
+      req.isAdmin = currentUser.isAdmin
+    })
 }))
 
 vi.mock('../../../middleware/workspace.js', () => ({

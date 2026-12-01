@@ -19,7 +19,12 @@ vi.mock('../../../middleware/authenticate.js', () => {
     await set(req)
     if (!who.admin) return reply.code(403).send({ error: 'Forbidden' })
   }
-  return { authenticate: vi.fn(set), requireAuth: vi.fn(set), requireAdmin: vi.fn(admin) }
+  return {
+    authenticate: vi.fn(set),
+    requireAuth: vi.fn(set),
+    requireAdmin: vi.fn(admin),
+    requireAdminOrPermission: () => vi.fn(admin)
+  }
 })
 vi.mock('../../../middleware/workspace.js', () => ({ resolveWorkspace: vi.fn(async () => {}) }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
