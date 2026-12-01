@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-01T14:48:36.008Z",
+  "generated_at": "2026-12-01T19:51:34.024Z",
   "releases": [
+    {
+      "version": "0.3.229",
+      "tag": "v0.3.229",
+      "date": "2026-12-01T14:51:03-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "replays",
+              "text": "wall clock beside the playhead + find a person",
+              "hash": "3b31ad596"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.228",
       "tag": "v0.3.228",
-      "date": "2026-12-01T09:48:17-05:00",
+      "date": "2026-12-01T09:48:36-05:00",
       "sections": [
         {
           "label": "Fixed",
