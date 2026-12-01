@@ -315,6 +315,22 @@ export async function syncJobsRoutes(app: FastifyInstance) {
     const id = Number(req.params.id)
     const row = (await db('nivaro_sync_jobs').where({ id }).first()) as SyncJobRow | undefined
     if (!row || !(await reaches(req, row))) return reply.code(404).send({ error: 'Not found' })
+    // A job that brings records IN (pull, or both ways) writes the collection: a holder of
+    // core.sync_jobs.run must be able to change and add records there themselves (judged as
+    // them). A push only reads, which `reaches` already judged.
+    if (req.isAdmin !== true && String(row.direction).toLowerCase() !== 'push') {
+      const { can } = await import('../services/permissions.js')
+      const user = req.user as NonNullable<typeof req.user>
+      const writes =
+        (await can(user, 'update', row.collection).catch(() => false)) &&
+        (await can(user, 'create', row.collection).catch(() => false))
+      if (!writes)
+        return reply.code(403).send({
+          error:
+            'This job writes records into a collection you cannot change, so an administrator has to run it.',
+          code: 'SYNC_PULL_NEEDS_WRITE'
+        })
+    }
 
     runSyncJob(id).catch((err) => {
       app.log.error({ err, syncJobId: id }, 'Manual sync job run failed')
