@@ -362,6 +362,7 @@ import { shareLinksRoutes } from './share-links.js'
 import { signInTroubleshooterRoutes } from './sign-in-troubleshooter.js'
 import { slaRoutes } from './sla.js'
 import { slowScreensRoutes } from './slow-screens.js'
+import { specialPermissionRoutes } from './special-permissions.js'
 import { sqlChecksRoutes } from './sql-checks.js'
 import { sqlScratchpadRoutes } from './sql-scratchpad.js'
 import { ssoProviderRoutes } from './sso-providers.js'
@@ -967,6 +968,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(provenanceTraceRoutes)
   await app.register(ssoProviderRoutes, { prefix: '/sso-providers' })
   await app.register(procedureRoutes, { prefix: '/procedures' })
+  await app.register(specialPermissionRoutes, { prefix: '/special-permissions' })
   await app.register(profileFieldsRoutes, { prefix: '/profile-fields' })
   await app.register(approvalsRoutes, { prefix: '/approvals' })
   await app.register(queuesRoutes, { prefix: '/queues' })
