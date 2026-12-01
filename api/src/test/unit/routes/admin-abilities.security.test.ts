@@ -1198,6 +1198,44 @@ describe('core.activity.read_all', () => {
     expect(ok.body).not.toContain('99999')
   })
 
+  it('a holder’s audit CSV with no date gets the table’s 30-day window, and says so', async () => {
+    holder()
+    const res = await app.inject({ url: '/reports/activity?format=csv&readable=1&background=off' })
+    expect(res.statusCode, res.body).toBe(200)
+    const from = new Date(String(res.headers['x-export-window-from']))
+    expect(Date.now() - from.getTime()).toBeGreaterThan(29 * 86_400_000)
+    expect(Date.now() - from.getTime()).toBeLessThan(31 * 86_400_000)
+    expect(String(res.headers['content-disposition'])).toContain('-last-30-days.csv')
+    // A date given: no default window.
+    const dated = await app.inject({
+      url: '/reports/activity?format=csv&readable=1&background=off&from=2020-01-01'
+    })
+    expect(dated.headers['x-export-window-from']).toBeUndefined()
+    // An administrator: unchanged.
+    as('admin')
+    const admin = await app.inject({
+      url: '/reports/activity?format=csv&readable=1&background=off'
+    })
+    expect(admin.headers['x-export-window-from']).toBeUndefined()
+    expect(String(admin.headers['content-disposition'])).toContain('audit-report.csv')
+    // The background job builds the same window for a holder.
+    h.holds.add(`${HOLDER}:${KEY}`)
+    const { auditExportFromJob } = await import('../../../routes/reports.js')
+    const ctx = { throwIfCancelled: async () => {}, progress: () => {} } as never
+    const file = await auditExportFromJob(
+      { params: { query: {} } } as never,
+      { user: { id: HOLDER, role: 'staff-role' } as never, isAdmin: false },
+      ctx
+    )
+    expect(file.filename).toMatch(/-last-30-days\.csv$/)
+    const adminFile = await auditExportFromJob(
+      { params: { query: {} } } as never,
+      { user: { id: ADMIN, role: 'admin-role' } as never, isAdmin: true },
+      ctx
+    )
+    expect(adminFile.filename).not.toContain('last-30-days')
+  })
+
   it('a background audit CSV runs the same gate for a holder', async () => {
     h.holds.add(`${HOLDER}:${KEY}`)
     const { auditExportFromJob } = await import('../../../routes/reports.js')

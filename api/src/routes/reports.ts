@@ -31,6 +31,7 @@ import {
   reportFilters
 } from '../services/activity-report-filters.js'
 import { activityLabelRefs } from '../services/activity-sentence.js'
+import { boundedFilters, FILTER_DEFAULT_DAYS } from '../services/activity-table.js'
 import { ACTIVITY_READ_ALL } from '../services/core-permissions/admin-abilities.js'
 import { selectInChunks } from '../services/db-batch.js'
 import {
@@ -229,6 +230,21 @@ export async function reportsRoutes(app: FastifyInstance) {
  * or one that usually takes long) answers 202 and runs the same build as a job — progress and
  * Cancel in the Jobs tray, the file saved privately for the administrator.
  */
+/**
+ * A holder of "Read the full activity log" (not an administrator) with no date filter: the same
+ * default window as their activity table (their reach is unindexed — never a scan of the whole
+ * log). Null windowFrom = no window applied (an administrator, or a date was given).
+ */
+function holderCsvWindow(
+  isAdmin: boolean,
+  filters: ActivityFilters,
+  now = new Date()
+): { filters: ActivityFilters; windowFrom: Date | null } {
+  if (isAdmin) return { filters, windowFrom: null }
+  const b = boundedFilters({ filters, sort: { key: 'when', dir: 'desc' } }, now, true)
+  return { filters: b.filters, windowFrom: b.defaultedFrom }
+}
+
 async function readableCsv(
   app: FastifyInstance,
   req: FastifyRequest,
@@ -251,8 +267,8 @@ async function readableCsv(
   const isAdmin = !!req.isAdmin
   if (mode !== 'off' && !refusal) {
     const ids = await readableCsvIds(
-      parsed.filters,
-      isAdmin ? undefined : await holderActivityScope(user, parsed.filters)
+      holderCsvWindow(isAdmin, parsed.filters).filters,
+      isAdmin ? undefined : await holderActivityScope(user, parsed.filters, { cacheOn: req })
     )
     const rows = Math.min(ids.length, READABLE_CSV_MAX)
     if (
@@ -299,9 +315,17 @@ async function readableCsv(
   noteExportDuration('audit', 'audit', Date.now() - startedAt, app.redis ?? null)
   reply.header('X-Export-Rows', String(file.rows))
   reply.header('X-Export-Truncated', file.truncated ? '1' : '0')
-  reply.header('Access-Control-Expose-Headers', 'X-Export-Rows, X-Export-Truncated')
+  // A holder's default window, said in the answer and the file name (audit-report-…-last-30-days).
+  const { windowFrom } = holderCsvWindow(isAdmin, parsed.filters)
+  if (windowFrom) reply.header('X-Export-Window-From', windowFrom.toISOString())
+  reply.header(
+    'Access-Control-Expose-Headers',
+    'X-Export-Rows, X-Export-Truncated, X-Export-Window-From'
+  )
   // Streamed from the temp file, which is removed once sent (services/export-files.ts).
-  return sendExportFile(reply, file, { disposition: 'attachment; filename="audit-report.csv"' })
+  return sendExportFile(reply, file, {
+    disposition: `attachment; filename="${windowFrom ? file.filename : 'audit-report.csv'}"`
+  })
 }
 
 /** A background audit CSV, rebuilt from its job (services/export-kinds.ts). */
@@ -357,8 +381,9 @@ export async function buildReadableCsv(
   opts: { signal?: AbortSignal } = {}
 ): Promise<ExportFile> {
   await assertExportDiskRoom()
+  const window = holderCsvWindow(isAdmin, filters)
   const all = await readableCsvIds(
-    filters,
+    window.filters,
     isAdmin ? undefined : await holderActivityScope(user, filters)
   )
   const truncated = all.length > READABLE_CSV_MAX
@@ -397,7 +422,9 @@ export async function buildReadableCsv(
     await out.close()
     return {
       path: out.path,
-      filename: `audit-report-${new Date().toISOString().slice(0, 10)}.csv`,
+      filename: `audit-report-${new Date().toISOString().slice(0, 10)}${
+        window.windowFrom ? `-last-${FILTER_DEFAULT_DAYS}-days` : ''
+      }.csv`,
       contentType: 'text/csv; charset=utf-8',
       rows: done,
       truncated
