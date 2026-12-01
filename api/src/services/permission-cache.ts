@@ -506,7 +506,9 @@ const ACCESS_TABLES = [
   'nivaro_relations',
   'nivaro_fields',
   'nivaro_collections',
-  'nivaro_tree_permissions'
+  'nivaro_tree_permissions',
+  'nivaro_permissions',
+  'nivaro_permission_grants'
 ]
 const ACCESS_RE = new RegExp(`\\b(?:${ACCESS_TABLES.join('|')})\\b`, 'i')
 /** Anything in a statement that is not a plain read. */

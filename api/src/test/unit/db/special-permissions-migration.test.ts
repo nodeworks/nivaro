@@ -1,0 +1,86 @@
+import knex, { type Knex } from 'knex'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { down, up } from '../../../db/migrations/600_special_permissions.js'
+import { sqliteAfterCreate, sqliteCompat } from '../../../db/sqlite.js'
+
+// Special permissions: the catalog (nivaro_permissions) and who holds what
+// (nivaro_permission_grants). Guarded, additive, re-runnable.
+
+sqliteCompat()
+
+const PERM_COLS = [
+  'key',
+  'label',
+  'description',
+  'unlocks',
+  'source',
+  'extension_id',
+  'created_at',
+  'created_by',
+  'retired_at',
+  'seeded_at'
+]
+const GRANT_COLS = [
+  'id',
+  'permission_key',
+  'subject_kind',
+  'subject_id',
+  'effect',
+  'expires_at',
+  'granted_by',
+  'granted_at',
+  'note'
+]
+
+describe('migration 600: special permissions', () => {
+  let db: Knex
+  beforeAll(async () => {
+    db = knex({
+      client: 'better-sqlite3',
+      connection: { filename: ':memory:' },
+      useNullAsDefault: true,
+      pool: { min: 1, max: 1, afterCreate: sqliteAfterCreate }
+    })
+  })
+  afterAll(async () => {
+    await db.destroy()
+  })
+
+  it('creates both tables with the listed columns, and a second run is a no-op', async () => {
+    await up(db)
+    await up(db)
+    for (const c of PERM_COLS) expect(await db.schema.hasColumn('nivaro_permissions', c)).toBe(true)
+    for (const c of GRANT_COLS)
+      expect(await db.schema.hasColumn('nivaro_permission_grants', c)).toBe(true)
+  })
+
+  it('defaults effect to allow and keeps one grant per subject', async () => {
+    const sid = '11111111-1111-1111-1111-111111111111'
+    await db('nivaro_permissions').insert({ key: 'a.b', label: 'A', source: 'custom' })
+    await db('nivaro_permission_grants').insert({
+      permission_key: 'a.b',
+      subject_kind: 'user',
+      subject_id: sid
+    })
+    const row = await db('nivaro_permission_grants').first()
+    expect(row.effect).toBe('allow')
+    expect(row.granted_at).toBeTruthy()
+    await expect(
+      db('nivaro_permission_grants').insert({
+        permission_key: 'a.b',
+        subject_kind: 'user',
+        subject_id: sid
+      })
+    ).rejects.toThrow()
+    await expect(
+      db('nivaro_permissions').insert({ key: 'a.b', label: 'dup', source: 'custom' })
+    ).rejects.toThrow()
+  })
+
+  it('down drops both', async () => {
+    await down(db)
+    expect(await db.schema.hasTable('nivaro_permissions')).toBe(false)
+    expect(await db.schema.hasTable('nivaro_permission_grants')).toBe(false)
+    await down(db)
+  })
+})
