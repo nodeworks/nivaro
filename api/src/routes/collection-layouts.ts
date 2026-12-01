@@ -70,7 +70,8 @@ import {
 import {
   collectionByParam,
   collectionFromBody,
-  holderOfKeyForCollection
+  holderOfKeyForCollection,
+  layoutRefFieldsGate
 } from '../services/ops-permission-gates.js'
 import { generatePdfFromLayout, pdfTextContext } from '../services/pdf-layout.js'
 import { classicTheme, executiveTheme, minimalTheme } from '../services/pdf-layout-themes.js'
@@ -1630,12 +1631,20 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
 
   // POST /collection-layouts
   // core.layouts.edit: a holder (never an administrator) creates and changes forms of
-  // collections they can read. Analysis, drift and role previews stay administrators'.
-  const newLayout = holderOfKeyForCollection(LAYOUTS_EDIT, collectionFromBody())
-  const editLayout = holderOfKeyForCollection(
-    LAYOUTS_EDIT,
-    collectionByParam('nivaro_collection_layouts', 'id', 'int')
-  )
+  // collections they see and change in full; never a form's addendum form, pipeline or PDF
+  // template (layoutRefFieldsGate). Analysis, drift, role previews and restoring a version stay
+  // administrators'.
+  const newLayout = [
+    ...holderOfKeyForCollection(LAYOUTS_EDIT, collectionFromBody()),
+    layoutRefFieldsGate
+  ]
+  const editLayout = [
+    ...holderOfKeyForCollection(
+      LAYOUTS_EDIT,
+      collectionByParam('nivaro_collection_layouts', 'id', 'int')
+    ),
+    layoutRefFieldsGate
+  ]
   app.post('/', { preHandler: newLayout }, async (req, reply) => {
     const body = req.body as {
       collection: string
@@ -2740,7 +2749,7 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
 
   // POST /collection-layouts/:id/versions/:versionId/restore — id-preserving,
   // captures a 'before restore' version first so the restore is reversible.
-  app.post('/:id/versions/:versionId/restore', { preHandler: editLayout }, async (req, reply) => {
+  app.post('/:id/versions/:versionId/restore', { preHandler: requireAdmin }, async (req, reply) => {
     const { id, versionId } = req.params as { id: string; versionId: string }
     const current = await db('nivaro_collection_layouts')
       .where({ id: Number(id) })

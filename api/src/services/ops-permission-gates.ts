@@ -75,8 +75,8 @@ export async function adminOrHolds(req: FastifyRequest, key: string): Promise<bo
 
 /**
  * requireAdminOrPermission(key), then — for a holder only — the collection the route touches
- * must be one they can read. `collectionOf` names it from the request (null = cannot tell, which
- * refuses a holder). Administrators pass exactly as before.
+ * must pass passesConfigGate (read in full + update). `collectionOf` names it from the request
+ * (null = cannot tell, which refuses a holder). Administrators pass exactly as before.
  */
 export function holderOfKeyForCollection(
   key: string,
@@ -95,8 +95,12 @@ export function holderOfKeyForCollection(
       collection = null
     }
     if (collection == null) return reply.code(404).send({ error: 'Not found' })
-    if (!(await readsAllCollections(req.user, [collection])))
-      return reply.code(403).send({ error: 'Forbidden', code: 'ADMIN_ONLY' })
+    if (!(await passesConfigGate(req.user, [collection])))
+      return reply.code(403).send({
+        error:
+          'You can change this only for collections you can see and change in full. An administrator has to change this one.',
+        code: 'CONFIG_ADMIN_ONLY'
+      })
   }
   return [gate, collectionGate]
 }
@@ -156,6 +160,88 @@ export function requireAdminOrAnyPermission(keys: readonly string[]): preHandler
   }
 }
 
+/**
+ * The config gate for a holder of core.pipelines.edit / core.layouts.edit (never an
+ * administrator): every collection read in full (no row filter, User Scope, strict dimension or
+ * field list — config can make the system read or send whole records) AND updatable by them.
+ * Empty list = no.
+ */
+export async function passesConfigGate(
+  user: User | null | undefined,
+  collections: readonly string[]
+): Promise<boolean> {
+  if (collections.length === 0) return false
+  if (!(await readsCollectionsInFull(user, collections))) return false
+  for (const c of collections)
+    if (!(await can(user as User, 'update', c).catch(() => false))) return false
+  return true
+}
+
+/** Transition fields only an administrator sets: what a move does beyond moving. */
+const TRANSITION_ADMIN_FIELDS = ['actions', 'context', 'auto_trigger'] as const
+
+/** A stored or sent value, compared by meaning: empty = null, JSON text parsed. */
+function sameMeaning(v: unknown): string {
+  let x = v
+  if (typeof x === 'string') {
+    const t = x.trim()
+    if (t === '') x = null
+    else
+      try {
+        x = JSON.parse(t)
+      } catch {
+        x = t
+      }
+  }
+  if (x === undefined || x === null || x === false || x === 0) return 'null'
+  if (Array.isArray(x) && x.length === 0) return 'null'
+  if (typeof x === 'object' && x !== null && Object.keys(x).length === 0) return 'null'
+  return JSON.stringify(x)
+}
+
+/**
+ * Layout settings that point at an object outside this form (an addendum form, a pipeline, a PDF
+ * template — any collection's). A holder of core.layouts.edit leaves them as they are.
+ * (parent_layout_id is checked to be a same-collection layout by normalizeLayoutPatch.)
+ */
+const LAYOUT_ADMIN_REF_FIELDS = ['addendum_layout_id', 'workflow_template_id', 'pdf_template_id']
+
+/**
+ * preHandler after holderOfKeyForCollection on a layout route: a holder (not an administrator)
+ * may not set or change LAYOUT_ADMIN_REF_FIELDS — in a PATCH / POST body, or in a `layout_update`
+ * op of POST /:id/ops.
+ */
+export const layoutRefFieldsGate: preHandlerAsyncHookHandler = async function layoutRefFieldsGate(
+  req: FastifyRequest,
+  reply: FastifyReply
+) {
+  if (req.isAdmin) return
+  const body = req.body as Record<string, unknown> | null | undefined
+  if (!body || typeof body !== 'object') return
+  const patches: Record<string, unknown>[] = [body]
+  if (Array.isArray(body.ops))
+    for (const op of body.ops as Array<Record<string, unknown>>)
+      if (op?.op === 'layout_update' && op.patch && typeof op.patch === 'object')
+        patches.push(op.patch as Record<string, unknown>)
+  if (!patches.some((p) => LAYOUT_ADMIN_REF_FIELDS.some((f) => f in p))) return
+  const raw = (req.params as Record<string, unknown> | undefined)?.id
+  const stored =
+    typeof raw === 'string' && ID_SHAPE.int.test(raw)
+      ? (((await db('nivaro_collection_layouts')
+          .where({ id: Number(raw) })
+          .first(...LAYOUT_ADMIN_REF_FIELDS)
+          .catch(() => undefined)) as Record<string, unknown> | undefined) ?? {})
+      : {}
+  for (const p of patches)
+    for (const f of LAYOUT_ADMIN_REF_FIELDS)
+      if (f in p && sameMeaning(p[f]) !== sameMeaning(stored[f]))
+        return reply.code(403).send({
+          error:
+            'Only an administrator can point a form at an addendum form, a pipeline or a PDF template.',
+          code: 'LAYOUT_FIELD_ADMIN_ONLY'
+        })
+}
+
 /** Where a pipeline route names its template: the template itself, or a row that carries it. */
 const TEMPLATE_OF = {
   id: null,
@@ -173,7 +259,7 @@ const TEMPLATE_OF = {
 export function pipelineEditGate(
   key: string,
   param: keyof typeof TEMPLATE_OF,
-  opts: { bindsBodyCollection?: boolean } = {}
+  opts: { bindsBodyCollection?: boolean; transitionBody?: 'create' | 'update' } = {}
 ): preHandlerAsyncHookHandler[] {
   const gate = requireAdminOrPermission(key)
   const templateGate: preHandlerAsyncHookHandler = async function pipelineTemplateGate(
@@ -205,8 +291,75 @@ export function pipelineEditGate(
       const c = (req.body as Record<string, unknown> | null | undefined)?.collection
       if (typeof c === 'string' && c.trim()) wanted.push(c.trim())
     }
-    if (wanted.length > 0 && !(await readsAllCollections(req.user, wanted)))
-      return reply.code(403).send({ error: 'Forbidden', code: 'ADMIN_ONLY' })
+    // An unbound pipeline (nothing to judge) is an administrator's, except to bind it.
+    if (!(await passesConfigGate(req.user, wanted)))
+      return reply.code(403).send({
+        error:
+          'You can edit pipelines only of collections you can see and change in full. An administrator has to change this one.',
+        code: 'PIPELINE_ADMIN_ONLY'
+      })
+    if (opts.transitionBody) {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      let stored: Record<string, unknown> = {}
+      if (opts.transitionBody === 'update' && typeof raw === 'string')
+        stored =
+          ((await db('nivaro_workflow_transitions')
+            .where({ id: raw })
+            .first()
+            .catch(() => undefined)) as Record<string, unknown> | undefined) ?? {}
+      for (const f of TRANSITION_ADMIN_FIELDS) {
+        if (!(f in body)) continue
+        if (sameMeaning(body[f]) !== sameMeaning(stored[f]))
+          return reply.code(403).send({
+            error:
+              'Only an administrator can change what a move does (its actions, context or automatic trigger).',
+            code: 'TRANSITION_ACTIONS_ADMIN_ONLY'
+          })
+      }
+    }
   }
   return [gate, templateGate]
+}
+
+/** Templates whose every bound collection passes the holder's config gate (unbound: none). */
+export async function holderTemplates(
+  user: User | null | undefined,
+  rows: ReadonlyArray<{ template: string; collection: string }>
+): Promise<Set<string>> {
+  const byTemplate = new Map<string, string[]>()
+  for (const r of rows) {
+    const k = String(r.template).toLowerCase()
+    byTemplate.set(k, [...(byTemplate.get(k) ?? []), r.collection])
+  }
+  const out = new Set<string>()
+  for (const [t, cs] of byTemplate) if (await passesConfigGate(user, cs)) out.add(t)
+  return out
+}
+
+/**
+ * onSend for a pipeline list a holder may read (GET /pipelines, GET /pipelines/bindings): only
+ * rows of templates that pass their config gate; unbound templates are left out. Administrators
+ * get the answer untouched.
+ */
+export async function holderPipelineListFilter(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  payload: unknown
+): Promise<unknown> {
+  if (req.isAdmin || reply.statusCode >= 400 || typeof payload !== 'string') return payload
+  let body: { data?: Array<Record<string, unknown>> }
+  try {
+    body = JSON.parse(payload)
+  } catch {
+    return JSON.stringify({ data: [] })
+  }
+  const rows = (await db('nivaro_workflow_bindings')
+    .select('template', 'collection')
+    .catch(() => [])) as Array<{ template: string; collection: string }>
+  const ok = await holderTemplates(req.user, rows)
+  const data = (body.data ?? []).filter((r) => {
+    const t = r.template ?? r.id
+    return t != null && ok.has(String(t).toLowerCase())
+  })
+  return JSON.stringify({ ...body, data })
 }

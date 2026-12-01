@@ -348,11 +348,19 @@ export async function accessRequestRoutes(app: FastifyInstance) {
       if (!req.isAdmin) {
         if (!(await holderMay(req, row, null)))
           return reply.code(404).send({ error: 'Pending request not found' })
-        const policy =
-          decision === 'granted' &&
-          planGrant(collection, item ? parseReasons(row.reasons) : null).some(
-            (a) => a.type === 'policy'
-          )
+        const plan =
+          decision === 'granted'
+            ? planGrant(collection, item ? parseReasons(row.reasons) : null)
+            : []
+        // Widening someone's User Scope is an administrator's call: the holder could open values
+        // they never hold themselves. Left pending for an administrator.
+        if (plan.some((a) => a.type === 'scope'))
+          return reply.code(403).send({
+            error:
+              "Granting this widens the person's User Scope. Only an administrator can do that, so it stays waiting for one.",
+            code: 'SCOPE_GRANT_ADMIN_ONLY'
+          })
+        const policy = plan.some((a) => a.type === 'policy')
         if (policy && !(await holderMay(req, row, { policy })))
           return reply.code(403).send({
             error:

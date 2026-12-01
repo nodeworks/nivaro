@@ -3,17 +3,17 @@ import { db } from '../db/index.js'
 import { adminRefusal, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { PEOPLE_HANDOFF_INACTIVE } from '../services/core-permissions/integrations-people-ops.js'
+import { holderMayUseSource, holderScan, holderVisible } from '../services/inactive-links-holder.js'
 import { loadOffloadReport } from '../services/inactive-people-offload.js'
 import {
   actOnPlatformEntries,
+  discoverLinkSources,
   listInactiveUserRecords,
   listPlatformEntries,
   reassignInactiveUserRecords,
   scanInactiveUserLinks
 } from '../services/inactive-user-links.js'
 import { deleteOne, updateOne } from '../services/items.js'
-import { compileAccessGates, visibleIds } from '../services/record-access.js'
-import { isSystemCollection } from '../services/system-collections.js'
 
 // Data Integrity → People: accounts that can no longer act (suspended,
 // redacted, anonymised, placeholders) and the live work that still names them.
@@ -28,9 +28,21 @@ export async function inactiveUserLinkRoutes(app: FastifyInstance) {
     code: 'ADMIN_ONLY'
   }
 
+  const SOURCE_REFUSED = {
+    error: 'You cannot see or change the records this link is on',
+    code: 'FORBIDDEN_SOURCE'
+  }
+
   app.get('/', async (req) => {
     const q = req.query as { fresh?: string }
-    return { data: await scanInactiveUserLinks({ fresh: q.fresh === '1' }) }
+    const scan = await scanInactiveUserLinks({ fresh: q.fresh === '1' })
+    if (req.isAdmin) return { data: scan }
+    // A holder: only sources they may read, counted over the records they can see.
+    return {
+      data: await holderScan(req.user!, scan, (userId, key) =>
+        listInactiveUserRecords(userId, key, 500)
+      )
+    }
   })
 
   // "People to offload" (dashboard widget + Overview section): suspended/redacted people who
@@ -51,17 +63,15 @@ export async function inactiveUserLinkRoutes(app: FastifyInstance) {
     const data = await listInactiveUserRecords(userId, q.source, Number(q.limit) || 100)
     if (!data) return reply.code(404).send({ error: 'Unknown source' })
     if (!req.isAdmin) {
-      // Only the records this holder can see (User Scopes, row filters), judged as them.
-      const collection = data.source.collection
-      const ids = data.records.map((r) => String(r.id))
-      const seen =
-        isSystemCollection(collection) || ids.length === 0
-          ? new Set<string>()
-          : new Set(
-              [...(await visibleIds(await compileAccessGates(req.user!, collection), ids))].map(
-                (i) => String(i).toUpperCase()
-              )
-            )
+      // Only a source this holder may read, and only the records they can see (User Scopes,
+      // row filters), judged as them.
+      if (!(await holderMayUseSource(req.user!, data.source, 'read')))
+        return reply.code(403).send(SOURCE_REFUSED)
+      const seen = await holderVisible(
+        req.user!,
+        data.source.collection,
+        data.records.map((r) => String(r.id))
+      )
       return {
         data: {
           ...data,
@@ -86,6 +96,15 @@ export async function inactiveUserLinkRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Pick someone else' })
     if (!req.isAdmin && body.source.startsWith('builtin:'))
       return reply.code(403).send(BUILTIN_REFUSED)
+    if (!req.isAdmin) {
+      // The source must be one the holder may change; each record is then written as them
+      // (updateOne / deleteOne below judge scopes, row filters and edit locks).
+      const source = (await discoverLinkSources()).find((x) => x.key === body.source)
+      if (!source)
+        return reply.code(422).send({ error: 'This link cannot be reassigned from here' })
+      if (!(await holderMayUseSource(req.user!, source, 'update')))
+        return reply.code(403).send(SOURCE_REFUSED)
+    }
     const [from, to] = await Promise.all([
       db('nivaro_users').where('id', userId).first('first_name', 'last_name', 'email'),
       db('nivaro_users')
