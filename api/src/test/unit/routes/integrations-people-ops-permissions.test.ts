@@ -527,9 +527,48 @@ describe('core.webhooks.manage', () => {
 })
 
 describe('core.api_keys.create_own', () => {
-  it('a non-holder is refused', async () => {
-    expect((await call('GET', '/api/api-keys', as(null))).statusCode).toBe(403)
+  it('a non-holder creates and changes nothing, but still sees and switches off their own keys', async () => {
     expect((await call('POST', '/api/api-keys', as(null), { name: 'k' })).statusCode).toBe(403)
+    await db('nivaro_api_keys').insert([
+      { name: 'mine', key_hash: 'x', user: HOLDER, is_active: true },
+      { name: 'mine too', key_hash: 'y', user: HOLDER, is_active: true },
+      { name: 'theirs', key_hash: 'z', user: OTHER, is_active: true }
+    ])
+    const ids = async (user: string) =>
+      ((await db('nivaro_api_keys').where({ user }).orderBy('id').pluck('id')) as number[]).map(
+        Number
+      )
+    const [mine, mineToo] = await ids(HOLDER)
+    const [theirs] = await ids(OTHER)
+    const list = await call('GET', '/api/api-keys', as(null))
+    expect(list.statusCode).toBe(200)
+    expect(
+      list
+        .json()
+        .data.map((k: { name: string }) => k.name)
+        .sort()
+    ).toEqual(['mine', 'mine too'])
+    expect((await call('GET', `/api/api-keys/${mine}`, as(null))).statusCode).toBe(200)
+    expect((await call('PATCH', `/api/api-keys/${mine}`, as(null), { name: 'z' })).statusCode).toBe(
+      403
+    )
+    expect((await call('POST', `/api/api-keys/${mine}/revoke`, as(null))).statusCode).toBe(200)
+    expect((await call('DELETE', `/api/api-keys/${mineToo}`, as(null))).statusCode).toBe(200)
+    // Someone else's key: not found, untouched.
+    for (const [m, u] of [
+      ['GET', `/api/api-keys/${theirs}`],
+      ['POST', `/api/api-keys/${theirs}/revoke`],
+      ['DELETE', `/api/api-keys/${theirs}`]
+    ] as const)
+      expect((await call(m, u, as(null))).statusCode).toBe(404)
+    const left = (await db('nivaro_api_keys').orderBy('id').select('name', 'is_active')) as Array<{
+      name: string
+      is_active: unknown
+    }>
+    expect(left.map((k) => [k.name, Boolean(k.is_active)])).toEqual([
+      ['mine', false],
+      ['theirs', true]
+    ])
   })
 
   it("a holder's key is always their own and they see only their own", async () => {

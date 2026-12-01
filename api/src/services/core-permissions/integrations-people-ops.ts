@@ -91,7 +91,8 @@ export const PERMISSIONS: CorePermissionDef[] = [
   {
     key: API_KEYS_CREATE_OWN,
     label: 'Create personal API keys',
-    description: 'Create, change and revoke API keys that act as yourself.',
+    description:
+      'Create and change API keys that act as yourself. Anyone can always see, revoke and delete their own.',
     unlocks:
       "Creating and managing your own API keys. A key acts as you and never reaches further than you do; its scopes can only narrow that, and limits an administrator set on your key can only be tightened. Other people's keys stay with administrators.",
     sensitive: true

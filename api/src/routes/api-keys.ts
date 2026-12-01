@@ -5,6 +5,7 @@ import { hasColumn } from '../lib/column-probe.js'
 import type { ApiKeyScope } from '../middleware/authenticate.js'
 import {
   adminRefusal,
+  authenticate,
   credentialMintRefusal,
   requireAdminOrPermission
 } from '../middleware/authenticate.js'
@@ -149,7 +150,28 @@ export async function apiKeysRoutes(app: FastifyInstance) {
   // lists, creates, changes, revokes and deletes only keys that act as THEMSELVES — so a key can
   // never reach further than they do; its scopes still narrow it. Preview and Run as stay
   // administrators' (adminRefusal below).
-  app.addHook('preHandler', requireAdminOrPermission(API_KEYS_CREATE_OWN))
+  //
+  // Seeing and switching off what you already have is never taken away: a person without the
+  // key (Removed from it, or never given it) still lists, opens, revokes and deletes their OWN
+  // keys (the handlers below narrow a non-admin to their own). Creating and changing need it.
+  const keyGate = requireAdminOrPermission(API_KEYS_CREATE_OWN)
+  const OWN_CLEANUP = [
+    /^GET \S*\/api-keys\/?$/,
+    /^GET \S*\/api-keys\/:id$/,
+    /^POST \S*\/api-keys\/:id\/revoke$/,
+    /^DELETE \S*\/api-keys\/:id$/
+  ]
+  app.addHook('preHandler', async function apiKeysGate(req, reply) {
+    const route = `${req.method} ${req.routeOptions.url ?? ''}`
+    if (!OWN_CLEANUP.some((r) => r.test(route))) return keyGate.call(this, req, reply)
+    await authenticate(req, reply)
+    // A key limited to named collections stays out, as on every other route here.
+    if (req.user?.api_key_scopes)
+      return reply.code(403).send({
+        error: 'This API key is limited to named collections and cannot use administrator routes',
+        code: 'API_KEY_SCOPE_MISSING'
+      })
+  })
 
   // List keys (never returns key_hash)
   app.get('/', async (req, reply) => {
