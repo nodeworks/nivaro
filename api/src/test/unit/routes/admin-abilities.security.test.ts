@@ -461,3 +461,109 @@ describe('core.imports.run — staged imports', () => {
     expect(defs.json().data[0].procedure_body).toContain('sp_secret')
   })
 })
+
+// ─── core.reports.schedule ───────────────────────────────────────────────────
+
+describe('core.reports.schedule', () => {
+  const KEY = 'core.reports.schedule'
+  let app: FastifyInstance
+  let theirs: number
+
+  beforeAll(async () => {
+    await db().schema.createTable('nivaro_scheduled_reports', (t) => {
+      t.increments('id')
+      for (const c of ['name', 'report_type', 'collection', 'queue_id', 'cron_schedule'])
+        t.string(c)
+      for (const c of ['filters', 'fields', 'recipients', 'last_run_status']) t.text(c)
+      t.string('orientation')
+      t.integer('row_limit')
+      t.boolean('is_active')
+      t.uuid('created_by')
+      for (const c of ['created_at', 'updated_at', 'last_run_at']) t.datetime(c)
+    })
+    const [row] = await db()('nivaro_scheduled_reports')
+      .insert({
+        name: 'Theirs',
+        report_type: 'collection',
+        collection: 'things',
+        recipients: '["other@example.test"]',
+        cron_schedule: '0 9 * * 1',
+        created_by: OTHER
+      })
+      .returning('id')
+    theirs = typeof row === 'object' ? (row as { id: number }).id : row
+    const { scheduledReportsRoutes } = await import('../../../routes/scheduled-reports.js')
+    app = Fastify()
+    await app.register(scheduledReportsRoutes, { prefix: '/scheduled-reports' })
+    await app.ready()
+  })
+  afterAll(async () => app.close())
+
+  const holder = () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder')
+  }
+  const create = (body: Record<string, unknown>) =>
+    app.inject({
+      method: 'POST',
+      url: '/scheduled-reports',
+      payload: {
+        name: 'Mine',
+        report_type: 'collection',
+        collection: 'things',
+        cron_schedule: '0 9 * * 1',
+        recipients: ['holder@example.test'],
+        ...body
+      }
+    })
+
+  it('a non-holder is refused exactly as before', async () => {
+    const res = await app.inject({ url: '/scheduled-reports' })
+    expect(res.statusCode).toBe(403)
+    expect(res.json().code).toBe('ADMIN_ONLY')
+  })
+
+  it('a holder schedules their own report and sees only their own', async () => {
+    holder()
+    expect((await create({})).statusCode).toBe(201)
+    const list = await app.inject({ url: '/scheduled-reports' })
+    expect(list.json().data.map((r: { name: string }) => r.name)).toEqual(['Mine'])
+  })
+
+  it('a holder cannot touch someone else’s schedule', async () => {
+    holder()
+    for (const [method, url] of [
+      ['PATCH', `/scheduled-reports/${theirs}`],
+      ['DELETE', `/scheduled-reports/${theirs}`],
+      ['POST', `/scheduled-reports/${theirs}/run`]
+    ] as const) {
+      const res = await app.inject({ method, url, payload: { name: 'x' } })
+      expect(res.statusCode, `${method} ${url}`).toBe(404)
+    }
+    expect((await db()('nivaro_scheduled_reports').where({ id: theirs }).first()).name).toBe(
+      'Theirs'
+    )
+  })
+
+  it('a holder gets nothing else: no ops brief, no unreadable collection, no strangers', async () => {
+    holder()
+    expect((await create({ report_type: 'ops_brief' })).statusCode).toBe(403)
+    expect((await create({ collection: 'secrets' })).statusCode).toBe(403)
+    expect((await create({ recipients: ['stranger@elsewhere.test'] })).statusCode).toBe(403)
+  })
+
+  it('an administrator still sees every schedule', async () => {
+    as('admin')
+    const list = await app.inject({ url: '/scheduled-reports' })
+    expect(list.json().data.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('View-as of a holder behaves as the holder; a scoped key stays out', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder', { viewAs: true })
+    expect((await app.inject({ url: '/scheduled-reports' })).statusCode).toBe(200)
+    as('holder', { scopedKey: true })
+    const res = await app.inject({ url: '/scheduled-reports' })
+    expect(res.json().code).toBe('API_KEY_SCOPE_MISSING')
+  })
+})

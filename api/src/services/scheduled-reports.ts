@@ -123,11 +123,75 @@ async function renderCollectionReport(report: ScheduledReport): Promise<string> 
   )
 }
 
-async function renderQueueReport(report: ScheduledReport, runAs: User): Promise<string> {
+/** Report filter ops → the items service's filter operators. */
+const FILTER_OPS: Record<string, (v: unknown) => Record<string, unknown>> = {
+  eq: (v) => ({ _eq: v }),
+  neq: (v) => ({ _neq: v }),
+  gt: (v) => ({ _gt: v }),
+  lt: (v) => ({ _lt: v }),
+  contains: (v) => ({ _contains: String(v) }),
+  null: () => ({ _null: true }),
+  nnull: () => ({ _nnull: true })
+}
+
+/**
+ * The collection report read AS the schedule's creator through the items service (their
+ * access, User Scopes, row filters and readable fields), for a creator who is not an
+ * administrator. A field they may not read is left out of the columns and the filters.
+ */
+async function renderCollectionReportAs(report: ScheduledReport, runAs: User): Promise<string> {
+  const collection = report.collection
+  if (!collection || !/^[a-zA-Z0-9_]+$/.test(collection) || collection.startsWith('nivaro_')) {
+    throw new Error('Invalid collection')
+  }
+  const { getAllowedFields } = await import('./permissions.js')
+  const { readItems } = await import('./items.js')
+  const readable = await getAllowedFields(runAs, 'read', collection)
+  // null = every field (admin role); '*' in the list = every field too.
+  const all = readable === null || readable.includes('*')
+  const validCols = new Set(await physicalColumnNames(db, collection))
+  const mayRead = (f: string) => validCols.has(f) && (all || !!readable?.includes(f))
+  const fields = parseArr<string>(report.fields).filter(mayRead)
+  const cols = fields.length > 0 ? fields : [...validCols].filter(mayRead).slice(0, 8)
+  if (cols.length === 0) throw new Error('The report’s creator cannot read this collection')
+  const and: Array<Record<string, unknown>> = []
+  for (const f of parseArr<{ field: string; op: string; value?: unknown }>(report.filters)) {
+    const op = FILTER_OPS[f.op]
+    if (!op || !mayRead(f.field)) continue
+    and.push({ [f.field]: op(f.value) })
+  }
+  const result = (await readItems(runAs, collection, {
+    fields: cols,
+    ...(and.length ? { filter: { _and: and } } : {}),
+    limit: Math.min(500, report.row_limit || 100),
+    count: false
+  })) as { data?: Array<Record<string, unknown>> }
+  const rows = result.data ?? []
+  const header = cols.map((c) => `<th>${esc(c)}</th>`).join('')
+  const body = rows
+    .map((r) => `<tr>${cols.map((c) => `<td>${esc(r[c])}</td>`).join('')}</tr>`)
+    .join('')
+  return reportShell(
+    report.name,
+    `${collection} · ${rows.length} row(s)`,
+    `<table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`
+  )
+}
+
+async function renderQueueReport(
+  report: ScheduledReport,
+  runAs: User,
+  runAsIsAdmin = true
+): Promise<string> {
   const { fetchQueueItems } = await import('./queues.js')
   if (!report.queue_id) throw new Error('queue_id missing')
   const queue = await db('nivaro_queues').where({ id: report.queue_id }).first()
   if (!queue) throw new Error('Queue no longer exists')
+  if (!runAsIsAdmin) {
+    const { canUserReadQueue } = await import('./queue-access.js')
+    if (!canUserReadQueue(queue, runAs, false))
+      throw new Error('The report’s creator can no longer open this queue')
+  }
   const res = await fetchQueueItems(report.queue_id, runAs, 'all', {})
   const items = (res.items ?? []) as unknown as Array<Record<string, unknown>>
   const stats = (res.stats ?? {}) as unknown as Record<string, unknown>
@@ -350,12 +414,22 @@ export async function runScheduledReport(
     : undefined
   if (!creator) return { sent: 0, error: 'Report creator no longer exists' }
 
+  // A schedule made by someone who is not an administrator now (a holder of "Schedule
+  // reports", or an administrator since demoted) reads its rows as that person: their access,
+  // User Scopes and readable fields. The operations brief is administrators' only.
+  const { isActiveAdmin } = await import('../middleware/authenticate.js')
+  const creatorIsAdmin = await isActiveAdmin(String(creator.id))
+  if (!creatorIsAdmin && report.report_type === 'ops_brief')
+    return { sent: 0, error: 'Only an administrator’s schedule may send the operations brief' }
+
   const html =
     report.report_type === 'queue'
-      ? await renderQueueReport(report, creator)
+      ? await renderQueueReport(report, creator, creatorIsAdmin)
       : report.report_type === 'ops_brief'
         ? await renderOpsBrief(report)
-        : await renderCollectionReport(report)
+        : creatorIsAdmin
+          ? await renderCollectionReport(report)
+          : await renderCollectionReportAs(report, creator)
 
   const pdf = await htmlToPdf(html, {
     format: 'A4',

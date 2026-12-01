@@ -1573,14 +1573,21 @@ export async function stagedImportRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'That file contained no rows' })
     }
 
-    return {
-      data: await buildStagedImportPreview({
-        definition,
-        rows,
-        fileName: multipart.filename,
-        userId: req.user?.id ?? null
-      })
+    const preview = await buildStagedImportPreview({
+      definition,
+      rows,
+      fileName: multipart.filename,
+      userId: req.user?.id ?? null
+    })
+    // A holder of "Run imports" (not an administrator): no staging-table names, and the dry
+    // run's counts without its samples (they quote existing records, read without their access).
+    if (!req.isAdmin) {
+      const { staging_table: _t, staging_columns: _c, ...rest } = preview
+      const dry = rest.dry_run ? { ...rest.dry_run } : null
+      if (dry) delete (dry as { samples?: unknown }).samples
+      return { data: { ...rest, staging_table: null, staging_columns: null, dry_run: dry } }
     }
+    return { data: preview }
   })
 
   /**
