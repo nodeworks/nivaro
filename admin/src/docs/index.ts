@@ -31,6 +31,7 @@ export * from './sections/config-review.js'
 export * from './sections/content-ops.js'
 export * from './sections/copying-records.js'
 export * from './sections/data-safety.js'
+export * from './sections/special-permissions.js'
 export * from './sections/db-connections.js'
 export * from './sections/db-tuning.js'
 export * from './sections/deployment-modes.js'
@@ -267,6 +268,7 @@ import {
   widgetImageDocs
 } from './sections/data-safety.js'
 import { dbConnectionsDocs } from './sections/db-connections.js'
+import { specialPermissionsDocs } from './sections/special-permissions.js'
 import { dbTuning } from './sections/db-tuning.js'
 import { deploymentModesDocs } from './sections/deployment-modes.js'
 import { detailSheets } from './sections/detail-sheets.js'
@@ -1050,6 +1052,7 @@ export const navSections: NavGroup[] = [
       securityRetentionPolicies,
       rowLevelSecurity,
       roleUiPermissions,
+      specialPermissionsDocs,
       zeroDowntimeMigrations
     ]
   },
