@@ -6,7 +6,11 @@ import { REPORTS_SCHEDULE } from '../services/core-permissions/admin-abilities.j
 import { can } from '../services/permissions.js'
 import { canUserReadQueue } from '../services/queue-access.js'
 import { resyncAfterWrites } from '../services/row-schedules.js'
-import { runScheduledReport, type ScheduledReport } from '../services/scheduled-reports.js'
+import {
+  runScheduledReport,
+  type ScheduledReport,
+  unseenRecipients
+} from '../services/scheduled-reports.js'
 import type { User } from '../types.js'
 
 function toJson(v: unknown): string | null {
@@ -49,24 +53,7 @@ function notOwn(req: FastifyRequest, row: { created_by?: unknown } | undefined):
  */
 async function recipientRefusal(req: FastifyRequest, list: unknown): Promise<string | null> {
   if (req.isAdmin || !Array.isArray(list)) return null
-  const wanted = [...new Set(list.map((r) => String(r).trim().toLowerCase()).filter(Boolean))]
-  const own = String(req.user?.email ?? '').toLowerCase()
-  const others = wanted.filter((e) => e !== own)
-  if (others.length === 0) return null
-  let seen = new Set<string>()
-  try {
-    const { readItems } = await import('../services/items.js')
-    const res = (await readItems(req.user as User, 'nivaro_users', {
-      fields: ['id', 'email'],
-      filter: { email: { _in: others } },
-      limit: others.length + 1,
-      count: false
-    })) as { data?: Array<{ email?: string | null }> }
-    seen = new Set((res.data ?? []).map((u) => String(u.email ?? '').toLowerCase()))
-  } catch {
-    // The directory is closed to them: only their own address.
-  }
-  const unknown = others.filter((e) => !seen.has(e))
+  const unknown = await unseenRecipients(req.user as User, list)
   return unknown.length
     ? `You can send reports only to people you can see: ${unknown.slice(0, 5).join(', ')}`
     : null

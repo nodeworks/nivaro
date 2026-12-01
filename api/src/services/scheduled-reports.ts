@@ -403,6 +403,43 @@ async function renderOpsBrief(report: ScheduledReport): Promise<string> {
   return reportShell(report.name, 'AI weekly operations brief', miniMarkdown(body))
 }
 
+/**
+ * The addresses (of those given) a person who is not an administrator may NOT send a report to:
+ * anyone but themselves and people they can read in the directory, judged as them.
+ */
+export async function unseenRecipients(user: User, list: unknown[]): Promise<string[]> {
+  const wanted = [...new Set(list.map((r) => String(r).trim().toLowerCase()).filter(Boolean))]
+  const own = String(user.email ?? '').toLowerCase()
+  const others = wanted.filter((e) => e !== own)
+  if (others.length === 0) return []
+  let seen = new Set<string>()
+  try {
+    const { readItems } = await import('./items.js')
+    const res = (await readItems(user, 'nivaro_users', {
+      fields: ['id', 'email'],
+      filter: { email: { _in: others } },
+      limit: others.length + 1,
+      count: false
+    })) as { data?: Array<{ email?: string | null }> }
+    seen = new Set((res.data ?? []).map((u) => String(u.email ?? '').toLowerCase()))
+  } catch {
+    // The directory is closed to them: only their own address.
+  }
+  return others.filter((e) => !seen.has(e))
+}
+
+/** Stops a schedule that may no longer run, with the reason on its last status. */
+async function pauseSchedule(report: ScheduledReport, reason: string): Promise<void> {
+  await db('nivaro_scheduled_reports')
+    .where({ id: report.id })
+    .update({
+      is_active: false,
+      last_run_at: new Date(),
+      last_run_status: `paused: ${reason}`.slice(0, 450),
+      updated_at: new Date()
+    })
+}
+
 export async function runScheduledReport(
   report: ScheduledReport
 ): Promise<{ sent: number; error?: string }> {
@@ -421,6 +458,23 @@ export async function runScheduledReport(
   const creatorIsAdmin = await isActiveAdmin(String(creator.id))
   if (!creatorIsAdmin && report.report_type === 'ops_brief')
     return { sent: 0, error: 'Only an administrator’s schedule may send the operations brief' }
+  if (!creatorIsAdmin) {
+    // Judged again at every run: the creator must still hold "Schedule reports" and may still
+    // send only to people they can see. Otherwise the schedule pauses with the reason.
+    const { hasPermission } = await import('./special-permissions.js')
+    const { REPORTS_SCHEDULE } = await import('./core-permissions/admin-abilities.js')
+    if (!(await hasPermission(creator, REPORTS_SCHEDULE).catch(() => false))) {
+      const reason = 'its creator no longer may schedule reports'
+      await pauseSchedule(report, reason)
+      return { sent: 0, error: `Paused: ${reason}` }
+    }
+    const unknown = await unseenRecipients(creator, recipients)
+    if (unknown.length) {
+      const reason = `its creator cannot see ${unknown.slice(0, 3).join(', ')}`
+      await pauseSchedule(report, reason)
+      return { sent: 0, error: `Paused: ${reason}` }
+    }
+  }
 
   const html =
     report.report_type === 'queue'

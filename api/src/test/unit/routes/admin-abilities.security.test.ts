@@ -196,6 +196,7 @@ vi.mock('../../../middleware/authenticate.js', async (orig) => {
   }
   return {
     ...real,
+    isActiveAdmin: async (id: string) => id === 'aaaaaaaa-0000-4000-8000-00000000000a',
     authenticate,
     requireAuth: authenticate,
     requireAdmin: async (req: FastifyRequest) => {
@@ -806,6 +807,41 @@ describe('core.reports.schedule', () => {
     expect((await create({ report_type: 'ops_brief' })).statusCode).toBe(403)
     expect((await create({ collection: 'secrets' })).statusCode).toBe(403)
     expect((await create({ recipients: ['stranger@elsewhere.test'] })).statusCode).toBe(403)
+  })
+
+  it('a run judges a non-admin creator again and pauses the schedule', async () => {
+    if (!(await db()('nivaro_users').where({ id: HOLDER }).first()))
+      await db()('nivaro_users').insert({ id: HOLDER, email: 'holder@example.test' })
+    if (!(await db()('nivaro_users').where({ id: OTHER }).first()))
+      await db()('nivaro_users').insert({ id: OTHER, email: 'other@example.test' })
+    const { runScheduledReport } = await import('../../../services/scheduled-reports.js')
+    const run = async (id: number) =>
+      runScheduledReport(await db()('nivaro_scheduled_reports').where({ id }).first())
+    // The creator (OTHER) does not hold it.
+    const r1 = await run(theirs)
+    expect(r1.error).toMatch(/Paused/)
+    const row1 = await db()('nivaro_scheduled_reports').where({ id: theirs }).first()
+    expect(Boolean(row1.is_active)).toBe(false)
+    expect(row1.last_run_status).toMatch(/^paused: its creator no longer may schedule reports/)
+    // A holder whose recipients are no longer people they can see.
+    h.holds.add(`${HOLDER}:${KEY}`)
+    const [x] = await db()('nivaro_scheduled_reports')
+      .insert({
+        name: 'Stale',
+        report_type: 'collection',
+        collection: 'things',
+        recipients: '["stranger@elsewhere.test"]',
+        cron_schedule: '0 9 * * 1',
+        is_active: true,
+        created_by: HOLDER
+      })
+      .returning('id')
+    const id = typeof x === 'object' ? (x as { id: number }).id : (x as number)
+    const r2 = await run(id)
+    expect(r2.error).toMatch(/Paused: its creator cannot see stranger@elsewhere.test/)
+    expect(Boolean((await db()('nivaro_scheduled_reports').where({ id }).first()).is_active)).toBe(
+      false
+    )
   })
 
   it('an administrator still sees every schedule', async () => {
