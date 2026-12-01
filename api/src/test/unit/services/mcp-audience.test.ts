@@ -37,10 +37,16 @@ describe('OAuth token audience', () => {
       ['DELETE', '/api/mcp-connections/mine/k1'],
       ['POST', '/api/mcp-connections/mine/activity/7/undo'],
       ['PATCH', '/api/items/nivaro_users/U1'],
-      ['POST', '/api/graphql']
+      ['POST', '/api/graphql'],
+      // Special permissions: a connected app never grants or makes one.
+      ['PUT', '/api/special-permissions/efp.x/users/U1'],
+      ['PUT', '/api/special-permissions/efp.x/roles/R1'],
+      ['POST', '/api/special-permissions'],
+      ['DELETE', '/api/Special-Permissions/custom.x']
     ])
       expect(oauthAudienceRefusal(req(m, u, true))).toMatch(/cannot use/)
     expect(oauthAudienceRefusal(req('GET', '/api/auth/me', true))).toBeNull()
+    expect(oauthAudienceRefusal(req('GET', '/api/special-permissions', true))).toBeNull()
   })
 
   it('judges encoded, mixed-case and doubled-slash spellings like the plain one', () => {

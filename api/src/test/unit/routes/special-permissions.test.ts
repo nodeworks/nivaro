@@ -71,6 +71,9 @@ const C2 = '20000000-0000-0000-0000-000000000002'
 const C3 = '20000000-0000-0000-0000-000000000003'
 const VIEWER = '30000000-0000-0000-0000-000000000001'
 const PUB = 'efp.create_pub_request'
+// Well-formed uuids that name nobody / no role.
+const ABSENT_USER = '99999999-0000-4000-8000-000000000009'
+const ABSENT_ROLE = '88888888-0000-4000-8000-000000000008'
 
 const asAdmin = { 'x-user': ADMIN, 'x-role': ADMIN_ROLE, 'x-admin': '1' }
 const asViewer = { 'x-user': VIEWER, 'x-role': VIEWER_ROLE }
@@ -339,7 +342,7 @@ describe('grants', () => {
     expect((await call('GET', `/${PUB}`)).json().data.roles).toEqual([
       { id: VIEWER_ROLE, name: 'Viewer' }
     ])
-    const r = await call('PUT', `/${PUB}/roles/no-such-role`)
+    const r = await call('PUT', `/${PUB}/roles/${ABSENT_ROLE}`)
     expect(r.statusCode).toBe(404)
     expect(r.json().code).toBe('ROLE_NOT_FOUND')
     expect((await call('PUT', `/nope/roles/${VIEWER_ROLE}`)).statusCode).toBe(404)
@@ -360,7 +363,7 @@ describe('grants', () => {
       expires_at: 'soon'
     })
     expect(notDate.json().code).toBe('INVALID_EXPIRES_AT')
-    const unknown = await call('PUT', `/${PUB}/users/nobody`, asAdmin, { effect: 'allow' })
+    const unknown = await call('PUT', `/${PUB}/users/${ABSENT_USER}`, asAdmin, { effect: 'allow' })
     expect(unknown.statusCode).toBe(404)
     expect(unknown.json().code).toBe('USER_NOT_FOUND')
 
@@ -377,6 +380,80 @@ describe('grants', () => {
     expect((await call('DELETE', `/${PUB}/users/${VIEWER}`)).statusCode).toBe(200)
     sp.dropPermissionCache()
     expect(await sp.hasPermission({ id: VIEWER, role: VIEWER_ROLE } as never, PUB)).toBe(false)
+  })
+})
+
+describe('malformed ids', () => {
+  it('a role or user id that is not a uuid is 404 with a code; no user/role/grant SQL runs', async () => {
+    const seen: string[] = []
+    const onQuery = (q: { sql: string }) => seen.push(q.sql)
+    ;(h.knex as Knex).on('query', onQuery)
+    const cases = [
+      ['GET', '/users/123', 'USER_NOT_FOUND'],
+      ['PUT', `/${PUB}/users/123`, 'USER_NOT_FOUND'],
+      ['DELETE', `/${PUB}/users/not-a-uuid`, 'USER_NOT_FOUND'],
+      ['PUT', `/${PUB}/roles/123`, 'ROLE_NOT_FOUND'],
+      ['DELETE', `/${PUB}/roles/abc`, 'ROLE_NOT_FOUND'],
+      ['PUT', `/nope.key/roles/123`, 'PERMISSION_NOT_FOUND'],
+      ['PUT', `/nope.key/users/123`, 'PERMISSION_NOT_FOUND']
+    ] as const
+    for (const [m, u, code] of cases) {
+      const res = await call(m, u, asAdmin, m === 'PUT' ? { effect: 'allow' } : undefined)
+      expect(res.statusCode, `${m} ${u}`).toBe(404)
+      expect(res.json().code, `${m} ${u}`).toBe(code)
+    }
+    ;(h.knex as Knex).removeListener('query', onQuery)
+    // Only the permission row is read (for the key's own 404): never the id columns.
+    expect(seen.length).toBeGreaterThan(0)
+    expect(
+      seen.filter((sql) => /nivaro_users|nivaro_roles|nivaro_permission_grants/.test(sql))
+    ).toEqual([])
+    // Nothing was written behind the refusals.
+    expect(await db('nivaro_permission_grants').count({ n: '*' }).first()).toEqual({ n: 1 })
+  })
+
+  it('a non-admin asking for a malformed id is still 403, not 404', async () => {
+    expect((await call('GET', '/users/123', asViewer)).statusCode).toBe(403)
+  })
+})
+
+describe('detail with many person grants', () => {
+  it('names every person and granter (ids read in chunks, one spelling)', async () => {
+    const ids = Array.from(
+      { length: 600 },
+      (_, i) => `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+    )
+    await db.batchInsert(
+      'nivaro_users',
+      ids.map((id, i) => ({
+        id,
+        first_name: 'P',
+        last_name: `N${i}`,
+        email: `p${i}@x`,
+        role: VIEWER_ROLE
+      })),
+      200
+    )
+    await db.batchInsert(
+      'nivaro_permission_grants',
+      ids.map((id) => ({
+        permission_key: PUB,
+        subject_kind: 'user',
+        subject_id: id,
+        effect: 'allow',
+        granted_by: ADMIN,
+        granted_at: new Date()
+      })),
+      200
+    )
+    const d = (await call('GET', `/${PUB}`)).json().data
+    expect(d.people.length).toBe(600)
+    expect(d.people.every((p: { name: string }) => p.name.startsWith('P N'))).toBe(true)
+    expect(
+      d.people.every((p: { granted_by_name: string }) => p.granted_by_name === 'Ada Admin')
+    ).toBe(true)
+    expect(d.allow_count).toBe(600)
+    expect(d.holders_total).toBe(603)
   })
 })
 
@@ -412,7 +489,7 @@ describe('one person', () => {
     ])
     const c1 = (await call('GET', `/users/${C1}`)).json().data[0]
     expect(c1).toMatchObject({ state: 'role', has: true })
-    expect((await call('GET', '/users/nobody')).statusCode).toBe(404)
+    expect((await call('GET', `/users/${ABSENT_USER}`)).statusCode).toBe(404)
   })
 
   it('a person reads their own list (no notes), never someone else’s', async () => {

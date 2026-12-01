@@ -2,7 +2,9 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Knex } from 'knex'
 import { db } from '../db/index.js'
 import { likeCi, likeEscape, orderByNullsLikeMssql } from '../db/sql-dialect.js'
+import { UUID_RE } from '../lib/sql-value-fit.js'
 import { adminRefusal, requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { selectInChunks, whereInList } from '../services/db-batch.js'
 import { usedBy } from '../services/permission-usage.js'
 import {
   createCustom,
@@ -90,12 +92,36 @@ function refuse(reply: FastifyReply, err: unknown) {
   if (err instanceof SpecialPermissionError)
     return reply
       .code(err.statusCode)
-      .send({ error: err.message, code: err.code, ...(err.extras ?? {}) })
+      .send({ ...(err.extras ?? {}), error: err.message, code: err.code })
   throw err
 }
 
 const bad = (reply: FastifyReply, code: string, error: string) =>
   reply.code(400).send({ error, code })
+
+/**
+ * Role and user ids are uuids on every engine. A malformed id never reaches the database (an
+ * integer-shaped one is a conversion error on Postgres / SQL Server): it is simply not there.
+ */
+const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
+const noUser = (reply: FastifyReply) =>
+  reply.code(404).send({ error: 'No such person', code: 'USER_NOT_FOUND' })
+const noRole = (reply: FastifyReply) =>
+  reply.code(404).send({ error: 'No such role', code: 'ROLE_NOT_FOUND' })
+
+/** A malformed role/user id on a grant route: the key's 404 first (as the service orders it). */
+async function malformedId(
+  reply: FastifyReply,
+  key: unknown,
+  missing: (reply: FastifyReply) => FastifyReply
+) {
+  if (!(await readRow(String(key ?? ''))))
+    return reply.code(404).send({ error: 'No such permission', code: 'PERMISSION_NOT_FOUND' })
+  return missing(reply)
+}
+
+/** A chunk size well under SQL Server's ~2100 bound parameters. */
+const ID_CHUNK = 500
 
 function bodyObject(raw: unknown): Row | null {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Row) : null
@@ -268,10 +294,11 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
         return reply
           .code(403)
           .send({ error: 'Only an administrator can see this', code: 'ADMIN_ONLY' })
+      if (!isUuid(req.params.userId)) return noUser(reply)
       const target = (await db('nivaro_users')
         .where({ id: String(req.params.userId) })
         .first('id', 'role', 'first_name', 'last_name', 'email')) as Row | undefined
-      if (!target) return reply.code(404).send({ error: 'No such person', code: 'USER_NOT_FOUND' })
+      if (!target) return noUser(reply)
 
       const now = Date.now()
       const uid = lower(target.id)
@@ -341,18 +368,26 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
         ? ((await db('nivaro_roles').select('id', 'name')) as Row[])
         : []
       const roleBy = new Map(roleRows.map((r) => [lower(r.id), r]))
+      // Grant ids are stored lower-case; uuids compare case-insensitively on every engine.
       const peopleIds = [
         ...new Set(
-          personGrants.flatMap((g) => [g.subject_id, g.granted_by]).filter(Boolean) as string[]
+          personGrants
+            .flatMap((g) => [g.subject_id, g.granted_by])
+            .filter(isUuid)
+            .map((id) => lower(id))
         )
       ]
-      // Grant ids are stored lower-case; ask both spellings so a case-sensitive store finds them.
-      const spellings = [...new Set(peopleIds.flatMap((id) => [lower(id), id.toUpperCase()]))]
-      const userRows = spellings.length
-        ? ((await db('nivaro_users')
-            .whereIn('id', spellings)
-            .select('id', 'first_name', 'last_name', 'email')) as Row[])
-        : []
+      const userRows = await selectInChunks(
+        peopleIds,
+        ID_CHUNK,
+        async (chunk) =>
+          (await whereInList(db('nivaro_users'), 'id', chunk).select(
+            'id',
+            'first_name',
+            'last_name',
+            'email'
+          )) as Row[]
+      )
       const userBy = new Map(userRows.map((u) => [lower(u.id), u]))
 
       const roles = roleGrants
@@ -529,6 +564,7 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
     '/:key/roles/:roleId',
     { preHandler: requireAdmin },
     async (req, reply) => {
+      if (!isUuid(req.params.roleId)) return malformedId(reply, req.params.key, noRole)
       try {
         await setRoleGrant(String(req.params.key), String(req.params.roleId), true, req.user!, req)
         return reply.send({ data: { ok: true } })
@@ -542,6 +578,7 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
     '/:key/roles/:roleId',
     { preHandler: requireAdmin },
     async (req, reply) => {
+      if (!isUuid(req.params.roleId)) return malformedId(reply, req.params.key, noRole)
       try {
         await setRoleGrant(String(req.params.key), String(req.params.roleId), false, req.user!, req)
         return reply.send({ data: { ok: true } })
@@ -557,6 +594,7 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const body = bodyObject(req.body)
       if (!body) return bad(reply, 'INVALID_BODY', 'Send { effect, expires_at?, note? }')
+      if (!isUuid(req.params.userId)) return malformedId(reply, req.params.key, noUser)
       const effect = body.effect
       if (effect !== 'allow' && effect !== 'deny')
         return bad(reply, 'INVALID_EFFECT', 'effect must be allow or deny')
@@ -585,6 +623,7 @@ export async function specialPermissionRoutes(app: FastifyInstance) {
     '/:key/users/:userId',
     { preHandler: requireAdmin },
     async (req, reply) => {
+      if (!isUuid(req.params.userId)) return malformedId(reply, req.params.key, noUser)
       try {
         await setUserGrant(
           String(req.params.key),
