@@ -77,7 +77,7 @@ export const PERMISSIONS: CorePermissionDef[] = [
     label: 'Run sync jobs now',
     description: 'See sync jobs and start one now.',
     unlocks:
-      'Seeing the sync jobs of collections you read in full (every record, every field) and starting one now. Creating, changing and removing sync jobs stays with administrators.'
+      'Seeing the sync jobs of collections you read in full (every record, every field) and starting one now — only a job that sends records out and writes nothing back. Jobs that bring records in or store a partner id back, and creating, changing and removing sync jobs, stay with administrators.'
   },
   {
     key: MCP_CONNECT,

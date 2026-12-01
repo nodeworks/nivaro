@@ -121,6 +121,18 @@ registerScheduleResync('sync-jobs', async (app) => {
   return reconcile(app, 'sync-job-', desired)
 })
 
+/** A job a holder of core.sync_jobs.run may start: a push that never writes back. */
+export function holderMayRun(
+  row: Pick<SyncJobRow, 'direction' | 'id_field' | 'external_id_field'>
+) {
+  const set = (v: unknown) => typeof v === 'string' && v.trim() !== ''
+  return (
+    String(row.direction ?? '').toLowerCase() === 'push' &&
+    !set(row.id_field) &&
+    !set(row.external_id_field)
+  )
+}
+
 /** What core.sync_jobs.run opens: the list, one job, and Run now. The rest stays admin-only. */
 const HOLDER_ROUTES = [
   /^GET \S*\/sync-jobs\/?$/,
@@ -315,22 +327,15 @@ export async function syncJobsRoutes(app: FastifyInstance) {
     const id = Number(req.params.id)
     const row = (await db('nivaro_sync_jobs').where({ id }).first()) as SyncJobRow | undefined
     if (!row || !(await reaches(req, row))) return reply.code(404).send({ error: 'Not found' })
-    // A job that brings records IN (pull, or both ways) writes the collection: a holder of
-    // core.sync_jobs.run must be able to change and add records there themselves (judged as
-    // them). A push only reads, which `reaches` already judged.
-    if (req.isAdmin !== true && String(row.direction).toLowerCase() !== 'push') {
-      const { can } = await import('../services/permissions.js')
-      const user = req.user as NonNullable<typeof req.user>
-      const writes =
-        (await can(user, 'update', row.collection).catch(() => false)) &&
-        (await can(user, 'create', row.collection).catch(() => false))
-      if (!writes)
-        return reply.code(403).send({
-          error:
-            'This job writes records into a collection you cannot change, so an administrator has to run it.',
-          code: 'SYNC_PULL_NEEDS_WRITE'
-        })
-    }
+    // A holder of core.sync_jobs.run (not an administrator) runs only jobs that never write: a
+    // push with no write-back (neither id_field nor external_id_field set — a push with both
+    // stores the partner's id back on each record). A pull, a both-ways job or a write-back push
+    // writes records as the system, past the holder's row filters and field lists: admin only.
+    if (req.isAdmin !== true && !holderMayRun(row))
+      return reply.code(403).send({
+        error: 'This job writes records here, so only an administrator can run it.',
+        code: 'SYNC_JOB_ADMIN_ONLY'
+      })
 
     runSyncJob(id).catch((err) => {
       app.log.error({ err, syncJobId: id }, 'Manual sync job run failed')

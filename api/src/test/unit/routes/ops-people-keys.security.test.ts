@@ -228,6 +228,8 @@ beforeEach(async () => {
     t.string('name')
     t.string('collection')
     t.string('direction')
+    t.string('id_field')
+    t.string('external_id_field')
     t.text('field_mapping')
     t.text('last_run_stats')
     t.boolean('is_active')
@@ -399,24 +401,41 @@ describe('core.sync_jobs.run', () => {
     expect(h.synced).toEqual([1])
   })
 
-  it('a job that brings records in runs only for a holder who may change and add them', async () => {
+  it('a holder runs only a push that never writes back; pull, both ways and write-back are admin only', async () => {
     await db('nivaro_sync_jobs').insert([
       { id: 3, name: 'in', collection: 'orders', direction: 'pull', is_active: true },
-      { id: 4, name: 'both', collection: 'orders', direction: 'bidirectional', is_active: true }
+      { id: 4, name: 'both', collection: 'orders', direction: 'bidirectional', is_active: true },
+      {
+        id: 5,
+        name: 'push back',
+        collection: 'orders',
+        direction: 'push',
+        id_field: 'partner_id',
+        external_id_field: 'id',
+        is_active: true
+      },
+      {
+        id: 6,
+        name: 'half',
+        collection: 'orders',
+        direction: 'push',
+        id_field: 'x',
+        is_active: true
+      }
     ])
-    h.access.orders = { read: true }
-    for (const id of [3, 4]) {
+    // Even reading and changing the collection in full does not open them.
+    h.access.orders = { read: true, update: true }
+    for (const id of [3, 4, 5, 6]) {
       const res = await call('POST', `/api/sync-jobs/${id}/run`, as(KEY))
-      expect(res.statusCode).toBe(403)
-      expect(res.json().code).toBe('SYNC_PULL_NEEDS_WRITE')
+      expect(res.statusCode, String(id)).toBe(403)
+      expect(res.json().code).toBe('SYNC_JOB_ADMIN_ONLY')
     }
     expect(h.synced).toEqual([])
-    h.access.orders = { read: true, update: true }
-    expect((await call('POST', '/api/sync-jobs/3/run', as(KEY))).statusCode).toBe(202)
+    expect((await call('POST', '/api/sync-jobs/1/run', as(KEY))).statusCode).toBe(202)
     // An administrator is unchanged.
-    h.access.orders = { read: true }
-    expect((await call('POST', '/api/sync-jobs/4/run', asAdmin)).statusCode).toBe(202)
-    expect(h.synced).toEqual([3, 4])
+    for (const id of [3, 4, 5])
+      expect((await call('POST', `/api/sync-jobs/${id}/run`, asAdmin)).statusCode).toBe(202)
+    expect(h.synced).toEqual([1, 3, 4, 5])
   })
 
   it('creating, changing and removing stay administrators’', async () => {
