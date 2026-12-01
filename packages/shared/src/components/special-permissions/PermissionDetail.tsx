@@ -509,9 +509,18 @@ export function PermissionDetail({
       <PeopleExceptions permKey={d.key} people={d.people} readOnly={readOnly} />
       <HoldersList permKey={d.key} total={d.holders_total} />
       <Panel title='Used by' testId='used-by'>
+        {d.used_by_failed ? (
+          <p
+            className='mb-2 text-[12px] text-amber-700 dark:text-amber-400'
+            data-testid='used-by-failed'
+          >
+            Couldn’t check where it’s used. The list below may be incomplete — open the permission
+            again to retry.
+          </p>
+        ) : null}
         {d.used_by.length > 0 ? (
           <UseLinks uses={d.used_by} />
-        ) : (
+        ) : d.used_by_failed ? null : (
           <p className='text-[12px] text-slate-500 dark:text-slate-400'>
             {custom
               ? 'No role list names it yet. Pick it in any role list to put it to work.'

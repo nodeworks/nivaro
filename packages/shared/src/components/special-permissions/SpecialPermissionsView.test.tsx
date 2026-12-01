@@ -144,6 +144,7 @@ const OLD = {
 }
 
 let deleteRefuses = false
+let usedByFailed = false
 
 function inUse() {
   const err = new Error('in use') as Error & { status: number; code: string; response: unknown }
@@ -168,7 +169,8 @@ const client = {
     if (p === '/special-permissions') return { data: LIST }
     if (p === '/special-permissions/efp.pub_request') return { data: PUB }
     if (p === '/special-permissions/custom.reviewers') return { data: CUSTOM }
-    if (p === '/special-permissions/core.old_thing') return { data: OLD }
+    if (p === '/special-permissions/core.old_thing')
+      return { data: usedByFailed ? { ...OLD, used_by_failed: true } : OLD }
     if (p.endsWith('/holders'))
       return {
         data: [
@@ -333,6 +335,19 @@ describe('SpecialPermissionsView', () => {
     render(true, 'core.old_thing')
     const note = await waitFor(() => document.querySelector('[data-sp-retired]'))
     expect(note.textContent).toContain('no longer registers it, so it unlocks nothing')
+  })
+
+  it("says it couldn't check where it's used when the server's scan failed", async () => {
+    usedByFailed = true
+    try {
+      render(true, 'core.old_thing')
+      const note = await waitFor(() => document.querySelector('[data-testid="used-by-failed"]'))
+      expect(note.textContent).toContain('Couldn’t check where it’s used')
+      // Never the "nothing names it" sentence next to an unknown answer.
+      expect(document.body.textContent).not.toContain('No role list names it')
+    } finally {
+      usedByFailed = false
+    }
   })
 
   it('refuses to delete a custom permission that is in use and lists where', async () => {

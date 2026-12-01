@@ -51,6 +51,8 @@ export interface PermissionDetail extends SpecialPermission {
   people: PermissionPerson[]
   holders_total: number
   used_by: PermissionUse[]
+  /** The server could not finish the "where is it used" scan (used_by may be incomplete). */
+  used_by_failed?: boolean
 }
 
 export type HolderState = 'role' | 'added' | 'removed'
