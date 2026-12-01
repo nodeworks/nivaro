@@ -13,7 +13,9 @@ vi.mock('../../../db/index.js', () => {
 })
 const perms = vi.hoisted(() => ({
   held: new Map<string, Set<string>>(),
-  reads: 0
+  reads: 0,
+  /** Ids whose strict read throws (the permission lookup failed). */
+  broken: new Set<string>()
 }))
 vi.mock('../../../services/special-permissions.js', () => ({
   permissionsOf: vi.fn(async (u: { id: string }) => {
@@ -23,7 +25,14 @@ vi.mock('../../../services/special-permissions.js', () => ({
   hasPermission: vi.fn(
     async (u: { id: string } | null, key: string) =>
       !!u && (perms.held.get(String(u.id))?.has(key) ?? false)
-  )
+  ),
+  keysHeldByOrThrow: vi.fn(async (users: Array<{ id: string }>) => {
+    perms.reads++
+    if (users.some((u) => perms.broken.has(String(u.id)))) throw new Error('read failed')
+    return new Map(
+      users.map((u) => [String(u.id).toLowerCase(), perms.held.get(u.id) ?? new Set()])
+    )
+  })
 }))
 
 import { pickBestLayoutTraced } from '../../../routes/collection-layouts.js'
@@ -56,6 +65,7 @@ const NONE = new Set<string>()
 beforeEach(() => {
   perms.held.clear()
   perms.reads = 0
+  perms.broken.clear()
 })
 
 describe('role-list-access helpers', () => {
@@ -285,10 +295,25 @@ describe('retention exclusion_roles', () => {
       users,
       JSON.stringify([ROLE, 'perm:custom.keep'])
     )
-    expect(kept.map((c: { id: string }) => c.id)).toEqual(['u2'])
+    expect(kept.kept.map((c: { id: string }) => c.id)).toEqual(['u2'])
+    expect(kept.excluded).toBe(1)
+    expect(perms.reads).toBe(1) // one batched read for the whole run
     perms.reads = 0
     const all = await withoutPermissionExclusions([cand('u1')], users, JSON.stringify([ROLE]))
-    expect(all).toHaveLength(1)
+    expect(all.kept).toHaveLength(1)
     expect(perms.reads).toBe(0)
+  })
+
+  it('fails closed: a person whose keys cannot be read is never redacted, only counted', async () => {
+    perms.broken.add('u1')
+    const res = await withoutPermissionExclusions(
+      [cand('u1'), cand('u2')],
+      users,
+      JSON.stringify(['perm:custom.keep'])
+    )
+    // The read failed: nobody it would have judged is redacted on a guess.
+    expect(res.kept).toEqual([])
+    expect(res.unknown).toBe(2)
+    expect(res.excluded).toBe(0)
   })
 })
