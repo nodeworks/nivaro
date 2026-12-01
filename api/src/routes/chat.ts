@@ -59,6 +59,7 @@ import {
 } from '../services/chat-send.js'
 import { parseTimeRefs } from '../services/chat-time-refs.js'
 import { commentCreated } from '../services/comment-listeners.js'
+import { CHAT_CREATE_PUBLIC_CHANNEL } from '../services/core-permissions/ai-comms-reports.js'
 import { embeddingProvider } from '../services/embeddings.js'
 import { mcpAppLabel } from '../services/mcp-config.js'
 import {
@@ -70,6 +71,7 @@ import {
   patchOpensOpsRoom
 } from '../services/ops-room-guard.js'
 import { announceRecordAspect, emitRecordEvent } from '../services/record-events.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { tenantScopedRoom } from '../services/tenant-rooms.js'
 import { commentWritten } from '../services/trackers/comment-out-hook.js'
 import { announceChatRead } from '../services/user-sync.js'
@@ -1322,6 +1324,16 @@ export async function chatRoutes(app: FastifyInstance) {
     if (visibility === 'role' && !b.role) {
       return reply.code(400).send({ error: 'A role-scoped channel needs a role' })
     }
+    // Special permission `core.chat.create_public_channel` (every role on day one): an open or
+    // role-wide channel needs it; a private one needs nothing.
+    if (visibility !== 'private' && !req.isAdmin) {
+      if (!(await hasPermission(req.user, CHAT_CREATE_PUBLIC_CHANNEL, req))) {
+        return reply.code(403).send({
+          error: 'You can create private channels only — ask an administrator for a public one',
+          code: 'PERMISSION_REQUIRED'
+        })
+      }
+    }
 
     const extras = await channelExtrasPatch(b as Record<string, unknown>, !!req.isAdmin)
     if ('error' in extras) return reply.code(400).send({ error: extras.error })
@@ -1412,6 +1424,19 @@ export async function chatRoutes(app: FastifyInstance) {
     Object.assign(patch, extras.patch)
     if (patch.visibility === 'role' && !(patch.role ?? row.role)) {
       return reply.code(400).send({ error: 'A role-scoped channel needs a role' })
+    }
+    // Opening a private channel to everyone (or a whole role) is creating a public one.
+    if (
+      patch.visibility !== undefined &&
+      patch.visibility !== 'private' &&
+      row.visibility === 'private' &&
+      !req.isAdmin &&
+      !(await hasPermission(req.user, CHAT_CREATE_PUBLIC_CHANNEL, req))
+    ) {
+      return reply.code(403).send({
+        error: 'You cannot open this channel to everyone — ask an administrator',
+        code: 'PERMISSION_REQUIRED'
+      })
     }
     if (patch.visibility && patch.visibility !== 'role') patch.role = null
     if (

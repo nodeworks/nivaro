@@ -84,6 +84,8 @@ vi.mock('../../../services/command-center/scope-guard.js', () => ({
 vi.mock('../../../services/permission-cache.js', () => ({
   notePrincipalKind: (_u: unknown, kind: string) => m.principals.push(kind)
 }))
+// Every role holds core.command_center.view on day one (special permissions).
+vi.mock('../../../services/special-permissions.js', () => ({ hasPermission: async () => true }))
 vi.mock('../../../services/activity.js', () => ({
   logActivity: vi.fn(async (o: Row) => {
     m.activity.push(o)

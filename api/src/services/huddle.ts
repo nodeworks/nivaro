@@ -305,12 +305,22 @@ export interface HuddleDeps {
   directMembers?(room: string): Promise<string[] | null>
   /** #2843/#2844 — ringing; absent = huddles never ring (tests, hosts without io). */
   ring?: RingDeps
+  /**
+   * Special permission `core.chat.record_huddle`: may this person START a huddle in a record's
+   * room (joining one already running needs nothing)? Absent = yes (tests, older hosts).
+   */
+  mayStartRecordHuddle?(user: User): Promise<boolean>
 }
 
 export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
   return {
     redis: app.redis as unknown as HuddleRedis,
     canSeeRoom: (user, room) => canSeeRoomReal(user, room),
+    async mayStartRecordHuddle(user) {
+      const { hasPermission } = await import('./special-permissions.js')
+      const { CHAT_RECORD_HUDDLE } = await import('./core-permissions/ai-comms-reports.js')
+      return hasPermission(user, CHAT_RECORD_HUDDLE)
+    },
     settings: async () => {
       const s = await getHuddleSettings()
       return { ...s, sfu: sfuConfigured(s) }
@@ -584,6 +594,15 @@ export function registerHuddle(
       const displaced = peers.filter((p) => p.socket !== socket.id && p.user.toUpperCase() === me)
       const others = peers.filter((p) => !displaced.includes(p))
       if (!already && others.length >= settings.max_participants) return deny(r, 'full')
+      // Starting (nobody else in it) a huddle in a record's room is a special permission.
+      if (
+        others.length === 0 &&
+        !already &&
+        deps.mayStartRecordHuddle &&
+        parseRoom(r).kind === 'entity' &&
+        !(await deps.mayStartRecordHuddle(user))
+      )
+        return deny(r, 'no-permission')
       const prev = data()
       if (prev && prev.room !== r) await leave(prev.room)
       for (const p of displaced) await displace(r, p)

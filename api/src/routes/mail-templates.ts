@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { MAIL_EDIT_TEMPLATES } from '../services/core-permissions/ai-comms-reports.js'
 import {
   bustMailTemplateOverrides,
   listFileTemplates,
@@ -40,7 +41,8 @@ const SAMPLE_DATA: Record<string, unknown> = {
 }
 
 export async function mailTemplateRoutes(app: FastifyInstance): Promise<void> {
-  app.addHook('preHandler', requireAdmin)
+  // Administrators, and holders of the special permission `core.mail.edit_templates`.
+  app.addHook('preHandler', requireAdminOrPermission(MAIL_EDIT_TEMPLATES))
 
   /** The preview's baseline data — the editor seeds its test-data panel from
    *  this so what you see is exactly what an empty panel renders with. */
@@ -160,7 +162,15 @@ export async function mailTemplateRoutes(app: FastifyInstance): Promise<void> {
     const me = await db('nivaro_users').where({ id: req.user!.id }).first('email')
     // Recipient defaults to the tester; an explicit address is allowed (admin
     // route, and mail test mode still redirects non-allowlisted addresses).
-    const to = String(req.body?.to ?? '').trim() || String(me?.email ?? '')
+    const asked = String(req.body?.to ?? '').trim()
+    // A holder (not an administrator) tests to their own address only.
+    if (asked && !req.isAdmin && asked.toLowerCase() !== String(me?.email ?? '').toLowerCase()) {
+      return reply.code(403).send({
+        error: 'You can send a test to your own address only',
+        code: 'TEST_TO_SELF_ONLY'
+      })
+    }
+    const to = asked || String(me?.email ?? '')
     if (!to) return reply.code(400).send({ error: 'Your account has no email address' })
     const data = { ...SAMPLE_DATA, ...(req.body?.data ?? {}) }
     try {

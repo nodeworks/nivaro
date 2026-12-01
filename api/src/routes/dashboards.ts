@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import {
+  DASHBOARDS_CREATE,
+  DASHBOARDS_EDIT_SHARED
+} from '../services/core-permissions/ai-comms-reports.js'
 import {
   computeWidgetData,
   latestColumns,
@@ -12,6 +16,7 @@ import {
 } from '../services/dashboard-widgets.js'
 import { readItems } from '../services/items.js'
 import { getLabels } from '../services/queues.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { DrillError, dashboardDrillFilter, drillDashboardWidget } from '../services/widget-drill.js'
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -147,6 +152,25 @@ async function resolveField(collection: string, field: string): Promise<boolean>
   return !!row
 }
 
+// ─── Special permissions ────────────────────────────────────────────────────
+
+/** `core.dashboards.create` (every role on day one): may this person make a new dashboard? */
+async function mayCreateDashboard(req: FastifyRequest): Promise<boolean> {
+  return !!req.isAdmin || hasPermission(req.user, DASHBOARDS_CREATE, req)
+}
+
+/**
+ * May this person change this dashboard's name, filters and widgets? Its owner and
+ * administrators, as before; a holder of `core.dashboards.edit_shared` also a SHARED dashboard
+ * they can open (role scope included). Sharing, deleting and the owner stay with the owner.
+ */
+async function mayEditDashboard(req: FastifyRequest, row: DashboardRow): Promise<boolean> {
+  if (req.isAdmin || row.user === req.user!.id) return true
+  const roleOk = !row.role_id || row.role_id === (req.user!.role ?? '')
+  if (!row.is_shared || !roleOk) return false
+  return hasPermission(req.user, DASHBOARDS_EDIT_SHARED, req)
+}
+
 // ─── Routes ─────────────────────────────────────────────────────────────────
 
 export async function dashboardsRoutes(app: FastifyInstance) {
@@ -188,6 +212,11 @@ export async function dashboardsRoutes(app: FastifyInstance) {
   // ── POST / — create dashboard ─────────────────────────────────────────────
   app.post<{ Body: CreateDashboardBody }>('/', async (req, reply) => {
     const { name, is_shared = false, role_id = null } = req.body
+    if (!(await mayCreateDashboard(req))) {
+      return reply
+        .code(403)
+        .send({ error: 'You cannot create dashboards', code: 'PERMISSION_REQUIRED' })
+    }
     if (!name?.trim()) return reply.code(400).send({ error: 'name is required' })
 
     const id = randomUUID()
@@ -243,7 +272,17 @@ export async function dashboardsRoutes(app: FastifyInstance) {
       | undefined
 
     if (!row) return reply.code(404).send({ error: 'Not found' })
-    if (!req.isAdmin && row.user !== userId) return reply.code(403).send({ error: 'Forbidden' })
+    if (!(await mayEditDashboard(req, row))) return reply.code(403).send({ error: 'Forbidden' })
+    // Who a dashboard is shared with stays with its owner (and administrators).
+    if (
+      !req.isAdmin &&
+      row.user !== userId &&
+      (req.body.is_shared !== undefined || req.body.role_id !== undefined)
+    ) {
+      return reply
+        .code(403)
+        .send({ error: 'Only the owner can change who this dashboard is shared with' })
+    }
 
     const updates: Record<string, unknown> = { updated_at: new Date() }
     if (req.body.name !== undefined) updates.name = req.body.name.trim()
@@ -300,6 +339,11 @@ export async function dashboardsRoutes(app: FastifyInstance) {
   // parity for the simpler dashboard widget model. Creates the dashboard AND
   // its widgets; a failed AI call deletes the shell.
   app.post<{ Body: { prompt?: string; name?: string } }>('/ai-build', async (req, reply) => {
+    if (!(await mayCreateDashboard(req))) {
+      return reply
+        .code(403)
+        .send({ error: 'You cannot create dashboards', code: 'PERMISSION_REQUIRED' })
+    }
     const prompt = String(req.body?.prompt ?? '').trim()
     if (!prompt) return reply.code(400).send({ error: 'prompt is required' })
     const { getAiClient, getAiModelSettings } = await import('../services/ai-client.js')
@@ -406,13 +450,12 @@ Respond ONLY with JSON: {"name":"...","widgets":[{"type":"count","title":"...","
   app.post<{ Params: { id: string }; Body: CreateWidgetBody }>(
     '/:id/widgets',
     async (req, reply) => {
-      const userId = req.user!.id
       const dashboard = (await db('nivaro_dashboards').where('id', req.params.id).first()) as
         | DashboardRow
         | undefined
 
       if (!dashboard) return reply.code(404).send({ error: 'Dashboard not found' })
-      if (!req.isAdmin && dashboard.user !== userId) {
+      if (!(await mayEditDashboard(req, dashboard))) {
         return reply.code(403).send({ error: 'Forbidden' })
       }
 
@@ -521,7 +564,6 @@ Respond ONLY with JSON: {"name":"...","widgets":[{"type":"count","title":"...","
   app.patch<{ Params: { widgetId: string }; Body: UpdateWidgetBody }>(
     '/widgets/:widgetId',
     async (req, reply) => {
-      const userId = req.user!.id
       const widget = (await db('nivaro_dashboard_widgets')
         .where('id', req.params.widgetId)
         .first()) as WidgetRow | undefined
@@ -533,7 +575,7 @@ Respond ONLY with JSON: {"name":"...","widgets":[{"type":"count","title":"...","
         | undefined
 
       if (!dashboard) return reply.code(404).send({ error: 'Dashboard not found' })
-      if (!req.isAdmin && dashboard.user !== userId) {
+      if (!(await mayEditDashboard(req, dashboard))) {
         return reply.code(403).send({ error: 'Forbidden' })
       }
 
@@ -630,7 +672,6 @@ Respond ONLY with JSON: {"name":"...","widgets":[{"type":"count","title":"...","
 
   // ── DELETE /widgets/:widgetId ─────────────────────────────────────────────
   app.delete<{ Params: { widgetId: string } }>('/widgets/:widgetId', async (req, reply) => {
-    const userId = req.user!.id
     const widget = (await db('nivaro_dashboard_widgets')
       .where('id', req.params.widgetId)
       .first()) as WidgetRow | undefined
@@ -641,7 +682,7 @@ Respond ONLY with JSON: {"name":"...","widgets":[{"type":"count","title":"...","
       | DashboardRow
       | undefined
     if (!dashboard) return reply.code(404).send({ error: 'Dashboard not found' })
-    if (!req.isAdmin && dashboard.user !== userId) {
+    if (!(await mayEditDashboard(req, dashboard))) {
       return reply.code(403).send({ error: 'Forbidden' })
     }
 

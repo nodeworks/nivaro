@@ -1,8 +1,9 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify'
 import { db } from '../db/index.js'
 import { loadedExtensionLabels } from '../extensions/loader.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { getRealtimeStats } from '../plugins/socketio.js'
+import { TRAFFIC_MAP_VIEW } from '../services/core-permissions/ai-comms-reports.js'
 import { selectInChunks } from '../services/db-batch.js'
 import { isMultiTenant, perAppJobs } from '../services/deployment-mode.js'
 import { currentSeq } from '../services/event-journal.js'
@@ -224,13 +225,26 @@ function cloudAllowed(req: { routeOptions?: { url?: string; config?: unknown } }
   return CLOUD_ROUTES.has(cut >= 0 ? url.slice(cut + '/traffic-map'.length) : url)
 }
 
+/**
+ * Who may use /api/traffic-map: administrators, as before; a holder of the special permission
+ * `core.traffic_map.view` may READ it (GET/HEAD). Every action (alerts, pauses, breakers,
+ * replays, settings) stays administrator-only.
+ */
+export function trafficMapAccess(): preHandlerAsyncHookHandler {
+  const viewGate = requireAdminOrPermission(TRAFFIC_MAP_VIEW)
+  return async function trafficMapGate(req, reply) {
+    if (req.method === 'GET' || req.method === 'HEAD') return viewGate.call(this, req, reply)
+    return requireAdmin(req, reply)
+  }
+}
+
 export async function trafficMapRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('onRequest', async (req, reply) => {
     // Cloud: only tenant-aware routes, and only inside a tenant request (#1132).
     if (isMultiTenant() && (!cloudAllowed(req) || currentStoreId() === NO_STORE))
       return reply.code(404).send({ error: 'Not found' })
   })
-  app.addHook('preHandler', requireAdmin)
+  app.addHook('preHandler', trafficMapAccess())
 
   app.get<{ Querystring: { window?: string } }>('/snapshot', async (req, reply) => {
     const windowS = Number(req.query.window ?? 60)

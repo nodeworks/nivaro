@@ -3,10 +3,12 @@ import { promisify } from 'node:util'
 
 const scryptAsync = promisify(scrypt)
 
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { Knex } from 'knex'
 import { db } from '../db/index.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { FORMS_CREATE_PUBLIC } from '../services/core-permissions/ai-comms-reports.js'
 import { pokeOps } from '../services/ops-live.js'
 import {
   mayMailReceipt,
@@ -161,12 +163,43 @@ export function sanitizeSubmission(
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
+/**
+ * Special permission `core.forms.create_public`: an administrator manages every form; a holder
+ * manages only the forms they created, on collections they may create records in (each public
+ * submission is saved AS the form's creator, so their own access bounds what it writes).
+ */
+const mayManage = requireAdminOrPermission(FORMS_CREATE_PUBLIC)
+
+/** Narrows a forms read to the caller's own forms unless they are an administrator. */
+function ownForms(req: FastifyRequest, alias = '') {
+  return (q: Knex.QueryBuilder) => {
+    if (!req.isAdmin) q.where(`${alias}created_by`, String(req.user?.id ?? ''))
+  }
+}
+
+/** A holder may point a form only at a collection they may create records in. */
+async function collectionRefusal(req: FastifyRequest, collection: string): Promise<string | null> {
+  if (req.isAdmin) return null
+  if (/^(nivaro_|directus_)/i.test(collection)) return 'Forms cannot write to system collections'
+  const { can } = await import('../services/permissions.js')
+  return (await can(req.user!, 'create', collection))
+    ? null
+    : 'You can only make a form for a collection you can create records in'
+}
+
+/** The form's creator may still take submissions: an administrator, or still a holder. */
+async function creatorMayPublish(creator: User): Promise<boolean> {
+  const { hasPermission } = await import('../services/special-permissions.js')
+  return hasPermission(creator, FORMS_CREATE_PUBLIC)
+}
+
 export async function submissionFormsRoutes(app: FastifyInstance) {
   // ── Admin routes ─────────────────────────────────────────────────────────────
 
   // GET / — list all forms with submission count
-  app.get('/', { preHandler: requireAdmin }, async (_req, reply) => {
+  app.get('/', { preHandler: mayManage }, async (req, reply) => {
     const forms = await db('nivaro_submission_forms as f')
+      .modify(ownForms(req, 'f.'))
       .leftJoin(
         db('nivaro_submissions').select('form').count('id as cnt').groupBy('form').as('s'),
         's.form',
@@ -179,7 +212,7 @@ export async function submissionFormsRoutes(app: FastifyInstance) {
   })
 
   // GET /:id — get one form with submission count
-  app.get<{ Params: { id: string } }>('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get<{ Params: { id: string } }>('/:id', { preHandler: mayManage }, async (req, reply) => {
     const { id } = req.params
     const row = await db('nivaro_submission_forms as f')
       .leftJoin(
@@ -189,6 +222,7 @@ export async function submissionFormsRoutes(app: FastifyInstance) {
       )
       .select('f.*', db.raw('COALESCE(s.cnt, 0) as submission_count'))
       .where('f.id', id)
+      .modify(ownForms(req, 'f.'))
       .first()
 
     if (!row) return reply.code(404).send({ error: 'Not found' })
@@ -196,7 +230,7 @@ export async function submissionFormsRoutes(app: FastifyInstance) {
   })
 
   // POST / — create form
-  app.post('/', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/', { preHandler: mayManage }, async (req, reply) => {
     const body = req.body as {
       name: string
       collection: string
@@ -215,6 +249,8 @@ export async function submissionFormsRoutes(app: FastifyInstance) {
     if (!Array.isArray(body.fields) || body.fields.length === 0) {
       return reply.code(400).send({ error: 'fields must be a non-empty array' })
     }
+    const refusedCollection = await collectionRefusal(req, body.collection.trim())
+    if (refusedCollection) return reply.code(403).send({ error: refusedCollection })
 
     const id = randomUUID()
     const token = generateToken()
@@ -252,99 +288,98 @@ export async function submissionFormsRoutes(app: FastifyInstance) {
   })
 
   // PATCH /:id — update form
-  app.patch<{ Params: { id: string } }>(
-    '/:id',
-    { preHandler: requireAdmin },
-    async (req, reply) => {
-      const { id } = req.params
-      const existing = await db('nivaro_submission_forms').where({ id }).first()
-      if (!existing) return reply.code(404).send({ error: 'Not found' })
+  app.patch<{ Params: { id: string } }>('/:id', { preHandler: mayManage }, async (req, reply) => {
+    const { id } = req.params
+    const existing = await db('nivaro_submission_forms').where({ id }).modify(ownForms(req)).first()
+    if (!existing) return reply.code(404).send({ error: 'Not found' })
 
-      const body = req.body as {
-        name?: string
-        collection?: string
-        fields?: string[]
-        form_config?: Record<string, unknown> | null
-        password?: string
-        expires_at?: string | null
-        rate_limit_per_hour?: number
-        is_active?: boolean
-        success_message?: string | null
-        layout_id?: number | null
-      }
-
-      const patch: Record<string, unknown> = { updated_at: new Date() }
-      if (body.layout_id !== undefined) patch.layout_id = body.layout_id
-      if (body.name !== undefined) patch.name = body.name.trim()
-      if (body.collection !== undefined) patch.collection = body.collection.trim()
-      if (body.fields !== undefined) patch.fields = toJsonStr(body.fields)
-      if (body.form_config !== undefined)
-        patch.form_config = body.form_config != null ? toJsonStr(body.form_config) : null
-      if (body.password !== undefined && body.password !== '') {
-        patch.password_hash = await hashPassword(body.password)
-      } else if (body.password === '') {
-        // Empty string clears the password
-        patch.password_hash = null
-      }
-      if (body.expires_at !== undefined) {
-        patch.expires_at = body.expires_at ? new Date(body.expires_at) : null
-      }
-      if (body.rate_limit_per_hour !== undefined) {
-        patch.rate_limit_per_hour = body.rate_limit_per_hour
-      }
-      if (body.is_active !== undefined) patch.is_active = body.is_active ? 1 : 0
-      if (body.success_message !== undefined) patch.success_message = body.success_message
-
-      await db('nivaro_submission_forms').where({ id }).update(patch)
-      const updated = await db('nivaro_submission_forms').where({ id }).first()
-
-      await logActivity({
-        action: 'update',
-        collection: 'nivaro_submission_forms',
-        item: id,
-        user: req.user?.id,
-        req
-      })
-
-      return reply.send({ data: formatForm(updated as Record<string, unknown>) })
+    const body = req.body as {
+      name?: string
+      collection?: string
+      fields?: string[]
+      form_config?: Record<string, unknown> | null
+      password?: string
+      expires_at?: string | null
+      rate_limit_per_hour?: number
+      is_active?: boolean
+      success_message?: string | null
+      layout_id?: number | null
     }
-  )
+
+    if (body.collection !== undefined) {
+      const refused = await collectionRefusal(req, String(body.collection).trim())
+      if (refused) return reply.code(403).send({ error: refused })
+    }
+    const patch: Record<string, unknown> = { updated_at: new Date() }
+    if (body.layout_id !== undefined) patch.layout_id = body.layout_id
+    if (body.name !== undefined) patch.name = body.name.trim()
+    if (body.collection !== undefined) patch.collection = body.collection.trim()
+    if (body.fields !== undefined) patch.fields = toJsonStr(body.fields)
+    if (body.form_config !== undefined)
+      patch.form_config = body.form_config != null ? toJsonStr(body.form_config) : null
+    if (body.password !== undefined && body.password !== '') {
+      patch.password_hash = await hashPassword(body.password)
+    } else if (body.password === '') {
+      // Empty string clears the password
+      patch.password_hash = null
+    }
+    if (body.expires_at !== undefined) {
+      patch.expires_at = body.expires_at ? new Date(body.expires_at) : null
+    }
+    if (body.rate_limit_per_hour !== undefined) {
+      patch.rate_limit_per_hour = body.rate_limit_per_hour
+    }
+    if (body.is_active !== undefined) patch.is_active = body.is_active ? 1 : 0
+    if (body.success_message !== undefined) patch.success_message = body.success_message
+
+    await db('nivaro_submission_forms').where({ id }).update(patch)
+    const updated = await db('nivaro_submission_forms').where({ id }).first()
+
+    await logActivity({
+      action: 'update',
+      collection: 'nivaro_submission_forms',
+      item: id,
+      user: req.user?.id,
+      req
+    })
+
+    return reply.send({ data: formatForm(updated as Record<string, unknown>) })
+  })
 
   // DELETE /:id — delete form + cascade submissions
-  app.delete<{ Params: { id: string } }>(
-    '/:id',
-    { preHandler: requireAdmin },
-    async (req, reply) => {
-      const { id } = req.params
-      const existing = await db('nivaro_submission_forms').where({ id }).first()
-      if (!existing) return reply.code(404).send({ error: 'Not found' })
+  app.delete<{ Params: { id: string } }>('/:id', { preHandler: mayManage }, async (req, reply) => {
+    const { id } = req.params
+    const existing = await db('nivaro_submission_forms').where({ id }).modify(ownForms(req)).first()
+    if (!existing) return reply.code(404).send({ error: 'Not found' })
 
-      await db('nivaro_submissions').where({ form: id }).delete()
-      await db('nivaro_submission_forms').where({ id }).delete()
+    await db('nivaro_submissions').where({ form: id }).delete()
+    await db('nivaro_submission_forms').where({ id }).delete()
 
-      await logActivity({
-        action: 'delete',
-        collection: 'nivaro_submission_forms',
-        item: id,
-        user: req.user?.id,
-        req
-      })
+    await logActivity({
+      action: 'delete',
+      collection: 'nivaro_submission_forms',
+      item: id,
+      user: req.user?.id,
+      req
+    })
 
-      return reply.code(204).send()
-    }
-  )
+    return reply.code(204).send()
+  })
 
   // GET /:id/submissions — list submissions (paginated)
   app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string } }>(
     '/:id/submissions',
-    { preHandler: requireAdmin },
+    { preHandler: mayManage },
     async (req, reply) => {
       const { id } = req.params
       const page = Math.max(1, Number(req.query.page ?? 1))
       const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 25)))
       const offset = (page - 1) * limit
 
-      const existing = await db('nivaro_submission_forms').where({ id }).first()
+      const existing = await db('nivaro_submission_forms')
+        .where({ id })
+        .modify(ownForms(req))
+        .first()
       if (!existing) return reply.code(404).send({ error: 'Not found' })
 
       const [{ total }] = (await db('nivaro_submissions')
@@ -379,9 +414,14 @@ export async function submissionFormsRoutes(app: FastifyInstance) {
   // DELETE /:id/submissions/:subId — delete a single submission
   app.delete<{ Params: { id: string; subId: string } }>(
     '/:id/submissions/:subId',
-    { preHandler: requireAdmin },
+    { preHandler: mayManage },
     async (req, reply) => {
       const { id, subId } = req.params
+      const form = await db('nivaro_submission_forms')
+        .where({ id })
+        .modify(ownForms(req))
+        .first('id')
+      if (!form) return reply.code(404).send({ error: 'Not found' })
       const sub = await db('nivaro_submissions').where({ id: subId, form: id }).first()
       if (!sub) return reply.code(404).send({ error: 'Not found' })
 
@@ -518,8 +558,11 @@ export async function submissionFormsRoutes(app: FastifyInstance) {
           | User
           | undefined)
       : undefined
-    if (!creator) {
-      req.log.warn({ form: form.id }, 'public submission refused: the form has no active creator')
+    if (!creator || !(await creatorMayPublish(creator))) {
+      req.log.warn(
+        { form: form.id },
+        'public submission refused: the form has no active creator who may publish forms'
+      )
       return reply.code(410).send({ error: 'This form is no longer accepting submissions.' })
     }
 

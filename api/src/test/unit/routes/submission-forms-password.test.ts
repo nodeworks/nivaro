@@ -13,7 +13,14 @@ import type { FakeQuery } from '../../fake-sql.js'
 // as the form's (active) creator, and the per-IP hourly cap is taken
 // atomically instead of read-then-insert.
 
-vi.mock('../../../middleware/authenticate.js', () => ({ requireAdmin: vi.fn(async () => {}) }))
+vi.mock('../../../middleware/authenticate.js', () => ({
+  requireAdmin: vi.fn(async () => {}),
+  requireAdminOrPermission: () => vi.fn(async () => {})
+}))
+// The form's creator may still publish forms (special permission core.forms.create_public).
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(async () => true)
+}))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => {}) }))
 
 const salt = randomBytes(16).toString('hex')

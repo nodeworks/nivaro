@@ -1,8 +1,13 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { insertReturningRow } from '../db/dialect/ef.js'
 import { db } from '../db/index.js'
-import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import {
+  adminOrPermissionRefusal,
+  requireAdminOrPermission,
+  requireAuth
+} from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { NOTIFICATIONS_MANAGE_OTHERS } from '../services/core-permissions/ai-comms-reports.js'
 import { can, getAllowedFields } from '../services/permissions.js'
 import { resolveStateOwners } from '../services/pipeline-engine.js'
 import type { QueueRow } from '../services/queues.js'
@@ -76,6 +81,12 @@ const filterFieldsOf = (
   ...(Array.isArray(filters) ? filters.map((f) => String(f?.field ?? '')).filter(Boolean) : [])
 ]
 
+/** An administrator, or a holder of `core.notifications.manage_others`, may act on another
+ *  person's subscriptions. */
+async function mayManageOthers(req: FastifyRequest): Promise<boolean> {
+  return (await adminOrPermissionRefusal(req, NOTIFICATIONS_MANAGE_OTHERS)) === null
+}
+
 export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireAuth)
 
@@ -131,7 +142,7 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
 
     let targetUser = userId
     if (q.user && q.user !== userId) {
-      if (!req.isAdmin) return reply.code(403).send({ error: 'Forbidden' })
+      if (!(await mayManageOthers(req))) return reply.code(403).send({ error: 'Forbidden' })
       targetUser = q.user
     }
 
@@ -292,7 +303,7 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
       .where({ id: Number(id) })
       .first('*')
     if (!existing) return reply.code(404).send({ error: 'Not found' })
-    if (existing.user !== userId && !req.isAdmin) {
+    if (existing.user !== userId && !(await mayManageOthers(req))) {
       return reply.code(403).send({ error: 'Forbidden' })
     }
 
@@ -367,7 +378,7 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
       .where({ id: Number(id) })
       .first('id', 'user')
     if (!existing) return reply.code(404).send({ error: 'Not found' })
-    if (existing.user !== userId && !req.isAdmin) {
+    if (existing.user !== userId && !(await mayManageOthers(req))) {
       return reply.code(403).send({ error: 'Forbidden' })
     }
 
@@ -385,56 +396,64 @@ export async function notificationSubscriptionsRoutes(app: FastifyInstance) {
   })
 
   // GET /admin/all — all subscriptions with user info (admin only)
-  app.get('/admin/all', { preHandler: [requireAdmin] }, async (_req, reply) => {
-    const rows = await db('nivaro_notification_subscriptions as ns')
-      .join('nivaro_users as u', 'ns.user', 'u.id')
-      .orderBy('ns.created_at', 'desc')
-      .select(
-        'ns.id',
-        'ns.user',
-        'ns.collection',
-        'ns.event_type',
-        'ns.filter_field',
-        'ns.filter_value',
-        'ns.label',
-        'ns.is_active',
-        'ns.digest_frequency',
-        'ns.created_at',
-        'u.email as user_email',
-        'u.first_name',
-        'u.last_name'
-      )
+  app.get(
+    '/admin/all',
+    { preHandler: [requireAdminOrPermission(NOTIFICATIONS_MANAGE_OTHERS)] },
+    async (_req, reply) => {
+      const rows = await db('nivaro_notification_subscriptions as ns')
+        .join('nivaro_users as u', 'ns.user', 'u.id')
+        .orderBy('ns.created_at', 'desc')
+        .select(
+          'ns.id',
+          'ns.user',
+          'ns.collection',
+          'ns.event_type',
+          'ns.filter_field',
+          'ns.filter_value',
+          'ns.label',
+          'ns.is_active',
+          'ns.digest_frequency',
+          'ns.created_at',
+          'u.email as user_email',
+          'u.first_name',
+          'u.last_name'
+        )
 
-    return reply.send({
-      data: rows.map((row) => ({
-        ...serialize(row),
-        user_email: row.user_email,
-        user_name: [row.first_name, row.last_name].filter(Boolean).join(' ') || row.user_email
-      }))
-    })
-  })
+      return reply.send({
+        data: rows.map((row) => ({
+          ...serialize(row),
+          user_email: row.user_email,
+          user_name: [row.first_name, row.last_name].filter(Boolean).join(' ') || row.user_email
+        }))
+      })
+    }
+  )
 
   // GET /admin/stats — per-collection subscription counts (admin only)
-  app.get('/admin/stats', { preHandler: [requireAdmin] }, async (_req, reply) => {
-    const rows = await db('nivaro_notification_subscriptions')
-      .where({ is_active: true })
-      .groupBy('collection', 'event_type')
-      .select('collection', 'event_type')
-      .count<{ collection: string; event_type: string; count: string | number }[]>({ count: '*' })
+  app.get(
+    '/admin/stats',
+    { preHandler: [requireAdminOrPermission(NOTIFICATIONS_MANAGE_OTHERS)] },
+    async (_req, reply) => {
+      const rows = await db('nivaro_notification_subscriptions')
+        .where({ is_active: true })
+        .groupBy('collection', 'event_type')
+        .select('collection', 'event_type')
+        .count<{ collection: string; event_type: string; count: string | number }[]>({ count: '*' })
 
-    // Group by collection
-    const byCollection: Record<string, Record<string, number>> = {}
-    for (const row of rows) {
-      if (!byCollection[row.collection]) byCollection[row.collection] = {}
-      byCollection[row.collection][row.event_type] = Number(row.count)
+      // Group by collection
+      const byCollection: Record<string, Record<string, number>> = {}
+      for (const row of rows) {
+        if (!byCollection[row.collection]) byCollection[row.collection] = {}
+        byCollection[row.collection][row.event_type] = Number(row.count)
+      }
+
+      const stats = Object.entries(byCollection).map(([collection, events]) => ({
+        collection,
+        events,
+        total: Object.values(events).reduce((s, n) => s + n, 0)
+      }))
+
+      return reply.send({ data: stats })
     }
-
-    const stats = Object.entries(byCollection).map(([collection, events]) => ({
-      collection,
-      events,
-      total: Object.values(events).reduce((s, n) => s + n, 0)
-    }))
-
-    return reply.send({ data: stats })
-  })
+  )
 }

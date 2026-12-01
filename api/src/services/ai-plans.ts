@@ -3,7 +3,7 @@ import { adminBaseUrl } from '../admin-base.js'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { logActivity } from './activity.js'
-import { isAiAdminUnbounded } from './ai-admin-mode.js'
+import { isAiAdminUnbounded, isAiBulkPlansHolder, isAiUnbounded } from './ai-admin-mode.js'
 import { type PlanImpact, planImpact } from './ai-plan-impact.js'
 import {
   emptyStepState,
@@ -95,6 +95,10 @@ export interface StoredPlanDoc extends PlanDoc {
   /** Proposed by an administrator on their own session (services/ai-admin-mode.ts): no
    *  record limit. Only such a caller may run, retry, schedule or undo it. */
   admin_unbounded?: boolean
+  /** Proposed by a `core.ai.bulk_plans` holder on their own session: no record limit, no
+   *  deletes. Only a caller who still holds it (on their own session) may run, retry or
+   *  schedule it; an administrator may undo it. */
+  bulk_unbounded?: boolean
   /** An undo in progress or just finished (services/ai-plan-undo.ts). */
   undo_run?: PlanUndoRun | null
 }
@@ -150,6 +154,8 @@ export interface PlanView {
   made_steps: string[]
   /** An administrator's plan with no record limit (runs and undoes on their own session). */
   admin_unbounded?: boolean
+  /** A `core.ai.bulk_plans` holder's plan with no record limit. */
+  bulk_unbounded?: boolean
   /** An undo in progress or just finished. */
   undo_run?: PlanUndoRun | null
   /** Whether the person reading may undo it (GET /ai/plans/:id only). */
@@ -254,6 +260,7 @@ export function planView(
       .filter(([, m]) => madeHasRecords(m))
       .map(([k]) => k),
     ...(doc.admin_unbounded ? { admin_unbounded: true } : {}),
+    ...(doc.bulk_unbounded ? { bulk_unbounded: true } : {}),
     ...(doc.undo_run ? { undo_run: doc.undo_run } : {})
   }
 }
@@ -263,6 +270,12 @@ export function assertUnboundedCaller(doc: StoredPlanDoc, user: User, what: stri
   if (doc.admin_unbounded && !isAiAdminUnbounded(user)) {
     throw httpError(
       `This plan has no record limit, so only an administrator signed in as themselves can ${what} it — open it in Ask AI or AI plans in the browser`,
+      403
+    )
+  }
+  if (doc.bulk_unbounded && !isAiUnbounded(user)) {
+    throw httpError(
+      `This plan has no record limit, so only someone allowed to run Ask AI plans that write many records, signed in as themselves, can ${what} it — open it in Ask AI or AI plans in the browser`,
       403
     )
   }
@@ -334,6 +347,7 @@ export async function proposePlan(
     steps,
     state: steps.map((s) => emptyStepState(s.id)),
     ...(isAiAdminUnbounded(user) ? { admin_unbounded: true } : {}),
+    ...(isAiBulkPlansHolder(user) && !isAiAdminUnbounded(user) ? { bulk_unbounded: true } : {}),
     ...(extra.template ? { template: extra.template } : {}),
     ...(extra.source ? { source: extra.source } : {})
   }

@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
-import { AI_ADMIN_PROPOSAL_MAX, AI_PROPOSAL_MAX, isAiAdminUnbounded } from './ai-admin-mode.js'
+import {
+  AI_ADMIN_PROPOSAL_MAX,
+  AI_PROPOSAL_MAX,
+  isAiAdminUnbounded,
+  isAiUnbounded
+} from './ai-admin-mode.js'
 import { localizeFilterDates } from './ai-field-info.js'
 import { createOne, readItems, updateOne } from './items.js'
 import { can, isAdminRole } from './permissions.js'
@@ -119,13 +124,20 @@ export async function buildAction(user: User, input: ProposeActionInput): Promis
   if (!/^[a-zA-Z0-9_]+$/.test(collection) || collection.startsWith('nivaro_')) {
     throw new Error('Invalid collection')
   }
-  const unbounded = isAiAdminUnbounded(user)
+  // No 200-record limit: an administrator on their own session, or a `core.ai.bulk_plans`
+  // holder on theirs. Deleting through Ask AI stays with the administrator mark.
+  const unbounded = isAiUnbounded(user)
   const actionType: 'bulk_update' | 'bulk_delete' | 'create_record' | 'create_records' =
     input.action_type === 'create_record' ||
     input.action_type === 'create_records' ||
     input.action_type === 'bulk_delete'
       ? input.action_type
       : 'bulk_update'
+  if (actionType === 'bulk_delete' && unbounded && !isAiAdminUnbounded(user)) {
+    throw new Error(
+      'Deleting records through Ask AI is for administrators signed in as themselves — tell the person to delete them from the list, or ask an administrator'
+    )
+  }
   if ((actionType === 'bulk_delete' || actionType === 'create_records') && !unbounded) {
     throw new Error(
       actionType === 'bulk_delete'
@@ -460,10 +472,20 @@ export interface BuiltDashboardWidget {
   height: number
 }
 
+/** Special permission `core.dashboards.create` (every role on day one). */
+async function assertMayCreateDashboard(user: User): Promise<void> {
+  const { hasPermission } = await import('./special-permissions.js')
+  const { DASHBOARDS_CREATE } = await import('./core-permissions/ai-comms-reports.js')
+  if (!(await hasPermission(user, DASHBOARDS_CREATE))) {
+    throw new Error('This person cannot create dashboards — do not propose one')
+  }
+}
+
 async function buildDashboard(
   user: User,
   dashboard: { name?: string; widgets?: DashboardDraftWidget[] }
 ): Promise<BuiltAction> {
+  await assertMayCreateDashboard(user)
   const name = String(dashboard.name ?? '').trim()
   if (!name) throw new Error('dashboard.name is required')
   const rawWidgets = Array.isArray(dashboard.widgets) ? dashboard.widgets.slice(0, 12) : []
@@ -664,6 +686,7 @@ export async function runAction(
     })
     result = { task_id: task.id, collection: task.collection, item: task.item }
   } else if (actionType === 'create_dashboard') {
+    await assertMayCreateDashboard(user)
     const name = String((payload.name as string) ?? 'AI Dashboard')
     const widgets = (payload.widgets as Array<Record<string, unknown>>) ?? []
     const dashId = randomUUID()

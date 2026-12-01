@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify'
 import { infoColumns, infoSelect } from '../db/dialect/users-ai-config.js'
 import { db } from '../db/index.js'
-import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { registerAppKeyed } from '../services/app-forget.js'
 import { builtinAllowed } from '../services/bulk-actions.js'
 import { getFields, getRelations } from '../services/collections.js'
+import { NOTIFICATIONS_BROADCAST } from '../services/core-permissions/ai-comms-reports.js'
 import { ForbiddenError, ItemNotFoundError, readOne } from '../services/items.js'
 import { sendRawMail } from '../services/mail.js'
 import { parseJsonSafe } from '../services/metric-alerts.js'
@@ -807,86 +808,93 @@ export async function notificationsRoutes(app: FastifyInstance) {
   // recipients = users whose RESTRICT-mode scope
   // for `dimension` intersects `values`, plus any explicit user_ids. Email
   // rides sendRawMail (mail test mode applies); in-app rides notifyUser.
-  app.post('/bulk', { preHandler: requireAdmin }, async (req, reply) => {
-    const body = (req.body ?? {}) as {
-      subject?: string
-      message?: string
-      html?: string
-      dimension?: string
-      values?: Array<string | number>
-      user_ids?: string[]
-      channels?: { inapp?: boolean; email?: boolean }
-    }
-    if (!body.subject?.trim()) return reply.code(400).send({ error: 'subject is required' })
-    if (!body.message?.trim() && !body.html?.trim()) {
-      return reply.code(400).send({ error: 'message or html is required' })
-    }
-    const channels = { inapp: true, email: true, ...(body.channels ?? {}) }
-
-    const recipientIds = new Set<string>((body.user_ids ?? []).map((u) => String(u)))
-    if (body.dimension && body.values?.length) {
-      const wanted = new Set(body.values.map(String))
-      const rows = (await db('nivaro_user_scopes')
-        .where({ dimension: body.dimension, mode: 'restrict' })
-        .select('user', 'values')) as Array<{ user: string; values: string | null }>
-      for (const row of rows) {
-        const vals = parseJsonSafe<Array<string | number>>(row.values) ?? []
-        if (vals.some((v) => wanted.has(String(v)))) recipientIds.add(String(row.user))
+  // Special permission `core.notifications.broadcast` opens it to a non-admin, who sends plain
+  // text only (their `html` is ignored: no hand-written markup in a branded email).
+  app.post(
+    '/bulk',
+    { preHandler: requireAdminOrPermission(NOTIFICATIONS_BROADCAST) },
+    async (req, reply) => {
+      const body = (req.body ?? {}) as {
+        subject?: string
+        message?: string
+        html?: string
+        dimension?: string
+        values?: Array<string | number>
+        user_ids?: string[]
+        channels?: { inapp?: boolean; email?: boolean }
       }
-    }
-    if (recipientIds.size === 0) {
-      return reply.code(400).send({ error: 'No recipients matched the selected audience' })
-    }
-
-    const users = (await db('nivaro_users')
-      .whereIn('id', [...recipientIds])
-      .where({ status: 'active', is_redacted: false })
-      .select('id', 'email')) as Array<{ id: string; email: string | null }>
-    if (users.length === 0) {
-      return reply.code(400).send({ error: 'No active recipients matched' })
-    }
-
-    const subject = body.subject.trim().slice(0, 255)
-    const text = (body.message ?? '').trim()
-    const html =
-      body.html?.trim() ||
-      `<p style="margin:0 0 12px;white-space:pre-wrap;">${text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')}</p>`
-
-    let emailed = 0
-    for (const u of users) {
-      if (channels.inapp) {
-        await notifyUser(app, u.id, {
-          subject,
-          message: text.slice(0, 500) || subject,
-          sender: req.user!.id
-        }).catch(() => undefined)
+      if (!req.isAdmin) body.html = undefined
+      if (!body.subject?.trim()) return reply.code(400).send({ error: 'subject is required' })
+      if (!body.message?.trim() && !body.html?.trim()) {
+        return reply.code(400).send({ error: 'message or html is required' })
       }
-      if (channels.email && u.email) {
-        await sendRawMail({
-          to: u.email,
-          subject,
-          html,
-          // No retry of its own: a temporary SMTP failure resends by itself (536).
-          autoRetry: true
-        })
-          .then(() => {
-            emailed++
+      const channels = { inapp: true, email: true, ...(body.channels ?? {}) }
+
+      const recipientIds = new Set<string>((body.user_ids ?? []).map((u) => String(u)))
+      if (body.dimension && body.values?.length) {
+        const wanted = new Set(body.values.map(String))
+        const rows = (await db('nivaro_user_scopes')
+          .where({ dimension: body.dimension, mode: 'restrict' })
+          .select('user', 'values')) as Array<{ user: string; values: string | null }>
+        for (const row of rows) {
+          const vals = parseJsonSafe<Array<string | number>>(row.values) ?? []
+          if (vals.some((v) => wanted.has(String(v)))) recipientIds.add(String(row.user))
+        }
+      }
+      if (recipientIds.size === 0) {
+        return reply.code(400).send({ error: 'No recipients matched the selected audience' })
+      }
+
+      const users = (await db('nivaro_users')
+        .whereIn('id', [...recipientIds])
+        .where({ status: 'active', is_redacted: false })
+        .select('id', 'email')) as Array<{ id: string; email: string | null }>
+      if (users.length === 0) {
+        return reply.code(400).send({ error: 'No active recipients matched' })
+      }
+
+      const subject = body.subject.trim().slice(0, 255)
+      const text = (body.message ?? '').trim()
+      const html =
+        body.html?.trim() ||
+        `<p style="margin:0 0 12px;white-space:pre-wrap;">${text
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')}</p>`
+
+      let emailed = 0
+      for (const u of users) {
+        if (channels.inapp) {
+          await notifyUser(app, u.id, {
+            subject,
+            message: text.slice(0, 500) || subject,
+            sender: req.user!.id
+          }).catch(() => undefined)
+        }
+        if (channels.email && u.email) {
+          await sendRawMail({
+            to: u.email,
+            subject,
+            html,
+            // No retry of its own: a temporary SMTP failure resends by itself (536).
+            autoRetry: true
           })
-          .catch(() => undefined)
+            .then(() => {
+              emailed++
+            })
+            .catch(() => undefined)
+        }
       }
-    }
 
-    await logActivity({
-      action: 'bulk-message',
-      user: req.user!.id,
-      collection: 'nivaro_notifications',
-      comment: `${subject} → ${users.length} recipient(s)`,
-      req
-    })
-    return reply.send({ data: { recipients: users.length, emails_sent: emailed } })
-  })
+      await logActivity({
+        action: 'bulk-message',
+        user: req.user!.id,
+        collection: 'nivaro_notifications',
+        comment: `${subject} → ${users.length} recipient(s)`,
+        req
+      })
+      return reply.send({ data: { recipients: users.length, emails_sent: emailed } })
+    }
+  )
 
   /**
    * Message the stakeholders of a record selection (#51): resolves current

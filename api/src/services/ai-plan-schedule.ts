@@ -1,7 +1,7 @@
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { logActivity } from './activity.js'
-import { withAiAdminUnbounded } from './ai-admin-mode.js'
+import { withAiAdminUnbounded, withAiBulkPlans } from './ai-admin-mode.js'
 import type { PlanStepDef } from './ai-plan-runner.js'
 import { getPlanStepKind } from './ai-plan-steps.js'
 import {
@@ -220,6 +220,21 @@ export async function runDuePlans(now = new Date()): Promise<{ ran: number; held
         continue
       }
       user = withAiAdminUnbounded(signedIn)
+    } else if (doc.bulk_unbounded) {
+      // A `core.ai.bulk_plans` holder's plan runs only while they still hold it.
+      const { hasPermission } = await import('./special-permissions.js')
+      const { AI_BULK_PLANS } = await import('./core-permissions/ai-comms-reports.js')
+      if (!(await hasPermission(signedIn, AI_BULK_PLANS))) {
+        await hold(
+          id,
+          row,
+          doc,
+          'the person who scheduled it may no longer run Ask AI plans that write many records'
+        )
+        held++
+        continue
+      }
+      user = withAiBulkPlans(signedIn)
     }
     const check = await recheckPendingSteps(user, doc)
     if (check.broken || check.changed.length > 0) {

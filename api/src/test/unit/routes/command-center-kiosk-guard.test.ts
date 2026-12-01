@@ -66,6 +66,10 @@ vi.mock('../../../middleware/authenticate.js', () => ({
   credentialMintRefusal: () => null
 }))
 vi.mock('../../../services/permission-cache.js', () => ({ notePrincipalKind: vi.fn() }))
+// Every role holds core.command_center.view on day one (special permissions).
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(async () => true)
+}))
 vi.mock('../../../services/permissions.js', () => ({ can: vi.fn(async () => true) }))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
 

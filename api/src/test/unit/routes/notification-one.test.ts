@@ -49,7 +49,12 @@ vi.mock('../../../middleware/authenticate.js', () => {
       req.deviceGrantId = req.headers['x-device']
     } else req.authMethod = 'session'
   }
-  return { requireAuth: vi.fn(sign), requireAdmin: vi.fn(sign), authenticate: vi.fn(sign) }
+  return {
+    requireAuth: vi.fn(sign),
+    requireAdmin: vi.fn(sign),
+    requireAdminOrPermission: () => vi.fn(sign),
+    authenticate: vi.fn(sign)
+  }
 })
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
 vi.mock('../../../services/notification-center.js', async (orig) => ({

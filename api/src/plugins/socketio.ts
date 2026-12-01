@@ -1501,7 +1501,14 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
         room,
         async () => {
           const role = await db('nivaro_roles').where({ id: user.role }).first()
-          return !!role?.admin_access
+          if (role?.admin_access) return true
+          // Special permission `core.traffic_map.view`: the Traffic Map's live feed only.
+          if (room !== 'traffic-map') return false
+          const { hasPermission } = await import('../services/special-permissions.js')
+          const { TRAFFIC_MAP_VIEW } = await import(
+            '../services/core-permissions/ai-comms-reports.js'
+          )
+          return hasPermission(user, TRAFFIC_MAP_VIEW)
         },
         () => {
           // Post-mortem 3.1: a Traffic Map page that reads `traffic-map:batch` says so on join

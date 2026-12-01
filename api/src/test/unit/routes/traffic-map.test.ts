@@ -1,11 +1,13 @@
 import Fastify from 'fastify'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../../middleware/authenticate.js', () => ({
-  requireAdmin: vi.fn(async (req: { user?: { id: string } }) => {
+vi.mock('../../../middleware/authenticate.js', () => {
+  const requireAdmin = vi.fn(async (req: { user?: { id: string } }) => {
     req.user = { id: 'test-admin' }
   })
-}))
+  // Special permissions: reads go through requireAdminOrPermission; an admin passes both.
+  return { requireAdmin, requireAdminOrPermission: () => requireAdmin }
+})
 vi.mock('../../../plugins/socketio.js', () => ({
   getRealtimeStats: () => ({
     sockets: [{ user: { id: 'u1' } }, { user: { id: 'u1' } }, { user: null }],
