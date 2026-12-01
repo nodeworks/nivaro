@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // services/shared-operator.ts). Self-hosted and Nivaro Cloud are unchanged.
 
 vi.mock('../../../middleware/authenticate.js', async (...mockArgs: unknown[]) => {
-  const factory = async (orig) => ({
+  const factory = async (orig: <T>() => Promise<T>) => ({
     ...(await orig<object>()),
     // The caller is an administrator of their app: the gate is what is under test.
     requireAdmin: async () => {}
