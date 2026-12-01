@@ -297,10 +297,18 @@ describe('cache', () => {
     expect(await sp.hasPermission(creator1, PUB)).toBe(false)
 
     const req = {} as FastifyRequest
-    const a = sp.permissionsOf(creator2, req)
-    const b = sp.permissionsOf(creator2, req)
-    expect(a).toBe(b)
-    expect((await a).has(PUB)).toBe(true)
+    const a = await sp.permissionsOf(creator2, req)
+    const b = await sp.permissionsOf(creator2, req)
+    expect([...a]).toEqual([...b])
+    expect(a.has(PUB)).toBe(true)
+    // Each caller gets its own copy: changing it changes nothing cached (Task 3 review).
+    expect(a).not.toBe(b)
+    a.delete(PUB)
+    a.add('injected.key')
+    expect((await sp.permissionsOf(creator2, req)).has(PUB)).toBe(true)
+    expect(await sp.hasPermission(creator2, PUB, req)).toBe(true)
+    expect(await sp.hasPermission(creator2, 'injected.key', req)).toBe(false)
+    expect(await sp.hasPermission(creator2, 'injected.key')).toBe(false)
   })
 
   it('Review Focus 4: two apps with the same user id and key never see each other’s answers', async () => {

@@ -397,8 +397,16 @@ async function readError(user: User, facts: Facts, stale: Answer | null): Promis
   return out
 }
 
-/** The person's effective keys. Admins: every non-retired key. */
-export function permissionsOf(user: User, req?: FastifyRequest): Promise<Set<string>> {
+/**
+ * The person's effective keys. Admins: every non-retired key. A COPY: the answer is cached and
+ * shared (per app and per request), so a caller that changes what it got changes nothing else.
+ */
+export async function permissionsOf(user: User, req?: FastifyRequest): Promise<Set<string>> {
+  return new Set(await heldKeys(user, req))
+}
+
+/** The shared, cached answer — read-only, for this module's own checks. */
+function heldKeys(user: User, req?: FastifyRequest): Promise<ReadonlySet<string>> {
   if (!user?.id) return Promise.resolve(new Set())
   if (!req) return cachedSet(user)
   const who = whoKey(user)
@@ -562,7 +570,7 @@ export async function hasPermission(
   } catch {
     return false
   }
-  return (await permissionsOf(user, req)).has(key)
+  return (await heldKeys(user, req)).has(key)
 }
 
 /**
@@ -579,7 +587,7 @@ export async function roleListAllows(
   if (!list || list.length === 0) return opts.emptyMeans
   const needsPerms = list.some((e) => typeof e === 'string' && permKeyOf(e) !== null)
   const permissions =
-    needsPerms && user?.id ? await permissionsOf(user, opts.req) : new Set<string>()
+    needsPerms && user?.id ? await heldKeys(user, opts.req) : new Set<string>()
   return listAllows(
     list,
     { roleId: user?.role ? String(user.role) : null, isAdmin: false, permissions },
