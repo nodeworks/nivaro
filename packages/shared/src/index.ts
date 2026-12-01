@@ -739,6 +739,10 @@ export { type StaleBuild, StaleBuildChip } from './components/StaleBuildChip'
 export { SendViewButton } from './components/send-view/SendViewButton'
 export { SentViewCards } from './components/send-view/SentViewCards'
 export {
+  SpecialPermissionsView,
+  type SpecialPermissionsViewProps
+} from './components/special-permissions/SpecialPermissionsView'
+export {
   buildReportPayload,
   ReportProblemButton,
   type ReportProblemPayload
