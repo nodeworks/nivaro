@@ -167,6 +167,23 @@ describe('POST /:id/retry', () => {
   })
 })
 
+describe('core.integrations.retry taken away', () => {
+  it('refuses the single and the bulk retry before any send', async () => {
+    const { hasPermission } = await import('../../../services/special-permissions.js')
+    vi.mocked(db).mockImplementation((() => table([ROW])) as never)
+    vi.mocked(hasPermission).mockResolvedValue(false)
+    try {
+      const one = await app().inject({ method: 'POST', url: '/7/retry' })
+      expect(one.statusCode).toBe(403)
+      expect(one.json().code).toBe('PERMISSION_REQUIRED')
+      const bulk = await app().inject({ method: 'POST', url: '/bulk-retry', payload: { ids: [7] } })
+      expect(bulk.statusCode).toBe(403)
+    } finally {
+      vi.mocked(hasPermission).mockResolvedValue(true)
+    }
+  })
+})
+
 describe('POST /bulk-retry', () => {
   it('reports a hidden record as missing and a locked one as forbidden', async () => {
     vi.mocked(recordRefusal).mockResolvedValueOnce(refuse404).mockResolvedValueOnce(refuse403)

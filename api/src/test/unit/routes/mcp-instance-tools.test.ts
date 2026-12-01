@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 process.env.MCP_PUBLIC_URL = 'https://nivaro.example'
 
 // A fixed token stands for a person; requireAdmin is never reached here.
+// core.mcp.connect is seeded to every role: this person holds it.
+vi.mock('../../../services/special-permissions.js', () => ({ hasPermission: async () => true }))
 vi.mock('../../../middleware/authenticate.js', () => {
   const authenticate = async (req: {
     headers: Record<string, string>

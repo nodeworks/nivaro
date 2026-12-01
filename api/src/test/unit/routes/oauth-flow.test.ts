@@ -429,6 +429,33 @@ describe('OAuth for remote MCP clients', () => {
     expect(bad.statusCode).toBe(400)
   })
 
+  it('a person without core.mcp.connect gets no consent page and no grant', async () => {
+    const { hasPermission } = await import('../../../services/special-permissions.js')
+    const reg = await app.inject({
+      method: 'POST',
+      url: '/oauth/register',
+      payload: { client_name: 'Claude', redirect_uris: ['http://127.0.0.1:5000/callback'] }
+    })
+    const p = {
+      client_id: reg.json().client_id,
+      redirect_uri: 'http://127.0.0.1:61000/callback',
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      state: 's'
+    }
+    session.userId = 'U1'
+    session.authAt = Date.now()
+    vi.mocked(hasPermission).mockResolvedValue(false)
+    try {
+      const page = await app.inject({ url: `/oauth/authorize?${new URLSearchParams(p)}` })
+      expect(page.body).toContain('You do not have permission to connect AI apps')
+      expect(page.headers.location).toBeUndefined()
+    } finally {
+      vi.mocked(hasPermission).mockResolvedValue(true)
+    }
+  })
+
   it('Cancel sends access_denied back to the client', async () => {
     const reg = await app.inject({
       method: 'POST',

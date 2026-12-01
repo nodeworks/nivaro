@@ -14,6 +14,10 @@ vi.mock('../../../middleware/authenticate.js', () => ({
   })
 }))
 vi.mock('../../../db/index.js', () => ({ db: vi.fn() }))
+// core.integrations.replay: these tests' non-admin has had it taken away.
+vi.mock('../../../services/special-permissions.js', () => ({
+  hasPermission: vi.fn(async () => false)
+}))
 vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
 vi.mock('../../../services/permissions.js', () => ({ can: vi.fn(async () => true) }))
 vi.mock('../../../services/workflow-transitions.js', () => ({
@@ -151,6 +155,36 @@ describe('POST /integration-events/:provider/replay', () => {
     expect(vi.mocked(recordReplayRoot).mock.invocationCallOrder[0]).toBeLessThan(
       replay.mock.invocationCallOrder[0]
     )
+    await app.close()
+  })
+
+  it('refuses a non-admin core.integrations.replay was taken from, before any replay', async () => {
+    const { requireAuth } = await import('../../../middleware/authenticate.js')
+    vi.mocked(requireAuth).mockImplementationOnce((async (req: {
+      user?: { id: string }
+      isAdmin?: boolean
+    }) => {
+      req.user = { id: 'test-user' }
+      req.isAdmin = false
+    }) as never)
+    const replay = vi.fn(async () => ({ detail: 'replayed' }))
+    relatedNoteRegistry.register({
+      id: 'efp-ops:mdsi',
+      collection: 'orders',
+      label: 'MDSi',
+      load: async () => [],
+      get: async () => ({ item_id: '1', collection: 'orders' }) as never,
+      replay
+    })
+    const app = buildApp()
+    const res = await app.inject({
+      method: 'POST',
+      url: '/integration-events/efp-ops:mdsi/replay',
+      payload: { entry_id: '1' }
+    })
+    expect(res.statusCode).toBe(403)
+    expect(res.json().code).toBe('PERMISSION_REQUIRED')
+    expect(replay).not.toHaveBeenCalled()
     await app.close()
   })
 

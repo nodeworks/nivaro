@@ -98,21 +98,32 @@ interface GroupRow {
 }
 
 /**
- * Does this team own pipeline steps (an owner-matrix cell names it)? Its members then decide who
- * may approve records, so a core.teams.manage holder leaves it to an administrator.
+ * Does this team receive work: own pipeline steps (an owner-matrix cell names it), take support
+ * tickets or tasks (a request type / task category names it, an assignment rule routes to it, or
+ * a task sits with it)? Its members then decide who may approve records or who sees tickets, so a
+ * core.teams.manage holder leaves it to an administrator. A read that fails counts as yes.
  */
-async function teamOwnsSteps(teamId: number): Promise<boolean> {
-  const row = await db('nivaro_pipeline_owner_group_teams')
-    .where({ team_id: teamId })
-    .first('id')
-    .catch(() => ({ id: 'unknown' }))
-  return !!row
+async function teamReceivesWork(teamId: number): Promise<boolean> {
+  const any = (q: Promise<unknown>) => q.then((r) => !!r).catch(() => true)
+  if (await any(db('nivaro_pipeline_owner_group_teams').where({ team_id: teamId }).first('id')))
+    return true
+  if (await any(db('nivaro_task_categories').where({ team_id: teamId }).first('id'))) return true
+  if (await any(db('nivaro_tasks').where({ team_id: teamId }).first('id'))) return true
+  const rules = (await db('nivaro_extension_settings')
+    .where({ extension_id: 'nivaro-core', key: 'support_assign_rules' })
+    .first('value')
+    .catch(() => ({ value: 'unknown' }))) as { value?: string | null } | undefined
+  if (rules?.value === 'unknown') return true
+  // Any rule that names this team (routes to it, or matches on it): the stored JSON says so.
+  return new RegExp(`"(team|teams)"\\s*:\\s*(\\[[^\\]]*\\b)?${teamId}\\b`).test(
+    String(rules?.value ?? '')
+  )
 }
 
 const OWNS_STEPS = {
   error:
-    'This team owns pipeline steps, so only an administrator can change its members or remove it',
-  code: 'TEAM_OWNS_STEPS'
+    'This team owns pipeline steps or receives support tickets or tasks, so only an administrator can change its members or remove it',
+  code: 'TEAM_RECEIVES_WORK'
 }
 const NOT_OWN_MEMBERSHIP = {
   error: 'You cannot change your own team membership',
@@ -420,7 +431,7 @@ export async function userGroupsRoutes(app: FastifyInstance) {
       if (!row) return reply.code(404).send({ error: 'Group not found' })
       let members: string[] = []
       if (!req.isAdmin) {
-        if (await teamOwnsSteps(id)) return reply.code(403).send(OWNS_STEPS)
+        if (await teamReceivesWork(id)) return reply.code(403).send(OWNS_STEPS)
         members = (await db('nivaro_user_group_members')
           .where({ group_id: id })
           .pluck('user')) as string[]
@@ -481,7 +492,7 @@ export async function userGroupsRoutes(app: FastifyInstance) {
         const me = String(req.user!.id).toUpperCase()
         if (userIds.some((u) => u.toUpperCase() === me))
           return reply.code(403).send(NOT_OWN_MEMBERSHIP)
-        if (await teamOwnsSteps(id)) return reply.code(403).send(OWNS_STEPS)
+        if (await teamReceivesWork(id)) return reply.code(403).send(OWNS_STEPS)
       }
 
       const existing = (await db('nivaro_user_group_members')
@@ -526,7 +537,7 @@ export async function userGroupsRoutes(app: FastifyInstance) {
       if (!req.isAdmin) {
         if (String(req.params.userId).toUpperCase() === String(req.user!.id).toUpperCase())
           return reply.code(403).send(NOT_OWN_MEMBERSHIP)
-        if (await teamOwnsSteps(id)) return reply.code(403).send(OWNS_STEPS)
+        if (await teamReceivesWork(id)) return reply.code(403).send(OWNS_STEPS)
       }
       const removed = await db('nivaro_user_group_members')
         .where({ group_id: id, user: req.params.userId })

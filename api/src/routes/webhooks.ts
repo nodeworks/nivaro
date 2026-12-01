@@ -129,10 +129,33 @@ export async function webhooksRoutes(app: FastifyInstance) {
   // reaches only webhooks whose collections they read in full (every row, every field). A
   // webhook over every collection is an administrator's, and so is replaying an activity.
   app.addHook('preHandler', requireAdminOrPermission(WEBHOOKS_MANAGE))
-  const reaches = async (req: FastifyRequest, row: WebhookRow | undefined): Promise<boolean> =>
-    !!row &&
-    (req.isAdmin === true ||
-      readsCollectionsInFull(req.user, parseJson<string[]>(row.collections) ?? []))
+  // A holder reaches only a webhook they created (its create in the activity log names them —
+  // a webhook whose create entry is gone is nobody's but an administrator's) over collections
+  // they read in full.
+  const madeBy = async (id: number): Promise<string | null> => {
+    const row = (await db('nivaro_activity')
+      .where({ collection: 'nivaro_webhooks', item: String(id), action: 'create' })
+      .orderBy('id', 'asc')
+      .first('user')
+      .catch(() => undefined)) as { user?: string | null } | undefined
+    return row?.user ? String(row.user) : null
+  }
+  const reaches = async (req: FastifyRequest, row: WebhookRow | undefined): Promise<boolean> => {
+    if (!row) return false
+    if (req.isAdmin === true) return true
+    const maker = await madeBy(row.id)
+    if (!maker || maker.toLowerCase() !== String(req.user?.id ?? '').toLowerCase()) return false
+    return readsCollectionsInFull(req.user, parseJson<string[]>(row.collections) ?? [])
+  }
+  /** What a person sees of a webhook: a non-admin never sees a header value or a secret. */
+  const shown = (req: FastifyRequest, row: WebhookRow) => {
+    const out = maskWebhook(row)
+    if (req.isAdmin || !out.headers) return out
+    return {
+      ...out,
+      headers: Object.fromEntries(Object.keys(out.headers).map((k) => [k, MASK]))
+    }
+  }
   /** null = may name them; else the refusal. */
   const namingRefusal = async (
     req: FastifyRequest,
@@ -159,7 +182,7 @@ export async function webhooksRoutes(app: FastifyInstance) {
     if (req.isAdmin) return { data: rows.map(maskWebhook) }
     const mine: WebhookRow[] = []
     for (const row of rows) if (await reaches(req, row)) mine.push(row)
-    return { data: mine.map(maskWebhook) }
+    return { data: mine.map((row) => shown(req, row)) }
   })
 
   // Single
@@ -168,7 +191,7 @@ export async function webhooksRoutes(app: FastifyInstance) {
       .where({ id: Number(req.params.id) })
       .first()) as WebhookRow | undefined
     if (!(await reaches(req, row))) return reply.code(404).send({ error: 'Not found' })
-    return { data: maskWebhook(row as WebhookRow) }
+    return { data: shown(req, row as WebhookRow) }
   })
 
   // Create
@@ -226,7 +249,7 @@ export async function webhooksRoutes(app: FastifyInstance) {
       user: req.user?.id,
       req
     })
-    return reply.code(201).send({ data: maskWebhook(row) })
+    return reply.code(201).send({ data: shown(req, row) })
   })
 
   // Update
@@ -276,6 +299,27 @@ export async function webhooksRoutes(app: FastifyInstance) {
     if (body.signing_secret !== undefined && body.signing_secret !== MASK) {
       patch.signing_secret = body.signing_secret
     }
+    // A holder never sees stored header values or secrets. A masked header keeps its stored
+    // value only while the webhook still goes where it went; a new address or method sends no
+    // stored header or secret along — they have to be entered again.
+    if (!req.isAdmin && existing) {
+      const moved =
+        (body.url !== undefined && body.url !== existing.url) ||
+        (body.method !== undefined &&
+          body.method.toUpperCase() !== String(existing.method ?? 'POST').toUpperCase())
+      const stored = parseJson<Record<string, string>>(existing.headers) ?? {}
+      if (body.headers !== undefined) {
+        const next: Record<string, string> = {}
+        for (const [k, v] of Object.entries(body.headers ?? {})) {
+          if (v !== MASK) next[k] = v
+          else if (!moved && k in stored) next[k] = stored[k]
+        }
+        patch.headers = Object.keys(next).length > 0 ? toJsonStr(next) : null
+      } else if (moved && existing.headers) patch.headers = null
+      if (moved && (body.secret === undefined || body.secret === MASK)) patch.secret = null
+      if (moved && (body.signing_secret === undefined || body.signing_secret === MASK))
+        patch.signing_secret = null
+    }
 
     await db('nivaro_webhooks').where({ id }).update(patch)
     const row = (await db('nivaro_webhooks').where({ id }).first()) as WebhookRow
@@ -286,7 +330,7 @@ export async function webhooksRoutes(app: FastifyInstance) {
       user: req.user?.id,
       req
     })
-    return { data: maskWebhook(row) }
+    return { data: shown(req, row) }
   })
 
   // Delete
@@ -405,6 +449,16 @@ export async function webhooksRoutes(app: FastifyInstance) {
     // (delivery_id) or an edited body the admin pasted (payload). Without
     // either, the sample stub as before.
     const body = (req.body ?? {}) as { delivery_id?: number | string; payload?: unknown }
+    // A holder test-fires the sample only: a stored delivery or an edited body is an
+    // administrator's (it would be signed with the stored secret).
+    if (
+      !req.isAdmin &&
+      ((body.delivery_id != null && body.delivery_id !== '') || body.payload !== undefined)
+    )
+      return reply.code(403).send({
+        error: 'Only an administrator can test with a stored or edited payload.',
+        code: 'ADMIN_ONLY'
+      })
     let payload: unknown = {
       event: 'test',
       collection: collections[0] ?? 'test',
@@ -545,6 +599,16 @@ export async function webhooksRoutes(app: FastifyInstance) {
       // #55 — replay with an EDITED payload: the body overrides the stored one
       // (re-signed like any dispatch); absent = the stored body as-is.
       const edited = (req.body ?? {}) as { payload?: unknown }
+      if (
+        !req.isAdmin &&
+        edited.payload !== undefined &&
+        edited.payload !== null &&
+        edited.payload !== ''
+      )
+        return reply.code(403).send({
+          error: 'Only an administrator can send a delivery again with an edited payload.',
+          code: 'ADMIN_ONLY'
+        })
       let bodyToSend: string | null = delivery.request_body
       if (edited.payload !== undefined && edited.payload !== null && edited.payload !== '') {
         bodyToSend =

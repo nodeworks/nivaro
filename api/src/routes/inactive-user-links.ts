@@ -156,7 +156,15 @@ export async function inactiveUserLinkRoutes(app: FastifyInstance) {
       item: userId,
       comment: `${result.source.label}: ${result.moved} moved, ${result.removed} duplicate links removed, ${result.failed.length} failed → ${[to.first_name, to.last_name].filter(Boolean).join(' ')}`
     })
-    return { data: result }
+    if (req.isAdmin) return { data: result }
+    // A holder hears only about records they can see: a refusal on a hidden record names nothing.
+    const seen = await holderVisible(
+      user,
+      result.source.collection,
+      result.failed.map((f) => String(f.id))
+    )
+    const failed = result.failed.filter((f) => seen.has(String(f.id).toUpperCase()))
+    return { data: { ...result, failed } }
   })
 
   // Take the account OFF a seat, team, or manual owner row without a successor.

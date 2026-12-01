@@ -99,7 +99,20 @@ vi.mock('../../../services/instance-guard.js', () => ({
     statusCode = 403
   }
 }))
-vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
+// The activity log is real enough to name who created a webhook (routes/webhooks.ts madeBy).
+vi.mock('../../../services/activity.js', () => ({
+  logActivity: vi.fn(async (o: Record<string, unknown>) => {
+    const { db } = await import('../../../db/index.js')
+    if (await db.schema.hasTable('nivaro_activity'))
+      await db('nivaro_activity').insert({
+        action: o.action ?? null,
+        collection: o.collection ?? null,
+        item: o.item ?? null,
+        user: o.user ?? null
+      })
+    return 1
+  })
+}))
 vi.mock('../../../services/app-state.js', () => ({
   appBox: (init: () => unknown) => ({ value: init() })
 }))
@@ -189,6 +202,7 @@ beforeEach(async () => {
   h.access = {}
   h.rechecks = []
   for (const t of [
+    'nivaro_activity',
     'nivaro_webhook_deliveries',
     'nivaro_webhooks',
     'nivaro_api_keys',
@@ -216,6 +230,15 @@ beforeEach(async () => {
     t.increments('id')
     t.integer('webhook')
     t.string('event')
+    t.text('request_body')
+    t.integer('attempt')
+  })
+  await db.schema.createTable('nivaro_activity', (t) => {
+    t.increments('id')
+    t.string('action')
+    t.string('collection')
+    t.string('item')
+    t.string('user', 36)
   })
   await db.schema.createTable('nivaro_api_keys', (t) => {
     t.increments('id')
@@ -328,8 +351,18 @@ describe('core.webhooks.manage', () => {
     await db('nivaro_webhooks').insert([
       { name: 'mine', collections: '["orders"]', url: 'https://a.test', enabled: true },
       { name: 'payroll', collections: '["payroll"]', url: 'https://b.test', enabled: true },
-      { name: 'everything', collections: '[]', url: 'https://c.test', enabled: true }
+      { name: 'everything', collections: '[]', url: 'https://c.test', enabled: true },
+      { name: 'admins', collections: '["orders"]', url: 'https://d.test', enabled: true }
     ])
+    const made = (await db('nivaro_webhooks').orderBy('id').pluck('id')) as number[]
+    await db('nivaro_activity').insert(
+      made.map((id, i) => ({
+        action: 'create',
+        collection: 'nivaro_webhooks',
+        item: String(id),
+        user: i === 3 ? ADMIN : HOLDER
+      }))
+    )
     const list = await call('GET', '/api/webhooks', as('core.webhooks.manage'))
     expect(list.json().data.map((w: { name: string }) => w.name)).toEqual(['mine'])
     const ids = (await db('nivaro_webhooks').orderBy('id').pluck('id')) as number[]
@@ -348,7 +381,77 @@ describe('core.webhooks.manage', () => {
       collections: ['orders', 'payroll']
     })
     expect(widen.statusCode).toBe(403)
-    expect((await call('GET', '/api/webhooks', asAdmin)).json().data).toHaveLength(3)
+    // An administrator's webhook on a collection the holder reads in full: invisible to them.
+    expect(
+      (await call('GET', `/api/webhooks/${ids[3]}`, as('core.webhooks.manage'))).statusCode
+    ).toBe(404)
+    expect(
+      (
+        await call('PATCH', `/api/webhooks/${ids[3]}`, as('core.webhooks.manage'), {
+          url: 'https://evil.test'
+        })
+      ).statusCode
+    ).toBe(404)
+    expect((await call('GET', '/api/webhooks', asAdmin)).json().data).toHaveLength(4)
+  })
+
+  it("a holder's own webhook: headers and secrets never shown, a new address drops them", async () => {
+    h.access.orders = { read: true }
+    const made = await call('POST', '/api/webhooks', as('core.webhooks.manage'), {
+      ...hook(['orders']),
+      headers: { Authorization: 'Bearer abc' },
+      secret: 's3cret',
+      signing_secret: 'sign'
+    })
+    expect(made.statusCode).toBe(201)
+    const id = made.json().data.id
+    expect(made.json().data.headers).toEqual({ Authorization: '••••••' })
+    expect(made.json().data.secret).toBe('••••••')
+    const read = await call('GET', `/api/webhooks/${id}`, as('core.webhooks.manage'))
+    expect(read.json().data.headers).toEqual({ Authorization: '••••••' })
+    // An administrator still sees the header value.
+    const adminRead = await call('GET', `/api/webhooks/${id}`, asAdmin)
+    expect(adminRead.json().data.headers).toEqual({ Authorization: 'Bearer abc' })
+    // Renaming with the masked header sent back keeps the stored value.
+    await call('PATCH', `/api/webhooks/${id}`, as('core.webhooks.manage'), {
+      name: 'renamed',
+      headers: { Authorization: '••••••' }
+    })
+    let row = (await db('nivaro_webhooks').where({ id }).first()) as Record<string, unknown>
+    expect(JSON.parse(String(row.headers))).toEqual({ Authorization: 'Bearer abc' })
+    // A new address: the stored header and both secrets are dropped, not carried along.
+    await call('PATCH', `/api/webhooks/${id}`, as('core.webhooks.manage'), {
+      url: 'https://elsewhere.test/hook',
+      headers: { Authorization: '••••••' }
+    })
+    row = (await db('nivaro_webhooks').where({ id }).first()) as Record<string, unknown>
+    expect(row.headers).toBeNull()
+    expect(row.secret).toBeNull()
+    expect(row.signing_secret).toBeNull()
+  })
+
+  it('a holder test-fires the sample only and never re-sends an edited payload', async () => {
+    h.access.orders = { read: true }
+    const made = await call('POST', '/api/webhooks', as('core.webhooks.manage'), hook(['orders']))
+    const id = made.json().data.id
+    await db('nivaro_webhook_deliveries').insert({
+      webhook: id,
+      event: 'create',
+      request_body: '{"a":1}',
+      attempt: 1
+    })
+    const delivery = (await db('nivaro_webhook_deliveries').first('id')) as { id: number }
+    const edited = await call(
+      'POST',
+      `/api/webhooks/deliveries/${delivery.id}/retry`,
+      as('core.webhooks.manage'),
+      { payload: { a: 2 } }
+    )
+    expect(edited.statusCode).toBe(403)
+    for (const body of [{ payload: { a: 2 } }, { delivery_id: delivery.id }]) {
+      const res = await call('POST', `/api/webhooks/${id}/test`, as('core.webhooks.manage'), body)
+      expect(res.statusCode).toBe(403)
+    }
   })
 
   it('replaying an activity stays an administrator’s', async () => {
@@ -403,6 +506,41 @@ describe('core.api_keys.create_own', () => {
       is_active: unknown
     }
     expect(Boolean(kept.is_active)).toBe(true)
+  })
+
+  it('a holder only tightens limits an administrator set on their key', async () => {
+    await db('nivaro_api_keys').insert({
+      name: 'mine',
+      key_hash: 'h',
+      user: HOLDER,
+      is_active: true,
+      rate_limit_per_minute: 60,
+      ip_allowlist: '["10.0.0.1"]'
+    })
+    const mine = (await db('nivaro_api_keys').where({ user: HOLDER }).first('id')) as { id: number }
+    const loosen = await call('PATCH', `/api/api-keys/${mine.id}`, as('core.api_keys.create_own'), {
+      rate_limit_per_minute: 600
+    })
+    expect(loosen.statusCode).toBe(403)
+    expect(loosen.json().code).toBe('KEY_LIMIT_LOOSENED')
+    const open = await call('PATCH', `/api/api-keys/${mine.id}`, as('core.api_keys.create_own'), {
+      ip_allowlist: []
+    })
+    expect(open.statusCode).toBe(403)
+    const tighter = await call(
+      'PATCH',
+      `/api/api-keys/${mine.id}`,
+      as('core.api_keys.create_own'),
+      {
+        rate_limit_per_minute: 30
+      }
+    )
+    expect(tighter.statusCode).toBe(200)
+    // An administrator loosens freely.
+    expect(
+      (await call('PATCH', `/api/api-keys/${mine.id}`, asAdmin, { rate_limit_per_minute: 600 }))
+        .statusCode
+    ).toBe(200)
   })
 
   it('preview and Run as stay administrators’', async () => {

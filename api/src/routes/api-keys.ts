@@ -9,6 +9,7 @@ import {
   requireAdminOrPermission
 } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { apiKeyLoosening } from '../services/api-key-tighten.js'
 import { API_KEYS_CREATE_OWN } from '../services/core-permissions/integrations-people-ops.js'
 import { hubScopeRefusal } from '../services/hub/api/scopes.js'
 import { bumpUserAccessVersion, permissionCacheEnabled } from '../services/permission-cache.js'
@@ -248,6 +249,16 @@ export async function apiKeysRoutes(app: FastifyInstance) {
     const body = (req.body ?? {}) as ApiKeyBody
     const existing = await db('nivaro_api_keys').where({ id }).first()
     if (!ownKey(req, existing)) return reply.code(404).send({ error: 'API key not found' })
+    // A holder only tightens their key: an administrator may have narrowed it.
+    if (!req.isAdmin) {
+      const loosened = apiKeyLoosening(existing, body as Record<string, unknown>)
+      if (loosened)
+        return reply.code(403).send({
+          error: `Only an administrator can loosen ${loosened.replace(/_/g, ' ')} on this key.`,
+          code: 'KEY_LIMIT_LOOSENED',
+          field: loosened
+        })
+    }
     if (body.scopes !== undefined && !validScopes(body.scopes)) {
       return reply.code(400).send({ error: 'scopes must be an array of { collection, actions[] }' })
     }
