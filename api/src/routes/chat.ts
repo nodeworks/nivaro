@@ -1425,12 +1425,11 @@ export async function chatRoutes(app: FastifyInstance) {
     if (patch.visibility === 'role' && !(patch.role ?? row.role)) {
       return reply.code(400).send({ error: 'A role-scoped channel needs a role' })
     }
-    // Opening a private channel to everyone (or a whole role) is creating a public one.
+    // Widening who can see a channel (private → open/role, role → open, or a role channel
+    // moved to another role) is making a public one: `core.chat.create_public_channel`.
     if (
-      patch.visibility !== undefined &&
-      patch.visibility !== 'private' &&
-      row.visibility === 'private' &&
       !req.isAdmin &&
+      channelPatchWidens(row, patch) &&
       !(await hasPermission(req.user, CHAT_CREATE_PUBLIC_CHANNEL, req))
     ) {
       return reply.code(403).send({
@@ -2389,6 +2388,26 @@ function generalSettingsPatch(
       : []
   }
   return { patch }
+}
+
+/**
+ * Does this change to a channel reach people it did not reach before? Any change to a
+ * non-private visibility that differs from the current one, and any change of the role on a
+ * channel that is (or becomes) role-wide. Role ids compare case-insensitively.
+ */
+export function channelPatchWidens(
+  row: { visibility?: unknown; role?: unknown },
+  patch: { visibility?: unknown; role?: unknown }
+): boolean {
+  const before = String(row.visibility ?? '')
+  const after = patch.visibility === undefined ? before : String(patch.visibility ?? '')
+  if (after !== 'private' && after !== before) return true
+  if (after === 'role' && patch.role !== undefined) {
+    const was = String(row.role ?? '').toLowerCase()
+    const now = String(patch.role ?? '').toLowerCase()
+    if (now !== was) return true
+  }
+  return false
 }
 
 async function channelExtrasPatch(

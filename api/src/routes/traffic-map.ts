@@ -226,14 +226,43 @@ function cloudAllowed(req: { routeOptions?: { url?: string; config?: unknown } }
 }
 
 /**
+ * The read-only routes the map itself needs to render (paths under /api/traffic-map). A holder of
+ * `core.traffic_map.view` may call exactly these with GET/HEAD; the live feed is the
+ * `traffic-map` socket room (plugins/socketio.ts). Every other route, read or write (inspectors,
+ * security and people lenses, credentials, history, probes, debug windows, snapshots,
+ * investigations, actions, settings changes), stays administrator-only.
+ */
+export const TRAFFIC_MAP_HOLDER_ROUTES: readonly string[] = Object.freeze([
+  '/snapshot',
+  '/catalog',
+  '/entity-detail',
+  '/topology',
+  '/source-detail',
+  '/environment',
+  '/node-info',
+  '/platform-nodes',
+  '/map-settings',
+  '/cluster-snapshot',
+  '/summary'
+])
+
+/** The route template relative to /api/traffic-map ('' when it has none). */
+function mapRouteOf(url: string | undefined): string {
+  const u = url ?? ''
+  const cut = u.indexOf('/traffic-map')
+  return cut >= 0 ? u.slice(cut + '/traffic-map'.length) : u
+}
+
+/**
  * Who may use /api/traffic-map: administrators, as before; a holder of the special permission
- * `core.traffic_map.view` may READ it (GET/HEAD). Every action (alerts, pauses, breakers,
- * replays, settings) stays administrator-only.
+ * `core.traffic_map.view` may READ the routes in TRAFFIC_MAP_HOLDER_ROUTES, and nothing else.
  */
 export function trafficMapAccess(): preHandlerAsyncHookHandler {
   const viewGate = requireAdminOrPermission(TRAFFIC_MAP_VIEW)
   return async function trafficMapGate(req, reply) {
-    if (req.method === 'GET' || req.method === 'HEAD') return viewGate.call(this, req, reply)
+    const read = req.method === 'GET' || req.method === 'HEAD'
+    if (read && TRAFFIC_MAP_HOLDER_ROUTES.includes(mapRouteOf(req.routeOptions?.url)))
+      return viewGate.call(this, req, reply)
     return requireAdmin(req, reply)
   }
 }
