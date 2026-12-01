@@ -13,6 +13,7 @@ import {
 } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { joinDefaultChannelsSoon } from '../services/chat-default-joins.js'
+import { PEOPLE_CONTACT_DETAILS } from '../services/core-permissions/integrations-people-ops.js'
 import { deleteDefaultsForUser } from '../services/field-defaults.js'
 import { noteUsersDeactivated } from '../services/inactive-people-notice.js'
 import { onCollectionTouched, publishCollectionTouched } from '../services/item-events.js'
@@ -39,6 +40,7 @@ import {
 } from '../services/portal-access-request.js'
 import { writeRevision } from '../services/revisions.js'
 import { noteUserRoleChange } from '../services/security-alerts.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { ownTeamsFacts } from '../services/teams-bot/profile.js'
 import { avatarEtag, readUserCards, USER_CARD_BATCH_MAX } from '../services/user-cards.js'
 import {
@@ -236,6 +238,7 @@ export async function usersRoutes(app: FastifyInstance) {
       sort: q.sort,
       filter,
       directory: !req.isAdmin,
+      contactDetails: !req.isAdmin && (await hasPermission(req.user, PEOPLE_CONTACT_DETAILS, req)),
       // Admin management surfaces (Users page) opt back in; pickers never do.
       includeSuspended: req.isAdmin && q.include_suspended === 'true',
       hiddenOnly: req.isAdmin && q.hidden === 'only',
@@ -308,7 +311,11 @@ export async function usersRoutes(app: FastifyInstance) {
         .code(400)
         .send({ error: `At most ${USER_CARD_BATCH_MAX} ids per request`, code: 'TOO_MANY_IDS' })
     }
-    return reply.send({ data: await readUserCards(ids as string[]) })
+    return reply.send({
+      data: await readUserCards(ids as string[], {
+        contactDetails: await hasPermission(req.user, PEOPLE_CONTACT_DETAILS, req)
+      })
+    })
   })
 
   app.get('/:id', { preHandler: authenticate }, async (req, reply) => {
@@ -336,7 +343,9 @@ export async function usersRoutes(app: FastifyInstance) {
   // Shares its reader with POST /users/cards (services/user-cards.ts).
   app.get('/:id/card', { preHandler: authenticate }, async (req, reply) => {
     const { id } = req.params as { id: string }
-    const [row] = await readUserCards([id])
+    const [row] = await readUserCards([id], {
+      contactDetails: await hasPermission(req.user, PEOPLE_CONTACT_DETAILS, req)
+    })
     if (!row) return reply.code(404).send({ error: 'Not found' })
     return reply.send({ data: row })
   })

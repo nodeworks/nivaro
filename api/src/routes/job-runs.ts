@@ -3,8 +3,9 @@ import { escapeLikeFor, likeOp } from '../db/dialect/ef.js'
 import { isMssql } from '../db/dialect.js'
 import { db } from '../db/index.js'
 import { rawRows } from '../db/raw-rows.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { adminRefusal, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { cronTicksEnabled } from '../plugins/cron.js'
+import { OPS_VIEW_HEALTH } from '../services/core-permissions/integrations-people-ops.js'
 import { withDeadlockRetry } from '../services/deadlock-retry.js'
 import { countsAsBusy } from '../services/job-busy.js'
 import { describeJobRunRow, parseProgress, skippedRows } from '../services/job-run-sentences.js'
@@ -25,12 +26,16 @@ const median = (xs: number[]): number | null => {
  * tail. Admin-only: run history names internal jobs and error details.
  */
 export async function jobRunRoutes(app: FastifyInstance): Promise<void> {
-  app.addHook('preHandler', requireAdmin)
+  // Administrators; holders of core.ops.view_health read every GET here. Cancel stays an
+  // administrator's (adminRefusal below).
+  app.addHook('preHandler', requireAdminOrPermission(OPS_VIEW_HEALTH))
 
   /** Cooperative cancel (#302): flags the run; cancel-aware loops (rollup
    *  backfill, find-replace) stop at their next chunk boundary. Flags are
    *  in-process — a run on another replica ignores this replica's flag. */
   app.post<{ Params: { id: string } }>('/:id/cancel', async (req, reply) => {
+    const refused = adminRefusal(req)
+    if (refused) return reply.code(403).send(refused)
     const { requestCancel } = await import('../services/job-cancel.js')
     requestCancel(Number(req.params.id))
     const { logActivity } = await import('../services/activity.js')

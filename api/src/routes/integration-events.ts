@@ -3,6 +3,7 @@ import { relatedNoteRegistry } from '../extensions/related-notes.js'
 import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { chainIdsForRoots, recordReplayRoot } from '../services/chain-roots.js'
+import { INTEGRATIONS_REPLAY } from '../services/core-permissions/integrations-people-ops.js'
 import { recordRefusal } from '../services/erp-record-gate.js'
 import { buildChainPath, buildEventPath, type EventPath } from '../services/event-path/index.js'
 import { chainsTouchingRecord, findRecordRef } from '../services/event-path/record-ref.js'
@@ -15,6 +16,7 @@ import {
   listEvents
 } from '../services/integration-event-sources.js'
 import { readItems } from '../services/items.js'
+import { adminOrHolds } from '../services/ops-permission-gates.js'
 import { can } from '../services/permissions.js'
 
 /** Kept for existing importers — the fill lives with the event sources now. */
@@ -285,6 +287,12 @@ export async function integrationEventsRoutes(app: FastifyInstance) {
     if (body.entry_id == null || body.entry_id === '')
       return reply.code(400).send({ error: 'entry_id is required' })
     const entryId = String(body.entry_id)
+    // Special permission core.integrations.replay (every role holds it from its first seeding).
+    if (!(await adminOrHolds(req, INTEGRATIONS_REPLAY)))
+      return reply.code(403).send({
+        error: 'You do not have permission to replay integration events',
+        code: 'PERMISSION_REQUIRED'
+      })
     // Replaying re-applies data to the entry's record — the caller must be able
     // to change THAT record (visible, updatable, not edit-locked), not just the
     // collection (army3: any approver could replay a shipment on any request).

@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { OPS_VIEW_HEALTH } from '../services/core-permissions/integrations-people-ops.js'
 import { evaluateMonitor, type MonitorRow } from '../services/ops-monitors.js'
 
 /**
@@ -32,15 +33,31 @@ function parseJsonSafe<T>(raw: unknown): T | null {
   }
 }
 
-export async function monitorRoutes(app: FastifyInstance): Promise<void> {
-  app.addHook('preHandler', requireAdmin)
+/** What core.ops.view_health opens here: reading monitors and their runs. */
+const HOLDER_ROUTES = [/^GET \S*\/monitors\/?$/, /^GET \S*\/monitors\/:id\/runs$/]
 
-  app.get('/', async () => {
+/** A monitor's config as a holder (not an administrator) sees it: a journey's token masked. */
+function holderConfig(config: unknown): unknown {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return config
+  const c = config as Record<string, unknown>
+  return 'token' in c ? { ...c, token: c.token ? '••••••' : c.token } : c
+}
+
+export async function monitorRoutes(app: FastifyInstance): Promise<void> {
+  // Administrators; holders of core.ops.view_health read monitors and runs (HOLDER_ROUTES).
+  const viewHealth = requireAdminOrPermission(OPS_VIEW_HEALTH)
+  app.addHook('preHandler', async function monitorsGate(req, reply) {
+    const route = `${req.method} ${req.routeOptions.url ?? ''}`
+    if (HOLDER_ROUTES.some((r) => r.test(route))) return viewHealth.call(this, req, reply)
+    return requireAdmin(req, reply)
+  })
+
+  app.get('/', async (req) => {
     const rows = (await db('nivaro_monitors').orderBy('id', 'asc')) as MonitorRow[]
     return {
       data: rows.map((r) => ({
         ...r,
-        config: parseJsonSafe(r.config),
+        config: req.isAdmin ? parseJsonSafe(r.config) : holderConfig(parseJsonSafe(r.config)),
         // The freeze cause (event_loop, while failing) — the rest of the state is evaluator memory.
         ...(r.type === 'event_loop'
           ? { causes: parseJsonSafe<{ causes?: unknown }>(r.state)?.causes ?? null }

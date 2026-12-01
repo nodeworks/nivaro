@@ -1,7 +1,8 @@
 import { Cron } from 'croner'
 import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdminOrPermission } from '../middleware/authenticate.js'
+import { OPS_VIEW_HEALTH } from '../services/core-permissions/integrations-people-ops.js'
 
 // ─── Cron overlap timeline (#654) ────────────────────────────────────────────
 // One payload answering "what ran when, what was SUPPOSED to run when, and
@@ -21,7 +22,7 @@ function parseHours(raw: string | undefined): number {
 
 export async function cronTimelineRoutes(app: FastifyInstance) {
   // GET /cron-timeline?hours=24
-  app.get('/', { preHandler: requireAdmin }, async (req, reply) => {
+  app.get('/', { preHandler: requireAdminOrPermission(OPS_VIEW_HEALTH) }, async (req, reply) => {
     const hours = parseHours((req.query as { hours?: string }).hours)
     const now = new Date()
     const from = new Date(now.getTime() - hours * 3_600_000)

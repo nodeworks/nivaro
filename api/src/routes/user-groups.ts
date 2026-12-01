@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { linkLabelsAsUser } from '../services/ai-link-labels.js'
+import { TEAMS_MANAGE } from '../services/core-permissions/integrations-people-ops.js'
 import { ownerFilterEntries } from '../services/owner-filter-lint.js'
 import {
   type OwnerResolutionRequest,
@@ -10,6 +11,7 @@ import {
 } from '../services/pipeline-engine.js'
 import { getLabels } from '../services/queues.js'
 import { visibleRecordIds } from '../services/sla-visibility.js'
+import { requestAccessRecheck } from '../services/socket-access.js'
 import { listUsers } from '../services/users.js'
 import type { User } from '../types.js'
 import { computeStatusBatch } from './sla.js'
@@ -95,7 +97,33 @@ interface GroupRow {
   created_at: Date | string | null
 }
 
+/**
+ * Does this team own pipeline steps (an owner-matrix cell names it)? Its members then decide who
+ * may approve records, so a core.teams.manage holder leaves it to an administrator.
+ */
+async function teamOwnsSteps(teamId: number): Promise<boolean> {
+  const row = await db('nivaro_pipeline_owner_group_teams')
+    .where({ team_id: teamId })
+    .first('id')
+    .catch(() => ({ id: 'unknown' }))
+  return !!row
+}
+
+const OWNS_STEPS = {
+  error:
+    'This team owns pipeline steps, so only an administrator can change its members or remove it',
+  code: 'TEAM_OWNS_STEPS'
+}
+const NOT_OWN_MEMBERSHIP = {
+  error: 'You cannot change your own team membership',
+  code: 'NOT_FOR_SELF'
+}
+
 export async function userGroupsRoutes(app: FastifyInstance) {
+  // Administrators; a holder of core.teams.manage (not an administrator) creates, renames and
+  // removes teams and changes members — never their own membership, team scopes, or a team that
+  // owns pipeline steps.
+  const manageTeams = requireAdminOrPermission(TEAMS_MANAGE)
   // Everyone can see the roster — group names already reach every user via
   // mention autocomplete; management is admin-only below.
   app.get('/', { preHandler: requireAuth }, async (_req, reply) => {
@@ -181,7 +209,7 @@ export async function userGroupsRoutes(app: FastifyInstance) {
    */
   app.get<{ Params: { id: string }; Querystring: { search?: string } }>(
     '/:id/candidates',
-    { preHandler: requireAdmin },
+    { preHandler: manageTeams },
     async (req, reply) => {
       const id = Number(req.params.id)
       const team = await db('nivaro_user_groups').where({ id }).first('id')
@@ -304,7 +332,7 @@ export async function userGroupsRoutes(app: FastifyInstance) {
 
   app.post<{ Body: { name?: string; slug?: string; description?: string } }>(
     '/',
-    { preHandler: requireAdmin },
+    { preHandler: manageTeams },
     async (req, reply) => {
       const name = String(req.body?.name ?? '').trim()
       if (!name) return reply.code(400).send({ error: 'name is required' })
@@ -341,7 +369,7 @@ export async function userGroupsRoutes(app: FastifyInstance) {
   app.patch<{
     Params: { id: string }
     Body: { name?: string; slug?: string; description?: string | null }
-  }>('/:id', { preHandler: requireAdmin }, async (req, reply) => {
+  }>('/:id', { preHandler: manageTeams }, async (req, reply) => {
     const id = Number(req.params.id)
     const row = (await db('nivaro_user_groups').where({ id }).first()) as GroupRow | undefined
     if (!row) return reply.code(404).send({ error: 'Group not found' })
@@ -385,11 +413,21 @@ export async function userGroupsRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string } }>(
     '/:id',
-    { preHandler: requireAdmin },
+    { preHandler: manageTeams },
     async (req, reply) => {
       const id = Number(req.params.id)
       const row = (await db('nivaro_user_groups').where({ id }).first()) as GroupRow | undefined
       if (!row) return reply.code(404).send({ error: 'Group not found' })
+      let members: string[] = []
+      if (!req.isAdmin) {
+        if (await teamOwnsSteps(id)) return reply.code(403).send(OWNS_STEPS)
+        members = (await db('nivaro_user_group_members')
+          .where({ group_id: id })
+          .pluck('user')) as string[]
+        const me = String(req.user!.id).toUpperCase()
+        if (members.some((m) => String(m).toUpperCase() === me))
+          return reply.code(403).send(NOT_OWN_MEMBERSHIP)
+      }
       await db('nivaro_user_groups').where({ id }).del() // members CASCADE
       await logActivity({
         action: 'user-group-delete',
@@ -399,6 +437,7 @@ export async function userGroupsRoutes(app: FastifyInstance) {
         comment: `${row.name} (@${row.slug})`,
         req
       })
+      if (!req.isAdmin && members.length > 0) requestAccessRecheck({ userIds: members })
       return reply.send({ data: { deleted: true } })
     }
   )
@@ -429,7 +468,7 @@ export async function userGroupsRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string }; Body: { user_ids?: unknown } }>(
     '/:id/members',
-    { preHandler: requireAdmin },
+    { preHandler: manageTeams },
     async (req, reply) => {
       const id = Number(req.params.id)
       const row = (await db('nivaro_user_groups').where({ id }).first()) as GroupRow | undefined
@@ -438,6 +477,12 @@ export async function userGroupsRoutes(app: FastifyInstance) {
       const raw = Array.isArray(req.body?.user_ids) ? req.body.user_ids : []
       const userIds = [...new Set(raw.map(String).filter(Boolean))].slice(0, 200)
       if (userIds.length === 0) return reply.code(400).send({ error: 'user_ids is required' })
+      if (!req.isAdmin) {
+        const me = String(req.user!.id).toUpperCase()
+        if (userIds.some((u) => u.toUpperCase() === me))
+          return reply.code(403).send(NOT_OWN_MEMBERSHIP)
+        if (await teamOwnsSteps(id)) return reply.code(403).send(OWNS_STEPS)
+      }
 
       const existing = (await db('nivaro_user_group_members')
         .where({ group_id: id })
@@ -458,6 +503,9 @@ export async function userGroupsRoutes(app: FastifyInstance) {
         }
       }
 
+      // A holder's write is not an administrator's, so the central everyone-pass in
+      // routes/index.ts skips it: re-check the people it named.
+      if (!req.isAdmin && added > 0) requestAccessRecheck({ userIds })
       await logActivity({
         action: 'user-group-members-add',
         user: req.user!.id,
@@ -472,9 +520,14 @@ export async function userGroupsRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string; userId: string } }>(
     '/:id/members/:userId',
-    { preHandler: requireAdmin },
+    { preHandler: manageTeams },
     async (req, reply) => {
       const id = Number(req.params.id)
+      if (!req.isAdmin) {
+        if (String(req.params.userId).toUpperCase() === String(req.user!.id).toUpperCase())
+          return reply.code(403).send(NOT_OWN_MEMBERSHIP)
+        if (await teamOwnsSteps(id)) return reply.code(403).send(OWNS_STEPS)
+      }
       const removed = await db('nivaro_user_group_members')
         .where({ group_id: id, user: req.params.userId })
         .del()
@@ -487,6 +540,7 @@ export async function userGroupsRoutes(app: FastifyInstance) {
         comment: `removed ${req.params.userId}`,
         req
       })
+      if (!req.isAdmin) requestAccessRecheck({ userIds: [String(req.params.userId)] })
       return reply.send({ data: { removed: true } })
     }
   )

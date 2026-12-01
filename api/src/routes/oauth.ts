@@ -31,6 +31,7 @@ import {
 import { authenticate, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { appNowForAuth } from '../services/chaos/clock.js'
+import { MCP_CONNECT } from '../services/core-permissions/integrations-people-ops.js'
 import {
   credentialLive,
   type DeviceEndReason,
@@ -67,6 +68,7 @@ import {
 } from '../services/oauth-store.js'
 import { requestIssuer } from '../services/request-origin.js'
 import { getSessionPolicy, judgeDeviceGrant, limitsFor } from '../services/session-policy.js'
+import { hasPermission } from '../services/special-permissions.js'
 import type { User } from '../types.js'
 
 /**
@@ -123,6 +125,10 @@ const redirectSchemes = (uris: string[]) => [
  * answers on that host. A phone app checks it against the address the person typed.
  */
 const authorizeIssuer = (req: FastifyRequest) => requestIssuer(req)
+
+/** The consent answer for a person without core.mcp.connect. */
+const NO_MCP_CONNECT =
+  'You do not have permission to connect AI apps to Nivaro. Ask an administrator if you need it.'
 
 const oauthError = (reply: FastifyReply, status: number, error: string, description: string) =>
   reply
@@ -701,6 +707,9 @@ export async function oauthPublicRoutes(app: FastifyInstance) {
     // the same session.
     // A phone app's sign-in comes back to the origin it started on: its `iss` is that origin.
     if (!user || stale) return reply.redirect(signInUrl(req.url, stale, authorizeIssuer(req)))
+    // Special permission core.mcp.connect: an AI app (never the phone app) needs it.
+    if (!checked.client.mobile && !(await hasPermission(user, MCP_CONNECT)))
+      return cannotConnect(reply, NO_MCP_CONNECT)
     const csrf = randomBytes(24).toString('base64url')
     req.session.oauthCsrf = csrf
     if (checked.client.mobile)
@@ -760,6 +769,7 @@ export async function oauthPublicRoutes(app: FastifyInstance) {
       })
       return reply.redirect(withAuthResponse(p.redirect_uri, { code, state: p.state, iss }))
     }
+    if (!(await hasPermission(user, MCP_CONNECT))) return cannotConnect(reply, NO_MCP_CONNECT)
     const wantsHub = hubModeEnabled() && (body.hub === '1' || body.hub === 'on')
     // A kit limited to named collections never reaches the Hub (services/hub/api/gate.ts): say so
     // instead of granting a Hub scope that would do nothing.

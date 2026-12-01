@@ -1,8 +1,10 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { SYNC_JOBS_RUN } from '../services/core-permissions/integrations-people-ops.js'
 import { perAppJobs } from '../services/deployment-mode.js'
+import { readsCollectionsInFull } from '../services/ops-permission-gates.js'
 import {
   announceScheduleChange,
   type DesiredSchedule,
@@ -119,8 +121,25 @@ registerScheduleResync('sync-jobs', async (app) => {
   return reconcile(app, 'sync-job-', desired)
 })
 
+/** What core.sync_jobs.run opens: the list, one job, and Run now. The rest stays admin-only. */
+const HOLDER_ROUTES = [
+  /^GET \S*\/sync-jobs\/?$/,
+  /^GET \S*\/sync-jobs\/:id$/,
+  /^POST \S*\/sync-jobs\/:id\/run$/
+]
+
 export async function syncJobsRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', requireAdmin)
+  // Administrators; holders of core.sync_jobs.run reach HOLDER_ROUTES for jobs whose collection
+  // they read in full — every row, every field: a push job sends whole records to the partner
+  // (a holder is not an administrator).
+  const holderGate = requireAdminOrPermission(SYNC_JOBS_RUN)
+  app.addHook('preHandler', async function syncJobsGate(req, reply) {
+    const route = `${req.method} ${req.routeOptions.url ?? ''}`
+    if (HOLDER_ROUTES.some((r) => r.test(route))) return holderGate.call(this, req, reply)
+    return requireAdmin(req, reply)
+  })
+  const reaches = async (req: FastifyRequest, row: SyncJobRow | undefined): Promise<boolean> =>
+    !!row && (req.isAdmin === true || readsCollectionsInFull(req.user, [row.collection]))
   // Other processes on this database follow a schedule change.
   app.addHook('onResponse', async (req, reply) => {
     if (req.method !== 'GET' && reply.statusCode < 400 && !/\/run(\/|$|\?)/.test(req.url))
@@ -144,9 +163,12 @@ export async function syncJobsRoutes(app: FastifyInstance) {
   })
 
   // List
-  app.get('/', async () => {
+  app.get('/', async (req) => {
     const rows = (await db('nivaro_sync_jobs').orderBy('name', 'asc')) as SyncJobRow[]
-    return { data: rows.map(serialize) }
+    if (req.isAdmin) return { data: rows.map(serialize) }
+    const mine: SyncJobRow[] = []
+    for (const row of rows) if (await reaches(req, row)) mine.push(row)
+    return { data: mine.map(serialize) }
   })
 
   // Single (includes parsed last_run_stats)
@@ -154,7 +176,7 @@ export async function syncJobsRoutes(app: FastifyInstance) {
     const row = (await db('nivaro_sync_jobs')
       .where({ id: Number(req.params.id) })
       .first()) as SyncJobRow | undefined
-    if (!row) return reply.code(404).send({ error: 'Not found' })
+    if (!row || !(await reaches(req, row))) return reply.code(404).send({ error: 'Not found' })
     return { data: serialize(row) }
   })
 
@@ -292,7 +314,7 @@ export async function syncJobsRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>('/:id/run', async (req, reply) => {
     const id = Number(req.params.id)
     const row = (await db('nivaro_sync_jobs').where({ id }).first()) as SyncJobRow | undefined
-    if (!row) return reply.code(404).send({ error: 'Not found' })
+    if (!row || !(await reaches(req, row))) return reply.code(404).send({ error: 'Not found' })
 
     runSyncJob(id).catch((err) => {
       app.log.error({ err, syncJobId: id }, 'Manual sync job run failed')
