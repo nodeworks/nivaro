@@ -576,7 +576,10 @@ export function getSocket(): Socket {
     'mine:changed',
     'pins:changed',
     // rt7 #8 — "Saving 320/500 lines…" for this person's own big save (counts only).
-    'save:progress'
+    'save:progress',
+    // Special permissions: this person's effective keys moved (ids only) — useMyAccess
+    // re-reads /auth/me.
+    'permissions:changed'
   ]) {
     socket.on(ev, (payload: unknown) => relayLiveEvent(ev, payload))
   }

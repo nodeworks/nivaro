@@ -106,6 +106,7 @@ export type {
 // Realtime screens (2026-11-14): lists that settle instead of jumping, feeds that hold new rows
 // behind a pill while scrolled down, changed figures that fade in, pushed widget figures.
 // Realtime round 9 (#20) — threshold banners.
+// Special permissions (2026-12-01): listAllows / usePermission (role lists with `perm:<key>`).
 export {
   ACTIVE_GAMEDAYS_KEY,
   ACTIVE_USER_OPTION_FILTER,
@@ -461,6 +462,7 @@ export {
   isCrashWorthy,
   isListTimeout,
   isNewTabClick,
+  isPermEntry,
   isRawErrorText,
   isReloadingForUpdate,
   isSignedOut,
@@ -493,6 +495,7 @@ export {
   type LiveSearchState,
   LoadErrorNote,
   layoutPretendDownOptions,
+  listAllows,
   listFieldInterfaces,
   listLoadErrorText,
   listNeighbors,
@@ -513,6 +516,7 @@ export {
   MONEY_INPUT_MAX,
   type MoneyParse,
   MoveProblemWordsContext,
+  type MyAccess,
   MyWorkView,
   markRemoteCell,
   maskInputsIn,
@@ -580,6 +584,7 @@ export {
   PartnersView,
   type PartnersViewProps,
   PEOPLE_USER_OPTION_FILTER,
+  PERM_PREFIX,
   type PeekTarget,
   PersonHeader,
   PersonProfile,
@@ -611,6 +616,7 @@ export {
   parseSignOutNote,
   peekable,
   peekDecision,
+  permKeyOf,
   plainErrorText,
   playNotificationSound,
   precisionOf,
@@ -913,6 +919,8 @@ export {
   useLiveSearchResults,
   useLiveWidget,
   useMarkRoomRead,
+  useMyAccess,
+  useMyPermissions,
   useMyScopes,
   useNavFavoriteCollections,
   useNavigation,
@@ -929,6 +937,7 @@ export {
   usePartners,
   usePeekOrOpen,
   usePeerReadAt,
+  usePermission,
   usePersonProfile,
   usePlanGridHost,
   usePrefetchIntent,

@@ -2,6 +2,8 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { useItemEditAuth, useNivaroClient } from '../context'
 import { get } from './commands'
+import { listAllows } from './role-list-rule'
+import { useMyAccess } from './use-permission'
 
 /**
  * Layout choices for a "New item" button — the same slug-opt-in rules the
@@ -29,17 +31,8 @@ export function useNewItemLayouts(
   const client = useNivaroClient()
   const { isAdmin } = useItemEditAuth()
 
-  // Role for conditional layouts — ItemEditAuth carries only id/isAdmin.
-  const { data: me } = useQuery<{ role?: string | null }>({
-    queryKey: ['nvr-auth-me-role'],
-    queryFn: async () => {
-      const r = (await client.request(get('/auth/me'))) as Record<string, unknown>
-      const user = (r?.data ?? r) as Record<string, unknown>
-      return { role: (user?.role as string | null) ?? null }
-    },
-    staleTime: 300_000,
-    enabled: !!collection
-  })
+  // Role + special permissions for conditional layouts — ItemEditAuth carries only id/isAdmin.
+  const me = useMyAccess({ enabled: !!collection })
 
   const { data: layouts } = useQuery<CreateLayoutOption[]>({
     queryKey: ['nvr-create-layouts', collection],
@@ -55,12 +48,12 @@ export function useNewItemLayouts(
 
   return useMemo(() => {
     if (!collection) return null
-    const role = me?.role
+    // The server's layout rule: admins see all; a role id (any case) or a held special
+    // permission (`perm:<key>`) matches; no list = everyone.
+    const who = { roleId: me.roleId, isAdmin: isAdmin || me.isAdmin, permissions: me.permissions }
     const visible = (layouts ?? []).filter((l) => {
       if (l.layout_type !== 'grouped') return false
-      const roleIds = l.conditions?.role_ids
-      if (!roleIds?.length) return true
-      return isAdmin || (role != null && roleIds.includes(role))
+      return listAllows(l.conditions?.role_ids, who, true)
     })
     const options = visible.filter((l) => l.slug && !l.is_active && !l.create_hidden)
     if (options.length === 0) return null

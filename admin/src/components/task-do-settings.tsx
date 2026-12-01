@@ -1,3 +1,4 @@
+import { RolesPicker } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, Sparkles } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
@@ -9,6 +10,7 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { api, type Role } from '@/lib/api'
+import { useSpecialPermissionCatalog } from '@/lib/use-special-permissions'
 
 /**
  * Settings → AI Features → "Let AI do this" (#2866): whether the person a
@@ -65,6 +67,7 @@ export function TaskDoSettingsBlock() {
     queryFn: () =>
       api.get<{ data: TaskDoSettings }>('/ai/task-do/settings').then((r) => r.data.data)
   })
+  const permissions = useSpecialPermissionCatalog()
   const roles = useQuery<Role[]>({
     queryKey: ['roles'],
     queryFn: () => api.get<{ data: Role[] }>('/roles').then((r) => r.data.data)
@@ -170,45 +173,17 @@ export function TaskDoSettingsBlock() {
           </div>
           <Row
             label='Roles that may use it'
-            hint='Nothing ticked = every role. The assignee (or their active delegate) must still be the one asking.'
+            hint='None picked = everyone. A special permission lets in anyone who holds it. The assignee (or their active delegate) must still be the one asking.'
           >
             {(id) => (
-              <fieldset
-                id={id}
-                aria-label='Roles that may use it'
-                className='flex flex-wrap gap-x-4 gap-y-1.5'
-              >
-                {(roles.data ?? []).map((r) => (
-                  <div key={r.id} className='flex items-center gap-1.5'>
-                    <Checkbox
-                      id={`task-do-role-${r.id}`}
-                      checked={form.allowed_roles.some(
-                        (x) => x.toUpperCase() === r.id.toUpperCase()
-                      )}
-                      onCheckedChange={() =>
-                        setForm({
-                          ...form,
-                          allowed_roles: form.allowed_roles.some(
-                            (x) => x.toUpperCase() === r.id.toUpperCase()
-                          )
-                            ? form.allowed_roles.filter(
-                                (x) => x.toUpperCase() !== r.id.toUpperCase()
-                              )
-                            : [...form.allowed_roles, r.id]
-                        })
-                      }
-                    />
-                    <Label
-                      htmlFor={`task-do-role-${r.id}`}
-                      className='text-[12px] font-normal text-foreground'
-                    >
-                      {r.name}
-                    </Label>
-                  </div>
-                ))}
-                {roles.data?.length === 0 && (
-                  <span className='text-[12px] text-muted-foreground'>No roles yet.</span>
-                )}
+              <fieldset id={id} aria-label='Roles that may use it' className='min-w-0'>
+                <RolesPicker
+                  value={form.allowed_roles}
+                  roles={roles.data ?? []}
+                  permissions={permissions}
+                  emptyLabel='Everyone'
+                  onChange={(allowed_roles) => setForm({ ...form, allowed_roles })}
+                />
               </fieldset>
             )}
           </Row>

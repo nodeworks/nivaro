@@ -6,7 +6,7 @@ export {
   SheetWidthInput
 } from '../editors/ReadPresentationEditor'
 export { RecordConditionsEditor } from '../editors/RecordConditionsEditor'
-export { RolesPicker } from '../editors/RolesPicker'
+export { PermissionGlyph, RolesPicker } from '../editors/RolesPicker'
 export { FormSettings, type FormSettingsProps } from './FormSettings'
 export type { RolePreview } from './settings-api'
 export {

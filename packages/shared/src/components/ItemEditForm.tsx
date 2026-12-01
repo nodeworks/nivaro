@@ -159,6 +159,7 @@ import { isRecordPopout, openRecordPopout } from '../lib/record-popout'
 import { announceRecordTabs } from '../lib/record-tabs'
 import { invalidateRecordTasks } from '../lib/record-tasks'
 import { reimportAllowed } from '../lib/reimport-visibility'
+import { listAllows, PERM_PREFIX } from '../lib/role-list-rule'
 import { recalcFeeds, useRollupRecalc } from '../lib/rollup-recalc'
 import { reportCodeError, userErrorMessage } from '../lib/safe-error'
 import {
@@ -186,6 +187,7 @@ import {
 import { hasRecordExtras, mayHavePipeline } from '../lib/system-collections'
 import { templateRelationPaths, withLinkedFields } from '../lib/template-paths'
 import { isReloadingForUpdate, useUnsavedWork } from '../lib/unsaved-work'
+import { useMyAccess } from '../lib/use-permission'
 import {
   choiceLabel,
   cn,
@@ -6741,6 +6743,12 @@ function ItemEditFormView({
   const hasLockConditions = assignments.some((a) => a.lock_conditions)
 
   const addendumEnabled = !!colMeta?.addendums_enabled && !isNew
+  // Special permissions (`perm:<key>` in a role list) are read from /auth/me only when a lock
+  // or the addendum role list names one — every other form skips the read.
+  const roleListsNamePermission =
+    assignments.some((a) => a.lock_conditions?.includes(PERM_PREFIX)) ||
+    (addendumEnabled && !!colMeta?.addendum_allowed_roles?.includes(PERM_PREFIX))
+  const myAccess = useMyAccess({ enabled: roleListsNamePermission })
 
   // Summary-mode rules decide the opening mode by role and/or state; the two
   // lookups below only run when something needs them (locks, addendums, or a
@@ -6864,8 +6872,14 @@ function ItemEditFormView({
       try {
         const allowedRoles = JSON.parse(colMeta.addendum_allowed_roles) as string[]
         if (Array.isArray(allowedRoles) && allowedRoles.length > 0) {
-          const userRole = currentUserData?.role ?? null
-          if (!userRole || !allowedRoles.includes(userRole)) return false
+          // Twin of the server's addendum check: admins always may; a role id or a held
+          // special permission (`perm:<key>`) lets the person in.
+          const who = {
+            roleId: currentUserData?.role ?? null,
+            isAdmin,
+            permissions: myAccess.permissions
+          }
+          if (!listAllows(allowedRoles, who, true)) return false
         }
       } catch {
         /* malformed JSON — allow */
@@ -6899,6 +6913,8 @@ function ItemEditFormView({
     colMeta?.addendum_allowed_roles,
     colMeta?.addendum_allowed_states,
     currentUserData?.role,
+    isAdmin,
+    myAccess.permissions,
     pipelineInstanceData
   ])
 
@@ -11868,7 +11884,14 @@ function ItemEditFormView({
       const locked = conds.some((c) => {
         if (c.type === 'pipeline_state' && c.state_keys?.length)
           return c.state_keys.includes(currentStateKey ?? '')
-        if (c.type === 'role' && c.role_ids?.length) return c.role_ids.includes(currentRole ?? '')
+        // A lock list is "locked for these": the person matches by role id (any case) or by a
+        // special permission they hold. Admins are matched like anyone else (never exempt).
+        if (c.type === 'role' && c.role_ids?.length)
+          return listAllows(
+            c.role_ids,
+            { roleId: currentRole, isAdmin: false, permissions: myAccess.permissions },
+            false
+          )
         return false
       })
       if (locked) lockedFields.add(a.field)
