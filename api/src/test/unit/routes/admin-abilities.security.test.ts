@@ -1207,6 +1207,8 @@ describe('core.mail.resend', () => {
     rowId.aboutRecord = await add({ to: 'someone@else.test', collection: 'things', item: '7' })
     rowId.aboutHidden = await add({ to: 'someone@else.test', collection: 'things', item: '8' })
     rowId.chat = await add({ to: 'someone@else.test', collection: '__chat__', item: 'r1' })
+    // Holds the holder's address as a substring only: never theirs.
+    await add({ to: 'notholder@example.test' })
     const { mailLogRoutes } = await import('../../../routes/mail-log.js')
     app = Fastify()
     app.decorate('redis', null as never)
@@ -1236,6 +1238,8 @@ describe('core.mail.resend', () => {
     const list = await app.inject({ url: '/mail-log' })
     expect(list.statusCode).toBe(200)
     expect(list.json().data.map((r: { id: number }) => r.id)).toEqual([rowId.toMe])
+    // The total counts the same exact set as the page.
+    expect(list.json().total).toBe(1)
   })
 
   it('a holder reads their own mail whole, a readable record’s as headers only', async () => {
@@ -1270,7 +1274,7 @@ describe('core.mail.resend', () => {
 
   it('an administrator is unchanged', async () => {
     as('admin')
-    expect((await app.inject({ url: '/mail-log' })).json().data).toHaveLength(4)
+    expect((await app.inject({ url: '/mail-log' })).json().data).toHaveLength(5)
     expect(
       (await app.inject({ url: `/mail-log/${rowId.aboutHidden}` })).json().data.body
     ).toContain('secret')

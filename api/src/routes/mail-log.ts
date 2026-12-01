@@ -219,17 +219,36 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
     if (trail) cols.push('resend_of')
     // Migration 536: a failed original's pending automatic retry ("Retrying at 4:15 PM").
     if (await hasRetryColumns()) cols.push('retry_at', 'retry_count')
-    const [rows, totalRow] = await Promise.all([
-      q
-        .offset((page - 1) * limit)
-        .limit(limit)
-        .select(cols) as Promise<Array<Record<string, unknown> & { id: number }>>,
-      countQ.count({ c: '*' }).first()
-    ])
+    let rows: Array<Record<string, unknown> & { id: number }>
+    let total: number
+    if (req.isAdmin) {
+      const [r, totalRow] = await Promise.all([
+        q
+          .offset((page - 1) * limit)
+          .limit(limit)
+          .select(cols) as Promise<Array<Record<string, unknown> & { id: number }>>,
+        countQ.count({ c: '*' }).first()
+      ])
+      rows = r
+      total = Number((totalRow as { c?: number | string } | undefined)?.c ?? 0)
+    } else {
+      // A holder: the exact recipient check decides the page AND the total (one set). The
+      // loose LIKE above only narrows the candidates to their own mail.
+      const candidates = (await q.clone().select('id', 'to')) as Array<{ id: number; to: unknown }>
+      const mine = candidates.filter((r) => recipientsOf(r.to).includes(own)).map((r) => r.id)
+      total = mine.length
+      const ids = mine.slice((page - 1) * limit, page * limit)
+      rows = ids.length
+        ? ((await db('nivaro_mail_log')
+            .whereIn('id', ids)
+            .orderBy('id', 'desc')
+            .select(cols)) as Array<Record<string, unknown> & { id: number }>)
+        : []
+    }
     // One windowed read for the page's originals, never a query per row.
     const originals = rows.filter((r) => r.resend_of == null).map((r) => Number(r.id))
     const summaries = trail ? await resendSummaries(originals) : new Map()
-    const shown = req.isAdmin ? rows : rows.filter((r) => recipientsOf(r.to).includes(own))
+    const shown = rows
     return {
       data: shown.map((r) => ({
         ...r,
@@ -238,7 +257,7 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
         retry_at: isoOrNull(r.retry_at),
         retry_count: r.retry_count == null ? null : Number(r.retry_count)
       })),
-      total: Number((totalRow as { c?: number | string } | undefined)?.c ?? 0),
+      total,
       page
     }
   })
