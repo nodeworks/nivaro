@@ -37,6 +37,27 @@ export function parseStartList(value: unknown): string[] {
   return [...new Set(v.map((x) => String(x ?? '').trim()).filter(Boolean))]
 }
 
+export interface PipelineRoleRow {
+  id: string
+  name: string
+  admin_access?: boolean
+}
+
+/** The roles the pipeline editor's role pickers offer (one cached read for all of them). */
+export function usePipelineRoleRows(): PipelineRoleRow[] | undefined {
+  const client = useNivaroClient()
+  const { data } = useQuery({
+    queryKey: ['pipeline-start-state-roles'],
+    queryFn: () =>
+      client
+        .request<{ data: PipelineRoleRow[] }>(get('/roles'))
+        .then((r) => r.data)
+        .catch(() => [] as PipelineRoleRow[]),
+    staleTime: 5 * 60_000
+  })
+  return data
+}
+
 interface Option {
   value: string
   label: string
@@ -148,20 +169,9 @@ export function BindingStartStateSettings({
   states: Array<{ id: string; key: string; label: string; is_initial?: boolean }>
   onSave: (body: { start_state_roles?: string[]; start_state_allowed?: string[] }) => void
 }) {
-  const client = useNivaroClient()
   const roles = parseStartList(rolesValue)
   const allowed = parseStartList(allowedValue)
-  const { data: roleRows } = useQuery({
-    queryKey: ['pipeline-start-state-roles'],
-    queryFn: () =>
-      client
-        .request<{ data: Array<{ id: string; name: string; admin_access?: boolean }> }>(
-          get('/roles')
-        )
-        .then((r) => r.data)
-        .catch(() => [] as Array<{ id: string; name: string; admin_access?: boolean }>),
-    staleTime: 5 * 60_000
-  })
+  const roleRows = usePipelineRoleRows()
   const stateOptions: Option[] = states
     .filter((s) => !s.is_initial)
     .map((s) => ({ value: s.key, label: s.label, hint: s.key }))
