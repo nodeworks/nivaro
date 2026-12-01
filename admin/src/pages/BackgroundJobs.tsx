@@ -21,6 +21,7 @@ import { JobRunSkippedSheet } from '@/components/job-run-skipped-sheet'
 import { SimpleSelect } from '@/components/ui/simple-select'
 import { api } from '@/lib/api'
 import { describeCron } from '@/lib/cron-text'
+import { usePageAccess } from '@/lib/use-page-access'
 import { cn } from '@/lib/utils'
 
 /**
@@ -133,6 +134,13 @@ function StatusPill({ status, staleRunning }: { status: string; staleRunning?: b
 
 export default function BackgroundJobs() {
   const qc = useQueryClient()
+  // Special permissions: core.ops.view_health reads the jobs and their runs, core.jobs.run_now
+  // sees the jobs and starts one now. Scheduling, pausing, chaining and dry runs stay with
+  // administrators (lib/permission-pages.ts lets only these people in).
+  const { access } = usePageAccess()
+  const isAdmin = access.isAdmin
+  const canView = isAdmin || access.permissions.has('core.ops.view_health')
+  const canRunNow = isAdmin || access.permissions.has('core.jobs.run_now')
   const [kind, setKind] = useState('')
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
@@ -169,8 +177,12 @@ export default function BackgroundJobs() {
   })
 
   const registry = useQuery({
-    queryKey: ['job-registry'],
-    queryFn: () => api.get('/job-runs/registry').then((r) => r.data.data),
+    queryKey: ['job-registry', canView],
+    // A run-now holder without core.ops.view_health reads the job list only (GET /cron).
+    queryFn: () =>
+      canView
+        ? api.get('/job-runs/registry').then((r) => r.data.data)
+        : api.get('/cron').then((r) => ({ crons: r.data.data ?? [], running: [] })),
     refetchInterval: live ? 60_000 : 10_000
   })
   const runs = useQuery({
@@ -186,6 +198,7 @@ export default function BackgroundJobs() {
           }
         })
         .then((r) => r.data),
+    enabled: canView,
     refetchInterval: live ? 60_000 : 15_000
   })
 
@@ -525,9 +538,14 @@ export default function BackgroundJobs() {
               ) : (
                 <button
                   type='button'
+                  disabled={!isAdmin}
                   onClick={() => startEdit(c)}
-                  title='Edit schedule — an override survives restarts and binds even when an extension registers the job'
-                  className='group/sched inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-left hover:bg-slate-100 dark:hover:bg-muted'
+                  title={
+                    isAdmin
+                      ? 'Edit schedule — an override survives restarts and binds even when an extension registers the job'
+                      : undefined
+                  }
+                  className='group/sched inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-left hover:bg-slate-100 disabled:cursor-default disabled:hover:bg-transparent dark:hover:bg-muted dark:disabled:hover:bg-transparent'
                 >
                   <span className='flex flex-col items-start leading-tight'>
                     <span className={c.overridden ? 'text-slate-700 dark:text-foreground' : ''}>
@@ -568,10 +586,12 @@ export default function BackgroundJobs() {
                       override
                     </span>
                   )}
-                  <Pencil
-                    className='h-3 w-3 text-slate-300 opacity-0 transition-opacity group-hover/sched:opacity-100'
-                    strokeWidth={2}
-                  />
+                  {isAdmin && (
+                    <Pencil
+                      className='h-3 w-3 text-slate-300 opacity-0 transition-opacity group-hover/sched:opacity-100'
+                      strokeWidth={2}
+                    />
+                  )}
                 </button>
               )}
             </td>
@@ -608,65 +628,71 @@ export default function BackgroundJobs() {
             </td>
             <td className='py-1.5'>
               <div className='flex items-center justify-end gap-1.5 whitespace-nowrap'>
-                <button
-                  type='button'
-                  disabled={running === c.id}
-                  onClick={() => runNow(c.id)}
-                  className='inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 px-2 text-[11px] leading-none text-slate-600 hover:border-slate-300 hover:text-slate-800 disabled:opacity-50 dark:border-border dark:text-muted-foreground'
-                >
-                  <Play className='h-3 w-3' strokeWidth={2} />
-                  {running === c.id ? 'Running…' : 'Run now'}
-                </button>
-                <button
-                  type='button'
-                  onClick={() => pauseResume(c.id, !c.paused)}
-                  className='inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md border border-slate-200 px-2 text-[11px] leading-none text-slate-600 hover:border-slate-300 hover:text-slate-800 dark:border-border dark:text-muted-foreground'
-                  title={
-                    c.paused
-                      ? 'Enable — ticks run again immediately'
-                      : 'Disable — ticks skip until enabled again; survives restarts'
-                  }
-                >
-                  {c.paused ? 'Enable' : 'Disable'}
-                </button>
-                {c.supports_dry_run && (
+                {canRunNow && (
                   <button
                     type='button'
-                    disabled={dryRunning === c.id}
-                    onClick={() => dryRun(c.id)}
-                    data-cron-dry-run={c.id}
-                    className='inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md border border-slate-200 px-2 text-[11px] leading-none text-slate-600 hover:border-slate-300 hover:text-slate-800 disabled:opacity-50 dark:border-border dark:text-muted-foreground'
-                    title='Dry run — the job reports what a tick would do, writing nothing'
+                    disabled={running === c.id}
+                    onClick={() => runNow(c.id)}
+                    className='inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 px-2 text-[11px] leading-none text-slate-600 hover:border-slate-300 hover:text-slate-800 disabled:opacity-50 dark:border-border dark:text-muted-foreground'
                   >
-                    {dryRunning === c.id ? 'Dry run…' : 'Dry run'}
+                    <Play className='h-3 w-3' strokeWidth={2} />
+                    {running === c.id ? 'Running…' : 'Run now'}
                   </button>
                 )}
-                <SimpleSelect
-                  value={c.after ?? ''}
-                  onChange={(v) => setAfter(c.id, v || null)}
-                  ariaLabel={`Run ${c.id} after another job`}
-                  triggerProps={{
-                    title:
-                      'Run after — this job runs right after the chosen job completes instead of on its own schedule',
-                    'data-cron-chain': c.id
-                  }}
-                  className='h-6 max-w-[150px] rounded-md border-slate-200 bg-white px-1 text-[11px] text-slate-600 dark:border-border dark:bg-background dark:text-muted-foreground'
-                  options={[
-                    { value: '', label: 'on schedule' },
-                    ...list
-                      .filter((o) => o.id !== c.id)
-                      .map((o) => ({ value: o.id, label: `after ${o.id}` }))
-                  ]}
-                />
-                {c.overridden && editing !== c.id && (
-                  <button
-                    type='button'
-                    onClick={() => revertSchedule(c.id)}
-                    className='inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md border border-slate-200 px-2 text-[11px] leading-none text-slate-600 hover:border-slate-300 hover:text-slate-800 dark:border-border dark:text-muted-foreground'
-                    title={`Revert to the registered schedule (${c.default_expression ?? '?'})`}
-                  >
-                    Revert
-                  </button>
+                {isAdmin && (
+                  <>
+                    <button
+                      type='button'
+                      onClick={() => pauseResume(c.id, !c.paused)}
+                      className='inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md border border-slate-200 px-2 text-[11px] leading-none text-slate-600 hover:border-slate-300 hover:text-slate-800 dark:border-border dark:text-muted-foreground'
+                      title={
+                        c.paused
+                          ? 'Enable — ticks run again immediately'
+                          : 'Disable — ticks skip until enabled again; survives restarts'
+                      }
+                    >
+                      {c.paused ? 'Enable' : 'Disable'}
+                    </button>
+                    {c.supports_dry_run && (
+                      <button
+                        type='button'
+                        disabled={dryRunning === c.id}
+                        onClick={() => dryRun(c.id)}
+                        data-cron-dry-run={c.id}
+                        className='inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md border border-slate-200 px-2 text-[11px] leading-none text-slate-600 hover:border-slate-300 hover:text-slate-800 disabled:opacity-50 dark:border-border dark:text-muted-foreground'
+                        title='Dry run — the job reports what a tick would do, writing nothing'
+                      >
+                        {dryRunning === c.id ? 'Dry run…' : 'Dry run'}
+                      </button>
+                    )}
+                    <SimpleSelect
+                      value={c.after ?? ''}
+                      onChange={(v) => setAfter(c.id, v || null)}
+                      ariaLabel={`Run ${c.id} after another job`}
+                      triggerProps={{
+                        title:
+                          'Run after — this job runs right after the chosen job completes instead of on its own schedule',
+                        'data-cron-chain': c.id
+                      }}
+                      className='h-6 max-w-[150px] rounded-md border-slate-200 bg-white px-1 text-[11px] text-slate-600 dark:border-border dark:bg-background dark:text-muted-foreground'
+                      options={[
+                        { value: '', label: 'on schedule' },
+                        ...list
+                          .filter((o) => o.id !== c.id)
+                          .map((o) => ({ value: o.id, label: `after ${o.id}` }))
+                      ]}
+                    />
+                    {c.overridden && editing !== c.id && (
+                      <button
+                        type='button'
+                        onClick={() => revertSchedule(c.id)}
+                        className='inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md border border-slate-200 px-2 text-[11px] leading-none text-slate-600 hover:border-slate-300 hover:text-slate-800 dark:border-border dark:text-muted-foreground'
+                        title={`Revert to the registered schedule (${c.default_expression ?? '?'})`}
+                      >
+                        Revert
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </td>
@@ -815,7 +841,7 @@ export default function BackgroundJobs() {
         )}
 
         {/* help-video renders (#1532): queue order, progress, estimates, cancel */}
-        <HelpVideoRenderQueue />
+        {isAdmin && <HelpVideoRenderQueue />}
 
         {/* cron roster */}
         <div className='rounded-lg border border-slate-200 bg-white p-4 dark:border-border dark:bg-card'>
@@ -1007,12 +1033,12 @@ export default function BackgroundJobs() {
                             See the {(r.skipped_count ?? 0).toLocaleString()} skipped
                           </button>
                         )}
-                        {r.error && (
+                        {r.error && isAdmin && (
                           <div className='mt-1'>
                             <ExplainButton kind='job-run' params={{ id: r.id }} />
                           </div>
                         )}
-                        {r.chain_id && r.status !== 'running' && (
+                        {isAdmin && r.chain_id && r.status !== 'running' && (
                           <button
                             type='button'
                             data-job-run-path={r.id}
