@@ -8,7 +8,9 @@ import {
 } from '../services/activity-filters.js'
 import {
   activityFilterRefusal,
+  foldViewAsBucket,
   holderActivityRows,
+  holderActivityScope,
   readableFieldNames
 } from '../services/activity-holder-gate.js'
 import {
@@ -64,9 +66,17 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
     if (refusal)
       return reply.code(refusal.status).send({ error: refusal.error, code: refusal.code })
     try {
-      const page = await withReadGate(req.user?.id, () => readTablePage(query), {
-        label: 'activity-table'
-      })
+      // A holder: their reach is one more condition on the page, the count and the bursts.
+      const restrict = req.isAdmin
+        ? undefined
+        : await holderActivityScope(req.user as User, query.filters)
+      const page = await withReadGate(
+        req.user?.id,
+        () => readTablePage(query, new Date(), restrict),
+        {
+          label: 'activity-table'
+        }
+      )
       const [rows, fields, requests] = await Promise.all([
         pageRows(page.ids),
         changedFieldsFor(page.ids),
@@ -109,12 +119,18 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
     const refusal = await activityFilterRefusal(req.user as User, !!req.isAdmin, parsed.filters)
     if (refusal)
       return reply.code(refusal.status).send({ error: refusal.error, code: refusal.code })
-    const data = await withReadGate(req.user?.id, () => readFacets(parsed.filters), {
-      label: 'activity-facets'
-    })
-    // A holder: no View-as bucket (only administrators see that an admin viewed as someone).
-    if (!req.isAdmin)
-      data.facets.actor_kind = data.facets.actor_kind.filter((v) => v.value !== 'view_as')
+    const restrict = req.isAdmin
+      ? undefined
+      : await holderActivityScope(req.user as User, parsed.filters)
+    const data = await withReadGate(
+      req.user?.id,
+      () => readFacets(parsed.filters, new Date(), restrict),
+      { label: 'activity-facets' }
+    )
+    // A holder: a View-as write reads as the person's own (only administrators see that an
+    // admin viewed as someone), so its count joins the person bucket — the buckets still add up
+    // to the total.
+    if (!req.isAdmin) data.facets.actor_kind = foldViewAsBucket(data.facets.actor_kind)
     return reply.send({ data })
   })
 
@@ -132,11 +148,20 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
     // A View-as move's attribution row names the administrator: administrators only.
     const hidden = (r: Record<string, unknown> | undefined) =>
       !asAdmin && !!r && r.action === VIEW_AS_MOVE_ACTION
-    const entry = hidden(rows[0])
-      ? undefined
-      : asAdmin
-        ? rows[0]
-        : (await holderActivityRows(req.user as User, rows))[0]
+    // A holder reaches an entry only inside their reach (holderActivityScope).
+    const reach = asAdmin ? null : await holderActivityScope(req.user as User, {})
+    const inReach = async (list: number[]): Promise<Set<number>> => {
+      if (!reach || list.length === 0) return new Set(list)
+      const q = db('nivaro_activity as a').whereIn('a.id', list).select('a.id')
+      reach(q)
+      return new Set(((await q) as Array<{ id: unknown }>).map((r) => Number(r.id)))
+    }
+    const entry =
+      hidden(rows[0]) || !rows[0] || !(await inReach([n])).has(n)
+        ? undefined
+        : asAdmin
+          ? rows[0]
+          : (await holderActivityRows(req.user as User, rows))[0]
     if (!entry) return reply.code(404).send({ error: 'Not found' })
     const collection = entry.collection ? String(entry.collection) : null
     const item = entry.item != null ? String(entry.item) : null
@@ -166,7 +191,8 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
           ...(related.after ? [related.after] : [])
         ]
       : []
-    const relatedPage = (await pageRows([...new Set(ids)])).filter((r) => !hidden(r))
+    const reachable = await inReach([...new Set(ids)])
+    const relatedPage = (await pageRows([...reachable])).filter((r) => !hidden(r))
     const relatedRows = new Map(
       (asAdmin ? relatedPage : await holderActivityRows(req.user as User, relatedPage)).map((r) => [
         Number(r.id),
@@ -188,14 +214,17 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
       const who = (await resolvePeople([String(entry.user)])).get(
         String(entry.user).toUpperCase()
       ) ?? { id: String(entry.user), name: null, kind: 'deleted' as const }
-      person = {
-        id: String(entry.user),
-        name: personLabel(who, { revealDeletedName: true }),
-        kind: who.kind,
-        email: who.kind === 'redacted' ? null : (u?.email ?? null),
-        status: u?.status ?? null,
-        role: u?.role ?? null
-      }
+      person = asAdmin
+        ? {
+            id: String(entry.user),
+            name: personLabel(who, { revealDeletedName: true }),
+            kind: who.kind,
+            email: who.kind === 'redacted' ? null : (u?.email ?? null),
+            status: u?.status ?? null,
+            role: u?.role ?? null
+          }
+        : // A holder: the name only.
+          { id: String(entry.user), name: personLabel(who, { revealDeletedName: true }) }
     }
     return reply.send({
       data: {
@@ -216,7 +245,7 @@ export async function activityTableRoutes(app: FastifyInstance): Promise<void> {
               same_group: { count: related.sameGroup.count, rows: pick(related.sameGroup.ids) },
               before: related.before ? (relatedRows.get(related.before) ?? null) : null,
               after: related.after ? (relatedRows.get(related.after) ?? null) : null,
-              on_record: related.onRecord
+              on_record: asAdmin ? related.onRecord : null
             }
           : null
       }

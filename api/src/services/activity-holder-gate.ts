@@ -1,7 +1,11 @@
+import type { Knex } from 'knex'
+import { db } from '../db/index.js'
+import { castText } from '../db/sql-dialect.js'
 import type { User } from '../types.js'
 import { guardFieldFilter } from './activity-field-guard.js'
 import { type normalizeActivityFilters, VIEW_AS_MOVE_ACTION } from './activity-filters.js'
 import { getAllowedFields } from './permissions.js'
+import { applyAccessGates, compileAccessGates } from './record-access.js'
 
 type ActivityFilters = ReturnType<typeof normalizeActivityFilters>['filters']
 
@@ -67,4 +71,88 @@ export async function holderActivityRows(
     const fields = allowed.has(c) ? (allowed.get(c) as string[] | null) : []
     return { ...r, fields_changed: readableFieldNames(r.fields_changed as string[], fields) }
   })
+}
+
+/**
+ * Administrators' own reading trail and internal rows: never shown to a holder, their own
+ * included (compliance reads of chats, AI calls, delivery drills, file downloads, the support
+ * desk's rule log).
+ */
+const ADMIN_ACTIONS = [
+  'chat-admin-read',
+  'chat-admin-search',
+  'ai-call-read',
+  'ai-call-search',
+  'ai-call-export',
+  'ai-conversation-admin-read',
+  'delivery-analytics-drill',
+  'file-download',
+  'hub-access-review-read',
+  'person-day-read',
+  'revision-value-search',
+  'support-traffic-view',
+  'session-recording-export',
+  'view-as-move'
+]
+const ADMIN_ACTION_PATTERNS = ['%admin%', '%-read', '%-search']
+const INTERNAL_COLLECTIONS = ['nivaro_support_rules']
+
+const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
+
+/**
+ * Which activity rows a holder of "Read the full activity log" (not an administrator) reaches,
+ * as a condition for every query of the table, facets and audit CSV — so pages, totals and
+ * facet counts all come from the same set: their own actions, plus entries on records they can
+ * read as themselves (collections they may read; where a row filter or User Scope applies, only
+ * the record ids that pass it). Administrators' compliance reads and internal rows never.
+ */
+export async function holderActivityScope(
+  user: User,
+  filters: ActivityFilters
+): Promise<(qb: Knex.QueryBuilder) => void> {
+  const me = String(user.id)
+  const asked = filters.collections?.length
+    ? filters.collections
+    : (
+        (await db('nivaro_collections')
+          .select('collection')
+          .catch(() => [])) as Array<{ collection: string }>
+      ).map((r) => String(r.collection))
+  const open: string[] = []
+  const gated: Array<{ collection: string; ids: Knex.QueryBuilder }> = []
+  for (const c of new Set(asked)) {
+    if (!NAME.test(c) || /^(nivaro_|directus_)/i.test(c)) continue
+    const gates = await compileAccessGates(user, c).catch(() => null)
+    if (!gates?.permitted || gates.strict) continue
+    if (gates.bypass || (!gates.rowFilter && gates.scopes.length === 0)) {
+      open.push(c)
+      continue
+    }
+    const ids = db(c).select(
+      db.raw(`${castText(db, db.raw('??', [`${c}.id`]).toQuery(), 64)} as id`)
+    )
+    applyAccessGates(ids, gates)
+    gated.push({ collection: c, ids })
+  }
+  return (qb) => {
+    qb.where((w) => {
+      w.where('a.user', me)
+      if (open.length) w.orWhereIn('a.collection', open)
+      for (const g of gated)
+        w.orWhere((x) => x.where('a.collection', g.collection).whereIn('a.item', g.ids))
+    })
+    qb.whereNotIn('a.action', ADMIN_ACTIONS)
+    for (const p of ADMIN_ACTION_PATTERNS) qb.whereNot('a.action', 'like', p)
+    qb.where((w) => w.whereNull('a.collection').orWhereNotIn('a.collection', INTERNAL_COLLECTIONS))
+  }
+}
+
+/** The actor-kind facet as a holder reads it: View-as writes counted as the person's own. */
+export function foldViewAsBucket<T extends { value: string; count: number }>(values: T[]): T[] {
+  const viewAs = values.find((v) => v.value === 'view_as')
+  if (!viewAs) return values
+  const rest = values.filter((v) => v !== viewAs)
+  const person = rest.find((v) => v.value === 'person')
+  if (person) return rest.map((v) => (v === person ? { ...v, count: v.count + viewAs.count } : v))
+  return [...rest, { ...viewAs, value: 'person' }].sort((a, b) => b.count - a.count)
 }

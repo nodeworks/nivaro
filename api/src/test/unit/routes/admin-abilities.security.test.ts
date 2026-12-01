@@ -153,6 +153,22 @@ vi.mock('../../../services/items.js', async (orig) => ({
     })
   )
 }))
+// Activity reach: `things` is readable only where id = 1 (a row filter); `secrets` not at all.
+vi.mock('../../../services/record-access.js', async (orig) => ({
+  ...(await orig<object>()),
+  compileAccessGates: vi.fn(async (user: unknown, c: string) => ({
+    collection: c,
+    user,
+    bypass: false,
+    permitted: c === 'things',
+    rowFilter: c === 'things' ? { id: { _eq: 1 } } : null,
+    scopes: [],
+    strict: null
+  })),
+  applyAccessGates: vi.fn((q: Knex.QueryBuilder, g: { collection: string }) => {
+    q.where(`${g.collection}.id`, 1)
+  })
+}))
 vi.mock('../../../services/permissions.js', async (orig) => ({
   ...(await orig<object>()),
   // Holder and other read `name` in `things`, never `salary`.
@@ -879,6 +895,18 @@ describe('core.activity.read_all', () => {
   let app: FastifyInstance
 
   beforeAll(async () => {
+    if (!(await db().schema.hasTable('things')))
+      await db().schema.createTable('things', (t) => {
+        t.increments('id')
+        t.string('code')
+        t.string('name')
+        t.string('salary')
+      })
+    if (!(await db()('things').where({ id: 1 }).first())) await db()('things').insert({ id: 1 })
+    await db().schema.createTable('nivaro_collections', (t) => {
+      t.string('collection')
+    })
+    await db()('nivaro_collections').insert([{ collection: 'things' }, { collection: 'secrets' }])
     await db().schema.createTable('nivaro_activity', (t) => {
       t.integer('id')
       t.string('user_agent')
@@ -886,7 +914,15 @@ describe('core.activity.read_all', () => {
       t.datetime('timestamp')
     })
     await db()('nivaro_activity').insert([
-      { id: 1, user_agent: 'UA', action: 'update', timestamp: new Date() },
+      {
+        id: 1,
+        user_agent: 'UA',
+        action: 'update',
+        collection: 'things',
+        item: '1',
+        user: 'cccccccc-0000-4000-8000-00000000000c',
+        timestamp: new Date()
+      },
       { id: 2, user_agent: 'UA', action: 'view-as-move', timestamp: new Date() }
     ])
     if (!(await db().schema.hasTable('nivaro_users')))
@@ -946,9 +982,8 @@ describe('core.activity.read_all', () => {
     holder()
     expect((await app.inject({ url: '/activity/table?actor_kind=view_as' })).statusCode).toBe(403)
     const facets = await app.inject({ url: '/activity/table/facets' })
-    expect(facets.json().data.facets.actor_kind.map((v: { value: string }) => v.value)).toEqual([
-      'person'
-    ])
+    // The View-as count joins the person bucket, so the buckets still add up.
+    expect(facets.json().data.facets.actor_kind).toEqual([{ value: 'person', count: 4 }])
     expect((await app.inject({ url: '/activity/2/detail' })).statusCode).toBe(404)
   })
 
@@ -971,6 +1006,54 @@ describe('core.activity.read_all', () => {
     expect((await app.inject({ url: '/activity/2/detail' })).statusCode).toBe(200)
     const facets = await app.inject({ url: '/activity/table/facets' })
     expect(facets.json().data.facets.actor_kind).toHaveLength(2)
+  })
+
+  it('a holder’s reach: own actions + readable records, no admin or internal rows', async () => {
+    const t = new Date()
+    await db()('nivaro_activity').insert([
+      { id: 10, user: OTHER, action: 'update', collection: 'things', item: '1', timestamp: t },
+      { id: 11, user: OTHER, action: 'update', collection: 'things', item: '2', timestamp: t },
+      { id: 12, user: HOLDER, action: 'update', collection: 'secrets', item: '5', timestamp: t },
+      { id: 13, user: OTHER, action: 'update', collection: 'secrets', item: '5', timestamp: t },
+      {
+        id: 14,
+        user: OTHER,
+        action: 'chat-admin-read',
+        collection: 'things',
+        item: '1',
+        timestamp: t
+      },
+      { id: 15, user: HOLDER, action: 'ai-call-search', timestamp: t },
+      {
+        id: 16,
+        user: OTHER,
+        action: 'rule',
+        collection: 'nivaro_support_rules',
+        item: '1',
+        timestamp: t
+      }
+    ])
+    const { holderActivityScope } = await import('../../../services/activity-holder-gate.js')
+    as('holder')
+    const reach = await holderActivityScope(h.who as never, {})
+    const q = db()('nivaro_activity as a').where('a.id', '>=', 10).select('a.id').orderBy('a.id')
+    reach(q)
+    expect(((await q) as Array<{ id: number }>).map((r) => r.id)).toEqual([10, 12])
+    // The table hands the same reach to the page, count and bursts; administrators get none.
+    const { readTablePage } = await import('../../../services/activity-table.js')
+    h.holds.add(`${HOLDER}:${KEY}`)
+    await app.inject({ url: '/activity/table' })
+    expect(vi.mocked(readTablePage).mock.lastCall?.[2]).toBeTypeOf('function')
+    as('admin')
+    await app.inject({ url: '/activity/table' })
+    expect(vi.mocked(readTablePage).mock.lastCall?.[2]).toBeUndefined()
+    // An entry outside the reach does not open for a holder.
+    holder()
+    await db()('nivaro_activity').where('id', 1).update({ item: '2' })
+    expect((await app.inject({ url: '/activity/1/detail' })).statusCode).toBe(404)
+    await db()('nivaro_activity').where('id', 1).update({ item: '1' })
+    expect((await app.inject({ url: '/activity/1/detail' })).statusCode).toBe(200)
+    await db()('nivaro_activity').where('id', '>=', 10).delete()
   })
 
   it('the audit CSV gives a holder the same filter gate and no View-as administrator', async () => {

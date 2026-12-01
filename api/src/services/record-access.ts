@@ -149,6 +149,13 @@ function applyScope(q: Knex.QueryBuilder, collection: string, g: ScopeGate): voi
   else applyScopeHops(q, collection, g.hops, g.values)
 }
 
+/** Every gate (row filter + routed scopes) on a query over the gates' own collection. */
+export function applyAccessGates(q: Knex.QueryBuilder, gates: AccessGates): void {
+  if (gates.bypass) return
+  if (gates.rowFilter) applyRowFilter(q, gates.rowFilter as never, gates.user)
+  for (const g of gates.scopes) applyScope(q, gates.collection, g)
+}
+
 async function passing(
   collection: string,
   ids: string[],

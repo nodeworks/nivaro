@@ -1,9 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { Knex } from 'knex'
 import { isMssql } from '../db/dialect.js'
 import { db } from '../db/index.js'
 import { adminRefusal, requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { applyActivityFilters, normalizeActivityFilters } from '../services/activity-filters.js'
-import { activityFilterRefusal, holderActivityRows } from '../services/activity-holder-gate.js'
+import {
+  activityFilterRefusal,
+  holderActivityRows,
+  holderActivityScope
+} from '../services/activity-holder-gate.js'
 import { activityLabelsFor, optionalActivityColumns } from '../services/activity-readable.js'
 import {
   largestBurstOf,
@@ -245,7 +250,10 @@ async function readableCsv(
   const user = req.user!
   const isAdmin = !!req.isAdmin
   if (mode !== 'off' && !refusal) {
-    const ids = await readableCsvIds(parsed.filters)
+    const ids = await readableCsvIds(
+      parsed.filters,
+      isAdmin ? undefined : await holderActivityScope(user, parsed.filters)
+    )
     const rows = Math.min(ids.length, READABLE_CSV_MAX)
     if (
       await decideBackground(mode, {
@@ -319,7 +327,10 @@ export async function auditExportFromJob(
 type ActivityFilters = ReturnType<typeof normalizeActivityFilters>['filters']
 
 /** The matching entry ids, newest first, one past the cap (so the cap can be told). */
-async function readableCsvIds(filters: ActivityFilters): Promise<number[]> {
+async function readableCsvIds(
+  filters: ActivityFilters,
+  restrict?: (qb: Knex.QueryBuilder) => void
+): Promise<number[]> {
   const idQuery = db('nivaro_activity as a')
     .select('a.id')
     .orderBy([
@@ -331,6 +342,8 @@ async function readableCsvIds(filters: ActivityFilters): Promise<number[]> {
     mssql: isMssql(db),
     columns: await optionalActivityColumns()
   })
+  // A holder of "Read the full activity log": only their reach (activity-holder-gate).
+  restrict?.(idQuery)
   return ((await idQuery) as Array<{ id: number | string }>).map((r) => Number(r.id))
 }
 
@@ -344,7 +357,10 @@ export async function buildReadableCsv(
   opts: { signal?: AbortSignal } = {}
 ): Promise<ExportFile> {
   await assertExportDiskRoom()
-  const all = await readableCsvIds(filters)
+  const all = await readableCsvIds(
+    filters,
+    isAdmin ? undefined : await holderActivityScope(user, filters)
+  )
   const truncated = all.length > READABLE_CSV_MAX
   const ids = truncated ? all.slice(0, READABLE_CSV_MAX) : all
   const timeZone = csvTimeZone(tz)
