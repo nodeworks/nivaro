@@ -86,6 +86,11 @@ export async function sessionReplayNotesRoutes(app: FastifyInstance): Promise<vo
 
   app.get<IdParams>('/:id/notes', async (req, reply) => {
     if (!isUuid(req.params.id)) return reply.code(404).send(NOT_FOUND)
+    if (!req.isAdmin) {
+      // A holder: only a recording they may watch (no View-as, no administrator's session).
+      const { mayWatchRecording } = await import('./session-recordings.js')
+      if (!(await mayWatchRecording(req, req.params.id))) return reply.code(404).send(NOT_FOUND)
+    }
     if (!(await notesReady())) {
       return reply.send({ data: [], targets: { issues: [], investigations: [] }, ready: false })
     }

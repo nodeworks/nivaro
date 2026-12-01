@@ -262,6 +262,9 @@ describe('core.replays.watch', () => {
   const KEY = 'core.replays.watch'
   let app: FastifyInstance
   const REC = '11111111-0000-4000-8000-000000000001'
+  const PLAIN = '11111111-0000-4000-8000-000000000002'
+  const ADMINS = '11111111-0000-4000-8000-000000000003'
+  const ADMIN_ROLE = 'eeeeeeee-0000-4000-8000-00000000000e'
 
   beforeAll(async () => {
     await db().schema.createTable('nivaro_session_recordings', (t) => {
@@ -289,20 +292,25 @@ describe('core.replays.watch', () => {
         t.uuid('role')
         t.string('status')
       })
+    await db()('nivaro_roles').insert({ id: ADMIN_ROLE, name: 'Admin', admin_access: true })
     await db()('nivaro_users').insert([
-      { id: ADMIN, first_name: 'Ada', last_name: 'Admin', email: 'admin@example.test' },
+      {
+        id: ADMIN,
+        first_name: 'Ada',
+        last_name: 'Admin',
+        email: 'admin@example.test',
+        role: ADMIN_ROLE
+      },
       { id: OTHER, first_name: 'Oli', last_name: 'Other', email: 'other@example.test' }
     ])
-    await db()('nivaro_session_recordings').insert({
-      id: REC,
-      user: OTHER,
-      app: 'admin',
-      origin: 'http://x.test',
-      masquerade_admin: ADMIN,
-      started_at: new Date(),
-      event_count: 1,
-      byte_size: 10
-    })
+    const base = { app: 'admin', origin: 'http://x.test', started_at: new Date(), byte_size: 10 }
+    await db()('nivaro_session_recordings').insert([
+      // Recorded while an administrator viewed as OTHER.
+      { ...base, id: REC, user: OTHER, masquerade_admin: ADMIN },
+      { ...base, id: PLAIN, user: OTHER },
+      // An administrator's own session.
+      { ...base, id: ADMINS, user: ADMIN }
+    ])
     const { sessionRecordingRoutes } = await import('../../../routes/session-recordings.js')
     const { sessionReplayNotesRoutes } = await import('../../../routes/session-replay-notes.js')
     app = Fastify()
@@ -320,15 +328,27 @@ describe('core.replays.watch', () => {
     }
   })
 
-  it('a holder reads the recordings, without the administrator behind a View-as', async () => {
+  it('a holder reads plain recordings, never View-as or administrators’ sessions', async () => {
     h.holds.add(`${HOLDER}:${KEY}`)
     as('holder')
-    expect((await app.inject({ url: '/session-recordings/origins' })).statusCode).toBe(200)
-    const one = await app.inject({ url: `/session-recordings/${REC}` })
+    const origins = await app.inject({ url: '/session-recordings/origins' })
+    expect(origins.statusCode).toBe(200)
+    expect(origins.json().data.map((o: { c: number }) => Number(o.c))).toEqual([1])
+    const one = await app.inject({ url: `/session-recordings/${PLAIN}` })
     expect(one.statusCode).toBe(200)
-    expect(one.json().data.id).toBe(REC)
     expect(one.json().data).not.toHaveProperty('masquerade_admin')
     expect(one.json().data).not.toHaveProperty('masquerade_admin_name')
+    const list = await app.inject({ url: '/session-recordings' })
+    expect(list.statusCode, list.body).toBe(200)
+    expect(list.json().data.map((r: { id: string }) => r.id)).toEqual([PLAIN])
+    const people = await app.inject({ url: '/session-recordings/people' })
+    expect(people.statusCode, people.body).toBe(200)
+    expect(people.json().data.map((p: { user: string }) => p.user)).toEqual([OTHER])
+    for (const id of [REC, ADMINS])
+      for (const tail of ['', '/events', '/events-rail', '/notes']) {
+        const res = await app.inject({ url: `/session-recordings/${id}${tail}` })
+        expect(res.statusCode, `${id}${tail}`).toBe(404)
+      }
   })
 
   it('an administrator still sees the View-as administrator', async () => {

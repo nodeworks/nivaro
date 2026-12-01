@@ -1056,7 +1056,7 @@ async function holderImportRefusal(
     return 'You cannot change records in this collection — import with "skip" instead'
   if (matchFields.length) {
     // Matching on a field they cannot read would be an oracle on its values.
-    const readable = await getAllowedFields(user, 'read', collection).catch(() => [])
+    const readable = await getAllowedFields(user, 'read', collection).catch((): string[] => [])
     if (readable !== null && !readable.includes('*')) {
       const hidden = matchFields.filter((f) => f !== 'id' && !readable.includes(f))
       if (hidden.length) return `You cannot match on ${hidden.join(', ')}: you cannot read it`
