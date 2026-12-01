@@ -977,6 +977,9 @@ const SHARED: Record<string, string> = {
     'socket transport inspections by a random inspection id (admin diagnostics of this process)',
   'services/socket-transport.ts :: lastParsed':
     'the last parsed frame of this process (a one-slot parse memo by encoded text; no lookup by app)',
+  'services/special-permissions.ts :: changeListeners': REGISTRY,
+  'services/special-permissions.ts :: fillGeneration': GEN,
+  'services/special-permissions.ts :: perRequest': WEAK,
   'services/sql-checks/sqlfluff.ts :: transport': FN_SLOT,
   'services/sql-read-set.ts :: contexts': 'parser contexts per SQL dialect (code); no app data',
   'services/sse-hub.ts :: bridgeOff': FN_SLOT,
