@@ -131,6 +131,9 @@ describe('form layouts (conditions.role_ids)', () => {
     expect(listNamesPerson([PERM], OTHER, HOLDS)).toBe(true)
     expect(listNamesPerson([PERM], OTHER, NONE)).toBe(false)
     expect(listNamesPerson([ROLE], ROLE, null)).toBe(true)
+    // Role ids compare case-insensitively (SQL Server answers uuids in upper case).
+    expect(listNamesPerson([ROLE.toUpperCase()], ROLE.toLowerCase(), null)).toBe(true)
+    expect(listNamesPerson([ROLE.toLowerCase()], ROLE.toUpperCase(), null)).toBe(true)
   })
 
   it('resolution: the PUB form opens for a holder and leaves the set for everyone else', () => {

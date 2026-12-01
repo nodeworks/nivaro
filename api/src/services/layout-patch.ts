@@ -85,7 +85,9 @@ export function listNamesPerson(
   permissions?: ReadonlySet<string> | null
 ): boolean {
   if (!Array.isArray(roleIds)) return false
-  if (userRoleId && roleIds.includes(userRoleId)) return true
+  // Role ids compare case-insensitively (SQL Server hands uuids back upper case).
+  const role = userRoleId ? String(userRoleId).toLowerCase() : null
+  if (role && roleIds.some((r) => typeof r === 'string' && r.toLowerCase() === role)) return true
   if (!permissions || permissions.size === 0) return false
   return roleIds.some((r) => {
     const key = typeof r === 'string' ? permKeyOf(r) : null
