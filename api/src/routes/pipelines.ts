@@ -5179,7 +5179,12 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       // fields they may read, counted over the records they may see.
       if (!req.isAdmin) {
         const { ownerImpactFilterRefusal } = await import('../services/owner-impact-access.js')
-        const refused = await ownerImpactFilterRefusal(req.user!, id, body.filters ?? [])
+        const refused = await ownerImpactFilterRefusal(
+          req.user!,
+          id,
+          body.filters ?? [],
+          body.state_id
+        )
         if (refused) return reply.code(403).send({ error: refused, code: 'FIELD_NOT_READABLE' })
       }
       const data = await previewOwnerGroupImpact(

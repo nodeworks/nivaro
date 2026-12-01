@@ -5,13 +5,15 @@ import { prepareOwnerGroups } from './pipeline-engine.js'
 
 /**
  * The owner-impact preview for a non-admin holder of core.pipelines.edit_owner_matrix: every
- * filter must name a field they may read on each collection bound to the pipeline, hop by hop
- * along a dotted path (a many-to-one into another collection is judged there). Null = allowed.
+ * filter must name a field they may read on each collection the preview may count (bound to the
+ * pipeline, or holding its instances), hop by hop along a dotted path (a many-to-one into another
+ * collection is judged there). Fails closed. Null = allowed.
  */
 export async function ownerImpactFilterRefusal(
   user: User,
   templateId: string,
-  filters: unknown
+  filters: unknown,
+  stateId?: string | null
 ): Promise<string | null> {
   let fields: string[]
   try {
@@ -31,10 +33,24 @@ export async function ownerImpactFilterRefusal(
   } catch {
     return 'These filters cannot be read.'
   }
+  // Every collection the preview may count: the ones bound to the pipeline AND the ones its
+  // instances (in this step) live in — a binding can be gone while instances remain. None, or
+  // one that cannot be judged, refuses: this check never fails open.
+  const collections = new Set<string>()
+  try {
+    const bound = (await db('nivaro_workflow_bindings')
+      .where({ template: templateId })
+      .select('collection')) as Array<{ collection: string | null }>
+    const iq = db('nivaro_workflow_instances').where({ template: templateId })
+    if (stateId) iq.where({ current_state: stateId })
+    const inst = (await iq.distinct('collection')) as Array<{ collection: string | null }>
+    for (const r of [...bound, ...inst]) if (r.collection) collections.add(String(r.collection))
+  } catch {
+    return 'The pipeline could not be checked.'
+  }
+  if (collections.size === 0) return 'This pipeline has no list to preview.'
   if (fields.length === 0) return null
-  const bound = (await db('nivaro_workflow_bindings')
-    .where({ template: templateId })
-    .select('collection')) as Array<{ collection: string }>
+  const bound = [...collections].map((collection) => ({ collection }))
   const readable = new Map<string, Set<string> | '*'>()
   const readOf = async (c: string) => {
     let r = readable.get(c)

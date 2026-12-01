@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   fields: new Map<string, string[]>(),
   relations: [] as Array<{ many_collection: string; many_field: string; one_collection: string }>,
   bindings: [] as Array<{ template: string; collection: string }>,
+  instances: [] as Array<{ template: string; collection: string; current_state: string }>,
   bulkRow: undefined as Record<string, unknown> | undefined
 }))
 
@@ -31,6 +32,8 @@ vi.mock('../../../db/index.js', () => ({
           ? h.relations
           : table === 'nivaro_workflow_bindings'
             ? h.bindings
+            : table === 'nivaro_workflow_instances'
+              ? h.instances
             : table === 'nivaro_bulk_actions'
               ? h.bulkRow
                 ? [h.bulkRow]
@@ -46,6 +49,9 @@ vi.mock('../../../db/index.js', () => ({
         return qb
       },
       async select() {
+        return rows()
+      },
+      async distinct() {
         return rows()
       },
       async first() {
@@ -69,6 +75,7 @@ beforeEach(() => {
   h.fields.clear()
   h.relations = []
   h.bindings = []
+  h.instances = []
   h.bulkRow = undefined
 })
 
@@ -179,6 +186,22 @@ describe('core.pipelines.edit_owner_matrix — owner impact preview filters', ()
     expect(await ownerImpactFilterRefusal(user, 't1', filters('status'))).toBe(null)
     expect(await ownerImpactFilterRefusal(user, 't1', filters('zone.name'))).toBe(null)
     expect(await ownerImpactFilterRefusal(user, 't1', [])).toBe(null)
+  })
+
+  it('judges the lists its instances live in too, not only the bound ones', async () => {
+    h.instances = [{ template: 't1', collection: 'legacy_orders', current_state: 's1' }]
+    // `status` is readable on orders but not on legacy_orders (nothing readable there).
+    expect(await ownerImpactFilterRefusal(user, 't1', filters('status'), 's1')).toMatch(
+      /cannot filter/
+    )
+    // Another step's instances do not count for this step's preview.
+    expect(await ownerImpactFilterRefusal(user, 't1', filters('status'), 's2')).toBe(null)
+  })
+
+  it('refuses when there is no list to judge (fails closed)', async () => {
+    h.bindings = []
+    expect(await ownerImpactFilterRefusal(user, 't1', filters('status'))).toMatch(/no list/)
+    expect(await ownerImpactFilterRefusal(user, 't1', [])).toMatch(/no list/)
   })
 
   it('refuses a filter on a field they may not read, here or across a relation', async () => {
