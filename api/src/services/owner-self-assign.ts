@@ -1,12 +1,14 @@
 import type { FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
+import { UUID_RE } from '../lib/sql-value-fit.js'
 import { selectInChunks, whereInList } from './db-batch.js'
 
 /**
  * core.pipelines.edit_owner_matrix (special permission) never makes its holder an owner: a
  * non-admin holder may not add themselves, or a team they are in, to an owner group, and may
- * not change the group a record is matched to (filters, default, step, priority) for a group
- * they own through — directly or through a team. Owning a step decides who moves records there,
+ * not change how records are matched (filters, default, step, priority), delete or merge
+ * groups, in a pipeline step where they own through any group — directly or through a team.
+ * Every id compared or written is the canonical one the database stores. Owning a step decides who moves records there,
  * so "owner anywhere" is an administrator's call. Administrators are never refused here.
  */
 
@@ -35,10 +37,62 @@ export async function teamsOf(userId: string): Promise<Set<number>> {
   return new Set(rows.map((r) => Number(r.group_id)))
 }
 
+/** A strict 36-character uuid, exactly as sent (no braces, spaces, URN or missing dashes). */
+export function isStrictUuid(v: unknown): v is string {
+  return typeof v === 'string' && v.length === 36 && UUID_RE.test(v)
+}
+
+/** A strict positive whole number (a team id), exactly as sent. */
+function teamIdOf(v: unknown): number | null {
+  const n =
+    typeof v === 'number' ? v : typeof v === 'string' && /^[1-9]\d{0,15}$/.test(v) ? Number(v) : NaN
+  return Number.isSafeInteger(n) && n > 0 ? n : null
+}
+
+/**
+ * The canonical ids of the people a change adds to owner groups, as nivaro_users stores them.
+ * Every value must be a strict uuid (else `bad`) and name a person who exists (else `missing`).
+ * What the check compares and what the write stores is the canonical id, never the sent text.
+ */
+export async function canonicalUserIds(
+  raw: unknown[]
+): Promise<{ ids: string[] } | { bad: unknown[] } | { missing: string[] }> {
+  const bad = raw.filter((v) => !isStrictUuid(v))
+  if (bad.length > 0) return { bad }
+  const wanted = [...new Set((raw as string[]).map((v) => v.toLowerCase()))]
+  if (wanted.length === 0) return { ids: [] }
+  const rows = (await selectInChunks(wanted, 500, (chunk) =>
+    whereInList(db('nivaro_users'), 'id', chunk).select('id')
+  )) as Array<{ id: string }>
+  const byLower = new Map(rows.map((r) => [String(r.id).toLowerCase(), String(r.id)]))
+  const missing = wanted.filter((w) => !byLower.has(w))
+  if (missing.length > 0) return { missing }
+  return { ids: (raw as string[]).map((v) => byLower.get(v.toLowerCase()) as string) }
+}
+
+/** The canonical team ids (nivaro_user_groups) a change links: strict ids that exist. */
+export async function canonicalTeamIds(
+  raw: unknown[]
+): Promise<{ ids: number[] } | { bad: unknown[] } | { missing: number[] }> {
+  const parsed = raw.map(teamIdOf)
+  const bad = raw.filter((_v, i) => parsed[i] === null)
+  if (bad.length > 0) return { bad }
+  const wanted = [...new Set(parsed as number[])]
+  if (wanted.length === 0) return { ids: [] }
+  const rows = (await selectInChunks(wanted, 500, (chunk) =>
+    whereInList(db('nivaro_user_groups'), 'id', chunk).select('id')
+  )) as Array<{ id: number }>
+  const have = new Set(rows.map((r) => Number(r.id)))
+  const missing = wanted.filter((w) => !have.has(w))
+  if (missing.length > 0) return { missing }
+  return { ids: parsed as number[] }
+}
+
 /**
  * Refuses (403 body) when a non-admin's change would put them, or a team they are in, into an
- * owner group. `users` / `teams` = what the change adds. Fails closed: a team read that fails
- * refuses when any team is named.
+ * owner group. `users` / `teams` = what the change adds, as CANONICAL ids (canonicalUserIds /
+ * canonicalTeamIds; a sheet plan's or a snapshot's ids are read from the database already).
+ * Fails closed: a value that is not a strict id, or a team read that fails, refuses.
  */
 export async function selfAssignRefusal(
   req: FastifyRequest,
@@ -46,8 +100,12 @@ export async function selfAssignRefusal(
 ): Promise<SelfAssignRefusal | null> {
   const me = holderId(req)
   if (!me) return null
-  if ((added.users ?? []).some((u) => up(u) === up(me))) return SELF_ASSIGN_REFUSAL
-  const teams = (added.teams ?? []).map(Number).filter(Number.isFinite)
+  const users = added.users ?? []
+  if (users.some((u) => !isStrictUuid(u))) return SELF_ASSIGN_REFUSAL
+  if (users.some((u) => up(u) === up(me))) return SELF_ASSIGN_REFUSAL
+  const raw = added.teams ?? []
+  const teams = raw.map(teamIdOf)
+  if (teams.some((t) => t === null)) return SELF_ASSIGN_REFUSAL
   if (teams.length === 0) return null
   let mine: Set<number>
   try {
@@ -55,7 +113,7 @@ export async function selfAssignRefusal(
   } catch {
     return SELF_ASSIGN_REFUSAL
   }
-  return teams.some((t) => mine.has(t)) ? SELF_ASSIGN_REFUSAL : null
+  return teams.some((t) => mine.has(t as number)) ? SELF_ASSIGN_REFUSAL : null
 }
 
 /**
@@ -89,8 +147,10 @@ export async function groupsOwnedThrough(userId: string, groupIds: string[]): Pr
 }
 
 /**
- * Refuses a non-admin's change to how records match one of these groups (filters, default,
- * step, priority) or a merge out of it, when they own through it. Fails closed on a read error.
+ * Refuses a non-admin's change to how records match these groups (filters, default, step,
+ * priority), a delete or a merge out of them, when they own through ANY owner group of the same
+ * pipeline step: a change to one group can re-route a cell to another group of that step, so the
+ * whole step is judged (simplest safe rule). Fails closed on a read error.
  */
 export async function ownGroupEditRefusal(
   req: FastifyRequest,
@@ -99,7 +159,20 @@ export async function ownGroupEditRefusal(
   const me = holderId(req)
   if (!me || groupIds.length === 0) return null
   try {
-    return (await groupsOwnedThrough(me, groupIds)).size > 0 ? SELF_ASSIGN_REFUSAL : null
+    const ids = [...new Set(groupIds.map(String))]
+    const edited = (await selectInChunks(ids, 500, (chunk) =>
+      whereInList(db('nivaro_pipeline_owner_groups'), 'id', chunk).select('id', 'template', 'state')
+    )) as Array<{ id: string; template: string; state: string }>
+    const steps = new Map<string, { template: string; state: string }>()
+    for (const g of edited) steps.set(`${up(g.template)}|${up(g.state)}`, g)
+    const sameStep = new Set<string>(ids)
+    for (const { template, state } of steps.values()) {
+      const rows = (await db('nivaro_pipeline_owner_groups')
+        .where({ template, state })
+        .select('id')) as Array<{ id: string }>
+      for (const r of rows) sameStep.add(String(r.id))
+    }
+    return (await groupsOwnedThrough(me, [...sameStep])).size > 0 ? SELF_ASSIGN_REFUSAL : null
   } catch {
     return SELF_ASSIGN_REFUSAL
   }
@@ -155,25 +228,36 @@ export async function matrixSelfAssignRefusal(
   const liveMembers = new Set(live.members.map((m) => `${up(m.group)}|${up(m.user)}`))
   const liveTeams = new Set(live.teams.map((t) => `${up(t.group)}|${Number(t.team_id)}`))
   const liveGroups = new Map(live.groups.map((g) => [up(g.id), g]))
+  const targetGroups = new Map(target.groups.map((g) => [up(g.id), g]))
+  // Groups the holder owns through, now or after the restore (direct or through a team).
   const mine = new Set<string>()
+  for (const snap of [live, target]) {
+    for (const m of snap.members) if (up(m.user) === ME) mine.add(up(m.group))
+    for (const t of snap.teams) if (teams.has(Number(t.team_id))) mine.add(up(t.group))
+  }
   for (const m of target.members)
-    if (up(m.user) === ME) {
-      if (!liveMembers.has(`${up(m.group)}|${ME}`)) return SELF_ASSIGN_REFUSAL
-      mine.add(up(m.group))
-    }
+    if (up(m.user) === ME && !liveMembers.has(`${up(m.group)}|${ME}`)) return SELF_ASSIGN_REFUSAL
   for (const t of target.teams)
-    if (teams.has(Number(t.team_id))) {
-      if (!liveTeams.has(`${up(t.group)}|${Number(t.team_id)}`)) return SELF_ASSIGN_REFUSAL
-      mine.add(up(t.group))
-    }
-  for (const g of target.groups) {
-    const id = up(g.id)
-    if (!mine.has(id)) continue
+    if (teams.has(Number(t.team_id)) && !liveTeams.has(`${up(t.group)}|${Number(t.team_id)}`))
+      return SELF_ASSIGN_REFUSAL
+  // The steps they own in: any group there added, removed or matching differently re-routes
+  // cells, so the restore must leave every group of those steps as it is now.
+  const stepOf = (g: Record<string, unknown>) => up(g.state)
+  const mySteps = new Set<string>()
+  for (const id of mine) {
+    const g = liveGroups.get(id) ?? targetGroups.get(id)
+    if (g) mySteps.add(stepOf(g))
+  }
+  const ids = new Set([...liveGroups.keys(), ...targetGroups.keys()])
+  for (const id of ids) {
     const cur = liveGroups.get(id)
-    if (!cur) return SELF_ASSIGN_REFUSAL
+    const next = targetGroups.get(id)
+    const inMine = (cur && mySteps.has(stepOf(cur))) || (next && mySteps.has(stepOf(next)))
+    if (!inMine) continue
+    if (!cur || !next) return SELF_ASSIGN_REFUSAL
     for (const f of MATCH_FIELDS) {
       const a = f === 'state' ? up(cur[f]) : meaning(cur[f])
-      const b = f === 'state' ? up(g[f]) : meaning(g[f])
+      const b = f === 'state' ? up(next[f]) : meaning(next[f])
       if (a !== b) return SELF_ASSIGN_REFUSAL
     }
   }

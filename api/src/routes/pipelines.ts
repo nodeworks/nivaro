@@ -36,7 +36,12 @@ import { writeStartHistory } from '../services/instance-start.js'
 import { adminOnlyMoveMessages, holdsForceMove } from '../services/manual-transition-gate.js'
 import { originFields, originSelect } from '../services/note-authorship.js'
 import { holderPipelineListFilter, pipelineEditGate } from '../services/ops-permission-gates.js'
-import { ownGroupEditRefusal, selfAssignRefusal } from '../services/owner-self-assign.js'
+import {
+  canonicalTeamIds,
+  canonicalUserIds,
+  ownGroupEditRefusal,
+  selfAssignRefusal
+} from '../services/owner-self-assign.js'
 import { can, getAllowedFields } from '../services/permissions.js'
 import {
   notePreviewRead,
@@ -1036,15 +1041,28 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // skip rules of pipelines bound only to collections they can read. Deleting a pipeline,
   // restoring a version, import/export, the owner matrix (its own permission), dimensions and
   // record-moving tools stay administrators'.
-  const editPipelines = requireAdminOrPermission(PIPELINES_EDIT)
-  const editTemplate = pipelineEditGate(PIPELINES_EDIT, 'id')
-  const editState = pipelineEditGate(PIPELINES_EDIT, 'stateId')
-  const editTransition = pipelineEditGate(PIPELINES_EDIT, 'txId')
-  const editBinding = pipelineEditGate(PIPELINES_EDIT, 'bindingId')
-  const editBind = pipelineEditGate(PIPELINES_EDIT, 'id', { bindsBodyCollection: true })
+  //
+  // NOT REGISTERED in this release (controller ruling 2026-12-01): every one of these routes is
+  // administrators' only — plain requireAdmin, so neither a grant row nor an extension declaring
+  // the key can open them. The holder gates are kept (dormant, with their unit tests) for when
+  // the key is registered again: set PIPELINES_EDIT_SHIPS to true then.
+  const PIPELINES_EDIT_SHIPS = false as boolean
+  const dormant = <T>(holderGate: T) => (PIPELINES_EDIT_SHIPS ? holderGate : [requireAdmin])
+  const editPipelines = PIPELINES_EDIT_SHIPS
+    ? requireAdminOrPermission(PIPELINES_EDIT)
+    : requireAdmin
+  const editTemplate = dormant(pipelineEditGate(PIPELINES_EDIT, 'id'))
+  const editState = dormant(pipelineEditGate(PIPELINES_EDIT, 'stateId'))
+  const editTransition = dormant(pipelineEditGate(PIPELINES_EDIT, 'txId'))
+  const editBinding = dormant(pipelineEditGate(PIPELINES_EDIT, 'bindingId'))
+  const editBind = dormant(pipelineEditGate(PIPELINES_EDIT, 'id', { bindsBodyCollection: true }))
   // A holder never sets or changes what a move does (actions, context, automatic trigger).
-  const newTransition = pipelineEditGate(PIPELINES_EDIT, 'id', { transitionBody: 'create' })
-  const changeTransition = pipelineEditGate(PIPELINES_EDIT, 'txId', { transitionBody: 'update' })
+  const newTransition = dormant(
+    pipelineEditGate(PIPELINES_EDIT, 'id', { transitionBody: 'create' })
+  )
+  const changeTransition = dormant(
+    pipelineEditGate(PIPELINES_EDIT, 'txId', { transitionBody: 'update' })
+  )
   // The pipeline lists: a holder sees only pipelines whose collections pass their gate.
   const holderList = { preHandler: editPipelines, onSend: holderPipelineListFilter }
   // Special permission core.pipelines.edit_owner_matrix: the owner matrix's own routes (owner
@@ -1570,13 +1588,20 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // ── Bulk matrix membership (#387) ────────────────────────────────────────
   app.post('/:id/owner-groups/bulk-add', { preHandler: ownerMxGuard }, async (req, reply) => {
     const body = req.body as { user_id?: string; group_ids?: number[] }
-    const userId = String(body?.user_id ?? '')
+    const rawUserId = body?.user_id
     const groupIds = Array.isArray(body?.group_ids)
       ? body.group_ids.map(Number).filter(Number.isFinite)
       : []
-    if (!userId || groupIds.length === 0)
+    if (!rawUserId || groupIds.length === 0)
       return reply.code(400).send({ error: 'user_id and group_ids are required' })
     if (groupIds.length > 500) return reply.code(422).send({ error: 'cap is 500 groups per call' })
+    // The person as the database stores them: what is checked is what is written.
+    const who = await canonicalUserIds([rawUserId])
+    if (!('ids' in who))
+      return reply
+        .code(400)
+        .send({ error: 'user_id must be the id of a person', code: 'INVALID_USER_ID' })
+    const userId = who.ids[0]
     // A non-admin holder of the owner matrix never makes themselves an owner.
     const selfAdd = await selfAssignRefusal(req, { users: [userId] })
     if (selfAdd) return reply.code(403).send(selfAdd)
@@ -4199,6 +4224,10 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   app.delete('/owner-groups/:groupId', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { groupId } = req.params as { groupId: string }
+    // Deleting a group re-routes its cells to the step's other groups: never in a step the
+    // holder owns in.
+    const own = await ownGroupEditRefusal(req, [groupId])
+    if (own) return reply.code(403).send(own)
     const deleted = await db('nivaro_pipeline_owner_groups').where({ id: groupId }).delete()
     if (!deleted) return reply.code(404).send({ error: 'Not found' })
     await logActivity({
@@ -4216,8 +4245,13 @@ export async function pipelinesRoutes(app: FastifyInstance) {
   // the team is assigned without touching individual cells.
   app.post('/owner-groups/:groupId/teams', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { groupId } = req.params as { groupId: string }
-    const { team_id } = (req.body ?? {}) as { team_id?: number }
-    if (!team_id) return reply.code(400).send({ error: 'team_id is required' })
+    const { team_id: rawTeamId } = (req.body ?? {}) as { team_id?: number }
+    if (!rawTeamId) return reply.code(400).send({ error: 'team_id is required' })
+    const teamIds = await canonicalTeamIds([rawTeamId])
+    if ('bad' in teamIds)
+      return reply.code(400).send({ error: 'team_id must be a team id', code: 'INVALID_TEAM_ID' })
+    if ('missing' in teamIds) return reply.code(404).send({ error: 'Group or team not found' })
+    const team_id = teamIds.ids[0]
     const [group, team] = await Promise.all([
       db('nivaro_pipeline_owner_groups').where({ id: groupId }).first('id'),
       db('nivaro_user_groups').where({ id: team_id }).first('id', 'name')
@@ -4332,8 +4366,16 @@ export async function pipelinesRoutes(app: FastifyInstance) {
 
   app.post('/owner-groups/:groupId/users', { preHandler: ownerMxGuard }, async (req, reply) => {
     const { groupId } = req.params as { groupId: string }
-    const body = req.body as { user: string }
-    if (!body.user) return reply.code(400).send({ error: 'user is required' })
+    const sent = req.body as { user: string }
+    if (!sent?.user) return reply.code(400).send({ error: 'user is required' })
+    // The person as the database stores them: what is checked is what is written.
+    const who = await canonicalUserIds([sent.user])
+    if ('bad' in who)
+      return reply
+        .code(400)
+        .send({ error: 'user must be the id of a person', code: 'INVALID_USER_ID' })
+    if ('missing' in who) return reply.code(400).send({ error: 'User not found' })
+    const body = { user: who.ids[0] }
 
     const group = await db<OwnerGroup>('nivaro_pipeline_owner_groups')
       .where({ id: groupId })

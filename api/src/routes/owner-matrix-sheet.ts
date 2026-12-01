@@ -172,7 +172,8 @@ export async function ownerMatrixSheetRoutes(app: FastifyInstance): Promise<void
       })
     if (opsEmpty(plan.ops)) return reply.send({ data: { applied: false, version: null } })
     // A non-admin holder of the owner matrix never makes themselves an owner through a sheet:
-    // no adding themselves or a team they are in, no re-matching a group they own through.
+    // no adding themselves or a team they are in, no re-matching or deleting a group in a step
+    // they own in (ids in the plan are the database's own).
     if (!req.isAdmin) {
       const selfAdd = await selfAssignRefusal(req, {
         users: [
@@ -188,9 +189,12 @@ export async function ownerMatrixSheetRoutes(app: FastifyInstance): Promise<void
         selfAdd ??
         (await ownGroupEditRefusal(
           req,
-          plan.ops.updates
-            .filter((u) => MATCH_FIELDS.some((f) => u.set[f] !== undefined))
-            .map((u) => u.id)
+          [
+            ...plan.ops.updates
+              .filter((u) => MATCH_FIELDS.some((f) => u.set[f] !== undefined))
+              .map((u) => u.id),
+            ...plan.ops.deletes
+          ]
         ))
       if (own) return reply.code(403).send(own)
     }

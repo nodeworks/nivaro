@@ -23,7 +23,7 @@ const s = vi.hoisted(() => ({
 
 vi.mock('../../../middleware/authenticate.js', () => {
   const set = async (req: { user?: unknown; isAdmin?: boolean }) => {
-    req.user = { id: 'p', role: 'r1' }
+    req.user = { id: 'dddddddd-0000-4000-8000-00000000000d', role: 'r1' }
     req.isAdmin = s.isAdmin
   }
   type Reply = { code: (n: number) => { send: (b: unknown) => unknown } }
@@ -186,6 +186,9 @@ describe('owner previews count only what the holder may see', () => {
 
 describe('a holder never makes themselves an owner (SELF_ASSIGN_NOT_ALLOWED)', () => {
   const G = 'CCCCCCCC-0000-4000-8000-000000000003'
+  const G2 = 'CCCCCCCC-0000-4000-8000-000000000004'
+  const ME = 'dddddddd-0000-4000-8000-00000000000d'
+  const OTHER = 'eeeeeeee-0000-4000-8000-00000000000e'
   const group = { id: G, template: T, state: S, filters: null, is_default: 0, priority: 0 }
   const person = (id: string) => ({ id, email: `${id}@x`, first_name: 'P', last_name: 'X' })
   const ownRefusal = (r: { statusCode: number; json: () => { code?: string } }) => {
@@ -196,45 +199,80 @@ describe('a holder never makes themselves an owner (SELF_ASSIGN_NOT_ALLOWED)', (
   beforeEach(() => {
     s.first.nivaro_pipeline_owner_groups = group
     s.first.nivaro_user_groups = { id: 5, name: 'Ops' }
+    s.rows.nivaro_user_groups = [{ id: 5 }]
   })
 
-  it('adding themselves to a group is refused; adding someone else works', async () => {
+  it('adding themselves is refused, however the id is spelled; the canonical id is written', async () => {
     s.holds.add(KEY)
-    s.first.nivaro_users = person('p')
-    ownRefusal(await call('POST', `/pipelines/owner-groups/${G}/users`, { user: 'P' }))
+    s.rows.nivaro_users = [{ id: ME }]
+    s.first.nivaro_users = person(ME)
+    ownRefusal(await call('POST', `/pipelines/owner-groups/${G}/users`, { user: ME.toUpperCase() }))
+    // Other spellings the database might accept are not ids here: 400, never written.
+    for (const odd of [`{${ME}}`, ` ${ME}`, ME.replace(/-/g, ''), `urn:uuid:${ME}`]) {
+      const r = await call('POST', `/pipelines/owner-groups/${G}/users`, { user: odd })
+      expect(r.statusCode).toBe(400)
+      expect(r.json().code).toBe('INVALID_USER_ID')
+    }
     expect(s.inserted.filter((i) => i.table === 'nivaro_pipeline_owner_group_users')).toEqual([])
-    s.first.nivaro_users = person('q')
+    // Someone else, sent in upper case: the stored (canonical) id is what is written.
+    s.rows.nivaro_users = [{ id: OTHER }]
+    s.first.nivaro_users = person(OTHER)
     expect(
-      (await call('POST', `/pipelines/owner-groups/${G}/users`, { user: 'q' })).statusCode
+      (await call('POST', `/pipelines/owner-groups/${G}/users`, { user: OTHER.toUpperCase() }))
+        .statusCode
     ).toBe(201)
+    expect(s.inserted.find((i) => i.table === 'nivaro_pipeline_owner_group_users')?.row).toEqual({
+      group: G,
+      user: OTHER
+    })
   })
 
-  it('bulk-add of themselves is refused', async () => {
+  it('bulk-add of themselves is refused; a non-id is a 400', async () => {
     s.holds.add(KEY)
+    s.rows.nivaro_users = [{ id: ME }]
     ownRefusal(
-      await call('POST', `/pipelines/${T}/owner-groups/bulk-add`, { user_id: 'p', group_ids: [1] })
+      await call('POST', `/pipelines/${T}/owner-groups/bulk-add`, {
+        user_id: ME.toUpperCase(),
+        group_ids: [1]
+      })
     )
+    expect(
+      (
+        await call('POST', `/pipelines/${T}/owner-groups/bulk-add`, {
+          user_id: `{${ME}}`,
+          group_ids: [1]
+        })
+      ).statusCode
+    ).toBe(400)
   })
 
-  it('linking a team they are in is refused; another team is fine', async () => {
+  it('linking a team they are in is refused; another team is fine; a non-id is a 400', async () => {
     s.holds.add(KEY)
     s.rows.nivaro_user_group_members = [{ group_id: 5 }]
     ownRefusal(await call('POST', `/pipelines/owner-groups/${G}/teams`, { team_id: 5 }))
+    ownRefusal(await call('POST', `/pipelines/owner-groups/${G}/teams`, { team_id: '5' }))
+    expect(
+      (await call('POST', `/pipelines/owner-groups/${G}/teams`, { team_id: '05' })).statusCode
+    ).toBe(400)
     s.rows.nivaro_user_group_members = [{ group_id: 9 }]
     expect(
       (await call('POST', `/pipelines/owner-groups/${G}/teams`, { team_id: 5 })).statusCode
     ).toBe(200)
   })
 
-  it('changing the filters of a group they own through is refused; its name is not', async () => {
+  it('re-matching any group of a step they own in is refused (the whole step); its name is not', async () => {
     s.holds.add(KEY)
-    s.rows.nivaro_pipeline_owner_group_users = [{ group: G }]
+    // The holder owns through G2, another group of the same step as G.
+    s.rows.nivaro_pipeline_owner_groups = [group, { ...group, id: G2 }]
+    s.rows.nivaro_pipeline_owner_group_users = [{ group: G2 }]
     ownRefusal(await call('PATCH', `/pipelines/owner-groups/${G}`, { filters: [] }))
     ownRefusal(await call('PATCH', `/pipelines/owner-groups/${G}`, { is_default: true }))
+    ownRefusal(await call('PATCH', `/pipelines/owner-groups/${G}`, { priority: 9 }))
+    ownRefusal(await call('DELETE', `/pipelines/owner-groups/${G}`))
     expect(
       (await call('PATCH', `/pipelines/owner-groups/${G}`, { name: 'Renamed' })).statusCode
     ).toBe(200)
-    // A group they do not own through: filters may change.
+    // A step they own nothing in: filters may change.
     s.rows.nivaro_pipeline_owner_group_users = []
     expect((await call('PATCH', `/pipelines/owner-groups/${G}`, { filters: [] })).statusCode).toBe(
       200
@@ -243,9 +281,20 @@ describe('a holder never makes themselves an owner (SELF_ASSIGN_NOT_ALLOWED)', (
 
   it('an administrator may add themselves', async () => {
     s.isAdmin = true
-    s.first.nivaro_users = person('p')
+    s.rows.nivaro_users = [{ id: ME }]
+    s.first.nivaro_users = person(ME)
     expect(
-      (await call('POST', `/pipelines/owner-groups/${G}/users`, { user: 'p' })).statusCode
+      (await call('POST', `/pipelines/owner-groups/${G}/users`, { user: ME })).statusCode
     ).toBe(201)
+  })
+})
+
+describe('core.pipelines.edit is dropped this release: plain requireAdmin', () => {
+  it('a person who holds the key (a grant row, an extension) is still refused', async () => {
+    s.holds.add('core.pipelines.edit')
+    expect((await call('GET', '/pipelines')).statusCode).toBe(403)
+    expect((await call('GET', `/pipelines/${T}`)).statusCode).toBe(403)
+    expect((await call('PATCH', `/pipelines/${T}`, { name: 'x' })).statusCode).toBe(403)
+    expect((await call('POST', `/pipelines/${T}/states`, { key: 'x' })).statusCode).toBe(403)
   })
 })
