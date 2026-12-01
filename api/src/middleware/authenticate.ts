@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { FastifyReply, FastifyRequest } from 'fastify'
+import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify'
 import { isHubSmokeAccount, roleAllowsSignIn } from '../auth/role-sign-in.js'
 import { sessionForeign } from '../auth/session.js'
 import { db } from '../db/index.js'
@@ -33,6 +33,7 @@ import { resolveAccessToken } from '../services/oauth-store.js'
 import { notePrincipalKind, onPermissionCacheReset } from '../services/permission-cache.js'
 import { scopeAllows, scopesAreOpen } from '../services/permissions.js'
 import { setTraceUser, span } from '../services/request-trace.js'
+import { hasPermission } from '../services/special-permissions.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
 import { callerBreakerCheck } from '../services/traffic-breaker.js'
 import { inflightAuth } from '../services/traffic-inflight.js'
@@ -1035,6 +1036,40 @@ export async function requireAdmin(req: FastifyRequest, reply: FastifyReply) {
       'This API key is limited to named collections and cannot use administrator routes',
       'API_KEY_SCOPE_MISSING'
     )
+}
+
+/**
+ * requireAdmin, plus one special permission: an administrator passes exactly as before, and a
+ * non-admin who holds `key` passes too. A holder never becomes an administrator (`req.isAdmin`
+ * stays false), so the handler still judges everything they touch as them. A key limited to named
+ * collections stays out, holder or not (as requireAdmin). View-as is the person: their holding
+ * decides.
+ */
+export function requireAdminOrPermission(key: string): preHandlerAsyncHookHandler {
+  return async function requireAdminOrPermissionHandler(req, reply) {
+    await authenticate(req, reply)
+    const refusal = await adminOrPermissionRefusal(req, key)
+    if (refusal) throw httpError(403, refusal.error, refusal.code)
+  }
+}
+
+/**
+ * requireAdminOrPermission's verdict for a request authenticate already ran on (a plugin that
+ * authenticates once in a hook). Same refusals, in the same order, as adminRefusal, so a
+ * non-holder sees exactly what they saw before. Null = may go on (an admin or a holder).
+ */
+export async function adminOrPermissionRefusal(
+  req: FastifyRequest,
+  key: string
+): Promise<{ error: string; code: string } | null> {
+  if (!req.isAdmin && !(await hasPermission(req.user, key, req)))
+    return { error: 'Forbidden', code: 'ADMIN_ONLY' }
+  if (req.user?.api_key_scopes)
+    return {
+      error: 'This API key is limited to named collections and cannot use administrator routes',
+      code: 'API_KEY_SCOPE_MISSING'
+    }
+  return null
 }
 
 /**
