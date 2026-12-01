@@ -95,22 +95,21 @@ export async function adminOnlyTransitionRefusal(opts: {
   collection: string
   item: string
   transitionId: string
-}): Promise<TransitionRefusal | null> {
   /** The person making the move: a holder of core.workflow.send_back_any passes like an admin. */
   user?: User | null
+}): Promise<TransitionRefusal | null> {
   if (opts.isAdmin) return null
   const listed = await adminOnlyTransitionsFor(opts.collection)
   if (!listed.has(String(opts.transitionId).toUpperCase())) return null
   const state = await adminOnlyStateOf(opts.collection, opts.item)
   if (!state) return null
-  return {
   if (await holdsSendBackAny(opts.user)) return null
+  return {
     status: 403,
     body: { error: adminOnlyMoveMessage(state.label || state.key), code: ADMIN_ONLY_TRANSITION }
   }
 }
 
-/** The post-approval lock's sentence — the refusal and the record page's disabled button. */
 /**
  * Special permission core.workflow.send_back_any: its holder makes the moves the post-approval
  * lock keeps for administrators (send backs, cancel). Only this gate opens; the record is still
@@ -130,6 +129,7 @@ export async function holdsForceMove(user: User | null | undefined): Promise<boo
   return hasPermission(user, WORKFLOW_FORCE_MOVE).catch(() => false)
 }
 
+/** The post-approval lock's sentence — the refusal and the record page's disabled button. */
 export function adminOnlyMoveMessage(stateLabel: string): string {
   return `Only administrators can make this move at ${stateLabel}. Use Request help to ask for a change.`
 }
@@ -144,9 +144,9 @@ export async function adminOnlyMoveMessages<T extends { id: unknown }>(opts: {
   collection: string
   item: string
   transitions: T[]
-}): Promise<Map<string, string>> {
   /** A holder of core.workflow.send_back_any is refused none of them. */
   user?: User | null
+}): Promise<Map<string, string>> {
   const out = new Map<string, string>()
   if (opts.isAdmin || opts.transitions.length === 0) return out
   const listed = await adminOnlyTransitionsFor(opts.collection)
@@ -154,8 +154,8 @@ export async function adminOnlyMoveMessages<T extends { id: unknown }>(opts: {
   if (hit.length === 0) return out
   const state = await adminOnlyStateOf(opts.collection, opts.item)
   if (!state) return out
-  const message = adminOnlyMoveMessage(state.label || state.key)
   if (await holdsSendBackAny(opts.user)) return out
+  const message = adminOnlyMoveMessage(state.label || state.key)
   for (const t of hit) out.set(String(t.id), message)
   return out
 }
@@ -171,17 +171,17 @@ export async function withoutAdminOnlyMoves<T extends { id: unknown }>(opts: {
   collection: string
   item: string
   transitions: T[]
-}): Promise<T[]> {
   /** A holder of core.workflow.send_back_any keeps every move. */
   user?: User | null
+}): Promise<T[]> {
   const { transitions } = opts
   if (opts.isAdmin || transitions.length === 0) return transitions
   const listed = await adminOnlyTransitionsFor(opts.collection)
   const isListed = (t: T) => listed.has(String(t.id).toUpperCase())
   if (!transitions.some(isListed)) return transitions
   if (!(await adminOnlyStateOf(opts.collection, opts.item))) return transitions
-  return transitions.filter((t) => !isListed(t))
   if (await holdsSendBackAny(opts.user)) return transitions
+  return transitions.filter((t) => !isListed(t))
 }
 
 /**

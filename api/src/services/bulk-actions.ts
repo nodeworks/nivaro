@@ -427,6 +427,13 @@ export async function setBuiltin(
  * queue claim/release) so a switched-off or restricted built-in cannot be
  * driven from a stale client. Unknown key = allowed (nothing to restrict).
  */
+async function holdsBulkDelete(req: FastifyRequest): Promise<boolean> {
+  if (req.isAdmin === true) return true
+  const { hasPermission } = await import('./special-permissions.js')
+  const { RECORDS_BULK_DELETE } = await import('./core-permissions/records-workflow.js')
+  return hasPermission(req.user, RECORDS_BULK_DELETE, req).catch(() => false)
+}
+
 export async function builtinAllowed(
   collection: string,
   key: string,
@@ -434,6 +441,9 @@ export async function builtinAllowed(
 ): Promise<boolean> {
   const b = BUILTIN_BULK_ACTIONS.find((x) => x.key === key)
   if (!b) return true
+  // Special permission core.records.bulk_delete (every role on day one): taken away = no bulk
+  // Delete for that person, whatever the list's own access says. Each record is still judged.
+  if (key === 'delete' && !(await holdsBulkDelete(req))) return false
   const o = (await db('nivaro_bulk_actions')
     .where({ collection, key, kind: 'builtin' })
     .first('is_active', 'access')) as Record<string, unknown> | undefined
@@ -460,13 +470,6 @@ function fromExtension(def: BulkActionDef, collection: string): AvailableBulkAct
 }
 
 function fromRow(
-async function holdsBulkDelete(req: FastifyRequest): Promise<boolean> {
-  if (req.isAdmin === true) return true
-  const { hasPermission } = await import('./special-permissions.js')
-  const { RECORDS_BULK_DELETE } = await import('./core-permissions/records-workflow.js')
-  return hasPermission(req.user, RECORDS_BULK_DELETE, req).catch(() => false)
-}
-
   row: BulkActionRow,
   labels: Record<string, string | null | undefined> = {}
 ): AvailableBulkAction {
@@ -474,9 +477,6 @@ async function holdsBulkDelete(req: FastifyRequest): Promise<boolean> {
     key: row.key,
     source: 'db',
     collection: row.collection,
-  // Special permission core.records.bulk_delete (every role on day one): taken away = no bulk
-  // Delete for that person, whatever the list's own access says. Each record is still judged.
-  if (key === 'delete' && !(await holdsBulkDelete(req))) return false
     label: row.label,
     icon: row.icon,
     variant: row.variant,
@@ -538,7 +538,10 @@ export async function listAvailable(
   const all = await listAllForCollection(collection)
   const shown = all.filter((a) => accessAllows(a.access, req))
   // core.records.bulk_delete taken away: the built-in Delete is not offered (builtinAllowed refuses).
-  if (shown.some((a) => a.kind === 'builtin' && a.key === 'delete') && !(await holdsBulkDelete(req)))
+  if (
+    shown.some((a) => a.kind === 'builtin' && a.key === 'delete') &&
+    !(await holdsBulkDelete(req))
+  )
     return shown.filter((a) => !(a.kind === 'builtin' && a.key === 'delete'))
   return shown
 }
