@@ -18,6 +18,7 @@ import { useDebounced } from '../../hooks/useDebounced'
 import { get, post } from '../../lib/commands'
 import { useLiveEvent } from '../../lib/live'
 import { createCoalescer } from '../../lib/live-counts'
+import { usePermission } from '../../lib/use-permission'
 import { cn, formatDateTime, formatFileSize, formatNumber, formatRelative } from '../../lib/utils'
 import { type Column, DataTable } from '../DataTable'
 import { Button } from '../ui/button'
@@ -231,12 +232,15 @@ export function ImportConsole({
   const client = useNivaroClient()
   const qc = useQueryClient()
   const { isAdmin } = useItemEditAuth()
+  // Special permission core.imports.run: a holder also runs collection imports and uploads to
+  // staged imports (their own runs); definitions, stats and health stay with administrators.
+  const canRun = usePermission('core.imports.run')
   const nav = useNavigation()
   const { open: openItem } = useItemNavigation()
   const canLinkUsers = !!nav.itemUrl || !!nav.openItem
 
   const [tab, setTab] = useState<ConsoleTab>(() => {
-    if (initialJobId) return 'collection'
+    if (initialJobId && (isAdmin || canRun)) return 'collection'
     if (initialDefinitionKey && isAdmin) return 'definitions'
     return defaultTab !== 'runs' && !isAdmin ? 'runs' : defaultTab
   })
@@ -273,7 +277,8 @@ export function ImportConsole({
   const statsQuery = useQuery({
     queryKey: ['staged-import-stats', windowDays],
     queryFn: () =>
-      client.request(get<{ data: ImportStats }>('/staged-imports/stats', { days: windowDays }))
+      client.request(get<{ data: ImportStats }>('/staged-imports/stats', { days: windowDays })),
+    enabled: isAdmin
   })
   const stats = statsQuery.data?.data
 
@@ -566,7 +571,7 @@ export function ImportConsole({
               definition registry are admin-only routes, so their sections are
               hidden rather than shown to 403. */}
           {(['runs', 'collection', 'definitions'] as const)
-            .filter((t) => t === 'runs' || isAdmin)
+            .filter((t) => t === 'runs' || isAdmin || (t === 'collection' && canRun))
             .map((t) => (
               <button
                 key={t}
@@ -601,7 +606,7 @@ export function ImportConsole({
           {isAdmin && tab === 'runs' && (
             <DownloadSampleButton definitions={definitions.filter((d) => d.is_active)} />
           )}
-          {isAdmin && tab === 'runs' && (
+          {(isAdmin || canRun) && tab === 'runs' && (
             <Button size='sm' className='h-7' onClick={() => setNewOpen(true)}>
               <Plus className='h-3.5 w-3.5' />
               New import
@@ -814,7 +819,7 @@ export function ImportConsole({
         onCancel={(id) => cancel.mutate(id)}
       />
 
-      {isAdmin && (
+      {(isAdmin || canRun) && (
         <NewImportDialog
           open={newOpen}
           onOpenChange={setNewOpen}

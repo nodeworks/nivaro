@@ -17,7 +17,7 @@ import {
   X
 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigation, useNivaroClient } from '../../context'
+import { useItemEditAuth, useNavigation, useNivaroClient } from '../../context'
 import { del, get, post } from '../../lib/commands'
 import { errorSentence, rowErrorSentence } from '../../lib/error-message'
 import {
@@ -382,6 +382,8 @@ export function CollectionImportPanel({
 }) {
   const client = useNivaroClient()
   const qc = useQueryClient()
+  // Rolling an import back stays with administrators (a core.imports.run holder runs, never undoes).
+  const { isAdmin } = useItemEditAuth()
   const [mode, setMode] = useState<'list' | 'wizard'>('list')
   const [openJobId, setOpenJobId] = useState<string | null>(initialJobId ?? null)
   const [status, setStatus] = useState<ImportJobStatus | 'all'>('all')
@@ -571,13 +573,15 @@ export function CollectionImportPanel({
               >
                 <Download className='h-3.5 w-3.5' /> Download file
               </DropdownMenuItem>
-              <RollbackJobItem
-                disabled={
-                  (j.status !== 'complete' && j.status !== 'cancelled') || !!j.rolled_back_at
-                }
-                rolledBack={!!j.rolled_back_at}
-                onConfirm={() => rollbackJob.mutate(j.id)}
-              />
+              {isAdmin && (
+                <RollbackJobItem
+                  disabled={
+                    (j.status !== 'complete' && j.status !== 'cancelled') || !!j.rolled_back_at
+                  }
+                  rolledBack={!!j.rolled_back_at}
+                  onConfirm={() => rollbackJob.mutate(j.id)}
+                />
+              )}
               <DropdownMenuItem
                 disabled={STOPPABLE.has(j.status)}
                 onSelect={() => removeJob.mutate(j.id)}
@@ -760,6 +764,8 @@ function ImportWizard({
   onCreated: (id: string) => void
 }) {
   const client = useNivaroClient()
+  // Fetching a file from a URL stays with administrators (the server fetches it for them).
+  const { isAdmin } = useItemEditAuth()
   const fileRef = useRef<HTMLInputElement>(null)
 
   const [step, setStep] = useState(0)
@@ -1171,42 +1177,44 @@ function ImportWizard({
                 )}
               </button>
 
-              <div className='space-y-1.5'>
-                <Label className='flex items-center gap-1.5 text-[11.5px]'>
-                  <Link2 className='h-3.5 w-3.5 text-slate-400' /> Or fetch from a URL
-                </Label>
-                <form
-                  className='flex items-center gap-2'
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    if (url.trim()) fetchUrl.mutate(url.trim())
-                  }}
-                >
-                  <Input
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    placeholder='https://example.com/data.csv'
-                    className='h-8 font-mono text-[12px]'
-                  />
-                  <Button
-                    type='submit'
-                    variant='outline'
-                    size='sm'
-                    className='h-8 shrink-0'
-                    disabled={!url.trim() || fetchUrl.isPending}
+              {isAdmin && (
+                <div className='space-y-1.5'>
+                  <Label className='flex items-center gap-1.5 text-[11.5px]'>
+                    <Link2 className='h-3.5 w-3.5 text-slate-400' /> Or fetch from a URL
+                  </Label>
+                  <form
+                    className='flex items-center gap-2'
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      if (url.trim()) fetchUrl.mutate(url.trim())
+                    }}
                   >
-                    {fetchUrl.isPending ? (
-                      <Loader2 className='h-3.5 w-3.5 animate-spin' />
-                    ) : (
-                      'Fetch'
-                    )}
-                  </Button>
-                </form>
-                <p className='text-[11px] leading-snug text-slate-400'>
-                  The server fetches it (25MB max, CSV or plain text) so the file never has to
-                  round-trip through your machine.
-                </p>
-              </div>
+                    <Input
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      placeholder='https://example.com/data.csv'
+                      className='h-8 font-mono text-[12px]'
+                    />
+                    <Button
+                      type='submit'
+                      variant='outline'
+                      size='sm'
+                      className='h-8 shrink-0'
+                      disabled={!url.trim() || fetchUrl.isPending}
+                    >
+                      {fetchUrl.isPending ? (
+                        <Loader2 className='h-3.5 w-3.5 animate-spin' />
+                      ) : (
+                        'Fetch'
+                      )}
+                    </Button>
+                  </form>
+                  <p className='text-[11px] leading-snug text-slate-400'>
+                    The server fetches it (25MB max, CSV or plain text) so the file never has to
+                    round-trip through your machine.
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className='space-y-1.5'>
