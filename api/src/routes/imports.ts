@@ -1,15 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { runInBackgroundPool } from '../db/pool-context.js'
 import { sqlDialect } from '../db/sql-dialect.js'
 import { fitSqliteWriteValues } from '../db/sqlite-values.js'
 import { assertSafeUrl, safeFetch } from '../lib/ssrf.js'
-import { requireAdmin } from '../middleware/authenticate.js'
+import { adminRefusal, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { fieldLabel } from '../services/access-words.js'
 import { logActivity } from '../services/activity.js'
 import { activityGroupKey, withActivityScope } from '../services/activity-scope.js'
 import { getFields } from '../services/collections.js'
+import { IMPORTS_RUN } from '../services/core-permissions/admin-abilities.js'
 import { selectInChunks, whereInList } from '../services/db-batch.js'
 import { importRowErrorText } from '../services/db-refusal-labels.js'
 import { isMultiTenant, isNivaroCloud } from '../services/deployment-mode.js'
@@ -47,6 +48,7 @@ import {
 } from '../services/import-match.js'
 import { ImportMatchIndex, MATCH_PREFETCH_CHUNK } from '../services/import-match-index.js'
 import { columnShapes, createOne, updateOne } from '../services/items.js'
+import { can } from '../services/permissions.js'
 import { announceRawWrites, BULK_CAP } from '../services/raw-write-announcer.js'
 import { tenantScopedRoom } from '../services/tenant-rooms.js'
 import type { User } from '../types.js'
@@ -1029,8 +1031,56 @@ function handOffImportJob(app: FastifyInstance, id: string): void {
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
+/**
+ * Collection imports open to holders of "Run imports" (special permission): their jobs always
+ * write through the items service as them (field rules, validation, User Scopes, edit locks),
+ * they need create on the collection (and update when matched rows are changed), and they reach
+ * only their own jobs. Fetching a file from a URL and rolling an import back stay with
+ * administrators; a holder's preview gives counts, never another record's values.
+ */
+async function holderImportRefusal(
+  req: FastifyRequest,
+  collection: string,
+  strategy: string | undefined
+): Promise<string | null> {
+  if (req.isAdmin) return null
+  const user = req.user as User
+  if (!(await can(user, 'create', collection).catch(() => false)))
+    return 'You cannot create records in this collection'
+  if (
+    strategy &&
+    strategy !== 'skip' &&
+    !(await can(user, 'update', collection).catch(() => false))
+  )
+    return 'You cannot change records in this collection — import with "skip" instead'
+  return null
+}
+
+/** A route of this plugin that stays with administrators. */
+async function importsAdminOnly(req: FastifyRequest, reply: FastifyReply) {
+  const refusal = adminRefusal(req)
+  if (refusal) return reply.code(403).send(refusal)
+}
+
+/** A holder reaches only the jobs they started (administrators every job). */
+function notOwnJob(req: FastifyRequest, job: { created_by?: unknown } | undefined): boolean {
+  if (!job || req.isAdmin) return false
+  return String(job.created_by ?? '').toUpperCase() !== String(req.user?.id ?? '').toUpperCase()
+}
+
 export async function importsRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', requireAdmin)
+  app.addHook('preHandler', requireAdminOrPermission(IMPORTS_RUN))
+  // Every `/:id` route, present and future: a holder reaches only the jobs they started (404,
+  // never a hint that someone else's job exists). Administrators reach every job.
+  app.addHook('preHandler', async (req, reply) => {
+    if (req.isAdmin) return
+    const id = (req.params as { id?: unknown } | undefined)?.id
+    if (id == null) return
+    const job = (await db('nivaro_import_jobs')
+      .where({ id: String(id) })
+      .first('created_by')) as { created_by?: unknown } | undefined
+    if (!job || notOwnJob(req, job)) return reply.code(404).send({ error: 'Import job not found' })
+  })
 
   // GET / — list import jobs
   app.get('/', async (req, reply) => {
@@ -1118,6 +1168,8 @@ export async function importsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Invalid collection' })
     }
     if (!body.csv_data) return reply.code(400).send({ error: 'csv_data is required' })
+    const holderRefusal = await holderImportRefusal(req, collection, body.duplicate_strategy)
+    if (holderRefusal) return reply.code(403).send({ error: holderRefusal, code: 'FORBIDDEN' })
 
     const lines = String(body.csv_data)
       .replace(/\r\n/g, '\n')
@@ -1416,12 +1468,14 @@ export async function importsRoutes(app: FastifyInstance) {
         total: mapped.length,
         truncated,
         new: newCount,
-        duplicates,
+        // A holder of "Run imports" (not an administrator) gets the counts only: the diffs and
+        // duplicate matches quote existing records, read here without their access.
+        duplicates: req.isAdmin ? duplicates : null,
         unchanged,
         changed,
         conflicts,
         field_change_counts: fieldChangeCounts,
-        diffs,
+        diffs: req.isAdmin ? diffs : [],
         link_error_rows: linkErrorRows,
         link_problems: linkProblems,
         value_error_rows: valueErrorRows.size,
@@ -1459,6 +1513,8 @@ export async function importsRoutes(app: FastifyInstance) {
       confirmNoMatch: body.confirm_no_match === true
     })
     if (setup) return reply.code(400).send(setup)
+    const holderRefusal = await holderImportRefusal(req, String(collection), duplicate_strategy)
+    if (holderRefusal) return reply.code(403).send({ error: holderRefusal, code: 'FORBIDDEN' })
 
     const job = await createImportJob(
       {
@@ -1468,7 +1524,8 @@ export async function importsRoutes(app: FastifyInstance) {
         duplicate_strategy,
         id_field,
         file_name,
-        through_items: body.through_items === true,
+        // A holder of "Run imports" always writes through the items service, as themselves.
+        through_items: body.through_items === true || !req.isAdmin,
         created_by: req.user?.id ?? null
       },
       app
@@ -1488,7 +1545,7 @@ export async function importsRoutes(app: FastifyInstance) {
   // POST /from-url — fetch a remote CSV server-side, then continue like POST /.
   // With { preview: true } the CSV is fetched and returned without creating a job
   // (used by the wizard to load remote data into the mapping steps).
-  app.post('/from-url', async (req, reply) => {
+  app.post('/from-url', { preHandler: importsAdminOnly }, async (req, reply) => {
     const body = req.body as {
       url?: string
       preview?: boolean
@@ -1568,7 +1625,7 @@ export async function importsRoutes(app: FastifyInstance) {
     const job = await db('nivaro_import_jobs')
       .where({ id: (req.params as { id: string }).id })
       .first()
-    if (!job) return reply.code(404).send({ error: 'Import job not found' })
+    if (!job || notOwnJob(req, job)) return reply.code(404).send({ error: 'Import job not found' })
     const errors = parseJson<Array<{ row: number; error: string }>>(job.errors) ?? []
     if (errors.length === 0) return reply.send({ data: [] })
     const lines = String(job.csv_data ?? '')
@@ -1602,7 +1659,7 @@ export async function importsRoutes(app: FastifyInstance) {
     const job = await db('nivaro_import_jobs')
       .where({ id: (req.params as { id: string }).id })
       .first()
-    if (!job) return reply.code(404).send({ error: 'Import job not found' })
+    if (!job || notOwnJob(req, job)) return reply.code(404).send({ error: 'Import job not found' })
     const collection = String(job.collection)
     if (/^nivaro_/i.test(collection)) return reply.code(403).send({ error: 'System table' })
     const values = (req.body as { values?: Record<string, unknown> })?.values
@@ -1720,7 +1777,7 @@ export async function importsRoutes(app: FastifyInstance) {
       .send(csv)
   })
 
-  app.post('/:id/rollback', async (req, reply) => {
+  app.post('/:id/rollback', { preHandler: importsAdminOnly }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const job = await db('nivaro_import_jobs').where({ id }).first()
     if (!job) return reply.code(404).send({ error: 'Import not found' })

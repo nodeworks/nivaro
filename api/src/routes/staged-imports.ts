@@ -9,8 +9,9 @@ import {
 } from '../db/dialect/sqlserver-features.js'
 import { db } from '../db/index.js'
 import { castText, likeCi, likeEscape, sqlDialect } from '../db/sql-dialect.js'
-import { authenticate, requireAdmin } from '../middleware/authenticate.js'
+import { authenticate, requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { IMPORTS_RUN } from '../services/core-permissions/admin-abilities.js'
 import { uploadFileBuffer } from '../services/files.js'
 import {
   getImportProcessor,
@@ -126,8 +127,21 @@ async function liveBody(proc: string): Promise<string | null> {
   return Array.isArray(mod) && mod[0]?.definition ? String(mod[0].definition) : null
 }
 
+/** A run someone else queued (administrators reach every run). */
+function notOwnRun(
+  req: { user?: { id?: unknown } | null; isAdmin?: boolean },
+  row: { created_by?: unknown }
+): boolean {
+  if (req.isAdmin) return false
+  return String(row.created_by ?? '').toUpperCase() !== String(req.user?.id ?? '').toUpperCase()
+}
+
 export async function stagedImportRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
+  // "Run imports" (special permission): a holder previews, uploads, requeues and cancels their
+  // own runs and lists them, and sees the active definitions' names. Definitions, procedures,
+  // processors, rehearsals and everyone else's runs stay with administrators.
+  const runImports = requireAdminOrPermission(IMPORTS_RUN)
 
   // ─── Procedure management ─────────────────────────────────────────────────
 
@@ -397,8 +411,21 @@ export async function stagedImportRoutes(app: FastifyInstance) {
   }))
 
   // Definitions carry procedure bodies, staging tables and column maps: admin
-  // material, like every definition write.
-  app.get('/definitions', { preHandler: requireAdmin }, async (req) => {
+  // material, like every definition write. A holder of "Run imports" gets the active ones'
+  // names only (what the upload picker shows).
+  app.get('/definitions', { preHandler: runImports }, async (req) => {
+    if (!req.isAdmin) {
+      const rows = await listImportDefinitions(true)
+      return {
+        data: rows.map((d) => ({
+          id: d.id,
+          key: d.key,
+          label: d.label,
+          description: (d as { description?: string | null }).description ?? null,
+          is_active: d.is_active
+        }))
+      }
+    }
     const all = (req.query as { all?: string })?.all === 'true'
     return { data: await listImportDefinitions(!all) }
   })
@@ -804,9 +831,10 @@ export async function stagedImportRoutes(app: FastifyInstance) {
     }
   }
 
-  // The run list (every uploader, file and error log) is admin-only; anyone else
-  // reaches only their own runs, by id (/:id, /:id/items, /queue).
-  app.get('/', { preHandler: requireAdmin }, async (req) => {
+  // The run list (every uploader, file and error log) is admin-only; a holder of "Run imports"
+  // lists their own runs; anyone else reaches only their own runs, by id (/:id, /:id/items,
+  // /queue).
+  app.get('/', { preHandler: runImports }, async (req) => {
     const q = req.query as {
       limit?: string
       page?: string
@@ -821,12 +849,14 @@ export async function stagedImportRoutes(app: FastifyInstance) {
     const rows = await runQuery()
       .select(RUN_COLUMNS)
       .modify((qb) => applyRunFilters(qb, q))
+      .modify(ownRuns(req))
       .orderBy('q.id', 'desc')
       .offset((page - 1) * limit)
       .limit(limit)
 
     const counted = await runQuery()
       .modify((qb) => applyRunFilters(qb, q))
+      .modify(ownRuns(req))
       .count({ c: 'q.id' })
       .first()
 
@@ -1521,7 +1551,7 @@ export async function stagedImportRoutes(app: FastifyInstance) {
     return { data: result }
   })
 
-  app.post('/preview', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/preview', { preHandler: runImports }, async (req, reply) => {
     const multipart = await req.file()
     if (!multipart) return reply.code(400).send({ error: 'A file upload is required' })
 
@@ -1560,7 +1590,7 @@ export async function stagedImportRoutes(app: FastifyInstance) {
    * file here held a web process for 17 s (EFP prod 2026-11-16, a 30 MB invoices CSV); the
    * dialog already refuses to queue a file whose preview fails validation.
    */
-  app.post('/', { preHandler: requireAdmin }, async (req, reply) => {
+  app.post('/', { preHandler: runImports }, async (req, reply) => {
     const multipart = await req.file()
     if (!multipart) return reply.code(400).send({ error: 'A file upload is required' })
 
@@ -1623,10 +1653,10 @@ export async function stagedImportRoutes(app: FastifyInstance) {
   /** Re-queue a finished or failed run without re-uploading its file. */
   app.post<{ Params: { id: string } }>(
     '/:id/requeue',
-    { preHandler: requireAdmin },
+    { preHandler: runImports },
     async (req, reply) => {
       const row = await db('nivaro_import_queue').where('id', req.params.id).first()
-      if (!row) return reply.code(404).send({ error: 'Not found' })
+      if (!row || notOwnRun(req, row)) return reply.code(404).send({ error: 'Not found' })
       if (row.status === 'running') {
         return reply.code(409).send({ error: 'That import is currently running' })
       }
@@ -1657,10 +1687,10 @@ export async function stagedImportRoutes(app: FastifyInstance) {
   /** Stop a run that hasn't started, or clear one wedged in `running`. */
   app.post<{ Params: { id: string } }>(
     '/:id/cancel',
-    { preHandler: requireAdmin },
+    { preHandler: runImports },
     async (req, reply) => {
       const row = await db('nivaro_import_queue').where('id', req.params.id).first()
-      if (!row) return reply.code(404).send({ error: 'Not found' })
+      if (!row || notOwnRun(req, row)) return reply.code(404).send({ error: 'Not found' })
       if (row.status === 'completed') {
         return reply.code(409).send({ error: 'That import already completed' })
       }

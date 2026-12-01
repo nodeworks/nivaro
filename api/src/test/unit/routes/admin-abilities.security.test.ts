@@ -44,6 +44,14 @@ vi.mock('../../../services/special-permissions.js', async (orig) => ({
     Boolean(user?.id && h.holds.has(`${user.id}:${key}`))
   )
 }))
+vi.mock('../../../services/permissions.js', async (orig) => ({
+  ...(await orig<object>()),
+  // Holder and other may create (and update) records in `things` only.
+  can: vi.fn(
+    async (user: { id?: string } | null, action: string, collection: string) =>
+      Boolean(user?.id) && collection === 'things' && ['create', 'update', 'read'].includes(action)
+  )
+}))
 vi.mock('../../../middleware/authenticate.js', async (orig) => {
   const real = await orig<typeof import('../../../middleware/authenticate.js')>()
   const httpError = (statusCode: number, message: string, code: string) =>
@@ -212,5 +220,244 @@ describe('core.replays.watch', () => {
     const res = await app.inject({ url: '/session-recordings/origins' })
     expect(res.statusCode).toBe(403)
     expect(res.json().code).toBe('API_KEY_SCOPE_MISSING')
+  })
+})
+
+// ─── core.imports.run ────────────────────────────────────────────────────────
+
+describe('core.imports.run', () => {
+  const KEY = 'core.imports.run'
+  let app: FastifyInstance
+  const MINE = '22222222-0000-4000-8000-000000000001'
+  const THEIRS = '22222222-0000-4000-8000-000000000002'
+
+  beforeAll(async () => {
+    await db().schema.createTable('nivaro_import_jobs', (t) => {
+      t.uuid('id')
+      t.string('collection')
+      t.string('file_name')
+      t.text('csv_data')
+      t.text('transforms')
+      t.text('column_map')
+      t.string('duplicate_strategy')
+      t.string('id_field')
+      t.boolean('through_items')
+      t.string('status')
+      t.integer('processed_rows')
+      t.integer('created_rows')
+      t.integer('updated_rows')
+      t.integer('skipped_rows')
+      t.integer('error_rows')
+      t.text('errors')
+      t.text('rollback_data')
+      t.datetime('rolled_back_at')
+      t.uuid('created_by')
+      t.datetime('created_at')
+      t.integer('total_rows')
+    })
+    const base = { collection: 'things', status: 'complete', csv_data: 'a\n1', errors: '[]' }
+    await db()('nivaro_import_jobs').insert([
+      { ...base, id: MINE, created_by: HOLDER, created_at: new Date() },
+      { ...base, id: THEIRS, created_by: OTHER, created_at: new Date() }
+    ])
+    const { importsRoutes } = await import('../../../routes/imports.js')
+    app = Fastify()
+    app.decorate('redis', null as never)
+    await app.register(importsRoutes, { prefix: '/imports' })
+    await app.ready()
+  })
+  afterAll(async () => app.close())
+
+  const holder = () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder')
+  }
+
+  it('a non-holder is refused exactly as before', async () => {
+    const res = await app.inject({ url: '/imports' })
+    expect(res.statusCode).toBe(403)
+    expect(res.json().code).toBe('ADMIN_ONLY')
+  })
+
+  it('a holder lists and opens only their own jobs', async () => {
+    holder()
+    const list = await app.inject({ url: '/imports' })
+    expect(list.statusCode).toBe(200)
+    expect(list.json().data.map((j: { id: string }) => j.id)).toEqual([MINE])
+    expect((await app.inject({ url: `/imports/${MINE}` })).statusCode).toBe(200)
+    for (const [method, url] of [
+      ['GET', `/imports/${THEIRS}`],
+      ['GET', `/imports/${THEIRS}/failed-rows`],
+      ['GET', `/imports/${THEIRS}/file`],
+      ['POST', `/imports/${THEIRS}/cancel`],
+      ['POST', `/imports/${THEIRS}/repair-row`],
+      ['DELETE', `/imports/${THEIRS}`]
+    ] as const) {
+      const res = await app.inject({ method, url, payload: method === 'POST' ? {} : undefined })
+      expect(res.statusCode, `${method} ${url}`).toBe(404)
+    }
+    expect(await db()('nivaro_import_jobs').where({ id: THEIRS }).first()).toBeTruthy()
+  })
+
+  it('an administrator still reaches every job', async () => {
+    as('admin')
+    const list = await app.inject({ url: '/imports' })
+    expect(list.json().data).toHaveLength(2)
+    expect((await app.inject({ url: `/imports/${THEIRS}` })).statusCode).toBe(200)
+  })
+
+  it('a holder gets nothing else: URL fetch and rollback stay admin-only', async () => {
+    holder()
+    const fromUrl = await app.inject({
+      method: 'POST',
+      url: '/imports/from-url',
+      payload: { url: 'http://example.test/a.csv' }
+    })
+    expect(fromUrl.statusCode).toBe(403)
+    const rollback = await app.inject({ method: 'POST', url: `/imports/${MINE}/rollback` })
+    expect(rollback.statusCode).toBe(403)
+  })
+
+  it('a holder job always writes through the items service, as them', async () => {
+    holder()
+    const res = await app.inject({
+      method: 'POST',
+      url: '/imports',
+      payload: {
+        collection: 'things',
+        csv_data: 'Name\nx',
+        column_map: { Name: 'name' },
+        duplicate_strategy: 'skip',
+        through_items: false
+      }
+    })
+    expect(res.statusCode).toBe(201)
+    const row = await db()('nivaro_import_jobs').where({ id: res.json().data.id }).first()
+    expect(Boolean(row.through_items)).toBe(true)
+    expect(String(row.created_by).toLowerCase()).toBe(HOLDER)
+  })
+
+  it('a holder needs create on the collection', async () => {
+    holder()
+    const res = await app.inject({
+      method: 'POST',
+      url: '/imports',
+      payload: { collection: 'secrets', csv_data: 'Name\nx', column_map: { Name: 'name' } }
+    })
+    expect(res.statusCode).toBe(403)
+  })
+
+  it('View-as of a holder behaves as the holder; a scoped key stays out', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder', { viewAs: true })
+    expect((await app.inject({ url: '/imports' })).statusCode).toBe(200)
+    as('holder', { scopedKey: true })
+    expect((await app.inject({ url: '/imports' })).json().code).toBe('API_KEY_SCOPE_MISSING')
+  })
+})
+
+describe('core.imports.run — staged imports', () => {
+  const KEY = 'core.imports.run'
+  let app: FastifyInstance
+
+  beforeAll(async () => {
+    await db().schema.createTable('nivaro_import_queue', (t) => {
+      t.increments('id')
+      for (const c of ['definition', 'sort', 'row_count', 'duration', 'legacy_id']) t.integer(c)
+      for (const c of ['import_key', 'status', 'file', 'ran_via']) t.string(c)
+      t.text('logs')
+      for (const c of ['started_at', 'finished_at', 'created_at', 'updated_at', 'reverted_at'])
+        t.datetime(c)
+      t.uuid('created_by')
+    })
+    await db().schema.createTable('nivaro_import_definitions', (t) => {
+      t.increments('id')
+      for (const c of ['key', 'label', 'staging_table', 'procedure', 'processor', 'loader'])
+        t.string(c)
+      t.text('procedure_body')
+      t.boolean('is_active')
+      t.integer('sort')
+    })
+    await db().schema.createTable('nivaro_files', (t) => {
+      t.uuid('id')
+      t.string('filename_download')
+      t.integer('filesize')
+    })
+    await db()('nivaro_import_definitions').insert({
+      key: 'invoices',
+      label: 'Invoices',
+      procedure: 'sp_secret',
+      procedure_body: 'CREATE PROCEDURE sp_secret AS SELECT 1',
+      is_active: true,
+      sort: 1
+    })
+    await db()('nivaro_import_queue').insert([
+      { import_key: 'invoices', status: 'failed', created_by: HOLDER, created_at: new Date() },
+      { import_key: 'invoices', status: 'failed', created_by: OTHER, created_at: new Date() }
+    ])
+    const { stagedImportRoutes } = await import('../../../routes/staged-imports.js')
+    app = Fastify()
+    app.decorate('redis', null as never)
+    await app.register(stagedImportRoutes, { prefix: '/staged-imports' })
+    await app.ready()
+  })
+  afterAll(async () => app.close())
+
+  it('a non-holder is refused exactly as before', async () => {
+    for (const url of ['/staged-imports', '/staged-imports/definitions']) {
+      const res = await app.inject({ url })
+      expect(res.statusCode).toBe(403)
+      expect(res.json().code).toBe('ADMIN_ONLY')
+    }
+  })
+
+  it('a holder lists only their own runs and acts only on them', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder')
+    const list = await app.inject({ url: '/staged-imports' })
+    expect(list.statusCode).toBe(200)
+    expect(list.json().total).toBe(1)
+    expect(String(list.json().data[0].created_by).toLowerCase()).toBe(HOLDER)
+    const theirs = await db()('nivaro_import_queue').where({ created_by: OTHER }).first()
+    for (const op of ['requeue', 'cancel']) {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/staged-imports/${theirs.id}/${op}`
+      })
+      expect(res.statusCode, op).toBe(404)
+    }
+    expect((await db()('nivaro_import_queue').where({ id: theirs.id }).first()).status).toBe(
+      'failed'
+    )
+  })
+
+  it('a holder sees definition names, never their procedures', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder')
+    const res = await app.inject({ url: '/staged-imports/definitions?all=true' })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().data).toEqual([
+      { id: 1, key: 'invoices', label: 'Invoices', description: null, is_active: true }
+    ])
+  })
+
+  it('definitions, processors and rehearsals stay admin-only for a holder', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    as('holder')
+    for (const [method, url] of [
+      ['GET', '/staged-imports/processors'],
+      ['POST', '/staged-imports/definitions'],
+      ['GET', '/staged-imports/stats']
+    ] as const) {
+      const res = await app.inject({ method, url, payload: method === 'POST' ? {} : undefined })
+      expect(res.statusCode, url).toBe(403)
+    }
+  })
+
+  it('an administrator still lists every run with full definitions', async () => {
+    as('admin')
+    expect((await app.inject({ url: '/staged-imports' })).json().total).toBe(2)
+    const defs = await app.inject({ url: '/staged-imports/definitions' })
+    expect(defs.json().data[0].procedure_body).toContain('sp_secret')
   })
 })
