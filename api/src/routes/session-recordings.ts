@@ -524,7 +524,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
           ? `${origins.clause.replace(/^WHERE /, 'WHERE (')}) AND ${holderSql}`
           : `WHERE ${holderSql}`
         : origins.clause
-      const binds: unknown[] = holderSql ? [...origins.binds, true] : origins.binds
+      const binds: Array<string | boolean> = holderSql ? [...origins.binds, true] : origins.binds
       const rows = rawRows<Record<string, unknown>>(
         await db.raw(
           `SELECT r.${U} AS ${U},
