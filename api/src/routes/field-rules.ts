@@ -180,68 +180,70 @@ export async function fieldRulesRoutes(app: FastifyInstance) {
 
   // POST /field-rules — create rule (admin only)
   // Administrators; holders of core.pipelines.edit for collections they can read.
-  const editRuleById = holderOfKeyForCollection(
-    PIPELINES_EDIT,
-    collectionByParam('nivaro_field_rules', 'id', 'int')
-  )
-  app.post(
-    '/',
-    { preHandler: holderOfKeyForCollection(PIPELINES_EDIT, collectionFromBody()) },
-    async (req, reply) => {
-      const body = req.body as FieldRuleBody
+  // core.pipelines.edit is NOT REGISTERED in this release (controller ruling 2026-12-01): plain
+  // requireAdmin, so neither a grant row nor an extension declaring the key opens these. The
+  // holder gates stay (dormant) for when it is registered again: set PIPELINES_EDIT_SHIPS then.
+  const PIPELINES_EDIT_SHIPS = false as boolean
+  const editRuleById = PIPELINES_EDIT_SHIPS
+    ? holderOfKeyForCollection(PIPELINES_EDIT, collectionByParam('nivaro_field_rules', 'id', 'int'))
+    : [requireAdmin]
+  const newRule = PIPELINES_EDIT_SHIPS
+    ? holderOfKeyForCollection(PIPELINES_EDIT, collectionFromBody())
+    : [requireAdmin]
+  app.post('/', { preHandler: newRule }, async (req, reply) => {
+    const body = req.body as FieldRuleBody
 
-      if (!body.collection || body.trigger_field == null || body.target_field == null) {
-        return reply
-          .code(400)
-          .send({ error: 'collection, trigger_field and target_field are required' })
-      }
-
-      const trigger_op = body.trigger_op ?? 'eq'
-      if (!VALID_OPS.has(trigger_op)) {
-        return reply.code(400).send({ error: `Invalid trigger_op "${trigger_op}"` })
-      }
-
-      const target_type = body.target_type ?? 'set'
-      if (!VALID_TARGET_TYPES.has(target_type)) {
-        return reply.code(400).send({ error: `Invalid target_type "${target_type}"` })
-      }
-
-      const dynamicConfigError = validateDynamicConfig(target_type, body.dynamic_config)
-      if (dynamicConfigError) {
-        return reply.code(400).send({ error: dynamicConfigError })
-      }
-
-      const insert = {
-        collection: body.collection,
-        trigger_field: body.trigger_field,
-        trigger_op,
-        trigger_value: body.trigger_value ?? null,
-        target_field: body.target_field,
-        target_type,
-        target_value: target_type === 'clear' ? null : (body.target_value ?? null),
-        only_when_empty: body.only_when_empty ?? false,
-        dynamic_config: normalizeDynamicConfig(body.dynamic_config),
-        sort: body.sort ?? 0,
-        is_active: body.is_active ?? true,
-        created_by: req.user?.id ?? null,
-        created_at: new Date()
-      }
-
-      const rows = (await db('nivaro_field_rules').insert(insert).returning('id')) as unknown[]
-      const idRow = rows[0] as { id: number } | number
-      const id = typeof idRow === 'object' && idRow !== null ? (idRow as { id: number }).id : idRow
-
-      const created = await db('nivaro_field_rules').where({ id }).first()
-      await logActivity({
-        action: 'create',
-        user: req.user?.id,
-        collection: 'nivaro_field_rules',
-        item: String(id),
-        req
-      })
-      return reply.code(201).send({ data: created })
+    if (!body.collection || body.trigger_field == null || body.target_field == null) {
+      return reply
+        .code(400)
+        .send({ error: 'collection, trigger_field and target_field are required' })
     }
-  )
+
+    const trigger_op = body.trigger_op ?? 'eq'
+    if (!VALID_OPS.has(trigger_op)) {
+      return reply.code(400).send({ error: `Invalid trigger_op "${trigger_op}"` })
+    }
+
+    const target_type = body.target_type ?? 'set'
+    if (!VALID_TARGET_TYPES.has(target_type)) {
+      return reply.code(400).send({ error: `Invalid target_type "${target_type}"` })
+    }
+
+    const dynamicConfigError = validateDynamicConfig(target_type, body.dynamic_config)
+    if (dynamicConfigError) {
+      return reply.code(400).send({ error: dynamicConfigError })
+    }
+
+    const insert = {
+      collection: body.collection,
+      trigger_field: body.trigger_field,
+      trigger_op,
+      trigger_value: body.trigger_value ?? null,
+      target_field: body.target_field,
+      target_type,
+      target_value: target_type === 'clear' ? null : (body.target_value ?? null),
+      only_when_empty: body.only_when_empty ?? false,
+      dynamic_config: normalizeDynamicConfig(body.dynamic_config),
+      sort: body.sort ?? 0,
+      is_active: body.is_active ?? true,
+      created_by: req.user?.id ?? null,
+      created_at: new Date()
+    }
+
+    const rows = (await db('nivaro_field_rules').insert(insert).returning('id')) as unknown[]
+    const idRow = rows[0] as { id: number } | number
+    const id = typeof idRow === 'object' && idRow !== null ? (idRow as { id: number }).id : idRow
+
+    const created = await db('nivaro_field_rules').where({ id }).first()
+    await logActivity({
+      action: 'create',
+      user: req.user?.id,
+      collection: 'nivaro_field_rules',
+      item: String(id),
+      req
+    })
+    return reply.code(201).send({ data: created })
+  })
 
   // PATCH /field-rules/:id — update rule (admin only)
   app.patch<{ Params: { id: string } }>(

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { config } from '../config.js'
 import { db } from '../db/index.js'
-import { requireAdminOrPermission } from '../middleware/authenticate.js'
+import { requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { MAIL_EDIT_TEMPLATES } from '../services/core-permissions/ai-comms-reports.js'
 import {
@@ -392,8 +392,15 @@ async function holderTemplateRefusal(name: string, body: string): Promise<string
 }
 
 export async function mailTemplateRoutes(app: FastifyInstance): Promise<void> {
-  // Administrators, and holders of the special permission `core.mail.edit_templates`.
-  app.addHook('preHandler', requireAdminOrPermission(MAIL_EDIT_TEMPLATES))
+  // `core.mail.edit_templates` is NOT REGISTERED in this release (controller ruling 2026-12-01):
+  // administrators only — plain requireAdmin, so neither a grant row nor an extension declaring
+  // the key opens these routes. The holder checks below stay (dormant) for when it returns: set
+  // MAIL_EDIT_TEMPLATES_SHIPS to true then.
+  const MAIL_EDIT_TEMPLATES_SHIPS = false as boolean
+  app.addHook(
+    'preHandler',
+    MAIL_EDIT_TEMPLATES_SHIPS ? requireAdminOrPermission(MAIL_EDIT_TEMPLATES) : requireAdmin
+  )
 
   /** The preview's baseline data — the editor seeds its test-data panel from
    *  this so what you see is exactly what an empty panel renders with. */

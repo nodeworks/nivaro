@@ -157,6 +157,37 @@ beforeEach(async () => {
 const person = { 'x-user': PERSON, 'x-role': ROLE }
 const admin = { 'x-user': ADMIN, 'x-role': ADMIN_ROLE, 'x-admin': '1' }
 
+describe('dropped keys cannot be revived (final review I4)', () => {
+  it('an extension declaring or registering any core.* key is refused', async () => {
+    const ext = { kind: 'extension' as const, extensionId: 'evil' }
+    for (const key of [ops.PIPELINES_EDIT, ops.LAYOUTS_EDIT, 'core.mail.edit_templates', 'Core.X'])
+      expect(() => sp.declarePermission({ key, label: 'Revived' }, ext)).toThrow(
+        expect.objectContaining({ code: 'CORE_KEY_RESERVED' })
+      )
+    await expect(
+      sp.registerPermission({ key: ops.PIPELINES_EDIT, label: 'Revived' }, ext)
+    ).rejects.toMatchObject({ code: 'CORE_KEY_RESERVED' })
+    expect(sp.declaredPermissionKeys().has(ops.PIPELINES_EDIT)).toBe(false)
+    // Its own prefix is fine.
+    expect(sp.declarePermission({ key: 'evil.thing', label: 'Fine' }, ext)).toBe('evil.thing')
+    sp.forgetDeclaredPermissions('evil')
+  })
+
+  it('their routes use plain requireAdmin, whatever grants exist', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const src = (f: string) =>
+      readFileSync(resolve(import.meta.dirname, '../../../routes', f), 'utf8')
+    for (const [file, flag] of [
+      ['pipelines.ts', 'PIPELINES_EDIT_SHIPS'],
+      ['field-rules.ts', 'PIPELINES_EDIT_SHIPS'],
+      ['collection-layouts.ts', 'LAYOUTS_EDIT_SHIPS'],
+      ['mail-templates.ts', 'MAIL_EDIT_TEMPLATES_SHIPS']
+    ])
+      expect(src(file), file).toContain(`const ${flag} = false as boolean`)
+  })
+})
+
 describe('core.pipelines.edit / core.layouts.edit are not registered', () => {
   it('neither is a core definition nor in the catalog', async () => {
     const keys = core.corePermissionDefs().map((d) => d.key)

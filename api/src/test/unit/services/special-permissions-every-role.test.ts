@@ -65,8 +65,8 @@ const noRole = person(U_NOROLE, null)
 const bot = person(U_BOT, WAITING)
 const smoke = person(U_SMOKE, STAFF)
 
-const STAR = 'core.ask_ai'
-const PLAIN = 'core.export'
+const STAR = 't21.ask_ai'
+const PLAIN = 't21.export'
 
 beforeEach(async () => {
   vi.mocked(logActivity).mockClear()
@@ -248,13 +248,13 @@ describe('every role (default_all_roles)', () => {
   it('a read error keeps sensitive "*" keys closed', async () => {
     await registerStar()
     await sp.registerPermission(
-      { key: 'core.share_public', label: 'Share publicly', defaultRoles: '*', sensitive: true },
+      { key: 't21.share_public', label: 'Share publicly', defaultRoles: '*', sensitive: true },
       ext
     )
-    expect(await sp.hasPermission(staff, 'core.share_public')).toBe(true)
+    expect(await sp.hasPermission(staff, 't21.share_public')).toBe(true)
     sp.dropPermissionCache()
     await k().schema.dropTable('nivaro_permission_grants')
-    expect(await sp.hasPermission(staff, 'core.share_public')).toBe(false)
+    expect(await sp.hasPermission(staff, 't21.share_public')).toBe(false)
     expect(await sp.hasPermission(staff, STAR)).toBe(true)
   })
 
@@ -262,11 +262,11 @@ describe('every role (default_all_roles)', () => {
     await registerStar()
     await registerPlain()
     await sp.registerPermission(
-      { key: 'core.share_public', label: 'Share publicly', defaultRoles: '*', sensitive: true },
+      { key: 't21.share_public', label: 'Share publicly', defaultRoles: '*', sensitive: true },
       ext
     )
     expect([...(await sp.permissionsOf(staff))].sort()).toEqual(
-      [PLAIN, STAR, 'core.share_public'].sort()
+      [PLAIN, STAR, 't21.share_public'].sort()
     ) // good answer, cached
     const real = Date.now()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 45_000) // stale, inside the window
@@ -275,7 +275,7 @@ describe('every role (default_all_roles)', () => {
       // PLAIN comes only from the role grant: the last answer is what serves it.
       expect(await sp.hasPermission(staff, PLAIN)).toBe(true)
       expect(await sp.hasPermission(staff, STAR)).toBe(true)
-      expect(await sp.hasPermission(staff, 'core.share_public')).toBe(false)
+      expect(await sp.hasPermission(staff, 't21.share_public')).toBe(false)
     } finally {
       clock.mockRestore()
     }
@@ -283,20 +283,20 @@ describe('every role (default_all_roles)', () => {
 
   it('the last answer never keeps a timed Added past its end', async () => {
     await registerPlain()
-    await sp.registerPermission({ key: 'core.timed', label: 'Timed' }, ext)
+    await sp.registerPermission({ key: 't21.timed', label: 'Timed' }, ext)
     await sp.setUserGrant(
-      'core.timed',
+      't21.timed',
       U_STAFF,
       'allow',
       { expiresAt: new Date(Date.now() + 40_000).toISOString() },
       admin
     )
-    expect([...(await sp.permissionsOf(staff))].sort()).toEqual([PLAIN, 'core.timed'].sort())
+    expect([...(await sp.permissionsOf(staff))].sort()).toEqual([PLAIN, 't21.timed'].sort())
     const real = Date.now()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 45_000) // the Added has ended
     try {
       await k().schema.dropTable('nivaro_permission_grants')
-      expect(await sp.hasPermission(staff, 'core.timed')).toBe(false)
+      expect(await sp.hasPermission(staff, 't21.timed')).toBe(false)
       expect(await sp.hasPermission(staff, PLAIN)).toBe(true)
     } finally {
       clock.mockRestore()
@@ -341,7 +341,7 @@ describe('keysHeldByOrThrow', () => {
     await sp.setUserGrant('core.old', U_STAFF, 'allow', {}, admin)
     await sp.retireUnregistered(new Set([STAR, PLAIN]), { version: '999.0.0' })
     await sp.setUserGrant(PLAIN, U_WAIT, 'allow', {}, admin)
-    sp.declarePermission({ key: 'core.unsynced_star', label: 'U', defaultRoles: '*' }, ext)
+    sp.declarePermission({ key: 't21.unsynced_star', label: 'U', defaultRoles: '*' }, ext)
     const queries: string[] = []
     const onQuery = (q: { sql: string }) => queries.push(q.sql)
     k().on('query', onQuery)
@@ -353,19 +353,19 @@ describe('keysHeldByOrThrow', () => {
           { id: U_WAIT, role: WAITING, account_kind: null },
           { id: U_NOROLE, role: null }
         ],
-        [STAR, PLAIN, 'core.old', 'core.unsynced_star', 'never.declared']
+        [STAR, PLAIN, 'core.old', 't21.unsynced_star', 'never.declared']
       )
       .finally(() => k().off('query', onQuery))
     expect(queries).toHaveLength(3)
     expect([...(held.get(U_ADMIN) ?? [])].sort()).toEqual(
-      [STAR, PLAIN, 'core.old', 'core.unsynced_star', 'never.declared'].sort()
+      [STAR, PLAIN, 'core.old', 't21.unsynced_star', 'never.declared'].sort()
     )
     expect([...(held.get(U_STAFF) ?? [])].sort()).toEqual(
-      [STAR, PLAIN, 'core.unsynced_star'].sort()
+      [STAR, PLAIN, 't21.unsynced_star'].sort()
     )
     expect([...(held.get(U_WAIT) ?? [])]).toEqual([PLAIN])
     // No role: may sign in, so every-role keys (catalog and declared-only).
-    expect([...(held.get(U_NOROLE) ?? [])].sort()).toEqual([STAR, 'core.unsynced_star'].sort())
+    expect([...(held.get(U_NOROLE) ?? [])].sort()).toEqual([STAR, 't21.unsynced_star'].sort())
   })
 
   it('a machine account on a role that keeps people out holds every-role keys (kind read once)', async () => {

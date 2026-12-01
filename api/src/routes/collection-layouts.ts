@@ -1625,17 +1625,24 @@ export async function collectionLayoutsRoutes(app: FastifyInstance) {
   // collections they see and change in full; never a form's addendum form, pipeline or PDF
   // template (layoutRefFieldsGate). Analysis, drift, role previews and restoring a version stay
   // administrators'.
-  const newLayout = [
-    ...holderOfKeyForCollection(LAYOUTS_EDIT, collectionFromBody()),
-    layoutRefFieldsGate
-  ]
-  const editLayout = [
-    ...holderOfKeyForCollection(
-      LAYOUTS_EDIT,
-      collectionByParam('nivaro_collection_layouts', 'id', 'int')
-    ),
-    layoutRefFieldsGate
-  ]
+  //
+  // NOT REGISTERED in this release (controller ruling 2026-12-01): these routes are
+  // administrators' only — plain requireAdmin, so neither a grant row nor an extension declaring
+  // the key can open them. The holder gates are kept (dormant) for when the key is registered
+  // again: set LAYOUTS_EDIT_SHIPS to true then.
+  const LAYOUTS_EDIT_SHIPS = false as boolean
+  const newLayout = LAYOUTS_EDIT_SHIPS
+    ? [...holderOfKeyForCollection(LAYOUTS_EDIT, collectionFromBody()), layoutRefFieldsGate]
+    : [requireAdmin]
+  const editLayout = LAYOUTS_EDIT_SHIPS
+    ? [
+        ...holderOfKeyForCollection(
+          LAYOUTS_EDIT,
+          collectionByParam('nivaro_collection_layouts', 'id', 'int')
+        ),
+        layoutRefFieldsGate
+      ]
+    : [requireAdmin]
   app.post('/', { preHandler: newLayout }, async (req, reply) => {
     const body = req.body as {
       collection: string

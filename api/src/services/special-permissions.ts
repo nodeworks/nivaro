@@ -695,10 +695,20 @@ const declared = new Map<string, { def: PermissionDef; source: CodeSource }>()
  */
 const loadedExtensions = new Set<string>()
 
-function checkedDef(def: PermissionDef): { key: string; label: string } {
+/** Keys only core may declare: an extension can never revive a dropped core key (core code
+ *  keeps dormant gates for some) or shadow one core will add later. */
+const CORE_PREFIX = 'core.'
+
+function checkedDef(def: PermissionDef, source: CodeSource): { key: string; label: string } {
   const key = typeof def?.key === 'string' ? def.key.trim() : ''
   if (!KEY_RE.test(key) || key.startsWith(CUSTOM_PREFIX))
     throw new SpecialPermissionError(400, 'INVALID_KEY', `Invalid permission key "${key}"`)
+  if (source?.kind !== 'core' && key.toLowerCase().startsWith(CORE_PREFIX))
+    throw new SpecialPermissionError(
+      400,
+      'CORE_KEY_RESERVED',
+      `"${key}": keys starting with "core." belong to Nivaro itself; an extension uses its own prefix`
+    )
   const label = text(def.label, 200)
   if (!label) throw new SpecialPermissionError(400, 'LABEL_REQUIRED', 'A permission needs a name')
   if (
@@ -725,7 +735,7 @@ function sameSource(a: CodeSource, b: CodeSource): boolean {
  * its own definition (an extension reloaded).
  */
 export function declarePermission(def: PermissionDef, source: CodeSource): string {
-  const { key } = checkedDef(def)
+  const { key } = checkedDef(def, source)
   const had = declared.get(key)
   if (had && !sameSource(had.source, source))
     throw new SpecialPermissionError(
@@ -813,7 +823,7 @@ export async function syncDeclaredPermissions(opts?: {
  * change sticks. A named role that does not exist is skipped with one warning.
  */
 export async function registerPermission(def: PermissionDef, source: CodeSource): Promise<void> {
-  const { key, label } = checkedDef(def)
+  const { key, label } = checkedDef(def, source)
   declarePermission(def, source)
   const fields = {
     label,
