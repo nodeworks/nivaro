@@ -126,6 +126,8 @@ vi.mock('../../../services/support-tickets.js', () => ({
   TICKET_STATUSES: ['open', 'in_progress', 'done', 'cancelled'],
   teamIdsOf: vi.fn(async () => []),
   userName: vi.fn(() => null),
+  noteSupportDesk: vi.fn(async () => {}),
+  worksWholeDesk: vi.fn((v: { isAdmin?: boolean }) => !!v.isAdmin),
   viewerOf: vi.fn((req: { user: { id: string } }) => ({ id: req.user.id, isAdmin: false }))
 }))
 

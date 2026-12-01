@@ -31,6 +31,7 @@ import {
   canWorkTicket,
   logTicketEvent,
   nameOf,
+  noteSupportDesk,
   notifyTicket,
   OPEN_STATUSES,
   parseAttachments,
@@ -42,7 +43,8 @@ import {
   type TicketStatus,
   teamIdsOf,
   userName,
-  viewerOf
+  viewerOf,
+  worksWholeDesk
 } from '../services/support-tickets.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
 import { trackerBadgeOf } from '../services/trackers/comment-badge.js'
@@ -703,6 +705,8 @@ export async function applyTicketChange(
 
 export async function supportRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireAuth)
+  // "Work the support desk" (special permission): read once per request, carried by viewerOf.
+  app.addHook('preHandler', noteSupportDesk)
 
   // ── Categories (ticket types) ──────────────────────────────────────────────
 
@@ -827,7 +831,7 @@ export async function supportRoutes(app: FastifyInstance) {
     let unassigned = 0
     let assigned = 0
     if (desk) {
-      const teams = viewer.isAdmin ? null : await teamIdsOf(viewer.id)
+      const teams = worksWholeDesk(viewer) ? null : await teamIdsOf(viewer.id)
       const uq = db('nivaro_tasks')
         .where('kind', SUPPORT_KIND)
         .whereNull('assignee')
@@ -859,7 +863,7 @@ export async function supportRoutes(app: FastifyInstance) {
     }
     const data = await loadSupportAnalytics({
       days,
-      teamIds: viewer.isAdmin ? null : await teamIdsOf(viewer.id),
+      teamIds: worksWholeDesk(viewer) ? null : await teamIdsOf(viewer.id),
       targets: {
         first_response_hours: target(
           req.query.first_response_hours,
@@ -902,7 +906,7 @@ export async function supportRoutes(app: FastifyInstance) {
     const deskScope = qs.scope === 'desk'
     if (deskScope) {
       if (!(await canWorkDesk(viewer))) return reply.code(403).send({ error: 'Forbidden' })
-      if (!viewer.isAdmin) {
+      if (!worksWholeDesk(viewer)) {
         const teams = await teamIdsOf(viewer.id)
         q = q.where((w) =>
           w.whereIn('t.team_id', teams.length ? teams : [-1]).orWhere('t.assignee', viewer.id)
@@ -964,7 +968,7 @@ export async function supportRoutes(app: FastifyInstance) {
   app.get('/workload', async (req, reply) => {
     const viewer = viewerOf(req)
     if (!(await canWorkDesk(viewer))) return reply.code(403).send({ error: 'Forbidden' })
-    const teams = viewer.isAdmin ? null : await teamIdsOf(viewer.id)
+    const teams = worksWholeDesk(viewer) ? null : await teamIdsOf(viewer.id)
     const open = db('nivaro_tasks as t')
       .where('t.kind', SUPPORT_KIND)
       .whereIn('t.status', OPEN_STATUSES)

@@ -49,10 +49,37 @@ export interface TicketRow {
 export interface TicketViewer {
   id: string
   isAdmin: boolean
+  /** Holds "Work the support desk" (special permission): works every ticket on the desk, as a
+   *  team member does for their team. Never anything admin-only (request types, rules). */
+  desk?: boolean
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Set by the support routes' hook: the caller holds "Work the support desk". */
+    supportDesk?: boolean
+  }
 }
 
 export function viewerOf(req: FastifyRequest): TicketViewer {
-  return { id: String(req.user!.id).toUpperCase(), isAdmin: !!req.isAdmin }
+  return {
+    id: String(req.user!.id).toUpperCase(),
+    isAdmin: !!req.isAdmin,
+    desk: !req.isAdmin && req.supportDesk === true
+  }
+}
+
+/** Notes on the request whether its (non-admin) caller holds "Work the support desk". */
+export async function noteSupportDesk(req: FastifyRequest): Promise<void> {
+  if (req.isAdmin || !req.user) return
+  const { hasPermission } = await import('./special-permissions.js')
+  const { SUPPORT_WORK_DESK } = await import('./core-permissions/admin-abilities.js')
+  req.supportDesk = await hasPermission(req.user, SUPPORT_WORK_DESK, req)
+}
+
+/** Works every ticket on the desk: an administrator or a holder of "Work the support desk". */
+export function worksWholeDesk(viewer: TicketViewer): boolean {
+  return viewer.isAdmin || viewer.desk === true
 }
 
 const same = (a: string | null | undefined, b: string | null | undefined) =>
@@ -70,7 +97,7 @@ export async function teamIdsOf(userId: string): Promise<number[]> {
 /** Can this person work tickets at all (the desk)? Administrators, or members
  *  of a team some active category routes to. */
 export async function canWorkDesk(viewer: TicketViewer): Promise<boolean> {
-  if (viewer.isAdmin) return true
+  if (worksWholeDesk(viewer)) return true
   const teams = await teamIdsOf(viewer.id)
   if (!teams.length) return false
   const hit = await db('nivaro_task_categories')
@@ -83,7 +110,7 @@ export async function canWorkDesk(viewer: TicketViewer): Promise<boolean> {
 
 /** requester, assignee, administrators, members of the ticket's team. */
 export async function canSeeTicket(viewer: TicketViewer, t: TicketRow): Promise<boolean> {
-  if (viewer.isAdmin) return true
+  if (worksWholeDesk(viewer)) return true
   if (same(t.created_by, viewer.id) || same(t.assignee, viewer.id)) return true
   if (t.team_id != null) return (await teamIdsOf(viewer.id)).includes(Number(t.team_id))
   return false
@@ -91,7 +118,7 @@ export async function canSeeTicket(viewer: TicketViewer, t: TicketRow): Promise<
 
 /** Who may work (claim, reassign, change status of) this ticket. */
 export async function canWorkTicket(viewer: TicketViewer, t: TicketRow): Promise<boolean> {
-  if (viewer.isAdmin || same(t.assignee, viewer.id)) return true
+  if (worksWholeDesk(viewer) || same(t.assignee, viewer.id)) return true
   if (t.team_id != null) return (await teamIdsOf(viewer.id)).includes(Number(t.team_id))
   return false
 }

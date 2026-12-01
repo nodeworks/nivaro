@@ -992,3 +992,62 @@ describe('core.mail.resend', () => {
     expect((await app.inject({ url: '/mail-log' })).json().code).toBe('API_KEY_SCOPE_MISSING')
   })
 })
+
+// ─── core.support.work_desk ──────────────────────────────────────────────────
+
+describe('core.support.work_desk', () => {
+  const KEY = 'core.support.work_desk'
+  const ticket = { id: 5, created_by: ADMIN, assignee: null, team_id: 42 } as never
+
+  beforeAll(async () => {
+    if (!(await db().schema.hasTable('nivaro_user_group_members')))
+      await db().schema.createTable('nivaro_user_group_members', (t) => {
+        t.uuid('user')
+        t.integer('group_id')
+      })
+    if (!(await db().schema.hasTable('nivaro_task_categories')))
+      await db().schema.createTable('nivaro_task_categories', (t) => {
+        t.increments('id')
+        t.integer('team_id')
+        t.boolean('is_active')
+      })
+  })
+
+  const viewerFor = async (who: 'holder' | 'other' | 'admin', viewAs = false) => {
+    as(who, { viewAs })
+    const s = await import('../../../services/support-tickets.js')
+    const req = { user: { ...h.who }, isAdmin: h.admin } as unknown as FastifyRequest
+    await s.noteSupportDesk(req)
+    return { s, viewer: s.viewerOf(req) }
+  }
+
+  it('a non-holder outside the ticket’s team is refused exactly as before', async () => {
+    const { s, viewer } = await viewerFor('other')
+    expect(viewer.desk).toBe(false)
+    expect(await s.canWorkDesk(viewer)).toBe(false)
+    expect(await s.canSeeTicket(viewer, ticket)).toBe(false)
+    expect(await s.canWorkTicket(viewer, ticket)).toBe(false)
+  })
+
+  it('a holder works every ticket on the desk, without becoming admin', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    const { s, viewer } = await viewerFor('holder')
+    expect(viewer).toMatchObject({ isAdmin: false, desk: true })
+    expect(await s.canWorkDesk(viewer)).toBe(true)
+    expect(await s.canSeeTicket(viewer, ticket)).toBe(true)
+    expect(await s.canWorkTicket(viewer, ticket)).toBe(true)
+    expect(s.worksWholeDesk(viewer)).toBe(true)
+  })
+
+  it('View-as of a holder behaves as the holder', async () => {
+    h.holds.add(`${HOLDER}:${KEY}`)
+    const { viewer } = await viewerFor('holder', true)
+    expect(viewer.desk).toBe(true)
+  })
+
+  it('an administrator is unchanged (no desk flag needed)', async () => {
+    const { s, viewer } = await viewerFor('admin')
+    expect(viewer.desk).toBe(false)
+    expect(await s.canWorkTicket(viewer, ticket)).toBe(true)
+  })
+})
