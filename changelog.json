@@ -1,10 +1,620 @@
 {
-  "generated_at": "2026-12-01T22:46:06.913Z",
+  "generated_at": "2026-12-02T00:05:09.290Z",
   "releases": [
+    {
+      "version": "0.3.231",
+      "tag": "v0.3.231",
+      "date": "2026-12-01T19:04:52-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "react",
+              "text": "export SpecialPermissionsView for efp-new",
+              "hash": "714d0f2eb"
+            },
+            {
+              "section": "Added",
+              "scope": "special-permissions",
+              "text": "show \"Every role\" keys honestly; group the list by purpose",
+              "hash": "a7bc705b6"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "item actions may name a special permission",
+              "hash": "913769013"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "holder pages read only their own routes",
+              "hash": "2a6834a02"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "transition editor gets \"Who can make this move\"",
+              "hash": "ca7789f15"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "chat offers public channels and record huddles to holders only",
+              "hash": "e0421a216"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Approve, New dashboard and New report follow the server's rule",
+              "hash": "e22c96795"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "jobs and monitors pages follow ops.view_health and jobs.run_now",
+              "hash": "d064ed8d7"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "import console opens collection imports to core.imports.run holders",
+              "hash": "7512e9df3"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "session replays watch-only for core.replays.watch holders",
+              "hash": "5ef075096"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Traffic Map is read-only for core.traffic_map.view holders",
+              "hash": "360866ba4"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "owner-matrix holders open the matrix; owner add flags match the POST",
+              "hash": "f86060347"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "role pickers offer special permissions where the server honours them",
+              "hash": "43aba12be"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "admin nav, hub tabs and page guard follow special permissions",
+              "hash": "ae9af9f58"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "\"every role\" is a standing rule, plus a strict reader",
+              "hash": "739c2d363"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Bulk edit from lists for holders",
+              "hash": "f663b6344"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "settings role lists accept perm: entries + group-1 keys",
+              "hash": "5b0df3845"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Work the support desk for holders",
+              "hash": "9e3d9ae98"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "record-flow role lists accept perm: entries",
+              "hash": "9f103f8fd"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "AI, communication and reports special permissions",
+              "hash": "feb65447a"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Resend emails for holders",
+              "hash": "adc731765"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "core.layouts.edit and core.pipelines.edit route gates",
+              "hash": "451d7131f"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Read the full activity log for holders",
+              "hash": "4297a0cbb"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "records and workflow special permissions",
+              "hash": "79534bc18"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Share dashboards publicly gates new public links",
+              "hash": "95d3d12b2"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Schedule reports for holders",
+              "hash": "44b1546ed"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "core.pipelines.edit opens field-rule writes",
+              "hash": "dc2c2e1d9"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "integrations, people and operations special permissions",
+              "hash": "6c355433e"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Run imports for holders",
+              "hash": "add127bc2"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "admin abilities group and Watch session replays",
+              "hash": "8afeade6b"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "requireAdminOrPermission preHandler",
+              "hash": "f6dc403db"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "ctx.permissions, /auth/me permissions and boot wiring",
+              "hash": "4906d1dc4"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "REST API /api/special-permissions",
+              "hash": "2b8cdc5fd"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "browser rule and role picker special permissions group",
+              "hash": "8907c6d33"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "special permissions on a person's page",
+              "hash": "7ee3df38c"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "Special permissions page (shared) + admin host",
+              "hash": "172178aee"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "evaluator, registry and grants",
+              "hash": "3c659ca33"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "pure role-list rule with API and browser twins",
+              "hash": "b6ff6d8f3"
+            },
+            {
+              "section": "Added",
+              "scope": "permissions",
+              "text": "tables for special permissions (migration 600)",
+              "hash": "061519cc2"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "item action permission refuses scoped API keys",
+              "hash": "fc6413619"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "the permission page says when it couldn't check where a key is used",
+              "hash": "218adbfe3"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "permissionsOf hands each caller its own copy",
+              "hash": "1d1acb2ea"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "anyone may still list, revoke and delete their own API keys",
+              "hash": "7e67d1bac"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "sync job holders run only push jobs that write nothing back",
+              "hash": "1c2f2963e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "a Traffic Map watcher whose kind changed is fed afresh",
+              "hash": "6efe8ca1c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "layout role lists match a role id in any letter case",
+              "hash": "3d8362b6b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "a holder runs a pull sync job only if they may write its collection",
+              "hash": "6560b8166"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "Traffic Map watchers re-gated when their permissions change",
+              "hash": "8bd2534e0"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "drop core.pipelines.edit_owner_matrix from this release",
+              "hash": "c08accf74"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "dropped keys stay admin-only; core.* keys only from core",
+              "hash": "a4a629421"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "owner-matrix self-assign checks use canonical ids and judge the whole step",
+              "hash": "0be006086"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "Task 19 review — Teams stays open, access states, no render-time state",
+              "hash": "055ebf0c7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "owner-matrix holders never make themselves owners",
+              "hash": "dd2c8a4bd"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "a holder's webhook stops when its maker loses the right",
+              "hash": "40f5f20a8"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "every-role keys follow the sign-in rule exactly",
+              "hash": "3ebcc68c7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "cloud declares core permissions and /admin/migrate writes the catalog",
+              "hash": "083a9a849"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "webhook ownership follows the newest create, in one read",
+              "hash": "50ba7d4ad"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "exact key field shapes; per-key security tests for Task 18",
+              "hash": "18a01237d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "drop core.mail.edit_templates from this release",
+              "hash": "b64cfae3c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "a holder's audit CSV gets the table's 30-day window",
+              "hash": "8cc679e71"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "holder activity reach is windowed and built once",
+              "hash": "f047f125d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "reassign owners never admits a self-add",
+              "hash": "7726ede2f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "Task 18 review — webhooks own-only, teams, keys, layouts/pipelines dropped",
+              "hash": "818a6a5a6"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "Traffic Map holders never see View-as; rule checks per row",
+              "hash": "9dd0a9b0e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "a stale answer stands in for at most a minute",
+              "hash": "ba918617f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "Task 16 review fixes, records and workflow keys",
+              "hash": "a6a442479"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "type the replay people bindings (typecheck)",
+              "hash": "23caa3db0"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "email-template holders get a strict Liquid allowlist",
+              "hash": "509b454cb"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "a read error never opens what is known closed",
+              "hash": "98b594d1d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "a holder's mail-log total counts the exact page set",
+              "hash": "48ce83ab5"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "replay holders never watch View-as or admin sessions",
+              "hash": "e0dbb8c1a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "pipeline holders keep moves and bindings inside their pipeline",
+              "hash": "08433f806"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "repair-row treats unreadable matches as no match",
+              "hash": "93d5f63ab"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "scheduled reports judge a non-admin creator at every run",
+              "hash": "8e25db681"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "a holder's activity log is their own reach only",
+              "hash": "7492290c3"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "role-list readers left behind by the perm: rule",
+              "hash": "e6b0cdedf"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "pipeline holders never touch automated moves",
+              "hash": "0946a8ac0"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "group 5 review fixes",
+              "hash": "ba02fcf1b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "imports never reach beyond the holder's own access",
+              "hash": "b99ccc48d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "retention perm: exclusions fail closed, one read per run",
+              "hash": "cc1a4b01b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "owner impact gate fails closed",
+              "hash": "f07b3973c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "tighten Task 18 holder gates after security review",
+              "hash": "23f915c9c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "Traffic Map holders read only the map; chat widening needs the key",
+              "hash": "de5357e79"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "records-workflow holders judged as themselves",
+              "hash": "beac6a0f6"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "one activity gate for every holder-reachable read",
+              "hash": "b1ce9840d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "whole records-workflow hunks in pipelines, gate and bulk actions",
+              "hash": "ca3638c16"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "retire only what this process can vouch for",
+              "hash": "c062a6c67"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "ended exceptions read-only; catalog key in the query-key registry",
+              "hash": "d79aa9871"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "uuid-check ids, chunked detail lookup, no OAuth writes",
+              "hash": "96ac91941"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "field lock role rule matches role ids only",
+              "hash": "9d3c861bc"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "log and announce a retired key coming back",
+              "hash": "54a69c19c"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": "permissions",
+              "text": "holders list, every-role rule, sensitive keys, what is left out",
+              "hash": "a3ddf78b3"
+            },
+            {
+              "section": "Documentation",
+              "scope": "permissions",
+              "text": "special permissions section, www markers, README",
+              "hash": "e85f03ab9"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "lint",
+              "text": "clear two lint:traps false positives",
+              "hash": "e204b3341"
+            },
+            {
+              "section": "Other",
+              "scope": "permissions",
+              "text": "type the wrapped authenticate mock factory",
+              "hash": "2cf7172b0"
+            },
+            {
+              "section": "Other",
+              "scope": "permissions",
+              "text": "API suite follows the special-permission gates",
+              "hash": "013658f2a"
+            },
+            {
+              "section": "Other",
+              "scope": "permissions",
+              "text": "layout and oauth route mocks know requireAdminOrPermission",
+              "hash": "861d1162e"
+            }
+          ]
+        }
+      ],
+      "count": 97
+    },
     {
       "version": "0.3.230",
       "tag": "v0.3.230",
-      "date": "2026-12-01T17:45:46-05:00",
+      "date": "2026-12-01T17:46:07-05:00",
       "sections": [
         {
           "label": "Fixed",
