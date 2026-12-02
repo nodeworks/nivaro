@@ -179,6 +179,15 @@ export async function buildRealtimeServer(): Promise<FastifyInstance> {
     startBreakerSync(app.redis as never)
   }
 
+  // Special permissions: core's keys declared here too (server.ts does the same), so a catalog
+  // read error or a key not yet written still answers core's every-role keys from code — the
+  // record-room huddle Start and traffic-map holder joins judged on this process.
+  try {
+    ;(await import('./services/core-permissions/index.js')).declareCorePermissions()
+  } catch (err) {
+    app.log.warn({ err }, '[special-permissions] core declaration failed')
+  }
+
   await app.register(socketioPlugin)
   {
     const { setAppRef, setIo } = await import('./services/io-holder.js')

@@ -778,7 +778,8 @@ export async function approvalsRoutes(app: FastifyInstance) {
         Array.from({ length: Math.min(4, pending.length) }, async () => {
           while (next < pending.length) {
             const inst = pending[next++]
-            canDecide.set(inst.id, await decideOne(inst))
+            // One instance that cannot be judged shows no buttons; the list still answers.
+            canDecide.set(inst.id, await decideOne(inst).catch(() => false))
           }
         })
       )

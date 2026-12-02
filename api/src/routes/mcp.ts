@@ -348,7 +348,8 @@ async function authenticateMcp(
   }
   // Special permission core.mcp.connect (every role holds it from its first seeding): a person
   // it was taken from connects no AI app, and a connection they already made stops working.
-  if (!(await hasPermission(req.user, MCP_CONNECT, req))) {
+  // Admins first: an admin is never refused by a failed permission or admin read.
+  if (!req.isAdmin && !(await hasPermission(req.user, MCP_CONNECT, req))) {
     reply.code(403).send({
       jsonrpc: '2.0',
       error: {

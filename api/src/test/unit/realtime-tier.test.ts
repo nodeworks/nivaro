@@ -345,6 +345,13 @@ describe('realtime tier (NIVARO_ROLE=realtime + SOCKETS=off)', () => {
     expect([...servedRealtimeRoutes()].sort()).toEqual([...REALTIME_HTTP_ROUTES].sort())
   })
 
+  it("declares core's special permissions, so every-role keys answer from code (huddle Start)", async () => {
+    // Only the realtime server ran here (the web process is the socket plugin alone).
+    const { declaredPermissionKeys } = await import('../../services/special-permissions.js')
+    expect(declaredPermissionKeys().has('core.chat.record_huddle')).toBe(true)
+    expect(declaredPermissionKeys().has('core.traffic_map.view')).toBe(true)
+  })
+
   it('answers anything else with a 404 that says where to route it', async () => {
     for (const url of ['/api/items/projects', '/api/auth/me', '/api/stream', '/api/graphql']) {
       const res = await realtime.inject({ method: 'GET', url })

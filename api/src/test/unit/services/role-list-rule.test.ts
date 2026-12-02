@@ -3,7 +3,8 @@ import {
   isPermEntry,
   listAllows,
   PERM_PREFIX,
-  permKeyOf
+  permKeyOf,
+  roleListEntries
 } from '../../../services/role-list-rule.js'
 
 const ROLE = 'dcd96470-1111-2222-3333-444455556666'
@@ -47,5 +48,17 @@ describe('role-list rule', () => {
       true
     )
     expect(listAllows(['junk', 'perm:'], who(), false)).toBe(false)
+  })
+  it('a role list stored as TEXT (JSON array or comma list) reads like the server', () => {
+    expect(listAllows(JSON.stringify([ROLE]), who({ roleId: ROLE }), false)).toBe(true)
+    expect(listAllows(`other, ${ROLE.toUpperCase()}`, who({ roleId: ROLE }), false)).toBe(true)
+    expect(listAllows(ROLE, who({ roleId: ROLE }), false)).toBe(true)
+    expect(listAllows('perm:efp.x', who({ permissions: new Set(['efp.x']) }), false)).toBe(true)
+    expect(listAllows(JSON.stringify(['other']), who({ roleId: ROLE }), true)).toBe(false)
+    // Empty text keeps the empty meaning; blank entries are not empty.
+    expect(listAllows('', who(), true)).toBe(true)
+    expect(listAllows('[]', who(), true)).toBe(true)
+    expect(listAllows('[""]', who(), true)).toBe(false)
+    expect(roleListEntries('[""]')).toEqual([''])
   })
 })

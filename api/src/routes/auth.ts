@@ -1344,13 +1344,20 @@ export async function authRoutes(app: FastifyInstance) {
         app_access: req.userRole?.app_access ?? false,
         // Special permissions this person holds (migration 600), sorted; admins: every key that is
         // not retired. Under View-as req.user is the person, so these are theirs. Apps gate on it
-        // (usePermission); the server still judges every action itself.
-        permissions: await import('../services/special-permissions.js')
-          .then(async (m) => [...(await m.permissionsOf(req.user as User, req))].sort())
+        // (usePermission); the server still judges every action itself. LEFT OUT when the read
+        // failed (never `[]`): a missing field means "unknown" and apps keep their 0.3.230
+        // behaviour instead of hiding every-role abilities.
+        ...(await import('../services/special-permissions.js')
+          .then(async (m) => {
+            const held = await m.permissionsKnownOf(req.user as User)
+            if (held) return { permissions: [...held].sort() }
+            req.log.warn('[special-permissions] /auth/me permissions not known (read failed)')
+            return {}
+          })
           .catch((err) => {
             req.log.warn({ err }, '[special-permissions] /auth/me permissions failed')
-            return [] as string[]
-          }),
+            return {}
+          })),
         // Still in the new-user flow (migration 330): 'first_access' (nothing asked yet) |
         // 'needs_authorization' (waiting for review) | null. By the settings' role ids, never a
         // role name — apps show the awaiting-authorization screen from it.

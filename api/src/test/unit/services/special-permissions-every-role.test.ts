@@ -135,13 +135,13 @@ describe('every role (default_all_roles)', () => {
     expect(await sp.hasPermission(staff, STAR)).toBe(true)
     // Exactly "may sign in" (auth/role-sign-in.ts): a person on a role with sign-in off is not
     // reached; a person with no role and a machine account on that role are; the Hub smoke
-    // identity never.
+    // identity holds the plain (not sensitive) every-role keys only (0.3.230: its reads passed).
     expect(await sp.hasPermission(waiting, STAR)).toBe(false)
     expect(await sp.hasPermission(noRole, STAR)).toBe(true)
     expect(await sp.hasPermission(bot, STAR)).toBe(true)
     expect(
       await sp.hasPermission({ ...smoke, account_kind: 'hub_smoke' } as unknown as User, STAR)
-    ).toBe(false)
+    ).toBe(true)
     expect(await sp.hasPermission(admin, STAR)).toBe(true)
   })
 
@@ -258,7 +258,7 @@ describe('every role (default_all_roles)', () => {
     expect(await sp.hasPermission(staff, STAR)).toBe(true)
   })
 
-  it("a read error serves this person's last good answer within ~60 s, minus sensitive keys", async () => {
+  it("a read error serves this person's last good answer within ~60 s, sensitive keys included", async () => {
     await registerStar()
     await registerPlain()
     await sp.registerPermission(
@@ -275,7 +275,8 @@ describe('every role (default_all_roles)', () => {
       // PLAIN comes only from the role grant: the last answer is what serves it.
       expect(await sp.hasPermission(staff, PLAIN)).toBe(true)
       expect(await sp.hasPermission(staff, STAR)).toBe(true)
-      expect(await sp.hasPermission(staff, 't21.share_public')).toBe(false)
+      // 0.3.230 had no such check: a sensitive '*' key (mcp.connect) stays held on a fresh answer.
+      expect(await sp.hasPermission(staff, 't21.share_public')).toBe(true)
     } finally {
       clock.mockRestore()
     }
@@ -333,6 +334,77 @@ describe('every role (default_all_roles)', () => {
   })
 })
 
+describe('0.3.230 parity (no new grant changes nothing)', () => {
+  const SHARE = 't21.share_public'
+  const registerShare = () =>
+    sp.registerPermission(
+      { key: SHARE, label: 'Share publicly', defaultRoles: '*', sensitive: true },
+      ext
+    )
+
+  it('the Hub smoke identity holds plain every-role keys, never sensitive or role-granted ones', async () => {
+    await registerStar()
+    await registerPlain()
+    await registerShare()
+    const smokeUser = { ...smoke, account_kind: 'hub_smoke' } as unknown as User
+    expect(await sp.hasPermission(smokeUser, STAR)).toBe(true)
+    expect(await sp.hasPermission(smokeUser, SHARE)).toBe(false)
+    // Its role (Staff) holds PLAIN through a role grant: the smoke identity does not.
+    expect(await sp.hasPermission(smokeUser, PLAIN)).toBe(false)
+    // A read error: the same plain every-role keys.
+    sp.dropPermissionCache()
+    await k().schema.dropTable('nivaro_permission_grants')
+    expect([...(await sp.permissionsOf(smokeUser))]).toEqual([STAR])
+  })
+
+  it('an app behind migration 600 (no tables): every-role keys are held, sensitive ones too', async () => {
+    await registerStar()
+    await registerShare()
+    sp.dropPermissionCache()
+    await down(k())
+    // What 0.3.230 did: anyone signed in could connect AI apps and share dashboards.
+    expect(await sp.hasPermission(staff, SHARE)).toBe(true)
+    expect(await sp.hasPermission(staff, STAR)).toBe(true)
+    expect(await sp.hasPermission(noRole, SHARE)).toBe(true)
+    // A role that keeps people out still holds nothing; admins hold every declared key.
+    expect(await sp.hasPermission(waiting, SHARE)).toBe(false)
+    expect([...(await sp.permissionsOf(admin))]).toEqual(expect.arrayContaining([STAR, SHARE]))
+    // The smoke identity: plain ones only.
+    const smokeUser = { ...smoke, account_kind: 'hub_smoke' } as unknown as User
+    expect(await sp.hasPermission(smokeUser, STAR)).toBe(true)
+    expect(await sp.hasPermission(smokeUser, SHARE)).toBe(false)
+  })
+
+  it('a read-error answer is kept a few seconds: the database is not asked on every call', async () => {
+    await registerStar()
+    sp.dropPermissionCache()
+    await k().schema.dropTable('nivaro_permission_grants')
+    expect(await sp.hasPermission(staff, STAR)).toBe(true)
+    const queries: string[] = []
+    const onQuery = (q: { sql: string }) => queries.push(q.sql)
+    k().on('query', onQuery)
+    try {
+      for (let i = 0; i < 5; i++) expect(await sp.hasPermission(staff, STAR)).toBe(true)
+    } finally {
+      k().off('query', onQuery)
+    }
+    // Only the admin check reads (permissions.ts is mocked to read the role); nothing on the
+    // permission tables.
+    expect(queries.filter((q) => /nivaro_permission/.test(q))).toEqual([])
+    // ...and it ends after a few seconds.
+    const real = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 6_000)
+    try {
+      k().on('query', onQuery)
+      await sp.hasPermission(staff, STAR)
+      k().off('query', onQuery)
+      expect(queries.some((q) => /nivaro_permission/.test(q))).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+})
+
 describe('keysHeldByOrThrow', () => {
   it('answers each person by the same rules, in three reads (catalog, roles, grants)', async () => {
     await registerStar()
@@ -360,9 +432,7 @@ describe('keysHeldByOrThrow', () => {
     expect([...(held.get(U_ADMIN) ?? [])].sort()).toEqual(
       [STAR, PLAIN, 'core.old', 't21.unsynced_star', 'never.declared'].sort()
     )
-    expect([...(held.get(U_STAFF) ?? [])].sort()).toEqual(
-      [STAR, PLAIN, 't21.unsynced_star'].sort()
-    )
+    expect([...(held.get(U_STAFF) ?? [])].sort()).toEqual([STAR, PLAIN, 't21.unsynced_star'].sort())
     expect([...(held.get(U_WAIT) ?? [])]).toEqual([PLAIN])
     // No role: may sign in, so every-role keys (catalog and declared-only).
     expect([...(held.get(U_NOROLE) ?? [])].sort()).toEqual([STAR, 't21.unsynced_star'].sort())

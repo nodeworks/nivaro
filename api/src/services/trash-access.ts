@@ -13,9 +13,13 @@ import { hasPermission } from './special-permissions.js'
  * A trash snapshot cannot be checked against a row filter or a User Scope, so someone else's
  * entry opens only where nothing narrows what the person reads in that collection (no row
  * filter, no restrict-mode User Scope reaching it, no strict dimension) and they could have read,
- * changed and deleted (purge) / created (restore) that record while it was live. An administrator
- * passes the permission check but is judged against their own restrict scopes like anyone
- * (compileAccessGates with actingAdmin). A key narrowed to collections or actions never opens it.
+ * changed and deleted (purge) / created (restore) that record while it was live. A key narrowed
+ * to collections or actions never opens it.
+ *
+ * Administrators are NOT judged here (0.3.230 parity): an unrestricted one sees every entry on
+ * the trash routes' own path; a RESTRICTED one (restrict User Scope) keeps only their OWN
+ * deletions in the trash — holding every key gives them nothing here — and undo of someone
+ * else's delete stays open to any administrator (activity-undo-deps mayRestoreOthers).
  */
 export type OthersTrashAbility = 'purge' | 'restore'
 
@@ -50,14 +54,13 @@ async function judge(
   if (!user?.id) return false
   if ((user.api_key_scope_restrictions?.length ?? 0) > 0 || (user.api_key_scopes?.length ?? 0) > 0)
     return false
-  const actingAdmin = req.isAdmin === true
+  // A (restricted) administrator: their own deletions only, as before special permissions.
+  if (req.isAdmin === true) return false
   if (!(await hasPermission(user, ability === 'purge' ? RECORDS_PURGE : RECORDS_RESTORE, req)))
     return false
-  if (!actingAdmin) {
-    if (!(await can(user, ability === 'purge' ? 'delete' : 'create', collection))) return false
-    if (!(await can(user, 'update', collection))) return false
-  }
-  const g = await compileAccessGates(user, collection, { actingAdmin })
+  if (!(await can(user, ability === 'purge' ? 'delete' : 'create', collection))) return false
+  if (!(await can(user, 'update', collection))) return false
+  const g = await compileAccessGates(user, collection, { actingAdmin: false })
   return g.permitted && !g.rowFilter && g.scopes.length === 0 && !g.strict
 }
 
@@ -71,6 +74,8 @@ export async function othersTrashCollections(
 ): Promise<string[]> {
   const user = req.user
   if (!user?.id) return []
+  // A (restricted) administrator: their own deletions only (see othersTrashOpen).
+  if (req.isAdmin === true) return []
   const [purge, restore] = await Promise.all([
     hasPermission(user, RECORDS_PURGE, req),
     hasPermission(user, RECORDS_RESTORE, req)

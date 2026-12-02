@@ -132,7 +132,7 @@ describe('/auth/me permissions', () => {
 })
 
 describe('/auth/me permissions when the read fails', () => {
-  it('logs the failure and answers []', async () => {
+  it('logs the failure and leaves the field out (unknown, never [])', async () => {
     const warn = vi.fn()
     const logger = {
       level: 'info',
@@ -163,7 +163,8 @@ describe('/auth/me permissions when the read fails', () => {
       }
       const res = await logged.inject({ url: '/auth/me' })
       expect(res.statusCode).toBe(200)
-      expect(res.json().data.permissions).toEqual([])
+      // 0.3.230 had no field: apps keep their old behaviour when it is missing.
+      expect('permissions' in res.json().data).toBe(false)
       expect(warn).toHaveBeenCalledWith(
         expect.objectContaining({ err: expect.any(Error) }),
         '[special-permissions] /auth/me permissions failed'
@@ -171,5 +172,11 @@ describe('/auth/me permissions when the read fails', () => {
     } finally {
       await logged.close()
     }
+  })
+
+  it('a grants read that fails (no fresh last answer) leaves the field out too', async () => {
+    h.user = { id: PERSON, role: STAFF_ROLE }
+    await db().schema.dropTable('nivaro_permission_grants')
+    expect('permissions' in (await me())).toBe(false)
   })
 })

@@ -196,7 +196,9 @@ export async function apiKeysRoutes(app: FastifyInstance) {
     if (mintRefusal) return reply.code(403).send(mintRefusal)
     const body = (req.body ?? {}) as ApiKeyBody
     if (!body.name?.trim()) return reply.code(400).send({ error: 'name is required' })
-    const shapeError = apiKeyFieldShapeError(body as Record<string, unknown>)
+    // The exact-shape check guards a holder's tighten check; administrators keep the 0.3.230
+    // handling of loose values (written as sent).
+    const shapeError = req.isAdmin ? null : apiKeyFieldShapeError(body as Record<string, unknown>)
     if (shapeError) return reply.code(400).send({ error: shapeError })
     // A holder's key is always their own.
     if (
@@ -274,8 +276,9 @@ export async function apiKeysRoutes(app: FastifyInstance) {
     const existing = await db('nivaro_api_keys').where({ id }).first()
     if (!ownKey(req, existing)) return reply.code(404).send({ error: 'API key not found' })
     // Every judged field must already be the exact value that is stored (true, not 1 / 'true'):
-    // the tighten check below and the write read the same values.
-    const shapeError = apiKeyFieldShapeError(body as Record<string, unknown>)
+    // the tighten check below and the write read the same values. Only a holder is judged by
+    // it; administrators keep the 0.3.230 handling (written as sent).
+    const shapeError = req.isAdmin ? null : apiKeyFieldShapeError(body as Record<string, unknown>)
     if (shapeError) return reply.code(400).send({ error: shapeError })
     // A holder only tightens their key: an administrator may have narrowed it.
     if (!req.isAdmin) {

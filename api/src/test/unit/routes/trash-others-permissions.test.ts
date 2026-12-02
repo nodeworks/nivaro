@@ -150,14 +150,34 @@ describe("someone else's trash entry", () => {
   })
 })
 
-it("an administrator with a restrict User Scope is judged by it on others' entries", async () => {
+it('an administrator with a restrict User Scope keeps their own deletions only (0.3.230)', async () => {
   s.isAdmin = true
   s.restricted = true
   s.holds.add('p:core.records.purge')
+  s.holds.add('p:core.records.restore')
   s.scopes = [{ dimension: 'zone' }]
   expect((await purge()).statusCode).toBe(403)
+  expect((await restore()).statusCode).toBe(403)
+  // Even in a collection their scope does not reach: holding every key adds nothing for them.
   s.scopes = []
+  expect((await purge()).statusCode).toBe(403)
+  expect((await restore()).statusCode).toBe(403)
+  // Their own deletion: as before.
+  s.trash[0].deleted_by = 'p'
   expect((await purge()).statusCode).toBe(200)
+})
+
+it("the trash list offers a restricted administrator no one else's collections", async () => {
+  const { othersTrashCollections } = await import('../../../services/trash-access.js')
+  s.holds.add('p:core.records.purge')
+  s.holds.add('p:core.records.restore')
+  expect(await othersTrashCollections({ user: s.user, isAdmin: true } as never)).toEqual([])
+})
+
+it('an unrestricted administrator reaches every entry, as before', async () => {
+  s.isAdmin = true
+  expect((await purge()).statusCode).toBe(200)
+  expect((await restore()).statusCode).toBe(200)
 })
 
 it('their own deletion works for anyone, holder or not', async () => {

@@ -84,6 +84,9 @@ const filterFieldsOf = (
 /** An administrator, or a holder of `core.notifications.manage_others`, may act on another
  *  person's subscriptions. */
 async function mayManageOthers(req: FastifyRequest): Promise<boolean> {
+  // An administrator first, any key (a collection-scoped admin key included), as on 0.3.230;
+  // a holder through the permission gate (which refuses a scoped key).
+  if (req.isAdmin) return true
   return (await adminOrPermissionRefusal(req, NOTIFICATIONS_MANAGE_OTHERS)) === null
 }
 

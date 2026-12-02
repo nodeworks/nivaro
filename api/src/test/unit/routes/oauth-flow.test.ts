@@ -43,10 +43,16 @@ vi.mock('../../../middleware/authenticate.js', () => {
   const m = {
     requireAuth: vi.fn(async () => {}),
     authenticate: vi.fn(
-      async (req: { session?: { userId?: string }; authMethod?: string; user?: unknown }) => {
+      async (req: {
+        session?: { userId?: string; isAdmin?: boolean }
+        authMethod?: string
+        user?: unknown
+        isAdmin?: boolean
+      }) => {
         const id = req.session?.userId
         if (!id) throw Object.assign(new Error('Unauthorized'), { statusCode: 401 })
         req.authMethod = 'session'
+        req.isAdmin = req.session?.isAdmin === true
         req.user = { id, status: 'active', first_name: 'Pat', last_name: 'Lee' }
       }
     )
@@ -453,6 +459,35 @@ describe('OAuth for remote MCP clients', () => {
       expect(page.headers.location).toBeUndefined()
     } finally {
       vi.mocked(hasPermission).mockResolvedValue(true)
+    }
+  })
+
+  it('an admin gets the consent page even when the permission read says no (0.3.230 parity)', async () => {
+    const { hasPermission } = await import('../../../services/special-permissions.js')
+    const reg = await app.inject({
+      method: 'POST',
+      url: '/oauth/register',
+      payload: { client_name: 'Claude', redirect_uris: ['http://127.0.0.1:5000/callback'] }
+    })
+    const p = {
+      client_id: reg.json().client_id,
+      redirect_uri: 'http://127.0.0.1:61000/callback',
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      state: 's'
+    }
+    session.userId = 'U1'
+    session.authAt = Date.now()
+    ;(session as { isAdmin?: boolean }).isAdmin = true
+    vi.mocked(hasPermission).mockResolvedValue(false)
+    try {
+      const page = await app.inject({ url: `/oauth/authorize?${new URLSearchParams(p)}` })
+      expect(page.statusCode).toBe(200)
+      expect(page.body).not.toContain('You do not have permission to connect AI apps')
+    } finally {
+      vi.mocked(hasPermission).mockResolvedValue(true)
+      ;(session as { isAdmin?: boolean }).isAdmin = undefined
     }
   })
 

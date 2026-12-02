@@ -221,8 +221,9 @@ export function realUndoDeps(
     },
 
     async mayRestoreOthers(collection) {
-      const { seesAllRecords } = await import('./user-scopes.js')
-      if (await seesAllRecords(req.isAdmin, user).catch(() => false)) return true
+      // Any administrator, restricted or not, as before special permissions (0.3.230 checked
+      // only canCreate for an admin's undo of someone else's delete).
+      if (req.isAdmin) return true
       const { othersTrashOpen } = await import('./trash-access.js')
       return othersTrashOpen(req, collection, 'restore')
     },

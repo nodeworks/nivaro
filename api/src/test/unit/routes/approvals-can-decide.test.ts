@@ -100,6 +100,22 @@ describe('GET /approvals/instances can_decide', () => {
     expect(await list()).toEqual({ 1: true, 2: true, 3: false })
   })
 
+  it('one instance that cannot be judged shows no buttons; the list still answers (0.3.230)', async () => {
+    // A decision whose person cannot be read: judging instance 1 throws.
+    s.decisions = [
+      {
+        instance: 1,
+        step_order: 0,
+        user: {
+          toString() {
+            throw new Error('unreadable')
+          }
+        }
+      }
+    ]
+    expect(await list()).toEqual({ 1: false, 2: false, 3: false })
+  })
+
   it('an administrator: every pending step', async () => {
     s.user = { id: 'admin-1', role: 'admin' }
     s.isAdmin = true

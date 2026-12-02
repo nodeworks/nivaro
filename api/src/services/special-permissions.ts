@@ -99,6 +99,12 @@ export class SpecialPermissionError extends Error {
 
 /** Effective keys per person, per app: key = `<user id lower>\0<role lower>`. */
 const cache = appMap<string, Answer>()
+/**
+ * Read-error answers, kept ERROR_TTL_MS so a struggling database is not asked again on every
+ * gated call (same key as `cache`). Never replaces the last good answer in `cache`.
+ */
+const errorAnswers = appMap<string, { set: Set<string>; known: boolean; until: number }>()
+const ERROR_TTL_MS = 5_000
 /** One answer per request (View-as, API keys and OAuth tokens all reach here as the person). */
 const perRequest = new WeakMap<FastifyRequest, { who: string; p: Promise<Set<string>> }>()
 /** Moves on every drop: a fill that started before it is not stored. */
@@ -109,6 +115,7 @@ const changeListeners = new Set<(userIds: string[]) => void>()
 export function dropPermissionCache(): void {
   fillGeneration = (fillGeneration + 1) % Number.MAX_SAFE_INTEGER
   cache.clear()
+  errorAnswers.clear()
 }
 
 onPermissionCacheReset(() => dropPermissionCache())
@@ -316,6 +323,13 @@ async function compute(user: User, facts: Facts = {}): Promise<Answer> {
   }
   facts.denied = deny
   noteDenied(uid, deny)
+  // The Hub smoke identity holds the plain (not sensitive) every-role keys only — its signed-in
+  // reads passed before special permissions — and nothing from roles or person grants.
+  if (isHubSmokeAccount(user)) {
+    const set = new Set<string>()
+    for (const key of everyRole) if (!deny.has(key) && !sensitive.has(key)) set.add(key)
+    return { set, until, at: now, ends, sensitive }
+  }
   const maySignIn = everyRole.size > 0 ? await personMaySignIn(user) : false
   if (everyRole.size > 0) facts.maySignIn = maySignIn
   const set = new Set<string>()
@@ -334,67 +348,111 @@ async function compute(user: User, facts: Facts = {}): Promise<Answer> {
 }
 
 async function cachedSet(user: User): Promise<Set<string>> {
+  return (await cachedAnswer(user)).set
+}
+
+/**
+ * The person's keys and whether they are KNOWN: false when a read failed and the answer is the
+ * read-error fallback (no fresh last answer) — a client must then keep its old behaviour.
+ */
+async function cachedAnswer(user: User): Promise<{ set: Set<string>; known: boolean }> {
   const key = whoKey(user)
   const hit = cache.get(key)
-  if (hit && hit.until > Date.now()) return hit.set
+  const now = Date.now()
+  if (hit && hit.until > now) return { set: hit.set, known: true }
+  const failed = errorAnswers.get(key)
+  if (failed && failed.until > now) return failed
   const gen = fillGeneration
   const facts: Facts = {}
   let out: Answer
   try {
     out = await compute(user, facts)
   } catch {
-    // Tables not there yet (an app behind migration 600) or a read failed (never cached).
-    return readError(user, facts, hit ?? null)
+    // Tables not there yet (an app behind migration 600) or a read failed: answered by
+    // readError and kept a few seconds (never in place of the last good answer).
+    const answer = await readError(user, facts, hit ?? null)
+    if (gen === fillGeneration) {
+      if (errorAnswers.size >= 20_000) errorAnswers.clear()
+      errorAnswers.set(key, { ...answer, until: Date.now() + ERROR_TTL_MS })
+    }
+    return answer
   }
+  errorAnswers.delete(key)
   if (gen === fillGeneration) {
     if (cache.size >= 20_000) cache.clear()
     cache.set(key, out)
   }
-  return out.set
+  return { set: out.set, known: true }
 }
 
 /**
- * The answer when a read failed (never cached), in order:
+ * The answer when a read failed (kept ERROR_TTL_MS, see cachedSet), in order:
  *  1. this person's last good answer in this app if it is at most STALE_MAX_MS old (~60 s),
- *     without its sensitive keys and without a key held only through a timed Added that has
- *     ended since;
+ *     sensitive keys included, without a key held only through a timed Added that has ended
+ *     since;
  *  2. else, only when this person's role read worked and the role may sign in: the keys code
- *     opens to every role (they were open before) MINUS every sensitive one, and minus any key
- *     known to be closed — switched off or retired in a catalog read that worked (this
- *     evaluation's, else the app's last) — or Removed for this person (this evaluation's grants
- *     read, else what this process last knew, including its own writes);
+ *     opens to every role (they were open before), minus any key known to be closed — switched
+ *     off or retired in a catalog read that worked (this evaluation's, else the app's last) — or
+ *     Removed for this person (this evaluation's grants read, else what this process last knew,
+ *     including its own writes). Sensitive ones are left out, EXCEPT when the catalog table does
+ *     not exist (an app behind migration 600: a cloud tenant before /admin/migrate, a Hub shared
+ *     app not yet migrated): there are no grants yet, so every-role keys are what they were
+ *     before special permissions — open. Admins then hold every declared key; the Hub smoke
+ *     identity only the plain every-role keys;
  *  3. else nothing.
  */
-async function readError(user: User, facts: Facts, stale: Answer | null): Promise<Set<string>> {
+async function readError(
+  user: User,
+  facts: Facts,
+  stale: Answer | null
+): Promise<{ set: Set<string>; known: boolean }> {
   const now = Date.now()
   if (stale && now - stale.at <= STALE_MAX_MS) {
     const out = new Set<string>()
     for (const key of stale.set) {
-      if (stale.sensitive.has(key)) continue
       const end = stale.ends.get(key)
       if (end != null && end <= now) continue
       out.add(key)
     }
-    return out
+    return { set: out, known: true }
   }
-  let maySignIn = facts.maySignIn
+  const noTables = await catalogMissing()
+  if (noTables) {
+    try {
+      if (await isAdminRole(user)) return { set: new Set(declared.keys()), known: true }
+    } catch {
+      /* judged as a person below */
+    }
+  }
+  const smoke = isHubSmokeAccount(user)
+  let maySignIn = smoke ? true : facts.maySignIn
   if (maySignIn === undefined) {
     try {
       maySignIn = await personMaySignIn(user)
     } catch {
-      return new Set()
+      return { set: new Set(), known: false }
     }
   }
-  if (!maySignIn) return new Set()
+  if (!maySignIn) return { set: new Set(), known: noTables }
   const closed = facts.closed ?? lastClosed.get('closed') ?? new Set<string>()
   const denied = facts.denied ?? lastDenied.get(String(user.id).toLowerCase())
   const out = new Set<string>()
   for (const { def } of declared.values()) {
-    if (def.defaultRoles !== '*' || def.sensitive === true) continue
+    if (def.defaultRoles !== '*') continue
+    if (def.sensitive === true && (smoke || !noTables)) continue
     if (closed.has(def.key) || denied?.has(def.key)) continue
     out.add(def.key)
   }
-  return out
+  return { set: out, known: noTables }
+}
+
+/** The permission catalog table does not exist (migration 600 not run here). False on an error. */
+async function catalogMissing(): Promise<boolean> {
+  try {
+    return !(await db.schema.hasTable(PERMS))
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -403,6 +461,16 @@ async function readError(user: User, facts: Facts, stale: Answer | null): Promis
  */
 export async function permissionsOf(user: User, req?: FastifyRequest): Promise<Set<string>> {
   return new Set(await heldKeys(user, req))
+}
+
+/**
+ * permissionsOf, or null when it is not known (a read failed and only the read-error fallback
+ * answers). /auth/me then leaves the field out so apps keep their old behaviour.
+ */
+export async function permissionsKnownOf(user: User): Promise<Set<string> | null> {
+  if (!user?.id) return new Set()
+  const { set, known } = await cachedAnswer(user)
+  return known ? new Set(set) : null
 }
 
 /** The shared, cached answer — read-only, for this module's own checks. */
@@ -586,8 +654,7 @@ export async function roleListAllows(
   if (opts.isAdmin) return true
   if (!list || list.length === 0) return opts.emptyMeans
   const needsPerms = list.some((e) => typeof e === 'string' && permKeyOf(e) !== null)
-  const permissions =
-    needsPerms && user?.id ? await heldKeys(user, opts.req) : new Set<string>()
+  const permissions = needsPerms && user?.id ? await heldKeys(user, opts.req) : new Set<string>()
   return listAllows(
     list,
     { roleId: user?.role ? String(user.role) : null, isAdmin: false, permissions },

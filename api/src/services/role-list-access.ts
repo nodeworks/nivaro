@@ -1,6 +1,6 @@
 import type { FastifyRequest } from 'fastify'
 import type { User } from '../types.js'
-import { listAllows, permKeyOf } from './role-list-rule.js'
+import { listAllows, permKeyOf, roleListEntries } from './role-list-rule.js'
 
 /**
  * Helpers for the role-list sites (special permissions, migration 600): a stored role list is an
@@ -17,18 +17,7 @@ const NONE: ReadonlySet<string> = new Set()
 
 /** A stored role list (array, JSON array text or comma text) as its non-empty string entries. */
 export function roleListOf(raw: unknown): string[] {
-  let v = raw
-  if (typeof v === 'string') {
-    const t = v.trim()
-    if (t === '') return []
-    try {
-      v = JSON.parse(t)
-    } catch {
-      v = t.split(',')
-    }
-  }
-  if (!Array.isArray(v)) return []
-  return v
+  return roleListEntries(raw)
     .map((x) => (typeof x === 'string' ? x.trim() : x == null ? '' : String(x)))
     .filter(Boolean)
 }
@@ -73,6 +62,9 @@ export function roleListMatches(
   who: { role: unknown; isAdmin: boolean; permissions?: ReadonlySet<string> | null },
   emptyMeans: boolean
 ): boolean {
+  // Empty is judged on the STORED list, blanks counted (as listAllows does): `[""]` or `[null]`
+  // is not empty and lets no one but an admin through, exactly as before special permissions.
+  const empty = roleListEntries(raw).length === 0
   return listAllows(
     roleListOf(raw),
     {
@@ -80,7 +72,7 @@ export function roleListMatches(
       isAdmin: who.isAdmin,
       permissions: who.permissions ?? NONE
     },
-    emptyMeans
+    empty ? emptyMeans : false
   )
 }
 
