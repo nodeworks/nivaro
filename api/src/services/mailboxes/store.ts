@@ -40,6 +40,8 @@ export type PublicMailboxConnection = {
   auth_mode: MailboxAuthMode
   /** A delegated sign-in is stored (switching to 'connected' works without signing in again). */
   has_sign_in: boolean
+  /** Messages no listener took after every attempt (kept 180 days). */
+  failed_messages: number
 }
 
 export function iso(v: unknown): string | null {
@@ -53,7 +55,10 @@ export function truthy(v: unknown): boolean {
 }
 
 /** What a route may answer: never the token, never the delta link. */
-export function publicConnection(row: MailboxConnectionRow): PublicMailboxConnection {
+export function publicConnection(
+  row: MailboxConnectionRow,
+  failed: Map<number, number> = new Map()
+): PublicMailboxConnection {
   return {
     id: Number(row.id),
     mailbox_address: String(row.mailbox_address),
@@ -64,7 +69,8 @@ export function publicConnection(row: MailboxConnectionRow): PublicMailboxConnec
     last_error_at: iso(row.last_error_at),
     enabled: truthy(row.enabled),
     auth_mode: connectionMode(row),
-    has_sign_in: Boolean(row.refresh_token)
+    has_sign_in: Boolean(row.refresh_token),
+    failed_messages: failed.get(Number(row.id)) ?? 0
   }
 }
 
@@ -82,6 +88,16 @@ export async function mailboxTablesReady(k: Knex): Promise<boolean> {
 
 export async function listConnections(k: Knex): Promise<MailboxConnectionRow[]> {
   return (await k(CONNECTIONS).orderBy('id', 'asc').select('*')) as MailboxConnectionRow[]
+}
+
+/** Messages that ran out of delivery attempts, per connection id. */
+export async function failedCounts(k: Knex): Promise<Map<number, number>> {
+  const rows = (await k(MESSAGES)
+    .whereNotNull('failed_at')
+    .groupBy('connection_id')
+    .select('connection_id')
+    .count({ n: '*' })) as Array<{ connection_id: number; n: number | string }>
+  return new Map(rows.map((r) => [Number(r.connection_id), Number(r.n)]))
 }
 
 export async function getConnection(k: Knex, id: number): Promise<MailboxConnectionRow | null> {

@@ -90,6 +90,7 @@ const saved = { ...process.env }
 beforeEach(async () => {
   delete process.env.CLOUD_META_DB_URL
   delete process.env.HUB_SHARED_DEPLOYMENT
+  process.env.MAILBOX_APP_ALLOWLIST = 'shared@example.com, other@example.com'
   sessions.length = 0
   checks.calls.length = 0
   await db('nivaro_mailbox_messages').del()
@@ -103,7 +104,7 @@ const MB = 'Shared@Example.com'
 
 describe('guards', () => {
   const writes: Array<{ method: 'GET' | 'POST' | 'PATCH'; url: string; payload?: object }> = [
-    { method: 'GET', url: `/mailboxes/connect?mailbox=${MB}` },
+    { method: 'POST', url: '/mailboxes/connect', payload: { mailbox: MB } },
     { method: 'POST', url: '/mailboxes', payload: { mailbox: MB, auth_mode: 'app' } },
     { method: 'POST', url: '/mailboxes/check', payload: { mailbox: MB, auth_mode: 'app' } },
     { method: 'PATCH', url: '/mailboxes/1', payload: { enabled: false } },
@@ -136,12 +137,16 @@ describe('guards', () => {
 })
 
 describe('connect (delegated)', () => {
-  it('redirects to Microsoft with PKCE + Mail.Read.Shared; the session holds the verifier', async () => {
+  const ORIGIN = { origin: 'https://admin.example' }
+  it('POST answers the Microsoft URL (PKCE + Mail.Read.Shared); the session holds the verifier', async () => {
     const res = await app.inject({
-      url: `/mailboxes/connect?mailbox=${MB}&returnTo=${encodeURIComponent('https://admin.example/settings')}`
+      method: 'POST',
+      url: '/mailboxes/connect',
+      headers: ORIGIN,
+      payload: { mailbox: MB, returnTo: 'https://admin.example/settings' }
     })
-    expect(res.statusCode).toBe(302)
-    const loc = new URL(res.headers.location as string)
+    expect(res.statusCode).toBe(200)
+    const loc = new URL(res.json().data.url)
     expect(loc.origin).toBe('https://login.microsoftonline.com')
     expect(loc.searchParams.get('code_challenge_method')).toBe('S256')
     expect(loc.searchParams.get('scope')).toContain('Mail.Read.Shared')
@@ -154,9 +159,92 @@ describe('connect (delegated)', () => {
     expect(loc.searchParams.get('code_challenge')).not.toBe(s.verifier)
   })
 
+  it('refuses a request from another origin (or none) and starts nothing', async () => {
+    for (const headers of [{ origin: 'https://evil.example' }, {}]) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/mailboxes/connect',
+        headers,
+        payload: { mailbox: MB }
+      })
+      expect(res.statusCode).toBe(403)
+      expect(res.json().code).toBe('MAILBOX_ORIGIN')
+    }
+    expect(sessions.every((s) => !s.mailboxConnect)).toBe(true)
+  })
+
+  it('the state-setting GET is gone', async () => {
+    expect((await app.inject({ url: `/mailboxes/connect?mailbox=${MB}` })).statusCode).toBe(404)
+  })
+
   it('refuses a missing or malformed mailbox address', async () => {
-    for (const q of ['', '?mailbox=not-an-address', '?mailbox=a@b'])
-      expect((await app.inject({ url: `/mailboxes/connect${q}` })).statusCode).toBe(400)
+    for (const mailbox of [undefined, 'not-an-address', 'a@b'])
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: '/mailboxes/connect',
+            headers: ORIGIN,
+            payload: { mailbox }
+          })
+        ).statusCode
+      ).toBe(400)
+  })
+})
+
+describe('app-mode allowlist (MAILBOX_APP_ALLOWLIST)', () => {
+  it('unset: app mode is refused everywhere, the connected check still works', async () => {
+    delete process.env.MAILBOX_APP_ALLOWLIST
+    const add = await app.inject({
+      method: 'POST',
+      url: '/mailboxes',
+      payload: { mailbox: MB, auth_mode: 'app' }
+    })
+    expect(add.statusCode).toBe(403)
+    expect(add.json().code).toBe('MAILBOX_NOT_ALLOWED')
+    expect(add.json().error).toMatch(/MAILBOX_APP_ALLOWLIST/)
+    const check = await app.inject({
+      method: 'POST',
+      url: '/mailboxes/check',
+      payload: { mailbox: MB, auth_mode: 'app' }
+    })
+    expect(check.statusCode).toBe(403)
+    const delegated = await app.inject({
+      method: 'POST',
+      url: '/mailboxes/check',
+      payload: { mailbox: MB, auth_mode: 'connected' }
+    })
+    expect(delegated.statusCode).toBe(200)
+    expect(checks.calls).toHaveLength(1)
+    expect(await db('nivaro_mailbox_connections').count({ n: '*' })).toEqual([{ n: 0 }])
+  })
+
+  it('an address outside the list is refused; PATCH to app mode too', async () => {
+    const add = await app.inject({
+      method: 'POST',
+      url: '/mailboxes',
+      payload: { mailbox: 'ceo@example.com', auth_mode: 'app' }
+    })
+    expect(add.statusCode).toBe(403)
+    await db('nivaro_mailbox_connections').insert({
+      mailbox_address: 'ceo@example.com',
+      auth_mode: 'connected',
+      refresh_token: 'enc:v1:x'
+    })
+    const id = (await db('nivaro_mailbox_connections').first('id')).id
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: `/mailboxes/${id}`,
+      payload: { auth_mode: 'app' }
+    })
+    expect(patch.statusCode).toBe(403)
+    expect(patch.json().code).toBe('MAILBOX_NOT_ALLOWED')
+    expect((await db('nivaro_mailbox_connections').first()).auth_mode).toBe('connected')
+  })
+
+  it('status says which addresses app mode may read', async () => {
+    const res = await app.inject({ url: '/mailboxes' })
+    expect(res.json().data.app_allowlist).toEqual(['shared@example.com', 'other@example.com'])
   })
 })
 

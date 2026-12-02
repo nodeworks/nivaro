@@ -33,7 +33,10 @@ const MSG_COLS = [
   'imid_key',
   'received_at',
   'claimed_at',
-  'delivered_at'
+  'delivered_at',
+  'attempts',
+  'retry_id',
+  'failed_at'
 ]
 
 describe('migration 601: connected mailboxes', () => {
@@ -77,10 +80,14 @@ describe('migration 601: connected mailboxes', () => {
     ).rejects.toThrow()
   })
 
-  it('adds auth_mode to a table from an earlier draft', async () => {
+  it('adds auth_mode / the retry columns to tables from an earlier draft', async () => {
     await db.schema.alterTable('nivaro_mailbox_connections', (t) => t.dropColumn('auth_mode'))
+    for (const c of ['attempts', 'retry_id', 'failed_at'])
+      await db.schema.alterTable('nivaro_mailbox_messages', (t) => t.dropColumn(c))
     await up(db)
     expect(await db.schema.hasColumn('nivaro_mailbox_connections', 'auth_mode')).toBe(true)
+    for (const c of ['attempts', 'retry_id', 'failed_at'])
+      expect(await db.schema.hasColumn('nivaro_mailbox_messages', c)).toBe(true)
   })
 
   it('down drops both tables, and up after down works', async () => {

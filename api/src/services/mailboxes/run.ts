@@ -4,10 +4,12 @@ import { isNivaroCloud } from '../deployment-mode.js'
 import { decryptValue, encryptValue } from '../encryption.js'
 import { graphAppCredentials } from '../graph-directory.js'
 import { registerReadinessCheck } from '../readiness.js'
+import { appModeAllowlist } from './allowlist.js'
 import { mailboxListenerCount } from './listeners.js'
 import { type PassResult, runMailboxReadPass } from './reader.js'
 import { judgeMailboxes } from './readiness.js'
 import {
+  failedCounts,
   listConnections,
   mailboxTablesReady,
   type PublicMailboxConnection,
@@ -77,6 +79,8 @@ export async function runMailboxReadCron(app: FastifyInstance): Promise<string> 
           ? `${c.mailbox}: sign-in refreshed, no listener yet`
           : `${c.mailbox}: ${c.delivered} new, ${c.skipped} skipped${
               c.listenerFailures ? `, ${c.listenerFailures} listener failure(s)` : ''
+            }${c.retrying ? `, ${c.retrying} to retry` : ''}${
+              c.failedMessages ? `, ${c.failedMessages} given up` : ''
             }`
         : `${c.mailbox}: failed — ${c.error ?? 'unknown error'}`
     )
@@ -90,18 +94,30 @@ export type MailboxStatus = {
   configured: boolean
   /** How many extension listeners hear new messages (0 = messages wait in the mailbox). */
   listeners: number
+  /** The deployment's MAILBOX_APP_ALLOWLIST: the only mailboxes app mode may read (empty = off). */
+  app_allowlist: string[]
   connections: PublicMailboxConnection[]
 }
 
 export async function mailboxStatus(): Promise<MailboxStatus> {
   const avail = mailboxesAvailable()
-  if (!avail.available) return { ...avail, configured: false, listeners: 0, connections: [] }
+  if (!avail.available)
+    return { ...avail, configured: false, listeners: 0, app_allowlist: [], connections: [] }
   const reg = await graphAppCredentials().catch(() => null)
   const configured = Boolean(reg?.tenant && reg.clientId && reg.secret)
-  const connections = (await mailboxTablesReady(db))
-    ? (await listConnections(db)).map(publicConnection)
-    : []
-  return { ...avail, configured, listeners: mailboxListenerCount(), connections }
+  const connections = (await mailboxTablesReady(db)) ? await publicConnections() : []
+  return {
+    ...avail,
+    configured,
+    listeners: mailboxListenerCount(),
+    app_allowlist: appModeAllowlist(),
+    connections
+  }
+}
+
+async function publicConnections(): Promise<PublicMailboxConnection[]> {
+  const failed = await failedCounts(db).catch(() => new Map<number, number>())
+  return (await listConnections(db)).map((r) => publicConnection(r, failed))
 }
 
 /** Readiness `mailbox-read` (registered once at boot from server.ts). */
@@ -111,14 +127,12 @@ export function registerMailboxReadiness(): void {
     label: 'Connected mailboxes are being read',
     group: 'Integrations',
     description:
-      'Warns when a connected mailbox (Settings → Microsoft → Connected mailboxes) could not be read — usually the stored sign-in expired and the mailbox must be connected again — or has not been read for 30 minutes while an extension listens. Passes while no mailbox is connected.',
+      'Warns when a connected mailbox (Settings → Microsoft → Connected mailboxes) could not be read — usually the stored sign-in expired and the mailbox must be connected again — has messages no extension took after 5 attempts, or has not been read for 30 minutes while an extension listens. Passes while no mailbox is connected.',
     cost: 'light',
     run: async () => {
       if (!mailboxesAvailable().available)
         return { status: 'pass', detail: 'Not available in Nivaro Cloud.' }
-      const rows = (await mailboxTablesReady(db))
-        ? (await listConnections(db)).map(publicConnection)
-        : null
+      const rows = (await mailboxTablesReady(db)) ? await publicConnections() : null
       return judgeMailboxes(rows, { listeners: mailboxListenerCount() })
     }
   })

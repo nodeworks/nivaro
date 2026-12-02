@@ -12,7 +12,12 @@ import {
   isGraphLink,
   readCapped
 } from './graph.js'
-import { type DeliveryOutcome, deliverMailboxMessage, mailboxListenerCount } from './listeners.js'
+import {
+  type DeliveryOutcome,
+  deliverMailboxMessage,
+  mailboxListenerCount,
+  trimmedError
+} from './listeners.js'
 import {
   CONNECTIONS,
   connectionMode,
@@ -42,6 +47,12 @@ import {
  */
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+/** All attachments of one message together; files past it are left out. */
+export const MAX_ATTACHMENTS_TOTAL_BYTES = 50 * 1024 * 1024
+/** A message every listener failed on is tried this many times in all, then marked failed. */
+export const MAX_DELIVERY_ATTEMPTS = 5
+/** Waiting retries taken per connection per run. */
+const RETRIES_PER_RUN = 20
 export const MAX_MIME_BYTES = 35 * 1024 * 1024
 export const MAX_BODY_CHARS = 1_000_000
 /** A claim older than this with no delivery (a process died mid-delivery) is taken over. */
@@ -89,6 +100,10 @@ export type ConnectionOutcome = {
   delivered: number
   skipped: number
   listenerFailures: number
+  /** Messages every listener failed on this run; tried again by the next runs. */
+  retrying: number
+  /** Messages that ran out of attempts this run (marked failed). */
+  failedMessages: number
   waiting?: boolean
   error?: string
 }
@@ -146,6 +161,7 @@ function lazyParts(
     attachments: () => {
       files ??= (async () => {
         const out: MailboxAttachment[] = []
+        let total = 0
         let url: string | null = `${base}/attachments?$select=id,name,contentType,size,isInline`
         let guard = 0
         while (url && guard++ < 20) {
@@ -159,6 +175,7 @@ function lazyParts(
             if (a.isInline === true) continue
             const size = Number(a.size ?? 0)
             if (size > MAX_ATTACHMENT_BYTES) continue
+            if (total + size > MAX_ATTACHMENTS_TOTAL_BYTES) continue
             const body = await graphGet(
               `${base}/attachments/${encodeURIComponent(String(a.id))}/$value`,
               token,
@@ -166,7 +183,10 @@ function lazyParts(
               { timeoutMs: 120_000 }
             )
             const content = await readCapped(body, MAX_ATTACHMENT_BYTES)
-            if (!content) continue
+            // Counted at the larger of what Graph declared and what arrived.
+            const counted = Math.max(size, content?.length ?? 0)
+            if (!content || total + counted > MAX_ATTACHMENTS_TOTAL_BYTES) continue
+            total += counted
             out.push({
               name: String(a.name ?? 'attachment'),
               contentType: String(a.contentType ?? 'application/octet-stream'),
@@ -235,11 +255,19 @@ export async function claimMessage(
       if (imidKey) q.orWhere('imid_key', imidKey)
     })
     .orderBy('id', 'asc')
-    .first('id', 'claimed_at', 'delivered_at')) as
-    | { id: number; claimed_at: unknown; delivered_at: unknown }
+    .first('id', 'claimed_at', 'delivered_at', 'attempts', 'failed_at')) as
+    | {
+        id: number
+        claimed_at: unknown
+        delivered_at: unknown
+        attempts: unknown
+        failed_at: unknown
+      }
     | undefined
   if (existing) {
-    if (existing.delivered_at) return null
+    if (existing.delivered_at || existing.failed_at) return null
+    // Waiting for a retry: the retry step owns it (by Graph id), the delta query never does.
+    if (Number(existing.attempts ?? 0) > 0) return null
     const claimed = asDate(existing.claimed_at)
     const cutoff = new Date(now.getTime() - STALE_CLAIM_MS)
     if (claimed && claimed > cutoff) return null
@@ -269,6 +297,122 @@ export async function claimMessage(
     .where({ connection_id: connectionId, message_key: key })
     .first('id')) as { id: number } | undefined
   return row ? Number(row.id) : null
+}
+
+/**
+ * Hand one claimed message to the listeners and record the outcome. Delivered when at least one
+ * listener took it (a retry would repeat it for that one); when EVERY listener failed (or the
+ * hand-over itself threw) the claim is let go with one more attempt and the Graph id kept, so a
+ * later run tries again — after MAX_DELIVERY_ATTEMPTS it is marked failed and counted.
+ */
+async function handOver(
+  deps: ReaderDeps,
+  out: ConnectionOutcome,
+  claim: number,
+  attemptsBefore: number,
+  message: MailboxMessage,
+  deliver: (m: MailboxMessage) => Promise<DeliveryOutcome>,
+  now: () => Date
+): Promise<void> {
+  let delivered: DeliveryOutcome = { listeners: 0, failed: 0 }
+  let threw = false
+  try {
+    delivered = await deliver(message)
+  } catch (err) {
+    threw = true
+    deps.log?.({ error: trimmedError(err), mailbox: message.mailbox }, 'mailbox delivery failed')
+  }
+  out.listenerFailures += delivered.failed
+  const allFailed = threw || (delivered.listeners > 0 && delivered.failed >= delivered.listeners)
+  if (!allFailed) {
+    await deps
+      .k(MESSAGES)
+      .where({ id: claim })
+      .update({ delivered_at: now(), claimed_at: null, retry_id: null })
+    out.delivered++
+    return
+  }
+  const attempts = attemptsBefore + 1
+  const failed = attempts >= MAX_DELIVERY_ATTEMPTS
+  await deps
+    .k(MESSAGES)
+    .where({ id: claim })
+    .update({
+      attempts,
+      claimed_at: null,
+      retry_id: failed ? null : message.id,
+      failed_at: failed ? now() : null
+    })
+  if (failed) out.failedMessages++
+  else out.retrying++
+}
+
+/** Messages waiting for another attempt: fetched again by Graph id (read-only GET), handed over. */
+async function retryWaiting(
+  deps: ReaderDeps,
+  out: ConnectionOutcome,
+  row: MailboxConnectionRow,
+  token: string,
+  deliver: (m: MailboxMessage) => Promise<DeliveryOutcome>,
+  now: () => Date,
+  deadline: number
+): Promise<void> {
+  const k = deps.k
+  const fetchImpl = deps.fetch ?? (globalThis.fetch as FetchLike)
+  const mailbox = String(row.mailbox_address)
+  const cutoff = new Date(now().getTime() - STALE_CLAIM_MS)
+  const waiting = (await k(MESSAGES)
+    .where({ connection_id: row.id })
+    .whereNull('delivered_at')
+    .whereNull('failed_at')
+    .whereNotNull('retry_id')
+    .where('attempts', '>', 0)
+    .where((q) => {
+      q.whereNull('claimed_at').orWhere('claimed_at', '<=', cutoff)
+    })
+    .orderBy('id', 'asc')
+    .limit(RETRIES_PER_RUN)
+    .select('id', 'retry_id', 'attempts', 'claimed_at')) as Array<{
+    id: number
+    retry_id: string
+    attempts: number
+    claimed_at: unknown
+  }>
+  for (const w of waiting) {
+    if (Date.now() >= deadline) return
+    const taken = await k(MESSAGES)
+      .where({ id: w.id })
+      .whereNull('delivered_at')
+      .whereNull('failed_at')
+      .where((q) => {
+        q.whereNull('claimed_at').orWhere('claimed_at', '<=', cutoff)
+      })
+      .update({ claimed_at: now() })
+    if (!Number(taken)) continue
+    let item: Record<string, unknown>
+    try {
+      const res = await graphGet(
+        `${mailboxPath(mailbox)}/messages/${encodeURIComponent(String(w.retry_id))}?$select=${SELECT}`,
+        token,
+        fetchImpl,
+        { headers: { Prefer: PREFER } }
+      )
+      item = (await res.json()) as Record<string, unknown>
+    } catch (err) {
+      if (err instanceof GraphHttpError && err.status === 404) {
+        // Gone from the mailbox (deleted or moved): nothing left to hand over.
+        await k(MESSAGES)
+          .where({ id: w.id })
+          .update({ claimed_at: null, retry_id: null, failed_at: now() })
+        out.failedMessages++
+        continue
+      }
+      await k(MESSAGES).where({ id: w.id }).update({ claimed_at: null })
+      throw err
+    }
+    const message = toMailboxMessage(mailbox, item, token, fetchImpl)
+    await handOver(deps, out, Number(w.id), Number(w.attempts ?? 0), message, deliver, now)
+  }
 }
 
 async function recordFailure(
@@ -336,7 +480,9 @@ async function readOne(
     pages: 0,
     delivered: 0,
     skipped: 0,
-    listenerFailures: 0
+    listenerFailures: 0,
+    retrying: 0,
+    failedMessages: 0
   }
   try {
     const token = await tokenForConnection(deps, row)
@@ -348,6 +494,9 @@ async function readOne(
       out.waiting = true
       return out
     }
+
+    // First what earlier runs could not hand over (every listener failed), by Graph id.
+    await retryWaiting(deps, out, row, token, deliver, now, deadline)
 
     const readFrom =
       asDate(row.read_from) ?? asDate(row.connected_at) ?? new Date(now().getTime() - 3_600_000)
@@ -405,15 +554,7 @@ async function readOne(
           continue
         }
         const message = toMailboxMessage(mailbox, item, token, fetchImpl)
-        let delivered: DeliveryOutcome = { listeners: 0, failed: 0 }
-        try {
-          delivered = await deliver(message)
-        } catch (err) {
-          deps.log?.({ err, mailbox }, 'mailbox delivery failed')
-        }
-        out.listenerFailures += delivered.failed
-        await k(MESSAGES).where({ id: claim }).update({ delivered_at: now() })
-        out.delivered++
+        await handOver(deps, out, claim, 0, message, deliver, now)
       }
       const next = json['@odata.nextLink']
       const delta = json['@odata.deltaLink']
@@ -444,10 +585,12 @@ export async function runMailboxReadPass(deps: ReaderDeps): Promise<PassResult> 
   for (const row of rows) connections.push(await readOne(deps, row, deadline))
   // The dedupe memory: delivered rows older than KEEP_MESSAGES_DAYS go.
   const now = (deps.now ?? (() => new Date()))()
+  const keepFrom = new Date(now.getTime() - KEEP_MESSAGES_DAYS * 86_400_000)
   await deps
     .k(MESSAGES)
-    .whereNotNull('delivered_at')
-    .where('delivered_at', '<', new Date(now.getTime() - KEEP_MESSAGES_DAYS * 86_400_000))
+    .where((q) => {
+      q.where('delivered_at', '<', keepFrom).orWhere('failed_at', '<', keepFrom)
+    })
     .del()
     .catch(() => undefined)
   return { connections }

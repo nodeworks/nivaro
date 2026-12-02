@@ -9,6 +9,7 @@ import { aiOwnSessionCaller } from '../services/ai-admin-mode.js'
 import { perAppJobs } from '../services/deployment-mode.js'
 import { decryptValue, encryptValue } from '../services/encryption.js'
 import { graphAppCredentials } from '../services/graph-directory.js'
+import { appModeRefusal } from '../services/mailboxes/allowlist.js'
 import { checkMailboxAccess, type TokenDeps } from '../services/mailboxes/connect.js'
 import {
   cleanAuthMode,
@@ -36,12 +37,15 @@ import {
  *
  *   GET  /api/mailboxes                  status: app registration set up, listeners, every
  *                                        connection (never its token or delta link)
- *   GET  /api/mailboxes/connect          ?mailbox=&returnTo=&login_hint= → Microsoft sign-in
- *                                        (PKCE); /api/auth/callback stores the connection as
- *                                        auth_mode 'connected' (delegated Mail.Read.Shared)
+ *   POST /api/mailboxes/connect          { mailbox, returnTo?, login_hint? } → { url } of the
+ *                                        Microsoft sign-in (PKCE); Origin must be this app's;
+ *                                        /api/auth/callback stores the connection as auth_mode
+ *                                        'connected' (delegated Mail.Read.Shared)
  *   POST /api/mailboxes                  { mailbox, auth_mode: 'app' } — read with the app's own
- *                                        token (application Mail.Read), no sign-in; answers the
- *                                        connection and an access check
+ *                                        token (application Mail.Read), no sign-in, ONLY for an
+ *                                        address in the deployment's MAILBOX_APP_ALLOWLIST (403
+ *                                        MAILBOX_NOT_ALLOWED, also on /check and PATCH to 'app');
+ *                                        answers the connection and an access check
  *   POST /api/mailboxes/check            { mailbox, auth_mode } — "Check access": one read-only
  *                                        GET of the inbox in that mode, Graph's exact refusal
  *   PATCH /api/mailboxes/:id             { enabled?, auth_mode? } — pause / resume; switch the
@@ -95,11 +99,10 @@ const TABLES_MISSING = {
   code: 'MAILBOX_TABLES_MISSING'
 }
 
-/** Where the sign-in lands back: an allowlisted origin's page (default /settings). */
-function returnTarget(q: { returnTo?: string }): { returnTo: string } | { error: string } {
+/** The origins a connect may come from and return to (this app's own on a shared deployment). */
+function adminOrigins(): { base: string | null; allowed: Set<string> } {
   const appOrigin = perAppJobs() ? tenantOrigin() : null
-  if (perAppJobs() && !appOrigin) return { error: 'This app has no address to return to' }
-  const base = appOrigin ?? config.ADMIN_URL
+  if (perAppJobs() && !appOrigin) return { base: null, allowed: new Set() }
   const allowed = new Set(
     (appOrigin ? [appOrigin] : [config.ADMIN_URL, config.PUBLIC_URL, ...config.APP_URLS.split(',')])
       .map((u) => u.trim())
@@ -111,7 +114,15 @@ function returnTarget(q: { returnTo?: string }): { returnTo: string } | { error:
           return ''
         }
       })
+      .filter(Boolean)
   )
+  return { base: appOrigin ?? config.ADMIN_URL, allowed }
+}
+
+/** Where the sign-in lands back: an allowlisted origin's page (default /settings). */
+function returnTarget(q: { returnTo?: string }): { returnTo: string } | { error: string } {
+  const { base, allowed } = adminOrigins()
+  if (!base) return { error: 'This app has no address to return to' }
   let returnTo = `${base}/settings`
   try {
     const parsed = new URL(q.returnTo ?? '', base)
@@ -134,10 +145,18 @@ export async function mailboxRoutes(app: FastifyInstance) {
     return { data: await mailboxStatus() }
   })
 
-  app.get('/connect', { preHandler: requireAdmin }, async (req, reply) => {
+  // Starts the delegated sign-in: a POST from the admin's own page (Origin checked, so another
+  // site cannot start it), answering the Microsoft URL the page then opens after a confirm.
+  app.post('/connect', { preHandler: requireAdmin }, async (req, reply) => {
     const stop = gate(req, reply)
     if (stop) return stop
-    const q = req.query as { mailbox?: string; returnTo?: string; login_hint?: string }
+    const origin = String(req.headers.origin ?? '')
+    if (!origin || !adminOrigins().allowed.has(origin))
+      return reply.code(403).send({
+        error: 'Start the mailbox sign-in from this app’s Settings page',
+        code: 'MAILBOX_ORIGIN'
+      })
+    const q = (req.body ?? {}) as { mailbox?: unknown; returnTo?: string; login_hint?: unknown }
     const mailbox = cleanMailboxAddress(q.mailbox)
     if (!mailbox)
       return reply
@@ -171,7 +190,7 @@ export async function mailboxRoutes(app: FastifyInstance) {
       mailbox,
       userId: String(req.user?.id ?? '')
     }
-    return reply.redirect(url)
+    return { data: { url, mailbox } }
   })
 
   // Application permission: no sign-in, the app's own token. Checked at once; a failing check
@@ -186,6 +205,9 @@ export async function mailboxRoutes(app: FastifyInstance) {
       return reply
         .code(400)
         .send({ error: 'Enter the mailbox address to read', code: 'MAILBOX_ADDRESS' })
+    const notAllowed = appModeRefusal(mailbox)
+    if (cleanAuthMode(b.auth_mode) === 'app' && notAllowed)
+      return reply.code(403).send({ error: notAllowed, code: 'MAILBOX_NOT_ALLOWED' })
     if (cleanAuthMode(b.auth_mode) !== 'app')
       return reply.code(400).send({
         error:
@@ -225,6 +247,8 @@ export async function mailboxRoutes(app: FastifyInstance) {
         error: "Send { mailbox, auth_mode: 'connected' | 'app' }",
         code: 'BAD_REQUEST'
       })
+    const appRefusal = mode === 'app' ? appModeRefusal(mailbox) : null
+    if (appRefusal) return reply.code(403).send({ error: appRefusal, code: 'MAILBOX_NOT_ALLOWED' })
     const row = (await mailboxTablesReady(db)) ? await connectionByAddress(mailbox) : null
     return { data: await checkMailboxAccess(tokenDeps(), { mailbox, mode, row }) }
   })
@@ -243,6 +267,11 @@ export async function mailboxRoutes(app: FastifyInstance) {
       })
     const row = await getConnection(db, id)
     if (!row) return reply.code(404).send({ error: 'Not found', code: 'NOT_FOUND' })
+    const appRefusal =
+      mode === 'app' && connectionMode(row) !== 'app'
+        ? appModeRefusal(String(row.mailbox_address))
+        : null
+    if (appRefusal) return reply.code(403).send({ error: appRefusal, code: 'MAILBOX_NOT_ALLOWED' })
     if (enabled !== undefined) {
       await setConnectionEnabled(db, id, enabled)
       await logActivity({

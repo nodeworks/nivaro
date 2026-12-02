@@ -22,7 +22,7 @@ const GRAPH = 'https://graph.microsoft.com/v1.0'
 const TOKEN_URL = 'https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token'
 const MB = 'shared@example.com'
 
-type Call = { url: string; method: string; body: string }
+type Call = { url: string; method: string; body: string; redirect?: string }
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -52,7 +52,12 @@ function fakeMicrosoft(routes: Record<string, () => Response>) {
   const calls: Call[] = []
   const fetchImpl = async (url: string, init?: RequestInit) => {
     const method = String(init?.method ?? 'GET').toUpperCase()
-    calls.push({ url, method, body: init?.body ? String(init.body) : '' })
+    calls.push({
+      url,
+      method,
+      body: init?.body ? String(init.body) : '',
+      redirect: init?.redirect
+    })
     if (url === TOKEN_URL) {
       const grant = new URLSearchParams(String(init?.body)).get('grant_type')
       const r = routes[`token:${grant}`]
@@ -90,6 +95,7 @@ beforeEach(async () => {
   await db('nivaro_mailbox_connections').del()
   _resetMailboxListeners()
   _setMailboxListenersEnabledCheck(async () => true)
+  process.env.MAILBOX_APP_ALLOWLIST = MB
 })
 
 async function addConnection(over: Record<string, unknown> = {}) {
@@ -603,7 +609,8 @@ describe('readiness mailbox-read', () => {
     last_error_at: null,
     enabled: true,
     auth_mode: 'connected' as const,
-    has_sign_in: true
+    has_sign_in: true,
+    failed_messages: 0
   }
   const now = new Date('2026-12-02T12:10:00Z')
   it('passes with nothing connected or the tables missing', () => {
@@ -618,5 +625,174 @@ describe('readiness mailbox-read', () => {
     expect(judgeMailboxes([base], { listeners: 1, now: late }).status).toBe('warn')
     expect(judgeMailboxes([base], { listeners: 0, now: late }).status).toBe('pass')
     expect(judgeMailboxes([base], { listeners: 1, now }).status).toBe('pass')
+  })
+})
+
+describe('fix round 1', () => {
+  it('app mode reads only mailboxes in MAILBOX_APP_ALLOWLIST (no token asked otherwise)', async () => {
+    process.env.MAILBOX_APP_ALLOWLIST = 'someone-else@example.com'
+    await addConnection({ auth_mode: 'app', refresh_token: null })
+    registerMailboxListener('ext', () => undefined)
+    const { calls, fetchImpl } = fakeMicrosoft({
+      'token:client_credentials': () => json({ access_token: 'app-at' })
+    })
+    const r = await runMailboxReadPass(deps(fetchImpl))
+    expect(r.connections[0].ok).toBe(false)
+    expect(r.connections[0].error).toMatch(/MAILBOX_APP_ALLOWLIST/)
+    expect(calls).toHaveLength(0)
+    const check = await checkMailboxAccess(
+      { k: db, fetch: fetchImpl, registration: REG, seal, open },
+      { mailbox: MB, mode: 'app', row: null }
+    )
+    expect(check.ok).toBe(false)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('every outbound call refuses to follow a redirect', async () => {
+    await addConnection()
+    registerMailboxListener('ext', () => undefined)
+    const { calls, fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [`${GRAPH}/users/`]: () => delta([], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    await runMailboxReadPass(deps(fetchImpl))
+    expect(calls.length).toBeGreaterThan(1)
+    expect(calls.every((c) => c.redirect === 'error')).toBe(true)
+  })
+
+  it('every listener failing: not delivered; retried next pass by Graph id; delivered when one succeeds', async () => {
+    await addConnection()
+    let fail = true
+    const got: string[] = []
+    registerMailboxListener('ext', (m) => {
+      if (fail) throw new Error('db timeout')
+      got.push(m.id)
+    })
+    const m1url = `${GRAPH}/users/${encodeURIComponent(MB)}/messages/m1`
+    const { calls, fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url]: () => json(msg('m1')),
+      [`${GRAPH}/users/`]: () => delta([msg('m1')], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    const r1 = await runMailboxReadPass(deps(fetchImpl))
+    expect(r1.connections[0]).toMatchObject({ delivered: 0, retrying: 1 })
+    let row = await db('nivaro_mailbox_messages').first()
+    expect(row.delivered_at).toBeNull()
+    expect(Number(row.attempts)).toBe(1)
+    fail = false
+    const r2 = await runMailboxReadPass(deps(fetchImpl))
+    expect(got).toEqual(['m1'])
+    expect(r2.connections[0]).toMatchObject({ delivered: 1 })
+    expect(calls.some((c) => c.url.startsWith(`${m1url}?`))).toBe(true)
+    row = await db('nivaro_mailbox_messages').first()
+    expect(row.delivered_at).not.toBeNull()
+    expect(row.retry_id).toBeNull()
+  })
+
+  it('after 5 failed attempts the message is marked failed, counted, never retried again', async () => {
+    await addConnection()
+    let tries = 0
+    registerMailboxListener('ext', () => {
+      tries++
+      throw new Error('broken')
+    })
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [`${GRAPH}/users/${encodeURIComponent(MB)}/messages/m1`]: () => json(msg('m1')),
+      [`${GRAPH}/users/`]: () => delta([msg('m1')], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    for (let i = 0; i < 7; i++) await runMailboxReadPass(deps(fetchImpl))
+    expect(tries).toBe(5)
+    const row = await db('nivaro_mailbox_messages').first()
+    expect(row.failed_at).not.toBeNull()
+    expect(row.delivered_at).toBeNull()
+    const { failedCounts } = await import('../../../services/mailboxes/store.js')
+    const counts = await failedCounts(db)
+    expect([...counts.values()]).toEqual([1])
+    // The delta query seeing it again does not hand it over either.
+    await db('nivaro_mailbox_connections').update({ delta_link: null })
+    await runMailboxReadPass(deps(fetchImpl))
+    expect(tries).toBe(5)
+  })
+
+  it('a listener that succeeds while another fails: delivered (no repeat for the one that took it)', async () => {
+    await addConnection()
+    const got: string[] = []
+    registerMailboxListener('a', () => {
+      throw new Error('x')
+    })
+    registerMailboxListener('b', (m) => {
+      got.push(m.id)
+    })
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [`${GRAPH}/users/`]: () => delta([msg('m1')], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    await runMailboxReadPass(deps(fetchImpl))
+    await runMailboxReadPass(deps(fetchImpl))
+    expect(got).toEqual(['m1'])
+    expect((await db('nivaro_mailbox_messages').first()).delivered_at).not.toBeNull()
+  })
+
+  it('attachments stop at a total of 50 MB per message', async () => {
+    await addConnection()
+    let names: string[] = []
+    registerMailboxListener('ext', async (m) => {
+      names = (await m.attachments()).map((f) => f.name)
+    })
+    const base = `${GRAPH}/users/${encodeURIComponent(MB)}/messages/m1`
+    const big = 20 * 1024 * 1024
+    const file = (id: string) => ({
+      '@odata.type': '#microsoft.graph.fileAttachment',
+      id,
+      name: `${id}.pdf`,
+      contentType: 'application/pdf',
+      size: big,
+      isInline: false
+    })
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [`${base}/attachments/`]: () => new Response(Buffer.from('x')),
+      [`${base}/attachments?`]: () => json({ value: [file('a1'), file('a2'), file('a3')] }),
+      [`${GRAPH}/users/`]: () => delta([msg('m1')], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    await runMailboxReadPass(deps(fetchImpl))
+    expect(names).toEqual(['a1.pdf', 'a2.pdf'])
+  })
+
+  it('a failing listener is logged with a trimmed message, never the raw error', async () => {
+    const logged: unknown[] = []
+    registerMailboxListener('ext', () => {
+      const e = new Error(`subject leaked ${'x'.repeat(500)}`) as Error & { body?: string }
+      e.body = 'secret body'
+      throw e
+    })
+    await deliverMailboxMessage({ id: 'x', mailbox: MB } as MailboxMessage, {
+      log: (obj) => logged.push(obj)
+    })
+    const entry = logged[0] as Record<string, unknown>
+    expect(entry.err).toBeUndefined()
+    expect(typeof entry.error).toBe('string')
+    expect(String(entry.error).length).toBeLessThanOrEqual(200)
+    expect(JSON.stringify(entry)).not.toContain('secret body')
+  })
+
+  it('readiness warns while messages could not be handed over', () => {
+    const c = {
+      id: 1,
+      mailbox_address: MB,
+      connected_user: null,
+      connected_at: '2026-12-02T12:00:00.000Z',
+      last_read_at: '2026-12-02T12:00:00.000Z',
+      last_error: null,
+      last_error_at: null,
+      enabled: true,
+      auth_mode: 'connected' as const,
+      has_sign_in: true,
+      failed_messages: 2
+    }
+    const r = judgeMailboxes([c], { listeners: 1, now: new Date('2026-12-02T12:05:00Z') })
+    expect(r.status).toBe('warn')
+    expect(r.blockers?.join(' ')).toMatch(/2 messages/)
   })
 })

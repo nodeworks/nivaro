@@ -1,4 +1,5 @@
 import type { Knex } from 'knex'
+import { appModeRefusal } from './allowlist.js'
 import {
   type AppRegistration,
   appGraphToken,
@@ -95,9 +96,15 @@ export type TokenDeps = {
  */
 export async function tokenForConnection(
   deps: TokenDeps,
-  row: Pick<MailboxConnectionRow, 'id' | 'auth_mode' | 'refresh_token'>
+  row: Pick<MailboxConnectionRow, 'id' | 'auth_mode' | 'refresh_token' | 'mailbox_address'>
 ): Promise<string> {
   const fetchImpl = deps.fetch ?? (globalThis.fetch as FetchLike)
+  if (connectionMode(row) === 'app') {
+    // The deployment decides which mailboxes the app's own permission may read (checked on
+    // every read too, so taking an address off the list stops it at the next run).
+    const refusal = appModeRefusal(String(row.mailbox_address))
+    if (refusal) throw new MailboxError(refusal, 403, 'MAILBOX_NOT_ALLOWED')
+  }
   if (connectionMode(row) === 'app')
     return (await appGraphToken(await deps.registration(), fetchImpl)).accessToken
   if (!row.refresh_token)
@@ -154,7 +161,8 @@ export async function checkMailboxAccess(
     const token = await tokenForConnection(deps, {
       id: args.row?.id ?? 0,
       auth_mode: args.mode,
-      refresh_token: args.row?.refresh_token ?? null
+      refresh_token: args.row?.refresh_token ?? null,
+      mailbox_address: args.mailbox
     })
     await graphGet(
       `${GRAPH_ORIGIN}/v1.0/users/${encodeURIComponent(args.mailbox)}/mailFolders/inbox?$select=id`,

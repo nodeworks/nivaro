@@ -105,6 +105,8 @@ async function tokenCall(
     res = await fetchImpl(`${LOGIN_ORIGIN}/${encodeURIComponent(reg.tenant)}/oauth2/v2.0/token`, {
       method: 'POST',
       body: new URLSearchParams({ client_id: reg.clientId, client_secret: reg.secret, ...body }),
+      // Never follow a redirect: the body carries the client secret / refresh token.
+      redirect: 'error',
       signal: AbortSignal.timeout(10_000)
     })
   } catch (err) {
@@ -267,6 +269,8 @@ export async function graphGet(
   const res = await fetchImpl(url, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}`, ...(opts.headers ?? {}) },
+    // Never follow a redirect: the bearer token must not leave graph.microsoft.com.
+    redirect: 'error',
     signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000)
   })
   if (!res.ok) {

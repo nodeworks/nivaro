@@ -49,6 +49,12 @@ export function mailboxListenerCount(extension?: string): number {
 
 export const LISTENER_TIMEOUT_MS = 120_000
 
+/** An error as one short line (≤ 200 characters), never the error object or its fields. */
+export function trimmedError(err: unknown): string {
+  const m = err instanceof Error ? err.message : String(err)
+  return m.replace(/\s+/g, ' ').trim().slice(0, 200)
+}
+
 export type DeliveryOutcome = { listeners: number; failed: number }
 
 /**
@@ -86,8 +92,14 @@ export async function deliverMailboxMessage(
       } catch (err) {
         out.failed++
         try {
+          // Only a trimmed message: an extension's error may quote the mail's subject or body.
           log(
-            { err, extension, mailbox: message.mailbox, message: message.id },
+            {
+              error: trimmedError(err),
+              extension,
+              mailbox: message.mailbox,
+              message: message.id
+            },
             'mailbox listener failed'
           )
         } catch {

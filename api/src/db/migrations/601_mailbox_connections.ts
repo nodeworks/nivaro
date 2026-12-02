@@ -23,7 +23,10 @@ import { longText } from '../portable-ddl.js'
  *  - nivaro_mailbox_messages     what was already handed to listeners, per connection: message_key
  *                                = sha256 of the Graph message id, imid_key = sha256 of the
  *                                internetMessageId (a reply-all copy, or a message moved out and
- *                                back, is not delivered twice), claimed_at / delivered_at
+ *                                back, is not delivered twice), claimed_at / delivered_at;
+ *                                attempts + retry_id (the Graph id, kept only while it waits) for a
+ *                                message every listener failed on, retried by later runs up to 5
+ *                                times, then failed_at (counted on the Settings card + readiness)
  */
 export async function up(knex: Knex): Promise<void> {
   if (!(await knex.schema.hasTable('nivaro_mailbox_connections'))) {
@@ -61,12 +64,29 @@ export async function up(knex: Knex): Promise<void> {
       t.dateTime('received_at').nullable()
       t.dateTime('claimed_at').nullable()
       t.dateTime('delivered_at').nullable()
+      t.integer('attempts').notNullable().defaultTo(0)
+      longText(t, knex, 'retry_id').nullable()
+      t.dateTime('failed_at').nullable()
       t.unique(['connection_id', 'message_key'], {
         indexName: 'ux_nivaro_mailbox_messages_key'
       })
       t.index(['connection_id', 'imid_key'], 'ix_nivaro_mailbox_messages_imid')
       t.index(['claimed_at'], 'ix_nivaro_mailbox_messages_claimed')
     })
+  } else {
+    // A database that ran an earlier draft of this migration (unreleased).
+    if (!(await knex.schema.hasColumn('nivaro_mailbox_messages', 'attempts')))
+      await knex.schema.alterTable('nivaro_mailbox_messages', (t) => {
+        t.integer('attempts').notNullable().defaultTo(0)
+      })
+    if (!(await knex.schema.hasColumn('nivaro_mailbox_messages', 'retry_id')))
+      await knex.schema.alterTable('nivaro_mailbox_messages', (t) => {
+        longText(t, knex, 'retry_id').nullable()
+      })
+    if (!(await knex.schema.hasColumn('nivaro_mailbox_messages', 'failed_at')))
+      await knex.schema.alterTable('nivaro_mailbox_messages', (t) => {
+        t.dateTime('failed_at').nullable()
+      })
   }
 }
 
