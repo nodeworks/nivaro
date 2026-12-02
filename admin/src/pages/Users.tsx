@@ -1,4 +1,4 @@
-import { UserAvatar } from '@nivaro/shared'
+import { PeopleExportButton, UserAvatar } from '@nivaro/shared'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookUser, Plus, RefreshCw, Trash2, UserMinus } from 'lucide-react'
 import { useRef, useState } from 'react'
@@ -90,6 +90,16 @@ export function UsersPage() {
   // across several pages before one bulk action runs.
   const [selected, setSelected] = useState<Map<string, { id: string; name: string }>>(new Map())
 
+  // The list's admin filter — the table and the CSV export read the same one.
+  const listFilter: Record<string, unknown> = {
+    ...(statusFilter && statusFilter !== 'hidden' ? { status: { _eq: statusFilter } } : {}),
+    ...(directoryFilter === 'departed'
+      ? { directory_status: { _in: ['disabled', 'missing'] } }
+      : directoryFilter
+        ? { directory_status: { _eq: directoryFilter } }
+        : {})
+  }
+
   const { data, isLoading, isPlaceholderData } = useQuery({
     queryKey: ['users', page, search, sort, statusFilter, directoryFilter],
     // Paging, search or a filter keeps the previous rows on screen, dimmed and marked busy
@@ -103,19 +113,7 @@ export function UsersPage() {
             offset: (page - 1) * limit,
             search: search || undefined,
             sort: sort || undefined,
-            filter:
-              (statusFilter && statusFilter !== 'hidden') || directoryFilter
-                ? JSON.stringify({
-                    ...(statusFilter && statusFilter !== 'hidden'
-                      ? { status: { _eq: statusFilter } }
-                      : {}),
-                    ...(directoryFilter === 'departed'
-                      ? { directory_status: { _in: ['disabled', 'missing'] } }
-                      : directoryFilter
-                        ? { directory_status: { _eq: directoryFilter } }
-                        : {})
-                  })
-                : undefined,
+            filter: Object.keys(listFilter).length > 0 ? JSON.stringify(listFilter) : undefined,
             // Management surface — the default picker-safe list hides suspended.
             include_suspended: true,
             // Audit view: only the accounts every other listing leaves out.
@@ -529,6 +527,15 @@ export function UsersPage() {
                 Hand off {departedUsers.length} departed
               </Button>
             )}
+            {/* The file matches the list: same search, filters and sort; suspended people are
+                in this management list, so the export starts with them in too. */}
+            <PeopleExportButton
+              search={search}
+              filter={listFilter}
+              hidden={statusFilter === 'hidden'}
+              includeSuspended
+              sort={sort || undefined}
+            />
             <Button size='sm' variant='outline' onClick={() => setShowInactive((v) => !v)}>
               {showInactive ? 'Hide' : 'Inactive report'}
             </Button>

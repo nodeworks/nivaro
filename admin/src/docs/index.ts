@@ -31,7 +31,6 @@ export * from './sections/config-review.js'
 export * from './sections/content-ops.js'
 export * from './sections/copying-records.js'
 export * from './sections/data-safety.js'
-export * from './sections/special-permissions.js'
 export * from './sections/db-connections.js'
 export * from './sections/db-tuning.js'
 export * from './sections/deployment-modes.js'
@@ -126,6 +125,7 @@ export * from './sections/ops-tooling.js'
 export * from './sections/overview.js'
 export * from './sections/partner-needs.js'
 export * from './sections/payload-templates.js'
+export * from './sections/people-export.js'
 export * from './sections/picker-badges.js'
 export * from './sections/platform.js'
 export * from './sections/platform-additions.js'
@@ -145,6 +145,7 @@ export * from './sections/sdk-core.js'
 export * from './sections/sdk-extended.js'
 export * from './sections/security.js'
 export * from './sections/send-my-view.js'
+export * from './sections/special-permissions.js'
 export * from './sections/sql-checks.js'
 export * from './sections/storage.js'
 export * from './sections/summary-mode.js'
@@ -268,7 +269,6 @@ import {
   widgetImageDocs
 } from './sections/data-safety.js'
 import { dbConnectionsDocs } from './sections/db-connections.js'
-import { specialPermissionsDocs } from './sections/special-permissions.js'
 import { dbTuning } from './sections/db-tuning.js'
 import { deploymentModesDocs } from './sections/deployment-modes.js'
 import { detailSheets } from './sections/detail-sheets.js'
@@ -566,6 +566,7 @@ import { overviewPageDocs } from './sections/overview-page'
 import { overviewSectionsDocs } from './sections/overview-sections'
 import { partnerNeedsDocs } from './sections/partner-needs.js'
 import { payloadTemplates } from './sections/payload-templates.js'
+import { peopleExportDocs } from './sections/people-export.js'
 import { pickerBadgesDocs } from './sections/picker-badges.js'
 import {
   aiContentValidation,
@@ -677,6 +678,7 @@ import {
   securityWorkspaceTemplates
 } from './sections/security.js'
 import { collabSendMyView } from './sections/send-my-view.js'
+import { specialPermissionsDocs } from './sections/special-permissions.js'
 import { sqlChecksDocs } from './sections/sql-checks.js'
 import {
   storageFileExpiry,
@@ -1053,6 +1055,7 @@ export const navSections: NavGroup[] = [
       rowLevelSecurity,
       roleUiPermissions,
       specialPermissionsDocs,
+      peopleExportDocs,
       zeroDowntimeMigrations
     ]
   },
