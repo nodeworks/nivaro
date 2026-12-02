@@ -1,10 +1,58 @@
 {
-  "generated_at": "2026-12-02T00:05:09.290Z",
+  "generated_at": "2026-12-02T02:31:01.081Z",
   "releases": [
+    {
+      "version": "0.3.232",
+      "tag": "v0.3.232",
+      "date": "2026-12-01T21:30:41-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "0.3.230 parity in the admin shell and shared UI",
+              "hash": "d67817f63"
+            },
+            {
+              "section": "Fixed",
+              "scope": "permissions",
+              "text": "0.3.230 parity for people given nothing new (API)",
+              "hash": "7bd2b940b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "special-permissions",
+              "text": "permission list width holds in host apps",
+              "hash": "b0f9ca8b6"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "permissions",
+              "text": "ESM import path in the every-role guard",
+              "hash": "12d7a6454"
+            },
+            {
+              "section": "Other",
+              "scope": "permissions",
+              "text": "guard the browser's every-role key list",
+              "hash": "70057ea8d"
+            }
+          ]
+        }
+      ],
+      "count": 5
+    },
     {
       "version": "0.3.231",
       "tag": "v0.3.231",
-      "date": "2026-12-01T19:04:52-05:00",
+      "date": "2026-12-01T19:05:09-05:00",
       "sections": [
         {
           "label": "Added",
