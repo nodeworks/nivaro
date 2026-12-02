@@ -1,5 +1,5 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useItemEditAuth, useOptionalNivaroClient } from '../context'
 import { get } from './commands'
 import { useLiveEvent } from './live'
@@ -12,8 +12,13 @@ import { PERM_PREFIX, permKeyOf } from './role-list-rule'
  * `/auth/me` answers `permissions: string[]` — the person's effective keys (admins get every
  * key that is not retired). The browser only shows or hides buttons from it; the server is
  * always the judge. The list is re-read when the server says it changed
- * (`permissions:changed {user_ids}` on the person's own room), on window focus once it is a
- * minute old, and every ten minutes so an expired grant drops out.
+ * (`permissions:changed {user_ids}` on the person's own room — ONE listener per tab, see
+ * usePermissionsChangedListener) and every ten minutes so an expired grant drops out; it is
+ * five minutes fresh and never re-read on window focus (the same load as before 0.3.231).
+ *
+ * Unknown (no answer yet, a failed read, or an answer without a `permissions` array — an older
+ * server, or a read that failed there) = the behaviour before special permissions: the
+ * abilities everyone had (EVERY_ROLE_KEYS) show, nothing else does. Only a real array counts.
  */
 
 /** What `useMyAccess` stores: exactly what `listAllows` needs as `who`. */
@@ -21,6 +26,38 @@ export interface MyAccess {
   roleId: string | null
   isAdmin: boolean
   permissions: ReadonlySet<string>
+  /** `/auth/me` answered a real `permissions` array (false = unknown, see EVERY_ROLE_KEYS). */
+  known: boolean
+}
+
+/**
+ * The core keys code declares with `defaultRoles: '*'` (every role held them before special
+ * permissions; api/src/services/core-permissions/*). While a person's list is unknown these are
+ * the ones shown, exactly as before 0.3.231. Keep in step with the server's declarations.
+ */
+export const EVERY_ROLE_KEYS: ReadonlySet<string> = new Set([
+  'core.ai.ask',
+  'core.ai.autofill',
+  'core.chat.create_public_channel',
+  'core.chat.record_huddle',
+  'core.dashboards.create',
+  'core.dashboards.share_public',
+  'core.reports.build',
+  'core.command_center.view',
+  'core.integrations.retry',
+  'core.integrations.replay',
+  'core.mcp.connect',
+  'core.records.merge',
+  'core.records.bulk_delete'
+])
+
+/**
+ * Whether `access` holds `key`: admins every key; a known list by its keys; an unknown one the
+ * every-role keys only (what everyone had before special permissions).
+ */
+export function accessHolds(access: MyAccess, key: string): boolean {
+  if (access.isAdmin) return true
+  return access.known ? access.permissions.has(key) : EVERY_ROLE_KEYS.has(key)
 }
 
 /** One row of `GET /api/special-permissions` (admin). */
@@ -49,18 +86,83 @@ export const SPECIAL_PERMISSIONS_QUERY_KEY: readonly unknown[] = queryKeys.speci
 export const PERMISSIONS_CHANGED_EVENT = 'permissions:changed'
 
 const EMPTY: ReadonlySet<string> = new Set()
-const NONE: MyAccess = { roleId: null, isAdmin: false, permissions: EMPTY }
+const NONE: MyAccess = { roleId: null, isAdmin: false, permissions: EMPTY, known: false }
 
-/** Reads `/auth/me`'s answer (with or without the `data` envelope) into `MyAccess`. */
+/**
+ * Reads `/auth/me`'s answer (with or without the `data` envelope) into `MyAccess`. A missing or
+ * null `permissions` (an older server, or a read that failed there) is UNKNOWN, never "holds
+ * nothing".
+ */
 export function accessFromMe(raw: unknown): MyAccess {
   const r = (raw ?? {}) as Record<string, unknown>
   const me = (r.data && typeof r.data === 'object' ? r.data : r) as Record<string, unknown>
-  const list = Array.isArray(me.permissions) ? me.permissions : []
+  const known = Array.isArray(me.permissions)
+  const list = known ? (me.permissions as unknown[]) : []
   return {
     roleId: typeof me.role === 'string' && me.role ? me.role : null,
     isAdmin: me.is_admin === true,
-    permissions: new Set(list.filter((k): k is string => typeof k === 'string' && k !== ''))
+    permissions: new Set(list.filter((k): k is string => typeof k === 'string' && k !== '')),
+    known
   }
+}
+
+/** One `/auth/me` read every five minutes at most, as before 0.3.231; no re-read on focus. */
+export const MY_ACCESS_QUERY_OPTIONS = {
+  staleTime: 5 * 60_000,
+  refetchInterval: 10 * 60_000,
+  refetchOnWindowFocus: false
+} as const
+
+/** Per query client (one per tab): the mounted readers, in mount order; the first listens. */
+interface ListenerSeats {
+  order: object[]
+  subs: Set<() => void>
+}
+const seats = new WeakMap<QueryClient, ListenerSeats>()
+
+function seatsOf(qc: QueryClient): ListenerSeats {
+  let s = seats.get(qc)
+  if (!s) {
+    s = { order: [], subs: new Set() }
+    seats.set(qc, s)
+  }
+  return s
+}
+
+/**
+ * True for exactly ONE mounted reader of the person's access per query client (the first one
+ * mounted; the next takes over when it unmounts), so a `permissions:changed` event re-reads
+ * `/auth/me` once per tab, not once per mounted hook. Shared by `useMyAccess` and the admin
+ * shell's `usePageAccess`.
+ */
+export function usePermissionsListenerSeat(qc: QueryClient, active: boolean): boolean {
+  const [me] = useState<object>(() => ({}))
+  const s = seatsOf(qc)
+  useEffect(() => {
+    if (!active) return
+    s.order.push(me)
+    for (const fn of s.subs) fn()
+    return () => {
+      const i = s.order.indexOf(me)
+      if (i >= 0) s.order.splice(i, 1)
+      for (const fn of s.subs) fn()
+    }
+  }, [s, me, active])
+  return useSyncExternalStore(
+    (cb) => {
+      s.subs.add(cb)
+      return () => {
+        s.subs.delete(cb)
+      }
+    },
+    () => active && s.order[0] === me,
+    () => false
+  )
+}
+
+/** Re-reads the person's access once (a read already under way is reused, never restarted). */
+export function refreshMyAccess(qc: QueryClient): void {
+  void qc.invalidateQueries({ queryKey: MY_ACCESS_QUERY_KEY }, { cancelRefetch: false })
 }
 
 /** Whether a `permissions:changed` payload names this person (no ids = everyone listening). */
@@ -84,19 +186,14 @@ export function useMyAccess(opts: { enabled?: boolean } = {}): MyAccess {
     queryKey: MY_ACCESS_QUERY_KEY,
     queryFn: async () => accessFromMe(await client!.request(get('/auth/me'))),
     enabled,
-    staleTime: 60_000,
-    refetchInterval: 10 * 60_000,
-    refetchOnWindowFocus: true
+    ...MY_ACCESS_QUERY_OPTIONS
   })
-  useLiveEvent(
-    PERMISSIONS_CHANGED_EVENT,
-    () => void qc.invalidateQueries({ queryKey: MY_ACCESS_QUERY_KEY }),
-    {
-      enabled,
-      includeOwn: true,
-      match: (p) => permissionsChangeConcerns(p, userId || null)
-    }
-  )
+  const listens = usePermissionsListenerSeat(qc, enabled)
+  useLiveEvent(PERMISSIONS_CHANGED_EVENT, () => refreshMyAccess(qc), {
+    enabled: listens,
+    includeOwn: true,
+    match: (p) => permissionsChangeConcerns(p, userId || null)
+  })
   return data ?? NONE
 }
 
@@ -105,10 +202,12 @@ export function useMyPermissions(): ReadonlySet<string> {
   return useMyAccess().permissions
 }
 
-/** Whether the person holds `key` (admins hold every key). Never a security check. */
+/**
+ * Whether the person holds `key` (admins hold every key). While the list is unknown: the
+ * every-role keys only (accessHolds). Never a security check.
+ */
 export function usePermission(key: string): boolean {
-  const access = useMyAccess()
-  return access.isAdmin || access.permissions.has(key)
+  return accessHolds(useMyAccess(), key)
 }
 
 /**

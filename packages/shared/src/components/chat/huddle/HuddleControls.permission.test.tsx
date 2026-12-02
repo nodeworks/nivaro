@@ -14,11 +14,25 @@ import type { HuddleHandle } from './useHuddle'
 let root: Root | null = null
 let host: HTMLElement | null = null
 
-async function mount(room: string, permissions: string[]) {
+async function mount(
+  room: string,
+  permissions: string[] | undefined,
+  answer?: () => Promise<unknown>
+) {
   const client = {
     url: 'http://test',
     getToken: () => null,
-    request: vi.fn(async () => ({ data: { id: 'u-1', role: 'r', is_admin: false, permissions } }))
+    request: vi.fn(
+      answer ??
+        (async () => ({
+          data: {
+            id: 'u-1',
+            role: 'r',
+            is_admin: false,
+            ...(permissions ? { permissions } : {})
+          }
+        }))
+    )
   }
   const huddle = {
     enabled: true,
@@ -66,6 +80,24 @@ describe('HuddleControls and core.chat.record_huddle', () => {
     act(() => root?.unmount())
     host?.remove()
     await mount('ord:ORD-1', ['core.chat.record_huddle'])
+    expect(start()).not.toBeNull()
+  })
+
+  it('Start shows while the list is unknown (loading, failed, or no field), as on 0.3.230', async () => {
+    // Still loading.
+    await mount('ord:ORD-1', [], () => new Promise(() => {}))
+    expect(start()).not.toBeNull()
+    act(() => root?.unmount())
+    host?.remove()
+    // The read failed.
+    await mount('ord:ORD-1', [], async () => {
+      throw new Error('down')
+    })
+    expect(start()).not.toBeNull()
+    act(() => root?.unmount())
+    host?.remove()
+    // An answer without `permissions` (older server / failed read there).
+    await mount('ord:ORD-1', undefined)
     expect(start()).not.toBeNull()
   })
 

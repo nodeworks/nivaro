@@ -53,7 +53,9 @@ const MAY_DISAPPEAR_FOR_NON_HOLDERS: Record<string, string> = {
   '/jobs': "job-runs.ts addHook(preHandler, requireAdmin), cron.ts GET '/' requireAdmin",
   '/jobs/timeline': "cron-timeline.ts GET '/' requireAdmin",
   '/traffic-map': 'traffic-map.ts addHook(preHandler, requireAdmin)',
-  '/api-keys': 'api-keys.ts addHook(preHandler, requireAdmin)'
+  '/api-keys': 'api-keys.ts addHook(preHandler, requireAdmin)',
+  '/special-permissions':
+    "special-permissions.ts GET '/' requireAdmin (nav adminOnly, not on 0.3.230)"
 }
 
 describe('permission page table', () => {
@@ -151,6 +153,35 @@ describe('nav filter with special permissions', () => {
     expect(visibleHubTabs(HEALTH_HUB, none, member('core.ops.view_health')).length).toBe(
       HEALTH_HUB.tabs.length
     )
+  })
+})
+
+describe('every-role pages (Ask AI, Command Center): role UI settings still hide them', () => {
+  it('a role that hides /ask or /command keeps them hidden, as on 0.3.230', () => {
+    const everyone = member('core.ai.ask', 'core.command_center.view')
+    expect(isPageHidden('/ask', new Set(['/ask']), everyone)).toBe(true)
+    expect(isPageHidden('/command', new Set(['/command']), everyone)).toBe(true)
+    expect(navPaths(new Set(['/ask', '/command']), everyone)).not.toContain('/ask')
+    expect(navPaths(new Set(['/ask', '/command']), everyone)).not.toContain('/command')
+    // Not hidden by the role: shown to a holder, hidden once the key is taken away.
+    expect(isPageHidden('/ask', none, everyone)).toBe(false)
+    expect(isPageHidden('/ask', none, member())).toBe(true)
+    // Unknown access (a failed read): role settings alone, as before.
+    expect(isPageHidden('/ask', none, null)).toBe(false)
+    expect(isPageHidden('/ask', new Set(['/ask']), null)).toBe(true)
+  })
+})
+
+describe('Special permissions nav entry', () => {
+  it('only administrators see it (every read behind it is admin-only)', () => {
+    expect(navPaths(none, admin)).toContain('/special-permissions')
+    expect(navPaths(none, member())).not.toContain('/special-permissions')
+    // Unknown access for a non-admin (null): not offered either.
+    expect(
+      permittedCategories(navCategories, none, new Set(), null).flatMap((c) =>
+        c.items.map((i) => i.to)
+      )
+    ).not.toContain('/special-permissions')
   })
 })
 

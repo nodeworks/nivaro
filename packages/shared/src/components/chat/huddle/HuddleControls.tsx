@@ -2,7 +2,8 @@ import { ChevronDown, Headphones } from 'lucide-react'
 import type React from 'react'
 import { useContext } from 'react'
 import { useItemEditAuth } from '../../../context'
-import { usePermission } from '../../../lib/use-permission'
+import { MY_ACCESS_QUERY_KEY, type MyAccess, usePermission } from '../../../lib/use-permission'
+import { useQueryEntryState } from '../../../lib/use-query-entry'
 import { CHAT_DEFAULTS, ChatConfigContext, canOpenChatRoom, openChatRoom } from '../chat-core'
 import { PreJoinCheck } from './HuddleAudioUi'
 import { isRecordRoom } from './HuddleCollab'
@@ -59,7 +60,9 @@ export function HuddleControls({
   const globalRoom = useContext(ChatConfigContext)?.globalRoom ?? CHAT_DEFAULTS.globalRoom
   const { isAdmin } = useItemEditAuth()
   const holdsRecordHuddle = usePermission('core.chat.record_huddle')
-  const mayStart = isAdmin || holdsRecordHuddle || !isRecordRoom(room, globalRoom)
+  // Known-or-show (ChatPanel's rule): until a real list has answered, Start shows as before.
+  const accessKnown = useQueryEntryState<MyAccess>(MY_ACCESS_QUERY_KEY)?.data?.known === true
+  const mayStart = isAdmin || holdsRecordHuddle || !accessKnown || !isRecordRoom(room, globalRoom)
   if (!enabled) return null
   const anyoneSpeaking = speaking.selfSpeaking || Object.keys(speaking.speaking).length > 0
 

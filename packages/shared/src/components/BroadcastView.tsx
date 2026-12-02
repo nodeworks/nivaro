@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useNivaroClient } from '../context'
+import { useItemEditAuth, useNivaroClient } from '../context'
 import { del, get, patch, post } from '../lib/commands'
 import { useLiveOps } from '../lib/live-ops'
 import { useLiveRefetchInterval } from '../lib/live-queries'
@@ -72,8 +72,11 @@ export function BroadcastView({ className }: { className?: string }) {
   const client = useNivaroClient()
   const qc = useQueryClient()
   // A core.announcements.post holder composes and sends; AI drafts, test sends and templates
-  // read routes that stay with administrators, so only administrators get them.
-  const isAdmin = useMyAccess().isAdmin
+  // read routes that stay with administrators, so only administrators get them. The host's own
+  // admin flag first: an admin host never loses them while /auth/me loads or if it fails.
+  const hostAdmin = useItemEditAuth().isAdmin
+  const meAdmin = useMyAccess({ enabled: !hostAdmin }).isAdmin
+  const isAdmin = hostAdmin || meAdmin
 
   const [subject, setSubject] = useState('')
   const [message, setMessage] = useState('')

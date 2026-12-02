@@ -70,6 +70,11 @@ describe('accessFromMe', () => {
     expect([...a.permissions]).toEqual(['efp.x'])
     expect(accessFromMe({ role: null, is_admin: true }).isAdmin).toBe(true)
     expect(accessFromMe(null).permissions.size).toBe(0)
+    expect(a.known).toBe(true)
+    // Missing or null = unknown (an older server, or a read that failed there).
+    expect(accessFromMe({ role: 'R1' }).known).toBe(false)
+    expect(accessFromMe({ role: 'R1', permissions: null }).known).toBe(false)
+    expect(accessFromMe({ role: 'R1', permissions: [] }).known).toBe(true)
   })
 })
 
@@ -151,6 +156,48 @@ describe('usePermission / useMyAccess', () => {
     } as unknown as () => ReactNode)
     await flush()
     expect(request).not.toHaveBeenCalled()
-    expect(access).toEqual({ roleId: null, isAdmin: false, permissions: new Set() })
+    expect(access).toEqual({ roleId: null, isAdmin: false, permissions: new Set(), known: false })
+  })
+
+  it('no `permissions` in the answer = unknown: every-role abilities show, nothing else (0.3.230)', async () => {
+    const seen: Array<[boolean, boolean]> = []
+    mount(() => ({ role: 'R1', is_admin: false }), function Show() {
+      seen.push([usePermission('core.ai.ask'), usePermission('core.imports.run')])
+      return null
+    } as unknown as () => ReactNode)
+    await flush()
+    expect(seen.at(-1)).toEqual([true, false])
+    // Also while the first read is under way (0.3.230 showed Start, New, Ask AI at once).
+    expect(seen[0]).toEqual([true, false])
+  })
+
+  it('a real empty list is known: an every-role key taken away hides', async () => {
+    const seen: boolean[] = []
+    mount(() => ({ role: 'R1', is_admin: false, permissions: [] }), function Show() {
+      seen.push(usePermission('core.ai.ask'))
+      return null
+    } as unknown as () => ReactNode)
+    await flush()
+    expect(seen.at(-1)).toBe(false)
+  })
+
+  it('one /auth/me re-read per permissions:changed, however many hooks are mounted', async () => {
+    const { request } = mount(
+      () => ({ role: 'R1', is_admin: false, permissions: ['x'] }),
+      function Show() {
+        useMyAccess()
+        useMyAccess()
+        usePermission('x')
+        usePermission('y')
+        return null
+      } as unknown as () => ReactNode
+    )
+    await flush()
+    const reads = () => request.mock.calls.filter((c) => c[0]._path === '/auth/me').length
+    expect(reads()).toBe(1)
+    act(() => relayLiveEvent('permissions:changed', { user_ids: ['U-1'] }))
+    await flush()
+    await flush()
+    expect(reads()).toBe(2)
   })
 })

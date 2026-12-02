@@ -112,6 +112,8 @@ export function permittedCategories(
         const needs = item.feature ?? hub?.feature
         if (needs && !features.has(needs)) return []
         if (features.has('hub_only') && !HUB_ONLY_NAV.has(item.to)) return []
+        // Administrators only; `access` undefined = not judged (a role's starter sidebar).
+        if (item.adminOnly && access !== undefined && access?.isAdmin !== true) return []
         if (!hub) return isPageHidden(item.to, disabled, access) ? [] : [{ ...item, key: item.to }]
         const tabs = visibleHubTabs(hub, disabled, access)
         return tabs.length === 0 ? [] : [{ ...item, key: item.to, to: hubTabPath(hub, tabs[0]) }]

@@ -1,10 +1,14 @@
 import {
   accessFromMe,
+  EVERY_ROLE_KEYS,
   MY_ACCESS_QUERY_KEY,
+  MY_ACCESS_QUERY_OPTIONS,
   type MyAccess,
   PERMISSIONS_CHANGED_EVENT,
   permissionsChangeConcerns,
-  useLiveEvent
+  refreshMyAccess,
+  useLiveEvent,
+  usePermissionsListenerSeat
 } from '@nivaro/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
@@ -20,8 +24,10 @@ import type { PageAccess } from './permission-pages'
  *
  * `state`: 'known' (an administrator, or the list has answered at least once — a later failed
  * re-read keeps the last good answer), 'loading' (the first read is under way: a page guard
- * waits instead of sending a holder away) or 'failed' (the first read failed: callers judge as
- * if the table had no say — role settings only, never a redirect on a permission).
+ * waits instead of sending a holder away) or 'failed' (the first read failed, or `/auth/me`
+ * answered without a `permissions` array — an older server, or its read failed there: callers
+ * judge as if the table had no say — role settings only, never a redirect on a permission).
+ * Only a real array counts as an answer.
  * `access` is null unless the state is 'known'.
  */
 export type PageAccessState = 'known' | 'loading' | 'failed'
@@ -34,7 +40,8 @@ export function pageAccessState(
   status: 'pending' | 'error' | 'success'
 ): PageAccessState {
   if (isAdmin || hasAnswer) return 'known'
-  return !enabled || status === 'error' ? 'failed' : 'loading'
+  // An answer with no `permissions` array (status success) is as good as a failed read.
+  return !enabled || status !== 'pending' ? 'failed' : 'loading'
 }
 
 export function usePageAccess(): { access: PageAccess | null; state: PageAccessState } {
@@ -46,20 +53,17 @@ export function usePageAccess(): { access: PageAccess | null; state: PageAccessS
     queryKey: MY_ACCESS_QUERY_KEY,
     queryFn: () => api.get('/auth/me').then((r) => accessFromMe(r.data)),
     enabled,
-    staleTime: 60_000,
-    refetchInterval: 10 * 60_000,
-    refetchOnWindowFocus: true
+    ...MY_ACCESS_QUERY_OPTIONS
   })
-  useLiveEvent(
-    PERMISSIONS_CHANGED_EVENT,
-    () => void qc.invalidateQueries({ queryKey: MY_ACCESS_QUERY_KEY }),
-    {
-      enabled,
-      includeOwn: true,
-      match: (p) => permissionsChangeConcerns(p, user?.id ? String(user.id) : null)
-    }
-  )
-  const permissions = data?.permissions
+  // One listener per tab (shared with every useMyAccess on this query client).
+  const listens = usePermissionsListenerSeat(qc, enabled)
+  useLiveEvent(PERMISSIONS_CHANGED_EVENT, () => refreshMyAccess(qc), {
+    enabled: listens,
+    includeOwn: true,
+    match: (p) => permissionsChangeConcerns(p, user?.id ? String(user.id) : null)
+  })
+  // A missing `permissions` field is unknown, never "holds nothing".
+  const permissions = data?.known === true ? data.permissions : undefined
   const state = pageAccessState(isAdmin, enabled, !!permissions, status)
   const access = useMemo<PageAccess | null>(
     () =>
@@ -75,13 +79,14 @@ export function usePageAccess(): { access: PageAccess | null; state: PageAccessS
 
 /**
  * Whether the signed-in person holds `key` (administrators hold every key): undefined until the
- * list is known, so a button renders once, never shown then taken back. A first read that
- * failed answers true — the server is always the judge, the button only stops hiding.
+ * list is known, so a button renders once, never shown then taken back. When the list is not
+ * known (a failed read, or an answer without `permissions`): what everyone had before special
+ * permissions — the every-role keys yes, any other no. The server is always the judge.
  * Never a security check.
  */
 export function useHolds(key: string): boolean | undefined {
   const { access, state } = usePageAccess()
   if (state === 'loading') return undefined
-  if (!access) return true
+  if (!access) return EVERY_ROLE_KEYS.has(key)
   return access.isAdmin || access.permissions.has(key)
 }
