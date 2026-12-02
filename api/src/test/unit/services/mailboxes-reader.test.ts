@@ -908,47 +908,96 @@ describe('fix round 2', () => {
     expect(seen).toBe(2)
   })
 
-  it('a 429/5xx on a retry read is Graph being down: no attempt spent, run stops, Retry-After honoured', async () => {
+  it('a 429/5xx on ONE retry read: attempt given back, that message skipped, new mail still read', async () => {
     await waitingRow()
-    registerMailboxListener('ext', () => undefined)
+    const got: string[] = []
+    registerMailboxListener('ext', (m) => {
+      got.push(m.id)
+    })
     const down = fakeMicrosoft({
       'token:refresh_token': okToken(),
       [m1url()]: () =>
         new Response(JSON.stringify({ error: { code: 'TooManyRequests', message: 'slow' } }), {
           status: 429,
           headers: { 'content-type': 'application/json', 'retry-after': '120' }
-        })
+        }),
+      [`${GRAPH}/users/x/delta`]: () => delta([msg('m2')], { delta: `${GRAPH}/users/x/delta?d=1` })
     })
     const r = await runMailboxReadPass(deps(down.fetchImpl))
-    expect(r.connections[0].ok).toBe(false)
-    expect(await attemptsOf()).toBe(1)
-    const conn = await db('nivaro_mailbox_connections').first()
-    const after = new Date(conn.read_after).getTime()
-    expect(after).toBeGreaterThan(Date.now() + 100_000)
-    // Inside the Retry-After window nothing is asked of Microsoft at all.
-    const again = fakeMicrosoft({ 'token:refresh_token': okToken() })
-    await runMailboxReadPass(deps(again.fetchImpl))
-    expect(again.calls).toHaveLength(0)
+    expect(r.connections[0].ok).toBe(true)
+    expect(got).toEqual(['m2'])
+    const row = await db('nivaro_mailbox_messages').where({ message_key: 'k-m1' }).first()
+    expect(Number(row.attempts)).toBe(1)
+    expect(row.claimed_at).toBeNull()
+    expect(row.first_down_at).not.toBeNull()
   })
 
-  it('a 503 or a network error on a retry read spends no attempt either', async () => {
+  it('a 503 or a network error on one retry read spends no attempt and stops nothing', async () => {
     await waitingRow()
     registerMailboxListener('ext', () => undefined)
     const five = fakeMicrosoft({
       'token:refresh_token': okToken(),
-      [m1url()]: () => json({ error: { code: 'ServiceUnavailable', message: 'x' } }, 503)
+      [m1url()]: () => json({ error: { code: 'ServiceUnavailable', message: 'x' } }, 503),
+      [`${GRAPH}/users/x/delta`]: () => delta([], { delta: `${GRAPH}/users/x/delta?d=1` })
     })
-    expect((await runMailboxReadPass(deps(five.fetchImpl))).connections[0].ok).toBe(false)
+    expect((await runMailboxReadPass(deps(five.fetchImpl))).connections[0].ok).toBe(true)
     expect(await attemptsOf()).toBe(1)
-    const net = fakeMicrosoft({ 'token:refresh_token': okToken() })
     const throwing = async (url: string, init?: RequestInit) => {
       if (url.startsWith(m1url())) throw new TypeError('fetch failed')
-      return net.fetchImpl(url, init)
+      return five.fetchImpl(url, init)
     }
-    expect((await runMailboxReadPass(deps(throwing))).connections[0].ok).toBe(false)
+    expect((await runMailboxReadPass(deps(throwing))).connections[0].ok).toBe(true)
     const row = await db('nivaro_mailbox_messages').where({ message_key: 'k-m1' }).first()
     expect(Number(row.attempts)).toBe(1)
     expect(row.claimed_at).toBeNull()
+  })
+
+  it('one message down for over 24 h is marked failed', async () => {
+    await waitingRow({ first_down_at: new Date(Date.now() - 25 * 3_600_000) })
+    registerMailboxListener('ext', () => undefined)
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json({ error: { code: 'ServiceUnavailable', message: 'x' } }, 503),
+      [`${GRAPH}/users/x/delta`]: () => delta([], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    const r = await runMailboxReadPass(deps(fetchImpl))
+    expect(r.connections[0]).toMatchObject({ ok: true, failedMessages: 1 })
+    const row = await db('nivaro_mailbox_messages').where({ message_key: 'k-m1' }).first()
+    expect(row.failed_at).not.toBeNull()
+    expect(row.retry_id).toBeNull()
+  })
+
+  it('an unreadable answer for one message spends an attempt (it is not Graph being down)', async () => {
+    await waitingRow()
+    registerMailboxListener('ext', () => undefined)
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => new Response('<html>not json</html>', { status: 200 }),
+      [`${GRAPH}/users/x/delta`]: () => delta([], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    expect((await runMailboxReadPass(deps(fetchImpl))).connections[0].ok).toBe(true)
+    expect(await attemptsOf()).toBe(2)
+  })
+
+  it('a 5xx on the delta call (connection-wide) stops the run and honours Retry-After', async () => {
+    await addConnection()
+    registerMailboxListener('ext', () => undefined)
+    const down = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [`${GRAPH}/users/`]: () =>
+        new Response(JSON.stringify({ error: { code: 'ServiceUnavailable', message: 'x' } }), {
+          status: 503,
+          headers: { 'content-type': 'application/json', 'retry-after': '120' }
+        })
+    })
+    const r = await runMailboxReadPass(deps(down.fetchImpl))
+    expect(r.connections[0].ok).toBe(false)
+    const conn = await db('nivaro_mailbox_connections').first()
+    expect(new Date(conn.read_after).getTime()).toBeGreaterThan(Date.now() + 100_000)
+    // Inside the Retry-After window nothing is asked of Microsoft at all.
+    const again = fakeMicrosoft({ 'token:refresh_token': okToken() })
+    await runMailboxReadPass(deps(again.fetchImpl))
+    expect(again.calls).toHaveLength(0)
   })
 
   it('a 410 about the message spends an attempt and the run goes on', async () => {

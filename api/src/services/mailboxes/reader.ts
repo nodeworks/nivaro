@@ -54,6 +54,8 @@ export const MAX_ATTACHMENTS_TOTAL_BYTES = 50 * 1024 * 1024
 export const MAX_DELIVERY_ATTEMPTS = 5
 /** The longest Retry-After honoured (a longer one is cut to this). */
 const MAX_RETRY_AFTER_MS = 60 * 60_000
+/** One message whose read keeps answering 429/5xx/nothing is given up on after this long. */
+export const DOWN_GIVE_UP_MS = 24 * 3_600_000
 /** Waiting retries taken per connection per run. */
 const RETRIES_PER_RUN = 20
 export const MAX_MIME_BYTES = 35 * 1024 * 1024
@@ -384,9 +386,11 @@ async function handOver(
 /**
  * Messages waiting for another attempt: fetched again by Graph id (read-only GET), handed over.
  * One message's own trouble (a 4xx about it: 400, 410…; 404 = gone, marked failed) spends an
- * attempt and moves on, so it never blocks new mail. Microsoft being down (429, 5xx, no answer)
- * or the connection's sign-in/permission (401/403) stops the run without spending the attempt;
- * a Retry-After is honoured by the next runs (read_after).
+ * attempt and moves on, so it never blocks new mail; so does an answer that is not the message.
+ * Microsoft being down for this one read (429, 5xx, no answer) spends nothing and skips just
+ * this message (first_down_at; failed after 24 h of that); only the connection's sign-in or
+ * permission (401/403) stops the run. A connection-wide outage shows on the delta call, which
+ * stops the run and honours Retry-After (read_after).
  */
 async function retryWaiting(
   deps: ReaderDeps,
@@ -411,10 +415,11 @@ async function retryWaiting(
     })
     .orderBy('id', 'asc')
     .limit(RETRIES_PER_RUN)
-    .select('id', 'retry_id', 'attempts')) as Array<{
+    .select('id', 'retry_id', 'attempts', 'first_down_at')) as Array<{
     id: number
     retry_id: string
     attempts: number | string | null
+    first_down_at: unknown
   }>
   for (const w of waiting) {
     if (Date.now() >= deadline) return
@@ -438,15 +443,14 @@ async function retryWaiting(
       .update({ claimed_at: now(), attempts: before + 1 })
     if (!Number(taken)) continue
     const attempts = before + 1
-    let item: Record<string, unknown>
+    let res: Response
     try {
-      const res = await graphGet(
+      res = await graphGet(
         `${mailboxPath(mailbox)}/messages/${encodeURIComponent(String(w.retry_id))}?$select=${SELECT}`,
         token,
         fetchImpl,
         { headers: { Prefer: PREFER } }
       )
-      item = (await res.json()) as Record<string, unknown>
     } catch (err) {
       if (err instanceof GraphHttpError && err.status === 404) {
         // Gone from the mailbox (deleted or moved): nothing left to hand over.
@@ -456,16 +460,39 @@ async function retryWaiting(
         out.failedMessages++
         continue
       }
-      if (
-        isGraphDown(err) ||
-        (err instanceof GraphHttpError && (err.status === 401 || err.status === 403))
-      ) {
-        // Microsoft is down / throttling, or the connection's own sign-in or permission — not
-        // this message's trouble: give the attempt back and stop the run.
+      if (err instanceof GraphHttpError && (err.status === 401 || err.status === 403)) {
+        // The connection's own sign-in or permission: give the attempt back, stop the run.
         await k(MESSAGES).where({ id: w.id }).update({ claimed_at: null, attempts: before })
         throw err
       }
+      if (isGraphDown(err)) {
+        // Throttled / 5xx / no answer for THIS message: not its fault, so no attempt is spent —
+        // but it never stops the run (new mail is still read), and a message that stays
+        // "down" for DOWN_GIVE_UP_MS is given up on.
+        const firstDown = asDate(w.first_down_at) ?? now()
+        const giveUp = now().getTime() - firstDown.getTime() >= DOWN_GIVE_UP_MS
+        await k(MESSAGES)
+          .where({ id: w.id })
+          .update(
+            giveUp
+              ? { claimed_at: null, retry_id: null, failed_at: now() }
+              : { claimed_at: null, attempts: before, first_down_at: firstDown }
+          )
+        if (giveUp) out.failedMessages++
+        deps.log?.({ error: trimmedError(err), mailbox }, 'mailbox retry read: Graph down')
+        continue
+      }
       deps.log?.({ error: trimmedError(err), mailbox }, 'mailbox retry read failed')
+      await releaseForRetry(deps, out, Number(w.id), attempts, String(w.retry_id), now)
+      continue
+    }
+    let item: Record<string, unknown>
+    try {
+      item = (await res.json()) as Record<string, unknown>
+      if (!item || typeof item !== 'object' || !item.id) throw new Error('no message in the answer')
+    } catch (err) {
+      // An answer that is not the message: this message's trouble, it spends the attempt.
+      deps.log?.({ error: trimmedError(err), mailbox }, 'mailbox retry read unreadable')
       await releaseForRetry(deps, out, Number(w.id), attempts, String(w.retry_id), now)
       continue
     }

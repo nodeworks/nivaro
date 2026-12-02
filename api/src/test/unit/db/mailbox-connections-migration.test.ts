@@ -37,7 +37,8 @@ const MSG_COLS = [
   'delivered_at',
   'attempts',
   'retry_id',
-  'failed_at'
+  'failed_at',
+  'first_down_at'
 ]
 
 describe('migration 601: connected mailboxes', () => {
