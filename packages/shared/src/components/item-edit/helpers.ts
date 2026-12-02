@@ -442,16 +442,36 @@ export const COL_SPAN_CLASS: Record<number, string> = {
 
 export function useContainerWidth(ref: RefObject<HTMLElement | null>): number {
   const [width, setWidth] = useState(9999)
+  const observed = useRef<{ el: HTMLElement | null; ro: ResizeObserver | null }>({
+    el: null,
+    ro: null
+  })
+  // Runs after every commit and re-attaches only when the element changed: the
+  // grid can mount later than the hook (a section hidden while empty, or opened
+  // after it rendered folded), and a mount-only effect never saw it.
   useEffect(() => {
     const el = ref.current
+    const cur = observed.current
+    if (el === cur.el) return
+    cur.ro?.disconnect()
+    cur.el = el
+    cur.ro = null
     if (!el) return
     setWidth(el.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(([entry]) => {
       setWidth(entry.contentRect.width)
     })
     ro.observe(el)
-    return () => ro.disconnect()
-  }, [ref])
+    cur.ro = ro
+  })
+  useEffect(
+    () => () => {
+      observed.current.ro?.disconnect()
+      observed.current = { el: null, ro: null }
+    },
+    []
+  )
   return width
 }
 

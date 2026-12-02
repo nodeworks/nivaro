@@ -1305,6 +1305,11 @@ export const GroupSection = memo(function GroupSection({
     baseToggle?.()
   }
   const hasErrors = !displayOnly && fields.some((f) => errors[f.field])
+  // Every hook stays above the early returns below: a section that flips
+  // between hidden and shown (hide_when_empty filling after load) otherwise
+  // renders a different hook count and React throws for the whole form.
+  const gridRef = useRef<HTMLDivElement>(null)
+  const containerWidth = useContainerWidth(gridRef)
 
   // Section visibility rules (layout-configured)
   const visibilityMode = design ? 'always' : (group.visibility_mode ?? 'always')
@@ -1332,8 +1337,6 @@ export const GroupSection = memo(function GroupSection({
   // stay mounted (CSS-hidden) so they can fetch and report content — an
   // unmounted WidgetSlot could never reveal the section.
   if (hiddenWhenEmpty && groupWidgets.length === 0) return null
-  const gridRef = useRef<HTMLDivElement>(null)
-  const containerWidth = useContainerWidth(gridRef)
   const GroupIcon = resolveIcon(group.icon)
 
   const visibleFields_ = showHidden ? fields : fields.filter((f) => !f.hidden)
