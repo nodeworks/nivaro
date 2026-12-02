@@ -907,4 +907,59 @@ describe('fix round 2', () => {
     await runMailboxReadPass(deps(fetchImpl))
     expect(seen).toBe(2)
   })
+
+  it('a 429/5xx on a retry read is Graph being down: no attempt spent, run stops, Retry-After honoured', async () => {
+    await waitingRow()
+    registerMailboxListener('ext', () => undefined)
+    const down = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () =>
+        new Response(JSON.stringify({ error: { code: 'TooManyRequests', message: 'slow' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '120' }
+        })
+    })
+    const r = await runMailboxReadPass(deps(down.fetchImpl))
+    expect(r.connections[0].ok).toBe(false)
+    expect(await attemptsOf()).toBe(1)
+    const conn = await db('nivaro_mailbox_connections').first()
+    const after = new Date(conn.read_after).getTime()
+    expect(after).toBeGreaterThan(Date.now() + 100_000)
+    // Inside the Retry-After window nothing is asked of Microsoft at all.
+    const again = fakeMicrosoft({ 'token:refresh_token': okToken() })
+    await runMailboxReadPass(deps(again.fetchImpl))
+    expect(again.calls).toHaveLength(0)
+  })
+
+  it('a 503 or a network error on a retry read spends no attempt either', async () => {
+    await waitingRow()
+    registerMailboxListener('ext', () => undefined)
+    const five = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json({ error: { code: 'ServiceUnavailable', message: 'x' } }, 503)
+    })
+    expect((await runMailboxReadPass(deps(five.fetchImpl))).connections[0].ok).toBe(false)
+    expect(await attemptsOf()).toBe(1)
+    const net = fakeMicrosoft({ 'token:refresh_token': okToken() })
+    const throwing = async (url: string, init?: RequestInit) => {
+      if (url.startsWith(m1url())) throw new TypeError('fetch failed')
+      return net.fetchImpl(url, init)
+    }
+    expect((await runMailboxReadPass(deps(throwing))).connections[0].ok).toBe(false)
+    const row = await db('nivaro_mailbox_messages').where({ message_key: 'k-m1' }).first()
+    expect(Number(row.attempts)).toBe(1)
+    expect(row.claimed_at).toBeNull()
+  })
+
+  it('a 410 about the message spends an attempt and the run goes on', async () => {
+    await waitingRow()
+    registerMailboxListener('ext', () => undefined)
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json({ error: { code: 'ErrorItemNotFound', message: 'gone' } }, 410),
+      [`${GRAPH}/users/x/delta`]: () => delta([], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    expect((await runMailboxReadPass(deps(fetchImpl))).connections[0].ok).toBe(true)
+    expect(await attemptsOf()).toBe(2)
+  })
 })

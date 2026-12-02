@@ -19,7 +19,8 @@ import { longText } from '../portable-ddl.js'
  *                                error_notified_at (admins told once per failure streak), enabled,
  *                                auth_mode 'connected' (the delegated sign-in above, Mail.Read.Shared)
  *                                | 'app' (the app registration's own client-credentials token,
- *                                application Mail.Read; no sign-in, refresh_token stays null)
+ *                                application Mail.Read; no sign-in, refresh_token stays null),
+ *                                read_after (Graph's Retry-After: nothing is asked before it)
  *  - nivaro_mailbox_messages     what was already handed to listeners, per connection: message_key
  *                                = sha256 of the Graph message id, imid_key = sha256 of the
  *                                internetMessageId (a reply-all copy, or a message moved out and
@@ -45,14 +46,20 @@ export async function up(knex: Knex): Promise<void> {
       t.dateTime('error_notified_at').nullable()
       t.boolean('enabled').notNullable().defaultTo(true)
       t.string('auth_mode', 16).notNullable().defaultTo('connected')
+      t.dateTime('read_after').nullable()
       t.dateTime('created_at').nullable().defaultTo(utcNow(knex))
       t.dateTime('updated_at').nullable()
     })
-  } else if (!(await knex.schema.hasColumn('nivaro_mailbox_connections', 'auth_mode'))) {
+  } else {
     // A database that ran an earlier draft of this migration (unreleased).
-    await knex.schema.alterTable('nivaro_mailbox_connections', (t) => {
-      t.string('auth_mode', 16).notNullable().defaultTo('connected')
-    })
+    if (!(await knex.schema.hasColumn('nivaro_mailbox_connections', 'auth_mode')))
+      await knex.schema.alterTable('nivaro_mailbox_connections', (t) => {
+        t.string('auth_mode', 16).notNullable().defaultTo('connected')
+      })
+    if (!(await knex.schema.hasColumn('nivaro_mailbox_connections', 'read_after')))
+      await knex.schema.alterTable('nivaro_mailbox_connections', (t) => {
+        t.dateTime('read_after').nullable()
+      })
   }
 
   if (!(await knex.schema.hasTable('nivaro_mailbox_messages'))) {

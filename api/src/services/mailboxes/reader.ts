@@ -9,6 +9,7 @@ import {
   GRAPH_ORIGIN,
   GraphHttpError,
   graphGet,
+  isGraphDown,
   isGraphLink,
   readCapped
 } from './graph.js'
@@ -51,6 +52,8 @@ export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 export const MAX_ATTACHMENTS_TOTAL_BYTES = 50 * 1024 * 1024
 /** A message every listener failed on is tried this many times in all, then marked failed. */
 export const MAX_DELIVERY_ATTEMPTS = 5
+/** The longest Retry-After honoured (a longer one is cut to this). */
+const MAX_RETRY_AFTER_MS = 60 * 60_000
 /** Waiting retries taken per connection per run. */
 const RETRIES_PER_RUN = 20
 export const MAX_MIME_BYTES = 35 * 1024 * 1024
@@ -380,9 +383,10 @@ async function handOver(
 
 /**
  * Messages waiting for another attempt: fetched again by Graph id (read-only GET), handed over.
- * One message's own trouble (any Graph error but 401/403) spends an attempt and moves on, so it
- * never blocks new mail; a 401/403 is the connection's (sign-in or permission) and stops the run
- * without spending the attempt.
+ * One message's own trouble (a 4xx about it: 400, 410…; 404 = gone, marked failed) spends an
+ * attempt and moves on, so it never blocks new mail. Microsoft being down (429, 5xx, no answer)
+ * or the connection's sign-in/permission (401/403) stops the run without spending the attempt;
+ * a Retry-After is honoured by the next runs (read_after).
  */
 async function retryWaiting(
   deps: ReaderDeps,
@@ -452,8 +456,12 @@ async function retryWaiting(
         out.failedMessages++
         continue
       }
-      if (err instanceof GraphHttpError && (err.status === 401 || err.status === 403)) {
-        // The connection's own trouble, not this message's: give the attempt back, stop the run.
+      if (
+        isGraphDown(err) ||
+        (err instanceof GraphHttpError && (err.status === 401 || err.status === 403))
+      ) {
+        // Microsoft is down / throttling, or the connection's own sign-in or permission — not
+        // this message's trouble: give the attempt back and stop the run.
         await k(MESSAGES).where({ id: w.id }).update({ claimed_at: null, attempts: before })
         throw err
       }
@@ -534,6 +542,13 @@ async function readOne(
     listenerFailures: 0,
     retrying: 0,
     failedMessages: 0
+  }
+  const waitUntil = asDate(row.read_after)
+  if (waitUntil && waitUntil.getTime() > now().getTime()) {
+    // Microsoft asked us to wait (Retry-After): ask nothing until then.
+    out.ok = true
+    out.waiting = true
+    return out
   }
   try {
     const token = await tokenForConnection(deps, row)
@@ -619,6 +634,12 @@ async function readOne(
   } catch (err) {
     const message = explainGraphFailure(err, connectionMode(row), mailbox, row.connected_user)
     out.error = message
+    const wait = err instanceof GraphHttpError ? err.retryAfterMs : null
+    if (wait != null)
+      await k(CONNECTIONS)
+        .where({ id: row.id })
+        .update({ read_after: new Date(now().getTime() + Math.min(wait, MAX_RETRY_AFTER_MS)) })
+        .catch(() => undefined)
     await recordFailure(deps, row, message, now())
     return out
   }

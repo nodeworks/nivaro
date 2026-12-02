@@ -246,11 +246,31 @@ export class GraphHttpError extends Error {
   constructor(
     readonly status: number,
     readonly graphCode: string | null,
-    message: string
+    message: string,
+    /** Graph's Retry-After (429/503), in ms; null when it sent none. */
+    readonly retryAfterMs: number | null = null
   ) {
     super(message)
     this.name = 'GraphHttpError'
   }
+}
+
+/** Retry-After as ms: delta-seconds or an HTTP date; null when absent or unreadable. */
+export function retryAfterMs(header: string | null, now = Date.now()): number | null {
+  if (!header) return null
+  const secs = Number(header.trim())
+  if (Number.isFinite(secs) && secs >= 0) return secs * 1000
+  const at = Date.parse(header)
+  return Number.isFinite(at) ? Math.max(0, at - now) : null
+}
+
+/**
+ * Microsoft (not the message) is the trouble: throttling (429), a server error (5xx) or no answer
+ * at all (network, timeout). Such a failure never spends a message's attempt.
+ */
+export function isGraphDown(err: unknown): boolean {
+  if (err instanceof GraphHttpError) return err.status === 429 || err.status >= 500
+  return !(err instanceof MailboxError)
 }
 
 /**
@@ -283,7 +303,8 @@ export async function graphGet(
       code,
       `Microsoft Graph answered ${res.status}${code ? ` ${code}` : ''}${
         json.error?.message ? ` — ${String(json.error.message).slice(0, 300)}` : ''
-      }`
+      }`,
+      retryAfterMs(res.headers.get('retry-after'))
     )
   }
   return res

@@ -23,6 +23,7 @@ const CONN_COLS = [
   'error_notified_at',
   'enabled',
   'auth_mode',
+  'read_after',
   'created_at',
   'updated_at'
 ]

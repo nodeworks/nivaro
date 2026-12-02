@@ -25,6 +25,7 @@ export type MailboxConnectionRow = {
   error_notified_at: Date | string | null
   enabled: boolean | number | null
   auth_mode: string | null
+  read_after?: Date | string | null
 }
 
 export type PublicMailboxConnection = {
