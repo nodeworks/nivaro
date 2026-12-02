@@ -796,3 +796,115 @@ describe('fix round 1', () => {
     expect(r.blockers?.join(' ')).toMatch(/2 messages/)
   })
 })
+
+describe('fix round 2', () => {
+  const m1url = () => `${GRAPH}/users/${encodeURIComponent(MB)}/messages/m1`
+
+  async function waitingRow(over: Record<string, unknown> = {}) {
+    const conn = await addConnection({ delta_link: `${GRAPH}/users/x/delta?d=1` })
+    await db('nivaro_mailbox_messages').insert({
+      connection_id: conn.id,
+      message_key: 'k-m1',
+      attempts: 1,
+      retry_id: 'm1',
+      claimed_at: null,
+      ...over
+    })
+  }
+
+  const attemptsOf = async () =>
+    Number((await db('nivaro_mailbox_messages').where({ message_key: 'k-m1' }).first()).attempts)
+
+  it('a non-auth Graph error on a retry counts an attempt and never blocks new mail', async () => {
+    await waitingRow()
+    const got: string[] = []
+    registerMailboxListener('ext', (m) => {
+      got.push(m.id)
+    })
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json({ error: { code: 'ErrorInvalidIdMalformed', message: 'bad id' } }, 400),
+      [`${GRAPH}/users/x/delta`]: () => delta([msg('m2')], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    const r = await runMailboxReadPass(deps(fetchImpl))
+    expect(r.connections[0].ok).toBe(true)
+    expect(got).toEqual(['m2'])
+    expect(await attemptsOf()).toBe(2)
+    for (let i = 0; i < 5; i++) await runMailboxReadPass(deps(fetchImpl))
+    const row = await db('nivaro_mailbox_messages').where({ message_key: 'k-m1' }).first()
+    expect(row.failed_at).not.toBeNull()
+    expect(Number(row.attempts)).toBe(5)
+  })
+
+  it('a 401/403 on a retry fails the connection without spending the attempt', async () => {
+    await waitingRow()
+    registerMailboxListener('ext', () => undefined)
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json({ error: { code: 'ErrorAccessDenied', message: 'no' } }, 403)
+    })
+    const r = await runMailboxReadPass(deps(fetchImpl))
+    expect(r.connections[0].ok).toBe(false)
+    const row = await db('nivaro_mailbox_messages').where({ message_key: 'k-m1' }).first()
+    expect(Number(row.attempts)).toBe(1)
+    expect(row.claimed_at).toBeNull()
+  })
+
+  it('no enabled listener at hand-over: left waiting (no attempt spent), handed over later', async () => {
+    await addConnection()
+    let enabled = false
+    _setMailboxListenersEnabledCheck(async () => enabled)
+    const got: string[] = []
+    registerMailboxListener('ext', (m) => {
+      got.push(m.id)
+    })
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json(msg('m1')),
+      [`${GRAPH}/users/`]: () => delta([msg('m1')], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    await runMailboxReadPass(deps(fetchImpl))
+    let row = await db('nivaro_mailbox_messages').first()
+    expect(row.delivered_at).toBeNull()
+    expect(Number(row.attempts)).toBe(0)
+    expect(row.retry_id).toBe('m1')
+    enabled = true
+    await runMailboxReadPass(deps(fetchImpl))
+    expect(got).toEqual(['m1'])
+    row = await db('nivaro_mailbox_messages').first()
+    expect(row.delivered_at).not.toBeNull()
+  })
+
+  it('a retry whose process died mid-hand-over is not retaken past the limit', async () => {
+    // The 5th attempt was counted when its claim was taken; the process died after that.
+    await waitingRow({ attempts: 5, claimed_at: new Date(Date.now() - 60 * 60_000) })
+    let tries = 0
+    registerMailboxListener('ext', () => {
+      tries++
+    })
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json(msg('m1')),
+      [`${GRAPH}/users/x/delta`]: () => delta([], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    await runMailboxReadPass(deps(fetchImpl))
+    expect(tries).toBe(0)
+    const row = await db('nivaro_mailbox_messages').where({ message_key: 'k-m1' }).first()
+    expect(row.failed_at).not.toBeNull()
+  })
+
+  it('the attempt is counted when a retry claim is taken (before the hand-over)', async () => {
+    await waitingRow()
+    let seen = -1
+    registerMailboxListener('ext', async () => {
+      seen = await attemptsOf()
+    })
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json(msg('m1')),
+      [`${GRAPH}/users/x/delta`]: () => delta([], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    await runMailboxReadPass(deps(fetchImpl))
+    expect(seen).toBe(2)
+  })
+})

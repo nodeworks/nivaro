@@ -237,15 +237,18 @@ export function toMailboxMessage(
 }
 
 /**
- * Claim one message for delivery. Returns the claim row id, or null when it was already handed
- * over (same Graph id or same internetMessageId), or is being handed over right now.
+ * Claim one message for delivery. Taking a claim COUNTS an attempt (so a process that dies
+ * mid-hand-over cannot be retried forever). Returns the claim (row id + attempts counted so far,
+ * this one included), or null when it was already handed over (same Graph id or same
+ * internetMessageId), is waiting for the retry step, ran out of attempts, or is being handed over
+ * right now.
  */
 export async function claimMessage(
   k: Knex,
   connectionId: number,
   item: { id: string; internetMessageId: string | null; received: Date | null },
   now: Date
-): Promise<number | null> {
+): Promise<{ id: number; attempts: number } | null> {
   const key = sha(item.id)
   const imidKey = item.internetMessageId ? sha(item.internetMessageId.trim().toLowerCase()) : null
   const existing = (await k(MESSAGES)
@@ -255,31 +258,41 @@ export async function claimMessage(
       if (imidKey) q.orWhere('imid_key', imidKey)
     })
     .orderBy('id', 'asc')
-    .first('id', 'claimed_at', 'delivered_at', 'attempts', 'failed_at')) as
+    .first('id', 'claimed_at', 'delivered_at', 'attempts', 'failed_at', 'retry_id')) as
     | {
         id: number
         claimed_at: unknown
         delivered_at: unknown
         attempts: unknown
         failed_at: unknown
+        retry_id: unknown
       }
     | undefined
   if (existing) {
     if (existing.delivered_at || existing.failed_at) return null
     // Waiting for a retry: the retry step owns it (by Graph id), the delta query never does.
-    if (Number(existing.attempts ?? 0) > 0) return null
+    if (existing.retry_id) return null
     const claimed = asDate(existing.claimed_at)
     const cutoff = new Date(now.getTime() - STALE_CLAIM_MS)
     if (claimed && claimed > cutoff) return null
-    // A claim nobody finished (the process died mid-delivery): take it over, once.
+    // A claim nobody finished (the process died mid-delivery): take it over, counting it.
+    const attempts = Number(existing.attempts ?? 0)
+    if (attempts >= MAX_DELIVERY_ATTEMPTS) {
+      await k(MESSAGES)
+        .where({ id: existing.id })
+        .whereNull('delivered_at')
+        .update({ claimed_at: null, failed_at: now })
+      return null
+    }
     const n = await k(MESSAGES)
-      .where({ id: existing.id })
+      .where({ id: existing.id, attempts })
       .whereNull('delivered_at')
+      .whereNull('failed_at')
       .where((q) => {
         q.whereNull('claimed_at').orWhere('claimed_at', '<=', cutoff)
       })
-      .update({ claimed_at: now })
-    return Number(n) > 0 ? Number(existing.id) : null
+      .update({ claimed_at: now, attempts: attempts + 1 })
+    return Number(n) > 0 ? { id: Number(existing.id), attempts: attempts + 1 } : null
   }
   try {
     await k(MESSAGES).insert({
@@ -288,7 +301,8 @@ export async function claimMessage(
       imid_key: imidKey,
       received_at: item.received,
       claimed_at: now,
-      delivered_at: null
+      delivered_at: null,
+      attempts: 1
     })
   } catch {
     return null // another reader claimed it a moment ago (unique key)
@@ -296,20 +310,44 @@ export async function claimMessage(
   const row = (await k(MESSAGES)
     .where({ connection_id: connectionId, message_key: key })
     .first('id')) as { id: number } | undefined
-  return row ? Number(row.id) : null
+  return row ? { id: Number(row.id), attempts: 1 } : null
+}
+
+/** Let a claim go to wait for the retry step (Graph id kept), or mark it failed at the limit. */
+async function releaseForRetry(
+  deps: ReaderDeps,
+  out: ConnectionOutcome,
+  claim: number,
+  attempts: number,
+  graphId: string,
+  now: () => Date
+): Promise<void> {
+  const failed = attempts >= MAX_DELIVERY_ATTEMPTS
+  await deps
+    .k(MESSAGES)
+    .where({ id: claim })
+    .update({
+      attempts,
+      claimed_at: null,
+      retry_id: failed ? null : graphId,
+      failed_at: failed ? now() : null
+    })
+  if (failed) out.failedMessages++
+  else out.retrying++
 }
 
 /**
- * Hand one claimed message to the listeners and record the outcome. Delivered when at least one
- * listener took it (a retry would repeat it for that one); when EVERY listener failed (or the
- * hand-over itself threw) the claim is let go with one more attempt and the Graph id kept, so a
- * later run tries again — after MAX_DELIVERY_ATTEMPTS it is marked failed and counted.
+ * Hand one claimed message to the listeners and record the outcome; `attempts` already counts
+ * this one. Delivered when at least one listener took it (a retry would repeat it for that one).
+ * When EVERY listener failed (or the hand-over itself threw) the claim is let go with the Graph id
+ * kept, so a later run tries again — at MAX_DELIVERY_ATTEMPTS it is marked failed and counted.
+ * When no listener was enabled at all it waits without spending the attempt.
  */
 async function handOver(
   deps: ReaderDeps,
   out: ConnectionOutcome,
   claim: number,
-  attemptsBefore: number,
+  attempts: number,
   message: MailboxMessage,
   deliver: (m: MailboxMessage) => Promise<DeliveryOutcome>,
   now: () => Date
@@ -323,7 +361,12 @@ async function handOver(
     deps.log?.({ error: trimmedError(err), mailbox: message.mailbox }, 'mailbox delivery failed')
   }
   out.listenerFailures += delivered.failed
-  const allFailed = threw || (delivered.listeners > 0 && delivered.failed >= delivered.listeners)
+  if (!threw && delivered.listeners === 0) {
+    // Every listening extension was turned off meanwhile: nobody got it, nobody failed on it.
+    await releaseForRetry(deps, out, claim, Math.max(0, attempts - 1), message.id, now)
+    return
+  }
+  const allFailed = threw || delivered.failed >= delivered.listeners
   if (!allFailed) {
     await deps
       .k(MESSAGES)
@@ -332,22 +375,15 @@ async function handOver(
     out.delivered++
     return
   }
-  const attempts = attemptsBefore + 1
-  const failed = attempts >= MAX_DELIVERY_ATTEMPTS
-  await deps
-    .k(MESSAGES)
-    .where({ id: claim })
-    .update({
-      attempts,
-      claimed_at: null,
-      retry_id: failed ? null : message.id,
-      failed_at: failed ? now() : null
-    })
-  if (failed) out.failedMessages++
-  else out.retrying++
+  await releaseForRetry(deps, out, claim, attempts, message.id, now)
 }
 
-/** Messages waiting for another attempt: fetched again by Graph id (read-only GET), handed over. */
+/**
+ * Messages waiting for another attempt: fetched again by Graph id (read-only GET), handed over.
+ * One message's own trouble (any Graph error but 401/403) spends an attempt and moves on, so it
+ * never blocks new mail; a 401/403 is the connection's (sign-in or permission) and stops the run
+ * without spending the attempt.
+ */
 async function retryWaiting(
   deps: ReaderDeps,
   out: ConnectionOutcome,
@@ -366,29 +402,38 @@ async function retryWaiting(
     .whereNull('delivered_at')
     .whereNull('failed_at')
     .whereNotNull('retry_id')
-    .where('attempts', '>', 0)
     .where((q) => {
       q.whereNull('claimed_at').orWhere('claimed_at', '<=', cutoff)
     })
     .orderBy('id', 'asc')
     .limit(RETRIES_PER_RUN)
-    .select('id', 'retry_id', 'attempts', 'claimed_at')) as Array<{
+    .select('id', 'retry_id', 'attempts')) as Array<{
     id: number
     retry_id: string
-    attempts: number
-    claimed_at: unknown
+    attempts: number | string | null
   }>
   for (const w of waiting) {
     if (Date.now() >= deadline) return
+    const before = Number(w.attempts ?? 0)
+    if (before >= MAX_DELIVERY_ATTEMPTS) {
+      // Its last attempt was counted, then the process died mid-hand-over: no more tries.
+      await k(MESSAGES)
+        .where({ id: w.id })
+        .whereNull('delivered_at')
+        .update({ claimed_at: null, retry_id: null, failed_at: now() })
+      out.failedMessages++
+      continue
+    }
     const taken = await k(MESSAGES)
-      .where({ id: w.id })
+      .where({ id: w.id, attempts: before })
       .whereNull('delivered_at')
       .whereNull('failed_at')
       .where((q) => {
         q.whereNull('claimed_at').orWhere('claimed_at', '<=', cutoff)
       })
-      .update({ claimed_at: now() })
+      .update({ claimed_at: now(), attempts: before + 1 })
     if (!Number(taken)) continue
+    const attempts = before + 1
     let item: Record<string, unknown>
     try {
       const res = await graphGet(
@@ -407,11 +452,17 @@ async function retryWaiting(
         out.failedMessages++
         continue
       }
-      await k(MESSAGES).where({ id: w.id }).update({ claimed_at: null })
-      throw err
+      if (err instanceof GraphHttpError && (err.status === 401 || err.status === 403)) {
+        // The connection's own trouble, not this message's: give the attempt back, stop the run.
+        await k(MESSAGES).where({ id: w.id }).update({ claimed_at: null, attempts: before })
+        throw err
+      }
+      deps.log?.({ error: trimmedError(err), mailbox }, 'mailbox retry read failed')
+      await releaseForRetry(deps, out, Number(w.id), attempts, String(w.retry_id), now)
+      continue
     }
     const message = toMailboxMessage(mailbox, item, token, fetchImpl)
-    await handOver(deps, out, Number(w.id), Number(w.attempts ?? 0), message, deliver, now)
+    await handOver(deps, out, Number(w.id), attempts, message, deliver, now)
   }
 }
 
@@ -554,7 +605,7 @@ async function readOne(
           continue
         }
         const message = toMailboxMessage(mailbox, item, token, fetchImpl)
-        await handOver(deps, out, claim, 0, message, deliver, now)
+        await handOver(deps, out, claim.id, claim.attempts, message, deliver, now)
       }
       const next = json['@odata.nextLink']
       const delta = json['@odata.deltaLink']
