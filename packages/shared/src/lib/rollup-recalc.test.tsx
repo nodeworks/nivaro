@@ -4,7 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { relayLiveEvent } from './live'
-import { announceWriteCommand } from './own-writes'
+import { announceWriteCommand, clearOwnWrites, isOwnWrite } from './own-writes'
 import {
   RECALC_LANDED_MS,
   RECALC_MAX_MS,
@@ -48,6 +48,7 @@ const render = () =>
 
 beforeEach(() => {
   vi.useFakeTimers()
+  clearOwnWrites()
   qc = new QueryClient()
   host = document.createElement('div')
   root = createRoot(host)
@@ -123,6 +124,48 @@ describe('useRollupRecalc', () => {
     updatedAt = Date.now() + 1
     render()
     expect(state.pending.size).toBe(0)
+  })
+
+  // 2026-12-02: saving a line in an immediate-save grid noted only the line; the server's
+  // re-derived total then arrived as an update of the parent and showed as "changed by others".
+  it('notes the totals a line write feeds as this tab’s own write, field by field', () => {
+    act(() => announceWriteCommand('start', 'PATCH', LINE))
+    expect(isOwnWrite('requests', '7', ['total'])).toBe(true)
+    // Another person's edit to any other field of the record still shows.
+    expect(isOwnWrite('requests', '7', ['note'])).toBe(false)
+    expect(isOwnWrite('requests', '8', ['total'])).toBe(false)
+    // The recalculation lands after the answer: the window runs from the write's end.
+    act(() => {
+      vi.advanceTimersByTime(5000)
+    })
+    act(() => announceWriteCommand('end', 'PATCH', LINE))
+    act(() => {
+      vi.advanceTimersByTime(5000)
+    })
+    expect(isOwnWrite('requests', '7', ['total'])).toBe(true)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    expect(isOwnWrite('requests', '7', ['total'])).toBe(false)
+  })
+
+  it('opens no note for a line write that feeds nothing or names another record', () => {
+    act(() =>
+      announceWriteCommand(
+        'start',
+        'PATCH',
+        '/items/notes/1?parent_collection=requests&parent_id=7'
+      )
+    )
+    act(() =>
+      announceWriteCommand(
+        'start',
+        'PATCH',
+        '/items/lines/4?parent_collection=requests&parent_id=8'
+      )
+    )
+    expect(isOwnWrite('requests', '7')).toBe(false)
+    expect(isOwnWrite('requests', '8', ['total'])).toBe(false)
   })
 
   it('never stays pending forever', () => {

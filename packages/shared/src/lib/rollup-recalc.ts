@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { parseRollupSources } from '../components/item-edit/live-rollups'
 import { useLiveRecordEvent } from './live'
-import { onWriteCommand } from './own-writes'
+import { noteOwnWrite, onWriteCommand } from './own-writes'
 
 /**
  * "Updating…" on totals (realtime round 7, item 9).
@@ -199,6 +199,12 @@ export function useRollupRecalc(opts: {
       if (!w || w.parentCollection !== collection || w.parentId !== id) return
       const names = feeds.get(w.collection)
       if (!names) return
+      // The server re-derives the totals this line feeds and announces that as an update of
+      // THIS record naming those fields: it is the echo of this tab's line write, not someone
+      // else's change. Note exactly those fields (never the whole record, so another person's
+      // edit to any other field still shows), at the start and again when the write ends — the
+      // recalculation lands after the answer, so the window runs from there.
+      noteOwnWrite(collection, id, undefined, [...names])
       const s = st.current
       if (n.phase === 'start') {
         s.inflight++
