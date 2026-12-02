@@ -393,6 +393,7 @@ import { userActivityRoutes } from './user-activity.js'
 import { userGroupsRoutes } from './user-groups.js'
 import { userScopesRoutes } from './user-scopes.js'
 import { usersRoutes } from './users.js'
+import { usersExportRoutes } from './users-export.js'
 import { viewStreamRoutes } from './view-stream.js'
 import { viewSubscriptionsRoutes } from './view-subscriptions.js'
 import { virtualCollectionsRoutes } from './virtual-collections.js'
@@ -775,6 +776,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(accessAuditsRoutes, { prefix: '/access-audits' })
   await app.register(settingsRoutes, { prefix: '/settings' })
   await app.register(usersRoutes, { prefix: '/users' })
+  // People CSV with chosen columns (admins): /users/export/columns + /users/export.
+  await app.register(usersExportRoutes, { prefix: '/users' })
   await app.register(personSummaryRoutes, { prefix: '/users' })
   await app.register(teamUserRoutes, { prefix: '/users' })
   await app.register(aiMemoryAdminRoutes, { prefix: '/users' })

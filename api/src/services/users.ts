@@ -481,6 +481,104 @@ const SORTABLE_USER_COLS = new Set<string>([
   'created_at'
 ])
 
+/** A column the people list (and its CSV export) may sort by. */
+export function isSortableUserCol(col: string): boolean {
+  return SORTABLE_USER_COLS.has(col)
+}
+
+/** What narrows a people listing (GET /api/users and its CSV export share it). */
+export interface UsersListFilters {
+  search?: string
+  filter?: Record<string, unknown>
+  /** Reduced, non-admin-safe projection: search only, never a filter. */
+  directory?: boolean
+  includeSuspended?: boolean
+  hiddenOnly?: boolean
+  peopleOnly?: boolean
+}
+
+// Suspended users are excluded by default so every dropdown reading this
+// endpoint inherits the filter (same pattern as is_redacted). Existing
+// references still display — single-user reads don't go through here.
+const applySuspendedFilter = (qb: Knex.QueryBuilder, opts: UsersListFilters) => {
+  const { directory, peopleOnly, includeSuspended, hiddenOnly } = opts
+  // The person directory is for picking PEOPLE: an integration identity or a
+  // placeholder is never a valid assignee, contact or mention. Admin listings
+  // keep them (that is where they are managed).
+  if (directory || peopleOnly) qb.whereNull('account_kind')
+  if (includeSuspended || hiddenOnly) return
+  qb.where((inner) => {
+    inner.where('status', '!=', 'suspended').orWhereNull('status')
+  })
+}
+
+const applyConditions = (qb: Knex.QueryBuilder, opts: UsersListFilters) => {
+  const { search, filter } = opts
+  if (search) {
+    // AND across whitespace-separated terms, OR across columns, so a full
+    // name ("Jane Doe") matches — a single %Jane Doe% never hits any one
+    // column and made every multi-word search return nothing.
+    // army6 L34: `%`, `_` and `[` are literal text here ("%_" listed everyone).
+    for (const term of search.trim().split(/\s+/)) {
+      const pattern = likeContains(term)
+      qb.where((inner) => {
+        // Case-insensitive on every database (ILIKE on Postgres).
+        for (const c of ['first_name', 'last_name', 'email'])
+          whereLikeCi(inner, c, pattern, { or: true })
+      })
+    }
+  }
+  if (filter) {
+    for (const [key, value] of Object.entries(filter)) {
+      // Listed columns only: an unknown name was a 500 with the driver's
+      // text, and a credential column (static_token) must never be
+      // probe-able through a filter — admins included.
+      if (!FILTERABLE_USER_COLS.has(key)) continue
+      if (typeof value === 'object' && value !== null) {
+        for (const [op, val] of Object.entries(value as Record<string, unknown>)) {
+          if (op === '_eq') qb.where(key, '=', val as string)
+          else if (op === '_neq') qb.where(key, '!=', val as string)
+          else if (op === '_in' && Array.isArray(val)) qb.whereIn(key, val as string[])
+          else if (op === '_nin' && Array.isArray(val)) qb.whereNotIn(key, val as string[])
+        }
+      } else {
+        qb.where(key, '=', value as string)
+      }
+    }
+  }
+}
+
+// Hidden accounts: rows flagged is_redacted, plus rows the anonymiser
+// scrubbed by email only ('Redacted_…') and legacy import placeholders
+// ('legacy-…') whose flag was never set. Legacy clients used to hide the
+// email-prefix rows per page, which blanked whole pages and inflated the
+// page count because the server still returned and counted them.
+const applyHiddenAccountFilter = (qb: Knex.QueryBuilder, opts: UsersListFilters) => {
+  const { hiddenOnly } = opts
+  if (hiddenOnly) {
+    qb.where((inner) => {
+      const shown = hiddenEmailSql(undefined, false)
+      inner.where('is_redacted', true).orWhereRaw(shown.legacy).orWhereRaw(shown.redacted)
+    })
+    return
+  }
+  const hidden = hiddenEmailSql()
+  qb.where('is_redacted', false).whereRaw(hidden.legacy).whereRaw(hidden.redacted)
+}
+
+/**
+ * The WHERE of a people listing — hidden accounts, suspended, machine accounts, search and the
+ * admin filter — on any query over `nivaro_users`. The list and the CSV export
+ * (services/user-export.ts) both call it, so the file holds exactly the rows the list shows.
+ */
+export function applyUsersListFilters(qb: Knex.QueryBuilder, opts: UsersListFilters): void {
+  applyHiddenAccountFilter(qb, opts)
+  applySuspendedFilter(qb, opts)
+  // Directory callers get search + sort only: an arbitrary caller-supplied
+  // filter could probe columns the projection deliberately withholds.
+  if (!opts.directory || opts.search) applyConditions(qb, opts)
+}
+
 export async function listUsers(
   opts: {
     limit?: number
@@ -521,70 +619,13 @@ export async function listUsers(
     fields
   } = opts
 
-  // Suspended users are excluded by default so every dropdown reading this
-  // endpoint inherits the filter (same pattern as is_redacted). Existing
-  // references still display — single-user reads don't go through here.
-  const applySuspendedFilter = (qb: Knex.QueryBuilder) => {
-    // The person directory is for picking PEOPLE: an integration identity or a
-    // placeholder is never a valid assignee, contact or mention. Admin listings
-    // keep them (that is where they are managed).
-    if (directory || peopleOnly) qb.whereNull('account_kind')
-    if (includeSuspended || hiddenOnly) return
-    qb.where((inner) => {
-      inner.where('status', '!=', 'suspended').orWhereNull('status')
-    })
-  }
-
-  const applyConditions = (qb: Knex.QueryBuilder) => {
-    if (search) {
-      // AND across whitespace-separated terms, OR across columns, so a full
-      // name ("Jane Doe") matches — a single %Jane Doe% never hits any one
-      // column and made every multi-word search return nothing.
-      // army6 L34: `%`, `_` and `[` are literal text here ("%_" listed everyone).
-      for (const term of search.trim().split(/\s+/)) {
-        const pattern = likeContains(term)
-        qb.where((inner) => {
-          // Case-insensitive on every database (ILIKE on Postgres).
-          for (const c of ['first_name', 'last_name', 'email'])
-            whereLikeCi(inner, c, pattern, { or: true })
-        })
-      }
-    }
-    if (filter) {
-      for (const [key, value] of Object.entries(filter)) {
-        // Listed columns only: an unknown name was a 500 with the driver's
-        // text, and a credential column (static_token) must never be
-        // probe-able through a filter — admins included.
-        if (!FILTERABLE_USER_COLS.has(key)) continue
-        if (typeof value === 'object' && value !== null) {
-          for (const [op, val] of Object.entries(value as Record<string, unknown>)) {
-            if (op === '_eq') qb.where(key, '=', val as string)
-            else if (op === '_neq') qb.where(key, '!=', val as string)
-            else if (op === '_in' && Array.isArray(val)) qb.whereIn(key, val as string[])
-            else if (op === '_nin' && Array.isArray(val)) qb.whereNotIn(key, val as string[])
-          }
-        } else {
-          qb.where(key, '=', value as string)
-        }
-      }
-    }
-  }
-
-  // Hidden accounts: rows flagged is_redacted, plus rows the anonymiser
-  // scrubbed by email only ('Redacted_…') and legacy import placeholders
-  // ('legacy-…') whose flag was never set. Legacy clients used to hide the
-  // email-prefix rows per page, which blanked whole pages and inflated the
-  // page count because the server still returned and counted them.
-  const applyHiddenAccountFilter = (qb: Knex.QueryBuilder) => {
-    if (hiddenOnly) {
-      qb.where((inner) => {
-        const shown = hiddenEmailSql(undefined, false)
-        inner.where('is_redacted', true).orWhereRaw(shown.legacy).orWhereRaw(shown.redacted)
-      })
-      return
-    }
-    const hidden = hiddenEmailSql()
-    qb.where('is_redacted', false).whereRaw(hidden.legacy).whereRaw(hidden.redacted)
+  const filters: UsersListFilters = {
+    search,
+    filter,
+    directory,
+    includeSuspended,
+    hiddenOnly,
+    peopleOnly
   }
 
   // Directory rows also SELECT preferences — but only to derive `timezone`
@@ -606,12 +647,7 @@ export async function listUsers(
         ? [...narrowed, 'is_redacted', 'redacted_at']
         : narrowed
   )
-  applyHiddenAccountFilter(listQ)
-  applySuspendedFilter(listQ)
-  // Directory callers get search + sort only: an arbitrary caller-supplied
-  // filter could probe columns the projection deliberately withholds.
-  if (!directory) applyConditions(listQ)
-  else if (search) applyConditions(listQ)
+  applyUsersListFilters(listQ, filters)
 
   if (sort) {
     const col = sort.startsWith('-') ? sort.slice(1) : sort
@@ -623,10 +659,7 @@ export async function listUsers(
   }
 
   const countQ = db('nivaro_users').count('id as count')
-  applyHiddenAccountFilter(countQ)
-  applySuspendedFilter(countQ)
-  if (!directory) applyConditions(countQ)
-  else if (search) applyConditions(countQ)
+  applyUsersListFilters(countQ, filters)
 
   const [users, [{ count }]] = await Promise.all([listQ.limit(limit).offset(offset), countQ])
   const rows = users as unknown as User[]
