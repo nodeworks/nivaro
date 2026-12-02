@@ -22,9 +22,13 @@ export const connectedMailboxesDocs: DocSection = {
         [
           'App permission (application)',
           'No sign-in: Nivaro uses the app registration’s own token (client credentials), the same registration directory lookups use.',
-          'The application permission **Mail.Read** with admin consent. An Exchange application access policy can limit it to this mailbox.'
+          'The application permission **Mail.Read** with admin consent, AND the address listed in the server’s `MAILBOX_APP_ALLOWLIST`.'
         ]
       ]
+    },
+    {
+      type: 'warn',
+      text: 'Application Mail.Read lets the app read EVERY mailbox in the Microsoft tenant, not just this one, unless an Exchange application access policy (or RBAC for Applications in Exchange Online) limits it. Set such a policy so the app can open only the mailboxes it needs. Nivaro adds its own limit: app mode reads only the addresses the server lists in `MAILBOX_APP_ALLOWLIST` (comma list; `MAILBOX_APP_ALLOWLIST_FILE` works too). Unset = app mode is refused, and an address taken off the list stops being read at the next run.'
     },
     {
       type: 'ul',
@@ -33,6 +37,7 @@ export const connectedMailboxesDocs: DocSection = {
         '**Check access** reads the mailbox’s inbox once (a single GET) in the chosen mode and shows Microsoft’s exact answer — for example `403 ErrorAccessDenied`, which in app mode means the app has no Mail.Read application permission for that mailbox.',
         'A delegated sign-in that cannot read the mailbox is refused at connect time and nothing is stored; the reason comes back on the Settings page.',
         'Messages received before a mailbox was first connected are never handed over.',
+        '**Connect with Microsoft…** asks you to confirm the mailbox first, then opens the Microsoft sign-in. The sign-in is started by a request from this app’s own page (its origin is checked), and it is completed only for the administrator who started it, while still an administrator.',
         'While no extension listens, the sign-in is still renewed (so a broken connection still shows) but the inbox is not read: messages wait in the mailbox.',
         'Off in Nivaro Cloud.'
       ]
@@ -40,7 +45,7 @@ export const connectedMailboxesDocs: DocSection = {
     { type: 'h2', id: 'connected-mailboxes-health', text: 'When a mailbox cannot be read' },
     {
       type: 'p',
-      text: 'A failed read is stored on the mailbox and shown on its row. Administrators get one notification per failure streak (not one every five minutes); the next good read ends the streak. The readiness check **Connected mailboxes are being read** (`mailbox-read`) warns while a mailbox has an error, or has not been read for 30 minutes while an extension listens. A delegated sign-in is tied to the person who connected it: company sign-in policy, a password change or leaving the company can end it — connect it again from the row (**Reconnect…**), or switch the mailbox to the app permission.'
+      text: 'When every listening extension fails on a message (an error or a 2-minute hang), it is not counted as handed over: the next runs fetch it again by its Graph id and try once more, up to 5 attempts in all; after that it is marked failed, shown as “N messages could not be handed over” on the mailbox row, and the readiness check warns. The message itself stays in the mailbox. When at least one extension took it, it counts as handed over (the others are not repeated). A failed read is stored on the mailbox and shown on its row. Administrators get one notification per failure streak (not one every five minutes); the next good read ends the streak. The readiness check **Connected mailboxes are being read** (`mailbox-read`) warns while a mailbox has an error, or has not been read for 30 minutes while an extension listens. A delegated sign-in is tied to the person who connected it: company sign-in policy, a password change or leaving the company can end it — connect it again from the row (**Reconnect…**), or switch the mailbox to the app permission.'
     },
     {
       type: 'h2',
@@ -62,16 +67,16 @@ export const connectedMailboxesDocs: DocSection = {
       items: [
         'Called once per new inbox message of every connected mailbox, inside the scheduled job `mailbox-read`, in the app’s own context.',
         'A message is handed over once: the same Graph message id, or the same internetMessageId under another id (a copy), is never handed over again.',
-        '`attachments()` leaves out inline images, attached Outlook items and any file over 25 MB. Call `attachments()` and `mime()` inside the handler — they fetch through Microsoft Graph when called.',
-        'A listener that throws, rejects or runs past 2 minutes is logged; the other listeners and the next messages still run.'
+        '`attachments()` leaves out inline images, attached Outlook items, any file over 25 MB and whatever would take one message’s files past 50 MB in all. Call `attachments()` and `mime()` inside the handler — they fetch through Microsoft Graph when called.',
+        'A listener that throws, rejects or runs past 2 minutes is logged (a trimmed message only, never the error object); the other listeners and the next messages still run. If every listener fails, the message is tried again on later runs (5 attempts in all), so a listener must be safe to call again for the same message.'
       ]
     },
     { type: 'h2', id: 'connected-mailboxes-endpoints', text: 'Endpoints' },
     {
       type: 'pre',
       code: `GET   /api/mailboxes                 # status + every mailbox (never the stored sign-in)
-GET   /api/mailboxes/connect         # ?mailbox=&returnTo= → Microsoft sign-in (PKCE), back to Settings
-POST  /api/mailboxes                 # { mailbox, auth_mode: "app" } → { connection, check }
+POST  /api/mailboxes/connect         # { mailbox, returnTo? } → { url } of the Microsoft sign-in (PKCE); Origin must be this app's
+POST  /api/mailboxes                 # { mailbox, auth_mode: "app" } → { connection, check } (403 MAILBOX_NOT_ALLOWED off the allowlist)
 POST  /api/mailboxes/check           # { mailbox, auth_mode: "connected" | "app" } → { ok, detail, graph_status, graph_code }
 PATCH /api/mailboxes/:id             # { enabled?, auth_mode? }
 POST  /api/mailboxes/:id/disconnect  # forget the sign-in, read position and handed-over list`

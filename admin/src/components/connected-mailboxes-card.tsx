@@ -30,6 +30,7 @@ type Connection = {
   enabled: boolean
   auth_mode: Mode
   has_sign_in: boolean
+  failed_messages: number
 }
 
 type Status = {
@@ -37,6 +38,7 @@ type Status = {
   reason: string | null
   configured: boolean
   listeners: number
+  app_allowlist: string[]
   connections: Connection[]
 }
 
@@ -61,12 +63,83 @@ function errorText(err: unknown, fallback: string): string {
   return typeof data?.error === 'string' && data.error ? data.error : fallback
 }
 
-function connectHref(mailbox: string): string {
-  const q = new URLSearchParams({
-    mailbox,
-    returnTo: `${window.location.origin}/settings`
+/** Set by this tab right before it leaves for the Microsoft sign-in: only then does the landing
+ *  toast repeat what the return address says (a crafted link gets a fixed sentence). */
+const CONNECT_MARK = 'nvr:mailbox-connect'
+
+function markConnect(mailbox: string): void {
+  try {
+    window.sessionStorage.setItem(CONNECT_MARK, mailbox)
+  } catch {
+    /* storage off: the landing toast is the fixed sentence */
+  }
+}
+
+function takeConnectMark(): string | null {
+  try {
+    const v = window.sessionStorage.getItem(CONNECT_MARK)
+    window.sessionStorage.removeItem(CONNECT_MARK)
+    return v
+  } catch {
+    return null
+  }
+}
+
+/** Asks the server to start the sign-in (POST: the page's own origin is checked), then goes. */
+function ConnectConfirm({ mailbox, onCancel }: { mailbox: string; onCancel: () => void }) {
+  const start = useMutation({
+    mutationFn: () =>
+      api
+        .post('/mailboxes/connect', {
+          mailbox,
+          returnTo: `${window.location.origin}/settings`
+        })
+        .then((r) => r.data.data as { url: string }),
+    onSuccess: ({ url }) => {
+      markConnect(mailbox)
+      window.location.href = url
+    },
+    onError: (err) => toast.error(errorText(err, 'Could not start the Microsoft sign-in'))
   })
-  return `/api/mailboxes/connect?${q.toString()}`
+  return (
+    <div
+      role='alertdialog'
+      aria-labelledby='mailbox-connect-confirm'
+      className='space-y-2 rounded-md bg-slate-50 px-3 py-2.5 dark:bg-muted/50'
+      data-mailbox-connect-confirm
+    >
+      <p id='mailbox-connect-confirm' className='text-[12px] text-slate-700 dark:text-foreground'>
+        Sign in to Microsoft so Nivaro can read <span className='font-semibold'>{mailbox}</span>?
+      </p>
+      <p className='text-[11.5px] text-slate-500 dark:text-muted-foreground'>
+        Sign in as someone with full access to this mailbox. Nivaro keeps that sign-in and reads the
+        inbox every five minutes, read-only, as that person.
+      </p>
+      <div className='flex flex-wrap gap-2'>
+        <Button
+          type='button'
+          size='sm'
+          className='h-7 bg-nvr-cyan text-[12px] text-white hover:bg-nvr-cyan/90'
+          onClick={() => start.mutate()}
+          disabled={start.isPending}
+          autoFocus
+        >
+          {start.isPending && <Loader2 className='mr-1 h-3 w-3 animate-spin' aria-hidden />}
+          Continue to Microsoft
+        </Button>
+        <Button
+          type='button'
+          size='sm'
+          variant='ghost'
+          className='h-7 text-[12px]'
+          onClick={onCancel}
+          disabled={start.isPending}
+        >
+          Cancel
+        </Button>
+      </div>
+    </div>
+  )
 }
 
 function ModeSwitch({
@@ -134,7 +207,17 @@ function CheckResult({ check }: { check: Check }) {
   )
 }
 
-function MailboxRow({ c, onChanged }: { c: Connection; onChanged: () => void }) {
+function MailboxRow({
+  c,
+  onChanged,
+  onConnect,
+  appAllowed
+}: {
+  c: Connection
+  onChanged: () => void
+  onConnect: (mailbox: string) => void
+  appAllowed: boolean
+}) {
   const [check, setCheck] = useState<Check | null>(null)
   const [confirming, setConfirming] = useState(false)
   useEffect(() => {
@@ -192,6 +275,12 @@ function MailboxRow({ c, onChanged }: { c: Connection; onChanged: () => void }) 
             {c.last_read_at ? `last read ${formatRelative(c.last_read_at)}` : 'not read yet'}
             {!c.enabled && ' · paused'}
           </p>
+          {c.failed_messages > 0 && (
+            <p className='text-[11.5px] text-rose-700 dark:text-rose-300' data-mailbox-failed>
+              {c.failed_messages} message{c.failed_messages === 1 ? '' : 's'} could not be handed
+              over after 5 attempts — they are still in the mailbox.
+            </p>
+          )}
         </div>
         <div className='flex items-center gap-2'>
           <Label
@@ -235,7 +324,13 @@ function MailboxRow({ c, onChanged }: { c: Connection; onChanged: () => void }) 
           onChange={(m) => {
             if (m === c.auth_mode) return
             if (m === 'connected' && !c.has_sign_in) {
-              window.location.href = connectHref(c.mailbox_address)
+              onConnect(c.mailbox_address)
+              return
+            }
+            if (m === 'app' && !appAllowed) {
+              toast.error(
+                `${c.mailbox_address} is not in this server's MAILBOX_APP_ALLOWLIST, so the app's own permission may not read it.`
+              )
               return
             }
             patch.mutate({ auth_mode: m })
@@ -259,9 +354,7 @@ function MailboxRow({ c, onChanged }: { c: Connection; onChanged: () => void }) 
             size='sm'
             variant='outline'
             className='h-7 text-[12px]'
-            onClick={() => {
-              window.location.href = connectHref(c.mailbox_address)
-            }}
+            onClick={() => onConnect(c.mailbox_address)}
           >
             {c.has_sign_in ? 'Reconnect…' : 'Sign in…'}
           </Button>
@@ -308,6 +401,7 @@ export function ConnectedMailboxesCard() {
   const [address, setAddress] = useState('')
   const [mode, setMode] = useState<Mode>('connected')
   const [addCheck, setAddCheck] = useState<Check | null>(null)
+  const [pendingConnect, setPendingConnect] = useState<string | null>(null)
 
   // Landing back from the Microsoft sign-in round-trip.
   // biome-ignore lint/correctness/useExhaustiveDependencies: one-shot on mount
@@ -315,10 +409,16 @@ export function ConnectedMailboxesCard() {
     const params = new URLSearchParams(window.location.search)
     const outcome = params.get('mailbox')
     if (!outcome) return
-    if (outcome === 'connected')
-      toast.success(
-        `${params.get('address') ?? 'Mailbox'} connected as ${params.get('user') || 'the signed-in account'}`
+    // The return address is only trusted for wording when this tab started the sign-in.
+    const started = takeConnectMark()
+    if (!started)
+      toast(
+        outcome === 'connected'
+          ? 'A mailbox sign-in finished — check the list of connected mailboxes.'
+          : 'A mailbox sign-in did not finish — check the list of connected mailboxes.'
       )
+    else if (outcome === 'connected')
+      toast.success(`${started} connected as ${params.get('user') || 'the signed-in account'}`)
     else
       toast.error(params.get('reason') ?? 'The mailbox could not be connected', { duration: 12000 })
     for (const k of ['mailbox', 'address', 'user', 'reason']) params.delete(k)
@@ -352,7 +452,9 @@ export function ConnectedMailboxesCard() {
 
   const trimmed = address.trim()
   const looksLikeAddress = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)
-  const broken = s.connections.some((c) => c.enabled && c.last_error)
+  const broken = s.connections.some((c) => c.enabled && (c.last_error || c.failed_messages > 0))
+  const allowlist = s.app_allowlist ?? []
+  const appAllowedFor = (mailbox: string) => allowlist.includes(mailbox.trim().toLowerCase())
   const pill = !s.configured
     ? { text: 'No app registration', tone: 'warn' as const }
     : broken
@@ -399,10 +501,20 @@ export function ConnectedMailboxesCard() {
         </p>
       )}
 
+      {pendingConnect && (
+        <ConnectConfirm mailbox={pendingConnect} onCancel={() => setPendingConnect(null)} />
+      )}
+
       {s.connections.length > 0 && (
         <ul className='divide-y divide-slate-200 rounded-md border border-slate-200 dark:divide-border dark:border-border'>
           {s.connections.map((c) => (
-            <MailboxRow key={c.id} c={c} onChanged={refresh} />
+            <MailboxRow
+              key={c.id}
+              c={c}
+              onChanged={refresh}
+              onConnect={setPendingConnect}
+              appAllowed={appAllowedFor(c.mailbox_address)}
+            />
           ))}
         </ul>
       )}
@@ -438,8 +550,23 @@ export function ConnectedMailboxesCard() {
           <p className='text-[11.5px] text-slate-500 dark:text-muted-foreground'>
             {mode === 'connected'
               ? 'Sign in once in the browser as someone with full access to the mailbox. Needs the delegated Mail.Read.Shared permission on the app. Company sign-in policy may ask for a new sign-in now and then — Nivaro tells administrators when it does.'
-              : 'Reads with the app’s own token, no sign-in. Needs Mail.Read as an APPLICATION permission with admin consent (an Exchange application access policy can limit it to this mailbox).'}
+              : 'Reads with the app’s own token, no sign-in. Needs Mail.Read as an APPLICATION permission with admin consent — which lets the app read EVERY mailbox in the tenant unless an Exchange application access policy limits it. Only the mailboxes the server lists may be read this way.'}
           </p>
+          {mode === 'app' && (
+            <p
+              className={cn(
+                'text-[11.5px]',
+                allowlist.length
+                  ? 'text-slate-600 dark:text-muted-foreground'
+                  : 'text-amber-800 dark:text-amber-200'
+              )}
+              data-mailbox-allowlist
+            >
+              {allowlist.length
+                ? `This server allows: ${allowlist.join(', ')}`
+                : 'App permission is off on this server (MAILBOX_APP_ALLOWLIST names no mailbox).'}
+            </p>
+          )}
           <div className='flex flex-wrap items-center gap-2'>
             <Input
               id='mailbox-address'
@@ -459,7 +586,7 @@ export function ConnectedMailboxesCard() {
                 size='sm'
                 variant='outline'
                 className='h-7 text-[12px]'
-                disabled={!looksLikeAddress || precheck.isPending}
+                disabled={!looksLikeAddress || precheck.isPending || !appAllowedFor(trimmed)}
                 onClick={() => precheck.mutate(trimmed)}
               >
                 {precheck.isPending && (
@@ -472,9 +599,11 @@ export function ConnectedMailboxesCard() {
               type='button'
               size='sm'
               className='h-7 bg-nvr-cyan text-[12px] text-white hover:bg-nvr-cyan/90'
-              disabled={!looksLikeAddress || addApp.isPending}
+              disabled={
+                !looksLikeAddress || addApp.isPending || (mode === 'app' && !appAllowedFor(trimmed))
+              }
               onClick={() => {
-                if (mode === 'connected') window.location.href = connectHref(trimmed)
+                if (mode === 'connected') setPendingConnect(trimmed.toLowerCase())
                 else addApp.mutate(trimmed)
               }}
               data-mailbox-connect
