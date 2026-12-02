@@ -1064,6 +1064,65 @@ describe('Inspector', () => {
     ).toBe('true')
   })
 
+  it('cascade rules: "This form only" copies the field’s rules onto this form, no field write', async () => {
+    const { apply, calls } = await mount(field('vendor'))
+    await click(host.querySelector('[data-inspector-tab="picker"]'))
+    const row = host.querySelector('[data-setting="field.form_cascade_filters"]')
+    expect(row?.textContent).toContain('Every form that shows Vendor shares these rules')
+    await click(
+      [...(row?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'This form only')
+    )
+    expect(calls.some((c) => c._method === 'PATCH')).toBe(false)
+    const op = apply.mock.calls.at(-1)?.[0]?.[0]
+    expect(op).toMatchObject({ op: 'update_placement', at: { field: 'vendor' } })
+    const own = (op.patch.overrides as { cascade_filters: Array<{ parent_field: string }> })
+      .cascade_filters
+    expect(own.map((r) => r.parent_field)).toEqual(
+      (FIELDS.find((f) => f.field === 'vendor')?.dependency_config?.cascade_filters ?? []).map(
+        (r) => r.parent_field
+      )
+    )
+  })
+
+  it('cascade rules: "This form only" waits while an every-form cascade change is unsaved', async () => {
+    const { apply } = await mount(field('vendor'))
+    await click(host.querySelector('[data-inspector-tab="picker"]'))
+    // An every-form change to the field's rules, not yet confirmed.
+    await click(
+      host.querySelector('[data-setting="field.cascade_filters.clear_on_parent_change"] button')
+    )
+    const row = host.querySelector('[data-setting="field.form_cascade_filters"]')
+    const formOnly = [...(row?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent === 'This form only'
+    ) as HTMLButtonElement | undefined
+    expect(formOnly?.disabled).toBe(true)
+    expect(row?.textContent).toContain('Save or cancel the every-form change first')
+    await click(formOnly)
+    expect(apply).not.toHaveBeenCalled()
+  })
+
+  it('cascade rules: a form with its own list edits it here and can go back to the field’s', async () => {
+    const own = [
+      { parent_field: 'region', filter_column: 'region_id', show_all_if_no_parent: true }
+    ]
+    const { apply, calls } = await mount(field('vendor'), {
+      bundle: withPlacement(makeBundle(), 'vendor', {
+        overrides: { required: true, cascade_filters: own }
+      } as Partial<PlacementRow>)
+    })
+    await click(host.querySelector('[data-inspector-tab="picker"]'))
+    const row = host.querySelector('[data-setting="field.form_cascade_filters"]')
+    expect(row?.textContent).toContain('This form uses its own rules for Vendor')
+    // The rules row is a this-form setting now: no every-form tag, no confirm.
+    expect(
+      host.querySelector('[data-setting="field.cascade_filters"] [data-scope="form"]')
+    ).toBeTruthy()
+    await click(row?.querySelector('[data-cascade-use-field]'))
+    expect(calls.some((c) => c._method === 'PATCH')).toBe(false)
+    const op = apply.mock.calls.at(-1)?.[0]?.[0]
+    expect(op.patch.overrides).toEqual({ required: true })
+  })
+
   it('a legacy input id shows by its current name', async () => {
     await mount(field('vendor'), {
       bundle: withPlacement(makeBundle(), 'vendor', {

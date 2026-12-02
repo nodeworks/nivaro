@@ -455,3 +455,33 @@ describe('#2689 sensitive fields', () => {
     expect(sensitiveFindings(hidden, ctx(), access(), classes)).toEqual([])
   })
 })
+
+describe('assist context with per-form cascade rules', () => {
+  const rows = [
+    {
+      field: 'site',
+      label: 'Site',
+      type: 'integer',
+      dependency_config: JSON.stringify({ cascade_filters: [{ parent_field: 'region' }] })
+    },
+    { field: 'region', label: 'Region', type: 'integer' },
+    { field: 'zone', label: 'Zone', type: 'integer' }
+  ]
+
+  it('a form with its own cascade list drives the field by that list', () => {
+    const own = assistFieldsFromRows(rows, [
+      { field: 'site', overrides: { cascade_filters: [{ parent_field: 'zone' }] } }
+    ])
+    expect(own.get('site')?.drivers).toEqual(['zone'])
+    const none = assistFieldsFromRows(rows, [{ field: 'site', overrides: { cascade_filters: [] } }])
+    expect(none.get('site')?.drivers).toEqual([])
+  })
+
+  it('without a form list the field’s rules drive it', () => {
+    expect(assistFieldsFromRows(rows).get('site')?.drivers).toEqual(['region'])
+    expect(
+      assistFieldsFromRows(rows, [{ field: 'site', overrides: { required: true } }]).get('site')
+        ?.drivers
+    ).toEqual(['region'])
+  })
+})

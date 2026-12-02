@@ -2097,6 +2097,15 @@
     "layout_types": ["grouped", "table", "file", "addendum", "detail", "summary"]
   },
   {
+    "key": "field.form_cascade_filters",
+    "label": "Cascade filters: this form only (placement override) or every form (the field's)",
+    "home": "inspector",
+    "tab_or_section": "Picker",
+    "scope": "form",
+    "status": "add",
+    "layout_types": ["grouped", "table", "file", "addendum", "detail", "summary"]
+  },
+  {
     "key": "field.cascade_filters",
     "label": "Cascade filters (list)",
     "home": "inspector",

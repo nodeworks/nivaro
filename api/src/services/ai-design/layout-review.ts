@@ -1,5 +1,6 @@
 import { db } from '../../db/index.js'
 import { snapshotLayoutVersion } from '../layout-versions.js'
+import { effectiveCascadeFilters } from '../placement-cascades.js'
 import { type AiComplete, asArray, cleanText, parseJsonLoose, titleCase } from './model.js'
 
 /**
@@ -122,12 +123,16 @@ function jsonValue(v: unknown): unknown {
   }
 }
 
-function hasRules(row: Record<string, unknown>, lockConditions: unknown): boolean {
+function hasRules(
+  row: Record<string, unknown>,
+  lockConditions: unknown,
+  overrides: unknown = null
+): boolean {
   const vr = jsonValue(row.validation_rules)
   if (Array.isArray(vr) ? vr.length > 0 : vr && typeof vr === 'object' && Object.keys(vr).length)
     return true
-  const dep = parseDeep(row.dependency_config)
-  if (dep && Array.isArray(dep.cascade_filters) && dep.cascade_filters.length > 0) return true
+  // This form's own cascade list (placement cascade_filters) wins over the field's.
+  if (effectiveCascadeFilters(row.dependency_config, overrides).length > 0) return true
   return !!lockConditions && String(lockConditions).trim() !== '' && String(lockConditions) !== '[]'
 }
 
@@ -192,7 +197,7 @@ export async function loadLayoutModel(layoutId: number): Promise<LayoutModel | n
       hidden,
       readonly: derived || ('readonly' in ov ? truthy(ov.readonly) : truthy(row.readonly)),
       has_help: !!(cleanText(ov.note, 2000) ?? cleanText(row.note, 2000)),
-      has_rules: hasRules(row, a.lock_conditions),
+      has_rules: hasRules(row, a.lock_conditions, ov),
       choices: choicesOf(options),
       derived
     })

@@ -134,6 +134,26 @@ describe('lintLayout', () => {
     expect(f?.fix?.ops).toEqual([{ op: 'place', field: 'vendor', group_key: 'main', index: 1 }])
   })
 
+  it('reads this form’s own cascade list (placement cascade_filters) over the field’s', () => {
+    // No narrowing on this form: Vendor is not needed here.
+    const none = layout(
+      [g('main')],
+      [p('title', 'main', 0), p('contact', 'main', 1, { overrides: { cascade_filters: [] } })]
+    )
+    expect(rules(none)).not.toContain('cascade-missing')
+    // This form narrows by Title instead, which it shows.
+    const own = layout(
+      [g('main')],
+      [
+        p('title', 'main', 0),
+        p('contact', 'main', 1, {
+          overrides: { cascade_filters: [{ parent_field: 'title', filter_column: 'title' }] }
+        })
+      ]
+    )
+    expect(rules(own)).not.toContain('cascade-missing')
+  })
+
   it('a parent in the header counts as on the form', () => {
     const l = layout(
       [g('main')],

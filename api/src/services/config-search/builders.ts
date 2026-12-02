@@ -366,6 +366,19 @@ export const buildLayoutDocs: Builder = (src, names) => {
     if (!label) continue
     const list = byLayout.get(id) ?? []
     list.push(truthy(ov.required) ? `${label} (required on this form)` : label)
+    // A form's own picker cascade (placement cascade_filters) is findable on the form.
+    if (Array.isArray(ov.cascade_filters))
+      list.push(
+        ov.cascade_filters.length
+          ? `${label} filtered by ${uniq(
+              ov.cascade_filters.map((x) =>
+                c
+                  ? names.fieldLabel(c, str(asObject(x).parent_field))
+                  : str(asObject(x).parent_field)
+              )
+            ).join(', ')} (this form's own cascade)`
+          : `${label} not filtered on this form`
+      )
     byLayout.set(id, list)
   }
   const sections = new Map<string, string[]>()

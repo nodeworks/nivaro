@@ -1,6 +1,7 @@
 import type { NivaroClient } from '@nivaro/sdk'
 import { useEffect, useRef, useState } from 'react'
 import { get, getActiveLayout } from '../lib/commands'
+import { withPlacementCascades } from '../lib/placement-cascades'
 import type {
   FormFieldDescriptor,
   FormFieldType,
@@ -236,6 +237,8 @@ type AssignmentEntry = {
   is_visible?: boolean
   label_override?: string | null
   default_expanded?: boolean | number | null
+  /** The placement's overrides JSON (its own cascade list rides here). */
+  overrides?: unknown
 }
 
 function buildSchema(
@@ -294,14 +297,19 @@ function buildSchema(
         lockCondition: parseJsonColumn<FormLockCondition>(f.lock_condition),
         relation,
         defaultValue: f.default_value,
-        cascadeFilters:
-          parseJsonColumn<{
-            cascade_filters?: Array<{
-              parent_field: string
-              filter_column: string
-              clear_on_parent_change?: boolean
-            }>
-          }>((f as Record<string, unknown>).dependency_config)?.cascade_filters ?? null
+        // The form's own cascade list (placement cascade_filters) replaces the field's.
+        cascadeFilters: (parseJsonColumn<{
+          cascade_filters?: Array<{
+            parent_field: string
+            filter_column: string
+            clear_on_parent_change?: boolean
+          }>
+        }>(
+          withPlacementCascades(
+            (f as Record<string, unknown>).dependency_config,
+            entry?.overrides
+          ) as string | Record<string, unknown> | null
+        )?.cascade_filters ?? null) as FormFieldDescriptor['cascadeFilters']
       }
     })
     .sort((a, b) => {
@@ -393,6 +401,7 @@ export async function fetchSchema(
           label_override?: string | null
           is_visible?: boolean | number | null
           default_expanded?: boolean | number | null
+          overrides?: unknown
         }>
       }>(get(`/collection-layouts/${layoutId}/assignments`))
     ])
@@ -411,7 +420,8 @@ export async function fetchSchema(
         sort: a.sort,
         is_visible: a.is_visible == null ? true : toBool(a.is_visible),
         label_override: a.label_override ?? null,
-        default_expanded: a.default_expanded
+        default_expanded: a.default_expanded,
+        overrides: a.overrides
       })
     }
 
@@ -457,7 +467,11 @@ export async function fetchSchema(
       continue
     }
     if (SLOT_KEYS.has(a.field)) continue
-    assignmentMap.set(a.field, { group_key: a.group_key, sort: a.sort })
+    assignmentMap.set(a.field, {
+      group_key: a.group_key,
+      sort: a.sort,
+      overrides: (a as { overrides?: unknown }).overrides
+    })
   }
 
   const schema = buildSchema(

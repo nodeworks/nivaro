@@ -104,6 +104,7 @@ export async function fetchSchema(
           label_override?: string | null
           is_visible?: boolean | number | null
           default_expanded?: boolean | number | null
+          overrides?: unknown
         }>
       }>(get(`/collection-layouts/${layoutId}/assignments`))
     ])
@@ -124,7 +125,8 @@ export async function fetchSchema(
         sort: a.sort,
         is_visible: a.is_visible == null ? true : toBool(a.is_visible),
         label_override: a.label_override ?? null,
-        default_expanded: a.default_expanded
+        default_expanded: a.default_expanded,
+        overrides: a.overrides
       })
     }
 
@@ -172,7 +174,8 @@ export async function fetchSchema(
     assignmentMap.set(a.field, {
       group_key: a.group_key,
       sort: a.sort,
-      label_override: a.label_override ?? null
+      label_override: a.label_override ?? null,
+      overrides: (a as { overrides?: unknown }).overrides
     })
   }
 

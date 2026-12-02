@@ -156,4 +156,16 @@ describe('bulk field rules (army 11 N3)', () => {
     expect(table.get('billing_location')?.target).toBe('locations')
     expect(bulkFieldRefusal(undefined, null)).toBeNull()
   })
+
+  it('locks a parent a form’s own cascade list narrows by (placement cascade_filters)', () => {
+    expect(bulkFieldLock(table.get('description'))).toBeNull()
+    const t = buildRuleTable(
+      rows,
+      new Map(),
+      new Set(),
+      new Map([['billing_location', [[{ parent_field: 'description', filter_column: 'x' }]]]])
+    )
+    expect(t.get('billing_location')?.formCascades).toHaveLength(1)
+    expect(bulkFieldLock(t.get('description'))).toContain('Billing Location')
+  })
 })

@@ -11,6 +11,7 @@ import { MAX_TEXT_CHARS } from './document-extract.js'
 import { evaluateRulesForTrigger } from './field-rules.js'
 import { applyFilterToQuery, readItems } from './items.js'
 import { can } from './permissions.js'
+import { placementCascadeOverride } from './placement-cascades.js'
 import { currentTraceMeta } from './request-trace.js'
 import { listUsers } from './users.js'
 
@@ -344,23 +345,35 @@ function isFillable(f: CMSField, aliases: Set<string>): boolean {
 async function layoutFieldSet(
   collection: string,
   layoutId: number | null
-): Promise<{ set: Set<string> | null; layoutId: number | null }> {
+): Promise<{
+  set: Set<string> | null
+  layoutId: number | null
+  /** field → this form's own cascade list (placement cascade_filters). */
+  cascades: Map<string, unknown[]>
+}> {
   const layout = (await (layoutId
     ? db('nivaro_collection_layouts').where({ collection, id: layoutId }).first('id')
     : db('nivaro_collection_layouts')
         .where({ collection, layout_type: 'grouped', is_active: 1 })
         .first('id')
   ).catch(() => null)) as { id: number } | null
-  if (!layout) return { set: null, layoutId: null }
+  const cascades = new Map<string, unknown[]>()
+  if (!layout) return { set: null, layoutId: null, cascades }
   const rows = (await db('nivaro_layout_field_assignments')
     .where({ layout_id: layout.id })
-    .select('field', 'is_visible')) as Array<{ field: string; is_visible: boolean | number | null }>
+    .select('field', 'is_visible', 'overrides')) as Array<{
+    field: string
+    is_visible: boolean | number | null
+    overrides?: unknown
+  }>
   const set = new Set<string>()
   for (const r of rows) {
+    const own = placementCascadeOverride(r.overrides)
+    if (own !== undefined && !cascades.has(r.field)) cascades.set(r.field, own)
     if (r.is_visible === false || r.is_visible === 0) continue
     set.add(r.field)
   }
-  return { set: set.size ? set : null, layoutId: layout.id }
+  return { set: set.size ? set : null, layoutId: layout.id, cascades }
 }
 
 function parseJsonLoose<T>(v: unknown): T | null {
@@ -375,11 +388,13 @@ function parseJsonLoose<T>(v: unknown): T | null {
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-function cascadesOf(f: CMSField): CascadeRule[] {
+/** The field's cascade rules on the form being filled: the form's own list when it gives one. */
+function cascadesOf(f: CMSField, formCascades?: Map<string, unknown[]>): CascadeRule[] {
   const dep = parseJsonLoose<{ cascade_filters?: CascadeRule[] }>(
     (f as unknown as { dependency_config?: unknown }).dependency_config
   )
-  return (dep?.cascade_filters ?? []).filter(
+  const own = formCascades?.get(f.field) as CascadeRule[] | undefined
+  return (own ?? dep?.cascade_filters ?? []).filter(
     (c) =>
       !!c &&
       typeof c.parent_field === 'string' &&
@@ -394,7 +409,8 @@ async function scalarSpec(
   rels: CMSRelation[],
   lookups: Spec['lookups'],
   onlyFields: Set<string> | null,
-  exclude: Set<string>
+  exclude: Set<string>,
+  formCascades?: Map<string, unknown[]>
 ): Promise<SpecField[]> {
   const fields = await getFields(collection)
   const aliases = new Set<string>()
@@ -436,7 +452,7 @@ async function scalarSpec(
       }
       lookups.set(target, { label, template })
       entry.lookup = { collection: target, label }
-      const cascades = cascadesOf(f)
+      const cascades = cascadesOf(f, formCascades)
       if (cascades.length) entry.cascades = cascades
       const opts = (f.options ?? {}) as Record<string, unknown>
       const of = opts.option_filter
@@ -467,8 +483,12 @@ export async function buildSpec(
   if (!meta) throw new Error(`Collection "${collection}" not found`)
   const rels = await getRelations(collection)
   const lookups: Spec['lookups'] = new Map()
-  const { set: assigned, layoutId } = await layoutFieldSet(collection, opts.layoutId ?? null)
-  const fields = await scalarSpec(collection, rels, lookups, assigned, new Set())
+  const {
+    set: assigned,
+    layoutId,
+    cascades: formCascades
+  } = await layoutFieldSet(collection, opts.layoutId ?? null)
+  const fields = await scalarSpec(collection, rels, lookups, assigned, new Set(), formCascades)
 
   const children: SpecChild[] = []
   const m2m: SpecM2M[] = []

@@ -258,6 +258,33 @@ export async function resolveFormsForRecords(
   return out
 }
 
+/**
+ * The form a NEW record would get (the /active resolution) from the values it
+ * is created with, as the caller — the create-side twin of
+ * resolveFormsForRecords. Null when the collection has no form.
+ */
+export async function resolveFormForRow(
+  collection: string,
+  row: Record<string, unknown>,
+  roleId: string | null,
+  isAdmin: boolean,
+  userId: string | null = null
+): Promise<Record<string, unknown> | null> {
+  const layouts = (await fetchLayoutsForCollection(collection)) as Record<string, unknown>[]
+  if (layouts.length === 0) return null
+  const permissions =
+    isAdmin || !userId
+      ? null
+      : await permissionsForLists({ id: userId, role: roleId } as User, layoutRoleLists(layouts))
+  const ctx = {
+    userId,
+    today: todayInInstance(),
+    viewport: null,
+    ...(permissions && permissions.size > 0 ? { permissions } : {})
+  }
+  return pickBestLayoutTraced(layouts, isAdmin ? null : roleId, row, isAdmin, ctx).row
+}
+
 /** A form's groups and placements, the parent filling what the child lacks (as /active). */
 export async function loadFormShape(layout: Record<string, unknown>): Promise<FormShape> {
   const load = (id: number) =>

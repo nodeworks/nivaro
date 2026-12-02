@@ -4,7 +4,16 @@
  * A relation picker on the record form narrows its options three ways:
  *   cascade filters   the field's `dependency_config.cascade_filters`, judged
  *                     against the record's parent fields (a project of the
- *                     chosen zone and funding year)
+ *                     chosen zone and funding year). A form may give the
+ *                     field its own list (placement `cascade_filters`,
+ *                     placement-cascades.ts): each record is judged by ITS
+ *                     OWN form's list — the /active resolution as the caller
+ *                     (form-field-gate.ts, as bulk Update field does: the
+ *                     payload on create; on update both the stored record's
+ *                     form and the form the written row resolves to) — else
+ *                     the field's rules. Never a union across forms: a PO
+ *                     record stays bound by the field's rules while the PUB
+ *                     form offers sub types without a project.
  *   option_filter     the field's own static filter, `$parent.<field>` tokens
  *                     read off the record
  *   picker_filter     the TARGET collection's picker curation
@@ -24,6 +33,8 @@
  */
 import { db } from '../db/index.js'
 import { appBox, appMap } from './app-state.js'
+import { fieldsWithFormCascades } from './layout-cascades.js'
+import { placementCascadeOverride } from './placement-cascades.js'
 
 export interface CascadeRule {
   parent_field: string
@@ -40,7 +51,10 @@ interface Rule {
   field: string
   label: string
   target: string
+  /** The field's own cascade list. */
   cascades: CascadeRule[]
+  /** Some form gives this field its own list: resolve the record's form. */
+  formLists: boolean
   optionFilter: Record<string, unknown> | null
   pickerFilter: Record<string, unknown> | null
 }
@@ -136,13 +150,9 @@ async function build(): Promise<Map<string, Rule[]>> {
       ? (hit.options.option_filter ?? fieldOptions.option_filter)
       : fieldOptions.option_filter
     const dep = parseJson<{ cascade_filters?: CascadeRule[] }>(fieldRow?.dependency_config)
-    const cascades = (dep?.cascade_filters ?? []).filter(
-      (c) =>
-        typeof c?.parent_field === 'string' &&
-        typeof c?.filter_column === 'string' &&
-        IDENT.test(c.parent_field) &&
-        c.filter_column.split('.').every((s) => IDENT.test(s))
-    )
+    // The switch (field or layout) decides WHETHER the field is judged; which
+    // cascade list judges a record is its own form's, read per write.
+    const withLists = await fieldsWithFormCascades(collection).catch(() => new Set<string>())
     const targetRow = (await db('nivaro_collections')
       .where({ collection: target })
       .first('picker_filter')) as { picker_filter: string | null } | undefined
@@ -152,13 +162,25 @@ async function build(): Promise<Map<string, Rule[]>> {
       field,
       label: fieldRow?.label || field,
       target,
-      cascades,
+      cascades: usableCascades(dep?.cascade_filters ?? []),
+      formLists: withLists.has(field),
       optionFilter: isFilter(optionFilter) ? optionFilter : null,
       pickerFilter: isFilter(pickerFilter) ? pickerFilter : null
     }
     out.set(collection, [...(out.get(collection) ?? []), rule])
   }
   return out
+}
+
+/** The well-formed rules of a cascade list (identifiers only). */
+function usableCascades(list: unknown[]): CascadeRule[] {
+  return (list as CascadeRule[]).filter(
+    (c) =>
+      typeof c?.parent_field === 'string' &&
+      typeof c?.filter_column === 'string' &&
+      IDENT.test(c.parent_field) &&
+      c.filter_column.split('.').every((s) => IDENT.test(s))
+  )
 }
 
 async function rulesFor(collection: string): Promise<Rule[]> {
@@ -326,6 +348,98 @@ export interface PickerRulesInput {
   /** The record's id on update; parent fields the payload does not carry are
    *  read from its links. */
   id?: string | number | null
+  /** The caller, for the record's form (A/B half, role-limited forms). */
+  user?: { id?: unknown; role?: unknown } | null
+  isAdmin?: boolean
+}
+
+type FormShapeLike = { placements: Array<{ field: string; overrides?: unknown }> }
+
+/**
+ * The forms a write must satisfy, resolved once per write as the caller (the
+ * /active resolution, form-field-gate.ts — as bulk Update field does):
+ *   create  the form the payload resolves to
+ *   update  the stored record's form AND the form the row resolves to after
+ *           the write (stored row + payload) — a record condition such as the
+ *           workflow type can move the record to another form in the same
+ *           PATCH, so the value must pass both forms' lists (never either).
+ * `null` = no form resolves (the field's rules). `failed` = a resolution or a
+ * form read threw: the field's rules apply on top of whatever did resolve —
+ * a read failure never loosens the check.
+ */
+function formShapesReader(input: PickerRulesInput) {
+  let memo: Promise<{ shapes: Array<FormShapeLike | null>; failed: boolean }> | null = null
+  return () => {
+    memo ??= (async () => {
+      const shapes: Array<FormShapeLike | null> = []
+      const seen = new Set<string>()
+      let failed = false
+      let gate: typeof import('./form-field-gate.js')
+      try {
+        gate = await import('./form-field-gate.js')
+      } catch {
+        return { shapes, failed: true }
+      }
+      const role = input.user?.role != null ? String(input.user.role) : null
+      const userId = input.user?.id != null ? String(input.user.id) : null
+      const isAdmin = !!input.isAdmin
+      const add = async (resolve: () => Promise<Record<string, unknown> | null>) => {
+        try {
+          const layout = await resolve()
+          if (!layout) {
+            if (!seen.has('none')) shapes.push(null)
+            seen.add('none')
+            return
+          }
+          const key = String(layout.id)
+          if (seen.has(key)) return
+          seen.add(key)
+          shapes.push((await gate.loadFormShape(layout)) as FormShapeLike)
+        } catch {
+          failed = true
+        }
+      }
+      if (input.id != null) {
+        const id = input.id
+        await add(
+          async () =>
+            (await gate.resolveFormsForRecords(input.collection, [id], role, isAdmin, userId)).get(
+              String(id).toLowerCase()
+            ) ?? null
+        )
+      }
+      await add(() => gate.resolveFormForRow(input.collection, input.row, role, isAdmin, userId))
+      return { shapes, failed }
+    })()
+    return memo
+  }
+}
+
+/**
+ * The cascade lists a value of `field` must pass on this write: each form's
+ * own list (placement cascade_filters), else the field's rules; the field's
+ * rules too when a form could not be read. Distinct; every one must offer it.
+ */
+async function cascadeListsFor(
+  shapes: () => Promise<{ shapes: Array<FormShapeLike | null>; failed: boolean }>,
+  field: string,
+  fieldRules: CascadeRule[]
+): Promise<CascadeRule[][]> {
+  const { shapes: forms, failed } = await shapes()
+  const out: CascadeRule[][] = []
+  const keys = new Set<string>()
+  const add = (list: CascadeRule[]) => {
+    const k = JSON.stringify(list)
+    if (keys.has(k)) return
+    keys.add(k)
+    out.push(list)
+  }
+  for (const form of forms) {
+    const own = placementCascadeOverride(form?.placements.find((p) => p.field === field)?.overrides)
+    add(own === undefined ? fieldRules : usableCascades(own))
+  }
+  if (failed || out.length === 0) add(fieldRules)
+  return out
 }
 
 /**
@@ -342,6 +456,7 @@ export async function enforcePickerRules(input: PickerRulesInput): Promise<void>
   }
   if (rules.length === 0) return
   const { row, id } = input
+  const formShapes = formShapesReader(input)
   let aliases: Map<string, Alias> | null = null
   const linkCache = new Map<string, unknown[]>()
   const parentValue = async (field: string): Promise<unknown> => {
@@ -377,14 +492,21 @@ export async function enforcePickerRules(input: PickerRulesInput): Promise<void>
       target: rule.target
     })
 
-    // Cascade: parents first, so a required parent that is empty is named.
-    if (rule.cascades.length > 0) {
+    // Cascade: the record's own form's list, else the field's (an empty own
+    // list = no narrowing on that form). An update that moves the record to
+    // another form must pass both forms' lists. Parents first, so a required
+    // parent that is empty is named.
+    const lists = rule.formLists
+      ? await cascadeListsFor(formShapes, rule.field, rule.cascades)
+      : [rule.cascades]
+    for (const cascades of lists) {
+      if (cascades.length === 0) continue
       const values = new Map<string, unknown>()
-      for (const c of rule.cascades) {
+      for (const c of cascades) {
         if (!values.has(c.parent_field))
           values.set(c.parent_field, await parentValue(c.parent_field))
       }
-      const { filter, missingRequired } = buildCascade(rule.cascades, (f) => values.get(f))
+      const { filter, missingRequired } = buildCascade(cascades, (f) => values.get(f))
       if (missingRequired.length > 0) {
         throw refuse(
           `"${rule.label}" needs ${missingRequired.join(' and ')} set first; the picker offers nothing without it`,
@@ -392,7 +514,7 @@ export async function enforcePickerRules(input: PickerRulesInput): Promise<void>
         )
       }
       if (filter && !(await offered(rule.target, value, filter))) {
-        const parents = rule.cascades
+        const parents = cascades
           .map((c) => c.parent_field)
           .filter((p, i, arr) => arr.indexOf(p) === i && !empty(values.get(p)))
         throw refuse(

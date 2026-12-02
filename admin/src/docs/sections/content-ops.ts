@@ -530,6 +530,31 @@ export const contentOpsCascadeFilters: DocSection = {
       type: 'p',
       text: 'Open Collections → ✏ Edit on the collection → click the ⚙ icon on an M2O field → scroll to the Cascade Filters section. Add a rule by picking the parent field and the filter column on the related table. Save field settings to persist.'
     },
+    { type: 'h3', text: 'Rules for one form only' },
+    {
+      type: 'p',
+      text: "Cascade rules saved on the field apply to every form that shows it. A form can give the field its own list instead: in the layout editor, select the field → Picker tab → Narrowing rules for → This form only. The form starts from a copy of the field's rules; changes then stay on that form (they save with the layout and can be undone) and other forms keep the field's rules. Use the field's rules (or Every form) takes the form's own list away again."
+    },
+    {
+      type: 'p',
+      text: "The list is stored on the form's placement of the field, `overrides.cascade_filters` in `nivaro_layout_field_assignments`. It REPLACES the field's whole list on that form; an empty list means no narrowing on that form; no key means the field's rules, so nothing changes for forms that never set one. The record form, the headless form schema (`@nivaro/react`), the layout check (a picker that narrows by a field not on the form), document autofill and the rule map all read the form's list."
+    },
+    {
+      type: 'pre',
+      code: `// Field (every form): Sub Type needs a Project first
+dependency_config: { "cascade_filters": [
+  { "parent_field": "project", "filter_column": "project", "show_all_if_no_parent": false }
+] }
+
+// One form's placement of Sub Type (that form only): every sub type until a Project is picked
+overrides: { "cascade_filters": [
+  { "parent_field": "project", "filter_column": "project", "show_all_if_no_parent": true }
+] }`
+    },
+    {
+      type: 'note',
+      text: "Server checks judge each record by its own form. Refuse values the picker would not offer (switched on the field or on a form's placement) resolves the record's form the way the record page does, as the writer: from the values sent on create; on an update from both the stored record and the record as written, so a change that moves the record to another form must pass both forms' lists. A form with no list of its own, or no form at all, uses the field's rules; if a form cannot be read, the field's rules apply as well. Bulk Update field judges each record the same way and keeps a parent locked when any form narrows by it. The data-integrity sweep skips a cascade whose rules differ per form and says so."
+    },
     {
       type: 'note',
       text: 'Cascade filters are evaluated client-side only at edit time. They do not affect API list queries or server-side filtering — they are a UX convenience for narrowing picker options during data entry.'
@@ -1494,7 +1519,7 @@ export const contentOpsAddendums: DocSection = {
     },
     {
       type: 'p',
-      text: "The **New Addendum** sheet asks before it drops a draft: closing it (the X, Escape, a click outside or Cancel) once the draft holds a title, notes, a file or a proposed change offers **Keep editing** or **Discard**. **Create Addendum** on a draft whose fields and lines all still match the record asks too — make the change first (for example **Close Out Lines**) or choose **Create anyway**. A field the addendum layout marks **Must change** (layout editor → Rules) leaves no such choice: Create stays off until the draft changes it — for a line table, adds, changes or removes a line — and the API refuses a create or draft edit that leaves it as the record has it (422 `ADDENDUM_NO_CHANGE`, naming the fields)."
+      text: 'The **New Addendum** sheet asks before it drops a draft: closing it (the X, Escape, a click outside or Cancel) once the draft holds a title, notes, a file or a proposed change offers **Keep editing** or **Discard**. **Create Addendum** on a draft whose fields and lines all still match the record asks too — make the change first (for example **Close Out Lines**) or choose **Create anyway**. A field the addendum layout marks **Must change** (layout editor → Rules) leaves no such choice: Create stays off until the draft changes it — for a line table, adds, changes or removes a line — and the API refuses a create or draft edit that leaves it as the record has it (422 `ADDENDUM_NO_CHANGE`, naming the fields).'
     },
     { type: 'h3', text: 'Reading an addendum' },
     {

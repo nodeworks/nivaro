@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useContext, useEffect, useState } from 'react'
 import { useNivaroClient } from '../../../context'
 import { get } from '../../../lib/commands'
+import { PLACEMENT_CASCADE_KEY, placementCascadeOverride } from '../../../lib/placement-cascades'
 import type { CascadeRule } from '../../item-edit/helpers'
 import { CascadeWriter } from '../ai-rules/CascadeWriter'
 import { type CascadeFilterRule, CascadeFiltersEditor } from '../editors/cascade-filters'
@@ -11,6 +12,7 @@ import {
   Choice,
   GlobalWriterContext,
   Section,
+  Segmented,
   Setting,
   TextInput,
   Toggle,
@@ -125,10 +127,24 @@ export function PickerTab() {
     typeof globalOptions.option_field === 'string' ? globalOptions.option_field : ''
   )
 
-  // Cascade filters (nivaro_fields.dependency_config — every form). Read from the
-  // pending draft like the raw rows in Advanced, so a change made there is kept.
+  // Cascade filters: the field's (nivaro_fields.dependency_config — every form),
+  // read from the pending draft like the raw rows in Advanced so a change made
+  // there is kept; or this form's own list (overrides.cascade_filters,
+  // lib/placement-cascades.ts), which replaces the field's on this form only.
   const draftDependency = useContext(GlobalWriterContext)?.draft.dependency_config
-  const rules = asArray<CascadeFilterRule>((draftDependency ?? globalDependency).cascade_filters)
+  const fieldRules = asArray<CascadeFilterRule>(
+    (draftDependency ?? globalDependency).cascade_filters
+  )
+  // "This form only" starts from the SAVED field rules; while an every-form
+  // cascade change waits for its confirm the choice waits too (the copy would
+  // freeze rules that were never saved).
+  const savedFieldRules = asArray<CascadeFilterRule>(globalDependency.cascade_filters)
+  const fieldDraftPending = JSON.stringify(fieldRules) !== JSON.stringify(savedFieldRules)
+  const ownRules = placementCascadeOverride(ov) as CascadeFilterRule[] | undefined
+  const formOnly = ownRules !== undefined
+  const rules = ownRules ?? fieldRules
+  const setOwnRules = (next: CascadeFilterRule[] | undefined, label: string) =>
+    ctx.setOverride(PLACEMENT_CASCADE_KEY, next, label)
   const names = new Set<string>(ctx.globals.map((f) => f.field))
   for (const r of ctx.relations) {
     if (r.one_field && r.one_field !== 'id' && r.one_collection === env.collection)
@@ -331,10 +347,63 @@ export function PickerTab() {
 
       {(isM2O || isM2M) && (
         <Setting
+          k='field.form_cascade_filters'
+          label='Narrowing rules for'
+          effect={
+            formOnly
+              ? `This form uses its own rules for ${name}. Other forms keep the field’s rules.`
+              : fieldDraftPending
+                ? `Save or cancel the every-form change first, then pick “This form only”.`
+                : `Every form that shows ${name} shares these rules. Pick “This form only” to give this form its own.`
+          }
+        >
+          <Segmented<'field' | 'form'>
+            value={formOnly ? 'form' : 'field'}
+            disabled={ctx.readOnly || (!formOnly && fieldDraftPending)}
+            options={[
+              {
+                value: 'field',
+                label: 'Every form',
+                tip: 'The field’s rules, shared by every form'
+              },
+              {
+                value: 'form',
+                label: 'This form only',
+                tip: 'Starts from the field’s rules; changes stay on this form'
+              }
+            ]}
+            onChange={(v) => {
+              if (v === 'form' && !formOnly && !fieldDraftPending)
+                setOwnRules(savedFieldRules, `Give ${name} its own narrowing rules on this form`)
+              if (v === 'field' && formOnly)
+                setOwnRules(undefined, `Use the field’s narrowing rules for ${name}`)
+            }}
+          />
+          {formOnly && !ctx.readOnly && (
+            <button
+              type='button'
+              data-cascade-use-field=''
+              onClick={() => setOwnRules(undefined, `Use the field’s narrowing rules for ${name}`)}
+              className='rounded-sm text-[12px] font-medium text-sky-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-nvr-cyan dark:text-nvr-cyan'
+            >
+              Use the field’s rules
+            </button>
+          )}
+        </Setting>
+      )}
+
+      {(isM2O || isM2M) && (
+        <Setting
           k='field.cascade_filters'
           label='Narrow the options by another field'
-          scope='field'
-          effect='Only options matching the value picked in a parent field are offered.'
+          scope={formOnly ? 'form' : 'field'}
+          effect={
+            formOnly
+              ? rules.length
+                ? 'On this form, only options matching the value picked in a parent field are offered.'
+                : 'This form offers every option: no narrowing here.'
+              : 'Only options matching the value picked in a parent field are offered.'
+          }
         >
           <CascadeFiltersEditor
             rules={rules}
@@ -342,20 +411,22 @@ export function PickerTab() {
             relatedCollection={info.relatedCollection}
             fieldLabel={name}
             onChange={(next) =>
-              ctx.proposeGlobal(
-                'field.cascade_filters',
-                next,
-                `Change how ${name} options are narrowed`,
-                (d) => ({
-                  ...d,
-                  dependency_config:
-                    withKey(
-                      d.dependency_config,
-                      'cascade_filters',
-                      next.length ? next : undefined
-                    ) ?? {}
-                })
-              )
+              formOnly
+                ? setOwnRules(next, `Change how ${name} options are narrowed on this form`)
+                : ctx.proposeGlobal(
+                    'field.cascade_filters',
+                    next,
+                    `Change how ${name} options are narrowed`,
+                    (d) => ({
+                      ...d,
+                      dependency_config:
+                        withKey(
+                          d.dependency_config,
+                          'cascade_filters',
+                          next.length ? next : undefined
+                        ) ?? {}
+                    })
+                  )
             }
           />
           <CascadeWriter
@@ -363,26 +434,40 @@ export function PickerTab() {
             collection={env.collection}
             field={info.field}
             rules={rules}
-            currentOptionFilter={
-              globalOptions.option_filter &&
-              typeof globalOptions.option_filter === 'object' &&
-              !Array.isArray(globalOptions.option_filter)
-                ? (globalOptions.option_filter as Record<string, unknown>)
+            currentOptionFilter={(() => {
+              // On a form with its own rules the writer starts from this form's option filter.
+              const f =
+                formOnly && opts.option_filter ? opts.option_filter : globalOptions.option_filter
+              return f && typeof f === 'object' && !Array.isArray(f)
+                ? (f as Record<string, unknown>)
                 : null
-            }
+            })()}
             parentFields={parents.filter((p) => p.kind === 'M2O').map((p) => p.field)}
             disabled={ctx.readOnly}
             onApply={(next, label) =>
-              ctx.proposeGlobal('field.cascade_filters', next.rules, label, (d) => ({
-                ...d,
-                dependency_config:
-                  withKey(
-                    d.dependency_config,
-                    'cascade_filters',
-                    next.rules.length ? next.rules : undefined
-                  ) ?? {},
-                options: withKey(d.options, 'option_filter', next.optionFilter ?? undefined) ?? {}
-              }))
+              formOnly
+                ? // This form's own list and its own option filter, as one undo step.
+                  ctx.setPlacement(
+                    {
+                      overrides: withKey(
+                        withKey(ov, PLACEMENT_CASCADE_KEY, next.rules) ?? {},
+                        'options',
+                        withKey(opts, 'option_filter', next.optionFilter ?? undefined) ?? undefined
+                      )
+                    },
+                    label
+                  )
+                : ctx.proposeGlobal('field.cascade_filters', next.rules, label, (d) => ({
+                    ...d,
+                    dependency_config:
+                      withKey(
+                        d.dependency_config,
+                        'cascade_filters',
+                        next.rules.length ? next.rules : undefined
+                      ) ?? {},
+                    options:
+                      withKey(d.options, 'option_filter', next.optionFilter ?? undefined) ?? {}
+                  }))
             }
           />
         </Setting>

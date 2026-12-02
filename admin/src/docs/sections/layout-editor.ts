@@ -151,7 +151,7 @@ export const layoutEditor: DocSection = {
     { type: 'h3', id: 'layout-editor-scope', text: 'This form only vs every form' },
     {
       type: 'p',
-      text: 'Every setting says where it applies. Most are this form only: they save with the layout (on Save, or at once with Autosave on) and can be undone. Some live on the field itself (format, currency, unit, mask, cascade filters, column presets, grid totals, file options, deprecation) and change every form that shows the field; a widget\'s own settings change every form that places it. Those are marked "every form", sit outside Undo and History, and save only after an inline confirm ("Save for every form") that names what else they affect.'
+      text: 'Every setting says where it applies. Most are this form only: they save with the layout (on Save, or at once with Autosave on) and can be undone. Some live on the field itself (format, currency, unit, mask, cascade filters, column presets, grid totals, file options, deprecation) and change every form that shows the field; a widget\'s own settings change every form that places it. Those are marked "every form", sit outside Undo and History, and save only after an inline confirm ("Save for every form") that names what else they affect. Cascade filters can also be kept to one form: Picker tab → Narrowing rules for → This form only gives the form its own copy (Cascade Filters → Rules for one form only).'
     },
     {
       type: 'note',

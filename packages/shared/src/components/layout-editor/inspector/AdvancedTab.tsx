@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useContext } from 'react'
 import { useNivaroClient } from '../../../context'
 import { get } from '../../../lib/commands'
+import { PLACEMENT_CASCADE_KEY, placementCascadeOverride } from '../../../lib/placement-cascades'
 import { cn } from '../../../lib/utils'
 import type { CascadeFilterRule } from '../editors/cascade-filters'
 import { tintCard } from '../panel-style'
@@ -112,10 +113,17 @@ export function AdvancedTab() {
   })
 
   // Raw cascade rows show the pending draft, so a change waits beside the others.
+  // A form with its own cascade list (overrides.cascade_filters) edits that list here.
   const draftDependency = useContext(GlobalWriterContext)?.draft.dependency_config
-  const cascades = asArray<CascadeFilterRule & Record<string, unknown>>(
-    (draftDependency ?? globalDependency).cascade_filters
-  )
+  const ownCascades = placementCascadeOverride(ctx.ov) as
+    | Array<CascadeFilterRule & Record<string, unknown>>
+    | undefined
+  const cascadeScope = ownCascades !== undefined ? 'form' : 'field'
+  const cascades =
+    ownCascades ??
+    asArray<CascadeFilterRule & Record<string, unknown>>(
+      (draftDependency ?? globalDependency).cascade_filters
+    )
   const proposeCascade = (
     settingKey: string,
     i: number,
@@ -123,20 +131,26 @@ export function AdvancedTab() {
     value: unknown,
     label: string
   ) =>
-    ctx.proposeGlobal(
-      settingKey,
-      value,
-      label,
-      (d) => {
-        const rows = asArray<Record<string, unknown>>(d.dependency_config.cascade_filters)
-        const next = rows.map((r, j) => (j === i ? (withKey(r, key, value) ?? {}) : r))
-        return {
-          ...d,
-          dependency_config: withKey(d.dependency_config, 'cascade_filters', next) ?? {}
-        }
-      },
-      `${settingKey}#${i}`
-    )
+    ownCascades !== undefined
+      ? ctx.setOverride(
+          PLACEMENT_CASCADE_KEY,
+          ownCascades.map((r, j) => (j === i ? (withKey(r, key, value) ?? {}) : r)),
+          `${label} on this form`
+        )
+      : ctx.proposeGlobal(
+          settingKey,
+          value,
+          label,
+          (d) => {
+            const rows = asArray<Record<string, unknown>>(d.dependency_config.cascade_filters)
+            const next = rows.map((r, j) => (j === i ? (withKey(r, key, value) ?? {}) : r))
+            return {
+              ...d,
+              dependency_config: withKey(d.dependency_config, 'cascade_filters', next) ?? {}
+            }
+          },
+          `${settingKey}#${i}`
+        )
 
   const rawKeys = RAW_OPTION_KEYS.filter((r) => showsRawOption(r.key, info, opts[r.key]))
 
@@ -233,7 +247,7 @@ export function AdvancedTab() {
                 confirmAt={`field.cascade_filters.filter_via_many#${i}`}
                 label='Filter through the many side'
                 effect='Matches options through a many-to-many link instead of a column on the option.'
-                scope='field'
+                scope={cascadeScope}
                 checked={r.filter_via_many === true}
                 onChange={(v) =>
                   proposeCascade(
@@ -250,7 +264,7 @@ export function AdvancedTab() {
                 confirmAt={`field.cascade_filters.value_map#${i}`}
                 label='Value map'
                 effect='Turns the parent value into the option value before filtering: {"parent": "option"}.'
-                scope='field'
+                scope={cascadeScope}
               >
                 <JsonInput
                   ariaLabel='Value map'
@@ -272,7 +286,7 @@ export function AdvancedTab() {
                 confirmAt={`field.cascade_filters.value_map_default#${i}`}
                 label='Value map default'
                 effect='Used when the parent value is not in the value map.'
-                scope='field'
+                scope={cascadeScope}
               >
                 <JsonInput
                   ariaLabel='Value map default'

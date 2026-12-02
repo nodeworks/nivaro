@@ -9,6 +9,7 @@ import {
   hostDisplayKey,
   isDisplayFormulaField
 } from '../services/placement-behaviour.js'
+import { withPlacementCascades } from '../services/placement-cascades.js'
 import { bustRollupContributorCache } from '../services/rollups.js'
 
 function parseJsonSafe(val: unknown): unknown {
@@ -418,10 +419,14 @@ export async function formatLayoutFieldRows(
           ov?.placeholder !== undefined
             ? (ov.placeholder as string | null)
             : ((base as Record<string, unknown>).placeholder ?? null),
-        dependency_config:
+        // A placement's own cascade list (overrides.cascade_filters) replaces the
+        // field's on this form only (services/placement-cascades.ts).
+        dependency_config: withPlacementCascades(
           ov?.dependency_config !== undefined
             ? ov.dependency_config
             : ((base as Record<string, unknown>).dependency_config ?? null),
+          ov
+        ),
         group_key: assignment.group_key,
         sort: assignment.sort,
         layout_assigned: true,

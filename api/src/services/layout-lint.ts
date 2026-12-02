@@ -131,7 +131,8 @@ export interface LintFieldMeta {
   required?: boolean
   hidden?: boolean
   readonly?: boolean
-  /** Fields this picker filters its choices by (dependency_config.cascade_filters). */
+  /** Fields this picker filters its choices by (dependency_config.cascade_filters); a
+   *  placement's own overrides.cascade_filters wins on its form. */
   cascade_parents?: string[]
   /** options.col_span — the width a placement without its own takes. */
   col_span?: number | null
@@ -639,6 +640,18 @@ export function lintLayout(raw: LintLayoutInput, ctx: LintContext): LintFinding[
     const o = ov(p)
     return !('hidden' in o ? truthy(o.hidden) : !!meta.get(p.field)?.hidden)
   }
+  // A placement's own cascade list (overrides.cascade_filters, placement-cascades.ts)
+  // replaces the field's on this form; an empty list means no cascade here.
+  const cascadeParents = (field: string, ps: LintPlacementInput[]): string[] => {
+    const own = ps.map((p) => ov(p).cascade_filters).find((c) => Array.isArray(c))
+    if (!Array.isArray(own)) return meta.get(field)?.cascade_parents ?? []
+    const out: string[] = []
+    for (const r of own as unknown[]) {
+      const parent = r && typeof r === 'object' ? (r as Record<string, unknown>).parent_field : null
+      if (typeof parent === 'string' && parent !== '' && !out.includes(parent)) out.push(parent)
+    }
+    return out
+  }
   const required = (p: LintPlacementInput) => {
     if (p.field.includes('.')) return false
     const o = ov(p)
@@ -846,7 +859,7 @@ export function lintLayout(raw: LintLayoutInput, ctx: LintContext): LintFinding[
 
     // Picker cascade whose parent is not on the form.
     if (ps.some(shown)) {
-      for (const parent of meta.get(field)?.cascade_parents ?? []) {
+      for (const parent of cascadeParents(field, ps)) {
         if (!parent || parent === field || visibleSomewhere(parent)) continue
         const placedHidden = byField.has(parent)
         const at = ps.find(shown) ?? first

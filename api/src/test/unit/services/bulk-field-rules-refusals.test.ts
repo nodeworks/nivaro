@@ -11,7 +11,11 @@ const h = vi.hoisted(() => ({
   readable: new Set<string>(),
   forms: new Map<string, Record<string, unknown> | null>(),
   shapes: new Map<number, { placements: Array<{ field: string; overrides?: string | null }> }>(),
-  cascade: vi.fn(async (_i: { row: Record<string, unknown> }) => null as string | null)
+  cascade: vi.fn(
+    async (_i: { row: Record<string, unknown>; cascades?: unknown[] }) => null as string | null
+  ),
+  /** field → cascade lists reachable forms give it instead of the field's. */
+  formCascades: new Map<string, Array<{ layoutId: number; layoutName: string; rules: unknown[] }>>()
 }))
 
 vi.mock('../../../db/index.js', () => ({
@@ -32,6 +36,9 @@ vi.mock('../../../services/form-field-gate.js', () => ({
   readableIds: vi.fn(async () => h.readable),
   resolveFormsForRecords: vi.fn(async () => h.forms),
   loadFormShape: vi.fn(async (f: Record<string, unknown>) => h.shapes.get(Number(f.id)))
+}))
+vi.mock('../../../services/layout-cascades.js', () => ({
+  layoutCascadeOverrides: vi.fn(async () => ({ reachable: 2, byField: h.formCascades }))
 }))
 vi.mock('../../../services/picker-rules.js', () => ({
   cascadeValueRefusal: h.cascade,
@@ -71,6 +78,7 @@ beforeEach(() => {
   ]
   h.forms = new Map()
   h.shapes = new Map()
+  h.formCascades = new Map()
 })
 
 describe('bulkRuleRefusals', () => {
@@ -122,6 +130,43 @@ describe('bulkRuleRefusals', () => {
     })
     expect([...out.keys()]).toEqual(['1'])
     expect(out.get('1')).toContain('required on this record’s form')
+  })
+
+  it('judges each record with its OWN form’s cascade list (placement cascade_filters)', async () => {
+    const SHOW_ALL = { parent_field: 'zone', filter_column: 'zone', show_all_if_no_parent: true }
+    h.formCascades = new Map([['site', [{ layoutId: 21, layoutName: 'PUB', rules: [SHOW_ALL] }]]])
+    h.forms = new Map([
+      ['1', { id: 21 }],
+      ['2', { id: 5 }],
+      ['3', { id: 22 }]
+    ])
+    h.shapes = new Map([
+      [
+        21,
+        {
+          placements: [
+            { field: 'site', overrides: JSON.stringify({ cascade_filters: [SHOW_ALL] }) }
+          ]
+        }
+      ],
+      [5, { placements: [{ field: 'site', overrides: null }] }],
+      // A form with no narrowing at all: nothing to judge for its record.
+      [22, { placements: [{ field: 'site', overrides: '{"cascade_filters":[]}' }] }]
+    ])
+    h.cascade.mockImplementation(async (i) =>
+      (i.cascades as Array<{ show_all_if_no_parent?: boolean }>)[0]?.show_all_if_no_parent
+        ? null
+        : 'Site: that value is not an option for this record’s Zone'
+    )
+    const out = await bulkRuleRefusals({
+      collection: 'work',
+      ids: [1, 2, 3],
+      data: { site: 7 },
+      user,
+      isAdmin: false
+    })
+    expect(h.cascade).toHaveBeenCalledTimes(2)
+    expect([...out.keys()]).toEqual(['2'])
   })
 
   it('reads nothing when no rule could refuse the write', async () => {

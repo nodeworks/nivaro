@@ -12,6 +12,7 @@ import {
   integrityChecksFor
 } from './integrity-checks.js'
 import { getIo } from './io-holder.js'
+import { layoutCascadeOverrides } from './layout-cascades.js'
 import { buildCascade, type CascadeRule, resolveOptionFilter } from './picker-rules.js'
 import { getLabels } from './queues.js'
 import { reachableGroupedLayouts } from './reachable-layouts.js'
@@ -357,6 +358,10 @@ export async function compileChecks(collection: string): Promise<CompiledChecks>
     skipped: []
   }
   const { layouts, visibleOn } = await layoutPresence(collection)
+  // Forms that give a picker their own cascade list (placement cascade_filters):
+  // which list binds a record depends on its form, so such a field's cascade
+  // is layout-dependent — skipped honestly, like the form-entry rules.
+  const formCascades = await layoutCascadeOverrides(collection).catch(() => null)
   // Creation-timestamp column for the historical reading of date-offset
   // rules ("at least 7 days from today" AT ENTRY = delivery >= created + 7).
   const creationBaseline = (await hasPhysicalColumn(collection, 'date_created'))
@@ -478,7 +483,17 @@ export async function compileChecks(collection: string): Promise<CompiledChecks>
         show_all_if_no_parent?: boolean
       }>
     }>(f.dependency_config)
-    for (const c of dep?.cascade_filters ?? []) {
+    const ownLists = (formCascades?.byField.get(f.field) ?? []).filter(
+      (x) => JSON.stringify(x.rules) !== JSON.stringify(dep?.cascade_filters ?? [])
+    )
+    if (ownLists.length > 0) {
+      out.skipped.push(
+        `${f.field}: cascade rules differ per form (own rules on ${ownLists
+          .map((x) => x.layoutName)
+          .join(', ')})`
+      )
+    }
+    for (const c of ownLists.length > 0 ? [] : (dep?.cascade_filters ?? [])) {
       if (!c.parent_field || !c.filter_column) continue
       const isPath = c.filter_column.includes('.') || !!c.filter_via_many
       if (

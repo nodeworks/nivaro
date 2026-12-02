@@ -1,3 +1,4 @@
+import { effectiveCascadeFilters } from '../../../lib/placement-cascades'
 import { parseVisibleWhen } from '../../../lib/visible-when'
 import type { ActiveLayoutData } from '../../item-edit/types'
 
@@ -160,8 +161,9 @@ function cascadeParents(
   const dep =
     ov.dependency_config !== undefined ? asObj(ov.dependency_config) : asObj(row?.dependency_config)
   const out: Array<{ field: string; clears: boolean }> = []
+  // overrides.cascade_filters (this form's own list) replaces the field's.
   for (const r of asList<{ parent_field?: unknown; clear_on_parent_change?: unknown }>(
-    dep.cascade_filters
+    effectiveCascadeFilters(dep, ov)
   )) {
     const f = typeof r?.parent_field === 'string' ? r.parent_field : ''
     if (isRealField(f)) out.push({ field: f, clears: r.clear_on_parent_change === true })

@@ -1,4 +1,5 @@
 import { db } from '../../db/index.js'
+import { cascadeParentFields, effectiveCascadeFilters } from '../placement-cascades.js'
 import { type AiComplete, asArray, cleanText, parseJsonLoose, titleCase } from './model.js'
 
 /**
@@ -125,10 +126,11 @@ export async function helpTextCandidates(collection: string): Promise<HelpTextCa
           ? `set by a rule when ${String(fr.trigger_field)} ${String(fr.trigger_op ?? '')} ${String(fr.trigger_value ?? '')}`.trim()
           : `when changed, a rule sets ${String(fr.target_field)}`
       )
-    const dep = json(r.dependency_config) as Record<string, unknown> | null
-    const cascadeParents = asArray(dep?.cascade_filters)
-      .map((c) => (c as { parent_field?: unknown })?.parent_field)
-      .filter((p): p is string => typeof p === 'string')
+    // Help text is saved on the field (every form), so it describes the
+    // field's own narrowing: no placement list (placement-cascades.ts).
+    const cascadeParents = cascadeParentFields(
+      effectiveCascadeFilters(json(r.dependency_config), null)
+    )
 
     out.push({
       field,

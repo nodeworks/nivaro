@@ -37,7 +37,10 @@ async function layoutAndContext(
 ): Promise<{ stored: LayoutBundle; ctx: AssistContext } | null> {
   const stored = await loadLayoutBundle(db, id)
   if (!stored) return null
-  return { stored, ctx: await loadAssistContext(String(stored.layout.collection)) }
+  return {
+    stored,
+    ctx: await loadAssistContext(String(stored.layout.collection), stored.placements)
+  }
 }
 
 /** The review's extra AI pass (#2686 #2687): help text vs behaviour, same-meaning fields. */
@@ -48,7 +51,7 @@ export async function meaningPass(
   if (!bundle || !ai) return { findings: [], dropped: 0, error: null }
   const complete = await completeFor('chat')
   if (!complete) return { findings: [], dropped: 0, error: null }
-  const ctx = await loadAssistContext(String(bundle.layout.collection))
+  const ctx = await loadAssistContext(String(bundle.layout.collection), bundle.placements)
   return reviewMeaning(bundle, ctx, complete)
 }
 

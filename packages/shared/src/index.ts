@@ -1299,6 +1299,7 @@ export {
   useOptionBadges,
   useRecordBadges
 } from './lib/picker-badges'
+export * from './lib/placement-cascades'
 export * from './lib/prefetch'
 export {
   distinctOtherViewers,

@@ -11,6 +11,7 @@ import {
   type PlacementRow,
   UNGROUPED_KEY
 } from '../layout-ops-apply.js'
+import { effectiveCascadeFilters } from '../placement-cascades.js'
 import { type AiComplete, cleanText, titleCase } from './model.js'
 
 /**
@@ -128,15 +129,26 @@ function choicesOf(options: Record<string, unknown>): string[] {
   return out
 }
 
-export function assistFieldsFromRows(rows: Row[]): Map<string, AssistField> {
+/**
+ * The collection's fields as the assists read them. With the form's
+ * `placements`, a field the form gives its own cascade list (placement
+ * cascade_filters) is driven by that list, not the field's.
+ */
+export function assistFieldsFromRows(
+  rows: Row[],
+  placements: Array<{ field: string; overrides?: unknown }> = []
+): Map<string, AssistField> {
   const known = new Set(rows.map((r) => String(r.field)))
   const out = new Map<string, AssistField>()
   for (const r of rows) {
     const field = String(r.field)
     const options = asObj(r.options)
-    const dep = asObj(r.dependency_config)
+    const placement = placements.find((p) => p.field === field)
     const drivers = new Set([
-      ...fieldsReferenced(dep.cascade_filters, known),
+      ...fieldsReferenced(
+        effectiveCascadeFilters(r.dependency_config, placement?.overrides),
+        known
+      ),
       ...fieldsReferenced(r.conditions, known)
     ])
     drivers.delete(field)
@@ -179,7 +191,11 @@ export function transitionsFromRows(rows: Row[], stateLabel: Map<string, string>
   return out
 }
 
-export async function loadAssistContext(collection: string): Promise<AssistContext> {
+export async function loadAssistContext(
+  collection: string,
+  /** The form the assist runs on: its own cascade lists replace the field's. */
+  placements: Array<{ field: string; overrides?: unknown }> = []
+): Promise<AssistContext> {
   const [fieldRows, lint, bindings, counts] = await Promise.all([
     db('nivaro_fields').where({ collection }) as Promise<Row[]>,
     cachedLintContext(collection),
@@ -210,7 +226,7 @@ export async function loadAssistContext(collection: string): Promise<AssistConte
   const members = new Map(counts.map((c) => [String(c.role).toUpperCase(), Number(c.n)]))
   return {
     collection,
-    fields: assistFieldsFromRows(fieldRows),
+    fields: assistFieldsFromRows(fieldRows, placements),
     roles: lint.roles.map((r) => ({
       id: r.id,
       name: r.name,

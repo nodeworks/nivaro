@@ -1,6 +1,7 @@
 // Raw API shapes + schema-building logic extracted from useFormSchema.ts
 // so the hook file focuses solely on caching and React integration.
 
+import { withPlacementCascades } from '@nivaro/shared'
 import type {
   FormFieldDescriptor,
   FormFieldType,
@@ -71,6 +72,8 @@ export type AssignmentEntry = {
   is_visible?: boolean
   label_override?: string | null
   default_expanded?: boolean | number | null
+  /** The placement's overrides JSON (its own cascade list rides here). */
+  overrides?: unknown
 }
 
 // Sentinel injected by the active-layout assignments endpoint to mark the
@@ -317,14 +320,19 @@ export function buildSchema(
         lockCondition: parseJsonColumn<FormLockCondition>(f.lock_condition),
         relation,
         defaultValue: f.default_value,
-        cascadeFilters:
-          parseJsonColumn<{
-            cascade_filters?: Array<{
-              parent_field: string
-              filter_column: string
-              clear_on_parent_change?: boolean
-            }>
-          }>((f as Record<string, unknown>).dependency_config)?.cascade_filters ?? null
+        // The form's own cascade list (placement cascade_filters) replaces the field's.
+        cascadeFilters: (parseJsonColumn<{
+          cascade_filters?: Array<{
+            parent_field: string
+            filter_column: string
+            clear_on_parent_change?: boolean
+          }>
+        }>(
+          withPlacementCascades(
+            (f as Record<string, unknown>).dependency_config,
+            entry?.overrides
+          ) as string | Record<string, unknown> | null
+        )?.cascade_filters ?? null) as FormFieldDescriptor['cascadeFilters']
       }
     })
     .sort((a, b) => {

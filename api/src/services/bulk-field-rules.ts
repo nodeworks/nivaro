@@ -14,7 +14,9 @@
  *   (the PW/MM/CR prefix of a workflow id) is never changed in bulk — the id
  *   people quote would silently change.
  * - Cascade children: a value is judged per record against that record's
- *   parents, exactly as the form's picker narrows it (picker-rules.ts).
+ *   parents, exactly as the form's picker narrows it (picker-rules.ts) — with
+ *   the cascade list of the record's OWN form when that form gives the field
+ *   its own (placement `cascade_filters`, placement-cascades.ts).
  *
  * The bulk bar reads the same verdicts (form-field-gate.ts bulkFieldsReport)
  * so it never offers what this refuses.
@@ -22,7 +24,9 @@
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { selectInChunks, whereInList } from './db-batch.js'
+import { layoutCascadeOverrides } from './layout-cascades.js'
 import { type CascadeRule, cascadeValueRefusal, pickerAliases } from './picker-rules.js'
+import { placementCascadeOverride } from './placement-cascades.js'
 
 export interface BulkRuleField {
   field: string
@@ -33,11 +37,25 @@ export interface BulkRuleField {
   /** Label of the sequenced id this field is part of, if any. */
   idField: string | null
   cascades: CascadeRule[]
+  /** Cascade lists reachable forms give this field instead of `cascades`
+   *  (placement `cascade_filters`); [] when every form uses the field's. */
+  formCascades: CascadeRule[][]
   /** The linked collection of a many-to-one field. */
   target: string | null
 }
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/** The well-formed rules of a cascade list (identifiers only). */
+function usableCascades(list: unknown): CascadeRule[] {
+  return (Array.isArray(list) ? (list as CascadeRule[]) : []).filter(
+    (c) =>
+      typeof c?.parent_field === 'string' &&
+      typeof c?.filter_column === 'string' &&
+      IDENT.test(c.parent_field) &&
+      c.filter_column.split('.').every((s) => IDENT.test(s))
+  )
+}
 
 function parse<T>(raw: unknown): T | null {
   if (raw == null || raw === '') return null
@@ -88,7 +106,9 @@ interface FieldRow {
 export function buildRuleTable(
   rows: FieldRow[],
   targets: Map<string, string>,
-  formRequired: Set<string> = new Set()
+  formRequired: Set<string> = new Set(),
+  /** field → the cascade lists reachable forms give it instead of the field's. */
+  formCascades: Map<string, unknown[][]> = new Map()
 ): Map<string, BulkRuleField> {
   const out = new Map<string, BulkRuleField>()
   const labelOf = (f: string) => {
@@ -104,20 +124,16 @@ export function buildRuleTable(
       dependents: [],
       idField: null,
       cascades: [],
+      formCascades: (formCascades.get(r.field) ?? []).map(usableCascades),
       target: targets.get(r.field) ?? null
     })
   for (const r of rows) {
     const dep = parse<{ cascade_filters?: CascadeRule[] }>(r.dependency_config)
-    const cascades = (dep?.cascade_filters ?? []).filter(
-      (c) =>
-        typeof c?.parent_field === 'string' &&
-        typeof c?.filter_column === 'string' &&
-        IDENT.test(c.parent_field) &&
-        c.filter_column.split('.').every((s) => IDENT.test(s))
-    )
+    const cascades = usableCascades(dep?.cascade_filters)
     const me = out.get(r.field)
     if (me) me.cascades = cascades
-    for (const c of cascades) {
+    // A parent any form narrows this field by is locked in bulk too.
+    for (const c of [...cascades, ...(me?.formCascades ?? []).flat()]) {
       if (c.parent_field === r.field) continue
       const parent = out.get(c.parent_field)
       const name = labelOf(r.field)
@@ -168,9 +184,9 @@ export function bulkFieldLock(rule: BulkRuleField | undefined): string | null {
   return null
 }
 
-/** The collection's rule table (field rows, many-to-one targets). */
+/** The collection's rule table (field rows, many-to-one targets, forms' own cascade lists). */
 export async function bulkRuleTable(collection: string): Promise<Map<string, BulkRuleField>> {
-  const [rows, rels] = await Promise.all([
+  const [rows, rels, forms] = await Promise.all([
     db('nivaro_fields')
       .where({ collection })
       .select('field', 'label', 'required', 'options', 'dependency_config') as Promise<FieldRow[]>,
@@ -181,11 +197,18 @@ export async function bulkRuleTable(collection: string): Promise<Map<string, Bul
         .select('many_field', 'one_collection') as Promise<
         Array<{ many_field: string; one_collection: string | null }>
       >
-    ).catch(() => [])
+    ).catch(() => []),
+    layoutCascadeOverrides(collection).catch(() => null)
   ])
   const targets = new Map<string, string>()
   for (const r of rels) if (r.one_collection) targets.set(r.many_field, r.one_collection)
-  return buildRuleTable(rows, targets)
+  const formCascades = new Map<string, unknown[][]>()
+  for (const [field, list] of forms?.byField ?? [])
+    formCascades.set(
+      field,
+      list.map((x) => x.rules)
+    )
+  return buildRuleTable(rows, targets, new Set(), formCascades)
 }
 
 /** Does this form's placement of `field` require it (overrides.required === true)? Pure. */
@@ -237,7 +260,7 @@ export async function bulkRuleRefusals(opts: {
       (r.dependents.length > 0 ||
         !!r.idField ||
         emptyBulkValue(opts.data[f]) ||
-        (!!r.target && r.cascades.length > 0))
+        (!!r.target && (r.cascades.length > 0 || r.formCascades.length > 0)))
     )
   })
   if (!anyRule) return out
@@ -260,24 +283,33 @@ export async function bulkRuleRefusals(opts: {
   }
   if (out.size === ids.length) return out
 
-  // Required on the record's OWN form (a placement that requires the field).
-  const cleared = fields.filter((f) => table.has(f) && emptyBulkValue(opts.data[f]))
-  if (cleared.length > 0) {
-    const { resolveFormsForRecords, loadFormShape } = await import('./form-field-gate.js')
-    const forms = await resolveFormsForRecords(
+  // Each record's OWN form and its placements, read once when a rule needs them.
+  type Shape = { placements: Array<{ field: string; overrides?: string | null }> } | null
+  let forms: Map<string, Record<string, unknown> | null> | null = null
+  const shapes = new Map<number, Shape>()
+  const formShapeOf = async (id: string | number): Promise<Shape> => {
+    const gate = await import('./form-field-gate.js')
+    forms ??= (await gate.resolveFormsForRecords(
       opts.collection,
       ids,
       opts.user.role ?? null,
       opts.isAdmin,
       opts.user.id ? String(opts.user.id) : null
-    )
-    const shapes = new Map<number, Awaited<ReturnType<typeof loadFormShape>>>()
+    )) as Map<string, Record<string, unknown> | null>
+    const form = forms.get(key(id))
+    if (!form) return null
+    const lid = Number(form.id)
+    if (!shapes.has(lid))
+      shapes.set(lid, ((await gate.loadFormShape(form as never)) ?? null) as Shape)
+    return shapes.get(lid) ?? null
+  }
+
+  // Required on the record's OWN form (a placement that requires the field).
+  const cleared = fields.filter((f) => table.has(f) && emptyBulkValue(opts.data[f]))
+  if (cleared.length > 0) {
     for (const id of ids) {
-      const form = forms.get(key(id))
-      if (!form) continue
-      const lid = Number(form.id)
-      if (!shapes.has(lid)) shapes.set(lid, await loadFormShape(form))
-      const shape = shapes.get(lid)
+      const shape = await formShapeOf(id)
+      if (!shape) continue
       const f = cleared.find((x) => shape && placementRequires(shape.placements, x))
       if (f && !out.has(key(id)))
         out.set(
@@ -291,11 +323,24 @@ export async function bulkRuleRefusals(opts: {
   let columns: Set<string> | null = null
   for (const f of fields) {
     const rule = table.get(f)
-    if (!rule?.target || rule.cascades.length === 0) continue
+    if (!rule?.target || (rule.cascades.length === 0 && rule.formCascades.length === 0)) continue
     const value = opts.data[f]
     if (emptyBulkValue(value) || typeof value === 'object') continue
-    const open = ids.filter((id) => !out.has(key(id)))
-    if (open.length === 0) break
+    // The list each record's form narrows this field by: its own placement
+    // list when the form gives one, else the field's.
+    const listOf = new Map<string, CascadeRule[]>()
+    for (const id of ids) {
+      if (out.has(key(id))) continue
+      let list = rule.cascades
+      if (rule.formCascades.length > 0) {
+        const p = (await formShapeOf(id))?.placements.find((x) => x.field === f)
+        const own = placementCascadeOverride(p?.overrides)
+        if (own !== undefined) list = usableCascades(own)
+      }
+      if (list.length > 0) listOf.set(key(id), list)
+    }
+    const open = ids.filter((id) => listOf.has(key(id)))
+    if (open.length === 0) continue
     columns ??= new Set(
       Object.keys(
         (await db(opts.collection)
@@ -303,8 +348,8 @@ export async function bulkRuleRefusals(opts: {
           .catch(() => ({}))) as Record<string, unknown>
       )
     )
-    const parents = [...new Set(rule.cascades.map((c) => c.parent_field))].filter((p) =>
-      IDENT.test(p)
+    const parents = [...new Set([...listOf.values()].flat().map((c) => c.parent_field))].filter(
+      (p) => IDENT.test(p)
     )
     const colParents = parents.filter((p) => columns?.has(p))
     // Each record's parent values: its columns, then its many-to-many links.
@@ -337,11 +382,15 @@ export async function bulkRuleRefusals(opts: {
         for (const r of rows.values()) (r[p] as unknown[]).sort()
       }
     }
-    // One judgement per distinct set of parent values.
-    const groups = new Map<string, { row: Record<string, unknown>; ids: string[] }>()
+    // One judgement per distinct cascade list and set of parent values.
+    const groups = new Map<
+      string,
+      { row: Record<string, unknown>; ids: string[]; cascades: CascadeRule[] }
+    >()
     for (const [id, row] of rows) {
-      const tuple = JSON.stringify(parents.map((p) => row[p] ?? null))
-      const g = groups.get(tuple) ?? { row, ids: [] }
+      const cascades = listOf.get(id) ?? rule.cascades
+      const tuple = JSON.stringify([cascades, parents.map((p) => row[p] ?? null)])
+      const g = groups.get(tuple) ?? { row, ids: [], cascades }
       g.ids.push(id)
       groups.set(tuple, g)
     }
@@ -351,7 +400,7 @@ export async function bulkRuleRefusals(opts: {
         id: g.ids[0],
         label: rule.label,
         target: rule.target as string,
-        cascades: rule.cascades,
+        cascades: g.cascades,
         value,
         row: g.row,
         parentLabels

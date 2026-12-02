@@ -7827,7 +7827,9 @@ export async function createOne(
   await enforcePickerRules({
     collection,
     row: ctx.payload as Record<string, unknown>,
-    callerFields
+    callerFields,
+    user,
+    isAdmin: req?.isAdmin ?? false
   })
   // Exact copies of an existing record's label, where the collection blocks them
   // (`browser_config.duplicate_check.block_exact`); a no-op everywhere else.
@@ -8449,7 +8451,14 @@ export async function updateOne(
       )
     )
     if (touched.size > 0) await enforceRelationLimits(collection, writeCtx, id, touched)
-    await enforcePickerRules({ collection, row: writeCtx, callerFields, id })
+    await enforcePickerRules({
+      collection,
+      row: writeCtx,
+      callerFields,
+      id,
+      user,
+      isAdmin: req?.isAdmin ?? false
+    })
   }
 
   // Auto-ID prefix recompute — if a relation an auto_id pattern depends on
