@@ -50,8 +50,9 @@ export function noteOwnWrite(
   const cur = ownWrites.get(key)
   const live = cur && cur.exp >= now ? cur : null
   if (!named || (live && !live.fields)) {
-    // A whole-record note (or a named one joining it) stays whole.
-    ownWrites.set(key, { exp, fields: null })
+    // A whole-record note (or a named one joining it) stays whole, and a shorter note never
+    // cuts its window (the brief totals note after a line write on a just-created record).
+    ownWrites.set(key, { exp: Math.max(live?.exp ?? 0, exp), fields: null })
   } else {
     // A second write to the same record widens the note (its fields join), never narrows it.
     const map = new Map<string, number>()

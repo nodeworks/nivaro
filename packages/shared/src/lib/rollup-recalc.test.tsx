@@ -159,6 +159,21 @@ describe('useRollupRecalc', () => {
     expect(isOwnWrite('requests', '7', ['note'])).toBe(true)
   })
 
+  it('never cuts a live whole-record note (a just-created parent)', () => {
+    noteOwnWrite('requests', 7)
+    act(() => announceWriteCommand('start', 'PATCH', LINE))
+    act(() => announceWriteCommand('end', 'PATCH', LINE, true))
+    act(() => {
+      vi.advanceTimersByTime(RECALC_OWN_AFTER_MS + 1000)
+    })
+    expect(isOwnWrite('requests', '7')).toBe(true)
+    expect(isOwnWrite('requests', '7', ['note'])).toBe(true)
+    act(() => {
+      vi.advanceTimersByTime(6000)
+    })
+    expect(isOwnWrite('requests', '7')).toBe(false)
+  })
+
   it('re-notes nothing when the line write fails', () => {
     act(() => announceWriteCommand('start', 'PATCH', LINE))
     act(() => {
