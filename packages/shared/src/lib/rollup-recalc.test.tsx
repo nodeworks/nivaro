@@ -4,10 +4,12 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { relayLiveEvent } from './live'
-import { announceWriteCommand, clearOwnWrites, isOwnWrite } from './own-writes'
+import { announceWriteCommand, clearOwnWrites, isOwnWrite, noteOwnWrite } from './own-writes'
 import {
+  childWriteOf,
   RECALC_LANDED_MS,
   RECALC_MAX_MS,
+  RECALC_OWN_AFTER_MS,
   RECALC_REREAD_MS,
   type RecalcState,
   useRollupRecalc
@@ -134,18 +136,51 @@ describe('useRollupRecalc', () => {
     // Another person's edit to any other field of the record still shows.
     expect(isOwnWrite('requests', '7', ['note'])).toBe(false)
     expect(isOwnWrite('requests', '8', ['total'])).toBe(false)
-    // The recalculation lands after the answer: the window runs from the write's end.
+  })
+
+  // The server recalculates BEFORE it answers: once answered, the totals stay own only briefly,
+  // so another person's line save just after still moves the total.
+  it('keeps the totals own only briefly after the line write is answered', () => {
+    act(() => announceWriteCommand('start', 'PATCH', LINE))
     act(() => {
-      vi.advanceTimersByTime(5000)
+      vi.advanceTimersByTime(500)
     })
-    act(() => announceWriteCommand('end', 'PATCH', LINE))
+    // This tab's own header save in the same moment keeps its full window.
+    noteOwnWrite('requests', 7, undefined, ['note'])
+    act(() => announceWriteCommand('end', 'PATCH', LINE, true))
     act(() => {
-      vi.advanceTimersByTime(5000)
+      vi.advanceTimersByTime(RECALC_OWN_AFTER_MS - 100)
     })
     expect(isOwnWrite('requests', '7', ['total'])).toBe(true)
     act(() => {
-      vi.advanceTimersByTime(2000)
+      vi.advanceTimersByTime(200)
     })
+    expect(isOwnWrite('requests', '7', ['total'])).toBe(false)
+    expect(isOwnWrite('requests', '7', ['note'])).toBe(true)
+  })
+
+  it('re-notes nothing when the line write fails', () => {
+    act(() => announceWriteCommand('start', 'PATCH', LINE))
+    act(() => {
+      vi.advanceTimersByTime(5000)
+    })
+    act(() => announceWriteCommand('end', 'PATCH', LINE, false))
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+    // Only the start note's window was left, and it is over.
+    expect(isOwnWrite('requests', '7', ['total'])).toBe(false)
+  })
+
+  it('treats reserved read ids under /items as no line write', () => {
+    const q = '?parent_collection=requests&parent_id=7'
+    expect(childWriteOf(`/items/lines/batch-read${q}`)).toBeNull()
+    expect(childWriteOf(`/items/lines/auto-id-preview${q}`)).toBeNull()
+    expect(childWriteOf(`/items/lines/aggregate${q}`)).toBeNull()
+    expect(childWriteOf(`/items/lines/batch${q}`)).toMatchObject({ collection: 'lines' })
+    expect(childWriteOf(`/items/lines/bulk${q}`)).toMatchObject({ collection: 'lines' })
+    act(() => announceWriteCommand('start', 'POST', `/items/lines/batch-read${q}`))
+    expect(state.pending.size).toBe(0)
     expect(isOwnWrite('requests', '7', ['total'])).toBe(false)
   })
 

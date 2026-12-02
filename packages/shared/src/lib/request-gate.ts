@@ -638,10 +638,20 @@ export function withGetCoalescing(
       const moves = movesWriteEpoch(c)
       if (moves) writeEpoch++
       if (!rehearsal) announceWriteCommand('start', c._method, c._path)
-      const sent = watchSignedOut(client.request<T>(command), false).finally(() => {
+      const settle = (ok: boolean) => {
         if (moves) writeEpoch++
-        if (!rehearsal) announceWriteCommand('end', c._method, c._path)
-      })
+        if (!rehearsal) announceWriteCommand('end', c._method, c._path, ok)
+      }
+      const sent = watchSignedOut(client.request<T>(command), false).then(
+        (res) => {
+          settle(true)
+          return res
+        },
+        (err: unknown) => {
+          settle(false)
+          throw err
+        }
+      )
       return (busts ? sent.finally(forgetSettledReads) : sent).then((res) => {
         if (!rehearsal) noteOwnWriteFromCommand(c._method, c._path, c._body, res)
         return res

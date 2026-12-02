@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { parseRollupSources } from '../components/item-edit/live-rollups'
 import { useLiveRecordEvent } from './live'
-import { noteOwnWrite, onWriteCommand } from './own-writes'
+import { NOT_AN_ID, noteOwnWrite, onWriteCommand } from './own-writes'
 
 /**
  * "Updating…" on totals (realtime round 7, item 9).
@@ -30,6 +30,14 @@ export const RECALC_MAX_MS = 15_000
 /** How long after the last write ends before the record is re-read (lets a rollup event win). */
 export const RECALC_REREAD_MS = 350
 export const RECALC_LANDED_MS = 1400
+/**
+ * How long the parent totals stay "own" after this tab's line write is answered. The server
+ * re-derives them BEFORE it answers (api items.ts awaits the rollup recalc), so the echo is
+ * already out; a longer window would drop another person's line save and leave the total stale.
+ */
+export const RECALC_OWN_AFTER_MS = RECALC_REREAD_MS + 1500
+/** Write sub-routes among the reserved ids: a batch/bulk line write still feeds the totals. */
+const WRITE_SUB_ROUTES = new Set(['batch', 'bulk'])
 
 export interface RecalcFieldLike {
   field: string
@@ -87,8 +95,9 @@ export function childWriteOf(
 ): { collection: string; parentCollection: string; parentId: string } | null {
   const [p, qs] = path.split('?')
   if (!qs) return null
-  const m = /^\/items\/([A-Za-z_][A-Za-z0-9_]*)(?:\/[^/?#]+)?$/.exec(p)
-  if (!m) return null
+  const m = /^\/items\/([A-Za-z_][A-Za-z0-9_]*)(?:\/([^/?#]+))?$/.exec(p)
+  // Ids the item routes reserve for reads (`batch-read`, `auto-id-preview`…) write no line.
+  if (!m || (m[2] && NOT_AN_ID.has(m[2]) && !WRITE_SUB_ROUTES.has(m[2]))) return null
   const q = new URLSearchParams(qs)
   const parentCollection = q.get('parent_collection')
   const parentId = q.get('parent_id')
@@ -202,9 +211,11 @@ export function useRollupRecalc(opts: {
       // The server re-derives the totals this line feeds and announces that as an update of
       // THIS record naming those fields: it is the echo of this tab's line write, not someone
       // else's change. Note exactly those fields (never the whole record, so another person's
-      // edit to any other field still shows), at the start and again when the write ends — the
-      // recalculation lands after the answer, so the window runs from there.
-      noteOwnWrite(collection, id, undefined, [...names])
+      // edit to any other field still shows) when the write starts, and once it is answered
+      // shorten them to a brief window after the answer (the echo is out by then). A failed
+      // write re-notes nothing.
+      if (n.phase === 'start') noteOwnWrite(collection, id, undefined, [...names])
+      else if (n.ok === true) noteOwnWrite(collection, id, RECALC_OWN_AFTER_MS, [...names])
       const s = st.current
       if (n.phase === 'start') {
         s.inflight++

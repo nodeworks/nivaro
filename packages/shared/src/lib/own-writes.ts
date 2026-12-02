@@ -14,9 +14,10 @@
 const OWN_WRITE_TTL_MS = 6000
 
 interface OwnNote {
+  /** The note's latest expiry (a whole-record note's only one). */
   exp: number
-  /** Field names the write named; null = any field (a create, delete or body-less write). */
-  fields: Set<string> | null
+  /** Field name → its own expiry; null = any field (a create, delete or body-less write). */
+  fields: Map<string, number> | null
 }
 
 const ownWrites = new Map<string, OwnNote>()
@@ -29,6 +30,11 @@ function ownKey(collection: string, item: string | number | null | undefined): s
  * Mark a record as just written by this tab; matching events within the TTL
  * count as own. `fields` narrows the match to events naming one of them
  * (null / empty = any event on the record).
+ *
+ * Each named field keeps its own expiry: a note SETS the fields it names to
+ * now + ttl (a short note may shorten them: the parent totals a line write
+ * feeds, lib/rollup-recalc.ts) and only ever extends the record's other live
+ * fields, so a short note never cuts another write's window.
  */
 export function noteOwnWrite(
   collection: string,
@@ -38,18 +44,21 @@ export function noteOwnWrite(
 ): void {
   if (!collection) return
   const now = Date.now()
+  const exp = now + ttlMs
   const key = ownKey(collection, item)
-  const named = fields && fields.length > 0 ? new Set(fields) : null
+  const named = fields && fields.length > 0 ? fields : null
   const cur = ownWrites.get(key)
   const live = cur && cur.exp >= now ? cur : null
-  // A second write to the same record widens the note (its fields join), never narrows it.
-  const noted =
-    !named || (live && !live.fields)
-      ? null
-      : live?.fields
-        ? new Set([...live.fields, ...named])
-        : named
-  ownWrites.set(key, { exp: now + ttlMs, fields: noted })
+  if (!named || (live && !live.fields)) {
+    // A whole-record note (or a named one joining it) stays whole.
+    ownWrites.set(key, { exp, fields: null })
+  } else {
+    // A second write to the same record widens the note (its fields join), never narrows it.
+    const map = new Map<string, number>()
+    for (const [f, e] of live?.fields ?? []) if (e >= now) map.set(f, Math.max(e, exp))
+    for (const f of named) map.set(f, exp)
+    ownWrites.set(key, { exp: Math.max(...map.values()), fields: map })
+  }
   if (ownWrites.size > 200) {
     for (const [k, n] of ownWrites) if (n.exp < now) ownWrites.delete(k)
   }
@@ -59,7 +68,7 @@ export function noteOwnWrite(
  * Whether an event on this record is the echo of a write this tab made.
  * `changedFields` = the event's field names; an event naming none (a create,
  * a delete, a server that sends no names) matches any live note, a named one
- * only a note that covers at least one of its fields.
+ * only a note whose field is still live for at least one of its fields.
  */
 export function isOwnWrite(
   collection: string,
@@ -67,9 +76,10 @@ export function isOwnWrite(
   changedFields?: readonly string[] | null
 ): boolean {
   const note = ownWrites.get(ownKey(collection, item))
-  if (!note || note.exp < Date.now()) return false
+  const now = Date.now()
+  if (!note || note.exp < now) return false
   if (!note.fields || !changedFields || changedFields.length === 0) return true
-  return changedFields.some((f) => note.fields?.has(f))
+  return changedFields.some((f) => (note.fields?.get(f) ?? 0) >= now)
 }
 
 /** Tests only. */
@@ -85,7 +95,14 @@ const ITEM_BATCH = /^\/items\/([A-Za-z_][A-Za-z0-9_]*)\/(batch|bulk)$/
 const INSTANCE_WRITE = /^\/pipelines\/instance\/([A-Za-z_][A-Za-z0-9_]*)\/([^/?#]+)/
 const ADDENDUM_WRITE = /^\/addendums\/([A-Za-z_][A-Za-z0-9_]*)\/([^/?#]+)/
 // Ids the item routes reserve for sub-resources, never a record.
-const NOT_AN_ID = new Set(['batch', 'bulk', 'batch-read', 'aggregate', 'export', 'auto-id-preview'])
+export const NOT_AN_ID: ReadonlySet<string> = new Set([
+  'batch',
+  'bulk',
+  'batch-read',
+  'aggregate',
+  'export',
+  'auto-id-preview'
+])
 
 /** What a record-side surface write (a comment, a task, a transition…) is heard as. */
 const ASPECT_OF_PATH: Array<[RegExp, string[]]> = [
@@ -203,6 +220,8 @@ export interface WriteCommandNote {
   phase: 'start' | 'end'
   method: string
   path: string
+  /** On `end`: whether the write was answered (true) or failed (false). */
+  ok?: boolean
 }
 
 const writeObservers = new Set<(n: WriteCommandNote) => void>()
@@ -217,14 +236,15 @@ export function onWriteCommand(listener: (n: WriteCommandNote) => void): () => v
 export function announceWriteCommand(
   phase: WriteCommandNote['phase'],
   method: string | undefined,
-  path: string | undefined
+  path: string | undefined,
+  ok?: boolean
 ): void {
   if (writeObservers.size === 0 || !path) return
   const m = (method ?? 'GET').toUpperCase()
   if (m === 'GET') return
   for (const l of [...writeObservers]) {
     try {
-      l({ phase, method: m, path })
+      l(ok === undefined ? { phase, method: m, path } : { phase, method: m, path, ok })
     } catch {
       /* an observer never breaks a write */
     }

@@ -450,7 +450,7 @@ describe('withGetCoalescing config reads in flight across record writes (army 9 
   })
 })
 
-import { clearOwnWrites, isOwnWrite } from './own-writes'
+import { clearOwnWrites, isOwnWrite, onWriteCommand, type WriteCommandNote } from './own-writes'
 
 describe('withGetCoalescing own-write notes (army 8 b09 H8)', () => {
   it("a read-only POST under a record (child-summary) never marks the record as this tab's write", async () => {
@@ -503,5 +503,31 @@ describe('withGetCoalescing own-write notes (army 8 b09 H8)', () => {
     } as never)
     expect(isOwnWrite('workflow_lines', '88', ['qty'])).toBe(false)
     expect(isOwnWrite('workflow_lines', '89', ['qty'])).toBe(false)
+  })
+})
+
+describe('withGetCoalescing write observers', () => {
+  it('says on end whether the write was answered or failed', async () => {
+    const seen: WriteCommandNote[] = []
+    const off = onWriteCommand((n) => seen.push(n))
+    let fail = false
+    const client = {
+      request: vi.fn(async () => {
+        if (fail) throw new Error('refused')
+        return { data: { id: 4 } }
+      })
+    } as unknown as NivaroClient
+    const c = withGetCoalescing(client)
+    const patch = { _method: 'PATCH', _path: '/items/lines/4', _body: { qty: 2 } }
+    await c.request(patch as never)
+    fail = true
+    await expect(c.request(patch as never)).rejects.toThrow('refused')
+    off()
+    expect(seen.map((n) => `${n.phase}:${n.ok}`)).toEqual([
+      'start:undefined',
+      'end:true',
+      'start:undefined',
+      'end:false'
+    ])
   })
 })
