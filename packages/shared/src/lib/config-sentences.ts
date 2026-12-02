@@ -1208,6 +1208,14 @@ export function describeFieldSource(
         : `the ${own(linkField)}’s ${names[0]} (or ${orList(names.slice(1))} when that is empty)`
     const whenPicked =
       cfg?.on_write === false ? 'picked on the form' : 'set, on the form or through the API'
+    if (cfg?.fill_empty_only === true)
+      return {
+        sentence: `Filled from ${what} when ${own(linkField)} is ${whenPicked}, if this is still empty.`,
+        notes: [
+          `Changing ${own(linkField)} later leaves this as it is; change it by hand if needed.`
+        ],
+        inputs: [own(linkField)]
+      }
     return {
       sentence: `Filled from ${what} when ${own(linkField)} is ${whenPicked}.`,
       notes: ['You can change it afterwards; a value someone typed is never overwritten.'],

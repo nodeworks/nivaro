@@ -696,7 +696,7 @@ export const contentOpsCrossRecordDefaults: DocSection = {
     { type: 'h3', text: 'On writes through the API' },
     {
       type: 'p',
-      text: 'A create or update through the API applies the same defaults the form does, when the write sets the watched link: targets the caller did not send are filled from the linked record, `a||b` takes the first source field with a value, a target that is itself a watched link applies its own defaults (two levels), and a many-to-many target is filled only while it holds no link and the copied set fits its Max values. Values the caller sent are never touched. An update applies them only when the link changed. Set `"on_write": false` in the config to keep a field form-only, for an integration that sends whole rows.'
+      text: 'A create or update through the API applies the same defaults the form does, when the write sets the watched link: targets the caller did not send are filled from the linked record, `a||b` takes the first source field with a value, a target that is itself a watched link applies its own defaults (two levels), and a many-to-many target is filled only while it holds no link and the copied set fits its Max values. Values the caller sent are never touched. An update applies them only when the link changed. Set `"on_write": false` in the config to keep a field form-only, for an integration that sends whole rows. Set `"fill_empty_only": true` to make the copy a first fill only: on the form and on writes, a target that already holds a value is left alone when the link changes later (picking a new Install Location keeps the Shipping Location the first pick filled).'
     },
     { type: 'h3', text: 'Configuring via API' },
     {

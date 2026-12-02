@@ -5425,6 +5425,8 @@ function ItemEditFormView({
           source_collection?: string
           source_fk_field?: string
           field_map?: Record<string, string>
+          /** First fill only: a later pick never replaces a target that holds a value. */
+          fill_empty_only?: boolean
         }
         let cfg: CrossCfg | null = null
         try {
@@ -5434,13 +5436,17 @@ function ItemEditFormView({
         }
         const fkField = cfg?.source_fk_field || fc.field
         if (fkField !== field || !cfg?.source_collection || !cfg.field_map) continue
+        // A config marked fill_empty_only behaves like a re-derive on every pick: it fills
+        // empty targets and never takes back or replaces what an earlier pick filled
+        // (EFP IR: a new Install Location leaves the Shipping Location as it is).
+        const emptyOnly = fillEmptyOnly || cfg.fill_empty_only === true
         // What the targets held before this pick took its earlier fills back:
         // a value the new record still allows is kept (below).
         const heldBefore = { ...draftRef.current }
         // Read in the pick's own turn: an undo below (or the upstream pass's)
         // has not rendered yet, so this is what the fields held before it.
         const heldLinksBefore = aliasLinksSnapshot()
-        if (depth === 0 && !fillEmptyOnly) undoDerivedFills(field)
+        if (depth === 0 && !emptyOnly) undoDerivedFills(field)
         const map = cfg.field_map
         // Alias-mapped source fields must stay OUT of the readOne fields= —
         // readOne 500s on explicit alias selections (documented gotcha);
@@ -5594,8 +5600,9 @@ function ItemEditFormView({
               }
               patch[target] = v ?? null
             }
-            // A re-derive (restored draft) never replaces a value already there.
-            if (fillEmptyOnly)
+            // A re-derive (restored draft) or a fill_empty_only config never replaces a
+            // value already there.
+            if (emptyOnly)
               for (const [k, v] of Object.entries(patch)) {
                 const cur = draftRef.current[k]
                 const curEmpty = cur === null || cur === undefined || cur === ''
