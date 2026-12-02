@@ -76,6 +76,7 @@ export const CORE_CRON_SCOPES: Record<string, CronScope> = {
   'deadlock-sweep': 'app',
   'device-grants-sweep': 'app',
   'directory-sync': 'app',
+  'mailbox-read': 'app', // reads each app's own connected mailboxes (its own sign-in rows)
   'dq-nightly': 'app',
   'erp-auto-retry': 'app',
   'event-journal-prune': 'app',

@@ -1,0 +1,258 @@
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
+import type { Knex } from 'knex'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Connected mailboxes routes (migration 601): admins on their OWN browser session only; the
+// stored sign-in never leaves; app-mode add + Check access; switching mode keeps the delta link.
+
+vi.mock('../../../config.js', () => ({
+  config: { ADMIN_URL: 'https://admin.example', PUBLIC_URL: 'https://api.example', APP_URLS: '' }
+}))
+vi.mock('../../../db/index.js', async () => {
+  const { default: knex } = await import('knex')
+  const { sqliteAfterCreate, sqliteCompat } = await import('../../../db/sqlite.js')
+  sqliteCompat()
+  const db = knex({
+    client: 'better-sqlite3',
+    connection: { filename: ':memory:' },
+    useNullAsDefault: true,
+    pool: { min: 1, max: 1, afterCreate: sqliteAfterCreate }
+  })
+  return { db }
+})
+vi.mock('../../../middleware/authenticate.js', () => ({
+  requireAdmin: vi.fn(async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!req.isAdmin) return reply.code(403).send({ error: 'Forbidden' })
+  })
+}))
+vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
+vi.mock('../../../services/graph-directory.js', () => ({
+  graphAppCredentials: vi.fn(async () => ({
+    tenant: 'tenant-1',
+    clientId: 'client-1',
+    secret: 'secret-1'
+  }))
+}))
+const checks = vi.hoisted(() => ({ calls: [] as unknown[] }))
+vi.mock('../../../services/mailboxes/connect.js', () => ({
+  checkMailboxAccess: vi.fn(async (_deps: unknown, args: { mailbox: string; mode: string }) => {
+    checks.calls.push(args)
+    return {
+      ok: false,
+      mode: args.mode,
+      mailbox: args.mailbox,
+      detail: 'The app has no Mail.Read application permission for x',
+      graph_status: 403,
+      graph_code: 'ErrorAccessDenied'
+    }
+  })
+}))
+
+const { db } = (await import('../../../db/index.js')) as unknown as { db: Knex }
+const { up } = await import('../../../db/migrations/601_mailbox_connections.js')
+const { mailboxRoutes } = await import('../../../routes/mailboxes.js')
+
+type Who = 'admin' | 'member' | 'masquerade' | 'api-key' | 'token' | 'mcp'
+type Session = Record<string, unknown>
+const sessions: Session[] = []
+
+async function buildApp() {
+  const app = Fastify()
+  app.decorateRequest('session', null as never)
+  app.addHook('onRequest', async (req) => {
+    const who = (req.headers['x-who'] as Who) ?? 'admin'
+    const r = req as unknown as Record<string, unknown>
+    r.user = { id: '11111111-1111-4111-8111-111111111111', account_kind: null }
+    r.isAdmin = who !== 'member'
+    r.authMethod = who === 'token' ? 'token' : who === 'masquerade' ? 'masquerade' : 'session'
+    if (who === 'masquerade') r.masqueradeAdminId = 'admin-2'
+    if (who === 'api-key') r.apiKeyId = 7
+    if (who === 'mcp') r.mcpInner = true
+    const s: Session = {}
+    sessions.push(s)
+    r.session = s
+  })
+  await app.register(mailboxRoutes, { prefix: '/mailboxes' })
+  await app.ready()
+  return app
+}
+
+let app: Awaited<ReturnType<typeof buildApp>>
+beforeAll(async () => {
+  await up(db)
+  app = await buildApp()
+})
+afterAll(async () => {
+  await app.close()
+  await db.destroy()
+})
+const saved = { ...process.env }
+beforeEach(async () => {
+  delete process.env.CLOUD_META_DB_URL
+  delete process.env.HUB_SHARED_DEPLOYMENT
+  sessions.length = 0
+  checks.calls.length = 0
+  await db('nivaro_mailbox_messages').del()
+  await db('nivaro_mailbox_connections').del()
+})
+afterEach(() => {
+  process.env = { ...saved }
+})
+
+const MB = 'Shared@Example.com'
+
+describe('guards', () => {
+  const writes: Array<{ method: 'GET' | 'POST' | 'PATCH'; url: string; payload?: object }> = [
+    { method: 'GET', url: `/mailboxes/connect?mailbox=${MB}` },
+    { method: 'POST', url: '/mailboxes', payload: { mailbox: MB, auth_mode: 'app' } },
+    { method: 'POST', url: '/mailboxes/check', payload: { mailbox: MB, auth_mode: 'app' } },
+    { method: 'PATCH', url: '/mailboxes/1', payload: { enabled: false } },
+    { method: 'POST', url: '/mailboxes/1/disconnect' }
+  ]
+  for (const who of ['masquerade', 'api-key', 'token', 'mcp'] as const)
+    it(`${who}: every connect / write / check is refused OWN_SESSION_ONLY`, async () => {
+      for (const w of writes) {
+        const res = await app.inject({ ...w, headers: { 'x-who': who } })
+        expect(res.statusCode, `${who} ${w.method} ${w.url}`).toBe(403)
+        expect(res.json().code).toBe('OWN_SESSION_ONLY')
+      }
+      expect(sessions.every((s) => !s.mailboxConnect)).toBe(true)
+      expect(await db('nivaro_mailbox_connections').count({ n: '*' })).toEqual([{ n: 0 }])
+    })
+
+  it('a non-admin is refused everything, reads included', async () => {
+    for (const w of [{ method: 'GET' as const, url: '/mailboxes' }, ...writes]) {
+      const res = await app.inject({ ...w, headers: { 'x-who': 'member' } })
+      expect(res.statusCode).toBe(403)
+    }
+  })
+
+  it('Nivaro Cloud: 404 MAILBOXES_UNAVAILABLE', async () => {
+    process.env.CLOUD_META_DB_URL = 'mssql://meta'
+    const res = await app.inject({ url: '/mailboxes' })
+    expect(res.statusCode).toBe(404)
+    expect(res.json().code).toBe('MAILBOXES_UNAVAILABLE')
+  })
+})
+
+describe('connect (delegated)', () => {
+  it('redirects to Microsoft with PKCE + Mail.Read.Shared; the session holds the verifier', async () => {
+    const res = await app.inject({
+      url: `/mailboxes/connect?mailbox=${MB}&returnTo=${encodeURIComponent('https://admin.example/settings')}`
+    })
+    expect(res.statusCode).toBe(302)
+    const loc = new URL(res.headers.location as string)
+    expect(loc.origin).toBe('https://login.microsoftonline.com')
+    expect(loc.searchParams.get('code_challenge_method')).toBe('S256')
+    expect(loc.searchParams.get('scope')).toContain('Mail.Read.Shared')
+    expect(loc.searchParams.get('scope')).toContain('offline_access')
+    expect(loc.searchParams.get('redirect_uri')).toBe('https://admin.example/api/auth/callback')
+    const s = sessions[0].mailboxConnect as Record<string, string>
+    expect(s.mailbox).toBe('shared@example.com')
+    expect(s.state).toBe(loc.searchParams.get('state'))
+    expect(s.verifier.length).toBeGreaterThan(40)
+    expect(loc.searchParams.get('code_challenge')).not.toBe(s.verifier)
+  })
+
+  it('refuses a missing or malformed mailbox address', async () => {
+    for (const q of ['', '?mailbox=not-an-address', '?mailbox=a@b'])
+      expect((await app.inject({ url: `/mailboxes/connect${q}` })).statusCode).toBe(400)
+  })
+})
+
+describe('app mode, Check access, switching', () => {
+  it('POST / adds an app-mode connection and stores the failed check as its last error', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/mailboxes',
+      payload: { mailbox: MB, auth_mode: 'app' }
+    })
+    expect(res.statusCode).toBe(200)
+    const body = res.json().data
+    expect(body.connection).toMatchObject({
+      mailbox_address: 'shared@example.com',
+      auth_mode: 'app',
+      has_sign_in: false
+    })
+    expect(body.check).toMatchObject({ ok: false, graph_code: 'ErrorAccessDenied' })
+    expect(body.connection.last_error).toMatch(/Mail\.Read application permission/)
+  })
+
+  it("POST / refuses auth_mode 'connected' (that one is added by signing in)", async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/mailboxes',
+      payload: { mailbox: MB, auth_mode: 'connected' }
+    })
+    expect(res.statusCode).toBe(400)
+  })
+
+  it('POST /check runs the probe in the chosen mode', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/mailboxes/check',
+      payload: { mailbox: MB, auth_mode: 'app' }
+    })
+    expect(res.json().data).toMatchObject({ ok: false, graph_status: 403 })
+    expect(checks.calls).toEqual([
+      expect.objectContaining({ mailbox: 'shared@example.com', mode: 'app' })
+    ])
+  })
+
+  it('GET / never answers the sealed sign-in or the delta link', async () => {
+    await db('nivaro_mailbox_connections').insert({
+      mailbox_address: 'shared@example.com',
+      refresh_token: 'enc:v1:secret',
+      delta_link: 'https://graph.microsoft.com/v1.0/x?$deltatoken=t',
+      auth_mode: 'connected'
+    })
+    const res = await app.inject({ url: '/mailboxes' })
+    expect(res.statusCode).toBe(200)
+    expect(res.headers['cache-control']).toBe('no-store')
+    expect(res.body).not.toContain('enc:v1:secret')
+    expect(res.body).not.toContain('deltatoken')
+    expect(res.json().data.connections[0]).toMatchObject({
+      has_sign_in: true,
+      auth_mode: 'connected'
+    })
+  })
+
+  it('PATCH auth_mode switches the token source and keeps the delta link + sign-in', async () => {
+    await db('nivaro_mailbox_connections').insert({
+      mailbox_address: 'shared@example.com',
+      refresh_token: 'enc:v1:secret',
+      delta_link: 'https://graph.microsoft.com/v1.0/x?$deltatoken=t',
+      auth_mode: 'connected',
+      last_error: 'old'
+    })
+    const id = (await db('nivaro_mailbox_connections').first('id')).id
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/mailboxes/${id}`,
+      payload: { auth_mode: 'app' }
+    })
+    expect(res.statusCode).toBe(200)
+    const row = await db('nivaro_mailbox_connections').first()
+    expect(row.auth_mode).toBe('app')
+    expect(row.delta_link).toBe('https://graph.microsoft.com/v1.0/x?$deltatoken=t')
+    expect(row.refresh_token).toBe('enc:v1:secret')
+    expect(row.last_error).toBeNull()
+    expect(
+      (await app.inject({ method: 'PATCH', url: `/mailboxes/${id}`, payload: { auth_mode: 'x' } }))
+        .statusCode
+    ).toBe(400)
+  })
+
+  it('disconnect forgets the connection and what it delivered', async () => {
+    await db('nivaro_mailbox_connections').insert({ mailbox_address: 'shared@example.com' })
+    const id = (await db('nivaro_mailbox_connections').first('id')).id
+    await db('nivaro_mailbox_messages').insert({ connection_id: id, message_key: 'k' })
+    const res = await app.inject({ method: 'POST', url: `/mailboxes/${id}/disconnect` })
+    expect(res.statusCode).toBe(200)
+    expect(await db('nivaro_mailbox_connections').count({ n: '*' })).toEqual([{ n: 0 }])
+    expect(await db('nivaro_mailbox_messages').count({ n: '*' })).toEqual([{ n: 0 }])
+    expect(
+      (await app.inject({ method: 'POST', url: `/mailboxes/${id}/disconnect` })).statusCode
+    ).toBe(404)
+  })
+})

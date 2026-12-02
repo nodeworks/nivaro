@@ -238,6 +238,7 @@ import { mailLogReadRoutes, mailLogRoutes } from './mail-log.js'
 import { mailSuppressionRoutes } from './mail-suppressions.js'
 import { mailTemplateRoutes } from './mail-templates.js'
 import { mailTypeRoutes } from './mail-types.js'
+import { mailboxRoutes } from './mailboxes.js'
 import { mcpRoutes } from './mcp.js'
 import { mcpConnectionRoutes } from './mcp-connections.js'
 import { mcpConsoleRoutes } from './mcp-console.js'
@@ -782,6 +783,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(teamUserRoutes, { prefix: '/users' })
   await app.register(aiMemoryAdminRoutes, { prefix: '/users' })
   await app.register(directoryRoutes, { prefix: '/directory' })
+  // Connected mailboxes (migration 601): admin, own session only; off in Nivaro Cloud.
+  await app.register(mailboxRoutes, { prefix: '/mailboxes' })
   await app.register(revisionsRoutes, { prefix: '/revisions' })
   await app.register(changesRoutes, { prefix: '/changes' })
   await app.register(bulkPreflightRoutes, { prefix: '/bulk-preflight' })

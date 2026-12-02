@@ -572,6 +572,16 @@ export interface ExtensionContext {
      *  is logged and swallowed. Not called for edits or deletes. */
     onCreated(fn: (event: CommentCreatedEvent) => void | Promise<void>): void
   }
+  /** Connected mailboxes (Settings → Microsoft → Connected mailboxes): the inboxes an admin
+   *  connected, read every five minutes, read-only. Optional: older APIs do not offer it. */
+  mailboxes?: {
+    /** Called once per NEW inbox message of every connected mailbox (received after it was
+     *  connected; a message already handed over — same Graph id or internetMessageId — is never
+     *  handed over again). Runs in the scheduled read (`mailbox-read`), in the app's context; a
+     *  throw or a hang (2 minutes) is logged and never stops the read or another listener.
+     *  `attachments()` / `mime()` fetch through Graph when called — call them inside the handler. */
+    onMessage(fn: (message: MailboxMessage) => void | Promise<void>): void
+  }
   /** The daily operations report (Health → Daily report). Optional: older APIs do not offer it. */
   opsReport?: {
     /** Add a section of numbers to every daily report (e.g. business volume). `build` gets the
@@ -982,6 +992,45 @@ export type RecordAspectName =
   | '$support'
   | '$proposals'
   | '$attributes'
+
+/** One address on a mailbox message. */
+export interface MailboxAddress {
+  name: string | null
+  address: string
+}
+
+/** A file attached to a mailbox message (inline images are left out). */
+export interface MailboxAttachment {
+  name: string
+  contentType: string
+  size: number
+  content: Buffer
+}
+
+/** A new message in a connected mailbox (`ctx.mailboxes.onMessage`). */
+export interface MailboxMessage {
+  /** The Graph message id. */
+  id: string
+  /** The RFC 822 Message-ID (stable across copies), when Graph has one. */
+  internetMessageId: string | null
+  conversationId: string | null
+  /** The connected mailbox it arrived in (lower-case). */
+  mailbox: string
+  subject: string
+  from: MailboxAddress | null
+  to: MailboxAddress[]
+  cc: MailboxAddress[]
+  /** ISO timestamp. */
+  receivedAt: string
+  /** The body as plain text (Graph's text rendering), at most 1 MB. */
+  bodyText: string
+  hasAttachments: boolean
+  /** The attached files (not inline images, not attached Outlook items), each at most 25 MB — a
+   *  larger one is left out. Fetched once, on the first call. */
+  attachments(): Promise<MailboxAttachment[]>
+  /** The whole message as MIME (.eml bytes), at most 35 MB (null past it). */
+  mime(): Promise<Buffer | null>
+}
 
 /** A record comment just stored (`ctx.comments.onCreated`). */
 export interface CommentCreatedEvent {

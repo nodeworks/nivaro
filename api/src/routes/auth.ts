@@ -739,6 +739,54 @@ export async function authRoutes(app: FastifyInstance) {
 
   // OIDC callback
   app.get('/callback', async (req, reply) => {
+    // Connected mailbox (Settings → Microsoft → Connected mailboxes, migration 601): the same
+    // registered callback; the code (PKCE) becomes a sealed refresh token for reading ONE
+    // mailbox — nobody is signed in or out of Nivaro by this branch. Taken when its state
+    // matches, or when no directory connect is waiting either.
+    const mbx = req.session.mailboxConnect
+    const mbxQuery = req.query as Record<string, string | undefined>
+    if (mbx && (mbxQuery.state === mbx.state || !req.session.directoryConnect)) {
+      req.session.mailboxConnect = undefined
+      const back = (outcome: string, extra: Record<string, string>) =>
+        reply.redirect(
+          `${mbx.returnTo}?${new URLSearchParams({ section: 'microsoft', mailbox: outcome, ...extra })}`
+        )
+      const sameAdmin = !!mbx.userId && req.session.userId === mbx.userId
+      if (!mbxQuery.code || mbxQuery.state !== mbx.state || !sameAdmin) {
+        const why = !sameAdmin
+          ? 'signed in as someone else meanwhile'
+          : (mbxQuery.error_description ?? mbxQuery.error ?? 'state mismatch')
+        return back('error', { reason: why.slice(0, 300) })
+      }
+      try {
+        const { completeMailboxConnect } = await import('../services/mailboxes/connect.js')
+        const { graphAppCredentials } = await import('../services/graph-directory.js')
+        const { encryptValue } = await import('../services/encryption.js')
+        const { db } = await import('../db/index.js')
+        const done = await completeMailboxConnect(
+          { k: db, registration: graphAppCredentials, seal: encryptValue },
+          {
+            code: mbxQuery.code,
+            verifier: mbx.verifier,
+            redirectUri: mbx.redirectUri,
+            mailbox: mbx.mailbox,
+            userId: mbx.userId
+          }
+        )
+        await logActivity({
+          action: 'mailbox-connect',
+          user: mbx.userId,
+          collection: 'nivaro_mailbox_connections',
+          item: String(done.id),
+          comment: `Connected ${mbx.mailbox} as ${done.user}`
+        })
+        return back('connected', { address: mbx.mailbox, user: done.user })
+      } catch (err) {
+        app.log.warn({ err: err instanceof Error ? err.message : err }, 'Mailbox connect failed')
+        const why = err instanceof Error ? err.message : String(err)
+        return back('error', { reason: why.slice(0, 300) })
+      }
+    }
     // Directory connect (Settings → Microsoft): the same registered callback,
     // but the code is exchanged for the SERVICE ACCOUNT's refresh token and
     // stored — nobody is signed in or out of Nivaro by this branch.

@@ -19,6 +19,7 @@ import type {
   ExtensionCronOpts,
   ExtensionEventHandler,
   ExtensionSettingValue,
+  MailboxMessage,
   PayloadTemplateDef
 } from './context.js'
 import {
@@ -471,6 +472,8 @@ export interface TestContext extends ExtensionContext {
     mcpTools: ExtensionToolDef[]
     aiTools: Array<ExtensionToolDef & { replayable?: boolean }>
     chatMessageActions: ChatMessageActionDef[]
+    /** ctx.mailboxes.onMessage listeners; call one with a test message to drive it. */
+    mailboxListeners: Array<(message: MailboxMessage) => void | Promise<void>>
   }
   /** Run the registered hooks for a write, as the items service would. */
   runHooks(
@@ -604,7 +607,8 @@ export function createTestContext(opts: TestContextOptions = {}): TestContext {
     chatCommands: [],
     mcpTools: [],
     aiTools: [],
-    chatMessageActions: []
+    chatMessageActions: [],
+    mailboxListeners: []
   }
   let nextObligation = 1
   const logAt =
@@ -733,6 +737,11 @@ export function createTestContext(opts: TestContextOptions = {}): TestContext {
       registerMessageAction: (def) => {
         registered.chatMessageActions.push(def)
         return true
+      }
+    },
+    mailboxes: {
+      onMessage: (fn) => {
+        registered.mailboxListeners.push(fn)
       }
     },
     hooks: {

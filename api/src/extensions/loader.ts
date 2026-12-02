@@ -102,6 +102,10 @@ import {
   forgetLayoutDependencies,
   registerLayoutDependency
 } from '../services/layout-dependencies.js'
+import {
+  registerMailboxListener,
+  unregisterMailboxListeners
+} from '../services/mailboxes/listeners.js'
 import { syncQueueRecords } from '../services/queue-sync-records.js'
 import { clientGoneSignal, gateServerTiming, withReadGate } from '../services/read-gate.js'
 import {
@@ -1226,6 +1230,13 @@ export function registrationMembers(
         if (registerCommentListener(extId, fn)) own('comment_listeners', 'onCreated')
       }
     },
+    // Connected mailboxes (migration 601): new inbox messages, read-only, once each.
+    mailboxes: {
+      onMessage: (fn) => {
+        note('mailboxes')
+        if (registerMailboxListener(extId, fn)) own('mailbox_listeners', 'onMessage')
+      }
+    },
     opsReport: {
       registerSection: (key, title, build) => registerOpsSection(key, title, build)
     },
@@ -1736,6 +1747,7 @@ async function loadExtension(
     void import('../services/chat-commands.js').then((m) => m.unregisterChatCommands(extId))
     unregisterChatMessageActions(extId)
     unregisterCommentListeners(extId)
+    unregisterMailboxListeners(extId)
     forgetDeclaredPermissions(extId)
     unregisterExtensionTools(extId)
     forgetRecordChangeListeners(extId)
@@ -2245,6 +2257,7 @@ export function removeExtension(id: string): boolean {
   void import('../services/chat-commands.js').then((m) => m.unregisterChatCommands(id))
   unregisterChatMessageActions(id)
   unregisterCommentListeners(id)
+  unregisterMailboxListeners(id)
   unregisterExtensionTools(id)
 
   const config = readConfig()

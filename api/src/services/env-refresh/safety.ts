@@ -45,6 +45,8 @@ export const SAFETY_TABLES: readonly string[] = [
   'nivaro_mail_log',
   'nivaro_push_subscriptions',
   'nivaro_teams_links',
+  'nivaro_mailbox_connections',
+  'nivaro_mailbox_messages',
   'nivaro_agent_triggers',
   'nivaro_agent_trigger_deliveries',
   'nivaro_flows',
@@ -306,7 +308,7 @@ export async function runSafetyPass(
     return { count: n }
   })
 
-  // 5. devices + Teams chats that are not the target's
+  // 5. devices, Teams chats and connected mailboxes that are not the target's
   for (const [id, table, entry, label] of [
     [
       'push-subscriptions',
@@ -319,6 +321,18 @@ export async function runSafetyPass(
       'nivaro_teams_links',
       'core:teams-links',
       'Teams conversations from the source — removed'
+    ],
+    [
+      'mailbox-connections',
+      'nivaro_mailbox_connections',
+      'core:mailbox-connections',
+      'Connected mailboxes from the source (they would read the source’s mail here) — removed'
+    ],
+    [
+      'mailbox-messages',
+      'nivaro_mailbox_messages',
+      'core:mailbox-messages',
+      'Mailbox messages the source handed over — removed'
     ]
   ] as const) {
     await step(id, label, async () => {
