@@ -586,6 +586,8 @@ export {
   PEOPLE_USER_OPTION_FILTER,
   PERM_PREFIX,
   type PeekTarget,
+  PeopleExportButton,
+  type PeopleExportButtonProps,
   PersonHeader,
   PersonProfile,
   type PersonProfileData,

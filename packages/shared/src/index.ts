@@ -633,6 +633,10 @@ export {
   AlertBanners,
   alertBannersKey
 } from './components/panels/AlertBanners'
+export {
+  PeopleExportButton,
+  type PeopleExportButtonProps
+} from './components/people-export/PeopleExportButton'
 export { OwnerMatrix } from './components/pipeline/OwnerMatrix'
 export type { PipelineEditorSection } from './components/pipeline/PipelineEditorView'
 export {
