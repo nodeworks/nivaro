@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { corePermissionDefs } from '../../../services/core-permissions'
+import { corePermissionDefs } from '../../../services/core-permissions/index.js'
 
 // The browser's EVERY_ROLE_KEYS (packages/shared lib/use-permission.ts) is what a client shows
 // while /auth/me has not said which keys a person holds. It must list exactly the core keys the
