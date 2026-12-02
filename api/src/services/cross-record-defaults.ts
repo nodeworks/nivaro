@@ -18,6 +18,11 @@
  * Opt-out: `"on_write": false` in the config keeps the form behaviour and
  * leaves writes alone (an integration that sends whole rows).
  *
+ * `"fill_empty_only": true` makes the copy a first fill only: a target that
+ * already holds a value (sent in this write or stored on the record) is never
+ * replaced when the link changes later. EFP Inventory Request: changing the
+ * Install Location must not move a Shipping Location that was already filled.
+ *
  * This module must not import the items service (the items service calls it).
  */
 import { db } from '../db/index.js'
@@ -32,6 +37,7 @@ interface CrossConfig {
   source_fk_field?: string
   field_map?: Record<string, string>
   on_write?: boolean
+  fill_empty_only?: boolean
 }
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -190,6 +196,11 @@ export async function applyCrossRecordDefaults(input: CrossDefaultsInput): Promi
             continue
           }
           if (!cols.has(target)) continue
+          // First fill only: a target holding a value (in this write, or stored) stays.
+          if (cfg.fill_empty_only === true) {
+            const held = target in payload ? payload[target] : previous?.[target]
+            if (!empty(held)) continue
+          }
           let v: unknown = null
           if (sourceAlias) {
             // Several links would be a guess: only a single one is copied.

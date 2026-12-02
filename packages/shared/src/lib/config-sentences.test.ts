@@ -444,6 +444,24 @@ describe('field sources', () => {
       'Filled from the Project’s Zone (or Default Zone when that is empty) when Project is set, on the form or through the API.'
     )
   })
+  it('says a fill_empty_only default fills once and is left alone after', () => {
+    const r = describeFieldSource({ field: 'zone' }, L, [
+      {
+        field: 'project',
+        config: {
+          source_collection: 'projects',
+          field_map: { zone: 'zone' },
+          fill_empty_only: true
+        }
+      }
+    ])
+    expect(r?.sentence).toBe(
+      'Filled from the Project’s Zone when Project is set, on the form or through the API, if this is still empty.'
+    )
+    expect(r?.notes).toEqual([
+      'Changing Project later leaves this as it is; change it by hand if needed.'
+    ])
+  })
   it('gives nothing for plain fields and unknown aggregates', () => {
     expect(describeFieldSource({ field: 'name' }, L)).toBeNull()
     expect(
