@@ -18,13 +18,14 @@ const fakeAuth = async (req: {
     throw Object.assign(new Error('Invalid token'), { statusCode: 401 })
   }
   req.user = { id: 'U1' }
-  req.isAdmin = false
+  req.isAdmin = mcpAdmin.value
   // chat-token stands for an OAuth connection the person allowed chat for (#2492).
   req.authMethod = 'oauth'
   req.oauthScopes = auth === 'Bearer chat-token' ? ['nivaro', 'chat'] : ['nivaro']
 }
 // core.mcp.connect (seeded to every role): held unless a test takes it away.
 const mcpHeld = vi.hoisted(() => ({ value: true }))
+const mcpAdmin = vi.hoisted(() => ({ value: false }))
 vi.mock('../../../services/special-permissions.js', () => ({
   hasPermission: async (_u: unknown, key: string) => key !== 'core.mcp.connect' || mcpHeld.value
 }))
@@ -131,6 +132,19 @@ describe('POST /api/mcp', () => {
       })
     } finally {
       mcpHeld.value = true
+    }
+  })
+
+  it('an admin is never refused, even when the permission read says no (0.3.230 parity)', async () => {
+    mcpHeld.value = false
+    mcpAdmin.value = true
+    try {
+      const res = await rpc({ jsonrpc: '2.0', id: 8, method: 'tools/list' })
+      expect(res.statusCode).not.toBe(403)
+      expect(res.json().error?.data?.code).not.toBe('PERMISSION_REQUIRED')
+    } finally {
+      mcpHeld.value = true
+      mcpAdmin.value = false
     }
   })
 

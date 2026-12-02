@@ -63,7 +63,7 @@ vi.mock('../../../db/index.js', () => ({
 }))
 
 import { previewUndo, type UndoDeps, UndoError } from '../../../services/activity-undo.js'
-import { mayUndoOthers } from '../../../services/activity-undo-deps.js'
+import { mayUndoOthers, realUndoDeps } from '../../../services/activity-undo-deps.js'
 import { builtinAllowed, holdsBulkDelete } from '../../../services/bulk-actions.js'
 import { PERMISSIONS } from '../../../services/core-permissions/records-workflow.js'
 import { ownerImpactFilterRefusal } from '../../../services/owner-impact-access.js'
@@ -185,6 +185,15 @@ describe('core.activity.undo_others', () => {
   it('their own delete undoes as before, whatever the ruling', async () => {
     const plan = await previewUndo(deleteDeps({ user: 'P', others: false, mayRestore: false }), 11)
     expect(plan.reversible).toBe(true)
+  })
+
+  it("any administrator (restricted too) may undo someone else's delete, as on 0.3.230", async () => {
+    // No trash ruling asked for an admin: restricted or not, holding keys or not.
+    const deps = realUndoDeps(req({ isAdmin: true, user: { id: 'a', role: 'r' } }), null)
+    expect(await deps.mayRestoreOthers?.('orders')).toBe(true)
+    // A non-admin non-holder: closed, as before.
+    const plain = realUndoDeps(req({ isAdmin: false, user: { id: 'p', role: 'r' } }), null)
+    expect(await plain.mayRestoreOthers?.('orders')).toBe(false)
   })
 
   it('reads the holding for the caller only, admins always', async () => {

@@ -708,7 +708,7 @@ export async function oauthPublicRoutes(app: FastifyInstance) {
     // A phone app's sign-in comes back to the origin it started on: its `iss` is that origin.
     if (!user || stale) return reply.redirect(signInUrl(req.url, stale, authorizeIssuer(req)))
     // Special permission core.mcp.connect: an AI app (never the phone app) needs it.
-    if (!checked.client.mobile && !(await hasPermission(user, MCP_CONNECT)))
+    if (!checked.client.mobile && !req.isAdmin && !(await hasPermission(user, MCP_CONNECT)))
       return cannotConnect(reply, NO_MCP_CONNECT)
     const csrf = randomBytes(24).toString('base64url')
     req.session.oauthCsrf = csrf
@@ -769,7 +769,9 @@ export async function oauthPublicRoutes(app: FastifyInstance) {
       })
       return reply.redirect(withAuthResponse(p.redirect_uri, { code, state: p.state, iss }))
     }
-    if (!(await hasPermission(user, MCP_CONNECT))) return cannotConnect(reply, NO_MCP_CONNECT)
+    // Admins first: never refused by a failed admin read (0.3.230 had no check here).
+    if (!req.isAdmin && !(await hasPermission(user, MCP_CONNECT)))
+      return cannotConnect(reply, NO_MCP_CONNECT)
     const wantsHub = hubModeEnabled() && (body.hub === '1' || body.hub === 'on')
     // A kit limited to named collections never reaches the Hub (services/hub/api/gate.ts): say so
     // instead of granting a Hub scope that would do nothing.

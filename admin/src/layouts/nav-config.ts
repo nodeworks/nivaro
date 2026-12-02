@@ -93,6 +93,11 @@ export type NavItem = {
   keywords?: string
   /** A server feature (GET /api/app-info `features`) the entry needs; without it, hidden. */
   feature?: string
+  /**
+   * Administrators only: the page has nothing for anyone else (every read answers 403), so a
+   * person who is not one never sees the entry (nav-layout permittedCategories).
+   */
+  adminOnly?: boolean
 }
 
 export type NavCategory = {
@@ -319,6 +324,7 @@ export const navCategories: NavCategory[] = [
         label: 'Special permissions',
         to: '/special-permissions',
         section: 'Access',
+        adminOnly: true,
         keywords: 'special permissions grants abilities exceptions allow deny who has'
       },
       { icon: SlidersHorizontal, label: 'User Scopes', to: '/scope-dimensions', section: 'Access' },

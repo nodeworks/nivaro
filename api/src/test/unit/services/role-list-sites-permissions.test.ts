@@ -102,6 +102,21 @@ describe('role-list-access helpers', () => {
     // A key is case-sensitive: perm:EFP.X is another key.
     expect(roleListMatches(['perm:EFP.CREATE_PUB_REQUEST'], who(ROLE, HOLDS), false)).toBe(false)
   })
+
+  it('a list of only blank / null entries is NOT empty: it refuses non-admins (0.3.230)', () => {
+    const who = (isAdmin = false) => ({ role: ROLE, isAdmin, permissions: NONE })
+    // Sites where empty = everyone (transitions, feature flags, bulk, denied-explain...).
+    for (const blank of [[''], [null], ['  '], '[""]', '[null]', '["  "]', ','])
+      expect(roleListMatches(blank, who(), true), JSON.stringify(blank)).toBe(false)
+    // Admins pass as before; a truly empty list keeps its meaning.
+    expect(roleListMatches([''], who(true), true)).toBe(true)
+    expect(roleListMatches([], who(), true)).toBe(true)
+    expect(roleListMatches('[]', who(), true)).toBe(true)
+    expect(roleListMatches('', who(), true)).toBe(true)
+    expect(roleListMatches(null, who(), true)).toBe(true)
+    // Blanks beside a real entry change nothing.
+    expect(roleListMatches(['', ROLE], who(), true)).toBe(true)
+  })
 })
 
 describe('form layouts (conditions.role_ids)', () => {

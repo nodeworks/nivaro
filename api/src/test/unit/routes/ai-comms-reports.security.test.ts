@@ -668,6 +668,14 @@ describe('core.notifications.manage_others', () => {
     expect(all.data.find((r) => r.collection === 'secrets')?.events.create).toBe(1)
   })
 
+  it("an administrator on a collection-scoped API key manages others' rules, as on 0.3.230", async () => {
+    as('admin', { scopedKey: true })
+    expect(
+      (await app.inject({ method: 'GET', url: `/notification-subscriptions?user=${OTHER}` }))
+        .statusCode
+    ).toBe(200)
+  })
+
   it("a holder lists, changes and removes another person's rules", async () => {
     hold(KEY)
     as('holder')

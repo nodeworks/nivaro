@@ -1,3 +1,4 @@
+import { EVERY_ROLE_KEYS } from '@nivaro/shared'
 import { type HubDef, hubForPath, hubTabPath, isPathDisabled } from './hubs'
 
 /**
@@ -15,6 +16,10 @@ import { type HubDef, hubForPath, hubTabPath, isPathDisabled } from './hubs'
  *    permission given to them is the more deliberate choice — and never without one.
  *  - `opens`: others reach the page some other way too (a role list, their own rows). A holder
  *    sees it even when their role's UI settings hide it; everyone else is judged as before.
+ *
+ * EXCEPT every-role keys (EVERY_ROLE_KEYS: Ask AI, the Command Center): every role holds them,
+ * so holding one says nothing new — a role whose UI settings hide the page keeps it hidden, as
+ * before 0.3.231 (hidden when the role hides it OR the key is not held).
  *
  * Paths are hub tab paths (matched exactly, see lib/hubs.ts) or page prefixes ('/imports' also
  * covers '/imports/12'). Keys that are not registered open nothing and are not listed here.
@@ -119,9 +124,15 @@ export function isPageHidden(
   access?: PageAccess | null
 ): boolean {
   const verdict = pagePermissionVerdict(pathname, access)
-  if (verdict === 'open') return false
   if (verdict === 'closed') return true
+  if (verdict === 'open' && !everyRolePage(pathname)) return false
   return isPathDisabled(pathname, disabled)
+}
+
+/** The page's keys are all every-role keys: holding one never beats the role's UI settings. */
+function everyRolePage(pathname: string): boolean {
+  const page = permissionPageFor(pathname)
+  return !!page && page.keys.every((k) => EVERY_ROLE_KEYS.has(k))
 }
 
 /** The tabs of a hub the person may open (role settings and special permissions). */

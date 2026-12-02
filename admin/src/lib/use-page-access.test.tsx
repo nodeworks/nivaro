@@ -43,6 +43,43 @@ describe('usePageAccess', () => {
   })
 })
 
+describe('an /auth/me answer without `permissions` is unknown, never "holds nothing"', () => {
+  it('state failed (role settings only); useHolds shows what 0.3.230 showed', async () => {
+    getMock.mockResolvedValue({ data: { data: { id: 'u-1', role: 'r', is_admin: false } } })
+    const { result } = renderHook(
+      () => ({
+        page: usePageAccess(),
+        create: useHolds('core.dashboards.create'),
+        teams: useHolds('core.teams.manage')
+      }),
+      { wrapper }
+    )
+    await waitFor(() => expect(result.current.page.state).toBe('failed'))
+    expect(result.current.page.access).toBeNull()
+    // Every-role ability: shown, as before; an admin-only one: not shown, as before.
+    expect(result.current.create).toBe(true)
+    expect(result.current.teams).toBe(false)
+    expect(isPageHidden('/ask', new Set(), result.current.page.access)).toBe(false)
+  })
+
+  it('one /auth/me re-read per permissions:changed, however many readers are mounted', async () => {
+    getMock.mockResolvedValue({
+      data: { data: { id: 'u-1', role: 'r', is_admin: false, permissions: [] } }
+    })
+    const { relayLiveEvent } = await import('@nivaro/shared')
+    const { result } = renderHook(
+      () => [usePageAccess(), usePageAccess(), usePageAccess(), usePageAccess()],
+      { wrapper }
+    )
+    await waitFor(() => expect(result.current[0].state).toBe('known'))
+    const before = getMock.mock.calls.length
+    relayLiveEvent('permissions:changed', { user_ids: ['u-1'] })
+    await waitFor(() => expect(getMock.mock.calls.length).toBe(before + 1))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(getMock.mock.calls.length).toBe(before + 1)
+  })
+})
+
 describe('useHolds', () => {
   it('undefined while loading (no flicker), then the answer', async () => {
     let answer: (v: unknown) => void = () => {}

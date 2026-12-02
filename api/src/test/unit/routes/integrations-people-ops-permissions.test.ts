@@ -680,6 +680,16 @@ describe('core.api_keys.create_own', () => {
       (await call('PATCH', `/api/api-keys/${mine.id}`, asAdmin, { rate_limit_per_minute: 600 }))
         .statusCode
     ).toBe(200)
+    // ...and keeps the 0.3.230 handling of loose values (no shape check for administrators).
+    for (const body of [{ is_active: 1 }, { rate_limit_per_minute: '60' }])
+      expect(
+        (await call('PATCH', `/api/api-keys/${mine.id}`, asAdmin, body)).statusCode,
+        JSON.stringify(body)
+      ).toBe(200)
+    expect(
+      (await call('POST', '/api/api-keys', asAdmin, { name: 'loose', rate_limit_per_minute: '60' }))
+        .statusCode
+    ).toBe(201)
   })
 
   it('preview and Run as stay administrators’', async () => {

@@ -1061,7 +1061,6 @@ export * from './lib/expression'
 export { formulaConstant, networkdaysBetween, setFormulaConstants } from './lib/expression'
 export { useFeatureFlag, useFeatureFlags } from './lib/feature-flags'
 export * from './lib/field-interfaces'
-export * from './lib/host-displays'
 export {
   autoMerge,
   diffTextBlocks,
@@ -1106,6 +1105,7 @@ export {
   parseGridPresenceCell,
   useGridPresence
 } from './lib/grid-presence'
+export * from './lib/host-displays'
 export { IDLE_AFTER_MS, idleState, onIdleChange, trackActivity } from './lib/idle'
 export {
   type BuildStatus,
@@ -1671,18 +1671,23 @@ export {
 export { pageAtPayload, usePageAt } from './lib/use-page-at'
 export {
   accessFromMe,
+  accessHolds,
+  EVERY_ROLE_KEYS,
   MY_ACCESS_QUERY_KEY,
+  MY_ACCESS_QUERY_OPTIONS,
   type MyAccess,
   normalizePermissionList,
   PERMISSIONS_CHANGED_EVENT,
   permEntryFor,
   permissionsChangeConcerns,
+  refreshMyAccess,
   roleListEntryLabel,
   SPECIAL_PERMISSIONS_QUERY_KEY,
   type SpecialPermissionEntry,
   useMyAccess,
   useMyPermissions,
   usePermission,
+  usePermissionsListenerSeat,
   useRoleListLabels,
   useSpecialPermissionsList
 } from './lib/use-permission'
