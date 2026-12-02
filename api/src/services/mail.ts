@@ -27,6 +27,7 @@ import {
   normalizeMailLogo,
   resolveMailBranding
 } from './mail-branding.js'
+import { markNoResend } from './mail-no-resend.js'
 import { resendFields } from './mail-resends.js'
 import { retryFields } from './mail-retry-state.js'
 import { stampMailRecordLinks } from './mail-since-links.js'
@@ -527,8 +528,21 @@ function resolveTestMode(row: Record<string, unknown> | undefined): {
   return { testMode, testRecipient, testAllowlist, catchHost, catchPort }
 }
 
+/**
+ * One bare address: `local@domain.tld`, nothing else — no display name, angle brackets, quotes,
+ * spaces, commas or a second address (2026-12-02). nodemailer picks an address out of a messy
+ * entry ("evil@x.test allowed@corp.test" goes to evil@x.test), so anything an allowlist, the
+ * bounce list or the inactive-person check judges as a whole string must be this shape first.
+ */
+export function isBareAddress(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length > 254) return false
+  return /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value)
+}
+
 function isAllowlisted(email: string, allowlist: string[]): boolean {
   const e = email.trim().toLowerCase()
+  // A messy entry is never allowlisted (it is redirected / caught / dropped like any other).
+  if (!isBareAddress(e)) return false
   return allowlist.some((a) => (a.startsWith('@') ? e.endsWith(a) : e === a))
 }
 
@@ -674,6 +688,8 @@ async function logSkipped(
 }
 
 export const NO_EMAIL_REASON = 'their notification rules turn email off for this'
+/** A CC whose mail had no To left (inactive, bounced, or held back by test mode). */
+export const NO_TO_REASON = 'no To recipient left (a copy is never sent alone)'
 
 async function applyDigestDeferral(
   recipients: string[],
@@ -1044,6 +1060,9 @@ export type MailOutcome = 'sent' | 'deferred' | 'dropped' | 'failed' | 'unconfig
 export interface MailResult {
   status: MailOutcome
   log_id: number | null
+  /** Test mode with a catch host: the To recipients' copy went to the catch inbox (Mailpit).
+   *  Set beside status 'dropped' (nobody real got it) or 'sent' (allowlisted ones did). */
+  caught?: true
 }
 
 export async function sendMail(opts: MailOptions): Promise<MailResult> {
@@ -1213,8 +1232,29 @@ export async function sendMail(opts: MailOptions): Promise<MailResult> {
   }
 }
 
+/** CC addresses of a send: trimmed, de-duplicated, without any address already in `to`. */
+function ccList(cc: string | string[] | undefined, to: string[]): string[] {
+  if (cc == null) return []
+  const seen = new Set(to.map((a) => a.toLowerCase()))
+  const out: string[] = []
+  for (const raw of Array.isArray(cc) ? cc : String(cc).split(/[,;]/)) {
+    const a = String(raw ?? '').trim()
+    if (!a || seen.has(a.toLowerCase())) continue
+    seen.add(a.toLowerCase())
+    out.push(a)
+  }
+  return out
+}
+
 export async function sendRawMail(opts: {
   to: string | string[]
+  /** Copies (2026-12-02, ctx.mail.send): judged like `to` — inactive people, bounced addresses
+   *  and test mode apply to each — but never deferred to a daily summary. An address already in
+   *  `to` is left out. Logged with the To addresses on the same mail-log row. */
+  cc?: string | string[]
+  /** Reply-To header: replies reach these addresses while the mail goes out from the platform
+   *  sender. A header, never a recipient, so test mode leaves it as given. */
+  replyTo?: string | string[]
   subject: string
   html: string
   text?: string
@@ -1291,6 +1331,7 @@ export async function sendRawMail(opts: {
   const original = (Array.isArray(opts.to) ? opts.to : String(opts.to).split(','))
     .map((s) => s.trim())
     .filter(Boolean)
+  const ccOriginal = ccList(opts.cc, original)
   const logTemplate = opts.template ?? null
   const resend = { resendOf: opts.resendOf ?? null, resentBy: opts.resentBy ?? null }
   const recordCtx = {
@@ -1302,7 +1343,24 @@ export async function sendRawMail(opts: {
   const inactive = await dropInactiveRecipients(original, opts.rolePicked)
   await logSkipped(inactive.skipped, opts.subject, recordCtx)
   const active2 = inactive.kept
-  if (active2.length === 0) return { status: 'dropped', log_id: null }
+  // Copies: inactive people are skipped like a To; never deferred (a copy is a typed address).
+  const ccInactive = ccOriginal.length
+    ? await dropInactiveRecipients(ccOriginal, opts.rolePicked)
+    : { kept: [] as string[], skipped: [] }
+  await logSkipped(ccInactive.skipped, opts.subject, recordCtx)
+  const ccActive = ccInactive.kept
+  // A copy is never sent alone, and a CC is never promoted to To: when no To is left the whole
+  // mail is dropped and every copy gets its own row saying why.
+  const dropCopies = (copies: string[]) =>
+    logSkipped(
+      copies.map((address) => ({ address, reason: NO_TO_REASON })),
+      opts.subject,
+      recordCtx
+    )
+  if (active2.length === 0) {
+    await dropCopies(ccActive)
+    return { status: 'dropped', log_id: null }
+  }
   const off: string[] = []
   const afterDigest = await applyDigestDeferral(
     active2,
@@ -1324,16 +1382,30 @@ export async function sendRawMail(opts: {
   if (deferredTo.length > 0) {
     deferredLogId = await logMail(deferredTo, opts.subject, 'deferred', recordCtx)
   }
-  if (afterDigest.length === 0)
+  if (afterDigest.length === 0) {
+    await dropCopies(ccActive)
     return deferredTo.length > 0
       ? { status: 'deferred', log_id: deferredLogId }
       : { status: 'dropped', log_id: null }
-  const routed = applyMailTestMode(smtp, afterDigest, opts.subject)
+  }
+  // Test mode routes To and CC together: a copy to a non-allowlisted address is redirected,
+  // caught or dropped exactly like a To (never a real copy from dev/staging).
+  const routed = applyMailTestMode(smtp, [...afterDigest, ...ccActive], opts.subject)
   if (routed?.redirected.length) noteChannelRedirect('mail', routed.redirected.length)
   if (!routed || (routed.to.length === 0 && routed.caught.length === 0)) {
     console.warn('[mail] test mode: dropped email to', opts.to, '(no test recipient configured)')
-    const id = await logMail(afterDigest, opts.subject, 'dropped', recordCtx)
+    const id = await logMail([...afterDigest, ...ccActive], opts.subject, 'dropped', recordCtx)
     return { status: 'dropped', log_id: id }
+  }
+  const ccKeys = new Set(ccActive.map((a) => a.toLowerCase()))
+  // The test inbox a redirect sent the mail to is a To, even when it was also typed as a CC.
+  const redirectedTo =
+    routed.redirected.length && smtp.testRecipient ? smtp.testRecipient.toLowerCase() : null
+  const isCopy = (a: string) => ccKeys.has(a.toLowerCase()) && a.toLowerCase() !== redirectedTo
+  // Test mode left no To at all (none allowlisted, no test inbox, none caught): drop it all.
+  if (!routed.to.some((a) => !isCopy(a)) && !routed.caught.some((a) => !isCopy(a))) {
+    await dropCopies([...routed.to, ...routed.caught])
+    return { status: 'dropped', log_id: null }
   }
   const {
     title: _title,
@@ -1350,8 +1422,22 @@ export async function sendRawMail(opts: {
     resendOf: _resendOf,
     resentBy: _resentBy,
     autoRetry: _autoRetry,
+    cc: _cc,
+    replyTo,
     ...mailOpts
   } = opts
+  const replyList = (Array.isArray(replyTo) ? replyTo : String(replyTo ?? '').split(/[,;]/))
+    .map((a) => String(a ?? '').trim())
+    .filter(Boolean)
+  const replyHeader = replyList.length
+    ? { replyTo: replyList.length === 1 ? replyList[0] : replyList }
+    : {}
+  // The STORED copy names what a mail-log Resend would lose (services/mail-no-resend.ts).
+  const logBody = markNoResend(html, [
+    ...(opts.attachments?.length ? (['attachments'] as const) : []),
+    ...(ccOriginal.length ? (['cc'] as const) : []),
+    ...(replyList.length ? (['reply-to'] as const) : [])
+  ])
   let caughtLogId: number | null = null
   if (routed.caught.length) {
     caughtLogId = await sendCaught(
@@ -1360,20 +1446,23 @@ export async function sendRawMail(opts: {
       {
         from: applySenderName(smtp.from, brand.from_name),
         ...mailOpts,
+        ...replyHeader,
         html,
         subject: withEnvLabel(smtp, routed.subject)
       },
       {
         subject: opts.subject,
         template: logTemplate,
-        body: html,
+        body: logBody,
         collection: opts.collection,
         item: opts.item,
         ...resend
       }
     )
   }
-  if (routed.to.length === 0) return { status: 'dropped', log_id: caughtLogId }
+  // The To recipients' copy reached the catch inbox (test mode with a catch host).
+  const caught = routed.caught.some((a) => !isCopy(a)) ? ({ caught: true } as const) : {}
+  if (routed.to.length === 0) return { status: 'dropped', log_id: caughtLogId, ...caught }
   // Bounce handling (#1299): suppressed addresses never send; one 'dropped'
   // row per address names the bounce reason.
   const sup = await filterSuppressed(routed.to)
@@ -1387,32 +1476,41 @@ export async function sendRawMail(opts: {
       ...resend
     })
   }
-  if (sup.kept.length === 0) return { status: 'dropped', log_id: suppressedLogId }
+  // Split what is left back into To and CC. No real To left (bounced, or caught) → the copies
+  // are not sent alone.
+  const sendTo = sup.kept.filter((a) => !isCopy(a))
+  const sendCc = sup.kept.filter((a) => isCopy(a))
+  if (sendTo.length === 0) {
+    await dropCopies(sendCc)
+    return { status: 'dropped', log_id: caughtLogId ?? suppressedLogId, ...caught }
+  }
   routed.to = sup.kept
   const sendStarted = Date.now()
   try {
     const message = {
       from: applySenderName(smtp.from, brand.from_name),
       ...mailOpts,
+      ...(sendCc.length ? { cc: sendCc } : {}),
+      ...replyHeader,
       html,
       subject: withEnvLabel(smtp, routed.subject)
     }
-    await buildTransporter(smtp).sendMail({ ...message, to: routed.to })
+    await buildTransporter(smtp).sendMail({ ...message, to: sendTo })
     const id = await logMail(routed.to, opts.subject, 'sent', {
       template: logTemplate,
-      body: html,
+      body: logBody,
       collection: opts.collection,
       item: opts.item,
       ms: Date.now() - sendStarted,
       ...resend
     })
-    await copyDelivered(smtp, routed.to, message)
-    return { status: 'sent', log_id: id }
+    await copyDelivered(smtp, sendTo, message)
+    return { status: 'sent', log_id: id, ...caught }
   } catch (err) {
     const failedId = await logMail(routed.to, opts.subject, 'failed', {
       template: logTemplate,
       error: err,
-      body: html,
+      body: logBody,
       collection: opts.collection,
       item: opts.item,
       ms: Date.now() - sendStarted,

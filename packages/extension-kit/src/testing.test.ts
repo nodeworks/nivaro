@@ -152,3 +152,21 @@ describe('test context', () => {
     expect(db.state.log.filter((l) => l.op === 'insert')).toHaveLength(1)
   })
 })
+
+describe('mail.send fake', () => {
+  it('records every send and answers ok by default', async () => {
+    const ctx = createTestContext()
+    const r = await ctx.mail.send?.({ to: 'a@b.test', subject: 's', html: '<p>x</p>' })
+    expect(r).toEqual({ ok: true, status: 'sent', logId: 1 })
+    expect(ctx.calls.mailSent).toEqual([{ to: 'a@b.test', subject: 's', html: '<p>x</p>' }])
+  })
+
+  it('answers what mailSend returns', async () => {
+    const ctx = createTestContext({
+      mailSend: () => ({ ok: false, status: 'failed', logId: 5, error: 'SMTP down' })
+    })
+    const r = await ctx.mail.send?.({ to: 'a@b.test', subject: 's', html: 'x' })
+    expect(r).toMatchObject({ ok: false, error: 'SMTP down' })
+    expect(ctx.calls.mailSent).toHaveLength(1)
+  })
+})

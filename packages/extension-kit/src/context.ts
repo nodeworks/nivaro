@@ -204,6 +204,39 @@ export type PayloadTemplateDef = {
   senders?: string[]
 }
 
+/** `ctx.mail.send` input. Every To / CC / Reply-To entry is ONE plain ASCII address
+ *  (`name@domain.tld`): a display name, angle brackets, spaces, commas, two addresses in one
+ *  entry or non-ASCII characters (an internationalised domain or local part — send its punycode
+ *  form) answer `status: 'invalid'` and nothing is sent. */
+export interface ExtensionMailSendOptions {
+  to: string | string[]
+  cc?: string | string[]
+  /** Replies reach these addresses (e.g. a shared mailbox and the person who pressed Send);
+   *  the mail itself goes out from the platform sender. */
+  replyTo?: string | string[]
+  subject: string
+  /** A fragment is wrapped in the branded chrome; a full document (`<html>`) is sent as is. */
+  html: string
+  attachments?: Array<{ filename: string; content: Buffer; contentType?: string }>
+  /** The record the mail is about: logged on the mail-log row (record communications view). */
+  collection?: string
+  item?: string | number
+  /** Logged as the mail-log template name (groups the delivery board). */
+  template?: string
+}
+
+/** `ctx.mail.send` answer. `status`: 'sent' (ok), 'caught' (ok — mail test mode with a catch
+ *  inbox took it), 'invalid' (an entry is not one plain address; nothing sent), 'dropped' (no To
+ *  was left: inactive, bounced or held back by test mode; a CC is never sent alone), 'failed'
+ *  (the mail server refused), 'unconfigured' (no mail server), 'deferred'. `logId` = the
+ *  mail-log row, when one was written. */
+export interface ExtensionMailSendResult {
+  ok: boolean
+  status: string
+  logId: number | null
+  error?: string
+}
+
 /** GET /api/usage/live's figures (api services/usage-live.ts LiveUsage — keep the two in step). */
 export interface ExtensionLiveUsage {
   /** Rows in every non-`nivaro_` table from the database's row-count statistics; null = this
@@ -745,6 +778,14 @@ export interface ExtensionContext {
     ): Promise<{ to: string; subject: string; html: string } | null>
     /** Render a named Liquid mail template (core or extension root). */
     renderTemplate(name: string, data: Record<string, unknown>): Promise<string>
+    /**
+     * Send one email to typed addresses (a vendor, a shared mailbox) through core mail: the
+     * platform sender, branded chrome, bounce + inactive-person + test-mode rules (CC included),
+     * one mail-log row linked to `collection`/`item`. Never deferred to a daily summary and never
+     * retried automatically. Answers `{ok:false, error}` instead of throwing when the mail did not
+     * go out. Optional: an older core has no such member.
+     */
+    send?(opts: ExtensionMailSendOptions): Promise<ExtensionMailSendResult>
   }
   flows: {
     /** A custom operation type: parsed options, current flow data, context. */

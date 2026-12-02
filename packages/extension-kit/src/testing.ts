@@ -18,6 +18,8 @@ import type {
   ExtensionCronMeta,
   ExtensionCronOpts,
   ExtensionEventHandler,
+  ExtensionMailSendOptions,
+  ExtensionMailSendResult,
   ExtensionSettingValue,
   PayloadTemplateDef
 } from './context.js'
@@ -376,6 +378,11 @@ export interface TestContextOptions {
   ) => CallResult | Promise<CallResult>
   /** What `mail.renderTemplate` returns; default the template name. */
   renderTemplate?: (name: string, data: Record<string, unknown>) => string
+  /** What `mail.send` answers (it may throw to fake a core bug); default
+   *  `{ok: true, status: 'sent', logId: <count>}`. Every call lands in `calls.mailSent`. */
+  mailSend?: (
+    opts: ExtensionMailSendOptions
+  ) => ExtensionMailSendResult | Promise<ExtensionMailSendResult>
   /** Deprecated members to watch; defaults to the kit's own list. */
   deprecations?: readonly KitDeprecation[]
 }
@@ -394,6 +401,8 @@ export interface TestContext extends ExtensionContext {
     externalApi: Array<{ nameOrId: string | number; options?: CallOptions; result: CallResult }>
     activity: Array<Parameters<ExtensionContext['logActivity']>[0]>
     flowsEmitted: Array<{ type: string; payload: Record<string, unknown> }>
+    /** Every `ctx.mail.send` call, in order. */
+    mailSent: ExtensionMailSendOptions[]
     eventsPublished: Array<{ eventType: string; payload: unknown }>
     obligationsOpened: Array<{
       ctx: ObligationTriggerContext
@@ -553,6 +562,7 @@ export function createTestContext(opts: TestContextOptions = {}): TestContext {
     externalApi: [],
     activity: [],
     flowsEmitted: [],
+    mailSent: [],
     eventsPublished: [],
     obligationsOpened: [],
     obligationsResolved: [],
@@ -836,7 +846,13 @@ export function createTestContext(opts: TestContextOptions = {}): TestContext {
       registerType: (d) => registered.mailTypes.push(d),
       renderViaFlow: async () => null,
       renderTemplate: async (name, data) =>
-        opts.renderTemplate ? opts.renderTemplate(name, data) : name
+        opts.renderTemplate ? opts.renderTemplate(name, data) : name,
+      send: async (o) => {
+        calls.mailSent.push(o)
+        return opts.mailSend
+          ? opts.mailSend(o)
+          : { ok: true, status: 'sent', logId: calls.mailSent.length }
+      }
     },
     flows: {
       registerOperation: (op) => registered.flowOps.push(op),

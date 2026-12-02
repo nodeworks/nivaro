@@ -178,6 +178,20 @@ describe('POST /mail-log/:id/resend', () => {
     expect(sendRawMail).not.toHaveBeenCalled()
   })
 
+  it('a send that had attachments / cc / reply-to cannot be resent (the log does not keep them)', async () => {
+    state.row = {
+      ...original,
+      body: `<!--nvr:no-resend:attachments,cc-->${original.body}`
+    }
+    const res = await app().inject({ method: 'POST', url: '/mail-log/12/resend' })
+    expect(res.statusCode).toBe(409)
+    const body = res.json()
+    expect(body.code).toBe('RESEND_LOSES_PARTS')
+    expect(body.hint).toMatch(/attachments and copies \(CC\)/)
+    expect(body.data).toEqual({ resent: false, lost: ['attachments', 'cc'] })
+    expect(sendRawMail).not.toHaveBeenCalled()
+  })
+
   it('before migration 534 (no resend_of on the row) the row itself is the original', async () => {
     const { resend_of: _drop, ...old } = original
     state.row = old

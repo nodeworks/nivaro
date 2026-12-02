@@ -308,6 +308,10 @@ describe('runMailRetryPass', () => {
     expect(notReplayable(ok, NOW - 60_000, NOW)).toBeNull()
     expect(notReplayable({ ...ok, body: '' }, NOW, NOW)).toBe('no-body')
     expect(notReplayable(ok, Number.NaN, NOW)).toBe('too-old')
+    // A send whose attachments / CC / Reply-To the log does not keep is never replayed.
+    expect(notReplayable({ ...ok, body: '<!--nvr:no-resend:cc--><p>x</p>' }, NOW, NOW)).toBe(
+      'loses-parts'
+    )
   })
 
   it('the send lock is released only by its own token', async () => {

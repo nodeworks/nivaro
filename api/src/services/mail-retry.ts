@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Redis } from 'ioredis'
 import { db } from '../db/index.js'
 import { type MailResult, sendRawMail } from './mail.js'
+import { noResendParts } from './mail-no-resend.js'
 import { hasResendColumns } from './mail-resends.js'
 import { classifyMailError, nextRetryDelayMs } from './mail-retry-policy.js'
 import { hasRetryColumns, mailRetryEnabled } from './mail-retry-state.js'
@@ -153,6 +154,8 @@ export function notReplayable(
   // Diverted by test mode (caught / dropped rows): a replay could reach the real people.
   if (/^(?:caught in |suppressed:|skipped:)/i.test(String(row.error ?? ''))) return 'diverted'
   if (!row.body) return 'no-body'
+  // Its attachments / CC / Reply-To are not stored: a replay would lose them (mail-no-resend.ts).
+  if (noResendParts(row.body).length) return 'loses-parts'
   if (!Number.isFinite(createdAtMs) || nowMs - createdAtMs > MAX_AGE_MS) return 'too-old'
   return null
 }

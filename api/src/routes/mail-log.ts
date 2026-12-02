@@ -5,6 +5,7 @@ import { logActivity } from '../services/activity.js'
 import { MAIL_RESEND } from '../services/core-permissions/admin-abilities.js'
 import { isPrivateMail } from '../services/delivery-analytics/model.js'
 import type { sendRawMail } from '../services/mail.js'
+import { noResendParts, noResendReason } from '../services/mail-no-resend.js'
 import {
   deliveredAfter,
   hasResendColumns,
@@ -334,6 +335,16 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
         error: 'This send has no stored copy to resend',
         code: 'NO_STORED_BODY',
         hint: 'Older rows were logged without the email itself. Send it again from where it started.'
+      })
+    // A send whose attachments / CC / Reply-To the log does not keep (ctx.mail.send): a replay
+    // would go without the attachment, with every copy as To and replies to the platform.
+    const lost = noResendParts(row.body)
+    if (lost.length)
+      return reply.code(409).send({
+        error: 'This email cannot be resent from the log',
+        code: 'RESEND_LOSES_PARTS',
+        hint: noResendReason(lost),
+        data: { resent: false, lost }
       })
     // A resend of a resend points at the same original, so the trail stays one level deep.
     const resendOf = originalIdOf(row)

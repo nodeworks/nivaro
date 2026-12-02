@@ -40,7 +40,12 @@ import { registerImportProcessor } from '../services/import-processors.js'
 import { runRows } from '../services/import-run-rows.js'
 import { registerEventSource } from '../services/integration-event-sources.js'
 import { registerIntegrityCheck } from '../services/integrity-checks.js'
-import { registerMailTemplateRoot, renderMailTemplate } from '../services/mail.js'
+import {
+  isBareAddress,
+  registerMailTemplateRoot,
+  renderMailTemplate,
+  sendRawMail
+} from '../services/mail.js'
 import { registerMailType, renderViaFlow } from '../services/mail-types.js'
 import { notifyUser } from '../services/notification-channels.js'
 import { registerOpsSection } from '../services/ops-report/sections.js'
@@ -767,6 +772,90 @@ function runFormatterMembers(
   }
 }
 
+/** Why a `ctx.mail.send` that did not go out did not, in a sentence for the person. */
+const MAIL_NOT_SENT: Record<string, string> = {
+  unconfigured: 'Email is not set up on this instance (no mail server).',
+  dropped:
+    'The email went to nobody: every To address was inactive, had bounced before, or was held back by mail test mode (copies are never sent alone).',
+  deferred: 'The email was held for a daily summary instead of going out now.'
+}
+
+/**
+ * ctx.mail.send (2026-12-02): one email to typed addresses through sendRawMail — the platform
+ * sender, cc / reply-to / attachments, a mail-log row linked to the record. Never deferred
+ * (skipDigest) and never stamped for an automatic retry, whatever the caller passes: the
+ * extension decides what a failure means (a vendor send must not move a record on a later
+ * retry). Never throws: a mail-server failure answers {ok:false, error, logId of the failed row}.
+ */
+export async function extensionMailSend(
+  opts: Parameters<NonNullable<ExtensionContext['mail']['send']>>[0]
+): ReturnType<NonNullable<ExtensionContext['mail']['send']>> {
+  try {
+    // Every To / CC / Reply-To entry must be ONE bare address (isBareAddress): a display name or
+    // two addresses in one entry would slip past the test-mode allowlist, the bounce list and
+    // the inactive-person check, which judge the entry as a whole (review v-t1, 2026-12-02).
+    const bad: { first: string | null } = { first: null }
+    const list = (v: unknown): string[] => {
+      if (v == null) return []
+      const out: string[] = []
+      for (const raw of Array.isArray(v) ? v : [v]) {
+        if (typeof raw !== 'string') {
+          bad.first ??= String(raw)
+          continue
+        }
+        const a = raw.trim()
+        if (!a) continue
+        if (!isBareAddress(a)) bad.first ??= a
+        else out.push(a)
+      }
+      return out
+    }
+    const to = list(opts.to)
+    const cc = list(opts.cc)
+    const replyTo = list(opts.replyTo)
+    if (bad.first !== null)
+      return {
+        ok: false,
+        status: 'invalid',
+        logId: null,
+        error: `"${bad.first.slice(0, 120)}" is not an email address (one plain address per entry).`
+      }
+    if (to.length === 0)
+      return { ok: false, status: 'dropped', logId: null, error: 'No recipient address.' }
+    const r = await sendRawMail({
+      to,
+      ...(cc.length ? { cc } : {}),
+      ...(replyTo.length ? { replyTo: replyTo.length === 1 ? replyTo[0] : replyTo } : {}),
+      subject: String(opts.subject ?? ''),
+      html: String(opts.html ?? ''),
+      ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
+      collection: opts.collection ?? null,
+      item: opts.item ?? null,
+      template: opts.template ?? null,
+      skipDigest: true
+    })
+    if (r.status === 'sent') return { ok: true, status: 'sent', logId: r.log_id }
+    // Test mode with a catch host (Mailpit): the To copy reached the catch inbox — the send
+    // did what this environment allows, so the caller may go on as if it went out.
+    if (r.caught) return { ok: true, status: 'caught', logId: r.log_id }
+    return {
+      ok: false,
+      status: r.status,
+      logId: r.log_id,
+      error: MAIL_NOT_SENT[r.status] ?? 'The email was not sent.'
+    }
+  } catch (err) {
+    const logId = (err as { mailLogId?: number | null } | null)?.mailLogId ?? null
+    const message = err instanceof Error ? err.message : String(err)
+    return {
+      ok: false,
+      status: 'failed',
+      logId: typeof logId === 'number' ? logId : null,
+      error: message.slice(0, 500) || 'The mail server refused the email.'
+    }
+  }
+}
+
 export function registrationMembers(
   extId: string,
   ctx: Pick<ExtensionContext, 'app' | 'logger' | 'database'>,
@@ -1382,7 +1471,11 @@ export function registrationMembers(
         registerMailType(def)
       },
       renderViaFlow: (flowName, payload) => renderViaFlow(flowName, payload),
-      renderTemplate: (name, data) => renderMailTemplate(name, data)
+      renderTemplate: (name, data) => renderMailTemplate(name, data),
+      send: (opts) => {
+        note('mail')
+        return extensionMailSend(opts)
+      }
     },
     flows: {
       registerOperation: (op) => {

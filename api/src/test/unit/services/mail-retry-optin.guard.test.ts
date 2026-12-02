@@ -39,7 +39,10 @@ const MUST_STAY_OFF = [
   'routes/settings.ts',
   'routes/mail-templates.ts',
   'services/mail-types.ts',
-  'services/mail-retry.ts'
+  'services/mail-retry.ts',
+  // ctx.mail.send: an extension decides what a failure means (a vendor send must not move a
+  // record on a later retry), and its sends often carry attachments.
+  'extensions/loader.ts'
 ]
 
 function walk(dir: string, out: string[] = []): string[] {
