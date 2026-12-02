@@ -3,7 +3,9 @@ import type { FakeQuery } from '../../fake-sql.js'
 
 const state = vi.hoisted(() => ({
   ran: [] as FakeQuery[],
-  users: [] as Array<Record<string, unknown>>
+  users: [] as Array<Record<string, unknown>>,
+  missing: new Set<string>(),
+  failGrants: false
 }))
 
 vi.mock('../../../db/index.js', async () => {
@@ -11,6 +13,11 @@ vi.mock('../../../db/index.js', async () => {
   return {
     db: makeFakeDb((q) => {
       state.ran.push(q)
+      if (q.sql.includes('INFORMATION_SCHEMA.TABLES')) {
+        const name = String(q.bindings[0] ?? /TABLE_NAME = '([^']+)'/.exec(q.sql)?.[1])
+        // The fake skips knex's `resp.length > 0` output step: answer the boolean itself.
+        return !state.missing.has(name)
+      }
       if (q.sql.includes('from [nivaro_roles]'))
         return [{ id: 'AAAAAAAA-0000-4000-8000-000000000001', name: 'Workflow Creator' }]
       if (q.sql.includes('[nivaro_user_group_members]'))
@@ -20,7 +27,8 @@ vi.mock('../../../db/index.js', async () => {
         ]
       if (q.sql.includes('from [nivaro_permissions]'))
         return [{ key: 'efp.create_pub_request', label: 'Create PUB Request' }]
-      if (q.sql.includes('[nivaro_permission_grants]'))
+      if (q.sql.includes('[nivaro_permission_grants]')) {
+        if (state.failGrants) throw new Error('Lock request time out period exceeded.')
         return [
           {
             subject_id: 'U1',
@@ -36,6 +44,7 @@ vi.mock('../../../db/index.js', async () => {
             expires_at: new Date('2020-01-01T00:00:00Z')
           }
         ]
+      }
       if (q.sql.includes('[nivaro_login_events]'))
         return [{ user: 'u1', last: new Date('2026-11-30T14:05:00Z') }]
       if (q.sql.includes('from [nivaro_users]')) {
@@ -64,6 +73,8 @@ const {
 
 beforeEach(() => {
   state.ran = []
+  state.missing = new Set()
+  state.failGrants = false
   state.users = [
     {
       id: 'u1',
@@ -208,5 +219,34 @@ describe('buildUserExport', () => {
     const capped = await buildUserExport({ columns: parseExportColumns('email'), maxRows: 1500 })
     expect(capped.rows).toBe(1500)
     expect(capped.truncated).toBe(true)
+  })
+
+  it('says truncated when the limit ends mid-page (probe right after the last row written)', async () => {
+    state.users = Array.from({ length: 1700 }, (_, i) => ({ id: `p${i}`, email: `p${i}@x.test` }))
+    const capped = await buildUserExport({ columns: parseExportColumns('email'), maxRows: 1500 })
+    expect(capped.rows).toBe(1500)
+    expect(capped.truncated).toBe(true)
+    const pages = state.ran.filter((q) => q.sql.includes('from [nivaro_users]'))
+    // page 0..999, page 1000..1499 (500 rows), then the probe at 1500 — never at 2000.
+    const probe = pages[pages.length - 1]
+    expect(probe.sql).toMatch(/^select \[id\] from/)
+    expect(probe.bindings.slice(-2)).toEqual([1500, 1])
+    const exact = await buildUserExport({ columns: parseExportColumns('email'), maxRows: 1700 })
+    expect(exact.rows).toBe(1700)
+    expect(exact.truncated).toBe(false)
+  })
+
+  it('leaves an extra blank only when its table does not exist', async () => {
+    state.missing = new Set(['nivaro_login_events'])
+    const out = await buildUserExport({ columns: parseExportColumns('first_name,last_sign_in') })
+    expect(out.csv.split('\r\n')[1]).toBe('Ana,')
+    expect(state.ran.some((q) => q.sql.includes('[nivaro_login_events]'))).toBe(false)
+  })
+
+  it('fails the export when an extra read fails (never a blank column in a "complete" file)', async () => {
+    state.failGrants = true
+    await expect(
+      buildUserExport({ columns: parseExportColumns('email,permissions_on') })
+    ).rejects.toThrow(/Lock request/)
   })
 })

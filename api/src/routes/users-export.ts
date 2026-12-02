@@ -11,7 +11,7 @@ import type { FastifyInstance } from 'fastify'
 import { readUsersFilter, UsersFilterError } from '../lib/users-filter.js'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
-import { readExportLimit } from '../services/export-limits.js'
+import { inMemoryExportRows, readExportLimit } from '../services/export-limits.js'
 import {
   buildUserExport,
   parseExportColumns,
@@ -53,7 +53,10 @@ export async function usersExportRoutes(app: FastifyInstance) {
     const includeSuspended = q.include_suspended === 'true'
     const hiddenOnly = q.hidden === 'only'
     const peopleOnly = truthy(q.people)
-    const maxRows = await readExportLimit('file_rows')
+    // The file is built in this process's memory and sent in one response: the in-memory
+    // limit (request_rows, or file_rows when smaller) applies, not the streamed file limit.
+    await readExportLimit('request_rows')
+    const maxRows = inMemoryExportRows()
     const result = await buildUserExport({
       columns,
       search,

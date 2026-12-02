@@ -25,8 +25,13 @@ vi.mock('../../../services/activity.js', () => ({
     return 1
   })
 }))
+const limits = vi.hoisted(() => ({ read: [] as string[] }))
 vi.mock('../../../services/export-limits.js', () => ({
-  readExportLimit: vi.fn(async () => Number.POSITIVE_INFINITY)
+  readExportLimit: vi.fn(async (key: string) => {
+    limits.read.push(key)
+    return Number.POSITIVE_INFINITY
+  }),
+  inMemoryExportRows: vi.fn(() => 50_000)
 }))
 const built = vi.hoisted(() => ({ opts: [] as Array<Record<string, unknown>> }))
 vi.mock('../../../services/user-export.js', async (orig) => {
@@ -138,6 +143,8 @@ describe('GET /users/export', () => {
       'email',
       'first_name'
     ])
+    // Built in memory in one response: the in-memory request limit, not the file limit.
+    expect(opts.maxRows).toBe(50_000)
     expect(opts).toMatchObject({
       search: 'ana',
       sort: '-created_at',

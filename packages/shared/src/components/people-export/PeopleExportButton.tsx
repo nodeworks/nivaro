@@ -41,7 +41,8 @@ export interface PeopleExportButtonProps {
   includeSuspended?: boolean
   /** The redacted / hidden accounts view. */
   hidden?: boolean
-  /** Initial value of "Leave out service, integration and bot accounts" (default on). */
+  /** Initial value of "Leave out service, integration and bot accounts" (default on; always off,
+   *  and not offered, in the hidden-accounts view). */
   peopleOnly?: boolean
   /** The list's sort, so the file comes out in the same order. */
   sort?: string
@@ -146,7 +147,8 @@ function PeopleExportDialog({
         filter,
         hidden,
         includeSuspended,
-        peopleOnly,
+        // The hidden-accounts view is an audit of every hidden account, placeholders included.
+        peopleOnly: hidden ? false : peopleOnly,
         sort
       })
       const res = await fetch(`${fetchCfg.apiBase}/users/export?${qs}`, {
@@ -374,21 +376,24 @@ function PeopleExportDialog({
 
         <DialogFooter className='shrink-0 flex-col items-stretch gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6'>
           <div className='flex flex-col gap-2.5'>
-            <ToggleRow
-              id={`${ids}-people`}
-              checked={peopleOnly}
-              onChange={setPeopleOnly}
-              label='Leave out service, integration and bot accounts'
-              data='people'
-            />
+            {/* The hidden-accounts view exports every hidden account: neither toggle applies. */}
             {!hidden && (
-              <ToggleRow
-                id={`${ids}-suspended`}
-                checked={includeSuspended}
-                onChange={setIncludeSuspended}
-                label='Include suspended people'
-                data='suspended'
-              />
+              <>
+                <ToggleRow
+                  id={`${ids}-people`}
+                  checked={peopleOnly}
+                  onChange={setPeopleOnly}
+                  label='Leave out service, integration and bot accounts'
+                  data='people'
+                />
+                <ToggleRow
+                  id={`${ids}-suspended`}
+                  checked={includeSuspended}
+                  onChange={setIncludeSuspended}
+                  label='Include suspended people'
+                  data='suspended'
+                />
+              </>
             )}
           </div>
           <div className='flex shrink-0 items-center justify-end gap-2'>

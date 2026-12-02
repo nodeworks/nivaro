@@ -527,8 +527,10 @@ export function UsersPage() {
                 Hand off {departedUsers.length} departed
               </Button>
             )}
-            {/* The file matches the list: same search, filters and sort; suspended people are
-                in this management list, so the export starts with them in too. */}
+            {/* The file follows the list's search, filters and sort, minus service, integration,
+                bot and placeholder accounts unless the dialog's toggle is turned off (on by
+                default). Suspended people are in this management list, so the export starts with
+                them in too. */}
             <PeopleExportButton
               search={search}
               filter={listFilter}

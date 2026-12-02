@@ -153,6 +153,18 @@ describe('PeopleExportButton', () => {
     expect(url.searchParams.get('include_suspended')).toBe('true')
   })
 
+  it('hidden-accounts view: no toggles, people off, hidden=only', async () => {
+    render({ hidden: true })
+    await openDialog()
+    expect(q('[data-people-export-toggle="people"]')).toBeNull()
+    expect(q('[data-people-export-toggle="suspended"]')).toBeNull()
+    click(q('[data-people-export-go]') as HTMLElement)
+    await waitFor(() => fetched.length > 0)
+    const url = new URL(fetched[0])
+    expect(url.searchParams.get('hidden')).toBe('only')
+    expect(url.searchParams.get('people')).toBeNull()
+  })
+
   it('opens on the last choice and cannot export with no columns', async () => {
     window.localStorage.setItem(
       'nvr:people-export:admin-1',

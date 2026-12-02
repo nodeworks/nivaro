@@ -137,7 +137,7 @@ async function loadTeams(ids: string[], x: UserExportExtras) {
         .select('m.user as user', 'g.name as name'),
       'm.user',
       chunk
-    ).catch(() => [])) as Array<{ user: unknown; name: unknown }>
+    )) as Array<{ user: unknown; name: unknown }>
     for (const t of found) {
       const key = lower(t.user)
       const list = x.teams.get(key) ?? []
@@ -152,9 +152,10 @@ async function loadTeams(ids: string[], x: UserExportExtras) {
 async function loadPermissions(ids: string[], x: UserExportExtras) {
   const now = Date.now()
   const labels = new Map<string, string>()
-  const catalog = (await db('nivaro_permissions')
-    .select('key', 'label')
-    .catch(() => [])) as Array<{ key: unknown; label: unknown }>
+  const catalog = (await db('nivaro_permissions').select('key', 'label')) as Array<{
+    key: unknown
+    label: unknown
+  }>
   for (const p of catalog) labels.set(String(p.key), String(p.label ?? p.key))
   await eachChunk(ids, async (chunk) => {
     const found = (await whereInList(
@@ -163,7 +164,7 @@ async function loadPermissions(ids: string[], x: UserExportExtras) {
         .select('subject_id', 'permission_key', 'effect', 'expires_at'),
       'subject_id',
       chunk
-    ).catch(() => [])) as Array<Record<string, unknown>>
+    )) as Array<Record<string, unknown>>
     for (const g of found) {
       const ends = g.expires_at == null ? null : new Date(g.expires_at as string).getTime()
       if (ends != null && !Number.isNaN(ends) && ends <= now) continue
@@ -195,7 +196,7 @@ async function loadSignins(ids: string[], x: UserExportExtras) {
         .groupBy('user'),
       'user',
       chunk
-    ).catch(() => [])) as Array<{ user: unknown; last: unknown }>
+    )) as Array<{ user: unknown; last: unknown }>
     for (const s of found) {
       if (s.last == null) continue
       const d = s.last instanceof Date ? s.last : new Date(String(s.last))
@@ -234,6 +235,19 @@ function orderExport(qb: Knex.QueryBuilder, sort: string | undefined) {
   qb.orderBy('id', 'asc')
 }
 
+/** The tables each optional extra reads (roles and people read tables every install has). */
+const EXTRA_TABLES: ReadonlyArray<readonly [UserExportExtra, readonly string[]]> = [
+  ['teams', ['nivaro_user_groups', 'nivaro_user_group_members']],
+  ['permissions', ['nivaro_permissions', 'nivaro_permission_grants']],
+  ['signins', ['nivaro_login_events']]
+]
+
+/** hasTable that THROWS on a failed check (never "missing" because the database was busy). */
+async function allTablesExist(tables: readonly string[]): Promise<boolean> {
+  for (const t of tables) if (!(await db.schema.hasTable(t))) return false
+  return true
+}
+
 /** The whole file: BOM, header row of labels, one CRLF line per person. */
 export async function buildUserExport(opts: UserExportOptions): Promise<UserExportResult> {
   const { columns, sort, maxRows = Number.POSITIVE_INFINITY } = opts
@@ -248,27 +262,33 @@ export async function buildUserExport(opts: UserExportOptions): Promise<UserExpo
   const needs = new Set<UserExportExtra>(
     columns.map((c) => c.extra).filter((e): e is UserExportExtra => !!e)
   )
+  // An extra whose table this database does not have (an older install) leaves its columns
+  // blank; any other failure (a lock timeout, a dropped connection) fails the export, so a file
+  // never claims to be complete with columns quietly left empty.
+  for (const [extra, tables] of EXTRA_TABLES)
+    if (needs.has(extra) && !(await allTablesExist(tables))) needs.delete(extra)
   const x = emptyExtras()
   if (needs.has('roles')) await loadRoles(x)
 
-  let out = `﻿${exportCsvLine(columns.map((c) => c.label))}`
+  let out = `\ufeff${exportCsvLine(columns.map((c) => c.label))}`
+  // `rows` is the offset: every page starts right after the last row written.
   let rows = 0
   let truncated = false
-  for (let offset = 0; ; offset += USER_EXPORT_PAGE) {
+  for (;;) {
     const room = maxRows - rows
     if (room <= 0) {
-      // One probe row says whether the limit cut anything.
+      // One probe row just past what was written says whether the limit cut anything.
       const probe = db('nivaro_users').select('id')
       applyUsersListFilters(probe, filters)
       orderExport(probe, sort)
-      truncated = ((await probe.limit(1).offset(offset)) as unknown[]).length > 0
+      truncated = ((await probe.limit(1).offset(rows)) as unknown[]).length > 0
       break
     }
     const take = Math.min(USER_EXPORT_PAGE, room)
     const q = db('nivaro_users').select(select)
     applyUsersListFilters(q, filters)
     orderExport(q, sort)
-    const page = (await q.limit(take).offset(offset)) as UserExportRow[]
+    const page = (await q.limit(take).offset(rows)) as UserExportRow[]
     if (page.length === 0) break
     const ids = page.map((r) => lower(r.id))
     if (needs.has('people')) await loadPeople(page, x)
