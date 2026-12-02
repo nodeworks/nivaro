@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-02T15:21:55.059Z",
+  "generated_at": "2026-12-02T16:02:26.325Z",
   "releases": [
+    {
+      "version": "0.3.234",
+      "tag": "v0.3.234",
+      "date": "2026-12-02T11:01:59-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "fields",
+              "text": "cross-record defaults can fill only empty targets",
+              "hash": "e348be001"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": "fields",
+              "text": "fill_empty_only on cross-record defaults",
+              "hash": "76ba6637b"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.233",
       "tag": "v0.3.233",
-      "date": "2026-12-02T10:21:26-05:00",
+      "date": "2026-12-02T10:21:55-05:00",
       "sections": [
         {
           "label": "Added",
