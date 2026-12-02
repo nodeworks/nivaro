@@ -1,10 +1,46 @@
 {
-  "generated_at": "2026-12-02T02:31:01.081Z",
+  "generated_at": "2026-12-02T15:21:55.059Z",
   "releases": [
+    {
+      "version": "0.3.233",
+      "tag": "v0.3.233",
+      "date": "2026-12-02T10:21:26-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "people",
+              "text": "shared PeopleExportButton on the Users page",
+              "hash": "51c7d69c6"
+            },
+            {
+              "section": "Added",
+              "scope": "api",
+              "text": "people CSV export with chosen columns",
+              "hash": "1fe5c64e3"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "people-export",
+              "text": "truncation probe, in-memory limit, honest extras",
+              "hash": "1ad6cb4a5"
+            }
+          ]
+        }
+      ],
+      "count": 3
+    },
     {
       "version": "0.3.232",
       "tag": "v0.3.232",
-      "date": "2026-12-01T21:30:41-05:00",
+      "date": "2026-12-01T21:31:01-05:00",
       "sections": [
         {
           "label": "Fixed",
