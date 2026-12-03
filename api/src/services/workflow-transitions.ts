@@ -1943,45 +1943,13 @@ async function applyTransitionInner(opts: ApplyTransitionOpts): Promise<ApplyTra
   // ── Addendum workflow outcomes (pipeline-driven approvals) ────────────────
   // An addendum's workflow reaching a TERMINAL state IS its decision — without
   // this, a pipeline-run addendum sat at status 'draft' forever while its
-  // approvals completed. Reject-ish terminal states mark it rejected; any
-  // other terminal state approves + applies through the shared service (same
-  // apply-back, line changes and auto-PDF as the panel's Approve button).
+  // approvals completed (applyAddendumOutcome, also run by an admin's forced move).
   if (instance.collection === 'nivaro_addendums' && newStateObj?.is_terminal) {
-    void (async () => {
-      try {
-        const rejectish = /reject|denied|cancel/i.test(
-          `${newStateObj.key ?? ''} ${newStateObj.label ?? ''}`
-        )
-        if (rejectish) {
-          await db('nivaro_addendums')
-            .where({ id: instance.item })
-            .whereIn('status', ['draft', 'review'])
-            .update({ status: 'rejected', updated_at: new Date() })
-          void announceAddendumChange(String(instance.item))
-          return
-        }
-        const { addendumMachineApprover, applyAddendumApproval } = await import(
-          './addendum-approve.js'
-        )
-        const { getApp } = await import('./io-holder.js')
-        // An auto transition has no person; the last one who moved it approves,
-        // or its line changes are skipped (TP26-79847).
-        const author = (
-          (await db('nivaro_addendums').where({ id: instance.item }).first('created_by')) as
-            | { created_by: string | null }
-            | undefined
-        )?.created_by
-        const approver =
-          opts.userId ?? (await addendumMachineApprover(String(instance.id), author ?? null))
-        await applyAddendumApproval(String(instance.item), approver, {
-          allowedFromStatuses: ['draft', 'review'],
-          app: getApp()
-        })
-        void announceAddendumChange(String(instance.item))
-      } catch (err) {
-        console.warn('[workflow-transitions] addendum outcome sync failed:', err)
-      }
-    })()
+    void applyAddendumOutcome(
+      { id: String(instance.id), item: String(instance.item) },
+      newStateObj,
+      opts.userId ?? null
+    )
   }
 
   return { updatedInstance, newStateObj, previousState, history_id: historyId }
@@ -2216,5 +2184,50 @@ async function annotateDelegateComment(
     return comment ? `${comment} ${note}` : note
   } catch {
     return comment
+  }
+}
+
+/**
+ * An addendum's decision when its pipeline reaches a TERMINAL state: reject-ish
+ * terminal states (key/label naming reject, denied or cancel) mark it rejected;
+ * any other terminal state approves + applies it through the shared service (same
+ * apply-back, line changes and auto-PDF as the panel's Approve button). Run by a
+ * transition AND by an administrator's forced move (pipeline-move-state.ts): a move
+ * to Completed used to leave the addendum a draft with nothing applied — the pipeline
+ * read Completed while the CAR and its project's PUB'd Amount kept the old figure
+ * (prod 2026-12-03, CM27-80965). Only a draft / review addendum is decided; never throws.
+ */
+export async function applyAddendumOutcome(
+  instance: { id: string; item: string },
+  state: { key?: string | null; label?: string | null },
+  userId: string | null
+): Promise<void> {
+  try {
+    const rejectish = /reject|denied|cancel/i.test(`${state.key ?? ''} ${state.label ?? ''}`)
+    if (rejectish) {
+      await db('nivaro_addendums')
+        .where({ id: instance.item })
+        .whereIn('status', ['draft', 'review'])
+        .update({ status: 'rejected', updated_at: new Date() })
+      void announceAddendumChange(instance.item)
+      return
+    }
+    const { addendumMachineApprover, applyAddendumApproval } = await import('./addendum-approve.js')
+    const { getApp } = await import('./io-holder.js')
+    // An auto transition has no person; the last one who moved it approves,
+    // or its line changes are skipped (TP26-79847).
+    const author = (
+      (await db('nivaro_addendums').where({ id: instance.item }).first('created_by')) as
+        | { created_by: string | null }
+        | undefined
+    )?.created_by
+    const approver = userId ?? (await addendumMachineApprover(instance.id, author ?? null))
+    await applyAddendumApproval(instance.item, approver, {
+      allowedFromStatuses: ['draft', 'review'],
+      app: getApp()
+    })
+    void announceAddendumChange(instance.item)
+  } catch (err) {
+    console.warn('[workflow-transitions] addendum outcome sync failed:', err)
   }
 }

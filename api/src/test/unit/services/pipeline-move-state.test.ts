@@ -50,9 +50,11 @@ vi.mock('../../../services/note-authorship.js', () => ({
 const runAuto = vi.fn(async () => {})
 const syncState = vi.fn(async (..._a: unknown[]): Promise<string | null> => null)
 const aspectCalls: unknown[][] = []
+const outcome = vi.fn(async (..._a: unknown[]) => {})
 vi.mock('../../../services/workflow-transitions.js', () => ({
   runAutoTransitions: runAuto,
-  syncStateField: syncState
+  syncStateField: syncState,
+  applyAddendumOutcome: outcome
 }))
 vi.mock('../../../services/queue-materialization.js', () => ({
   syncMaterializedQueueItem: async () => {}
@@ -82,6 +84,7 @@ beforeEach(() => {
   store.updates = []
   store.history = []
   runAuto.mockClear()
+  outcome.mockClear()
   aspectCalls.length = 0
   syncState.mockClear()
   syncState.mockImplementation(async () => null)
@@ -128,6 +131,25 @@ describe('moveRecordToState', () => {
     expect(store.updates[0].current_state).toBe('S-DONE')
     expect(store.updates[0].completed_at).toBeInstanceOf(Date)
     expect(runAuto).not.toHaveBeenCalled()
+  })
+
+  // prod 2026-12-03 CM27-80965: a move to Completed left the addendum a draft, nothing applied.
+  it('an addendum moved to a terminal state is decided there, the admin approving', async () => {
+    store.instance!.current_state = 'S-PO'
+    store.instance!.completed_at = null
+    await moveRecordToState({ ...base, toState: 'S-DONE' })
+    expect(outcome).toHaveBeenCalledWith(
+      { id: 'I1', item: 'A1' },
+      expect.objectContaining({ key: 'completed', is_terminal: true }),
+      'admin-1'
+    )
+  })
+
+  it('a move that reopens, or a record that is not an addendum, decides nothing', async () => {
+    await moveRecordToState({ ...base, toState: 'waiting_on_po' })
+    store.instance = { id: 'I2', template: 'T1', current_state: 'S-PO', completed_at: null }
+    await moveRecordToState({ ...base, collection: 'workflows', item: '7', toState: 'S-DONE' })
+    expect(outcome).not.toHaveBeenCalled()
   })
 
   it('says where an auto rule took it next', async () => {

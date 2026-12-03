@@ -9,8 +9,10 @@
  *
  * Afterwards the automatic transitions are re-checked, so a record that
  * already meets an auto rule in its new state moves on (the answer says where
- * it ended). An addendum's decision is NOT applied or undone by a move — its
- * approval runs only through the real transition path.
+ * it ended). An addendum moved to a TERMINAL state is decided like a transition
+ * there decides it (applyAddendumOutcome: reject-ish → rejected, otherwise approved
+ * and applied with the moving admin as approver). A move never UNDOES a decision:
+ * reopening an approved addendum leaves its applied values as they are.
  */
 import { db } from '../db/index.js'
 import { adminMoveComment } from './admin-move-note.js'
@@ -127,7 +129,18 @@ export async function moveRecordToState(input: MoveStateInput): Promise<MoveStat
   await syncMaterializedQueueItem(input.collection, String(input.item)).catch(() => {})
   const { announceAddendumChange, announceRecordAspect } = await import('./record-events.js')
   announceRecordAspect(input.collection, String(input.item), '$state', mirroredField)
-  if (input.collection === 'nivaro_addendums') void announceAddendumChange(String(input.item))
+  if (input.collection === 'nivaro_addendums') {
+    if (terminal) {
+      // The decision a transition to this state would make (prod 2026-12-03, CM27-80965):
+      // awaited, so the answer reflects the applied addendum.
+      const { applyAddendumOutcome } = await import('./workflow-transitions.js')
+      await applyAddendumOutcome(
+        { id: instance.id, item: String(input.item) },
+        target,
+        input.userId
+      )
+    } else void announceAddendumChange(String(input.item))
+  }
 
   // An auto rule the record already meets in its new state moves it on.
   let ended: MoveStateResult['ended'] = null
