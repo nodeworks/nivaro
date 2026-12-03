@@ -1,10 +1,35 @@
 {
-  "generated_at": "2026-12-03T16:10:46.515Z",
+  "generated_at": "2026-12-03T19:11:02.292Z",
   "releases": [
+    {
+      "version": "0.3.238",
+      "tag": "v0.3.238",
+      "date": "2026-12-03T14:10:39-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "forms",
+              "text": "the personal-default control never pushes a field's input down",
+              "hash": "df94b9572"
+            },
+            {
+              "section": "Fixed",
+              "scope": null,
+              "text": "coalesce live activity label reads; name the provider code in sign-in issues",
+              "hash": "c1161ed29"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.237",
       "tag": "v0.3.237",
-      "date": "2026-12-03T11:10:27-05:00",
+      "date": "2026-12-03T11:10:46-05:00",
       "sections": [
         {
           "label": "Fixed",
