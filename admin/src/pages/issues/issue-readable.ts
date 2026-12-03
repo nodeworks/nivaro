@@ -356,11 +356,12 @@ const SHAPES: Shape[] = [
   {
     kind: 'sign-in',
     route: /^oidc-callback$/,
-    match: /^OIDC callback failed: /,
-    build: () => ({
-      title: 'Microsoft sign-in failed',
-      description:
-        'Someone could not finish signing in. If it keeps happening, check the sign-in app in Settings → Microsoft.',
+    match: /^OIDC callback failed(?: \(([A-Za-z0-9_]{3,40})\))?: /,
+    build: (m) => ({
+      title: m[1] ? `Microsoft sign-in failed (${m[1]})` : 'Microsoft sign-in failed',
+      description: m[1]
+        ? `Someone could not finish signing in: Microsoft answered ${m[1]}. Look the code up in Microsoft's sign-in error list; if it keeps happening, check the sign-in app in Settings → Microsoft.`
+        : 'Someone could not finish signing in. If it keeps happening, check the sign-in app in Settings → Microsoft.',
       place: 'Sign-in'
     })
   },

@@ -138,6 +138,11 @@ describe('issue-readable', () => {
     expect(t('[server] oidc-callback: OIDC callback failed: invalid_grant')).toBe(
       'Microsoft sign-in failed'
     )
+    expect(
+      t(
+        '[server] oidc-callback: OIDC callback failed (AADSTS50012): authorization response from the server is an error'
+      )
+    ).toBe('Microsoft sign-in failed (AADSTS50012)')
   })
 
   it('reads Summary / Message / Route only from the server-written header block', () => {
