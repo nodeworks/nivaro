@@ -38,6 +38,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -566,6 +567,16 @@ export function recordHeadingText(
     if (typeof v === 'string' && /[\p{L}\p{N}]/u.test(v)) return v.trim()
   }
   return `${singular} (no number)`
+}
+
+/** The tab an explicit ?step= deep link (#129) names, when this form has it; else null. */
+function stepFromUrl(steps: Array<{ key: string }>): string | null {
+  try {
+    const wanted = new URL(window.location.href).searchParams.get('step')
+    return wanted && steps.some((st) => st.key === wanted) ? wanted : null
+  } catch {
+    return null
+  }
 }
 
 function parseSummaryFields(raw: string[] | string | null | undefined): SummaryEntry[] | undefined {
@@ -8725,18 +8736,31 @@ function ItemEditFormView({
   const stepParamConsumedRef = useRef(false)
   useEffect(() => {
     if (stepParamConsumedRef.current || !hasTabs) return
-    try {
-      const wanted = new URL(window.location.href).searchParams.get('step')
-      if (wanted && allSteps.some((st) => st.key === wanted)) {
-        stepParamConsumedRef.current = true
-        setActiveTabRaw(wanted)
-        setVisitedSteps((prev) => new Set([...prev, wanted]))
-      }
-    } catch {
-      /* noop */
+    const wanted = stepFromUrl(allSteps)
+    if (wanted) {
+      stepParamConsumedRef.current = true
+      setActiveTabRaw(wanted)
+      setVisitedSteps((prev) => new Set([...prev, wanted]))
     }
     // biome-ignore lint/correctness/useExhaustiveDependencies: one-shot consume
   }, [hasTabs, allSteps])
+
+  // A tab-mode layout with conditions.first_tab opens on its first tab every time a
+  // record opens (EFP bids: Details, never the Lines tab left open last time); only an
+  // explicit ?step= picks another tab. Other layouts keep the remembered tab. Once per
+  // record, before paint, so the remembered tab never flashes.
+  const opensOnFirstTab = hasTabs && !isStepsMode && (firstTab.sections || !!firstTab.label)
+  const firstTabOpenedForRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!opensOnFirstTab || designOn || allSteps.length === 0) return
+    const recordKey = `${collection}:${isNew ? 'new' : String(itemId)}`
+    if (firstTabOpenedForRef.current === recordKey) return
+    firstTabOpenedForRef.current = recordKey
+    if (stepFromUrl(allSteps)) return
+    const first = allSteps[0].key
+    setActiveTabRaw(first)
+    setVisitedSteps(new Set([first]))
+  }, [opensOnFirstTab, designOn, allSteps, collection, itemId, isNew])
 
   // Stale persisted tab key (layout/groups changed since last visit) would
   // leave steps/tabs rendering with no active entry — snap to the first one.
