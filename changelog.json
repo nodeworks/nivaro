@@ -1,10 +1,118 @@
 {
-  "generated_at": "2026-12-02T16:02:26.325Z",
+  "generated_at": "2026-12-03T12:44:41.720Z",
   "releases": [
+    {
+      "version": "0.3.235",
+      "tag": "v0.3.235",
+      "date": "2026-12-03T07:44:24-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "form",
+              "text": "preview mode hides Save Progress and line-grid editing",
+              "hash": "01781ce0c"
+            },
+            {
+              "section": "Added",
+              "scope": "form",
+              "text": "read-only preview mode for a new record",
+              "hash": "8f1aa3cf5"
+            },
+            {
+              "section": "Added",
+              "scope": "layouts",
+              "text": "per-form cascade rules (placement cascade_filters)",
+              "hash": "225d3db67"
+            },
+            {
+              "section": "Added",
+              "scope": "extensions",
+              "text": "ctx.mail.send with cc, reply-to and attachments",
+              "hash": "9bd151e86"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "grid",
+              "text": "phone row sheet portals to body, above any modal host",
+              "hash": "191dd1042"
+            },
+            {
+              "section": "Fixed",
+              "scope": "notes",
+              "text": "client JSON guard drops change reasons only",
+              "hash": "6f5f3d8e1"
+            },
+            {
+              "section": "Fixed",
+              "scope": "pipelines",
+              "text": "no send-back list in decline confirms; move wording",
+              "hash": "f1ed8f0f9"
+            },
+            {
+              "section": "Fixed",
+              "scope": "grid",
+              "text": "phone row sheet opens in its modal host, focus back to row",
+              "hash": "e99317e4d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "pipelines",
+              "text": "send-back panel only for the latest send back",
+              "hash": "e1bc09346"
+            },
+            {
+              "section": "Fixed",
+              "scope": "notes",
+              "text": "machine log rows never show as Change reason JSON",
+              "hash": "65b350743"
+            },
+            {
+              "section": "Fixed",
+              "scope": "grid",
+              "text": "phone row editor sheet, clear line delete, choice labels",
+              "hash": "4188ea17f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "live",
+              "text": "a shorter note never cuts a whole-record own-write note",
+              "hash": "e69ce059c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "live",
+              "text": "parent totals stay own only briefly after a line write",
+              "hash": "303661928"
+            },
+            {
+              "section": "Fixed",
+              "scope": "live",
+              "text": "a line write notes the parent totals it feeds as own",
+              "hash": "c97ace970"
+            },
+            {
+              "section": "Fixed",
+              "scope": "form",
+              "text": "keep GroupSection hooks above its early returns",
+              "hash": "cfd777e35"
+            }
+          ]
+        }
+      ],
+      "count": 15
+    },
     {
       "version": "0.3.234",
       "tag": "v0.3.234",
-      "date": "2026-12-02T11:01:59-05:00",
+      "date": "2026-12-02T11:02:26-05:00",
       "sections": [
         {
           "label": "Added",
