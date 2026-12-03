@@ -3391,9 +3391,11 @@ function ItemEditFormView({
           dels.delete(rowId)
           next.set(key, dels)
           return next
-        })
+        }),
+      // A preview: line grids draw themselves read-only.
+      preview: previewOn
     }),
-    [pendingO2MRows, pendingO2MEdits, pendingO2MDeletes]
+    [pendingO2MRows, pendingO2MEdits, pendingO2MDeletes, previewOn]
   )
 
   // ── Import from file (new records) ─────────────────────────────────────────
@@ -14014,7 +14016,8 @@ function ItemEditFormView({
             Step {activeIdx + 1} of {allSteps.length}
           </span>
           <div className='flex items-center gap-2'>
-            {isLast ? (
+            {/* A preview is never saved: no Save Progress on its last step. */}
+            {isLast && previewOn ? null : isLast ? (
               <button
                 type='button'
                 onClick={() => handleSave()}

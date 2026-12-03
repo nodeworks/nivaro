@@ -46,6 +46,9 @@ export interface O2MStagingCtx {
    *  Submit moved a record while a typed line sat in its editor). Called with
    *  null when the grid goes away. Optional: a host without moves omits it. */
   registerOpenEditor?: (key: string, commit: (() => Promise<OpenEditorCommit>) | null) => void
+  /** The form is a read-only preview of a new record (ItemEditForm `preview`): line grids draw
+   *  themselves read-only. */
+  preview?: boolean
 }
 
 /** What committing an open line editor did. */

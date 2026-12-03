@@ -77,6 +77,7 @@ const TITLE_DEFAULT = {
 }
 // Per-test fixture: what the form is configured with and extra server answers.
 let fx: {
+  layout?: ActiveLayoutData
   fieldConfig: CMSField[]
   relations: CMSRelation[]
   defaults: unknown[]
@@ -94,7 +95,7 @@ function makeClient() {
       const p = cmd._path
       const extra = fx.answer?.(cmd)
       if (extra !== undefined) return extra
-      if (p === '/collection-layouts/active') return { data: LAYOUT }
+      if (p === '/collection-layouts/active') return { data: fx.layout ?? LAYOUT }
       if (p === '/field-config/orders') return { data: fx.fieldConfig }
       if (p === '/data-model/relations/for/orders') return { data: fx.relations }
       if (p === '/field-rules') return { data: fx.fieldRules }
@@ -253,4 +254,41 @@ describe('ItemEditForm preview', () => {
     expect(create?.className.split(/\s+/).includes('hidden')).toBe(false)
     expect(host.querySelector('[data-field="title"] [inert] input')).toBeNull()
   })
+
+  it('a steps form: no Save Progress on the last step (control: the same form without preview has it)', async () => {
+    const STEPS: ActiveLayoutData = {
+      ...LAYOUT,
+      layout: { ...(LAYOUT.layout as NonNullable<ActiveLayoutData['layout']>), tab_mode: 'steps' },
+      groups: [
+        { id: 1, key: 'one', label: 'One', type: 'tab', icon: null, sort: 0, is_collapsed: false },
+        { id: 2, key: 'two', label: 'Two', type: 'tab', icon: null, sort: 1, is_collapsed: false }
+      ],
+      assignments: [
+        { field: 'title', sort: 0, group_key: 'one', is_visible: true },
+        { field: 'notes', sort: 1, group_key: 'two', is_visible: true }
+      ]
+    }
+    const lastStep = async () => {
+      await settle(() => !!input('title'))
+      const next = [...host.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Next'
+      )
+      // the form may reopen on the step it was left on (remembered per form)
+      if (next) await act(async () => next.click())
+      await settle(() => !!input('notes'))
+      expect(host.textContent).toContain('Step 2 of 2')
+    }
+    const saveProgress = () =>
+      [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Save Progress')
+    fx = { ...fx, defaults: [], layout: STEPS }
+    await mountNew({ title: 'X' }, { errors: {} })
+    await lastStep()
+    expect(saveProgress()).toBeUndefined()
+    act(() => root.unmount())
+    root = createRoot(host)
+    fx = { ...fx, defaults: [], layout: STEPS }
+    await mountNew({ title: 'X' }, null)
+    await lastStep()
+    expect(saveProgress()).toBeDefined()
+  }, 30_000)
 })

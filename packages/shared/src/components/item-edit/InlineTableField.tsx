@@ -1630,7 +1630,7 @@ export function InlineTableField({
   submissionErrors,
   prefillParentId,
   parentFieldKey,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   emptyLabel,
   editorMode
 }: {
@@ -1727,6 +1727,9 @@ export function InlineTableField({
   const drill = useDrilldown()
   const qc = useQueryClient()
   const staging = useO2MStaging()
+  // A read-only preview of a new record (ItemEditForm `preview`) draws its line grids read-only:
+  // no Add toolbar, no + Add row, no row delete, no "line changes wait for Save" chip.
+  const readOnly = readOnlyProp || staging?.preview === true
   const liveRows = useLiveRows()
   const stagedRels = useStagedRelations()
   const addendumO2MEntries = useAddendumO2M()[parentFieldKey ?? ''] ?? []
