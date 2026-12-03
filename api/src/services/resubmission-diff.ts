@@ -2,6 +2,7 @@ import type { FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { jsonValue } from '../db/sql-dialect.js'
 import type { User } from '../types.js'
+import { isAdminMoveRow } from './admin-move-note.js'
 import { linkLabelKey, linkLabelsAsUser } from './ai-link-labels.js'
 import { isDerivedField } from './approval-brief.js'
 import { selectInChunks } from './db-batch.js'
@@ -60,6 +61,8 @@ export interface HistRow {
   user: string | null
   comment: string | null
   timestamp: Date | string
+  /** The transition the move ran; null on an administrator's forced move. */
+  transition?: string | number | null
 }
 
 export interface StateRow {
@@ -146,9 +149,6 @@ const up = (v: unknown) => String(v ?? '').toUpperCase()
 const ms = (t: Date | string) => new Date(t).getTime()
 const bit = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true'
 
-/** A move an administrator forced (services/pipeline-move-state.ts): never someone's ask. */
-const ADMIN_MOVE = /^Moved by an administrator:/
-
 /**
  * The window to describe, or null when the record is not back after a send back.
  *
@@ -184,7 +184,7 @@ export function resubmissionWindow(
   if (back < 0) return null
   const sentBack = rows[back]
   if (up(sentBack.from_state) !== cur) return null
-  if (ADMIN_MOVE.test(String(sentBack.comment ?? ''))) return null
+  if (isAdminMoveRow(sentBack)) return null
   // The record's latest entry into this step, after the send back, is the return.
   for (let i = rows.length - 1; i > back; i--) {
     if (up(rows[i].to_state) === cur) return { sentBack, returned: rows[i] }
@@ -482,7 +482,15 @@ export async function buildResubmissionDiff(
       .where({ instance: instance.id })
       .orderBy('timestamp', 'desc')
       .limit(MAX_HISTORY)
-      .select('id', 'from_state', 'to_state', 'user', 'comment', 'timestamp') as Promise<HistRow[]>,
+      .select(
+        'id',
+        'from_state',
+        'to_state',
+        'user',
+        'comment',
+        'timestamp',
+        'transition'
+      ) as Promise<HistRow[]>,
     db('nivaro_workflow_states')
       .where({ template: instance.template })
       .select('id', 'sort', 'label', 'is_terminal') as Promise<StateRow[]>

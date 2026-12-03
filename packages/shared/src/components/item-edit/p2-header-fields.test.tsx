@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import { transitionToastText, withoutSkippedSendBacks } from '../panels/PipelinePanel'
+import { sendBackVerb, transitionToastText, withoutSkippedSendBacks } from '../panels/PipelinePanel'
 import { clearableParents } from './FieldRow'
 import { fileDisplayName } from './FilePickerField'
 import { DeleteLineButton } from './InlineTableField'
@@ -76,6 +76,39 @@ describe('transitionToastText (b09-N9)', () => {
   })
   it('falls back to the old words with nothing to go on', () => {
     expect(transitionToastText(null, 'zz', null)).toBe('Transition executed')
+  })
+  it('says the state once when the move is named like it (bids walk L4)', () => {
+    const same = {
+      instance: { current_state: 's1' },
+      states: [
+        { id: 's1', label: 'Sent to vendor' },
+        { id: 's2', label: 'Vendor asked for changes' }
+      ],
+      available_transitions: [{ id: 't1', label: 'vendor asked for changes ', to_state: 's2' }]
+    }
+    expect(transitionToastText(same, 't1', {})).toBe('Now Vendor asked for changes')
+  })
+})
+
+describe('sendBackVerb (bids walk L5)', () => {
+  it('a decline says Declined, a reject Rejected, a real send back Sent back', () => {
+    expect(sendBackVerb({ transition_label: 'Decline' })).toBe('Declined')
+    expect(sendBackVerb({ transition_label: 'Decline bid' })).toBe('Declined')
+    expect(sendBackVerb({ transition_label: 'Reject' })).toBe('Rejected')
+    expect(sendBackVerb({ transition_label: 'Send back' })).toBe('Sent back')
+    expect(sendBackVerb({ transition_label: null })).toBe('Sent back')
+    expect(sendBackVerb({})).toBe('Sent back')
+  })
+  it('a move into a step the pipeline names declined or rejected says so too', () => {
+    expect(sendBackVerb({ transition_label: 'Return', to_state_label: 'Declined' })).toBe(
+      'Declined'
+    )
+    expect(
+      sendBackVerb({ transition_label: 'Return', to_state_label: 'Rejected by finance' })
+    ).toBe('Rejected')
+    expect(sendBackVerb({ transition_label: 'Return', to_state_label: 'Created' })).toBe(
+      'Sent back'
+    )
   })
 })
 

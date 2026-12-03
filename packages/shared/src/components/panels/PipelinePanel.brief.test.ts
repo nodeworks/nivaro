@@ -38,4 +38,23 @@ describe('"What changed since you sent it back" in a confirm (bids walk M6)', ()
     expect(resubmissionFitsMove(null, { sort: 3 })).toBe(false)
     expect(resubmissionFitsMove(cur, { sort: null })).toBe(false)
   })
+  it('bids-shaped sorts: levels 3–5, PO created 6, Declined 7, Canceled terminal (review I1)', () => {
+    const level = { sort: 4, key: 'level_2' }
+    // Approve into the completion keeps it…
+    expect(resubmissionFitsMove(level, { sort: 6, key: 'po_created', is_terminal: true })).toBe(
+      true
+    )
+    expect(resubmissionFitsMove(level, { sort: 5, key: 'level_3' })).toBe(true)
+    // …a terminal decline / cancel / reject never shows it, though it sorts after the level.
+    expect(resubmissionFitsMove(level, { sort: 7, key: 'declined', is_terminal: true })).toBe(false)
+    expect(resubmissionFitsMove(level, { sort: 8, key: 'canceled', is_terminal: 1 })).toBe(false)
+    expect(resubmissionFitsMove(level, { sort: 9, key: 'po_rejected', is_terminal: true })).toBe(
+      false
+    )
+    expect(
+      resubmissionFitsMove(level, { sort: 7, key: null, label: 'Declined', is_terminal: true })
+    ).toBe(false)
+    // EFP bids' Decline now goes BACK to Created (`started`): a backward move never shows it.
+    expect(resubmissionFitsMove(level, { sort: 1, key: 'started' })).toBe(false)
+  })
 })

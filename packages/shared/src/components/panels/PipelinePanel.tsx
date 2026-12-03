@@ -600,18 +600,34 @@ export function briefWarnings(lines: BriefLineView[] | null | undefined): BriefL
   return (lines ?? []).filter((l) => l.tone === 'warn' || l.tone === 'danger')
 }
 
-/** One brief line's identity — the strip and the amber warning say a line once. */
+/** A finished step that is not a completion: cancel, decline, reject (by key, else label). */
+const ENDS_WITHOUT_COMPLETING = /(^|[_\s-])(cancel|declin|reject)/i
+
 /** "What changed since you sent it back" belongs to the move that takes the record ON from the
- *  step it came back to (the approval), never to a send back, a sideways move or a move whose
- *  landing is not known (bids walk M6: it filled Decline's confirm). */
+ *  step it came back to (the approval, a completion included), never to a send back, a sideways
+ *  move, a finished step that ends it without completing (Decline / Cancel / Reject — bids sorts
+ *  Declined after every level), or a move whose landing is not known (bids walk M6). */
 export function resubmissionFitsMove(
   current: { sort?: number | null } | null | undefined,
-  landed: { sort?: number | null } | null | undefined
+  landed:
+    | {
+        sort?: number | null
+        key?: string | null
+        label?: string | null
+        is_terminal?: unknown
+      }
+    | null
+    | undefined
 ): boolean {
   if (current?.sort == null || landed?.sort == null) return false
-  return Number(landed.sort) > Number(current.sort)
+  if (Number(landed.sort) <= Number(current.sort)) return false
+  const terminal = !!landed.is_terminal && landed.is_terminal !== '0'
+  if (terminal && ENDS_WITHOUT_COMPLETING.test(String(landed.key || landed.label || '')))
+    return false
+  return true
 }
 
+/** One brief line's identity — the strip and the amber warning say a line once. */
 export function briefLineKey(l: Pick<BriefLineView, 'label' | 'text'>): string {
   return `${(l.label ?? '').trim().toLowerCase()}|${(l.text ?? '').trim().toLowerCase()}`
 }
@@ -914,7 +930,11 @@ export function transitionToastText(
     null
   const before = data?.instance?.current_state ?? null
   if (before && newId && String(before) === String(newId)) return 'Nothing moved'
-  if (tx?.label && toLabel) return `${tx.label} — now ${toLabel}`
+  if (tx?.label && toLabel)
+    // "Vendor asked for changes — now Vendor asked for changes" says it twice (bids walk L4).
+    return tx.label.trim().toLowerCase() === toLabel.trim().toLowerCase()
+      ? `Now ${toLabel}`
+      : `${tx.label} — now ${toLabel}`
   if (toLabel) return `Moved to ${toLabel}`
   return tx?.label ? `${tx.label} done` : 'Transition executed'
 }
@@ -1075,6 +1095,24 @@ function moveConfirms(
   return mode === 'optional' || mode === 'required' || asksFirst(tx, states, currentStateId)
 }
 
+/**
+ * The past-tense verb for a backward move: "Declined" for a decline, "Rejected" for a reject
+ * (by the move's own label, else the step it landed in), "Sent back" otherwise (bids walk L5:
+ * a Decline read "Sent back by Review Admin").
+ */
+export function sendBackVerb(
+  entry: Pick<PipelineHistoryEntry, 'transition_label'> & { to_state_label?: string | null }
+): 'Declined' | 'Rejected' | 'Sent back' {
+  for (const text of [entry.transition_label, entry.to_state_label]) {
+    const t = String(text ?? '')
+      .trim()
+      .toLowerCase()
+    if (/^declin/.test(t)) return 'Declined'
+    if (/^reject/.test(t)) return 'Rejected'
+  }
+  return 'Sent back'
+}
+
 function SendBackNotice({ entry }: { entry: PipelineHistoryEntry }) {
   const who =
     [entry.first_name, entry.last_name].filter(Boolean).join(' ') || entry.user_email || 'Someone'
@@ -1094,7 +1132,8 @@ function SendBackNotice({ entry }: { entry: PipelineHistoryEntry }) {
           {entry.comment}
         </p>
         <p className='mt-0.5 text-[11.5px] text-amber-800/80 dark:text-amber-300/80'>
-          Sent back by {withBehalf(who, entry)} · <RelativeTime value={entry.timestamp} />
+          {sendBackVerb(entry)} by {withBehalf(who, entry)} ·{' '}
+          <RelativeTime value={entry.timestamp} />
         </p>
       </div>
     </div>
@@ -1821,7 +1860,7 @@ function StateTrack({
                             {isMachineEntry(h) ? (
                               <>
                                 <p className='font-medium'>
-                                  {isSendback ? '↩ Sent back · ' : ''}
+                                  {isSendback ? `↩ ${sendBackVerb(h)} · ` : ''}
                                   {machineHeadline(h)}
                                 </p>
                                 {machineDetail(h) && (
@@ -1832,7 +1871,8 @@ function StateTrack({
                               </>
                             ) : (
                               <p className='font-medium'>
-                                {isSendback ? '↩ Sent back by' : 'Approved by'} {entryName(h)}
+                                {isSendback ? `↩ ${sendBackVerb(h)} by` : 'Approved by'}{' '}
+                                {entryName(h)}
                               </p>
                             )}
                             {hopSpan && (

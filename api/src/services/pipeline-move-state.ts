@@ -13,6 +13,7 @@
  * approval runs only through the real transition path.
  */
 import { db } from '../db/index.js'
+import { adminMoveComment } from './admin-move-note.js'
 import { chainFields } from './chain-columns.js'
 import { originFields } from './note-authorship.js'
 import { noteViewAsHistory } from './view-as-attribution.js'
@@ -101,7 +102,7 @@ export async function moveRecordToState(input: MoveStateInput): Promise<MoveStat
         to_state: target.id,
         transition: null,
         user: input.userId,
-        comment: `Moved by an administrator: ${reason}`,
+        comment: adminMoveComment(reason),
         timestamp: now,
         ...(await originFields('nivaro_workflow_history', 'person'))
       })

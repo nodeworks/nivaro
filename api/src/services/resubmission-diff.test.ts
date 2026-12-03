@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { adminMoveComment, isAdminMoveRow } from './admin-move-note.js'
 
 vi.mock('../db/index.js', () => ({ db: vi.fn() }))
 vi.mock('./approval-brief.js', () => ({ isDerivedField: () => false }))
@@ -112,10 +113,26 @@ describe('resubmission window (rt8 #12)', () => {
       h(1, 'req', 'l1', '2026-11-01T10:00:00Z'),
       h(2, 'l1', 'req', '2026-11-02T10:00:00Z', 'beth', 'Need the quote'),
       h(3, 'req', 'l1', '2026-11-03T10:00:00Z'),
-      h(4, 'l1', 'req', '2026-11-04T10:00:00Z', 'admin', 'Moved by an administrator: walk done'),
+      h(4, 'l1', 'req', '2026-11-04T10:00:00Z', 'admin', adminMoveComment('walk done')),
       h(5, 'req', 'l1', '2026-11-05T10:00:00Z')
     ]
     expect(resubmissionWindow(hist, states, 'l1')).toBe(null)
+  })
+
+  it('a send back through a transition is one, whatever its comment says (review M2)', () => {
+    const typed = {
+      ...h(2, 'l1', 'req', '2026-11-02T10:00:00Z', 'beth', adminMoveComment('my own words')),
+      transition: 'tx-send-back'
+    }
+    const hist = [
+      h(1, 'req', 'l1', '2026-11-01T10:00:00Z'),
+      typed,
+      h(3, 'req', 'l1', '2026-11-03T10:00:00Z')
+    ]
+    expect(resubmissionWindow(hist, states, 'l1')?.sentBack.id).toBe(2)
+    expect(isAdminMoveRow({ transition: null, comment: adminMoveComment('x') })).toBe(true)
+    expect(isAdminMoveRow({ transition: 7, comment: adminMoveComment('x') })).toBe(false)
+    expect(isAdminMoveRow({ transition: null, comment: 'Fix line 2' })).toBe(false)
   })
 })
 
