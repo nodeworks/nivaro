@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { keepNewestActivity } from '../../../hooks/presence-typing-strip.js'
+import { keepNewestActivity, keepNewestInput } from '../../../hooks/presence-typing-strip.js'
 import type { BoardLive } from '../../../services/realtime-board.js'
 
 describe('M3 — a background tab never makes an active person idle (newest activity wins)', () => {
@@ -38,6 +38,25 @@ describe('M3 — a background tab never makes an active person idle (newest acti
     const p: Record<string, unknown> = { last_active: 'not a date', is_idle: true }
     keepNewestActivity(p, stored)
     expect(p).toEqual({})
+  })
+
+  it('#1394 — last_input (key/click/tap) keeps the newest too, judged on its own column', () => {
+    // A background tab: newest last_active (a mouse passed over it), older last_input.
+    const p: Record<string, unknown> = {
+      last_active: '2026-11-18T12:00:05.000Z',
+      last_input: '2026-11-18T11:00:00.000Z',
+      is_idle: false
+    }
+    keepNewestActivity(p, stored)
+    keepNewestInput(p, '2026-11-18T11:59:00.000Z')
+    expect(p).toEqual({ last_active: '2026-11-18T12:00:05.000Z', is_idle: false })
+    const q: Record<string, unknown> = { last_input: '2026-11-18T12:00:01.000Z' }
+    keepNewestInput(q, stored)
+    expect(q).toEqual({ last_input: '2026-11-18T12:00:01.000Z' })
+    // Nothing stored yet (column new, or an older client wrote the row): written as sent.
+    const r: Record<string, unknown> = { last_input: '2026-11-18T11:00:00.000Z' }
+    keepNewestInput(r, null)
+    expect(r.last_input).toBe('2026-11-18T11:00:00.000Z')
   })
 })
 

@@ -63,8 +63,17 @@ export function dndActive(prefs: Record<string, unknown>, now = Date.now()): boo
   return !(d.until && new Date(d.until).getTime() <= now)
 }
 
+/** Stuck needs a deliberate input (a key, click or tap) this recent. */
 export const STUCK_INPUT_MS = 5 * 60_000
+/** Same page, nothing changed, this long → stuck. */
 export const STUCK_AFTER_MS = 10 * 60_000
+/**
+ * …and no longer than this. Stuck is "at the keyboard and not getting anywhere, right now" — a
+ * moment someone could help. Three hours on one record with nothing saved is a page left open,
+ * not a person struggling (EFP prod 2026-12-03: "stuck for 3h 20m" on a tab open since 2:43 PM).
+ * Past the cap the person reads as active, or idle by the idle rule.
+ */
+export const STUCK_MAX_MS = 45 * 60_000
 
 export type PresenceState = 'active' | 'idle' | 'stuck'
 
@@ -72,12 +81,22 @@ export interface StuckInput {
   now: number
   /** The existing idle verdict (flag + last_active + "appear away"). */
   idle: boolean
-  /** Last real input, epoch ms. */
+  /** Last real input of any kind (mousemove and scroll included), epoch ms. */
   lastActive: number | null
+  /**
+   * Last deliberate input (key, click, tap — user_presence.last_input), epoch ms. Undefined or
+   * null when the client does not report it (older builds): lastActive stands in, the old rule.
+   */
+  lastInput?: number | null
   /** Last route change, epoch ms. */
   routeSince: number | null
   /** Last request that changed something, epoch ms. */
   lastChangeAt: number | null
+}
+
+/** The input time the stuck rule weighs: the deliberate one when the client reports it. */
+export function stuckInputAt(p: { lastActive: number | null; lastInput?: number | null }) {
+  return p.lastInput ?? p.lastActive
 }
 
 export function classifyPresence(i: StuckInput): {
@@ -85,13 +104,15 @@ export function classifyPresence(i: StuckInput): {
   stuck_minutes: number | null
 } {
   if (i.idle) return { state: 'idle', stuck_minutes: null }
-  if (i.lastActive == null || i.now - i.lastActive > STUCK_INPUT_MS) {
+  const input = stuckInputAt(i)
+  if (input == null || i.now - input > STUCK_INPUT_MS) {
     return { state: 'active', stuck_minutes: null }
   }
   if (i.routeSince == null) return { state: 'active', stuck_minutes: null }
   const since = Math.max(i.routeSince, i.lastChangeAt ?? 0)
-  if (i.now - since < STUCK_AFTER_MS) return { state: 'active', stuck_minutes: null }
-  return { state: 'stuck', stuck_minutes: Math.floor((i.now - since) / 60_000) }
+  const on = i.now - since
+  if (on < STUCK_AFTER_MS || on > STUCK_MAX_MS) return { state: 'active', stuck_minutes: null }
+  return { state: 'stuck', stuck_minutes: Math.floor(on / 60_000) }
 }
 
 /** Writes a page makes on its own — none of them is the person getting anywhere. */
@@ -229,19 +250,37 @@ async function lastSearchChanges(
   return out
 }
 
+/** One person for stuckMinutes: the idle verdict and both input times, epoch ms. */
+export interface StuckPerson {
+  id: string
+  idle: boolean
+  lastActive: number | null
+  /** user_presence.last_input; null when the client does not report it. */
+  lastInput?: number | null
+}
+
+/** A presence row's input times, epoch ms (last_input is null on rows older clients wrote). */
+export function presenceRowInputs(r: Record<string, unknown>): {
+  lastActive: number | null
+  lastInput: number | null
+} {
+  return { lastActive: ms(r.last_active), lastInput: ms(r.last_input) }
+}
+
 /**
  * The stuck verdict for people already classified active/idle. Returns
  * upper-cased id → minutes stuck, for the stuck ones only. Never throws: a
  * missing table or a failed read just means nobody reads as stuck.
  */
 export async function stuckMinutes(
-  people: ReadonlyArray<{ id: string; idle: boolean; lastActive: number | null }>,
+  people: ReadonlyArray<StuckPerson>,
   now = Date.now()
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>()
-  const active = people.filter(
-    (p) => !p.idle && p.lastActive != null && now - p.lastActive <= STUCK_INPUT_MS
-  )
+  const active = people.filter((p) => {
+    const input = stuckInputAt(p)
+    return !p.idle && input != null && now - input <= STUCK_INPUT_MS
+  })
   if (active.length === 0) return out
   try {
     const ids = active.map((p) => p.id).slice(0, 500)
@@ -270,7 +309,9 @@ export async function stuckMinutes(
     const changeRows = (await db
       .from(isMssql(db) ? db.raw('?? WITH (NOLOCK)', ['nivaro_api_logs']) : 'nivaro_api_logs')
       .whereIn('user', onRecord)
-      .where('created_at', '>', new Date(now - STUCK_AFTER_MS - 60_000))
+      // Back as far as the cap: a save 30 minutes ago on a page open for three hours is stuck
+      // for 30 minutes, and without that save in view the page would read as open three hours.
+      .where('created_at', '>', new Date(now - STUCK_MAX_MS - 60_000))
       .whereIn('method', ['POST', 'PUT', 'PATCH', 'DELETE'])
       .where('status', '<', 400)
       .where((q) => {
@@ -288,6 +329,7 @@ export async function stuckMinutes(
         now,
         idle: false,
         lastActive: p.lastActive,
+        lastInput: p.lastInput ?? null,
         routeSince: routeSince.get(key) ?? null,
         lastChangeAt: Math.max(lastChange.get(key) ?? 0, lastSearch.get(key) ?? 0) || null
       })
@@ -390,12 +432,9 @@ export async function stuckForViewer(
     !!person.manager_id && String(person.manager_id).toUpperCase() === viewer.id.toUpperCase()
   if (!viewer.isAdmin && !isManager) return null
   const idle = presenceRowIdle(presenceRow, !!opts.away)
-  const lastActive = presenceRow.last_active
-    ? new Date(presenceRow.last_active as string).getTime()
-    : null
-  const minutes = (await stuckMinutes([{ id: person.id, idle, lastActive }])).get(
-    person.id.toUpperCase()
-  )
+  const minutes = (
+    await stuckMinutes([{ id: person.id, idle, ...presenceRowInputs(presenceRow) }])
+  ).get(person.id.toUpperCase())
   if (minutes == null) return null
   const path = (presenceRow.current_path as string | null) ?? null
   let labels = new Map<string, string>()
@@ -451,7 +490,7 @@ export async function stuckForPeople(
       rows.map((r) => ({
         id: String(r.user_id),
         idle: presenceRowIdle(r, away.has(String(r.user_id).toUpperCase())),
-        lastActive: r.last_active ? new Date(r.last_active as string).getTime() : null
+        ...presenceRowInputs(r)
       }))
     )
     if (stuck.size === 0) return out

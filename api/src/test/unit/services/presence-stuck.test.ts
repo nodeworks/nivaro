@@ -37,7 +37,9 @@ import {
   isRecordPagePath,
   lastSearchChange,
   presenceRowIdle,
+  presenceRowInputs,
   STUCK_AFTER_MS,
+  STUCK_MAX_MS,
   stuckLabel,
   stuckMinutes
 } from '../../../services/presence-stuck.js'
@@ -118,6 +120,76 @@ describe('classifyPresence', () => {
   })
 })
 
+describe('stuck needs deliberate input and a page open no longer than the cap (#1394)', () => {
+  const base = { now: NOW, idle: false, lastChangeAt: null }
+
+  it('Nicholas (EFP prod 2026-12-03): 3h 20m on one record, only a mouse passing → not stuck', () => {
+    // Tab on /records/warehouse_contacts/2 since 2:43 PM, no saves; mousemove kept last_active
+    // fresh (6:04 PM), but nobody pressed a key or clicked.
+    const nicholas = {
+      ...base,
+      lastActive: min(1),
+      lastInput: min(200),
+      routeSince: min(200)
+    }
+    expect(classifyPresence(nicholas)).toEqual({ state: 'active', stuck_minutes: null })
+    // An older client (no last_input): the cap alone still clears him.
+    expect(classifyPresence({ ...nicholas, lastInput: null }).state).toBe('active')
+    expect(classifyPresence({ ...nicholas, lastInput: undefined }).state).toBe('active')
+  })
+
+  it('15 minutes on a record, typing, nothing saved → stuck', () => {
+    expect(
+      classifyPresence({ ...base, lastActive: min(0), lastInput: min(1), routeSince: min(15) })
+    ).toEqual({ state: 'stuck', stuck_minutes: 15 })
+  })
+
+  it('50 minutes on a record, still typing → not stuck (past the 45-minute cap)', () => {
+    expect(
+      classifyPresence({ ...base, lastActive: min(0), lastInput: min(0), routeSince: min(50) })
+    ).toEqual({ state: 'active', stuck_minutes: null })
+    expect(STUCK_MAX_MS).toBe(45 * 60_000)
+    // The cap counts from the later of the route change and the last save.
+    expect(
+      classifyPresence({
+        ...base,
+        lastActive: min(0),
+        lastInput: min(0),
+        routeSince: min(180),
+        lastChangeAt: min(30)
+      })
+    ).toEqual({ state: 'stuck', stuck_minutes: 30 })
+    // The edges: exactly 45 minutes is still stuck, a minute more is not.
+    const at = (m: number) =>
+      classifyPresence({ ...base, lastActive: min(0), lastInput: min(0), routeSince: min(m) }).state
+    expect(at(45)).toBe('stuck')
+    expect(at(46)).toBe('active')
+  })
+
+  it('a fresh mouse over the page does not stand in for a key press', () => {
+    expect(
+      classifyPresence({ ...base, lastActive: min(0), lastInput: min(6), routeSince: min(15) })
+        .state
+    ).toBe('active')
+  })
+
+  it('an older client (no last_input) falls back to last_active, as before', () => {
+    expect(
+      classifyPresence({ ...base, lastActive: min(1), lastInput: null, routeSince: min(15) })
+    ).toEqual({ state: 'stuck', stuck_minutes: 15 })
+  })
+
+  it('reads both input times off a presence row', () => {
+    expect(
+      presenceRowInputs({
+        last_active: new Date(min(1)).toISOString(),
+        last_input: new Date(min(7))
+      })
+    ).toEqual({ lastActive: min(1), lastInput: min(7) })
+    expect(presenceRowInputs({ last_active: null })).toEqual({ lastActive: null, lastInput: null })
+  })
+})
+
 describe('what counts as changing something', () => {
   it('is a successful write that is not the page talking to itself', () => {
     expect(isChangeRequest('PATCH', '/api/items/orders/5', 200)).toBe(true)
@@ -185,6 +257,31 @@ describe('stuckMinutes', () => {
     const out = await stuckMinutes([{ id: 'AAAA', idle: false, lastActive: min(1) }], NOW)
     expect(out.size).toBe(0)
     expect(state.calls.some(([t]) => t === 'nivaro_api_logs')).toBe(false)
+  })
+
+  it('a stale key press skips every read even while the mouse keeps last_active fresh', async () => {
+    const out = await stuckMinutes(
+      [{ id: 'AAAA', idle: false, lastActive: min(0), lastInput: min(200) }],
+      NOW
+    )
+    expect(out.size).toBe(0)
+    expect(state.calls).toEqual([])
+  })
+
+  it('Nicholas end to end: a record page open 3h 20m, nothing saved → not stuck', async () => {
+    state.rows.set('nivaro_admin_journeys', [
+      [{ user: 'AAAA', since: new Date(min(200)) }],
+      [{ user: 'AAAA', path: '/records/warehouse_contacts/2', entered_at: new Date(min(200)) }]
+    ])
+    state.rows.set('nivaro_api_logs', [[], []])
+    // An older client (no last_input) with a fresh last_active: today's rule plus the cap.
+    const out = await stuckMinutes([{ id: 'AAAA', idle: false, lastActive: min(1) }], NOW)
+    expect(out.size).toBe(0)
+    // The save read looks back as far as the cap, so an older save still bounds the minutes.
+    const since = state.calls.find(
+      ([t, m, a]) => t === 'nivaro_api_logs' && m === 'where' && a[0] === 'created_at'
+    )
+    expect((since?.[2][2] as Date).getTime()).toBe(NOW - STUCK_MAX_MS - 60_000)
   })
 
   it('never flags a list page — reading and filtering there is the work', async () => {
