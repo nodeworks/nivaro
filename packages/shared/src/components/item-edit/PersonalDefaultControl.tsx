@@ -126,35 +126,36 @@ export function clearPersonalDefault(api: PersonalDefaultsApi, field: string): P
 // Width steps and touch sizes, as attribute rules this control owns: a host stylesheet that
 // loads later (efp-new's global.css) re-declares plain utilities (`.h-7`, `.opacity-0`,
 // `hidden`) and would beat responsive or media-variant classes (gotchas "Host CSS loads after
-// full.css"), so every rule here outranks a single class. The label row of a field with a slot
-// is the container (`data-pd-row`), so the steps follow the FIELD's width, not the viewport: a
-// col_span 1 of 4 column on a wide desktop compacts exactly like a phone.
-//   ≥ 320px   every label in words
-//   < 320px   secondary pieces (Your default, Undo, Clear default) become icons with their tip;
-//             Make / Update default keep their words (the one action worth reading)
-//   < 192px   Make / Update default become their icon too
-// Reserve: the slot always takes the width of the WIDEST state this field can reach at that
-// step (Update default · Clear default; on a new record the prefilled Your default · Undo ·
-// Clear default), so no state change ever re-wraps the label row. A container query sees the
-// row's width, not the room a long label leaves, so "fold when crowded" would need per-field
-// JS measuring; a fixed reserve is deterministic and costs nothing. A crowded row wraps the
-// slot onto its own line once, at render, and it stays there.
+// full.css"), so every rule here outranks a single class.
+// The slot's host (`data-pd-host`, the right end of the field's label row) takes the room the
+// label and its chips leave: flex-basis 0, grow 1, so it never pushes the row onto a second
+// line (it wraps only when less than one icon's width is left). The host is the container, so the
+// steps follow the room actually left beside the label, at any column width or viewport:
+//   room ≥ 13rem (16rem on a new record)  every label in words
+//   less                                   secondary pieces (Your default, Undo, Clear default)
+//                                          become icons with their tip; Make / Update default
+//                                          keep their words (the one action worth reading)
+//   < 9rem                                 Make / Update default become their icon too
+// A state change (Make default → Your default · Clear default) never changes the host's width,
+// so it never re-wraps the row. Before 2026-12-03 the slot reserved a fixed 13rem in the row: a
+// long label beside it ("Supporting Warehouse" + its icons) wrapped the slot onto its own line
+// and pushed that field's input below its neighbours'.
 // Touch (no hover + coarse pointer): every action's invisible hit area grows to 44px tall,
 // reaching mostly upward (16px) and 8px down so it never covers the input below; the
 // confirm's Cancel / Save grow to 44px; the ⋯ trigger is always shown.
 export const PERSONAL_DEFAULT_CSS = `
-[data-pd-row]{container-type:inline-size;container-name:nvrpd}
-[data-personal-default-slot]{min-width:13rem}
-[data-personal-default-slot][data-pd-new]{min-width:16rem}
+[data-pd-host]{flex:1 1 0%;min-width:1.25rem;display:inline-flex;align-items:center;justify-content:safe flex-end;gap:.25rem;container-type:inline-size;container-name:nvrpd}
+[data-pd-host]:has([data-pd-new]){min-width:3.5rem}
 [data-personal-default-slot] [data-pd-icon]{display:none}
-@container nvrpd (max-width: 319px){
-[data-personal-default-slot],[data-personal-default-slot][data-pd-new]{min-width:9rem}
+@container nvrpd (max-width: 207px){
 [data-personal-default-slot] [data-pd-label]{display:none}
 [data-personal-default-slot] [data-pd-icon]{display:inline-block}
 }
-@container nvrpd (max-width: 191px){
-[data-personal-default-slot]{min-width:3.25rem}
-[data-personal-default-slot][data-pd-new]{min-width:5rem}
+@container nvrpd (max-width: 255px){
+[data-personal-default-slot][data-pd-new] [data-pd-label]{display:none}
+[data-personal-default-slot][data-pd-new] [data-pd-icon]{display:inline-block}
+}
+@container nvrpd (max-width: 143px){
 [data-personal-default-slot] [data-pd-primary]{display:none}
 }
 @media (hover: none) and (pointer: coarse){
