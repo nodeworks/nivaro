@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useRef, useState } from 'react'
 import { useNivaroClient, useParentDraft } from '../../context'
 import { get } from '../../lib/commands'
 import { htmlToText } from '../../lib/sanitize-html'
+import { choiceLabel } from '../../lib/utils'
 import type { NestedOps } from './types'
 
 // ─── Display template ──────────────────────────────────────────────────────────
@@ -573,3 +574,31 @@ export function richTextToPlain(val: unknown): string | null {
 }
 
 const stripTags = htmlToText
+
+/**
+ * A select field's stored value named by its choice label ("Matrix pricing", never `matrix`):
+ * one value, or each value of a multi-select (an array or its JSON text) joined with ", ".
+ * Null when the field has no choices or the value matches none (bids walk L2).
+ */
+export function fieldChoiceLabel(options: unknown, val: unknown): string | null {
+  if (val === null || val === undefined || val === '') return null
+  const parsed = parseJson<{ choices?: Array<{ text?: string; value?: unknown }> }>(options)
+  const choices = Array.isArray(parsed?.choices) ? parsed.choices : []
+  if (choices.length === 0) return null
+  const one = (v: unknown): string | null => {
+    const hit = choices.find((c) => c && String(c.value) === String(v))
+    return hit?.text != null ? choiceLabel(hit.text) : null
+  }
+  let list: unknown[] | null = Array.isArray(val) ? val : null
+  if (!list && typeof val === 'string' && val.trim().startsWith('[')) {
+    const arr = parseJson<unknown[]>(val)
+    if (Array.isArray(arr)) list = arr
+  }
+  if (list) {
+    const named = list.map((v) => one(v))
+    if (named.every((x) => x == null)) return null
+    return list.map((v, i) => named[i] ?? String(v)).join(', ')
+  }
+  if (typeof val === 'object') return null
+  return one(val)
+}

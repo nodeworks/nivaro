@@ -2,12 +2,12 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import { fileDisplayName } from './FilePickerField'
+import { transitionToastText, withoutSkippedSendBacks } from '../panels/PipelinePanel'
 import { clearableParents } from './FieldRow'
+import { fileDisplayName } from './FilePickerField'
 import { DeleteLineButton } from './InlineTableField'
 import { summaryChoiceLabel } from './SummaryPanel'
 import { rosterInitials, rosterName } from './UserChip'
-import { transitionToastText, withoutSkippedSendBacks } from '../panels/PipelinePanel'
 
 describe('rosterInitials / rosterName (b11-N10)', () => {
   it('builds initials from the person, never from a redacted placeholder', () => {
@@ -140,6 +140,27 @@ describe('DeleteLineButton (b09-N7)', () => {
     })
     act(() => btn.click())
     expect(del).not.toHaveBeenCalled()
+    act(() => root.unmount())
+    vi.useRealTimers()
+  })
+  it('says "Delete?" in words while armed, and stays armed for about 3 s (bids walk L1)', () => {
+    vi.useFakeTimers()
+    const del = vi.fn()
+    const { host, root } = mount(true, del)
+    const btn = host.querySelector('button') as HTMLButtonElement
+    expect(btn.textContent).toBe('')
+    act(() => btn.click())
+    expect(btn.textContent).toContain('Delete?')
+    expect(btn.hasAttribute('data-armed')).toBe(true)
+    act(() => {
+      vi.advanceTimersByTime(2500)
+    })
+    expect(btn.textContent).toContain('Delete?')
+    act(() => {
+      vi.advanceTimersByTime(700)
+    })
+    expect(btn.textContent).toBe('')
+    expect(btn.hasAttribute('data-armed')).toBe(false)
     act(() => root.unmount())
     vi.useRealTimers()
   })

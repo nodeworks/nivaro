@@ -13,6 +13,7 @@ import {
   PanelBottomOpen,
   Rows3,
   SquarePen,
+  Trash2,
   X,
   Zap
 } from 'lucide-react'
@@ -166,6 +167,7 @@ import { restoreSkippedNote } from '../../lib/restore-skipped'
 import type { RuleProvenance } from '../../lib/rule-provenance'
 import { userErrorMessage } from '../../lib/safe-error'
 import { isFileCollection } from '../../lib/system-collections'
+import { useBelowSm } from '../../lib/use-below-md'
 import { useMyAccess } from '../../lib/use-permission'
 import { cn, formatNumber, formatRelative, titleCase, toLocalDateString } from '../../lib/utils'
 import { formulaInputsChanged } from '../../lib/write-formula'
@@ -211,6 +213,7 @@ import {
 import {
   applyDisplayTemplate,
   EMPTY_NESTED_OPS,
+  fieldChoiceLabel,
   parseJson,
   SENTINEL_FIELDS,
   SYSTEM_FIELDS
@@ -245,6 +248,7 @@ import {
   useO2MStaging,
   useStagedRelations
 } from './O2MStagingContext'
+import { PhoneRowEditorSheet } from './PhoneRowEditorSheet'
 import {
   isEmptyValue,
   type PartnerLineReport,
@@ -320,8 +324,10 @@ export function dropUnavailableValues(
   return { rows: out, dropped }
 }
 
-/** The line's × — labelled, and for a SAVED line a two-step: the first click arms it for 3 s
- *  ("Click again to delete"), the second deletes (b09-N7). A staged (unsaved) line goes at once. */
+/** The line's × — labelled, and for a SAVED line a two-step: the first click arms it for 3 s,
+ *  the second deletes (b09-N7). A staged (unsaved) line goes at once. Armed, it says so in words:
+ *  a solid red "Delete?" pill that grows left over the row's other icons from the same spot, so
+ *  the second press lands on it (bids walk L1: a faint tint on a 12 px × read as nothing). */
 export function DeleteLineButton({
   saved,
   onDelete
@@ -336,28 +342,45 @@ export function DeleteLineButton({
     return () => clearTimeout(t)
   }, [armed])
   return (
-    <button
-      type='button'
-      aria-label={armed ? 'Click again to delete this line' : 'Delete line'}
-      data-tip={armed ? 'Click again to delete' : 'Delete line'}
-      data-armed={armed ? '' : undefined}
-      onClick={(e) => {
-        e.stopPropagation()
-        if (saved && !armed) {
-          setArmed(true)
-          return
+    <span className='relative inline-flex'>
+      <button
+        type='button'
+        aria-label={armed ? 'Click again to delete this line' : 'Delete line'}
+        data-tip={armed ? undefined : 'Delete line'}
+        data-armed={armed ? '' : undefined}
+        onClick={(e) => {
+          e.stopPropagation()
+          if (saved && !armed) {
+            setArmed(true)
+            return
+          }
+          setArmed(false)
+          onDelete(e)
+        }}
+        onKeyDown={(e) => {
+          if (armed && e.key === 'Escape') {
+            e.stopPropagation()
+            setArmed(false)
+          }
+        }}
+        className={
+          armed
+            ? 'absolute right-0 top-1/2 z-10 inline-flex -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-md bg-red-600 py-1 pl-1.5 pr-2 text-[11px] font-semibold leading-none text-white shadow-[0_2px_8px_-2px_rgba(185,28,28,0.55)] outline-none ring-2 ring-red-600/25 transition-colors hover:bg-red-700 focus-visible:ring-red-400 dark:bg-red-500 dark:hover:bg-red-600'
+            : 'rounded p-0.5 text-slate-300 hover:text-red-500 focus-visible:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 dark:text-slate-500 dark:hover:text-red-400'
         }
-        setArmed(false)
-        onDelete(e)
-      }}
-      className={
-        armed
-          ? 'rounded bg-red-50 p-0.5 text-red-600 dark:bg-red-900/20 dark:text-red-400'
-          : 'rounded p-0.5 text-slate-300 hover:text-red-500'
-      }
-    >
-      <X className='h-3 w-3' />
-    </button>
+      >
+        {armed ? (
+          <>
+            <Trash2 className='h-3 w-3' aria-hidden />
+            Delete?
+          </>
+        ) : (
+          <X className='h-3 w-3' aria-hidden />
+        )}
+      </button>
+      {/* Keeps the ×'s slot while the pill floats over it, so nothing beside it moves. */}
+      {armed && <span className='block h-4 w-4' aria-hidden />}
+    </span>
   )
 }
 
@@ -1806,6 +1829,8 @@ export function InlineTableField({
   }, [splitHeight, splitHeightKey])
   const splitDragRef = useRef<{ startY: number; startH: number } | null>(null)
   const tableWrapRef = useRef<HTMLDivElement | null>(null)
+  // A phone opens the row editor as a bottom sheet (renderRowEditorPanel; bids walk I4).
+  const isPhone = useBelowSm()
   // Columns a person dragged wider or narrower, kept per grid in this browser.
   const gridCols = useGridColumnWidths(`${relatedCollection}:${parentFieldKey ?? manyField}`)
   // Assigned below once the row helpers exist (they sit past the loading
@@ -7219,6 +7244,9 @@ export function InlineTableField({
       }
       return isStaleVal ? <StaleValueFlag>{inner}</StaleValueFlag> : inner
     }
+    // A select field shows its choice's label, never the stored value (bids walk L2: `matrix`).
+    const choiceText = fieldChoiceLabel(col.options, val)
+    if (choiceText != null) return <OverflowCellText text={choiceText} />
     if (col.type === 'boolean')
       return (
         <span className={val ? 'text-emerald-600' : 'text-slate-400'}>{val ? 'Yes' : 'No'}</span>
@@ -7837,9 +7865,11 @@ export function InlineTableField({
   // Threshold, not configuration: the panel earns its place exactly when a row
   // stops fitting readably across the table, which is what column count tells
   // us. Narrow grids keep the inline editor.
+  // A phone always gets the panel, which it opens as a bottom sheet: a row of inputs across a
+  // sideways-scrolling grid puts most of them, and Save, off screen (bids walk I4).
   const rowEditorMode: 'panel' | 'inline' | 'split' = splitMode
     ? 'split'
-    : effectiveCols.filter((c) => !isSummaryCol(c)).length >= 6
+    : isPhone || effectiveCols.filter((c) => !isSummaryCol(c)).length >= 6
       ? 'panel'
       : 'inline'
 
@@ -8028,17 +8058,26 @@ export function InlineTableField({
     onDelete?: (e: React.MouseEvent) => void
     /** Docked (split) placement: the container owns the chrome. */
     bare?: boolean
+    /** Inside the phone sheet (PhoneRowEditorSheet): it owns the title and the buttons. */
+    phone?: boolean
   }
   const renderRowEditorBody = (args: RowEditorArgs) => (
     <div
       className={
-        args.bare
-          ? 'px-4 py-3'
-          : 'my-1.5 rounded-lg border border-nvr-cyan/40 bg-white px-4 py-3 shadow-[0_6px_24px_-8px_rgba(15,23,42,0.35)] ring-1 ring-nvr-cyan/15 dark:border-nvr-cyan/30 dark:bg-card'
+        args.phone
+          ? undefined
+          : args.bare
+            ? 'px-4 py-3'
+            : 'my-1.5 rounded-lg border border-nvr-cyan/40 bg-white px-4 py-3 shadow-[0_6px_24px_-8px_rgba(15,23,42,0.35)] ring-1 ring-nvr-cyan/15 dark:border-nvr-cyan/30 dark:bg-card'
       }
       onClick={(e) => e.stopPropagation()}
     >
-      <div className='mb-3 flex items-center justify-between gap-3 border-b border-slate-100 pb-2 dark:border-border'>
+      <div
+        className={cn(
+          'mb-3 flex items-center justify-between gap-3 border-b border-slate-100 pb-2 dark:border-border',
+          args.phone && 'hidden'
+        )}
+      >
         <div className='min-w-0 truncate text-[12px] font-medium text-slate-700 dark:text-slate-200'>
           {args.identity}
         </div>
@@ -8409,11 +8448,31 @@ export function InlineTableField({
   // Spans EVERY column — the leading grip/number/status cells are hidden
   // while the panel renders (the panel header already says "Line N · …"),
   // so nothing pushes the form to the right.
-  const renderRowEditorPanel = (args: RowEditorArgs) => (
-    <td colSpan={nestedColSpan} className='p-0'>
-      {renderRowEditorBody(args)}
-    </td>
-  )
+  // On a phone the panel would be a row of a grid that scrolls sideways at the grid's full width
+  // (bids walk I4: Save at x=1012 on a 390 px screen) — it opens as a bottom sheet instead, and
+  // the row keeps only its name behind it.
+  const renderRowEditorPanel = (args: RowEditorArgs) =>
+    isPhone ? (
+      <td colSpan={nestedColSpan} className='p-0'>
+        <div className='sticky left-0 w-fit max-w-[calc(100vw-4rem)] truncate px-3 py-2 text-[12px] font-medium text-nvr-navy dark:text-nvr-cyan'>
+          {args.identity}
+        </div>
+        <PhoneRowEditorSheet
+          title={args.identity}
+          saveLabel={args.saveLabel}
+          saving={saving}
+          onSave={() => void saveEdit()}
+          onCancel={cancelEdit}
+          onDelete={args.onDelete}
+        >
+          {renderRowEditorBody({ ...args, phone: true })}
+        </PhoneRowEditorSheet>
+      </td>
+    ) : (
+      <td colSpan={nestedColSpan} className='p-0'>
+        {renderRowEditorBody(args)}
+      </td>
+    )
   // The row soft-lock prompt: rendered where the editor would have opened
   // (full-width row under the line, or the docked area in split mode).
   const renderRowSoftLockStrip = (

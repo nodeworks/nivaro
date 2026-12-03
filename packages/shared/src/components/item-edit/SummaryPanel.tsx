@@ -9,6 +9,7 @@ import { choiceLabel, cn, titleCase, toLocalDateString } from '../../lib/utils'
 import { useChangePulse } from './GroupSection'
 import {
   applyDisplayTemplate,
+  fieldChoiceLabel,
   parseJson,
   richTextToPlain,
   SENTINEL_FIELDS,
@@ -765,11 +766,7 @@ function SummaryFieldValueInner({
 /** The label of the select choice a stored value names; null when the field has no such choice. */
 export function summaryChoiceLabel(options: unknown, val: unknown): string | null {
   if (val === null || val === undefined || typeof val === 'object') return null
-  const parsed = parseJson<{ choices?: Array<{ text?: string; value?: unknown }> }>(
-    options as never
-  )
-  const hit = parsed?.choices?.find((c) => c && String(c.value) === String(val))
-  return hit?.text != null ? choiceLabel(hit.text) : null
+  return fieldChoiceLabel(options, val)
 }
 
 const RICH_TEXT_IFACES = new Set([
