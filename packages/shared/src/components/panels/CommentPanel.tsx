@@ -553,9 +553,43 @@ export function MentionTextarea({
   )
 }
 
+/** A JSON object or array: a machine log's payload, never words someone wrote. */
+function isJsonText(text: string): boolean {
+  const t = text.trim()
+  if (!((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))))
+    return false
+  try {
+    const v = JSON.parse(t) as unknown
+    return v !== null && typeof v === 'object'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The thread never shows raw JSON (bids walk I1: a send log and the file-download log showed as
+ * "Change reason" with their JSON, and as the collapsed preview). A reason or note that is JSON
+ * is not something anyone wrote: dropped. Any other entry keeps its label without the payload.
+ * The server already leaves such rows out (record-notes.ts isMachineActivityNote); this guards
+ * an older server and extension entries.
+ */
+export function readableRelatedNotes(notes: RelatedNote[]): RelatedNote[] {
+  const out: RelatedNote[] = []
+  for (const note of notes) {
+    if (!isJsonText(String(note.text ?? ''))) {
+      out.push(note)
+      continue
+    }
+    if (note.source === 'change_reason' || note.source === 'note' || note.source === 'transition')
+      continue
+    out.push({ ...note, text: '' })
+  }
+  return out
+}
+
 /** A note recorded elsewhere on the record. Never editable here: it belongs to
  *  the transition, change or addendum that captured it. */
-interface RelatedNote {
+export interface RelatedNote {
   id: string
   source: 'transition' | 'change_reason' | 'addendum' | 'note' | 'external' | 'import' | 'inbound'
   label: string
@@ -979,7 +1013,7 @@ export function CommentPanel({
     queryFn: () =>
       client
         .request<{ data: RelatedNote[] }>(get('/comments/related', { collection, item }))
-        .then((r) => r.data ?? [])
+        .then((r) => readableRelatedNotes(r.data ?? []))
         .catch(() => []),
     enabled: !isNew,
     staleTime: 30_000
