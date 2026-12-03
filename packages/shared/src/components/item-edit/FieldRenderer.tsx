@@ -1039,6 +1039,7 @@ export const FieldRenderer = memo(function FieldRenderer({
             sortDir={sortDir}
             sectionGroupBy={sectionGroupBy}
             freezeFirstColumn={freezeFirstColumn}
+            fillViewport={opts.fill_viewport === true}
             rowFilter={rowFilter}
             rowDefaults={rowDefaults}
             allocateDrawer={allocateDrawer}

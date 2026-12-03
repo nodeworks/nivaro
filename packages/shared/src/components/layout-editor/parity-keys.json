@@ -2304,6 +2304,15 @@
     "layout_types": ["grouped", "table", "file", "addendum", "detail", "summary"]
   },
   {
+    "key": "field.fill_viewport",
+    "label": "Fill the screen",
+    "home": "inspector",
+    "tab_or_section": "Grid",
+    "scope": "form",
+    "status": "keep",
+    "layout_types": ["grouped", "table", "file", "addendum", "detail", "summary"]
+  },
+  {
     "key": "field.parent_cascades",
     "label": "Cascade from parent (list)",
     "home": "inspector",

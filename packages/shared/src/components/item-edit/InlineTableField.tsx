@@ -285,6 +285,7 @@ import {
 import { type GridSetAllConfig, normalizeSetAllRows, SetAllRowsButton } from './SetAllRowsButton'
 import { SplitLinesButton } from './SplitLinesButton'
 import type { CMSField, CMSRelation, NestedOps } from './types'
+import { useFillViewport } from './use-fill-viewport'
 
 // ── ERP error-blob mining (submission_errors) ────────────────────────────────
 // Oracle-style ERPs wrap a JSON fragment ("o:errorDetails": [{ detail: … }]) in an
@@ -1636,6 +1637,7 @@ export function InlineTableField({
   sortDir = 'asc',
   sectionGroupBy,
   freezeFirstColumn = false,
+  fillViewport = false,
   rowFilter,
   rowDefaults,
   allocateDrawer,
@@ -1693,6 +1695,9 @@ export function InlineTableField({
   sectionGroupBy?: string
   /** #459 — pin the leading cells + first data column while the grid h-scrolls. */
   freezeFirstColumn?: boolean
+  /** options.fill_viewport — the grid's box takes the rest of the viewport height and
+   *  its rows scroll inside it under a sticky header row (natural height on phones). */
+  fillViewport?: boolean
   /** Static filter narrowing which child rows this grid shows — flat {col: value}
    *  entries become _eq, object values pass through as filter operators. Lets two
    *  grids on the same relation show disjoint views (e.g. is_osp split). */
@@ -4934,6 +4939,7 @@ export function InlineTableField({
   // The wrapper only mounts past the loading early-return, so the observer
   // attaches once the grid's DOM exists (and re-attaches per collection).
   const gridDomReady = !colsLoading && (isNew || !rowsLoading)
+  const fillHeight = useFillViewport(tableWrapRef, fillViewport, gridDomReady)
   useEffect(() => {
     const wrap = tableWrapRef.current
     if (!wrap || !gridDomReady || typeof MutationObserver === 'undefined') return
@@ -9296,12 +9302,15 @@ export function InlineTableField({
       {gridSearching && <style>{GRID_SEARCH_HIGHLIGHT_CSS}</style>}
       <div
         ref={tableWrapRef}
+        data-fill-viewport={fillViewport ? '' : undefined}
         className={
           isPrefilling
             ? 'hidden'
             : // A phone scrolls the grid sideways instead of squeezing every column to a sliver.
-              `relative rounded-lg border border-slate-200 text-[12px]${freezeFirstColumn || sizedGridMin != null ? ' overflow-x-auto' : ' max-sm:overflow-x-auto'}`
+              // fill_viewport: the box is the grid's scroll area both ways.
+              `relative rounded-lg border border-slate-200 text-[12px]${fillHeight != null ? ' overflow-auto' : freezeFirstColumn || sizedGridMin != null ? ' overflow-x-auto' : ' max-sm:overflow-x-auto'}`
         }
+        style={fillHeight != null ? { height: fillHeight } : undefined}
       >
         {reordering && (
           <div className='absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-white/60 backdrop-blur-[1px] dark:bg-black/40'>
@@ -9327,7 +9336,15 @@ export function InlineTableField({
             } as React.CSSProperties
           }
         >
-          <thead className='bg-slate-50 border-b border-slate-200 [&>tr>th:first-child]:rounded-tl-lg [&>tr>th:last-child]:rounded-tr-lg'>
+          <thead
+            className={`bg-slate-50 border-b border-slate-200 [&>tr>th:first-child]:rounded-tl-lg [&>tr>th:last-child]:rounded-tr-lg${
+              // Rows scroll under the header; its rule rides a shadow (a collapsed
+              // border scrolls away with the rows).
+              fillHeight != null
+                ? ' sticky top-0 z-[3] shadow-[inset_0_-1px_0_hsl(var(--border))]'
+                : ''
+            }`}
+          >
             <tr>
               {selectColOn && (
                 <th className='w-7 px-1.5 py-2 align-middle'>

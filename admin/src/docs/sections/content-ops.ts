@@ -2055,6 +2055,11 @@ export const contentOpsGridPresets: DocSection = {
         'Opening a record with `?row=<child collection>:<row id>` (what a row-watch notification links to) switches to the grid, unfolds its section and flashes the line.'
       ]
     },
+    { type: 'h3', text: 'Fill the screen' },
+    {
+      type: 'p',
+      text: "An inline-table field may carry `options.fill_viewport: true` (layout-local; grid ⚙ → Grid → Fill the screen): the grid starts as tall as the screen, from its top edge to the bottom of the window less a small gap and never under 320 px, and its rows scroll inside it under a header row that stays put. It is measured when the grid shows and again when the window or the grid's field changes size; a grid on a tab that is not open is not measured. Phones keep the grid at its own height, so the page is the only thing that scrolls. Meant for a grid that has a tab of its own."
+    },
     { type: 'h3', text: 'Row lints' },
     {
       type: 'p',

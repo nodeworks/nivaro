@@ -153,6 +153,7 @@ afterEach(() => {
   host.remove()
   HTMLElement.prototype.getBoundingClientRect = realRect
   window.localStorage.clear()
+  window.history.replaceState(null, '', '/')
   LAYOUT = layout(null)
 })
 
@@ -255,6 +256,47 @@ describe('tab mode first tab', () => {
     expect(tab('__general__')?.textContent).toBe('Details')
     expect(sectionCard('round')).toBeNull()
     expect(fieldEl('a')).not.toBeNull()
+  })
+})
+
+// A layout with first_tab opens a record on its first tab every time (Rob 2026-12-03:
+// a reopened bid landed on Lines); only ?step= picks another. Other layouts remember.
+describe('tab mode opening tab', () => {
+  const active = (key: string) => tab(key)?.className.includes('text-primary') ?? false
+
+  it('with first_tab: opens on the first tab although Lines was open last time', async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true } })
+    window.localStorage.setItem('nvr_tab_bids', 'lines_tab')
+    await mount()
+    expect(active('__general__')).toBe(true)
+    expect(active('lines_tab')).toBe(false)
+    expect(sectionCard('round')).not.toBeNull()
+    // A click still switches, and is remembered as before.
+    await openTab('lines_tab')
+    expect(active('lines_tab')).toBe(true)
+    expect(window.localStorage.getItem('nvr_tab_bids')).toBe('lines_tab')
+  })
+
+  it('with a first-tab name alone: also opens on the first tab', async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details' } })
+    window.localStorage.setItem('nvr_tab_bids', 'lines_tab')
+    await mount()
+    expect(active('__general__')).toBe(true)
+  })
+
+  it('with first_tab: an explicit ?step= still opens that tab', async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true } })
+    window.history.replaceState(null, '', '/?step=lines_tab')
+    await mount()
+    expect(active('lines_tab')).toBe(true)
+    expect(fieldEl('l')).not.toBeNull()
+  })
+
+  it('without first_tab: the remembered tab opens, as today', async () => {
+    window.localStorage.setItem('nvr_tab_bids', 'lines_tab')
+    await mount()
+    expect(active('lines_tab')).toBe(true)
+    expect(active('__general__')).toBe(false)
   })
 })
 

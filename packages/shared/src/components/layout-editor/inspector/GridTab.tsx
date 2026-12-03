@@ -509,6 +509,15 @@ export function GridTab() {
             }
           />
           <Toggle
+            k='field.fill_viewport'
+            label='Fill the screen'
+            effect='The grid starts as tall as the screen; rows scroll under a fixed header row. Phones keep the grid at its own height.'
+            checked={opts.fill_viewport === true}
+            onChange={(v) =>
+              ctx.setOption('fill_viewport', v || undefined, `Change the height of ${name}`)
+            }
+          />
+          <Toggle
             k='field.show_row_revisions'
             label='Row history'
             effect='Each row shows who changed what.'
