@@ -29,9 +29,11 @@ import {
   X
 } from 'lucide-react'
 import {
+  type Dispatch,
   Fragment,
   type ReactElement,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useContext,
   useEffect,
@@ -1024,7 +1026,20 @@ export interface ItemEditFormProps {
    *  collection are then the admin's own saves: no "This form was changed" banner and no
    *  refetch per save — the host re-reads the layout queries once the editor's saves land. */
   layoutEditing?: boolean
+  /** A read-only preview of a NEW record built somewhere else (EFP: the PO Request a bid's
+   *  Approve would create). The seeded values / links / rows show in the record's own form with
+   *  every field locked; there is no Create (button, keyboard or host save trigger), no draft is
+   *  kept or offered, nothing counts as unsaved work, and `errors` (field → message) show on
+   *  their fields as after a refused save and stay. Ignored on a saved record. Hosts check
+   *  ITEM_EDIT_PREVIEW before relying on it (an older package ignores the prop). */
+  preview?: { errors?: Record<string, string> } | null
 }
+
+/** This package's ItemEditForm takes `preview` (a read-only preview of a new record). */
+export const ITEM_EDIT_PREVIEW = true
+
+/** A preview's errors never change from inside the form. */
+const keepPreviewErrors: Dispatch<SetStateAction<Record<string, string>>> = () => {}
 
 export interface HeaderWidgetInfo {
   field: string
@@ -2216,7 +2231,8 @@ function ItemEditFormView({
   initialRows,
   rehearseCopiedLines: rehearseCopiedLinesProp = false,
   design,
-  layoutEditing = false
+  layoutEditing = false,
+  preview = null
 }: ItemEditFormProps) {
   // A system table (nivaro_*, directus_*) has none of a business record's extras: the API
   // refuses last touch, origin, links, references, views and the integrity check for it by
@@ -2248,6 +2264,9 @@ function ItemEditFormView({
   const itemIdIn = itemIdProp ?? (designOn ? designRecordId : undefined)
   const itemId = itemIdIn ?? 'new'
   const isNew = !itemIdIn || itemIdIn === 'new'
+  // A read-only preview of a new record (props.preview): nothing here is ever saved.
+  const previewOn = preview != null && isNew
+  const previewErrorsKey = previewOn ? JSON.stringify(preview?.errors ?? {}) : ''
 
   // ── Data fetching ──────────────────────────────────────────────────────────
   // A small screen gets a form's phone version (#2715) — read once per open,
@@ -2755,7 +2774,16 @@ function ItemEditFormView({
     }),
     []
   )
-  const [validationErrors, setValidationErrors] = useState<Record<string, string>>({})
+  const [formValidationErrors, setFormValidationErrors] = useState<Record<string, string>>({})
+  // A preview shows the errors it was given, as given: the form's own checks (a filled count, a
+  // satisfied required) never clear them, and nothing adds to them.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key is the errors' identity
+  const previewErrors = useMemo(
+    () => (previewOn ? { ...(preview?.errors ?? {}) } : null),
+    [previewErrorsKey]
+  )
+  const validationErrors = previewErrors ?? formValidationErrors
+  const setValidationErrors = previewErrors ? keepPreviewErrors : setFormValidationErrors
   // Cross-field errors set live (a01-4) — cleared only while still showing.
   const crossErrorsRef = useRef<Map<string, string>>(new Map())
   // The 'Can't save yet' summary shows after a failed save until dismissed or
@@ -3020,7 +3048,7 @@ function ItemEditFormView({
     // markDraftCreated) — '' when the create's answer carried no id.
     | { state: 'offer'; draft: StoredDraft; createdId: string | null }
     | { state: 'none' }
-  >({ state: designOn ? 'none' : 'checking' })
+  >({ state: designOn || previewOn ? 'none' : 'checking' })
   const recoveryRef = useRef(recovery)
   recoveryRef.current = recovery
   // A restored draft wins outright: no personal defaults are applied after it.
@@ -4395,7 +4423,8 @@ function ItemEditFormView({
     return { fields, rows, edits, deletes, links, unlinks, total, text: parts.join(', ') }
     // biome-ignore lint/correctness/useExhaustiveDependencies: userTouchedRef / initialDataRef mutate with draft
   }, [draft, pendingO2MRows, pendingO2MEdits, pendingO2MDeletes, m2mLinks, m2mUnlinks])
-  const hasUnsaved = isDirty || unsavedSummary.total > 0
+  // A preview holds nothing of the person's: never unsaved work (no leave prompt, no dirty).
+  const hasUnsaved = !previewOn && (isDirty || unsavedSummary.total > 0)
   // A remote force reload waits while this is true (ForceReloadBanner, lib/unsaved-work.ts).
   // Set by the draft persist effect below: store this form's draft now (true = kept).
   const saveForReloadRef = useRef<() => Promise<boolean>>(async () => false)
@@ -4440,7 +4469,8 @@ function ItemEditFormView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: readiness, not identity, re-runs the check
   useEffect(() => {
     // Design mode never looks for (or, with no check, persists) drafts.
-    if (!recordReady || designOn) return
+    // A preview never looks for (or, with no check, persists) drafts either.
+    if (!recordReady || designOn || previewOn) return
     if (recoveryCheckedKey === recoveryKey) return
     let cancelled = false
     // #24 — the server copy (another device) competes with the local one; the
@@ -6543,7 +6573,8 @@ function ItemEditFormView({
     // lines lock on their own (line locks).
     dirty: recordLockDirty
   })
-  const isReadOnly = lockReadOnly || !!recordGone || (!!editLockMessage && !editLockPartial)
+  const isReadOnly =
+    previewOn || lockReadOnly || !!recordGone || (!!editLockMessage && !editLockPartial)
   // GitLab issue sync: the header chip for anyone who can read the record; "Create / Link GitLab
   // issue" in the ⋯ menu for people the connection lets create (the server also judges the
   // record's write gates — a record locked in approval is not offered to non-admins).
@@ -9972,6 +10003,8 @@ function ItemEditFormView({
   }
 
   function handleSave() {
+    // A preview is never saved, whatever asks (keyboard, a host's "Save all").
+    if (previewOn) return
     nudgeOutboxReview()
     if (recordGone) return
     // The header Save is disabled on a read-only record; the host's triggers
@@ -14938,7 +14971,7 @@ function ItemEditFormView({
                                         {!isNew && !designOn && <ScreenRefreshButton />}
                                         {headerExtra}
                                         <HeaderTools>
-                                          {isNew && (
+                                          {isNew && !previewOn && (
                                             <ImportFromFileButton
                                               collection={collection}
                                               onParsed={applyImportResult}
@@ -16097,19 +16130,21 @@ function ItemEditFormView({
                                             onJump={(f) => void jumpToField(f)}
                                           />
                                         )}
-                                        {!!activeLayoutData?.layout?.changes_tray && !readMode && (
-                                          <ChangesTray
-                                            items={changeItems}
-                                            saving={saveMut.isPending}
-                                            onRevertAll={
-                                              changeItems.length > 1
-                                                ? () => {
-                                                    for (const it of changeItems) it.onRevert()
-                                                  }
-                                                : undefined
-                                            }
-                                          />
-                                        )}
+                                        {!!activeLayoutData?.layout?.changes_tray &&
+                                          !readMode &&
+                                          !previewOn && (
+                                            <ChangesTray
+                                              items={changeItems}
+                                              saving={saveMut.isPending}
+                                              onRevertAll={
+                                                changeItems.length > 1
+                                                  ? () => {
+                                                      for (const it of changeItems) it.onRevert()
+                                                    }
+                                                  : undefined
+                                              }
+                                            />
+                                          )}
                                         {!isStepsMode && (
                                           <div className='relative'>
                                             {isDirty && !saveMut.isPending && (
@@ -16166,6 +16201,8 @@ function ItemEditFormView({
                                                 // Summary mode has nothing to save — the button would
                                                 // only contradict the "read-only" strip.
                                                 readMode && !isNew && 'hidden',
+                                                // A preview is never created.
+                                                previewOn && 'hidden',
                                                 // L29 (army 6): a record this person cannot change
                                                 // (step-locked, every field locked, gone) shows no
                                                 // Save. Another editor's lock keeps it, disabled.

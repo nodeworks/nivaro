@@ -445,6 +445,7 @@ export {
   type IntegrationsConsoleTab,
   type IntentProps,
   ITEM_EDIT_EXPORT_MENU_SLOT,
+  ITEM_EDIT_PREVIEW,
   ItemActionButtons,
   ItemEditAuthContext,
   ItemEditForm,

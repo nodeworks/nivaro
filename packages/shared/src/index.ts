@@ -326,7 +326,11 @@ export type {
   RenderFieldProps,
   UnsavedSummary
 } from './components/ItemEditForm'
-export { ITEM_EDIT_EXPORT_MENU_SLOT, ItemEditForm } from './components/ItemEditForm'
+export {
+  ITEM_EDIT_EXPORT_MENU_SLOT,
+  ITEM_EDIT_PREVIEW,
+  ItemEditForm
+} from './components/ItemEditForm'
 export { AutofillRunsChip } from './components/import/AutofillRunsChip'
 export {
   type DocumentApplySelection,
