@@ -893,7 +893,9 @@ export async function authRoutes(app: FastifyInstance) {
           return trackError({
             source: 'server',
             route: 'oidc-callback',
-            message: `OIDC callback failed: ${text}`,
+            // The provider's short code (AADSTS50012, access_denied) leads, so the issue
+            // says what Microsoft answered without a trip to the sign-in log (efp-front-end#1384).
+            message: `OIDC callback failed${failure.code ? ` (${failure.code})` : ''}: ${text}`,
             severity: 'high',
             // an unnamed failure keeps its own words (values taken out) so causes stay apart
             fingerprint: stableIssueKey(

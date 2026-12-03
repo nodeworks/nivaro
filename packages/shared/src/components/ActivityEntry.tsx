@@ -26,6 +26,7 @@ import {
   renderActivitySentence
 } from '../lib/activity-sentence'
 import { post } from '../lib/commands'
+import { useCoalescedValue } from '../lib/use-coalesced-value'
 import { cn, formatDateTime } from '../lib/utils'
 import { AgentBadge } from './AgentBadge'
 import { UserAvatar } from './UserAvatar'
@@ -401,6 +402,11 @@ export function ActivityFeed({
   )
 }
 
+/** Nothing to label: no records, people or collections named. */
+function isEmptyLabelBody(b: ReturnType<typeof activityLabelRefs>): boolean {
+  return b.refs.length === 0 && b.users.length === 0 && b.collections.length === 0
+}
+
 /**
  * Labels for a page of entries, read AS THE VIEWER (POST /api/activity/labels): records they
  * cannot see come back null ("a record you can't see"), people by display name, collection /
@@ -423,9 +429,14 @@ export function useActivityLabelsState(
   opts: { enabled?: boolean } = {}
 ): { labels: ActivityLabels | undefined; settled: boolean } {
   const client = useOptionalNivaroClient()
-  const body = useMemo(() => activityLabelRefs(entries), [entries])
+  const wanted = useMemo(() => activityLabelRefs(entries), [entries])
+  const wantedKey = useMemo(() => JSON.stringify(wanted), [wanted])
+  // A live list that grows one pulse event at a time asks once per settled burst, not once per
+  // event (GitLab efp-front-end#1350: ~30 parallel reads from one admin Overview tab filled a
+  // web process's database pool). The first ask, and any after an empty one, goes at once.
+  const body = useCoalescedValue(wanted, wantedKey, { passFrom: isEmptyLabelBody })
   const key = useMemo(() => JSON.stringify(body), [body])
-  const empty = body.refs.length === 0 && body.users.length === 0 && body.collections.length === 0
+  const empty = isEmptyLabelBody(body)
   const { data, isError } = useQuery({
     queryKey: ['activity-labels', key],
     queryFn: async () =>
