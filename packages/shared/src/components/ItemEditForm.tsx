@@ -2162,6 +2162,18 @@ function FieldContexts({
  *  beside Export PDF). Read by hosts that run against older packages too. */
 export const ITEM_EDIT_EXPORT_MENU_SLOT = true
 
+/** Subtitle pill / tag tints per color: [pill background, tag border]. Literal class names so
+ *  Tailwind generates them. */
+const SUBTITLE_TINT: Record<string, [string, string]> = {
+  cyan: ['bg-nvr-cyan/15', 'border border-nvr-cyan/40'],
+  blue: ['bg-blue-500/10', 'border border-blue-500/30'],
+  green: ['bg-emerald-500/10', 'border border-emerald-500/30'],
+  amber: ['bg-amber-500/15', 'border border-amber-500/40'],
+  red: ['bg-red-500/10', 'border border-red-500/30'],
+  purple: ['bg-purple-500/10', 'border border-purple-500/30'],
+  slate: ['bg-slate-500/10', 'border border-slate-400/40']
+}
+
 export function ItemEditForm(props: ItemEditFormProps) {
   if (!props.design) return <ItemEditFormView {...props} />
   return (
@@ -14894,9 +14906,13 @@ function ItemEditFormView({
                                                       : p.weight === 'medium'
                                                         ? 'font-medium'
                                                         : 'font-normal'
+                                                const chip =
+                                                  p.display_as === 'pill' || p.display_as === 'tag'
                                                 const colorClass =
                                                   p.color === 'cyan'
-                                                    ? 'text-nvr-cyan'
+                                                    ? chip
+                                                      ? 'text-nvr-navy dark:text-nvr-cyan'
+                                                      : 'text-nvr-cyan'
                                                     : p.color === 'blue'
                                                       ? 'text-blue-600 dark:text-blue-400'
                                                       : p.color === 'green'
@@ -14910,6 +14926,13 @@ function ItemEditFormView({
                                                               : 'text-slate-500 dark:text-slate-400'
                                                 const isPill = p.display_as === 'pill'
                                                 const isTag = p.display_as === 'tag'
+                                                // `bg-current/10` / `border-current/30` are never generated
+                                                // (Tailwind has no opacity on currentColor): a pill or tag
+                                                // gets its own tint per color (2026-12-03, IR order type).
+                                                const tintClass = !(isPill || isTag)
+                                                  ? ''
+                                                  : (SUBTITLE_TINT[p.color ?? ''] ??
+                                                      SUBTITLE_TINT.slate)[isPill ? 0 : 1]
                                                 const sep = subtitleConfig?.separator ?? ' | '
                                                 return (
                                                   // Plain inline (not inline-flex): a cut subtitle ends in "…"
@@ -14926,11 +14949,13 @@ function ItemEditFormView({
                                                         weightClass,
                                                         colorClass,
                                                         isPill
-                                                          ? 'rounded-full px-2 py-0.5 bg-current/10 text-[11px]'
+                                                          ? 'rounded-full px-2 py-0.5 text-[11px]'
                                                           : '',
                                                         isTag
-                                                          ? 'rounded px-1.5 py-0.5 border border-current/30 text-[11px]'
-                                                          : ''
+                                                          ? 'rounded px-1.5 py-0.5 text-[11px]'
+                                                          : '',
+                                                        tintClass,
+                                                        (isPill || isTag) && i > 0 ? 'ml-1.5' : ''
                                                       ]
                                                         .filter(Boolean)
                                                         .join(' ')}
