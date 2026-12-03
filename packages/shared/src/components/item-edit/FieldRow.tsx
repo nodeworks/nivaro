@@ -1154,7 +1154,7 @@ export const FieldRow = memo(function FieldRow({
       {(label !== '' || addendumHints.length > 0) && (
         <div
           className='flex flex-wrap items-center gap-1.5 min-h-[1.5rem]'
-          // The personal-default control's width steps follow this row (PersonalDefaultControl).
+          // Touch hit areas of the personal-default control key on this row (PersonalDefaultControl).
           data-pd-row={personalDefaultSlot ? '' : undefined}
         >
           {label !== '' && (
@@ -1391,9 +1391,10 @@ export const FieldRow = memo(function FieldRow({
           {personalDefaultSlot && (
             // Right-anchored: the personal-default control flush with the field's right edge
             // (it carries Make / Update / Clear itself — no ⋯ button; right-click and
-            // Shift+F10 still open the field menu). The slot keeps one box whatever it shows,
-            // so nothing to its left moves.
-            <span className='ml-auto inline-flex shrink-0 items-center gap-1'>
+            // Shift+F10 still open the field menu). The host takes the room the label leaves
+            // and folds its words to icons in it (PERSONAL_DEFAULT_CSS), so the label row stays
+            // one line and the input lines up with its neighbours.
+            <span data-pd-host=''>
               <PersonalDefaultSlot
                 field={field.field}
                 label={label}

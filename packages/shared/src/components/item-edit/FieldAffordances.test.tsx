@@ -783,14 +783,19 @@ describe('responsive: compact steps, touch targets, the confirm on a phone', () 
     context: { zone: 2, region: 10 },
     updated_at: '2026-10-20'
   }
-  it('the width steps follow the field (container query on the label row), injected once', async () => {
+  it('the width steps follow the room beside the label (container query on the slot host), injected once', async () => {
     saved = [row]
     await mount({ field: 'ship_to', draft: FULL, allowed: ['ship_to'], editable: true })
     const styles = document.querySelectorAll('#nvr-personal-default-css')
     expect(styles).toHaveLength(1)
-    expect(PERSONAL_DEFAULT_CSS).toContain('[data-pd-row]{container-type:inline-size')
-    expect(PERSONAL_DEFAULT_CSS).toMatch(/@container nvrpd \(max-width: 319px\)/)
-    expect(PERSONAL_DEFAULT_CSS).toMatch(/@container nvrpd \(max-width: 191px\)/)
+    // The host takes the room the label leaves (basis 0, grow 1): it never reserves a fixed
+    // width, so a long label never wraps it onto a second line (Supporting Warehouse, 2026-12-03).
+    expect(PERSONAL_DEFAULT_CSS).toContain(
+      '[data-pd-host]{flex:1 1 0%;min-width:1.25rem;display:inline-flex;align-items:center;justify-content:safe flex-end;gap:.25rem;container-type:inline-size;container-name:nvrpd}'
+    )
+    expect(PERSONAL_DEFAULT_CSS).not.toMatch(/\[data-personal-default-slot\][^{]*\{min-width/)
+    expect(PERSONAL_DEFAULT_CSS).toMatch(/@container nvrpd \(max-width: 207px\)/)
+    expect(PERSONAL_DEFAULT_CSS).toMatch(/@container nvrpd \(max-width: 143px\)/)
     // Touch: 20px + 16 up + 8 down = 44px tall hit area.
     expect(PERSONAL_DEFAULT_CSS).toContain(
       '@media (hover: none) and (pointer: coarse){\n[data-pd-row] [data-pd-action]::before{top:-16px;bottom:-8px}'
@@ -923,9 +928,7 @@ describe('Make default fix round 1', () => {
       '[data-personal-default-confirm] button{height:2.75rem;padding-inline:.875rem}'
     )
     expect(PERSONAL_DEFAULT_CSS).toContain('button[data-field-menu-trigger]{opacity:1}')
-    expect(PERSONAL_DEFAULT_CSS).toContain(
-      '[data-personal-default-slot][data-pd-new]{min-width:16rem}'
-    )
+    expect(PERSONAL_DEFAULT_CSS).toContain('[data-pd-host]:has([data-pd-new]){min-width:3.5rem}')
     await mount({ field: 'ship_to', draft: FULL, allowed: ['ship_to'], editable: true })
     expect(q('[data-personal-default-slot]')?.hasAttribute('data-pd-new')).toBe(true)
     document.getElementById('nvr-personal-default-css')?.remove()
