@@ -1,10 +1,35 @@
 {
-  "generated_at": "2026-12-03T15:16:52.646Z",
+  "generated_at": "2026-12-03T16:10:46.515Z",
   "releases": [
+    {
+      "version": "0.3.237",
+      "tag": "v0.3.237",
+      "date": "2026-12-03T11:10:27-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "addendums",
+              "text": "an admin move to a final step decides the addendum",
+              "hash": "976237dfa"
+            },
+            {
+              "section": "Fixed",
+              "scope": "pickers",
+              "text": "dropdown options in natural order",
+              "hash": "e1d5af6e3"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.236",
       "tag": "v0.3.236",
-      "date": "2026-12-03T10:16:26-05:00",
+      "date": "2026-12-03T10:16:52-05:00",
       "sections": [
         {
           "label": "Added",
