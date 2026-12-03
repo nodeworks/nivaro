@@ -1153,15 +1153,26 @@ export const FieldRow = memo(function FieldRow({
       )}
       {(label !== '' || addendumHints.length > 0) && (
         <div
-          className='flex flex-wrap items-center gap-1.5 min-h-[1.5rem]'
+          // ONE line, always: a wrapped label row pushed this field's input below its
+          // neighbours' (EFP Location Info, 2026-12-03: Shipping Location's swap chips + icons
+          // took a second line beside Billing Location). Nothing in it wraps; what does not fit
+          // gives way instead — the swap chips fold first (SwapToggleChips), the personal-default
+          // host folds its words (PERSONAL_DEFAULT_CSS), and the label's own text truncates last.
+          className='flex min-h-[1.5rem] min-w-0 flex-nowrap items-center gap-1.5 whitespace-nowrap'
           // Touch hit areas of the personal-default control key on this row (PersonalDefaultControl).
           data-pd-row={personalDefaultSlot ? '' : undefined}
         >
           {label !== '' && (
-            <Label id={labelId} data-field-label className='text-sm font-medium'>
-              <GlossaryLabel text={label} collection={collection} />
+            <Label
+              id={labelId}
+              data-field-label
+              className='inline-flex min-w-0 items-center text-sm font-medium leading-5'
+            >
+              <span className='min-w-0 truncate'>
+                <GlossaryLabel text={label} collection={collection} />
+              </span>
               {(field.required || requiredByRules(field.validation_rules, draft)) && (
-                <span className='ml-0.5 text-destructive'>*</span>
+                <span className='ml-0.5 shrink-0 text-destructive'>*</span>
               )}
               {fieldIsRecommended(field) && <RecommendedMarker />}
             </Label>

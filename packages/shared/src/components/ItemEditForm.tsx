@@ -422,6 +422,7 @@ import { recordLookupsFor, rememberRecordLookups } from './item-edit/record-look
 import { useStableFieldAffordances } from './item-edit/render-stability'
 import { groupHasReadableField, ruleHiddenGroups } from './item-edit/rule-hidden'
 import { ScheduledChangeChip } from './item-edit/ScheduledChangeChip'
+import { SwapToggleChips } from './item-edit/SwapToggleChips'
 import {
   SAVE_OUTCOME_TOAST_ID,
   type SaveNotice,
@@ -13089,56 +13090,21 @@ function ItemEditFormView({
                 return v !== null && v !== undefined && v !== ''
               })
               const swapToggleBtn = isPrimarySwapField ? (
-                <span className='inline-flex items-center gap-1.5'>
-                  <button
-                    type='button'
-                    onClick={() =>
-                      setSwappedGroups((prev) => {
-                        const next = new Set(prev)
-                        if (next.has(activeChild!.id)) next.delete(activeChild!.id)
-                        else next.add(activeChild!.id)
-                        return next
-                      })
-                    }
-                    className='inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-nvr-cyan hover:bg-nvr-cyan/10 transition-colors'
-                  >
-                    {activeIsSwapped
-                      ? (activeSwapCfg!.back_label ?? 'Back')
-                      : (activeSwapCfg!.toggle_label ?? 'Enter manually')}
-                  </button>
-                  <span
-                    className={[
-                      'inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-medium',
-                      primaryHasVal
-                        ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400'
-                        : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
-                    ].join(' ')}
-                  >
-                    <span
-                      className={[
-                        'h-1.5 w-1.5 rounded-full',
-                        primaryHasVal ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                      ].join(' ')}
-                    />
-                    Original
-                  </span>
-                  <span
-                    className={[
-                      'inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-medium',
-                      altHasVal
-                        ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400'
-                        : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
-                    ].join(' ')}
-                  >
-                    <span
-                      className={[
-                        'h-1.5 w-1.5 rounded-full',
-                        altHasVal ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                      ].join(' ')}
-                    />
-                    Manual
-                  </span>
-                </span>
+                <SwapToggleChips
+                  swapped={activeIsSwapped}
+                  toggleLabel={activeSwapCfg!.toggle_label}
+                  backLabel={activeSwapCfg!.back_label}
+                  onToggle={() =>
+                    setSwappedGroups((prev) => {
+                      const next = new Set(prev)
+                      if (next.has(activeChild!.id)) next.delete(activeChild!.id)
+                      else next.add(activeChild!.id)
+                      return next
+                    })
+                  }
+                  primaryHasValue={primaryHasVal}
+                  altHasValue={altHasVal}
+                />
               ) : undefined
               const swapContentNode =
                 isPrimarySwapField && activeIsSwapped ? (

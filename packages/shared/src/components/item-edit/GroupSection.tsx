@@ -47,6 +47,7 @@ import { SectionIntro } from './LayoutContentBlock'
 import { invalidateM2MFor } from './m2m-invalidate'
 import { groupSectionPropsEqual } from './render-stability'
 import { SectionPresence } from './SectionPresence'
+import { SwapToggleChips } from './SwapToggleChips'
 import type {
   CMSField,
   CMSRelation,
@@ -1730,51 +1731,14 @@ export const GroupSection = memo(function GroupSection({
                   })
                   const swapBtn =
                     isPrimary && onSwapToggle ? (
-                      <span className='inline-flex items-center gap-1.5'>
-                        <button
-                          type='button'
-                          onClick={onSwapToggle}
-                          className='inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-nvr-cyan hover:bg-nvr-cyan/10 transition-colors'
-                        >
-                          {swapped
-                            ? (swapConfig!.back_label ?? 'Back')
-                            : (swapConfig!.toggle_label ?? 'Enter manually')}
-                        </button>
-                        <span
-                          className={[
-                            'inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-medium',
-                            primaryHasValue
-                              ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400'
-                              : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
-                          ].join(' ')}
-                          title='Original field'
-                        >
-                          <span
-                            className={[
-                              'h-1.5 w-1.5 rounded-full',
-                              primaryHasValue ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                            ].join(' ')}
-                          />
-                          Original
-                        </span>
-                        <span
-                          className={[
-                            'inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-medium',
-                            altHasValue
-                              ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400'
-                              : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
-                          ].join(' ')}
-                          title='Manual fields'
-                        >
-                          <span
-                            className={[
-                              'h-1.5 w-1.5 rounded-full',
-                              altHasValue ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                            ].join(' ')}
-                          />
-                          Manual
-                        </span>
-                      </span>
+                      <SwapToggleChips
+                        swapped={!!swapped}
+                        toggleLabel={swapConfig!.toggle_label}
+                        backLabel={swapConfig!.back_label}
+                        onToggle={onSwapToggle}
+                        primaryHasValue={primaryHasValue}
+                        altHasValue={altHasValue}
+                      />
                     ) : undefined
                   const swapCnt =
                     isPrimary && swapped && alternateFields?.length ? (
