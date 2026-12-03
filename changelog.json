@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-03T19:11:02.292Z",
+  "generated_at": "2026-12-03T23:04:06.304Z",
   "releases": [
+    {
+      "version": "0.3.239",
+      "tag": "v0.3.239",
+      "date": "2026-12-03T18:03:43-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "layouts",
+              "text": "tab mode can keep sections on the first tab",
+              "hash": "a4fb1e3d4"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "layouts",
+              "text": "first-tab sections jump and reveal",
+              "hash": "1227e150e"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.238",
       "tag": "v0.3.238",
-      "date": "2026-12-03T14:10:39-05:00",
+      "date": "2026-12-03T14:11:02-05:00",
       "sections": [
         {
           "label": "Fixed",
