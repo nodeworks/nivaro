@@ -568,8 +568,10 @@ function isJsonText(text: string): boolean {
 
 /**
  * The thread never shows raw JSON (bids walk I1: a send log and the file-download log showed as
- * "Change reason" with their JSON, and as the collapsed preview). A reason or note that is JSON
- * is not something anyone wrote: dropped. Any other entry keeps its label without the payload.
+ * "Change reason" with their JSON, and as the collapsed preview). A change reason that is JSON
+ * is a log row from an older server: dropped. A note, line comment or transition comment is
+ * always typed by a person and kept as written; any other entry keeps its label without the
+ * payload.
  * The server already leaves such rows out (record-notes.ts isMachineActivityNote); this guards
  * an older server and extension entries.
  */
@@ -580,9 +582,9 @@ export function readableRelatedNotes(notes: RelatedNote[]): RelatedNote[] {
       out.push(note)
       continue
     }
-    if (note.source === 'change_reason' || note.source === 'note' || note.source === 'transition')
-      continue
-    out.push({ ...note, text: '' })
+    // Notes, line comments and transition comments are always typed by people: kept as written.
+    if (note.source === 'note' || note.source === 'transition') out.push(note)
+    else if (note.source !== 'change_reason') out.push({ ...note, text: '' })
   }
   return out
 }
