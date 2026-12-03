@@ -600,7 +600,9 @@ export function briefWarnings(lines: BriefLineView[] | null | undefined): BriefL
   return (lines ?? []).filter((l) => l.tone === 'warn' || l.tone === 'danger')
 }
 
-/** A finished step that is not a completion: cancel, decline, reject (by key, else label). */
+/** A finished step that is not a completion: cancel, decline, reject (by key, else label).
+ *  A name pattern, not a structural signal: a step named e.g. "Withdrawn" or "Void" is not
+ *  caught — a state-level "ends without completing" flag would be sturdier. */
 const ENDS_WITHOUT_COMPLETING = /(^|[_\s-])(cancel|declin|reject)/i
 
 /** "What changed since you sent it back" belongs to the move that takes the record ON from the

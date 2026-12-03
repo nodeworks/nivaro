@@ -2,6 +2,8 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Dialog, DialogContent, DialogTitle } from '../ui/dialog'
+import { Sheet, SheetContent, SheetTitle } from '../ui/sheet'
 import { PhoneRowEditorSheet } from './PhoneRowEditorSheet'
 
 // Bids walk I4: on a phone the line grid's row editor opened inside the sideways-scrolled table
@@ -38,21 +40,83 @@ afterEach(() => {
 })
 
 describe('PhoneRowEditorSheet', () => {
-  it('opens inside the hosting modal (a drilldown sheet), above it, never behind it (review C1)', () => {
-    // A RecordDrilldownSheet-like host: a modal [role=dialog] at z-[100] holding the record form.
-    const modal = document.body.appendChild(document.createElement('div'))
-    modal.setAttribute('role', 'dialog')
-    modal.className = 'fixed z-[100]'
-    const rowHost = modal.appendChild(document.createElement('div'))
-    const { root } = mount({}, rowHost)
-    const body = document.querySelector('[data-row-sheet-body]') as HTMLElement
-    const content = body.closest('[data-o2m-editing]') as HTMLElement
-    expect(modal.contains(content)).toBe(true)
-    expect(content.className).toMatch(/z-\[(11[5-9]|1[2-9]\d)\]/)
-    const overlay = modal.querySelector('[data-row-sheet-overlay]') as HTMLElement
-    expect(overlay.className).toMatch(/z-\[(11[5-9]|1[2-9]\d)\]/)
-    act(() => root.unmount())
-  })
+  // Review C1 + rereview I1: a phone row inside a modal host must open the sheet ABOVE the host,
+  // across the whole viewport, and tappable. Portaled into a transformed host (shared Dialog:
+  // translate(-50%,-50%)) its `fixed` box was laid out against the dialog. It portals to body:
+  // no transformed ancestor, z-[115] over Sheet z-[100] / Dialog z-[110], and Radix's layer stack
+  // keeps it tappable (newest layer pointer-events auto) without dismissing the host (the sheet
+  // is inside the host's React tree).
+  function hostCase(kind: 'dialog' | 'sheet') {
+    const onHostOpenChange = vi.fn()
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const sheet = (
+      <PhoneRowEditorSheet
+        title='Line 1'
+        saveLabel='Save'
+        saving={false}
+        onSave={() => {}}
+        onCancel={() => {}}
+      >
+        <input aria-label='Qty' />
+      </PhoneRowEditorSheet>
+    )
+    act(() =>
+      root.render(
+        kind === 'dialog' ? (
+          <Dialog open onOpenChange={onHostOpenChange}>
+            <DialogContent data-host='' style={{ transform: 'translate(-50%, -50%)' }}>
+              <DialogTitle>Quick create</DialogTitle>
+              {sheet}
+            </DialogContent>
+          </Dialog>
+        ) : (
+          <Sheet open onOpenChange={onHostOpenChange}>
+            <SheetContent data-host='' side='right'>
+              <SheetTitle>Record</SheetTitle>
+              {sheet}
+            </SheetContent>
+          </Sheet>
+        )
+      )
+    )
+    return { root, onHostOpenChange }
+  }
+  for (const kind of ['dialog', 'sheet'] as const) {
+    it(`over a ${kind} host: on the viewport, above it, tappable, host stays open`, () => {
+      const { root, onHostOpenChange } = hostCase(kind)
+      const hostEl = document.querySelector('[data-host]') as HTMLElement
+      const body = document.querySelector('[data-row-sheet-body]') as HTMLElement
+      const content = body.closest('[data-o2m-editing]') as HTMLElement
+      const overlay = document.querySelector('[data-row-sheet-overlay]') as HTMLElement
+      // Not inside the host: no transformed ancestor can be its containing block.
+      expect(hostEl.contains(content)).toBe(false)
+      expect(hostEl.contains(overlay)).toBe(false)
+      let el: HTMLElement | null = content.parentElement
+      while (el && el !== document.body) {
+        expect(el.style.transform || 'none').toBe('none')
+        expect(/translate/.test(el.className)).toBe(false)
+        el = el.parentElement
+      }
+      // Fills the viewport bottom, stacked above the host.
+      expect(content.className).toMatch(/\bfixed\b.*\binset-x-0\b.*\bbottom-0\b/)
+      expect(content.className).toMatch(/z-\[115\]/)
+      expect(overlay.className).toMatch(/\bfixed\b.*\binset-0\b.*z-\[115\]/)
+      // Tappable: the newest Radix layer takes pointer events; the host layer gives them up.
+      expect(document.body.style.pointerEvents).toBe('none')
+      expect(content.style.pointerEvents).toBe('auto')
+      expect(overlay.style.pointerEvents).toBe('auto')
+      expect(hostEl.style.pointerEvents).toBe('none')
+      // A press and focus inside the sheet never dismiss the host.
+      const input = content.querySelector('input') as HTMLInputElement
+      act(() => {
+        input.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        input.focus()
+      })
+      expect(onHostOpenChange).not.toHaveBeenCalled()
+      act(() => root.unmount())
+    })
+  }
   it('opens on the page body when no modal hosts it', () => {
     const { root } = mount()
     const content = document.querySelector('[data-row-sheet-body]')?.closest('[data-o2m-editing]')
