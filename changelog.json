@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-03T12:44:41.720Z",
+  "generated_at": "2026-12-03T15:16:52.646Z",
   "releases": [
+    {
+      "version": "0.3.236",
+      "tag": "v0.3.236",
+      "date": "2026-12-03T10:16:26-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "form",
+              "text": "Select all / Clear all on multi-pick fields",
+              "hash": "e311a3c0c"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "form",
+              "text": "subtitle pills and tags get a real tint",
+              "hash": "9ba700254"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.235",
       "tag": "v0.3.235",
-      "date": "2026-12-03T07:44:24-05:00",
+      "date": "2026-12-03T07:44:41-05:00",
       "sections": [
         {
           "label": "Added",
