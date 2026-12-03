@@ -13,6 +13,7 @@ import { PRESENCE_ONLINE_WINDOW_MS } from '../services/presence-sockets.js'
 import {
   presencePageLabel,
   presenceRowIdle,
+  presenceRowInputs,
   stuckLabel,
   stuckMinutes
 } from '../services/presence-stuck.js'
@@ -1212,7 +1213,9 @@ async function loadPresenceBase(app: FastifyInstance): Promise<PresenceBase> {
     const people = rows.map((r) => ({
       id: String(r.user_id ?? ''),
       idle: presenceRowIdle(r, awayByUser.has(upper(r.user_id))),
-      lastActive: r.last_active ? new Date(r.last_active as string).getTime() : null
+      // last_input (a key, click or tap) is what stuck weighs; it never leaves this step —
+      // the shared rows below pick their fields by name.
+      ...presenceRowInputs(r)
     }))
     if (people.length > 0) {
       const stuck = await stuckMinutes(people)

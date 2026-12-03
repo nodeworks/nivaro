@@ -34,6 +34,25 @@ export function keepNewestActivity(
   delete payload.is_idle
 }
 
+/**
+ * The same rule for `last_input` (#1394, the deliberate-input time the stuck chip reads): a
+ * background tab's older claim must not wind back the active tab's. Judged on its own column —
+ * a tab can hold the newest `last_active` (a mouse over it) and an older `last_input`.
+ * Mutates `payload`; pure.
+ */
+export function keepNewestInput(
+  payload: Record<string, unknown> | undefined,
+  stored: unknown
+): void {
+  if (!payload || !Object.hasOwn(payload, 'last_input')) return
+  const claim =
+    payload.last_input == null ? Number.NaN : new Date(payload.last_input as string).getTime()
+  const have = stored == null ? Number.NaN : new Date(stored as string).getTime()
+  if (!Number.isFinite(have)) return
+  if (Number.isFinite(claim) && claim >= have) return
+  delete payload.last_input
+}
+
 export function registerPresenceTypingStripHooks(): void {
   for (const action of ['create', 'update'] as const)
     hooks.before('user_presence', action, (ctx) => {
@@ -41,12 +60,20 @@ export function registerPresenceTypingStripHooks(): void {
     })
   hooks.before('user_presence', 'update', async (ctx) => {
     const id = ctx.keys?.[0]
-    if (id == null || !ctx.payload || !Object.hasOwn(ctx.payload, 'last_active')) return
+    if (
+      id == null ||
+      !ctx.payload ||
+      !(Object.hasOwn(ctx.payload, 'last_active') || Object.hasOwn(ctx.payload, 'last_input'))
+    )
+      return
     try {
-      const row = (await db('user_presence').where({ id }).first('last_active')) as
-        | { last_active?: unknown }
+      // The whole (small) row, not named columns: `last_input` (migration 602) may not exist yet,
+      // and naming it would fail the read and drop the last_active guard with it.
+      const row = (await db('user_presence').where({ id }).first()) as
+        | { last_active?: unknown; last_input?: unknown }
         | undefined
       keepNewestActivity(ctx.payload, row?.last_active)
+      keepNewestInput(ctx.payload, row?.last_input)
     } catch {
       // Presence must never refuse a write: the claim stands as sent.
     }

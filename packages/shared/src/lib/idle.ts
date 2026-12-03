@@ -30,7 +30,22 @@ const ACTIVITY_EVENTS = [
   'focus'
 ] as const
 
+/**
+ * Input that means someone is DOING something, not just near the machine: a
+ * key, a click or a tap. Presence's "stuck" chip (#1394) asks "at the keyboard
+ * and not getting anywhere", and a pointer drifting over a window that was
+ * left open all afternoon answered yes — mousemove/scroll/focus kept
+ * last_active fresh, which is right for idle and wrong for stuck. Wheel stays
+ * out too: scrolling through a record is reading it, and reading is not
+ * being stuck. Not throttled (none of these fire in bursts), and separate from
+ * the idle clock so idle keeps counting every sign of presence.
+ */
+const DELIBERATE_EVENTS = ['keydown', 'pointerdown', 'touchstart'] as const
+
 let lastActivity = Date.now()
+/** The last deliberate input (DELIBERATE_EVENTS). Loading the page counts:
+ *  someone opened it. Never zeroed by hiding the tab. */
+let lastDeliberateInput = Date.now()
 /** The last REAL input, never zeroed — `lastActivity` is also the idle trigger
  *  (0 = forced idle while the tab is hidden), and reporting `Date.now()` in
  *  its place made every hidden-tab heartbeat look like fresh activity: the
@@ -84,6 +99,14 @@ export function trackActivity(): void {
   for (const ev of ACTIVITY_EVENTS) {
     window.addEventListener(ev, mark, { passive: true, capture: true })
   }
+  // Registered on its own so the 1 s throttle above can never swallow a key
+  // press that lands just after a mousemove.
+  const deliberate = () => {
+    lastDeliberateInput = Date.now()
+  }
+  for (const ev of DELIBERATE_EVENTS) {
+    window.addEventListener(ev, deliberate, { passive: true, capture: true })
+  }
 
   document.addEventListener('visibilitychange', () => {
     // Switching away IS the signal — waiting out the timeout would report
@@ -106,12 +129,19 @@ export function trackActivity(): void {
   setInterval(publish, 15_000)
 }
 
-/** The fields a presence heartbeat should carry. */
-export function idleState(): { is_idle: boolean; last_active: string } {
+/**
+ * The fields a presence heartbeat should carry. `last_active` (any sign of
+ * presence) drives idle; `last_input` (a key, click or tap) is what the
+ * server's stuck rule asks for. A deliberate input is also real input, so
+ * `last_input` never moves without `last_active` moving too — a host that only
+ * writes when `last_active` changes still sends every new `last_input`.
+ */
+export function idleState(): { is_idle: boolean; last_active: string; last_input: string } {
   const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
   const stale = Date.now() - lastActivity > IDLE_AFTER_MS
   return {
     is_idle: hidden || stale,
-    last_active: new Date(lastRealInput).toISOString()
+    last_active: new Date(Math.max(lastRealInput, lastDeliberateInput)).toISOString(),
+    last_input: new Date(lastDeliberateInput).toISOString()
   }
 }
