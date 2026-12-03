@@ -3,6 +3,7 @@ import { Check, ChevronDown } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useNivaroClient } from '../../../context'
 import { get } from '../../../lib/commands'
+import { naturalCompare } from '../../../lib/picker-rank'
 import { extractTemplateFields, renderDisplayTemplate } from '../../pipeline/relations'
 import { Input } from '../../ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover'
@@ -174,7 +175,8 @@ export function RelationPicker({
             {!searchLoading &&
               [...(searchResults ?? [])]
                 .sort((a, b) =>
-                  renderDisplayTemplate(displayTemplate, a).localeCompare(
+                  naturalCompare(
+                    renderDisplayTemplate(displayTemplate, a),
                     renderDisplayTemplate(displayTemplate, b)
                   )
                 )

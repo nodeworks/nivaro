@@ -3,6 +3,7 @@ import { Check, ChevronLeft, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNivaroClient } from '../../context'
 import { get } from '../../lib/commands'
+import { naturalCompare } from '../../lib/picker-rank'
 import { cn, titleCase } from '../../lib/utils'
 import { Skeleton } from '../ui/skeleton'
 import { resolveOptionFilterTokens } from './FieldRenderer'
@@ -307,7 +308,7 @@ export function QuickPicker({
     const list = [...(options ?? [])]
     if (serverSort) return list // the server already ordered them
     const dir = optionSort === '-label' ? -1 : 1
-    return list.sort((a, b) => dir * labelOf(a).localeCompare(labelOf(b)))
+    return list.sort((a, b) => dir * naturalCompare(labelOf(a), labelOf(b)))
   }, [options, tmpl, serverSort, optionSort])
   // Same-label options ("CEG 1" twice) get the column that tells them apart,
   // read only for those rows — the form picker's rule (option-disambiguate).

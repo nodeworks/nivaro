@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNivaroClient } from '../../context'
 import { get } from '../../lib/commands'
 import { pickerOptionsMeta } from '../../lib/live-pickers'
+import { naturalCompare } from '../../lib/picker-rank'
 import { cn, matchesAllTokens } from '../../lib/utils'
 import { applyDisplayTemplate } from './helpers'
 import { NAMELESS_LABEL } from './option-disambiguate'
@@ -239,7 +240,21 @@ export function RelationGroupedCombobox({
       groupMap.get(groupId)!.items.push(item)
     }
 
-    return [...groupMap.entries()].map(([id, v]) => ({ id, label: v.label, items: v.items }))
+    // Natural order (lib/picker-rank.ts): groups by label, options inside by label; the
+    // ungrouped bucket last.
+    const optLabel = (item: Item) => {
+      const o = item[optionField] as Item | null
+      return o ? applyDisplayTemplate(optionTmpl, o) : String(item.id ?? '')
+    }
+    return [...groupMap.entries()]
+      .map(([id, v]) => ({
+        id,
+        label: v.label,
+        items: [...v.items].sort((a, b) => naturalCompare(optLabel(a), optLabel(b)))
+      }))
+      .sort((a, b) =>
+        a.id === '__none__' ? 1 : b.id === '__none__' ? -1 : naturalCompare(a.label, b.label)
+      )
   }, [allItems, query, groupField, optionField, groupTmpl, optionTmpl])
 
   // Auto-expand all groups when searching

@@ -1,3 +1,4 @@
+import { naturalCompare } from '../lib/picker-rank'
 import {
   type QueryClient,
   useMutation,
@@ -2625,7 +2626,10 @@ function QuickFilterSelect({
               }))
               .filter((o) => o.value != null && o.label !== '')
           )
-      const offered = await rows(narrow, true)
+      // Natural order (lib/picker-rank.ts) unless the filter sets its own sort.
+      const offered = await rows(narrow, true).then((list) =>
+        def.sort ? list : [...list].sort((a, b) => naturalCompare(a.label, b.label))
+      )
       // Picks already made stay offered (and labelled) even when the cascade or
       // a picker exclusion would drop them — a saved view or default may hold one.
       const have = new Set(offered.map((o) => String(o.value)))
