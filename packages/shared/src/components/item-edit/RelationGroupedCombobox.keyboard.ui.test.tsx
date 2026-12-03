@@ -142,7 +142,8 @@ describe('RelationGroupedCombobox keyboard', () => {
     expect(box.getAttribute('aria-activedescendant')).toBeTruthy()
     await act(async () => key(box, 'ArrowDown'))
     await act(async () => key(box, 'Enter'))
-    expect(current).toBe(2)
+    // options list A→Z inside their group (Equipment, then Materials): down from the first
+    expect(current).toBe(1)
   })
 
   it('a pinned default never steals Enter from a typed match', async () => {
