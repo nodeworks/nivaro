@@ -16,7 +16,7 @@ export const liveRecordMovesDocs: DocSection = {
     },
     {
       type: 'p',
-      text: 'When a record that was sent back comes back to the same step, the top of the record says what changed in between: fields with their old and new values, lines added, changed or removed, and files added, removed or replaced — each with who and when. The same list shows in the approve dialog, above what changed since the record entered the step. You only see fields, lines and files you are allowed to read; a removed line hidden from you by a row rule is counted but not named. If nothing changed, it says so.'
+      text: 'When a record that was sent back comes back to the same step, the top of the record says what changed in between: fields with their old and new values, lines added, changed or removed, and files added, removed or replaced — each with who and when. The same list shows in the approve dialog, above what changed since the record entered the step. You only see fields, lines and files you are allowed to read; a removed line hidden from you by a row rule is counted but not named. If nothing changed, it says so. Only the latest send back counts, and only while the record is back in the step that sent it back: once it moves on, or a later step sends it back, the old one is not shown again. A move an administrator forced is not a send back. Other moves (a decline or another send back) do not show the list in their confirm.'
     },
     { type: 'h3', id: 'live-record-moves-track', text: 'The progress track follows a move' },
     {

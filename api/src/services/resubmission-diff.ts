@@ -146,12 +146,17 @@ const up = (v: unknown) => String(v ?? '').toUpperCase()
 const ms = (t: Date | string) => new Date(t).getTime()
 const bit = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true'
 
+/** A move an administrator forced (services/pipeline-move-state.ts): never someone's ask. */
+const ADMIN_MOVE = /^Moved by an administrator:/
+
 /**
  * The window to describe, or null when the record is not back after a send back.
  *
- * The record sits in `currentStateId`. Its latest entry into that step must come AFTER a send
- * back FROM that step (a move to a step that sorts before it, never a finished one). The latest
- * such send back opens the window; the current entry is the return.
+ * Only the LATEST send back counts (a move to a step that sorts before the one it left, never a
+ * finished one): the record must have been sent back FROM the step it sits in now, and be back
+ * there. An older send back is never quoted again once a newer one happened (bids walk M6: a
+ * resent record kept "What changed since you sent it back" from rounds ago), and a backward
+ * move an administrator forced is not a send back — it ends any older one.
  */
 export function resubmissionWindow(
   history: HistRow[],
@@ -161,23 +166,28 @@ export function resubmissionWindow(
   if (!currentStateId) return null
   const cur = up(currentStateId)
   const byId = new Map(states.map((s) => [up(s.id), s]))
-  const curSort = byId.get(cur)?.sort
-  if (curSort == null) return null
+  if (byId.get(cur)?.sort == null) return null
   const rows = [...history].sort((a, b) => ms(a.timestamp) - ms(b.timestamp) || 0)
-  let entry = -1
+  const isSendBack = (h: HistRow) => {
+    const from = byId.get(up(h.from_state))
+    const to = byId.get(up(h.to_state))
+    if (!from || !to || from.sort == null || to.sort == null || bit(to.is_terminal)) return false
+    return Number(to.sort) < Number(from.sort)
+  }
+  let back = -1
   for (let i = rows.length - 1; i >= 0; i--) {
-    if (up(rows[i].to_state) === cur) {
-      entry = i
+    if (isSendBack(rows[i])) {
+      back = i
       break
     }
   }
-  if (entry < 0) return null
-  for (let j = entry - 1; j >= 0; j--) {
-    const h = rows[j]
-    if (up(h.from_state) !== cur) continue
-    const to = byId.get(up(h.to_state))
-    if (!to || to.sort == null || bit(to.is_terminal)) continue
-    if (Number(to.sort) < Number(curSort)) return { sentBack: h, returned: rows[entry] }
+  if (back < 0) return null
+  const sentBack = rows[back]
+  if (up(sentBack.from_state) !== cur) return null
+  if (ADMIN_MOVE.test(String(sentBack.comment ?? ''))) return null
+  // The record's latest entry into this step, after the send back, is the return.
+  for (let i = rows.length - 1; i > back; i--) {
+    if (up(rows[i].to_state) === cur) return { sentBack, returned: rows[i] }
   }
   return null
 }

@@ -601,6 +601,17 @@ export function briefWarnings(lines: BriefLineView[] | null | undefined): BriefL
 }
 
 /** One brief line's identity — the strip and the amber warning say a line once. */
+/** "What changed since you sent it back" belongs to the move that takes the record ON from the
+ *  step it came back to (the approval), never to a send back, a sideways move or a move whose
+ *  landing is not known (bids walk M6: it filled Decline's confirm). */
+export function resubmissionFitsMove(
+  current: { sort?: number | null } | null | undefined,
+  landed: { sort?: number | null } | null | undefined
+): boolean {
+  if (current?.sort == null || landed?.sort == null) return false
+  return Number(landed.sort) > Number(current.sort)
+}
+
 export function briefLineKey(l: Pick<BriefLineView, 'label' | 'text'>): string {
   return `${(l.label ?? '').trim().toLowerCase()}|${(l.text ?? '').trim().toLowerCase()}`
 }
@@ -2904,12 +2915,15 @@ export function PipelinePanel({
 function ApprovalBriefStrip({
   collection,
   item,
-  omitLines
+  omitLines,
+  withResubmission
 }: {
   collection: string
   item: string | number
   /** Brief lines already shown in the amber warning below — said once (army11 f4 M5). */
   omitLines?: BriefLineView[]
+  /** Show "What changed since you sent it back" (only on a forward move: resubmissionFitsMove). */
+  withResubmission: boolean
 }) {
   const client = useNivaroClient()
   const { data } = useQuery({
@@ -2918,7 +2932,8 @@ function ApprovalBriefStrip({
     staleTime: 30_000,
     retry: false
   })
-  if (!data) return <ResubmissionBrief collection={collection} item={item} />
+  const resub = withResubmission ? <ResubmissionBrief collection={collection} item={item} /> : null
+  if (!data) return resub
   // Values read like the form (dates, money; rt8 review r3), and a value saved back to what it
   // was is no change: an older server still sends "(empty) → (empty)" rows, so they are
   // dropped here and taken off the count too.
@@ -2940,7 +2955,7 @@ function ApprovalBriefStrip({
   return (
     <>
       {/* rt8 #12: back after a send back — what changed since, above the step's own brief. */}
-      <ResubmissionBrief collection={collection} item={item} />
+      {resub}
       <div className='rounded-md border border-slate-200 bg-white px-3 py-2 text-[11.5px] dark:border-border dark:bg-card'>
         <p className='text-slate-500 dark:text-muted-foreground'>
           <span className='font-medium text-slate-700 dark:text-foreground'>
@@ -3859,7 +3874,12 @@ function PipelinePanelInner({
       </div>
       <LandingNote landing={landing} />
       <OrderSendNote collection={collection} item={String(item)} tx={pendingTx} />
-      <ApprovalBriefStrip collection={collection} item={item} omitLines={forwardWarning} />
+      <ApprovalBriefStrip
+        collection={collection}
+        item={item}
+        omitLines={forwardWarning}
+        withResubmission={resubmissionFitsMove(currentState, landedState)}
+      />
       <ForwardMoveWarning lines={forwardWarning} />
       <UnseenChangesNotice changes={unseen} />
       <input
@@ -5015,7 +5035,12 @@ function PipelineTransitionButtonsInner({
           </div>
           <LandingNote landing={landing} />
           <OrderSendNote collection={collection} item={String(item)} tx={pendingTx} />
-          <ApprovalBriefStrip collection={collection} item={item} omitLines={forwardWarning} />
+          <ApprovalBriefStrip
+            collection={collection}
+            item={item}
+            omitLines={forwardWarning}
+            withResubmission={resubmissionFitsMove(currentState, landedState)}
+          />
           <ForwardMoveWarning lines={forwardWarning} />
           <UnseenChangesNotice changes={unseen} />
           <input

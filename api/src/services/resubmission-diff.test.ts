@@ -87,6 +87,36 @@ describe('resubmission window (rt8 #12)', () => {
     ]
     expect(resubmissionWindow(hist, states, 'l1')?.sentBack.id).toBe(4)
   })
+
+  it('answers only for the LATEST send back: an older one never comes back (bids walk M6)', () => {
+    // Level 1 sent it back once and it returned; later Level 2 sent it back to Level 1. The
+    // record is in Level 1 again, but the latest send back came from Level 2 — Level 1's old
+    // one must not be quoted.
+    const hist = [
+      h(1, 'req', 'l1', '2026-11-01T10:00:00Z'),
+      h(2, 'l1', 'req', '2026-11-02T10:00:00Z', 'beth', 'Old ask'),
+      h(3, 'req', 'l1', '2026-11-03T10:00:00Z'),
+      h(4, 'l1', 'l2', '2026-11-04T10:00:00Z'),
+      h(5, 'l2', 'l1', '2026-11-05T10:00:00Z', 'ann', 'Fix line 2')
+    ]
+    expect(resubmissionWindow(hist, states, 'l1')).toBe(null)
+    // …and once the record is resent past the step, nothing is quoted either.
+    const resent = [...hist, h(6, 'l1', 'l2', '2026-11-06T10:00:00Z')]
+    expect(resubmissionWindow(resent, states, 'l1')).toBe(null)
+    // Level 2 is where the latest send back came from, so there it answers.
+    expect(resubmissionWindow(resent, states, 'l2')?.sentBack.id).toBe(5)
+  })
+
+  it('an administrator move is not a send back, and ends an older one', () => {
+    const hist = [
+      h(1, 'req', 'l1', '2026-11-01T10:00:00Z'),
+      h(2, 'l1', 'req', '2026-11-02T10:00:00Z', 'beth', 'Need the quote'),
+      h(3, 'req', 'l1', '2026-11-03T10:00:00Z'),
+      h(4, 'l1', 'req', '2026-11-04T10:00:00Z', 'admin', 'Moved by an administrator: walk done'),
+      h(5, 'req', 'l1', '2026-11-05T10:00:00Z')
+    ]
+    expect(resubmissionWindow(hist, states, 'l1')).toBe(null)
+  })
 })
 
 describe('changed fields as the viewer', () => {

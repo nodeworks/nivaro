@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { briefAgeText, briefDiffPair, briefLineKey } from './PipelinePanel'
+import { briefAgeText, briefDiffPair, briefLineKey, resubmissionFitsMove } from './PipelinePanel'
 
 describe('Submit confirm brief (army11 f4 M5)', () => {
   it('says the age in words, never "0d ago"', () => {
@@ -23,5 +23,19 @@ describe('Submit confirm brief (army11 f4 M5)', () => {
     expect(briefLineKey({ label: 'Forecast', text: 'Left $67 to forecast' })).toBe(
       briefLineKey({ label: 'Forecast ', text: 'Left $67 to forecast ' })
     )
+  })
+})
+
+describe('"What changed since you sent it back" in a confirm (bids walk M6)', () => {
+  const cur = { sort: 2 }
+  it('rides a forward move from the step it came back to', () => {
+    expect(resubmissionFitsMove(cur, { sort: 3 })).toBe(true)
+  })
+  it('stays out of a send back, a sideways move and an unknown landing', () => {
+    expect(resubmissionFitsMove(cur, { sort: 1 })).toBe(false)
+    expect(resubmissionFitsMove(cur, { sort: 2 })).toBe(false)
+    expect(resubmissionFitsMove(cur, null)).toBe(false)
+    expect(resubmissionFitsMove(null, { sort: 3 })).toBe(false)
+    expect(resubmissionFitsMove(cur, { sort: null })).toBe(false)
   })
 })
