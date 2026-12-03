@@ -8115,7 +8115,22 @@ function ItemEditFormView({
     const groupKey = Object.entries(groupedMap).find(([, fs]) =>
       fs.some((f) => f.field === key)
     )?.[0]
-    if (!groupKey) return false
+    // first_tab.sections: Ungrouped, sections and containers all sit on the first tab.
+    const toFirstTab = firstTabSections && allSteps.some((s) => s.key === '__general__')
+    const tryFlash = (attempt: number) => {
+      if (document.querySelector(`[data-field="${key}"]`)) {
+        flashField(key)
+        return
+      }
+      openSectionOf(key)
+      if (attempt < 12) setTimeout(() => tryFlash(attempt + 1), 150)
+    }
+    if (!groupKey) {
+      if (!toFirstTab) return false
+      setActiveTab('__general__')
+      setTimeout(() => tryFlash(0), 150)
+      return true
+    }
     const group = groups.find((g) => g.key === groupKey)
     if (!group) return false
     let switched = false
@@ -8123,6 +8138,7 @@ function ItemEditFormView({
       const container = groups.find((g) => g.id === group.container_id)
       if (container) {
         setContainerTab(container, groupKey)
+        if (toFirstTab) setActiveTab('__general__')
         switched = true
       }
     } else if (group.type === 'tab' && allSteps.some((s) => s.key === groupKey)) {
@@ -8140,14 +8156,6 @@ function ItemEditFormView({
     // and again while a tab switch paints, since the section mounts only after it.
     openSectionOf(key)
     if (!switched && group.type !== 'section' && group.type !== 'metadata') return false
-    const tryFlash = (attempt: number) => {
-      if (document.querySelector(`[data-field="${key}"]`)) {
-        flashField(key)
-        return
-      }
-      openSectionOf(key)
-      if (attempt < 12) setTimeout(() => tryFlash(attempt + 1), 150)
-    }
     setTimeout(() => tryFlash(0), 150)
     return true
   }
@@ -8604,8 +8612,13 @@ function ItemEditFormView({
   // (sections open themselves, GroupSection). A group key, or null for the
   // Ungrouped zone.
   const revealInDesign = (key: string | null) => {
+    // first_tab.sections: Ungrouped, top-level slots, sections and containers sit on the first tab.
+    const toFirstTab =
+      firstTabSections &&
+      allSteps.some((st) => st.key === '__general__') &&
+      activeTab !== '__general__'
     if (key === null || key === '__ungrouped__') {
-      if (isStepsMode && allSteps.some((st) => st.key === '__general__'))
+      if ((isStepsMode || toFirstTab) && allSteps.some((st) => st.key === '__general__'))
         setActiveTab('__general__')
       return
     }
@@ -8614,6 +8627,9 @@ function ItemEditFormView({
     if (group.type === 'tab' && group.container_id != null) {
       const container = groups.find((g) => g.id === group.container_id)
       if (container) setContainerTab(container, key)
+      if (container && toFirstTab) setActiveTab('__general__')
+    } else if (group.type === 'container' && toFirstTab) {
+      setActiveTab('__general__')
     } else if (group.type === 'tab' && allSteps.some((st) => st.key === key)) {
       if (activeTab !== key) setActiveTab(key)
     } else if (
@@ -13912,9 +13928,12 @@ function ItemEditFormView({
       ...tabGroups.map((g) => ({ key: g.key, label: g.label }))
     ]
     // first_tab.sections: everything that is not a loose tab (sections, containers,
-    // Ungrouped) lives on the first tab, so its errors dot that tab.
+    // Ungrouped) lives on the first tab, so its errors dot that tab. A loose tab a
+    // show-when rule hides right now is still a tab, never the first tab.
     const onFirstTab = (groupKey: string | null | undefined) =>
-      !groupKey || (firstTabSections && !tabGroups.some((g) => g.key === groupKey))
+      !groupKey ||
+      (firstTabSections &&
+        !groups.some((g) => g.type === 'tab' && !g.container_id && g.key === groupKey))
     const tabStrip = (
       <div
         ref={tabStripRef}
@@ -13974,7 +13993,7 @@ function ItemEditFormView({
           renderTabContent(key)
         )
       return (
-        <div data-section-stack='' data-first-tab-sections='' className='space-y-4'>
+        <div data-first-tab-sections='' className='space-y-4'>
           {tabStrip}
           {ruleHiddenNotes('tab')}
           {designStackAll

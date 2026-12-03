@@ -52,7 +52,13 @@ const GROUPS: FieldGroup[] = [
   group(2, 'terms', 'section', 1, { label: 'Quote terms', form_width: 'half' }),
   group(3, 'lines_tab', 'tab', 5, { label: 'Lines' })
 ]
-const FIELDS = [field('a', 'round', 0), field('b', 'terms', 0), field('l', 'lines_tab', 0)]
+// `u` is an Ungrouped required field the record leaves empty.
+const FIELDS = [
+  field('a', 'round', 0),
+  field('b', 'terms', 0),
+  field('l', 'lines_tab', 0),
+  { ...field('u', '', 2), group_key: null, required: true }
+]
 
 function layout(conditions: unknown): ActiveLayoutData {
   return {
@@ -155,13 +161,13 @@ const wait = (ms: number) =>
     await new Promise((r) => setTimeout(r, ms))
   })
 
-async function mount() {
+async function mount(props: Partial<Parameters<typeof ItemEditForm>[0]> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   await act(async () =>
     root.render(
       <QueryClientProvider client={qc}>
         <NivaroProvider client={makeClient() as never}>
-          <ItemEditForm collection='bids' itemId='1' documentTitle={false} />
+          <ItemEditForm collection='bids' itemId='1' documentTitle={false} {...props} />
         </NivaroProvider>
       </QueryClientProvider>
     )
@@ -224,6 +230,22 @@ describe('tab mode first tab', () => {
     expect(fieldEl('a')).toBeNull()
     expect(sectionCard('round')).toBeNull()
     expect(notesShown()).toBe(false)
+  })
+
+  it('with sections: a failed save on another tab jumps to an Ungrouped field on the first tab', async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true } })
+    let save: (() => void) | null = null
+    await mount({ registerSaveHandler: (fn) => (save = fn) })
+    await openTab('lines_tab')
+    expect(fieldEl('u')).toBeNull()
+    await act(async () => save?.())
+    await wait(700)
+    expect(fieldEl('u')).not.toBeNull()
+    expect(sectionCard('round')).not.toBeNull()
+    expect(tab('__general__')?.className).toContain('text-primary')
+    // The error dot sits on the first tab, not on Lines.
+    expect(tab('__general__')?.querySelector('.bg-destructive')).not.toBeNull()
+    expect(tab('lines_tab')?.querySelector('.bg-destructive')).toBeNull()
   })
 
   it("a name alone renames the first tab and keeps today's single grid", async () => {
