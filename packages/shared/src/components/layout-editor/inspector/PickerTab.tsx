@@ -191,6 +191,23 @@ export function PickerTab() {
               )
             }
           />
+          {isM2M && info.iface !== 'files-m2m' && opts.max_values !== 1 && (
+            <Toggle
+              k='field.select_all'
+              label='Select all and Clear all'
+              effect='Adds Select all and Clear all to the dropdown, so people can pick every allowed option, or none, in one click.'
+              checked={opts.select_all === true}
+              onChange={(v) =>
+                ctx.setOption(
+                  'select_all',
+                  v ? true : undefined,
+                  v
+                    ? `Add Select all / Clear all to ${name}`
+                    : `Remove Select all / Clear all from ${name}`
+                )
+              }
+            />
+          )}
           <Setting
             k='field.option_sort'
             label='Order of the options'

@@ -100,6 +100,11 @@ export const fieldDisplaySettingsGuide: DocSection = {
       type: 'p',
       text: 'Unsaved rows the person added, copied or imported stay in view while searching (dimmed when they do not match), the row being edited never disappears, and a row added during a search stays shown — adding keeps the search on. A prefilled addendum row is searched like a saved one. Dragging to reorder is off while a search is on.'
     },
+    { type: 'h3', text: 'Select all and Clear all on multi-pick fields' },
+    {
+      type: 'p',
+      text: 'A many-to-many picker can offer Select all and Clear all at the top of its dropdown. Turn it on per form: open the form in the layout editor, select the field, and switch on "Select all and Clear all" on its Picker tab (stored as `select_all: true` in the placement options). Select all picks every option the dropdown lists right now, so cascade filters and option filters still apply; while a search is typed, or when the list is cut at 200 options, the button says "Select all N shown" and picks only those. Clear all removes every pick. Both only stage the change, like picking by hand: nothing is saved until the form is saved. Single-pick fields (max_values 1) and file fields never show it.'
+    },
     { type: 'h3', text: 'Storage and API' },
     {
       type: 'ul',

@@ -261,7 +261,8 @@ export function M2MCombobox({
   optionSort,
   requiredParent,
   onCountChange,
-  drilldown
+  drilldown,
+  bulkSelect = false
 }: {
   relation: CMSRelation
   parentId: string
@@ -272,6 +273,8 @@ export function M2MCombobox({
   onCountChange?: (count: number) => void
   /** When set (and a DrilldownContext is provided), chips open the record's detail sheet. */
   drilldown?: { layout_id?: number | null; width?: number | string | null } | null
+  /** Placement / field option `select_all` (2026-12-03): Select all + Clear all in the list. */
+  bulkSelect?: boolean
 }) {
   const client = useNivaroClient()
   const drill = useDrilldown()
@@ -433,6 +436,22 @@ export function M2MCombobox({
     onCountChangeRef.current?.(allSelectedIds.size)
   }, [allSelectedIds.size])
 
+  /** Pick one option (no-op when already picked). */
+  function pick(optId: unknown) {
+    const strId = m2mIdKey(optId)
+    if (allSelectedIds.has(strId)) return
+    const existing = junctionItems.find((i) => m2mIdKey(linkKey(i)) === strId)
+    if (existing && stagedUnlinks.has(existing.id)) staging?.unstageUnlink(stagingKey, existing.id)
+    else staging?.stageLink(stagingKey, optId)
+  }
+
+  /** Clear every pick: staged links are dropped, saved links staged for removal. */
+  function clearAll() {
+    // copies: unstaging changes the staged list while it is walked
+    for (const relId of [...stagedLinks]) staging?.unstageLink(stagingKey, relId)
+    for (const ji of [...committedItems]) staging?.stageUnlink(stagingKey, ji.id)
+  }
+
   function handleToggle(optId: unknown) {
     const strId = m2mIdKey(optId)
     if (stagedLinkIds.has(strId)) {
@@ -455,6 +474,18 @@ export function M2MCombobox({
     // per-key replace rendered every such option as '-'.
     return applyDisplayTemplate(tmpl, item)
   }
+
+  // The options as listed (search narrowing + order), shared by the list and Select all.
+  const shownOptions = isLoadingOptions
+    ? []
+    : serverSort
+      ? [...narrowM2MOptions(options, search, localSearch, getLabel)]
+      : [...narrowM2MOptions(options, search, localSearch, getLabel)].sort((a, b) =>
+          compareByMatch(getLabel(a), getLabel(b), search, optionSort === '-label')
+        )
+  const unpicked = shownOptions.filter((o) => !allSelectedIds.has(m2mIdKey(String(o.id))))
+  // A full page may be a cut list: Select all then names what it picks.
+  const partialList = !!search.trim() || shownOptions.length >= M2M_OPTION_PAGE
 
   if (requiredParent) {
     return (
@@ -629,6 +660,34 @@ export function M2MCombobox({
               onValueChange={setSearch}
               className='h-9 text-[13px]'
             />
+            {bulkSelect && !isLoadingOptions && !closeMatches && shownOptions.length > 0 && (
+              <div
+                data-m2m-bulk=''
+                className='flex items-center gap-1 border-b border-border px-2 py-1.5 text-[12px]'
+              >
+                <button
+                  type='button'
+                  disabled={unpicked.length === 0}
+                  onClick={() => {
+                    for (const o of [...unpicked]) pick(o.id)
+                  }}
+                  className='rounded px-2 py-1 font-medium text-nvr-navy hover:bg-nvr-cyan/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 disabled:cursor-default disabled:opacity-40 dark:text-nvr-cyan'
+                >
+                  {partialList ? `Select all ${shownOptions.length} shown` : 'Select all'}
+                </button>
+                <button
+                  type='button'
+                  disabled={allSelectedIds.size === 0}
+                  onClick={clearAll}
+                  className='rounded px-2 py-1 font-medium text-slate-600 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 disabled:cursor-default disabled:opacity-40 dark:text-slate-300'
+                >
+                  Clear all
+                </button>
+                <span className='ml-auto tabular-nums text-muted-foreground'>
+                  {allSelectedIds.size} picked
+                </span>
+              </div>
+            )}
             <CommandList>
               {isLoadingOptions ? (
                 <div className='flex items-center justify-center py-4'>
@@ -648,55 +707,49 @@ export function M2MCombobox({
                 </p>
               )}
               <CommandGroup>
-                {!isLoadingOptions &&
-                  (serverSort
-                    ? [...narrowM2MOptions(options, search, localSearch, getLabel)]
-                    : [...narrowM2MOptions(options, search, localSearch, getLabel)].sort((a, b) =>
-                        compareByMatch(getLabel(a), getLabel(b), search, optionSort === '-label')
-                      )
-                  ).map((opt) => {
-                    const optId = String(opt.id)
-                    const isSelected = allSelectedIds.has(m2mIdKey(optId))
-                    return (
-                      <CommandItem
-                        key={optId}
-                        value={optId}
-                        onSelect={() => handleToggle(opt.id)}
-                        className='flex items-center gap-2 text-[13px]'
+                {shownOptions.map((opt) => {
+                  const optId = String(opt.id)
+                  const isSelected = allSelectedIds.has(m2mIdKey(optId))
+                  return (
+                    <CommandItem
+                      key={optId}
+                      value={optId}
+                      onSelect={() => handleToggle(opt.id)}
+                      className='flex items-center gap-2 text-[13px]'
+                    >
+                      <div
+                        className={cn(
+                          'flex h-4 w-4 shrink-0 items-center justify-center rounded border',
+                          isSelected
+                            ? 'border-nvr-cyan bg-nvr-cyan'
+                            : 'border-slate-300 dark:border-slate-500'
+                        )}
                       >
-                        <div
-                          className={cn(
-                            'flex h-4 w-4 shrink-0 items-center justify-center rounded border',
-                            isSelected
-                              ? 'border-nvr-cyan bg-nvr-cyan'
-                              : 'border-slate-300 dark:border-slate-500'
-                          )}
-                        >
-                          {isSelected && <Check className='h-2.5 w-2.5 text-white' />}
-                        </div>
-                        {relatedCollection === 'nivaro_users' && (
-                          <UserAvatar
-                            userId={optId}
-                            className='h-4 w-4'
-                            fallback={
-                              <span className='flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-nvr-cyan/20 text-[8px] font-bold text-nvr-navy dark:text-nvr-cyan'>
-                                {labelInitials(getLabel(opt))}
-                              </span>
-                            }
+                        {isSelected && <Check className='h-2.5 w-2.5 text-white' />}
+                      </div>
+                      {relatedCollection === 'nivaro_users' && (
+                        <UserAvatar
+                          userId={optId}
+                          className='h-4 w-4'
+                          fallback={
+                            <span className='flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-nvr-cyan/20 text-[8px] font-bold text-nvr-navy dark:text-nvr-cyan'>
+                              {labelInitials(getLabel(opt))}
+                            </span>
+                          }
+                        />
+                      )}
+                      {relatedCollection === 'nivaro_users' &&
+                        onlineUsers.has(optId.toUpperCase()) && (
+                          <span
+                            className='h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500'
+                            data-tip='Online now'
                           />
                         )}
-                        {relatedCollection === 'nivaro_users' &&
-                          onlineUsers.has(optId.toUpperCase()) && (
-                            <span
-                              className='h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500'
-                              data-tip='Online now'
-                            />
-                          )}
-                        <span className='truncate'>{getLabel(opt)}</span>
-                        <PickerBadgeList badges={optionBadges[optId]} />
-                      </CommandItem>
-                    )
-                  })}
+                      <span className='truncate'>{getLabel(opt)}</span>
+                      <PickerBadgeList badges={optionBadges[optId]} />
+                    </CommandItem>
+                  )
+                })}
               </CommandGroup>
               <ExtraOptionsGroup
                 options={extraOptions}

@@ -500,7 +500,11 @@ export const FieldRenderer = memo(function FieldRenderer({
         />
       )
     }
-    const fieldOpts = parseJson<{ max_values?: number; option_sort?: string }>(field.options)
+    const fieldOpts = parseJson<{
+      max_values?: number
+      option_sort?: string
+      select_all?: boolean
+    }>(field.options)
     const m2mOptionSort =
       typeof fieldOpts?.option_sort === 'string' && fieldOpts.option_sort
         ? fieldOpts.option_sort
@@ -529,6 +533,7 @@ export const FieldRenderer = memo(function FieldRenderer({
         requiredParent={requiredParentLabel ?? undefined}
         onCountChange={onCountChange}
         drilldown={fieldDrilldownConfig(field)}
+        bulkSelect={fieldOpts?.select_all === true}
       />
     )
   }
