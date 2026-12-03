@@ -1,5 +1,7 @@
+import { useRef, useState } from 'react'
 import { entryConfigOf, sanitizeEntryConfig } from '../../../lib/entry-config'
-import { PickList, quietText, Segmented, Setting, Toggle } from './controls'
+import { FIRST_TAB_LABEL_MAX, firstTabOf, firstTabPatch } from '../../../lib/layout-resolve'
+import { inputCls, PickList, quietText, Segmented, Setting, Toggle } from './controls'
 import { changeLabel, type SectionProps, toggleLabel } from './section-props'
 import { fieldOptions, numericFieldNames, useFieldSources } from './settings-api'
 import { ToggleSetting } from './ToggleSetting'
@@ -23,10 +25,85 @@ export function LayoutSection(props: SectionProps) {
           />
         }
       />
+      {tabMode === 'tabs' && <FirstTabSettings {...props} />}
       <ToggleSetting k='layout.validate_before_next' props={props} />
       <ToggleSetting k='layout.accordion_mode' props={props} />
       <DensitySetting {...props} />
       <RowOrderSetting {...props} />
+    </>
+  )
+}
+
+/**
+ * Tab mode's first tab (conditions.first_tab): its name and whether it keeps the
+ * section cards and panels. The name is sent as it is typed (the draft coalesces
+ * it) and on blur / Enter; Escape puts the name from before the edit back.
+ */
+function FirstTabSettings(props: SectionProps) {
+  const conditions = props.layout.conditions
+  const current = firstTabOf(conditions)
+  const [buffer, setBuffer] = useState<string | null>(null)
+  const bufferRef = useRef<string | null>(null)
+  const startRef = useRef<string | null>(null)
+  const edit = (next: string | null) => {
+    bufferRef.current = next
+    setBuffer(next)
+  }
+  const sendName = (name: string) =>
+    props.setText(
+      firstTabPatch(conditions, { ...current, label: name }),
+      changeLabel('layout.first_tab_label')
+    )
+  const looseTabs = props.bundle.groups.some((g) => g.type === 'tab' && !g.parent_key)
+  const noTabsNote = looseTabs
+    ? undefined
+    : 'Takes effect once the form has a tab outside a tab container.'
+  return (
+    <>
+      <Setting k='layout.first_tab_label' htmlFor='setting-first_tab_label' note={noTabsNote}>
+        <input
+          id='setting-first_tab_label'
+          value={buffer ?? current.label ?? ''}
+          placeholder='General'
+          maxLength={FIRST_TAB_LABEL_MAX}
+          onChange={(e) => {
+            if (startRef.current === null) startRef.current = current.label ?? ''
+            edit(e.target.value)
+            sendName(e.target.value)
+          }}
+          onBlur={() => {
+            edit(null)
+            startRef.current = null
+            props.flush()
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur()
+            else if (e.key === 'Escape') {
+              const start = startRef.current
+              if (start !== null && bufferRef.current !== start) sendName(start)
+              edit(null)
+              e.currentTarget.blur()
+            }
+          }}
+          className={inputCls}
+        />
+      </Setting>
+      <Setting
+        k='layout.first_tab_sections'
+        note={noTabsNote}
+        control={
+          <Toggle
+            label='Keep sections on the first tab'
+            checked={current.sections}
+            onChange={(on) =>
+              props.set(
+                firstTabPatch(conditions, { ...current, sections: on }),
+                toggleLabel('layout.first_tab_sections', on)
+              )
+            }
+          />
+        }
+      />
     </>
   )
 }

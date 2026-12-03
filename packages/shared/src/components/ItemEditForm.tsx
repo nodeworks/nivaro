@@ -117,7 +117,7 @@ import {
 } from '../lib/header-strip'
 import { type LayoutGrantFlags, layoutGrantedTools } from '../lib/layout-grants'
 import { formLocale, translateFieldRow, translateGroup } from '../lib/layout-i18n'
-import { currentViewport, quietHiddenSectionsOf } from '../lib/layout-resolve'
+import { currentViewport, firstTabOf, quietHiddenSectionsOf } from '../lib/layout-resolve'
 import { extSlotKey } from '../lib/layout-slots'
 import { useLeaveLinkGuard } from '../lib/leave-guard'
 import { LineLockContext } from '../lib/line-locks'
@@ -7835,6 +7835,15 @@ function ItemEditFormView({
       : c.tab_mode === 'steps'
   const isStepsMode =
     hasTabs && (entryMode.mode ? entryMode.mode === 'beginner' : layoutMeta?.tab_mode === 'steps')
+  // Tab mode's first tab (conditions.first_tab): its name, and whether it keeps the
+  // layout's section cards and panels (section mode's look) while the other tabs hold
+  // their own fields only. Unset = "General" with every section's fields in one grid.
+  const firstTab = useMemo(
+    () => firstTabOf((layoutMeta as { conditions?: unknown } | undefined)?.conditions),
+    [layoutMeta]
+  )
+  const firstTabSections = hasTabs && !isStepsMode && firstTab.sections
+  const generalLabel = (!isStepsMode && firstTab.label) || 'General'
   const validateBeforeNext = !!layoutMeta?.validate_before_next
   const summaryEnabled = !!layoutMeta?.summary_enabled
   const hideEmptySummary = !!layoutMeta?.summary_hide_empty
@@ -8106,7 +8115,22 @@ function ItemEditFormView({
     const groupKey = Object.entries(groupedMap).find(([, fs]) =>
       fs.some((f) => f.field === key)
     )?.[0]
-    if (!groupKey) return false
+    // first_tab.sections: Ungrouped, sections and containers all sit on the first tab.
+    const toFirstTab = firstTabSections && allSteps.some((s) => s.key === '__general__')
+    const tryFlash = (attempt: number) => {
+      if (document.querySelector(`[data-field="${key}"]`)) {
+        flashField(key)
+        return
+      }
+      openSectionOf(key)
+      if (attempt < 12) setTimeout(() => tryFlash(attempt + 1), 150)
+    }
+    if (!groupKey) {
+      if (!toFirstTab) return false
+      setActiveTab('__general__')
+      setTimeout(() => tryFlash(0), 150)
+      return true
+    }
     const group = groups.find((g) => g.key === groupKey)
     if (!group) return false
     let switched = false
@@ -8114,6 +8138,7 @@ function ItemEditFormView({
       const container = groups.find((g) => g.id === group.container_id)
       if (container) {
         setContainerTab(container, groupKey)
+        if (toFirstTab) setActiveTab('__general__')
         switched = true
       }
     } else if (group.type === 'tab' && allSteps.some((s) => s.key === groupKey)) {
@@ -8131,14 +8156,6 @@ function ItemEditFormView({
     // and again while a tab switch paints, since the section mounts only after it.
     openSectionOf(key)
     if (!switched && group.type !== 'section' && group.type !== 'metadata') return false
-    const tryFlash = (attempt: number) => {
-      if (document.querySelector(`[data-field="${key}"]`)) {
-        flashField(key)
-        return
-      }
-      openSectionOf(key)
-      if (attempt < 12) setTimeout(() => tryFlash(attempt + 1), 150)
-    }
     setTimeout(() => tryFlash(0), 150)
     return true
   }
@@ -8574,20 +8591,34 @@ function ItemEditFormView({
     if (!hasTabs) return []
     const steps: StepDef[] = []
     // In steps mode, sectionGroups float above/below steps as panels — only add __general__ for ungrouped fields.
-    // In tab mode, sectionGroups belong inside the __general__ tab.
-    if (isStepsMode ? ungroupedFields.length > 0 : sectionGroups.length > 0)
-      steps.push({ key: '__general__', label: 'General' })
+    // In tab mode, sectionGroups belong inside the __general__ tab (with first_tab.sections
+    // it also holds every panel, so it is always there).
+    if (isStepsMode ? ungroupedFields.length > 0 : firstTabSections || sectionGroups.length > 0)
+      steps.push({ key: '__general__', label: generalLabel })
     for (const g of tabGroups) steps.push({ key: g.key, label: g.label })
     return steps
-  }, [hasTabs, sectionGroups, tabGroups, isStepsMode, ungroupedFields])
+  }, [
+    hasTabs,
+    sectionGroups,
+    tabGroups,
+    isStepsMode,
+    ungroupedFields,
+    firstTabSections,
+    generalLabel
+  ])
 
   // Layout editor (#2620 #2621): Find, the outline and the inspector's
   // breadcrumb ask for a part of the form; the step or tab holding it opens
   // (sections open themselves, GroupSection). A group key, or null for the
   // Ungrouped zone.
   const revealInDesign = (key: string | null) => {
+    // first_tab.sections: Ungrouped, top-level slots, sections and containers sit on the first tab.
+    const toFirstTab =
+      firstTabSections &&
+      allSteps.some((st) => st.key === '__general__') &&
+      activeTab !== '__general__'
     if (key === null || key === '__ungrouped__') {
-      if (isStepsMode && allSteps.some((st) => st.key === '__general__'))
+      if ((isStepsMode || toFirstTab) && allSteps.some((st) => st.key === '__general__'))
         setActiveTab('__general__')
       return
     }
@@ -8596,6 +8627,9 @@ function ItemEditFormView({
     if (group.type === 'tab' && group.container_id != null) {
       const container = groups.find((g) => g.id === group.container_id)
       if (container) setContainerTab(container, key)
+      if (container && toFirstTab) setActiveTab('__general__')
+    } else if (group.type === 'container' && toFirstTab) {
+      setActiveTab('__general__')
     } else if (group.type === 'tab' && allSteps.some((st) => st.key === key)) {
       if (activeTab !== key) setActiveTab(key)
     } else if (
@@ -8626,15 +8660,20 @@ function ItemEditFormView({
     const order = new Map<string, number>()
     let pos = 0
     const stepKeys = hasTabs ? allSteps.map((st) => st.key) : []
+    // first_tab.sections: the first tab (its sections in order) comes before the other tabs.
+    const firstKeys = firstTabSections
+      ? [...sectionGroups].sort((a, b) => a.sort - b.sort).map((g) => g.key)
+      : []
     const groupKeys = [
+      ...firstKeys,
       ...stepKeys.filter((k) => k !== '__general__'),
-      ...Object.keys(groupedMap).filter((k) => !stepKeys.includes(k))
+      ...Object.keys(groupedMap).filter((k) => !stepKeys.includes(k) && !firstKeys.includes(k))
     ]
     for (const gk of groupKeys)
       for (const f of groupedMap[gk] ?? []) if (!order.has(f.field)) order.set(f.field, pos++)
     for (const f of allFields) if (!order.has(f.field)) order.set(f.field, pos++)
     return order
-  }, [allFields, groupedMap, hasTabs, allSteps])
+  }, [allFields, groupedMap, hasTabs, allSteps, firstTabSections, sectionGroups])
   const byLayoutOrder = (a: string, b: string) =>
     (fieldLayoutOrder.get(a) ?? 1e9) - (fieldLayoutOrder.get(b) ?? 1e9)
 
@@ -8647,11 +8686,11 @@ function ItemEditFormView({
       const groupKey = Object.entries(groupedMap).find(([, fs]) =>
         fs.some((f) => f.field === field)
       )?.[0]
-      if (!groupKey) return hasTabs ? 'General' : null
+      if (!groupKey) return hasTabs ? generalLabel : null
       const group = groups.find((g) => g.key === groupKey)
       if (!group) return null
       if (group.type === 'tab') return group.label ?? null
-      if (hasTabs && allSteps.some((st) => st.key === '__general__')) return 'General'
+      if (hasTabs && allSteps.some((st) => st.key === '__general__')) return generalLabel
       return group.label ?? null
     }
     return keys
@@ -8663,7 +8702,7 @@ function ItemEditFormView({
         // Lines"), not by the relation's own label ("Workflow Lines").
         const where = locationFor(field)
         const linesLabel =
-          message === REQUIRED_LINES_MESSAGE && where && where !== 'General' ? where : null
+          message === REQUIRED_LINES_MESSAGE && where && where !== generalLabel ? where : null
         return {
           field,
           label: linesLabel ?? (meta?.label || titleCase(field)),
@@ -8671,7 +8710,16 @@ function ItemEditFormView({
           location: where
         }
       })
-  }, [validationErrors, allFields, groupedMap, groups, hasTabs, allSteps, fieldLayoutOrder])
+  }, [
+    validationErrors,
+    allFields,
+    groupedMap,
+    groups,
+    hasTabs,
+    allSteps,
+    fieldLayoutOrder,
+    generalLabel
+  ])
 
   // Consume ?step= once on mount (#129) — beats the persisted tab.
   const stepParamConsumedRef = useRef(false)
@@ -13874,57 +13922,95 @@ function ItemEditFormView({
 
   function renderTabMode() {
     const tabStripItems = [
-      ...(sectionGroups.length > 0 ? [{ key: '__general__', label: 'General' }] : []),
+      ...(firstTabSections || sectionGroups.length > 0
+        ? [{ key: '__general__', label: generalLabel }]
+        : []),
       ...tabGroups.map((g) => ({ key: g.key, label: g.label }))
     ]
+    // first_tab.sections: everything that is not a loose tab (sections, containers,
+    // Ungrouped) lives on the first tab, so its errors dot that tab. A loose tab a
+    // show-when rule hides right now is still a tab, never the first tab.
+    const onFirstTab = (groupKey: string | null | undefined) =>
+      !groupKey ||
+      (firstTabSections &&
+        !groups.some((g) => g.type === 'tab' && !g.container_id && g.key === groupKey))
+    const tabStrip = (
+      <div
+        ref={tabStripRef}
+        className='relative flex border-b border-slate-200 overflow-x-auto gap-1 px-1'
+      >
+        {tabStripItems.map((t) => {
+          const hasErr = Object.keys(validationErrors).some((f) => {
+            const fc = allFields.find((field) => field.field === f)
+            return fc?.group_key === t.key || (t.key === '__general__' && onFirstTab(fc?.group_key))
+          })
+          const tabButton = (
+            <button
+              key={t.key}
+              type='button'
+              data-tab-key={t.key}
+              data-design-tab={designOn ? '' : undefined}
+              // "General" is no layout group, so no design target: on the canvas its click
+              // passes through (the canvas swallows every other untargeted click).
+              data-design-pass={designOn && t.key === '__general__' ? '' : undefined}
+              data-design-hidden={designHiddenTabs?.has(t.key) ? '' : undefined}
+              onClick={() => setActiveTab(t.key)}
+              className={cn(
+                'whitespace-nowrap px-4 py-2.5 text-sm font-medium border-b-2 border-transparent transition-colors flex items-center gap-1.5',
+                activeTab === t.key
+                  ? 'text-primary'
+                  : 'text-muted-foreground hover:text-foreground',
+                designHiddenTabs?.has(t.key) && 'opacity-40'
+              )}
+            >
+              {t.label}
+              {hasErr && <span className='h-1.5 w-1.5 rounded-full bg-destructive' />}
+            </button>
+          )
+          // "General" collects ungrouped + section fields — not a group.
+          return t.key === '__general__'
+            ? tabButton
+            : dwrap({ kind: 'group', key: t.key }, tabButton, { asChild: true, pass: true })
+        })}
+        {tabIndicator && (
+          <span
+            aria-hidden
+            className='nvr-tab-indicator pointer-events-none absolute bottom-0 h-0.5 rounded-full bg-primary'
+            style={{ left: tabIndicator.left, width: tabIndicator.width }}
+          />
+        )}
+      </div>
+    )
+    if (firstTabSections) {
+      // The first tab is section mode as it is (cards, half widths, folds, Ungrouped and
+      // every panel in its sort order); the other tabs hold their own fields only.
+      const pane = (key: string) =>
+        key === '__general__' ? (
+          <div key='__general__' className='nvr-tab-enter'>
+            {renderSectionMode()}
+          </div>
+        ) : (
+          renderTabContent(key)
+        )
+      return (
+        <div data-first-tab-sections='' className='space-y-4'>
+          {tabStrip}
+          {ruleHiddenNotes('tab')}
+          {designStackAll
+            ? tabStripItems.map((t) => (
+                <Fragment key={t.key}>
+                  {stackedPaneLabel(t.key, t.label)}
+                  {pane(t.key)}
+                </Fragment>
+              ))
+            : pane(activeTab)}
+        </div>
+      )
+    }
     return (
       <div data-section-stack='' className='space-y-4'>
         {ungroupedFields.length > 0 && renderUngrouped()}
-        <div
-          ref={tabStripRef}
-          className='relative flex border-b border-slate-200 overflow-x-auto gap-1 px-1'
-        >
-          {tabStripItems.map((t) => {
-            const hasErr = Object.keys(validationErrors).some((f) => {
-              const fc = allFields.find((field) => field.field === f)
-              return fc?.group_key === t.key || (!fc?.group_key && t.key === '__general__')
-            })
-            const tabButton = (
-              <button
-                key={t.key}
-                type='button'
-                data-tab-key={t.key}
-                data-design-tab={designOn ? '' : undefined}
-                // "General" is no layout group, so no design target: on the canvas its click
-                // passes through (the canvas swallows every other untargeted click).
-                data-design-pass={designOn && t.key === '__general__' ? '' : undefined}
-                data-design-hidden={designHiddenTabs?.has(t.key) ? '' : undefined}
-                onClick={() => setActiveTab(t.key)}
-                className={cn(
-                  'whitespace-nowrap px-4 py-2.5 text-sm font-medium border-b-2 border-transparent transition-colors flex items-center gap-1.5',
-                  activeTab === t.key
-                    ? 'text-primary'
-                    : 'text-muted-foreground hover:text-foreground',
-                  designHiddenTabs?.has(t.key) && 'opacity-40'
-                )}
-              >
-                {t.label}
-                {hasErr && <span className='h-1.5 w-1.5 rounded-full bg-destructive' />}
-              </button>
-            )
-            // "General" collects ungrouped + section fields — not a group.
-            return t.key === '__general__'
-              ? tabButton
-              : dwrap({ kind: 'group', key: t.key }, tabButton, { asChild: true, pass: true })
-          })}
-          {tabIndicator && (
-            <span
-              aria-hidden
-              className='nvr-tab-indicator pointer-events-none absolute bottom-0 h-0.5 rounded-full bg-primary'
-              style={{ left: tabIndicator.left, width: tabIndicator.width }}
-            />
-          )}
-        </div>
+        {tabStrip}
         {ruleHiddenNotes('tab')}
         {designStackAll
           ? tabStripItems.map((t) => (

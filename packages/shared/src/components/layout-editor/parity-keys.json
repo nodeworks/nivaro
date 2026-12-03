@@ -270,6 +270,24 @@
     "layout_types": ["grouped", "table", "file", "addendum", "detail", "summary"]
   },
   {
+    "key": "layout.first_tab_label",
+    "label": "Tab mode: the first tab's name (conditions.first_tab.label)",
+    "home": "form_settings",
+    "tab_or_section": "How it's laid out",
+    "scope": "form",
+    "status": "add",
+    "layout_types": ["grouped", "addendum"]
+  },
+  {
+    "key": "layout.first_tab_sections",
+    "label": "Tab mode: the first tab keeps section cards and panels (conditions.first_tab.sections)",
+    "home": "form_settings",
+    "tab_or_section": "How it's laid out",
+    "scope": "form",
+    "status": "add",
+    "layout_types": ["grouped", "addendum"]
+  },
+  {
     "key": "layout.validate_before_next",
     "label": "Validate each step before Next",
     "home": "form_settings",

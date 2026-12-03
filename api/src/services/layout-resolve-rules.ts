@@ -25,6 +25,8 @@ import { currentTimezone, dayInZone } from './liquid-dates.js'
  *    widgets wait until someone opens the section (the record page reads it).
  *  - `quiet_hidden_sections` (#3228) — section/step keys that vanish without the
  *    "Shows when …" line while their show-when rule hides them (the hint is on by default).
+ *  - `first_tab` {label?, sections?} — tab mode's first tab: its name (else "General")
+ *    and whether it keeps the section cards and panels (the record page reads it).
  */
 
 export interface ActiveWindow {
@@ -51,6 +53,7 @@ const REASON_MAX = 300
 const OVERRIDE_MIN = 3
 const OVERRIDE_MAX = 300
 const LAZY_MAX = 100
+const FIRST_TAB_LABEL_MAX = 60
 
 const isDay = (v: unknown): v is string =>
   typeof v === 'string' && DAY.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))
@@ -257,6 +260,17 @@ export async function validateResolveConditions(
     const v = c.quiet_hidden_sections
     if (!Array.isArray(v) || v.length > LAZY_MAX || v.some((k) => typeof k !== 'string' || !k))
       return 'conditions.quiet_hidden_sections must be a list of section keys'
+  }
+  if (c.first_tab != null) {
+    const t = c.first_tab as Record<string, unknown>
+    if (typeof t !== 'object' || Array.isArray(t)) return 'conditions.first_tab must be an object'
+    if (
+      t.label != null &&
+      (typeof t.label !== 'string' || t.label.trim().length > FIRST_TAB_LABEL_MAX)
+    )
+      return `conditions.first_tab.label must be a name of at most ${FIRST_TAB_LABEL_MAX} characters`
+    if (t.sections != null && typeof t.sections !== 'boolean')
+      return 'conditions.first_tab.sections must be true or false'
   }
   if (c.lazy_sections != null) {
     if (

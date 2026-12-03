@@ -131,6 +131,23 @@ describe('validateResolveConditions', () => {
       /quiet_hidden_sections/
     )
   })
+  it('takes first_tab as {label?, sections?} (tab mode first tab)', async () => {
+    const q = stubQ({})
+    expect(
+      await validateResolveConditions(q, 1, 'c', {
+        first_tab: { label: 'Details', sections: true }
+      })
+    ).toBeNull()
+    expect(await validateResolveConditions(q, 1, 'c', { first_tab: 'Details' })).toMatch(
+      /first_tab/
+    )
+    expect(
+      await validateResolveConditions(q, 1, 'c', { first_tab: { label: 'x'.repeat(61) } })
+    ).toMatch(/first_tab.label/)
+    expect(await validateResolveConditions(q, 1, 'c', { first_tab: { sections: 'yes' } })).toMatch(
+      /first_tab.sections/
+    )
+  })
   it('needs a freeze reason', async () => {
     const q = stubQ({})
     expect(

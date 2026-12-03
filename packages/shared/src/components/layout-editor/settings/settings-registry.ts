@@ -155,6 +155,24 @@ export const SETTINGS: SettingDef[] = [
     types: ['grouped', 'addendum']
   },
   {
+    key: 'layout.first_tab_label',
+    section: 'layout',
+    label: 'First tab name',
+    effect:
+      'What the first tab is called when loose tabs show side by side. Empty keeps “General”.',
+    types: ['grouped', 'addendum'],
+    keywords: 'general tab label rename details first_tab'
+  },
+  {
+    key: 'layout.first_tab_sections',
+    section: 'layout',
+    label: 'Keep sections on the first tab',
+    effect:
+      'The first tab shows the form’s sections and panels as they look without tabs; the other tabs show only their own fields.',
+    types: ['grouped', 'addendum'],
+    keywords: 'general tab sections cards panels notes slots first_tab'
+  },
+  {
     key: 'layout.validate_before_next',
     section: 'layout',
     label: 'Check each step before Next',

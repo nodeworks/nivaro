@@ -799,6 +799,11 @@ export const layoutStepsMode: DocSection = {
     {
       type: 'note',
       text: 'Steps mode reuses the tab groups of the layout — there is no separate step entity. With `validate_before_next` off, users can move freely between steps; validation still runs on save.'
+    },
+    { type: 'h3', text: 'Tab mode: the first tab' },
+    {
+      type: 'p',
+      text: "In tab mode the form opens on a first tab that holds everything that is not a loose tab. By default it is called General and lays every section's fields out in one grid, with the panels (Notes, Tasks, Approvals, Referenced by…) under every tab. Two settings in Form settings → How it's laid out change that: **First tab name** renames it (for example Details), and **Keep sections on the first tab** makes it show the section cards exactly as a form without tabs does — half widths, folded sections, intros, show-when rules and every panel in its place — while the other tabs show only their own fields and no panels. Both are kept in the layout's `conditions` as `first_tab: { label?: string, sections?: true }`; a layout without it looks as before."
     }
   ]
 }

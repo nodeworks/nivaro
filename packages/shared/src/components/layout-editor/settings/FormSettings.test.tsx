@@ -1019,3 +1019,50 @@ describe('FormSettings: Use for these forms (Summary pins)', () => {
     expect(q('[data-action="make-default"]')).not.toBeNull()
   })
 })
+
+describe('FormSettings: first tab in tab mode (conditions.first_tab)', () => {
+  const lastOp = (apply: { mock: { calls: unknown[][] } }) =>
+    (apply.mock.calls.at(-1)?.[0] as LayoutOp[])[0] as Extract<LayoutOp, { op: 'layout_update' }>
+  const firstTabSwitch = () =>
+    setting('layout.first_tab_sections')?.querySelector('[role="switch"]') ?? null
+
+  it('the switch stores sections: true beside every other condition', async () => {
+    const { apply } = await mount(bundleOf('grouped', { conditions: { role_ids: ['r'] } }))
+    await click(firstTabSwitch())
+    expect(lastOp(apply).patch).toEqual({
+      conditions: { role_ids: ['r'], first_tab: { sections: true } }
+    })
+    expect((apply.mock.calls.at(-1)?.[1] as ApplyOptions).label).toBe(
+      'Turn on Keep sections on the first tab'
+    )
+  })
+
+  it('turning the switch off keeps the name', async () => {
+    const { apply } = await mount(
+      bundleOf('grouped', { conditions: { first_tab: { label: 'Details', sections: true } } })
+    )
+    expect(firstTabSwitch()?.getAttribute('aria-checked')).toBe('true')
+    await click(firstTabSwitch())
+    expect(lastOp(apply).patch).toEqual({ conditions: { first_tab: { label: 'Details' } } })
+  })
+
+  it('the name goes out as typed; empty keeps "General"', async () => {
+    const { apply, flush } = await mount(
+      bundleOf('grouped', { conditions: { first_tab: { sections: true } } })
+    )
+    const input = setting('layout.first_tab_label')?.querySelector('input') ?? null
+    expect((input as HTMLInputElement).placeholder).toBe('General')
+    await type(input, 'Details')
+    expect(lastOp(apply).patch).toEqual({
+      conditions: { first_tab: { label: 'Details', sections: true } }
+    })
+    await blur(input)
+    expect(flush).toHaveBeenCalled()
+  })
+
+  it('steps mode hides both controls', async () => {
+    await mount(bundleOf('grouped', { tab_mode: 'steps' }))
+    expect(setting('layout.first_tab_label')).toBeNull()
+    expect(setting('layout.first_tab_sections')).toBeNull()
+  })
+})

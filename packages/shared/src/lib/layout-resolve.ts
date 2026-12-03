@@ -11,6 +11,9 @@
  *  - `freeze` {until, reason, by?, by_name?, at?} (#2717): edits refused before `until`.
  *  - `lazy_sections` (#2713): sections whose pickers, grids and widgets wait until opened.
  *  - `quiet_hidden_sections` (#3228): sections whose "Shows when …" line is turned off.
+ *  - `first_tab` {label?, sections?}: tab mode's first tab — its name (else "General")
+ *    and, with `sections: true`, the layout's section cards and panels on it as in
+ *    section mode (other tabs then hold their own fields only).
  */
 
 export interface ActiveWindow {
@@ -202,6 +205,35 @@ export function quietHiddenSectionPatch(conditions: unknown, key: string, say: b
   return {
     conditions: conditionsWithKey(conditions, 'quiet_hidden_sections', next.length ? next : null)
   }
+}
+
+/** Tab mode's first tab (`conditions.first_tab`). Unset = "General", every section's fields in one grid. */
+export interface FirstTab {
+  /** The tab's name; null = "General". */
+  label: string | null
+  /** The first tab renders the section cards and panels as section mode does. */
+  sections: boolean
+}
+
+export const FIRST_TAB_LABEL_MAX = 60
+
+export function firstTabOf(conditions: unknown): FirstTab {
+  const v = conditionsObject(conditionsObject(conditions)?.first_tab)
+  const label =
+    typeof v?.label === 'string' && v.label.trim()
+      ? v.label.trim().slice(0, FIRST_TAB_LABEL_MAX)
+      : null
+  return { label, sections: v?.sections === true }
+}
+
+/** The `conditions` patch for the first tab: only what differs from today is stored. */
+export function firstTabPatch(conditions: unknown, next: FirstTab) {
+  const label = next.label?.trim().slice(0, FIRST_TAB_LABEL_MAX) || null
+  const value =
+    label || next.sections
+      ? { ...(label ? { label } : {}), ...(next.sections ? { sections: true } : {}) }
+      : null
+  return { conditions: conditionsWithKey(conditions, 'first_tab', value) }
 }
 
 /** The screen class the record page reports to /active: phones get a form's phone version. */

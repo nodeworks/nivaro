@@ -1,0 +1,292 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NivaroProvider } from '../context'
+import { firstTabOf, firstTabPatch } from '../lib/layout-resolve'
+import { ItemEditForm } from './ItemEditForm'
+import type { ActiveLayoutData, CMSField, FieldGroup } from './item-edit/types'
+
+// Tab mode's first tab (conditions.first_tab): with `sections: true` the first tab
+// renders the layout's section cards and panels as section mode does, under the
+// layout's own name for it; every other tab holds its own fields only. Without the
+// setting the first tab is today's "General": every section's fields in one grid, and
+// the panels under every tab.
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+function field(name: string, group_key: string, sort: number): CMSField {
+  return {
+    field: name,
+    type: 'string',
+    interface: 'input',
+    label: name,
+    required: false,
+    hidden: false,
+    readonly: false,
+    sort,
+    group_key,
+    options: null,
+    computed_formula: null,
+    computed_type: null,
+    note: null,
+    placeholder: null,
+    repeater_schema: null,
+    dependency_config: null,
+    layout_assigned: true
+  }
+}
+
+function group(
+  id: number,
+  key: string,
+  type: FieldGroup['type'],
+  sort: number,
+  over: Partial<FieldGroup> = {}
+): FieldGroup {
+  return { id, key, label: key, type, icon: null, sort, is_collapsed: false, ...over }
+}
+
+const GROUPS: FieldGroup[] = [
+  group(1, 'round', 'section', 0, { label: 'Round', form_width: 'half' }),
+  group(2, 'terms', 'section', 1, { label: 'Quote terms', form_width: 'half' }),
+  group(3, 'lines_tab', 'tab', 5, { label: 'Lines' })
+]
+// `u` is an Ungrouped required field the record leaves empty.
+const FIELDS = [
+  field('a', 'round', 0),
+  field('b', 'terms', 0),
+  field('l', 'lines_tab', 0),
+  { ...field('u', '', 2), group_key: null, required: true }
+]
+
+function layout(conditions: unknown): ActiveLayoutData {
+  return {
+    layout: {
+      id: 9,
+      name: 'Bid form',
+      tab_mode: 'tabs',
+      validate_before_next: false,
+      summary_enabled: false,
+      summary_show_all: false,
+      ai_enabled: false,
+      conditions
+    } as ActiveLayoutData['layout'],
+    groups: GROUPS,
+    assignments: [
+      ...FIELDS.map((f) => ({
+        field: f.field,
+        sort: f.sort,
+        group_key: f.group_key,
+        is_visible: true
+      })),
+      {
+        field: '__comments__',
+        sort: 3,
+        group_key: null,
+        is_visible: true,
+        label_override: 'Bid notes'
+      }
+    ] as ActiveLayoutData['assignments'],
+    ungrouped_sort: 99
+  }
+}
+
+let LAYOUT = layout(null)
+
+function makeClient() {
+  return {
+    url: 'http://test',
+    getToken: () => null,
+    request: vi.fn(async (cmd: { _method?: string; _path: string }) => {
+      const p = cmd._path
+      if (p === '/collection-layouts/active') return { data: LAYOUT }
+      if (p === '/field-config/bids' || p === '/field-config/bids/project') return { data: FIELDS }
+      if (p === '/collections/bids') return { data: { display_name: 'Bids' } }
+      if (p === '/items/bids/1') return { data: { id: 1, a: 'A', b: 'B', l: 'L' } }
+      if ((cmd._method ?? 'GET').toUpperCase() !== 'GET') return { data: null }
+      return { data: [] }
+    })
+  }
+}
+
+class NoopObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return []
+  }
+}
+const g = globalThis as Record<string, unknown>
+g.ResizeObserver ??= NoopObserver
+g.IntersectionObserver ??= NoopObserver
+window.matchMedia ??= ((q: string) => ({
+  matches: false,
+  media: q,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => false
+})) as typeof window.matchMedia
+Element.prototype.scrollIntoView ??= () => {}
+g.CSS ??= { escape: (v: string) => v }
+
+// Wide enough for half sections to pair (jsdom lays nothing out).
+const realRect = HTMLElement.prototype.getBoundingClientRect
+let root: Root
+let host: HTMLDivElement
+beforeEach(() => {
+  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    if (this.hasAttribute('data-section-stack'))
+      return { width: 1000, height: 0, top: 0, left: 0, right: 0, bottom: 0 } as DOMRect
+    return realRect.call(this)
+  }
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  HTMLElement.prototype.getBoundingClientRect = realRect
+  window.localStorage.clear()
+  LAYOUT = layout(null)
+})
+
+const wait = (ms: number) =>
+  act(async () => {
+    await new Promise((r) => setTimeout(r, ms))
+  })
+
+async function mount(props: Partial<Parameters<typeof ItemEditForm>[0]> = {}) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <NivaroProvider client={makeClient() as never}>
+          <ItemEditForm collection='bids' itemId='1' documentTitle={false} {...props} />
+        </NivaroProvider>
+      </QueryClientProvider>
+    )
+  )
+  for (let i = 0; i < 80 && !host.querySelector('[data-tab-key="lines_tab"]'); i++) await wait(10)
+  await wait(300)
+}
+
+const tab = (key: string) => host.querySelector<HTMLButtonElement>(`[data-tab-key="${key}"]`)
+const sectionCard = (key: string) => host.querySelector(`[data-section-key="${key}"]`)
+const fieldEl = (name: string) => host.querySelector(`[data-field="${name}"]`)
+const notesShown = () => (host.textContent ?? '').includes('Bid notes')
+
+async function openTab(key: string) {
+  await act(async () => tab(key)?.click())
+  await wait(50)
+}
+
+describe('tab mode first tab', () => {
+  it('without the setting: "General" flattens the sections and panels show under every tab', async () => {
+    await mount()
+    await openTab('__general__')
+    expect(tab('__general__')?.textContent).toBe('General')
+    expect(fieldEl('a')).not.toBeNull()
+    expect(fieldEl('b')).not.toBeNull()
+    // One grid: no section cards.
+    expect(sectionCard('round')).toBeNull()
+    expect(sectionCard('terms')).toBeNull()
+    expect(notesShown()).toBe(true)
+    await openTab('lines_tab')
+    expect(fieldEl('l')).not.toBeNull()
+    expect(notesShown()).toBe(true)
+  })
+
+  it('with sections: the first tab keeps its name, section cards and panels', async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true } })
+    await mount()
+    await openTab('__general__')
+    expect(tab('__general__')?.textContent).toBe('Details')
+    expect(sectionCard('round')).not.toBeNull()
+    expect(sectionCard('terms')).not.toBeNull()
+    expect(sectionCard('round')?.contains(fieldEl('a'))).toBe(true)
+    // Half sections pair as in section mode.
+    const pair = sectionCard('round')?.closest('[data-form-row]')
+    expect(pair).not.toBeNull()
+    expect(sectionCard('terms')?.closest('[data-form-row]')).toBe(pair)
+    expect(notesShown()).toBe(true)
+    // The first tab is first in the strip.
+    const keys = [...host.querySelectorAll('[data-tab-key]')].map((el) =>
+      el.getAttribute('data-tab-key')
+    )
+    expect(keys).toEqual(['__general__', 'lines_tab'])
+  })
+
+  it('with sections: other tabs hold their own fields and no panels', async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true } })
+    await mount()
+    await openTab('lines_tab')
+    expect(fieldEl('l')).not.toBeNull()
+    expect(fieldEl('a')).toBeNull()
+    expect(sectionCard('round')).toBeNull()
+    expect(notesShown()).toBe(false)
+  })
+
+  it('with sections: a failed save on another tab jumps to an Ungrouped field on the first tab', async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true } })
+    let save: (() => void) | null = null
+    await mount({ registerSaveHandler: (fn) => (save = fn) })
+    await openTab('lines_tab')
+    expect(fieldEl('u')).toBeNull()
+    await act(async () => save?.())
+    await wait(700)
+    expect(fieldEl('u')).not.toBeNull()
+    expect(sectionCard('round')).not.toBeNull()
+    expect(tab('__general__')?.className).toContain('text-primary')
+    // The error dot sits on the first tab, not on Lines.
+    expect(tab('__general__')?.querySelector('.bg-destructive')).not.toBeNull()
+    expect(tab('lines_tab')?.querySelector('.bg-destructive')).toBeNull()
+  })
+
+  it("a name alone renames the first tab and keeps today's single grid", async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details' } })
+    await mount()
+    await openTab('__general__')
+    expect(tab('__general__')?.textContent).toBe('Details')
+    expect(sectionCard('round')).toBeNull()
+    expect(fieldEl('a')).not.toBeNull()
+  })
+})
+
+describe('firstTabOf / firstTabPatch', () => {
+  it('reads the setting, trimming the name; anything else reads as off', () => {
+    expect(firstTabOf(null)).toEqual({ label: null, sections: false })
+    expect(firstTabOf({ first_tab: { label: ' Details ', sections: true } })).toEqual({
+      label: 'Details',
+      sections: true
+    })
+    expect(firstTabOf('{"first_tab":{"sections":true}}')).toEqual({ label: null, sections: true })
+    expect(firstTabOf({ first_tab: { label: 3, sections: 'yes' } })).toEqual({
+      label: null,
+      sections: false
+    })
+  })
+
+  it('writes only what differs from today and keeps every other key', () => {
+    expect(firstTabPatch({ role_ids: ['r'] }, { label: 'Details', sections: true })).toEqual({
+      conditions: { role_ids: ['r'], first_tab: { label: 'Details', sections: true } }
+    })
+    expect(
+      firstTabPatch({ first_tab: { sections: true } }, { label: '  ', sections: true })
+    ).toEqual({ conditions: { first_tab: { sections: true } } })
+    expect(
+      firstTabPatch(
+        { role_ids: ['r'], first_tab: { label: 'x' } },
+        { label: null, sections: false }
+      )
+    ).toEqual({ conditions: { role_ids: ['r'] } })
+    expect(firstTabPatch({ first_tab: { label: 'x' } }, { label: '', sections: false })).toEqual({
+      conditions: null
+    })
+  })
+})
