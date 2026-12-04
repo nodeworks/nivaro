@@ -177,8 +177,10 @@ export async function partnerRecordFiles(
   collection: string,
   item: string
 ): Promise<PartnerRecordFile[]> {
-  if (!(await partnerMayOn(caller, collection, String(item)))) return []
-  const key = (await partnerItemKey(collection, String(item))) ?? String(item)
+  // The record key is resolved once; the wall check, the share query and the field read all use it.
+  const key = await partnerItemKey(collection, String(item))
+  if (key === null) return []
+  if (!(await partnerMayOn(caller, collection, key))) return []
   const org = String(caller.orgId).toLowerCase()
   const bySource = new Map<string, PartnerRecordFile['source']>()
   const shares = (await db('nivaro_partner_file_shares').where({
@@ -198,7 +200,7 @@ export async function partnerRecordFiles(
     const readable = new Set(view.readable.map((f) => f.toLowerCase()))
     const fields = (await fileFieldsOf(collection)).filter((f) => readable.has(f.toLowerCase()))
     if (fields.length) {
-      const row = (await db(collection).where('id', String(item)).first(fields)) as
+      const row = (await db(collection).where('id', key).first(fields)) as
         | Record<string, unknown>
         | undefined
       for (const f of fields) {

@@ -44,14 +44,31 @@ export type PartnerShareRow = {
 export async function partnerItemKey(collection: string, item: string): Promise<string | null> {
   if (!COLLECTION_RE.test(collection)) return null
   const raw = String(item)
-  const variants = [...new Set([raw, raw.toLowerCase(), raw.toUpperCase()])]
+  const keyOf = async (ids: string[]): Promise<string[]> =>
+    (
+      (await db(collection)
+        .whereIn('id', ids)
+        .select(db.raw(`${castText(db, qi(db, 'id'), 64)} AS ${qi(db, 'item')}`))
+        .limit(3)) as Array<{ item?: unknown }>
+    ).map((r) => String(r.item))
   try {
-    const row = (await db(collection)
-      .whereIn('id', variants)
-      .select(db.raw(`${castText(db, qi(db, 'id'), 64)} AS ${qi(db, 'item')}`))
-      .first()) as { item?: unknown } | undefined
-    return row?.item == null ? null : String(row.item)
-  } catch {
+    // Exactly as typed first: on a case-sensitive engine 'ABC' and 'abc' are different rows.
+    const exact = await keyOf([raw])
+    if (exact.length === 1) return exact[0]
+    if (exact.length > 1) throw new PartnerRefusal('INVALID')
+    // Only a uuid column reads case-insensitively: then, and only then, try the other cases.
+    const info = (await db(collection).columnInfo('id')) as {
+      type?: string
+      maxLength?: number | null
+    }
+    const isUuid = /uuid|uniqueidentifier/i.test(String(info?.type ?? '')) || info?.maxLength === 36
+    if (!isUuid) return null
+    const variants = [...new Set([raw.toLowerCase(), raw.toUpperCase()])].filter((v) => v !== raw)
+    const found = [...new Set(await keyOf(variants))]
+    if (found.length > 1) throw new PartnerRefusal('INVALID')
+    return found[0] ?? null
+  } catch (err) {
+    if (err instanceof PartnerRefusal) throw err
     return null
   }
 }

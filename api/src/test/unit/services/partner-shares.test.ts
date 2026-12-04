@@ -219,6 +219,44 @@ describe('item key', () => {
   })
 })
 
+describe('item key more', () => {
+  it("a text-key collection with rows 'ABC' and 'abc': sharing 'abc' stores 'abc'", async () => {
+    await d.raw('create table codes (id text collate binary primary key)')
+    await d('codes').insert([{ id: 'ABC' }, { id: 'abc' }])
+    await d('nivaro_partner_collections').insert({
+      workspace_id: fx.WS,
+      collection: 'codes',
+      readable_fields: '[]'
+    })
+    cfg.forgetPartnerConfig()
+    await shares.sharePartnerRecord({ ...base, collection: 'codes', item: 'abc' })
+    expect((await d('nivaro_partner_shares').where({ collection: 'codes' }).first()).item).toBe(
+      'abc'
+    )
+    // Not typed exactly and not a uuid column: no row, nothing guessed.
+    await expect(
+      shares.sharePartnerRecord({ ...base, collection: 'codes', item: 'aBc' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
+
+  it('a uuid column: two rows differing only by case are refused', async () => {
+    await d.schema.createTable('twins', (t) => t.uuid('id'))
+    const id = 'abcdef01-2345-4678-89ab-cdef01234567'
+    await d('twins').insert([{ id }, { id: id.toUpperCase() }])
+    await d('nivaro_partner_collections').insert({
+      workspace_id: fx.WS,
+      collection: 'twins',
+      readable_fields: '[]'
+    })
+    cfg.forgetPartnerConfig()
+    const mixed = `${id.slice(0, 8).toUpperCase()}${id.slice(8)}`
+    await expect(
+      shares.sharePartnerRecord({ ...base, collection: 'twins', item: mixed })
+    ).rejects.toMatchObject({ code: 'INVALID' })
+    expect(await d('nivaro_partner_shares').where({ collection: 'twins' })).toHaveLength(0)
+  })
+})
+
 describe('code API', () => {
   it('codeSharePartnerRecord shares by linked item as a code share with the reference', async () => {
     const r = await shares.codeSharePartnerRecord({
