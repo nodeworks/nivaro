@@ -1642,8 +1642,7 @@ export async function runPartnerShare(
     status: 'reject' as const,
     output: { ...data, $error: `partner-share: ${why}` }
   })
-  if (!collection || !COLLECTION_RE.test(collection) || /^(nivaro|directus)_/i.test(collection))
-    return reject('invalid collection')
+  if (!collection || !COLLECTION_RE.test(collection)) return reject('invalid collection')
   if (!item) return reject('no record')
   if (!orgItem) return reject('no organisation')
   if (ctx.dryRun) {
@@ -1674,13 +1673,18 @@ export async function runPartnerShare(
       sourceRef: `flow:${ctx.flowId}`,
       by: ctx.userId ?? null
     })
-    if (done.shared) {
+    // Only a NEW share tells the organisation: a flow that runs on every edit stays quiet.
+    if (done.shared && done.created) {
       const { getIo } = await import('./io-holder.js')
       const { notifyPartnerOrg } = await import('./partner/notify.js')
       const appShim = { io: getIo() ?? undefined } as unknown as Parameters<
         typeof notifyPartnerOrg
       >[0]
-      await notifyPartnerOrg(appShim, done.orgId, { kind: 'share_added', collection, item })
+      await notifyPartnerOrg(appShim, done.orgId, {
+        kind: 'share_added',
+        collection,
+        item: done.item ?? item
+      })
     }
     return { status: 'resolve' as const, output: data }
   } catch (err) {

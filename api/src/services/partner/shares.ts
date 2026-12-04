@@ -96,11 +96,13 @@ export async function sharePartnerRecord(input: {
   sourceRef?: string
   expiresAt?: Date | null
   by: string | null
-}): Promise<{ id: number }> {
+}): Promise<{ id: number; created: boolean; changed: boolean; item: string }> {
   const { collection, orgId } = input
   if (!MAY.includes(input.may)) throw new PartnerRefusal('INVALID')
   if (input.source !== 'manual' && input.source !== 'code') throw new PartnerRefusal('INVALID')
   if (!COLLECTION_RE.test(collection) || !String(input.item)) throw new PartnerRefusal('INVALID')
+  // System collections are never shared, whoever calls.
+  if (/^(nivaro|directus)_/i.test(collection)) throw new PartnerRefusal('INVALID')
   const org = await orgOf(orgId)
   // The organisation's workspace must show this collection, and the record must exist.
   if (!(await partnerViewFor(org.workspaceId, collection))) throw new PartnerRefusal('NOT_FOUND')
@@ -114,13 +116,21 @@ export async function sharePartnerRecord(input: {
     source_ref: input.sourceRef ?? null,
     expires_at: input.expiresAt ?? null
   }
-  const existing = (await db('nivaro_partner_shares').where(key).first('id')) as
-    | { id: number }
+  const msOf = (v: unknown): number | null => {
+    if (v == null) return null
+    const t = new Date(v as never).getTime()
+    return Number.isNaN(t) ? null : t
+  }
+  const existing = (await db('nivaro_partner_shares').where(key).first()) as
+    | { id: number; may: string; expires_at: unknown }
     | undefined
   let id: number
+  let created = false
+  let changed = false
   if (existing) {
-    await db('nivaro_partner_shares').where('id', existing.id).update(values)
     id = Number(existing.id)
+    changed = existing.may !== input.may || msOf(existing.expires_at) !== msOf(values.expires_at)
+    await db('nivaro_partner_shares').where('id', id).update(values)
   } else {
     try {
       id = insertedId(
@@ -128,6 +138,7 @@ export async function sharePartnerRecord(input: {
           .insert({ ...key, ...values, created_by: input.by, created_at: new Date() })
           .returning('id')
       )
+      created = true
     } catch (err) {
       // Two writers raced on the unique key: the other one's row is the share.
       const again = (await db('nivaro_partner_shares').where(key).first('id')) as
@@ -138,6 +149,8 @@ export async function sharePartnerRecord(input: {
       id = Number(again.id)
     }
   }
+  // Told and logged only when something happened: a repeat of the same share is silent.
+  if (!created && !changed) return { id, created, changed, item }
   emitPartnerEvent({ kind: 'share_added', orgId: org.id, collection, item })
   await logActivity({
     action: 'partner_share',
@@ -154,7 +167,7 @@ export async function sharePartnerRecord(input: {
     item,
     detail: { may: input.may, source: input.source }
   }).catch(() => undefined)
-  return { id }
+  return { id, created, changed, item }
 }
 
 /**
@@ -285,7 +298,14 @@ export async function codeSharePartnerRecord(input: {
   may?: PartnerMay
   sourceRef: string
   by: string | null
-}): Promise<{ orgId: string; shared: boolean; removed: number; id: number | null }> {
+}): Promise<{
+  orgId: string
+  shared: boolean
+  removed: number
+  id: number | null
+  created: boolean
+  item: string | null
+}> {
   const orgId = await partnerOrgIdForLinkedItem(input.orgItem, input.collection, input.workspace)
   if (!orgId) throw new PartnerRefusal('NOT_FOUND')
   if (input.action === 'unshare') {
@@ -296,9 +316,9 @@ export async function codeSharePartnerRecord(input: {
       source: 'code',
       by: input.by
     })
-    return { orgId, shared: false, removed, id: null }
+    return { orgId, shared: false, removed, id: null, created: false, item: null }
   }
-  const { id } = await sharePartnerRecord({
+  const r = await sharePartnerRecord({
     collection: input.collection,
     item: input.item,
     orgId,
@@ -307,5 +327,5 @@ export async function codeSharePartnerRecord(input: {
     sourceRef: input.sourceRef,
     by: input.by
   })
-  return { orgId, shared: true, removed: 0, id }
+  return { orgId, shared: true, removed: 0, id: r.id, created: r.created, item: r.item }
 }

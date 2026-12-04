@@ -136,6 +136,22 @@ describe('partnerMayReadFile', () => {
 })
 
 describe('sharePartnerFile / unsharePartnerFile', () => {
+  it('refuses a system collection, a collection with no view and a missing record', async () => {
+    const f = { fileId: fx.FILE_SHARED, orgId: null, source: 'staff' as const, by: null }
+    await expect(
+      files.sharePartnerFile({ ...f, collection: 'nivaro_users', item: fx.USER_A })
+    ).rejects.toMatchObject({ code: 'INVALID' })
+    await expect(
+      files.sharePartnerFile({ ...f, collection: 'unlisted', item: '1' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    await expect(
+      files.sharePartnerFile({ ...f, collection: 'quotes', item: '99' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    await expect(
+      files.sharePartnerFile({ ...f, orgId: fx.ORG_A, collection: 'unlisted', item: '1' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
+
   it('is idempotent, refuses an unknown file and an upload with no organisation', async () => {
     const a = await files.sharePartnerFile({
       collection: 'quotes',

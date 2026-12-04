@@ -740,8 +740,6 @@ export interface ExtensionContext {
       workspace?: string
       /** Default 'read'. */
       may?: 'read' | 'reply' | 'edit'
-      /** The user the share is recorded for; null = the extension itself. */
-      by?: string | null
     }): Promise<{ id: number }>
     /** Removes this extension's kind of share ('code' source) of the record from the organisation;
      *  answers how many rows went. */

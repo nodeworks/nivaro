@@ -10,7 +10,8 @@ import type { PartnerCaller } from './types.js'
  * (nivaro_partner_activity) and, for a record, to the record's own activity log with origin
  * 'partner'. A record read is folded: one row per person per record per day (the throttle key
  * below), so a list page or a refresh adds nothing. Detail is cut down before it is stored: never
- * a value, and never a field name outside the collection's partner view.
+ * a value or a field name outside the collection's partner view (a field the view lists may
+ * appear by name and a short scalar value).
  */
 
 export type PartnerAuditAction =

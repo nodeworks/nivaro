@@ -1,7 +1,7 @@
 import { db } from '../../db/index.js'
 import { logActivity } from '../activity.js'
 import { getFields } from '../collections.js'
-import { partnerConfig } from './config.js'
+import { partnerConfig, partnerViewFor } from './config.js'
 import { PartnerRefusal } from './errors.js'
 import { partnerItemKey } from './shares.js'
 import type { PartnerCaller } from './types.js'
@@ -18,8 +18,9 @@ import { partnerMayOn } from './wall.js'
  */
 
 const FILE_INTERFACES = new Set(['file', 'image', 'file-image', 'file-interface'])
-/** File fields examined per collection and rows examined per field: a file used on thousands of
- *  records is not a reason to read thousands of rows. */
+/** At most this many rows are examined per file field when looking for who holds a file: a file
+ *  used on many records is checked against the first rows only (it can read false for a file held
+ *  mostly on records past the cap, never true for a record the caller cannot see). */
 const FIELD_ROW_CAP = 25
 
 export type PartnerFileSource = 'staff' | 'partner_upload'
@@ -66,14 +67,27 @@ export async function sharePartnerFile(input: {
     throw new PartnerRefusal('INVALID')
   // A partner's own upload belongs to its organisation: never "everyone".
   if (input.source === 'partner_upload' && !input.orgId) throw new PartnerRefusal('INVALID')
-  // Stored the way the wall matches it: the record's id as the database prints it.
-  const item = (await partnerItemKey(input.collection, String(input.item))) ?? String(input.item)
+  const { collection } = input
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection) || /^(nivaro|directus)_/i.test(collection))
+    throw new PartnerRefusal('INVALID')
+  // The collection must have a view (in the organisation's workspace; with no organisation, in
+  // any partner workspace) and the record must exist; its id as the database prints it is what
+  // the wall matches, so that is what is stored.
+  if (input.orgId) {
+    const org = (await db('nivaro_partner_orgs').where('id', input.orgId).first()) as
+      | { workspace_id: string }
+      | undefined
+    if (!org || !(await partnerViewFor(String(org.workspace_id), collection)))
+      throw new PartnerRefusal('NOT_FOUND')
+  } else {
+    const cfg = await partnerConfig()
+    const key = collection.toLowerCase()
+    if (![...cfg.views.values()].some((v) => v.has(key))) throw new PartnerRefusal('NOT_FOUND')
+  }
+  const item = await partnerItemKey(collection, String(input.item))
+  if (item === null) throw new PartnerRefusal('NOT_FOUND')
   const file = await db('nivaro_files').whereIn('id', idVariants(input.fileId)).first('id')
   if (!file) throw new PartnerRefusal('NOT_FOUND')
-  if (input.orgId) {
-    const org = await db('nivaro_partner_orgs').where('id', input.orgId).first('id')
-    if (!org) throw new PartnerRefusal('NOT_FOUND')
-  }
   const key = {
     collection: input.collection,
     item,

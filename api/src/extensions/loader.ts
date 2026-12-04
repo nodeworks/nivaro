@@ -1421,13 +1421,15 @@ export function registrationMembers(
           workspace: input.workspace ?? null,
           may: input.may,
           sourceRef: `ext:${extId}`,
-          by: input.by ?? null
+          by: null
         })
-        await notifyPartnerOrg(ctx.app, done.orgId, {
-          kind: 'share_added',
-          collection: String(input.collection),
-          item: String(input.item)
-        })
+        // Only a NEW share tells the organisation, about the stored record key.
+        if (done.created)
+          await notifyPartnerOrg(ctx.app, done.orgId, {
+            kind: 'share_added',
+            collection: String(input.collection),
+            item: done.item ?? String(input.item)
+          })
         return { id: done.id as number }
       },
       unshare: async (input) => {

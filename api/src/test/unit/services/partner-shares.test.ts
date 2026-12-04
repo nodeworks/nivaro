@@ -105,7 +105,7 @@ describe('sharePartnerRecord', () => {
 
   it('refuses a collection with no view in the org workspace, a missing row, a bad may and an unknown org', async () => {
     await expect(
-      shares.sharePartnerRecord({ ...base, collection: 'nivaro_users' })
+      shares.sharePartnerRecord({ ...base, collection: 'unlisted' })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' })
     await expect(shares.sharePartnerRecord({ ...base, item: '99' })).rejects.toMatchObject({
       code: 'NOT_FOUND'
@@ -118,6 +118,69 @@ describe('sharePartnerRecord', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' })
     expect(await d('nivaro_partner_shares').count({ n: '*' }).first()).toMatchObject({ n: 0 })
     expect(events).toEqual([])
+  })
+})
+
+describe('repeat shares are silent', () => {
+  it('the same may and expiry again: no event, no activity, no partner row; a changed may speaks', async () => {
+    const until = new Date(Date.now() + 86400_000)
+    const first = await shares.sharePartnerRecord({ ...base, expiresAt: until })
+    expect(first).toMatchObject({ created: true, changed: false, item: '1' })
+    events.length = 0
+    logActivity.mockClear()
+    const again = await shares.sharePartnerRecord({ ...base, expiresAt: new Date(until) })
+    expect(again).toMatchObject({ id: first.id, created: false, changed: false, item: '1' })
+    expect(events).toEqual([])
+    expect(logActivity).not.toHaveBeenCalled()
+    expect(await d('nivaro_partner_activity').count({ n: '*' }).first()).toMatchObject({ n: 1 })
+    const up = await shares.sharePartnerRecord({ ...base, may: 'edit', expiresAt: until })
+    expect(up).toMatchObject({ created: false, changed: true })
+    expect(events).toHaveLength(1)
+    expect(logActivity).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses system collections for every caller', async () => {
+    await expect(
+      shares.sharePartnerRecord({ ...base, collection: 'nivaro_users', item: fx.USER_A })
+    ).rejects.toMatchObject({ code: 'INVALID' })
+  })
+
+  it('the flow step notifies on the first run only, with the stored key', async () => {
+    const ctx = {
+      flowId: '7',
+      flowName: 'F',
+      trigger: 'test',
+      payload: {},
+      userId: fx.STAFF,
+      log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }
+    } as never
+    const op = {
+      id: 'o',
+      flow: '7',
+      name: 'S',
+      key: 's',
+      type: 'partner-share',
+      position_x: 0,
+      position_y: 0,
+      options: JSON.stringify({
+        action: 'share',
+        collection: 'quotes',
+        item: '2',
+        org_item: 's1',
+        may: 'reply'
+      }),
+      resolve: null,
+      reject: null
+    } as never
+    await runPartnerShare(op, { payload: {} } as never, ctx)
+    await runPartnerShare(op, { payload: {} } as never, ctx)
+    await runPartnerShare(op, { payload: {} } as never, ctx)
+    expect(notifyPartnerOrg).toHaveBeenCalledTimes(1)
+    expect(notifyPartnerOrg).toHaveBeenCalledWith(expect.anything(), fx.ORG_A, {
+      kind: 'share_added',
+      collection: 'quotes',
+      item: '2'
+    })
   })
 })
 
@@ -413,7 +476,7 @@ describe('partner-share flow step', () => {
         (await runPartnerShare(op({ ...opts, collection: 'nivaro_users' }), data, ctx()))
           .output as Record<string, unknown>
       ).$error
-    ).toBe('partner-share: invalid collection')
+    ).toBe('partner-share: Not found.')
     const miss = await runPartnerShare(op({ ...opts, org_item: 'zzz' }), data, ctx())
     expect(miss.status).toBe('reject')
     expect((miss.output as Record<string, unknown>).$error).toBe('partner-share: Not found.')

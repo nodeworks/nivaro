@@ -62,16 +62,19 @@ export async function partnerRecordTitle(
   readable: readonly string[]
 ): Promise<string> {
   const fallback = `#${item}`
-  const ok = new Set(readable.map((f) => f.toLowerCase()))
+  // Each field is selected as the view spells it (the live column), never a literal 'title'.
+  const spelled = new Map(readable.map((f) => [f.toLowerCase(), f]))
+  const ok = new Set(spelled.keys())
   const pick: string[] = []
   const direct = ['title', 'name'].find((f) => ok.has(f))
-  if (direct) pick.push(direct)
+  if (direct) pick.push(spelled.get(direct) as string)
   else {
     const tpl = templateFields(
       (await getCollection(collection).catch(() => undefined))?.display_template
     )
     // A template is used only whole: one hidden field and it is not used at all.
-    if (tpl.length && tpl.every((f) => ok.has(f.toLowerCase()))) pick.push(...tpl)
+    if (tpl.length && tpl.every((f) => ok.has(f.toLowerCase())))
+      pick.push(...tpl.map((f) => spelled.get(f.toLowerCase()) as string))
   }
   if (!pick.length) return fallback
   const row = (await db(collection).where('id', item).first(pick)) as

@@ -1829,7 +1829,7 @@ function EditOperationDialog({
                       <Input
                         value={(optsState.org_item as string) ?? ''}
                         onChange={(e) => setOpt('org_item', e.target.value)}
-                        placeholder='{{record.supplier}}'
+                        placeholder='{{record.organisation}}'
                         className='font-mono text-[13px]'
                       />
                     </div>
