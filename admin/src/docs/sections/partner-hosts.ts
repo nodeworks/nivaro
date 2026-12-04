@@ -97,8 +97,14 @@ export const partnerHostsDocs: DocSection = {
       items: [
         'A session made on a partner host is used only on that host. The same cookie on the internal host or another partner host is refused (and kept, so a copied cookie cannot be used to end it).',
         'A partner account is refused on every internal path, whatever signed it in: sessions, every kind of token, sockets, GraphQL over WebSocket and the event streams.',
+        'Put partner accounts in a role with app access OFF. On its partner host an `active` or `pending` partner account is admitted whatever its role says about app access; everywhere else the role keeps it out too (a second lock beside the partner rule). No partner account ever gets `SIGN_IN_DISABLED` on its own host.',
+        'A setup-only session asks the account check fresh on every request (they are few), so it turns into a full session on the very next request after the account becomes `active` — on every replica.',
+        'A full partner session cannot set up an authenticator (`POST /api/two-factor/setup` and `/verify` answer `403 PARTNER_FACTOR_LOCKED`): changing the second factor is for the people who manage partner accounts (a reset), never self-service. A setup-only session may.',
+        '`GET /api/auth/me` on a partner host answers only `{ id, email, first_name, last_name, totp_enabled }` (plus `partner_setup: true` for a setup-only session) — nothing about roles, permissions or the internal app.',
+        'Partner accounts are never offered as people: the people directory and every person picker (mentions, assignees, owners, chat), announcement audiences (mail and SMS, whatever the audience) and required help videos leave them out (`registerAccountLister`). The Users page (with suspended accounts shown) still lists them for administrators. A single notification to one person is not filtered.',
         'The second factor is mandatory: an authenticator (core TOTP) or an emailed code (an extension says so through `registerSecondFactor`). An account without one gets a setup-only session that reaches only the second-factor routes (and `<prefix>/setup/` routes of the portal); once the factor is proved by that same session and the account is `active`, the session is upgraded on a new session id.',
-        'If the account check fails (database down, timeout of 2 seconds) the request is refused with `PARTNER_ACCOUNT_UNKNOWN` and the session is kept; on internal paths a verdict under 5 minutes old still stands, so a short blip signs no staff out. An open event stream whose check has no verdict ends with the reason `account_check_failed`.'
+        'If the account check fails (database down, timeout of 2 seconds) the request is refused with `PARTNER_ACCOUNT_UNKNOWN` and the session is kept; on internal paths a verdict under 5 minutes old still stands, so a short blip signs no staff out. An open event stream whose check has no verdict ends with the reason `account_check_failed`.',
+        'Sign-in limits on a partner host fail CLOSED: when Redis cannot be read, the password, authenticator and emailed-code steps (and sending a code) answer `503 SIGN_IN_UNAVAILABLE` with `Retry-After`. The internal host keeps failing open, so staff are unaffected by a Redis outage.'
       ]
     },
     { type: 'h2', id: 'partner-hosts-email-code', text: 'Emailed sign-in code' },
@@ -175,6 +181,14 @@ export const partnerHostsDocs: DocSection = {
         [
           '`setPassword(userId, password, { keepSession? })`',
           "Set a partner account's password (12+ characters); ends its other sessions"
+        ],
+        [
+          '`registerAccountLister(fn)`',
+          "`() => userIds` — every partner account's id, so bulk people lists leave them out (read about every 30 s; a failing lister keeps the last list, and with none read yet the list or audience fails rather than include partner accounts)"
+        ],
+        [
+          '`startSetupSession(req, userId)`',
+          'Open a setup-only session on this partner-host request for a partner account that just proved who it is another way (an accepted invitation whose password was set with `setPassword`), so it goes straight to choosing a second factor. Refused (`NOT_ON_PARTNER_HOST`, `NOT_A_PARTNER_ACCOUNT`, `PARTNER_CHECK_FAILED`, `PARTNER_SETUP_CLOSED`) unless the account waits for its set-up'
         ],
         ['`accountChanged(userId)`', 'Forget the cached check (a disable applies at once)'],
         ['`endSessions(userId)`', 'End every session and phone of a partner account'],
