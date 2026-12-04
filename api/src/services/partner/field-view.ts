@@ -1,0 +1,190 @@
+import type { User } from '../../types.js'
+import { partnerViewFor } from './config.js'
+import { PartnerRefusal } from './errors.js'
+import {
+  PARTNER_IDENT_RE as IDENT_RE,
+  PARTNER_MAY_RANK as MAY_RANK,
+  type PartnerCaller,
+  type PartnerCollectionView
+} from './types.js'
+import { partnerMayOn, partnerParentCollection, partnerWallOf } from './wall.js'
+
+/**
+ * The partner field view (docs/superpowers/specs/2026-12-04-partner-workspaces-design.md): a
+ * partner reads only `readable` (+ id), writes only `writable`, filters and sorts only on
+ * `filterable` (+ id), never through a relation (a dotted path, a nested relational filter) and
+ * never with aggregate / groupBy / search / deep. Every refusal is one fixed PartnerRefusal code
+ * whose message names no field: a hidden field must not be told apart from a missing one.
+ */
+
+const OPERATOR_RE = /^_[A-Za-z_]{1,32}$/
+const MAX_FILTER_DEPTH = 16
+const MAX_FILTER_NODES = 500
+
+const invalid = () => new PartnerRefusal('INVALID')
+const absent = (v: unknown) => v === undefined || v === null || v === ''
+
+/**
+ * The field view that applies to `user` on `collection`: null = an internal caller (no view
+ * applies); 'deny' = a partner with no view of it, a denied caller, or a failed read.
+ */
+export async function partnerFieldViewOf(
+  user: Pick<User, 'id'>,
+  collection: string
+): Promise<PartnerCollectionView | null | 'deny'> {
+  try {
+    const wall = await partnerWallOf(user)
+    if (wall.kind === 'internal') return null
+    if (wall.kind === 'deny') return 'deny'
+    return (await partnerViewFor(wall.caller.workspaceId, collection)) ?? 'deny'
+  } catch {
+    return 'deny'
+  }
+}
+
+/** The fields a partner may read: readable ∪ id. */
+export function partnerReadableFields(view: PartnerCollectionView): string[] {
+  return view.readable.includes('id') ? [...view.readable] : ['id', ...view.readable]
+}
+
+/**
+ * Throws NOT_ALLOWED for any key outside `writable`, and ALWAYS for the view's owner and parent
+ * fields (whatever `writable` says, in any letter case): a partner never moves a row to another
+ * organisation or under another parent. The message names no field.
+ */
+export function assertPartnerWriteKeys(view: PartnerCollectionView, keys: string[]): void {
+  const locked = [view.ownerField, view.parentField]
+    .filter((f): f is string => !!f)
+    .map((f) => f.toLowerCase())
+  for (const k of keys)
+    if (!view.writable.includes(k) || locked.includes(String(k).toLowerCase()))
+      throw new PartnerRefusal('NOT_ALLOWED')
+}
+
+/**
+ * Throws INVALID for: a filter or sort on a field outside `filterable` (id is always allowed),
+ * anywhere in nested `_and` / `_or`; any dotted path or nested relational filter; aggregate,
+ * groupBy, deep or search; `fields` outside readable or carrying `*` or a dot.
+ */
+export function assertPartnerQueryFields(
+  view: PartnerCollectionView,
+  q: {
+    filter?: unknown
+    sort?: unknown
+    fields?: unknown
+    search?: unknown
+    aggregate?: unknown
+    groupBy?: unknown
+    deep?: unknown
+  }
+): void {
+  if (!absent(q.aggregate) || !absent(q.groupBy) || !absent(q.deep) || !absent(q.search))
+    throw invalid()
+
+  const filterable = new Set(['id', ...view.filterable])
+  const readable = new Set(partnerReadableFields(view))
+
+  if (!absent(q.fields))
+    for (const f of nameList(q.fields)) {
+      if (f.includes('*') || f.includes('.') || !IDENT_RE.test(f) || !readable.has(f))
+        throw invalid()
+    }
+
+  if (!absent(q.sort))
+    for (const s of nameList(q.sort)) {
+      const f = s.startsWith('-') ? s.slice(1) : s
+      if (!IDENT_RE.test(f) || !filterable.has(f)) throw invalid()
+    }
+
+  if (!absent(q.filter)) {
+    let filter = q.filter
+    if (typeof filter === 'string') {
+      try {
+        filter = JSON.parse(filter)
+      } catch {
+        throw invalid()
+      }
+    }
+    const budget = { nodes: 0 }
+    walkFilter(filter, filterable, 0, budget)
+  }
+}
+
+/**
+ * The values a partner create stores: refused unless the view allows creating child rows; the
+ * owner field is always the caller's organisation (a body value for it is dropped); every other
+ * key must be writable (the parent field may be sent); the parent field must name a row of the
+ * parent collection the organisation holds at least `reply` on, else NOT_FOUND.
+ */
+export async function partnerCreateValues(
+  caller: PartnerCaller,
+  view: PartnerCollectionView,
+  data: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  if (!view.mayCreate || !view.ownerField || !view.parentField)
+    throw new PartnerRefusal('NOT_ALLOWED')
+  const owner = view.ownerField
+  const parentField = view.parentField
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(data ?? {})) {
+    if (k.toLowerCase() === owner.toLowerCase()) continue
+    if (k !== parentField && !view.writable.includes(k)) throw new PartnerRefusal('NOT_ALLOWED')
+    out[k] = v
+  }
+  out[owner] = caller.orgItemId
+
+  const parentId = data?.[parentField]
+  if ((typeof parentId !== 'string' && typeof parentId !== 'number') || String(parentId) === '')
+    throw new PartnerRefusal('NOT_FOUND')
+  const parentCollection = await partnerParentCollection(view).catch(() => null)
+  if (!parentCollection) throw new PartnerRefusal('NOT_FOUND')
+  const may = await partnerMayOn(caller, parentCollection, parentId).catch(() => null)
+  if (!may || MAY_RANK[may] < MAY_RANK.reply) throw new PartnerRefusal('NOT_FOUND')
+  return out
+}
+
+// ─── helpers ──────────────────────────────────────────────────────────────────
+
+/** A comma list or an array of strings, trimmed, empties dropped; anything else = INVALID. */
+function nameList(raw: unknown): string[] {
+  const parts =
+    typeof raw === 'string'
+      ? raw.split(',')
+      : Array.isArray(raw) && raw.every((x) => typeof x === 'string')
+        ? (raw as string[])
+        : null
+  if (!parts) throw invalid()
+  return parts.map((p) => p.trim()).filter((p) => p !== '')
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && !Array.isArray(v)
+
+const isScalar = (v: unknown) =>
+  v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+
+/** One filter node: `_and` / `_or` lists, or `<filterable field>: { _op: scalar | scalar[] }`. */
+function walkFilter(
+  node: unknown,
+  filterable: Set<string>,
+  depth: number,
+  budget: { nodes: number }
+): void {
+  if (depth > MAX_FILTER_DEPTH || ++budget.nodes > MAX_FILTER_NODES) throw invalid()
+  if (!isPlainObject(node)) throw invalid()
+  for (const [key, value] of Object.entries(node)) {
+    if (key === '_and' || key === '_or') {
+      if (!Array.isArray(value)) throw invalid()
+      for (const child of value) walkFilter(child, filterable, depth + 1, budget)
+      continue
+    }
+    if (!IDENT_RE.test(key) || !filterable.has(key)) throw invalid()
+    if (!isPlainObject(value)) throw invalid()
+    for (const [op, operand] of Object.entries(value)) {
+      if (!OPERATOR_RE.test(op)) throw invalid()
+      if (isScalar(operand)) continue
+      if (Array.isArray(operand) && operand.every(isScalar)) continue
+      throw invalid()
+    }
+  }
+}

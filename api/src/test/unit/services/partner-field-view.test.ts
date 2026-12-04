@@ -1,0 +1,297 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  PartnerCaller,
+  PartnerCollectionView,
+  PartnerMay,
+  PartnerWall
+} from '../../../services/partner/types.js'
+
+// The partner field view (services/partner/field-view.ts): a partner reads, filters, sorts and
+// writes only the fields the workspace's view of a collection lists. Anything else is refused
+// with one fixed code and a message that names no field (no hidden-field oracle).
+
+const state = vi.hoisted(() => ({
+  wall: { kind: 'internal' } as unknown,
+  views: new Map<string, unknown>(),
+  mays: new Map<string, unknown>(),
+  parents: new Map<string, string | null>(),
+  viewThrows: false
+}))
+
+vi.mock('../../../services/partner/wall.js', () => ({
+  partnerWallOf: vi.fn(async () => state.wall as PartnerWall),
+  partnerMayOn: vi.fn(
+    async (_c: PartnerCaller, collection: string, id: string | number) =>
+      (state.mays.get(`${collection}:${id}`) as PartnerMay | undefined) ?? null
+  ),
+  partnerParentCollection: vi.fn(
+    async (view: PartnerCollectionView) => state.parents.get(view.collection) ?? null
+  )
+}))
+
+vi.mock('../../../services/partner/config.js', () => ({
+  partnerViewFor: vi.fn(async (_ws: string, collection: string) => {
+    if (state.viewThrows) throw new Error('busy')
+    return state.views.get(collection) ?? null
+  })
+}))
+
+const fv = await import('../../../services/partner/field-view.js')
+const { PartnerRefusal } = await import('../../../services/partner/errors.js')
+
+const WS = 'aaaaaaaa-1111-4111-8111-111111111111'
+const CALLER_A: PartnerCaller = {
+  userId: 'user-a',
+  orgId: 'a0000000-0000-4000-8000-00000000000a',
+  orgItemId: 'sup-a',
+  workspaceId: WS,
+  isOrgAdmin: false
+}
+
+const QUOTES: PartnerCollectionView = {
+  workspaceId: WS,
+  collection: 'quotes',
+  readable: ['title', 'price', 'status', 'supplier'],
+  writable: ['price'],
+  filterable: ['title', 'status'],
+  mayCreate: false,
+  shareField: 'supplier',
+  shareFieldMay: 'read',
+  ownerField: null,
+  parentField: null,
+  transitions: [],
+  formLayout: null
+}
+
+const REPLIES: PartnerCollectionView = {
+  workspaceId: WS,
+  collection: 'replies',
+  readable: ['body', 'quote', 'owner_supplier'],
+  writable: ['body', 'quote'],
+  filterable: ['quote'],
+  mayCreate: true,
+  shareField: null,
+  shareFieldMay: 'read',
+  ownerField: 'owner_supplier',
+  parentField: 'quote',
+  transitions: [],
+  formLayout: null
+}
+
+/** The refusal code `fn` throws (and that its message names no field). */
+async function refusal(fn: () => unknown): Promise<string> {
+  try {
+    await fn()
+  } catch (err) {
+    expect(err).toBeInstanceOf(PartnerRefusal)
+    const e = err as InstanceType<typeof PartnerRefusal>
+    for (const name of ['secret', 'supplier', 'owner_supplier', 'title', 'internal_notes'])
+      expect(e.message).not.toContain(name)
+    return e.code
+  }
+  throw new Error('expected a refusal')
+}
+
+beforeEach(() => {
+  state.wall = { kind: 'partner', caller: CALLER_A }
+  state.views.clear()
+  state.views.set('quotes', QUOTES)
+  state.views.set('replies', REPLIES)
+  state.mays.clear()
+  state.parents.clear()
+  state.parents.set('replies', 'quotes')
+  state.viewThrows = false
+})
+
+describe('partnerFieldViewOf', () => {
+  it('internal caller = null (no view applies)', async () => {
+    state.wall = { kind: 'internal' }
+    expect(await fv.partnerFieldViewOf({ id: 'staff' }, 'quotes')).toBeNull()
+  })
+
+  it('denied caller, no view, or a failed read = deny', async () => {
+    state.wall = { kind: 'deny' }
+    expect(await fv.partnerFieldViewOf({ id: 'x' }, 'quotes')).toBe('deny')
+    state.wall = { kind: 'partner', caller: CALLER_A }
+    expect(await fv.partnerFieldViewOf({ id: 'user-a' }, 'notes')).toBe('deny')
+    state.viewThrows = true
+    expect(await fv.partnerFieldViewOf({ id: 'user-a' }, 'quotes')).toBe('deny')
+  })
+
+  it('a partner gets the view', async () => {
+    expect(await fv.partnerFieldViewOf({ id: 'user-a' }, 'quotes')).toBe(QUOTES)
+  })
+})
+
+describe('partnerReadableFields', () => {
+  it('readable plus id', () => {
+    expect(fv.partnerReadableFields(QUOTES).sort()).toEqual(
+      ['id', 'title', 'price', 'status', 'supplier'].sort()
+    )
+  })
+})
+
+describe('assertPartnerWriteKeys', () => {
+  it('writable keys pass', () => {
+    expect(() => fv.assertPartnerWriteKeys(QUOTES, ['price'])).not.toThrow()
+  })
+
+  it('owner and parent fields are always refused, even when listed writable', async () => {
+    // REPLIES lists `quote` (its parent field) as writable: still refused on a write.
+    expect(await refusal(() => fv.assertPartnerWriteKeys(REPLIES, ['quote']))).toBe('NOT_ALLOWED')
+    const loose = { ...REPLIES, writable: ['body', 'quote', 'owner_supplier'] }
+    expect(await refusal(() => fv.assertPartnerWriteKeys(loose, ['owner_supplier']))).toBe(
+      'NOT_ALLOWED'
+    )
+    // Config-driven, not a fixed list: another view's owner / parent names are the locked ones.
+    const other = {
+      ...REPLIES,
+      writable: ['body', 'org', 'parent', 'quote', 'owner_supplier'],
+      ownerField: 'org',
+      parentField: 'parent'
+    }
+    expect(await refusal(() => fv.assertPartnerWriteKeys(other, ['org']))).toBe('NOT_ALLOWED')
+    expect(await refusal(() => fv.assertPartnerWriteKeys(other, ['parent']))).toBe('NOT_ALLOWED')
+    expect(() =>
+      fv.assertPartnerWriteKeys(other, ['quote', 'owner_supplier', 'body'])
+    ).not.toThrow()
+    const mixed = { ...other, writable: [...other.writable, 'Org'] }
+    expect(await refusal(() => fv.assertPartnerWriteKeys(mixed, ['Org']))).toBe('NOT_ALLOWED')
+    expect(() => fv.assertPartnerWriteKeys(REPLIES, ['body'])).not.toThrow()
+  })
+
+  it('a key outside writable = NOT_ALLOWED, message names no field', async () => {
+    expect(await refusal(() => fv.assertPartnerWriteKeys(QUOTES, ['price', 'secret']))).toBe(
+      'NOT_ALLOWED'
+    )
+    expect(await refusal(() => fv.assertPartnerWriteKeys(QUOTES, ['title']))).toBe('NOT_ALLOWED')
+  })
+})
+
+describe('assertPartnerQueryFields', () => {
+  const ok = (q: Parameters<typeof fv.assertPartnerQueryFields>[1]) =>
+    expect(() => fv.assertPartnerQueryFields(QUOTES, q)).not.toThrow()
+  const bad = (q: Parameters<typeof fv.assertPartnerQueryFields>[1]) =>
+    refusal(() => fv.assertPartnerQueryFields(QUOTES, q))
+
+  it('filterable filters, sorts and readable fields pass', () => {
+    ok({})
+    ok({ filter: { title: { _eq: 'x' } } })
+    ok({ filter: JSON.stringify({ _and: [{ status: { _in: ['a', 'b'] } }, { id: { _eq: 1 } }] }) })
+    ok({ sort: '-title,status' })
+    ok({ sort: ['title', '-id'] })
+    ok({ fields: 'id,title,price' })
+    ok({ fields: ['title', 'supplier'] })
+  })
+
+  it('a filter on a field outside filterable = INVALID', async () => {
+    expect(await bad({ filter: { price: { _gt: 1 } } })).toBe('INVALID')
+    expect(await bad({ filter: { secret: { _eq: 'x' } } })).toBe('INVALID')
+  })
+
+  it('a hidden field inside _or / _and = INVALID', async () => {
+    expect(await bad({ filter: { _or: [{ title: { _eq: 1 } }, { secret: { _eq: 2 } }] } })).toBe(
+      'INVALID'
+    )
+    expect(
+      await bad({
+        filter: { _and: [{ _or: [{ title: { _eq: 1 } }, { secret: { _null: true } }] }] }
+      })
+    ).toBe('INVALID')
+  })
+
+  it('a dotted or nested relational path = INVALID', async () => {
+    expect(await bad({ filter: { 'supplier.name': { _eq: 'x' } } })).toBe('INVALID')
+    expect(await bad({ filter: { title: { name: { _eq: 'x' } } } })).toBe('INVALID')
+    expect(await bad({ filter: { title: { _some: { name: { _eq: 'x' } } } } })).toBe('INVALID')
+    expect(await bad({ sort: 'supplier.name' })).toBe('INVALID')
+  })
+
+  it('a filter that is not an object, or unparseable = INVALID', async () => {
+    expect(await bad({ filter: '{nope' })).toBe('INVALID')
+    expect(await bad({ filter: [1, 2] })).toBe('INVALID')
+    expect(await bad({ filter: { _not: { title: { _eq: 1 } } } })).toBe('INVALID')
+  })
+
+  it('a sort on a field outside filterable = INVALID', async () => {
+    expect(await bad({ sort: '-price' })).toBe('INVALID')
+    expect(await bad({ sort: ['secret'] })).toBe('INVALID')
+  })
+
+  it('aggregate, groupBy, search and deep = INVALID', async () => {
+    expect(await bad({ aggregate: { count: '*' } })).toBe('INVALID')
+    expect(await bad({ groupBy: ['status'] })).toBe('INVALID')
+    expect(await bad({ search: 'acme' })).toBe('INVALID')
+    expect(await bad({ deep: { supplier: { _limit: 1 } } })).toBe('INVALID')
+  })
+
+  it('fields with *, dots or outside readable = INVALID', async () => {
+    expect(await bad({ fields: '*' })).toBe('INVALID')
+    expect(await bad({ fields: ['title', '*'] })).toBe('INVALID')
+    expect(await bad({ fields: 'supplier.*' })).toBe('INVALID')
+    expect(await bad({ fields: 'supplier.name' })).toBe('INVALID')
+    expect(await bad({ fields: 'title,secret' })).toBe('INVALID')
+  })
+})
+
+describe('partnerCreateValues', () => {
+  it('mayCreate false = NOT_ALLOWED', async () => {
+    expect(await refusal(() => fv.partnerCreateValues(CALLER_A, QUOTES, { price: 1 }))).toBe(
+      'NOT_ALLOWED'
+    )
+  })
+
+  it("sets the owner field to the caller's org over a body value naming org B", async () => {
+    state.mays.set('quotes:1', 'reply')
+    const out = await fv.partnerCreateValues(CALLER_A, REPLIES, {
+      body: 'hello',
+      quote: 1,
+      owner_supplier: 'sup-b'
+    })
+    expect(out).toEqual({ body: 'hello', quote: 1, owner_supplier: 'sup-a' })
+  })
+
+  it('an edit share on the parent is enough', async () => {
+    state.mays.set('quotes:1', 'edit')
+    const out = await fv.partnerCreateValues(CALLER_A, REPLIES, { body: 'x', quote: 1 })
+    expect(out.owner_supplier).toBe('sup-a')
+  })
+
+  it('a parent shared read only = NOT_FOUND', async () => {
+    state.mays.set('quotes:1', 'read')
+    expect(
+      await refusal(() => fv.partnerCreateValues(CALLER_A, REPLIES, { body: 'x', quote: 1 }))
+    ).toBe('NOT_FOUND')
+  })
+
+  it('a parent not shared, or missing = NOT_FOUND', async () => {
+    expect(
+      await refusal(() => fv.partnerCreateValues(CALLER_A, REPLIES, { body: 'x', quote: 2 }))
+    ).toBe('NOT_FOUND')
+    expect(await refusal(() => fv.partnerCreateValues(CALLER_A, REPLIES, { body: 'x' }))).toBe(
+      'NOT_FOUND'
+    )
+    expect(
+      await refusal(() =>
+        fv.partnerCreateValues(CALLER_A, REPLIES, { body: 'x', quote: { id: 1 } })
+      )
+    ).toBe('NOT_FOUND')
+  })
+
+  it('a parent collection that cannot be told = NOT_FOUND', async () => {
+    state.mays.set('quotes:1', 'edit')
+    state.parents.set('replies', null)
+    expect(
+      await refusal(() => fv.partnerCreateValues(CALLER_A, REPLIES, { body: 'x', quote: 1 }))
+    ).toBe('NOT_FOUND')
+  })
+
+  it('a body key outside writable = NOT_ALLOWED', async () => {
+    state.mays.set('quotes:1', 'edit')
+    expect(
+      await refusal(() =>
+        fv.partnerCreateValues(CALLER_A, REPLIES, { body: 'x', quote: 1, secret: 'y' })
+      )
+    ).toBe('NOT_ALLOWED')
+  })
+})
