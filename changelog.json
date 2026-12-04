@@ -1,10 +1,75 @@
 {
-  "generated_at": "2026-12-04T04:23:09.772Z",
+  "generated_at": "2026-12-04T12:12:52.100Z",
   "releases": [
+    {
+      "version": "0.3.244",
+      "tag": "v0.3.244",
+      "date": "2026-12-04T07:12:33-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "lists",
+              "text": "$CURRENT_USER in list conditions, host selection and row-menu actions",
+              "hash": "83874cee6"
+            },
+            {
+              "section": "Added",
+              "scope": "grids",
+              "text": "a select choice with a tone shows as a chip",
+              "hash": "3293bc285"
+            },
+            {
+              "section": "Added",
+              "scope": "grids",
+              "text": "group views, duplicate, row limits, undo, line mentions",
+              "hash": "dc0f16c35"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "grids",
+              "text": "Undo button names the change in a muted label",
+              "hash": "e20205ad7"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync docs after the list-ux merge",
+              "hash": "402e66611"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync docs after the pricing-lines merge",
+              "hash": "fe2d404a3"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync docs after the lines-grid merge",
+              "hash": "075db8dd9"
+            }
+          ]
+        }
+      ],
+      "count": 7
+    },
     {
       "version": "0.3.243",
       "tag": "v0.3.243",
-      "date": "2026-12-03T23:22:42-05:00",
+      "date": "2026-12-03T23:23:09-05:00",
       "sections": [
         {
           "label": "Added",
