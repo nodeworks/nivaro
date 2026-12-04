@@ -34,8 +34,9 @@ import {
  * Partner hosts guard: every route this API registers (core routes under /api and the root
  * public plugins server.ts mounts, plus an extension-registered route) is asked for on a partner
  * host. Only the partner list may answer there; everything else must meet the gate's 404. A
- * valid proof on an unknown host gets nothing at all. The partner host NAME alone (Host or
- * X-Forwarded-Host, no proof, or a wrong one) is internal: nothing is refused.
+ * valid proof on an unknown host, or a proof header that is present but invalid (wrong, junk,
+ * empty), gets nothing at all. The partner host NAME alone (Host or X-Forwarded-Host, with no
+ * proof header) is internal: nothing is refused.
  *
  * Hook order as in server.ts: the gate first, then CORS (so a preflight on the partner host meets
  * the gate, not CORS), then a terminator that answers {passed, route} — no handler runs, so the
@@ -175,12 +176,16 @@ describe('partner host route guard', () => {
     expect(answered).not.toContain('PATCH /api/auth/me')
   }, 180_000)
 
-  it('a valid proof on a host that is not configured gets nothing, sign-in included', async () => {
+  it('a valid proof on an unconfigured host, or a present but invalid proof, gets nothing', async () => {
     const leaks: string[] = []
     for (const headers of [
       { host: INTERNAL, [PARTNER_PROOF_HEADER]: PROOF } as Record<string, string>,
       // A spoofed X-Forwarded-Host naming the internal host keeps the request a partner one.
-      { host: 'portal.test', 'x-forwarded-host': INTERNAL, [PARTNER_PROOF_HEADER]: PROOF }
+      { host: 'portal.test', 'x-forwarded-host': INTERNAL, [PARTNER_PROOF_HEADER]: PROOF },
+      // A proof header that is present but wrong, junk-only or empty is never internal.
+      { host: 'portal.test', [PARTNER_PROOF_HEADER]: 'x'.repeat(48) },
+      { host: 'portal.test', [PARTNER_PROOF_HEADER]: 'junk, more' },
+      { host: 'portal.test', [PARTNER_PROOF_HEADER]: '' }
     ])
       for (const r of routes) {
         const a = await ask(r.method, r.path, headers)
@@ -226,7 +231,7 @@ describe('partner host route guard', () => {
     }
   })
 
-  it('treats the partner host name without a valid proof as internal (Host or X-Forwarded-Host)', async () => {
+  it('treats the partner host name with no proof header as internal (Host or X-Forwarded-Host)', async () => {
     const differences: string[] = []
     for (const r of routes) {
       const inside = await ask(r.method, r.path, { host: INTERNAL })
@@ -235,14 +240,9 @@ describe('partner host route guard', () => {
         host: 'api:3055',
         'x-forwarded-host': 'portal.test'
       })
-      const wrongProof = await ask(r.method, r.path, {
-        host: 'portal.test',
-        [PARTNER_PROOF_HEADER]: 'x'.repeat(48)
-      })
       for (const [label, a] of [
         ['host', byHost],
-        ['x-forwarded-host', byForward],
-        ['wrong proof', wrongProof]
+        ['x-forwarded-host', byForward]
       ] as const)
         if (a.status !== inside.status || a.body !== inside.body)
           differences.push(`${r.method} ${r.url} (${label}): ${a.status} vs ${inside.status}`)

@@ -1,3 +1,4 @@
+import { connect } from 'node:net'
 import Fastify from 'fastify'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -82,15 +83,38 @@ function fakeReq(hostname: string, headers: Record<string, string> = {}) {
 }
 
 describe('partnerHostOf', () => {
-  it('is null (internal) when the host matches but the proof is missing or wrong', () => {
+  it('is null (internal) only when the proof header is absent', () => {
     resetPartnerHostsForTest(ENV)
     expect(partnerHostOf(fakeReq('portal.test'))).toBeNull()
+  })
+
+  it('a present but invalid proof header is a STRICT partner request, never internal', () => {
+    resetPartnerHostsForTest(ENV)
+    for (const value of ['q'.repeat(40), PROOF.slice(1), 'junk', '', ' ', ',', `junk,${PROOF}x`])
+      expect(
+        partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: value })),
+        JSON.stringify(value)
+      ).toMatchObject({ host: 'portal.test', workspace: null, routes: [], strict: true })
+    // Duplicates as an array (some stacks) without the proof: strict too.
     expect(
-      partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: 'q'.repeat(40) }))
-    ).toBeNull()
+      partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: ['junk', 'more'] as never }))
+        ?.strict
+    ).toBe(true)
+  })
+
+  it('duplicated proof headers: any element equal to the proof is the partner host', () => {
+    resetPartnerHostsForTest(ENV)
+    // Node joins duplicates as "a, b"; an edge that APPENDS leaves the client's value first.
+    for (const value of [`junk, ${PROOF}`, `${PROOF},junk`, ` ${PROOF} `])
+      expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: value }))).toEqual({
+        host: 'portal.test',
+        workspace: 'ws-portal',
+        routes: ['/api/portal/']
+      })
     expect(
-      partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF.slice(1) }))
-    ).toBeNull()
+      partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: ['junk', PROOF] as never }))
+        ?.host
+    ).toBe('portal.test')
   })
 
   it('a valid proof on an unknown host is a STRICT partner request, never internal', () => {
@@ -176,14 +200,15 @@ describe('partnerRouteAllowed', () => {
 })
 
 describe('partnerRawRequest (sockets and GraphQL over websocket, outside Fastify)', () => {
-  it('refuses on a valid proof whatever the host; no proof = internal', () => {
+  it('refuses whenever the proof header is present, whatever the host; absent = internal', () => {
     resetPartnerHostsForTest(ENV)
-    const raw = (headers: Record<string, string>) => ({ headers }) as never
+    const raw = (headers: Record<string, unknown>) => ({ headers }) as never
     expect(partnerRawRequest(raw({ host: 'portal.test' }))).toBe(false)
-    expect(partnerRawRequest(raw({ host: 'portal.test', [PARTNER_PROOF_HEADER]: 'x' }))).toBe(false)
-    expect(partnerRawRequest(raw({ host: 'portal.test', [PARTNER_PROOF_HEADER]: PROOF }))).toBe(
-      true
-    )
+    for (const value of ['x', '', `junk, ${PROOF}`, PROOF, ['junk', 'more']])
+      expect(
+        partnerRawRequest(raw({ host: 'portal.test', [PARTNER_PROOF_HEADER]: value })),
+        JSON.stringify(value)
+      ).toBe(true)
     expect(partnerRawRequest(raw({ host: 'intranet.test', [PARTNER_PROOF_HEADER]: PROOF }))).toBe(
       true
     )
@@ -255,6 +280,55 @@ describe('partnerHostGate (onRequest)', () => {
     const spa = await f.inject({ url: '/', headers: { host: 'portal.test', ...proof } })
     expect(spa.statusCode).toBe(404)
     expect(spa.json()).toEqual({ error: 'Not found' })
+    await f.close()
+  })
+
+  /** A raw HTTP/1.1 GET with the given header lines (duplicates kept as sent). */
+  async function rawGet(
+    port: number,
+    path: string,
+    lines: string[]
+  ): Promise<{ status: number; body: string }> {
+    return new Promise((resolve, reject) => {
+      const sock = connect(port, '127.0.0.1')
+      let data = ''
+      sock.on('data', (c) => {
+        data += c.toString()
+      })
+      sock.on('error', reject)
+      sock.on('end', () => {
+        const status = Number(data.split(' ')[1])
+        resolve({ status, body: data.slice(data.indexOf('\r\n\r\n') + 4) })
+      })
+      sock.write(`GET ${path} HTTP/1.1\r\n${lines.join('\r\n')}\r\nConnection: close\r\n\r\n`)
+    })
+  }
+
+  it('fails closed on duplicated or empty proof headers over a real socket', async () => {
+    resetPartnerHostsForTest(ENV)
+    const f = await app(false)
+    await f.listen({ port: 0, host: '127.0.0.1' })
+    const port = (f.server.address() as { port: number }).port
+    const host = 'Host: portal.test'
+    // Junk first, the proof appended (an edge that appends): partner, internal routes refused…
+    const both = [host, `${PARTNER_PROOF_HEADER}: junk`, `${PARTNER_PROOF_HEADER}: ${PROOF}`]
+    expect((await rawGet(port, '/api/items/x', both)).status).toBe(404)
+    // …and the host's own route answers, without the proof reaching the handler.
+    const listed = await rawGet(port, '/api/portal/bids', both)
+    expect(listed.status).toBe(200)
+    expect(listed.body).toContain('"proofSeen":null')
+    expect(listed.body).toContain('"rawSeen":false')
+    // Junk only, junk twice, empty: strict — nothing answers, never internal.
+    for (const lines of [
+      [host, `${PARTNER_PROOF_HEADER}: junk`],
+      [host, `${PARTNER_PROOF_HEADER}: junk`, `${PARTNER_PROOF_HEADER}: more`],
+      [host, `${PARTNER_PROOF_HEADER}:`]
+    ]) {
+      expect((await rawGet(port, '/api/items/x', lines)).status, lines.join(' | ')).toBe(404)
+      expect((await rawGet(port, '/api/portal/bids', lines)).status, lines.join(' | ')).toBe(404)
+    }
+    // No proof header at all: internal.
+    expect((await rawGet(port, '/api/items/x', [host])).status).toBe(200)
     await f.close()
   })
 

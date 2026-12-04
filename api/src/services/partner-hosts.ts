@@ -18,10 +18,12 @@ import { isMultiTenant } from './deployment-mode.js'
  *                        published placeholder); PARTNER_HOST_PROOF_FILE works (secrets loader).
  *
  * A request carrying a VALID proof is ALWAYS a partner request (timing-safe compare): the proof
- * is set only by the partner edge, so partner traffic never reaches an internal route. Its host
+ * is set only by the partner edge, so partner traffic never reaches an internal route. A proof
+ * header that is present but not valid (empty, junk, duplicates without the proof) is a partner
+ * request too, with the strict policy: only a request with NO proof header is internal. Its host
  * (req.hostname: X-Forwarded-Host when TRUST_PROXY trusts the hop) only picks WHICH partner
  * host's list applies; a valid proof with no matching host gets the strictest policy — nothing
- * answers. Without the proof the request is internal, whatever its host. On a partner request
+ * answers. Without a proof header the request is internal, whatever its host. On a partner request
  * every route off the list answers 404 {error:'Not found'} from the FIRST root onRequest hook
  * (partnerHostGate, server.ts + realtime-server.ts); sockets and GraphQL never answer there,
  * listed or not (socket.io allowRequest, the graphql-ws upgrade). Off in cloud mode and on a Hub
@@ -160,37 +162,50 @@ export function resetPartnerHostsForTest(env?: NodeJS.ProcessEnv): void {
   loaded = env ? build(env) : null
 }
 
-function proofMatches(given: unknown, digest: Buffer): boolean {
-  if (typeof given !== 'string' || !given) return false
-  return timingSafeEqual(createHash('sha256').update(given).digest(), digest)
+/** What the proof header says. `absent` only when the header is not on the request at all; a
+ *  present header (empty, junk, or duplicates joined as "a, b" by Node / sent as an array) is
+ *  `valid` when ANY comma-separated element equals the proof (timing-safe), else `invalid`. A
+ *  present header never makes a request internal: an edge that appends instead of overwriting
+ *  must not turn a client-sent header into an internal pass. */
+export function proofState(given: unknown, digest: Buffer): 'absent' | 'valid' | 'invalid' {
+  if (given === undefined || given === null) return 'absent'
+  const values = (Array.isArray(given) ? given : [given]).flatMap((v) => String(v).split(','))
+  let valid = false
+  for (const v of values) {
+    const t = v.trim()
+    if (t && timingSafeEqual(createHash('sha256').update(t).digest(), digest)) valid = true
+  }
+  return valid ? 'valid' : 'invalid'
 }
 
-/** The partner host this request arrived on, or null (internal: no valid proof). A valid proof
- *  whose host matches nothing gets a strict entry (nothing answers, workspace null). Cached on
- *  req.partnerHost. */
+/** The partner host this request arrived on, or null (internal: no proof header at all). A
+ *  valid proof picks the host's entry by name; a valid proof whose host matches nothing, or a
+ *  proof header that is present but not valid, gets a strict entry (nothing answers, workspace
+ *  null). Cached on req.partnerHost. */
 export function partnerHostOf(req: FastifyRequest): PartnerHost | null {
   if (req.partnerHost !== undefined) return req.partnerHost
   const cfg = current()
   let found: PartnerHost | null = null
-  if (cfg.proofDigest && proofMatches(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest)) {
+  const state = cfg.proofDigest
+    ? proofState(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest)
+    : 'absent'
+  if (state !== 'absent') {
     const name = normalizeHost(req.hostname ?? '')
-    found = cfg.hosts.find((x) => x.host === name) ?? {
-      host: name,
-      workspace: null,
-      routes: [],
-      strict: true
-    }
+    const host = state === 'valid' ? cfg.hosts.find((x) => x.host === name) : undefined
+    found = host ?? { host: name, workspace: null, routes: [], strict: true }
   }
   req.partnerHost = found
   return found
 }
 
 /** A raw Node request (socket.io handshake, websocket upgrade) that Fastify never routes:
- *  refused whenever it carries a valid proof — no host is read, sockets and GraphQL never answer
- *  on any partner host. */
+ *  refused whenever the proof header is present at all — no host is read, sockets and GraphQL
+ *  never answer on any partner host. */
 export function partnerRawRequest(req: IncomingMessage): boolean {
   const cfg = current()
-  return !!cfg.proofDigest && proofMatches(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest)
+  return (
+    !!cfg.proofDigest && proofState(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest) !== 'absent'
+  )
 }
 
 function prefixMatches(prefix: string, path: string): boolean {

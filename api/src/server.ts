@@ -216,8 +216,9 @@ export async function buildServer() {
   // The FIRST onRequest hook of the process: a request carrying the edge proxy's proof is a
   // partner request, and only its host's listed routes answer — everything else 404s here,
   // before CORS preflights, rate limits, the session, every plugin's hooks and every route
-  // (services/partner-hosts.ts; partner-hosts-order.guard.test.ts keeps it first). Off unless
-  // configured; off in any multi-tenant mode.
+  // (services/partner-hosts.ts; the source-order test in routes/partner-host-routes.guard.test.ts
+  // keeps it first). Off unless configured; off in any multi-tenant mode. Refused partner
+  // requests skip the anonymous rate limit by design: the gate is cheap and answers before it.
   app.addHook('onRequest', partnerHostGate)
 
   // An importer (NIVARO_ROLE=importer) runs staged imports and nothing else: it answers health,
