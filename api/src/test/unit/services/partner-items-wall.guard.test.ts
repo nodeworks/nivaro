@@ -82,6 +82,14 @@ describe('items.ts applies the partner wall wherever it applies a row filter', (
   it('creates go through partnerCreateValues; updates through assertPartnerWriteKeys', () => {
     expect(body('createOne')).toMatch(/\bpartnerCreateValues\(/)
     expect(body('updateOne')).toMatch(/\bassertPartnerWriteKeys\(/)
+    // ...and the values through assertPartnerWriteValues, after the keys.
+    for (const [name, first] of [
+      ['createOne', 'partnerCreateValues('],
+      ['updateOne', 'assertPartnerWriteKeys(']
+    ] as const) {
+      const b = body(name)
+      expect(b.indexOf('assertPartnerWriteValues('), name).toBeGreaterThan(b.indexOf(first))
+    }
   })
 
   it('the wall is resolved once per request (partnerWallOf memoised by the request)', () => {

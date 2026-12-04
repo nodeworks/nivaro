@@ -129,6 +129,7 @@ import { PartnerRefusal } from './partner/errors.js'
 import {
   assertPartnerQueryFields,
   assertPartnerWriteKeys,
+  assertPartnerWriteValues,
   partnerCreateValues,
   partnerReadableFields
 } from './partner/field-view.js'
@@ -7824,6 +7825,14 @@ export async function createOne(
   if (partner) {
     const { caller, view } = await partnerViewOn(partner, collection)
     data = await partnerCreateValues(caller, view, data)
+    // Scalars only, never the sharing field or a relation list, M2O targets the org can see.
+    // The owner field is core's own value, not the partner's.
+    const owner = view.ownerField?.toLowerCase()
+    await assertPartnerWriteValues(
+      caller,
+      view,
+      Object.fromEntries(Object.entries(data).filter(([k]) => k.toLowerCase() !== owner))
+    )
     if (view.ownerField) partnerOwner = { field: view.ownerField, value: caller.orgItemId }
   }
   // The start step is never a column: off the payload before anything reads it.
@@ -8431,10 +8440,13 @@ export async function updateOne(
   // `_base_revision` are notes, never columns.
   const partner = await partnerSideOf(user, req)
   if (partner) {
-    assertPartnerWriteKeys(
-      (await partnerViewOn(partner, collection)).view,
-      Object.keys(data).filter((k) => k !== '_change_reason' && k !== '_base_revision')
+    const { caller, view } = await partnerViewOn(partner, collection)
+    const written = Object.fromEntries(
+      Object.entries(data).filter(([k]) => k !== '_change_reason' && k !== '_base_revision')
     )
+    assertPartnerWriteKeys(view, Object.keys(written))
+    // Scalars only, never the sharing field or a relation list, M2O targets the org can see.
+    await assertPartnerWriteValues(caller, view, written)
     // A partner never moves pipeline state here (only through the partner move route), and
     // never rehearses an update.
     if (opts?.state !== undefined || dry) throw new PartnerRefusal('NOT_ALLOWED')

@@ -735,6 +735,18 @@ describe('partner callers: the wall on writes', () => {
     expect(Number((await d('replies').count('* as n').first())?.n)).toBe(before)
   })
 
+  it('write values: a nested relational write is INVALID on create and update', async () => {
+    await share(1, ORG_A, 'reply')
+    const nested = { create: [{ body: 'smuggled' }] }
+    const before = Number((await d('replies').count('* as n').first())?.n)
+    expect(await refusal(items.createOne(USER_A, 'replies', { quote: 1, body: nested }))).toBe(
+      'INVALID'
+    )
+    expect(Number((await d('replies').count('* as n').first())?.n)).toBe(before)
+    expect(await refusal(items.updateOne(USER_A, 'replies', 1, { body: nested }))).toBe('INVALID')
+    expect((await d('replies').where({ id: 1 }).first()).body).toBe('r1')
+  })
+
   it('delete: refused, zero rows removed', async () => {
     await share(4, ORG_A, 'edit')
     expect(await refusal(items.deleteOne(USER_A, 'quotes', 4))).toMatch(/NotFound/)
