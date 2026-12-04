@@ -391,6 +391,11 @@ DELETE /api/saved-views/:id        Delete view (creator/admin only)`
       type: 'note',
       text: 'Saved views are lightweight snapshots — they do not create named queries or stored procedures. On load, the browser applies the stored filter/sort/columns to a normal collection list request.'
     },
+    { type: 'h2', id: 'saved-views-current-user', text: 'Views that mean “me”' },
+    {
+      type: 'p',
+      text: 'A condition value of `$CURRENT_USER` (on its own, or as one item of a list) becomes the reader’s own user id when the list is read, so one shared view such as “My open bids” (`internal_contact` any of `$CURRENT_USER`) shows every person their own records. It is resolved on the server for every list read of `?conditions=` (pills, counts, exports alike); under View-as it is the person viewed as, and a read with no person matches nothing. A saved filter may also carry one `valueLabels` entry to name its value on the chip (“Me”, “7 days” for a `$aging` of 168 hours).'
+    },
     { type: 'h2', id: 'saved-views-copy-as', text: 'Copy as curl, SDK or GraphQL' },
     {
       type: 'p',
