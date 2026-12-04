@@ -1,4 +1,7 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify'
+import { errorText } from '../../lib/db-refusal.js'
+import { logRouteError } from '../../services/error-log-level.js'
+import { trackError } from '../../services/error-tracking.js'
 import type { PartnerErrorCode } from '../../services/partner/errors.js'
 import {
   PARTNER_ERROR_STATUS,
@@ -7,6 +10,7 @@ import {
 } from '../../services/partner/errors.js'
 import { partnerWallOf } from '../../services/partner/wall.js'
 import { partnerHostOf } from '../../services/partner-hosts.js'
+import { maskUrlQuery } from '../../services/secret-mask.js'
 
 /**
  * The partner API's gates (/api/partner/*). Every route runs `partnerHostOnly` first; every route
@@ -49,15 +53,35 @@ function isClientRequestError(err: FastifyError): boolean {
 }
 
 /**
- * Plugin-scope error handler: a PartnerRefusal answers its envelope; a validation error INVALID;
- * a 429 RATE_LIMITED; anything else BUSY, logged here with the request id. Never echoes the
- * error's message.
+ * Plugin-scope error handler. Every answer is the fixed envelope — never the error's message or
+ * code text. A PartnerRefusal answers its own; anything else maps by status:
+ *   401 → NOT_ALLOWED with HTTP 401 (signed out: the front end signs in again; authenticate
+ *         refuses that way), 403 → NOT_ALLOWED, 404 → NOT_FOUND, 429 → RATE_LIMITED, any other
+ *         4xx (validation, unreadable body) → INVALID 400;
+ *   5xx or no status → BUSY 503, and only those are filed (trackError) and logged as errors,
+ *   the way the root error handler in server.ts does.
  */
 export function partnerErrorHandler(err: FastifyError, req: FastifyRequest, reply: FastifyReply) {
   if (err instanceof PartnerRefusal) return refuse(reply, err.code)
-  if (isClientRequestError(err)) return refuse(reply, 'INVALID')
-  if (err.statusCode === 429) return refuse(reply, 'RATE_LIMITED')
-  req.log.error({ err, requestId: req.requestId ?? req.id }, 'partner api: request failed')
+  const status = typeof err.statusCode === 'number' ? err.statusCode : null
+  if (status !== null && status >= 400 && status < 500) {
+    logRouteError(req.log, err, status, maskUrlQuery(req.url))
+    if (status === 401) return reply.code(401).send(partnerErrorBody('NOT_ALLOWED'))
+    if (status === 403) return refuse(reply, 'NOT_ALLOWED')
+    if (status === 404) return refuse(reply, 'NOT_FOUND')
+    if (status === 429) return refuse(reply, 'RATE_LIMITED')
+    return refuse(reply, 'INVALID')
+  }
+  if (status === null && isClientRequestError(err)) return refuse(reply, 'INVALID')
+  const routeKey = `${req.method} ${req.routeOptions?.url ?? maskUrlQuery(req.url)}`
+  trackError({
+    source: 'server',
+    route: routeKey,
+    message: errorText(err, 400),
+    stack: err.stack,
+    userId: req.user?.id ?? null
+  }).catch(() => {})
+  logRouteError(req.log, err, status ?? 500, maskUrlQuery(req.url))
   return refuse(reply, 'BUSY')
 }
 

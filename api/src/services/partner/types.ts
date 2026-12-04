@@ -58,7 +58,8 @@ export type PartnerConfig = {
   /** key: workspace id (lower case) */
   workspaces: Map<string, PartnerWorkspaceConfig>
   hosts: PartnerHostRow[]
-  /** workspace id (lower case) → collection → view */
+  /** workspace id → collection → view; BOTH keys are lower case (view.collection keeps the stored
+   *  name). Look up through partnerViewFor, which lower-cases its arguments. */
   views: Map<string, Map<string, PartnerCollectionView>>
 }
 

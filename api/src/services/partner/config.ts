@@ -25,6 +25,8 @@ import type {
  *    views of any other workspace are dropped;
  *  - a field list never carries '*', a dotted path or anything that is not a plain field name;
  *    writable and filterable are cut down to what is readable; an unparseable list reads empty;
+ *  - a view whose share_field, owner_field or parent_field is set but not a plain field name is
+ *    dropped whole (those names become SQL identifiers in the wall);
  *  - an unknown share_field_may reads 'read', an unknown second-factor rule 'app_only' and an
  *    unknown host status 'disabled'.
  *
@@ -261,6 +263,12 @@ async function readPartnerConfig(): Promise<PartnerConfig> {
     const byCollection = out.views.get(id)
     const collection = textOrNull(r.collection)
     if (!byCollection || !collection) continue
+    // These three are compiled into the wall's SQL as identifiers: one that is not a plain field
+    // name drops the whole view (the collection is then unreadable), never just the field.
+    const shareField = textOrNull(r.share_field)
+    const ownerField = textOrNull(r.owner_field)
+    const parentField = textOrNull(r.parent_field)
+    if ([shareField, ownerField, parentField].some((f) => f !== null && !FIELD_RE.test(f))) continue
     const readable = fieldList(r.readable_fields)
     const view: PartnerCollectionView = {
       workspaceId: id,
@@ -269,10 +277,10 @@ async function readPartnerConfig(): Promise<PartnerConfig> {
       writable: fieldList(r.writable_fields).filter((f) => readable.includes(f)),
       filterable: fieldList(r.filterable_fields).filter((f) => readable.includes(f)),
       mayCreate: truthy(r.may_create),
-      shareField: textOrNull(r.share_field),
+      shareField,
       shareFieldMay: mayOf(r.share_field_may),
-      ownerField: textOrNull(r.owner_field),
-      parentField: textOrNull(r.parent_field),
+      ownerField,
+      parentField,
       transitions: idList(r.transitions),
       formLayout: textOrNull(r.form_layout)
     }
