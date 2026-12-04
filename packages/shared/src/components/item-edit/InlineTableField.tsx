@@ -147,6 +147,9 @@ import {
 } from '../../context'
 import { del, get, patch, post } from '../../lib/commands'
 import { useAfterIdle } from '../../lib/defer'
+import { ERROR_HINTS } from '../../lib/error-hints'
+import { describeError } from '../../lib/error-message'
+import { errorToastOptions } from '../../lib/error-toast'
 import { evaluateBoolean, evaluateNumeric } from '../../lib/expression'
 import { numericIntlOptions, precisionOf } from '../../lib/format-value'
 import { createCellAnnouncer, personInitials } from '../../lib/grid-cursors'
@@ -1656,6 +1659,7 @@ export function InlineTableField({
   prefillParentId,
   parentFieldKey,
   readOnly: readOnlyProp = false,
+  lockedNote,
   emptyLabel,
   editorMode
 }: {
@@ -1669,6 +1673,8 @@ export function InlineTableField({
   /** Same table display, but no editing: hides the Add toolbar, + Add row,
    *  row delete/undo, and blocks cell edit entry. */
   readOnly?: boolean
+  /** The form locked this grid (a placement lock rule): the sentence shown above the rows. */
+  lockedNote?: string
   /** Names the empty state ("No deployments yet") instead of a bare "No rows". */
   emptyLabel?: string
   parentCollection?: string
@@ -6784,7 +6790,13 @@ export function InlineTableField({
       }
       clearIfStillEditing()
       return true
-    } catch {
+    } catch (err) {
+      // A refused write (a closed record, a rule, a lost connection) says why — never silent.
+      // The line stays open with what was typed.
+      toastLineRefusal(
+        err,
+        editState.rowId === 'new' ? 'Could not add the line' : 'Could not save the line'
+      )
       return false
     } finally {
       setSaving(false)
@@ -6864,8 +6876,8 @@ export function InlineTableField({
       }
       setApplyOpen(false)
       setApplyValues({})
-    } catch {
-      /* ignore */
+    } catch (err) {
+      toastLineRefusal(err, 'Could not change the lines')
     } finally {
       setApplying(false)
     }
@@ -6894,11 +6906,12 @@ export function InlineTableField({
           post(`/items/${relatedCollection}${pCtx}`, { ...rd, [manyField]: parentId })
         )
       }
+    } catch (err) {
+      toastLineRefusal(err, 'Could not add the lines')
+    } finally {
+      // Lines written before a refusal are real: the grid shows exactly what was saved.
       localCreateAtRef.current = Date.now()
       qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
-    } catch {
-      /* ignore */
-    } finally {
       setBulkAdding(false)
     }
   }
@@ -6924,11 +6937,11 @@ export function InlineTableField({
           post(`/items/${relatedCollection}${pCtx}`, { ...rd, [manyField]: parentId })
         )
       }
+    } catch (err) {
+      toastLineRefusal(err, 'Could not add the lines')
+    } finally {
       localCreateAtRef.current = Date.now()
       qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
-    } catch (err) {
-      toast.error(`Could not add rows: ${userErrorMessage(err, 'unknown error')}`)
-    } finally {
       setBulkAdding(false)
     }
   }
@@ -6948,11 +6961,12 @@ export function InlineTableField({
           post(`/items/${relatedCollection}${pCtx}`, { ...rd, [manyField]: parentId })
         )
       }
+    } catch (err) {
+      // Rob 2026-12-03: a refused blank row (a bid sent to the vendor) showed nothing at all.
+      toastLineRefusal(err, n === 1 ? 'Could not add the line' : 'Could not add the lines')
+    } finally {
       localCreateAtRef.current = Date.now()
       qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
-    } catch {
-      /* ignore */
-    } finally {
       setBulkAdding(false)
     }
   }
@@ -7006,8 +7020,10 @@ export function InlineTableField({
         )
       )
       qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
-    } catch {
-      /* reorder failed; rows stay unchanged */
+    } catch (err) {
+      // rows stay in their stored order
+      toastLineRefusal(err, 'Could not change the order of the lines')
+      qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
     } finally {
       setReordering(false)
       handleDragEnd()
@@ -7035,8 +7051,8 @@ export function InlineTableField({
         qc.invalidateQueries({
           queryKey: ['o2m-field-snapshots', relatedCollection, manyField, parentId]
         })
-    } catch {
-      /* ignore */
+    } catch (err) {
+      toastLineRefusal(err, 'Could not delete the line')
     }
   }
 
@@ -9293,6 +9309,16 @@ export function InlineTableField({
             />
           ))}
         </div>
+      )}
+      {/* A grid the form locked says why where its Add toolbar would be. */}
+      {readOnly && lockedNote && (
+        <p
+          data-grid-locked-note=''
+          className='flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300'
+        >
+          <Lock className='h-3 w-3 shrink-0' aria-hidden='true' />
+          {lockedNote}
+        </p>
       )}
       {/* readOnly grids skip the !readOnly toolbar above, so the preset switcher gets its own strip */}
       {readOnly &&
@@ -11649,6 +11675,21 @@ interface NestedSaveFailure {
 }
 
 /** The server's own words for a refused write (SDK errors carry the body as `response`). */
+/**
+ * A refused line write, said through the shared error path: the server's sentence as the
+ * title, the code only in Details for support. A coded 409 the server explained in its own
+ * words (a bid sent to the vendor: "its lines can no longer be changed") is a rule, not
+ * someone else's edit — no "Reload, then try again" there, reloading changes nothing.
+ */
+function toastLineRefusal(err: unknown, fallback: string): void {
+  const d = describeError(err, fallback)
+  if (d.status === 409 && d.code && !ERROR_HINTS[d.code] && d.title !== fallback) {
+    delete d.hint
+    delete d.action
+  }
+  toast.error(d.title, errorToastOptions(d))
+}
+
 function serverErrorText(err: unknown): string {
   const e = err as { response?: { error?: string; message?: string }; message?: string }
   return e?.response?.error ?? e?.response?.message ?? e?.message ?? 'the server refused it'

@@ -257,6 +257,16 @@ export function RulesTab() {
                   }
                 />
               )}
+              <div data-setting='field.lock_conditions.reason'>
+                <TextInput
+                  value={c.reason ?? ''}
+                  placeholder='Why it is locked (optional, shown on the form)'
+                  ariaLabel='Why it is locked'
+                  onChange={(v) =>
+                    setLock(i, { reason: v || undefined }, `Change why ${name} is locked`)
+                  }
+                />
+              </div>
             </div>
           ))}
           <div className='flex flex-wrap items-center gap-1.5'>

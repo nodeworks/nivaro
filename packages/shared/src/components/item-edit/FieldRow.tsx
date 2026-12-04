@@ -650,6 +650,11 @@ export const FieldRow = memo(function FieldRow({
 }) {
   // Hooks must be called before any early return
   const isFileField = FILE_INTERFACES.has(field.interface ?? '')
+  // A locked lines grid stays readable like a locked file field: it scrolls, its rows open
+  // read-only and its presets switch; the grid itself drops Add / Copy from / delete and
+  // says why (FieldRenderer lockedReason). Greying it out under pointer-events-none left
+  // the controls drawn but dead and the rows unscrollable.
+  const staysLiveWhenLocked = isFileField || field.interface === 'inline-table'
   const parentDraftCtx = useParentDraft()
   const m2mStaging = useM2MStaging()
   const queryClient = useQueryClient()
@@ -691,7 +696,7 @@ export const FieldRow = memo(function FieldRow({
   // a draft and lit "Save all". `inert` (set by hand — React 18 hosts do not
   // know the prop) takes the control out of focus and input; a caret already
   // inside is let go first, so presence stops reporting the field as edited.
-  const inputLocked = locked && !isFileField
+  const inputLocked = locked && !staysLiveWhenLocked
   const lockedBoxRef = useRef<HTMLDivElement>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: autoFillTick remounts the box (its key)
   useEffect(() => {
@@ -1444,7 +1449,7 @@ export const FieldRow = memo(function FieldRow({
       {swapContent ?? (
         <div
           ref={controlRef}
-          className={cn(locked && !isFileField && 'cursor-not-allowed')}
+          className={cn(locked && !staysLiveWhenLocked && 'cursor-not-allowed')}
           data-tip={(locked || field.readonly) && lockReason ? lockReason : undefined}
           onPointerEnter={
             (locked || field.readonly) && lockReason ? affordances?.onLockHover : undefined
@@ -1459,7 +1464,7 @@ export const FieldRow = memo(function FieldRow({
               // upload/replace/remove when readonly) — blocking pointer events
               // made attachments unopenable on every locked form (addendum
               // view, terminal states).
-              locked && !isFileField && 'pointer-events-none opacity-60',
+              locked && !staysLiveWhenLocked && 'pointer-events-none opacity-60',
               // The ring lands with a 2px shake so the eye finds the field;
               // the animation runs once when the class is added.
               error && 'nvr-shake ring-1 ring-red-400 rounded-md',
@@ -1497,7 +1502,12 @@ export const FieldRow = memo(function FieldRow({
               })
             ) : (
               <FieldRenderer
-                field={locked && isFileField ? readonlyFileField() : field}
+                field={locked && staysLiveWhenLocked ? readonlyFileField() : field}
+                lockedReason={
+                  locked && field.interface === 'inline-table'
+                    ? lockReason || 'This field is locked'
+                    : undefined
+                }
                 value={value}
                 onChange={commit}
                 relations={relations}

@@ -12144,8 +12144,21 @@ function ItemEditFormView({
           type: string
           state_keys?: string[]
           role_ids?: string[]
+          reason?: unknown
         }>
-        if (conds.some((c) => c.type === 'pipeline_state' && c.state_keys?.length))
+        // The layout's own words for the condition that locks it ("Lines are locked while the
+        // bid is with the vendor"), else the generic sentence.
+        const stateKey = currentState?.key ?? ''
+        const myRole = currentUserData?.role ?? null
+        const said = conds.find(
+          (c) =>
+            typeof c.reason === 'string' &&
+            c.reason.trim() &&
+            ((c.type === 'pipeline_state' && !!c.state_keys?.includes(stateKey)) ||
+              (c.type === 'role' && !!c.role_ids?.length && lockRoleMatches(c.role_ids, myRole)))
+        )
+        if (said) lockReasons[a.field] = String(said.reason).trim().slice(0, 200)
+        else if (conds.some((c) => c.type === 'pipeline_state' && c.state_keys?.length))
           lockReasons[a.field] = stateLabel
             ? `Locked while the record is in ${stateLabel}`
             : 'Locked by the record’s current state'
