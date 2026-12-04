@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-04T12:12:52.100Z",
+  "generated_at": "2026-12-04T14:41:12.351Z",
   "releases": [
+    {
+      "version": "0.3.245",
+      "tag": "v0.3.245",
+      "date": "2026-12-04T09:40:53-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "shared",
+              "text": "crisp tab-icon badge",
+              "hash": "f632232a2"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.244",
       "tag": "v0.3.244",
-      "date": "2026-12-04T07:12:33-05:00",
+      "date": "2026-12-04T07:12:52-05:00",
       "sections": [
         {
           "label": "Added",
