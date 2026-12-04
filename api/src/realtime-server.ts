@@ -131,13 +131,15 @@ export async function buildRealtimeServer(): Promise<FastifyInstance> {
     return payload
   })
 
+  // Partner hosts (services/partner-hosts.ts): the FIRST onRequest hook here too — streams never
+  // answer on a partner host, so a misrouted partner request meets a 404 before CORS or anything.
+  // Off on a shared deployment (partner hosts are refused in any multi-tenant mode).
+  app.addHook('onRequest', partnerHostGate)
+
   // A Hub shared deployment: every request runs inside the app its host names (first, as on a
   // shared web process — every later hook, the session store included, reads the app from it).
   // /api/ready answers about the process and needs no app.
   if (shared) app.addHook('onRequest', tenantHook)
-  // Partner hosts (services/partner-hosts.ts): streams never answer on one — the same root gate
-  // as web, so a misrouted partner request meets a 404 here too.
-  app.addHook('onRequest', partnerHostGate)
 
   // POST /api/graphql/stream carries a JSON body; same parser as server.ts (empty = no body,
   // prototype keys stripped).

@@ -294,7 +294,8 @@ export async function graphqlPlugin(
   app.server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
     if (url.pathname !== '/api/graphql-ws') return
-    // Partner hosts (services/partner-hosts.ts): GraphQL never answers on one.
+    // Partner hosts (services/partner-hosts.ts): a request carrying the partner proof never gets
+    // GraphQL, whatever its host.
     if (partnerRawRequest(req)) {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
       return

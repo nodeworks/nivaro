@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../config.js', () => ({
@@ -18,9 +20,9 @@ vi.mock('../config.js', () => ({
   }
 }))
 
+import fastifyCors from '@fastify/cors'
 import Fastify, { type FastifyInstance } from 'fastify'
 import {
-  PARTNER_ALWAYS,
   PARTNER_PROOF_HEADER,
   type PartnerHost,
   partnerHostGate,
@@ -30,20 +32,28 @@ import {
 
 /**
  * Partner hosts guard: every route this API registers (core routes under /api and the root
- * public plugins server.ts mounts) is asked for on a partner host. Only the partner list may
- * answer there; everything else must meet the gate's 404. And the partner host NAME alone
- * (Host or X-Forwarded-Host, no edge proof) is internal: nothing is refused.
+ * public plugins server.ts mounts, plus an extension-registered route) is asked for on a partner
+ * host. Only the partner list may answer there; everything else must meet the gate's 404. A
+ * valid proof on an unknown host gets nothing at all. The partner host NAME alone (Host or
+ * X-Forwarded-Host, no proof, or a wrong one) is internal: nothing is refused.
  *
- * No handler runs: a terminator hook right after the gate answers {passed, route}, so the test
- * judges the gate alone, over the real route table, without a database.
+ * Hook order as in server.ts: the gate first, then CORS (so a preflight on the partner host meets
+ * the gate, not CORS), then a terminator that answers {passed, route} — no handler runs, so the
+ * test judges the gate over the real route table without a database. The source-order test at
+ * the end keeps the gate the FIRST hook of server.ts and realtime-server.ts.
  */
 
-const PROOF = 'proof-'.repeat(8)
-const HOST: PartnerHost = { host: 'vendors.test', workspace: null, routes: ['/api/vendor/'] }
+const PROOF = '9f3b7c1d5e8a2f604b9c3d7e1a5f8b2c'
+const HOST: PartnerHost = {
+  host: 'portal.test',
+  workspace: null,
+  routes: ['/api/partner-portal/']
+}
 const ENV = {
   PARTNER_HOSTS: JSON.stringify([HOST]),
   PARTNER_HOST_PROOF: PROOF
 } as NodeJS.ProcessEnv
+const INTERNAL = 'intranet.test'
 
 type Route = { method: string; url: string; path: string }
 let app: FastifyInstance
@@ -62,6 +72,8 @@ beforeAll(async () => {
     for (const method of methods) routes.push({ method, url: route.url, path: fill(route.url) })
   })
   app.addHook('onRequest', partnerHostGate)
+  // As server.ts: CORS answers preflights in its own root onRequest hook, after the gate.
+  await app.register(fastifyCors, { origin: '*', credentials: false })
   app.addHook('onRequest', async (req, reply) => {
     const route = req.is404 ? null : (req.routeOptions.url ?? null)
     // The matched route also rides a header: a HEAD answer has no body.
@@ -84,6 +96,13 @@ beforeAll(async () => {
   await app.register(formStatusPublicRoutes)
   await app.register(oauthPublicRoutes)
   await app.register(statusPublicRoutes)
+  // An extension's routes, the way the loader mounts them (ctx.app.register under /api).
+  await app.register(
+    async (f) => {
+      f.get('/fake-ext/records', async () => ({ ok: true }))
+    },
+    { prefix: '/api' }
+  )
   await app.ready()
 }, 180_000)
 
@@ -101,7 +120,22 @@ async function ask(method: string, url: string, headers: Record<string, string>)
 }
 
 const REFUSED = JSON.stringify({ error: 'Not found' })
-const partner = { host: 'vendors.test', [PARTNER_PROOF_HEADER]: PROOF }
+const partner = { host: 'portal.test', [PARTNER_PROOF_HEADER]: PROOF }
+
+/** What may answer on the partner host, written out independently of the module's own list. */
+const MAY_ANSWER = new Set([
+  'POST /api/auth/login/password',
+  'POST /api/auth/totp',
+  'POST /api/two-factor/setup',
+  'POST /api/two-factor/verify',
+  'GET /api/two-factor/status',
+  'HEAD /api/two-factor/status',
+  'POST /api/auth/logout',
+  'GET /api/auth/me',
+  'HEAD /api/auth/me',
+  'GET /api/version',
+  'HEAD /api/version'
+])
 
 describe('partner host route guard', () => {
   it('enumerates the real route table, partner sign-in paths included', () => {
@@ -110,22 +144,17 @@ describe('partner host route guard', () => {
       routes.some((r) => r.method === method && r.url === url)
     // The PARTNER_ALWAYS entries that exist today are real routes (email-code and
     // password-reset come with partner sign-in).
-    expect(has('POST', '/api/auth/login/password')).toBe(true)
-    expect(has('POST', '/api/auth/totp')).toBe(true)
-    expect(has('POST', '/api/two-factor/setup')).toBe(true)
-    expect(has('POST', '/api/two-factor/verify')).toBe(true)
-    expect(has('GET', '/api/two-factor/status')).toBe(true)
-    expect(has('POST', '/api/auth/logout')).toBe(true)
-    expect(has('GET', '/api/auth/me')).toBe(true)
-    expect(has('GET', '/api/version')).toBe(true)
+    for (const key of MAY_ANSWER) {
+      const [method, url] = key.split(' ')
+      expect(has(method, url), key).toBe(true)
+    }
   })
 
   it('on the partner host, only listed routes answer; every other route gets the 404', async () => {
-    const internal = { host: 'efp.internal' }
     const leaks: string[] = []
     const answered: string[] = []
     for (const r of routes) {
-      const inside = await ask(r.method, r.path, internal)
+      const inside = await ask(r.method, r.path, { host: INTERNAL })
       const outside = await ask(r.method, r.path, partner)
       const expected =
         inside.route !== null &&
@@ -140,43 +169,55 @@ describe('partner host route guard', () => {
       }
     }
     expect(leaks).toEqual([])
-    // Whatever answers is on the partner list, nothing more.
-    for (const a of answered) {
-      const path = a.split(' ')[1]
-      expect(
-        [...PARTNER_ALWAYS, ...HOST.routes].some(
-          (p) => path === p || path.startsWith(p.endsWith('/') ? p : `${p}/`)
-        ),
-        a
-      ).toBe(true)
-    }
-    // …and, independent of the module's own list, only sign-in / identity / the host's routes.
-    const GUARD = ['/api/auth/', '/api/two-factor/', '/api/version', '/api/vendor/']
-    const NEVER = [
-      'POST /api/auth/login/token',
-      'POST /api/auth/masquerade',
-      'GET /api/auth/ws-token',
-      'POST /api/two-factor/disable',
-      'POST /api/auth/setup'
-    ]
-    for (const a of answered) {
-      expect(
-        GUARD.some((g) => a.split(' ')[1].startsWith(g)),
-        a
-      ).toBe(true)
-      expect(NEVER.includes(a), a).toBe(false)
-    }
+    // Exactly the sign-in / identity set answers among core routes, nothing more.
+    expect(answered.filter((a) => !MAY_ANSWER.has(a))).toEqual([])
     expect(answered.length).toBeGreaterThan(0)
+    expect(answered).not.toContain('PATCH /api/auth/me')
   }, 180_000)
 
-  it('refuses sockets, GraphQL, the SPA and unknown paths on the partner host', async () => {
+  it('a valid proof on a host that is not configured gets nothing, sign-in included', async () => {
+    const leaks: string[] = []
+    for (const headers of [
+      { host: INTERNAL, [PARTNER_PROOF_HEADER]: PROOF } as Record<string, string>,
+      // A spoofed X-Forwarded-Host naming the internal host keeps the request a partner one.
+      { host: 'portal.test', 'x-forwarded-host': INTERNAL, [PARTNER_PROOF_HEADER]: PROOF }
+    ])
+      for (const r of routes) {
+        const a = await ask(r.method, r.path, headers)
+        if (a.status !== 404 || (r.method !== 'HEAD' && a.body !== REFUSED))
+          leaks.push(`${r.method} ${r.url} ${JSON.stringify(headers)}: ${a.status}`)
+      }
+    expect(leaks).toEqual([])
+  }, 180_000)
+
+  it('refuses CORS preflights, sockets, GraphQL, the SPA and unknown paths on the partner host', async () => {
+    const preflight = {
+      origin: 'https://elsewhere.test',
+      'access-control-request-method': 'POST'
+    }
+    // Internal: CORS answers the preflight.
+    const inside = await app.inject({
+      method: 'OPTIONS',
+      url: '/api/items/x',
+      headers: { host: INTERNAL, ...preflight }
+    })
+    expect(inside.statusCode).toBe(204)
+    for (const url of ['/api/items/x', '/api/auth/login/password', '/api/partner-portal/x']) {
+      const res = await app.inject({
+        method: 'OPTIONS',
+        url,
+        headers: { ...partner, ...preflight }
+      })
+      expect(res.statusCode, url).toBe(404)
+      expect(res.headers['access-control-allow-origin'], url).toBeUndefined()
+    }
     for (const [method, url] of [
       ['GET', '/socket.io/?EIO=4&transport=polling'],
       ['POST', '/api/graphql'],
       ['GET', '/api/graphql/stream'],
       ['GET', '/'],
       ['GET', '/index.html'],
-      ['GET', '/api/vendor/nothing-here'],
+      ['GET', '/api/partner-portal/nothing-here'],
       ['GET', '/api/no-such-route']
     ]) {
       const res = await ask(method, url, partner)
@@ -185,17 +226,17 @@ describe('partner host route guard', () => {
     }
   })
 
-  it('treats the partner host name without the proof as internal (Host or X-Forwarded-Host)', async () => {
+  it('treats the partner host name without a valid proof as internal (Host or X-Forwarded-Host)', async () => {
     const differences: string[] = []
     for (const r of routes) {
-      const inside = await ask(r.method, r.path, { host: 'efp.internal' })
-      const byHost = await ask(r.method, r.path, { host: 'vendors.test' })
+      const inside = await ask(r.method, r.path, { host: INTERNAL })
+      const byHost = await ask(r.method, r.path, { host: 'portal.test' })
       const byForward = await ask(r.method, r.path, {
         host: 'api:3055',
-        'x-forwarded-host': 'vendors.test'
+        'x-forwarded-host': 'portal.test'
       })
       const wrongProof = await ask(r.method, r.path, {
-        host: 'vendors.test',
+        host: 'portal.test',
         [PARTNER_PROOF_HEADER]: 'x'.repeat(48)
       })
       for (const [label, a] of [
@@ -208,4 +249,54 @@ describe('partner host route guard', () => {
     }
     expect(differences).toEqual([])
   }, 180_000)
+
+  // Last: it widens the process-wide extension list.
+  it('an extension route answers there only once ctx.partnerHosts.allowRoutes lists it', async () => {
+    const before = await ask('GET', '/api/fake-ext/records', partner)
+    expect(before.status).toBe(404)
+    expect(before.body).toBe(REFUSED)
+    const { registrationMembers } = await import('../extensions/loader.js')
+    const m = registrationMembers(
+      'fake-ext',
+      {
+        app: {} as never,
+        logger: { info() {}, warn() {}, error() {}, debug() {} } as never,
+        database: {} as never
+      },
+      { note: () => {}, own: () => {}, cronPrefix: 'ext:fake-ext:' }
+    )
+    m.partnerHosts?.allowRoutes(['/api/fake-ext/'])
+    const after = await ask('GET', '/api/fake-ext/records', partner)
+    expect(after.status).toBe(200)
+    expect(after.route).toBe('/api/fake-ext/records')
+    // A strict (unconfigured) host still gets nothing.
+    const strict = await ask('GET', '/api/fake-ext/records', {
+      host: INTERNAL,
+      [PARTNER_PROOF_HEADER]: PROOF
+    })
+    expect(strict.status).toBe(404)
+  }, 60_000)
+})
+
+describe('partner host gate order (source)', () => {
+  const SRC = join(import.meta.dirname, '..')
+  /** Every call that can add a hook able to answer a request, or register a plugin/route. */
+  const CAN_ANSWER =
+    /app\.addHook\(\s*'(onRequest|preParsing|preValidation|preHandler)'|app\.register\(|\b(?:register|start)[A-Z]\w*\(app\b/g
+
+  for (const [file, fn] of [
+    ['server.ts', 'export async function buildServer'],
+    ['realtime-server.ts', 'export async function buildRealtimeServer']
+  ] as const) {
+    it(`${file}: the partner gate is the first hook that can answer a request`, () => {
+      const src = readFileSync(join(SRC, file), 'utf8')
+      const body = src.slice(src.indexOf(fn))
+      const gate = body.indexOf("app.addHook('onRequest', partnerHostGate)")
+      expect(gate, 'gate registered').toBeGreaterThan(0)
+      const earlier = [...body.matchAll(CAN_ANSWER)]
+        .filter((m) => (m.index ?? 0) < gate)
+        .map((m) => m[0])
+      expect(earlier).toEqual([])
+    })
+  }
 })

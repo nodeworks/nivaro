@@ -888,8 +888,8 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
     cors: { origin: corsOrigins.length > 0 ? corsOrigins : '*', credentials: true },
     transports: socketPollingAllowed() ? ['websocket', 'polling'] : ['websocket'],
     perMessageDeflate: socketCompressionOn() ? { threshold: 1024 } : false,
-    // Partner hosts (services/partner-hosts.ts): no socket on one — the handshake (polling and
-    // websocket alike) is refused before a session exists.
+    // Partner hosts (services/partner-hosts.ts): a request carrying the partner proof gets no
+    // socket, whatever its host — the handshake (polling and websocket) is refused.
     allowRequest: (req, done) => done(null, !partnerRawRequest(req))
   })
   _ioRef = io

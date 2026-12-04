@@ -212,6 +212,14 @@ export async function buildServer() {
     return payload
   })
 
+  // ─── Partner hosts (PARTNER_HOSTS + PARTNER_HOST_PROOF) ────────────────────
+  // The FIRST onRequest hook of the process: a request carrying the edge proxy's proof is a
+  // partner request, and only its host's listed routes answer — everything else 404s here,
+  // before CORS preflights, rate limits, the session, every plugin's hooks and every route
+  // (services/partner-hosts.ts; partner-hosts-order.guard.test.ts keeps it first). Off unless
+  // configured; off in any multi-tenant mode.
+  app.addHook('onRequest', partnerHostGate)
+
   // An importer (NIVARO_ROLE=importer) runs staged imports and nothing else: it answers health,
   // readiness, version and metrics, and 404s every other path with a sentence (a misrouted
   // proxy should be obvious). services/import-handoff.ts.
@@ -338,13 +346,6 @@ export async function buildServer() {
   await app.register(apiLoggerPlugin)
   // #1088 — Prometheus /api/metrics + per-route request histograms.
   await app.register(metricsPlugin)
-
-  // ─── Partner hosts (PARTNER_HOSTS + PARTNER_HOST_PROOF) ────────────────────
-  // On a partner host (host match AND the edge proxy's proof header) only listed routes answer:
-  // the rest 404 here, at the root, before the session is read and before any route plugin's
-  // own hooks (services/partner-hosts.ts). After the rate limit and the request log, so refused
-  // requests still count and are logged. Off unless configured; off in any multi-tenant mode.
-  app.addHook('onRequest', partnerHostGate)
 
   // ─── Sessions ─────────────────────────────────────────────────────────────
   await registerSession(app)

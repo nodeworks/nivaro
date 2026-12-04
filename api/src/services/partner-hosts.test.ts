@@ -7,14 +7,15 @@ import {
   PARTNER_PROOF_HEADER,
   partnerHostGate,
   partnerHostOf,
+  partnerHostsProblem,
   partnerRawRequest,
   partnerRouteAllowed,
   resetPartnerHostsForTest
 } from './partner-hosts.js'
 
-const PROOF = 'p'.repeat(40)
+const PROOF = '7c1e9a4f0b2d58e3a6c9f1b0d4e7a2c5'
 const HOSTS = JSON.stringify([
-  { host: 'vendors.test', workspace: 'ws-vendor', routes: ['/api/vendor/'] },
+  { host: 'portal.test', workspace: 'ws-portal', routes: ['/api/portal/'] },
   { host: 'Partners.Example.com:8443', workspace: null, routes: ['/api/partner'] }
 ])
 const ENV = { PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: PROOF } as NodeJS.ProcessEnv
@@ -26,12 +27,19 @@ describe('loadPartnerHosts', () => {
     expect(loadPartnerHosts({})).toEqual([])
   })
 
-  it('is empty without a proof, or with a short one', () => {
+  it('is empty without a proof, or with a short or weak one', () => {
     expect(loadPartnerHosts({ PARTNER_HOSTS: HOSTS })).toEqual([])
-    expect(loadPartnerHosts({ PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: 'short' })).toEqual([])
-    expect(loadPartnerHosts({ PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: 'x'.repeat(31) })).toEqual(
-      []
-    )
+    for (const weak of [
+      'short',
+      PROOF.slice(0, 31),
+      'a'.repeat(32),
+      'abcabcabcabcabcabcabcabcabcabcabcabc',
+      'change_this_to_a_long_random_string_minimum_32_chars'
+    ])
+      expect(loadPartnerHosts({ PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: weak }), weak).toEqual([])
+    expect(
+      partnerHostsProblem({ PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: 'a'.repeat(32) })
+    ).toMatch(/weak/)
   })
 
   it('is empty in cloud mode and on a Hub shared deployment', () => {
@@ -44,11 +52,14 @@ describe('loadPartnerHosts', () => {
     expect(loadPartnerHosts({ ...ENV, PARTNER_HOSTS: '{"host":"a.test"}' })).toEqual([])
   })
 
-  it('parses two hosts, lowercased and without the port', () => {
+  it('parses two hosts, lowercased, without the port or a trailing dot', () => {
     expect(loadPartnerHosts(ENV)).toEqual([
-      { host: 'vendors.test', workspace: 'ws-vendor', routes: ['/api/vendor/'] },
+      { host: 'portal.test', workspace: 'ws-portal', routes: ['/api/portal/'] },
       { host: 'partners.example.com', workspace: null, routes: ['/api/partner'] }
     ])
+    expect(
+      loadPartnerHosts({ ...ENV, PARTNER_HOSTS: '[{"host":"Portal.Test.:443"}]' })[0].host
+    ).toBe('portal.test')
   })
 
   it('drops an entry with no host and route entries that are not paths', () => {
@@ -71,29 +82,39 @@ function fakeReq(hostname: string, headers: Record<string, string> = {}) {
 }
 
 describe('partnerHostOf', () => {
-  it('is null when the host matches but the proof is missing or wrong', () => {
+  it('is null (internal) when the host matches but the proof is missing or wrong', () => {
     resetPartnerHostsForTest(ENV)
-    expect(partnerHostOf(fakeReq('vendors.test'))).toBeNull()
-    expect(partnerHostOf(fakeReq('vendors.test', { [PARTNER_PROOF_HEADER]: 'q'.repeat(40) }))).toBe(
-      null
-    )
-    expect(partnerHostOf(fakeReq('vendors.test', { [PARTNER_PROOF_HEADER]: PROOF.slice(1) }))).toBe(
-      null
+    expect(partnerHostOf(fakeReq('portal.test'))).toBeNull()
+    expect(
+      partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: 'q'.repeat(40) }))
+    ).toBeNull()
+    expect(
+      partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF.slice(1) }))
+    ).toBeNull()
+  })
+
+  it('a valid proof on an unknown host is a STRICT partner request, never internal', () => {
+    resetPartnerHostsForTest(ENV)
+    const host = partnerHostOf(fakeReq('intranet.test', { [PARTNER_PROOF_HEADER]: PROOF }))
+    expect(host).toMatchObject({ workspace: null, routes: [], strict: true })
+    expect(partnerRouteAllowed(host as never, 'GET', '/api/auth/me')).toBe(false)
+    expect(partnerRouteAllowed(host as never, 'GET', '/api/version')).toBe(false)
+  })
+
+  it('a valid proof with a broken PARTNER_HOSTS is still refused everywhere', () => {
+    resetPartnerHostsForTest({ ...ENV, PARTNER_HOSTS: '{nope' })
+    expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))?.strict).toBe(
+      true
     )
   })
 
-  it('is null when the proof is right but the host differs', () => {
+  it('matches ignoring port, case and a trailing dot, and caches the answer on the request', () => {
     resetPartnerHostsForTest(ENV)
-    expect(partnerHostOf(fakeReq('efp.internal', { [PARTNER_PROOF_HEADER]: PROOF }))).toBeNull()
-  })
-
-  it('matches ignoring port and case, and caches the answer on the request', () => {
-    resetPartnerHostsForTest(ENV)
-    const req = fakeReq('VENDORS.test:443', { [PARTNER_PROOF_HEADER]: PROOF }) as {
+    const req = fakeReq('PORTAL.test.:443', { [PARTNER_PROOF_HEADER]: PROOF }) as {
       partnerHost?: unknown
     }
-    expect(partnerHostOf(req as never)?.host).toBe('vendors.test')
-    expect(req.partnerHost).toMatchObject({ host: 'vendors.test', workspace: 'ws-vendor' })
+    expect(partnerHostOf(req as never)?.host).toBe('portal.test')
+    expect(req.partnerHost).toMatchObject({ host: 'portal.test', workspace: 'ws-portal' })
     expect(
       partnerHostOf(fakeReq('partners.example.com', { [PARTNER_PROOF_HEADER]: PROOF }))
     ).toEqual({ host: 'partners.example.com', workspace: null, routes: ['/api/partner'] })
@@ -101,29 +122,38 @@ describe('partnerHostOf', () => {
 
   it('is null for everyone when the feature is off', () => {
     resetPartnerHostsForTest({})
-    expect(partnerHostOf(fakeReq('vendors.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toBeNull()
+    expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toBeNull()
   })
 })
 
 describe('partnerRouteAllowed', () => {
-  const host = { host: 'vendors.test', workspace: null, routes: ['/api/vendor/'] }
+  const host = { host: 'portal.test', workspace: null, routes: ['/api/portal/'] }
 
-  it('allows the host routes, ignoring the query', () => {
-    expect(partnerRouteAllowed(host, 'GET', '/api/vendor/bids?x=1')).toBe(true)
-    expect(partnerRouteAllowed(host, 'GET', '/api/items/vendor_bids')).toBe(false)
-    expect(partnerRouteAllowed(host, 'GET', '/api/vendorx')).toBe(false)
+  it('allows the host routes (any method), ignoring the query', () => {
+    expect(partnerRouteAllowed(host, 'GET', '/api/portal/bids?x=1')).toBe(true)
+    expect(partnerRouteAllowed(host, 'PATCH', '/api/portal/bids/1')).toBe(true)
+    expect(partnerRouteAllowed(host, 'GET', '/api/items/portal_bids')).toBe(false)
+    expect(partnerRouteAllowed(host, 'GET', '/api/portalx')).toBe(false)
   })
 
-  it('allows the always-list on every partner host', () => {
+  it('allows the always-list on every partner host, by method', () => {
+    for (const r of PARTNER_ALWAYS)
+      for (const m of r.methods) expect(partnerRouteAllowed(host, m, r.path), r.path).toBe(true)
     expect(partnerRouteAllowed(host, 'GET', '/api/auth/me')).toBe(true)
-    for (const p of PARTNER_ALWAYS) expect(partnerRouteAllowed(host, 'POST', p)).toBe(true)
+    expect(partnerRouteAllowed(host, 'HEAD', '/api/auth/me')).toBe(true)
+    expect(partnerRouteAllowed(host, 'PATCH', '/api/auth/me')).toBe(false)
+    expect(partnerRouteAllowed(host, 'PATCH', '/api/auth/me/last-page')).toBe(false)
+    expect(partnerRouteAllowed(host, 'GET', '/api/auth/logout')).toBe(false)
+    expect(partnerRouteAllowed(host, 'DELETE', '/api/version')).toBe(false)
+    expect(partnerRouteAllowed(host, 'OPTIONS', '/api/auth/me')).toBe(false)
   })
 
-  it('matches a prefix without a trailing slash on a segment boundary only', () => {
-    expect(partnerRouteAllowed(host, 'PATCH', '/api/auth/me/last-page')).toBe(true)
+  it('never allows anything else on the sign-in paths', () => {
     expect(partnerRouteAllowed(host, 'GET', '/api/auth/meX')).toBe(false)
     expect(partnerRouteAllowed(host, 'POST', '/api/two-factor/disable')).toBe(false)
     expect(partnerRouteAllowed(host, 'POST', '/api/auth/login/token')).toBe(false)
+    expect(partnerRouteAllowed(host, 'POST', '/api/auth/email-code/send')).toBe(true)
+    expect(partnerRouteAllowed(host, 'POST', '/api/auth/email-codes')).toBe(false)
   })
 
   it('never allows sockets or GraphQL, even when listed', () => {
@@ -134,34 +164,38 @@ describe('partnerRouteAllowed', () => {
     expect(partnerRouteAllowed(wide, 'GET', '/api/graphql-ws')).toBe(false)
   })
 
-  it('adds extension routes to every host', () => {
+  it('adds extension routes to every host, never to a strict one', () => {
     expect(partnerRouteAllowed(host, 'GET', '/api/ext/x')).toBe(false)
     allowPartnerRoutes(['/api/ext/', 'not-a-path'])
     expect(partnerRouteAllowed(host, 'GET', '/api/ext/x')).toBe(true)
     expect(partnerRouteAllowed({ ...host, routes: [] }, 'GET', '/api/ext/x')).toBe(true)
+    expect(partnerRouteAllowed({ ...host, routes: [], strict: true }, 'GET', '/api/ext/x')).toBe(
+      false
+    )
   })
 })
 
 describe('partnerRawRequest (sockets and GraphQL over websocket, outside Fastify)', () => {
-  it('needs the proof and a configured Host or X-Forwarded-Host', () => {
+  it('refuses on a valid proof whatever the host; no proof = internal', () => {
     resetPartnerHostsForTest(ENV)
     const raw = (headers: Record<string, string>) => ({ headers }) as never
-    expect(partnerRawRequest(raw({ host: 'vendors.test' }))).toBe(false)
-    expect(partnerRawRequest(raw({ host: 'vendors.test', [PARTNER_PROOF_HEADER]: PROOF }))).toBe(
+    expect(partnerRawRequest(raw({ host: 'portal.test' }))).toBe(false)
+    expect(partnerRawRequest(raw({ host: 'portal.test', [PARTNER_PROOF_HEADER]: 'x' }))).toBe(false)
+    expect(partnerRawRequest(raw({ host: 'portal.test', [PARTNER_PROOF_HEADER]: PROOF }))).toBe(
+      true
+    )
+    expect(partnerRawRequest(raw({ host: 'intranet.test', [PARTNER_PROOF_HEADER]: PROOF }))).toBe(
       true
     )
     expect(
       partnerRawRequest(
         raw({
           host: 'api:3055',
-          'x-forwarded-host': 'Vendors.Test, proxy',
+          'x-forwarded-host': 'intranet.test, portal.test',
           [PARTNER_PROOF_HEADER]: PROOF
         })
       )
     ).toBe(true)
-    expect(partnerRawRequest(raw({ host: 'efp.internal', [PARTNER_PROOF_HEADER]: PROOF }))).toBe(
-      false
-    )
   })
 })
 
@@ -169,42 +203,56 @@ describe('partnerHostGate (onRequest)', () => {
   async function app(trustProxy: boolean) {
     const f = Fastify({ trustProxy })
     f.addHook('onRequest', partnerHostGate)
-    f.get('/api/vendor/bids', async () => ({ ok: 'vendor' }))
+    f.get('/api/portal/bids', async (req) => ({
+      ok: 'portal',
+      proofSeen: req.headers[PARTNER_PROOF_HEADER] ?? null,
+      rawSeen: req.raw.rawHeaders.some((h) => h.toLowerCase() === PARTNER_PROOF_HEADER)
+    }))
     f.get('/api/items/:collection', async () => ({ ok: 'items' }))
     f.get('/api/:anything/x', async () => ({ ok: 'generic' }))
     f.get('/api/auth/me', async () => ({ ok: 'me' }))
+    f.patch('/api/auth/me', async () => ({ ok: 'patched' }))
     f.setNotFoundHandler(async (_req, reply) => reply.code(200).send('<html>spa</html>'))
     await f.ready()
     return f
   }
+  const proof = { [PARTNER_PROOF_HEADER]: PROOF }
 
   it('answers 404 Not found for a route off the list on the partner host', async () => {
     resetPartnerHostsForTest(ENV)
     const f = await app(false)
-    const proof = { [PARTNER_PROOF_HEADER]: PROOF }
     const items = await f.inject({
       url: '/api/items/x',
-      headers: { host: 'vendors.test', ...proof }
+      headers: { host: 'portal.test', ...proof }
     })
     expect(items.statusCode).toBe(404)
     expect(items.json()).toEqual({ error: 'Not found' })
-    const vendor = await f.inject({
-      url: '/api/vendor/bids',
-      headers: { host: 'vendors.test', ...proof }
+    const portal = await f.inject({
+      url: '/api/portal/bids',
+      headers: { host: 'portal.test', ...proof }
     })
-    expect(vendor.json()).toEqual({ ok: 'vendor' })
+    // Allowed — and the handler never sees the proof (headers or raw header list).
+    expect(portal.json()).toEqual({ ok: 'portal', proofSeen: null, rawSeen: false })
     expect(
-      (await f.inject({ url: '/api/auth/me', headers: { host: 'vendors.test', ...proof } })).json()
+      (await f.inject({ url: '/api/auth/me', headers: { host: 'portal.test', ...proof } })).json()
     ).toEqual({ ok: 'me' })
+    const patch = await f.inject({
+      method: 'PATCH',
+      url: '/api/auth/me',
+      headers: { host: 'portal.test', ...proof },
+      payload: {}
+    })
+    expect(patch.statusCode).toBe(404)
+    expect(patch.json()).toEqual({ error: 'Not found' })
     // An allowed-looking path that lands on a generic route pattern is refused too.
     const generic = await f.inject({
-      url: '/api/vendor/x',
-      headers: { host: 'vendors.test', ...proof }
+      url: '/api/portal/x',
+      headers: { host: 'portal.test', ...proof }
     })
     expect(generic.statusCode).toBe(404)
     expect(generic.json()).toEqual({ error: 'Not found' })
     // The SPA fallback never answers there.
-    const spa = await f.inject({ url: '/', headers: { host: 'vendors.test', ...proof } })
+    const spa = await f.inject({ url: '/', headers: { host: 'portal.test', ...proof } })
     expect(spa.statusCode).toBe(404)
     expect(spa.json()).toEqual({ error: 'Not found' })
     await f.close()
@@ -213,29 +261,50 @@ describe('partnerHostGate (onRequest)', () => {
   it('treats the partner host name without the proof as internal', async () => {
     resetPartnerHostsForTest(ENV)
     const f = await app(true)
-    const plain = await f.inject({ url: '/api/items/x', headers: { host: 'vendors.test' } })
+    const plain = await f.inject({ url: '/api/items/x', headers: { host: 'portal.test' } })
     expect(plain.json()).toEqual({ ok: 'items' })
     const forwarded = await f.inject({
       url: '/api/items/x',
-      headers: { host: 'api:3055', 'x-forwarded-host': 'vendors.test' }
+      headers: { host: 'api:3055', 'x-forwarded-host': 'portal.test' }
     })
     expect(forwarded.json()).toEqual({ ok: 'items' })
     await f.close()
   })
 
-  it('honours X-Forwarded-Host with the proof when the proxy is trusted', async () => {
+  it('a valid proof never reaches an internal route, whatever the host says', async () => {
     resetPartnerHostsForTest(ENV)
     const f = await app(true)
-    const res = await f.inject({
-      url: '/api/items/x',
-      headers: {
-        host: 'api:3055',
-        'x-forwarded-host': 'vendors.test',
-        [PARTNER_PROOF_HEADER]: PROOF
+    // An unknown host with the proof (also a spoofed X-Forwarded-Host naming an internal host):
+    // strict — not even the sign-in list answers.
+    for (const headers of [
+      { host: 'intranet.test', ...proof },
+      { host: 'portal.test', 'x-forwarded-host': 'intranet.test', ...proof }
+    ]) {
+      for (const url of ['/api/items/x', '/api/auth/me', '/api/portal/bids', '/']) {
+        const res = await f.inject({ url, headers })
+        expect(res.statusCode, `${url} ${JSON.stringify(headers)}`).toBe(404)
+        expect(res.json()).toEqual({ error: 'Not found' })
       }
+    }
+    // The matching host (trusted X-Forwarded-Host, FQDN form): internal routes still refused.
+    for (const headers of [
+      { host: 'api:3055', 'x-forwarded-host': 'portal.test', ...proof },
+      { host: 'portal.test.', ...proof }
+    ]) {
+      const res = await f.inject({ url: '/api/items/x', headers })
+      expect(res.statusCode).toBe(404)
+    }
+    // The matching host via trusted X-Forwarded-Host and the FQDN form still get their list.
+    const viaForward = await f.inject({
+      url: '/api/portal/bids',
+      headers: { host: 'api:3055', 'x-forwarded-host': 'portal.test', ...proof }
     })
-    expect(res.statusCode).toBe(404)
-    expect(res.json()).toEqual({ error: 'Not found' })
+    expect(viaForward.json()).toMatchObject({ ok: 'portal' })
+    const fqdn = await f.inject({
+      url: '/api/portal/bids',
+      headers: { host: 'portal.test.', ...proof }
+    })
+    expect(fqdn.json()).toMatchObject({ ok: 'portal' })
     await f.close()
   })
 })

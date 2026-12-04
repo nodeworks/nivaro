@@ -1,63 +1,80 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { FastifyReply, FastifyRequest } from 'fastify'
+import { sessionSecretProblem } from '../auth/secret-policy.js'
 import { isMultiTenant } from './deployment-mode.js'
 
 /**
- * Partner hosts — a second, internet-facing host name for this app (e.g. a vendor portal domain)
- * on which only a short list of routes answers.
+ * Partner hosts — a second, internet-facing host name for this app (e.g. a supplier-facing
+ * portal domain) on which only a short list of routes answers.
  *
  *   PARTNER_HOSTS        JSON array of { host, workspace, routes }:
- *                        host = the partner host name (case and port ignored); workspace = the
- *                        workspace the host pins (later tasks; null = none); routes = path
- *                        prefixes that answer there (a prefix ending in '/' matches anything
- *                        under it, one without matches itself and its sub-paths).
- *   PARTNER_HOST_PROOF   shared secret (>= 32 characters; PARTNER_HOST_PROOF_FILE works through
- *                        the secrets loader) the edge proxy adds as `x-nivaro-partner-proof`.
+ *                        host = the partner host name (case, port and a trailing dot ignored);
+ *                        workspace = the workspace the host pins (null = none); routes = path
+ *                        prefixes that answer there, any method (a prefix ending in '/' matches
+ *                        anything under it, one without matches itself and its sub-paths).
+ *   PARTNER_HOST_PROOF   shared secret the edge proxy adds as `x-nivaro-partner-proof`; same
+ *                        strength rules as SESSION_SECRET (>= 32 chars, >= 8 distinct, not a
+ *                        published placeholder); PARTNER_HOST_PROOF_FILE works (secrets loader).
  *
- * A request is a partner request ONLY when its host (req.hostname: X-Forwarded-Host when
- * TRUST_PROXY trusts the hop) matches a configured host AND the proof header equals the secret
- * (timing-safe). The host alone never counts: without the proof the request is internal. On a
- * partner request every route off the list answers 404 {error:'Not found'} from one root
- * onRequest hook (partnerHostGate, server.ts + realtime-server.ts); sockets and GraphQL never
- * answer there, listed or not (socket.io allowRequest, the graphql-ws upgrade). Off in cloud mode
- * and on a Hub shared deployment (the settings are per process, not per app).
+ * A request carrying a VALID proof is ALWAYS a partner request (timing-safe compare): the proof
+ * is set only by the partner edge, so partner traffic never reaches an internal route. Its host
+ * (req.hostname: X-Forwarded-Host when TRUST_PROXY trusts the hop) only picks WHICH partner
+ * host's list applies; a valid proof with no matching host gets the strictest policy — nothing
+ * answers. Without the proof the request is internal, whatever its host. On a partner request
+ * every route off the list answers 404 {error:'Not found'} from the FIRST root onRequest hook
+ * (partnerHostGate, server.ts + realtime-server.ts); sockets and GraphQL never answer there,
+ * listed or not (socket.io allowRequest, the graphql-ws upgrade). Off in cloud mode and on a Hub
+ * shared deployment (the settings are per process, not per app).
  */
 
-export type PartnerHost = { host: string; workspace: string | null; routes: string[] }
+export type PartnerHost = {
+  host: string
+  workspace: string | null
+  routes: string[]
+  /** A valid proof whose host matched no configured partner host: nothing answers. */
+  strict?: true
+}
 
 export const PARTNER_PROOF_HEADER = 'x-nivaro-partner-proof'
-export const PARTNER_PROOF_MIN_LENGTH = 32
 
-/** Sign-in, second factor, sign-out and identity: what every partner host needs. Real paths:
- *  POST /api/auth/login/password, POST /api/auth/totp (pending second factor after sign-in),
- *  /api/two-factor/{setup,verify,status} (TOTP enrolment — never /disable: the second factor is
- *  mandatory there and only staff reset it), POST /api/auth/logout, GET/PATCH /api/auth/me.
- *  email-code and password-reset are added by the partner sign-in work. */
-export const PARTNER_ALWAYS = [
-  '/api/auth/login/password',
-  '/api/auth/totp',
-  '/api/two-factor/setup',
-  '/api/two-factor/verify',
-  '/api/two-factor/status',
-  '/api/auth/email-code',
-  '/api/auth/logout',
-  '/api/auth/me',
-  '/api/auth/password-reset',
-  '/api/version'
+/** One sign-in / identity route every partner host needs, with the methods it answers.
+ *  `exact` = the path itself only, else the path and its sub-paths. HEAD follows GET. */
+export type PartnerAlwaysRoute = { path: string; methods: string[]; exact?: true }
+
+/** Sign-in, second factor, sign-out and identity — method-aware. Real paths: POST
+ *  /api/auth/login/password; POST /api/auth/totp (pending second factor after sign-in); POST
+ *  /api/two-factor/setup|verify + GET /api/two-factor/status (TOTP enrolment — never /disable:
+ *  the second factor is mandatory there and only staff reset it); POST /api/auth/logout; GET
+ *  /api/auth/me (never PATCH: it writes the user row through an internal call); GET
+ *  /api/version. email-code and password-reset come with the partner sign-in work. */
+export const PARTNER_ALWAYS: readonly PartnerAlwaysRoute[] = [
+  { path: '/api/auth/login/password', methods: ['POST'], exact: true },
+  { path: '/api/auth/totp', methods: ['POST'], exact: true },
+  { path: '/api/two-factor/setup', methods: ['POST'], exact: true },
+  { path: '/api/two-factor/verify', methods: ['POST'], exact: true },
+  { path: '/api/two-factor/status', methods: ['GET'], exact: true },
+  { path: '/api/auth/email-code', methods: ['POST'] },
+  { path: '/api/auth/logout', methods: ['POST'], exact: true },
+  { path: '/api/auth/me', methods: ['GET'], exact: true },
+  { path: '/api/auth/password-reset', methods: ['POST'] },
+  { path: '/api/version', methods: ['GET'], exact: true }
 ]
 
 /** Never answer on a partner host, even when a host or an extension lists them. */
 const PARTNER_NEVER = ['/socket.io', '/api/graphql']
 
 function normalizeHost(raw: string): string {
-  const h = raw.trim().toLowerCase()
+  let h = raw.trim().toLowerCase()
   if (h.startsWith('[')) {
     const end = h.indexOf(']')
     return end > 0 ? h.slice(0, end + 1) : h
   }
   const colon = h.indexOf(':')
-  return colon >= 0 && colon === h.lastIndexOf(':') ? h.slice(0, colon) : h
+  if (colon >= 0 && colon === h.lastIndexOf(':')) h = h.slice(0, colon)
+  // A fully qualified name ('partner.example.com.') is the same host.
+  while (h.endsWith('.')) h = h.slice(0, -1)
+  return h
 }
 
 function isPathPrefix(v: unknown): v is string {
@@ -66,7 +83,7 @@ function isPathPrefix(v: unknown): v is string {
 
 function proofOf(env: NodeJS.ProcessEnv): string | null {
   const p = (env.PARTNER_HOST_PROOF ?? '').trim()
-  return p.length >= PARTNER_PROOF_MIN_LENGTH ? p : null
+  return p && sessionSecretProblem(p) === null ? p : null
 }
 
 function parseHosts(raw: string): PartnerHost[] | null {
@@ -91,7 +108,7 @@ function parseHosts(raw: string): PartnerHost[] | null {
   return out
 }
 
-/** The configured partner hosts; empty when PARTNER_HOSTS or a long enough PARTNER_HOST_PROOF
+/** The configured partner hosts; empty when PARTNER_HOSTS or a strong enough PARTNER_HOST_PROOF
  *  is missing, when PARTNER_HOSTS is not a JSON array, and in any multi-tenant mode. */
 export function loadPartnerHosts(env: NodeJS.ProcessEnv = process.env): PartnerHost[] {
   const raw = (env.PARTNER_HOSTS ?? '').trim()
@@ -102,14 +119,19 @@ export function loadPartnerHosts(env: NodeJS.ProcessEnv = process.env): PartnerH
 /** A line for the boot log when the settings are present but unusable; null otherwise. */
 export function partnerHostsProblem(env: NodeJS.ProcessEnv = process.env): string | null {
   const raw = (env.PARTNER_HOSTS ?? '').trim()
-  if (!raw) return null
+  const proofSet = !!(env.PARTNER_HOST_PROOF ?? '').trim()
+  if (!raw && !proofSet) return null
   if (isMultiTenant(env))
-    return 'PARTNER_HOSTS is ignored in cloud mode and on a Hub shared deployment: partner hosts are off'
+    return 'PARTNER_HOSTS / PARTNER_HOST_PROOF are ignored in cloud mode and on a Hub shared deployment: partner hosts are off'
   if (!proofOf(env))
-    return `PARTNER_HOSTS is set but PARTNER_HOST_PROOF is missing or shorter than ${PARTNER_PROOF_MIN_LENGTH} characters: partner hosts are off`
+    return 'PARTNER_HOST_PROOF is missing or weak (needs >= 32 characters, >= 8 distinct, not a placeholder; openssl rand -hex 32): partner hosts are off'
+  if (!raw)
+    return 'PARTNER_HOST_PROOF is set without PARTNER_HOSTS: every request carrying the proof is refused'
   const hosts = parseHosts(raw)
-  if (hosts === null) return 'PARTNER_HOSTS is not a JSON array: partner hosts are off'
-  if (hosts.length === 0) return 'PARTNER_HOSTS names no usable host: partner hosts are off'
+  if (hosts === null)
+    return 'PARTNER_HOSTS is not a JSON array: every request carrying the proof is refused'
+  if (hosts.length === 0)
+    return 'PARTNER_HOSTS names no usable host: every request carrying the proof is refused'
   return null
 }
 
@@ -117,35 +139,25 @@ type Loaded = { hosts: PartnerHost[]; proofDigest: Buffer | null }
 let loaded: Loaded | null = null
 const extraRoutes = new Set<string>()
 
-function current(): Loaded {
-  if (loaded) return loaded
-  const hosts = loadPartnerHosts()
-  const proof = proofOf(process.env)
-  loaded = {
-    hosts,
-    proofDigest: hosts.length && proof ? createHash('sha256').update(proof).digest() : null
+/** The proof is judged whenever a strong one is set (not multi-tenant), even when PARTNER_HOSTS
+ *  is empty or broken: a request carrying it is then refused everywhere, never internal. */
+function build(env: NodeJS.ProcessEnv): Loaded {
+  const proof = isMultiTenant(env) ? null : proofOf(env)
+  return {
+    hosts: loadPartnerHosts(env),
+    proofDigest: proof ? createHash('sha256').update(proof).digest() : null
   }
+}
+
+function current(): Loaded {
+  if (!loaded) loaded = build(process.env)
   return loaded
 }
 
 /** Tests: re-read the settings (from `env` when given) and drop extension routes. */
 export function resetPartnerHostsForTest(env?: NodeJS.ProcessEnv): void {
   extraRoutes.clear()
-  if (!env) {
-    loaded = null
-    return
-  }
-  const hosts = loadPartnerHosts(env)
-  const proof = proofOf(env)
-  loaded = {
-    hosts,
-    proofDigest: hosts.length && proof ? createHash('sha256').update(proof).digest() : null
-  }
-}
-
-/** Whether any partner host is configured on this process. */
-export function partnerHostsOn(): boolean {
-  return current().hosts.length > 0
+  loaded = env ? build(env) : null
 }
 
 function proofMatches(given: unknown, digest: Buffer): boolean {
@@ -153,35 +165,32 @@ function proofMatches(given: unknown, digest: Buffer): boolean {
   return timingSafeEqual(createHash('sha256').update(given).digest(), digest)
 }
 
-function hostFor(name: string | undefined, cfg: Loaded): PartnerHost | null {
-  if (!name) return null
-  const h = normalizeHost(name)
-  return cfg.hosts.find((x) => x.host === h) ?? null
-}
-
-/** The partner host this request arrived on, or null (internal). Cached on req.partnerHost. */
+/** The partner host this request arrived on, or null (internal: no valid proof). A valid proof
+ *  whose host matches nothing gets a strict entry (nothing answers, workspace null). Cached on
+ *  req.partnerHost. */
 export function partnerHostOf(req: FastifyRequest): PartnerHost | null {
   if (req.partnerHost !== undefined) return req.partnerHost
   const cfg = current()
   let found: PartnerHost | null = null
-  if (cfg.proofDigest) {
-    const host = hostFor(req.hostname, cfg)
-    if (host && proofMatches(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest)) found = host
+  if (cfg.proofDigest && proofMatches(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest)) {
+    const name = normalizeHost(req.hostname ?? '')
+    found = cfg.hosts.find((x) => x.host === name) ?? {
+      host: name,
+      workspace: null,
+      routes: [],
+      strict: true
+    }
   }
   req.partnerHost = found
   return found
 }
 
-/** A raw Node request (socket.io handshake, websocket upgrade) that Fastify never routes: the
- *  proof plus a configured Host OR first X-Forwarded-Host. Either header counts here: this only
- *  ever refuses, so reading it wider than req.hostname is the safe side. */
+/** A raw Node request (socket.io handshake, websocket upgrade) that Fastify never routes:
+ *  refused whenever it carries a valid proof — no host is read, sockets and GraphQL never answer
+ *  on any partner host. */
 export function partnerRawRequest(req: IncomingMessage): boolean {
   const cfg = current()
-  if (!cfg.proofDigest) return false
-  if (!proofMatches(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest)) return false
-  const xfh = req.headers['x-forwarded-host']
-  const forwarded = (Array.isArray(xfh) ? xfh[0] : xfh)?.split(',')[0]
-  return hostFor(req.headers.host, cfg) !== null || hostFor(forwarded, cfg) !== null
+  return !!cfg.proofDigest && proofMatches(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest)
 }
 
 function prefixMatches(prefix: string, path: string): boolean {
@@ -189,13 +198,21 @@ function prefixMatches(prefix: string, path: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`)
 }
 
-/** Whether `url` (query ignored) answers on `host`: its routes, the extension routes and
- *  PARTNER_ALWAYS — never /socket.io or /api/graphql*. `method` is reserved for per-method
- *  lists; every method of a listed path answers today. */
-export function partnerRouteAllowed(host: PartnerHost, _method: string, url: string): boolean {
+function alwaysAllows(r: PartnerAlwaysRoute, method: string, path: string): boolean {
+  const m = method.toUpperCase()
+  if (!r.methods.includes(m) && !(m === 'HEAD' && r.methods.includes('GET'))) return false
+  return r.exact ? path === r.path : prefixMatches(r.path, path)
+}
+
+/** Whether `method url` (query ignored) answers on `host`: the method-aware PARTNER_ALWAYS, the
+ *  host's routes and the extension routes (any method) — never /socket.io or /api/graphql*, and
+ *  nothing at all on a strict (unmatched) host. */
+export function partnerRouteAllowed(host: PartnerHost, method: string, url: string): boolean {
+  if (host.strict) return false
   const path = url.split('?')[0]
   if (PARTNER_NEVER.some((p) => path.startsWith(p))) return false
-  for (const list of [PARTNER_ALWAYS, host.routes, extraRoutes])
+  if (PARTNER_ALWAYS.some((r) => alwaysAllows(r, method, path))) return true
+  for (const list of [host.routes, extraRoutes])
     for (const p of list) if (prefixMatches(p, path)) return true
   return false
 }
@@ -205,13 +222,22 @@ export function allowPartnerRoutes(prefixes: string[]): void {
   for (const p of Array.isArray(prefixes) ? prefixes : []) if (isPathPrefix(p)) extraRoutes.add(p)
 }
 
-/** Root onRequest hook: on a partner host, a route off the list (or no route at all) answers
- *  404 before anything else runs. The proof header is removed once judged, so nothing later
- *  (logs, traces, error reports, handlers) ever sees the secret. */
+/** Remove the proof from the request (headers and the raw header list) so nothing later — logs,
+ *  traces, error reports, handlers, in-process calls copying headers — ever sees the secret. */
+function dropProof(req: FastifyRequest): void {
+  delete req.headers[PARTNER_PROOF_HEADER]
+  const raw = req.raw?.rawHeaders
+  if (!Array.isArray(raw)) return
+  for (let i = raw.length - 2; i >= 0; i -= 2)
+    if (String(raw[i]).toLowerCase() === PARTNER_PROOF_HEADER) raw.splice(i, 2)
+}
+
+/** Root onRequest hook — registered FIRST (before CORS, rate limits and every other hook that
+ *  can answer): on a partner request, a route off the list (or no route at all) answers 404. */
 export async function partnerHostGate(req: FastifyRequest, reply: FastifyReply) {
   if (!current().proofDigest) return
   const host = partnerHostOf(req)
-  delete req.headers[PARTNER_PROOF_HEADER]
+  dropProof(req)
   if (!host) return
   const pattern = req.routeOptions?.url
   if (
