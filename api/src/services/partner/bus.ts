@@ -57,7 +57,8 @@ function parseEvent(v: unknown): PartnerBusEvent | null {
         kind: 'record_changed',
         collection,
         item,
-        ...(fields ? { changedFields: fields } : {})
+        ...(fields ? { changedFields: fields } : {}),
+        ...(e.action === 'create' || e.action === 'update' ? { action: e.action } : {})
       }
     }
     case 'share_added':
@@ -169,14 +170,17 @@ export function onPartnerEvent(fn: Listener): () => void {
 export function noteRecordChanged(
   collection: string,
   item: string | number,
-  changedFields?: readonly string[] | null
+  changedFields?: readonly string[] | null,
+  action?: string | null
 ): void {
   const id = String(item)
   if (!id || id === '*') return
   const fields = (changedFields ?? []).filter(
     (f) => typeof f === 'string' && f && !f.startsWith('$')
   )
-  if (fields.length === 0) return
+  const created = action === 'create'
+  // A create is news whatever it names; any other change needs a real (non-aspect) field name.
+  if (fields.length === 0 && !created) return
   void (async () => {
     try {
       const { partnerConfig, partnerTablesPresent } = await import('./config.js')
@@ -189,7 +193,8 @@ export function noteRecordChanged(
             kind: 'record_changed',
             collection,
             item: id,
-            changedFields: fields.slice(0, 50)
+            changedFields: fields.slice(0, 50),
+            ...(created ? { action: 'create' as const } : {})
           })
           return
         }

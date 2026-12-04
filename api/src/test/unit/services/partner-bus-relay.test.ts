@@ -127,6 +127,19 @@ describe('noteRecordChanged', () => {
       }
     ])
   })
+  it('emits a create with no field names, carrying the action', async () => {
+    const heard = await heardOne(() => noteRecordChanged('quotes', 3, [], 'create'))
+    expect(heard).toEqual([
+      {
+        kind: 'record_changed',
+        collection: 'quotes',
+        item: '3',
+        changedFields: [],
+        action: 'create'
+      }
+    ])
+    expect(await heardOne(() => noteRecordChanged('quotes', 3, [], 'delete'))).toEqual([])
+  })
   it('emits nothing without a view, without tables, on a failed read, or for bulk / aspect / no names', async () => {
     expect(await heardOne(() => noteRecordChanged('other', 1, ['title']))).toEqual([])
     cfg.present = false

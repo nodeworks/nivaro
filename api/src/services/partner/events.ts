@@ -31,6 +31,24 @@ export const MAX_STREAMS_PER_USER = 3
 const MAX_BUFFERED_BYTES = 1024 * 1024
 /** Events waiting to be judged, per stream; past this the stream closes (it reconnects). */
 export const MAX_PENDING_EVENTS = 500
+/** A heartbeat check that has not answered by then counts as failed (the stream closes). */
+export const HEARTBEAT_CHECK_TIMEOUT_MS = 10_000
+
+function withTimeout(p: Promise<boolean>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      () => {
+        clearTimeout(t)
+        resolve(false)
+      }
+    )
+  })
+}
 
 type Closer = () => void
 /** Open streams per person, oldest first. */
@@ -135,9 +153,13 @@ export function openPartnerStream(
         if (e.item === '*') return // a bulk notice is never sent (an older replica may relay one)
         // Only a change to a field the caller's view can read is news; the names stay here.
         const view = await partnerViewFor(caller.workspaceId, e.collection)
-        if (!view || !e.changedFields?.length) return
-        const readable = new Set(view.readable.map((f) => f.toLowerCase()))
-        if (!e.changedFields.some((f) => readable.has(f.toLowerCase()))) return
+        if (!view) return
+        if (e.action !== 'create') {
+          // Only a change to a field the caller's view can read is news; a create is news.
+          if (!e.changedFields?.length) return
+          const readable = new Set(view.readable.map((f) => f.toLowerCase()))
+          if (!e.changedFields.some((f) => readable.has(f.toLowerCase()))) return
+        }
         if ((await partnerMayOn(caller, e.collection, e.item)) !== null)
           send(frame(e.kind, e.collection, e.item))
         return
@@ -185,7 +207,11 @@ export function openPartnerStream(
       const before = pending.get(key)
       if (before && before.kind === 'record_changed') {
         const names = new Set([...(before.changedFields ?? []), ...(e.changedFields ?? [])])
-        pending.set(key, { ...e, changedFields: [...names] })
+        pending.set(key, {
+          ...e,
+          changedFields: [...names],
+          action: e.action === 'create' || before.action === 'create' ? 'create' : e.action
+        })
       } else pending.set(key, e)
     } else pending.set(`o:${seq++}`, e)
     if (pending.size > MAX_PENDING_EVENTS) {
@@ -224,7 +250,7 @@ export function openPartnerStream(
   heartbeat = setInterval(() => {
     if (closed || checking) return
     checking = true
-    void stillAllowed().then((ok) => {
+    void withTimeout(stillAllowed(), HEARTBEAT_CHECK_TIMEOUT_MS).then((ok) => {
       checking = false
       if (closed) return
       if (ok) send(': hb\n\n')

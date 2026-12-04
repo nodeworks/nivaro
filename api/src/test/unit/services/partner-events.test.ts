@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emitPartnerEvent } from '../../../services/partner/bus.js'
 import {
   closeAllPartnerStreams,
+  HEARTBEAT_CHECK_TIMEOUT_MS,
   MAX_PENDING_EVENTS,
   MAX_STREAMS_PER_USER,
   openPartnerStream,
@@ -289,6 +290,38 @@ describe('partner event stream', () => {
         item: `r${i}`,
         changedFields: ['title']
       })
+    expect(s.raw.ended).toBe(true)
+  })
+
+  it("sends a create the caller may see (no field rule), not another org's", async () => {
+    h.may.mockImplementation(async (_c: PartnerCaller, _col: string, id: string) =>
+      id === '5' ? 'read' : null
+    )
+    const s = open()
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '5',
+      changedFields: [],
+      action: 'create'
+    })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '6',
+      changedFields: [],
+      action: 'create'
+    })
+    await settle()
+    expect(s.events().map((e) => e.data)).toEqual([
+      { kind: 'record_changed', collection: 'quotes', id: '5' }
+    ])
+  })
+
+  it('closes when a heartbeat check never answers', async () => {
+    const s = open()
+    h.bind.mockImplementation(() => new Promise(() => {}))
+    await vi.advanceTimersByTimeAsync(PARTNER_HEARTBEAT_MS + HEARTBEAT_CHECK_TIMEOUT_MS + 10)
     expect(s.raw.ended).toBe(true)
   })
 

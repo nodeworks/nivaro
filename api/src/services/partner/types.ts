@@ -80,7 +80,13 @@ export type PartnerWall =
 
 /** In-process partner events (ids only, never values). */
 export type PartnerBusEvent =
-  | { kind: 'record_changed'; collection: string; item: string; changedFields?: string[] }
+  | {
+      kind: 'record_changed'
+      collection: string
+      item: string
+      changedFields?: string[]
+      action?: 'create' | 'update' | 'delete'
+    }
   | { kind: 'share_added' | 'share_removed'; orgId: string; collection: string; item: string }
   | { kind: 'notification'; userId: string }
   | { kind: 'member_disabled'; userId: string }
