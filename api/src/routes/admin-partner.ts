@@ -327,13 +327,13 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
     guarded(async (req, reply) => {
       const { id } = paramsOf(req)
       await workspaceRow(id)
-      if (await db('nivaro_partner_orgs').where({ workspace_id: id }).first('id'))
-        throw partnerAdminError(
-          409,
-          'PARTNER_WORKSPACE_HAS_ORGS',
-          'This workspace still has organisations; remove them first.'
-        )
       await db.transaction(async (trx) => {
+        if (await trx('nivaro_partner_orgs').where({ workspace_id: id }).first('id'))
+          throw partnerAdminError(
+            409,
+            'PARTNER_WORKSPACE_HAS_ORGS',
+            'This workspace still has organisations; remove them first.'
+          )
         await trx('nivaro_partner_hosts').where({ workspace_id: id }).del()
         await trx('nivaro_partner_collections').where({ workspace_id: id }).del()
         await trx('nivaro_partner_workspaces').where({ workspace_id: id }).del()

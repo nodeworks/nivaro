@@ -33,7 +33,25 @@ vi.mock('../services/activity.js', () => ({
 const FIELDS: Record<string, string[]> = {
   suppliers: ['id', 'name'],
   notes: ['id', 'body', 'owner', 'quote'],
-  quotes: ['id', 'title', 'amount', 'secret', 'supplier', 'other', 'lines', 'tags', 'orgs']
+  quotes: [
+    'id',
+    'title',
+    'amount',
+    'secret',
+    'supplier',
+    'other',
+    'lines',
+    'tags',
+    'orgs',
+    'quotes_orgs',
+    'ghost2'
+  ]
+}
+// Real columns per collection (the physical-column allow-list); aliases and stray metadata are not.
+const PHYSICAL: Record<string, string[]> = {
+  suppliers: ['id', 'name'],
+  notes: ['id', 'body', 'owner', 'quote'],
+  quotes: ['id', 'title', 'amount', 'secret', 'supplier', 'other']
 }
 const SPECIAL: Record<string, string[]> = { lines: ['o2m'], tags: ['m2m'], orgs: ['m2m'] }
 const RELS = [
@@ -120,6 +138,7 @@ vi.mock('../services/collections.js', async (orig) => ({
       type: SPECIAL[field] ? 'alias' : 'string',
       special: SPECIAL[field] ?? null
     })),
+  getPhysicalColumns: async (name: string) => new Set(PHYSICAL[name] ?? []),
   getRelations: async () => RELS
 }))
 vi.mock('../services/permissions.js', async (orig) => ({
@@ -519,6 +538,24 @@ describe('admin partner API', () => {
         expect((await put(id, { filterable: [f] })).statusCode).toBe(422)
       }
       expect((await put(id, { readable: ['id', 'supplier'] })).statusCode).toBe(200)
+    })
+
+    it('allows only physical columns (an alias named after its junction, stray metadata)', async () => {
+      const id = await makeWorkspace()
+      for (const f of ['quotes_orgs', 'ghost2']) {
+        expect((await put(id, { readable: ['id', f] })).statusCode).toBe(422)
+        expect((await put(id, { writable: [f] })).statusCode).toBe(422)
+        expect((await put(id, { filterable: [f] })).statusCode).toBe(422)
+      }
+      expect(
+        (
+          await put(id, {
+            readable: ['id', 'title', 'supplier'],
+            writable: ['title'],
+            filterable: ['supplier']
+          })
+        ).statusCode
+      ).toBe(200)
     })
 
     it('stores field names in the metadata spelling and refuses an unknown share_field_may', async () => {

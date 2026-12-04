@@ -2,7 +2,12 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { config } from '../../config.js'
 import { db } from '../../db/index.js'
 import { cloudBaseDomain } from '../../db/tenant-context.js'
-import { getCollection, getFields, getRelations } from '../../services/collections.js'
+import {
+  getCollection,
+  getFields,
+  getPhysicalColumns,
+  getRelations
+} from '../../services/collections.js'
 import { isNivaroCloud } from '../../services/deployment-mode.js'
 import { partnerAdminError } from '../../services/partner/membership.js'
 import type { PartnerMay } from '../../services/partner/types.js'
@@ -168,6 +173,8 @@ type Known = {
   live: Map<string, string>
   /** fields that carry many related rows (alias, O2M, M2M, M2A, files, translations) */
   toMany: Set<string>
+  /** lower-case names of the collection's real database columns (an allow-list) */
+  physical: Set<string>
 }
 
 function fieldNames(raw: unknown, what: string, known: Known): string[] {
@@ -180,6 +187,8 @@ function fieldNames(raw: unknown, what: string, known: Known): string[] {
     if (!FIELD_RE.test(f)) throw invalid(`${what} has a name that is not a plain field name.`)
     const live = known.live.get(f.toLowerCase())
     if (!live) throw invalid(`${what} names a field that does not exist.`)
+    if (!known.physical.has(live.toLowerCase()))
+      throw invalid(`${what} can only name real columns of the collection.`)
     if (known.toMany.has(live.toLowerCase()))
       throw invalid(`${what} cannot include a field that holds several related records.`)
     if (!out.includes(live)) out.push(live)
@@ -216,7 +225,13 @@ export async function validateView(
   body: Record<string, unknown>,
   hasShareView: (collection: string) => Promise<boolean>
 ): Promise<ViewInput> {
-  const [fields, rels] = await Promise.all([getFields(collection), getRelations()])
+  const [fields, rels, physical] = await Promise.all([
+    getFields(collection),
+    getRelations(),
+    getPhysicalColumns(collection)
+  ])
+  // The columns cannot be read: nothing can be proved a real column, so nothing is accepted.
+  if (!physical) throw invalid('The collection columns could not be read.')
   const live = new Map(fields.map((f) => [f.field.toLowerCase(), f.field] as const))
   if (!live.has('id')) live.set('id', 'id')
   const toMany = new Set<string>()
@@ -231,7 +246,7 @@ export async function validateView(
   for (const r of rels)
     if (eq(r.one_collection, collection) && r.one_field)
       toMany.add(String(r.one_field).toLowerCase())
-  const known: Known = { live, toMany }
+  const known: Known = { live, toMany, physical }
   const readable = fieldNames(body.readable, 'Readable fields', known)
   const writable = fieldNames(body.writable, 'Writable fields', known)
   const filterable = fieldNames(body.filterable, 'Filterable fields', known)
