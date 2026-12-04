@@ -1,10 +1,46 @@
 {
-  "generated_at": "2026-12-04T21:06:18.125Z",
+  "generated_at": "2026-12-04T22:37:53.933Z",
   "releases": [
+    {
+      "version": "0.3.247",
+      "tag": "v0.3.247",
+      "date": "2026-12-04T17:36:39-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner gate strips the edge headers always; boot warning for shared proofs",
+              "hash": "cdb9a60c7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner hosts read the edge's x-nivaro-partner-host beside a valid proof",
+              "hash": "301b8289f"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": "core",
+              "text": "partner hosts — the edge sets x-nivaro-partner-host",
+              "hash": "0ba034bdd"
+            }
+          ]
+        }
+      ],
+      "count": 3
+    },
     {
       "version": "0.3.246",
       "tag": "v0.3.246",
-      "date": "2026-12-04T16:05:57-05:00",
+      "date": "2026-12-04T16:06:18-05:00",
       "sections": [
         {
           "label": "Added",
