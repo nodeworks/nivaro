@@ -1,4 +1,5 @@
-import type { User } from '../../types.js'
+import type { CMSField, CMSRelation, User } from '../../types.js'
+import { getFields, getRelations } from '../collections.js'
 import { partnerViewFor } from './config.js'
 import { PartnerRefusal } from './errors.js'
 import {
@@ -141,6 +142,82 @@ export async function partnerCreateValues(
   const may = await partnerMayOn(caller, parentCollection, parentId).catch(() => null)
   if (!may || MAY_RANK[may] < MAY_RANK.reply) throw new PartnerRefusal('NOT_FOUND')
   return out
+}
+
+/** `special` flags that mark a field holding no column of its own (a relation list, a group…). */
+const ALIAS_SPECIALS = new Set(['alias', 'o2m', 'm2m', 'm2a', 'files', 'translations', 'no-data'])
+
+const isWriteScalar = (v: unknown) =>
+  v === null ||
+  typeof v === 'string' ||
+  typeof v === 'boolean' ||
+  (typeof v === 'number' && Number.isFinite(v))
+
+/**
+ * Judges the VALUES of a partner write (create or update), after the keys passed
+ * assertPartnerWriteKeys / partnerCreateValues. Pass the values the write stores, without the
+ * owner field core sets. Refuses:
+ *  - any value that is not a scalar (string, finite number, boolean, null): INVALID — a nested
+ *    object or array is a nested relational write into another collection;
+ *  - the view's sharing field: NOT_ALLOWED (who a record is shared with is never a partner's);
+ *  - an alias / O2M / M2M / M2A field (no column of its own): NOT_ALLOWED;
+ *  - an M2O value naming a row of its target collection the caller's organisation cannot see
+ *    (no view of the target in the workspace, or the wall hides it): NOT_FOUND. Null clears it.
+ * A failed metadata read answers BUSY. No message names a field.
+ */
+export async function assertPartnerWriteValues(
+  caller: PartnerCaller,
+  view: PartnerCollectionView,
+  data: Record<string, unknown>
+): Promise<void> {
+  const entries = Object.entries(data ?? {})
+  for (const [, v] of entries) if (!isWriteScalar(v)) throw invalid()
+  const share = view.shareField?.toLowerCase() ?? null
+  for (const [k] of entries)
+    if (share && k.toLowerCase() === share) throw new PartnerRefusal('NOT_ALLOWED')
+  if (!entries.length) return
+
+  let rels: CMSRelation[]
+  let fields: CMSField[]
+  try {
+    ;[rels, fields] = await Promise.all([getRelations(view.collection), getFields(view.collection)])
+  } catch {
+    throw new PartnerRefusal('BUSY')
+  }
+  const same = (a: unknown, b: unknown) =>
+    a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase()
+
+  for (const [k, v] of entries) {
+    const meta = fields.find((f) => same(f.field, k))
+    if (
+      meta &&
+      (same(meta.type, 'alias') ||
+        (meta.special ?? []).some((s) => ALIAS_SPECIALS.has(String(s).toLowerCase())))
+    )
+      throw new PartnerRefusal('NOT_ALLOWED')
+    // This collection on the "one" side: an O2M / M2M alias named `k`.
+    if (rels.some((r) => same(r.one_collection, view.collection) && same(r.one_field, k)))
+      throw new PartnerRefusal('NOT_ALLOWED')
+    const own = rels.filter(
+      (r) => same(r.many_collection, view.collection) && same(r.many_field, k)
+    )
+    if (!own.length) continue
+    const m2o = own.find((r) => !!r.one_collection && !r.one_collection_field)
+    // M2A (any-collection link) or anything else that is not a plain M2O.
+    if (!m2o || own.length > 1) throw new PartnerRefusal('NOT_ALLOWED')
+    if (v === null) continue
+    if (typeof v !== 'string' && typeof v !== 'number') throw invalid()
+    const target = String(m2o.one_collection)
+    let targetView: PartnerCollectionView | null
+    try {
+      targetView = await partnerViewFor(caller.workspaceId, target)
+    } catch {
+      throw new PartnerRefusal('BUSY')
+    }
+    if (!targetView) throw new PartnerRefusal('NOT_FOUND')
+    const may = await partnerMayOn(caller, targetView.collection, v).catch(() => null)
+    if (!may || MAY_RANK[may] < MAY_RANK.read) throw new PartnerRefusal('NOT_FOUND')
+  }
 }
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
