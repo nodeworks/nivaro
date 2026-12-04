@@ -4,6 +4,7 @@ import {
   ChevronRight,
   ClipboardPaste,
   Clock,
+  Copy,
   FileUp,
   GripHorizontal,
   GripVertical,
@@ -15,6 +16,7 @@ import {
   Rows3,
   SquarePen,
   Trash2,
+  Undo2,
   X,
   Zap
 } from 'lucide-react'
@@ -29,7 +31,8 @@ import {
   useId,
   useMemo,
   useRef,
-  useState
+  useState,
+  useSyncExternalStore
 } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -216,6 +219,23 @@ import {
   useGridSearchShortcut,
   useGridServerSearch
 } from './grid-search'
+import {
+  changedSince,
+  duplicateValues,
+  type GridTools,
+  type GroupView,
+  groupNameOf,
+  offeredGroupViews,
+  peekUndo,
+  popUndo,
+  pushUndo,
+  type RowLimit,
+  relatedIdOf,
+  rowLimitErrors,
+  subscribeUndo,
+  type UndoEntry,
+  undoKey
+} from './grid-tools'
 import {
   applyDisplayTemplate,
   EMPTY_NESTED_OPS,
@@ -1642,7 +1662,7 @@ export function InlineTableField({
   uniqueBy,
   sortField,
   sortDir = 'asc',
-  sectionGroupBy,
+  sectionGroupBy: sectionGroupByProp,
   freezeFirstColumn = false,
   fillViewport = false,
   rowFilter,
@@ -1660,6 +1680,7 @@ export function InlineTableField({
   spreadRemaining,
   setAllRows,
   pasteRows,
+  tools,
   submissionErrors,
   prefillParentId,
   parentFieldKey,
@@ -1752,6 +1773,8 @@ export function InlineTableField({
    *  one new row per line (grid-paste.ts); lines that cannot become a row are listed, never
    *  written. */
   pasteRows?: PasteRowsConfig
+  /** options.group_views / row_duplicate / row_limits / undo_last (grid-tools.ts). */
+  tools?: GridTools
   /** options.set_all_rows — header buttons that write one value (or blank = clear) into a
    *  column on every line or the ticked lines; admin-only unless admin_only: false. */
   setAllRows?: GridSetAllConfig[] | null
@@ -3100,13 +3123,48 @@ export function InlineTableField({
     }
     return [...out]
   }, [formulaCols])
-  // Section grouping resolves its dotted path in the same bulk resolve-paths call
+  // ── Group views (options.group_views, grid-tools.ts) ──────────────────────
+  // A "Group" switch: None (the default) or one named view; the choice is remembered per
+  // browser for this grid. A chosen view replaces section_group_by while it is on.
+  // Options are re-parsed every render: the views' JSON is their identity.
+  const groupViewsKey = JSON.stringify(tools?.groupViews ?? [])
+  const groupViews = useMemo<GroupView[]>(() => JSON.parse(groupViewsKey), [groupViewsKey])
+  const groupPrefKey = `nvr_grid_group:${relatedCollection}:${parentFieldKey ?? manyField}`
+  const [groupChoice, setGroupChoice] = useState<string | null>(() => {
+    if (typeof localStorage === 'undefined') return null
+    try {
+      return localStorage.getItem(groupPrefKey)
+    } catch {
+      return null
+    }
+  })
+  const chooseGroup = (by: string | null) => {
+    setGroupChoice(by)
+    try {
+      if (by) localStorage.setItem(groupPrefKey, by)
+      else localStorage.removeItem(groupPrefKey)
+    } catch {
+      /* private mode — the choice lasts for this page */
+    }
+  }
+  // Undo the last line change (options.undo_last): this tab's list for this grid.
+  const undoGridKey = undoKey(relatedCollection, manyField, String(parentId))
+  const lastUndo = useSyncExternalStore(
+    subscribeUndo,
+    () => peekUndo(undoGridKey),
+    () => null
+  )
+  const [undoing, setUndoing] = useState(false)
+  const chosenGroupView: GroupView | null = groupViews.find((v) => v.by === groupChoice) ?? null
+  // Section grouping resolves its dotted path in the same bulk resolve-paths call; every
+  // group view's path rides along so the switch knows how many groups each would make.
   const resolvePathList = useMemo(() => {
     const base = new Set(relationPathCols)
     for (const p of formulaPathRefs) base.add(p)
-    if (sectionGroupBy?.includes('.')) base.add(sectionGroupBy)
+    if (sectionGroupByProp?.includes('.')) base.add(sectionGroupByProp)
+    for (const v of groupViews) if (v.by.includes('.')) base.add(v.by)
     return [...base]
-  }, [relationPathCols, formulaPathRefs, sectionGroupBy])
+  }, [relationPathCols, formulaPathRefs, sectionGroupByProp, groupViews])
   // Every row on screen that EXISTS in the child table resolves its relation
   // paths: the saved rows, pending rows that carry a real id (an addendum's
   // prefilled proposals keep their source id — the create form is `isNew`
@@ -3171,6 +3229,30 @@ export function InlineTableField({
     return flat
   }, [resolvedPathData])
 
+  // The views this grid's lines would make enough groups for; a chosen view whose paths are
+  // not resolved yet stays on (its groups are not known yet, not missing).
+  const offeredViews = useMemo(
+    () =>
+      offeredGroupViews(
+        groupViews,
+        loadedRows,
+        (r) => resolvedPathRows?.[String(r.id)] ?? null,
+        !!resolvedPathRows || resolvePathIds.length === 0
+      ),
+    [groupViews, loadedRows, resolvedPathRows, resolvePathIds.length]
+  )
+
+  const activeGroupView: GroupView | null =
+    chosenGroupView &&
+    (offeredViews.includes(chosenGroupView) ||
+      (chosenGroupView.by.includes('.') && !resolvedPathRows))
+      ? chosenGroupView
+      : null
+  const sectionGroupBy = activeGroupView?.by ?? sectionGroupByProp
+  // A plain field groups by the row's own value; a dotted path waits for the resolved values.
+  const sectionValuesReady =
+    !!sectionGroupBy && (!sectionGroupBy.includes('.') || !!resolvedPathRows)
+
   const rows = useMemo(() => {
     let sorted = resolvedPathRows
       ? loadedRows.map((r) => ({ ...r, ...(resolvedPathRows[String(r.id)] ?? {}) }))
@@ -3198,7 +3280,7 @@ export function InlineTableField({
         return sortDir === 'desc' ? -cmp : cmp
       })
     }
-    if (sectionGroupBy && resolvedPathRows) {
+    if (sectionGroupBy && sectionValuesReady) {
       // Stable group sort applied last: keeps inner ordering, clusters rows by
       // section label (alpha), empty values last
       const sec = (r: Record<string, unknown>) => String(r[sectionGroupBy] ?? '').trim()
@@ -3220,15 +3302,16 @@ export function InlineTableField({
     pendingEdits,
     sortField,
     sortDir,
-    sectionGroupBy
+    sectionGroupBy,
+    sectionValuesReady
   ])
 
   // Section grouping (sectionGroupBy): active once resolved values are in
-  const sectionsActive = !!sectionGroupBy && !!resolvedPathRows
+  const sectionsActive = sectionValuesReady
   // Collapse state is remembered per browser for this grid (collection +
   // field), so a long lines list opens the way it was left.
   const sectionMemoryKey = sectionGroupBy
-    ? `nvr_grid_sections:${relatedCollection}:${parentFieldKey ?? manyField}`
+    ? `nvr_grid_sections:${relatedCollection}:${parentFieldKey ?? manyField}${activeGroupView ? `:${activeGroupView.by}` : ''}`
     : null
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => {
     if (!sectionMemoryKey || typeof localStorage === 'undefined') return new Set()
@@ -3240,10 +3323,27 @@ export function InlineTableField({
       return new Set()
     }
   })
-  const sectionOf = (r: Record<string, unknown>): string => {
-    const v = String(r[sectionGroupBy ?? ''] ?? '').trim()
-    return v || 'Uncategorized'
-  }
+  // A group view's sections open with the sections it remembers (switching views reads them).
+  const loadedSectionKeyRef = useRef(sectionMemoryKey)
+  useEffect(() => {
+    if (loadedSectionKeyRef.current === sectionMemoryKey) return
+    loadedSectionKeyRef.current = sectionMemoryKey
+    let next = new Set<string>()
+    try {
+      const raw = sectionMemoryKey ? localStorage.getItem(sectionMemoryKey) : null
+      const arr = raw ? (JSON.parse(raw) as unknown) : null
+      if (Array.isArray(arr)) next = new Set(arr.map(String))
+    } catch {
+      /* memory is a convenience */
+    }
+    setCollapsedSections(next)
+  }, [sectionMemoryKey])
+  const sectionOf = (r: Record<string, unknown>): string =>
+    groupNameOf(
+      r,
+      { by: sectionGroupBy ?? '', empty_label: activeGroupView?.empty_label },
+      r as Record<string, string>
+    )
   const toggleSection = (name: string) =>
     setCollapsedSections((prev) => {
       const next = new Set(prev)
@@ -5103,6 +5203,74 @@ export function InlineTableField({
     return map
   }, [displayCols, childRelations, relatedCollection])
 
+  // ── Row limits (options.row_limits, grid-tools.ts) ──────────────────────────
+  // The related rows that hold each limited line's limits, read as the person, for every row
+  // on screen and the one being edited; a line Save is judged against them (the server judges
+  // every write as well).
+  const rowLimitsKey = JSON.stringify(tools?.limits ?? [])
+  const rowLimits = useMemo<RowLimit[]>(() => JSON.parse(rowLimitsKey), [rowLimitsKey])
+  const limitSources = useMemo(() => {
+    const out: Array<{ from: string; collection: string; fields: string[] }> = []
+    for (const lim of rowLimits) {
+      const rel = childRelations.find(
+        (r) =>
+          r.many_collection === relatedCollection && r.many_field === lim.from && !r.junction_field
+      )
+      if (!rel?.one_collection) continue
+      const fields = [lim.min, lim.max, lim.whole, lim.name].filter((f): f is string => !!f)
+      const have = out.find((o) => o.from === lim.from)
+      if (have) have.fields = [...new Set([...have.fields, ...fields])]
+      else out.push({ from: lim.from, collection: rel.one_collection, fields })
+    }
+    return out
+  }, [rowLimits, childRelations, relatedCollection])
+  const limitIdsKey = limitSources
+    .map((src) => {
+      const ids = new Set<string>()
+      for (const r of loadedRows) {
+        const id = relatedIdOf(r[src.from])
+        if (id) ids.add(id)
+      }
+      for (const r of pendingRows) {
+        const id = relatedIdOf((r as Record<string, unknown>)[src.from])
+        if (id) ids.add(id)
+      }
+      const editing = relatedIdOf(editState?.draft?.[src.from])
+      if (editing) ids.add(editing)
+      return `${src.from}=${[...ids].sort().join(',')}`
+    })
+    .join('|')
+  const { data: limitRows } = useQuery<Record<string, Record<string, Record<string, unknown>>>>({
+    queryKey: ['grid-row-limits', relatedCollection, limitIdsKey],
+    queryFn: async () => {
+      const out: Record<string, Record<string, Record<string, unknown>>> = {}
+      for (const src of limitSources) {
+        const ids = (limitIdsKey.split('|').find((p) => p.startsWith(`${src.from}=`)) ?? '')
+          .slice(src.from.length + 1)
+          .split(',')
+          .filter(Boolean)
+        out[src.from] = {}
+        for (let i = 0; i < ids.length; i += 200) {
+          const chunk = ids.slice(i, i + 200)
+          const res = await client
+            .request<{ data: Array<Record<string, unknown>> }>(
+              get(`/items/${src.collection}`, {
+                filter: JSON.stringify({ id: { _in: chunk } }),
+                fields: ['id', ...src.fields].join(','),
+                limit: chunk.length
+              })
+            )
+            .catch(() => ({ data: [] as Array<Record<string, unknown>> }))
+          for (const r of res.data ?? []) out[src.from][String(r.id)] = r
+        }
+      }
+      return out
+    },
+    enabled: limitSources.length > 0 && /=\S/.test(limitIdsKey),
+    staleTime: 60_000,
+    placeholderData: (prev) => prev
+  })
+
   // ── Stale-value sweep ───────────────────────────────────────────────────────
   // Parent cascades narrow each M2O column's valid options by the PARENT's
   // current values, but the amber "not an available option" flag only showed
@@ -6439,6 +6607,25 @@ export function InlineTableField({
       refuseLineCells(ruleErrs)
       return false
     }
+    // Row limits (options.row_limits): judged when this edit sets the value or its source.
+    if (rowLimits.length > 0) {
+      const judged = rowLimits.filter(
+        (l) => !savedForCheck || l.field in ruleSent || l.from in ruleSent
+      )
+      const limitErrs = rowLimitErrors(
+        savedForCheck ? { ...savedForCheck, ...editState.draft } : editState.draft,
+        judged,
+        (from, id) => limitRows?.[from]?.[id],
+        (f) => {
+          const c = cols.find((x) => x.field === f)
+          return c ? c.label || titleCase(f) : titleCase(f)
+        }
+      )
+      if (limitErrs.length > 0) {
+        refuseLineCells(limitErrs)
+        return false
+      }
+    }
     // army6 M4: the line's computed money columns (Amount = qty × price) are
     // judged at the LINE Save — 1,000,000,000 × $100 was taken here and only
     // the record's Create refused it, with nothing highlighted.
@@ -6587,6 +6774,7 @@ export function InlineTableField({
         const newRowId = newRowRes?.data?.id
         localCreateAtRef.current = Date.now()
         if (newRowId != null) stampLocalWrite(String(newRowId))
+        if (newRowId != null) noteUndo({ kind: 'add', id: String(newRowId), label: 'Added a line' })
         if (newRowId != null && m2mEntries.length) {
           await Promise.all(
             m2mEntries.map(([key, relatedId]) => {
@@ -6796,6 +6984,23 @@ export function InlineTableField({
         editorBaseRef.current.delete(savedRowId)
         rowBases.forget(savedRowId)
         stampLocalWrite(savedRowId)
+        if (undoOn) {
+          const keys = Object.keys(rowPayload).filter((k) => !k.startsWith('_'))
+          if (keys.length > 0)
+            noteUndo({
+              kind: 'edit',
+              rows: [
+                {
+                  id: savedRowId,
+                  before: Object.fromEntries(
+                    keys.map((k) => [k, plainCellValue((baseRow ?? {})[k])])
+                  ),
+                  after: Object.fromEntries(keys.map((k) => [k, rowPayload[k]]))
+                }
+              ],
+              label: `Edited ${lineLabelOf(rows, savedRowId, rowOrderField).toLowerCase()}`
+            })
+        }
         qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
       }
       clearIfStillEditing()
@@ -7020,6 +7225,129 @@ export function InlineTableField({
     return out
   }
 
+  // ── Undo the last line change (options.undo_last, grid-tools.ts) ──────────
+  // Live grids only: a grid that waits for the record's Save has its own per-row undo.
+  const undoOn = !!tools?.undo && !isNew && !isPendingMode && !readOnly
+  const noteUndo = (e: UndoEntry) => {
+    if (undoOn) pushUndo(undoGridKey, e)
+  }
+  /** Undoes the newest change through the same writes — an edit only while every line it
+   *  wrote still holds what it wrote (someone else's later save is never put back). */
+  async function undoLastChange() {
+    const e = peekUndo(undoGridKey)
+    if (!e || undoing) return
+    setUndoing(true)
+    try {
+      if (e.kind === 'edit') {
+        const fresh = await Promise.all(
+          e.rows.map((r) =>
+            client
+              .request<{ data?: Record<string, unknown> }>(
+                get(`/items/${relatedCollection}/${r.id}`, {
+                  fields: ['id', ...Object.keys(r.after)].join(',')
+                })
+              )
+              .then((x) => x.data ?? null)
+              .catch(() => null)
+          )
+        )
+        const moved = e.rows.filter((r, i) => {
+          const f = fresh[i]
+          return !f || changedSince(f, r.after).length > 0
+        })
+        if (moved.length > 0) {
+          popUndo(undoGridKey)
+          toast.warning(
+            moved.length === e.rows.length && moved.length === 1
+              ? 'Not undone — this line was changed or removed since.'
+              : `Not undone — ${moved.length} of the lines were changed or removed since.`
+          )
+          return
+        }
+        for (const r of e.rows) {
+          await client.request(patch(`/items/${relatedCollection}/${r.id}${pCtx}`, r.before))
+          stampLocalWrite(r.id)
+        }
+      } else if (e.kind === 'add') {
+        try {
+          await client.request(del(`/items/${relatedCollection}/${e.id}${pCtx}`))
+        } catch (err) {
+          // Already gone: nothing left to undo.
+          if ((err as { status?: number })?.status !== 404) throw err
+        }
+        stampLocalWrite(e.id)
+      } else {
+        const [values] = withNextOrders([{ ...rowDefaultSeed, ...e.values }])
+        const res = await client.request<{ data?: { id?: unknown } }>(
+          post(`/items/${relatedCollection}${pCtx}`, { ...values, [manyField]: parentId })
+        )
+        if (res?.data?.id != null) stampLocalWrite(String(res.data.id))
+      }
+      popUndo(undoGridKey)
+      localCreateAtRef.current = Date.now()
+      qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
+      toast.success(`Undone: ${e.label}`)
+    } catch (err) {
+      toastLineRefusal(err, 'Could not undo the change')
+    } finally {
+      setUndoing(false)
+    }
+  }
+  /** The values a line carries that a person typed: what a duplicate copies and what an undone
+   *  delete puts back (server-owned and read-only columns are left to the server). */
+  function typedValuesOf(row: Record<string, unknown>, omit: string[] = []) {
+    return duplicateValues(
+      row,
+      cols.map((c) => ({
+        field: c.field,
+        locked:
+          !!c.readonly ||
+          (c.computed_type === 'write' && !!c.computed_formula) ||
+          c.interface === 'formula-column' ||
+          c.interface === 'match-agg-column' ||
+          c.interface === 'relation-path' ||
+          NON_DISPLAY_TYPES.has(c.type ?? '') ||
+          SENTINEL_FIELDS.has(c.field)
+      })),
+      [manyField, ...(rowOrderField ? [rowOrderField] : []), ...omit]
+    )
+  }
+
+  // ── Duplicate a line (options.row_duplicate, grid-tools.ts) ───────────────
+  async function duplicateRow(row: Record<string, unknown>) {
+    if (readOnly || !tools?.duplicate) return
+    const rid = String(row.id ?? '')
+    const merged = pendingEdits.has(rid) ? { ...row, ...pendingEdits.get(rid) } : row
+    const values = { ...rowDefaultSeed, ...typedValuesOf(merged, tools.duplicate.omit) }
+    const [batchRow] = withNextOrders([values])
+    if ((isNew || isPendingMode) && staging) {
+      staging.queueRow(relatedCollection, manyField, batchRow)
+      return
+    }
+    setBulkAdding(true)
+    try {
+      const res = await client.request<{ data?: { id?: unknown } }>(
+        post(`/items/${relatedCollection}${pCtx}`, { ...batchRow, [manyField]: parentId })
+      )
+      const newId = res?.data?.id
+      localCreateAtRef.current = Date.now()
+      if (newId != null) {
+        stampLocalWrite(String(newId))
+        noteUndo({
+          kind: 'add',
+          id: String(newId),
+          label: `Duplicated ${lineLabelOf(rows, rid, rowOrderField).toLowerCase()}`
+        })
+      }
+      qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
+      toast.success('Line duplicated')
+    } catch (err) {
+      toastLineRefusal(err, 'Could not duplicate the line')
+    } finally {
+      setBulkAdding(false)
+    }
+  }
+
   async function addBulkRows(useDefaults: boolean) {
     const n = Math.max(1, Math.min(100, bulkCount))
     const rowData = useDefaults ? { ...rowDefaultSeed, ...defaultValues } : { ...rowDefaultSeed }
@@ -7117,6 +7445,11 @@ export function InlineTableField({
     try {
       await client.request(del(`/items/${relatedCollection}/${id}${pCtx}`))
       stampLocalWrite(String(id))
+      noteUndo({
+        kind: 'delete',
+        values: typedValuesOf(row),
+        label: `Removed ${lineLabelOf(rows, String(id), rowOrderField).toLowerCase()}`
+      })
       qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
       if (editState?.rowId === String(id)) {
         setEditState(null)
@@ -7912,6 +8245,11 @@ export function InlineTableField({
     // challenge pauses the run; the reason then rides every remaining write.
     let applied = 0
     const failed: string[] = []
+    const undoRows: Array<{
+      id: string
+      before: Record<string, unknown>
+      after: Record<string, unknown>
+    }> = []
     const writeFrom = async (start: number, reason?: string): Promise<void> => {
       for (let i = start; i < plan.length; i++) {
         const { t, changes } = plan[i]
@@ -7933,7 +8271,16 @@ export function InlineTableField({
             reason ? { ...changes, _change_reason: reason } : changes,
             opts.baseOf?.(t.key)
           )
-          if (written) applied++
+          if (written) {
+            applied++
+            undoRows.push({
+              id: t.key,
+              before: Object.fromEntries(
+                Object.keys(changes).map((k) => [k, plainCellValue(t.row[k])])
+              ),
+              after: changes
+            })
+          }
         } catch (err) {
           const challenge = reason ? null : changeReasonChallenge(err)
           if (challenge) {
@@ -7948,6 +8295,15 @@ export function InlineTableField({
       }
       flushConflicts()
       qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
+      if (undoRows.length > 0)
+        noteUndo({
+          kind: 'edit',
+          rows: undoRows,
+          label:
+            undoRows.length === 1
+              ? `Edited ${lineLabelOf(rows, undoRows[0].id, rowOrderField).toLowerCase()}`
+              : `Edited ${undoRows.length} ${opts.noun}s`
+        })
       finish(applied, failed)
     }
     await writeFrom(0)
@@ -8678,6 +9034,60 @@ export function InlineTableField({
     </div>
   )
 
+  // Undo (options.undo_last): the newest line change made here, named on the button.
+  const undoButton =
+    undoOn && lastUndo ? (
+      <button
+        type='button'
+        onClick={() => void undoLastChange()}
+        disabled={undoing}
+        data-grid-undo=''
+        data-tip={`Undo: ${lastUndo.label}`}
+        aria-label={`Undo: ${lastUndo.label}`}
+        className='inline-flex h-6 max-w-[220px] items-center gap-1 rounded border border-slate-200 px-2 text-[11px] text-slate-600 transition-colors hover:border-slate-400 hover:text-slate-800 disabled:opacity-50 dark:border-border dark:text-slate-300'
+      >
+        <Undo2 className='h-3 w-3 shrink-0' aria-hidden='true' />
+        <span className='truncate'>
+          {undoing
+            ? 'Undoing…'
+            : `Undo ${lastUndo.label.charAt(0).toLowerCase()}${lastUndo.label.slice(1)}`}
+        </span>
+      </button>
+    ) : null
+
+  // The Group switch (options.group_views): None, then each view these lines make groups for.
+  const groupSwitcher =
+    offeredViews.length > 0 && activeView === 'original' && rows.length + pendingRows.length > 1 ? (
+      <fieldset
+        aria-label='Group lines'
+        data-grid-group-views=''
+        className='m-0 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0 text-[11px]'
+      >
+        <span aria-hidden='true' className='text-slate-500 dark:text-muted-foreground'>
+          Group
+        </span>
+        {[null, ...offeredViews].map((v) => {
+          const on = v ? activeGroupView?.by === v.by : !activeGroupView
+          return (
+            <button
+              key={v?.by ?? '__none__'}
+              type='button'
+              aria-pressed={on}
+              onClick={() => chooseGroup(v?.by ?? null)}
+              className={cn(
+                'h-6 rounded border px-2.5 transition-colors',
+                on
+                  ? 'border-nvr-cyan bg-nvr-cyan/10 text-nvr-navy dark:text-nvr-cyan'
+                  : 'border-slate-200 text-slate-600 hover:border-slate-400 hover:text-slate-800 dark:border-border dark:text-slate-300'
+              )}
+            >
+              {v?.label ?? 'None'}
+            </button>
+          )
+        })}
+      </fieldset>
+    ) : null
+
   return (
     // Advertises which child collection this grid holds, so the summary can
     // jump to it by collection rather than by field name (the two differ for
@@ -9098,6 +9508,8 @@ export function InlineTableField({
             )
           })()}
           {presetSwitcher}
+          {groupSwitcher}
+          {undoButton}
           {gridSearchBox && <div className='ml-auto'>{gridSearchBox}</div>}
           {showRowRevisions && !isNew && (
             <button
@@ -9423,10 +9835,11 @@ export function InlineTableField({
       )}
       {/* readOnly grids skip the !readOnly toolbar above, so the preset switcher gets its own strip */}
       {readOnly &&
-        (gridSearchBox ? (
+        (gridSearchBox || groupSwitcher ? (
           <div className='flex flex-wrap items-center gap-2'>
             {presetSwitcher}
-            <div className='ml-auto'>{gridSearchBox}</div>
+            {groupSwitcher}
+            {gridSearchBox && <div className='ml-auto'>{gridSearchBox}</div>}
           </div>
         ) : (
           presetSwitcher
@@ -9605,10 +10018,14 @@ export function InlineTableField({
                   section !== null && !gridSearching && collapsedSections.has(section)
                 const sectionHeader =
                   isSectionStart && section !== null ? (
-                    <tr className='border-b border-slate-200 bg-slate-100/80 dark:border-border dark:bg-muted'>
+                    <tr
+                      data-grid-section={section}
+                      className='border-b border-slate-200 bg-slate-100/80 dark:border-border dark:bg-muted'
+                    >
                       <td colSpan={nestedColSpan} className='px-2 py-1'>
                         <button
                           type='button'
+                          aria-expanded={!sectionCollapsed}
                           onClick={(e) => {
                             e.stopPropagation()
                             toggleSection(section)
@@ -10155,11 +10572,32 @@ export function InlineTableField({
                                       ↩
                                     </button>
                                   )}
+                                  {tools?.duplicate && !readOnly && id != null && (
+                                    <button
+                                      type='button'
+                                      title={tools.duplicate.label}
+                                      aria-label={`${tools.duplicate.label} ${lineLabelOf(rows, String(id), rowOrderField).toLowerCase()}`}
+                                      data-row-duplicate={String(id)}
+                                      disabled={bulkAdding}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        void duplicateRow(row)
+                                      }}
+                                      className='rounded p-0.5 text-slate-300 hover:text-nvr-cyan disabled:opacity-50'
+                                    >
+                                      <Copy className='h-3 w-3' />
+                                    </button>
+                                  )}
                                   {rowComments && id != null && (
                                     <RowCommentButton
                                       collection={relatedCollection}
                                       rowId={String(id)}
                                       count={rowCommentCounts[String(id)] ?? 0}
+                                      parent={
+                                        parentCollection && !isNew
+                                          ? { collection: parentCollection, item: String(parentId) }
+                                          : undefined
+                                      }
                                     />
                                   )}
                                   {showRowRevisions && (
@@ -11794,6 +12232,13 @@ interface NestedSaveFailure {
  * words (a bid sent to the vendor: "its lines can no longer be changed") is a rule, not
  * someone else's edit — no "Reload, then try again" there, reloading changes nothing.
  */
+/** A stored cell as a write sends it back: an expanded relation as its id. */
+function plainCellValue(v: unknown): unknown {
+  if (v && typeof v === 'object' && !Array.isArray(v) && 'id' in (v as Record<string, unknown>))
+    return relatedIdOf(v)
+  return v === undefined ? null : v
+}
+
 function toastLineRefusal(err: unknown, fallback: string): void {
   const d = describeError(err, fallback)
   if (d.status === 409 && d.code && !ERROR_HINTS[d.code] && d.title !== fallback) {
