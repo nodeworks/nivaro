@@ -1,10 +1,134 @@
 {
-  "generated_at": "2026-12-04T14:41:12.351Z",
+  "generated_at": "2026-12-04T21:06:18.125Z",
   "releases": [
+    {
+      "version": "0.3.246",
+      "tag": "v0.3.246",
+      "date": "2026-12-04T16:05:57-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "ctx.mail.send masks one-time secrets in the mail log",
+              "hash": "709bdc748"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "emailed sign-in code and password reset for partner hosts",
+              "hash": "4f934ba69"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner sessions stay on their host; partner accounts sign in only there",
+              "hash": "78d665588"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner hosts — proof-header host match and route allowlist",
+              "hash": "622030d52"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "announcements refuse to send with no good partner account list",
+              "hash": "aacaf7e8f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "a failing partner account lister never fails a request; search leaves partner accounts out",
+              "hash": "d4b737e8a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner accounts are never offered as people",
+              "hash": "ed0012856"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner sign-in seams from the final review",
+              "hash": "19de57f17"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner reset links take their origin from config only",
+              "hash": "b4b0eb4aa"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner sign-in codes lapse; secret mails never resent",
+              "hash": "e8d344844"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner rule on streams and the realtime tier; setup window, timing",
+              "hash": "729a2dc43"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "one partner sign-in rule on every session and credential path",
+              "hash": "7709a3bd3"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner hosts — a present proof header is never internal",
+              "hash": "03ec23edc"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner hosts — a valid proof is always a partner request",
+              "hash": "311878c86"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": "core",
+              "text": "partner hosts after the final review fixes",
+              "hash": "b46c833f7"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "core",
+              "text": "neutral names in the raw-send redaction test",
+              "hash": "a893bc31e"
+            }
+          ]
+        }
+      ],
+      "count": 16
+    },
     {
       "version": "0.3.245",
       "tag": "v0.3.245",
-      "date": "2026-12-04T09:40:53-05:00",
+      "date": "2026-12-04T09:41:12-05:00",
       "sections": [
         {
           "label": "Fixed",
