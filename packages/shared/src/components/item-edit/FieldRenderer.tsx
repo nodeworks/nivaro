@@ -50,6 +50,7 @@ import {
 import { FileM2MField, FilePickerField } from './FilePickerField'
 import { formatDisplayValue } from './GroupSection'
 import { pasteRowsConfig } from './grid-paste'
+import { gridToolsConfig } from './grid-tools'
 import { parseJson, toLocalDatetime } from './helpers'
 import { InlineGridField } from './InlineGridField'
 import { InlineTableField, type RowLint } from './InlineTableField'
@@ -1069,6 +1070,7 @@ export const FieldRenderer = memo(function FieldRenderer({
                 | null
             }
             pasteRows={pasteRowsConfig(opts.paste_rows) ?? undefined}
+            tools={gridToolsConfig(opts)}
             setAllRows={
               Array.isArray(opts.set_all_rows)
                 ? (opts.set_all_rows as import('./SetAllRowsButton').GridSetAllConfig[])

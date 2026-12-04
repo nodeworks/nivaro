@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { useNivaroClient } from '../../context'
 import { get, post } from '../../lib/commands'
 import { formatRelative } from '../../lib/utils'
+import { MentionTextarea } from '../panels/CommentPanel'
 
 /**
  * Line-item comments (#11): a comment thread anchored to ONE child grid row
@@ -14,6 +15,10 @@ import { formatRelative } from '../../lib/utils'
  * them (labelled "Line comment") via /comments/related, so nothing said about
  * a line is invisible at the record level. Enabled per grid via the
  * layout-local `row_comments` option.
+ *
+ * Typing @ mentions someone (2026-12-03); the comment names the record the line belongs to
+ * (`on_parent`), so the mention opens that record — the server checks the line is one of its
+ * lines before it does.
  */
 
 interface RowComment {
@@ -56,11 +61,14 @@ export function useRowCommentCounts(
 export function RowCommentButton({
   collection,
   rowId,
-  count
+  count,
+  parent
 }: {
   collection: string
   rowId: string
   count: number
+  /** The record this line belongs to — a mention opens it. */
+  parent?: { collection: string; item: string }
 }) {
   const client = useNivaroClient()
   const queryClient = useQueryClient()
@@ -86,7 +94,14 @@ export function RowCommentButton({
 
   const create = useMutation({
     mutationFn: (text: string) =>
-      client.request(post('/comments', { collection, item: rowId, text })),
+      client.request(
+        post('/comments', {
+          collection,
+          item: rowId,
+          text,
+          ...(parent ? { on_parent: parent } : {})
+        })
+      ),
     onSuccess: () => {
       setDraft('')
       queryClient.invalidateQueries({ queryKey: ['comments', collection, rowId] })
@@ -116,7 +131,7 @@ export function RowCommentButton({
     const r = btnRef.current?.getBoundingClientRect()
     if (!r) return
     // Flip above when the panel would run off the viewport bottom.
-    const panelH = 280
+    const panelH = 310
     const top =
       r.bottom + panelH > window.innerHeight ? Math.max(8, r.top - panelH - 4) : r.bottom + 4
     setPos({ top, left: Math.max(8, Math.min(r.left - 240, window.innerWidth - 320)) })
@@ -146,7 +161,7 @@ export function RowCommentButton({
             {/* biome-ignore lint/a11y/useKeyWithClickEvents: backdrop dismiss */}
             <div className='fixed inset-0 z-[100]' onClick={() => setPos(null)} />
             <div
-              className='fixed z-[110] w-[300px] rounded-lg border border-slate-200 bg-white shadow-xl dark:border-border dark:bg-popover'
+              className='fixed z-[110] w-[300px] max-w-[calc(100vw-16px)] rounded-lg border border-slate-200 bg-white shadow-xl dark:border-border dark:bg-popover'
               style={{ top: pos.top, left: pos.left }}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
@@ -226,18 +241,26 @@ export function RowCommentButton({
                 )}
               </div>
               <form
-                className='flex items-center gap-1.5 border-t border-slate-100 px-2.5 py-2 dark:border-border/60'
+                className='flex items-end gap-1.5 border-t border-slate-100 px-2.5 py-2 dark:border-border/60'
                 onSubmit={(e) => {
                   e.preventDefault()
                   if (draft.trim()) create.mutate(draft.trim())
                 }}
               >
-                <input
+                <MentionTextarea
                   autoFocus
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder='Comment on this line…'
-                  className='h-7 min-w-0 flex-1 rounded-md border border-slate-200 bg-background px-2 text-[12px] dark:border-border'
+                  onChange={setDraft}
+                  rows={2}
+                  aria-label='Comment on this line'
+                  placeholder='Comment on this line… type @ to mention someone'
+                  className='min-h-[52px] min-w-0 flex-1 text-[12px]'
+                  onKeyDownCapture={(e) => {
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                      e.preventDefault()
+                      if (draft.trim()) create.mutate(draft.trim())
+                    }
+                  }}
                 />
                 <button
                   type='submit'

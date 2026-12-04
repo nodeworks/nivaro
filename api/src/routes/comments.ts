@@ -8,6 +8,7 @@ import { logActivity } from '../services/activity.js'
 import { ensureAutoWatch } from '../services/auto-watch.js'
 import { findRecordInstance } from '../services/branch-instances.js'
 import { commentTextForPreview } from '../services/comment-images.js'
+import { verifiedLineParent } from '../services/comment-line-parent.js'
 import { commentCreated } from '../services/comment-listeners.js'
 import { commentSeenBy } from '../services/comment-seen.js'
 import {
@@ -608,7 +609,16 @@ export async function commentsRoutes(app: FastifyInstance) {
   )
 
   app.post<{
-    Body: { collection: string; item: string; text: string; field?: string; field_label?: string }
+    Body: {
+      collection: string
+      item: string
+      text: string
+      field?: string
+      field_label?: string
+      /** A line comment (grid `row_comments`): the record the line belongs to. A mention then
+       *  opens that record, when the line really is one of its lines and the writer may open it. */
+      on_parent?: { collection?: string; item?: string | number }
+    }
   }>('/', async (req, reply) => {
     const body = req.body
     if (!body?.collection || !body?.item || !body?.text) {
@@ -753,6 +763,14 @@ export async function commentsRoutes(app: FastifyInstance) {
         )
       : null
     const fieldLabel = field ? plainFieldLabel(field, body.field_label) : null
+    // A line comment's mention opens the record the line sits on (its Lines grid), named
+    // "a line of <record>" — never a record the line does not belong to.
+    const lineParent =
+      !field && mentioned.length > 0 && body.on_parent
+        ? await verifiedLineParent(db, body.collection, String(body.item), body.on_parent, (c, i) =>
+            recordVisible(req, c, i)
+          )
+        : null
     for (const u of mentioned) {
       await db('nivaro_comment_mentions').insert({ comment: id, user: u.id })
 
@@ -761,7 +779,9 @@ export async function commentsRoutes(app: FastifyInstance) {
       if (mayHear && !mayHear.has(String(u.id).toLowerCase())) continue
 
       // The record by its readable id, read as the person mentioned (#776).
-      const recordRef = await recordDisplayRef(body.collection, body.item, { recipient: u.id })
+      const recordRef = lineParent
+        ? `a line of ${await recordDisplayRef(lineParent.collection, lineParent.item, { recipient: u.id })}`
+        : await recordDisplayRef(body.collection, body.item, { recipient: u.id })
       let subject = `You were mentioned on ${recordRef}`
       const readable = commentTextForPreview(body.text)
       let message = readable.slice(0, 100)
@@ -799,14 +819,17 @@ export async function commentsRoutes(app: FastifyInstance) {
         item: body.item,
         category: 'mentions',
         always_inbox: true,
-        // A field comment opens the record scrolled to and highlighting that field.
-        target: {
-          kind: 'record',
-          collection: body.collection,
-          id: body.item,
-          action: 'reply',
-          ...(field ? { query: fieldCommentQuery(field) } : {})
-        }
+        // A field comment opens the record scrolled to and highlighting that field; a line
+        // comment opens the record the line belongs to.
+        target: lineParent
+          ? { kind: 'record', collection: lineParent.collection, id: lineParent.item }
+          : {
+              kind: 'record',
+              collection: body.collection,
+              id: body.item,
+              action: 'reply',
+              ...(field ? { query: fieldCommentQuery(field) } : {})
+            }
       }).catch(() => undefined)
 
       sendTeamsNotification({ title: subject, text: message }).catch(() => {})

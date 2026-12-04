@@ -939,6 +939,18 @@ export const adminUxListSignals: DocSection = {
       type: 'p',
       text: "**Edit N selected…** (tick rows with **Select rows**) also multiplies: a number column has a **Set / × Multiply** switch, and Multiply scales each selected line's own value by the factor (whole numbers on an integer field, four places otherwise; a line with no value there is left as it is), through the same per-line write as Set."
     },
+    {
+      type: 'p',
+      text: "An O2M grid placement can set `options.group_views: [{label, by, empty_label?, min_groups?}]` to add a **Group** switch to the grid's toolbar: **None** (the default) or one of the views. A view sorts the lines into collapsible sections by `by` — a plain field on the line (`zone_name`) or a dotted relation path the grid resolves (`site.name`, `core_category.name`) — and each section header shows its line count and the subtotal of every column that carries `aggregate`. Lines with no value go under `empty_label` (default Uncategorized). With `min_groups: 2` a view is offered only while the lines would make at least two groups. The choice, and which sections are folded, are remembered per browser for that grid. A chosen view replaces `section_group_by` while it is on."
+    },
+    {
+      type: 'p',
+      text: "Three more opt-in line tools: `options.row_duplicate: true` (or `{label?, omit?: [fields]}`) adds a **Duplicate** action to each line — a new line with that line's typed values (read-only, computed and server-owned columns, the parent link and the order field are left to the server), written through the grid's own path. `options.row_limits: [{field, from, min?, max?, whole?, name?}]` limits a number field by the row a many-to-one column points at: the grid reads that row (as the person) and refuses a line Save whose value is under `min`, over `max` or not whole while `whole` is true, with the message under the cell (`name` names the related row in it); the server must judge the same rule. `options.undo_last: true` adds an **Undo** button for the newest line change made in that grid in this tab — an edit (or a Set / Edit N selected run), an added or duplicated line, or a removed line — undone through the same writes, and an edit only while every line still holds what it wrote (someone else's later save is never put back). Grids that save with the record keep their own per-line undo instead."
+    },
+    {
+      type: 'p',
+      text: 'Line comments (`options.row_comments`) take @mentions like record comments; a mention in a line comment opens the record the line belongs to ("a line of PO-123"), once the server has checked the line is one of that record\'s lines and the writer may open it.'
+    },
     { type: 'h2', id: 'list-signals-facet-builder', text: 'Facet builders on a catalog picker' },
     {
       type: 'p',
