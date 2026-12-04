@@ -1,4 +1,3 @@
-import { naturalCompare } from '../lib/picker-rank'
 import {
   type QueryClient,
   useMutation,
@@ -179,6 +178,7 @@ import { listTrailDetail, setTrailDetail } from '../lib/nav-trail'
 import { formatFieldNumber, numberKindOf, toFiniteNumber } from '../lib/number-format'
 import { OPEN_IN_TABS_CAP, openInTabs, openInTabsMessage } from '../lib/open-in-tabs'
 import { isOwnWrite } from '../lib/own-writes'
+import { naturalCompare } from '../lib/picker-rank'
 import { intentProps, prefetchRecord, useIdleNextPage } from '../lib/prefetch'
 import { rowPresenceKey, useRowPresence } from '../lib/presence-hooks'
 import { queryKeys } from '../lib/query-keys'
@@ -685,10 +685,32 @@ export interface CollectionBrowserViewProps {
    *  into ⋯ (the list's own tools fold first). With `showCreate` off they sit where Create
    *  would. Keep it short and secondary: the toolbar's outlined button style, h-8, icon + words. */
   toolbarActions?: React.ReactNode
+  /** Host buttons in the selection bar (e.g. "Compare bids" when exactly two are picked), drawn
+   *  before the registry actions. Keep them few and in the bar's own outlined style (the bar is
+   *  navy in light mode: `h-8 rounded-md border border-white/20 px-3 text-[12.5px] font-medium
+   *  hover:bg-white/10 dark:border-border dark:hover:bg-muted`). `clear` empties the selection,
+   *  `refresh` re-reads the rows. */
+  selectionActions?: (ctx: {
+    ids: Array<string | number>
+    clear: () => void
+    refresh: () => void
+  }) => React.ReactNode
+  /** Host entries in a row's ⋯ menu (e.g. "Compare with…"), listed under Open / Peek. */
+  rowMenuActions?: (ctx: {
+    id: string | number
+    row: Record<string, unknown> | null
+  }) => RowMenuHostAction[]
   /** The host's header row shows who else has this list open (admin list page), so the
    *  toolbar keeps no slot for it. */
   viewersInHeader?: boolean
   className?: string
+}
+
+/** One host entry in a row's ⋯ menu (CollectionBrowserViewProps.rowMenuActions). */
+export interface RowMenuHostAction {
+  key: string
+  label: string
+  onSelect: () => void
 }
 
 // ─── Helpers (ports of admin lib/relations + lib/utils) ───────────────────────
@@ -1076,10 +1098,13 @@ export function RowActionsMenu({
   row,
   bulkEnabledKeys,
   disabled = false,
-  label
+  label,
+  hostActions
 }: {
   collection: string
   id: string | number
+  /** The host's own entries (CollectionBrowserViewProps.rowMenuActions), under Open / Peek. */
+  hostActions?: RowMenuHostAction[]
   /** The host's friendly label for the record (a queue row's "PW26-76166"): what the
    *  menu names it by and Copy ID copies; else the row's friendly id (army 7 N7). */
   label?: string | null
@@ -1690,6 +1715,20 @@ export function RowActionsMenu({
                     setOpen(false)
                     onPeek()
                   })}
+                {hostActions?.map((a) => (
+                  <button
+                    key={`host:${a.key}`}
+                    type='button'
+                    data-row-host-action={a.key}
+                    onClick={() => {
+                      setOpen(false)
+                      a.onSelect()
+                    }}
+                    className='block w-full px-3 py-1.5 text-left text-[12px] text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800'
+                  >
+                    {a.label}
+                  </button>
+                ))}
                 {/* rt5: follow the record from the watch list dock. */}
                 {watch.isPinned(collection, id)
                   ? item('Remove from watch list', () => {
@@ -3396,7 +3435,12 @@ function filterChipText(f: ActiveFilter): { field: string; op: string; value: st
   ) {
     return { field, op: '', value: '' }
   }
-  return { field, op: opLabel(f.op).toLowerCase(), value: String(f.value ?? '') }
+  // A saved view may name its one value in words ("7 days" for 168 hours in the step).
+  return {
+    field,
+    op: opLabel(f.op).toLowerCase(),
+    value: f.valueLabels?.length === 1 ? f.valueLabels[0] : String(f.value ?? '')
+  }
 }
 
 function FilterBar({
@@ -3989,10 +4033,13 @@ function BulkBar({
   notices,
   onFormOpen,
   onClear,
-  onSuccess
+  onSuccess,
+  hostActions
 }: {
   collection: string
   selectedIds: Array<string | number>
+  /** The host's own selection buttons (CollectionBrowserViewProps.selectionActions). */
+  hostActions?: React.ReactNode
   /** rt8 — the count and live sums of the selection (replaces the plain count). */
   figures?: React.ReactNode
   /** rt8 — "open by Beth" / "changed since you picked them", a full-width line in the bar. */
@@ -4325,6 +4372,7 @@ function BulkBar({
                 Merge…
               </button>
             )}
+          {hostActions}
           {/* Registry bulk actions (Data Model → Settings → Bulk actions):
               On Hold / Cancel / … — access + guards enforced server-side. */}
           <BulkActionButtons
@@ -4771,6 +4819,8 @@ export function CollectionBrowserView({
   extraViews,
   showCreate = true,
   toolbarActions,
+  selectionActions,
+  rowMenuActions,
   viewersInHeader = false,
   className
 }: CollectionBrowserViewProps) {
@@ -11921,6 +11971,7 @@ export function CollectionBrowserView({
                                     row={row}
                                     bulkEnabledKeys={bc.bulk_actions ?? null}
                                     disabled={bulkMode}
+                                    hostActions={rowMenuActions?.({ id, row: row ?? null })}
                                   />
                                 </td>
                               )
@@ -12390,6 +12441,11 @@ export function CollectionBrowserView({
           }
           onClear={() => setSelectedIds([])}
           onSuccess={() => invalidateCbvRowQueries(qc, collection)}
+          hostActions={selectionActions?.({
+            ids: selectedIds,
+            clear: () => setSelectedIds([]),
+            refresh: () => invalidateCbvRowQueries(qc, collection)
+          })}
         />
       )}
     </div>

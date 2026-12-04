@@ -68,6 +68,7 @@ export type {
   RecordPresence,
   RenderFieldProps,
   ReportViewProps,
+  RowMenuHostAction,
   RowPresenceOptions,
   RowRef,
   RowViewers,

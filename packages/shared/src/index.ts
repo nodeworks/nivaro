@@ -144,7 +144,8 @@ export {
 } from './components/ClientChaosToolbar'
 export type {
   CollectionBrowserColumn,
-  CollectionBrowserViewProps
+  CollectionBrowserViewProps,
+  RowMenuHostAction
 } from './components/CollectionBrowserView'
 export { CollectionBrowserView, invalidateCbvRowQueries } from './components/CollectionBrowserView'
 export { CollectionImportBanner } from './components/CollectionImportBanner'

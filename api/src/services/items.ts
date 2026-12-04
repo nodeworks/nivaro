@@ -90,6 +90,7 @@ import {
   getRelations as getRegisteredRelations,
   metadataGeneration
 } from './collections.js'
+import { resolveConditionTokens } from './condition-tokens.js'
 import { parseConditionsParam } from './conditions-param.js'
 import { applyCrossRecordDefaults } from './cross-record-defaults.js'
 import { JSON_LIST_MIN, whereInList } from './db-batch.js'
@@ -4199,11 +4200,13 @@ export async function applyConditions(
   q: QB,
   conditions: Array<FilterCondition | OrCondition>,
   collection: string,
-  /** The reader — only the `$unseen` path needs it (their own watermarks). */
+  /** The reader — the `$unseen` path (their own watermarks) and `$CURRENT_USER` values. */
   userId?: string | null,
   /** The caller's read gates: every relation hop is narrowed to rows they may read (H12). */
   gate?: FilterScopeGate
 ) {
+  // `$CURRENT_USER` values become the reader's id (shared "My …" saved views, bid idea 68).
+  conditions = resolveConditionTokens(conditions, userId)
   for (const cond of conditions) {
     // OR group: each branch is a normal path condition; the group ANDs with
     // the rest of the conditions.
