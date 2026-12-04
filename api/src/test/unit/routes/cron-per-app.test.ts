@@ -10,6 +10,7 @@ import type { FakeQuery } from '../../fake-sql.js'
 vi.mock('../../../middleware/authenticate.js', () => {
   const m = {
     requireAuth: vi.fn(async () => {}),
+    isActiveAdmin: vi.fn(async () => true),
     authenticate: vi.fn(async (req: { user?: unknown; isAdmin?: boolean }) => {
       req.user = { id: 'admin-1' }
       req.isAdmin = true
