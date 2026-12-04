@@ -49,6 +49,7 @@ import {
 } from './FieldPack'
 import { FileM2MField, FilePickerField } from './FilePickerField'
 import { formatDisplayValue } from './GroupSection'
+import { pasteRowsConfig } from './grid-paste'
 import { parseJson, toLocalDatetime } from './helpers'
 import { InlineGridField } from './InlineGridField'
 import { InlineTableField, type RowLint } from './InlineTableField'
@@ -1067,6 +1068,7 @@ export const FieldRenderer = memo(function FieldRenderer({
                 | import('./InlineTableField').GridSumCapConfig
                 | null
             }
+            pasteRows={pasteRowsConfig(opts.paste_rows) ?? undefined}
             setAllRows={
               Array.isArray(opts.set_all_rows)
                 ? (opts.set_all_rows as import('./SetAllRowsButton').GridSetAllConfig[])

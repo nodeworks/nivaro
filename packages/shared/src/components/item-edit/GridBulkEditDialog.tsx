@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle
 } from '../ui/dialog'
+import { isMultipliable, parseFactor } from './bulk-multiply'
 import { FieldRenderer } from './FieldRenderer'
 import type { CMSField, CMSRelation } from './types'
 
@@ -44,7 +45,12 @@ export function GridBulkEditDialog({
   relations: CMSRelation[]
   collection: string
   cascadeFilters?: Record<string, Record<string, unknown> | undefined>
-  onApply: (touched: Record<string, unknown>) => Promise<void>
+  /** `multiply`: number fields to scale per row (each row's own figure × the factor) instead
+   *  of setting one value; never also in `touched`. */
+  onApply: (
+    touched: Record<string, unknown>,
+    opts?: { multiply?: Record<string, number> }
+  ) => Promise<void>
   /** The person changed a field here: edit intent (the form claims the
    *  record's edit lock, army9 b09) — before anything is applied. */
   onEditIntent?: () => void
@@ -52,6 +58,8 @@ export function GridBulkEditDialog({
   const [values, setValues] = useState<Record<string, unknown>>({})
   const [touched, setTouched] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
+  // Number fields switched to "multiply": field → the typed factor (bid ideas #7).
+  const [factors, setFactors] = useState<Record<string, string>>({})
 
   // Per column: the value every selected row shares, or "varies".
   const common = useMemo(() => {
@@ -76,6 +84,7 @@ export function GridBulkEditDialog({
     for (const c of columns) seed[c.field] = common[c.field]?.value ?? null
     setValues(seed)
     setTouched(new Set())
+    setFactors({})
     setBusy(false)
   }, [open])
 
@@ -85,6 +94,11 @@ export function GridBulkEditDialog({
     setTouched((prev) => new Set([...prev, k]))
   }
   const untouch = (k: string) => {
+    setFactors((prev) => {
+      const next = { ...prev }
+      delete next[k]
+      return next
+    })
     setValues((prev) => ({ ...prev, [k]: common[k]?.value ?? null }))
     setTouched((prev) => {
       const next = new Set(prev)
@@ -96,13 +110,21 @@ export function GridBulkEditDialog({
   const n = rows.length
   const lines = n === 1 ? 'line' : 'lines'
 
+  const multiplyMode = (k: string) => k in factors
+  const badFactor = Object.entries(factors).some(
+    ([k, v]) => touched.has(k) && parseFactor(v) == null
+  )
   async function apply() {
-    if (touched.size === 0 || busy) return
+    if (touched.size === 0 || busy || badFactor) return
     const payload: Record<string, unknown> = {}
-    for (const k of touched) payload[k] = values[k] ?? null
+    const multiply: Record<string, number> = {}
+    for (const k of touched) {
+      if (multiplyMode(k)) multiply[k] = parseFactor(factors[k]) as number
+      else payload[k] = values[k] ?? null
+    }
     setBusy(true)
     try {
-      await onApply(payload)
+      await onApply(payload, Object.keys(multiply).length ? { multiply } : undefined)
       onOpenChange(false)
     } finally {
       setBusy(false)
@@ -152,6 +174,43 @@ export function GridBulkEditDialog({
                   >
                     <span className='flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-slate-400'>
                       <span className='truncate'>{label}</span>
+                      {isMultipliable(c.type) && (
+                        <span
+                          className='inline-flex shrink-0 overflow-hidden rounded border border-slate-200 normal-case tracking-normal dark:border-border'
+                        >
+                          {(['set', 'multiply'] as const).map((m) => {
+                            const on =
+                              m === 'multiply' ? multiplyMode(c.field) : !multiplyMode(c.field)
+                            return (
+                              <button
+                                key={m}
+                                type='button'
+                                aria-pressed={on}
+                                data-tip={
+                                  m === 'set'
+                                    ? 'Set every selected line to one value'
+                                    : 'Multiply each selected line’s own value'
+                                }
+                                onClick={() => {
+                                  if (m === 'multiply' && !multiplyMode(c.field)) {
+                                    setFactors((prev) => ({ ...prev, [c.field]: '' }))
+                                  } else if (m === 'set' && multiplyMode(c.field)) {
+                                    untouch(c.field)
+                                  }
+                                }}
+                                className={cn(
+                                  'px-1.5 py-px text-[10px] transition-colors',
+                                  on
+                                    ? 'bg-slate-700 text-white dark:bg-slate-200 dark:text-slate-900'
+                                    : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-muted'
+                                )}
+                              >
+                                {m === 'set' ? 'Set' : '× Multiply'}
+                              </button>
+                            )
+                          })}
+                        </span>
+                      )}
                       {isTouched ? (
                         <>
                           <span className='rounded bg-amber-100 px-1 py-px text-[9px] normal-case tracking-normal text-amber-700 dark:bg-amber-400/20 dark:text-amber-300'>
@@ -176,15 +235,46 @@ export function GridBulkEditDialog({
                         </span>
                       ) : null}
                     </span>
-                    <FieldRenderer
-                      field={field as Parameters<typeof FieldRenderer>[0]['field']}
-                      value={values[c.field] ?? null}
-                      onChange={(v) => setField(c.field, v)}
-                      relations={relations}
-                      collection={collection}
-                      itemId='new'
-                      cascadeFilter={cascadeFilters?.[c.field]}
-                    />
+                    {multiplyMode(c.field) ? (
+                      <label className='flex items-center gap-1.5'>
+                        <span className='text-[12px] text-slate-500 dark:text-slate-400'>×</span>
+                        <input
+                          type='text'
+                          inputMode='decimal'
+                          autoFocus
+                          aria-label={`Multiply ${label} by`}
+                          placeholder='e.g. 2 or 1.1'
+                          value={factors[c.field] ?? ''}
+                          onChange={(e) => {
+                            const v = e.target.value
+                            onEditIntent?.()
+                            setFactors((prev) => ({ ...prev, [c.field]: v }))
+                            setTouched((prev) => new Set([...prev, c.field]))
+                          }}
+                          aria-invalid={
+                            factors[c.field] !== '' && parseFactor(factors[c.field]) == null
+                          }
+                          className='h-8 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-[13px] tabular-nums outline-none focus:border-nvr-cyan focus:ring-2 focus:ring-nvr-cyan/20 aria-[invalid=true]:border-red-400 dark:border-border dark:bg-background'
+                        />
+                      </label>
+                    ) : (
+                      <FieldRenderer
+                        field={field as Parameters<typeof FieldRenderer>[0]['field']}
+                        value={values[c.field] ?? null}
+                        onChange={(v) => setField(c.field, v)}
+                        relations={relations}
+                        collection={collection}
+                        itemId='new'
+                        cascadeFilter={cascadeFilters?.[c.field]}
+                      />
+                    )}
+                    {multiplyMode(c.field) &&
+                      factors[c.field] !== '' &&
+                      parseFactor(factors[c.field]) == null && (
+                        <span className='text-[11px] text-red-600 dark:text-red-400'>
+                          Type a number above 0
+                        </span>
+                      )}
                   </div>
                 )
               })}
@@ -195,7 +285,9 @@ export function GridBulkEditDialog({
           <span className='mr-auto text-[11px] text-slate-500 dark:text-slate-400'>
             {touched.size === 0
               ? 'Change a field to enable Apply'
-              : `${touched.size} ${touched.size === 1 ? 'field' : 'fields'} → ${n} ${lines}`}
+              : badFactor
+                ? 'Type a factor above 0 to multiply by'
+                : `${touched.size} ${touched.size === 1 ? 'field' : 'fields'} → ${n} ${lines}`}
           </span>
           <button
             type='button'
@@ -207,7 +299,7 @@ export function GridBulkEditDialog({
           </button>
           <button
             type='button'
-            disabled={busy || touched.size === 0 || n === 0}
+            disabled={busy || touched.size === 0 || n === 0 || badFactor}
             onClick={() => void apply()}
             className='inline-flex items-center gap-1.5 rounded bg-nvr-cyan px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-110 disabled:opacity-50'
           >

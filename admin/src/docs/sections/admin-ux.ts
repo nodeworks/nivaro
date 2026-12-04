@@ -931,6 +931,14 @@ export const adminUxListSignals: DocSection = {
       type: 'p',
       text: 'An O2M grid placement can set `options.set_all_rows: [{field, label?, admin_only?}]` to add a **Set <label>…** button to the grid header: one value written into that column on every line (or only the ticked lines while rows are selected), or cleared on all of them when the box is left blank. It runs through the same path as typing on each line, so row rules, locks, change reasons and the grid’s save mode (immediate or saved with the record) all apply. Only administrators see it unless `admin_only: false`. EFP uses it for REQ ID on workflow lines.'
     },
+    {
+      type: 'p',
+      text: "An O2M grid placement can set `options.paste_rows: {columns, match?, label?, hint?}` to add a **Paste rows** button (or `label`): a block copied from a spreadsheet (tab-separated; commas or spaces when there is no tab) becomes one new line per row, its cells mapped left to right onto `columns`. A many-to-one column named in `match` (`{sow_item: 'sow_code'}`) takes the related row's text instead of its id and is looked up among the rows that column's picker offers — its option filter and cascade — case- and space-blind. A heading row is skipped. Before anything is written the dialog lists the lines that will be added and the lines left out with the reason (an unknown code, a code that names two rows, a figure that is not a number); lines left out are never written. Added lines go through the grid's own write path (staged with the record, or one POST each), so the server's checks apply and a line it refuses stays listed in its words. EFP bids use it for SOW code + quantity."
+    },
+    {
+      type: 'p',
+      text: "**Edit N selected…** (tick rows with **Select rows**) also multiplies: a number column has a **Set / × Multiply** switch, and Multiply scales each selected line's own value by the factor (whole numbers on an integer field, four places otherwise; a line with no value there is left as it is), through the same per-line write as Set."
+    },
     { type: 'h2', id: 'list-signals-facet-builder', text: 'Facet builders on a catalog picker' },
     {
       type: 'p',
