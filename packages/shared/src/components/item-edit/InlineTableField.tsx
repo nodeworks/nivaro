@@ -285,7 +285,7 @@ import {
 import { type GridSetAllConfig, normalizeSetAllRows, SetAllRowsButton } from './SetAllRowsButton'
 import { SplitLinesButton } from './SplitLinesButton'
 import type { CMSField, CMSRelation, NestedOps } from './types'
-import { useFillViewport } from './use-fill-viewport'
+import { useFillSpacer, useFillViewport } from './use-fill-viewport'
 
 // ── ERP error-blob mining (submission_errors) ────────────────────────────────
 // Oracle-style ERPs wrap a JSON fragment ("o:errorDetails": [{ detail: … }]) in an
@@ -4940,6 +4940,11 @@ export function InlineTableField({
   // attaches once the grid's DOM exists (and re-attaches per collection).
   const gridDomReady = !colsLoading && (isNew || !rowsLoading)
   const fillHeight = useFillViewport(tableWrapRef, fillViewport, gridDomReady)
+  // Filled box: header pinned at the top, + Add row bar at the bottom and the totals just
+  // above it; a spacer row takes what the rows leave so the table reaches the bar.
+  const fillSpacerRef = useRef<HTMLTableRowElement | null>(null)
+  const fillFootRef = useRef<HTMLDivElement | null>(null)
+  useFillSpacer(tableWrapRef, fillSpacerRef, fillFootRef, fillHeight != null, activeView)
   useEffect(() => {
     const wrap = tableWrapRef.current
     if (!wrap || !gridDomReady || typeof MutationObserver === 'undefined') return
@@ -11000,6 +11005,11 @@ export function InlineTableField({
                   </Fragment>
                 )
               })}
+            {fillHeight != null && (
+              <tr ref={fillSpacerRef} data-grid-fill-spacer=''>
+                <td colSpan={nestedColSpan} className='p-0' />
+              </tr>
+            )}
           </tbody>
           {activeView === 'original' &&
             (() => {
@@ -11038,7 +11048,14 @@ export function InlineTableField({
                 )
               ]
               return (
-                <tfoot>
+                <tfoot
+                  className={
+                    // Filled box: the totals sit just above the + Add row bar while rows scroll.
+                    fillHeight != null
+                      ? 'sticky bottom-[var(--nvr-fill-foot,0px)] z-[3] bg-card shadow-[inset_0_1px_0_hsl(var(--border))]'
+                      : undefined
+                  }
+                >
                   <tr className='border-t border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-white/[0.03] dark:text-slate-300'>
                     {/* Leading cells must mirror the header exactly: reorder, line #, status */}
                     {selectColOn && <td />}
@@ -11162,48 +11179,54 @@ export function InlineTableField({
             })()}
         </table>
 
-        {uniqueError && (
-          <div className='border-t border-red-100 bg-red-50 px-3 py-1.5 text-[11px] text-red-600 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-300'>
-            {uniqueError}
-          </div>
-        )}
-        {nestedSaveError && (
-          <div
-            data-grid-nested-save-error=''
-            className='flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-red-100 bg-red-50 px-3 py-1.5 text-[11px] text-red-600 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-300'
-          >
-            <span className='min-w-0 flex-1'>{nestedSaveError.text}</span>
-            {nestedSaveError.groups.length > 0 && (
+        {/* Filled box: errors and + Add row stay on the box's bottom edge. */}
+        <div
+          ref={fillFootRef}
+          className={fillHeight != null ? 'sticky bottom-0 left-0 z-[4] bg-card' : 'contents'}
+        >
+          {uniqueError && (
+            <div className='border-t border-red-100 bg-red-50 px-3 py-1.5 text-[11px] text-red-600 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-300'>
+              {uniqueError}
+            </div>
+          )}
+          {nestedSaveError && (
+            <div
+              data-grid-nested-save-error=''
+              className='flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-red-100 bg-red-50 px-3 py-1.5 text-[11px] text-red-600 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-300'
+            >
+              <span className='min-w-0 flex-1'>{nestedSaveError.text}</span>
+              {nestedSaveError.groups.length > 0 && (
+                <button
+                  type='button'
+                  data-grid-nested-retry=''
+                  disabled={nestedRetrying}
+                  onClick={() => void retryNestedMembers()}
+                  className='font-semibold underline-offset-2 hover:underline disabled:opacity-50'
+                >
+                  {nestedRetrying ? 'Retrying…' : 'Retry'}
+                </button>
+              )}
               <button
                 type='button'
-                data-grid-nested-retry=''
-                disabled={nestedRetrying}
-                onClick={() => void retryNestedMembers()}
-                className='font-semibold underline-offset-2 hover:underline disabled:opacity-50'
+                onClick={() => setNestedSaveError(null)}
+                className='text-red-500/80 hover:text-red-700 dark:text-red-300/80 dark:hover:text-red-200'
               >
-                {nestedRetrying ? 'Retrying…' : 'Retry'}
+                Dismiss
               </button>
-            )}
-            <button
-              type='button'
-              onClick={() => setNestedSaveError(null)}
-              className='text-red-500/80 hover:text-red-700 dark:text-red-300/80 dark:hover:text-red-200'
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-        {activeView === 'original' && !isEditingNew && !readOnly && (
-          <div className='border-t border-slate-100 px-3 py-1.5'>
-            <button
-              type='button'
-              onClick={startNew}
-              className='text-[11px] font-medium text-nvr-cyan hover:underline'
-            >
-              + Add row
-            </button>
-          </div>
-        )}
+            </div>
+          )}
+          {activeView === 'original' && !isEditingNew && !readOnly && (
+            <div className='border-t border-slate-100 px-3 py-1.5'>
+              <button
+                type='button'
+                onClick={startNew}
+                className='text-[11px] font-medium text-nvr-cyan hover:underline'
+              >
+                + Add row
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {splitMode && rowSoftLock && activeView === 'original' && (
