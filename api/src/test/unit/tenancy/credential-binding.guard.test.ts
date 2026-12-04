@@ -262,6 +262,12 @@ const SECRET_SITES: Record<string, Entry & { reads: number }> = {
       'keyedDigest: the emailed sign-in code HMAC (tenant key, session id, account and purpose in the input; never sent, only compared) and the reset rate-limit key parts (email / address never stored bare)'
     )
   },
+  'services/partner/invites.ts': {
+    reads: 1,
+    ...P(
+      'addressDigest: HMAC of the client address as a part of the invite-accept rate-limit key (the key itself carries currentTenantKey()); never a credential, never sent'
+    )
+  },
   'auth/session.ts': {
     reads: 1,
     ...T('session cookie signature; the session blob carries its app (P5-16 stampSessionApp)')

@@ -6,6 +6,7 @@ import { migrationSource } from '../../db/index.js'
 import { checkServerFlavor, knexClientFor } from '../../db/mysql-flavor.js'
 import { runWithTenantDb } from '../../db/tenant-context.js'
 import { insertAdministratorRole } from '../../services/admin-role.js'
+import { forgetPartnerConfig } from '../../services/partner/config.js'
 import { cleanRelayUrl, RELAY_KEY_MASK, storeTenantRelay } from '../../services/push-relay.js'
 
 /**
@@ -294,6 +295,66 @@ export async function adminProvisionRoutes(app: FastifyInstance) {
       const e = err as { name?: string; code?: string }
       app.log.error({ slug, err: { name: e?.name, code: e?.code } }, 'push-relay store failed')
       return reply.code(500).send({ error: 'Could not store the push relay settings' })
+    } finally {
+      await db.destroy()
+    }
+  })
+
+  // Partner workspaces (Nivaro Cloud): once a tenant's partner domain is active, the control
+  // plane pushes the SHA-256 of that domain's proof (the Worker derives the proof from its secret
+  // per tenant and host) into the tenant's nivaro_partner_hosts row and activates it, so core
+  // verifies a cloud partner host exactly as a self-hosted one (services/partner-hosts.ts late
+  // gate). The row must exist (the tenant adds the host first); the hash is never echoed.
+  app.put('/admin/provision/partner-hosts/:hostname/proof-hash', async (req, reply) => {
+    if (!provisionSecretMatches(req.headers['x-provision-secret'])) {
+      return reply.code(401).send({ error: 'Unauthorized' })
+    }
+    const { hostname } = req.params as { hostname: string }
+    const { connectionString, dbClient, proof_hash } = (req.body ?? {}) as {
+      connectionString?: unknown
+      dbClient?: unknown
+      proof_hash?: unknown
+    }
+    let name = String(hostname ?? '')
+      .trim()
+      .toLowerCase()
+    while (name.endsWith('.')) name = name.slice(0, -1)
+    if (
+      typeof connectionString !== 'string' ||
+      !connectionString ||
+      typeof dbClient !== 'string' ||
+      !DB_CLIENTS.has(dbClient) ||
+      !/^[a-z0-9.-]{1,253}$/.test(name) ||
+      typeof proof_hash !== 'string' ||
+      !/^[0-9a-f]{64}$/i.test(proof_hash)
+    ) {
+      return reply.code(400).send({
+        error:
+          'connectionString, dbClient (pg | mssql | mysql2 | mariadb), a host name and proof_hash (64 hex characters) required'
+      })
+    }
+
+    const db = knex({
+      ...knexClientFor(dbClient),
+      connection: connectionString,
+      pool: { min: 0, max: 1 }
+    })
+    try {
+      const n = await db('nivaro_partner_hosts')
+        .where({ hostname: name })
+        .update({ proof_hash: proof_hash.toLowerCase(), status: 'active', updated_at: new Date() })
+      if (!Number(n)) return reply.code(404).send({ error: 'Partner host not found' })
+      forgetPartnerConfig()
+      app.log.info({ hostname: name }, 'Partner host proof hash stored; host active')
+      return { ok: true, hostname: name, status: 'active' }
+    } catch (err) {
+      // The error's name/code only: a driver message may quote the statement's values.
+      const e = err as { name?: string; code?: string }
+      app.log.error(
+        { hostname: name, err: { name: e?.name, code: e?.code } },
+        'partner host proof store failed'
+      )
+      return reply.code(500).send({ error: 'Could not store the partner host proof' })
     } finally {
       await db.destroy()
     }

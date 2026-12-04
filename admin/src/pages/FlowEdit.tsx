@@ -36,6 +36,7 @@ import {
   Radio,
   ScrollText,
   Settings2,
+  Share2,
   Trash2,
   X,
   Zap
@@ -164,7 +165,8 @@ const OP_ICONS: Record<string, React.ElementType> = {
   'chat-post': MessageSquare,
   task: ClipboardCheck,
   'refresh-pages': Radio,
-  'item-write': PencilLine
+  'item-write': PencilLine,
+  'partner-share': Share2
 }
 
 const OP_TYPE_CONFIG: Record<string, { cls: string; label: string; color: string }> = {
@@ -242,6 +244,11 @@ const OP_TYPE_CONFIG: Record<string, { cls: string; label: string; color: string
     cls: 'bg-lime-50 text-lime-700 border-lime-200 dark:bg-lime-900/20 dark:text-lime-400 dark:border-lime-800',
     label: 'Write',
     color: '#65a30d'
+  },
+  'partner-share': {
+    cls: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-900/20 dark:text-violet-400 dark:border-violet-800',
+    label: 'Partner share',
+    color: '#7c3aed'
   }
 }
 
@@ -1758,6 +1765,86 @@ function EditOperationDialog({
                   </div>
                 </>
               )}
+              {op.type === 'partner-share' && (
+                <>
+                  <div className='rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-[11px] text-violet-800 dark:border-violet-800 dark:bg-violet-900/20 dark:text-violet-300'>
+                    <Share2 className='mr-1 inline h-3 w-3' />
+                    Shares a record with a partner organisation, or takes this kind of share back.
+                    Shares made here are marked as made by a flow and are removed only by a flow;
+                    access from a record's sharing field is never touched. The organisation is the
+                    id of its row in the workspace's organisation collection.
+                  </div>
+                  <div className='grid grid-cols-2 gap-3'>
+                    <div className='space-y-1.5'>
+                      <Label>Action</Label>
+                      <SimpleSelect
+                        value={(optsState.action as string) || 'share'}
+                        onChange={(v) => setOpt('action', v)}
+                        options={[
+                          { value: 'share', label: 'Share' },
+                          { value: 'unshare', label: 'Stop sharing' }
+                        ]}
+                      />
+                    </div>
+                    <div className='space-y-1.5'>
+                      <Label>Partner may</Label>
+                      <SimpleSelect
+                        value={(optsState.may as string) || 'read'}
+                        onChange={(v) => setOpt('may', v)}
+                        options={[
+                          { value: 'read', label: 'Read' },
+                          { value: 'reply', label: 'Read and reply' },
+                          { value: 'edit', label: 'Read, reply and edit' }
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  <div className='space-y-1.5'>
+                    <Label>
+                      Collection <span className='text-red-500'>*</span>
+                    </Label>
+                    <Input
+                      value={(optsState.collection as string) ?? ''}
+                      onChange={(e) => setOpt('collection', e.target.value)}
+                      placeholder='requests'
+                      className='font-mono text-[13px]'
+                    />
+                  </div>
+                  <div className='grid grid-cols-2 gap-3'>
+                    <div className='space-y-1.5'>
+                      <Label>
+                        Record id <span className='text-red-500'>*</span>
+                      </Label>
+                      <Input
+                        value={(optsState.item as string) ?? ''}
+                        onChange={(e) => setOpt('item', e.target.value)}
+                        placeholder='{{keys}}'
+                        className='font-mono text-[13px]'
+                      />
+                    </div>
+                    <div className='space-y-1.5'>
+                      <Label>
+                        Organisation item <span className='text-red-500'>*</span>
+                      </Label>
+                      <Input
+                        value={(optsState.org_item as string) ?? ''}
+                        onChange={(e) => setOpt('org_item', e.target.value)}
+                        placeholder='{{record.organisation}}'
+                        className='font-mono text-[13px]'
+                      />
+                    </div>
+                  </div>
+                  <div className='space-y-1.5'>
+                    <Label>Partner workspace id</Label>
+                    <Input
+                      value={(optsState.workspace as string) ?? ''}
+                      onChange={(e) => setOpt('workspace', e.target.value)}
+                      placeholder='Only needed when two workspaces share the organisation'
+                      className='font-mono text-[13px]'
+                    />
+                  </div>
+                </>
+              )}
               {op.type === 'item-read' && (
                 <>
                   <div className='rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-900/20 px-3 py-2 text-[11px] text-indigo-700 dark:text-indigo-400'>
@@ -2584,6 +2671,9 @@ function AddOperationDialog({
                     </SelectItem>
                     <SelectItem value='item-write'>
                       Write Records — update or create records
+                    </SelectItem>
+                    <SelectItem value='partner-share'>
+                      Partner share — share a record with a partner organisation
                     </SelectItem>
                     {(registeredOpsForAdd ?? []).length > 0 && (
                       <>

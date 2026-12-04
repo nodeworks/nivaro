@@ -1,0 +1,264 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { markEndlessStream } from '../../lib/drain-streams.js'
+import { appMap } from '../app-state.js'
+import { bindFromRequest, checkBind } from '../socket-access.js'
+import { captureTenant } from '../tenant-capture.js'
+import { trackSse } from '../traffic-taps/realtime.js'
+import { onPartnerEvent } from './bus.js'
+import { partnerViewFor } from './config.js'
+import { PartnerRefusal } from './errors.js'
+import type { PartnerBusEvent, PartnerCaller } from './types.js'
+import { partnerMayOn, partnerWallOf } from './wall.js'
+
+/**
+ * The partner event stream (GET /api/partner/events): server-sent events of KINDS and IDS only
+ * (`{kind, collection?, id?}`), never a value, a writer id or an organisation name. Each event
+ * is judged against the caller's organisation at send time:
+ *  - `record_changed`: only when a field the caller's view can read changed AND the row is
+ *    visible to the caller's organisation (bulk notices and aspect-only changes never reach a
+ *    stream);
+ *  - `share_added` / `share_removed`: only for the caller's organisation (a removal is still sent,
+ *    its row no longer being visible);
+ *  - `notification`: only for the caller.
+ * The stream ends on `member_disabled` (the caller), `org_disabled` (the caller's organisation),
+ * and at the next heartbeat when the session ended or the caller is no longer an active partner.
+ * Up to MAX_STREAMS_PER_USER open per person (the oldest is closed).
+ */
+
+export const PARTNER_HEARTBEAT_MS = 15_000
+export const MAX_STREAMS_PER_USER = 3
+/** A client reading slower than this many unwritten bytes is closed (it reconnects). */
+const MAX_BUFFERED_BYTES = 1024 * 1024
+/** Events waiting to be judged, per stream; past this the stream closes (it reconnects). */
+export const MAX_PENDING_EVENTS = 500
+/** A heartbeat check that has not answered by then counts as failed (the stream closes). */
+export const HEARTBEAT_CHECK_TIMEOUT_MS = 10_000
+
+function withTimeout(p: Promise<boolean>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      () => {
+        clearTimeout(t)
+        resolve(false)
+      }
+    )
+  })
+}
+
+type Closer = () => void
+/** Open streams per person, oldest first. */
+const byUser = appMap<string, Closer[]>()
+
+/** Closes every open stream of this process's default app (preClose; a shutdown also ends them). */
+export function closeAllPartnerStreams(): void {
+  for (const list of [...byUser.values()]) for (const close of [...list]) close()
+}
+
+/** The wire frame of one event; the keys are always a subset of {kind, collection, id}. */
+function frame(kind: string, collection?: string, id?: string): string {
+  const data: { kind: string; collection?: string; id?: string } = { kind }
+  if (collection !== undefined) data.collection = collection
+  if (id !== undefined) data.id = id
+  return `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`
+}
+
+export function openPartnerStream(
+  app: FastifyInstance,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  caller: PartnerCaller
+): void {
+  const bind = bindFromRequest(req)
+  if (!bind) throw new PartnerRefusal('NOT_ALLOWED')
+  const inTenant = captureTenant()
+  const userId = caller.userId
+  const sessionUser = req.user
+
+  reply.hijack()
+  const raw = reply.raw
+  markEndlessStream(raw)
+  raw.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no'
+  })
+  trackSse(raw, 'events-sse')
+  raw.write(': connected\n\n')
+
+  let closed = false
+  let stopListening: () => void = () => {}
+  let heartbeat: ReturnType<typeof setInterval> | null = null
+  let list: Closer[] = []
+
+  function cleanup(): void {
+    if (closed) return
+    closed = true
+    if (heartbeat) clearInterval(heartbeat)
+    stopListening()
+    const at = list.indexOf(cleanup)
+    if (at >= 0) list.splice(at, 1)
+    if (list.length === 0) {
+      const mine = list
+      void inTenant(async () => {
+        if (byUser.get(userId) === mine && mine.length === 0) byUser.delete(userId)
+      }).catch(() => {})
+    }
+    try {
+      raw.end()
+    } catch {
+      /* already gone */
+    }
+  }
+
+  // One person, at most MAX_STREAMS_PER_USER streams: the oldest ones close.
+  list = byUser.get(userId) ?? []
+  byUser.set(userId, list)
+  list.push(cleanup)
+  while (list.length > MAX_STREAMS_PER_USER) list[0]?.()
+
+  function send(text: string): void {
+    if (closed) return
+    if ((raw.writableLength ?? 0) > MAX_BUFFERED_BYTES) {
+      cleanup()
+      return
+    }
+    try {
+      raw.write(text)
+    } catch {
+      cleanup()
+    }
+  }
+
+  /** What this event means for this caller: a frame to send, or nothing. */
+  async function judge(e: PartnerBusEvent): Promise<void> {
+    switch (e.kind) {
+      case 'notification':
+        if (e.userId === userId) send(frame('notification'))
+        return
+      case 'share_removed':
+        if (e.orgId === caller.orgId) send(frame(e.kind, e.collection, e.item))
+        return
+      case 'share_added':
+        if (e.orgId !== caller.orgId) return
+        if ((await partnerMayOn(caller, e.collection, e.item)) !== null)
+          send(frame(e.kind, e.collection, e.item))
+        return
+      case 'record_changed': {
+        if (e.item === '*') return // a bulk notice is never sent (an older replica may relay one)
+        // Only a change to a field the caller's view can read is news; the names stay here.
+        const view = await partnerViewFor(caller.workspaceId, e.collection)
+        if (!view) return
+        if (e.action !== 'create') {
+          // Only a change to a field the caller's view can read is news; a create is news.
+          if (!e.changedFields?.length) return
+          const readable = new Set(view.readable.map((f) => f.toLowerCase()))
+          if (!e.changedFields.some((f) => readable.has(f.toLowerCase()))) return
+        }
+        if ((await partnerMayOn(caller, e.collection, e.item)) !== null)
+          send(frame(e.kind, e.collection, e.item))
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  // Events wait in order, one record change per record (merged), and are judged one at a time.
+  // A disable never waits behind them; a stream that falls too far behind closes (it reconnects).
+  const pending = new Map<string, PartnerBusEvent>()
+  let seq = 0
+  let draining = false
+  async function drain(): Promise<void> {
+    if (draining) return
+    draining = true
+    try {
+      while (!closed && pending.size > 0) {
+        const [key, e] = pending.entries().next().value as [string, PartnerBusEvent]
+        pending.delete(key)
+        try {
+          await inTenant(() => judge(e))
+        } catch {
+          /* a judge that fails sends nothing (never a guess) */
+        }
+      }
+    } finally {
+      draining = false
+    }
+  }
+  stopListening = onPartnerEvent((e) => {
+    if (closed) return
+    if (
+      (e.kind === 'member_disabled' && e.userId === userId) ||
+      (e.kind === 'org_disabled' && e.orgId === caller.orgId)
+    ) {
+      pending.clear()
+      cleanup()
+      return
+    }
+    if (e.kind === 'member_disabled' || e.kind === 'org_disabled') return
+    if (e.kind === 'record_changed') {
+      const key = `rc:${e.collection}:${e.item}`
+      const before = pending.get(key)
+      if (before && before.kind === 'record_changed') {
+        const names = new Set([...(before.changedFields ?? []), ...(e.changedFields ?? [])])
+        pending.set(key, {
+          ...e,
+          changedFields: [...names],
+          action: e.action === 'create' || before.action === 'create' ? 'create' : e.action
+        })
+      } else pending.set(key, e)
+    } else pending.set(`o:${seq++}`, e)
+    if (pending.size > MAX_PENDING_EVENTS) {
+      pending.clear()
+      cleanup()
+      return
+    }
+    void drain()
+  })
+
+  // Every heartbeat: the session is still good and the caller is still an active partner of the
+  // same organisation. Any check that fails closes the stream: the client reconnects and is
+  // judged again from the start.
+  async function stillAllowed(): Promise<boolean> {
+    let ok = true
+    try {
+      if (await inTenant(() => checkBind(app.redis, userId, bind))) ok = false
+    } catch {
+      ok = false
+    }
+    try {
+      const wall = await inTenant(() => partnerWallOf(sessionUser))
+      if (
+        wall.kind !== 'partner' ||
+        wall.caller.userId !== userId ||
+        wall.caller.orgId !== caller.orgId ||
+        wall.caller.workspaceId.toLowerCase() !== caller.workspaceId.toLowerCase()
+      )
+        ok = false
+    } catch {
+      ok = false
+    }
+    return ok
+  }
+  let checking = false
+  heartbeat = setInterval(() => {
+    if (closed || checking) return
+    checking = true
+    void withTimeout(stillAllowed(), HEARTBEAT_CHECK_TIMEOUT_MS).then((ok) => {
+      checking = false
+      if (closed) return
+      if (ok) send(': hb\n\n')
+      else cleanup()
+    })
+  }, PARTNER_HEARTBEAT_MS)
+  heartbeat.unref()
+
+  req.raw.on('close', cleanup)
+  req.raw.on('error', cleanup)
+}

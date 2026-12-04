@@ -84,10 +84,21 @@ export async function up(knex: Knex): Promise<void> {
       t.boolean('is_org_admin').notNullable().defaultTo(false)
       t.string('status', 16).notNullable().defaultTo('pending')
       t.dateTime('setup_until').nullable()
+      // The emailed sign-in code is this person's second factor (core members; the workspace's
+      // second-factor rule may still refuse it).
+      t.boolean('email_factor').notNullable().defaultTo(false)
       t.uuid('invited_by').nullable()
       t.dateTime('created_at').nullable().defaultTo(utcNow(knex))
       t.dateTime('updated_at').nullable().defaultTo(utcNow(knex))
       t.index(['org_id'], 'ix_nivaro_partner_members_org')
+    })
+
+  if (
+    (await knex.schema.hasTable('nivaro_partner_members')) &&
+    !(await knex.schema.hasColumn('nivaro_partner_members', 'email_factor'))
+  )
+    await knex.schema.alterTable('nivaro_partner_members', (t) => {
+      t.boolean('email_factor').notNullable().defaultTo(false)
     })
 
   if (!(await knex.schema.hasTable('nivaro_partner_invites')))

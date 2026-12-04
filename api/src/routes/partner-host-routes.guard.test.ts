@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../config.js', () => ({
@@ -20,12 +20,46 @@ vi.mock('../config.js', () => ({
   }
 }))
 
+// A partner host from the database (nivaro_partner_hosts), judged by the late gate: its row is
+// faked here (active, a configured partner workspace, the SHA-256 of DB_PROOF).
+const dbHost = vi.hoisted(() => ({
+  hostname: 'suppliers.test',
+  workspace: '0a0b0c0d-0000-4000-8000-00000000beef',
+  // sha256('5d1c8e2a7f4b9036e1d5c8a2f7b4e9036c1d5a8e')
+  proofHash: '',
+  proof: '5d1c8e2a7f4b9036e1d5c8a2f7b4e9036c1d5a8e'
+}))
+vi.mock('../services/partner/config.js', async (orig) => {
+  const real = (await orig()) as Record<string, unknown>
+  const { createHash } = await import('node:crypto')
+  dbHost.proofHash = createHash('sha256').update(dbHost.proof).digest('hex')
+  return {
+    ...real,
+    partnerConfig: async () => ({
+      workspaces: new Map([[dbHost.workspace, { workspaceId: dbHost.workspace }]]),
+      hosts: [
+        {
+          id: 1,
+          workspaceId: dbHost.workspace,
+          hostname: dbHost.hostname,
+          origin: null,
+          proofHash: dbHost.proofHash,
+          status: 'active'
+        }
+      ],
+      views: new Map()
+    })
+  }
+})
+
 import fastifyCors from '@fastify/cors'
 import Fastify, { type FastifyInstance } from 'fastify'
 import {
+  PARTNER_HOST_HEADER,
   PARTNER_PROOF_HEADER,
   type PartnerHost,
-  partnerHostGate,
+  partnerHostEarlyGate,
+  partnerHostLateGate,
   partnerRouteAllowed,
   resetPartnerHostsForTest
 } from '../services/partner-hosts.js'
@@ -35,13 +69,16 @@ import {
  * public plugins server.ts mounts, plus an extension-registered route) is asked for on a partner
  * host. Only the partner list may answer there; everything else must meet the gate's 404. A
  * valid proof on an unknown host, or a proof header that is present but invalid (wrong, junk,
- * empty), gets nothing at all. The partner host NAME alone (Host or X-Forwarded-Host, with no
- * proof header) is internal: nothing is refused.
+ * empty), gets nothing at all. The partner host NAME alone (Host, X-Forwarded-Host or the edge's
+ * x-nivaro-partner-host, with no proof header) is internal: nothing is refused. With a valid
+ * proof the edge's host header picks the host even when a proxy rewrote X-Forwarded-Host to the
+ * API's own name.
  *
- * Hook order as in server.ts: the gate first, then CORS (so a preflight on the partner host meets
- * the gate, not CORS), then a terminator that answers {passed, route} — no handler runs, so the
- * test judges the gate over the real route table without a database. The source-order test at
- * the end keeps the gate the FIRST hook of server.ts and realtime-server.ts.
+ * Hook order as in a self-hosted server.ts: the early gate first, the late gate (database hosts)
+ * right after it, then CORS (so a preflight on the partner host meets the gate, not CORS), then a
+ * terminator that answers {passed, route} — no handler runs, so the test judges the gates over
+ * the real route table without a database (the partner host rows are faked). The source-order
+ * test at the end keeps the early gate the FIRST hook of server.ts and realtime-server.ts.
  */
 
 const PROOF = '9f3b7c1d5e8a2f604b9c3d7e1a5f8b2c'
@@ -76,7 +113,8 @@ beforeAll(async () => {
     const methods = Array.isArray(route.method) ? route.method : [route.method]
     for (const method of methods) routes.push({ method, url: route.url, path: fill(route.url) })
   })
-  app.addHook('onRequest', partnerHostGate)
+  app.addHook('onRequest', partnerHostEarlyGate)
+  app.addHook('onRequest', partnerHostLateGate)
   // As server.ts: CORS answers preflights in its own root onRequest hook, after the gate.
   await app.register(fastifyCors, { origin: '*', credentials: false })
   app.addHook('onRequest', async (req, reply) => {
@@ -101,6 +139,15 @@ beforeAll(async () => {
   await app.register(formStatusPublicRoutes)
   await app.register(oauthPublicRoutes)
   await app.register(statusPublicRoutes)
+  // A stand-in partner API route (the partner API's own routes come with its tasks): anything
+  // under /api/partner/ answers on every partner host, any method.
+  await app.register(
+    async (f) => {
+      f.get('/partner/guard-probe/:id', async () => ({ ok: true }))
+      f.post('/partner/guard-probe/:id', async () => ({ ok: true }))
+    },
+    { prefix: '/api' }
+  )
   // An extension's routes, the way the loader mounts them (ctx.app.register under /api).
   await app.register(
     async (f) => {
@@ -127,6 +174,20 @@ async function ask(method: string, url: string, headers: Record<string, string>)
 
 const REFUSED = JSON.stringify({ error: 'Not found' })
 const partner = { host: 'portal.test', [PARTNER_PROOF_HEADER]: PROOF }
+const onDbHost = () => ({ host: dbHost.hostname, [PARTNER_PROOF_HEADER]: dbHost.proof })
+const DB_HOST: PartnerHost = { host: dbHost.hostname, workspace: dbHost.workspace, routes: [] }
+
+/** The partner API answers on every non-strict partner host, any method (written out here). */
+const isPartnerApi = (url: string) => url.startsWith('/api/partner/')
+/** The real deployment shape: the edge adds the proof and its host header, a proxy in between
+ *  (Traefik v3) overwrote X-Forwarded-Host with the API's own name. */
+const API_HOST = 'efp-staging-api.example.com'
+const viaEdge = {
+  host: API_HOST,
+  'x-forwarded-host': API_HOST,
+  [PARTNER_HOST_HEADER]: 'portal.test',
+  [PARTNER_PROOF_HEADER]: PROOF
+}
 
 /** What may answer on the partner host, written out independently of the module's own list. */
 const MAY_ANSWER = new Set([
@@ -179,10 +240,68 @@ describe('partner host route guard', () => {
       }
     }
     expect(leaks).toEqual([])
-    // Exactly the sign-in / identity set answers among core routes, nothing more.
-    expect(answered.filter((a) => !MAY_ANSWER.has(a))).toEqual([])
+    // Exactly the sign-in / identity set and the partner API answer among core routes.
+    expect(answered.filter((a) => !MAY_ANSWER.has(a) && !isPartnerApi(a.split(' ')[1]))).toEqual([])
     expect(answered.length).toBeGreaterThan(0)
     expect(answered).not.toContain('PATCH /api/auth/me')
+  }, 180_000)
+
+  it('on a database partner host, only the sign-in set and the partner API answer', async () => {
+    const leaks: string[] = []
+    const answered: string[] = []
+    for (const r of routes) {
+      const inside = await ask(r.method, r.path, { host: INTERNAL })
+      const outside = await ask(r.method, r.path, onDbHost())
+      const expected =
+        inside.route !== null &&
+        (MAY_ANSWER.has(`${r.method} ${r.url}`) || isPartnerApi(r.url)) &&
+        partnerRouteAllowed(DB_HOST, r.method, inside.route)
+      if (expected) {
+        answered.push(`${r.method} ${r.url}`)
+        if (outside.status !== 200 || outside.route !== inside.route)
+          leaks.push(`${r.method} ${r.url}: listed but refused (${outside.status})`)
+      } else if (outside.status !== 404 || (r.method !== 'HEAD' && outside.body !== REFUSED)) {
+        leaks.push(
+          `${r.method} ${r.url}: answered on the database partner host (${outside.status})`
+        )
+      }
+    }
+    expect(leaks).toEqual([])
+    expect(answered.some((a) => isPartnerApi(a.split(' ')[1]))).toBe(true)
+    expect(answered).toContain('GET /api/auth/me')
+    // A wrong proof, or the right proof on another host: nothing at all.
+    for (const headers of [
+      { host: dbHost.hostname, [PARTNER_PROOF_HEADER]: 'w'.repeat(40) },
+      { host: INTERNAL, [PARTNER_PROOF_HEADER]: dbHost.proof }
+    ])
+      for (const r of routes) {
+        const a = await ask(r.method, r.path, headers)
+        if (a.status !== 404 || (r.method !== 'HEAD' && a.body !== REFUSED))
+          leaks.push(`${r.method} ${r.url} ${JSON.stringify(headers)}: ${a.status}`)
+      }
+    expect(leaks).toEqual([])
+  }, 240_000)
+
+  it('with the proof, the edge host header picks the partner host over X-Forwarded-Host', async () => {
+    const differences: string[] = []
+    let answered = 0
+    for (const r of routes) {
+      const direct = await ask(r.method, r.path, partner)
+      const edge = await ask(r.method, r.path, viaEdge)
+      if (edge.status === 200) answered++
+      if (edge.status !== direct.status || edge.body !== direct.body)
+        differences.push(`${r.method} ${r.url}: ${edge.status} vs ${direct.status}`)
+    }
+    expect(differences).toEqual([])
+    expect(answered).toBeGreaterThan(0)
+    // A listed route answers (not the 404 a strict host gets); an internal one does not.
+    const listed = await ask('POST', '/api/auth/login/password', viaEdge)
+    expect(listed.status).toBe(200)
+    expect(listed.route).toBe('/api/auth/login/password')
+    expect((await ask('GET', '/api/items/x', viaEdge)).status).toBe(404)
+    // Without the edge header, the same request is strict: nothing answers (the staging bug).
+    const { [PARTNER_HOST_HEADER]: _h, ...noHeader } = viaEdge
+    expect((await ask('POST', '/api/auth/login/password', noHeader)).status).toBe(404)
   }, 180_000)
 
   it('a valid proof on an unconfigured host, or a present but invalid proof, gets nothing', async () => {
@@ -194,7 +313,14 @@ describe('partner host route guard', () => {
       // A proof header that is present but wrong, junk-only or empty is never internal.
       { host: 'portal.test', [PARTNER_PROOF_HEADER]: 'x'.repeat(48) },
       { host: 'portal.test', [PARTNER_PROOF_HEADER]: 'junk, more' },
-      { host: 'portal.test', [PARTNER_PROOF_HEADER]: '' }
+      { host: 'portal.test', [PARTNER_PROOF_HEADER]: '' },
+      // The edge's host header naming an unknown host, empty, or a duplicate: strict, even on
+      // the partner host name.
+      { ...viaEdge, host: 'portal.test', [PARTNER_HOST_HEADER]: INTERNAL },
+      { ...viaEdge, [PARTNER_HOST_HEADER]: '' },
+      { ...viaEdge, [PARTNER_HOST_HEADER]: 'portal.test, portal.test' },
+      // An invalid proof never lets the edge's host header pick a host.
+      { ...viaEdge, [PARTNER_PROOF_HEADER]: 'junk' }
     ])
       for (const r of routes) {
         const a = await ask(r.method, r.path, headers)
@@ -249,9 +375,15 @@ describe('partner host route guard', () => {
         host: 'api:3055',
         'x-forwarded-host': 'portal.test'
       })
+      // The edge's host header with no proof is ignored entirely.
+      const byEdgeHeader = await ask(r.method, r.path, {
+        host: INTERNAL,
+        [PARTNER_HOST_HEADER]: 'portal.test'
+      })
       for (const [label, a] of [
         ['host', byHost],
-        ['x-forwarded-host', byForward]
+        ['x-forwarded-host', byForward],
+        [PARTNER_HOST_HEADER, byEdgeHeader]
       ] as const)
         if (a.status !== inside.status || a.body !== inside.body)
           differences.push(`${r.method} ${r.url} (${label}): ${a.status} vs ${inside.status}`)
@@ -293,19 +425,126 @@ describe('partner host gate order (source)', () => {
   const CAN_ANSWER =
     /app\.addHook\(\s*'(onRequest|preParsing|preValidation|preHandler)'|app\.register\(|\b(?:register|start)[A-Z]\w*\(app\b/g
 
-  for (const [file, fn] of [
-    ['server.ts', 'export async function buildServer'],
-    ['realtime-server.ts', 'export async function buildRealtimeServer']
+  for (const [file, fn, multiTenant] of [
+    ['server.ts', 'export async function buildServer', 'if (!isMultiTenant())'],
+    ['realtime-server.ts', 'export async function buildRealtimeServer', 'if (!shared)']
   ] as const) {
-    it(`${file}: the partner gate is the first hook that can answer a request`, () => {
+    it(`${file}: the early partner gate is the first hook that can answer a request`, () => {
       const src = readFileSync(join(SRC, file), 'utf8')
       const body = src.slice(src.indexOf(fn))
-      const gate = body.indexOf("app.addHook('onRequest', partnerHostGate)")
+      const gate = body.indexOf("app.addHook('onRequest', partnerHostEarlyGate)")
       expect(gate, 'gate registered').toBeGreaterThan(0)
       const earlier = [...body.matchAll(CAN_ANSWER)]
         .filter((m) => (m.index ?? 0) < gate)
         .map((m) => m[0])
       expect(earlier).toEqual([])
     })
+
+    it(`${file}: the late gate follows the early gate (single app) or the tenant hook`, () => {
+      const src = readFileSync(join(SRC, file), 'utf8')
+      const body = src.slice(src.indexOf(fn))
+      const early = body.indexOf("app.addHook('onRequest', partnerHostEarlyGate)")
+      // Single app: the very next hook registration.
+      const single = body.indexOf(`${multiTenant} app.addHook('onRequest', partnerHostLateGate)`)
+      expect(single, 'late gate right after the early gate').toBeGreaterThan(early)
+      const between = [...body.slice(early + 1, single).matchAll(CAN_ANSWER)].map((m) => m[0])
+      expect(between).toEqual([])
+      // Multi-tenant: the line right after the tenant hook.
+      const tenant = body.indexOf("app.addHook('onRequest', tenantHook)")
+      expect(tenant).toBeGreaterThan(early)
+      const next = [...body.slice(tenant + 1).matchAll(CAN_ANSWER)][0]?.[0]
+      expect(next).toBe("app.addHook('onRequest'")
+      expect(body.slice(tenant + 1).match(/app\.addHook\('onRequest', (\w+)\)/)?.[1]).toBe(
+        'partnerHostLateGate'
+      )
+    })
   }
+})
+
+describe('partner host name (source)', () => {
+  const SRC = join(import.meta.dirname, '..')
+  function sources(dir: string, out: string[] = []): string[] {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name)
+      if (statSync(p).isDirectory()) {
+        if (name !== 'test' && name !== 'node_modules') sources(p, out)
+      } else if (name.endsWith('.ts') && !name.endsWith('.test.ts') && !name.endsWith('.d.ts'))
+        out.push(p)
+    }
+    return out
+  }
+  const files = sources(SRC).map((p) => ({ rel: relative(SRC, p), src: readFileSync(p, 'utf8') }))
+
+  it('only services/partner-hosts.ts reads the edge host header', () => {
+    const readers = files
+      .filter((f) => /x-nivaro-partner-host|PARTNER_HOST_HEADER/.test(f.src))
+      .map((f) => f.rel)
+    expect(readers).toEqual(['services/partner-hosts.ts'])
+  })
+
+  it('partnerHostNameOf stays private to partner-hosts.ts', () => {
+    const src = files.find((f) => f.rel === 'services/partner-hosts.ts')?.src ?? ''
+    expect(src).not.toMatch(/export\s+(async\s+)?function\s+partnerHostNameOf\b/)
+    expect(src).not.toMatch(/export\s*\{[^}]*\bpartnerHostNameOf\b/)
+    const callers = files
+      .filter((f) => f.rel !== 'services/partner-hosts.ts' && /\bpartnerHostNameOf\(/.test(f.src))
+      .map((f) => f.rel)
+    expect(callers).toEqual([])
+  })
+
+  it('partner-hosts.ts reads the request host in partnerHostNameOf only', () => {
+    // Code only: the comments describe req.hostname.
+    const src = (files.find((f) => f.rel === 'services/partner-hosts.ts')?.src ?? '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+    const start = src.indexOf('function partnerHostNameOf(')
+    const end = src.indexOf('\n}\n', start)
+    expect(start).toBeGreaterThan(0)
+    const reads = [...src.matchAll(/req\.hostname|headers\.host\b|x-forwarded-host'?\]/g)]
+    expect(reads.length).toBeGreaterThan(0)
+    for (const m of reads) {
+      const at = m.index ?? 0
+      expect(at > start && at < end, `${m[0]} outside partnerHostNameOf`).toBe(true)
+    }
+  })
+
+  /** Every file that makes a partner decision on a request resolves the host through
+   *  partnerHostOf (cached on the request) — never by reading the host itself. Files that read a
+   *  host for something else are listed with the reason. */
+  const HOST_READ_FOR_OTHER_REASONS: Record<string, string> = {
+    'plugins/graphql.ts': 'builds a URL base for the upgrade path; partner check = proof only',
+    'services/socket-handshake-session.ts': 'Origin check of the socket handshake',
+    'services/partner/invites.ts':
+      'reads the STORED nivaro_partner_hosts.hostname for mailed-link origins; the request host comes from partnerHostOf'
+  }
+  it('partner code never reads the request host itself', () => {
+    const PARTNER = /partner-hosts\.js|partner-accounts\.js|partner-auth\.js|\.partnerHost\b/
+    const HOST_READ = /\.hostname\b|headers\.host\b|headers\[['"]host['"]\]|x-forwarded-host/
+    const offenders = files
+      .filter((f) => f.rel !== 'services/partner-hosts.ts')
+      .filter((f) => PARTNER.test(f.src) && HOST_READ.test(f.src))
+      .map((f) => f.rel)
+      .filter((rel) => !(rel in HOST_READ_FOR_OTHER_REASONS))
+    expect(offenders).toEqual([])
+    for (const rel of Object.keys(HOST_READ_FOR_OTHER_REASONS))
+      expect(
+        files.some((f) => f.rel === rel && PARTNER.test(f.src) && HOST_READ.test(f.src)),
+        `stale entry ${rel}`
+      ).toBe(true)
+  })
+
+  it('the call sites that resolve a request partner host', () => {
+    const callers = files
+      .filter((f) => f.rel !== 'services/partner-hosts.ts' && /\bpartnerHostOf\(/.test(f.src))
+      .map((f) => f.rel)
+      .sort()
+    expect(callers).toEqual([
+      'middleware/authenticate.ts',
+      'middleware/workspace.ts',
+      'routes/auth.ts',
+      'routes/partner-auth.ts',
+      'routes/partner/guard.ts',
+      'services/partner/invites.ts'
+    ])
+  })
 })

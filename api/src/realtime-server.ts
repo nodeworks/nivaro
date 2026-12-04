@@ -26,7 +26,7 @@ import { trackError } from './services/error-tracking.js'
 import { instanceKey } from './services/instance-key.js'
 import { INSTANCE_ID } from './services/instance-roster.js'
 import { retiredRefusal } from './services/maintenance-freeze.js'
-import { partnerHostGate } from './services/partner-hosts.js'
+import { partnerHostEarlyGate, partnerHostLateGate } from './services/partner-hosts.js'
 import { realtimeBoardRuns, realtimeRoleProblem } from './services/process-role.js'
 import {
   DB_BUDGET_MS,
@@ -133,13 +133,18 @@ export async function buildRealtimeServer(): Promise<FastifyInstance> {
 
   // Partner hosts (services/partner-hosts.ts): the FIRST onRequest hook here too — streams never
   // answer on a partner host, so a misrouted partner request meets a 404 before CORS or anything.
-  // Off on a shared deployment (partner hosts are refused in any multi-tenant mode).
-  app.addHook('onRequest', partnerHostGate)
+  // The late gate (a database host's row) runs right after it, or after the tenant hook on a
+  // shared deployment.
+  app.addHook('onRequest', partnerHostEarlyGate)
+  if (!shared) app.addHook('onRequest', partnerHostLateGate)
 
   // A Hub shared deployment: every request runs inside the app its host names (first, as on a
   // shared web process — every later hook, the session store included, reads the app from it).
   // /api/ready answers about the process and needs no app.
-  if (shared) app.addHook('onRequest', tenantHook)
+  if (shared) {
+    app.addHook('onRequest', tenantHook)
+    app.addHook('onRequest', partnerHostLateGate)
+  }
 
   // POST /api/graphql/stream carries a JSON body; same parser as server.ts (empty = no body,
   // prototype keys stripped).

@@ -722,6 +722,34 @@ export interface ExtensionContext {
       uploaderUserId: string
     ): Promise<{ id: string; name: string; size: number }>
   }
+  /** Partner workspaces: share a record with a partner organisation from code. Optional: older
+   *  APIs, and installs without partner workspaces, do not offer it. A share made here is a
+   *  'code' share (reference `ext:<extension id>`): it shows as code-made, can be removed only
+   *  from code (`unshare`), and never touches access a record's sharing field gives. The
+   *  organisation is named by its linked item (the row of the workspace's organisation
+   *  collection). Both throw a coded refusal (NOT_FOUND when the organisation, the collection's
+   *  partner view or the record is missing, INVALID for a bad `may`). */
+  partners?: {
+    share(input: {
+      collection: string
+      item: string
+      /** The linked item (id) of the organisation. */
+      orgItem: string
+      /** The partner workspace id. Required when the same linked item is an organisation in more
+       *  than one partner workspace (else the call is refused, INVALID). */
+      workspace?: string
+      /** Default 'read'. */
+      may?: 'read' | 'reply' | 'edit'
+    }): Promise<{ id: number }>
+    /** Removes this extension's kind of share ('code' source) of the record from the organisation;
+     *  answers how many rows went. */
+    unshare(input: {
+      collection: string
+      item: string
+      orgItem: string
+      workspace?: string
+    }): Promise<number>
+  }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {
     /** Record ids of `collection` whose CURRENT step `userId` owns — the My

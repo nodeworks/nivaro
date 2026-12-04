@@ -87,7 +87,11 @@ import { importerServes } from './services/import-handoff.js'
 import { maintenanceFreezeHook, retiredRequestHook } from './services/maintenance-freeze.js'
 import { markMcpInnerRequest } from './services/mcp-config.js'
 import { registerCorePartnerAccounts } from './services/partner/membership.js'
-import { partnerHostGate, partnerHostsProblem } from './services/partner-hosts.js'
+import {
+  partnerHostEarlyGate,
+  partnerHostLateGate,
+  partnerHostsProblem
+} from './services/partner-hosts.js'
 import { processRole } from './services/process-role.js'
 import { registerQueueSnapshotCron } from './services/queue-snapshots.js'
 import {
@@ -215,14 +219,18 @@ export async function buildServer() {
     return payload
   })
 
-  // ─── Partner hosts (PARTNER_HOSTS + PARTNER_HOST_PROOF) ────────────────────
-  // The FIRST onRequest hook of the process: a request carrying the edge proxy's proof is a
-  // partner request, and only its host's listed routes answer — everything else 404s here,
-  // before CORS preflights, rate limits, the session, every plugin's hooks and every route
-  // (services/partner-hosts.ts; the source-order test in routes/partner-host-routes.guard.test.ts
-  // keeps it first). Off unless configured; off in any multi-tenant mode. Refused partner
-  // requests skip the anonymous rate limit by design: the gate is cheap and answers before it.
-  app.addHook('onRequest', partnerHostGate)
+  // ─── Partner hosts (nivaro_partner_hosts; PARTNER_HOSTS + PARTNER_HOST_PROOF override) ──
+  // The FIRST onRequest hook of the process: a request carrying the edge proxy's proof (in cloud,
+  // the Worker's partner header) is a partner request, and only what may answer on a partner host
+  // passes — everything else 404s here, before CORS preflights, rate limits, the session, every
+  // plugin's hooks and every route (services/partner-hosts.ts; the source-order test in
+  // routes/partner-host-routes.guard.test.ts keeps it first). Synchronous: a database host is
+  // provisional (strict) until the late gate reads its row — right after this hook self-hosted,
+  // right after the tenant hook in a multi-tenant process (a tenant's tables are readable only
+  // then). Refused partner requests skip the anonymous rate limit by design: the gate is cheap
+  // and answers before it.
+  app.addHook('onRequest', partnerHostEarlyGate)
+  if (!isMultiTenant()) app.addHook('onRequest', partnerHostLateGate)
 
   // An importer (NIVARO_ROLE=importer) runs staged imports and nothing else: it answers health,
   // readiness, version and metrics, and 404s every other path with a sentence (a misrouted
@@ -245,6 +253,8 @@ export async function buildServer() {
   // registered — behaviour is identical to before for self-hosted users.
   if (isMultiTenant()) {
     app.addHook('onRequest', tenantHook)
+    // Partner hosts: a candidate's host row is read in its tenant (services/partner-hosts.ts).
+    app.addHook('onRequest', partnerHostLateGate)
   }
   // Nivaro Cloud operator routes (not on a Hub shared deployment).
   if (isNivaroCloud()) {

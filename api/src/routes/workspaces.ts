@@ -5,7 +5,7 @@ import { inThisSchema } from '../db/dialect/h1.js'
 import { db } from '../db/index.js'
 import { rawRows } from '../db/raw-rows.js'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
-import { fetchDefaultWorkspaceId } from '../middleware/workspace.js'
+import { fetchDefaultWorkspaceId, forgetPartnerWorkspaceIds } from '../middleware/workspace.js'
 import { logActivity } from '../services/activity.js'
 import {
   bustMailBrandingCache,
@@ -25,9 +25,21 @@ interface Workspace {
   mail_color: string | null
   mail_sender_name: string | null
   mail_footer: string | null
+  /** 'internal' (null reads internal) | 'partner' (migration 603). */
+  kind?: string | null
   created_at: Date
   updated_at: Date
 }
+
+/** A partner workspace is configured through the partner admin routes and never worked in. */
+const isPartnerKind = (w: { kind?: unknown } | null | undefined) =>
+  String(w?.kind ?? '').toLowerCase() === 'partner'
+
+/** A workspace as the API answers it: `kind` always present ('internal' when unset). */
+const withKind = <T extends { kind?: unknown }>(w: T) => ({
+  ...w,
+  kind: isPartnerKind(w) ? 'partner' : 'internal'
+})
 
 /** Mail branding fields (#1463) as a request body carries them. */
 interface MailBrandingBody {
@@ -499,8 +511,8 @@ export async function workspacesRoutes(app: FastifyInstance) {
 
   // List — any authenticated user
   app.get('/', { preHandler: authenticate }, async (_req, reply) => {
-    const data = await db<Workspace>('nivaro_workspaces').orderBy('name')
-    return reply.send({ data })
+    const rows = (await db<Workspace>('nivaro_workspaces').orderBy('name')) as Workspace[]
+    return reply.send({ data: rows.map(withKind) })
   })
 
   // Get one — any authenticated user
@@ -508,7 +520,7 @@ export async function workspacesRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string }
     const workspace = await db<Workspace>('nivaro_workspaces').where({ id }).first()
     if (!workspace) return reply.code(404).send({ error: 'Not found' })
-    return reply.send({ data: workspace })
+    return reply.send({ data: withKind(workspace) })
   })
 
   // Usage counters vs quota limits — any authenticated user
@@ -530,7 +542,16 @@ export async function workspacesRoutes(app: FastifyInstance) {
       icon?: string
       color?: string
       template_id?: number
+      kind?: unknown
     } & MailBrandingBody
+    // A partner workspace is created only through the partner admin routes (with its settings).
+    if (body.kind !== undefined && body.kind !== null && body.kind !== 'internal')
+      return reply.code(400).send({
+        error:
+          body.kind === 'partner'
+            ? 'A partner workspace is created from the partner workspace settings, not here'
+            : "kind must be 'internal'"
+      })
     const branding = mailBrandingUpdate(body)
     if ('error' in branding) return reply.code(400).send({ error: branding.error })
     const id = randomUUID()
@@ -605,11 +626,17 @@ export async function workspacesRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string }
     const existing = await db<Workspace>('nivaro_workspaces').where({ id }).first()
     if (!existing) return reply.code(404).send({ error: 'Not found' })
+    if (isPartnerKind(existing))
+      return reply.code(409).send({
+        error:
+          'A partner workspace is deleted from the partner admin routes (DELETE /api/admin/partner/workspaces/:id)'
+      })
     const [{ count }] = await db('nivaro_workspaces').count('id as count')
     if (Number(count) <= 1) {
       return reply.code(400).send({ error: 'Cannot delete the last workspace' })
     }
     await db('nivaro_workspaces').where({ id }).delete()
+    forgetPartnerWorkspaceIds()
     await logActivity({
       action: 'delete',
       user: req.user?.id,
@@ -622,11 +649,13 @@ export async function workspacesRoutes(app: FastifyInstance) {
 
   // Switch current user's workspace. Membership is the role's workspace: a
   // role with no workspace belongs to all of them; one tied to a workspace may
-  // switch only to it (and back to the default). Admins switch anywhere.
+  // switch only to it (and back to the default). Admins switch anywhere but a partner workspace.
   app.post('/:id/switch', { preHandler: authenticate }, async (req, reply) => {
     const { id } = req.params as { id: string }
     const workspace = await db<Workspace>('nivaro_workspaces').where({ id }).first()
-    if (!workspace) return reply.code(404).send({ error: 'Workspace not found' })
+    // A partner workspace is never worked in: no one switches to it, admins included.
+    if (!workspace || isPartnerKind(workspace))
+      return reply.code(404).send({ error: 'Workspace not found' })
     if (!(await mayUseWorkspace(req.isAdmin, req.user!.role, workspace.id))) {
       return reply.code(403).send({ error: 'Your role does not belong to this workspace' })
     }

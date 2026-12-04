@@ -1,5 +1,6 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify'
 import { errorText } from '../../lib/db-refusal.js'
+import { authenticate } from '../../middleware/authenticate.js'
 import { logRouteError } from '../../services/error-log-level.js'
 import { trackError } from '../../services/error-tracking.js'
 import type { PartnerErrorCode } from '../../services/partner/errors.js'
@@ -11,6 +12,7 @@ import {
 import { partnerWallOf } from '../../services/partner/wall.js'
 import { partnerHostOf } from '../../services/partner-hosts.js'
 import { maskUrlQuery } from '../../services/secret-mask.js'
+import { currentTenantKey } from '../../services/tenant-rooms.js'
 
 /**
  * The partner API's gates (/api/partner/*). Every route runs `partnerHostOnly` first; every route
@@ -44,6 +46,39 @@ export async function requirePartnerCaller(req: FastifyRequest, reply: FastifyRe
     return refuse(reply, 'NOT_FOUND')
   req.partnerCaller = wall.caller
 }
+
+/** Requests per partner user per window, across the signed-in partner routes. */
+export const PARTNER_API_RATE_MAX = 300
+export const PARTNER_API_RATE_WINDOW_S = 5 * 60
+
+/**
+ * preHandler (after requirePartnerCaller): PARTNER_API_RATE_MAX requests per user per
+ * PARTNER_API_RATE_WINDOW_S (Redis fixed window; the key carries the tenant). One INCR per
+ * request; the window is set on the first count, and re-set only on the over-limit path when a
+ * key somehow has none (so a lost EXPIRE never locks a person out for good). Fails closed: no
+ * Redis or a Redis error answers BUSY.
+ */
+export async function partnerApiRateLimit(req: FastifyRequest, reply: FastifyReply) {
+  const userId = req.partnerCaller?.userId ?? req.user?.id
+  if (!userId) return refuse(reply, 'NOT_FOUND')
+  const redis = (req.server as { redis?: FastifyRequest['server']['redis'] }).redis
+  if (!redis) return refuse(reply, 'BUSY')
+  const key = `nvr:partner-api:${currentTenantKey()}:${String(userId).toLowerCase()}`
+  try {
+    const n = await redis.incr(key)
+    if (n === 1) await redis.expire(key, PARTNER_API_RATE_WINDOW_S)
+    else if (n > PARTNER_API_RATE_MAX) {
+      if ((await redis.ttl(key)) < 0) await redis.expire(key, PARTNER_API_RATE_WINDOW_S)
+      return refuse(reply, 'RATE_LIMITED')
+    }
+  } catch {
+    return refuse(reply, 'BUSY')
+  }
+}
+
+/** The preHandlers every signed-in partner route runs, after `partnerHostOnly` (index.ts adds
+ *  that first): authenticate, the partner caller, the per-user limit. */
+export const partnerCallerChain = [authenticate, requirePartnerCaller, partnerApiRateLimit]
 
 /** Fastify's own client-side errors (schema validation, unreadable / unsupported / oversized body). */
 function isClientRequestError(err: FastifyError): boolean {

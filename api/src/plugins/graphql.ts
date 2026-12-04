@@ -220,8 +220,9 @@ export async function graphqlPlugin(
     let found: { userId: string; bind: SocketBind } | null = null
     if (ticket) found = await inTenant(() => redeemStreamTicket(app.redis, ticket))
     // The realtime tier with partner hosts configured takes no direct static token
-    // (services/partner-accounts.ts directTokenSignInRefused); tickets stay accepted.
-    else if (token && !directTokenSignInRefused()) {
+    // (services/partner-accounts.ts directTokenSignInRefused, judged inside the connection's
+    // app); tickets stay accepted.
+    else if (token && !(await inTenant(() => directTokenSignInRefused()))) {
       const row = (await inTenant(() =>
         db('nivaro_users').where({ static_token: token, status: 'active' }).first('id')
       )) as { id: string } | undefined

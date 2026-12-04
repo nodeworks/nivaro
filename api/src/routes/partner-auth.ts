@@ -14,6 +14,7 @@ import { db } from '../db/index.js'
 import { authenticate } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { sendMail } from '../services/mail.js'
+import { markPartnerEmailFactor, partnerEmailCodeAllowed } from '../services/partner/membership.js'
 import {
   PARTNER_PASSWORD_MIN,
   partnerAccountInfo,
@@ -37,7 +38,8 @@ import { pendingSecondFactorStale, startSignedInSession } from './auth.js'
  *                              (b) a setup-only session enrolling email as its second factor.
  *   POST /email-code/verify    {code}: (a) completes the sign-in like POST /auth/totp; (b) marks
  *                              this session as having proved the factor (partnerFactorProven),
- *                              like a TOTP enrolment's verify.
+ *                              like a TOTP enrolment's verify; for a core partner member the
+ *                              emailed code becomes its second factor (markPartnerEmailFactor).
  *   POST /password-reset/request   {email}: always 202 with the same words; mails a link to an
  *                              'active' or 'pending' partner account (never anyone else).
  *   POST /password-reset/complete  {token, password}: sets the password (>= 12 characters) and
@@ -45,6 +47,10 @@ import { pendingSecondFactorStale, startSignedInSession } from './auth.js'
  *
  * A pending emailed-code sign-in lapses 15 minutes after the password step, or as soon as the
  * account's password changes (routes/auth.ts pendingSecondFactorStale).
+ *
+ * A member of a partner workspace whose second-factor rule is 'app_only'
+ * (services/partner/membership.ts partnerEmailCodeAllowed) never sends nor verifies an emailed
+ * code: 403 EMAIL_CODE_NOT_ALLOWED (a rule that cannot be read: 503 SIGN_IN_UNAVAILABLE).
  *
  * Secrets: a code is kept in Redis only as an HMAC (SESSION_SECRET) per tenant + session, 10
  * minutes, 5 tries, at most 3 sends per account per 15 minutes (a send that fails gives its count
@@ -74,6 +80,10 @@ export const RESET_REQUESTED = {
 }
 
 const NO_PENDING = { error: 'No sign-in is waiting for a code. Sign in again.', code: 'NO_PENDING' }
+const EMAIL_CODE_NOT_ALLOWED = {
+  error: 'This account signs in with an authenticator app.',
+  code: 'EMAIL_CODE_NOT_ALLOWED'
+}
 const LINK_INVALID = {
   error: 'This link has expired or was already used. Ask for a new one.',
   code: 'RESET_LINK_INVALID'
@@ -270,6 +280,29 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
     return { userId: String(req.user.id), purpose: 'setup' }
   }
 
+  /**
+   * The workspace's second-factor rule: an 'app_only' member never uses the emailed code. Sends
+   * the refusal itself (a pending sign-in ends) and answers true when refused; a rule that
+   * cannot be read refuses too (fail closed).
+   */
+  async function emailCodeRefusal(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    target: { userId: string; purpose: Purpose }
+  ): Promise<boolean> {
+    let allowed: boolean
+    try {
+      allowed = await partnerEmailCodeAllowed(target.userId)
+    } catch {
+      void reply.code(503).header('Retry-After', '60').send(SIGN_IN_UNAVAILABLE)
+      return true
+    }
+    if (allowed) return false
+    if (target.purpose === 'signin') clearPending(req)
+    void reply.code(403).send(EMAIL_CODE_NOT_ALLOWED)
+    return true
+  }
+
   async function activeUser(userId: string) {
     return (await db('nivaro_users')
       .where({ id: userId, status: 'active' })
@@ -290,6 +323,7 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
     reply.header('Cache-Control', 'no-store')
     const target = await codeTarget(req, reply, partner)
     if (!target) return reply
+    if (await emailCodeRefusal(req, reply, target)) return reply
     const user = await activeUser(target.userId)
     const email = typeof user?.email === 'string' ? user.email.trim() : ''
     // A sign-in waiting for an emailed code: the account must still use the emailed code.
@@ -364,6 +398,7 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Enter the 6-digit code.', code: 'CODE_FORMAT' })
     const target = await codeTarget(req, reply, partner)
     if (!target) return reply
+    if (await emailCodeRefusal(req, reply, target)) return reply
     // The same per-account and per-address limits as an authenticator code.
     const blocked = await loginBlockedStrict(app.redis, 'totp', req.ip, target.userId)
     if (blocked === 'unavailable')
@@ -392,6 +427,15 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
       await app.redis.del(triesKey(sid))
       await clearLoginFailures(app.redis, 'totp', target.userId)
       if (target.purpose === 'setup') {
+        // A core partner member: the emailed code becomes its second factor now (an extension
+        // account keeps its own record). Refused under an 'app_only' rule.
+        let marked: Awaited<ReturnType<typeof markPartnerEmailFactor>>
+        try {
+          marked = await markPartnerEmailFactor(target.userId)
+        } catch {
+          return reply.code(503).header('Retry-After', '60').send(SIGN_IN_UNAVAILABLE)
+        }
+        if (marked === 'refused') return reply.code(403).send(EMAIL_CODE_NOT_ALLOWED)
         req.session.partnerFactorProven = true
         await logActivity({
           action: 'two-factor-verified',

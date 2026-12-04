@@ -66,6 +66,7 @@ export const IN_APP_OPS = new Set([
   'run-flow',
   'item-read',
   'item-write',
+  'partner-share',
   'task',
   'refresh-pages',
   'workflow-auto-sweep',
