@@ -168,6 +168,8 @@ async function logged(opts: Parameters<typeof logActivity>[0]): Promise<void> {
   }
 }
 
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
 /** Mails one invite link; false when it did not leave. */
 async function mailInvite(o: {
   to: string
@@ -286,7 +288,12 @@ export async function createPartnerInvite(
       db('nivaro_partner_invites')
         .where({ id: inviteId })
         .update({ revoked_at: new Date() })
-        .catch(() => undefined)
+        .catch((err) => {
+          app.log?.warn(
+            { err: errText(err), inviteId, orgId: String(org.id) },
+            'partner invite: the unsent invitation could not be revoked'
+          )
+        })
     if (asStaff) {
       if (!(await mailInvite(mail))) {
         await revoke()
@@ -294,10 +301,20 @@ export async function createPartnerInvite(
       }
     } else {
       // An org admin's request never waits on the mailer and never learns its outcome: the answer
-      // is the same for a new address, an existing account and a failed send.
+      // is the same for a new address, an existing account and a failed send. A failure is logged
+      // (invite and organisation ids only, never the address) and the invitation revoked.
+      const warn = (why: string) =>
+        app.log?.warn({ inviteId, orgId: String(org.id) }, `partner invite: ${why}`)
       void mailInvite(mail)
-        .then((ok) => (ok ? undefined : revoke()))
-        .catch(() => revoke())
+        .then((ok) => {
+          if (ok) return undefined
+          warn('the invitation mail was not sent')
+          return revoke()
+        })
+        .catch(() => {
+          warn('the invitation mail failed')
+          return revoke()
+        })
     }
   }
   await logged({

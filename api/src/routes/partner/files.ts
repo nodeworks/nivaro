@@ -132,20 +132,19 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     const id = String(req.params.id)
     if (!UUID.test(id) || !(await partnerMayReadFile(caller, id)))
       throw new PartnerRefusal('NOT_FOUND')
-    const file = (await db('nivaro_files').where({ id }).first('id')) as { id: string } | undefined
+    const file = (await db('nivaro_files').where({ id }).first('id', 'filename_download')) as
+      | { id: string; filename_download?: string | null }
+      | undefined
     if (!file) throw new PartnerRefusal('NOT_FOUND')
     // The record that grants the file, when one can be told, so the row says what was downloaded.
     const target = await grantingRecord(caller, id)
-    const name = (await db('nivaro_files').where({ id }).first('filename_download')) as
-      | { filename_download?: string | null }
-      | undefined
     await partnerAudit(
       app,
       req,
       caller,
       'download',
       target ?? undefined,
-      name?.filename_download ? { filename: name.filename_download } : undefined
+      file.filename_download ? { filename: file.filename_download } : undefined
     )
     return sendPartnerFile(reply, String(file.id))
   })
