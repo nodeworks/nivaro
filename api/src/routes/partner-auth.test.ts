@@ -311,7 +311,12 @@ beforeAll(async () => {
   resetPartnerHostsForTest({
     PARTNER_HOSTS: JSON.stringify([
       { host: 'portal.test', workspace: null, routes: ['/api/portal/'] },
-      { host: 'other.test', workspace: null, routes: ['/api/portal/'] }
+      {
+        host: 'other.test',
+        workspace: null,
+        routes: ['/api/portal/'],
+        origin: 'https://other.test:8443'
+      }
     ]),
     PARTNER_HOST_PROOF: PROOF
   })
@@ -667,13 +672,22 @@ describe('password reset', () => {
     expect((await complete(third, 'another-long-passphrase')).statusCode).toBe(400)
   })
 
-  it('the link keeps the port the partner host was reached on; /reset is the path', async () => {
+  it('the link never takes its origin from the request: no port from Host, the entry origin when set', async () => {
     await request('pe@supplier.test', { ...PORTAL, host: 'portal.test:8443' })
     await vi.waitFor(() => expect(h.mails).toHaveLength(1))
-    expect(String(h.mails[0].data.reset_url)).toMatch(/^https:\/\/portal\.test:8443\/reset#token=/)
-    await request('pp@supplier.test', { ...PORTAL, host: 'portal.test:443' })
+    expect(String(h.mails[0].data.reset_url)).toMatch(/^https:\/\/portal\.test\/reset#token=/)
+    // A spoofed forwarded host changes nothing either.
+    await request('pp@supplier.test', {
+      ...PORTAL,
+      host: 'portal.test:9999',
+      'x-forwarded-host': 'evil.test:1'
+    })
     await vi.waitFor(() => expect(h.mails).toHaveLength(2))
     expect(String(h.mails[1].data.reset_url)).toMatch(/^https:\/\/portal\.test\/reset#token=/)
+    // The configured origin of the entry (other.test → https://other.test:8443).
+    await request('pep@supplier.test', OTHER)
+    await vi.waitFor(() => expect(h.mails).toHaveLength(3))
+    expect(String(h.mails[2].data.reset_url)).toMatch(/^https:\/\/other\.test:8443\/reset#token=/)
   })
 
   it('the reset limit keys never hold the email in clear or as a bare hash', async () => {

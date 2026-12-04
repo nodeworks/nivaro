@@ -9,6 +9,7 @@ import {
   partnerHostGate,
   partnerHostOf,
   partnerHostsProblem,
+  partnerOrigin,
   partnerRawRequest,
   partnerRouteAllowed,
   resetPartnerHostsForTest
@@ -74,6 +75,54 @@ describe('loadPartnerHosts', () => {
     expect(loadPartnerHosts(env)).toEqual([
       { host: 'a.test', workspace: null, routes: ['/api/a/'] }
     ])
+  })
+})
+
+describe('origin (the public origin of mailed links)', () => {
+  it('accepts https://<host>[:port] only, canonical; 443 is dropped', () => {
+    expect(partnerOrigin('portal.test', undefined)).toBeUndefined()
+    expect(partnerOrigin('portal.test', '')).toBeUndefined()
+    expect(partnerOrigin('portal.test', 'https://portal.test')).toBe('https://portal.test')
+    expect(partnerOrigin('portal.test', 'https://Portal.Test/')).toBe('https://portal.test')
+    expect(partnerOrigin('portal.test', 'https://portal.test:8443')).toBe(
+      'https://portal.test:8443'
+    )
+    expect(partnerOrigin('portal.test', 'https://portal.test:443')).toBe('https://portal.test')
+    for (const bad of [
+      'http://portal.test',
+      'https://other.test',
+      'https://portal.test.evil.test',
+      'https://portal.test/reset',
+      'https://portal.test/?x=1',
+      'https://portal.test/#x',
+      'https://portal.test?',
+      'https://user:pw@portal.test',
+      'https://portal.test :8443',
+      'portal.test',
+      '//portal.test',
+      7
+    ])
+      expect(partnerOrigin('portal.test', bad), String(bad)).toBeNull()
+  })
+
+  it('an entry with an unusable origin is refused, with a boot warning; a good one is kept', () => {
+    const env = {
+      ...ENV,
+      PARTNER_HOSTS: JSON.stringify([
+        { host: 'portal.test', routes: [], origin: 'https://portal.test:8443' },
+        { host: 'bad.test', routes: [], origin: 'https://elsewhere.test' }
+      ])
+    }
+    expect(loadPartnerHosts(env)).toEqual([
+      { host: 'portal.test', workspace: null, routes: [], origin: 'https://portal.test:8443' }
+    ])
+    expect(partnerHostsProblem(env)).toMatch(/unusable origin.*bad\.test/)
+    // A proof on the refused host gets the strict policy (nothing answers).
+    resetPartnerHostsForTest(env)
+    expect(partnerHostOf(fakeReq('bad.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toMatchObject({
+      strict: true
+    })
+    expect(partnerHostsProblem(ENV)).toBeNull()
   })
 })
 

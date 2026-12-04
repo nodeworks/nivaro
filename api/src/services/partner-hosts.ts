@@ -8,11 +8,15 @@ import { isMultiTenant } from './deployment-mode.js'
  * Partner hosts — a second, internet-facing host name for this app (e.g. a supplier-facing
  * portal domain) on which only a short list of routes answers.
  *
- *   PARTNER_HOSTS        JSON array of { host, workspace, routes }:
+ *   PARTNER_HOSTS        JSON array of { host, workspace, routes, origin? }:
  *                        host = the partner host name (case, port and a trailing dot ignored);
  *                        workspace = the workspace the host pins (null = none); routes = path
  *                        prefixes that answer there, any method (a prefix ending in '/' matches
- *                        anything under it, one without matches itself and its sub-paths).
+ *                        anything under it, one without matches itself and its sub-paths);
+ *                        origin = the public origin mailed links use (`https://<host>[:port]`,
+ *                        no path / query; default `https://<host>`). Links NEVER take anything
+ *                        from the request. An entry with an unusable origin is refused (boot
+ *                        warning; a proof on that host then gets the strict policy).
  *   PARTNER_HOST_PROOF   shared secret the edge proxy adds as `x-nivaro-partner-proof`; same
  *                        strength rules as SESSION_SECRET (>= 32 chars, >= 8 distinct, not a
  *                        published placeholder); PARTNER_HOST_PROOF_FILE works (secrets loader).
@@ -34,6 +38,9 @@ export type PartnerHost = {
   host: string
   workspace: string | null
   routes: string[]
+  /** The public origin mailed links use (validated: https, this host, optional port, nothing
+   *  else); unset = `https://<host>`. */
+  origin?: string
   /** A valid proof whose host matched no configured partner host: nothing answers. */
   strict?: true
 }
@@ -88,7 +95,25 @@ function proofOf(env: NodeJS.ProcessEnv): string | null {
   return p && sessionSecretProblem(p) === null ? p : null
 }
 
-function parseHosts(raw: string): PartnerHost[] | null {
+/** An entry's `origin`: undefined = not given, null = unusable, else the canonical
+ *  `https://<host>[:port]` (https only, hostname equal to the entry's host, optional port, no
+ *  user, path, query or fragment). */
+export function partnerOrigin(host: string, raw: unknown): string | null | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (typeof raw !== 'string' || /[?#\s]/.test(raw)) return null
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null
+  if (u.pathname !== '/' && u.pathname !== '') return null
+  if (normalizeHost(u.hostname) !== host) return null
+  return u.port ? `https://${host}:${u.port}` : `https://${host}`
+}
+
+function parseHosts(raw: string): { hosts: PartnerHost[]; refused: string[] } | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -97,17 +122,25 @@ function parseHosts(raw: string): PartnerHost[] | null {
   }
   if (!Array.isArray(parsed)) return null
   const out: PartnerHost[] = []
+  const refused: string[] = []
   for (const entry of parsed) {
     if (!entry || typeof entry !== 'object') continue
-    const e = entry as { host?: unknown; workspace?: unknown; routes?: unknown }
+    const e = entry as { host?: unknown; workspace?: unknown; routes?: unknown; origin?: unknown }
     if (typeof e.host !== 'string' || !normalizeHost(e.host)) continue
+    const host = normalizeHost(e.host)
+    const origin = partnerOrigin(host, e.origin)
+    if (origin === null) {
+      refused.push(host)
+      continue
+    }
     out.push({
-      host: normalizeHost(e.host),
+      host,
       workspace: typeof e.workspace === 'string' && e.workspace.trim() ? e.workspace.trim() : null,
-      routes: Array.isArray(e.routes) ? e.routes.filter(isPathPrefix) : []
+      routes: Array.isArray(e.routes) ? e.routes.filter(isPathPrefix) : [],
+      ...(origin ? { origin } : {})
     })
   }
-  return out
+  return { hosts: out, refused }
 }
 
 /** The configured partner hosts; empty when PARTNER_HOSTS or a strong enough PARTNER_HOST_PROOF
@@ -115,7 +148,7 @@ function parseHosts(raw: string): PartnerHost[] | null {
 export function loadPartnerHosts(env: NodeJS.ProcessEnv = process.env): PartnerHost[] {
   const raw = (env.PARTNER_HOSTS ?? '').trim()
   if (!raw || !proofOf(env) || isMultiTenant(env)) return []
-  return parseHosts(raw) ?? []
+  return parseHosts(raw)?.hosts ?? []
 }
 
 /** A line for the boot log when the settings are present but unusable; null otherwise. */
@@ -129,12 +162,15 @@ export function partnerHostsProblem(env: NodeJS.ProcessEnv = process.env): strin
     return 'PARTNER_HOST_PROOF is missing or weak (needs >= 32 characters, >= 8 distinct, not a placeholder; openssl rand -hex 32): partner hosts are off'
   if (!raw)
     return 'PARTNER_HOST_PROOF is set without PARTNER_HOSTS: every request carrying the proof is refused'
-  const hosts = parseHosts(raw)
-  if (hosts === null)
+  const parsed = parseHosts(raw)
+  if (parsed === null)
     return 'PARTNER_HOSTS is not a JSON array: every request carrying the proof is refused'
-  if (hosts.length === 0)
-    return 'PARTNER_HOSTS names no usable host: every request carrying the proof is refused'
-  return null
+  const bad = parsed.refused.length
+    ? `PARTNER_HOSTS entries refused for an unusable origin (needs https://<host>[:port], nothing else): ${parsed.refused.join(', ')}`
+    : null
+  if (parsed.hosts.length === 0)
+    return `${bad ? `${bad}; ` : ''}PARTNER_HOSTS names no usable host: every request carrying the proof is refused`
+  return bad ? `${bad} — a proof on those hosts is refused everywhere` : null
 }
 
 type Loaded = { hosts: PartnerHost[]; proofDigest: Buffer | null }

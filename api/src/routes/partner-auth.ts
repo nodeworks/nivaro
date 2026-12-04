@@ -47,8 +47,8 @@ import { pendingSecondFactorStale, startSignedInSession } from './auth.js'
  * minutes, 5 tries, at most 3 sends per account per 15 minutes (a send that fails gives its count
  * back); a reset token only as its SHA-256, 30 minutes, single use, host-bound, at most
  * PARTNER_RESET_LIVE_LINKS live per account (the oldest goes; a completed reset drops them all),
- * sent as `https://<host>[:port]/reset#token=…` — in the FRAGMENT (never the query string, so
- * it never reaches a server log or a Referer). Neither is logged; the mail log keeps a masked copy
+ * sent as `<entry origin, default https://<host>>/reset#token=…` — in the FRAGMENT (never the
+ * query string, so it never reaches a server log or a Referer). Neither is logged; the mail log keeps a masked copy
  * that is never resent (MailOptions.logRedact). The reset limit keys carry an HMAC of the email /
  * address, never the bare value.
  */
@@ -106,11 +106,11 @@ function sameHex(a: string, b: string): boolean {
   return x.length === y.length && x.length > 0 && timingSafeEqual(x, y)
 }
 
-/** `https://<partner host>[:port]` for a mailed link: the configured host name, with the port the
- *  request came in on when it is not the default (the edge's own port, e.g. a staging proxy). */
-function linkOrigin(req: FastifyRequest, partner: PartnerHost): string {
-  const port = /:(\d{1,5})$/.exec(String(req.host ?? ''))?.[1]
-  return `https://${partner.host}${port && port !== '443' ? `:${port}` : ''}`
+/** The public origin of a mailed link: the entry's configured `origin` (validated at load,
+ *  services/partner-hosts.ts), else `https://<host>`. Never anything from the request — a client
+ *  must not be able to point a mailed link elsewhere. */
+function linkOrigin(partner: PartnerHost): string {
+  return partner.origin ?? `https://${partner.host}`
 }
 
 function notFound(reply: FastifyReply) {
@@ -402,7 +402,7 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
     const raw = (req.body as { email?: unknown } | null)?.email
     const email = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
     const ip = String(req.ip ?? '')
-    const origin = linkOrigin(req, partner)
+    const origin = linkOrigin(partner)
     // The work runs after the answer: the answer and its timing are the same for every email.
     if (email && email.length <= 320 && email.includes('@'))
       setImmediate(() => {

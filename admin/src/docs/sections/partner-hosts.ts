@@ -20,7 +20,7 @@ export const partnerHostsDocs: DocSection = {
       rows: [
         [
           '`PARTNER_HOSTS`',
-          'JSON array of `{ "host", "workspace", "routes" }`. `host` = the partner host name (case, port and a trailing dot ignored). `workspace` = the workspace every request on that host works in (`null` = the default workspace; the `x-workspace` header is never read there). `routes` = path prefixes that answer there, any method (a prefix ending in `/` matches anything under it).'
+          'JSON array of `{ "host", "workspace", "routes", "origin" }`. `host` = the partner host name (case, port and a trailing dot ignored). `workspace` = the workspace every request on that host works in (`null` = the default workspace; the `x-workspace` header is never read there). `routes` = path prefixes that answer there, any method (a prefix ending in `/` matches anything under it). `origin` (optional) = the public origin mailed links use, `https://<host>[:port]` and nothing else (default `https://<host>`); an entry whose origin is not that is refused with a boot warning.'
         ],
         [
           '`PARTNER_HOST_PROOF`',
@@ -30,7 +30,7 @@ export const partnerHostsDocs: DocSection = {
     },
     {
       type: 'pre',
-      code: 'PARTNER_HOSTS=[{"host":"portal.example.com","workspace":null,"routes":["/api/portal/"]}]\nPARTNER_HOST_PROOF_FILE=/run/secrets/partner_host_proof'
+      code: 'PARTNER_HOSTS=[{"host":"portal.example.com","workspace":null,"routes":["/api/portal/"],"origin":"https://portal.example.com"}]\nPARTNER_HOST_PROOF_FILE=/run/secrets/partner_host_proof'
     },
     { type: 'h2', id: 'partner-hosts-edge', text: 'The edge proxy' },
     {
@@ -152,7 +152,7 @@ export const partnerHostsDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'A link is mailed only to an `active` or `pending` partner account — never to staff or a disabled account. It reads `https://<partner host>[:port]/reset#token=…` (the port only when the host was reached on one other than 443). The portal must serve its reset page at `/reset` and read the token from the fragment — that path is the contract. The token is in the fragment, so browsers never send it to a server or in a Referer.',
+        "A link is mailed only to an `active` or `pending` partner account — never to staff or a disabled account. It reads `<origin>/reset#token=…` — the entry's configured `origin`, else `https://<partner host>`; nothing in it ever comes from the request (Host, X-Forwarded-Host, port), so a client cannot point a mailed link elsewhere. The portal must serve its reset page at `/reset` and read the token from the fragment — that path is the contract. The token is in the fragment, so browsers never send it to a server or in a Referer.",
         'Valid 30 minutes, works once, only on the host it was sent for. An account holds at most the 2 newest live links (a third request drops the oldest, so someone else asking for links cannot kill the one the owner just got); a completed reset drops them all. Kept in Redis only as its SHA-256; the request limits (3 per email, 20 per address in 15 minutes) key on an HMAC of the email / address, never the value.',
         'The mail log masks the token and refuses to resend that mail; the test-mode catch or test-recipient copy carries the REAL link.',
         "Setting the password ends every session and phone of that person, and lifts that host's sign-in lockout for the account."
