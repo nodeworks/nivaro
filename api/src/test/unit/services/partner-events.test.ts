@@ -1,0 +1,214 @@
+import { EventEmitter } from 'node:events'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { emitPartnerEvent } from '../../../services/partner/bus.js'
+import {
+  closeAllPartnerStreams,
+  MAX_STREAMS_PER_USER,
+  openPartnerStream,
+  PARTNER_HEARTBEAT_MS
+} from '../../../services/partner/events.js'
+import type { PartnerCaller } from '../../../services/partner/types.js'
+
+// The partner event stream: ids and kinds only, each judged against the caller's organisation at
+// send time; ends on a disable, a revoked session, or a caller who is no longer a partner.
+
+const h = vi.hoisted(() => ({
+  may: vi.fn(),
+  wall: vi.fn(),
+  bind: vi.fn(),
+  view: vi.fn()
+}))
+vi.mock('../../../services/partner/wall.js', () => ({
+  partnerMayOn: h.may,
+  partnerWallOf: h.wall
+}))
+vi.mock('../../../services/partner/config.js', () => ({
+  partnerViewFor: h.view,
+  partnerConfig: vi.fn(async () => ({ workspaces: new Map(), hosts: [], views: new Map() })),
+  partnerTablesPresent: vi.fn(async () => true)
+}))
+vi.mock('../../../services/socket-access.js', () => ({
+  bindFromRequest: vi.fn(() => ({ kind: 'session', sid: 's1' })),
+  checkBind: h.bind
+}))
+vi.mock('../../../services/traffic-taps/realtime.js', () => ({ trackSse: vi.fn() }))
+
+const A: PartnerCaller = {
+  userId: 'user-a',
+  orgId: 'org-a',
+  orgItemId: '1',
+  workspaceId: 'ws1',
+  isOrgAdmin: false
+}
+
+function open(caller: PartnerCaller = A) {
+  const raw = Object.assign(new EventEmitter(), {
+    chunks: [] as string[],
+    ended: false,
+    writableLength: 0,
+    writeHead: vi.fn(),
+    write(c: string) {
+      this.chunks.push(c)
+      return true
+    },
+    end() {
+      this.ended = true
+      ;(this as unknown as EventEmitter).emit('close')
+    }
+  })
+  const reqRaw = new EventEmitter()
+  const req = { raw: reqRaw, user: { id: caller.userId }, headers: {} }
+  const reply = { hijack: vi.fn(), raw }
+  openPartnerStream({ redis: {} } as never, req as never, reply as never, caller)
+  const events = () =>
+    raw.chunks
+      .filter((c) => c.startsWith('event:'))
+      .map((c) => ({
+        name: /^event: (.*)$/m.exec(c)?.[1],
+        data: JSON.parse(/^data: (.*)$/m.exec(c)?.[1] ?? 'null') as Record<string, unknown>
+      }))
+  return { raw, events, reqRaw }
+}
+const settle = async () => {
+  for (let i = 0; i < 60; i++) await Promise.resolve()
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  h.may.mockReset()
+  h.wall.mockReset()
+  h.bind.mockReset()
+  h.view.mockReset()
+  h.bind.mockResolvedValue(null)
+  h.wall.mockResolvedValue({ kind: 'partner', caller: A })
+  h.view.mockResolvedValue({ collection: 'quotes' })
+})
+afterEach(() => {
+  closeAllPartnerStreams()
+  vi.useRealTimers()
+})
+
+describe('partner event stream', () => {
+  it("sends an own-org record change with ids only and never another org's", async () => {
+    h.may.mockImplementation(async (c: PartnerCaller, _col: string, id: string) =>
+      c.orgId === 'org-a' && id === '7' ? 'read' : null
+    )
+    const s = open()
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '7' })
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '99' })
+    await settle()
+    expect(s.events()).toEqual([
+      { name: 'record_changed', data: { kind: 'record_changed', collection: 'quotes', id: '7' } }
+    ])
+    s.raw.end()
+  })
+
+  it('names only the collection for a bulk change', async () => {
+    const s = open()
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '*' })
+    await settle()
+    expect(s.events()[0]?.data).toEqual({ kind: 'record_changed', collection: 'quotes' })
+    s.raw.end()
+  })
+
+  it('sends share events only for the caller org, a removal without a visibility check', async () => {
+    h.may.mockResolvedValue('read')
+    const s = open()
+    emitPartnerEvent({ kind: 'share_added', orgId: 'org-b', collection: 'quotes', item: '1' })
+    emitPartnerEvent({ kind: 'share_added', orgId: 'org-a', collection: 'quotes', item: '2' })
+    await settle()
+    h.may.mockResolvedValue(null)
+    emitPartnerEvent({ kind: 'share_removed', orgId: 'org-a', collection: 'quotes', item: '2' })
+    emitPartnerEvent({ kind: 'share_removed', orgId: 'org-b', collection: 'quotes', item: '3' })
+    await settle()
+    expect(s.events().map((e) => e.data)).toEqual([
+      { kind: 'share_added', collection: 'quotes', id: '2' },
+      { kind: 'share_removed', collection: 'quotes', id: '2' }
+    ])
+    expect(s.raw.ended).toBe(false)
+    s.raw.end()
+  })
+
+  it('sends a notification only to its person, with no ids', async () => {
+    const s = open()
+    emitPartnerEvent({ kind: 'notification', userId: 'user-b' })
+    emitPartnerEvent({ kind: 'notification', userId: 'user-a' })
+    await settle()
+    expect(s.events().map((e) => e.data)).toEqual([{ kind: 'notification' }])
+    s.raw.end()
+  })
+
+  it('keeps every payload key inside {kind, collection, id}', async () => {
+    h.may.mockResolvedValue('edit')
+    const s = open()
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '1' })
+    emitPartnerEvent({ kind: 'share_added', orgId: 'org-a', collection: 'quotes', item: '1' })
+    emitPartnerEvent({ kind: 'share_removed', orgId: 'org-a', collection: 'quotes', item: '1' })
+    emitPartnerEvent({ kind: 'notification', userId: 'user-a' })
+    await settle()
+    expect(s.events().length).toBe(4)
+    for (const e of s.events())
+      for (const k of Object.keys(e.data)) expect(['kind', 'collection', 'id']).toContain(k)
+    s.raw.end()
+  })
+
+  it('ends when its member or its org is disabled, not for another', async () => {
+    const other = open()
+    emitPartnerEvent({ kind: 'member_disabled', userId: 'someone-else' })
+    emitPartnerEvent({ kind: 'org_disabled', orgId: 'org-z' })
+    await settle()
+    expect(other.raw.ended).toBe(false)
+    emitPartnerEvent({ kind: 'member_disabled', userId: 'user-a' })
+    await settle()
+    expect(other.raw.ended).toBe(true)
+    const s = open()
+    emitPartnerEvent({ kind: 'org_disabled', orgId: 'org-a' })
+    await settle()
+    expect(s.raw.ended).toBe(true)
+  })
+
+  it('sends a heartbeat comment and ends within one heartbeat of a revoked session', async () => {
+    const s = open()
+    await vi.advanceTimersByTimeAsync(PARTNER_HEARTBEAT_MS)
+    expect(s.raw.chunks).toContain(': hb\n\n')
+    expect(s.raw.ended).toBe(false)
+    h.bind.mockResolvedValue('session_ended')
+    await vi.advanceTimersByTimeAsync(PARTNER_HEARTBEAT_MS)
+    expect(s.raw.ended).toBe(true)
+  })
+
+  it('ends at the heartbeat when the caller is no longer an active partner', async () => {
+    const s = open()
+    h.wall.mockResolvedValue({ kind: 'deny' })
+    await vi.advanceTimersByTimeAsync(PARTNER_HEARTBEAT_MS)
+    expect(s.raw.ended).toBe(true)
+  })
+
+  it('keeps the stream when a heartbeat check cannot be made', async () => {
+    const s = open()
+    h.bind.mockRejectedValue(new Error('redis away'))
+    await vi.advanceTimersByTimeAsync(PARTNER_HEARTBEAT_MS)
+    expect(s.raw.ended).toBe(false)
+    s.raw.end()
+  })
+
+  it('closes the oldest stream when a person opens one past the limit', () => {
+    const streams = Array.from({ length: MAX_STREAMS_PER_USER }, () => open())
+    expect(streams.every((s) => !s.raw.ended)).toBe(true)
+    const fourth = open()
+    expect(streams[0]?.raw.ended).toBe(true)
+    expect(streams[1]?.raw.ended).toBe(false)
+    expect(fourth.raw.ended).toBe(false)
+    for (const s of [...streams, fourth]) s.raw.end()
+  })
+
+  it('stops listening when the client goes away', async () => {
+    h.may.mockResolvedValue('read')
+    const s = open()
+    s.reqRaw.emit('close')
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '1' })
+    await settle()
+    expect(s.events()).toEqual([])
+    expect(h.may).not.toHaveBeenCalled()
+  })
+})
