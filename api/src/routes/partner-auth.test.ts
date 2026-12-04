@@ -728,10 +728,10 @@ describe('only on a partner host', () => {
 })
 
 describe('mounting', () => {
-  it('routes/index.ts mounts these routes only when partner hosts are configured', () => {
+  it('routes/index.ts always mounts these routes (partner hosts come from the database too)', () => {
     const src = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
-    expect(src).toMatch(
-      /if \(loadPartnerHosts\(\)\.length > 0\) await app\.register\(partnerAuthRoutes, \{ prefix: '\/auth' \}\)/
-    )
+    // Unconditional: each route answers 404 off a (non-strict) partner host itself.
+    expect(src).toMatch(/\n {2}await app\.register\(partnerAuthRoutes, \{ prefix: '\/auth' \}\)/)
+    expect(src).not.toMatch(/loadPartnerHosts/)
   })
 })

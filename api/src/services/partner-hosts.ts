@@ -1,8 +1,9 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { sessionSecretProblem } from '../auth/secret-policy.js'
-import { isMultiTenant } from './deployment-mode.js'
+import { isMultiTenant, isNivaroCloud } from './deployment-mode.js'
+import type { PartnerHostRow } from './partner/types.js'
 
 /**
  * Partner hosts — a second, internet-facing host name for this app (e.g. a supplier-facing
@@ -29,9 +30,32 @@ import { isMultiTenant } from './deployment-mode.js'
  * host's list applies; a valid proof with no matching host gets the strictest policy — nothing
  * answers. Without a proof header the request is internal, whatever its host. On a partner request
  * every route off the list answers 404 {error:'Not found'} from the FIRST root onRequest hook
- * (partnerHostGate, server.ts + realtime-server.ts); sockets and GraphQL never answer there,
- * listed or not (socket.io allowRequest, the graphql-ws upgrade). Off in cloud mode and on a Hub
- * shared deployment (the settings are per process, not per app).
+ * (partnerHostEarlyGate, server.ts + realtime-server.ts); sockets and GraphQL never answer there,
+ * listed or not (socket.io allowRequest, the graphql-ws upgrade). The env settings are ignored in
+ * cloud mode and on a Hub shared deployment (they are per process, not per app).
+ *
+ * Partner hosts from the database (nivaro_partner_hosts, migration 603; services/partner/config.ts):
+ * each host carries its own proof, stored as its SHA-256 only (rotatePartnerHostProof shows the
+ * proof once). The env settings stay an override: a host named in PARTNER_HOSTS is judged by the
+ * env proof alone, exactly as before, and its database row is never read. Every other request
+ * carrying a proof header is a CANDIDATE, judged in two steps because a tenant's database is
+ * readable only after the tenant hook (cloud):
+ *
+ *   partnerHostEarlyGate  the first root onRequest (synchronous judgement): a candidate gets a
+ *                         provisional STRICT entry, the proof header is removed, and 404 unless the
+ *                         path could answer on some partner host (PARTNER_ALWAYS, /api/partner/,
+ *                         extension routes) — no database read for anything else.
+ *   partnerHostLateGate   right after the tenant hook (cloud / Hub shared) or right after the early
+ *                         gate (self-hosted): the candidate's host must be an ACTIVE row of a
+ *                         configured partner workspace whose proof hash matches (timing-safe);
+ *                         otherwise it stays strict (404). A failed config read is a 404.
+ *
+ * Cloud: the Cloudflare Worker is the edge. It strips the client's copies, names the partner domain
+ * in `x-tenant-partner-host` (beside X-Tenant-Host, which still picks the tenant) and adds the
+ * proof. Those headers are believed only in cloud mode and only from the edge (the X-Edge-Auth
+ * rule middleware/tenant.ts applies when EDGE_AUTH_SECRET is set); anywhere else both are dropped
+ * by the early gate. The control plane pushes each domain's proof hash to the tenant
+ * (PUT /admin/provision/partner-hosts/:hostname/proof-hash, routes/admin/provision.ts).
  */
 
 export type PartnerHost = {
@@ -46,6 +70,12 @@ export type PartnerHost = {
 }
 
 export const PARTNER_PROOF_HEADER = 'x-nivaro-partner-proof'
+
+/** The partner domain a request came in on, set by Nivaro Cloud's Worker (trusted only there). */
+export const PARTNER_EDGE_HOST_HEADER = 'x-tenant-partner-host'
+
+/** The partner API (routes/partner/): answers on every non-strict partner host, any method. */
+export const PARTNER_API_PREFIX = '/api/partner/'
 
 /** One sign-in / identity route every partner host needs, with the methods it answers.
  *  `exact` = the path itself only, else the path and its sub-paths. HEAD follows GET. */
@@ -157,7 +187,7 @@ export function partnerHostsProblem(env: NodeJS.ProcessEnv = process.env): strin
   const proofSet = !!(env.PARTNER_HOST_PROOF ?? '').trim()
   if (!raw && !proofSet) return null
   if (isMultiTenant(env))
-    return 'PARTNER_HOSTS / PARTNER_HOST_PROOF are ignored in cloud mode and on a Hub shared deployment: partner hosts are off'
+    return "PARTNER_HOSTS / PARTNER_HOST_PROOF are ignored in cloud mode and on a Hub shared deployment: partner hosts come from each app's own partner workspace settings there"
   if (!proofOf(env))
     return 'PARTNER_HOST_PROOF is missing or weak (needs >= 32 characters, >= 8 distinct, not a placeholder; openssl rand -hex 32): partner hosts are off'
   if (!raw)
@@ -173,7 +203,14 @@ export function partnerHostsProblem(env: NodeJS.ProcessEnv = process.env): strin
   return bad ? `${bad} — a proof on those hosts is refused everywhere` : null
 }
 
-type Loaded = { hosts: PartnerHost[]; proofDigest: Buffer | null }
+type Loaded = {
+  hosts: PartnerHost[]
+  proofDigest: Buffer | null
+  /** Nivaro Cloud: the Worker's x-tenant-partner-host names the partner domain. */
+  cloud: boolean
+  /** EDGE_AUTH_SECRET (cloud only): when set, only a request carrying it came through the edge. */
+  edgeSecret: string | null
+}
 let loaded: Loaded | null = null
 const extraRoutes = new Set<string>()
 
@@ -181,9 +218,12 @@ const extraRoutes = new Set<string>()
  *  is empty or broken: a request carrying it is then refused everywhere, never internal. */
 function build(env: NodeJS.ProcessEnv): Loaded {
   const proof = isMultiTenant(env) ? null : proofOf(env)
+  const cloud = isNivaroCloud(env)
   return {
     hosts: loadPartnerHosts(env),
-    proofDigest: proof ? createHash('sha256').update(proof).digest() : null
+    proofDigest: proof ? createHash('sha256').update(proof).digest() : null,
+    cloud,
+    edgeSecret: cloud ? (env.EDGE_AUTH_SECRET ?? '').trim() || null : null
   }
 }
 
@@ -198,6 +238,17 @@ export function resetPartnerHostsForTest(env?: NodeJS.ProcessEnv): void {
   loaded = env ? build(env) : null
 }
 
+const sha256 = (v: string) => createHash('sha256').update(v).digest()
+
+/** The non-empty, trimmed elements of a proof header (duplicates joined "a, b" by Node, or sent
+ *  as an array by some stacks). */
+function proofValues(given: unknown): string[] {
+  return (Array.isArray(given) ? given : [given])
+    .flatMap((v) => String(v).split(','))
+    .map((v) => v.trim())
+    .filter(Boolean)
+}
+
 /** What the proof header says. `absent` only when the header is not on the request at all; a
  *  present header (empty, junk, or duplicates joined as "a, b" by Node / sent as an array) is
  *  `valid` when ANY comma-separated element equals the proof (timing-safe), else `invalid`. A
@@ -205,43 +256,100 @@ export function resetPartnerHostsForTest(env?: NodeJS.ProcessEnv): void {
  *  must not turn a client-sent header into an internal pass. */
 export function proofState(given: unknown, digest: Buffer): 'absent' | 'valid' | 'invalid' {
   if (given === undefined || given === null) return 'absent'
-  const values = (Array.isArray(given) ? given : [given]).flatMap((v) => String(v).split(','))
   let valid = false
-  for (const v of values) {
-    const t = v.trim()
-    if (t && timingSafeEqual(createHash('sha256').update(t).digest(), digest)) valid = true
-  }
+  for (const v of proofValues(given)) if (timingSafeEqual(sha256(v), digest)) valid = true
   return valid ? 'valid' : 'invalid'
 }
 
-/** The partner host this request arrived on, or null (internal: no proof header at all). A
- *  valid proof picks the host's entry by name; a valid proof whose host matches nothing, or a
- *  proof header that is present but not valid, gets a strict entry (nothing answers, workspace
- *  null). Cached on req.partnerHost. */
+/** Whether this request came through Nivaro Cloud's edge: cloud mode, and the X-Edge-Auth proof
+ *  when EDGE_AUTH_SECRET is set — the rule middleware/tenant.ts applies to X-Tenant-Host. */
+function fromCloudEdge(headers: Record<string, unknown>, cfg: Loaded): boolean {
+  if (!cfg.cloud) return false
+  if (!cfg.edgeSecret) return true
+  const got = headers['x-edge-auth']
+  if (typeof got !== 'string' || !got) return false
+  return timingSafeEqual(sha256(got), sha256(cfg.edgeSecret))
+}
+
+/** The partner headers a request may be judged by: the proof (self-hosted always; cloud only from
+ *  the edge) and, in cloud from the edge, the Worker's partner domain. */
+function partnerHeaders(
+  headers: Record<string, unknown>,
+  cfg: Loaded
+): { proof: unknown; edgeHost: unknown } {
+  if (!cfg.cloud) return { proof: headers[PARTNER_PROOF_HEADER], edgeHost: undefined }
+  if (!fromCloudEdge(headers, cfg)) return { proof: undefined, edgeHost: undefined }
+  return { proof: headers[PARTNER_PROOF_HEADER], edgeHost: headers[PARTNER_EDGE_HOST_HEADER] }
+}
+
+const present = (v: unknown) => v !== undefined && v !== null
+
+/** The partner host NAME a request names — the ONE place it is picked (both gates use it, via
+ *  judge). Cloud: only the Worker's x-tenant-partner-host from the edge (the Host is the
+ *  tenant's); otherwise req.hostname (X-Forwarded-Host when TRUST_PROXY trusts the hop).
+ *  Normalised (case, port, trailing dot). Read before the early gate drops the headers. */
+function partnerHostNameOf(req: FastifyRequest): string {
+  const cfg = current()
+  if (cfg.cloud) {
+    const v = fromCloudEdge(req.headers as Record<string, unknown>, cfg)
+      ? req.headers[PARTNER_EDGE_HOST_HEADER]
+      : undefined
+    return normalizeHost(typeof v === 'string' ? v : '')
+  }
+  return normalizeHost(req.hostname ?? '')
+}
+
+/** A candidate the late gate judges against the database: the host name and the SHA-256 of each
+ *  proof value (the proof itself is never kept on the request). */
+type Pending = { name: string; digests: Buffer[] }
+const PENDING = Symbol('nivaro.partnerHostPending')
+type PendingRequest = FastifyRequest & { [PENDING]?: Pending }
+
+function strictEntry(name: string): PartnerHost {
+  return { host: name, workspace: null, routes: [], strict: true }
+}
+
+/** Synchronous judgement: internal (null), an env host's final answer, or a provisional strict
+ *  entry with what the late gate needs. */
+function judge(req: FastifyRequest): { entry: PartnerHost | null; pending: Pending | null } {
+  const cfg = current()
+  const { proof, edgeHost } = partnerHeaders(req.headers as Record<string, unknown>, cfg)
+  if (!present(proof) && !present(edgeHost)) return { entry: null, pending: null }
+  const name = partnerHostNameOf(req)
+  // The env override: a host PARTNER_HOSTS names is judged by the env proof alone, at once.
+  const envHost = cfg.proofDigest && name ? cfg.hosts.find((x) => x.host === name) : undefined
+  if (envHost && cfg.proofDigest)
+    return {
+      entry: proofState(proof, cfg.proofDigest) === 'valid' ? envHost : strictEntry(name),
+      pending: null
+    }
+  return {
+    entry: strictEntry(name),
+    pending: { name, digests: present(proof) ? proofValues(proof).map(sha256) : [] }
+  }
+}
+
+/** The partner host this request arrived on, or null (internal: no proof header at all, and in
+ *  cloud no Worker partner header). Synchronous: an env host's entry, or a STRICT entry (nothing
+ *  answers, workspace null) — for a database host that stays the answer until the late gate has
+ *  read its row. Cached on req.partnerHost: once the early gate ran it never computes again. */
 export function partnerHostOf(req: FastifyRequest): PartnerHost | null {
   if (req.partnerHost !== undefined) return req.partnerHost
-  const cfg = current()
-  let found: PartnerHost | null = null
-  const state = cfg.proofDigest
-    ? proofState(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest)
-    : 'absent'
-  if (state !== 'absent') {
-    const name = normalizeHost(req.hostname ?? '')
-    const host = state === 'valid' ? cfg.hosts.find((x) => x.host === name) : undefined
-    found = host ?? { host: name, workspace: null, routes: [], strict: true }
-  }
-  req.partnerHost = found
-  return found
+  const { entry, pending } = judge(req)
+  if (pending) (req as PendingRequest)[PENDING] = pending
+  else delete (req as PendingRequest)[PENDING]
+  req.partnerHost = entry
+  return entry
 }
 
 /** A raw Node request (socket.io handshake, websocket upgrade) that Fastify never routes:
- *  refused whenever the proof header is present at all — no host is read, sockets and GraphQL
- *  never answer on any partner host. */
+ *  refused whenever the proof header is present at all (or, in cloud, the Worker's partner
+ *  header) — no host is read, sockets and GraphQL never answer on any partner host. */
 export function partnerRawRequest(req: IncomingMessage): boolean {
   const cfg = current()
-  return (
-    !!cfg.proofDigest && proofState(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest) !== 'absent'
-  )
+  const headers = req.headers as Record<string, unknown>
+  if (present(headers[PARTNER_PROOF_HEADER])) return true
+  return cfg.cloud && present(headers[PARTNER_EDGE_HOST_HEADER])
 }
 
 function prefixMatches(prefix: string, path: string): boolean {
@@ -256,13 +364,14 @@ function alwaysAllows(r: PartnerAlwaysRoute, method: string, path: string): bool
 }
 
 /** Whether `method url` (query ignored) answers on `host`: the method-aware PARTNER_ALWAYS, the
- *  host's routes and the extension routes (any method) — never /socket.io or /api/graphql*, and
- *  nothing at all on a strict (unmatched) host. */
+ *  partner API (PARTNER_API_PREFIX, any method), the host's routes and the extension routes (any
+ *  method) — never /socket.io or /api/graphql*, and nothing at all on a strict host. */
 export function partnerRouteAllowed(host: PartnerHost, method: string, url: string): boolean {
   if (host.strict) return false
   const path = url.split('?')[0]
   if (PARTNER_NEVER.some((p) => path.startsWith(p))) return false
   if (PARTNER_ALWAYS.some((r) => alwaysAllows(r, method, path))) return true
+  if (path.startsWith(PARTNER_API_PREFIX)) return true
   for (const list of [host.routes, extraRoutes])
     for (const p of list) if (prefixMatches(p, path)) return true
   return false
@@ -302,29 +411,116 @@ export function allowPartnerRoutes(prefixes: string[]): void {
   for (const p of Array.isArray(prefixes) ? prefixes : []) if (isPathPrefix(p)) extraRoutes.add(p)
 }
 
-/** Remove the proof from the request (headers and the raw header list) so nothing later — logs,
- *  traces, error reports, handlers, in-process calls copying headers — ever sees the secret. */
-function dropProof(req: FastifyRequest): void {
+/** Remove the proof and the Worker's partner header from the request (headers and the raw header
+ *  list) so nothing later — logs, traces, error reports, handlers, in-process calls copying
+ *  headers — ever sees the secret, and a client-sent partner header never means anything. */
+function dropPartnerHeaders(req: FastifyRequest): void {
   delete req.headers[PARTNER_PROOF_HEADER]
+  delete req.headers[PARTNER_EDGE_HOST_HEADER]
   const raw = req.raw?.rawHeaders
   if (!Array.isArray(raw)) return
-  for (let i = raw.length - 2; i >= 0; i -= 2)
-    if (String(raw[i]).toLowerCase() === PARTNER_PROOF_HEADER) raw.splice(i, 2)
+  for (let i = raw.length - 2; i >= 0; i -= 2) {
+    const name = String(raw[i]).toLowerCase()
+    if (name === PARTNER_PROOF_HEADER || name === PARTNER_EDGE_HOST_HEADER) raw.splice(i, 2)
+  }
 }
 
-/** Root onRequest hook — registered FIRST (before CORS, rate limits and every other hook that
- *  can answer): on a partner request, a route off the list (or no route at all) answers 404. */
-export async function partnerHostGate(req: FastifyRequest, reply: FastifyReply) {
-  if (!current().proofDigest) return
-  const host = partnerHostOf(req)
-  dropProof(req)
-  if (!host) return
+/** A candidate's provisional policy: what could answer on SOME partner host (no host routes). */
+const CANDIDATE: PartnerHost = { host: '', workspace: null, routes: [] }
+
+function notFound(reply: FastifyReply) {
+  return reply.code(404).header('Cache-Control', 'no-store').send({ error: 'Not found' })
+}
+
+/** The URL and the matched route pattern both answer on `host` (a request with no route never). */
+function routeAnswers(req: FastifyRequest, host: PartnerHost): boolean {
   const pattern = req.routeOptions?.url
-  if (
+  return (
     !req.is404 &&
     partnerRouteAllowed(host, req.method, req.url) &&
     (pattern == null || partnerRouteAllowed(host, req.method, pattern))
   )
-    return
-  return reply.code(404).header('Cache-Control', 'no-store').send({ error: 'Not found' })
+}
+
+/** Root onRequest hook — registered FIRST (before CORS, rate limits and every other hook that
+ *  can answer). Synchronous judgement only: an env host gets its final entry; a database
+ *  candidate a provisional strict one, and 404 unless its path could answer on a partner host
+ *  (the late gate then decides). Drops the proof and the Worker header in every case. */
+export async function partnerHostEarlyGate(req: FastifyRequest, reply: FastifyReply) {
+  const host = partnerHostOf(req)
+  dropPartnerHeaders(req)
+  if (!host) return
+  const candidate = (req as PendingRequest)[PENDING] !== undefined
+  if (routeAnswers(req, candidate ? CANDIDATE : host)) return
+  delete (req as PendingRequest)[PENDING]
+  return notFound(reply)
+}
+
+/** The database host a candidate proves, or null: an ACTIVE row with this name, of a configured
+ *  partner workspace, a usable origin, and a stored hash equal (timing-safe) to the SHA-256 of
+ *  one of the proof values. */
+function databaseEntry(
+  cfg: { hosts: PartnerHostRow[]; workspaces: Map<string, unknown> },
+  pending: Pending
+): PartnerHost | null {
+  if (!pending.name || pending.digests.length === 0) return null
+  for (const row of cfg.hosts) {
+    if (row.status !== 'active' || normalizeHost(row.hostname) !== pending.name) continue
+    if (!row.workspaceId || !cfg.workspaces.has(row.workspaceId.toLowerCase())) continue
+    if (!row.proofHash || !/^[0-9a-f]{64}$/i.test(row.proofHash)) continue
+    const stored = Buffer.from(row.proofHash, 'hex')
+    let match = false
+    for (const d of pending.digests) if (timingSafeEqual(d, stored)) match = true
+    if (!match) continue
+    const origin = partnerOrigin(pending.name, row.origin)
+    if (origin === null) continue
+    return {
+      host: pending.name,
+      workspace: row.workspaceId.toLowerCase(),
+      routes: [],
+      ...(origin ? { origin } : {})
+    }
+  }
+  return null
+}
+
+/** onRequest hook right after the tenant hook (cloud / Hub shared) or right after the early gate
+ *  (self-hosted): a candidate becomes its database host's entry when it proves one, and stays
+ *  strict otherwise (404). A failed config read is a 404 (fail closed). Not a candidate: no-op. */
+export async function partnerHostLateGate(req: FastifyRequest, reply: FastifyReply) {
+  const pending = (req as PendingRequest)[PENDING]
+  if (!pending) return
+  delete (req as PendingRequest)[PENDING]
+  let entry: PartnerHost = strictEntry(pending.name)
+  try {
+    const { partnerConfig } = await import('./partner/config.js')
+    entry = databaseEntry(await partnerConfig(), pending) ?? entry
+  } catch {
+    // fail closed: stays strict
+  }
+  req.partnerHost = entry
+  if (routeAnswers(req, entry)) return
+  return notFound(reply)
+}
+
+/** Both gates in one hook, for a server with no tenant hook between them (tests, tools). */
+export async function partnerHostGate(req: FastifyRequest, reply: FastifyReply) {
+  await partnerHostEarlyGate(req, reply)
+  if (reply.sent) return
+  return partnerHostLateGate(req, reply)
+}
+
+/** A new proof for database host `hostId`: 32 random bytes as hex, returned once; only its
+ *  SHA-256 is stored. Throws when there is no such host. */
+export async function rotatePartnerHostProof(hostId: number): Promise<string> {
+  const proof = randomBytes(32).toString('hex')
+  const hash = createHash('sha256').update(proof).digest('hex')
+  const { db } = await import('../db/index.js')
+  const n = await db('nivaro_partner_hosts')
+    .where({ id: hostId })
+    .update({ proof_hash: hash, updated_at: new Date() })
+  if (!Number(n)) throw new Error('Partner host not found')
+  const { forgetPartnerConfig } = await import('./partner/config.js')
+  forgetPartnerConfig()
+  return proof
 }
