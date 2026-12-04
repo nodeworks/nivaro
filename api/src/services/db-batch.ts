@@ -49,3 +49,26 @@ export function whereInList<Q extends Knex.QueryBuilder>(
     JSON.stringify(values)
   ]) as Q
 }
+
+/**
+ * `column NOT IN (ids)` with the same shape rules as `whereInList` (one OPENJSON parameter on SQL
+ * Server from JSON_LIST_MIN ids). Null ids are dropped; an empty list adds nothing. `column` must
+ * be NOT NULL (a NULL column value never passes NOT IN).
+ */
+export function whereNotInList<Q extends Knex.QueryBuilder>(
+  qb: Q,
+  column: string,
+  ids: ReadonlyArray<string | number | null | undefined>
+): Q {
+  const values = ids.filter((v) => v != null).map(String)
+  if (values.length === 0) return qb
+  const dialect = String(
+    (qb as unknown as { client?: { config?: { client?: unknown } } }).client?.config?.client ?? ''
+  )
+  if (values.length < JSON_LIST_MIN || !/mssql/i.test(dialect))
+    return qb.whereNotIn(column, values as never) as Q
+  return qb.whereRaw('?? NOT IN (SELECT [value] FROM OPENJSON(?))', [
+    column,
+    JSON.stringify(values)
+  ]) as Q
+}

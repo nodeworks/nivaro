@@ -56,6 +56,7 @@ import {
 } from './help-video-walk.js'
 import { getApp } from './io-holder.js'
 import { grantKey } from './oauth-store.js'
+import { withoutPartnerAccounts } from './partner-accounts.js'
 import { holdsPermission, permissionsForLists, roleListMatches } from './role-list-access.js'
 import { isPermEntry } from './role-list-rule.js'
 import { appBoundSigInput } from './tenancy/credential-binding.js'
@@ -1422,7 +1423,8 @@ export async function fanOutToRoles(
       `${source.kind} ${source.id}: more than ${NOTIFY_CAP} people need this; notified the first ${NOTIFY_CAP}`
     )
   }
-  const users = found.slice(0, NOTIFY_CAP)
+  // Partner accounts (people outside the organisation) are never told a video is required.
+  const users = (await withoutPartnerAccounts(found as Array<{ id: unknown }>)).slice(0, NOTIFY_CAP)
   let delivered = 0
   let failed = 0
   let firstError: unknown = null

@@ -22,6 +22,9 @@ vi.mock('../../../db/index.js', async () => {
 })
 
 const { listUsers } = await import('../../../services/users.js')
+const { registerPartnerAccountLister, resetPartnerAccountsForTest } = await import(
+  '../../../services/partner-accounts.js'
+)
 
 describe('listUsers search', () => {
   it('binds "%_" as literal text, never as wildcards', async () => {
@@ -37,5 +40,49 @@ describe('listUsers search', () => {
     await listUsers({ search: 'Ann Lee', directory: true })
     const list = seen.sql.find((q) => !/count\(/i.test(q.sql))!
     expect(list.bindings).toEqual(expect.arrayContaining(['%Ann%', '%Lee%']))
+  })
+})
+
+describe('listUsers and partner accounts', () => {
+  it('pickers and the directory leave partner accounts out; admin management listings keep them', async () => {
+    resetPartnerAccountsForTest()
+    registerPartnerAccountLister(async () => ['p-1', 'P-2'])
+    try {
+      seen.sql = []
+      await listUsers({ directory: true })
+      const dir = seen.sql.find((q) => !/count\(/i.test(q.sql))!
+      expect(dir.sql).toMatch(/\[id\] not in \(\?, \?\)/i)
+      expect(dir.bindings).toEqual(expect.arrayContaining(['P-1', 'P-2']))
+      // The count leaves them out too: the page total matches the rows.
+      const count = seen.sql.find((q) => /count\(/i.test(q.sql))!
+      expect(count.sql).toMatch(/not in/i)
+
+      seen.sql = []
+      await listUsers({ peopleOnly: true })
+      expect(seen.sql.every((q) => /not in/i.test(q.sql))).toBe(true)
+
+      // The Users page (include suspended) and the hidden-accounts view still list them.
+      seen.sql = []
+      await listUsers({ includeSuspended: true })
+      expect(seen.sql.some((q) => /not in/i.test(q.sql))).toBe(false)
+      seen.sql = []
+      await listUsers({ hiddenOnly: true })
+      expect(seen.sql.some((q) => /not in/i.test(q.sql))).toBe(false)
+    } finally {
+      resetPartnerAccountsForTest()
+    }
+  })
+
+  it('binds a long partner list as one OPENJSON parameter on SQL Server', async () => {
+    resetPartnerAccountsForTest()
+    registerPartnerAccountLister(async () => Array.from({ length: 60 }, (_, i) => `p-${i}`))
+    try {
+      seen.sql = []
+      await listUsers({ directory: true })
+      const dir = seen.sql.find((q) => !/count\(/i.test(q.sql))!
+      expect(dir.sql).toMatch(/not in \(select \[value\] from openjson\(\?\)\)/i)
+    } finally {
+      resetPartnerAccountsForTest()
+    }
   })
 })

@@ -9,11 +9,13 @@ import type { User } from '../types.js'
 import { stripAiMemory } from './ai-memory.js'
 import { chainFields } from './chain-columns.js'
 import { joinDefaultChannelsSoon } from './chat-default-joins.js'
+import { whereNotInList } from './db-batch.js'
 import { getApp } from './io-holder.js'
 import { resolveRoleFromAdGroups } from './microsoft.js'
 import { notificationRowMeta, notifyUser } from './notification-channels.js'
 import { rawWriterReason, reasonColumn } from './notification-reason.js'
 import { queueOfficeGeocode } from './office-geocode.js'
+import { partnerAccountIds } from './partner-accounts.js'
 import { notePeopleChanged, signInChangedDirectory } from './people-live.js'
 import { orderByPeopleRelevance } from './people-search-rank.js'
 // Leaf module (a background export strips credentials without loading this one).
@@ -495,6 +497,8 @@ export interface UsersListFilters {
   includeSuspended?: boolean
   hiddenOnly?: boolean
   peopleOnly?: boolean
+  /** User ids to leave out (partner accounts, services/partner-accounts.ts). */
+  excludeIds?: readonly string[]
 }
 
 // Suspended users are excluded by default so every dropdown reading this
@@ -574,6 +578,7 @@ const applyHiddenAccountFilter = (qb: Knex.QueryBuilder, opts: UsersListFilters)
 export function applyUsersListFilters(qb: Knex.QueryBuilder, opts: UsersListFilters): void {
   applyHiddenAccountFilter(qb, opts)
   applySuspendedFilter(qb, opts)
+  if (opts.excludeIds?.length) whereNotInList(qb, 'id', opts.excludeIds)
   // Directory callers get search + sort only: an arbitrary caller-supplied
   // filter could probe columns the projection deliberately withholds.
   if (!opts.directory || opts.search) applyConditions(qb, opts)
@@ -625,7 +630,11 @@ export async function listUsers(
     directory,
     includeSuspended,
     hiddenOnly,
-    peopleOnly
+    peopleOnly,
+    // Partner accounts (people outside the organisation, services/partner-accounts.ts) are never
+    // offered as people: the directory and every picker leave them out. Only the admin
+    // management listings (include suspended / hidden accounts) still show them.
+    excludeIds: includeSuspended || hiddenOnly ? undefined : [...(await partnerAccountIds())]
   }
 
   // Directory rows also SELECT preferences — but only to derive `timezone`
