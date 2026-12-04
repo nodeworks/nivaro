@@ -5,8 +5,10 @@ import {
   allowPartnerRoutes,
   loadPartnerHosts,
   PARTNER_ALWAYS,
+  PARTNER_HOST_HEADER,
   PARTNER_PROOF_HEADER,
   partnerHostGate,
+  partnerHostName,
   partnerHostOf,
   partnerHostsProblem,
   partnerOrigin,
@@ -199,6 +201,88 @@ describe('partnerHostOf', () => {
   })
 })
 
+describe('the edge host header (x-nivaro-partner-host)', () => {
+  const API = 'efp-staging-api.example.com'
+  const proof = { [PARTNER_PROOF_HEADER]: PROOF }
+
+  it('with a valid proof picks the partner host, over req.hostname', () => {
+    resetPartnerHostsForTest(ENV)
+    expect(PARTNER_HOST_HEADER).toBe('x-nivaro-partner-host')
+    expect(partnerHostOf(fakeReq(API, { ...proof, [PARTNER_HOST_HEADER]: 'portal.test' }))).toEqual(
+      { host: 'portal.test', workspace: 'ws-portal', routes: ['/api/portal/'] }
+    )
+    // It wins even when req.hostname names ANOTHER partner host.
+    expect(
+      partnerHostOf(
+        fakeReq('partners.example.com', { ...proof, [PARTNER_HOST_HEADER]: 'portal.test' })
+      )?.host
+    ).toBe('portal.test')
+  })
+
+  it('ignores port, case and a trailing dot like the configured hosts', () => {
+    resetPartnerHostsForTest(ENV)
+    for (const value of ['PORTAL.test', 'portal.test:443', 'Portal.Test.', ' portal.test.:8443 '])
+      expect(
+        partnerHostOf(fakeReq(API, { ...proof, [PARTNER_HOST_HEADER]: value })),
+        value
+      ).toMatchObject({ host: 'portal.test', workspace: 'ws-portal' })
+    expect(
+      partnerHostName(fakeReq(API, { [PARTNER_HOST_HEADER]: 'Partners.Example.com.' }), true)
+    ).toBe('partners.example.com')
+  })
+
+  it('with a valid proof, an unknown, empty, garbage or duplicated value is STRICT, never internal', () => {
+    resetPartnerHostsForTest(ENV)
+    for (const value of [
+      'intranet.test',
+      API,
+      '',
+      ' ',
+      '...',
+      'portal.test, intranet.test',
+      'intranet.test,portal.test',
+      ['portal.test', 'portal.test'] as never
+    ]) {
+      const host = partnerHostOf(fakeReq('portal.test', { ...proof, [PARTNER_HOST_HEADER]: value }))
+      expect(host, JSON.stringify(value)).toMatchObject({
+        workspace: null,
+        routes: [],
+        strict: true
+      })
+      expect(partnerRouteAllowed(host as never, 'GET', '/api/auth/me')).toBe(false)
+    }
+  })
+
+  it('without a proof the header is ignored entirely: internal', () => {
+    resetPartnerHostsForTest(ENV)
+    for (const hostname of [API, 'portal.test'])
+      expect(partnerHostOf(fakeReq(hostname, { [PARTNER_HOST_HEADER]: 'portal.test' }))).toBeNull()
+    expect(partnerHostName(fakeReq(API, { [PARTNER_HOST_HEADER]: 'portal.test' }), false)).toBe(API)
+  })
+
+  it('with an INVALID proof the header is not read (strict on req.hostname)', () => {
+    resetPartnerHostsForTest(ENV)
+    expect(
+      partnerHostOf(
+        fakeReq(API, { [PARTNER_PROOF_HEADER]: 'junk', [PARTNER_HOST_HEADER]: 'portal.test' })
+      )
+    ).toEqual({ host: API, workspace: null, routes: [], strict: true })
+  })
+
+  it('a valid proof without the header falls back to req.hostname as before', () => {
+    resetPartnerHostsForTest(ENV)
+    expect(partnerHostOf(fakeReq('portal.test', proof))?.host).toBe('portal.test')
+    expect(partnerHostOf(fakeReq(API, proof))?.strict).toBe(true)
+  })
+
+  it('is never read when the feature is off', () => {
+    resetPartnerHostsForTest({})
+    expect(
+      partnerHostOf(fakeReq(API, { ...proof, [PARTNER_HOST_HEADER]: 'portal.test' }))
+    ).toBeNull()
+  })
+})
+
 describe('partnerRouteAllowed', () => {
   const host = { host: 'portal.test', workspace: null, routes: ['/api/portal/'] }
 
@@ -280,7 +364,10 @@ describe('partnerHostGate (onRequest)', () => {
     f.get('/api/portal/bids', async (req) => ({
       ok: 'portal',
       proofSeen: req.headers[PARTNER_PROOF_HEADER] ?? null,
-      rawSeen: req.raw.rawHeaders.some((h) => h.toLowerCase() === PARTNER_PROOF_HEADER)
+      rawSeen: req.raw.rawHeaders.some((h) => h.toLowerCase() === PARTNER_PROOF_HEADER),
+      hostHeaderSeen: req.raw.rawHeaders.some((h) => h.toLowerCase() === PARTNER_HOST_HEADER)
+        ? true
+        : (req.headers[PARTNER_HOST_HEADER] ?? null)
     }))
     f.get('/api/items/:collection', async () => ({ ok: 'items' }))
     f.get('/api/:anything/x', async () => ({ ok: 'generic' }))
@@ -306,7 +393,12 @@ describe('partnerHostGate (onRequest)', () => {
       headers: { host: 'portal.test', ...proof }
     })
     // Allowed — and the handler never sees the proof (headers or raw header list).
-    expect(portal.json()).toEqual({ ok: 'portal', proofSeen: null, rawSeen: false })
+    expect(portal.json()).toEqual({
+      ok: 'portal',
+      proofSeen: null,
+      rawSeen: false,
+      hostHeaderSeen: null
+    })
     expect(
       (await f.inject({ url: '/api/auth/me', headers: { host: 'portal.test', ...proof } })).json()
     ).toEqual({ ok: 'me' })
@@ -428,6 +520,38 @@ describe('partnerHostGate (onRequest)', () => {
       headers: { host: 'portal.test.', ...proof }
     })
     expect(fqdn.json()).toMatchObject({ ok: 'portal' })
+    await f.close()
+  })
+
+  it('behind a proxy that rewrites X-Forwarded-Host, the edge host header picks the host', async () => {
+    resetPartnerHostsForTest(ENV)
+    const f = await app(true)
+    // Traefik v3 overwrote X-Forwarded-Host with the API's own name; the edge said portal.test.
+    const edge = {
+      host: 'api:3055',
+      'x-forwarded-host': 'efp-staging-api.example.com',
+      [PARTNER_HOST_HEADER]: 'Portal.Test:443',
+      ...proof
+    }
+    const listed = await f.inject({ url: '/api/portal/bids', headers: edge })
+    expect(listed.statusCode).toBe(200)
+    // Neither edge header reaches the handler.
+    expect(listed.json()).toEqual({
+      ok: 'portal',
+      proofSeen: null,
+      rawSeen: false,
+      hostHeaderSeen: null
+    })
+    expect((await f.inject({ url: '/api/items/x', headers: edge })).statusCode).toBe(404)
+    // Without the edge header the same request is strict (today's failure).
+    const { [PARTNER_HOST_HEADER]: _drop, ...noHeader } = edge
+    expect((await f.inject({ url: '/api/portal/bids', headers: noHeader })).statusCode).toBe(404)
+    // A client's copy without the proof changes nothing: internal.
+    const plain = await f.inject({
+      url: '/api/items/x',
+      headers: { host: 'api:3055', [PARTNER_HOST_HEADER]: 'portal.test' }
+    })
+    expect(plain.json()).toEqual({ ok: 'items' })
     await f.close()
   })
 })

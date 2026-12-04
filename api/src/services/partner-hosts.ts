@@ -25,8 +25,13 @@ import { isMultiTenant } from './deployment-mode.js'
  * is set only by the partner edge, so partner traffic never reaches an internal route. A proof
  * header that is present but not valid (empty, junk, duplicates without the proof) is a partner
  * request too, with the strict policy: only a request with NO proof header is internal. Its host
- * (req.hostname: X-Forwarded-Host when TRUST_PROXY trusts the hop) only picks WHICH partner
- * host's list applies; a valid proof with no matching host gets the strictest policy — nothing
+ * only picks WHICH partner host's list applies (partnerHostName, the ONE place that reads it):
+ * the edge's `x-nivaro-partner-host` header when the request carries a VALID proof — the edge sets
+ * it itself and overwrites any client copy, because a proxy between the edge and the API (Traefik
+ * v3) rewrites X-Forwarded-Host from untrusted hops to the Host it received, the API's own name —
+ * else req.hostname (X-Forwarded-Host when TRUST_PROXY trusts the hop). Without a valid proof that
+ * header is ignored entirely; with one, an empty or unusable value (or duplicates) is an
+ * unmatched host. A valid proof with no matching host gets the strictest policy — nothing
  * answers. Without a proof header the request is internal, whatever its host. On a partner request
  * every route off the list answers 404 {error:'Not found'} from the FIRST root onRequest hook
  * (partnerHostGate, server.ts + realtime-server.ts); sockets and GraphQL never answer there,
@@ -46,6 +51,9 @@ export type PartnerHost = {
 }
 
 export const PARTNER_PROOF_HEADER = 'x-nivaro-partner-proof'
+/** The partner host name the edge says the request arrived on. Read only beside a VALID proof
+ *  (partnerHostName); dropped with the proof by partnerHostGate. */
+export const PARTNER_HOST_HEADER = 'x-nivaro-partner-host'
 
 /** One sign-in / identity route every partner host needs, with the methods it answers.
  *  `exact` = the path itself only, else the path and its sub-paths. HEAD follows GET. */
@@ -214,10 +222,28 @@ export function proofState(given: unknown, digest: Buffer): 'absent' | 'valid' |
   return valid ? 'valid' : 'invalid'
 }
 
+/** The (normalized) host name a partner request names — the ONE place a partner decision reads
+ *  the request's host. With a VALID proof, the edge's PARTNER_HOST_HEADER wins when present
+ *  (an empty value, an array or a comma-joined duplicate names no host: '' matches nothing);
+ *  otherwise req.hostname. `proofValid` false = the header is never read. */
+export function partnerHostName(
+  req: Pick<FastifyRequest, 'headers' | 'hostname'>,
+  proofValid: boolean
+): string {
+  if (proofValid) {
+    const given = req.headers[PARTNER_HOST_HEADER]
+    if (given !== undefined && given !== null) {
+      if (typeof given !== 'string' || given.includes(',')) return ''
+      return normalizeHost(given)
+    }
+  }
+  return normalizeHost(req.hostname ?? '')
+}
+
 /** The partner host this request arrived on, or null (internal: no proof header at all). A
- *  valid proof picks the host's entry by name; a valid proof whose host matches nothing, or a
- *  proof header that is present but not valid, gets a strict entry (nothing answers, workspace
- *  null). Cached on req.partnerHost. */
+ *  valid proof picks the host's entry by name (partnerHostName: the edge's host header, else
+ *  req.hostname); a valid proof whose host matches nothing, or a proof header that is present but
+ *  not valid, gets a strict entry (nothing answers, workspace null). Cached on req.partnerHost. */
 export function partnerHostOf(req: FastifyRequest): PartnerHost | null {
   if (req.partnerHost !== undefined) return req.partnerHost
   const cfg = current()
@@ -226,8 +252,8 @@ export function partnerHostOf(req: FastifyRequest): PartnerHost | null {
     ? proofState(req.headers[PARTNER_PROOF_HEADER], cfg.proofDigest)
     : 'absent'
   if (state !== 'absent') {
-    const name = normalizeHost(req.hostname ?? '')
-    const host = state === 'valid' ? cfg.hosts.find((x) => x.host === name) : undefined
+    const name = partnerHostName(req, state === 'valid')
+    const host = state === 'valid' && name ? cfg.hosts.find((x) => x.host === name) : undefined
     found = host ?? { host: name, workspace: null, routes: [], strict: true }
   }
   req.partnerHost = found
@@ -302,14 +328,18 @@ export function allowPartnerRoutes(prefixes: string[]): void {
   for (const p of Array.isArray(prefixes) ? prefixes : []) if (isPathPrefix(p)) extraRoutes.add(p)
 }
 
-/** Remove the proof from the request (headers and the raw header list) so nothing later — logs,
- *  traces, error reports, handlers, in-process calls copying headers — ever sees the secret. */
+const EDGE_HEADERS = [PARTNER_PROOF_HEADER, PARTNER_HOST_HEADER]
+
+/** Remove the proof and the edge's host header from the request (headers and the raw header
+ *  list) so nothing later — logs, traces, error reports, replays, handlers, in-process calls
+ *  copying headers — ever sees the secret, and the host header never travels on (it is read only
+ *  here, before the drop). */
 function dropProof(req: FastifyRequest): void {
-  delete req.headers[PARTNER_PROOF_HEADER]
+  for (const h of EDGE_HEADERS) delete req.headers[h]
   const raw = req.raw?.rawHeaders
   if (!Array.isArray(raw)) return
   for (let i = raw.length - 2; i >= 0; i -= 2)
-    if (String(raw[i]).toLowerCase() === PARTNER_PROOF_HEADER) raw.splice(i, 2)
+    if (EDGE_HEADERS.includes(String(raw[i]).toLowerCase())) raw.splice(i, 2)
 }
 
 /** Root onRequest hook — registered FIRST (before CORS, rate limits and every other hook that
