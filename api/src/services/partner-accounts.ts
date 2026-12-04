@@ -4,15 +4,22 @@ import { revokeUserSessions } from '../auth/session.js'
 import { db } from '../db/index.js'
 import { appBox, appMap } from './app-state.js'
 import { isMultiTenant } from './deployment-mode.js'
+import { partnerConfig, partnerTablesPresent } from './partner/config.js'
 import type { PartnerHost } from './partner-hosts.js'
 import { isRealtimeRole } from './process-role.js'
 
 /**
  * Partner accounts — people from outside the organisation (a supplier's staff) who sign in only
- * on a partner host (services/partner-hosts.ts). Core keeps no table for them: an extension says
- * which nivaro_users rows are partner accounts and in what state, through
- * `ctx.partnerHosts.registerAccountCheck` (and how they prove a second factor beyond core TOTP,
- * through `registerSecondFactor`).
+ * on a partner host (services/partner-hosts.ts). Two sources say which nivaro_users rows are
+ * partner accounts and in what state:
+ *  - CORE (partner workspaces, services/partner/membership.ts): the member + organisation rows,
+ *    registered with `registerCorePartnerAccountCheck` / `registerCorePartnerAccountLister`.
+ *    Runs in every deployment mode, per app, wherever this app has the partner tables;
+ *  - an EXTENSION, through `ctx.partnerHosts.registerAccountCheck` (and how they prove a second
+ *    factor beyond core TOTP, through `registerSecondFactor`). Inert on a multi-tenant
+ *    deployment (cloud, Hub shared), where extension partner hosts never exist.
+ * An extension answer that is not null wins (the extension's own portal keeps working
+ * unchanged); otherwise the core answer stands.
  *
  *   'active'    may sign in on a partner host (with a second factor set up)
  *   'pending'   may sign in only to finish setting up (a setup-only session), inside its setup
@@ -20,9 +27,9 @@ import { isRealtimeRole } from './process-role.js'
  *   'disabled'  refused everywhere: sign-in answers like a wrong password, sessions end
  *   null        not a partner account (an internal person)
  *
- * Checks run whenever one is registered, whether or not partner hosts are configured (hosts off
- * only means no partner sign-in anywhere: partner accounts are still kept off internal paths).
- * Inert on a multi-tenant deployment (cloud, Hub shared), where partner hosts never exist.
+ * Checks run whenever one is active here (partnerAccountsActive), whether or not partner hosts
+ * are configured (hosts off only means no partner sign-in anywhere: partner accounts are still
+ * kept off internal paths).
  *
  * Rules (`partnerSignInRefusal` is the ONE rule every session / credential reader applies:
  * authenticate, the session principal (Hub authorize), socket.io sign-in, graphql-ws, the
@@ -75,6 +82,9 @@ const STATES = new Set<unknown>(['active', 'pending', 'disabled', null])
 const accountChecks: PartnerAccountCheck[] = []
 const factorChecks: PartnerSecondFactorCheck[] = []
 const accountListers: PartnerAccountLister[] = []
+/** Core's own check and lister (partner workspaces): asked after the extension ones. */
+const coreChecks: PartnerAccountCheck[] = []
+const coreListers: PartnerAccountLister[] = []
 /** Per app: the last full list of partner account ids (upper case) and when it was read. */
 const listedIds = appBox<{ ids: Set<string>; at: number } | null>(() => null)
 /** Per app (appMap) and user id (upper case): the last verdict, its setup window, when read.
@@ -99,6 +109,28 @@ export function registerPartnerSecondFactor(fn: PartnerSecondFactorCheck): void 
  *  (pickers, the directory, announcements, required help videos) leave partner accounts out. */
 export function registerPartnerAccountLister(fn: PartnerAccountLister): void {
   if (typeof fn === 'function') accountListers.push(fn)
+}
+
+/** Core's partner account check (services/partner/membership.ts). Registering the same function
+ *  twice keeps one. */
+export function registerCorePartnerAccountCheck(fn: PartnerAccountCheck): void {
+  if (typeof fn === 'function' && !coreChecks.includes(fn)) coreChecks.push(fn)
+}
+
+/** Core's partner account lister (services/partner/membership.ts). Same function = one. */
+export function registerCorePartnerAccountLister(fn: PartnerAccountLister): void {
+  if (typeof fn === 'function' && !coreListers.includes(fn)) coreListers.push(fn)
+}
+
+/**
+ * The checks (or listers) that run for this app: the extension ones (never on a multi-tenant
+ * deployment), then core's when this app has the partner tables. THROWS when the table check
+ * itself fails (the caller reads that as a failed check).
+ */
+async function activeHooks<T>(ext: T[], core: T[]): Promise<T[]> {
+  const out = isMultiTenant() ? [] : [...ext]
+  if (core.length > 0 && (await partnerTablesPresent())) out.push(...core)
+  return out
 }
 
 /** How long one read of every partner account id is used before it is read again. */
@@ -130,14 +162,14 @@ export async function partnerAccountIds(opts: { fresh?: boolean } = {}): Promise
 export async function partnerAccountIdsOrNull(
   opts: { fresh?: boolean } = {}
 ): Promise<Set<string> | null> {
-  if (accountListers.length === 0 || isMultiTenant()) return new Set()
+  if (coreListers.length === 0 && (accountListers.length === 0 || isMultiTenant())) return new Set()
   const box = listedIds.value
   const now = Date.now()
   if (!opts.fresh && box && now - box.at < PARTNER_LIST_CACHE_MS) return box.ids
   if (!opts.fresh && now < listBackoffUntil.value) return box?.ids ?? null
   try {
     const ids = new Set<string>()
-    for (const list of [...accountListers])
+    for (const list of await activeHooks(accountListers, coreListers))
       for (const id of await withCheckTimeout(Promise.resolve(list())))
         if (id != null && String(id) !== '') ids.add(String(id).toUpperCase())
     listedIds.value = { ids, at: now }
@@ -173,10 +205,12 @@ export async function withoutPartnerAccounts<T>(
   return rows.filter((r) => !ids.has(String(idOf(r) ?? '').toUpperCase()))
 }
 
-/** Whether partner account checks run here: one is registered and the deployment is not
- *  multi-tenant (partner hosts never exist there). */
-export function partnerAccountsActive(): boolean {
-  return accountChecks.length > 0 && !isMultiTenant()
+/** Whether partner account checks run here: core's is registered and this app has the partner
+ *  tables, or (not multi-tenant: extension partner hosts never exist there) an extension's is
+ *  registered. THROWS when the table check fails. */
+export async function partnerAccountsActive(): Promise<boolean> {
+  if (accountChecks.length > 0 && !isMultiTenant()) return true
+  return coreChecks.length > 0 && (await partnerTablesPresent())
 }
 
 /** Drop the cached verdict for one person (or everyone): the next request asks again. */
@@ -195,6 +229,9 @@ export function resetPartnerAccountsForTest(): void {
   accountChecks.length = 0
   factorChecks.length = 0
   accountListers.length = 0
+  coreChecks.length = 0
+  coreListers.length = 0
+  dbHostsSeen.reset()
   listedIds.reset()
   listBackoffUntil.reset()
   lastListWarnAt = 0
@@ -253,7 +290,9 @@ export async function partnerAccountInfo(
   userId: string | number,
   opts: { fresh?: boolean; onError?: PartnerCheckOnError } = {}
 ): Promise<{ v: PartnerAccountVerdict; setupUntil: number | null }> {
-  if (!partnerAccountsActive()) return { v: null, setupUntil: null }
+  // Nothing that could answer: no check at all (the common case, read without a database trip).
+  if (coreChecks.length === 0 && (accountChecks.length === 0 || isMultiTenant()))
+    return { v: null, setupUntil: null }
   const id = String(userId)
   const key = id.toUpperCase()
   const now = Date.now()
@@ -274,7 +313,10 @@ export async function partnerAccountInfo(
     failedUntil.delete(key)
   }
   try {
-    for (const check of [...accountChecks]) {
+    const checks = await withCheckTimeout(activeHooks(accountChecks, coreChecks))
+    if (checks.length === 0) return { v: null, setupUntil: null }
+    // The extension checks first: a non-null extension answer wins over core's.
+    for (const check of checks) {
       const read = readAnswer(await withCheckTimeout(check(id)))
       if (!read) throw new Error('a partner account check answered something else')
       if (read.v !== null) {
@@ -342,16 +384,67 @@ export function partnerSetupOpen(
   return created != null && now < created + PARTNER_SETUP_WINDOW_MS
 }
 
+/** How long one look at "does this app have partner host rows" answers directTokenSignInRefused. */
+export const PARTNER_DB_HOSTS_TTL_MS = 30_000
+/** After a failed look, the next one is tried this soon (meanwhile: refused). */
+const DB_HOSTS_RETRY_MS = 5_000
+/** Per app: whether partner host rows exist (true also after a failed read: fail closed), when
+ *  read, and the look under way. */
+const dbHostsSeen = appBox<{ has: boolean; at: number; ttl: number } | null>(() => null)
+const dbHostsLook = appBox<Promise<void> | null>(() => null)
+
+/** Starts one look at this app's partner host rows (never throws, never two at once). */
+function lookAtDbHosts(): void {
+  if (dbHostsLook.value) return
+  // The boxes are read and written inside this app's context (the promise callbacks keep it).
+  const p = partnerConfig()
+    .then(
+      (cfg) => {
+        dbHostsSeen.value = {
+          has: cfg.hosts.length > 0,
+          at: Date.now(),
+          ttl: PARTNER_DB_HOSTS_TTL_MS
+        }
+      },
+      () => {
+        dbHostsSeen.value = { has: true, at: Date.now(), ttl: DB_HOSTS_RETRY_MS }
+      }
+    )
+    .finally(() => {
+      dbHostsLook.value = null
+    })
+  dbHostsLook.value = p
+}
+
+/** Whether this app has partner host rows in its database, as last seen (sync). Not seen yet,
+ *  or a failed read: true (fail closed); a look is started when the answer is old or missing. */
+function dbPartnerHostsSeen(): boolean {
+  const hit = dbHostsSeen.value
+  if (!hit || Date.now() - hit.at >= hit.ttl) lookAtDbHosts()
+  return hit ? hit.has : true
+}
+
+/** Tests: wait for the look under way (if any). */
+export async function settleDbHostsLookForTest(): Promise<void> {
+  await dbHostsLook.value
+}
+
 /**
- * The realtime tier (NIVARO_ROLE=realtime) loads no extension, so no partner account check runs
- * there: wherever partner hosts are configured, it refuses DIRECT static-token and View-as (nvm_)
+ * The realtime tier (NIVARO_ROLE=realtime) loads no extension (and registers no core check), so
+ * no partner account check runs there: wherever partner hosts are configured (env, or any
+ * partner host row in this app's database), it refuses DIRECT static-token and View-as (nvm_)
  * sign-in on socket.io and graphql-ws, and EVERY Authorization-header credential on its own
  * authenticate (the SSE streams: static, nvm_, nvk_, nvq_, nvd_, nvo_). Ws tokens and stream
  * tickets minted through a web process's authenticate stay accepted (judged there).
+ *
+ * Synchronous: the database answer is the last one seen for this app (30 s), read in the
+ * background. Not read yet, or a read that failed, counts as "hosts exist" (fail closed): the
+ * first direct token of an app after a realtime process starts may be refused once.
  */
 export function directTokenSignInRefused(env: NodeJS.ProcessEnv = process.env): boolean {
   if (!isRealtimeRole(env)) return false
-  return !!(env.PARTNER_HOSTS ?? '').trim() || !!(env.PARTNER_HOST_PROOF ?? '').trim()
+  if ((env.PARTNER_HOSTS ?? '').trim() || (env.PARTNER_HOST_PROOF ?? '').trim()) return true
+  return dbPartnerHostsSeen()
 }
 
 export type PartnerRefusalCode =

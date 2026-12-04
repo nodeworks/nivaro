@@ -823,6 +823,11 @@ const SHARED: Record<string, string> = {
     'content-addressed: keyed by the analysed template text itself (mode + body)',
   'services/partner-accounts.ts :: accountChecks':
     'partner account checks extensions register at boot (code); never run on a multi-tenant deployment (partnerAccountsActive)',
+  'services/partner-accounts.ts :: coreChecks':
+    "core's partner account check registered at boot (code); it reads each app's own tables",
+  'services/partner-accounts.ts :: coreListers':
+    "core's partner account lister registered at boot (code); it reads each app's own tables",
+  'services/partner/invites.ts :: FREE_MAIL_DOMAINS': FIXED,
   'services/partner-accounts.ts :: factorChecks':
     'second-factor checks extensions register at boot (code); only read for partner accounts, never on a multi-tenant deployment',
   'services/partner-accounts.ts :: accountListers':

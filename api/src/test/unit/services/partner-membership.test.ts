@@ -1,0 +1,384 @@
+import { readFileSync } from 'node:fs'
+import type { Knex } from 'knex'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Partner membership (services/partner/membership.ts): core answers the partner account check
+// and lister from its own member + organisation rows, per app, in every deployment mode; an
+// extension answer that is not null still wins (the EFP path is unchanged). Missing tables =
+// nobody is a partner (staff unaffected); a failing read keeps a verdict under 5 minutes on
+// internal paths. Disabling an organisation ends every member's sessions, revokes its pending
+// invites and tells the partner streams. An `app_only` workspace refuses the emailed code.
+
+const holder = vi.hoisted(() => ({ db: null as unknown }))
+
+vi.mock('../../../db/index.js', () => {
+  const pick = () => {
+    if (!holder.db) throw new Error('no test database')
+    return holder.db as Record<string | symbol, unknown> & ((...a: unknown[]) => unknown)
+  }
+  const db = new Proxy(() => {}, {
+    apply: (_t, _this, args: unknown[]) => pick()(...args),
+    get: (_t, prop) => {
+      const d = pick()
+      const v = d[prop]
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(d) : v
+    }
+  })
+  return { db, _backgroundDb: null, _staticDb: null, resolveDb: () => db }
+})
+vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => 1) }))
+vi.mock('../../../services/mail.js', () => ({
+  sendMail: vi.fn(async () => ({ status: 'sent' }))
+}))
+vi.mock('../../../services/partner-accounts.js', async (orig) => ({
+  ...(await orig<typeof import('../../../services/partner-accounts.js')>()),
+  endPartnerSessions: vi.fn(async () => 1)
+}))
+
+const { sqliteAfterCreate, sqliteCompat } = await import('../../../db/sqlite.js')
+const { up } = await import('../../../db/migrations/603_partner_workspaces.js')
+const accounts = await import('../../../services/partner-accounts.js')
+const { forgetPartnerConfig } = await import('../../../services/partner/config.js')
+const { onPartnerEvent } = await import('../../../services/partner/bus.js')
+const { logActivity } = await import('../../../services/activity.js')
+const m = await import('../../../services/partner/membership.js')
+const fx = await import('./partner-member-fixtures.js')
+
+sqliteCompat()
+
+const endSessions = vi.mocked(accounts.endPartnerSessions)
+const saved = { ...process.env }
+let d: Knex
+let redis: ReturnType<typeof fx.fakeRedis>
+const app = () => ({ redis }) as never
+
+async function fresh(withTables = true): Promise<void> {
+  d = withTables
+    ? await fx.partnerDb(up, sqliteAfterCreate)
+    : await (async () => {
+        const x = fx.memoryDb(sqliteAfterCreate)
+        await fx.baseTables(x)
+        return x
+      })()
+  holder.db = d
+  forgetPartnerConfig()
+  m.forgetPartnerMembership()
+  accounts.resetPartnerAccountsForTest()
+  m.registerCorePartnerAccounts()
+}
+
+beforeEach(async () => {
+  redis = fx.fakeRedis()
+  endSessions.mockClear()
+  vi.mocked(logActivity).mockClear()
+  await fresh()
+})
+afterEach(() => {
+  process.env = { ...saved }
+  vi.restoreAllMocks()
+})
+afterAll(async () => {
+  await fx.closeFixtureDbs()
+})
+
+describe('corePartnerAccountAnswer', () => {
+  it('maps member × organisation state (6 combinations); no row = null', async () => {
+    const until = new Date(Date.now() + 3600_000)
+    const table: Array<[string, string, unknown]> = [
+      ['active', 'active', 'active'],
+      ['pending', 'active', { state: 'pending', setupUntil: until.getTime() }],
+      ['disabled', 'active', 'disabled'],
+      ['active', 'disabled', 'disabled'],
+      ['pending', 'disabled', 'disabled'],
+      ['disabled', 'disabled', 'disabled']
+    ]
+    for (const [member, org, want] of table) {
+      const o = await fx.seedOrg(d, { status: org })
+      const u = await fx.seedMember(d, o, {
+        status: member,
+        setupUntil: member === 'pending' ? until : null
+      })
+      const got = await m.corePartnerAccountAnswer(u)
+      const norm =
+        got && typeof got === 'object'
+          ? { state: got.state, setupUntil: new Date(got.setupUntil as never).getTime() }
+          : got
+      expect(norm, `${member} member in a ${org} organisation`).toEqual(want)
+    }
+    expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+    expect(await m.corePartnerAccountAnswer('not-a-uuid')).toBeNull()
+  })
+
+  it('an active member after a factor reset answers active with its setup window', async () => {
+    const o = await fx.seedOrg(d)
+    const until = new Date(Date.now() + 3600_000)
+    const u = await fx.seedMember(d, o, { setupUntil: until })
+    const got = (await m.corePartnerAccountAnswer(u)) as { state: string; setupUntil: unknown }
+    expect(got.state).toBe('active')
+    expect(new Date(got.setupUntil as never).getTime()).toBe(until.getTime())
+  })
+
+  it('tables missing: null for everyone, staff unaffected, nobody is a partner caller', async () => {
+    await fresh(false)
+    expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+    expect(await accounts.partnerAccountState(fx.STAFF_ID)).toBeNull()
+    expect(
+      await accounts.partnerSignInRefusal({ host: null, userId: fx.STAFF_ID, session: null })
+    ).toBeNull()
+    expect(await m.partnerCallerOf(fx.STAFF_ID)).toBeNull()
+    expect([...(await accounts.partnerAccountIds({ fresh: true }))]).toEqual([])
+  })
+
+  it('the partner account check answers from core (internal paths refuse partner accounts)', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    expect(await accounts.partnerAccountState(u)).toBe('active')
+    expect(await accounts.partnerAccountState(fx.STAFF_ID)).toBeNull()
+    expect(
+      await accounts.partnerSignInRefusal({ host: null, userId: u, session: null })
+    ).toMatchObject({ code: 'PARTNER_ACCOUNT_REFUSED' })
+    expect([...(await accounts.partnerAccountIds({ fresh: true }))]).toEqual([u.toUpperCase()])
+  })
+})
+
+describe('a failing read', () => {
+  it('stale: a verdict under 5 minutes stands, else unknown; never null', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    expect(await accounts.partnerAccountState(u, { fresh: true })).toBe('active')
+    await d.schema.dropTable('nivaro_partner_members')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await accounts.partnerAccountState(u, { fresh: true, onError: 'stale' })).toBe('active')
+    expect(await accounts.partnerAccountState(u, { fresh: true, onError: 'refuse' })).toBe(
+      'unknown'
+    )
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 10_000)
+    expect(await accounts.partnerAccountState(u, { fresh: true, onError: 'stale' })).toBe('unknown')
+  })
+
+  it('partnerCallerOf throws on a failed read (never cached as "not a partner")', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    expect(await m.partnerCallerOf(u)).not.toBeNull()
+    m.forgetPartnerMembership(u)
+    // The tables were seen; a read that now fails is a failure, not "no partner feature".
+    await d.schema.dropTable('nivaro_partner_orgs')
+    await expect(m.partnerCallerOf(u)).rejects.toThrow()
+    await expect(m.partnerCallerOf(u)).rejects.toThrow()
+  })
+})
+
+describe('deployment modes and the extension path', () => {
+  it('a multi-tenant deployment runs the core check (and never an extension one)', async () => {
+    process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
+    const ext = vi.fn(async () => 'disabled' as const)
+    accounts.registerPartnerAccountCheck(ext)
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    expect(await accounts.partnerAccountsActive()).toBe(true)
+    expect(await accounts.partnerAccountState(u)).toBe('active')
+    expect(ext).not.toHaveBeenCalled()
+  })
+
+  it('an extension answer that is not null wins; a null one leaves the core answer', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    const answers: Record<string, 'pending' | null> = {}
+    accounts.registerPartnerAccountCheck(async (id) => answers[id] ?? null)
+    expect(await accounts.partnerAccountState(u, { fresh: true })).toBe('active')
+    answers[u] = 'pending'
+    expect(await accounts.partnerAccountState(u, { fresh: true })).toBe('pending')
+    // An extension-only account (no core member row) stays a partner account.
+    answers.X = 'pending'
+    expect(await accounts.partnerAccountState('X', { fresh: true })).toBe('pending')
+  })
+})
+
+describe('partnerCallerOf', () => {
+  it('an active member of an active organisation in a configured workspace; cached 30 s', async () => {
+    const o = await fx.seedOrg(d, { item: '1' })
+    const u = await fx.seedMember(d, o, { admin: true })
+    expect(await m.partnerCallerOf(u)).toEqual({
+      userId: u,
+      orgId: o,
+      orgItemId: '1',
+      workspaceId: fx.WS,
+      isOrgAdmin: true
+    })
+    await d('nivaro_partner_members').where({ user_id: u }).update({ status: 'disabled' })
+    expect(await m.partnerCallerOf(u)).not.toBeNull()
+    m.forgetPartnerMembership(u)
+    expect(await m.partnerCallerOf(u)).toBeNull()
+  })
+
+  it('pending, disabled, a disabled org, or an unconfigured workspace = null', async () => {
+    const o = await fx.seedOrg(d)
+    const pending = await fx.seedMember(d, o, { status: 'pending' })
+    const off = await fx.seedMember(d, await fx.seedOrg(d, { status: 'disabled' }))
+    const stray = await fx.seedMember(
+      d,
+      await fx.seedOrg(d, { workspace: 'cccccccc-3333-4333-8333-333333333333' })
+    )
+    for (const u of [pending, off, stray]) expect(await m.partnerCallerOf(u)).toBeNull()
+  })
+})
+
+describe('organisation and member admin', () => {
+  it('disabling an organisation ends every member session, revokes pending invites, emits org_disabled', async () => {
+    const o = await fx.seedOrg(d)
+    const a = await fx.seedMember(d, o)
+    const b = await fx.seedMember(d, o, { status: 'pending' })
+    const other = await fx.seedMember(d, await fx.seedOrg(d))
+    await d('nivaro_partner_invites').insert([
+      {
+        org_id: o,
+        email: 'new@acme.example',
+        code_hash: 'a'.repeat(64),
+        expires_at: new Date(Date.now() + 86400_000)
+      },
+      {
+        org_id: o,
+        email: 'used@acme.example',
+        code_hash: 'b'.repeat(64),
+        expires_at: new Date(Date.now() + 86400_000),
+        used_at: new Date()
+      }
+    ])
+    const heard: unknown[] = []
+    const stop = onPartnerEvent((e) => heard.push(e))
+    expect(await m.partnerCallerOf(a)).not.toBeNull()
+    await m.setPartnerOrgStatus(app(), o, 'disabled', fx.STAFF_ID)
+    stop()
+    const ended = endSessions.mock.calls.map((c) => c[1]).sort()
+    expect(ended).toEqual([a, b].sort())
+    expect(ended).not.toContain(other)
+    for (const c of endSessions.mock.calls) expect(c[0]).toBe(redis)
+    const invites = await d('nivaro_partner_invites').where({ org_id: o }).orderBy('id')
+    expect(invites[0].revoked_at).not.toBeNull()
+    expect(invites[1].revoked_at).toBeNull()
+    expect(heard).toEqual([{ kind: 'org_disabled', orgId: o }])
+    expect(await m.partnerCallerOf(a)).toBeNull()
+    expect(await accounts.partnerAccountState(a)).toBe('disabled')
+    expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
+      expect.objectContaining({ user: fx.STAFF_ID, item: o })
+    )
+  })
+
+  it('disabling a member ends its sessions and emits member_disabled', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    const heard: unknown[] = []
+    const stop = onPartnerEvent((e) => heard.push(e))
+    await m.setPartnerMemberStatus(app(), u, 'disabled', fx.STAFF_ID)
+    stop()
+    expect(endSessions).toHaveBeenCalledWith(redis, u)
+    expect(heard).toEqual([{ kind: 'member_disabled', userId: u }])
+    expect(await accounts.partnerAccountState(u)).toBe('disabled')
+  })
+
+  it('a factor reset clears core TOTP, opens 24 h to set up, ends sessions', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    const before = Date.now()
+    await m.resetPartnerFactor(app(), u, fx.STAFF_ID)
+    const user = await d('nivaro_users').where({ id: u }).first()
+    expect(user.totp_secret).toBeNull()
+    expect(Boolean(user.totp_enabled)).toBe(false)
+    const row = await d('nivaro_partner_members').where({ user_id: u }).first()
+    const until = new Date(row.setup_until).getTime()
+    expect(until).toBeGreaterThanOrEqual(before + 24 * 3600_000 - 2000)
+    expect(until).toBeLessThanOrEqual(Date.now() + 24 * 3600_000 + 2000)
+    expect(endSessions).toHaveBeenCalledWith(redis, u)
+    const info = await accounts.partnerAccountInfo(u, { fresh: true })
+    expect(info.v).toBe('active')
+    expect(accounts.partnerSetupOpen(info.v, info.setupUntil, null)).toBe(true)
+  })
+
+  it('createPartnerOrg: the linked item must exist, once per workspace; domains cleaned', async () => {
+    const { id } = await m.createPartnerOrg({
+      workspaceId: fx.WS,
+      linkedItem: '2',
+      name: ' Globex ',
+      emailDomains: ['@Globex.Example ', 'globex.example'],
+      by: fx.STAFF_ID
+    })
+    const row = await d('nivaro_partner_orgs').where({ id }).first()
+    expect(row).toMatchObject({ linked_item: '2', name: 'Globex', status: 'active' })
+    expect(JSON.parse(row.email_domains)).toEqual(['globex.example'])
+    await expect(
+      m.createPartnerOrg({
+        workspaceId: fx.WS,
+        linkedItem: '2',
+        name: 'Again',
+        emailDomains: [],
+        by: fx.STAFF_ID
+      })
+    ).rejects.toMatchObject({ code: 'PARTNER_ORG_EXISTS' })
+    await expect(
+      m.createPartnerOrg({
+        workspaceId: fx.WS,
+        linkedItem: '404',
+        name: 'Nobody',
+        emailDomains: [],
+        by: fx.STAFF_ID
+      })
+    ).rejects.toMatchObject({ code: 'PARTNER_ITEM_NOT_FOUND' })
+    await expect(
+      m.createPartnerOrg({
+        workspaceId: 'cccccccc-3333-4333-8333-333333333333',
+        linkedItem: '1',
+        name: 'x',
+        emailDomains: [],
+        by: fx.STAFF_ID
+      })
+    ).rejects.toMatchObject({ code: 'PARTNER_WORKSPACE_NOT_FOUND' })
+    await m.updatePartnerOrg(
+      id,
+      { name: 'Globex Ltd', emailDomains: ['globex.example'] },
+      fx.STAFF_ID
+    )
+    expect((await d('nivaro_partner_orgs').where({ id }).first()).name).toBe('Globex Ltd')
+  })
+
+  it('org admin flag and the member list', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { email: 'lee@acme.example' })
+    await m.setPartnerOrgAdmin(u, true, fx.STAFF_ID)
+    const list = await m.listPartnerMembers(o)
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      userId: u,
+      email: 'lee@acme.example',
+      name: 'Pat',
+      status: 'active',
+      isOrgAdmin: true
+    })
+    expect((await m.partnerCallerOf(u))?.isOrgAdmin).toBe(true)
+  })
+})
+
+describe('second-factor rule', () => {
+  it('app_only refuses the emailed code; app_or_email and non-members allow it', async () => {
+    const strict = await fx.seedMember(d, await fx.seedOrg(d, { workspace: fx.WS_APP_ONLY }))
+    const relaxed = await fx.seedMember(d, await fx.seedOrg(d))
+    expect(await m.partnerEmailCodeAllowed(strict)).toBe(false)
+    expect(await m.partnerEmailCodeAllowed(relaxed)).toBe(true)
+    expect(await m.partnerEmailCodeAllowed(fx.STAFF_ID)).toBe(true)
+  })
+
+  it('wiring: the emailed-code send and verify routes apply it', () => {
+    const src = readFileSync(new URL('../../../routes/partner-auth.ts', import.meta.url), 'utf8')
+    const send = src.slice(
+      src.indexOf("app.post('/email-code/send'"),
+      src.indexOf("app.post('/email-code/verify'")
+    )
+    const verify = src.slice(
+      src.indexOf("app.post('/email-code/verify'"),
+      src.indexOf('async function completeSignIn')
+    )
+    expect(send).toMatch(/emailCodeRefusal\(/)
+    expect(verify).toMatch(/emailCodeRefusal\(/)
+    expect(src).toMatch(/partnerEmailCodeAllowed\(/)
+  })
+})
