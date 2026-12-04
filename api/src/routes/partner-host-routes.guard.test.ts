@@ -65,8 +65,12 @@ function fill(url: string): string {
   return url.replace(/:[A-Za-z0-9_]+(\([^)]*\))?/g, '1').replace(/\*/g, 'x')
 }
 
+const savedEnv = { ...process.env }
+
 beforeAll(async () => {
   resetPartnerHostsForTest(ENV)
+  // Configured, so routes/index.ts mounts the partner sign-in routes (routes/partner-auth.ts).
+  Object.assign(process.env, ENV)
   app = Fastify({ logger: false, trustProxy: true })
   app.addHook('onRoute', (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method]
@@ -109,6 +113,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app?.close()
+  process.env = { ...savedEnv }
   resetPartnerHostsForTest()
 })
 
@@ -131,6 +136,10 @@ const MAY_ANSWER = new Set([
   'POST /api/two-factor/verify',
   'GET /api/two-factor/status',
   'HEAD /api/two-factor/status',
+  'POST /api/auth/email-code/send',
+  'POST /api/auth/email-code/verify',
+  'POST /api/auth/password-reset/request',
+  'POST /api/auth/password-reset/complete',
   'POST /api/auth/logout',
   'GET /api/auth/me',
   'HEAD /api/auth/me',
@@ -143,8 +152,8 @@ describe('partner host route guard', () => {
     expect(routes.length).toBeGreaterThan(1000)
     const has = (method: string, url: string) =>
       routes.some((r) => r.method === method && r.url === url)
-    // The PARTNER_ALWAYS entries that exist today are real routes (email-code and
-    // password-reset come with partner sign-in).
+    // Every PARTNER_ALWAYS entry is a real route (email-code and password-reset are mounted
+    // only where partner hosts are configured, as here).
     for (const key of MAY_ANSWER) {
       const [method, url] = key.split(' ')
       expect(has(method, url), key).toBe(true)

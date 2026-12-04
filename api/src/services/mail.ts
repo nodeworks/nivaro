@@ -946,6 +946,17 @@ export interface MailOptions {
    *  alternative (not stored), attachments, a body over the stored 200,000 characters or a
    *  recipient list over the stored 1,000. */
   autoRetry?: boolean
+  /** Secrets the mail carries (a one-time sign-in code, a reset link's token): every copy the
+   *  mail log keeps has them masked, and such a send is never retried from the log. */
+  logRedact?: string[]
+}
+
+/** `body` with every non-empty `secrets` entry masked — what the mail log keeps of a mail that
+ *  carries a one-time secret (MailOptions.logRedact). */
+export function redactLoggedBody(body: string, secrets: readonly string[] | undefined): string {
+  let out = body
+  for (const s of secrets ?? []) if (typeof s === 'string' && s) out = out.split(s).join('••••••')
+  return out
 }
 
 /** The branding lookup a send derives from its options (#1463). */
@@ -1117,6 +1128,8 @@ export async function sendMail(opts: MailOptions): Promise<MailResult> {
   const stamped = await stampMailRecordLinks(html, opts.text)
   html = stamped.html
   const text = stamped.text
+  // What the mail log keeps: the body with any one-time secret masked.
+  const logBody = redactLoggedBody(html, opts.logRedact)
   // Digest deferral FIRST, against the ORIGINAL recipients — the preference
   // belongs to the intended reader; test-mode redirection happens after, on
   // whatever still sends.
@@ -1176,7 +1189,7 @@ export async function sendMail(opts: MailOptions): Promise<MailResult> {
       {
         subject: opts.subject,
         template: opts.template,
-        body: html,
+        body: logBody,
         collection: opts.collection,
         item: opts.item
       }
@@ -1208,7 +1221,7 @@ export async function sendMail(opts: MailOptions): Promise<MailResult> {
     await buildTransporter(smtp).sendMail({ ...message, to: routed.to })
     const id = await logMail(routed.to, opts.subject, 'sent', {
       template: opts.template,
-      body: html,
+      body: logBody,
       collection: opts.collection,
       item: opts.item,
       ms: Date.now() - sendStarted
@@ -1219,12 +1232,12 @@ export async function sendMail(opts: MailOptions): Promise<MailResult> {
     await logMail(routed.to, opts.subject, 'failed', {
       template: opts.template,
       error: err,
-      body: html,
+      body: logBody,
       collection: opts.collection,
       item: opts.item,
       ms: Date.now() - sendStarted,
       // A text alternative is not stored: a replay would differ from what was meant.
-      autoRetry: opts.autoRetry === true && !opts.text
+      autoRetry: opts.autoRetry === true && !opts.text && !opts.logRedact?.length
     })
     // A hard bounce marks the address (#1299); the send's error still surfaces.
     await recordBouncesFromError(err, routed.to).catch(() => undefined)

@@ -252,6 +252,35 @@ export function formBodyAllowed(url: string | undefined): boolean {
   return /\/saml\/callback\/?$/.test(String(url ?? '').split('?')[0])
 }
 
+/** Sign a person in on a NEW session id (M13), stamp it and record the sign-in. Shared with the
+ *  partner-host sign-in routes (routes/partner-auth.ts). */
+export async function startSignedInSession(
+  app: FastifyInstance,
+  req: FastifyRequest,
+  userId: string,
+  method: 'oidc' | 'saml' | 'password' | 'static_token',
+  opts: { viaHub?: boolean } = {}
+): Promise<void> {
+  await regenerateForSignIn(req, app.redis)
+  req.session.userId = userId
+  req.session.authAt = Date.now()
+  // Hub shared deployment (P5-16): the session belongs to this app only.
+  stampSessionApp(req.session)
+  // The admin sessions list names a session by its browser and address (never its id).
+  if (req.ip) req.session.signInIp = String(req.ip).slice(0, 64)
+  const agent = req.headers['user-agent']
+  if (typeof agent === 'string' && agent) req.session.signInAgent = agent.slice(0, 300)
+  void recordLogin(app, userId, method, req)
+  // Realtime round 9 — administrators with this person's page open see the new session.
+  noteSessionsChanged([userId])
+  // Which app the sign-in was for (the person page's sign-in troubleshooter).
+  if (method !== 'static_token') void noteSignInApp(app.redis, userId, req)
+  // Hub phase 7: tell the Hub (at most once per 6 h; inert without HUB_URL + HUB_TOKEN). A Hub
+  // sign-in (signedInVia 'hub', set by the caller) is already recorded by the Hub itself.
+  if (method !== 'static_token' && !opts.viaHub && req.session.signedInVia !== 'hub')
+    void pushSignInEvent(app.redis, { id: userId, email: null })
+}
+
 export async function authRoutes(app: FastifyInstance) {
   setSamlRedis(app.redis)
 
@@ -283,30 +312,13 @@ export async function authRoutes(app: FastifyInstance) {
   )
 
   /** Sign a person in on a NEW session id (M13), stamp it and record the sign-in. */
-  async function signInSession(
+  function signInSession(
     req: FastifyRequest,
     userId: string,
     method: 'oidc' | 'saml' | 'password' | 'static_token',
     opts: { viaHub?: boolean } = {}
   ): Promise<void> {
-    await regenerateForSignIn(req, app.redis)
-    req.session.userId = userId
-    req.session.authAt = Date.now()
-    // Hub shared deployment (P5-16): the session belongs to this app only.
-    stampSessionApp(req.session)
-    // The admin sessions list names a session by its browser and address (never its id).
-    if (req.ip) req.session.signInIp = String(req.ip).slice(0, 64)
-    const agent = req.headers['user-agent']
-    if (typeof agent === 'string' && agent) req.session.signInAgent = agent.slice(0, 300)
-    void recordLogin(app, userId, method, req)
-    // Realtime round 9 — administrators with this person's page open see the new session.
-    noteSessionsChanged([userId])
-    // Which app the sign-in was for (the person page's sign-in troubleshooter).
-    if (method !== 'static_token') void noteSignInApp(app.redis, userId, req)
-    // Hub phase 7: tell the Hub (at most once per 6 h; inert without HUB_URL + HUB_TOKEN). A Hub
-    // sign-in (signedInVia 'hub', set by the caller) is already recorded by the Hub itself.
-    if (method !== 'static_token' && !opts.viaHub && req.session.signedInVia !== 'hub')
-      void pushSignInEvent(app.redis, { id: userId, email: null })
+    return startSignedInSession(app, req, userId, method, opts)
   }
 
   /** A failed password sign-in, filed on the account its email names (any status); none = nothing. */

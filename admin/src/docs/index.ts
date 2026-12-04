@@ -123,6 +123,7 @@ export * from './sections/ops-daily-report.js'
 export * from './sections/ops-observability.js'
 export * from './sections/ops-tooling.js'
 export * from './sections/overview.js'
+export * from './sections/partner-hosts.js'
 export * from './sections/partner-needs.js'
 export * from './sections/payload-templates.js'
 export * from './sections/people-export.js'
@@ -564,6 +565,7 @@ import {
 } from './sections/overview.js'
 import { overviewPageDocs } from './sections/overview-page'
 import { overviewSectionsDocs } from './sections/overview-sections'
+import { partnerHostsDocs } from './sections/partner-hosts.js'
 import { partnerNeedsDocs } from './sections/partner-needs.js'
 import { payloadTemplates } from './sections/payload-templates.js'
 import { peopleExportDocs } from './sections/people-export.js'
@@ -1258,7 +1260,8 @@ export const navSections: NavGroup[] = [
       infrastructureDriftDocs,
       releaseImageDocs,
       realtimeTierDocs,
-      deploymentModesDocs
+      deploymentModesDocs,
+      partnerHostsDocs
     ]
   },
   {

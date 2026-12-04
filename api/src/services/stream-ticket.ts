@@ -87,14 +87,29 @@ export async function loadStreamIdentity(
   userId: string,
   bind: SocketBind
 ): Promise<StreamIdentity | null> {
+  const found = await readStreamIdentity(userId, bind)
+  return found === ACCOUNT_CHECK_FAILED ? null : found
+}
+
+const ACCOUNT_CHECK_FAILED = 'account_check_failed' as const
+
+/** loadStreamIdentity, telling a partner account check with no verdict apart from "not allowed". */
+async function readStreamIdentity(
+  userId: string,
+  bind: SocketBind
+): Promise<StreamIdentity | typeof ACCOUNT_CHECK_FAILED | null> {
   let user = (await db('nivaro_users').where({ id: userId, status: 'active' }).first()) as
     | User
     | undefined
   if (!user || (user as { is_redacted?: unknown }).is_redacted) return null
   // Streams (graphql-sse, view and events streams, graphql-ws) never answer on a partner host:
   // an internal path, where a partner account gets nothing (services/partner-accounts.ts).
-  if (await partnerSignInRefusal({ host: null, userId: String(user.id), session: null }))
-    return null
+  const refusal = await partnerSignInRefusal({
+    host: null,
+    userId: String(user.id),
+    session: null
+  })
+  if (refusal) return refusal.code === 'PARTNER_ACCOUNT_UNKNOWN' ? ACCOUNT_CHECK_FAILED : null
   if (bind.kind === 'apikey') {
     const narrowed = await userWithApiKey(user, bind.id)
     if (!narrowed) return null
@@ -123,8 +138,10 @@ export async function loadStreamIdentity(
 
 /**
  * A stream's identity check: null (and why) when the sign-in ended, else the fresh identity.
- * A failed check (database or Redis briefly away) keeps the last identity — it never ends a
- * stream by itself; the next check asks again.
+ * A check that throws (database or Redis briefly away) keeps the last identity; the next check
+ * asks again. A partner account check with no verdict (services/partner-accounts.ts: failing
+ * for over 5 minutes, fail closed) DOES end the stream, with its own reason
+ * 'account_check_failed' — the client signs in again rather than being told it is suspended.
  */
 export async function recheckStreamIdentity(
   redis: Redis,
@@ -135,7 +152,8 @@ export async function recheckStreamIdentity(
   try {
     const ended = await checkBind(redis, userId, bind)
     if (ended) return { identity: null, reason: ended }
-    const identity = await loadStreamIdentity(userId, bind)
+    const identity = await readStreamIdentity(userId, bind)
+    if (identity === ACCOUNT_CHECK_FAILED) return { identity: null, reason: ACCOUNT_CHECK_FAILED }
     return identity
       ? { identity, reason: null }
       : { identity: null, reason: bind.kind === 'apikey' ? 'key_revoked' : 'account_inactive' }

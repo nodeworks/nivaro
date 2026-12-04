@@ -101,7 +101,7 @@ vi.mock('../auth/session.js', async (orig) => ({
 import { loginFailureKeys } from '../auth/login-limits.js'
 import { verifyPassword } from '../auth/password-hash.js'
 import { buildRedisStore } from '../auth/session.js'
-import { authenticate, sessionPrincipal } from '../middleware/authenticate.js'
+import { authenticate, partnerPrincipalGate, sessionPrincipal } from '../middleware/authenticate.js'
 import { resolveWorkspace } from '../middleware/workspace.js'
 import {
   endPartnerSessions,
@@ -734,7 +734,15 @@ describe('realtime tier (no partner account check)', () => {
     process.env.NIVARO_ROLE = 'realtime'
     process.env.PARTNER_HOSTS = '[{"host":"portal.test"}]'
     try {
-      for (const auth of ['Bearer staff-static-1234', 'Bearer nvm_anything']) {
+      for (const auth of [
+        'Bearer staff-static-1234',
+        'Bearer nvm_anything',
+        'Bearer nvk_anything',
+        'Bearer nvq_anything',
+        'Bearer nvd_anything',
+        'Bearer nvo_anything',
+        'Basic c3RhZmY6cHc='
+      ]) {
         const res = await get('/api/items/thing', { ...INTERNAL, authorization: auth })
         expect(res.statusCode, auth).toBe(401)
         expect(res.json()).toMatchObject({ code: 'DIRECT_TOKEN_REFUSED' })
@@ -852,7 +860,7 @@ describe('a failing check on an internal path (stale-if-error)', () => {
       now.mockReturnValue(t0 + 6 * 60_000)
       const late = await get('/api/items/thing', INTERNAL, cookie)
       expect(late.statusCode).toBe(401)
-      expect(late.json()).toMatchObject({ code: 'PARTNER_ACCOUNT_REFUSED' })
+      expect(late.json()).toMatchObject({ code: 'PARTNER_ACCOUNT_UNKNOWN' })
       // Not ended: the check answering again lets the same session through — after the 5 s
       // backoff (inside it the failure stands).
       h.states = { ...h.states, 'U-STAFF': undefined as never }
@@ -891,5 +899,27 @@ describe('endPartnerSessions', () => {
     await expect(endPartnerSessions(redis, 'U-STAFF')).rejects.toMatchObject({
       code: 'NOT_A_PARTNER_ACCOUNT'
     })
+  })
+})
+
+describe('setup-only session gate (partnerPrincipalGate)', () => {
+  it('a check with no verdict refuses PARTNER_ACCOUNT_UNKNOWN and keeps the session', async () => {
+    const destroy = vi.fn(async () => undefined)
+    const req = {
+      user: { id: 'U-PX', created_at: new Date() },
+      authMethod: 'session',
+      method: 'GET',
+      url: '/api/portal/ws',
+      routeOptions: { url: '/api/portal/ws' },
+      session: { partnerHost: 'portal.test', partnerSetup: true, destroy },
+      server: { redis: appRedis }
+    }
+    const portal = { host: 'portal.test', workspace: null, routes: ['/api/portal/'] }
+    await expect(partnerPrincipalGate(req as never, portal)).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'PARTNER_ACCOUNT_UNKNOWN'
+    })
+    expect(destroy).not.toHaveBeenCalled()
+    expect(req.session.partnerSetup).toBe(true)
   })
 })

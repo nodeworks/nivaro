@@ -1,0 +1,193 @@
+import type { DocSection } from '../types.js'
+
+export const partnerHostsDocs: DocSection = {
+  id: 'partner-hosts',
+  label: 'Partner hosts',
+  content: [
+    { type: 'h1', id: 'partner-hosts', text: 'Partner hosts' },
+    {
+      type: 'p',
+      text: 'A partner host is a second, internet-facing host name for this app (for example a portal domain for outside companies you work with). People from outside the organisation sign in there with their own partner accounts and reach only a short list of routes: sign-in, second factor, password reset, sign-out, "who am I", and the routes an extension serves for its portal. Everything else answers `404 {"error":"Not found"}` on that host. Staff keep using the internal host exactly as before; a partner account never signs in on the internal host, and a staff sign-in never works on the partner host.'
+    },
+    {
+      type: 'note',
+      text: 'Partner hosts are self-hosted only. They are refused in Nivaro Cloud and on a Hub shared deployment (the settings are per process, not per app): there the variables are ignored with a boot warning.'
+    },
+    { type: 'h2', id: 'partner-hosts-env', text: 'Settings' },
+    {
+      type: 'table',
+      head: ['Variable', 'What it does'],
+      rows: [
+        [
+          '`PARTNER_HOSTS`',
+          'JSON array of `{ "host", "workspace", "routes" }`. `host` = the partner host name (case, port and a trailing dot ignored). `workspace` = the workspace every request on that host works in (`null` = the default workspace; the `x-workspace` header is never read there). `routes` = path prefixes that answer there, any method (a prefix ending in `/` matches anything under it).'
+        ],
+        [
+          '`PARTNER_HOST_PROOF`',
+          'A shared secret the edge proxy adds to every request for the partner host as the `x-nivaro-partner-proof` header. Same strength rules as `SESSION_SECRET` (at least 32 characters, at least 8 different ones, not a placeholder; `openssl rand -hex 32`). `PARTNER_HOST_PROOF_FILE` works.'
+        ]
+      ]
+    },
+    {
+      type: 'pre',
+      code: 'PARTNER_HOSTS=[{"host":"portal.example.com","workspace":null,"routes":["/api/portal/"]}]\nPARTNER_HOST_PROOF_FILE=/run/secrets/partner_host_proof'
+    },
+    { type: 'h2', id: 'partner-hosts-edge', text: 'The edge proxy' },
+    {
+      type: 'p',
+      text: 'What makes a request a partner request is the proof header, not the host name: a request carrying a valid proof is ALWAYS a partner request (its host only picks which `PARTNER_HOSTS` entry applies; no match = nothing answers), and a proof header that is present but wrong, empty or junk is treated the same strict way. Only a request with no proof header at all is internal. So the proxy in front of the partner host must:'
+    },
+    {
+      type: 'ul',
+      items: [
+        'SET `x-nivaro-partner-proof` to the secret on every request for the partner host — overwrite, never append, so a value the client sent never survives;',
+        "OVERWRITE `Host` and `X-Forwarded-Host` with the partner host name (never pass the client's through);",
+        "never forward the partner host's traffic to the internal host name, and never add the proof on the internal host;",
+        'serve the partner site over HTTPS only (sign-in cookies are host-only and Secure).'
+      ]
+    },
+    {
+      type: 'warn',
+      text: 'The proof header is removed from the request as soon as it is judged, so logs, traces and handlers never see it. Rotate it like any other secret: change it on the proxy and in the app together.'
+    },
+    { type: 'h2', id: 'partner-hosts-routes', text: 'What answers on a partner host' },
+    {
+      type: 'table',
+      head: ['Route', 'Purpose'],
+      rows: [
+        ['`POST /api/auth/login/password`', 'Email + password sign-in'],
+        ['`POST /api/auth/totp`', 'Finish a sign-in with an authenticator code'],
+        ['`POST /api/auth/email-code/send` · `/verify`', 'The emailed 6-digit code (below)'],
+        [
+          '`POST /api/two-factor/setup` · `/verify`, `GET /api/two-factor/status`',
+          'Set up an authenticator (never `/disable`: the second factor is mandatory there)'
+        ],
+        ['`POST /api/auth/password-reset/request` · `/complete`', 'Forgotten password (below)'],
+        ['`POST /api/auth/logout`, `GET /api/auth/me`, `GET /api/version`', 'Sign-out, identity'],
+        [
+          "Each host's `routes` + routes an extension allows",
+          'The portal itself (`ctx.partnerHosts.allowRoutes`)'
+        ]
+      ]
+    },
+    {
+      type: 'p',
+      text: 'Never on a partner host, listed or not: sockets (`/socket.io`), GraphQL (`/api/graphql*`), the admin app, `/api/files`, and any `Authorization` header (static tokens, API keys, View-as, phone and OAuth tokens are all refused there: only a browser session made on that host works).'
+    },
+    { type: 'h2', id: 'partner-hosts-accounts', text: 'Partner accounts and sessions' },
+    {
+      type: 'p',
+      text: 'Core keeps no table for partner accounts: an extension says which people are partner accounts and in what state (`ctx.partnerHosts.registerAccountCheck`). They are ordinary `nivaro_users` rows with a password.'
+    },
+    {
+      type: 'table',
+      head: ['State', 'Means'],
+      rows: [
+        ['`active`', 'Signs in on a partner host, with a second factor'],
+        [
+          '`pending`',
+          "Signs in only to finish setting up, inside its setup window (the check's `setupUntil`, else 24 hours from the account's creation)"
+        ],
+        ['`disabled`', 'Refused everywhere; sessions end'],
+        ['`null`', 'Not a partner account (staff)']
+      ]
+    },
+    {
+      type: 'ul',
+      items: [
+        'A session made on a partner host is used only on that host. The same cookie on the internal host or another partner host is refused (and kept, so a copied cookie cannot be used to end it).',
+        'A partner account is refused on every internal path, whatever signed it in: sessions, every kind of token, sockets, GraphQL over WebSocket and the event streams.',
+        'The second factor is mandatory: an authenticator (core TOTP) or an emailed code (an extension says so through `registerSecondFactor`). An account without one gets a setup-only session that reaches only the second-factor routes (and `<prefix>/setup/` routes of the portal); once the factor is proved by that same session and the account is `active`, the session is upgraded on a new session id.',
+        'If the account check fails (database down, timeout of 2 seconds) the request is refused with `PARTNER_ACCOUNT_UNKNOWN` and the session is kept; on internal paths a verdict under 5 minutes old still stands, so a short blip signs no staff out. An open event stream whose check has no verdict ends with the reason `account_check_failed`.'
+      ]
+    },
+    { type: 'h2', id: 'partner-hosts-email-code', text: 'Emailed sign-in code' },
+    {
+      type: 'p',
+      text: 'When the password step answers `{ "ok": true, "email_code_required": true }`, the client asks for a code and then checks it. The same two routes let a setup-only session set up email as its second factor.'
+    },
+    {
+      type: 'table',
+      head: ['Route', 'Body', 'Answers'],
+      rows: [
+        [
+          '`POST /api/auth/email-code/send`',
+          '—',
+          '`200 { ok, expires_in }`; `429 CODE_SEND_LIMIT` (+ `Retry-After`); `400 NO_PENDING` when no sign-in waits for a code; `400 NOT_IN_SETUP` for a full session'
+        ],
+        [
+          '`POST /api/auth/email-code/verify`',
+          '`{ "code": "123456" }`',
+          'Sign-in: `200 { ok, returnTo: "/" }` (signed in on this host). Setup: `200 { ok }` (this session proved the factor). `401 CODE_WRONG`; `401 CODE_RESTART` after 5 wrong codes; `400 NO_CODE` when the code expired'
+        ]
+      ]
+    },
+    {
+      type: 'ul',
+      items: [
+        "Six digits, valid 10 minutes, works once; 5 tries per code; at most 3 codes per account in 15 minutes (whatever the session); the authenticator's per-account and per-address limits apply too.",
+        'Kept in Redis only as an HMAC, keyed by the session; never logged. The mail goes through the normal mail service (test mode and the catch inbox apply); the mail log keeps a copy with the code masked.',
+        'A sign-in waiting for an authenticator code never gets an emailed code: email is a factor of its own, not a fallback.'
+      ]
+    },
+    { type: 'h2', id: 'partner-hosts-reset', text: 'Forgotten password' },
+    {
+      type: 'table',
+      head: ['Route', 'Body', 'Answers'],
+      rows: [
+        [
+          '`POST /api/auth/password-reset/request`',
+          '`{ "email" }`',
+          'Always `202` with the same words, whoever the email belongs to'
+        ],
+        [
+          '`POST /api/auth/password-reset/complete`',
+          '`{ "token", "password" }`',
+          '`204`; `400 PASSWORD_TOO_SHORT` (under 12 characters, the link is not used up); `400 RESET_LINK_INVALID`'
+        ]
+      ]
+    },
+    {
+      type: 'ul',
+      items: [
+        'A link is mailed only to an `active` or `pending` partner account — never to staff or a disabled account. It reads `https://<partner host>/reset#token=…`: the token is in the fragment, so browsers never send it to a server or in a Referer.',
+        'Valid 30 minutes, works once, only on the host it was sent for; a new request replaces the previous link. Kept in Redis only as its SHA-256; the mail log masks it.',
+        "Setting the password ends every session and phone of that person, and lifts that host's sign-in lockout for the account."
+      ]
+    },
+    { type: 'h2', id: 'partner-hosts-extensions', text: 'Extension hooks' },
+    {
+      type: 'table',
+      head: ['`ctx.partnerHosts.…`', 'What it does'],
+      rows: [
+        ['`allowRoutes(prefixes)`', 'Path prefixes the extension serves on every partner host'],
+        [
+          '`registerAccountCheck(fn)`',
+          '`(userId) => state | { state, setupUntil } | null` — which users are partner accounts (cached about 30 s; 2 s per call)'
+        ],
+        [
+          '`registerSecondFactor(fn)`',
+          "Answer `'email'` when the account set up the emailed code (core TOTP always counts)"
+        ],
+        [
+          '`setPassword(userId, password, { keepSession? })`',
+          "Set a partner account's password (12+ characters); ends its other sessions"
+        ],
+        ['`accountChanged(userId)`', 'Forget the cached check (a disable applies at once)'],
+        ['`endSessions(userId)`', 'End every session and phone of a partner account'],
+        [
+          '`sendFile(reply, fileId, { filename? })`',
+          'Stream a stored file as an attachment with the core serving safety. No reader check — judge access first. A help-video file or a missing one answers 404. Use `compress: false` on the route.'
+        ],
+        [
+          '`storeFile({ buffer, filename, mime?, maxBytes? }, userId)`',
+          'Store an upload through the core files service (type from name and bytes, content check, size limit) with that partner account as the uploader → `{ id, name, size }`'
+        ]
+      ]
+    },
+    {
+      type: 'note',
+      text: 'Partner accounts never reach `/api/files`, the item routes or GraphQL: a portal reads and writes through its own routes, which decide what a partner may see and change.'
+    }
+  ]
+}

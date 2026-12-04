@@ -1,0 +1,8 @@
+{% layout 'base' %}
+{% block content %}
+{% render 'partials/heading', text: 'Your sign-in code' %}
+<p style="margin:0 0 18px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#475569;">Hi {{ first_name | default: 'there' }}, enter this code on {{ host }} to {% if purpose == 'setup' %}finish setting up your sign-in{% else %}sign in{% endif %}:</p>
+<p style="margin:0 0 18px;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:30px;font-weight:700;letter-spacing:6px;color:#172940;">{{ code }}</p>
+<p style="margin:0 0 6px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:1.5;color:#64748b;">The code works once and expires in {{ minutes }} minutes.</p>
+<p style="margin:0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:1.5;color:#64748b;">If you did not just try to sign in, someone may know your password: change it with "Forgot password" on the sign-in page.</p>
+{% endblock %}

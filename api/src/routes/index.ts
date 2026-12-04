@@ -10,6 +10,7 @@ import { bustDefinitionCache } from '../services/definition-cache.js'
 import { isMultiTenant, isNivaroCloud } from '../services/deployment-mode.js'
 import { installHubCredentialGate } from '../services/hub/api/gate.js'
 import { bustLayoutReferences } from '../services/layout-references.js'
+import { loadPartnerHosts } from '../services/partner-hosts.js'
 import { announcePermissionChange, permissionTarget } from '../services/permission-live.js'
 import { clearPickerRuleCache } from '../services/picker-rules.js'
 import { clearRelationLimitCache } from '../services/relation-limits.js'
@@ -276,6 +277,7 @@ import { overviewRoutes } from './overview.js'
 import { overviewPageRoutes } from './overview-page.js'
 import { overviewTodayRoutes } from './overview-today.js'
 import { pagesRoutes } from './pages.js'
+import { partnerAuthRoutes } from './partner-auth.js'
 import { partnerDependencyRoutes } from './partner-dependencies.js'
 import { partnerNeedsRoutes } from './partner-needs.js'
 import { payloadTemplateRoutes } from './payload-templates.js'
@@ -662,6 +664,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(integrationSignalsRoutes)
   await app.register(integrationPartnersRoutes)
   await app.register(authRoutes, { prefix: '/auth' })
+  // Partner hosts: emailed sign-in code + password reset, only where partner hosts are configured.
+  if (loadPartnerHosts().length > 0) await app.register(partnerAuthRoutes, { prefix: '/auth' })
   await app.register(aiRoutes, { prefix: '/ai' })
   await app.register(aiQualityRoutes, { prefix: '/ai' })
   await app.register(aiCallLogRoutes, { prefix: '/ai' })

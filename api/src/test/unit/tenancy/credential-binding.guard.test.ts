@@ -132,6 +132,9 @@ const OAUTH_GRANT =
 
 const REDIS_SITES: Record<string, Entry> = {
   // ── Credentials, bound ──
+  'routes/partner-auth.ts :: codeKey(sid)': K(
+    'emailed sign-in code: key carries currentTenantKey() + the session id, the stored HMAC binds tenant, session, account and purpose (partner hosts are off on any multi-tenant deployment anyway)'
+  ),
   'routes/auth.ts :: `masq:${token}`': T(
     'View-as (nvm_): `t` checked by tenantTagRefused (HTTP) and mintedForThisTenant (socket); untagged refused on a shared deployment'
   ),
@@ -253,6 +256,12 @@ const REDIS_SITES: Record<string, Entry> = {
 
 /** File → how many SESSION_SECRET reads it has, and how what it signs is bound. */
 const SECRET_SITES: Record<string, Entry & { reads: number }> = {
+  'routes/partner-auth.ts': {
+    reads: 1,
+    ...T(
+      'emailed sign-in code HMAC: the tenant key, session id, account and purpose are in the HMAC input; never sent, only compared'
+    )
+  },
   'auth/session.ts': {
     reads: 1,
     ...T('session cookie signature; the session blob carries its app (P5-16 stampSessionApp)')

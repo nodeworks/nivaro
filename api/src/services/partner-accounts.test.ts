@@ -9,6 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  */
 
 const users = vi.hoisted(() => new Map<string, Record<string, unknown>>())
+// The bind itself is judged elsewhere (socket-access tests): here it is always still good.
+vi.mock('./socket-access.js', async (orig) => ({
+  ...(await orig<typeof import('./socket-access.js')>()),
+  checkBind: vi.fn(async () => null)
+}))
 vi.mock('../db/index.js', () => {
   const db = vi.fn(() => {
     let where: Record<string, unknown> = {}
@@ -38,7 +43,7 @@ import {
   resetPartnerAccountsForTest
 } from './partner-accounts.js'
 import { handshakeSessionUser } from './socket-handshake-session.js'
-import { loadStreamIdentity } from './stream-ticket.js'
+import { loadStreamIdentity, recheckStreamIdentity } from './stream-ticket.js'
 
 const states: Record<string, 'active' | 'pending' | 'disabled' | 'throw' | undefined> = {}
 const saved = { ...process.env }
@@ -133,7 +138,7 @@ describe('a failing check', () => {
     now.mockReturnValue(t0)
     expect(await partnerAccountState('S', { onError: 'stale' })).toBe('unknown')
     expect(await partnerSignInRefusal({ host: null, userId: 'S', session: {} })).toEqual({
-      code: 'PARTNER_ACCOUNT_REFUSED',
+      code: 'PARTNER_ACCOUNT_UNKNOWN',
       endSession: false
     })
   })
@@ -285,6 +290,23 @@ describe('stream identity (graphql-sse, view / events streams, graphql-ws)', () 
       (await loadStreamIdentity('S', { kind: 'token', tokenHash: 'h' } as never))?.user.id
     ).toBe('S')
     expect(await loadStreamIdentity('P', { kind: 'token', tokenHash: 'h' } as never)).toBeNull()
+  })
+
+  it('a check outage ends an open stream with its own reason, not "account inactive"', async () => {
+    users.set('S', { id: 'S', status: 'active' })
+    users.set('P', { id: 'P', status: 'active' })
+    states.S = 'throw'
+    states.P = 'active'
+    const bind = { kind: 'token', tokenHash: 'h' } as never
+    const last = { user: { id: 'S' }, isAdmin: false } as never
+    expect(await recheckStreamIdentity({} as never, 'S', bind, last)).toEqual({
+      identity: null,
+      reason: 'account_check_failed'
+    })
+    expect(await loadStreamIdentity('S', bind)).toBeNull()
+    expect((await recheckStreamIdentity({} as never, 'P', bind, last)).reason).toBe(
+      'account_inactive'
+    )
   })
 })
 

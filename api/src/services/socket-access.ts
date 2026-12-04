@@ -698,6 +698,8 @@ export type EndReason =
   | 'account_inactive'
   | 'masquerade_ended'
   | 'key_revoked'
+  /** A partner account check had no verdict (services/partner-accounts.ts): sign in again. */
+  | 'account_check_failed'
 
 /** Tell one socket its sign-in is over, then close it (the client goes to sign-in). */
 export function endSocket(socket: Socket, reason: EndReason): void {

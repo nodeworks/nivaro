@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply } from 'fastify'
 import {
   emitTrigger,
   type OpFieldSchema,
@@ -62,6 +62,7 @@ import {
   registerPartnerSecondFactor,
   setPartnerPassword
 } from '../services/partner-accounts.js'
+import { sendPartnerFile, storePartnerFile } from '../services/partner-files.js'
 import { allowPartnerRoutes } from '../services/partner-hosts.js'
 import {
   registerPayloadTemplate,
@@ -1376,6 +1377,15 @@ export function registrationMembers(
       endSessions: (userId) => {
         note('partner_hosts')
         return endPartnerSessions(ctx.app.redis, String(userId))
+      },
+      // Files for partner-host routes (services/partner-files.ts): the extension judged access.
+      sendFile: (reply, fileId, opts) => {
+        note('partner_hosts')
+        return sendPartnerFile(reply as FastifyReply, String(fileId), opts ?? {})
+      },
+      storeFile: (input, uploaderUserId) => {
+        note('partner_hosts')
+        return storePartnerFile(input, String(uploaderUserId))
       }
     },
     pipelines: {

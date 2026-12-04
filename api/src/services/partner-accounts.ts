@@ -258,8 +258,9 @@ export function partnerSetupOpen(
 /**
  * The realtime tier (NIVARO_ROLE=realtime) loads no extension, so no partner account check runs
  * there: wherever partner hosts are configured, it refuses DIRECT static-token and View-as (nvm_)
- * sign-in on socket.io, graphql-ws and its own authenticate (the SSE streams). Ws tokens and
- * stream tickets minted through a web process's authenticate stay accepted (judged there).
+ * sign-in on socket.io and graphql-ws, and EVERY Authorization-header credential on its own
+ * authenticate (the SSE streams: static, nvm_, nvk_, nvq_, nvd_, nvo_). Ws tokens and stream
+ * tickets minted through a web process's authenticate stay accepted (judged there).
  */
 export function directTokenSignInRefused(env: NodeJS.ProcessEnv = process.env): boolean {
   if (!isRealtimeRole(env)) return false
@@ -278,7 +279,8 @@ export type PartnerRefusalCode =
  * in-process calls). `session` = the session blob when a SESSION signed the caller in, else
  * null. Answers null (go on) or the refusal + whether the session must end.
  *  - internal: a session that signed in on a partner host → refused (kept); a partner account
- *    by any credential → refused ('disabled' with a session: ended). Stale-if-error.
+ *    by any credential → refused ('disabled' with a session: ended). Stale-if-error; a check
+ *    with no verdict → PARTNER_ACCOUNT_UNKNOWN (kept).
  *  - partner host: only a session that signed in on THIS host; the account must still be a
  *    partner account ('disabled' / no longer one: ended); a failed check refuses (kept).
  */
@@ -293,6 +295,8 @@ export async function partnerSignInRefusal(input: {
       return { code: 'PARTNER_SESSION_ELSEWHERE', endSession: false }
     const v = await partnerAccountState(input.userId, { onError: 'stale' })
     if (v === null) return null
+    // A check that failed (no verdict under 5 minutes old): refused, kept, and said so.
+    if (v === 'unknown') return { code: 'PARTNER_ACCOUNT_UNKNOWN', endSession: false }
     return { code: 'PARTNER_ACCOUNT_REFUSED', endSession: v === 'disabled' && !!session }
   }
   if (!session || host.strict || session.partnerHost !== host.host)

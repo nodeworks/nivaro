@@ -686,6 +686,22 @@ export interface ExtensionContext {
      *  a coded error for an account that is not a partner account (NOT_A_PARTNER_ACCOUNT,
      *  PARTNER_CHECK_FAILED). */
     endSessions(userId: string): Promise<number>
+    /** Stream a stored file (nivaro_files id) on `reply` as an ATTACHMENT, with the core serving
+     *  safety (validated type, nosniff, sandboxing CSP). For partner-host routes, which never
+     *  reach /api/files: NO reader check is made here — judge access first. A missing file or a
+     *  help-video file answers 404 {error:'Not found'}. `filename` overrides the download name.
+     *  Register the route with `compress: false` (a range/stream route). Resolves to the reply. */
+    sendFile(reply: unknown, fileId: string, opts?: { filename?: string | null }): Promise<unknown>
+    /** Store an upload through the core files service (type from the name and bytes, the core
+     *  content check, storage limits) with a partner account ('active' or 'pending') as the
+     *  uploader. `maxBytes` = this route's size limit (default 50 MB). Throws a coded error with
+     *  `statusCode`: NOT_A_PARTNER_ACCOUNT 403, PARTNER_CHECK_FAILED 503, FILE_TOO_LARGE 413,
+     *  FILE_REFUSED 400. The file is used nowhere yet: it reads only for its uploader and
+     *  administrators until something the extension owns links it. */
+    storeFile(
+      input: { buffer: Buffer; filename: string; mime?: string | null; maxBytes?: number },
+      uploaderUserId: string
+    ): Promise<{ id: string; name: string; size: number }>
   }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {

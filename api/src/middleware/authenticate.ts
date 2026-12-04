@@ -799,16 +799,13 @@ async function authenticateIdentity(req: FastifyRequest, reply: FastifyReply) {
     req.authMethod = 'token'
     throw httpError(401, 'Sign in on this site to continue.', 'PARTNER_HOST_SESSION_ONLY')
   }
-  // The realtime tier runs no partner account check: there, with partner hosts configured, a
-  // direct static token or View-as token signs nothing in (partner-accounts.ts
-  // directTokenSignInRefused); stream tickets minted on a web process stay accepted.
-  if (directTokenSignInRefused()) {
-    const auth = req.headers.authorization
-    const bearer = auth?.startsWith('Bearer ') ? auth.slice(7).trim() : ''
-    if (bearer && !/^(nvk_|nvq_|nvd_|nvo_)/.test(bearer)) {
-      req.authMethod = 'token'
-      throw httpError(401, 'Sign in through the app to continue.', 'DIRECT_TOKEN_REFUSED')
-    }
+  // The realtime tier runs no partner account check: there, with partner hosts configured, no
+  // credential in an Authorization header signs anything in — static, View-as, API key,
+  // run-as-key, phone or OAuth alike (partner-accounts.ts directTokenSignInRefused); stream
+  // tickets minted on a web process (judged there) stay accepted.
+  if (directTokenSignInRefused() && (req.headers.authorization ?? '').trim() !== '') {
+    req.authMethod = 'token'
+    throw httpError(401, 'Sign in through the app to continue.', 'DIRECT_TOKEN_REFUSED')
   }
   await authenticateCredential(req, reply)
   await partnerPrincipalGate(req, partner)
@@ -865,7 +862,7 @@ const PARTNER_UPGRADE_KEEPS = [
  * id) once the account is 'active' with a second factor that THIS session proved; a factor
  * gained elsewhere ends it.
  */
-async function partnerPrincipalGate(req: FastifyRequest, partner: PartnerHost | null) {
+export async function partnerPrincipalGate(req: FastifyRequest, partner: PartnerHost | null) {
   const user = req.user
   if (!user) return
   if (req.authMethod !== 'session') {
@@ -876,6 +873,9 @@ async function partnerPrincipalGate(req: FastifyRequest, partner: PartnerHost | 
   if (!partner) return
   const info = await partnerAccountInfo(user.id)
   const state = info.v
+  // A failing check refuses and keeps the session: only a real verdict (or a closed setup
+  // window, below) ends one.
+  if (state === 'unknown') throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_UNKNOWN')
   if (state === 'pending' && !req.session.partnerSetup) req.session.partnerSetup = true
   if (req.session.partnerSetup) {
     const factor = await partnerSecondFactor(user)
