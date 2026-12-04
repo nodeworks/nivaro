@@ -15,6 +15,7 @@ import { tintCard } from '../panel-style'
 import {
   ConfirmChangeSetting,
   FileChipToggles,
+  HideWhenEmptyToggle,
   PersonalDefaultInlineToggle,
   PersonalDefaultToggle,
   RecommendedToggle,
@@ -158,6 +159,7 @@ export function RulesTab() {
           )
         }
       />
+      <HideWhenEmptyToggle />
       <PersonalDefaultToggle />
       <PersonalDefaultInlineToggle />
       <ConfirmChangeSetting />
