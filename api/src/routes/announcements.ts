@@ -16,7 +16,7 @@ import {
 import { isUuid, type VideoRow, viewerMaySee } from '../services/help-videos.js'
 import { sendRawMail } from '../services/mail.js'
 import { notifyUser } from '../services/notification-channels.js'
-import { partnerAccountIds } from '../services/partner-accounts.js'
+import { partnerAccountIdsOrNull } from '../services/partner-accounts.js'
 import { announceToTenant } from '../services/record-events.js'
 import { sendSms } from '../services/sms.js'
 import { emitToUserRoom } from '../services/user-sync.js'
@@ -202,7 +202,13 @@ export async function resolveAudienceUsers(aud: Audience): Promise<
 
   // Partner accounts (people outside the organisation, services/partner-accounts.ts) are never in
   // an announcement's audience — by role, scope, everyone, or picked by hand.
-  const partners = await partnerAccountIds()
+  const partners = await partnerAccountIdsOrNull()
+  // No good partner list: sending could mail or text internal content to an outside person.
+  if (!partners)
+    throw Object.assign(new Error('Announcements are paused for a moment — try again shortly.'), {
+      statusCode: 503,
+      code: 'PARTNER_LIST_UNAVAILABLE'
+    })
   const everyone = (await db('nivaro_users')
     .where({ status: 'active', is_redacted: false })
     .select('id', 'email', 'phone', 'first_name', 'last_name', 'role')) as Array<{

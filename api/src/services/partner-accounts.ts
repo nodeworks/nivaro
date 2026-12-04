@@ -118,11 +118,23 @@ const listBackoffUntil = appBox<number>(() => 0)
  * warning), so a people picker or audience still answers rather than failing the request.
  */
 export async function partnerAccountIds(opts: { fresh?: boolean } = {}): Promise<Set<string>> {
+  return (await partnerAccountIdsOrNull(opts)) ?? new Set()
+}
+
+/**
+ * Like partnerAccountIds, but null when no good list exists (the lister never succeeded, or is
+ * backing off with nothing read before). For callers where skipping the filter would leak
+ * (announcements sent by mail or SMS): they refuse instead. Never throws, never waits while
+ * backing off.
+ */
+export async function partnerAccountIdsOrNull(
+  opts: { fresh?: boolean } = {}
+): Promise<Set<string> | null> {
   if (accountListers.length === 0 || isMultiTenant()) return new Set()
   const box = listedIds.value
   const now = Date.now()
   if (!opts.fresh && box && now - box.at < PARTNER_LIST_CACHE_MS) return box.ids
-  if (!opts.fresh && now < listBackoffUntil.value) return box?.ids ?? new Set()
+  if (!opts.fresh && now < listBackoffUntil.value) return box?.ids ?? null
   try {
     const ids = new Set<string>()
     for (const list of [...accountListers])
@@ -134,7 +146,7 @@ export async function partnerAccountIds(opts: { fresh?: boolean } = {}): Promise
   } catch {
     listBackoffUntil.value = Date.now() + PARTNER_LIST_BACKOFF_MS
     warnListFailed(box != null)
-    return box?.ids ?? new Set()
+    return box?.ids ?? null
   }
 }
 
