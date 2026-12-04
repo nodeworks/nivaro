@@ -75,6 +75,7 @@ import {
   noteMasqueradeToken
 } from '../services/masquerade-tokens.js'
 import {
+  PARTNER_DUMMY_USER_ID,
   partnerAccountInfo,
   partnerAccountState,
   partnerSecondFactor,
@@ -1169,54 +1170,56 @@ export async function authRoutes(app: FastifyInstance) {
       .where({ status: 'active' })
       .first()) as (UserWithTotp & { password_hash?: string | null }) | undefined
 
+    // Partner hosts (services/partner-accounts.ts), judged BEFORE the password verdict and the
+    // same way for every email (an unknown one asks about a dummy id), so a correct password costs
+    // no extra round trip: a partner account signs in only on a partner host, an internal account
+    // only on an internal host, a 'disabled' partner account nowhere; a password-only setup
+    // session only inside the account's setup window. Every refusal answers exactly like a wrong
+    // password and counts as one. A failing check refuses on a partner host; on the internal host
+    // a verdict under 5 minutes old stands.
+    const partnerInfo = await partnerAccountInfo(user?.id ?? PARTNER_DUMMY_USER_ID, {
+      onError: partner ? 'refuse' : 'stale'
+    })
+    const partnerState = partnerInfo.v
+    // On a partner host the second factor is asked for every email, whatever the state.
+    const partnerFactor = partner
+      ? await partnerSecondFactor(user ?? { id: PARTNER_DUMMY_USER_ID })
+      : null
+    const partnerRefused = partner
+      ? partner.strict ||
+        (partnerState !== 'active' && partnerState !== 'pending') ||
+        partnerFactor === 'unknown' ||
+        (partnerFactor === null &&
+          !partnerSetupOpen(
+            partnerState,
+            partnerInfo.setupUntil,
+            (user as { created_at?: unknown } | undefined)?.created_at
+          ))
+      : partnerState !== null
+
     // An unknown email (or an account without a password) costs the same scrypt as a wrong
     // password, so the answer's timing does not say which emails have accounts.
     let valid = false
     if (user?.password_hash) valid = await verifyPassword(password, user.password_hash)
     else await verifyPassword(password, await timingDummyHash())
-    if (!user || !valid) {
+    if (!user || !valid || partnerRefused) {
       await noteLoginFailure(app.redis, 'password', req.ip, throttleKey)
-      // Filed on the account the email names (never the password): a wrong password, or an
-      // account that is not active. An email with no account leaves nothing.
+      // Filed on the account the email names (never the password): a wrong password, an account
+      // that is not active, or (partner hosts) one refused on this host. No account = nothing.
       if (user) {
-        void noteSignInFailure(req, app.redis, {
-          reason: 'wrong_password',
-          method: 'password',
-          userId: String(user.id)
-        })
+        void noteSignInFailure(
+          req,
+          app.redis,
+          valid
+            ? {
+                reason: 'auth_failed',
+                method: 'password',
+                userId: String(user.id),
+                code: partner ? 'PARTNER_HOST' : 'PARTNER_ACCOUNT'
+              }
+            : { reason: 'wrong_password', method: 'password', userId: String(user.id) }
+        )
       } else void notePasswordFailure(req, account, 'suspended')
-      return reply.code(401).send(WRONG_PASSWORD)
-    }
-    // Partner hosts (services/partner-accounts.ts): a partner account signs in only on a partner
-    // host and an internal account only on an internal host; a 'disabled' partner account
-    // nowhere. Asked fresh, before anything that could say the password was right: every
-    // refusal here answers exactly like a wrong password (and counts as one). A failing check
-    // refuses on a partner host; on the internal host it reads the last known answer.
-    const partnerInfo = await partnerAccountInfo(user.id, {
-      fresh: true,
-      onError: partner ? 'refuse' : 'stale'
-    })
-    const partnerState = partnerInfo.v
-    const partnerFactor =
-      partner && (partnerState === 'active' || partnerState === 'pending')
-        ? await partnerSecondFactor(user)
-        : null
-    if (
-      partner
-        ? partner.strict ||
-          partnerState === null ||
-          partnerState === 'disabled' ||
-          partnerState === 'unknown' ||
-          partnerFactor === 'unknown'
-        : partnerState !== null
-    ) {
-      await noteLoginFailure(app.redis, 'password', req.ip, throttleKey)
-      void noteSignInFailure(req, app.redis, {
-        reason: 'auth_failed',
-        method: 'password',
-        userId: String(user.id),
-        code: partner ? 'PARTNER_HOST' : 'PARTNER_ACCOUNT'
-      })
       return reply.code(401).send(WRONG_PASSWORD)
     }
     await clearLoginFailures(app.redis, 'password', throttleKey)
@@ -1235,17 +1238,7 @@ export async function authRoutes(app: FastifyInstance) {
       // An account WITH a factor never gets a session on a password alone: the code step first
       // (a 'pending' one then lands in a setup-only session that proved the factor).
       if (partnerFactor === null) {
-        // Only inside the account's setup window (the check's setupUntil, else a 'pending'
-        // account's created_at + 24 h): past it, the wrong-password answer with a hint — the
-        // password was right, so only its owner learns the window closed.
-        if (
-          !partnerSetupOpen(
-            partnerState as 'active' | 'pending',
-            partnerInfo.setupUntil,
-            (user as { created_at?: unknown }).created_at
-          )
-        )
-          return reply.code(401).send({ ...WRONG_PASSWORD, code: 'PARTNER_SETUP_EXPIRED' })
+        // (The setup window was judged above, with the other refusals.)
         await signInSession(req, String(user.id), 'password')
         req.session.partnerHost = partner.host
         req.session.partnerSetup = true

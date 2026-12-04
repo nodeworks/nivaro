@@ -645,8 +645,10 @@ export interface ExtensionContext {
      *  with a second factor), 'pending' (signs in only to set up its second factor), 'disabled'
      *  (refused everywhere; sessions end), null = not a partner account. A partner account never
      *  signs in on an internal host. Answer the bare state, or `{ state, setupUntil }`: a
-     *  password-only setup session (no second factor yet) opens only before `setupUntil`; a
-     *  'pending' account without one may set up within 24 h of its created_at. Several checks:
+     *  password-only setup session (no second factor yet) opens, and stays open, only before
+     *  `setupUntil`; a 'pending' account without one may set up within 24 h of its created_at;
+     *  an 'active' account without a factor (after a staff reset) ONLY with a future
+     *  `setupUntil`. Each call has 2 s; a failure is not asked again for 5 s. Several checks:
      *  the first non-null answer wins. Runs whenever registered (partner hosts off = no partner
      *  sign-in anywhere; partner accounts are still kept off internal paths). A check that
      *  throws refuses on a partner host; on internal paths a cached answer under 5 minutes old

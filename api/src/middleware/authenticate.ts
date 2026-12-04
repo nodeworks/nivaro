@@ -31,9 +31,11 @@ import {
 import { applyMcpConnectionScope } from '../services/mcp-scope.js'
 import { resolveAccessToken } from '../services/oauth-store.js'
 import {
+  directTokenSignInRefused,
   type PartnerRefusalCode,
-  partnerAccountState,
+  partnerAccountInfo,
   partnerSecondFactor,
+  partnerSetupOpen,
   partnerSignInRefusal
 } from '../services/partner-accounts.js'
 import {
@@ -797,6 +799,17 @@ async function authenticateIdentity(req: FastifyRequest, reply: FastifyReply) {
     req.authMethod = 'token'
     throw httpError(401, 'Sign in on this site to continue.', 'PARTNER_HOST_SESSION_ONLY')
   }
+  // The realtime tier runs no partner account check: there, with partner hosts configured, a
+  // direct static token or View-as token signs nothing in (partner-accounts.ts
+  // directTokenSignInRefused); stream tickets minted on a web process stay accepted.
+  if (directTokenSignInRefused()) {
+    const auth = req.headers.authorization
+    const bearer = auth?.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+    if (bearer && !/^(nvk_|nvq_|nvd_|nvo_)/.test(bearer)) {
+      req.authMethod = 'token'
+      throw httpError(401, 'Sign in through the app to continue.', 'DIRECT_TOKEN_REFUSED')
+    }
+  }
   await authenticateCredential(req, reply)
   await partnerPrincipalGate(req, partner)
 }
@@ -861,7 +874,8 @@ async function partnerPrincipalGate(req: FastifyRequest, partner: PartnerHost | 
     return
   }
   if (!partner) return
-  const state = await partnerAccountState(user.id)
+  const info = await partnerAccountInfo(user.id)
+  const state = info.v
   if (state === 'pending' && !req.session.partnerSetup) req.session.partnerSetup = true
   if (req.session.partnerSetup) {
     const factor = await partnerSecondFactor(user)
@@ -882,6 +896,13 @@ async function partnerPrincipalGate(req: FastifyRequest, partner: PartnerHost | 
       Object.assign(req.session, keep)
       req.session.partnerSetup = undefined
       req.session.partnerFactorProven = undefined
+    } else if (
+      !partnerSetupOpen(state, info.setupUntil, (user as { created_at?: unknown }).created_at)
+    ) {
+      // An open setup session lives only inside the account's setup window (re-judged on every
+      // request, services/partner-accounts.ts partnerSetupOpen): closed = ended.
+      await endSession(req)
+      throw refuseIdentity(req, 'Sign in again.', 'PARTNER_SETUP_EXPIRED')
     }
   }
   if (req.session.partnerSetup) {

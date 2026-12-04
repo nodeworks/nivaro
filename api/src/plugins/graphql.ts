@@ -28,7 +28,7 @@ import { isRetiredSync, onRetired } from '../services/hub-link/retire.js'
 import { beginIdempotency, isGraphQLMutation } from '../services/idempotency.js'
 import { type LiveIdentity, liveOperation, liveQuery } from '../services/live-query.js'
 import { maintenanceRefusal } from '../services/maintenance-freeze.js'
-import { partnerSignInRefusal } from '../services/partner-accounts.js'
+import { directTokenSignInRefused, partnerSignInRefusal } from '../services/partner-accounts.js'
 import { partnerRawRequest } from '../services/partner-hosts.js'
 import { buildGraphQLSchema } from '../services/schema-builder.js'
 import { checkBind, type SocketBind, sha } from '../services/socket-access.js'
@@ -219,7 +219,9 @@ export async function graphqlPlugin(
     const token = authHeader.replace(/^bearer /i, '').trim()
     let found: { userId: string; bind: SocketBind } | null = null
     if (ticket) found = await inTenant(() => redeemStreamTicket(app.redis, ticket))
-    else if (token) {
+    // The realtime tier with partner hosts configured takes no direct static token
+    // (services/partner-accounts.ts directTokenSignInRefused); tickets stay accepted.
+    else if (token && !directTokenSignInRefused()) {
       const row = (await inTenant(() =>
         db('nivaro_users').where({ static_token: token, status: 'active' }).first('id')
       )) as { id: string } | undefined

@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   states: {} as Record<string, 'active' | 'pending' | 'disabled' | 'throw'>,
   emailFactor: new Set<string>(),
   setupUntil: {} as Record<string, number>,
+  asked: [] as string[],
   revoked: [] as Array<{ userId: string; except?: string | null }>
 }))
 
@@ -105,6 +106,7 @@ import { resolveWorkspace } from '../middleware/workspace.js'
 import {
   endPartnerSessions,
   forgetPartnerAccount,
+  PARTNER_DUMMY_USER_ID,
   partnerAccountState,
   registerPartnerAccountCheck,
   registerPartnerSecondFactor,
@@ -285,9 +287,11 @@ beforeEach(() => {
   h.states = {}
   h.emailFactor = new Set()
   h.setupUntil = {}
+  h.asked = []
   h.revoked = []
   resetPartnerAccountsForTest()
   registerPartnerAccountCheck(async (id) => {
+    h.asked.push(id)
     const s = h.states[id.toUpperCase()]
     if (s === 'throw') throw new Error('check failed')
     const until = h.setupUntil[id.toUpperCase()]
@@ -310,6 +314,8 @@ beforeEach(() => {
     'U-PX': 'throw'
   }
   h.emailFactor.add('U-PE')
+  // An active account without a factor (staff reset) sets up only inside a window the check gives.
+  h.setupUntil['U-PN'] = Date.now() + 3600_000
 })
 
 const GENERIC = { error: 'Invalid email or password' }
@@ -661,19 +667,25 @@ describe('setPartnerPassword', () => {
   })
 })
 
-describe('setup window (invite flow)', () => {
-  it('a pending account past 24 h of its creation gets the wrong-password answer with a hint', async () => {
+describe('setup window (invite flow, staff factor reset)', () => {
+  const failures = () =>
+    appRedis.kv.get(
+      loginFailureKeys('password', null, `portal.test|${'pp@supplier.test'}`).account!
+    )
+
+  it('a pending account past 24 h of its creation: exactly the wrong-password answer, counted', async () => {
     const pp = h.users.find((u) => u.id === 'U-PP')!
     pp.created_at = new Date(Date.now() - 25 * 3600_000)
     const res = await login(PORTAL, 'pp@supplier.test')
     expect(res.statusCode).toBe(401)
-    expect(res.json()).toEqual({ ...GENERIC, code: 'PARTNER_SETUP_EXPIRED' })
+    expect(res.json()).toEqual(GENERIC)
     expect(res.headers['set-cookie']).toBeUndefined()
-    // The hint only follows a correct password.
+    expect(failures()).toBe('1')
+    // A wrong password gives the very same answer.
     expect((await login(PORTAL, 'pp@supplier.test', 'wrong-password-x')).json()).toEqual(GENERIC)
   })
 
-  it("the check's setupUntil wins, for pending and active-without-factor alike", async () => {
+  it("the check's setupUntil wins for pending; an active account needs one in the future", async () => {
     h.setupUntil['U-PP'] = Date.now() + 3600_000
     const pp = h.users.find((u) => u.id === 'U-PP')!
     pp.created_at = new Date(Date.now() - 30 * 24 * 3600_000)
@@ -682,9 +694,58 @@ describe('setup window (invite flow)', () => {
       setup_required: true
     })
     h.setupUntil['U-PN'] = Date.now() - 1000
-    expect((await login(PORTAL, 'pn@supplier.test')).json()).toMatchObject({
-      code: 'PARTNER_SETUP_EXPIRED'
-    })
+    forgetPartnerAccount('U-PN')
+    expect((await login(PORTAL, 'pn@supplier.test')).json()).toEqual(GENERIC)
+    delete h.setupUntil['U-PN']
+    forgetPartnerAccount('U-PN')
+    expect((await login(PORTAL, 'pn@supplier.test')).json()).toEqual(GENERIC)
+  })
+
+  it('an open setup session ends once its window closes', async () => {
+    const cookie = cookieOf(await login(PORTAL, 'pn@supplier.test'))
+    expect((await get('/api/two-factor/status', PORTAL, cookie)).statusCode).toBe(200)
+    h.setupUntil['U-PN'] = Date.now() - 1000
+    forgetPartnerAccount('U-PN')
+    const res = await get('/api/two-factor/status', PORTAL, cookie)
+    expect(res.statusCode).toBe(401)
+    expect(res.json()).toMatchObject({ code: 'PARTNER_SETUP_EXPIRED' })
+    h.setupUntil['U-PN'] = Date.now() + 3600_000
+    forgetPartnerAccount('U-PN')
+    expect((await get('/api/two-factor/status', PORTAL, cookie)).statusCode).toBe(401)
+  })
+})
+
+describe('sign-in timing', () => {
+  it('the account check runs before the password verdict, for known and unknown emails', async () => {
+    await login(PORTAL, 'pt@supplier.test', 'wrong-password-x')
+    expect(h.asked).toContain('U-PT')
+    h.asked = []
+    await login(PORTAL, 'nobody@nowhere.test', 'wrong-password-x')
+    expect(h.asked).toEqual([PARTNER_DUMMY_USER_ID])
+    h.asked = []
+    await login(INTERNAL, 'nobody@nowhere.test', 'wrong-password-x')
+    expect(h.asked.length).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('realtime tier (no partner account check)', () => {
+  it('with partner hosts configured, a direct static or View-as token signs nothing in', async () => {
+    const saved = { ...process.env }
+    process.env.NIVARO_ROLE = 'realtime'
+    process.env.PARTNER_HOSTS = '[{"host":"portal.test"}]'
+    try {
+      for (const auth of ['Bearer staff-static-1234', 'Bearer nvm_anything']) {
+        const res = await get('/api/items/thing', { ...INTERNAL, authorization: auth })
+        expect(res.statusCode, auth).toBe(401)
+        expect(res.json()).toMatchObject({ code: 'DIRECT_TOKEN_REFUSED' })
+      }
+    } finally {
+      process.env = saved
+    }
+    expect(
+      (await get('/api/items/thing', { ...INTERNAL, authorization: 'Bearer staff-static-1234' }))
+        .statusCode
+    ).toBe(200)
   })
 })
 
@@ -792,8 +853,11 @@ describe('a failing check on an internal path (stale-if-error)', () => {
       const late = await get('/api/items/thing', INTERNAL, cookie)
       expect(late.statusCode).toBe(401)
       expect(late.json()).toMatchObject({ code: 'PARTNER_ACCOUNT_REFUSED' })
-      // Not ended: the check answering again lets the same session through.
+      // Not ended: the check answering again lets the same session through — after the 5 s
+      // backoff (inside it the failure stands).
       h.states = { ...h.states, 'U-STAFF': undefined as never }
+      expect((await get('/api/items/thing', INTERNAL, cookie)).statusCode).toBe(401)
+      now.mockReturnValue(t0 + 6 * 60_000 + 6_000)
       expect((await get('/api/items/thing', INTERNAL, cookie)).statusCode).toBe(200)
     } finally {
       now.mockRestore()

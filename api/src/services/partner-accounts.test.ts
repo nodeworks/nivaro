@@ -26,14 +26,19 @@ vi.mock('../db/index.js', () => {
 
 import { config } from '../config.js'
 import {
+  directTokenSignInRefused,
   forgetPartnerAccount,
+  PARTNER_CHECK_BACKOFF_MS,
+  PARTNER_CHECK_TIMEOUT_MS,
   PARTNER_STALE_MAX_MS,
   partnerAccountState,
+  partnerSetupOpen,
   partnerSignInRefusal,
   registerPartnerAccountCheck,
   resetPartnerAccountsForTest
 } from './partner-accounts.js'
 import { handshakeSessionUser } from './socket-handshake-session.js'
+import { loadStreamIdentity } from './stream-ticket.js'
 
 const states: Record<string, 'active' | 'pending' | 'disabled' | 'throw' | undefined> = {}
 const saved = { ...process.env }
@@ -213,5 +218,105 @@ describe('wiring: every other session / credential reader applies the rule', () 
       /partnerSignInRefusal\(\{\s*host: partnerHostOf\(req\),\s*userId: user\.id,\s*session: req\.session\s*\}\)/
     )
     expect(src('../routes/teams-bot.ts')).toContain('partnerSignInRefusal({ host: null')
+  })
+})
+
+describe('check timeout and backoff', () => {
+  it('a check slower than 2 s is a failure', async () => {
+    vi.useFakeTimers()
+    try {
+      resetPartnerAccountsForTest()
+      registerPartnerAccountCheck(() => new Promise(() => {}))
+      const p = partnerAccountState('S', { fresh: true })
+      await vi.advanceTimersByTimeAsync(PARTNER_CHECK_TIMEOUT_MS + 10)
+      expect(await p).toBe('unknown')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a failure is not asked again for 5 s; the stale verdict answers meanwhile', async () => {
+    let calls = 0
+    resetPartnerAccountsForTest()
+    registerPartnerAccountCheck(async (id) => {
+      calls++
+      if (states[id] === 'throw') throw new Error('db blip')
+      return null
+    })
+    const t0 = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(t0)
+    expect(await partnerAccountState('S', { onError: 'stale' })).toBeNull()
+    states.S = 'throw'
+    now.mockReturnValue(t0 + 60_000)
+    expect(await partnerAccountState('S', { onError: 'stale' })).toBeNull()
+    expect(calls).toBe(2)
+    states.S = undefined
+    now.mockReturnValue(t0 + 60_000 + PARTNER_CHECK_BACKOFF_MS - 1)
+    expect(await partnerAccountState('S', { onError: 'stale', fresh: true })).toBeNull()
+    expect(await partnerAccountState('S', { fresh: true })).toBe('unknown')
+    expect(calls).toBe(2)
+    now.mockReturnValue(t0 + 60_000 + PARTNER_CHECK_BACKOFF_MS + 1)
+    expect(await partnerAccountState('S', { fresh: true })).toBeNull()
+    expect(calls).toBe(3)
+  })
+})
+
+describe('setup window', () => {
+  it('pending: setupUntil, else created_at + 24 h; active: only a future setupUntil', () => {
+    const now = Date.now()
+    expect(partnerSetupOpen('pending', null, new Date(now - 3600_000), now)).toBe(true)
+    expect(partnerSetupOpen('pending', null, new Date(now - 25 * 3600_000), now)).toBe(false)
+    expect(partnerSetupOpen('pending', null, null, now)).toBe(false)
+    expect(partnerSetupOpen('pending', now + 1000, new Date(0), now)).toBe(true)
+    expect(partnerSetupOpen('active', null, new Date(now), now)).toBe(false)
+    expect(partnerSetupOpen('active', now + 1000, null, now)).toBe(true)
+    expect(partnerSetupOpen('active', now - 1, null, now)).toBe(false)
+    expect(partnerSetupOpen('disabled', now + 1000, null, now)).toBe(false)
+    expect(partnerSetupOpen('unknown', now + 1000, null, now)).toBe(false)
+  })
+})
+
+describe('stream identity (graphql-sse, view / events streams, graphql-ws)', () => {
+  it('a partner account gets no stream', async () => {
+    users.set('S', { id: 'S', status: 'active' })
+    users.set('P', { id: 'P', status: 'active' })
+    states.P = 'active'
+    expect(
+      (await loadStreamIdentity('S', { kind: 'token', tokenHash: 'h' } as never))?.user.id
+    ).toBe('S')
+    expect(await loadStreamIdentity('P', { kind: 'token', tokenHash: 'h' } as never)).toBeNull()
+  })
+})
+
+describe('realtime tier', () => {
+  it('refuses direct tokens only on the realtime tier with partner hosts configured', () => {
+    expect(directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOSTS: '[]' })).toBe(true)
+    expect(directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOST_PROOF: 'x' })).toBe(
+      true
+    )
+    expect(directTokenSignInRefused({ NIVARO_ROLE: 'realtime' })).toBe(false)
+    expect(directTokenSignInRefused({ NIVARO_ROLE: 'web', PARTNER_HOSTS: '[]' })).toBe(false)
+    expect(directTokenSignInRefused({ PARTNER_HOSTS: '[]' })).toBe(false)
+  })
+
+  it('wiring: socket.io View-as + static token and graphql-ws static token honour it; tickets do not', () => {
+    const io = readFileSync(new URL('../plugins/socketio.ts', import.meta.url), 'utf8')
+    const onAuth = io.slice(
+      io.indexOf('const onAuth = async'),
+      io.indexOf('const mintedForThisTenant')
+    )
+    const gate = onAuth.indexOf('if (directTokenSignInRefused()) return')
+    expect(gate).toBeGreaterThan(onAuth.indexOf('ws:token:'))
+    expect(gate).toBeLessThan(onAuth.indexOf("token.startsWith('nvm_')"))
+    const gql = readFileSync(new URL('../plugins/graphql.ts', import.meta.url), 'utf8')
+    expect(gql).toContain('else if (token && !directTokenSignInRefused())')
+  })
+
+  it('wiring: the pending-access timer re-runs the partner rule before signing in fully', () => {
+    const io = readFileSync(new URL('../plugins/socketio.ts', import.meta.url), 'utf8')
+    const start = io.indexOf('pendingTimer = setInterval(')
+    const timer = io.slice(start, io.indexOf('ACCESS_PENDING_RECHECK_MS', start))
+    expect(timer.indexOf('partnerSignInRefusal({ host: null, userId: fresh.id')).toBeGreaterThan(-1)
+    expect(timer.indexOf('partnerSignInRefusal')).toBeLessThan(timer.indexOf('signIn(fresh, bind)'))
   })
 })

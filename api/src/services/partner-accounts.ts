@@ -5,6 +5,7 @@ import { db } from '../db/index.js'
 import { appMap } from './app-state.js'
 import { isMultiTenant } from './deployment-mode.js'
 import type { PartnerHost } from './partner-hosts.js'
+import { isRealtimeRole } from './process-role.js'
 
 /**
  * Partner accounts — people from outside the organisation (a supplier's staff) who sign in only
@@ -55,6 +56,12 @@ export type PartnerCheckOnError = 'refuse' | 'stale'
 export const PARTNER_ACCOUNT_CACHE_MS = 30_000
 /** On an internal path, how old a cached verdict may be and still answer for a failing check. */
 export const PARTNER_STALE_MAX_MS = 5 * 60_000
+/** One check call may take this long; slower = a failure. */
+export const PARTNER_CHECK_TIMEOUT_MS = 2_000
+/** After a failed check, the same person's check is not asked again for this long (a failure). */
+export const PARTNER_CHECK_BACKOFF_MS = 5_000
+/** The id the sign-in route asks about for an unknown email, so its timing matches a real one. */
+export const PARTNER_DUMMY_USER_ID = '00000000-0000-4000-8000-000000000000'
 export const PARTNER_PASSWORD_MIN = 12
 /** A 'pending' account without its own setupUntil may set up within this long of created_at. */
 export const PARTNER_SETUP_WINDOW_MS = 24 * 3600_000
@@ -69,6 +76,8 @@ const factorChecks: PartnerSecondFactorCheck[] = []
  *  Kept past the cache window for stale-if-error on internal paths (bounded, ≤ 5 min used). */
 type Cached = { v: PartnerAccountState | null; setupUntil: number | null; at: number }
 const verdicts = appMap<string, Cached>()
+/** Per app and user id: until when a failed check is not asked again (PARTNER_CHECK_BACKOFF_MS). */
+const failedUntil = appMap<string, number>()
 let lastStaleWarnAt = 0
 
 /** ctx.partnerHosts.registerAccountCheck: several checks = the first non-null answer wins. */
@@ -89,8 +98,13 @@ export function partnerAccountsActive(): boolean {
 
 /** Drop the cached verdict for one person (or everyone): the next request asks again. */
 export function forgetPartnerAccount(userId?: string | null): void {
-  if (userId == null) verdicts.clear()
-  else verdicts.delete(String(userId).toUpperCase())
+  if (userId == null) {
+    verdicts.clear()
+    failedUntil.clear()
+  } else {
+    verdicts.delete(String(userId).toUpperCase())
+    failedUntil.delete(String(userId).toUpperCase())
+  }
 }
 
 /** Tests: drop every registered check and cached verdict. */
@@ -98,7 +112,21 @@ export function resetPartnerAccountsForTest(): void {
   accountChecks.length = 0
   factorChecks.length = 0
   verdicts.clear()
+  failedUntil.clear()
   lastStaleWarnAt = 0
+}
+
+/** `p`, or a rejection once PARTNER_CHECK_TIMEOUT_MS passes. */
+function withCheckTimeout<T>(p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('a partner account check timed out')),
+      PARTNER_CHECK_TIMEOUT_MS
+    )
+    timer.unref?.()
+  })
+  return Promise.race([Promise.resolve(p), timeout]).finally(() => clearTimeout(timer))
 }
 
 function setupUntilMs(raw: unknown): number | null {
@@ -150,9 +178,17 @@ export async function partnerAccountInfo(
     v: null,
     setupUntil: null
   }
+  const fail = () =>
+    opts.onError === 'stale' ? staleVerdict(key) : { v: 'unknown' as const, setupUntil: null }
+  // A check that just failed is not asked again for a moment (no pile-up on a sick database).
+  const backoff = failedUntil.get(key)
+  if (backoff !== undefined) {
+    if (now < backoff) return fail()
+    failedUntil.delete(key)
+  }
   try {
     for (const check of [...accountChecks]) {
-      const read = readAnswer(await check(id))
+      const read = readAnswer(await withCheckTimeout(check(id)))
       if (!read) throw new Error('a partner account check answered something else')
       if (read.v !== null) {
         found = read
@@ -160,8 +196,9 @@ export async function partnerAccountInfo(
       }
     }
   } catch {
-    if (opts.onError === 'stale') return staleVerdict(key)
-    return { v: 'unknown', setupUntil: null }
+    if (failedUntil.size >= VERDICTS_MAX) failedUntil.clear()
+    failedUntil.set(key, now + PARTNER_CHECK_BACKOFF_MS)
+    return fail()
   }
   if (verdicts.size >= VERDICTS_MAX && !verdicts.has(key)) {
     const oldest = verdicts.keys().next().value
@@ -194,26 +231,39 @@ export async function partnerSecondFactor(user: {
   if (user.totp_enabled === true || user.totp_enabled === 1) return 'totp'
   try {
     for (const check of [...factorChecks])
-      if ((await check(String(user.id))) === 'email') return 'email'
+      if ((await withCheckTimeout(check(String(user.id)))) === 'email') return 'email'
   } catch {
     return 'unknown'
   }
   return null
 }
 
-/** Whether a setup-only session may be opened now: inside `setupUntil` when the check gave one;
- *  else a 'pending' account within PARTNER_SETUP_WINDOW_MS of its created_at (no created_at =
- *  no); else ('active' with no factor, e.g. after a staff reset) yes. */
+/** Whether a setup-only session may be opened (or kept) now: a 'pending' account inside the
+ *  check's `setupUntil`, else within PARTNER_SETUP_WINDOW_MS of its created_at (none = no); an
+ *  'active' account (no factor, e.g. after a staff factor reset) ONLY inside a `setupUntil` the
+ *  check gave — no setupUntil = closed. */
 export function partnerSetupOpen(
-  state: PartnerAccountState,
+  state: PartnerAccountVerdict,
   setupUntil: number | null,
   createdAt: unknown,
   now = Date.now()
 ): boolean {
+  if (state !== 'pending' && state !== 'active') return false
   if (setupUntil != null) return now < setupUntil
-  if (state !== 'pending') return true
+  if (state !== 'pending') return false
   const created = setupUntilMs(createdAt)
   return created != null && now < created + PARTNER_SETUP_WINDOW_MS
+}
+
+/**
+ * The realtime tier (NIVARO_ROLE=realtime) loads no extension, so no partner account check runs
+ * there: wherever partner hosts are configured, it refuses DIRECT static-token and View-as (nvm_)
+ * sign-in on socket.io, graphql-ws and its own authenticate (the SSE streams). Ws tokens and
+ * stream tickets minted through a web process's authenticate stay accepted (judged there).
+ */
+export function directTokenSignInRefused(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!isRealtimeRole(env)) return false
+  return !!(env.PARTNER_HOSTS ?? '').trim() || !!(env.PARTNER_HOST_PROOF ?? '').trim()
 }
 
 export type PartnerRefusalCode =

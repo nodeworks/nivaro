@@ -3,6 +3,7 @@ import type { Redis } from 'ioredis'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { accessPendingFor } from './access-pending.js'
+import { partnerSignInRefusal } from './partner-accounts.js'
 import {
   type BindSource,
   bindFromRequest,
@@ -90,6 +91,10 @@ export async function loadStreamIdentity(
     | User
     | undefined
   if (!user || (user as { is_redacted?: unknown }).is_redacted) return null
+  // Streams (graphql-sse, view and events streams, graphql-ws) never answer on a partner host:
+  // an internal path, where a partner account gets nothing (services/partner-accounts.ts).
+  if (await partnerSignInRefusal({ host: null, userId: String(user.id), session: null }))
+    return null
   if (bind.kind === 'apikey') {
     const narrowed = await userWithApiKey(user, bind.id)
     if (!narrowed) return null

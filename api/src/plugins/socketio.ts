@@ -68,7 +68,7 @@ import { noteHolderSeen, setLockPresenceProbe } from '../services/lock-presence.
 import { touchMasqueradeMarker } from '../services/masquerade-marker.js'
 import { opsRoom, opsTopicGate } from '../services/ops-live.js'
 import { parsePageAt } from '../services/page-at.js'
-import { partnerSignInRefusal } from '../services/partner-accounts.js'
+import { directTokenSignInRefused, partnerSignInRefusal } from '../services/partner-accounts.js'
 import { partnerRawRequest } from '../services/partner-hosts.js'
 import { createPresenceChangedCoalescer } from '../services/presence-changed.js'
 import {
@@ -1617,6 +1617,13 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
               .first()
               .catch(() => undefined)) as User | undefined
             if (!fresh || (await accessPendingSocket(fresh, bind).catch(() => true))) return
+            // The partner rule again before a full sign-in (it may have changed meanwhile).
+            if (
+              await partnerSignInRefusal({ host: null, userId: fresh.id, session: null }).catch(
+                () => true
+              )
+            )
+              return stopPendingTimer()
             stopPendingTimer()
             signIn(fresh, bind)
             void markOnline(fresh.id, socket.id)
@@ -1852,6 +1859,10 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
           if (user && (await signInJudged(user, bind))) void markOnline(user.id, socket.id)
           return
         }
+
+        // The realtime tier (no partner account check) with partner hosts configured: no direct
+        // View-as or static token sign-in (services/partner-accounts.ts directTokenSignInRefused).
+        if (directTokenSignInRefused()) return
 
         // Masquerade token (nvm_) — resolves to the target user; NOT one-time,
         // lives as long as the Redis masq:<token> entry the auth route minted.
