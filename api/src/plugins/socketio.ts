@@ -68,6 +68,7 @@ import { noteHolderSeen, setLockPresenceProbe } from '../services/lock-presence.
 import { touchMasqueradeMarker } from '../services/masquerade-marker.js'
 import { opsRoom, opsTopicGate } from '../services/ops-live.js'
 import { parsePageAt } from '../services/page-at.js'
+import { partnerSignInRefusal } from '../services/partner-accounts.js'
 import { partnerRawRequest } from '../services/partner-hosts.js'
 import { createPresenceChangedCoalescer } from '../services/presence-changed.js'
 import {
@@ -1597,6 +1598,10 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
     socket.once('disconnect', stopPendingTimer)
     /** Sign in, or (access pending) sign in to own rooms only; true = fully signed in. */
     const signInJudged = async (user: User, bind: SocketBind): Promise<boolean> => {
+      // Partner hosts: sockets never answer on one (partnerRawRequest), so a socket is always an
+      // internal path — a partner account signs no socket in, by any token
+      // (services/partner-accounts.ts partnerSignInRefusal).
+      if (await partnerSignInRefusal({ host: null, userId: user.id, session: null })) return false
       if (!(await accessPendingSocket(user, bind))) {
         stopPendingTimer()
         signIn(user, bind)

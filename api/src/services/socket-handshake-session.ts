@@ -4,6 +4,7 @@ import { REVOKED_PREFIX, SESSION_COOKIE, sessionForeign } from '../auth/session.
 import { config } from '../config.js'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
+import { partnerSignInRefusal } from './partner-accounts.js'
 
 /**
  * The session cookie a same-origin socket handshake carried (A2, review 2026-10-27).
@@ -98,7 +99,13 @@ export async function handshakeSessionUser(
   try {
     const [raw, revoked] = await redis.mget(`sess:${sid}`, `${REVOKED_PREFIX}${sid}`)
     if (!raw || revoked) return null
-    const session = JSON.parse(raw) as { userId?: string; loginAt?: number; lastSeenAt?: number }
+    const session = JSON.parse(raw) as {
+      userId?: string
+      loginAt?: number
+      lastSeenAt?: number
+      partnerHost?: string
+      partnerSetup?: boolean
+    }
     if (!session.userId) return null
     // Hub shared deployment (P5-16): a session of another app signs no socket in here.
     if (sessionForeign(session)) return null
@@ -106,6 +113,9 @@ export async function handshakeSessionUser(
       .where({ id: session.userId, status: 'active' })
       .first()) as (User & { is_redacted?: boolean | number | null }) | undefined
     if (!user || user.is_redacted === true || user.is_redacted === 1) return null
+    // A socket is never a partner-host path: a partner session or a partner account signs
+    // nothing in here (services/partner-accounts.ts partnerSignInRefusal).
+    if (await partnerSignInRefusal({ host: null, userId: user.id, session })) return null
     const { getSessionPolicy, limitsFor, judgeSession } = await import('./session-policy.js')
     const policy = await getSessionPolicy()
     if (policy) {

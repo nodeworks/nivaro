@@ -28,6 +28,7 @@ import { isRetiredSync, onRetired } from '../services/hub-link/retire.js'
 import { beginIdempotency, isGraphQLMutation } from '../services/idempotency.js'
 import { type LiveIdentity, liveOperation, liveQuery } from '../services/live-query.js'
 import { maintenanceRefusal } from '../services/maintenance-freeze.js'
+import { partnerSignInRefusal } from '../services/partner-accounts.js'
 import { partnerRawRequest } from '../services/partner-hosts.js'
 import { buildGraphQLSchema } from '../services/schema-builder.js'
 import { checkBind, type SocketBind, sha } from '../services/socket-access.js'
@@ -225,6 +226,11 @@ export async function graphqlPlugin(
       if (row) found = { userId: String(row.id), bind: { kind: 'token', tokenHash: sha(token) } }
     }
     if (!found) return null
+    // graphql-ws never answers on a partner host (partnerRawRequest): an internal path, where a
+    // partner account signs nothing in (services/partner-accounts.ts partnerSignInRefusal).
+    const userId = found.userId
+    if (await inTenant(() => partnerSignInRefusal({ host: null, userId, session: null })))
+      return null
     const signIn: WsSignIn = { ...found, tenantKey, withTenant }
     // The connection ends with its sign-in, even when nothing is being delivered.
     const watch = setInterval(() => {

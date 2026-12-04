@@ -45,6 +45,10 @@ vi.mock('../../../services/stream-ticket.js', () => ({
 
 import { pubsub, topics } from '../../../graphql/pubsub.js'
 import { graphqlPlugin } from '../../../plugins/graphql.js'
+import {
+  registerPartnerAccountCheck,
+  resetPartnerAccountsForTest
+} from '../../../services/partner-accounts.js'
 import { checkBind } from '../../../services/socket-access.js'
 import { recheckStreamIdentity, redeemStreamTicket } from '../../../services/stream-ticket.js'
 
@@ -160,5 +164,23 @@ describe('live queries over graphql-ws (#2126) with a ticket sign-in (#1749)', (
     await until(() => closedWith !== 0)
     expect(closedWith).toBe(4403)
     expect(sub.got.some((g) => (g as { data?: unknown }).data)).toBe(false)
+  })
+})
+
+describe('partner accounts (services/partner-accounts.ts)', () => {
+  it('a partner account signs no graphql-ws connection in (4403)', async () => {
+    registerPartnerAccountCheck(async (id) => (id === 'U1' ? 'active' : null))
+    try {
+      let code = 0
+      const c = client({ ticket: '11111111-2222-3333-4444-555555555555' }, (x) => {
+        code = x
+      })
+      const sub = collect(c, '{ orders { id } }')
+      await until(() => code !== 0 || sub.got.length > 0)
+      expect(code).toBe(4403)
+      expect(sub.got.some((g) => (g as { data?: unknown }).data)).toBe(false)
+    } finally {
+      resetPartnerAccountsForTest()
+    }
   })
 })

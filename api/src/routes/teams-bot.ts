@@ -7,6 +7,7 @@ import { linkTo } from '../services/app-links.js'
 import { appSet } from '../services/app-state.js'
 import { isNivaroCloud, perAppJobs } from '../services/deployment-mode.js'
 import { bustNotifyPrefsCache } from '../services/notification-channels.js'
+import { partnerSignInRefusal } from '../services/partner-accounts.js'
 import { handleInvoke } from '../services/teams-bot/actions.js'
 import { messageText, type TeamsActivity } from '../services/teams-bot/activity.js'
 import { answerInTeams } from '../services/teams-bot/ask.js'
@@ -424,7 +425,16 @@ export async function teamsBotRoutes(app: FastifyInstance) {
     if (!token)
       return send(page(400, 'This link has expired. Message the bot again for a new one.'))
 
-    const userId = (req as { session?: { userId?: string } }).session?.userId
+    const session = (
+      req as { session?: { userId?: string; partnerHost?: string; partnerSetup?: boolean } }
+    ).session
+    // A session that signed in on a partner host is not a sign-in here; nor a partner account
+    // (services/partner-accounts.ts partnerSignInRefusal).
+    const userId =
+      session?.userId &&
+      !(await partnerSignInRefusal({ host: null, userId: session.userId, session }))
+        ? session.userId
+        : undefined
     if (!userId) {
       const origin = teamsBotOrigin()
       const back = `${origin}/api/teams/connect?t=${encodeURIComponent(String(req.query.t))}`

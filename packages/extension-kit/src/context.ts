@@ -644,11 +644,25 @@ export interface ExtensionContext {
     /** Which users are partner accounts, and their state: 'active' (signs in on a partner host
      *  with a second factor), 'pending' (signs in only to set up its second factor), 'disabled'
      *  (refused everywhere; sessions end), null = not a partner account. A partner account never
-     *  signs in on an internal host. Several checks: the first non-null answer wins. A check
-     *  that throws REFUSES the sign-in or request (fail closed). Answers are cached about 30 s
-     *  per user; call accountChanged after a change that must apply at once. */
+     *  signs in on an internal host. Answer the bare state, or `{ state, setupUntil }`: a
+     *  password-only setup session (no second factor yet) opens only before `setupUntil`; a
+     *  'pending' account without one may set up within 24 h of its created_at. Several checks:
+     *  the first non-null answer wins. Runs whenever registered (partner hosts off = no partner
+     *  sign-in anywhere; partner accounts are still kept off internal paths). A check that
+     *  throws refuses on a partner host; on internal paths a cached answer under 5 minutes old
+     *  stands, else the person is refused. Cached about 30 s per user; call accountChanged
+     *  after a change that must apply at once. */
     registerAccountCheck(
-      fn: (userId: string) => Promise<'active' | 'pending' | 'disabled' | null>
+      fn: (userId: string) => Promise<
+        | 'active'
+        | 'pending'
+        | 'disabled'
+        | null
+        | {
+            state: 'active' | 'pending' | 'disabled'
+            setupUntil?: Date | string | number | null
+          }
+      >
     ): void
     /** A second factor this extension provides: answer 'email' when the account has its emailed
      *  code set up. Core TOTP (`totp_enabled`) always counts; 'totp' from here does not. */
@@ -665,6 +679,11 @@ export interface ExtensionContext {
     /** Forget the cached account check for this person (this process), so a disable or a newly
      *  set-up factor applies on their next request. */
     accountChanged(userId: string): void
+    /** End every session and phone of a partner account on every replica (the core revoke
+     *  path), e.g. after a staff factor reset or a disable. Resolves to how many ended; throws
+     *  a coded error for an account that is not a partner account (NOT_A_PARTNER_ACCOUNT,
+     *  PARTNER_CHECK_FAILED). */
+    endSessions(userId: string): Promise<number>
   }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {

@@ -3,6 +3,8 @@ import { hashPassword } from '../auth/password-hash.js'
 import { revokeUserSessions } from '../auth/session.js'
 import { db } from '../db/index.js'
 import { appMap } from './app-state.js'
+import { isMultiTenant } from './deployment-mode.js'
+import type { PartnerHost } from './partner-hosts.js'
 
 /**
  * Partner accounts — people from outside the organisation (a supplier's staff) who sign in only
@@ -12,34 +14,62 @@ import { appMap } from './app-state.js'
  * through `registerSecondFactor`).
  *
  *   'active'    may sign in on a partner host (with a second factor set up)
- *   'pending'   may sign in only to finish setting up (a setup-only session)
+ *   'pending'   may sign in only to finish setting up (a setup-only session), inside its setup
+ *               window (`setupUntil`, else the account's created_at + 24 h)
  *   'disabled'  refused everywhere: sign-in answers like a wrong password, sessions end
- *   null        not a partner account (an internal person) — no check registered = nobody is
+ *   null        not a partner account (an internal person)
  *
- * Rules (routes/auth.ts sign-in, middleware/authenticate.ts every request):
+ * Checks run whenever one is registered, whether or not partner hosts are configured (hosts off
+ * only means no partner sign-in anywhere: partner accounts are still kept off internal paths).
+ * Inert on a multi-tenant deployment (cloud, Hub shared), where partner hosts never exist.
+ *
+ * Rules (`partnerSignInRefusal` is the ONE rule every session / credential reader applies:
+ * authenticate, the session principal (Hub authorize), socket.io sign-in, graphql-ws, the
+ * socket handshake session; routes/auth.ts applies it at sign-in):
  *  - a partner account signs in only on a partner host, an internal account only on an internal
  *    host; the other way round answers exactly like a wrong password;
- *  - a check that throws (or answers anything else) REFUSES (fail closed) — never cached, and it
- *    never ends a session (it may be a passing database error);
- *  - the answer is cached per app and user for PARTNER_ACCOUNT_CACHE_MS; sign-in always asks
- *    fresh, `forgetPartnerAccount` drops one person's answer at once (this process).
+ *  - a session that signed in on a partner host (partnerHost / partnerSetup) is used only there;
+ *  - a check that throws (or answers anything else) is never cached and never ends a session.
+ *    On a partner host it REFUSES ('unknown'). On an internal path the cached verdict stands if
+ *    it is younger than PARTNER_STALE_MAX_MS (stale-if-error: active staff refresh it every
+ *    30 s, so a short database blip signs nobody out), else 'unknown' → refused; never
+ *    defaulted to null. One warning a minute;
+ *  - answers are cached per app and user for PARTNER_ACCOUNT_CACHE_MS; sign-in asks fresh,
+ *    `forgetPartnerAccount` drops one person's answer at once (this process).
  */
 
 export type PartnerAccountState = 'active' | 'pending' | 'disabled'
 /** 'unknown' = a check threw or answered something else: refuse, do not end anything. */
 export type PartnerAccountVerdict = PartnerAccountState | null | 'unknown'
-export type PartnerAccountCheck = (userId: string) => Promise<PartnerAccountState | null>
+/** What a check answers: the bare state, or the state with the end of its setup window. */
+export type PartnerAccountAnswer =
+  | PartnerAccountState
+  | null
+  | { state: PartnerAccountState; setupUntil?: Date | string | number | null }
+export type PartnerAccountCheck = (userId: string) => Promise<PartnerAccountAnswer>
 export type PartnerSecondFactorCheck = (userId: string) => Promise<'totp' | 'email' | null>
+/** How a failing check is read: 'refuse' = 'unknown' (partner hosts, credential changes);
+ *  'stale' = the cached verdict if younger than PARTNER_STALE_MAX_MS, else 'unknown'. */
+export type PartnerCheckOnError = 'refuse' | 'stale'
 
 export const PARTNER_ACCOUNT_CACHE_MS = 30_000
+/** On an internal path, how old a cached verdict may be and still answer for a failing check. */
+export const PARTNER_STALE_MAX_MS = 5 * 60_000
 export const PARTNER_PASSWORD_MIN = 12
+/** A 'pending' account without its own setupUntil may set up within this long of created_at. */
+export const PARTNER_SETUP_WINDOW_MS = 24 * 3600_000
 const PARTNER_PASSWORD_MAX = 1024
+const VERDICTS_MAX = 50_000
+const WARN_EVERY_MS = 60_000
 const STATES = new Set<unknown>(['active', 'pending', 'disabled', null])
 
 const accountChecks: PartnerAccountCheck[] = []
 const factorChecks: PartnerSecondFactorCheck[] = []
-/** Per app (appMap) and user id (upper case): the last verdict and when it was read. */
-const verdicts = appMap<string, { v: PartnerAccountState | null; at: number }>()
+/** Per app (appMap) and user id (upper case): the last verdict, its setup window, when read.
+ *  Kept past the cache window for stale-if-error on internal paths (bounded, ≤ 5 min used). */
+type Cached = { v: PartnerAccountState | null; setupUntil: number | null; at: number }
+const verdicts = appMap<string, Cached>()
+let lastStaleWarnAt = 0
 
 /** ctx.partnerHosts.registerAccountCheck: several checks = the first non-null answer wins. */
 export function registerPartnerAccountCheck(fn: PartnerAccountCheck): void {
@@ -51,9 +81,10 @@ export function registerPartnerSecondFactor(fn: PartnerSecondFactorCheck): void 
   if (typeof fn === 'function') factorChecks.push(fn)
 }
 
-/** Whether any extension registered a partner account check (none = there are no partner accounts). */
-export function partnerAccountChecksRegistered(): boolean {
-  return accountChecks.length > 0
+/** Whether partner account checks run here: one is registered and the deployment is not
+ *  multi-tenant (partner hosts never exist there). */
+export function partnerAccountsActive(): boolean {
+  return accountChecks.length > 0 && !isMultiTenant()
 }
 
 /** Drop the cached verdict for one person (or everyone): the next request asks again. */
@@ -67,40 +98,89 @@ export function resetPartnerAccountsForTest(): void {
   accountChecks.length = 0
   factorChecks.length = 0
   verdicts.clear()
+  lastStaleWarnAt = 0
 }
 
-/** What the registered checks say about `userId` (see the header). `fresh` skips the cache. */
-export async function partnerAccountState(
+function setupUntilMs(raw: unknown): number | null {
+  if (raw == null || raw === '') return null
+  const ms = raw instanceof Date ? raw.getTime() : new Date(raw as string | number).getTime()
+  return Number.isFinite(ms) ? ms : null
+}
+
+/** One answer read into { v, setupUntil }; undefined = not a valid answer. */
+function readAnswer(
+  answer: unknown
+): { v: PartnerAccountState | null; setupUntil: number | null } | undefined {
+  if (STATES.has(answer)) return { v: answer as PartnerAccountState | null, setupUntil: null }
+  if (answer && typeof answer === 'object' && 'state' in answer) {
+    const a = answer as { state?: unknown; setupUntil?: unknown }
+    if (a.state === null || !STATES.has(a.state)) return undefined
+    return { v: a.state as PartnerAccountState, setupUntil: setupUntilMs(a.setupUntil) }
+  }
+  return undefined
+}
+
+function staleVerdict(key: string): { v: PartnerAccountVerdict; setupUntil: number | null } {
+  const now = Date.now()
+  if (now - lastStaleWarnAt >= WARN_EVERY_MS) {
+    lastStaleWarnAt = now
+    console.warn(
+      '[partner-accounts] a partner account check failed on an internal path: using a verdict under 5 minutes old, else refusing'
+    )
+  }
+  const hit = verdicts.get(key)
+  if (hit && now - hit.at < PARTNER_STALE_MAX_MS) return { v: hit.v, setupUntil: hit.setupUntil }
+  return { v: 'unknown', setupUntil: null }
+}
+
+/** The full answer for `userId` (state + setup window). See the header for `onError`. */
+export async function partnerAccountInfo(
   userId: string | number,
-  opts: { fresh?: boolean } = {}
-): Promise<PartnerAccountVerdict> {
-  if (accountChecks.length === 0) return null
+  opts: { fresh?: boolean; onError?: PartnerCheckOnError } = {}
+): Promise<{ v: PartnerAccountVerdict; setupUntil: number | null }> {
+  if (!partnerAccountsActive()) return { v: null, setupUntil: null }
   const id = String(userId)
   const key = id.toUpperCase()
   const now = Date.now()
   if (!opts.fresh) {
     const hit = verdicts.get(key)
-    if (hit && now - hit.at < PARTNER_ACCOUNT_CACHE_MS) return hit.v
+    if (hit && now - hit.at < PARTNER_ACCOUNT_CACHE_MS) return hit
   }
-  let v: PartnerAccountState | null = null
+  let found: { v: PartnerAccountState | null; setupUntil: number | null } = {
+    v: null,
+    setupUntil: null
+  }
   try {
     for (const check of [...accountChecks]) {
-      const answer = await check(id)
-      if (!STATES.has(answer)) return 'unknown'
-      if (answer !== null) {
-        v = answer as PartnerAccountState
+      const read = readAnswer(await check(id))
+      if (!read) throw new Error('a partner account check answered something else')
+      if (read.v !== null) {
+        found = read
         break
       }
     }
   } catch {
-    return 'unknown'
+    if (opts.onError === 'stale') return staleVerdict(key)
+    return { v: 'unknown', setupUntil: null }
   }
-  verdicts.set(key, { v, at: now })
-  return v
+  if (verdicts.size >= VERDICTS_MAX && !verdicts.has(key)) {
+    const oldest = verdicts.keys().next().value
+    if (oldest !== undefined) verdicts.delete(oldest)
+  }
+  verdicts.delete(key)
+  verdicts.set(key, { ...found, at: now })
+  return found
 }
 
-/** "Is this a partner account?" — true for any partner state AND when a check failed (fail
- *  closed: an unknown account is kept away from wherever partner accounts may not go). */
+/** What the registered checks say about `userId` (see the header). */
+export async function partnerAccountState(
+  userId: string | number,
+  opts: { fresh?: boolean; onError?: PartnerCheckOnError } = {}
+): Promise<PartnerAccountVerdict> {
+  return (await partnerAccountInfo(userId, opts)).v
+}
+
+/** "Is this a partner account?" — fail closed: a failed check counts as yes. */
 export async function isPartnerAccount(userId: string | number): Promise<boolean> {
   return (await partnerAccountState(userId)) !== null
 }
@@ -121,8 +201,68 @@ export async function partnerSecondFactor(user: {
   return null
 }
 
+/** Whether a setup-only session may be opened now: inside `setupUntil` when the check gave one;
+ *  else a 'pending' account within PARTNER_SETUP_WINDOW_MS of its created_at (no created_at =
+ *  no); else ('active' with no factor, e.g. after a staff reset) yes. */
+export function partnerSetupOpen(
+  state: PartnerAccountState,
+  setupUntil: number | null,
+  createdAt: unknown,
+  now = Date.now()
+): boolean {
+  if (setupUntil != null) return now < setupUntil
+  if (state !== 'pending') return true
+  const created = setupUntilMs(createdAt)
+  return created != null && now < created + PARTNER_SETUP_WINDOW_MS
+}
+
+export type PartnerRefusalCode =
+  | 'PARTNER_SESSION_ELSEWHERE'
+  | 'PARTNER_ACCOUNT_REFUSED'
+  | 'PARTNER_ACCOUNT_UNKNOWN'
+  | 'ACCOUNT_NOT_ACTIVE'
+
+/**
+ * THE partner rule for every session / credential reader. `host` = the request's partner host
+ * (null = internal, and every path that never serves a partner host: sockets, graphql-ws,
+ * in-process calls). `session` = the session blob when a SESSION signed the caller in, else
+ * null. Answers null (go on) or the refusal + whether the session must end.
+ *  - internal: a session that signed in on a partner host → refused (kept); a partner account
+ *    by any credential → refused ('disabled' with a session: ended). Stale-if-error.
+ *  - partner host: only a session that signed in on THIS host; the account must still be a
+ *    partner account ('disabled' / no longer one: ended); a failed check refuses (kept).
+ */
+export async function partnerSignInRefusal(input: {
+  host: Pick<PartnerHost, 'host' | 'strict'> | null
+  userId: string | number
+  session?: { partnerHost?: unknown; partnerSetup?: unknown } | null
+}): Promise<{ code: PartnerRefusalCode; endSession: boolean } | null> {
+  const { host, session } = input
+  if (!host) {
+    if (session && (session.partnerHost || session.partnerSetup))
+      return { code: 'PARTNER_SESSION_ELSEWHERE', endSession: false }
+    const v = await partnerAccountState(input.userId, { onError: 'stale' })
+    if (v === null) return null
+    return { code: 'PARTNER_ACCOUNT_REFUSED', endSession: v === 'disabled' && !!session }
+  }
+  if (!session || host.strict || session.partnerHost !== host.host)
+    return { code: 'PARTNER_SESSION_ELSEWHERE', endSession: false }
+  const v = await partnerAccountState(input.userId)
+  if (v === 'unknown') return { code: 'PARTNER_ACCOUNT_UNKNOWN', endSession: false }
+  if (v === null || v === 'disabled') return { code: 'ACCOUNT_NOT_ACTIVE', endSession: true }
+  return null
+}
+
 function coded(message: string, code: string): Error & { code: string } {
   return Object.assign(new Error(message), { code })
+}
+
+/** A partner account (asked fresh, fail closed) or a coded error. */
+async function requirePartnerAccount(userId: string): Promise<void> {
+  const state = await partnerAccountState(userId, { fresh: true })
+  if (state === 'unknown')
+    throw coded('Could not check this account. Try again.', 'PARTNER_CHECK_FAILED')
+  if (state === null) throw coded('Not a partner account.', 'NOT_A_PARTNER_ACCOUNT')
 }
 
 /**
@@ -144,14 +284,23 @@ export async function setPartnerPassword(
     )
   if (password.length > PARTNER_PASSWORD_MAX)
     throw coded('That password is too long.', 'PASSWORD_TOO_LONG')
-  const state = await partnerAccountState(userId, { fresh: true })
-  if (state === 'unknown')
-    throw coded('Could not check this account. Try again.', 'PARTNER_CHECK_FAILED')
-  if (state === null) throw coded('Not a partner account.', 'NOT_A_PARTNER_ACCOUNT')
+  await requirePartnerAccount(userId)
   const password_hash = await hashPassword(password)
   const n = await db('nivaro_users')
     .where({ id: userId })
     .update({ password_hash, updated_at: new Date() })
   if (!n) throw coded('Account not found.', 'NOT_FOUND')
   await revokeUserSessions(redis, String(userId), { except: opts.keepSession ?? null })
+}
+
+/**
+ * ctx.partnerHosts.endSessions: end every session and phone of a partner account, on every
+ * replica (the core revoke path: per-sid revocation markers, sockets closed), and drop its
+ * cached verdict here. For a staff factor reset or a disable. Partner accounts only (coded
+ * error otherwise). Returns how many sessions and phones ended.
+ */
+export async function endPartnerSessions(redis: Redis, userId: string): Promise<number> {
+  await requirePartnerAccount(userId)
+  forgetPartnerAccount(userId)
+  return revokeUserSessions(redis, String(userId))
 }

@@ -56,6 +56,7 @@ import { notifyUser } from '../services/notification-channels.js'
 import { registerOpsSection } from '../services/ops-report/sections.js'
 import { registerOpsTask } from '../services/ops-tasks.js'
 import {
+  endPartnerSessions,
   forgetPartnerAccount,
   registerPartnerAccountCheck,
   registerPartnerSecondFactor,
@@ -1371,6 +1372,10 @@ export function registrationMembers(
       accountChanged: (userId) => {
         note('partner_hosts')
         forgetPartnerAccount(String(userId))
+      },
+      endSessions: (userId) => {
+        note('partner_hosts')
+        return endPartnerSessions(ctx.app.redis, String(userId))
       }
     },
     pipelines: {

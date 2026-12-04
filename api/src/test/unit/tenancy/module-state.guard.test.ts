@@ -822,9 +822,10 @@ const SHARED: Record<string, string> = {
   'services/partner-needs/index.ts :: analysisCache':
     'content-addressed: keyed by the analysed template text itself (mode + body)',
   'services/partner-accounts.ts :: accountChecks':
-    'partner account checks extensions register at boot; partner hosts are off on any multi-tenant deployment (loadPartnerHosts)',
+    'partner account checks extensions register at boot (code); never run on a multi-tenant deployment (partnerAccountsActive)',
   'services/partner-accounts.ts :: factorChecks':
-    'second-factor checks extensions register at boot; partner hosts are off on any multi-tenant deployment (loadPartnerHosts)',
+    'second-factor checks extensions register at boot (code); only read for partner accounts, never on a multi-tenant deployment',
+  'services/partner-accounts.ts :: lastStaleWarnAt': DIAG,
   'services/partner-hosts.ts :: extraRoutes':
     'route prefixes extensions allow on partner hosts at boot; partner hosts are off on any multi-tenant deployment (loadPartnerHosts)',
   'services/partner-hosts.ts :: loaded':

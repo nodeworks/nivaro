@@ -74,7 +74,12 @@ import {
   MASQ_TTL_S,
   noteMasqueradeToken
 } from '../services/masquerade-tokens.js'
-import { partnerAccountState, partnerSecondFactor } from '../services/partner-accounts.js'
+import {
+  partnerAccountInfo,
+  partnerAccountState,
+  partnerSecondFactor,
+  partnerSetupOpen
+} from '../services/partner-accounts.js'
 import { partnerHostOf } from '../services/partner-hosts.js'
 import { bumpUserAccessVersion } from '../services/permission-cache.js'
 import { recordLogin } from '../services/security.js'
@@ -981,7 +986,10 @@ export async function authRoutes(app: FastifyInstance) {
     await clearLoginFailures(app.redis, 'totp', String(user.id))
     // The account may have changed since the password: a partner host needs an 'active' partner
     // account, an internal host an internal one (services/partner-accounts.ts).
-    const partnerState = await partnerAccountState(user.id, { fresh: true })
+    const partnerState = await partnerAccountState(user.id, {
+      fresh: true,
+      onError: here ? 'refuse' : 'stale'
+    })
     if (here ? partnerState !== 'active' && partnerState !== 'pending' : partnerState !== null) {
       req.session.pendingTotpUserId = undefined
       req.session.pendingPartnerHost = undefined
@@ -1148,7 +1156,11 @@ export async function authRoutes(app: FastifyInstance) {
     if (typeof email !== 'string' || !email || typeof password !== 'string' || !password)
       return reply.code(400).send({ error: 'email and password required' })
     const account = email.toLowerCase().trim()
-    if (await refuseIfThrottled(req, reply, 'password', account)) {
+    // On a partner host the per-account failure counter is that host's own: attempts there never
+    // lock an account out of the internal host (nor the other way round).
+    const partner = partnerHostOf(req)
+    const throttleKey = partner ? `${partner.host}|${account}` : account
+    if (await refuseIfThrottled(req, reply, 'password', throttleKey)) {
       void notePasswordFailure(req, account, 'throttled')
       return reply
     }
@@ -1163,7 +1175,7 @@ export async function authRoutes(app: FastifyInstance) {
     if (user?.password_hash) valid = await verifyPassword(password, user.password_hash)
     else await verifyPassword(password, await timingDummyHash())
     if (!user || !valid) {
-      await noteLoginFailure(app.redis, 'password', req.ip, account)
+      await noteLoginFailure(app.redis, 'password', req.ip, throttleKey)
       // Filed on the account the email names (never the password): a wrong password, or an
       // account that is not active. An email with no account leaves nothing.
       if (user) {
@@ -1178,9 +1190,13 @@ export async function authRoutes(app: FastifyInstance) {
     // Partner hosts (services/partner-accounts.ts): a partner account signs in only on a partner
     // host and an internal account only on an internal host; a 'disabled' partner account
     // nowhere. Asked fresh, before anything that could say the password was right: every
-    // refusal here answers exactly like a wrong password (and counts as one).
-    const partner = partnerHostOf(req)
-    const partnerState = await partnerAccountState(user.id, { fresh: true })
+    // refusal here answers exactly like a wrong password (and counts as one). A failing check
+    // refuses on a partner host; on the internal host it reads the last known answer.
+    const partnerInfo = await partnerAccountInfo(user.id, {
+      fresh: true,
+      onError: partner ? 'refuse' : 'stale'
+    })
+    const partnerState = partnerInfo.v
     const partnerFactor =
       partner && (partnerState === 'active' || partnerState === 'pending')
         ? await partnerSecondFactor(user)
@@ -1194,7 +1210,7 @@ export async function authRoutes(app: FastifyInstance) {
           partnerFactor === 'unknown'
         : partnerState !== null
     ) {
-      await noteLoginFailure(app.redis, 'password', req.ip, account)
+      await noteLoginFailure(app.redis, 'password', req.ip, throttleKey)
       void noteSignInFailure(req, app.redis, {
         reason: 'auth_failed',
         method: 'password',
@@ -1203,7 +1219,7 @@ export async function authRoutes(app: FastifyInstance) {
       })
       return reply.code(401).send(WRONG_PASSWORD)
     }
-    await clearLoginFailures(app.redis, 'password', account)
+    await clearLoginFailures(app.redis, 'password', throttleKey)
     if (!(await signInAllowedByRole(user))) {
       void noteSignInFailure(req, app.redis, {
         reason: 'sign_in_disabled',
@@ -1219,6 +1235,17 @@ export async function authRoutes(app: FastifyInstance) {
       // An account WITH a factor never gets a session on a password alone: the code step first
       // (a 'pending' one then lands in a setup-only session that proved the factor).
       if (partnerFactor === null) {
+        // Only inside the account's setup window (the check's setupUntil, else a 'pending'
+        // account's created_at + 24 h): past it, the wrong-password answer with a hint — the
+        // password was right, so only its owner learns the window closed.
+        if (
+          !partnerSetupOpen(
+            partnerState as 'active' | 'pending',
+            partnerInfo.setupUntil,
+            (user as { created_at?: unknown }).created_at
+          )
+        )
+          return reply.code(401).send({ ...WRONG_PASSWORD, code: 'PARTNER_SETUP_EXPIRED' })
         await signInSession(req, String(user.id), 'password')
         req.session.partnerHost = partner.host
         req.session.partnerSetup = true
@@ -1453,6 +1480,13 @@ export async function authRoutes(app: FastifyInstance) {
     }
     const target = await db<User>('nivaro_users').where({ id: user_id, status: 'active' }).first()
     if (!target) return reply.code(404).send({ error: 'User not found or inactive' })
+    // A partner account lives only on its partner host: never viewed as on an internal host
+    // (asked fresh; a failing check refuses too).
+    if ((await partnerAccountState(target.id, { fresh: true })) !== null)
+      return reply.code(409).send({
+        error: 'This is a partner account — it cannot be viewed as here.',
+        code: 'PARTNER_ACCOUNT'
+      })
     // The Hub smoke identity is never viewed as.
     if (isHubSmokeAccount(target))
       return reply.code(409).send({

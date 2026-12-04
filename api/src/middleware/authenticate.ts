@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify'
 import { isHubSmokeAccount, roleAllowsSignIn } from '../auth/role-sign-in.js'
-import { sessionForeign } from '../auth/session.js'
+import { regenerateForSignIn, sessionForeign } from '../auth/session.js'
 import { db } from '../db/index.js'
 import { mobileSignInEnabled } from '../lib/mobile-clients.js'
 import { ACCESS_PREFIX, DEVICE_ACCESS_PREFIX, scopeTokens } from '../lib/oauth.js'
@@ -30,7 +30,12 @@ import {
 } from '../services/mcp-config.js'
 import { applyMcpConnectionScope } from '../services/mcp-scope.js'
 import { resolveAccessToken } from '../services/oauth-store.js'
-import { partnerAccountState, partnerSecondFactor } from '../services/partner-accounts.js'
+import {
+  type PartnerRefusalCode,
+  partnerAccountState,
+  partnerSecondFactor,
+  partnerSignInRefusal
+} from '../services/partner-accounts.js'
 import {
   type PartnerHost,
   partnerHostOf,
@@ -796,8 +801,9 @@ async function authenticateIdentity(req: FastifyRequest, reply: FastifyReply) {
   await partnerPrincipalGate(req, partner)
 }
 
-/** A refusal after the identity was hydrated: the identity is cleared first, so a route that
- *  signs in optionally (and catches this) carries on as an anonymous caller. */
+/** A refusal after the identity was hydrated: the identity and how it signed in are cleared
+ *  first, so a route that signs in optionally (and catches this) carries on as an anonymous
+ *  caller with nothing of the refused credential left on the request. */
 function refuseIdentity(
   req: FastifyRequest,
   message: string,
@@ -806,6 +812,14 @@ function refuseIdentity(
   req.user = undefined
   req.userRole = null
   req.isAdmin = false
+  req.authMethod = undefined
+  req.apiKeyId = undefined
+  req.apiKeySimulatedId = undefined
+  req.masqueradeAdminId = undefined
+  req.oauthClientId = undefined
+  req.oauthGrantId = undefined
+  req.deviceGrantId = undefined
+  req.partnerSetupOnly = undefined
   return httpError(401, message, code)
 }
 
@@ -817,69 +831,72 @@ async function endSession(req: FastifyRequest): Promise<void> {
   }
 }
 
+/** Session fields an upgraded (setup → full) partner session keeps on its new id. */
+const PARTNER_UPGRADE_KEEPS = [
+  'userId',
+  'authAt',
+  'loginAt',
+  'lastSeenAt',
+  'signInIp',
+  'signInAgent',
+  'tenantId',
+  'partnerHost'
+] as const
+
 /**
  * Partner sessions and partner accounts (services/partner-accounts.ts), after the credential is
- * known. On a partner host: the session must have signed in on THAT host; the account must
- * still be a partner account ('disabled' or no longer one = the session ends; a check that
- * throws = refused, the session kept); a setup-only session reaches only
- * partnerSetupRouteAllowed, and is upgraded once the account is 'active' with a second factor
- * that THIS session proved (a factor gained elsewhere ends it).
- * Elsewhere (internal host, in-process calls — they carry no proof): a session that signed in
- * on a partner host is refused, and so is a partner account by ANY credential ('disabled' with
- * a session ends it). Cached per user (PARTNER_ACCOUNT_CACHE_MS); no check registered = free.
+ * known. Sessions were already judged by `sessionPrincipal` (partnerSignInRefusal: host match,
+ * account state). Here: every OTHER credential through the same rule (a partner account is
+ * refused on internal paths whatever signed it in), and on a partner host the setup-only rules:
+ * a setup-only session reaches only partnerSetupRouteAllowed; it is upgraded (on a NEW session
+ * id) once the account is 'active' with a second factor that THIS session proved; a factor
+ * gained elsewhere ends it.
  */
 async function partnerPrincipalGate(req: FastifyRequest, partner: PartnerHost | null) {
   const user = req.user
   if (!user) return
-  const viaSession = req.authMethod === 'session'
-  const sessionHost = viaSession ? req.session?.partnerHost : undefined
-  if (partner) {
-    if (!viaSession || partner.strict || sessionHost !== partner.host)
-      throw refuseIdentity(req, 'Unauthorized', 'PARTNER_SESSION_ELSEWHERE')
-    const state = await partnerAccountState(user.id)
-    if (state === 'unknown') throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_UNKNOWN')
-    if (state === null || state === 'disabled') {
-      await endSession(req)
-      throw refuseIdentity(req, 'Unauthorized', 'ACCOUNT_NOT_ACTIVE')
-    }
-    if (state === 'pending' && !req.session.partnerSetup) req.session.partnerSetup = true
-    if (req.session.partnerSetup) {
-      // A setup-only session becomes a full one ONLY when THIS session proved the factor
-      // (partnerFactorProven: set by a successful enrolment / code check on this session). A
-      // factor the account gained elsewhere (the real person enrolling on their own session)
-      // ends this one: it was opened on a password alone and must sign in again through the
-      // code step.
-      const factor = await partnerSecondFactor(user)
-      if (factor === 'unknown') throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_UNKNOWN')
-      if (factor !== null && !req.session.partnerFactorProven) {
-        await endSession(req)
-        throw refuseIdentity(req, 'Sign in again.', 'PARTNER_SETUP_SUPERSEDED')
-      }
-      if (factor !== null && state === 'active') {
-        req.session.partnerSetup = undefined
-        req.session.partnerFactorProven = undefined
-      }
-    }
-    if (req.session.partnerSetup) {
-      const pattern = req.routeOptions?.url
-      if (
-        !partnerSetupRouteAllowed(partner, req.method, req.url) ||
-        (pattern != null && !partnerSetupRouteAllowed(partner, req.method, pattern))
-      )
-        throw refuseIdentity(
-          req,
-          'Finish setting up your second factor first.',
-          'PARTNER_SETUP_INCOMPLETE'
-        )
-      req.partnerSetupOnly = true
-    }
+  if (req.authMethod !== 'session') {
+    const refusal = await partnerSignInRefusal({ host: partner, userId: user.id, session: null })
+    if (refusal) throw refuseIdentity(req, 'Unauthorized', refusal.code)
     return
   }
-  if (sessionHost) throw refuseIdentity(req, 'Unauthorized', 'PARTNER_SESSION_ELSEWHERE')
+  if (!partner) return
   const state = await partnerAccountState(user.id)
-  if (state === null) return
-  if (state === 'disabled' && viaSession) await endSession(req)
-  throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_REFUSED')
+  if (state === 'pending' && !req.session.partnerSetup) req.session.partnerSetup = true
+  if (req.session.partnerSetup) {
+    const factor = await partnerSecondFactor(user)
+    if (factor === 'unknown') throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_UNKNOWN')
+    if (factor !== null && !req.session.partnerFactorProven) {
+      await endSession(req)
+      throw refuseIdentity(req, 'Sign in again.', 'PARTNER_SETUP_SUPERSEDED')
+    }
+    if (factor !== null && state === 'active') {
+      // Setup → full: a new session id (the setup-era id never becomes a full sign-in).
+      const keep = Object.fromEntries(
+        PARTNER_UPGRADE_KEEPS.map((k) => [
+          k,
+          (req.session as unknown as Record<string, unknown>)[k]
+        ])
+      )
+      await regenerateForSignIn(req, req.server.redis)
+      Object.assign(req.session, keep)
+      req.session.partnerSetup = undefined
+      req.session.partnerFactorProven = undefined
+    }
+  }
+  if (req.session.partnerSetup) {
+    const pattern = req.routeOptions?.url
+    if (
+      !partnerSetupRouteAllowed(partner, req.method, req.url) ||
+      (pattern != null && !partnerSetupRouteAllowed(partner, req.method, pattern))
+    )
+      throw refuseIdentity(
+        req,
+        'Finish setting up your second factor first.',
+        'PARTNER_SETUP_INCOMPLETE'
+      )
+    req.partnerSetupOnly = true
+  }
 }
 
 async function authenticateCredential(req: FastifyRequest, reply: FastifyReply) {
@@ -1053,7 +1070,7 @@ async function authenticateCredential(req: FastifyRequest, reply: FastifyReply) 
 
 export type SessionPrincipal =
   | { ok: true; user: User }
-  | { ok: false; code: 'NOT_SIGNED_IN' | 'ACCOUNT_NOT_ACTIVE' }
+  | { ok: false; code: 'NOT_SIGNED_IN' | 'ACCOUNT_NOT_ACTIVE' | PartnerRefusalCode }
   | { ok: false; code: 'SESSION_EXPIRED'; reason: 'idle' | 'max_age' }
 
 /**
@@ -1077,6 +1094,17 @@ export async function sessionPrincipal(req: FastifyRequest): Promise<SessionPrin
   if (!user || isHubSmokeAccount(user)) {
     await req.session.destroy()
     return { ok: false, code: 'ACCOUNT_NOT_ACTIVE' }
+  }
+  // Partner hosts (services/partner-accounts.ts partnerSignInRefusal): a session is used only on
+  // the host it signed in on, and a partner account never on an internal path.
+  const partnerRefusal = await partnerSignInRefusal({
+    host: partnerHostOf(req),
+    userId: user.id,
+    session: req.session
+  })
+  if (partnerRefusal) {
+    if (partnerRefusal.endSession) await endSession(req)
+    return { ok: false, code: partnerRefusal.code }
   }
 
   // Session policy (#665): max age + idle timeout, per role. Only sessions are

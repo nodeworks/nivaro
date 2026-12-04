@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   users: [] as Array<Record<string, unknown>>,
   states: {} as Record<string, 'active' | 'pending' | 'disabled' | 'throw'>,
   emailFactor: new Set<string>(),
+  setupUntil: {} as Record<string, number>,
   revoked: [] as Array<{ userId: string; except?: string | null }>
 }))
 
@@ -96,10 +97,13 @@ vi.mock('../auth/session.js', async (orig) => ({
   })
 }))
 
+import { loginFailureKeys } from '../auth/login-limits.js'
 import { verifyPassword } from '../auth/password-hash.js'
-import { authenticate } from '../middleware/authenticate.js'
+import { buildRedisStore } from '../auth/session.js'
+import { authenticate, sessionPrincipal } from '../middleware/authenticate.js'
 import { resolveWorkspace } from '../middleware/workspace.js'
 import {
+  endPartnerSessions,
   forgetPartnerAccount,
   partnerAccountState,
   registerPartnerAccountCheck,
@@ -148,6 +152,19 @@ function memRedis() {
       kv.set(k, v)
       return 'OK'
     },
+    // The session store's save (auth/session.ts SET_UNLESS_REVOKED): no write over a revoked id.
+    eval: async (
+      _script: string,
+      _n: number,
+      key: string,
+      revokedKey: string,
+      _ttl: number,
+      v: string
+    ) => {
+      if (kv.has(revokedKey)) return 0
+      kv.set(key, v)
+      return 1
+    },
     multi: () => {
       const ops: Array<() => Promise<unknown>> = []
       const m = {
@@ -178,6 +195,7 @@ function user(id: string, email: string, extra: Record<string, unknown> = {}) {
     totp_secret: null,
     static_token: null,
     current_workspace: null,
+    created_at: new Date(),
     ...extra
   })
 }
@@ -196,6 +214,8 @@ async function build() {
     secret: 'partner-test-session-secret-0123456789abcdef',
     cookieName: 'nivaro_session',
     cookie: { secure: false, httpOnly: true, sameSite: 'lax' },
+    // The real store (auth/session.ts) on the in-memory Redis: revocation markers included.
+    store: buildRedisStore(appRedis as never) as never,
     saveUninitialized: false
   })
   a.addHook('preHandler', resolveWorkspace)
@@ -264,12 +284,14 @@ beforeEach(() => {
   h.users = []
   h.states = {}
   h.emailFactor = new Set()
+  h.setupUntil = {}
   h.revoked = []
   resetPartnerAccountsForTest()
   registerPartnerAccountCheck(async (id) => {
     const s = h.states[id.toUpperCase()]
     if (s === 'throw') throw new Error('check failed')
-    return s ?? null
+    const until = h.setupUntil[id.toUpperCase()]
+    return s && until !== undefined ? { state: s, setupUntil: until } : (s ?? null)
   })
   registerPartnerSecondFactor(async (id) => (h.emailFactor.has(id.toUpperCase()) ? 'email' : null))
   user('U-STAFF', 'staff@intranet.test', { role: 'R-ADMIN', static_token: 'staff-static-1234' })
@@ -418,12 +440,15 @@ describe('setup-only session', () => {
     })
     expect(verify.statusCode).toBe(200)
 
-    // The next request upgrades the session: the account is active with a factor now.
-    expect((await get('/api/portal/ws', PORTAL, cookie)).json()).toMatchObject({
-      user: 'U-PN',
-      setup: false
-    })
-    expect((await get('/api/auth/me', PORTAL, cookie)).json().data.partner_setup).toBeUndefined()
+    // The next request upgrades the session ON A NEW SESSION ID: the account is active with a
+    // factor this session proved.
+    const up = await get('/api/portal/ws', PORTAL, cookie)
+    expect(up.json()).toMatchObject({ user: 'U-PN', setup: false })
+    const full = cookieOf(up)
+    expect(full).not.toBe(cookie)
+    expect((await get('/api/auth/me', PORTAL, full)).json().data.partner_setup).toBeUndefined()
+    // The setup-era id is no sign-in any more.
+    expect((await get('/api/auth/me', PORTAL, cookie)).statusCode).toBe(401)
   })
 
   async function enrolTotp(cookie: string) {
@@ -633,5 +658,174 @@ describe('setPartnerPassword', () => {
     await expect(setPartnerPassword(redis, 'U-STAFF', 'a-long-new-password')).rejects.toMatchObject(
       { code: 'NOT_A_PARTNER_ACCOUNT' }
     )
+  })
+})
+
+describe('setup window (invite flow)', () => {
+  it('a pending account past 24 h of its creation gets the wrong-password answer with a hint', async () => {
+    const pp = h.users.find((u) => u.id === 'U-PP')!
+    pp.created_at = new Date(Date.now() - 25 * 3600_000)
+    const res = await login(PORTAL, 'pp@supplier.test')
+    expect(res.statusCode).toBe(401)
+    expect(res.json()).toEqual({ ...GENERIC, code: 'PARTNER_SETUP_EXPIRED' })
+    expect(res.headers['set-cookie']).toBeUndefined()
+    // The hint only follows a correct password.
+    expect((await login(PORTAL, 'pp@supplier.test', 'wrong-password-x')).json()).toEqual(GENERIC)
+  })
+
+  it("the check's setupUntil wins, for pending and active-without-factor alike", async () => {
+    h.setupUntil['U-PP'] = Date.now() + 3600_000
+    const pp = h.users.find((u) => u.id === 'U-PP')!
+    pp.created_at = new Date(Date.now() - 30 * 24 * 3600_000)
+    expect((await login(PORTAL, 'pp@supplier.test')).json()).toEqual({
+      ok: true,
+      setup_required: true
+    })
+    h.setupUntil['U-PN'] = Date.now() - 1000
+    expect((await login(PORTAL, 'pn@supplier.test')).json()).toMatchObject({
+      code: 'PARTNER_SETUP_EXPIRED'
+    })
+  })
+})
+
+describe('internal paths: every credential', () => {
+  it('View-as: a partner account cannot be the target, and an existing nvm_ token is refused', async () => {
+    const mint = await app.inject({
+      method: 'POST',
+      url: '/api/auth/masquerade',
+      headers: {
+        ...INTERNAL,
+        authorization: 'Bearer staff-static-1234',
+        'content-type': 'application/json'
+      },
+      payload: { user_id: 'U-PT' }
+    })
+    expect(mint.statusCode).toBe(409)
+    expect(mint.json()).toMatchObject({ code: 'PARTNER_ACCOUNT' })
+
+    appRedis.kv.set('masq:nvm_partner', JSON.stringify({ user_id: 'U-PT', admin_id: 'U-STAFF' }))
+    const res = await get('/api/items/thing', { ...INTERNAL, authorization: 'Bearer nvm_partner' })
+    expect(res.statusCode).toBe(401)
+    expect(res.json()).toMatchObject({ code: 'PARTNER_ACCOUNT_REFUSED' })
+  })
+
+  it('an optional sign-in that catches the refusal keeps nothing of the credential', async () => {
+    const req: Record<string, any> = {
+      headers: { authorization: 'Bearer partner-static-1234' },
+      partnerHost: null,
+      session: null,
+      method: 'GET',
+      url: '/x',
+      server: app
+    }
+    h.states['U-PD'] = 'active'
+    await expect(authenticate(req as never, {} as never)).rejects.toMatchObject({
+      statusCode: 401
+    })
+    expect(req.user).toBeUndefined()
+    expect(req.authMethod).toBeUndefined()
+    expect(req.isAdmin).toBe(false)
+  })
+
+  it('the session principal (Hub authorize) refuses a partner session and a partner account', async () => {
+    const fakeReq = (session: Record<string, unknown>) => ({
+      partnerHost: null,
+      headers: {},
+      session: { ...session, destroy: async () => undefined }
+    })
+    expect(
+      await sessionPrincipal(fakeReq({ userId: 'U-STAFF', partnerHost: 'portal.test' }) as never)
+    ).toEqual({ ok: false, code: 'PARTNER_SESSION_ELSEWHERE' })
+    expect(
+      await sessionPrincipal(fakeReq({ userId: 'U-STAFF', partnerSetup: true }) as never)
+    ).toEqual({ ok: false, code: 'PARTNER_SESSION_ELSEWHERE' })
+    expect(await sessionPrincipal(fakeReq({ userId: 'U-PT' }) as never)).toEqual({
+      ok: false,
+      code: 'PARTNER_ACCOUNT_REFUSED'
+    })
+    expect(await sessionPrincipal(fakeReq({ userId: 'U-STAFF' }) as never)).toMatchObject({
+      ok: true
+    })
+  })
+})
+
+describe('partner hosts off', () => {
+  it('a registered check still keeps partner accounts off the internal host', async () => {
+    resetPartnerHostsForTest({})
+    try {
+      expect((await login(INTERNAL, 'pn@supplier.test')).json()).toEqual(GENERIC)
+      expect(
+        (
+          await get('/api/items/thing', {
+            ...INTERNAL,
+            authorization: 'Bearer partner-static-1234'
+          })
+        ).statusCode
+      ).toBe(401)
+      const staff = await login(INTERNAL, 'staff@intranet.test')
+      expect(staff.json()).toEqual({ ok: true })
+    } finally {
+      resetPartnerHostsForTest({
+        PARTNER_HOSTS: JSON.stringify([
+          { host: 'portal.test', workspace: 'WS-PARTNER', routes: ['/api/portal/'] },
+          { host: 'other.test', workspace: 'WS-OTHER', routes: ['/api/portal/'] }
+        ]),
+        PARTNER_HOST_PROOF: PROOF
+      })
+      allowPartnerRoutes(['/api/portal/'])
+    }
+  })
+})
+
+describe('a failing check on an internal path (stale-if-error)', () => {
+  it('a verdict under 5 minutes old stands; an older one or none refuses', async () => {
+    const res = await login(INTERNAL, 'staff@intranet.test')
+    const cookie = cookieOf(res)
+    const t0 = Date.now()
+    const now = vi.spyOn(Date, 'now')
+    try {
+      expect((await get('/api/items/thing', INTERNAL, cookie)).statusCode).toBe(200)
+      h.states['U-STAFF'] = 'throw'
+      now.mockReturnValue(t0 + 2 * 60_000)
+      expect((await get('/api/items/thing', INTERNAL, cookie)).statusCode).toBe(200)
+      now.mockReturnValue(t0 + 6 * 60_000)
+      const late = await get('/api/items/thing', INTERNAL, cookie)
+      expect(late.statusCode).toBe(401)
+      expect(late.json()).toMatchObject({ code: 'PARTNER_ACCOUNT_REFUSED' })
+      // Not ended: the check answering again lets the same session through.
+      h.states = { ...h.states, 'U-STAFF': undefined as never }
+      expect((await get('/api/items/thing', INTERNAL, cookie)).statusCode).toBe(200)
+    } finally {
+      now.mockRestore()
+    }
+    // No verdict at all: refused.
+    forgetPartnerAccount()
+    h.states['U-STAFF'] = 'throw'
+    expect(
+      (await get('/api/items/thing', { ...INTERNAL, authorization: 'Bearer staff-static-1234' }))
+        .statusCode
+    ).toBe(401)
+  })
+})
+
+describe('sign-in lockout is per host', () => {
+  it('a partner-host failure never counts against the internal account counter', async () => {
+    await login(PORTAL, 'staff@intranet.test', 'wrong-password-x')
+    await login(PORTAL, 'staff@intranet.test')
+    const internal = loginFailureKeys('password', null, 'staff@intranet.test').account!
+    const onHost = loginFailureKeys('password', null, 'portal.test|staff@intranet.test').account!
+    expect(appRedis.kv.has(internal)).toBe(false)
+    expect(appRedis.kv.get(onHost)).toBe('2')
+  })
+})
+
+describe('endPartnerSessions', () => {
+  it('ends every session of a partner account; refuses an internal one', async () => {
+    const redis = memRedis() as never
+    expect(await endPartnerSessions(redis, 'U-PT')).toBe(1)
+    expect(h.revoked).toEqual([{ userId: 'U-PT', except: null }])
+    await expect(endPartnerSessions(redis, 'U-STAFF')).rejects.toMatchObject({
+      code: 'NOT_A_PARTNER_ACCOUNT'
+    })
   })
 })
