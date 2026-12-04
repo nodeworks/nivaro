@@ -626,6 +626,11 @@ export async function workspacesRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string }
     const existing = await db<Workspace>('nivaro_workspaces').where({ id }).first()
     if (!existing) return reply.code(404).send({ error: 'Not found' })
+    if (isPartnerKind(existing))
+      return reply.code(409).send({
+        error:
+          'A partner workspace is deleted from the partner admin routes (DELETE /api/admin/partner/workspaces/:id)'
+      })
     const [{ count }] = await db('nivaro_workspaces').count('id as count')
     if (Number(count) <= 1) {
       return reply.code(400).send({ error: 'Cannot delete the last workspace' })
