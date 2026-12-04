@@ -245,6 +245,9 @@ declare module 'fastify' {
     /** A setup-only partner session signed this request in (authenticate): the caller may only
      *  finish setting up their second factor. Extension routes under `<prefix>/setup/` read it. */
     partnerSetupOnly?: boolean
+    /** The partner caller of a /api/partner/* request, set by routes/partner/guard.ts
+     *  requirePartnerCaller (an active member of an active organisation of the host's workspace). */
+    partnerCaller?: import('./services/partner/types.js').PartnerCaller
     /** The request id (= its trace id), stamped by plugins/request-trace.ts on /api requests. */
     requestId?: string
     /** Cloud: set by the tenant hook when /api/app-info is let through a suspended or provisioning

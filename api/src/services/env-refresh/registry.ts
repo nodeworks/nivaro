@@ -411,6 +411,16 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
   },
   {
     source: 'core',
+    id: 'core:partner-hosts',
+    label: 'Partner hosts and their edge proofs',
+    reason:
+      'A partner host name and the proof its edge proxy sends belong to this environment’s own edge; the source’s would name production’s hosts and proofs.',
+    table: 'nivaro_partner_hosts',
+    kind: 'table',
+    secret_columns: ['proof_hash']
+  },
+  {
+    source: 'core',
     id: 'core:environments',
     label: 'Environments registry',
     reason: 'The tiers, probes and their tokens as this environment knows them.',

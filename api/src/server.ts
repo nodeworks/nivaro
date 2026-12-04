@@ -86,6 +86,7 @@ import { hubLinkToken } from './services/hub/mode.js'
 import { importerServes } from './services/import-handoff.js'
 import { maintenanceFreezeHook, retiredRequestHook } from './services/maintenance-freeze.js'
 import { markMcpInnerRequest } from './services/mcp-config.js'
+import { registerCorePartnerAccounts } from './services/partner/membership.js'
 import { partnerHostGate, partnerHostsProblem } from './services/partner-hosts.js'
 import { processRole } from './services/process-role.js'
 import { registerQueueSnapshotCron } from './services/queue-snapshots.js'
@@ -185,6 +186,8 @@ export async function buildServer() {
   {
     const partnerProblem = partnerHostsProblem()
     if (partnerProblem) app.log.warn(`[boot] ${partnerProblem}`)
+    // Partner workspaces: core answers the partner account check and lister from its own tables.
+    registerCorePartnerAccounts()
   }
   // A Hub shared deployment: an in-process call made inside an app (an extension's inject, core's
   // callAsCaller through req.server) reaches that app, never localhost's (services/app-inject-host.ts).

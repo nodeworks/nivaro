@@ -28,6 +28,7 @@ import { activityTableRoutes } from './activity-table.js'
 import { activityTrailRoutes } from './activity-trail.js'
 import { activityViewRoutes } from './activity-views.js'
 import { addendumsRoutes } from './addendums.js'
+import { adminPartnerRoutes } from './admin-partner.js'
 import { agentQuestionRoutes } from './agent-questions.js'
 import { agentTriggerRoutes } from './agent-triggers.js'
 import { aiRoutes } from './ai.js'
@@ -277,6 +278,7 @@ import { overviewRoutes } from './overview.js'
 import { overviewPageRoutes } from './overview-page.js'
 import { overviewTodayRoutes } from './overview-today.js'
 import { pagesRoutes } from './pages.js'
+import { partnerApiRoutes } from './partner/index.js'
 import { partnerAuthRoutes } from './partner-auth.js'
 import { partnerDependencyRoutes } from './partner-dependencies.js'
 import { partnerNeedsRoutes } from './partner-needs.js'
@@ -666,6 +668,10 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(authRoutes, { prefix: '/auth' })
   // Partner hosts: emailed sign-in code + password reset, only where partner hosts are configured.
   if (loadPartnerHosts().length > 0) await app.register(partnerAuthRoutes, { prefix: '/auth' })
+  // Partner workspaces: the partner API (answers only on a partner host; routes/partner/guard.ts)
+  // and its administration (admins).
+  await app.register(partnerApiRoutes, { prefix: '/partner' })
+  await app.register(adminPartnerRoutes, { prefix: '/admin/partner' })
   await app.register(aiRoutes, { prefix: '/ai' })
   await app.register(aiQualityRoutes, { prefix: '/ai' })
   await app.register(aiCallLogRoutes, { prefix: '/ai' })

@@ -87,7 +87,9 @@ const SYSTEM_SENSITIVE: Record<string, readonly string[]> = {
   // Hub providers (582): a connection's sealed credentials.
   nivaro_hub_connections: ['secret'],
   // Hub providers (584): a managed resource's sealed output values.
-  nivaro_hub_resource_outputs: ['value']
+  nivaro_hub_resource_outputs: ['value'],
+  // Partner workspaces (603): the SHA-256 of a partner host's edge proof.
+  nivaro_partner_hosts: ['proof_hash']
 }
 
 export function sensitiveColumns(collection: string): readonly string[] {

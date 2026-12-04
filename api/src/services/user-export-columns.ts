@@ -5,7 +5,7 @@
  * picker folds them), default (ticked the first time) and how the value is read. A value comes
  * from the person's own `nivaro_users` row (`cols`) or from ONE batched read per page of rows
  * for the whole group (`extra`: role names, manager/delegate names, teams, special-permission
- * switches, the sign-in log) — never a read per person.
+ * switches, the sign-in log, the partner organisation) — never a read per person.
  *
  * Never a credential, secret, token, hash, avatar or preferences blob: a guard test
  * (user-export-columns.guard.test.ts) fails on a key, label or source column that looks like one.
@@ -22,7 +22,7 @@ export const USER_EXPORT_GROUPS: readonly UserExportGroup[] = [
 ]
 
 /** A batched read one or more columns need, made once per page of people. */
-export type UserExportExtra = 'roles' | 'people' | 'teams' | 'permissions' | 'signins'
+export type UserExportExtra = 'roles' | 'people' | 'teams' | 'permissions' | 'signins' | 'partners'
 
 export interface UserExportExtras {
   /** role id (lower case) → role name */
@@ -35,6 +35,8 @@ export interface UserExportExtras {
   permissions: Map<string, { on: string[]; off: string[] }>
   /** user id (lower case) → newest real sign-in (View-as excluded) */
   signins: Map<string, Date>
+  /** user id (lower case) → the partner organisation the person belongs to (partner workspaces) */
+  partners: Map<string, string>
 }
 
 export type UserExportRow = Record<string, unknown>
@@ -288,6 +290,14 @@ export const USER_EXPORT_COLUMNS: readonly UserExportColumn[] = [
     cols: [],
     extra: 'teams',
     read: (r, x) => (x.teams.get(idKey(r.id)) ?? []).join('; ')
+  },
+  {
+    key: 'partner_organisation',
+    label: 'Partner organisation',
+    group: 'Organisation',
+    cols: [],
+    extra: 'partners',
+    read: (r, x) => x.partners.get(idKey(r.id)) ?? ''
   },
   {
     key: 'delegate',

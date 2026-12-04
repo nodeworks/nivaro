@@ -5,7 +5,7 @@
  * Rows come through `applyUsersListFilters` (services/users.ts) — the list's own WHERE, never a
  * copy — read 1,000 at a time in a stable order. Each page makes one read per extra the picked
  * columns need (role names, manager/delegate names, teams, special-permission switches, the
- * sign-in log), on every database engine (id lists through whereInList).
+ * sign-in log, the partner organisation), on every database engine (id lists through whereInList).
  */
 import type { Knex } from 'knex'
 import { db } from '../db/index.js'
@@ -84,7 +84,8 @@ function emptyExtras(): UserExportExtras {
     people: new Map(),
     teams: new Map(),
     permissions: new Map(),
-    signins: new Map()
+    signins: new Map(),
+    partners: new Map()
   }
 }
 
@@ -205,6 +206,35 @@ async function loadSignins(ids: string[], x: UserExportExtras) {
   })
 }
 
+/** The partner organisation of each person (partner workspaces, migration 603): its name, with
+ *  "organisation admin" and any state other than active in brackets. */
+async function loadPartners(ids: string[], x: UserExportExtras) {
+  await eachChunk(ids, async (chunk) => {
+    const found = (await whereInList(
+      db('nivaro_partner_members as m')
+        .join('nivaro_partner_orgs as o', 'm.org_id', 'o.id')
+        .select(
+          'm.user_id as user_id',
+          'm.is_org_admin as is_org_admin',
+          'm.status as status',
+          'o.name as org_name',
+          'o.status as org_status'
+        ),
+      'm.user_id',
+      chunk
+    )) as Array<Record<string, unknown>>
+    for (const m of found) {
+      const notes: string[] = []
+      if (m.is_org_admin === true || m.is_org_admin === 1 || m.is_org_admin === '1')
+        notes.push('organisation admin')
+      if (m.status !== 'active') notes.push(String(m.status ?? 'unknown'))
+      if (m.org_status !== 'active') notes.push(`organisation ${String(m.org_status ?? 'unknown')}`)
+      const name = String(m.org_name ?? '')
+      x.partners.set(lower(m.user_id), notes.length ? `${name} (${notes.join(', ')})` : name)
+    }
+  })
+}
+
 /** The `nivaro_users` columns a set of picked columns reads (id always). */
 export function exportSourceColumns(cols: UserExportColumn[]): string[] {
   return [...new Set(['id', ...cols.flatMap((c) => c.cols)])]
@@ -239,7 +269,8 @@ function orderExport(qb: Knex.QueryBuilder, sort: string | undefined) {
 const EXTRA_TABLES: ReadonlyArray<readonly [UserExportExtra, readonly string[]]> = [
   ['teams', ['nivaro_user_groups', 'nivaro_user_group_members']],
   ['permissions', ['nivaro_permissions', 'nivaro_permission_grants']],
-  ['signins', ['nivaro_login_events']]
+  ['signins', ['nivaro_login_events']],
+  ['partners', ['nivaro_partner_members', 'nivaro_partner_orgs']]
 ]
 
 /** hasTable that THROWS on a failed check (never "missing" because the database was busy). */
@@ -295,12 +326,14 @@ export async function buildUserExport(opts: UserExportOptions): Promise<UserExpo
     if (needs.has('teams')) await loadTeams(ids, x)
     if (needs.has('permissions')) await loadPermissions(ids, x)
     if (needs.has('signins')) await loadSignins(ids, x)
+    if (needs.has('partners')) await loadPartners(ids, x)
     for (const r of page) out += exportCsvLine(columns.map((c) => c.read(r, x)))
     rows += page.length
     // Per-person extras of this page are done with; managers/delegates and roles repeat.
     x.teams.clear()
     x.permissions.clear()
     x.signins.clear()
+    x.partners.clear()
     if (page.length < take) break
   }
   return { csv: out, rows, truncated }

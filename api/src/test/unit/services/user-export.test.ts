@@ -45,6 +45,23 @@ vi.mock('../../../db/index.js', async () => {
           }
         ]
       }
+      if (q.sql.includes('[nivaro_partner_members]'))
+        return [
+          {
+            user_id: 'U1',
+            is_org_admin: 1,
+            status: 'active',
+            org_name: 'Acme Supply',
+            org_status: 'active'
+          },
+          {
+            user_id: 'u3',
+            is_org_admin: 0,
+            status: 'pending',
+            org_name: 'Borealis',
+            org_status: 'disabled'
+          }
+        ]
       if (q.sql.includes('[nivaro_login_events]'))
         return [{ user: 'u1', last: new Date('2026-11-30T14:05:00Z') }]
       if (q.sql.includes('from [nivaro_users]')) {
@@ -234,6 +251,28 @@ describe('buildUserExport', () => {
     const exact = await buildUserExport({ columns: parseExportColumns('email'), maxRows: 1700 })
     expect(exact.rows).toBe(1700)
     expect(exact.truncated).toBe(false)
+  })
+
+  it('names the partner organisation a person belongs to, once per page', async () => {
+    state.users.push({ id: 'u3', first_name: 'Cy', email: 'cy@x.test' })
+    const out = await buildUserExport({
+      columns: parseExportColumns('first_name,partner_organisation')
+    })
+    const lines = out.csv.split('\r\n')
+    expect(lines[0]).toBe('\ufeffFirst name,Partner organisation')
+    expect(lines[1]).toBe('Ana,Acme Supply (organisation admin)')
+    expect(lines[2]).toBe(`"'=HYPERLINK(""http://evil"")",`)
+    expect(lines[3]).toBe('Cy,"Borealis (pending, organisation disabled)"')
+    expect(state.ran.filter((q) => q.sql.includes('[nivaro_partner_members]'))).toHaveLength(1)
+  })
+
+  it('leaves the partner organisation blank on an install without partner tables', async () => {
+    state.missing = new Set(['nivaro_partner_orgs'])
+    const out = await buildUserExport({
+      columns: parseExportColumns('first_name,partner_organisation')
+    })
+    expect(out.csv.split('\r\n')[1]).toBe('Ana,')
+    expect(state.ran.some((q) => q.sql.includes('[nivaro_partner_members]'))).toBe(false)
   })
 
   it('leaves an extra blank only when its table does not exist', async () => {

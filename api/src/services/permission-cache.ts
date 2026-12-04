@@ -508,7 +508,13 @@ const ACCESS_TABLES = [
   'nivaro_collections',
   'nivaro_tree_permissions',
   'nivaro_permissions',
-  'nivaro_permission_grants'
+  'nivaro_permission_grants',
+  // Partner workspaces (603): who is a partner caller and what their field view is. Shares are
+  // read live in SQL (no cache).
+  'nivaro_partner_workspaces',
+  'nivaro_partner_collections',
+  'nivaro_partner_orgs',
+  'nivaro_partner_members'
 ]
 const ACCESS_RE = new RegExp(`\\b(?:${ACCESS_TABLES.join('|')})\\b`, 'i')
 /** Anything in a statement that is not a plain read. */

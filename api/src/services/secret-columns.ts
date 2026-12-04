@@ -84,6 +84,8 @@ const REDACTED: Record<string, string[]> = {
     'prev_token_lookup',
     'secrets'
   ],
+  // Partner workspaces (603): the SHA-256 of a partner host's edge proof.
+  nivaro_partner_hosts: ['proof_hash'],
   // Not secrets: per-database facts (what THIS database last got from config). A snapshot of
   // another instance must not claim them, and a restore keeps the live value.
   nivaro_managed_procedures: ['deployed_hash', 'deployed_at', 'deployed_by']

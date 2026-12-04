@@ -1,0 +1,86 @@
+/**
+ * Partner workspaces — the shared types (docs/superpowers/specs/2026-12-04-partner-workspaces-design.md).
+ * An outside organisation's people sign in on a partner host and work only on the records an
+ * instance shared with their organisation, through the partner API, behind the partner wall.
+ */
+
+/** What a share lets an organisation do on a record: read < reply < edit. */
+export type PartnerMay = 'read' | 'reply' | 'edit'
+
+/** An organisation's or a member's state. */
+export type PartnerStatus = 'active' | 'pending' | 'disabled'
+
+/** A partner host's state. */
+export type PartnerHostStatus = 'pending' | 'active' | 'disabled'
+
+/** Which second factor a partner workspace accepts. */
+export type PartnerSecondFactorRule = 'app_or_email' | 'app_only'
+
+export type PartnerWorkspaceConfig = {
+  workspaceId: string
+  name: string
+  orgCollection: string
+  frontendOrigin: string | null
+  secondFactor: PartnerSecondFactorRule
+  partnerRole: string | null
+  branding: Record<string, unknown>
+}
+
+export type PartnerHostRow = {
+  id: number
+  workspaceId: string
+  hostname: string
+  origin: string | null
+  proofHash: string | null
+  status: PartnerHostStatus
+}
+
+/** A partner workspace's field view of one collection. */
+export type PartnerCollectionView = {
+  workspaceId: string
+  collection: string
+  /** Never '*'; writable and filterable are always inside readable. */
+  readable: string[]
+  writable: string[]
+  filterable: string[]
+  mayCreate: boolean
+  /** M2O or M2M to the org collection (the field-driven share). */
+  shareField: string | null
+  shareFieldMay: PartnerMay
+  /** Child rows: the M2O to the org collection that owns them, and the shared parent. */
+  ownerField: string | null
+  parentField: string | null
+  transitions: string[]
+  formLayout: string | null
+}
+
+export type PartnerConfig = {
+  /** key: workspace id (lower case) */
+  workspaces: Map<string, PartnerWorkspaceConfig>
+  hosts: PartnerHostRow[]
+  /** workspace id (lower case) → collection → view */
+  views: Map<string, Map<string, PartnerCollectionView>>
+}
+
+/** A signed-in partner: an active member of an active organisation in a configured workspace. */
+export type PartnerCaller = {
+  userId: string
+  orgId: string
+  orgItemId: string
+  workspaceId: string
+  isOrgAdmin: boolean
+}
+
+/** Who is asking, as the wall sees it. */
+export type PartnerWall =
+  | { kind: 'internal' }
+  | { kind: 'deny' }
+  | { kind: 'partner'; caller: PartnerCaller }
+
+/** In-process partner events (ids only, never values). */
+export type PartnerBusEvent =
+  | { kind: 'record_changed'; collection: string; item: string }
+  | { kind: 'share_added' | 'share_removed'; orgId: string; collection: string; item: string }
+  | { kind: 'notification'; userId: string }
+  | { kind: 'member_disabled'; userId: string }
+  | { kind: 'org_disabled'; orgId: string }
