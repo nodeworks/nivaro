@@ -27,6 +27,8 @@ export type NotifyCategory =
   | 'security'
   /** A colleague used "Send my view" (a record, list or queue they were looking at). */
   | 'views'
+  /** Partner workspaces: a share, a reply or a move on a record shared with a partner organisation. */
+  | 'partner'
   | 'other'
 
 export type NotificationKind =

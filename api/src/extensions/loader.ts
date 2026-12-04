@@ -1407,6 +1407,42 @@ export function registrationMembers(
         return storePartnerFile(input, String(uploaderUserId))
       }
     },
+    // Partner workspaces: code shares (services/partner/shares.ts), reference 'ext:<id>'.
+    partners: {
+      share: async (input) => {
+        note('partners')
+        const { codeSharePartnerRecord } = await import('../services/partner/shares.js')
+        const { notifyPartnerOrg } = await import('../services/partner/notify.js')
+        const done = await codeSharePartnerRecord({
+          action: 'share',
+          collection: String(input.collection),
+          item: String(input.item),
+          orgItem: String(input.orgItem),
+          may: input.may,
+          sourceRef: `ext:${extId}`,
+          by: input.by ?? null
+        })
+        await notifyPartnerOrg(ctx.app, done.orgId, {
+          kind: 'share_added',
+          collection: String(input.collection),
+          item: String(input.item)
+        })
+        return { id: done.id as number }
+      },
+      unshare: async (input) => {
+        note('partners')
+        const { codeSharePartnerRecord } = await import('../services/partner/shares.js')
+        const done = await codeSharePartnerRecord({
+          action: 'unshare',
+          collection: String(input.collection),
+          item: String(input.item),
+          orgItem: String(input.orgItem),
+          sourceRef: `ext:${extId}`,
+          by: null
+        })
+        return done.removed
+      }
+    },
     pipelines: {
       ownedItemIds: (userId, collection) =>
         import('../services/owned-items.js').then((m) => m.ownedItemIds(userId, collection))

@@ -1623,6 +1623,72 @@ async function runOperation(
   return result
 }
 
+/**
+ * partner-share: shares a record with a partner organisation (or takes a code share back), as
+ * source 'code' with the flow as its reference. The organisation is named by its linked item.
+ */
+export async function runPartnerShare(
+  op: FlowOperation,
+  data: FlowData,
+  ctx: ExecutionContext
+): Promise<{ status: 'resolve' | 'reject'; output: FlowData }> {
+  const opts = parseOpts(op)
+  const action = opts.action === 'unshare' ? 'unshare' : 'share'
+  const collection = String(opts.collection ?? '').trim()
+  const item = resolveTemplate(String(opts.item ?? ''), data).trim()
+  const orgItem = resolveTemplate(String(opts.org_item ?? ''), data).trim()
+  const may = opts.may === 'edit' || opts.may === 'reply' ? opts.may : 'read'
+  const reject = (why: string) => ({
+    status: 'reject' as const,
+    output: { ...data, $error: `partner-share: ${why}` }
+  })
+  if (!collection || !COLLECTION_RE.test(collection) || /^(nivaro|directus)_/i.test(collection))
+    return reject('invalid collection')
+  if (!item) return reject('no record')
+  if (!orgItem) return reject('no organisation')
+  if (ctx.dryRun) {
+    return {
+      status: 'resolve' as const,
+      output: {
+        ...data,
+        [`$preview_${op.key}`]: {
+          op: 'partner-share',
+          action,
+          collection,
+          item,
+          org_item: orgItem,
+          may
+        }
+      }
+    }
+  }
+  try {
+    const { codeSharePartnerRecord } = await import('./partner/shares.js')
+    const done = await codeSharePartnerRecord({
+      action,
+      collection,
+      item,
+      orgItem,
+      may,
+      sourceRef: `flow:${ctx.flowId}`,
+      by: ctx.userId ?? null
+    })
+    if (done.shared) {
+      const { getIo } = await import('./io-holder.js')
+      const { notifyPartnerOrg } = await import('./partner/notify.js')
+      const appShim = { io: getIo() ?? undefined } as unknown as Parameters<
+        typeof notifyPartnerOrg
+      >[0]
+      await notifyPartnerOrg(appShim, done.orgId, { kind: 'share_added', collection, item })
+    }
+    return { status: 'resolve' as const, output: data }
+  } catch (err) {
+    ctx.log.warn({ err, flowId: ctx.flowId, key: op.key }, 'partner-share failed')
+    // A fixed refusal text only: never driver text.
+    return reject(err instanceof Error && err.name === 'PartnerRefusal' ? err.message : 'failed')
+  }
+}
+
 async function runOperationInner(
   op: FlowOperation,
   data: FlowData,
@@ -1659,6 +1725,8 @@ async function runOperationInner(
       return runRefreshPages(op, data, ctx)
     case 'item-write':
       return runItemWrite(op, data, ctx)
+    case 'partner-share':
+      return runPartnerShare(op, data, ctx)
     default: {
       const { getOp } = await import('../flows/registry.js')
       const customOp = getOp(op.type)

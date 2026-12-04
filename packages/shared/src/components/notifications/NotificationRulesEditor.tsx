@@ -123,6 +123,11 @@ export const NOTIFY_RULE_CATS: Array<{ key: string; label: string; help: string 
     help: 'A colleague used Send my view to hand you a record, list or queue they were looking at. When you have the app open it arrives as a small card instead.'
   },
   {
+    key: 'partner',
+    label: 'Partner activity',
+    help: 'A record shared with a partner organisation, a reply from a partner, or a shared record that moved on. Partner people get these for their own organisation only.'
+  },
+  {
     key: 'system',
     label: 'System & digests',
     help: 'Maintenance windows, failing monitors, import results, updates on support requests you raised, and the daily action summary itself. Maintenance and monitor failures always email immediately.'

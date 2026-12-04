@@ -183,6 +183,7 @@ export const NOTIFY_CATEGORY_LABELS: Record<NotifyCategory, string> = {
   crashes: 'App crashes',
   security: 'Security alerts',
   views: 'Views sent to you',
+  partner: 'Partner activity',
   other: 'Everything else'
 }
 

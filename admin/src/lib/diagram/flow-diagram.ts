@@ -112,6 +112,8 @@ export function describeOperation(
       return `Look up ${str(o.collection) || 'a record'}`
     case 'item-write':
       return `Change ${str(o.collection) || 'a record'}${str(o.mode) ? ` (${str(o.mode)})` : ''}`
+    case 'partner-share':
+      return `${str(o.action) === 'unshare' ? 'Stop sharing' : 'Share'} ${str(o.collection) || 'a record'} with a partner`
     case 'transform':
       return 'Reshape the data'
     case 'exec-script':
