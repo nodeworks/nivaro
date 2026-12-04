@@ -116,6 +116,11 @@ export function checkedFrontendOrigin(req: FastifyRequest, raw: unknown): string
   const host = u.hostname.toLowerCase().replace(/\.+$/, '')
   if (instanceHosts(req).has(host))
     throw invalid("Front-end origin cannot be this API's own origin.")
+  if (isNivaroCloud()) {
+    const base = cloudBaseDomain()
+    if (host === base || host.endsWith(`.${base}`))
+      throw invalid(`Under Nivaro Cloud a front-end origin cannot be a ${base} name.`)
+  }
   return u.port ? `https://${host}:${u.port}` : `https://${host}`
 }
 
@@ -158,7 +163,14 @@ export type ViewInput = {
   formLayout: string | null
 }
 
-function fieldNames(raw: unknown, what: string, known: Set<string>): string[] {
+type Known = {
+  /** lower-case name → the spelling the metadata uses */
+  live: Map<string, string>
+  /** fields that carry many related rows (alias, O2M, M2M, M2A, files, translations) */
+  toMany: Set<string>
+}
+
+function fieldNames(raw: unknown, what: string, known: Known): string[] {
   if (raw === undefined || raw === null) return []
   if (!Array.isArray(raw)) throw invalid(`${what} must be a list of field names.`)
   const out: string[] = []
@@ -166,18 +178,22 @@ function fieldNames(raw: unknown, what: string, known: Set<string>): string[] {
     if (typeof f !== 'string' || f.includes('*'))
       throw invalid(`${what} cannot contain a wildcard.`)
     if (!FIELD_RE.test(f)) throw invalid(`${what} has a name that is not a plain field name.`)
-    if (!known.has(f.toLowerCase())) throw invalid(`${what} names a field that does not exist.`)
-    if (!out.includes(f)) out.push(f)
+    const live = known.live.get(f.toLowerCase())
+    if (!live) throw invalid(`${what} names a field that does not exist.`)
+    if (known.toMany.has(live.toLowerCase()))
+      throw invalid(`${what} cannot include a field that holds several related records.`)
+    if (!out.includes(live)) out.push(live)
   }
   return out
 }
 
-function optionalField(raw: unknown, what: string, known: Set<string>): string | null {
+function optionalField(raw: unknown, what: string, known: Known): string | null {
   if (raw === undefined || raw === null || raw === '') return null
   if (typeof raw !== 'string' || !FIELD_RE.test(raw))
     throw invalid(`${what} is not a plain field name.`)
-  if (!known.has(raw.toLowerCase())) throw invalid(`${what} is not a field of the collection.`)
-  return raw
+  const live = known.live.get(raw.toLowerCase())
+  if (!live) throw invalid(`${what} is not a field of the collection.`)
+  return live
 }
 
 const m2o = (rels: CMSRelation[], collection: string, field: string) =>
@@ -201,8 +217,21 @@ export async function validateView(
   hasShareView: (collection: string) => Promise<boolean>
 ): Promise<ViewInput> {
   const [fields, rels] = await Promise.all([getFields(collection), getRelations()])
-  const known = new Set(fields.map((f) => f.field.toLowerCase()))
-  known.add('id')
+  const live = new Map(fields.map((f) => [f.field.toLowerCase(), f.field] as const))
+  if (!live.has('id')) live.set('id', 'id')
+  const toMany = new Set<string>()
+  for (const f of fields) {
+    const special = Array.isArray(f.special) ? f.special.map((x) => String(x).toLowerCase()) : []
+    if (
+      String(f.type).toLowerCase() === 'alias' ||
+      special.some((x) => ['alias', 'o2m', 'm2m', 'm2a', 'files', 'translations'].includes(x))
+    )
+      toMany.add(f.field.toLowerCase())
+  }
+  for (const r of rels)
+    if (eq(r.one_collection, collection) && r.one_field)
+      toMany.add(String(r.one_field).toLowerCase())
+  const known: Known = { live, toMany }
   const readable = fieldNames(body.readable, 'Readable fields', known)
   const writable = fieldNames(body.writable, 'Writable fields', known)
   const filterable = fieldNames(body.filterable, 'Filterable fields', known)
@@ -216,6 +245,11 @@ export async function validateView(
   const shareField = optionalField(body.share_field, 'Share field', known)
   const ownerField = optionalField(body.owner_field, 'Owner field', known)
   const parentField = optionalField(body.parent_field, 'Parent field', known)
+  const locked = [shareField, ownerField, parentField]
+    .filter((f): f is string => !!f)
+    .map((f) => f.toLowerCase())
+  if (writable.some((f) => locked.includes(f.toLowerCase())))
+    throw invalid('The share, owner and parent fields can never be writable.')
   if (shareField && (ownerField || parentField))
     throw invalid('A collection is shared by a share field or owned as a child, not both.')
   if (!!ownerField !== !!parentField)

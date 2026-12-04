@@ -32,9 +32,35 @@ vi.mock('../services/activity.js', () => ({
 // Metadata: one org collection (suppliers) and two shared collections.
 const FIELDS: Record<string, string[]> = {
   suppliers: ['id', 'name'],
-  quotes: ['id', 'title', 'amount', 'secret', 'supplier', 'other']
+  notes: ['id', 'body', 'owner', 'quote'],
+  quotes: ['id', 'title', 'amount', 'secret', 'supplier', 'other', 'lines', 'tags', 'orgs']
 }
+const SPECIAL: Record<string, string[]> = { lines: ['o2m'], tags: ['m2m'], orgs: ['m2m'] }
 const RELS = [
+  {
+    id: 10,
+    many_collection: 'notes',
+    many_field: 'owner',
+    one_collection: 'suppliers',
+    one_field: null,
+    one_collection_field: null,
+    one_allowed_collections: null,
+    junction_field: null,
+    sort_field: null,
+    one_deselect_action: 'nullify'
+  },
+  {
+    id: 11,
+    many_collection: 'notes',
+    many_field: 'quote',
+    one_collection: 'quotes',
+    one_field: null,
+    one_collection_field: null,
+    one_allowed_collections: null,
+    junction_field: null,
+    sort_field: null,
+    one_deselect_action: 'nullify'
+  },
   {
     id: 1,
     many_collection: 'quotes',
@@ -44,6 +70,30 @@ const RELS = [
     one_collection_field: null,
     one_allowed_collections: null,
     junction_field: null,
+    sort_field: null,
+    one_deselect_action: 'nullify'
+  },
+  {
+    id: 3,
+    many_collection: 'quotes_orgs',
+    many_field: 'quotes_id',
+    one_collection: 'quotes',
+    one_field: 'orgs',
+    one_collection_field: null,
+    one_allowed_collections: null,
+    junction_field: 'suppliers_id',
+    sort_field: null,
+    one_deselect_action: 'nullify'
+  },
+  {
+    id: 4,
+    many_collection: 'quotes_orgs',
+    many_field: 'suppliers_id',
+    one_collection: 'suppliers',
+    one_field: null,
+    one_collection_field: null,
+    one_allowed_collections: null,
+    junction_field: 'quotes_id',
     sort_field: null,
     one_deselect_action: 'nullify'
   },
@@ -64,7 +114,12 @@ vi.mock('../services/collections.js', async (orig) => ({
   ...(await orig<object>()),
   getCollection: async (name: string) => (FIELDS[name] ? { collection: name } : undefined),
   getFields: async (name: string) =>
-    (FIELDS[name] ?? []).map((field) => ({ field, collection: name })),
+    (FIELDS[name] ?? []).map((field) => ({
+      field,
+      collection: name,
+      type: SPECIAL[field] ? 'alias' : 'string',
+      special: SPECIAL[field] ?? null
+    })),
   getRelations: async () => RELS
 }))
 vi.mock('../services/permissions.js', async (orig) => ({
@@ -133,6 +188,7 @@ beforeAll(async () => {
   })
   await k.schema.createTable('suppliers', (t) => t.increments('id'))
   await k.schema.createTable('quotes', (t) => t.increments('id'))
+  await k.schema.createTable('notes', (t) => t.increments('id'))
   await up(k)
   await k('nivaro_roles').insert([
     { id: ROLE_OK, name: 'partner', admin_access: false, app_access: false },
@@ -414,6 +470,195 @@ describe('admin partner API', () => {
       expect(res.statusCode).toBe(200)
       expect(res.headers['content-type']).toContain('text/csv')
       expect(res.body).toContain(`"'=cmd"`)
+    })
+  })
+
+  describe('review fixes', () => {
+    const good = { readable: ['id', 'title', 'amount', 'supplier'], share_field: 'supplier' }
+    const put = (id: string, b: object, c = 'quotes') =>
+      call('PUT', `/workspaces/${id}/collections/${c}`, { ...good, ...b })
+
+    it('never lets the share, owner or parent field be writable (any case)', async () => {
+      const id = await makeWorkspace()
+      expect((await put(id, { writable: ['supplier'] })).statusCode).toBe(422)
+      expect((await put(id, { writable: ['SUPPLIER'] })).statusCode).toBe(422)
+      expect(
+        (
+          await put(id, {
+            share_field: null,
+            owner_field: 'supplier',
+            parent_field: 'other',
+            writable: ['supplier']
+          })
+        ).statusCode
+      ).toBe(422)
+      expect(
+        (
+          await put(id, {
+            readable: ['id', 'other', 'supplier'],
+            share_field: null,
+            owner_field: 'supplier',
+            parent_field: 'other',
+            writable: ['other']
+          })
+        ).statusCode
+      ).toBe(422)
+    })
+
+    it('accepts an M2M share field but never as a writable field', async () => {
+      const id = await makeWorkspace()
+      expect((await put(id, { share_field: 'orgs' })).statusCode).toBe(200)
+      expect((await put(id, { share_field: 'orgs', writable: ['orgs'] })).statusCode).toBe(422)
+    })
+
+    it('refuses to-many fields in readable, writable and filterable', async () => {
+      const id = await makeWorkspace()
+      for (const f of ['lines', 'tags', 'orgs']) {
+        expect((await put(id, { readable: ['id', f] })).statusCode).toBe(422)
+        expect((await put(id, { writable: [f] })).statusCode).toBe(422)
+        expect((await put(id, { filterable: [f] })).statusCode).toBe(422)
+      }
+      expect((await put(id, { readable: ['id', 'supplier'] })).statusCode).toBe(200)
+    })
+
+    it('stores field names in the metadata spelling and refuses an unknown share_field_may', async () => {
+      const id = await makeWorkspace()
+      const res = await put(id, { readable: ['ID', 'TITLE'], share_field: 'SUPPLIER' })
+      expect(res.statusCode).toBe(200)
+      const row = await k('nivaro_partner_collections').where({ workspace_id: id }).first()
+      expect(JSON.parse(row.readable_fields)).toEqual(['id', 'title'])
+      expect(row.share_field).toBe('supplier')
+      expect((await put(id, { share_field_may: 'owner' })).statusCode).toBe(422)
+    })
+
+    it('ignores mass-assignment on PATCH /workspaces/:id', async () => {
+      const id = await makeWorkspace()
+      const res = await call('PATCH', `/workspaces/${id}`, {
+        name: 'Renamed',
+        kind: 'internal',
+        slug: 'hijack',
+        id: 'x',
+        created_by: 'x'
+      })
+      expect(res.statusCode).toBe(200)
+      const row = await k('nivaro_workspaces').where({ id }).first()
+      expect(row.kind).toBe('partner')
+      expect(row.slug).not.toBe('hijack')
+      expect(row.name).toBe('Renamed')
+    })
+
+    it('refuses org_collection change while views exist, and deleting a view that is a parent', async () => {
+      const id = await makeWorkspace()
+      await put(id, {})
+      expect(
+        (await call('PATCH', `/workspaces/${id}`, { org_collection: 'quotes' })).statusCode
+      ).toBe(409)
+      const child = await call('PUT', `/workspaces/${id}/collections/notes`, {
+        readable: ['id', 'body'],
+        owner_field: 'owner',
+        parent_field: 'quote'
+      })
+      expect(child.statusCode).toBe(200)
+      const del = await call('DELETE', `/workspaces/${id}/collections/quotes`)
+      expect(del.statusCode).toBe(409)
+      expect((await call('DELETE', `/workspaces/${id}/collections/notes`)).statusCode).toBe(204)
+      expect((await call('DELETE', `/workspaces/${id}/collections/quotes`)).statusCode).toBe(204)
+    })
+
+    it('a host rename goes back to pending without its proof', async () => {
+      const id = await makeWorkspace()
+      const host = (
+        await call('POST', `/workspaces/${id}/hosts`, {
+          hostname: 'old.example.com',
+          status: 'active'
+        })
+      ).json().data
+      await call('POST', `/hosts/${host.id}/rotate-proof`)
+      const res = await call('PATCH', `/hosts/${host.id}`, { hostname: 'New.Example.com' })
+      expect(res.statusCode).toBe(200)
+      const row = await k('nivaro_partner_hosts').where({ id: host.id }).first()
+      expect(row.hostname).toBe('new.example.com')
+      expect(row.status).toBe('pending')
+      expect(row.proof_hash).toBeNull()
+    })
+
+    describe('workspace delete', () => {
+      it('refuses while organisations exist, then removes everything', async () => {
+        const id = await makeWorkspace()
+        await call('POST', `/workspaces/${id}/hosts`, { hostname: 'gone.example.com' })
+        await put(id, {})
+        const orgId = 'e0000000-0000-4000-8000-00000000000e'
+        await k('nivaro_partner_orgs').insert({
+          id: orgId,
+          workspace_id: id,
+          linked_item: '5',
+          name: 'E',
+          status: 'active'
+        })
+        expect((await call('DELETE', `/workspaces/${id}`)).statusCode).toBe(409)
+        await k('nivaro_partner_orgs').where({ id: orgId }).del()
+        expect((await call('DELETE', `/workspaces/${id}`)).statusCode).toBe(204)
+        for (const [t, c] of [
+          ['nivaro_partner_hosts', 'workspace_id'],
+          ['nivaro_partner_collections', 'workspace_id'],
+          ['nivaro_partner_workspaces', 'workspace_id'],
+          ['nivaro_workspaces', 'id']
+        ])
+          expect(
+            await k(t)
+              .where({ [c]: id })
+              .first()
+          ).toBeUndefined()
+        expect((await call('DELETE', `/workspaces/${id}`)).statusCode).toBe(404)
+      })
+    })
+
+    describe('cloud mode', () => {
+      const setCloud = (on: boolean) => {
+        if (on) {
+          process.env.CLOUD_META_DB_URL = 'postgres://x'
+          process.env.CLOUD_BASE_DOMAIN = 'nivaro.test'
+        } else {
+          delete process.env.CLOUD_META_DB_URL
+          delete process.env.CLOUD_BASE_DOMAIN
+        }
+      }
+      it('refuses rotate-proof, status active and base-domain names', async () => {
+        const id = await makeWorkspace()
+        const host = (
+          await call('POST', `/workspaces/${id}/hosts`, { hostname: 'cloudy.example.com' })
+        ).json().data
+        setCloud(true)
+        try {
+          expect((await call('POST', `/hosts/${host.id}/rotate-proof`)).statusCode).toBe(409)
+          expect((await call('PATCH', `/hosts/${host.id}`, { status: 'active' })).statusCode).toBe(
+            409
+          )
+          expect(
+            (await call('POST', `/workspaces/${id}/hosts`, { hostname: 'acme.nivaro.test' }))
+              .statusCode
+          ).toBe(422)
+          expect(
+            (
+              await call('POST', `/workspaces/${id}/hosts`, {
+                hostname: 'other.example.com',
+                status: 'active'
+              })
+            ).statusCode
+          ).toBe(409)
+          expect(
+            (
+              await call('POST', '/workspaces', {
+                name: 'X',
+                org_collection: 'suppliers',
+                frontend_origin: 'https://acme.nivaro.test'
+              })
+            ).statusCode
+          ).toBe(422)
+        } finally {
+          setCloud(false)
+        }
+      })
     })
   })
 })

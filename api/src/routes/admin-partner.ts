@@ -4,6 +4,7 @@ import { db } from '../db/index.js'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { forgetPartnerWorkspaceIds } from '../middleware/workspace.js'
 import { logActivity } from '../services/activity.js'
+import { getRelations } from '../services/collections.js'
 import { isNivaroCloud } from '../services/deployment-mode.js'
 import { readItems, readOne } from '../services/items.js'
 import { listPartnerActivity } from '../services/partner/audit.js'
@@ -275,7 +276,7 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
     '/workspaces/:id',
     guarded(async (req) => {
       const { id } = paramsOf(req)
-      const { row, settings } = await workspaceRow(id)
+      const { settings } = await workspaceRow(id)
       const b = bodyOf(req)
       const now = new Date()
       const ws: Record<string, unknown> = { updated_at: now }
@@ -289,12 +290,14 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
         const next = await requireUserCollection(b.org_collection, 'The organisation collection')
         // Organisations and field views are tied to the collection: it cannot change under them.
         if (next.toLowerCase() !== String(settings.org_collection).toLowerCase()) {
-          const used = await db('nivaro_partner_orgs').where({ workspace_id: id }).first('id')
+          const used =
+            (await db('nivaro_partner_orgs').where({ workspace_id: id }).first('id')) ||
+            (await db('nivaro_partner_collections').where({ workspace_id: id }).first('id'))
           if (used)
             throw partnerAdminError(
               409,
               'PARTNER_ORG_COLLECTION_IN_USE',
-              'The organisation collection cannot change while organisations exist.'
+              'The organisation collection cannot change while organisations or collection views exist.'
             )
         }
         set.org_collection = next
@@ -315,8 +318,30 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
       forgetPartnerWorkspaceIds()
       await written(req, 'partner_workspace_update', 'nivaro_workspaces', id)
       const next = await workspaceRow(id)
-      void row
       return { data: workspaceOut(next.row, next.settings) }
+    })
+  )
+
+  app.delete(
+    '/workspaces/:id',
+    guarded(async (req, reply) => {
+      const { id } = paramsOf(req)
+      await workspaceRow(id)
+      if (await db('nivaro_partner_orgs').where({ workspace_id: id }).first('id'))
+        throw partnerAdminError(
+          409,
+          'PARTNER_WORKSPACE_HAS_ORGS',
+          'This workspace still has organisations; remove them first.'
+        )
+      await db.transaction(async (trx) => {
+        await trx('nivaro_partner_hosts').where({ workspace_id: id }).del()
+        await trx('nivaro_partner_collections').where({ workspace_id: id }).del()
+        await trx('nivaro_partner_workspaces').where({ workspace_id: id }).del()
+        await trx('nivaro_workspaces').where({ id, kind: 'partner' }).del()
+      })
+      forgetPartnerWorkspaceIds()
+      await written(req, 'partner_workspace_delete', 'nivaro_workspaces', id)
+      return reply.code(204).send()
     })
   )
 
@@ -418,10 +443,19 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
         if (await hostnameTaken(hostname, Number(row.id))) throw taken()
         update.hostname = hostname
       }
+      // A renamed host is a new host: pending again, no proof, until it is set up and activated.
+      if (b.hostname !== undefined && hostname !== String(row.hostname)) {
+        update.status = 'pending'
+        update.proof_hash = null
+      }
       // A changed name drops an origin that no longer matches it unless a new one is given.
       if (b.origin !== undefined || b.hostname !== undefined)
         update.origin = checkedHostOrigin(hostname, b.origin !== undefined ? b.origin : null)
-      if (b.status !== undefined) update.status = checkedHostStatus(b.status, String(row.status))
+      if (b.status !== undefined) {
+        const next = checkedHostStatus(b.status, String(row.status))
+        // A rename resets to pending; activating the renamed host is a separate, explicit PATCH.
+        if (!(update.status === 'pending' && next === 'active')) update.status = next
+      }
       try {
         await db('nivaro_partner_hosts')
           .where({ id: Number(row.id) })
@@ -576,6 +610,31 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
     guarded(async (req, reply) => {
       const { id, collection } = paramsOf(req)
       await workspaceRow(id)
+      const others = (await db('nivaro_partner_collections')
+        .where({ workspace_id: id })
+        .whereNotNull('parent_field')
+        .select('collection', 'parent_field')) as Array<{
+        collection: string
+        parent_field: string
+      }>
+      if (others.length) {
+        const rels = await getRelations()
+        const target = String(collection).toLowerCase()
+        const child = others.find((o) =>
+          rels.some(
+            (r) =>
+              String(r.many_collection).toLowerCase() === String(o.collection).toLowerCase() &&
+              String(r.many_field).toLowerCase() === String(o.parent_field).toLowerCase() &&
+              String(r.one_collection ?? '').toLowerCase() === target
+          )
+        )
+        if (child)
+          throw partnerAdminError(
+            409,
+            'PARTNER_VIEW_IS_PARENT',
+            `The ${child.collection} view uses this collection as its parent; remove that view first.`
+          )
+      }
       const n = Number(
         await db('nivaro_partner_collections')
           .where({ workspace_id: id })
