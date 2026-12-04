@@ -116,6 +116,51 @@ describe('field rules', () => {
       'When Zone changes to any value, set Vendor to the Id of each Vendors record whose Zone is the new Zone.'
     )
   })
+  it('reads a set_lookup with a fallback as a chain', () => {
+    const fb = {
+      collection: 'project_types',
+      filter_field: 'id',
+      filter_op: 'eq',
+      select: 'default_goods_expenditure_type'
+    }
+    const base = {
+      collection: 'projects',
+      filter_field: 'id',
+      filter_op: 'eq',
+      select: 'default_goods_expenditure_type'
+    }
+    const L2: SentenceLabels = {
+      fields: { project: 'Project', project_type: 'Project Type', expenditure_type: 'Exp Type' }
+    }
+    expect(
+      describeFieldRule(
+        {
+          trigger_field: 'project',
+          trigger_op: 'nnull',
+          target_field: 'expenditure_type',
+          target_type: 'set_lookup',
+          dynamic_config: { ...base, fallback: { ...fb, from_field: 'project_type' } }
+        },
+        L2
+      )
+    ).toBe(
+      'When Project changes to any value, set Exp Type to the Project’s Default Goods Expenditure Type, else the Project Type’s Default Goods Expenditure Type; if none has one, leave Exp Type as it is.'
+    )
+    expect(
+      describeFieldRule(
+        {
+          trigger_field: 'project_type',
+          trigger_op: 'nnull',
+          target_field: 'expenditure_type',
+          target_type: 'set_lookup',
+          dynamic_config: { ...base, from_field: 'project', fallback: [fb] }
+        },
+        L2
+      )
+    ).toBe(
+      'When Project Type changes to any value, set Exp Type to the Project’s Default Goods Expenditure Type, else the Project Type’s Default Goods Expenditure Type; if none has one, leave Exp Type as it is.'
+    )
+  })
   it('gives nothing for an empty eq trigger (it never matches a cleared field)', () => {
     expect(
       describeFieldRule(

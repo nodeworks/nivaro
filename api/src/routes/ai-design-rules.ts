@@ -51,7 +51,7 @@ import {
   SAMPLE_CAP,
   VALIDATION_SYSTEM
 } from '../services/ai-design/validation-suggest.js'
-import { evaluateRuleRows, type FieldRuleRow } from '../services/field-rules.js'
+import { evaluateRuleRows, type FieldRuleRow, lookupDraftFields } from '../services/field-rules.js'
 import { loadLayoutBundle } from '../services/layout-ops.js'
 import type { LayoutBundle } from '../services/layout-ops-apply.js'
 import { getLabels } from '../services/queues.js'
@@ -341,7 +341,13 @@ export async function aiDesignRuleRoutes(app: FastifyInstance) {
       const rows = await sampleRows(
         req.user!,
         collection,
-        [rule.trigger_field, rule.target_field],
+        [
+          ...new Set([
+            rule.trigger_field,
+            rule.target_field,
+            ...(rule.target_type === 'set_lookup' ? lookupDraftFields(rule.dynamic_config) : [])
+          ])
+        ],
         DRY_RUN,
         rule.trigger_op === 'null' ? {} : { filter: { [rule.trigger_field]: { _nnull: true } } }
       )

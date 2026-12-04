@@ -455,7 +455,12 @@ function RuleRow({
   useEffect(() => {
     setLocalTargetType(rule.target_type)
     const cfg = parseDynamicConfig(rule.dynamic_config)
+    // Keys this editor has no inputs for (from_field, fallback, skip_empty —
+    // a lookup chain written by a script or the API) ride along untouched, so
+    // editing the primary lookup here never drops the chain.
+    const { collection: _c, filter_field: _f, filter_op: _o, select: _s, ...extras } = cfg
     setLookupCfg({
+      ...(rule.target_type === 'set_lookup' ? extras : {}),
       collection: typeof cfg.collection === 'string' ? cfg.collection : '',
       filter_field: typeof cfg.filter_field === 'string' ? cfg.filter_field : '',
       filter_op: cfg.filter_op === 'eq' ? 'eq' : 'in',

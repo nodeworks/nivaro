@@ -122,6 +122,32 @@ export function matchesTrigger(op: string, val: unknown, triggerValue: string | 
 
 // ─── dynamic_config validation (POST/PATCH) ───────────────────────────────────
 
+/** Most fallback lookups one set_lookup may chain after its primary lookup. */
+export const MAX_LOOKUP_FALLBACKS = 4
+
+/** One lookup's keys (the primary's, or a fallback's): identifiers only. */
+function lookupStepError(cfg: Record<string, unknown>, at: string): string | null {
+  if (typeof cfg.collection !== 'string' || !IDENTIFIER_RE.test(cfg.collection)) {
+    return `${at}.collection must be a valid identifier`
+  }
+  if (typeof cfg.filter_field !== 'string' || !IDENTIFIER_RE.test(cfg.filter_field)) {
+    return `${at}.filter_field must be a valid identifier`
+  }
+  if (cfg.filter_op !== 'in' && cfg.filter_op !== 'eq') {
+    return `${at}.filter_op must be "in" or "eq"`
+  }
+  if (typeof cfg.select !== 'string' || !IDENTIFIER_RE.test(cfg.select)) {
+    return `${at}.select must be a valid identifier`
+  }
+  if (
+    cfg.from_field != null &&
+    (typeof cfg.from_field !== 'string' || !IDENTIFIER_RE.test(cfg.from_field))
+  ) {
+    return `${at}.from_field must be a valid identifier`
+  }
+  return null
+}
+
 /**
  * Validate a rule's dynamic_config against its target_type. Returns an error
  * string naming the offending key, or null when valid. dynamic_config is
@@ -155,17 +181,29 @@ export function validateDynamicConfig(targetType: string, dynamicConfig: unknown
   }
 
   if (targetType === 'set_lookup') {
-    if (typeof cfg.collection !== 'string' || !IDENTIFIER_RE.test(cfg.collection)) {
-      return 'dynamic_config.collection must be a valid identifier'
+    const stepErr = lookupStepError(cfg, 'dynamic_config')
+    if (stepErr) return stepErr
+    if (cfg.skip_empty != null && typeof cfg.skip_empty !== 'boolean') {
+      return 'dynamic_config.skip_empty must be true or false'
     }
-    if (typeof cfg.filter_field !== 'string' || !IDENTIFIER_RE.test(cfg.filter_field)) {
-      return 'dynamic_config.filter_field must be a valid identifier'
-    }
-    if (cfg.filter_op !== 'in' && cfg.filter_op !== 'eq') {
-      return 'dynamic_config.filter_op must be "in" or "eq"'
-    }
-    if (typeof cfg.select !== 'string' || !IDENTIFIER_RE.test(cfg.select)) {
-      return 'dynamic_config.select must be a valid identifier'
+    if (cfg.fallback != null) {
+      const many = Array.isArray(cfg.fallback)
+      const list: unknown[] = many ? (cfg.fallback as unknown[]) : [cfg.fallback]
+      if (list.length === 0 || list.length > MAX_LOOKUP_FALLBACKS) {
+        return `dynamic_config.fallback must hold 1 to ${MAX_LOOKUP_FALLBACKS} lookups`
+      }
+      for (let i = 0; i < list.length; i++) {
+        const step = list[i]
+        const at = many ? `dynamic_config.fallback[${i}]` : 'dynamic_config.fallback'
+        if (!step || typeof step !== 'object' || Array.isArray(step)) {
+          return `${at} must be an object`
+        }
+        const err = lookupStepError(step as Record<string, unknown>, at)
+        if (err) return err
+        if ('fallback' in step || 'skip_empty' in step) {
+          return `${at} cannot hold fallback or skip_empty (they belong to the rule)`
+        }
+      }
     }
     return null
   }
@@ -186,31 +224,154 @@ export function validateDynamicConfig(targetType: string, dynamicConfig: unknown
 
 // ─── set_lookup ────────────────────────────────────────────────────────────────
 
-interface SetLookupConfig {
+/** One lookup: `select` of the `collection` rows whose `filter_field` matches a
+ *  value — the trigger's value, or with `from_field` the DRAFT's value of that
+ *  field (the record being edited). */
+export interface LookupStep {
   collection: string
   filter_field: string
   filter_op: 'in' | 'eq'
   select: string
+  from_field?: string
 }
 
-function parseSetLookupConfig(raw: string | null): SetLookupConfig | null {
-  if (!raw) return null
-  try {
-    const cfg = JSON.parse(raw) as Record<string, unknown>
-    if (
-      typeof cfg.collection === 'string' &&
-      IDENTIFIER_RE.test(cfg.collection) &&
-      typeof cfg.filter_field === 'string' &&
-      IDENTIFIER_RE.test(cfg.filter_field) &&
-      (cfg.filter_op === 'in' || cfg.filter_op === 'eq') &&
-      typeof cfg.select === 'string' &&
-      IDENTIFIER_RE.test(cfg.select)
-    ) {
-      return cfg as unknown as SetLookupConfig
-    }
+/**
+ * A set_lookup's dynamic_config. The primary lookup may be followed by an
+ * ordered `fallback` (one lookup or a list): the first lookup that yields a
+ * non-empty value wins. `skip_empty` = when nothing yields a value, the target
+ * is left as it is instead of being cleared.
+ *
+ * A rule with a fallback or a `from_field` is a CHAIN, and a chain is
+ * fill-only unless `skip_empty: false` is written out: it never clears the
+ * target, and on a save a non-empty target the caller sent is kept (see
+ * RuleEvalOptions.keep). A chain answers "this one's value, else that one's" —
+ * an empty answer means "nothing to default from", never "empty the field";
+ * and a chain usually runs with only_when_empty off (it must re-apply when its
+ * inputs change), so without the keep a save carrying both the trigger and a
+ * hand-picked target would put the rule's answer over the pick. A plain lookup
+ * (no fallback, no from_field) behaves exactly as before.
+ */
+export interface SetLookupConfig extends LookupStep {
+  fallback: LookupStep[]
+  skip_empty?: boolean
+}
+
+function parseLookupStep(cfg: Record<string, unknown>): LookupStep | null {
+  if (
+    typeof cfg.collection !== 'string' ||
+    !IDENTIFIER_RE.test(cfg.collection) ||
+    typeof cfg.filter_field !== 'string' ||
+    !IDENTIFIER_RE.test(cfg.filter_field) ||
+    (cfg.filter_op !== 'in' && cfg.filter_op !== 'eq') ||
+    typeof cfg.select !== 'string' ||
+    !IDENTIFIER_RE.test(cfg.select)
+  ) {
     return null
+  }
+  const step: LookupStep = {
+    collection: cfg.collection,
+    filter_field: cfg.filter_field,
+    filter_op: cfg.filter_op,
+    select: cfg.select
+  }
+  if (cfg.from_field != null) {
+    if (typeof cfg.from_field !== 'string' || !IDENTIFIER_RE.test(cfg.from_field)) return null
+    step.from_field = cfg.from_field
+  }
+  return step
+}
+
+export function parseSetLookupConfig(raw: string | null): SetLookupConfig | null {
+  if (!raw) return null
+  let cfg: Record<string, unknown>
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    cfg = parsed as Record<string, unknown>
   } catch {
     return null
+  }
+  const primary = parseLookupStep(cfg)
+  if (!primary) return null
+  const fallback: LookupStep[] = []
+  if (cfg.fallback != null) {
+    const list: unknown[] = Array.isArray(cfg.fallback) ? cfg.fallback : [cfg.fallback]
+    if (list.length > MAX_LOOKUP_FALLBACKS) return null
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+      const step = parseLookupStep(item as Record<string, unknown>)
+      if (!step) return null
+      fallback.push(step)
+    }
+  }
+  const out: SetLookupConfig = { ...primary, fallback }
+  if (typeof cfg.skip_empty === 'boolean') out.skip_empty = cfg.skip_empty
+  return out
+}
+
+/** A chain (fallback or from_field) — see SetLookupConfig. */
+function isLookupChain(cfg: SetLookupConfig): boolean {
+  return cfg.fallback.length > 0 || cfg.from_field != null
+}
+
+/** Never clears the target; on a save keeps a non-empty target the caller sent. */
+export function lookupFillsOnly(cfg: SetLookupConfig): boolean {
+  return cfg.skip_empty ?? isLookupChain(cfg)
+}
+
+/** The draft fields a set_lookup reads besides its trigger (every `from_field`),
+ *  for callers that hand the evaluator only part of the draft. */
+export function lookupDraftFields(raw: string | Record<string, unknown> | null): string[] {
+  const cfg = parseSetLookupConfig(
+    raw == null || typeof raw === 'string' ? raw : JSON.stringify(raw)
+  )
+  if (!cfg) return []
+  const out = new Set<string>()
+  for (const s of [cfg, ...cfg.fallback]) if (s.from_field) out.add(s.from_field)
+  return [...out]
+}
+
+/** A draft value as a lookup key: a picked record object counts by its id. */
+function keyValue(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(keyValue)
+  if (v && typeof v === 'object' && 'id' in v) return (v as { id: unknown }).id
+  return v
+}
+
+/** One lookup's `select` values for `value`, as the caller when there is one;
+ *  undefined when the query failed (dead collection/column). */
+async function runLookupStep(
+  database: Knex,
+  step: LookupStep,
+  value: unknown,
+  ruleId: number,
+  logger: Logger,
+  as: RuleCaller | null
+): Promise<unknown[] | undefined> {
+  if (as) {
+    const rows = await callerRows(
+      as,
+      step.collection,
+      { [step.filter_field]: Array.isArray(value) ? { _in: value } : { _eq: value } },
+      [step.select]
+    )
+    return rows.map((r) => r[step.select])
+  }
+  try {
+    const q = database(step.collection).select(step.select).limit(LOOKUP_CAP)
+    if (Array.isArray(value)) {
+      q.whereIn(step.filter_field, value as Knex.Value[])
+    } else {
+      q.where(step.filter_field, value as Knex.Value)
+    }
+    const rows = (await q) as Record<string, unknown>[]
+    return rows.map((r) => r[step.select])
+  } catch (err) {
+    logger.warn(
+      { ruleId, err },
+      'field-rules: set_lookup query failed (dead collection/column), skipping'
+    )
+    return undefined
   }
 }
 
@@ -219,11 +380,17 @@ function parseSetLookupConfig(raw: string | null): SetLookupConfig | null {
  * value (array → whereIn, scalar → where) and return the configured `select`
  * column's values. All identifiers come from the stored rule, never the
  * caller. Dead collection/column → undefined (rule skipped) + logger.warn.
+ *
+ * A chain walks the primary lookup, then each fallback, each on its own value
+ * (the trigger's, or the draft's `from_field` via `draftValue`); the first one
+ * that yields a non-empty value answers with those values. Nothing answering =
+ * undefined (target untouched) unless `skip_empty: false` (→ [], cleared).
  */
 async function resolveSetLookup(
   database: Knex,
   rule: FieldRuleRow,
   triggerValue: unknown,
+  draftValue: (field: string) => unknown,
   logger: Logger,
   caller?: RuleCaller
 ): Promise<unknown> {
@@ -235,38 +402,24 @@ async function resolveSetLookup(
     )
     return undefined
   }
-  if (isEmptyValue(triggerValue)) return undefined
   const as = asCaller(caller)
-  if (as) {
-    const rows = await callerRows(
-      as,
-      cfg.collection,
-      {
-        [cfg.filter_field]: Array.isArray(triggerValue)
-          ? { _in: triggerValue }
-          : { _eq: triggerValue }
-      },
-      [cfg.select]
-    )
-    return rows.map((r) => r[cfg.select])
+  if (!isLookupChain(cfg)) {
+    if (isEmptyValue(triggerValue)) return undefined
+    const values = await runLookupStep(database, cfg, triggerValue, rule.id, logger, as)
+    if (values === undefined) return undefined
+    if (cfg.skip_empty === true && !values.some((v) => !isEmptyValue(v))) return undefined
+    return values
   }
-
-  try {
-    const q = database(cfg.collection).select(cfg.select).limit(LOOKUP_CAP)
-    if (Array.isArray(triggerValue)) {
-      q.whereIn(cfg.filter_field, triggerValue as Knex.Value[])
-    } else {
-      q.where(cfg.filter_field, triggerValue as Knex.Value)
-    }
-    const rows = (await q) as Record<string, unknown>[]
-    return rows.map((r) => r[cfg.select])
-  } catch (err) {
-    logger.warn(
-      { ruleId: rule.id, err },
-      'field-rules: set_lookup query failed (dead collection/column), skipping'
-    )
-    return undefined
+  for (const step of [cfg, ...cfg.fallback]) {
+    const value = keyValue(step.from_field ? draftValue(step.from_field) : triggerValue)
+    if (isEmptyValue(value)) continue
+    const values = await runLookupStep(database, step, value, rule.id, logger, as)
+    // A failed step never lets a later one answer: the rule is broken, skip it.
+    if (values === undefined) return undefined
+    const found = values.filter((v) => !isEmptyValue(v))
+    if (found.length > 0) return found
   }
+  return cfg.skip_empty === false ? [] : undefined
 }
 
 // ─── set_from_trigger ──────────────────────────────────────────────────────────
@@ -504,6 +657,16 @@ async function scalarizeForColumn(
   return value[0]
 }
 
+/** Extra inputs a rule pass may take (all optional). */
+export interface RuleEvalOptions {
+  /** Values of the record as stored (an update's previous row): a set_lookup
+   *  `from_field` the draft does not carry is read from here. */
+  context?: Record<string, unknown>
+  /** Write path: targets the CALLER sent with a non-empty value. A fill-only
+   *  set_lookup (a chain, or skip_empty) never overwrites them. */
+  keep?: ReadonlySet<string>
+}
+
 export async function evaluateRulesForTrigger(
   database: Knex,
   collection: string,
@@ -511,7 +674,8 @@ export async function evaluateRulesForTrigger(
   triggerValue: unknown,
   draft: Record<string, unknown>,
   logger: Logger = consoleLogger,
-  caller?: RuleCaller
+  caller?: RuleCaller,
+  opts?: RuleEvalOptions
 ): Promise<Record<string, unknown>> {
   let rules: FieldRuleRow[]
   try {
@@ -531,7 +695,8 @@ export async function evaluateRulesForTrigger(
     draft,
     rules,
     logger,
-    caller
+    caller,
+    opts
   )
 }
 
@@ -548,9 +713,17 @@ export async function evaluateRuleRows(
   draft: Record<string, unknown>,
   rules: FieldRuleRow[],
   logger: Logger = consoleLogger,
-  caller?: RuleCaller
+  caller?: RuleCaller,
+  opts?: RuleEvalOptions
 ): Promise<Record<string, unknown>> {
   const updates: Record<string, unknown> = {}
+  // What a set_lookup `from_field` reads: this pass's own answers, then the
+  // draft, then the stored record (an update's draft holds only what changed).
+  const draftValue = (field: string): unknown => {
+    if (field in updates) return updates[field]
+    if (draft[field] !== undefined) return draft[field]
+    return opts?.context?.[field]
+  }
   for (const rule of rules) {
     if (!matchesTrigger(rule.trigger_op, triggerValue, rule.trigger_value)) continue
 
@@ -566,7 +739,18 @@ export async function evaluateRuleRows(
     } else if (rule.target_type === 'set') {
       if (rule.target_value !== null) updates[rule.target_field] = rule.target_value
     } else if (rule.target_type === 'set_lookup') {
-      const resolved = await resolveSetLookup(database, rule, triggerValue, logger, caller)
+      if (opts?.keep?.has(rule.target_field)) {
+        const cfg = parseSetLookupConfig(rule.dynamic_config)
+        if (cfg && lookupFillsOnly(cfg)) continue
+      }
+      const resolved = await resolveSetLookup(
+        database,
+        rule,
+        triggerValue,
+        draftValue,
+        logger,
+        caller
+      )
       if (resolved !== undefined)
         updates[rule.target_field] = await scalarizeForColumn(
           database,

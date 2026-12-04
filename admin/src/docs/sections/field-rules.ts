@@ -41,8 +41,40 @@ export const fieldRulesGuide: DocSection = {
       type: 'ul',
       items: [
         'set — assign a literal value to the target field.',
-        'clear — set the target field to null.'
+        'clear — set the target field to null.',
+        'set from lookup (set_lookup) — set the target to the `select` field of the rows of `collection` whose `filter_field` matches the trigger value (dynamic_config {collection, filter_field, filter_op eq|in, select}).',
+        'copy from the picked record (set_from_trigger) — set the target to a field of the record the trigger picker points at (dynamic_config {field, map?}).'
       ]
+    },
+    { type: 'h3', text: 'Lookups with a fallback ("this one’s default, else that one’s")' },
+    {
+      type: 'p',
+      text: 'A set_lookup may name an ordered `fallback` (one lookup, or a list of up to 4) in its dynamic_config. The first lookup that finds a value wins. Any lookup — the main one or a fallback — may take `from_field`: it then matches on the value of that field of the record being edited instead of the trigger value. So two rules, one per trigger, can compute the same answer whichever field is picked first.'
+    },
+    {
+      type: 'ul',
+      items: [
+        'A lookup with a fallback or a from_field never clears the target when nothing is found — the target keeps its value. Write `"skip_empty": false` to clear it instead. `"skip_empty": true` gives a plain lookup the same never-clear behaviour.',
+        'Such a rule also never overwrites a target value the caller sent in the same save (an API create or update that names the target keeps its value); it fills or replaces only when the target is not in the write.',
+        'Turn "only when empty" off on these rules so they apply again when the project or the type changes later.',
+        'On an update, a from_field the change does not include is read from the stored record. In the editor, the form sends the from_field values along with the evaluate call.',
+        'A non-administrator’s live evaluation reads every lookup as them: a record they cannot open answers nothing, and the next fallback is tried.'
+      ]
+    },
+    {
+      type: 'pre',
+      code: `// Default Expenditure Type = the project's default, else the project type's.
+// Rule 1 — trigger project (nnull), only_when_empty false:
+{ "collection": "projects", "filter_field": "id", "filter_op": "eq",
+  "select": "default_goods_expenditure_type",
+  "fallback": { "from_field": "project_type", "collection": "project_types",
+    "filter_field": "id", "filter_op": "eq", "select": "default_goods_expenditure_type" } }
+
+// Rule 2 — trigger project_type (nnull), only_when_empty false:
+{ "from_field": "project", "collection": "projects", "filter_field": "id",
+  "filter_op": "eq", "select": "default_goods_expenditure_type",
+  "fallback": { "collection": "project_types", "filter_field": "id",
+    "filter_op": "eq", "select": "default_goods_expenditure_type" } }`
     },
     { type: 'h3', text: 'Configuring rules' },
     {
