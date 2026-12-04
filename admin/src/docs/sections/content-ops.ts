@@ -2055,6 +2055,11 @@ export const contentOpsGridPresets: DocSection = {
         'Opening a record with `?row=<child collection>:<row id>` (what a row-watch notification links to) switches to the grid, unfolds its section and flashes the line.'
       ]
     },
+    { type: 'h3', text: 'Refused line changes' },
+    {
+      type: 'p',
+      text: 'In a grid that saves as you go, a line the server refuses to add, change, reorder or delete never fails quietly: a toast names the reason in the server\'s own words (for example "This bid has been sent on; its lines can no longer be changed."), with the reference for support behind Copy details. The grid then shows exactly what was saved; a line being edited stays open with what was typed.'
+    },
     { type: 'h3', text: 'Fill the screen' },
     {
       type: 'p',
