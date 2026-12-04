@@ -599,6 +599,7 @@ const OP_VERBS: Record<string, string> = {
   'external-api': 'calls an external API',
   'item-read': 'reads a record',
   'item-write': 'writes a record',
+  'partner-share': 'shares a record with a partner',
   'workflow-auto-sweep': 'moves records along their pipeline',
   'chat-post': 'posts to chat',
   task: 'creates a task',

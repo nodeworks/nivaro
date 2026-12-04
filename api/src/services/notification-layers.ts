@@ -36,6 +36,7 @@ export const NOTIFY_CATEGORIES: NotifyCategory[] = [
   'crashes',
   'security',
   'views',
+  'partner',
   'other'
 ]
 
