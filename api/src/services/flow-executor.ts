@@ -1669,6 +1669,7 @@ export async function runPartnerShare(
       collection,
       item,
       orgItem,
+      workspace: String(opts.workspace ?? '').trim() || null,
       may,
       sourceRef: `flow:${ctx.flowId}`,
       by: ctx.userId ?? null

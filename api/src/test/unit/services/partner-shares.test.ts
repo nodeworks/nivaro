@@ -187,6 +187,38 @@ describe('unsharePartnerRecord', () => {
   })
 })
 
+describe('item key', () => {
+  it("stores the record's id the way the database prints it, whatever case was typed", async () => {
+    const id = 'abcdef01-2345-4678-89ab-cdef01234567'
+    await d.schema.createTable('docs', (t) => t.uuid('id').primary())
+    await d('docs').insert({ id })
+    await d('nivaro_partner_collections').insert({
+      workspace_id: fx.WS,
+      collection: 'docs',
+      readable_fields: '[]'
+    })
+    cfg.forgetPartnerConfig()
+    await shares.sharePartnerRecord({ ...base, collection: 'docs', item: id.toUpperCase() })
+    const row = await d('nivaro_partner_shares').where({ collection: 'docs' }).first()
+    const printed = (await d('docs').select(d.raw('CAST(id AS TEXT) AS t')).first()) as {
+      t: string
+    }
+    expect(row.item).toBe(printed.t)
+    // Listing and unsharing by the typed form find it.
+    expect(
+      await shares.listPartnerShares({ collection: 'docs', item: id.toUpperCase() })
+    ).toHaveLength(1)
+    expect(
+      await shares.unsharePartnerRecord({
+        collection: 'docs',
+        item: id.toUpperCase(),
+        orgId: fx.ORG_A,
+        by: null
+      })
+    ).toBe(1)
+  })
+})
+
 describe('code API', () => {
   it('codeSharePartnerRecord shares by linked item as a code share with the reference', async () => {
     const r = await shares.codeSharePartnerRecord({
@@ -224,6 +256,40 @@ describe('code API', () => {
       by: null
     })
     expect(gone.removed).toBe(1)
+  })
+
+  it('the same linked item in two workspaces: refused without a workspace, the right org with one', async () => {
+    const WS2 = 'dddddddd-4444-4444-8444-444444444444'
+    const ORG_A2 = '33333333-cccc-4ccc-8ccc-cccccccccccc'
+    await d('nivaro_workspaces').insert({ id: WS2, name: 'Other', kind: 'partner' })
+    await d('nivaro_partner_workspaces').insert({ workspace_id: WS2, org_collection: 'suppliers' })
+    await d('nivaro_partner_collections').insert({
+      workspace_id: WS2,
+      collection: 'quotes',
+      readable_fields: '[]'
+    })
+    await d('nivaro_partner_orgs').insert({
+      id: ORG_A2,
+      workspace_id: WS2,
+      linked_item: 's1',
+      name: 'Acme 2',
+      status: 'active'
+    })
+    cfg.forgetPartnerConfig()
+    const input = {
+      action: 'share' as const,
+      collection: 'quotes',
+      item: '1',
+      orgItem: 's1',
+      sourceRef: 'ext:x',
+      by: null
+    }
+    await expect(shares.codeSharePartnerRecord(input)).rejects.toMatchObject({ code: 'INVALID' })
+    expect(await shares.listPartnerShares({})).toEqual([])
+    expect((await shares.codeSharePartnerRecord({ ...input, workspace: WS2 })).orgId).toBe(ORG_A2)
+    expect((await shares.codeSharePartnerRecord({ ...input, workspace: fx.WS })).orgId).toBe(
+      fx.ORG_A
+    )
   })
 
   it('a manual share is not removed by a code unshare', async () => {

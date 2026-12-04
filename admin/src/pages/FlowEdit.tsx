@@ -1834,6 +1834,15 @@ function EditOperationDialog({
                       />
                     </div>
                   </div>
+                  <div className='space-y-1.5'>
+                    <Label>Partner workspace id</Label>
+                    <Input
+                      value={(optsState.workspace as string) ?? ''}
+                      onChange={(e) => setOpt('workspace', e.target.value)}
+                      placeholder='Only needed when two workspaces share the organisation'
+                      className='font-mono text-[13px]'
+                    />
+                  </div>
                 </>
               )}
               {op.type === 'item-read' && (

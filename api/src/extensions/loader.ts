@@ -1418,6 +1418,7 @@ export function registrationMembers(
           collection: String(input.collection),
           item: String(input.item),
           orgItem: String(input.orgItem),
+          workspace: input.workspace ?? null,
           may: input.may,
           sourceRef: `ext:${extId}`,
           by: input.by ?? null
@@ -1437,6 +1438,7 @@ export function registrationMembers(
           collection: String(input.collection),
           item: String(input.item),
           orgItem: String(input.orgItem),
+          workspace: input.workspace ?? null,
           sourceRef: `ext:${extId}`,
           by: null
         })

@@ -3,6 +3,7 @@ import { logActivity } from '../activity.js'
 import { getFields } from '../collections.js'
 import { partnerConfig } from './config.js'
 import { PartnerRefusal } from './errors.js'
+import { partnerItemKey } from './shares.js'
 import type { PartnerCaller } from './types.js'
 import { partnerMayOn } from './wall.js'
 
@@ -65,7 +66,8 @@ export async function sharePartnerFile(input: {
     throw new PartnerRefusal('INVALID')
   // A partner's own upload belongs to its organisation: never "everyone".
   if (input.source === 'partner_upload' && !input.orgId) throw new PartnerRefusal('INVALID')
-  const item = String(input.item)
+  // Stored the way the wall matches it: the record's id as the database prints it.
+  const item = (await partnerItemKey(input.collection, String(input.item))) ?? String(input.item)
   const file = await db('nivaro_files').whereIn('id', idVariants(input.fileId)).first('id')
   if (!file) throw new PartnerRefusal('NOT_FOUND')
   if (input.orgId) {
@@ -176,11 +178,12 @@ export async function partnerRecordFiles(
   item: string
 ): Promise<PartnerRecordFile[]> {
   if (!(await partnerMayOn(caller, collection, String(item)))) return []
+  const key = (await partnerItemKey(collection, String(item))) ?? String(item)
   const org = String(caller.orgId).toLowerCase()
   const bySource = new Map<string, PartnerRecordFile['source']>()
   const shares = (await db('nivaro_partner_file_shares').where({
     collection,
-    item: String(item)
+    item: key
   })) as Array<{ file_id: string; org_id: string | null; source: string }>
   for (const s of shares) {
     const own = s.org_id != null && String(s.org_id).toLowerCase() === org

@@ -735,6 +735,9 @@ export interface ExtensionContext {
       item: string
       /** The linked item (id) of the organisation. */
       orgItem: string
+      /** The partner workspace id. Required when the same linked item is an organisation in more
+       *  than one partner workspace (else the call is refused, INVALID). */
+      workspace?: string
       /** Default 'read'. */
       may?: 'read' | 'reply' | 'edit'
       /** The user the share is recorded for; null = the extension itself. */
@@ -742,7 +745,12 @@ export interface ExtensionContext {
     }): Promise<{ id: number }>
     /** Removes this extension's kind of share ('code' source) of the record from the organisation;
      *  answers how many rows went. */
-    unshare(input: { collection: string; item: string; orgItem: string }): Promise<number>
+    unshare(input: {
+      collection: string
+      item: string
+      orgItem: string
+      workspace?: string
+    }): Promise<number>
   }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {

@@ -1,4 +1,5 @@
 import { db } from '../../db/index.js'
+import { castText, qi } from '../../db/sql-dialect.js'
 import { logActivity } from '../activity.js'
 import { recordPartnerActivity } from './audit.js'
 import { emitPartnerEvent } from './bus.js'
@@ -34,6 +35,27 @@ export type PartnerShareRow = {
   createdAt: Date | string | null
 }
 
+/**
+ * The text a record's id has in the share tables: read back from the row itself with the same
+ * cast the wall matches against (castText of the id, 64), so a uuid prints the way this engine
+ * prints it whatever case the caller typed. Null when the row does not exist (or the collection
+ * cannot be read).
+ */
+export async function partnerItemKey(collection: string, item: string): Promise<string | null> {
+  if (!COLLECTION_RE.test(collection)) return null
+  const raw = String(item)
+  const variants = [...new Set([raw, raw.toLowerCase(), raw.toUpperCase()])]
+  try {
+    const row = (await db(collection)
+      .whereIn('id', variants)
+      .select(db.raw(`${castText(db, qi(db, 'id'), 64)} AS ${qi(db, 'item')}`))
+      .first()) as { item?: unknown } | undefined
+    return row?.item == null ? null : String(row.item)
+  } catch {
+    return null
+  }
+}
+
 function insertedId(rows: unknown): number {
   const row = (rows as unknown[])[0] as { id: number } | number
   return Number(typeof row === 'object' && row !== null ? row.id : row)
@@ -59,20 +81,15 @@ export async function sharePartnerRecord(input: {
   by: string | null
 }): Promise<{ id: number }> {
   const { collection, orgId } = input
-  const item = String(input.item)
   if (!MAY.includes(input.may)) throw new PartnerRefusal('INVALID')
   if (input.source !== 'manual' && input.source !== 'code') throw new PartnerRefusal('INVALID')
-  if (!COLLECTION_RE.test(collection) || !item) throw new PartnerRefusal('INVALID')
+  if (!COLLECTION_RE.test(collection) || !String(input.item)) throw new PartnerRefusal('INVALID')
   const org = await orgOf(orgId)
   // The organisation's workspace must show this collection, and the record must exist.
   if (!(await partnerViewFor(org.workspaceId, collection))) throw new PartnerRefusal('NOT_FOUND')
-  let exists: unknown
-  try {
-    exists = await db(collection).where('id', item).first('id')
-  } catch {
-    throw new PartnerRefusal('NOT_FOUND')
-  }
-  if (!exists) throw new PartnerRefusal('NOT_FOUND')
+  // The row must exist; its id, as the database prints it, is what the share stores.
+  const item = await partnerItemKey(collection, String(input.item))
+  if (item === null) throw new PartnerRefusal('NOT_FOUND')
 
   const key = { collection, item, org_id: org.id, source: input.source }
   const values = {
@@ -134,8 +151,8 @@ export async function unsharePartnerRecord(input: {
   source?: PartnerShareSource
   by: string | null
 }): Promise<number> {
-  const item = String(input.item)
   const org = await orgOf(input.orgId)
+  const item = (await partnerItemKey(input.collection, String(input.item))) ?? String(input.item)
   const q = db('nivaro_partner_shares').where({
     collection: input.collection,
     item,
@@ -191,7 +208,10 @@ export async function listPartnerShares(where: {
       's.created_at'
     )
   if (where.collection) q.where('s.collection', where.collection)
-  if (where.item != null) q.where('s.item', String(where.item))
+  if (where.item != null) {
+    const key = where.collection ? await partnerItemKey(where.collection, String(where.item)) : null
+    q.where('s.item', key ?? String(where.item))
+  }
   if (where.orgId) q.where('s.org_id', where.orgId)
   const rows = (await q.orderBy('s.id', 'asc')) as Array<Record<string, unknown>>
   const now = Date.now()
@@ -220,17 +240,21 @@ export async function listPartnerShares(where: {
  */
 export async function partnerOrgIdForLinkedItem(
   linkedItem: string,
-  collection: string
+  collection: string,
+  workspace?: string | null
 ): Promise<string | null> {
-  const rows = (await db('nivaro_partner_orgs').where('linked_item', String(linkedItem))) as Array<{
-    id: string
-    workspace_id: string
-    status: string
-  }>
+  const q = db('nivaro_partner_orgs').where('linked_item', String(linkedItem))
+  if (workspace)
+    q.whereIn('workspace_id', [workspace, workspace.toLowerCase(), workspace.toUpperCase()])
+  const rows = (await q) as Array<{ id: string; workspace_id: string; status: string }>
+  const hits: string[] = []
   for (const r of rows)
     if (r.status === 'active' && (await partnerViewFor(String(r.workspace_id), collection)))
-      return String(r.id)
-  return null
+      hits.push(String(r.id))
+  // Two workspaces can share one organisation collection: more than one match is ambiguous and
+  // refused (name the workspace), never "the first".
+  if (hits.length > 1) throw new PartnerRefusal('INVALID')
+  return hits[0] ?? null
 }
 
 /** The code API (flow step, extension): share or unshare by linked item, as source 'code'. */
@@ -239,11 +263,13 @@ export async function codeSharePartnerRecord(input: {
   collection: string
   item: string
   orgItem: string
+  /** The partner workspace id; required when the linked item exists in more than one. */
+  workspace?: string | null
   may?: PartnerMay
   sourceRef: string
   by: string | null
 }): Promise<{ orgId: string; shared: boolean; removed: number; id: number | null }> {
-  const orgId = await partnerOrgIdForLinkedItem(input.orgItem, input.collection)
+  const orgId = await partnerOrgIdForLinkedItem(input.orgItem, input.collection, input.workspace)
   if (!orgId) throw new PartnerRefusal('NOT_FOUND')
   if (input.action === 'unshare') {
     const removed = await unsharePartnerRecord({
