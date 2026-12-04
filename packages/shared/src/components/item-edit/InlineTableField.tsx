@@ -2,6 +2,7 @@ import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ChevronRight,
+  ClipboardPaste,
   Clock,
   FileUp,
   GripHorizontal,
@@ -178,6 +179,7 @@ import { ImportFromFileButton } from '../import/ImportFromFileButton'
 import { OWN_RECORD_WRITES_EVENT, type OwnRecordWrites } from '../panels/RecordIntegrityBanner'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import { useAddendumO2M, useAddendumView } from './AddendumFieldContext'
+import { rowValues } from './bulk-multiply'
 import {
   CompareCell,
   type CompareProposal,
@@ -196,6 +198,7 @@ import {
 import { FieldRenderer, resolveOptionFilterTokens } from './FieldRenderer'
 import { nameFieldControl, primaryControl } from './field-a11y'
 import { GridBulkEditDialog } from './GridBulkEditDialog'
+import { type PasteKind, type PasteRowsConfig, pasteKindOf } from './grid-paste'
 import {
   cellSearchTexts,
   extraSearchRows,
@@ -251,6 +254,7 @@ import {
   useO2MStaging,
   useStagedRelations
 } from './O2MStagingContext'
+import { PasteRowsDialog, type PasteWriteResult } from './PasteRowsDialog'
 import { PhoneRowEditorSheet } from './PhoneRowEditorSheet'
 import {
   isEmptyValue,
@@ -1655,6 +1659,7 @@ export function InlineTableField({
   sumCap,
   spreadRemaining,
   setAllRows,
+  pasteRows,
   submissionErrors,
   prefillParentId,
   parentFieldKey,
@@ -1743,6 +1748,10 @@ export function InlineTableField({
    *  stats). The client twin of the server's sum_cap validation rule. */
   sumCap?: GridSumCapConfig | null
   spreadRemaining?: GridSpreadConfig | null
+  /** options.paste_rows — a "Paste rows" button: a block pasted from a spreadsheet becomes
+   *  one new row per line (grid-paste.ts); lines that cannot become a row are listed, never
+   *  written. */
+  pasteRows?: PasteRowsConfig
   /** options.set_all_rows — header buttons that write one value (or blank = clear) into a
    *  column on every line or the ticked lines; admin-only unless admin_only: false. */
   setAllRows?: GridSetAllConfig[] | null
@@ -1912,6 +1921,7 @@ export function InlineTableField({
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [bulkEditOpen, setBulkEditOpen] = useState(false)
+  const [pasteOpen, setPasteOpen] = useState(false)
   const toggleSelected = (key: string) =>
     setSelectedIds((prev) => {
       const next = new Set(prev)
@@ -6946,6 +6956,70 @@ export function InlineTableField({
     }
   }
 
+  // ── Paste rows (options.paste_rows, grid-paste.ts) ────────────────────────
+  const pasteKinds: Record<string, PasteKind> = {}
+  const pasteLabels: Record<string, string> = {}
+  for (const f of pasteRows?.columns ?? []) {
+    const col = cols.find((c) => c.field === f)
+    pasteKinds[f] = pasteKindOf(col?.type, !!pasteRows?.match?.[f])
+    pasteLabels[f] = col ? compareLabelFor(col) : titleCase(f)
+  }
+  /** The related rows a pasted code may name: only those the column's picker offers (its
+   *  option filter and cascade), read as the person, in chunks. */
+  async function lookupPasted(field: string, texts: string[]) {
+    const relField = pasteRows?.match?.[field]
+    const rel = m2oRelMap.get(field)
+    if (!relField || !rel?.one_collection) return []
+    const parts = [fieldCascadeFilters[field], fieldOptionFilters[field]].filter(
+      (f): f is Record<string, unknown> => !!f
+    )
+    const out: Array<Record<string, unknown>> = []
+    for (let i = 0; i < texts.length; i += 200) {
+      const chunk = texts.slice(i, i + 200)
+      const res = await client.request<{ data: Array<Record<string, unknown>> }>(
+        get(`/items/${rel.one_collection}`, {
+          filter: JSON.stringify({ _and: [...parts, { [relField]: { _in: chunk } }] }),
+          fields: `id,${relField}`,
+          limit: chunk.length * 4 + 20
+        })
+      )
+      out.push(...(res.data ?? []))
+    }
+    return out
+  }
+  /** The pasted rows through the grid's own write path: staged in pending / new mode,
+   *  written one by one now otherwise (a refusal is answered per line, the rest go on). */
+  async function addPastedRows(
+    ready: Array<{ line: number; row: Record<string, unknown> }>
+  ): Promise<PasteWriteResult> {
+    const batch = withNextOrders(ready.map((r) => ({ ...rowDefaultSeed, ...r.row })))
+    if ((isNew || isPendingMode) && staging) {
+      for (const rd of batch) staging.queueRow(relatedCollection, manyField, rd)
+      return ready.map((r) => ({ line: r.line, error: null }))
+    }
+    const out: PasteWriteResult = []
+    setBulkAdding(true)
+    try {
+      for (let i = 0; i < batch.length; i++) {
+        try {
+          await client.request(
+            post(`/items/${relatedCollection}${pCtx}`, { ...batch[i], [manyField]: parentId })
+          )
+          out.push({ line: ready[i].line, error: null })
+        } catch (err) {
+          out.push({ line: ready[i].line, error: err })
+        }
+      }
+    } finally {
+      localCreateAtRef.current = Date.now()
+      qc.invalidateQueries({ queryKey: ['o2m-rows', relatedCollection, manyField, parentId] })
+      setBulkAdding(false)
+    }
+    const added = out.filter((r) => r.error == null).length
+    if (added) toast.success(`Added ${added} ${added === 1 ? 'line' : 'lines'}`)
+    return out
+  }
+
   async function addBulkRows(useDefaults: boolean) {
     const n = Math.max(1, Math.min(100, bulkCount))
     const rowData = useDefaults ? { ...rowDefaultSeed, ...defaultValues } : { ...rowDefaultSeed }
@@ -7649,12 +7723,20 @@ export function InlineTableField({
    *  row's rules re-run per touched field exactly as a live edit would
    *  (probe → changed_field passes, auto targets blanked, locks honoured), and
    *  the result goes out through the grid's OWN write path for its mode. */
-  async function applyBulkEdit(touched: Record<string, unknown>) {
+  async function applyBulkEdit(
+    touched: Record<string, unknown>,
+    more?: { multiply?: Record<string, number> }
+  ) {
     const pinned = bulkBasesRef.current
     await applyValuesToTargets(
       touched,
       visibleRowTargets().filter((t) => selectedIds.has(t.key)),
-      { clearSelection: true, noun: 'row', baseOf: (id) => pinned.get(id) }
+      {
+        clearSelection: true,
+        noun: 'row',
+        baseOf: (id) => pinned.get(id),
+        multiply: more?.multiply
+      }
     )
     bulkBasesRef.current = new Map()
   }
@@ -7692,7 +7774,7 @@ export function InlineTableField({
     return out
   }
   async function applyValuesToTargets(
-    touched: Record<string, unknown>,
+    touchedAll: Record<string, unknown>,
     targets: RowTarget[],
     opts: {
       clearSelection: boolean
@@ -7701,10 +7783,13 @@ export function InlineTableField({
        *  the person's dialog opened (army9 b09 HIGH). Absent = the base of the
        *  read the grid shows now (an instant action, nothing held open). */
       baseOf?: (rowId: string) => Promise<number | null> | undefined
+      /** Number fields scaled per row (bulk-multiply.ts): each row's own figure × the factor. */
+      multiply?: Record<string, number>
     }
   ) {
-    const keys = Object.keys(touched)
-    if (keys.length === 0 || targets.length === 0) return
+    const allKeys = [...new Set([...Object.keys(touchedAll), ...Object.keys(opts.multiply ?? {})])]
+    if (allKeys.length === 0 || targets.length === 0) return
+    const typeOf = (f: string) => cols.find((c) => c.field === f)?.type
     const ruleTargetKeys = (rowRules ?? [])
       .filter((r) => (r as { target_type?: string }).target_type !== 'lock')
       .map((r) => (r as { target_field: string }).target_field)
@@ -7715,6 +7800,10 @@ export function InlineTableField({
     ])
     const plan: Array<{ t: RowTarget; changes: Record<string, unknown> }> = []
     for (const t of targets) {
+      // This row's values: the set ones, plus its own figures multiplied (a row with no figure
+      // in a multiplied field leaves that field as it is).
+      const touched = rowValues(touchedAll, opts.multiply, t.row, typeOf)
+      const keys = Object.keys(touched)
       let cur = applyComputedFields({ ...t.row, ...touched })
       let locks: string[] = []
       let expected: Record<string, unknown> | undefined
@@ -8878,6 +8967,18 @@ export function InlineTableField({
                   />
                 )
               })}
+          {!readOnly && activeView === 'original' && pasteRows && (
+            <button
+              type='button'
+              onClick={() => setPasteOpen(true)}
+              disabled={bulkAdding}
+              data-tip='Paste rows copied from a spreadsheet; you see what each line becomes first'
+              className='inline-flex h-6 items-center gap-1 rounded border border-slate-200 px-2 text-slate-600 transition-colors hover:border-slate-400 hover:text-slate-800 disabled:opacity-50 dark:border-border dark:text-slate-300'
+            >
+              <ClipboardPaste className='h-3 w-3' aria-hidden='true' />
+              {pasteRows.label ?? 'Paste rows'}
+            </button>
+          )}
           {activeView === 'original' && rows.length + pendingRows.length > 0 && (
             <button
               type='button'
@@ -11338,6 +11439,18 @@ export function InlineTableField({
             </div>
           )
         })()}
+
+      {pasteRows && !readOnly && (
+        <PasteRowsDialog
+          open={pasteOpen}
+          onOpenChange={setPasteOpen}
+          config={pasteRows}
+          kinds={pasteKinds}
+          labels={pasteLabels}
+          lookup={lookupPasted}
+          onAdd={addPastedRows}
+        />
+      )}
 
       <GridBulkEditDialog
         open={bulkEditOpen}
