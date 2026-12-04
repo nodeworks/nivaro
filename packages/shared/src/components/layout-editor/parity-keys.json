@@ -1962,6 +1962,15 @@
     "layout_types": ["grouped", "table", "file", "addendum", "detail", "summary"]
   },
   {
+    "key": "field.lock_conditions.reason",
+    "label": "Lock condition: reason shown on the form",
+    "home": "inspector",
+    "tab_or_section": "Rules",
+    "scope": "form",
+    "status": "add",
+    "layout_types": ["grouped", "table", "file", "addendum", "detail", "summary"]
+  },
+  {
     "key": "field.lock_conditions.role_ids",
     "label": "Lock condition: roles",
     "home": "inspector",

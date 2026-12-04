@@ -237,7 +237,8 @@ export const FieldRenderer = memo(function FieldRenderer({
   onCountChange,
   displayOnly,
   prefillParentId,
-  pinnedOption
+  pinnedOption,
+  lockedReason
 }: {
   field: CMSField
   value: unknown
@@ -260,6 +261,8 @@ export const FieldRenderer = memo(function FieldRenderer({
   prefillParentId?: string
   /** M2O pickers: a floating first option (see RelationCombobox `pinned`). */
   pinnedOption?: { id: unknown; tag?: string } | null
+  /** A lines grid locked by the form (a placement lock rule): why, shown above the rows. */
+  lockedReason?: string
 }) {
   const drill = useDrilldown()
   // Realtime round 3 item 8: long text co-edits live inside the record form (null elsewhere).
@@ -1040,6 +1043,7 @@ export const FieldRenderer = memo(function FieldRenderer({
             sectionGroupBy={sectionGroupBy}
             freezeFirstColumn={freezeFirstColumn}
             fillViewport={opts.fill_viewport === true}
+            lockedNote={lockedReason}
             rowFilter={rowFilter}
             rowDefaults={rowDefaults}
             allocateDrawer={allocateDrawer}

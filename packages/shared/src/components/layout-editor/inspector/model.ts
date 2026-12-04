@@ -231,6 +231,9 @@ export interface LockCondition {
   pipeline_id?: string
   state_keys?: string[]
   role_ids?: string[]
+  /** What the form says while this condition locks the field (plain words); unset = the
+   *  generic "Locked while the record is in …" / "Locked for your role". */
+  reason?: string
 }
 
 export function lockConditionsOf(p: PlacementRow | null): LockCondition[] {

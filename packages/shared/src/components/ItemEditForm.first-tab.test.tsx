@@ -107,6 +107,7 @@ function makeClient() {
     request: vi.fn(async (cmd: { _method?: string; _path: string }) => {
       const p = cmd._path
       if (p === '/collection-layouts/active') return { data: LAYOUT }
+      if (p === '/users/me') return { data: { role: 'r-vendor-desk' } }
       if (p === '/field-config/bids' || p === '/field-config/bids/project') return { data: FIELDS }
       if (p === '/collections/bids') return { data: { display_name: 'Bids' } }
       if (p === '/items/bids/1') return { data: { id: 1, a: 'A', b: 'B', l: 'L' } }
@@ -328,6 +329,40 @@ describe('placement hide_when_empty', () => {
     await mount()
     await openTab('__general__')
     expect(fieldEl('u')).not.toBeNull()
+  })
+})
+
+// A lock condition may carry its own words (Rob 2026-12-03: "Lines are locked while the bid
+// is with the vendor"); without them the generic sentence stays.
+describe('lock condition reason', () => {
+  const withLock = (cond: Record<string, unknown>) => {
+    const l = layout({ first_tab: { label: 'Details', sections: true } })
+    l.assignments = l.assignments.map((a) =>
+      a.field === 'a' ? { ...a, lock_conditions: JSON.stringify([cond]) } : a
+    )
+    return l
+  }
+  const reasonOf = () =>
+    fieldEl('a')
+      ?.closest('[data-field]')
+      ?.querySelector('[data-lock-reason]')
+      ?.getAttribute('aria-label') ??
+    host.querySelector('[data-lock-reason]')?.getAttribute('aria-label')
+  it('a matching condition with a reason shows that reason', async () => {
+    LAYOUT = withLock({
+      type: 'role',
+      role_ids: ['r-vendor-desk'],
+      reason: ' Set by the vendor desk. '
+    })
+    await mount()
+    await openTab('__general__')
+    expect(reasonOf()).toBe('Set by the vendor desk.')
+  })
+  it('without a reason the generic sentence stays', async () => {
+    LAYOUT = withLock({ type: 'role', role_ids: ['r-vendor-desk'] })
+    await mount()
+    await openTab('__general__')
+    expect(reasonOf()).toBe('Locked for your role')
   })
 })
 
