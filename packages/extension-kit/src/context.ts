@@ -223,6 +223,10 @@ export interface ExtensionMailSendOptions {
   item?: string | number
   /** Logged as the mail-log template name (groups the delivery board). */
   template?: string
+  /** One-time secrets the mail carries (an invitation code, a link holding one): the recipient
+   *  gets them whole, every copy the mail log keeps has them masked, and the logged mail is
+   *  never resent or retried. Older cores ignore it. */
+  logRedact?: string[]
 }
 
 /** `ctx.mail.send` answer. `status`: 'sent' (ok), 'caught' (ok — mail test mode with a catch

@@ -1305,6 +1305,9 @@ export async function sendRawMail(opts: {
   resentBy?: string | null
   /** See MailOptions.autoRetry (migration 536) — opt-in. */
   autoRetry?: boolean
+  /** See MailOptions.logRedact: one-time secrets masked in every logged copy; such a row is
+   *  never resent or retried. */
+  logRedact?: string[]
 }): Promise<MailResult> {
   // Chaos drill (#333 → registry #2827): a mail_down fault makes sends fail like a dead SMTP
   // host would, verifying the callers' failure paths (mail log, outbox).
@@ -1437,6 +1440,7 @@ export async function sendRawMail(opts: {
     resendOf: _resendOf,
     resentBy: _resentBy,
     autoRetry: _autoRetry,
+    logRedact: _logRedact,
     cc: _cc,
     replyTo,
     ...mailOpts
@@ -1447,11 +1451,14 @@ export async function sendRawMail(opts: {
   const replyHeader = replyList.length
     ? { replyTo: replyList.length === 1 ? replyList[0] : replyList }
     : {}
-  // The STORED copy names what a mail-log Resend would lose (services/mail-no-resend.ts).
-  const logBody = markNoResend(html, [
+  // The STORED copy names what a mail-log Resend would lose (services/mail-no-resend.ts), with
+  // any one-time secret masked (logRedact; such a row is never resent: 'secret').
+  const rawSecret = (opts.logRedact ?? []).some((v) => typeof v === 'string' && v !== '')
+  const logBody = markNoResend(redactLoggedBody(html, opts.logRedact), [
     ...(opts.attachments?.length ? (['attachments'] as const) : []),
     ...(ccOriginal.length ? (['cc'] as const) : []),
-    ...(replyList.length ? (['reply-to'] as const) : [])
+    ...(replyList.length ? (['reply-to'] as const) : []),
+    ...(rawSecret ? (['secret'] as const) : [])
   ])
   let caughtLogId: number | null = null
   if (routed.caught.length) {
@@ -1530,8 +1537,9 @@ export async function sendRawMail(opts: {
       item: opts.item,
       ms: Date.now() - sendStarted,
       ...resend,
-      // Attachments and a text alternative are not stored: a replay would lose them.
-      autoRetry: opts.autoRetry === true && !opts.text && !opts.attachments?.length
+      // Attachments and a text alternative are not stored: a replay would lose them. A masked
+      // secret could not be replayed either.
+      autoRetry: opts.autoRetry === true && !opts.text && !opts.attachments?.length && !rawSecret
     })
     // A hard bounce marks the address (#1299); the send's error still surfaces.
     await recordBouncesFromError(err, routed.to).catch(() => undefined)

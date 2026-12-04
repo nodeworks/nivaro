@@ -47,7 +47,7 @@ vi.mock('../../../services/mail-suppressions.js', () => ({
   recordBouncesFromError: async () => undefined
 }))
 
-import { redactLoggedBody, sendMail } from '../../../services/mail.js'
+import { redactLoggedBody, sendMail, sendRawMail } from '../../../services/mail.js'
 import { noResendParts } from '../../../services/mail-no-resend.js'
 
 beforeEach(() => {
@@ -98,5 +98,36 @@ describe('mail log redaction', () => {
     expect(String(sent[0]?.html)).toContain(`href="https://portal.test/reset#token=${token}"`)
     await vi.waitFor(() => expect(logged).toHaveLength(1))
     expect(String(logged[0].body)).not.toContain(token)
+  })
+
+  it('a raw send (ctx.mail.send) with logRedact: sent whole, logged masked, never resent', async () => {
+    const code = 'Zx9-invitation-code_0123456789abcdef'
+    const link = `https://vendors.test/invite#code=${code}`
+    const res = await sendRawMail({
+      to: 'pat@supplier.test',
+      subject: 'You are invited',
+      html: `<p><a href="${link}">Set up your account</a></p>`,
+      template: 'vendor-portal-invite',
+      skipDigest: true,
+      logRedact: [code, link]
+    })
+    expect(res.status).toBe('sent')
+    expect(String(sent[0]?.html)).toContain(link)
+    expect(sent[0]).not.toHaveProperty('logRedact')
+    await vi.waitFor(() => expect(logged).toHaveLength(1))
+    expect(String(logged[0].body)).not.toContain(code)
+    expect(noResendParts(logged[0].body)).toEqual(['secret'])
+  })
+
+  it('a raw send without logRedact is logged as before (no secret mark)', async () => {
+    await sendRawMail({
+      to: 'pat@supplier.test',
+      subject: 'Plain',
+      html: '<p>hello</p>',
+      skipDigest: true
+    })
+    await vi.waitFor(() => expect(logged).toHaveLength(1))
+    expect(String(logged[0].body)).toContain('hello')
+    expect(noResendParts(logged[0].body)).toEqual([])
   })
 })

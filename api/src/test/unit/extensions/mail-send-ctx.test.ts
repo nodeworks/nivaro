@@ -159,4 +159,12 @@ describe('ctx.mail.send', () => {
     expect(r.ok).toBe(false)
     expect(mail.sendRawMail).not.toHaveBeenCalled()
   })
+
+  it('passes logRedact (non-empty strings only) through to sendRawMail; none = no key', async () => {
+    const { send } = members()
+    await send({ ...opts, logRedact: ['secret-code', '', 7 as never] })
+    expect(mail.sendRawMail.mock.calls[0][0]).toMatchObject({ logRedact: ['secret-code'] })
+    await send(opts)
+    expect(mail.sendRawMail.mock.calls[1][0]).not.toHaveProperty('logRedact')
+  })
 })

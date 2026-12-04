@@ -800,6 +800,8 @@ const MAIL_NOT_SENT: Record<string, string> = {
  * (skipDigest) and never stamped for an automatic retry, whatever the caller passes: the
  * extension decides what a failure means (a vendor send must not move a record on a later
  * retry). Never throws: a mail-server failure answers {ok:false, error, logId of the failed row}.
+ * `logRedact` (one-time secrets) is passed through: the mail log masks them and marks the row
+ * never to be resent.
  */
 export async function extensionMailSend(
   opts: Parameters<NonNullable<ExtensionContext['mail']['send']>>[0]
@@ -836,6 +838,9 @@ export async function extensionMailSend(
       }
     if (to.length === 0)
       return { ok: false, status: 'dropped', logId: null, error: 'No recipient address.' }
+    const redact = Array.isArray(opts.logRedact)
+      ? opts.logRedact.filter((v): v is string => typeof v === 'string' && v !== '')
+      : []
     const r = await sendRawMail({
       to,
       ...(cc.length ? { cc } : {}),
@@ -846,6 +851,8 @@ export async function extensionMailSend(
       collection: opts.collection ?? null,
       item: opts.item ?? null,
       template: opts.template ?? null,
+      // One-time secrets: masked in the mail log, and that row is never resent (sendRawMail).
+      ...(redact.length ? { logRedact: redact } : {}),
       skipDigest: true
     })
     if (r.status === 'sent') return { ok: true, status: 'sent', logId: r.log_id }
