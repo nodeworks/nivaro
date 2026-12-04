@@ -101,13 +101,13 @@ describe('mail log redaction', () => {
   })
 
   it('a raw send (ctx.mail.send) with logRedact: sent whole, logged masked, never resent', async () => {
-    const code = 'Zx9-invitation-code_0123456789abcdef'
-    const link = `https://vendors.test/invite#code=${code}`
+    const code = 'Zx9-one-time-code_0123456789abcdef'
+    const link = `https://app.example.test/start#code=${code}`
     const res = await sendRawMail({
       to: 'pat@supplier.test',
-      subject: 'You are invited',
-      html: `<p><a href="${link}">Set up your account</a></p>`,
-      template: 'vendor-portal-invite',
+      subject: 'Your link',
+      html: `<p><a href="${link}">Open the link</a></p>`,
+      template: 'one-time-link',
       skipDigest: true,
       logRedact: [code, link]
     })
