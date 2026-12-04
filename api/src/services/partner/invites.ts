@@ -240,14 +240,14 @@ export async function createPartnerInvite(
   const existing = await accountExists(db, email)
   const send = !needsStaffApproval && !existing
   const origin = send ? partnerInviteOrigin(cfg, ws.workspaceId) : null
-  if (send && !origin)
-    throw asStaff
-      ? partnerAdminError(
-          409,
-          'PARTNER_NO_ACTIVE_HOST',
-          'This workspace has no active partner host for the invitation link.'
-        )
-      : refuse('BUSY')
+  // Staff learn about a missing host; an org admin's request never differs by address (a missing
+  // host just means no mail leaves, like for any other address that is not mailed).
+  if (asStaff && send && !origin)
+    throw partnerAdminError(
+      409,
+      'PARTNER_NO_ACTIVE_HOST',
+      'This workspace has no active partner host for the invitation link.'
+    )
 
   const code = randomBytes(32).toString('base64url')
   const now = new Date()
@@ -275,16 +275,29 @@ export async function createPartnerInvite(
     })
   })
   if (send && origin) {
-    const ok = await mailInvite({
+    const mail = {
       to: email,
       code,
       origin,
       orgName: String(org.name ?? ''),
       workspaceName: ws.name
-    })
-    if (!ok) {
-      await db('nivaro_partner_invites').where({ id: inviteId }).update({ revoked_at: new Date() })
-      throw refuse('BUSY')
+    }
+    const revoke = () =>
+      db('nivaro_partner_invites')
+        .where({ id: inviteId })
+        .update({ revoked_at: new Date() })
+        .catch(() => undefined)
+    if (asStaff) {
+      if (!(await mailInvite(mail))) {
+        await revoke()
+        throw refuse('BUSY')
+      }
+    } else {
+      // An org admin's request never waits on the mailer and never learns its outcome: the answer
+      // is the same for a new address, an existing account and a failed send.
+      void mailInvite(mail)
+        .then((ok) => (ok ? undefined : revoke()))
+        .catch(() => revoke())
     }
   }
   await logged({

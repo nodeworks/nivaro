@@ -44,7 +44,8 @@ const SAFE_DETAIL_KEYS = new Set([
   'source',
   'filename',
   'email_domain',
-  'method'
+  'method',
+  'member'
 ])
 /** Detail keys whose value is a list of field names (cut to the view's readable fields). */
 const FIELD_LIST_KEYS = new Set(['fields', 'changed', 'changed_fields'])
@@ -195,6 +196,30 @@ function parseDetail(v: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * One organisation's own people: the ids (lower case) and their display names. Anyone else
+ * (staff, a removed member) is not in either, and reads "Staff" wherever names are shown.
+ */
+export async function partnerOrgNames(
+  orgId: string
+): Promise<{ own: Set<string>; names: Map<string, string> }> {
+  const members = (await db('nivaro_partner_members')
+    .where('org_id', orgId)
+    .select('user_id')) as Array<{ user_id: string }>
+  const own = new Set(members.map((m) => String(m.user_id).toLowerCase()))
+  const names = new Map<string, string>()
+  if (own.size) {
+    const users = (await db('nivaro_users')
+      .whereIn('id', [...own])
+      .select('id', 'first_name', 'last_name', 'email')) as Array<Record<string, unknown>>
+    for (const u of users) {
+      const full = [u.first_name, u.last_name].filter(Boolean).join(' ').trim()
+      names.set(String(u.id).toLowerCase(), full || String(u.email ?? 'Partner'))
+    }
+  }
+  return { own, names }
+}
+
+/**
  * One organisation's partner activity, newest first. Names come only for the organisation's own
  * people; anyone else (staff, a removed member) reads "Staff".
  */
@@ -211,20 +236,7 @@ export async function listPartnerActivity(where: {
   if (where.collection) q.where('collection', where.collection)
   if (where.item) q.where('item', where.item)
   const rows = (await q.orderBy('id', 'desc').limit(limit)) as Array<Record<string, unknown>>
-  const members = (await db('nivaro_partner_members')
-    .where('org_id', where.orgId)
-    .select('user_id')) as Array<{ user_id: string }>
-  const own = new Set(members.map((m) => String(m.user_id).toLowerCase()))
-  const names = new Map<string, string>()
-  if (own.size) {
-    const users = (await db('nivaro_users')
-      .whereIn('id', [...own])
-      .select('id', 'first_name', 'last_name', 'email')) as Array<Record<string, unknown>>
-    for (const u of users) {
-      const full = [u.first_name, u.last_name].filter(Boolean).join(' ').trim()
-      names.set(String(u.id).toLowerCase(), full || String(u.email ?? 'Partner'))
-    }
-  }
+  const { own, names } = await partnerOrgNames(where.orgId)
   return rows.map((r) => {
     const uid = r.user_id == null ? null : String(r.user_id)
     const key = uid?.toLowerCase() ?? ''

@@ -73,15 +73,21 @@ export async function teamRoutes(app: FastifyInstance): Promise<void> {
         if (body.status !== 'active' && body.status !== 'disabled')
           throw new PartnerRefusal('INVALID')
         if (self && body.status === 'disabled') throw new PartnerRefusal('NOT_ALLOWED')
+        // Turning a person back on (it may undo a staff disable and opens a setup window) is staff's.
+        if (body.status !== 'disabled') throw new PartnerRefusal('NOT_ALLOWED')
         await setPartnerMemberStatus(app, String(member.user_id), body.status, caller.userId)
-        await partnerAudit(app, req, caller, 'team_change', undefined, { status: body.status })
+        await partnerAudit(app, req, caller, 'team_change', undefined, {
+          status: body.status,
+          member: String(member.user_id)
+        })
       } else {
         if (typeof body.is_org_admin !== 'boolean') throw new PartnerRefusal('INVALID')
         // Nobody removes their own admin rights: an organisation is never left with none by it.
         if (self && body.is_org_admin === false) throw new PartnerRefusal('NOT_ALLOWED')
         await setPartnerOrgAdmin(String(member.user_id), body.is_org_admin, caller.userId)
         await partnerAudit(app, req, caller, 'team_change', undefined, {
-          kind: body.is_org_admin ? 'admin_on' : 'admin_off'
+          kind: body.is_org_admin ? 'admin_on' : 'admin_off',
+          member: String(member.user_id)
         })
       }
       return { data: { ok: true } }

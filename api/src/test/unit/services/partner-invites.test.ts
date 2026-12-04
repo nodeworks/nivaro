@@ -172,6 +172,37 @@ describe('createPartnerInvite', () => {
     expect(mail).toHaveBeenCalledTimes(1)
   })
 
+  it("an org admin's invite answers the same whatever the mailer does, and never waits for it", async () => {
+    const org = await fx.seedOrg(d, { domains: ['acme.example', 'internal.example'] })
+    const admin = await fx.seedMember(d, org, { admin: true })
+    const by = { orgId: org, by: admin, asStaff: false }
+    const shape = (r: { inviteId: number; needsStaffApproval: boolean }) => ({
+      keys: Object.keys(r),
+      needs: r.needsStaffApproval
+    })
+    const ok = await inv.createPartnerInvite(app(), { ...by, email: 'one@acme.example' })
+    mail.mockImplementationOnce(async () => {
+      throw new Error('smtp down')
+    })
+    const threw = await inv.createPartnerInvite(app(), { ...by, email: 'two@acme.example' })
+    mail.mockImplementationOnce(async () => ({ status: 'failed' }) as never)
+    const failed = await inv.createPartnerInvite(app(), { ...by, email: 'three@acme.example' })
+    const taken = await inv.createPartnerInvite(app(), { ...by, email: 'staff@internal.example' })
+    for (const r of [threw, failed, taken]) expect(shape(r)).toEqual(shape(ok))
+    // A mail that never left leaves no live invite (revoked in the background).
+    await vi.waitFor(async () => {
+      const live = await d('nivaro_partner_invites')
+        .whereIn('id', [threw.inviteId, failed.inviteId])
+        .whereNull('revoked_at')
+      expect(live).toHaveLength(0)
+    })
+    // An org admin's request is not refused for a missing host either.
+    await d('nivaro_partner_hosts').update({ status: 'disabled' })
+    forgetPartnerConfig()
+    const nohost = await inv.createPartnerInvite(app(), { ...by, email: 'four@acme.example' })
+    expect(shape(nohost)).toEqual(shape(ok))
+  })
+
   it('a staff invite to an address that already has an account says so (nothing sent)', async () => {
     const org = await fx.seedOrg(d)
     const out = await inv.createPartnerInvite(app(), {
