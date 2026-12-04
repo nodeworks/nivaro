@@ -825,6 +825,10 @@ export interface ExtensionContext {
     authenticate: (req: FastifyRequest, reply: FastifyReply) => Promise<void>
     requireAuth: (req: FastifyRequest, reply: FastifyReply) => Promise<void>
     requireAdmin: (req: FastifyRequest, reply: FastifyReply) => Promise<void>
+    /** Is this person an administrator right now (active, not redacted, admin role — the same
+     *  judgement requireAdmin makes for a request)? For work that acts later on someone's
+     *  earlier say-so (a scheduled publish). Optional: an older API does not provide it. */
+    isActiveAdmin?: (userId: string | null | undefined) => Promise<boolean>
   }
   /** Cloud-only context — populated when Nivaro Cloud (isNivaroCloud) is on. */
   cloud?: {

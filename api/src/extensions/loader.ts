@@ -10,7 +10,12 @@ import {
   registerTrigger
 } from '../flows/registry.js'
 import { hooks } from '../hooks/registry.js'
-import { authenticate, requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import {
+  authenticate,
+  isActiveAdmin,
+  requireAdmin,
+  requireAuth
+} from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { registerPortalLinks } from '../services/app-links.js'
 import { registerBriefLine } from '../services/approval-brief-lines.js'
@@ -995,7 +1000,7 @@ export function registrationMembers(
         origin: entry.origin ?? (entry.user ? 'person' : 'machine')
       })
     },
-    auth: { authenticate, requireAuth, requireAdmin },
+    auth: { authenticate, requireAuth, requireAdmin, isActiveAdmin },
     hooks: {
       before: (collection, action, fn) => {
         note('hooks')
