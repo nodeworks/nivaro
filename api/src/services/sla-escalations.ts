@@ -185,7 +185,8 @@ export async function runSlaEscalations(app: FastifyInstance | null): Promise<st
               await notifyUser(app, uid, {
                 subject: built.subject,
                 category: 'sla',
-                message: `${friendly} has been breached for ${Math.round(hoursPast)}h in "${rule.state_key}" with no acknowledgment. Open it and acknowledge to stop further escalation.`,
+                // The step's label (the mail builder read it), never the raw state key.
+                message: `${friendly} has been breached for ${Math.round(hoursPast)}h in "${String(built.data.state_label ?? rule.state_key)}" with no acknowledgment. Open it and acknowledge to stop further escalation.`,
                 collection: linkCollection,
                 item: linkItem,
                 target: {
