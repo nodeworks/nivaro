@@ -6817,6 +6817,26 @@ function ItemEditFormView({
 
   // ── Layout / groups ────────────────────────────────────────────────────────
   const assignments: SlotAssignment[] = activeLayoutData?.assignments ?? []
+  // Placement `overrides.hide_when_empty` (a read-only note under a grid, EFP bid "Changes"):
+  // the field shows only while it has a value; blank, it takes no space at all. Never on the
+  // design canvas, never a required field (an empty required field must stay in reach).
+  const hideWhenEmptyFields = useMemo(() => {
+    const out = new Set<string>()
+    for (const a of activeLayoutData?.assignments ?? []) {
+      const ov = (
+        typeof a.overrides === 'string'
+          ? parseJson<Record<string, unknown>>(a.overrides)
+          : a.overrides
+      ) as Record<string, unknown> | null
+      if (ov?.hide_when_empty === true) out.add(a.field)
+    }
+    return out
+  }, [activeLayoutData])
+  const shownWhenFilled = (f: CMSField) =>
+    designOn ||
+    f.required ||
+    !hideWhenEmptyFields.has(f.field) ||
+    !(isEmptyValue(draft[f.field]) || String(draft[f.field]).trim() === '')
 
   // ── Lock condition data ────────────────────────────────────────────────────
   const hasLockConditions = assignments.some((a) => a.lock_conditions)
@@ -12871,7 +12891,7 @@ function ItemEditFormView({
             !isSentinelKey(f.field) &&
             (layoutId === null || f.layout_assigned !== false)
         )
-      : ungroupedFields.filter((f) => !f.hidden)
+      : ungroupedFields.filter((f) => !f.hidden && shownWhenFilled(f))
     if (visible.length === 0) return null
     return dwrap(
       { kind: 'group', key: '__ungrouped__' },
@@ -12997,7 +13017,7 @@ function ItemEditFormView({
       ? swappedGroups.has(activeChild?.id ?? -1)
       : false
     const activeFields = (groupedMap[activeChild?.key ?? ''] ?? []).filter(
-      (f) => showHiddenDesign || !f.hidden
+      (f) => (showHiddenDesign || !f.hidden) && shownWhenFilled(f)
     )
     // PDF slot: check if assigned to the active child tab or to the container itself
     const pdfInContainer =
@@ -13365,7 +13385,7 @@ function ItemEditFormView({
       typeof x === 'string' ? { field: x, width: 2 as const } : x
     )
     const isSwapped = swapCfg?.enabled ? swappedGroups.has(g.id) : false
-    const baseFields = groupedMap[g.key] ?? []
+    const baseFields = (groupedMap[g.key] ?? []).filter(shownWhenFilled)
     // A rollup whose live total has moved away from the stored one shows both
     // figures and the difference — on an addendum that difference IS the
     // amendment, and replacing the old number with the new one hides it.
@@ -13678,7 +13698,7 @@ function ItemEditFormView({
           ? ungroupedFields
           : [...ungroupedFields, ...sectionGroups.flatMap((g) => groupedMap[g.key] ?? [])]
         : (groupedMap[tabKey] ?? [])
-    ).filter((f) => showHiddenDesign || !f.hidden)
+    ).filter((f) => (showHiddenDesign || !f.hidden) && shownWhenFilled(f))
     const ownersHere = ownersInGroup && ownersGroupKey === tabKey && showPipeline
     const pdfHere = pdfInGroup && pdfGroupKey === tabKey && !isNew
     const widgetsHereTab = widgetSlots.filter((ws) => (ws.group_key ?? null) === tabKey)

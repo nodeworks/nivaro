@@ -364,6 +364,37 @@ export function ConfirmChangeSetting() {
   )
 }
 
+/** Placement `hide_when_empty`: the field shows only while it has a value (a read-only
+ *  note under a grid that would otherwise say "—"). Required fields always show. */
+export function HideWhenEmptyToggle() {
+  const ctx = useFieldCtx()
+  const { ov, info, row } = ctx
+  if (row.field.startsWith('__')) return null
+  const required =
+    ov.required === true ||
+    (ov.required === undefined && !!(info.global as { required?: unknown } | null)?.required)
+  return (
+    <Toggle
+      k='field.hide_when_empty'
+      label='Hide while empty'
+      effect={
+        required
+          ? 'A required field always shows; switch Required off to hide it while empty.'
+          : 'Shows only when it has a value; empty, it takes no space on the form.'
+      }
+      checked={ov.hide_when_empty === true && !required}
+      disabled={required}
+      onChange={(v) =>
+        ctx.setOverride(
+          'hide_when_empty',
+          v ? true : undefined,
+          v ? `Hide ${info.label} while empty` : `Always show ${info.label}`
+        )
+      }
+    />
+  )
+}
+
 export function RepeatLastToggle() {
   const ctx = useFieldCtx()
   const { ov, info, row } = ctx

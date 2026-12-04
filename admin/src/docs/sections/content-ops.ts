@@ -2058,7 +2058,7 @@ export const contentOpsGridPresets: DocSection = {
     { type: 'h3', text: 'Fill the screen' },
     {
       type: 'p',
-      text: "An inline-table field may carry `options.fill_viewport: true` (layout-local; grid ⚙ → Grid → Fill the screen): the grid starts as tall as the screen, from its top edge to the bottom of the window less a small gap and never under 320 px, and its rows scroll inside it under a header row that stays put. It is measured when the grid shows and again when the window or the grid's field changes size; a grid on a tab that is not open is not measured. Phones keep the grid at its own height, so the page is the only thing that scrolls. Meant for a grid that has a tab of its own."
+      text: "An inline-table field may carry `options.fill_viewport: true` (layout-local; grid ⚙ → Grid → Fill the screen): the grid takes exactly the space left on the page, so the page itself does not scroll and everything under the grid (other fields, the card's padding) stays in view; never under 320 px (below that the page scrolls as before). Inside it the rows scroll between a header row pinned at the top and the totals row and + Add row pinned at the bottom, and the table reaches the bottom edge even with no lines. It is measured when the grid shows and again whenever the window or anything on the page changes size; a grid on a tab that is not open is not measured. Phones keep the grid at its own height, so the page is the only thing that scrolls. Meant for a grid that has a tab of its own."
     },
     { type: 'h3', text: 'Row lints' },
     {

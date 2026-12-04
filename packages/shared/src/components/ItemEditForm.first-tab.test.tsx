@@ -57,10 +57,15 @@ const FIELDS = [
   field('a', 'round', 0),
   field('b', 'terms', 0),
   field('l', 'lines_tab', 0),
+  // Empty on the record: a read-only note under the lines (EFP bid "Changes").
+  field('c', 'lines_tab', 1),
   { ...field('u', '', 2), group_key: null, required: true }
 ]
 
-function layout(conditions: unknown): ActiveLayoutData {
+function layout(
+  conditions: unknown,
+  overrides: Record<string, Record<string, unknown>> = {}
+): ActiveLayoutData {
   return {
     layout: {
       id: 9,
@@ -78,7 +83,8 @@ function layout(conditions: unknown): ActiveLayoutData {
         field: f.field,
         sort: f.sort,
         group_key: f.group_key,
-        is_visible: true
+        is_visible: true,
+        overrides: overrides[f.field] ? JSON.stringify(overrides[f.field]) : null
       })),
       {
         field: '__comments__',
@@ -297,6 +303,31 @@ describe('tab mode opening tab', () => {
     await mount()
     expect(active('lines_tab')).toBe(true)
     expect(active('__general__')).toBe(false)
+  })
+})
+
+// Placement overrides.hide_when_empty (Rob 2026-12-03: a new bid's Lines tab showed
+// "Changes" and two dashes under the grid): the field shows only while it has a value.
+describe('placement hide_when_empty', () => {
+  const FT = { first_tab: { label: 'Details', sections: true } }
+  it('without it an empty field shows as today', async () => {
+    LAYOUT = layout(FT)
+    await mount()
+    await openTab('lines_tab')
+    expect(fieldEl('c')).not.toBeNull()
+  })
+  it('an empty field with it takes no space; a filled one still shows', async () => {
+    LAYOUT = layout(FT, { c: { hide_when_empty: true }, l: { hide_when_empty: true } })
+    await mount()
+    await openTab('lines_tab')
+    expect(fieldEl('c')).toBeNull()
+    expect(fieldEl('l')).not.toBeNull()
+  })
+  it('a required field always shows, even empty', async () => {
+    LAYOUT = layout(FT, { u: { hide_when_empty: true } })
+    await mount()
+    await openTab('__general__')
+    expect(fieldEl('u')).not.toBeNull()
   })
 })
 

@@ -1872,6 +1872,15 @@
     "layout_types": ["grouped", "addendum", "detail", "summary"]
   },
   {
+    "key": "field.hide_when_empty",
+    "label": "Hide while empty (placement hide_when_empty)",
+    "home": "inspector",
+    "tab_or_section": "Rules",
+    "scope": "form",
+    "status": "add",
+    "layout_types": ["grouped", "addendum", "detail", "summary"]
+  },
+  {
     "key": "field.repeat_last",
     "label": "Repeat last value from the person's own last revision (#2706)",
     "home": "inspector",
