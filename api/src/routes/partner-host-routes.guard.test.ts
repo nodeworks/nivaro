@@ -378,12 +378,22 @@ describe('partner host name (source)', () => {
     expect(readers).toEqual(['services/partner-hosts.ts'])
   })
 
+  it('partnerHostName stays private to partner-hosts.ts', () => {
+    const src = files.find((f) => f.rel === 'services/partner-hosts.ts')?.src ?? ''
+    expect(src).not.toMatch(/export\s+(async\s+)?function\s+partnerHostName\b/)
+    expect(src).not.toMatch(/export\s*\{[^}]*\bpartnerHostName\b/)
+    const callers = files
+      .filter((f) => f.rel !== 'services/partner-hosts.ts' && /\bpartnerHostName\(/.test(f.src))
+      .map((f) => f.rel)
+    expect(callers).toEqual([])
+  })
+
   it('partner-hosts.ts reads the request host in partnerHostName only', () => {
     // Code only: the comments describe req.hostname.
     const src = (files.find((f) => f.rel === 'services/partner-hosts.ts')?.src ?? '')
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/^\s*\/\/.*$/gm, '')
-    const start = src.indexOf('export function partnerHostName(')
+    const start = src.indexOf('function partnerHostName(')
     const end = src.indexOf('\n}\n', start)
     expect(start).toBeGreaterThan(0)
     const reads = [...src.matchAll(/req\.hostname|headers\.host\b|x-forwarded-host'?\]/g)]

@@ -52,7 +52,7 @@ export type PartnerHost = {
 
 export const PARTNER_PROOF_HEADER = 'x-nivaro-partner-proof'
 /** The partner host name the edge says the request arrived on. Read only beside a VALID proof
- *  (partnerHostName); dropped with the proof by partnerHostGate. */
+ *  (partnerHostName); dropped with the proof by partnerHostGate on every request. */
 export const PARTNER_HOST_HEADER = 'x-nivaro-partner-host'
 
 /** One sign-in / identity route every partner host needs, with the methods it answers.
@@ -178,7 +178,12 @@ export function partnerHostsProblem(env: NodeJS.ProcessEnv = process.env): strin
     : null
   if (parsed.hosts.length === 0)
     return `${bad ? `${bad}; ` : ''}PARTNER_HOSTS names no usable host: every request carrying the proof is refused`
-  return bad ? `${bad} — a proof on those hosts is refused everywhere` : null
+  const many =
+    parsed.hosts.length > 1
+      ? `PARTNER_HOSTS names ${parsed.hosts.length} hosts sharing ONE proof: the host is chosen by ${PARTNER_HOST_HEADER} (else the request host), so the edge MUST set it itself and overwrite any client copy (never append or pass it through); per-host proofs are not supported yet`
+      : null
+  const lines = [bad ? `${bad} — a proof on those hosts is refused everywhere` : null, many]
+  return lines.filter(Boolean).join('; ') || null
 }
 
 type Loaded = { hosts: PartnerHost[]; proofDigest: Buffer | null }
@@ -226,7 +231,7 @@ export function proofState(given: unknown, digest: Buffer): 'absent' | 'valid' |
  *  the request's host. With a VALID proof, the edge's PARTNER_HOST_HEADER wins when present
  *  (an empty value, an array or a comma-joined duplicate names no host: '' matches nothing);
  *  otherwise req.hostname. `proofValid` false = the header is never read. */
-export function partnerHostName(
+function partnerHostName(
   req: Pick<FastifyRequest, 'headers' | 'hostname'>,
   proofValid: boolean
 ): string {
@@ -343,10 +348,12 @@ function dropProof(req: FastifyRequest): void {
 }
 
 /** Root onRequest hook — registered FIRST (before CORS, rate limits and every other hook that
- *  can answer): on a partner request, a route off the list (or no route at all) answers 404. */
+ *  can answer): drops the edge headers from every request; on a partner request, a route off the
+ *  list (or no route at all) answers 404. */
 export async function partnerHostGate(req: FastifyRequest, reply: FastifyReply) {
-  if (!current().proofDigest) return
-  const host = partnerHostOf(req)
+  // The edge headers are stripped from EVERY request, the feature on or off; the partner decision
+  // (read before the strip, cached on the request) only exists when a strong proof is set.
+  const host = current().proofDigest ? partnerHostOf(req) : null
   dropProof(req)
   if (!host) return
   const pattern = req.routeOptions?.url

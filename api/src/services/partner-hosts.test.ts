@@ -8,7 +8,6 @@ import {
   PARTNER_HOST_HEADER,
   PARTNER_PROOF_HEADER,
   partnerHostGate,
-  partnerHostName,
   partnerHostOf,
   partnerHostsProblem,
   partnerOrigin,
@@ -124,7 +123,27 @@ describe('origin (the public origin of mailed links)', () => {
     expect(partnerHostOf(fakeReq('bad.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toMatchObject({
       strict: true
     })
-    expect(partnerHostsProblem(ENV)).toBeNull()
+    expect(
+      partnerHostsProblem({ ...ENV, PARTNER_HOSTS: JSON.stringify([{ host: 'portal.test' }]) })
+    ).toBeNull()
+  })
+
+  it('warns at boot when several hosts share one proof: the edge must overwrite the host header', () => {
+    expect(partnerHostsProblem(ENV)).toMatch(
+      /2 hosts sharing ONE proof.*x-nivaro-partner-host.*MUST set it itself and overwrite.*per-host proofs are not supported/
+    )
+    // Beside a refused entry, both lines.
+    const env = {
+      ...ENV,
+      PARTNER_HOSTS: JSON.stringify([
+        { host: 'a.test' },
+        { host: 'b.test' },
+        { host: 'bad.test', origin: 'https://elsewhere.test' }
+      ])
+    }
+    expect(partnerHostsProblem(env)).toMatch(
+      /unusable origin.*bad\.test.*; PARTNER_HOSTS names 2 hosts/
+    )
   })
 })
 
@@ -227,7 +246,8 @@ describe('the edge host header (x-nivaro-partner-host)', () => {
         value
       ).toMatchObject({ host: 'portal.test', workspace: 'ws-portal' })
     expect(
-      partnerHostName(fakeReq(API, { [PARTNER_HOST_HEADER]: 'Partners.Example.com.' }), true)
+      partnerHostOf(fakeReq(API, { ...proof, [PARTNER_HOST_HEADER]: 'Partners.Example.com.' }))
+        ?.host
     ).toBe('partners.example.com')
   })
 
@@ -257,7 +277,6 @@ describe('the edge host header (x-nivaro-partner-host)', () => {
     resetPartnerHostsForTest(ENV)
     for (const hostname of [API, 'portal.test'])
       expect(partnerHostOf(fakeReq(hostname, { [PARTNER_HOST_HEADER]: 'portal.test' }))).toBeNull()
-    expect(partnerHostName(fakeReq(API, { [PARTNER_HOST_HEADER]: 'portal.test' }), false)).toBe(API)
   })
 
   it('with an INVALID proof the header is not read (strict on req.hostname)', () => {
@@ -546,12 +565,79 @@ describe('partnerHostGate (onRequest)', () => {
     // Without the edge header the same request is strict (today's failure).
     const { [PARTNER_HOST_HEADER]: _drop, ...noHeader } = edge
     expect((await f.inject({ url: '/api/portal/bids', headers: noHeader })).statusCode).toBe(404)
-    // A client's copy without the proof changes nothing: internal.
+    // A client's copy without the proof changes nothing: internal — and it is stripped too.
     const plain = await f.inject({
       url: '/api/items/x',
       headers: { host: 'api:3055', [PARTNER_HOST_HEADER]: 'portal.test' }
     })
     expect(plain.json()).toEqual({ ok: 'items' })
+    const noProof = await f.inject({
+      url: '/api/portal/bids',
+      headers: { host: 'api:3055', [PARTNER_HOST_HEADER]: 'portal.test' }
+    })
+    expect(noProof.json()).toEqual({
+      ok: 'portal',
+      proofSeen: null,
+      rawSeen: false,
+      hostHeaderSeen: null
+    })
+    await f.close()
+  })
+
+  it('strips both edge headers even when the feature is off', async () => {
+    for (const env of [{}, { PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: 'a'.repeat(32) }]) {
+      resetPartnerHostsForTest(env as NodeJS.ProcessEnv)
+      const f = await app(true)
+      const res = await f.inject({
+        url: '/api/portal/bids',
+        headers: { host: 'portal.test', [PARTNER_HOST_HEADER]: 'portal.test', ...proof }
+      })
+      expect(res.json(), JSON.stringify(env)).toEqual({
+        ok: 'portal',
+        proofSeen: null,
+        rawSeen: false,
+        hostHeaderSeen: null
+      })
+      // Off = internal: nothing refused.
+      expect((await f.inject({ url: '/api/items/x', headers: { ...proof } })).json()).toEqual({
+        ok: 'items'
+      })
+      await f.close()
+    }
+  })
+
+  it('fails closed on duplicated edge host headers over a real socket', async () => {
+    resetPartnerHostsForTest(ENV)
+    const f = await app(true)
+    await f.listen({ port: 0, host: '127.0.0.1' })
+    const port = (f.server.address() as { port: number }).port
+    const base = [
+      'Host: api:3055',
+      'X-Forwarded-Host: api:3055',
+      `${PARTNER_PROOF_HEADER}: ${PROOF}`
+    ]
+    // Two lines (an edge that appends to the client's copy), also in mixed case: strict.
+    for (const dup of [
+      [`${PARTNER_HOST_HEADER}: intranet.test`, `${PARTNER_HOST_HEADER}: portal.test`],
+      [`${PARTNER_HOST_HEADER}: portal.test`, 'X-Nivaro-Partner-Host: portal.test'],
+      ['X-NIVARO-PARTNER-HOST: intranet.test', 'X-Nivaro-Partner-Host: portal.test']
+    ]) {
+      const lines = [...base, ...dup]
+      for (const url of ['/api/portal/bids', '/api/auth/me', '/api/items/x']) {
+        const res = await rawGet(port, url, lines)
+        expect(res.status, `${url} ${dup.join(' | ')}`).toBe(404)
+        expect(res.body).toBe(JSON.stringify({ error: 'Not found' }))
+      }
+    }
+    // One mixed-case line naming the host: it answers, and the handler never sees the header.
+    const one = await rawGet(port, '/api/portal/bids', [
+      ...base,
+      'X-Nivaro-Partner-Host: Portal.Test'
+    ])
+    expect(one.status).toBe(200)
+    expect(one.body).toContain('"proofSeen":null')
+    expect(one.body).toContain('"rawSeen":false')
+    expect(one.body).toContain('"hostHeaderSeen":null')
     await f.close()
   })
 })
