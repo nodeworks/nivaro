@@ -6,7 +6,7 @@ import { PartnerRefusal } from '../../services/partner/errors.js'
 import { partnerReadableFields } from '../../services/partner/field-view.js'
 import type { PartnerCaller } from '../../services/partner/types.js'
 import { getUser, updateUser } from '../../services/users.js'
-import { partnerCallerChain } from './records.js'
+import { partnerCallerChain } from './guard.js'
 
 /**
  * The partner caller: their profile (GET/PATCH /me) and their workspace (GET /workspace).
@@ -23,6 +23,9 @@ const PROFILE_FIELDS: Readonly<Record<string, number>> = {
 // Control characters (line breaks, NUL, …) never belong in a name or a phone number.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the point is to refuse them
 const CONTROL_RE = /[\u0000-\u001f\u007f]/
+
+/** A transition id as the move route accepts it. */
+const TRANSITION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 const refuse = (code: ConstructorParameters<typeof PartnerRefusal>[0]) => new PartnerRefusal(code)
 
@@ -56,12 +59,15 @@ async function profile(caller: PartnerCaller, userId: string) {
 }
 
 /** The changes a PATCH /me body asks for; INVALID for any other key or a bad value. */
-function profilePatch(body: unknown): Record<string, string | null> {
+function profilePatch(
+  body: unknown
+): Partial<Record<'first_name' | 'last_name' | 'phone', string | null>> {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw refuse('INVALID')
   const entries = Object.entries(body as Record<string, unknown>)
   if (!entries.length) throw refuse('INVALID')
-  const out: Record<string, string | null> = {}
-  for (const [k, v] of entries) {
+  const out: Partial<Record<'first_name' | 'last_name' | 'phone', string | null>> = {}
+  for (const [key, v] of entries) {
+    const k = key as 'first_name' | 'last_name' | 'phone'
     const max = Object.hasOwn(PROFILE_FIELDS, k) ? PROFILE_FIELDS[k] : undefined
     if (max === undefined) throw refuse('INVALID')
     if (v === null) {
@@ -87,7 +93,7 @@ export async function meRoutes(app: FastifyInstance): Promise<void> {
   app.patch('/me', pre, async (req: FastifyRequest) => {
     const { caller, userId } = callerOf(req)
     const patch = profilePatch(req.body)
-    await updateUser(userId, patch as Parameters<typeof updateUser>[1])
+    await updateUser(userId, patch)
     await partnerAudit(app, req, caller, 'profile')
     return { data: await profile(caller, userId) }
   })
@@ -104,7 +110,10 @@ export async function meRoutes(app: FastifyInstance): Promise<void> {
     const workspace = cfg.workspaces.get(ws)
     if (!workspace) throw refuse('NOT_FOUND')
     const views = [...(cfg.views.get(ws)?.values() ?? [])]
-    const ids = [...new Set(views.flatMap((v) => v.transitions))]
+    // Only plain ids reach the query (config is cleaned, but a bad row never becomes SQL input).
+    const ids = [...new Set(views.flatMap((v) => v.transitions))].filter((id) =>
+      TRANSITION_ID_RE.test(id)
+    )
     const labels = new Map<string, string>()
     if (ids.length) {
       const rows = (await db('nivaro_workflow_transitions')

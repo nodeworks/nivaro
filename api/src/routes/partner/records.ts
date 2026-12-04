@@ -2,7 +2,6 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Knex } from 'knex'
 import { db } from '../../db/index.js'
 import { qi } from '../../db/sql-dialect.js'
-import { authenticate } from '../../middleware/authenticate.js'
 import { computeFormState } from '../../services/form-state.js'
 import { createOne, isOutOfView, readItems, readOne, updateOne } from '../../services/items.js'
 import { partnerAudit } from '../../services/partner/audit.js'
@@ -11,6 +10,7 @@ import { PartnerRefusal } from '../../services/partner/errors.js'
 import {
   assertPartnerQueryFields,
   assertPartnerWriteKeys,
+  assertPartnerWriteValues,
   partnerCreateValues,
   partnerReadableFields
 } from '../../services/partner/field-view.js'
@@ -18,13 +18,13 @@ import { notifyPartnerOrg } from '../../services/partner/notify.js'
 import {
   PARTNER_IDENT_RE,
   type PartnerCaller,
-  type PartnerCollectionView
+  type PartnerCollectionView,
+  type PartnerMay
 } from '../../services/partner/types.js'
 import { partnerMayOn, partnerWallSql } from '../../services/partner/wall.js'
 import { runRecordTransition } from '../../services/record-transition.js'
-import { currentTenantKey } from '../../services/tenant-rooms.js'
 import type { User } from '../../types.js'
-import { requirePartnerCaller } from './guard.js'
+import { partnerCallerChain } from './guard.js'
 
 /**
  * Partner records (/api/partner/records/*): list, read, create, update, move and the partner form.
@@ -42,10 +42,6 @@ import { requirePartnerCaller } from './guard.js'
  * handler (guard.ts) answers the fixed envelope by status, BUSY for a driver error.
  */
 
-/** Requests per partner user per window, across the partner record / profile routes. */
-export const PARTNER_API_RATE_MAX = 300
-export const PARTNER_API_RATE_WINDOW_S = 5 * 60
-
 const LIST_DEFAULT_LIMIT = 25
 const LIST_MAX_LIMIT = 100
 const COMMENT_MAX = 4000
@@ -54,30 +50,6 @@ const ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 const LIST_KEYS = new Set(['filter', 'sort', 'fields', 'page', 'limit'])
 
 const refuse = (code: ConstructorParameters<typeof PartnerRefusal>[0]) => new PartnerRefusal(code)
-
-/**
- * preHandler (after requirePartnerCaller): PARTNER_API_RATE_MAX requests per user per
- * PARTNER_API_RATE_WINDOW_S (Redis fixed window, key carries the tenant). Fails closed: no Redis
- * or a Redis error answers BUSY.
- */
-export async function partnerApiRateLimit(req: FastifyRequest): Promise<void> {
-  const userId = req.partnerCaller?.userId ?? req.user?.id
-  if (!userId) throw refuse('NOT_FOUND')
-  const redis = (req.server as { redis?: FastifyInstance['redis'] }).redis
-  if (!redis) throw refuse('BUSY')
-  const key = `nvr:partner-api:${currentTenantKey()}:${String(userId).toLowerCase()}`
-  let n: number
-  try {
-    n = await redis.incr(key)
-    if (n === 1 || (await redis.ttl(key)) < 0) await redis.expire(key, PARTNER_API_RATE_WINDOW_S)
-  } catch {
-    throw refuse('BUSY')
-  }
-  if (n > PARTNER_API_RATE_MAX) throw refuse('RATE_LIMITED')
-}
-
-/** The preHandlers every signed-in partner route runs (partnerHostOnly is added first by index.ts). */
-export const partnerCallerChain = [authenticate, requirePartnerCaller, partnerApiRateLimit]
 
 function callerOf(req: FastifyRequest): { caller: PartnerCaller; user: User } {
   const caller = req.partnerCaller
@@ -219,8 +191,10 @@ type FormField = {
  * name another field), derived values only for readable fields, the summary recomputed, and the
  * judged role, notes and loader internals never sent.
  */
-function partnerForm(view: PartnerCollectionView, state: Record<string, unknown>) {
+function partnerForm(view: PartnerCollectionView, state: Record<string, unknown>, may: PartnerMay) {
   const readable = new Set(partnerReadableFields(view))
+  // Only an edit share changes the record: anything less reads the whole form locked.
+  const editable = may === 'edit'
   const fields = ((state.fields ?? []) as FormField[])
     .filter((f) => f && typeof f.field === 'string' && readable.has(f.field))
     .map((f) => {
@@ -231,7 +205,7 @@ function partnerForm(view: PartnerCollectionView, state: Record<string, unknown>
         section: f.section ?? null,
         visible: !!f.visible,
         required: !!f.required,
-        locked: !!f.locked
+        locked: !!f.locked || !editable
       }
       if (f.missing) out.missing = true
       if (f.hidden_by) out.hidden_by = f.hidden_by
@@ -258,20 +232,18 @@ function partnerForm(view: PartnerCollectionView, state: Record<string, unknown>
       type: g.type ?? 'section',
       parent_key: g.parent_key ?? null,
       visible: !!g.visible,
-      locked: !!g.locked
+      locked: !!g.locked || !editable
     }))
   const derived: Record<string, unknown> = {}
   if (isPlainObject(state.derived))
     for (const [k, v] of Object.entries(state.derived)) if (readable.has(k)) derived[k] = v
   const visible = fields.filter((f) => f.visible)
-  const layout = isPlainObject(state.layout)
-    ? { id: state.layout.id ?? null, name: state.layout.name ?? null }
-    : null
+  const layout = isPlainObject(state.layout) ? { id: state.layout.id ?? null } : null
   return {
     collection: view.collection,
     record: state.record ?? null,
     layout,
-    can_update: !!state.can_update,
+    can_update: !!state.can_update && editable,
     derived,
     groups: keptGroups,
     fields,
@@ -357,6 +329,13 @@ export async function recordsRoutes(app: FastifyInstance): Promise<void> {
     if (!isPlainObject(req.body)) throw refuse('INVALID')
     if (!view.mayCreate) throw refuse('NOT_ALLOWED')
     const values = await partnerCreateValues(caller, view, req.body)
+    // The owner field is core's own value; everything else the partner sent is judged.
+    const sent = Object.fromEntries(
+      Object.entries(values).filter(
+        ([k]) => !view.ownerField || k.toLowerCase() !== view.ownerField.toLowerCase()
+      )
+    )
+    await assertPartnerWriteValues(caller, view, sent)
     const created = (await createOne(user, view.collection, values, req)) as Record<
       string,
       unknown
@@ -383,6 +362,7 @@ export async function recordsRoutes(app: FastifyInstance): Promise<void> {
     assertPartnerWriteKeys(view, keys)
     const may = await mayOrNotFound(caller, view, id)
     if (may !== 'edit') throw refuse('NOT_ALLOWED')
+    await assertPartnerWriteValues(caller, view, req.body)
     await updateOne(user, view.collection, id, { ...req.body }, req, undefined, {
       callerPayload: true
     })
@@ -432,9 +412,18 @@ export async function recordsRoutes(app: FastifyInstance): Promise<void> {
       log: req.log
     })
     if (out.status !== 200) throw moveRefusal(out.status)
-    const newState = (out.body as { data?: { new_state?: { label?: unknown } | null } } | null)
-      ?.data?.new_state
-    const state = typeof newState?.label === 'string' ? newState.label : ''
+    const newState = (
+      out.body as {
+        data?: { new_state?: { label?: unknown; external_label?: unknown } | null }
+      } | null
+    )?.data?.new_state
+    // The name an outside party knows the step by, when the step has one.
+    const state =
+      typeof newState?.external_label === 'string' && newState.external_label.trim()
+        ? newState.external_label
+        : typeof newState?.label === 'string'
+          ? newState.label
+          : ''
     await partnerAudit(app, req, caller, 'move', { collection: view.collection, item: id })
     void notifyPartnerOrg(app, caller.orgId, {
       kind: 'record_moved',
@@ -453,7 +442,7 @@ export async function recordsRoutes(app: FastifyInstance): Promise<void> {
     const query = (req.query ?? {}) as Record<string, unknown>
     for (const [k, v] of Object.entries(query))
       if (k !== 'viewport' || (v !== 'phone' && v !== 'desktop')) throw refuse('INVALID')
-    await mayOrNotFound(caller, view, id)
+    const may = await mayOrNotFound(caller, view, id)
     const layoutId = await pinnedLayout(view)
     const state = await computeFormState(user, false, {
       collection: view.collection,
@@ -462,6 +451,6 @@ export async function recordsRoutes(app: FastifyInstance): Promise<void> {
       viewport: query.viewport === 'phone' ? 'phone' : null,
       workspaceId: null
     })
-    return { data: partnerForm(view, state as unknown as Record<string, unknown>) }
+    return { data: partnerForm(view, state as unknown as Record<string, unknown>, may) }
   })
 }

@@ -207,7 +207,7 @@ const formState = await import('../../services/form-state.js')
 const audit = await import('../../services/partner/audit.js')
 const notify = await import('../../services/partner/notify.js')
 const { partnerApiRoutes } = await import('./index.js')
-const { PARTNER_API_RATE_MAX } = await import('./records.js')
+const { PARTNER_API_RATE_MAX } = await import('./guard.js')
 
 sqliteCompat()
 
@@ -239,8 +239,10 @@ const BUSY = { error: { code: 'BUSY', message: 'Busy. Try again shortly.' } }
 let d: Knex
 let app: FastifyInstance
 const counters = new Map<string, number>()
+let redisThrows = false
 const fakeRedis = {
   incr: async (k: string) => {
+    if (redisThrows) throw new Error('connect ECONNREFUSED 10.0.0.5:6379')
     const n = (counters.get(k) ?? 0) + 1
     counters.set(k, n)
     return n
@@ -292,6 +294,7 @@ beforeAll(async () => {
     t.string('supplier', 36).nullable()
     t.string('secret', 100).nullable()
     t.integer('amount').nullable()
+    t.integer('linked_quote').nullable()
   })
   await d.schema.createTable('replies', (t) => {
     t.increments('id').primary()
@@ -299,6 +302,17 @@ beforeAll(async () => {
     t.integer('quote').nullable()
     t.string('body', 200).nullable()
     t.string('internal_note', 200).nullable()
+  })
+  await d.schema.createTable('nivaro_fields', (t) => {
+    t.increments('id').primary()
+    t.string('collection', 64)
+    t.string('field', 64)
+    t.string('type', 32).nullable()
+    t.text('special').nullable()
+    t.integer('sort').nullable()
+    t.text('display_options').nullable()
+    t.text('options').nullable()
+    t.text('validation').nullable()
   })
   await d.schema.createTable('notes', (t) => {
     t.increments('id').primary()
@@ -317,7 +331,8 @@ beforeAll(async () => {
   await d('nivaro_relations').insert([
     { many_collection: 'quotes', many_field: 'supplier', one_collection: 'suppliers' },
     { many_collection: 'replies', many_field: 'owner_supplier', one_collection: 'suppliers' },
-    { many_collection: 'replies', many_field: 'quote', one_collection: 'quotes' }
+    { many_collection: 'replies', many_field: 'quote', one_collection: 'quotes' },
+    { many_collection: 'quotes', many_field: 'linked_quote', one_collection: 'quotes' }
   ])
   await d('nivaro_collection_layouts').insert({
     id: 41,
@@ -347,8 +362,8 @@ async function setViews(quotes: Record<string, unknown> = {}) {
     {
       workspace_id: WS,
       collection: 'quotes',
-      readable_fields: JSON.stringify(['title', 'supplier', 'amount']),
-      writable_fields: JSON.stringify(['title', 'amount']),
+      readable_fields: JSON.stringify(['title', 'supplier', 'amount', 'linked_quote']),
+      writable_fields: JSON.stringify(['title', 'amount', 'supplier', 'linked_quote']),
       filterable_fields: JSON.stringify(['title']),
       may_create: false,
       share_field: 'supplier',
@@ -382,6 +397,7 @@ beforeEach(async () => {
   state.listAnswer = null
   state.createAnswer = null
   counters.clear()
+  redisThrows = false
   vi.clearAllMocks()
   await d('quotes').delete()
   await d('replies').delete()
@@ -431,7 +447,13 @@ describe('GET /records/:collection', () => {
     expect(res.body).not.toContain('"s1"')
     const call = vi.mocked(items.readItems).mock.calls[0]
     expect(call[1]).toBe('quotes')
-    expect((call[2] as { fields: string[] }).fields).toEqual(['id', 'title', 'supplier', 'amount'])
+    expect((call[2] as { fields: string[] }).fields).toEqual([
+      'id',
+      'title',
+      'supplier',
+      'amount',
+      'linked_quote'
+    ])
     expect(call[4]).toBeUndefined()
     // A list page logs nothing per row.
     expect(audit.partnerAudit).not.toHaveBeenCalled()
@@ -556,7 +578,9 @@ describe('GET /records/:collection/:id', () => {
       headers: as('user-a')
     })
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toEqual({ data: { id: 1, title: 'q1', supplier: 'sup-a', amount: 10 } })
+    expect(res.json()).toEqual({
+      data: { id: 1, title: 'q1', supplier: 'sup-a', amount: 10, linked_quote: null }
+    })
     expect(audit.partnerAudit).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
@@ -684,7 +708,7 @@ describe('PATCH /records/:collection/:id', () => {
     })
     expect(res.statusCode).toBe(200)
     expect(res.json()).toEqual({
-      data: { id: 1, title: 'changed', supplier: 'sup-a', amount: 10 }
+      data: { id: 1, title: 'changed', supplier: 'sup-a', amount: 10, linked_quote: null }
     })
     expect(vi.mocked(items.updateOne).mock.calls[0][3]).toEqual({ title: 'changed' })
     expect(audit.partnerAudit).toHaveBeenCalledWith(
@@ -805,6 +829,32 @@ describe('POST /records/:collection/:id/move', () => {
     expect(transition.runRecordTransition).not.toHaveBeenCalled()
   })
 
+  it('a read-only share may not move the record', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/partner/records/quotes/3/move',
+      headers: as('user-a'),
+      payload: { transition: 't-submit' }
+    })
+    expect(res.statusCode).toBe(403)
+    expect(res.json()).toEqual(NOT_ALLOWED)
+    expect(transition.runRecordTransition).not.toHaveBeenCalled()
+  })
+
+  it('answers the step external label when the step has one', async () => {
+    vi.mocked(transition.runRecordTransition).mockResolvedValueOnce({
+      status: 200,
+      body: { data: { new_state: { label: 'Internal review', external_label: 'Under review' } } }
+    })
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/partner/records/quotes/1/move',
+      headers: as('user-a'),
+      payload: { transition: 't-submit' }
+    })
+    expect(res.json()).toEqual({ data: { ok: true, state: 'Under review' } })
+  })
+
   it("a refusal from the move answers the envelope without the move's text", async () => {
     vi.mocked(transition.runRecordTransition).mockResolvedValueOnce({
       status: 422,
@@ -839,6 +889,8 @@ describe('GET /records/:collection/:id/form', () => {
     expect(data.fields.map((f: { field: string }) => f.field)).toEqual(['title', 'amount'])
     expect(data.groups.map((g: { key: string }) => g.key)).toEqual(['main', 'tabs', 'tab1'])
     expect(data.derived).toEqual({ amount: 12 })
+    expect(data.layout).toEqual({ id: 41 })
+    expect(data.can_update).toBe(true)
     expect(data.summary).toEqual({
       visible: 2,
       hidden: 0,
@@ -853,6 +905,22 @@ describe('GET /records/:collection/:id/form', () => {
     expect((user as { id: string }).id).toBe('user-a')
     expect(isAdmin).toBe(false)
     expect(opts).toMatchObject({ collection: 'quotes', item: '1', viewport: 'phone' })
+  })
+
+  it('a read-only share reads the form locked, can_update false, no layout name', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/partner/records/quotes/3/form',
+      headers: as('user-a')
+    })
+    expect(res.statusCode).toBe(200)
+    const data = res.json().data
+    expect(data.can_update).toBe(false)
+    expect(data.fields.every((f: { locked: boolean }) => f.locked)).toBe(true)
+    expect(data.groups.every((g: { locked: boolean }) => g.locked)).toBe(true)
+    expect(data.summary.locked).toEqual(['title', 'amount'])
+    expect(data.layout).toEqual({ id: 41 })
+    expect(res.body).not.toContain('Supplier form')
   })
 
   it("uses the view's partner form when one is set (by slug)", async () => {
@@ -877,9 +945,75 @@ describe('GET /records/:collection/:id/form', () => {
   })
 })
 
+// ─── write values (nested writes, sharing field, links) ───────────────────────
+
+describe('write values', () => {
+  const patch = (id: number, payload: Record<string, unknown>) =>
+    app.inject({
+      method: 'PATCH',
+      url: `/api/partner/records/quotes/${id}`,
+      headers: as('user-a'),
+      payload
+    })
+
+  it('a nested relational write or an array is INVALID and nothing is written', async () => {
+    for (const payload of [
+      { linked_quote: { create: [{ title: 'planted', supplier: 'sup-b' }] } },
+      { linked_quote: { update: { id: 2, title: 'x' } } },
+      { amount: [1, 2] },
+      { title: { _eq: 'x' } }
+    ]) {
+      const res = await patch(1, payload)
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400)
+      expect(res.json()).toEqual(INVALID)
+    }
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/partner/records/replies',
+      headers: as('user-a'),
+      payload: { body: { create: [{ body: 'nested' }] }, quote: 1 }
+    })
+    expect(created.json()).toEqual(INVALID)
+    expect(items.updateOne).not.toHaveBeenCalled()
+    expect(items.createOne).not.toHaveBeenCalled()
+  })
+
+  it('the sharing field is never writable, even when the view lists it', async () => {
+    const res = await patch(1, { supplier: 'sup-b' })
+    expect(res.statusCode).toBe(403)
+    expect(res.json()).toEqual(NOT_ALLOWED)
+    expect(items.updateOne).not.toHaveBeenCalled()
+  })
+
+  it('a link to a row the organisation cannot see is NOT_FOUND; a visible one is written', async () => {
+    for (const target of [2, 4, 999]) {
+      const res = await patch(1, { linked_quote: target })
+      expect(res.json(), String(target)).toEqual(NOT_FOUND)
+    }
+    expect(items.updateOne).not.toHaveBeenCalled()
+    const ok = await patch(1, { linked_quote: 3 })
+    expect(ok.statusCode).toBe(200)
+    expect(ok.json().data.linked_quote).toBe(3)
+    const cleared = await patch(1, { linked_quote: null })
+    expect(cleared.statusCode).toBe(200)
+  })
+})
+
 // ─── gates ────────────────────────────────────────────────────────────────────
 
 describe('gates', () => {
+  it('a limiter whose Redis fails answers BUSY without its text', async () => {
+    redisThrows = true
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/partner/records/quotes/1',
+      headers: as('user-a')
+    })
+    expect(res.statusCode).toBe(503)
+    expect(res.json()).toEqual(BUSY)
+    expect(res.body).not.toContain('ECONNREFUSED')
+    expect(items.readOne).not.toHaveBeenCalled()
+  })
   it('an internal host answers 404 NOT_FOUND', async () => {
     const res = await app.inject({
       method: 'GET',
