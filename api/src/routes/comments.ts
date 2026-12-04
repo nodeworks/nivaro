@@ -226,16 +226,27 @@ async function partnerThreadsOn(): Promise<boolean> {
   return partnerTablesPresent().catch(() => false)
 }
 
-/** Does `orgId` see this record right now (a preview caller for the organisation, at least
- *  'read')? Staff post into an organisation's thread only then. Never throws: a failure = no. */
-async function orgSeesRecord(orgId: string, collection: string, item: string): Promise<boolean> {
+/** The organisation's own id (as stored) when it is ACTIVE and sees this record right now (a
+ *  preview caller for it, at least 'read'); null otherwise. Staff post into an organisation's
+ *  thread only then, and the row carries this id, never the one the request spelled. Never
+ *  throws: a failure = null. */
+async function orgSeesRecord(
+  orgId: string,
+  collection: string,
+  item: string
+): Promise<string | null> {
   try {
-    const preview = await partnerPreviewUser(orgId)
+    const org = (await db('nivaro_partner_orgs').where('id', orgId).first('id', 'status')) as
+      | { id: unknown; status: unknown }
+      | undefined
+    if (!org || org.id == null || org.status !== 'active') return null
+    const id = String(org.id)
+    const preview = await partnerPreviewUser(id)
     const wall = await partnerWallOf(preview)
-    if (wall.kind !== 'partner') return false
-    return (await partnerMayOn(wall.caller, collection, item)) != null
+    if (wall.kind !== 'partner') return null
+    return (await partnerMayOn(wall.caller, collection, item)) != null ? id : null
   } catch {
-    return false
+    return null
   }
 }
 
@@ -703,7 +714,7 @@ export async function commentsRoutes(app: FastifyInstance) {
     if (rawOrg != null && rawOrg !== '' && (typeof rawOrg !== 'string' || rawOrg.length > 64)) {
       return reply.code(400).send({ error: 'partner_org_id must be an organisation id' })
     }
-    const partnerOrgId = typeof rawOrg === 'string' && rawOrg !== '' ? rawOrg : null
+    const askedOrgId = typeof rawOrg === 'string' && rawOrg !== '' ? rawOrg : null
     // #3232: a comment on one field of the record (`field`), else on the whole record.
     const field = cleanCommentField(body.field)
     if (field === 'invalid') {
@@ -745,15 +756,14 @@ export async function commentsRoutes(app: FastifyInstance) {
     // A comment may only link files its writer can open.
     const unreadable = await fileIdsRefused(req, body.text)
     if (unreadable) return reply.code(400).send(unreadable)
-    // An organisation's thread hangs on a whole record the organisation sees right now.
-    if (
-      partnerOrgId &&
-      (body.collection === 'nivaro_revisions' ||
-        field ||
-        !(await partnerThreadsOn()) ||
-        !(await orgSeesRecord(partnerOrgId, body.collection, String(body.item))))
-    ) {
-      return reply.code(422).send(PARTNER_THREAD_REFUSED)
+    // An organisation's thread hangs on a whole record an active organisation sees right now.
+    let partnerOrgId: string | null = null
+    if (askedOrgId) {
+      partnerOrgId =
+        body.collection === 'nivaro_revisions' || field || !(await partnerThreadsOn())
+          ? null
+          : await orgSeesRecord(askedOrgId, body.collection, String(body.item))
+      if (!partnerOrgId) return reply.code(422).send(PARTNER_THREAD_REFUSED)
     }
 
     const userId = req.user!.id

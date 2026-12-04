@@ -232,11 +232,16 @@ export async function eventsStreamRoutes(app: FastifyInstance) {
     // per-collection read answers are dropped then, so a role or policy change applies to this
     // stream within one heartbeat instead of lasting as long as the connection.
     const stillSignedIn = async (): Promise<boolean> => {
+      // The partner wall first, OUTSIDE the fail-open catch below (partnerWallOf never throws):
+      // a sign-in the wall no longer reads as internal (a partner caller, a denied wall) never
+      // keeps the internal stream past this heartbeat.
+      const wall = await inTenant(() => partnerWallOf(user)).catch(() => ({
+        kind: 'deny' as const
+      }))
+      if (wall.kind !== 'internal') return false
       try {
         const r = await inTenant(() => recheckStreamIdentity(app.redis, userId, streamBind, last))
         if (!r.identity) return false
-        // A sign-in the wall now reads as a partner's never keeps the internal stream.
-        if ((await inTenant(() => partnerWallOf(r.identity!.user))).kind === 'partner') return false
         if (r.identity !== last) {
           last = r.identity
           user = r.identity.user

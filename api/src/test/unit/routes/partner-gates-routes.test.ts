@@ -1,5 +1,7 @@
+import { request } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import Fastify from 'fastify'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The partner wall on the internal event stream and the internal comment routes (partner
 // workspaces, task 8). Partner callers are refused (404) on both; staff see partner threads
@@ -10,6 +12,7 @@ type Row = Record<string, any>
 const tables: Record<string, Row[]> = {}
 const ORG_A = 'a0000000-0000-4000-8000-00000000000a'
 const ORG_B = 'b0000000-0000-4000-8000-00000000000b'
+const ORG_C = 'c0000000-0000-4000-8000-00000000000c'
 
 const state = vi.hoisted(() => ({
   walls: new Map<string, unknown>(),
@@ -43,7 +46,7 @@ vi.mock('../../../services/partner/wall.js', () => ({
   ),
   isPartnerPreviewUser: (u: unknown) => !!u && typeof u === 'object' && state.previewOrg.has(u),
   partnerPreviewUser: vi.fn(async (orgId: string) => {
-    if (orgId !== ORG_A && orgId !== ORG_B)
+    if (orgId !== ORG_A && orgId !== ORG_B && orgId !== ORG_C)
       throw Object.assign(new Error('Not found.'), { code: 'NOT_FOUND' })
     const u = { id: '00000000-0000-4000-8000-0000000000ae', role: 'partner-role' }
     state.previewOrg.set(u, orgId)
@@ -161,7 +164,13 @@ vi.mock('../../../db/index.js', () => {
       where(c: any, v?: any) {
         if (typeof c === 'object')
           for (const [k, val] of Object.entries(c)) filters.push((r) => r[strip(k)] === val)
-        else filters.push((r) => r[strip(c)] === v)
+        // Text compares case-insensitively, as SQL Server's default collation does.
+        else
+          filters.push((r) =>
+            typeof v === 'string' && typeof r[strip(c)] === 'string'
+              ? r[strip(c)].toLowerCase() === v.toLowerCase()
+              : r[strip(c)] === v
+          )
         return b
       },
       andWhere: () => b,
@@ -229,13 +238,18 @@ beforeEach(() => {
     ],
     ['denied', { kind: 'deny' }]
   ])
-  state.mays = new Map([[`${ORG_A}:quotes:1`, 'read']])
+  // ORG_C (disabled) would see quote 1 by its share: a disabled organisation still has no thread.
+  state.mays = new Map([
+    [`${ORG_A}:quotes:1`, 'read'],
+    [`${ORG_C}:quotes:1`, 'read']
+  ])
   state.notified = []
   state.minted = 0
   tables.nivaro_users = [{ id: 'staff', email: 's@x.test', first_name: 'Sam', status: 'active' }]
   tables.nivaro_partner_orgs = [
     { id: ORG_A, name: 'Acme', workspace_id: 'ws', linked_item: 'item-a', status: 'active' },
-    { id: ORG_B, name: 'Bolt', workspace_id: 'ws', linked_item: 'item-b', status: 'active' }
+    { id: ORG_B, name: 'Bolt', workspace_id: 'ws', linked_item: 'item-b', status: 'active' },
+    { id: ORG_C, name: 'Gone', workspace_id: 'ws', linked_item: 'item-c', status: 'disabled' }
   ]
   tables.nivaro_comments = [
     {
@@ -285,6 +299,90 @@ describe('internal event stream', () => {
     })
     expect(t.statusCode).toBe(200)
     expect(state.minted).toBe(1)
+  })
+})
+
+describe('internal event stream heartbeat', () => {
+  let base = ''
+  let server: ReturnType<typeof Fastify>
+  beforeAll(async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    server = Fastify()
+    server.decorate('redis', {} as never)
+    await server.register(eventsStreamRoutes, { prefix: '/events' })
+    await server.listen({ port: 0, host: '127.0.0.1' })
+    base = `http://127.0.0.1:${(server.server.address() as AddressInfo).port}`
+  })
+  afterAll(async () => {
+    vi.useRealTimers()
+    await server.close()
+  })
+
+  async function until(fn: () => boolean, ms = 10_000) {
+    const t0 = Date.now()
+    while (!fn()) {
+      if (Date.now() - t0 > ms) throw new Error('timed out')
+      await new Promise((r) => setTimeout(r, 10))
+    }
+  }
+
+  /** Opens a staff stream, flips the wall, runs heartbeats; what the stream said and whether it ended. */
+  async function heartbeatAfter(flip: unknown | null) {
+    const { recheckStreamIdentity } = await import('../../../services/stream-ticket.js')
+    vi.mocked(recheckStreamIdentity).mockResolvedValue({
+      identity: { user: { id: 'staff', role: 'R' }, isAdmin: false },
+      reason: null
+    } as never)
+    let text = ''
+    let ended = false
+    const req = request(`${base}/events/stream`, { headers: { 'x-who': 'staff' } }, (res) => {
+      res.setEncoding('utf8')
+      res.on('data', (c: string) => {
+        text += c
+      })
+      res.on('end', () => {
+        ended = true
+      })
+    })
+    req.end()
+    await until(() => text.includes(': connected'))
+    if (flip) state.walls.set('staff', flip)
+    vi.advanceTimersByTime(25_000)
+    await until(() => text.includes(': hb') || text.includes('session.ended'))
+    if (!flip) {
+      vi.advanceTimersByTime(25_000)
+      await until(() => text.split(': hb').length > 2)
+    } else await until(() => ended)
+    req.destroy()
+    return { text, ended }
+  }
+
+  it('ends the stream at the next heartbeat once the wall reads the caller as a partner', async () => {
+    const r = await heartbeatAfter({
+      kind: 'partner',
+      caller: {
+        userId: 'staff',
+        orgId: ORG_A,
+        orgItemId: 'item-a',
+        workspaceId: 'ws',
+        isOrgAdmin: false
+      }
+    })
+    expect(r.text).toContain('event: session.ended')
+    expect(r.text).not.toContain(': hb')
+    expect(r.ended).toBe(true)
+  })
+
+  it('ends it on a denied wall too (the wall is judged outside the fail-open catch)', async () => {
+    const r = await heartbeatAfter({ kind: 'deny' })
+    expect(r.text).toContain('event: session.ended')
+    expect(r.ended).toBe(true)
+  })
+
+  it('keeps an internal stream beating', async () => {
+    const r = await heartbeatAfter(null)
+    expect(r.text).not.toContain('session.ended')
+    expect(r.ended).toBe(false)
   })
 })
 
@@ -343,6 +441,7 @@ describe('internal comment routes', () => {
     for (const [org, item] of [
       [ORG_B, '1'], // org B does not see quote 1
       [ORG_A, '2'], // org A does not see quote 2
+      [ORG_C, '1'], // org C is disabled
       ['not-an-org', '1']
     ]) {
       const refused = await a.inject({
@@ -354,6 +453,41 @@ describe('internal comment routes', () => {
       expect(tables.nivaro_comments.some((c) => c.text === `to ${org}`)).toBe(false)
     }
     expect(state.notified).toHaveLength(1)
+  })
+
+  it('stores the organisation id as stored, not as the request spelled it', async () => {
+    const a = await commentsApp('staff')
+    const r = await a.inject({
+      method: 'POST',
+      url: '/comments',
+      payload: {
+        collection: 'quotes',
+        item: '1',
+        text: 'upper-case id',
+        partner_org_id: ORG_A.toUpperCase()
+      }
+    })
+    expect(r.statusCode).toBe(201)
+    expect(tables.nivaro_comments.find((c) => c.text === 'upper-case id')?.partner_org_id).toBe(
+      ORG_A
+    )
+    expect(state.notified).toEqual([
+      { orgId: ORG_A, ev: { kind: 'comment_reply', collection: 'quotes', item: '1' } }
+    ])
+  })
+
+  it('refuses a partner_org_id that is not an organisation id (400)', async () => {
+    const a = await commentsApp('staff')
+    for (const bad of [123, { id: ORG_A }, ['x'], 'x'.repeat(65)]) {
+      const r = await a.inject({
+        method: 'POST',
+        url: '/comments',
+        payload: { collection: 'quotes', item: '1', text: 'bad org', partner_org_id: bad }
+      })
+      expect(r.statusCode).toBe(400)
+    }
+    expect(tables.nivaro_comments.some((c) => c.text === 'bad org')).toBe(false)
+    expect(state.notified).toEqual([])
   })
 
   it('an internal comment stays internal and tells no organisation', async () => {

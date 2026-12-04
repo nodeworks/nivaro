@@ -20,6 +20,7 @@ import type { FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { checkApiKeyScope } from '../middleware/authenticate.js'
 import type { User } from '../types.js'
+import { gatesUnrestricted } from './access-gates-open.js'
 import { chunkArray } from './db-batch.js'
 import { can } from './permissions.js'
 import { compileAccessGates } from './record-access.js'
@@ -217,8 +218,7 @@ async function deletesListable(
   try {
     // An admin's own restrict scopes count like anyone's (bypass = none apply).
     const g = await compileAccessGates(user, collection, { actingAdmin: admin })
-    if (g.bypass) return true
-    return g.permitted && !g.rowFilter && g.scopes.length === 0 && !g.strict
+    return gatesUnrestricted(g)
   } catch {
     return false
   }

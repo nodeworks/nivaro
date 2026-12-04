@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { listSourceFiles } from '../cloud-flag-scan.js'
 
 // The partner wall at every gate outside the items service (partner workspaces, task 8): each
 // gate asks the wall in its own source, so a refactor that drops the call fails here before a
@@ -62,5 +63,46 @@ describe('the partner wall reaches every gate', () => {
 
   it('the realtime tier registers the core partner account check', () => {
     expect(code('realtime-server.ts')).toMatch(/registerCorePartnerAccounts\(\)/)
+  })
+  it('no code outside record-access.ts reads the gate fields to decide "unrestricted"', () => {
+    // A caller that tests rowFilter + scopes itself never sees the partner wall and reads a
+    // partner as unrestricted: gatesUnrestricted (record-access.ts) is the one test.
+    const FIELD_TEST =
+      /\.rowFilter\b[^;\n]{0,120}\.scopes\.length\s*(===|>|!==|<)\s*0|\.scopes\.length\s*(===|>|!==|<)\s*0[^;\n]{0,120}\.rowFilter\b/
+    const offenders: string[] = []
+    for (const rel of listSourceFiles(SRC)) {
+      if (rel === 'services/record-access.ts') continue
+      code(rel)
+        .split('\n')
+        .forEach((line, i) => {
+          if (FIELD_TEST.test(line)) offenders.push(`${rel}:${i + 1}: ${line.trim()}`)
+        })
+    }
+    expect(offenders).toEqual([])
+  })
+
+  it('every reader that asks "does anything narrow this person?" uses gatesUnrestricted', () => {
+    for (const rel of [
+      'services/activity-holder-gate.ts',
+      'services/change-feed.ts',
+      'services/trash-access.ts',
+      'services/ops-permission-gates.ts',
+      'services/command-center/throughput.ts',
+      'services/resubmission-diff.ts',
+      'services/person-access.ts',
+      'services/access-narrowing.ts'
+    ])
+      expect(code(rel), rel).toMatch(/gatesUnrestricted\(/)
+  })
+
+  it('the event stream heartbeat judges the wall outside its fail-open catch', () => {
+    const src = code('routes/events-stream.ts')
+    const at = src.indexOf('const stillSignedIn')
+    expect(at).toBeGreaterThan(0)
+    const body = src.slice(at, src.indexOf('const heartbeat', at))
+    const wallAt = body.search(/partnerWallOf\(/)
+    expect(wallAt).toBeGreaterThan(0)
+    expect(wallAt).toBeLessThan(body.indexOf('try {'))
+    expect(body).toMatch(/kind !== 'internal'/)
   })
 })

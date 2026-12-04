@@ -161,8 +161,26 @@ describe('compileAccessGates and its readers', () => {
     expect([...(await ra.visibleIds(gates, ['1', '2']))]).toEqual(['1'])
     const sys = await ra.compileAccessGates(PARTNER, 'nivaro_roles', { actingAdmin: true })
     expect(sys.bypass).toBe(false)
+    // No view on a system table: the wall is 1=0 and matches nothing.
+    expect(sys.partner).toEqual({ sql: '1=0', bindings: [] })
+    expect(ra.gatesUnrestricted(sys)).toBe(false)
     expect((await ra.visibleIds(sys, ['partner-role'])).size).toBe(0)
     expect(await ra.countVisible(sys)).toBe(0)
+    const q = d('nivaro_roles').select('nivaro_roles.id')
+    ra.applyAccessGates(q, sys)
+    expect(await q).toEqual([])
+  })
+
+  it('gatesUnrestricted reads a partner (and a denied wall) as narrowed, staff as before', async () => {
+    expect(ra.gatesUnrestricted(await ra.compileAccessGates(PARTNER, 'quotes'))).toBe(false)
+    expect(
+      ra.gatesUnrestricted(await ra.compileAccessGates(PARTNER, 'quotes', { actingAdmin: true }))
+    ).toBe(false)
+    expect(ra.gatesUnrestricted(await ra.compileAccessGates(DENIED, 'quotes'))).toBe(false)
+    expect(ra.gatesUnrestricted(await ra.compileAccessGates(STAFF, 'quotes'))).toBe(true)
+    expect(
+      ra.gatesUnrestricted(await ra.compileAccessGates(STAFF, 'quotes', { actingAdmin: true }))
+    ).toBe(true)
   })
 
   it('a denied wall is not permitted', async () => {
@@ -204,7 +222,14 @@ describe('search access clause', () => {
     expect(await run(sa.onIdExpr(clause, 't.`id`'), 't.`id`')).toEqual(['1'])
     const many = await sa.searchAccessClauses(PARTNER, ['quotes', 'nivaro_roles'])
     expect(await run(many.get('quotes') ?? null)).toEqual(['1'])
-    expect(many.get('nivaro_roles')).not.toBeNull()
+    const roles = many.get('nivaro_roles')
+    expect(roles).not.toBeNull()
+    expect(
+      await d.raw(
+        `SELECT id FROM nivaro_roles WHERE ${roles?.sql}`,
+        (roles?.bindings ?? []) as never
+      )
+    ).toEqual([])
   })
 
   it('a denied wall matches nothing', async () => {

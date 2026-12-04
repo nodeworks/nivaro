@@ -67,10 +67,10 @@ export interface AccessGates {
   rowFilter: unknown | null
   scopes: ScopeGate[]
   strict: { dimension: string; label: string } | null
-  /** The partner wall on the collection's own id (null/absent = an internal caller, no wall;
-   *  compileAccessGates always sets it). A partner caller's gates never bypass; a denied wall is
-   *  `permitted: false` with `1=0` here. */
-  partner?: { sql: string; bindings: unknown[] } | null
+  /** The partner wall on the collection's own id (null = an internal caller, no wall). A partner
+   *  caller's gates never bypass; a denied wall is `permitted: false` with `1=0` here. Code that
+   *  asks "does anything narrow this person here?" uses `gatesUnrestricted`, never the fields. */
+  partner: { sql: string; bindings: unknown[] } | null
 }
 
 const CHUNK = 1500
@@ -93,6 +93,8 @@ async function partnerClauseFor(
     return WALL_DENY
   }
 }
+
+export { gatesUnrestricted } from './access-gates-open.js'
 
 function applyPartner(q: Knex.QueryBuilder, gates: AccessGates): void {
   if (gates.partner) void q.whereRaw(gates.partner.sql, gates.partner.bindings as Knex.RawBinding[])
@@ -287,7 +289,6 @@ export async function explainIds(
           type: 'permission',
           message: 'This record is not shared with this partner organisation.'
         })
-    if (gates.bypass) return out
   }
   if (!gates.permitted) {
     for (const id of ids)
