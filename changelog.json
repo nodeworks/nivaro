@@ -1,10 +1,63 @@
 {
-  "generated_at": "2026-12-03T23:04:06.304Z",
+  "generated_at": "2026-12-04T00:18:42.079Z",
   "releases": [
+    {
+      "version": "0.3.240",
+      "tag": "v0.3.240",
+      "date": "2026-12-03T19:18:23-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "grids",
+              "text": "inline-table option fill_viewport",
+              "hash": "b8c259cc7"
+            },
+            {
+              "section": "Added",
+              "scope": "layouts",
+              "text": "first-tab layouts always open on the first tab",
+              "hash": "09ebcf841"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "presence",
+              "text": "stuck needs deliberate input and a 45-minute cap (#1394)",
+              "hash": "5d3009f4e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "forms",
+              "text": "field label row stays one line so inputs never drop",
+              "hash": "e788e3f79"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "forms",
+              "text": "snapshot follows the one-line field label row",
+              "hash": "31226ec48"
+            }
+          ]
+        }
+      ],
+      "count": 5
+    },
     {
       "version": "0.3.239",
       "tag": "v0.3.239",
-      "date": "2026-12-03T18:03:43-05:00",
+      "date": "2026-12-03T18:04:06-05:00",
       "sections": [
         {
           "label": "Added",
