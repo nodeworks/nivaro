@@ -1,10 +1,68 @@
 {
-  "generated_at": "2026-12-04T03:21:23.208Z",
+  "generated_at": "2026-12-04T04:23:09.772Z",
   "releases": [
+    {
+      "version": "0.3.243",
+      "tag": "v0.3.243",
+      "date": "2026-12-03T23:22:42-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "extensions",
+              "text": "ctx.auth.isActiveAdmin",
+              "hash": "be239da17"
+            },
+            {
+              "section": "Added",
+              "scope": "grids",
+              "text": "paste rows from a spreadsheet, multiply in bulk edit",
+              "hash": "ee5541030"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "sla",
+              "text": "escalation notice names the step's label, not its state key",
+              "hash": "a0b7dbdda"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync docs after the bid cluster merges",
+              "hash": "a716b8311"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "extensions",
+              "text": "cron-per-app mock carries isActiveAdmin",
+              "hash": "4377b99fe"
+            }
+          ]
+        }
+      ],
+      "count": 5
+    },
     {
       "version": "0.3.242",
       "tag": "v0.3.242",
-      "date": "2026-12-03T22:21:04-05:00",
+      "date": "2026-12-03T22:21:23-05:00",
       "sections": [
         {
           "label": "Added",
