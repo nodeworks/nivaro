@@ -26,8 +26,14 @@ import type { PartnerHostRow } from './partner/types.js'
  * is set only by the partner edge, so partner traffic never reaches an internal route. A proof
  * header that is present but not valid (empty, junk, duplicates without the proof) is a partner
  * request too, with the strict policy: only a request with NO proof header is internal. Its host
- * (req.hostname: X-Forwarded-Host when TRUST_PROXY trusts the hop) only picks WHICH partner
- * host's list applies; a valid proof with no matching host gets the strictest policy — nothing
+ * only picks WHICH partner host's list applies (partnerHostNameOf, the ONE place that reads it):
+ * the edge's `x-nivaro-partner-host` header when the request carries a VALID proof — the edge sets
+ * it itself and overwrites any client copy, because a proxy between the edge and the API (Traefik
+ * v3) rewrites X-Forwarded-Host from untrusted hops to the Host it received, the API's own name —
+ * else req.hostname (X-Forwarded-Host when TRUST_PROXY trusts the hop). Without a valid proof that
+ * header is ignored entirely (valid = the env proof for a host PARTNER_HOSTS names, the named
+ * host's own stored proof for a database host, below); with one, an empty or unusable value (or
+ * duplicates) is an unmatched host. A valid proof with no matching host gets the strictest policy — nothing
  * answers. Without a proof header the request is internal, whatever its host. On a partner request
  * every route off the list answers 404 {error:'Not found'} from the FIRST root onRequest hook
  * (partnerHostEarlyGate, server.ts + realtime-server.ts); sockets and GraphQL never answer there,
@@ -70,6 +76,10 @@ export type PartnerHost = {
 }
 
 export const PARTNER_PROOF_HEADER = 'x-nivaro-partner-proof'
+/** The partner host name the edge says the request arrived on. Honoured only beside a VALID
+ *  proof (partnerHostNameOf: the env proof for an env host, the named host's own stored proof for
+ *  a database host); dropped with the proof by partnerHostEarlyGate on every request. */
+export const PARTNER_HOST_HEADER = 'x-nivaro-partner-host'
 
 /** The partner domain a request came in on, set by Nivaro Cloud's Worker (trusted only there). */
 export const PARTNER_EDGE_HOST_HEADER = 'x-tenant-partner-host'
@@ -189,9 +199,9 @@ export function partnerHostsProblem(env: NodeJS.ProcessEnv = process.env): strin
   if (isMultiTenant(env))
     return "PARTNER_HOSTS / PARTNER_HOST_PROOF are ignored in cloud mode and on a Hub shared deployment: partner hosts come from each app's own partner workspace settings there"
   if (!proofOf(env))
-    return 'PARTNER_HOST_PROOF is missing or weak (needs >= 32 characters, >= 8 distinct, not a placeholder; openssl rand -hex 32): partner hosts are off'
+    return 'PARTNER_HOST_PROOF is missing or weak (needs >= 32 characters, >= 8 distinct, not a placeholder; openssl rand -hex 32): the PARTNER_HOSTS hosts are off (database partner hosts, each with its own proof, are unaffected)'
   if (!raw)
-    return 'PARTNER_HOST_PROOF is set without PARTNER_HOSTS: every request carrying the proof is refused'
+    return 'PARTNER_HOST_PROOF is set without PARTNER_HOSTS: the env proof opens no host (database partner hosts, each with its own proof, are unaffected)'
   const parsed = parseHosts(raw)
   if (parsed === null)
     return 'PARTNER_HOSTS is not a JSON array: every request carrying the proof is refused'
@@ -200,7 +210,12 @@ export function partnerHostsProblem(env: NodeJS.ProcessEnv = process.env): strin
     : null
   if (parsed.hosts.length === 0)
     return `${bad ? `${bad}; ` : ''}PARTNER_HOSTS names no usable host: every request carrying the proof is refused`
-  return bad ? `${bad} — a proof on those hosts is refused everywhere` : null
+  const many =
+    parsed.hosts.length > 1
+      ? `PARTNER_HOSTS names ${parsed.hosts.length} hosts sharing ONE proof: the host is chosen by ${PARTNER_HOST_HEADER} (else the request host), so the edge MUST set it itself and overwrite any client copy (never append or pass it through); per-host proofs are not supported in PARTNER_HOSTS (database partner hosts each carry their own)`
+      : null
+  const lines = [bad ? `${bad} — a proof on those hosts is refused everywhere` : null, many]
+  return lines.filter(Boolean).join('; ') || null
 }
 
 type Loaded = {
@@ -285,23 +300,36 @@ function partnerHeaders(
 const present = (v: unknown) => v !== undefined && v !== null
 
 /** The partner host NAME a request names — the ONE place it is picked (both gates use it, via
- *  judge). Cloud: only the Worker's x-tenant-partner-host from the edge (the Host is the
- *  tenant's); otherwise req.hostname (X-Forwarded-Host when TRUST_PROXY trusts the hop).
- *  Normalised (case, port, trailing dot). Read before the early gate drops the headers. */
-function partnerHostNameOf(req: FastifyRequest): string {
+ *  judge). Normalised (case, port, trailing dot); read before the early gate drops the headers.
+ *    claimed   the name the request's proof must then prove. Cloud: only the Worker's
+ *              x-tenant-partner-host from the edge (the Host is the tenant's;
+ *              x-nivaro-partner-host is never read there). Otherwise the edge's
+ *              x-nivaro-partner-host when present — an empty value, an array or a comma-joined
+ *              duplicate names no host ('' matches nothing) — else req.hostname
+ *              (X-Forwarded-Host when TRUST_PROXY trusts the hop).
+ *    plain     the name WITHOUT the edge host header: what a request whose proof does not prove
+ *              `claimed` is reported as — the header is honoured only beside a valid proof (the
+ *              env proof for an env host, the host's own stored proof for a database host). */
+function partnerHostNameOf(req: FastifyRequest): { claimed: string; plain: string } {
   const cfg = current()
   if (cfg.cloud) {
     const v = fromCloudEdge(req.headers as Record<string, unknown>, cfg)
       ? req.headers[PARTNER_EDGE_HOST_HEADER]
       : undefined
-    return normalizeHost(typeof v === 'string' ? v : '')
+    const name = normalizeHost(typeof v === 'string' ? v : '')
+    return { claimed: name, plain: name }
   }
-  return normalizeHost(req.hostname ?? '')
+  const plain = normalizeHost(req.hostname ?? '')
+  const given = req.headers[PARTNER_HOST_HEADER]
+  if (!present(given)) return { claimed: plain, plain }
+  if (typeof given !== 'string' || given.includes(',')) return { claimed: '', plain }
+  return { claimed: normalizeHost(given), plain }
 }
 
-/** A candidate the late gate judges against the database: the host name and the SHA-256 of each
- *  proof value (the proof itself is never kept on the request). */
-type Pending = { name: string; digests: Buffer[] }
+/** A candidate the late gate judges against the database: the claimed host name, the name it is
+ *  reported as when unproven, and the SHA-256 of each proof value (the proof itself is never kept
+ *  on the request). */
+type Pending = { name: string; plain: string; digests: Buffer[] }
 const PENDING = Symbol('nivaro.partnerHostPending')
 type PendingRequest = FastifyRequest & { [PENDING]?: Pending }
 
@@ -310,23 +338,22 @@ function strictEntry(name: string): PartnerHost {
 }
 
 /** Synchronous judgement: internal (null), an env host's final answer, or a provisional strict
- *  entry with what the late gate needs. */
+ *  entry with what the late gate needs. The edge's host header is never honoured here for a
+ *  database host: the entry stays strict under the plain name until the late gate proves it. */
 function judge(req: FastifyRequest): { entry: PartnerHost | null; pending: Pending | null } {
   const cfg = current()
   const { proof, edgeHost } = partnerHeaders(req.headers as Record<string, unknown>, cfg)
   if (!present(proof) && !present(edgeHost)) return { entry: null, pending: null }
-  const name = partnerHostNameOf(req)
+  const { claimed, plain } = partnerHostNameOf(req)
   // The env override: a host PARTNER_HOSTS names is judged by the env proof alone, at once.
-  const envHost = cfg.proofDigest && name ? cfg.hosts.find((x) => x.host === name) : undefined
+  const envHost = cfg.proofDigest && claimed ? cfg.hosts.find((x) => x.host === claimed) : undefined
   if (envHost && cfg.proofDigest)
     return {
-      entry: proofState(proof, cfg.proofDigest) === 'valid' ? envHost : strictEntry(name),
+      entry: proofState(proof, cfg.proofDigest) === 'valid' ? envHost : strictEntry(plain),
       pending: null
     }
-  return {
-    entry: strictEntry(name),
-    pending: { name, digests: present(proof) ? proofValues(proof).map(sha256) : [] }
-  }
+  const digests = present(proof) ? proofValues(proof).map(sha256) : []
+  return { entry: strictEntry(plain), pending: { name: claimed, plain, digests } }
 }
 
 /** The partner host this request arrived on, or null (internal: no proof header at all, and in
@@ -411,18 +438,19 @@ export function allowPartnerRoutes(prefixes: string[]): void {
   for (const p of Array.isArray(prefixes) ? prefixes : []) if (isPathPrefix(p)) extraRoutes.add(p)
 }
 
-/** Remove the proof and the Worker's partner header from the request (headers and the raw header
- *  list) so nothing later — logs, traces, error reports, handlers, in-process calls copying
- *  headers — ever sees the secret, and a client-sent partner header never means anything. */
+/** Every partner edge header: the proof, the edge's host name, the cloud Worker's partner domain. */
+const EDGE_HEADERS = [PARTNER_PROOF_HEADER, PARTNER_HOST_HEADER, PARTNER_EDGE_HOST_HEADER]
+
+/** Remove the partner edge headers from the request (headers and the raw header list) so nothing
+ *  later — logs, traces, error reports, replays, handlers, in-process calls copying headers — ever
+ *  sees the secret, and a client-sent copy of a host header never means anything (they are read
+ *  only by the early gate, before the drop). */
 function dropPartnerHeaders(req: FastifyRequest): void {
-  delete req.headers[PARTNER_PROOF_HEADER]
-  delete req.headers[PARTNER_EDGE_HOST_HEADER]
+  for (const h of EDGE_HEADERS) delete req.headers[h]
   const raw = req.raw?.rawHeaders
   if (!Array.isArray(raw)) return
-  for (let i = raw.length - 2; i >= 0; i -= 2) {
-    const name = String(raw[i]).toLowerCase()
-    if (name === PARTNER_PROOF_HEADER || name === PARTNER_EDGE_HOST_HEADER) raw.splice(i, 2)
-  }
+  for (let i = raw.length - 2; i >= 0; i -= 2)
+    if (EDGE_HEADERS.includes(String(raw[i]).toLowerCase())) raw.splice(i, 2)
 }
 
 /** A candidate's provisional policy: what could answer on SOME partner host (no host routes). */
@@ -445,7 +473,8 @@ function routeAnswers(req: FastifyRequest, host: PartnerHost): boolean {
 /** Root onRequest hook — registered FIRST (before CORS, rate limits and every other hook that
  *  can answer). Synchronous judgement only: an env host gets its final entry; a database
  *  candidate a provisional strict one, and 404 unless its path could answer on a partner host
- *  (the late gate then decides). Drops the proof and the Worker header in every case. */
+ *  (the late gate then decides). Drops every partner edge header from EVERY request, the feature
+ *  on or off. */
 export async function partnerHostEarlyGate(req: FastifyRequest, reply: FastifyReply) {
   const host = partnerHostOf(req)
   dropPartnerHeaders(req)
@@ -491,7 +520,7 @@ export async function partnerHostLateGate(req: FastifyRequest, reply: FastifyRep
   const pending = (req as PendingRequest)[PENDING]
   if (!pending) return
   delete (req as PendingRequest)[PENDING]
-  let entry: PartnerHost = strictEntry(pending.name)
+  let entry: PartnerHost = strictEntry(pending.plain)
   try {
     const { partnerConfig } = await import('./partner/config.js')
     entry = databaseEntry(await partnerConfig(), pending) ?? entry
