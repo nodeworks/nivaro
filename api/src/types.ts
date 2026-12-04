@@ -242,6 +242,9 @@ declare module 'fastify' {
     /** The partner host this request arrived on (host + edge proof header), null = internal,
      *  undefined = not judged yet. Set by services/partner-hosts.ts partnerHostOf. */
     partnerHost?: import('./services/partner-hosts.js').PartnerHost | null
+    /** A setup-only partner session signed this request in (authenticate): the caller may only
+     *  finish setting up their second factor. Extension routes under `<prefix>/setup/` read it. */
+    partnerSetupOnly?: boolean
     /** The request id (= its trace id), stamped by plugins/request-trace.ts on /api requests. */
     requestId?: string
     /** Cloud: set by the tenant hook when /api/app-info is let through a suspended or provisioning

@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { registerAppKeyed } from '../services/app-forget.js'
 import { isMultiTenant } from '../services/deployment-mode.js'
+import { partnerHostOf } from '../services/partner-hosts.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
 import type { Role } from '../types.js'
 
@@ -161,6 +162,14 @@ export async function resolveWorkspace(req: FastifyRequest, _reply: FastifyReply
   // Header first (API clients, the admin app), then the user's
   // current_workspace, then the default. The header is honoured only for a
   // workspace the caller belongs to (workspaceAllowed).
+  // A partner host pins its own workspace (PARTNER_HOSTS `workspace`): the x-workspace header
+  // and the person's current workspace are never read there; no workspace set = the default.
+  const partner = partnerHostOf(req)
+  if (partner) {
+    delete (req as ParkedRequest)[PENDING]
+    req.workspaceId = partner.workspace ?? (await fetchDefaultWorkspaceId())
+    return
+  }
   const header = headerValue(req)
   const defaultId = await fetchDefaultWorkspaceId()
   if (req.user?.id) {

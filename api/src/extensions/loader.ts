@@ -55,6 +55,12 @@ import { registerMailType, renderViaFlow } from '../services/mail-types.js'
 import { notifyUser } from '../services/notification-channels.js'
 import { registerOpsSection } from '../services/ops-report/sections.js'
 import { registerOpsTask } from '../services/ops-tasks.js'
+import {
+  forgetPartnerAccount,
+  registerPartnerAccountCheck,
+  registerPartnerSecondFactor,
+  setPartnerPassword
+} from '../services/partner-accounts.js'
 import { allowPartnerRoutes } from '../services/partner-hosts.js'
 import {
   registerPayloadTemplate,
@@ -1343,6 +1349,28 @@ export function registrationMembers(
         note('partner_hosts')
         own('partner_routes', (Array.isArray(prefixes) ? prefixes : []).join(', '))
         allowPartnerRoutes(prefixes)
+      },
+      // Partner accounts (services/partner-accounts.ts): which users are partner accounts and in
+      // what state; a second factor beyond core TOTP; a partner account's password.
+      registerAccountCheck: (fn) => {
+        note('partner_hosts')
+        own('partner_account_check', extId)
+        registerPartnerAccountCheck(fn)
+      },
+      registerSecondFactor: (fn) => {
+        note('partner_hosts')
+        own('partner_second_factor', extId)
+        registerPartnerSecondFactor(fn)
+      },
+      setPassword: (userId, password, opts) => {
+        note('partner_hosts')
+        return setPartnerPassword(ctx.app.redis, String(userId), password, {
+          keepSession: opts?.keepSession ?? null
+        })
+      },
+      accountChanged: (userId) => {
+        note('partner_hosts')
+        forgetPartnerAccount(String(userId))
       }
     },
     pipelines: {

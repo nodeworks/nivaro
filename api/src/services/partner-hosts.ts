@@ -232,6 +232,35 @@ export function partnerRouteAllowed(host: PartnerHost, method: string, url: stri
   return false
 }
 
+/** What a SETUP-ONLY partner session (signed in with a password, second factor not set up yet,
+ *  or an account still 'pending') may call: TOTP enrolment, the email-code routes, sign-out and
+ *  "who am I". Method-aware like PARTNER_ALWAYS; HEAD follows GET. */
+export const PARTNER_SETUP_ALWAYS: readonly PartnerAlwaysRoute[] = [
+  { path: '/api/two-factor/setup', methods: ['POST'], exact: true },
+  { path: '/api/two-factor/verify', methods: ['POST'], exact: true },
+  { path: '/api/two-factor/status', methods: ['GET'], exact: true },
+  { path: '/api/auth/email-code/send', methods: ['POST'], exact: true },
+  { path: '/api/auth/email-code/verify', methods: ['POST'], exact: true },
+  { path: '/api/auth/logout', methods: ['POST'], exact: true },
+  { path: '/api/auth/me', methods: ['GET'], exact: true }
+]
+
+/** Whether a setup-only partner session may call `method url` on `host`: PARTNER_SETUP_ALWAYS,
+ *  or anything under `<prefix>/setup/` of the host's or an extension's route prefixes (e.g.
+ *  `/api/portal/setup/...` for the prefix `/api/portal/`). Everything else is refused
+ *  (authenticate answers 401 PARTNER_SETUP_INCOMPLETE). Never on a strict host. */
+export function partnerSetupRouteAllowed(host: PartnerHost, method: string, url: string): boolean {
+  if (host.strict) return false
+  const path = url.split('?')[0]
+  if (PARTNER_SETUP_ALWAYS.some((r) => alwaysAllows(r, method, path))) return true
+  for (const list of [host.routes, extraRoutes])
+    for (const p of list) {
+      const base = p.endsWith('/') ? p : `${p}/`
+      if (path.startsWith(`${base}setup/`)) return true
+    }
+  return false
+}
+
 /** ctx.partnerHosts.allowRoutes: path prefixes an extension serves on every partner host. */
 export function allowPartnerRoutes(prefixes: string[]): void {
   for (const p of Array.isArray(prefixes) ? prefixes : []) if (isPathPrefix(p)) extraRoutes.add(p)

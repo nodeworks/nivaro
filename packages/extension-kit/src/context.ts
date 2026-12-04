@@ -641,6 +641,30 @@ export interface ExtensionContext {
      *  '/' matches anything under it). Sockets and GraphQL never answer there, listed or not.
      *  A no-op when no partner host is configured. */
     allowRoutes(prefixes: string[]): void
+    /** Which users are partner accounts, and their state: 'active' (signs in on a partner host
+     *  with a second factor), 'pending' (signs in only to set up its second factor), 'disabled'
+     *  (refused everywhere; sessions end), null = not a partner account. A partner account never
+     *  signs in on an internal host. Several checks: the first non-null answer wins. A check
+     *  that throws REFUSES the sign-in or request (fail closed). Answers are cached about 30 s
+     *  per user; call accountChanged after a change that must apply at once. */
+    registerAccountCheck(
+      fn: (userId: string) => Promise<'active' | 'pending' | 'disabled' | null>
+    ): void
+    /** A second factor this extension provides: answer 'email' when the account has its emailed
+     *  code set up. Core TOTP (`totp_enabled`) always counts; 'totp' from here does not. */
+    registerSecondFactor(fn: (userId: string) => Promise<'totp' | 'email' | null>): void
+    /** Set a partner account's password: at least 12 characters, the core hash; ends that
+     *  person's other sessions and phones (`keepSession` = a session id to keep). Throws a coded
+     *  error (PASSWORD_TOO_SHORT, PASSWORD_TOO_LONG, NOT_A_PARTNER_ACCOUNT,
+     *  PARTNER_CHECK_FAILED, NOT_FOUND). */
+    setPassword(
+      userId: string,
+      password: string,
+      opts?: { keepSession?: string | null }
+    ): Promise<void>
+    /** Forget the cached account check for this person (this process), so a disable or a newly
+     *  set-up factor applies on their next request. */
+    accountChanged(userId: string): void
   }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {

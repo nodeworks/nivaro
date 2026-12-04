@@ -70,6 +70,13 @@ export async function twoFactorRoutes(app: FastifyInstance) {
       .where({ id: row.id })
       .update({ totp_enabled: true, updated_at: new Date() })
     await logActivity({ action: 'totp_enabled', user: row.id, req })
+    // A setup-only partner session that enrolled the factor itself may be upgraded
+    // (middleware/authenticate.ts partnerPrincipalGate); no other session is.
+    if (
+      req.session?.partnerSetup &&
+      String(req.session.userId ?? '').toUpperCase() === String(row.id).toUpperCase()
+    )
+      req.session.partnerFactorProven = true
 
     return reply.send({ data: { enabled: true } })
   })

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { verify as verifyTotp } from 'otplib'
 import {
@@ -29,6 +29,7 @@ import {
   handleCallback,
   handleDynamicCallback
 } from '../auth/oidc.js'
+import { hashPassword, timingDummyHash, verifyPassword } from '../auth/password-hash.js'
 import { primaryOidcEnabled } from '../auth/primary-oidc.js'
 import { isHubSmokeAccount, signInAllowedByRole } from '../auth/role-sign-in.js'
 import {
@@ -73,6 +74,8 @@ import {
   MASQ_TTL_S,
   noteMasqueradeToken
 } from '../services/masquerade-tokens.js'
+import { partnerAccountState, partnerSecondFactor } from '../services/partner-accounts.js'
+import { partnerHostOf } from '../services/partner-hosts.js'
 import { bumpUserAccessVersion } from '../services/permission-cache.js'
 import { recordLogin } from '../services/security.js'
 import { noteSessionsChanged } from '../services/sessions-live.js'
@@ -183,52 +186,17 @@ async function refuseSuspended(
   return reply.redirect(loginUrlFor(returnTo, `?error=${why}`))
 }
 
+/** The wrong-password answer — also every partner-host refusal at sign-in (never says why). */
+const WRONG_PASSWORD = { error: 'Invalid email or password' }
+
 /** The refusal a non-redirect sign-in route answers for a role with sign-in off. */
 const SIGN_IN_DISABLED = {
   error: 'Sign-in is turned off for your role. Ask an administrator if you need access.',
   code: 'SIGN_IN_DISABLED'
 }
 
-async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16).toString('hex')
-  return new Promise((resolve, reject) => {
-    scrypt(password, salt, 64, (err, hash) => {
-      if (err) reject(err)
-      else resolve(`${salt}:${hash.toString('hex')}`)
-    })
-  })
-}
-
-/**
- * A well-formed hash nobody's password matches: an unknown email (or an account without a
- * password) is checked against it, so the answer takes as long as a real wrong password and
- * the timing no longer says which emails have accounts.
- */
-let dummyHash: Promise<string> | null = null
-function timingDummyHash(): Promise<string> {
-  if (!dummyHash) dummyHash = hashPassword(randomBytes(24).toString('hex'))
-  return dummyHash
-}
-
 /** TOTP failures one pending sign-in may make before it has to start over (H9). */
 export const TOTP_MAX_FAILURES = 5
-
-async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  const [salt, hashHex] = stored.split(':')
-  if (!salt || !hashHex) return false
-  return new Promise((resolve, reject) => {
-    scrypt(password, salt, 64, (err, derived) => {
-      if (err) reject(err)
-      else {
-        try {
-          resolve(timingSafeEqual(Buffer.from(hashHex, 'hex'), derived))
-        } catch {
-          resolve(false)
-        }
-      }
-    })
-  })
-}
 
 declare module '@fastify/session' {
   interface FastifySessionObject {
@@ -354,9 +322,20 @@ export async function authRoutes(app: FastifyInstance) {
 
   /** Park a sign-in that still needs its second factor, on a new session id. */
   async function beginPendingTotp(req: FastifyRequest, userId: string): Promise<void> {
+    await beginPendingSecondFactor(req, userId, 'totp')
+  }
+
+  /** Park a sign-in waiting for its TOTP code or its emailed code (the email-code routes read
+   *  `pendingEmailCodeUserId`), on a new session id. */
+  async function beginPendingSecondFactor(
+    req: FastifyRequest,
+    userId: string,
+    kind: 'totp' | 'email'
+  ): Promise<void> {
     await regenerateForSignIn(req, app.redis)
     req.session.userId = undefined
-    req.session.pendingTotpUserId = userId
+    req.session.pendingTotpUserId = kind === 'totp' ? userId : undefined
+    req.session.pendingEmailCodeUserId = kind === 'email' ? userId : undefined
     stampSessionApp(req.session)
     req.session.totpFailures = 0
   }
@@ -930,6 +909,14 @@ export async function authRoutes(app: FastifyInstance) {
     if (!pendingUserId) {
       return reply.code(400).send({ error: 'No pending two-factor login' })
     }
+    // A second factor is completed on the host it started on (a partner host, or internal).
+    const partner = partnerHostOf(req)
+    const here = partner && !partner.strict ? partner.host : undefined
+    if (req.session.pendingPartnerHost !== here) {
+      req.session.pendingTotpUserId = undefined
+      req.session.pendingPartnerHost = undefined
+      return reply.code(400).send({ error: 'No pending two-factor login' })
+    }
 
     const token = String((req.body as { token?: string } | null)?.token ?? '').replace(/\s+/g, '')
     if (!/^\d{6}$/.test(token)) {
@@ -992,6 +979,26 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     await clearLoginFailures(app.redis, 'totp', String(user.id))
+    // The account may have changed since the password: a partner host needs an 'active' partner
+    // account, an internal host an internal one (services/partner-accounts.ts).
+    const partnerState = await partnerAccountState(user.id, { fresh: true })
+    if (here ? partnerState !== 'active' && partnerState !== 'pending' : partnerState !== null) {
+      req.session.pendingTotpUserId = undefined
+      req.session.pendingPartnerHost = undefined
+      return reply.code(400).send({ error: 'No pending two-factor login' })
+    }
+    if (here) {
+      await signInSession(req, String(user.id), 'password')
+      req.session.partnerHost = here
+      // A 'pending' account that already has its factor: setup-only, the factor proven here.
+      if (partnerState === 'pending') {
+        req.session.partnerSetup = true
+        req.session.partnerFactorProven = true
+      }
+      await logActivity({ action: 'login', user: user.id, req })
+      // Never the internal app's address on a partner host.
+      return reply.send({ ok: true, returnTo: '/' })
+    }
     const pendingEvidence = req.session.pendingHubIdpEvidence
     const pendingHubSid = req.session.pendingHubSid
     await signInSession(req, String(user.id), 'oidc', { viaHub: !!pendingHubSid })
@@ -1166,7 +1173,35 @@ export async function authRoutes(app: FastifyInstance) {
           userId: String(user.id)
         })
       } else void notePasswordFailure(req, account, 'suspended')
-      return reply.code(401).send({ error: 'Invalid email or password' })
+      return reply.code(401).send(WRONG_PASSWORD)
+    }
+    // Partner hosts (services/partner-accounts.ts): a partner account signs in only on a partner
+    // host and an internal account only on an internal host; a 'disabled' partner account
+    // nowhere. Asked fresh, before anything that could say the password was right: every
+    // refusal here answers exactly like a wrong password (and counts as one).
+    const partner = partnerHostOf(req)
+    const partnerState = await partnerAccountState(user.id, { fresh: true })
+    const partnerFactor =
+      partner && (partnerState === 'active' || partnerState === 'pending')
+        ? await partnerSecondFactor(user)
+        : null
+    if (
+      partner
+        ? partner.strict ||
+          partnerState === null ||
+          partnerState === 'disabled' ||
+          partnerState === 'unknown' ||
+          partnerFactor === 'unknown'
+        : partnerState !== null
+    ) {
+      await noteLoginFailure(app.redis, 'password', req.ip, account)
+      void noteSignInFailure(req, app.redis, {
+        reason: 'auth_failed',
+        method: 'password',
+        userId: String(user.id),
+        code: partner ? 'PARTNER_HOST' : 'PARTNER_ACCOUNT'
+      })
+      return reply.code(401).send(WRONG_PASSWORD)
     }
     await clearLoginFailures(app.redis, 'password', account)
     if (!(await signInAllowedByRole(user))) {
@@ -1176,6 +1211,28 @@ export async function authRoutes(app: FastifyInstance) {
         userId: String(user.id)
       })
       return reply.code(403).send(SIGN_IN_DISABLED)
+    }
+
+    if (partner) {
+      // No second factor yet ('active' or 'pending'): a SETUP-ONLY session (authenticate lets it
+      // reach only the second-factor setup routes, partner-hosts.ts partnerSetupRouteAllowed).
+      // An account WITH a factor never gets a session on a password alone: the code step first
+      // (a 'pending' one then lands in a setup-only session that proved the factor).
+      if (partnerFactor === null) {
+        await signInSession(req, String(user.id), 'password')
+        req.session.partnerHost = partner.host
+        req.session.partnerSetup = true
+        await logActivity({ action: 'login', user: user.id, req, comment: 'second factor setup' })
+        return reply.send({ ok: true, setup_required: true })
+      }
+      if (partnerFactor === 'email') {
+        await beginPendingSecondFactor(req, String(user.id), 'email')
+        req.session.pendingPartnerHost = partner.host
+        return reply.send({ ok: true, email_code_required: true })
+      }
+      await beginPendingTotp(req, user.id)
+      req.session.pendingPartnerHost = partner.host
+      return reply.send({ ok: true, totp_required: true })
     }
 
     if (user.totp_enabled) {
@@ -1374,7 +1431,9 @@ export async function authRoutes(app: FastifyInstance) {
         // The config epoch this process last saw (null in cloud mode / epoch watch off):
         // clients key their persisted metadata cache on it (#2449).
         config_epoch: configEpochState().seen,
-        ...(req.masqueradeAdminId ? { masquerade: true } : {})
+        ...(req.masqueradeAdminId ? { masquerade: true } : {}),
+        // A setup-only partner session: the client shows second-factor setup, nothing else.
+        ...(req.partnerSetupOnly ? { partner_setup: true } : {})
       }
     })
   })

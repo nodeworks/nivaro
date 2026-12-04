@@ -93,6 +93,8 @@ const SHARED: Record<string, string> = {
   'services/related-announce.ts :: stats': DIAG,
   'services/permission-cache.ts :: entries': OFF_PERMCACHE,
   'auth/hub-signin.ts :: discoveries': HUBSIGNIN_PER_CLIENT,
+  'auth/password-hash.ts :: dummyHash':
+    'a scrypt hash of random bytes nobody knows (timing equaliser); no app data',
   'auth/hub-signin.ts :: hubRequestTimeoutS':
     'the Hub request timeout in seconds: a constant only tests change (no app data)',
   'auth/hub-signin.ts :: keySets': HUBSIGNIN_PUBLIC,
@@ -255,8 +257,6 @@ const SHARED: Record<string, string> = {
   'plugins/socketio.ts :: socketMeta': 'per socket id; each socket is bound to its app',
   'routes/access-requests.ts :: digestRegistered': REGISTRY,
   'routes/activity.ts :: CLIENT_ACTIVITY_ACTIONS': FIXED,
-  'routes/auth.ts :: dummyHash':
-    'a bcrypt hash of a fixed dummy password (timing equaliser); no app data',
   'routes/chaos-ops.ts :: pushTries': CHAOS,
   'routes/chaos-report.ts :: readinessRegistered': REGISTRY,
   'routes/collection-layouts.ts :: driftCheckRegistered': REGISTRY,
@@ -821,6 +821,10 @@ const SHARED: Record<string, string> = {
   'services/partner-dependencies.ts :: schemaProvider': FN_SLOT,
   'services/partner-needs/index.ts :: analysisCache':
     'content-addressed: keyed by the analysed template text itself (mode + body)',
+  'services/partner-accounts.ts :: accountChecks':
+    'partner account checks extensions register at boot; partner hosts are off on any multi-tenant deployment (loadPartnerHosts)',
+  'services/partner-accounts.ts :: factorChecks':
+    'second-factor checks extensions register at boot; partner hosts are off on any multi-tenant deployment (loadPartnerHosts)',
   'services/partner-hosts.ts :: extraRoutes':
     'route prefixes extensions allow on partner hosts at boot; partner hosts are off on any multi-tenant deployment (loadPartnerHosts)',
   'services/partner-hosts.ts :: loaded':

@@ -30,6 +30,12 @@ import {
 } from '../services/mcp-config.js'
 import { applyMcpConnectionScope } from '../services/mcp-scope.js'
 import { resolveAccessToken } from '../services/oauth-store.js'
+import { partnerAccountState, partnerSecondFactor } from '../services/partner-accounts.js'
+import {
+  type PartnerHost,
+  partnerHostOf,
+  partnerSetupRouteAllowed
+} from '../services/partner-hosts.js'
 import { notePrincipalKind, onPermissionCacheReset } from '../services/permission-cache.js'
 import { scopeAllows, scopesAreOpen } from '../services/permissions.js'
 import { setTraceUser, span } from '../services/request-trace.js'
@@ -778,6 +784,105 @@ async function accessPendingGate(req: FastifyRequest): Promise<void> {
 }
 
 async function authenticateIdentity(req: FastifyRequest, reply: FastifyReply) {
+  // Partner hosts (services/partner-hosts.ts): only a browser session signed in on that host.
+  // No token of any kind (static, API key, View-as, phone, OAuth/MCP) — nor any other
+  // Authorization header — is read there.
+  const partner = partnerHostOf(req)
+  if (partner && req.headers.authorization !== undefined) {
+    req.authMethod = 'token'
+    throw httpError(401, 'Sign in on this site to continue.', 'PARTNER_HOST_SESSION_ONLY')
+  }
+  await authenticateCredential(req, reply)
+  await partnerPrincipalGate(req, partner)
+}
+
+/** A refusal after the identity was hydrated: the identity is cleared first, so a route that
+ *  signs in optionally (and catches this) carries on as an anonymous caller. */
+function refuseIdentity(
+  req: FastifyRequest,
+  message: string,
+  code: string
+): Error & { statusCode: number } {
+  req.user = undefined
+  req.userRole = null
+  req.isAdmin = false
+  return httpError(401, message, code)
+}
+
+async function endSession(req: FastifyRequest): Promise<void> {
+  try {
+    await req.session?.destroy()
+  } catch {
+    /* the refusal stands; the session store said no */
+  }
+}
+
+/**
+ * Partner sessions and partner accounts (services/partner-accounts.ts), after the credential is
+ * known. On a partner host: the session must have signed in on THAT host; the account must
+ * still be a partner account ('disabled' or no longer one = the session ends; a check that
+ * throws = refused, the session kept); a setup-only session reaches only
+ * partnerSetupRouteAllowed, and is upgraded once the account is 'active' with a second factor
+ * that THIS session proved (a factor gained elsewhere ends it).
+ * Elsewhere (internal host, in-process calls — they carry no proof): a session that signed in
+ * on a partner host is refused, and so is a partner account by ANY credential ('disabled' with
+ * a session ends it). Cached per user (PARTNER_ACCOUNT_CACHE_MS); no check registered = free.
+ */
+async function partnerPrincipalGate(req: FastifyRequest, partner: PartnerHost | null) {
+  const user = req.user
+  if (!user) return
+  const viaSession = req.authMethod === 'session'
+  const sessionHost = viaSession ? req.session?.partnerHost : undefined
+  if (partner) {
+    if (!viaSession || partner.strict || sessionHost !== partner.host)
+      throw refuseIdentity(req, 'Unauthorized', 'PARTNER_SESSION_ELSEWHERE')
+    const state = await partnerAccountState(user.id)
+    if (state === 'unknown') throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_UNKNOWN')
+    if (state === null || state === 'disabled') {
+      await endSession(req)
+      throw refuseIdentity(req, 'Unauthorized', 'ACCOUNT_NOT_ACTIVE')
+    }
+    if (state === 'pending' && !req.session.partnerSetup) req.session.partnerSetup = true
+    if (req.session.partnerSetup) {
+      // A setup-only session becomes a full one ONLY when THIS session proved the factor
+      // (partnerFactorProven: set by a successful enrolment / code check on this session). A
+      // factor the account gained elsewhere (the real person enrolling on their own session)
+      // ends this one: it was opened on a password alone and must sign in again through the
+      // code step.
+      const factor = await partnerSecondFactor(user)
+      if (factor === 'unknown') throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_UNKNOWN')
+      if (factor !== null && !req.session.partnerFactorProven) {
+        await endSession(req)
+        throw refuseIdentity(req, 'Sign in again.', 'PARTNER_SETUP_SUPERSEDED')
+      }
+      if (factor !== null && state === 'active') {
+        req.session.partnerSetup = undefined
+        req.session.partnerFactorProven = undefined
+      }
+    }
+    if (req.session.partnerSetup) {
+      const pattern = req.routeOptions?.url
+      if (
+        !partnerSetupRouteAllowed(partner, req.method, req.url) ||
+        (pattern != null && !partnerSetupRouteAllowed(partner, req.method, pattern))
+      )
+        throw refuseIdentity(
+          req,
+          'Finish setting up your second factor first.',
+          'PARTNER_SETUP_INCOMPLETE'
+        )
+      req.partnerSetupOnly = true
+    }
+    return
+  }
+  if (sessionHost) throw refuseIdentity(req, 'Unauthorized', 'PARTNER_SESSION_ELSEWHERE')
+  const state = await partnerAccountState(user.id)
+  if (state === null) return
+  if (state === 'disabled' && viaSession) await endSession(req)
+  throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_REFUSED')
+}
+
+async function authenticateCredential(req: FastifyRequest, reply: FastifyReply) {
   // Bearer auth — Authorization: Bearer <token>
   const authHeader = req.headers.authorization
   if (authHeader?.startsWith('Bearer ')) {

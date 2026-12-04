@@ -226,6 +226,30 @@ export function buildRedisStore(redis: Redis) {
   }
 }
 
+declare module '@fastify/session' {
+  interface FastifySessionObject {
+    /** Partner hosts (services/partner-hosts.ts): the partner host name this session signed in
+     *  on. A session is used only on that host: authenticate refuses it anywhere else (the
+     *  internal host, another partner host, an in-process call) and refuses a session WITHOUT it
+     *  on a partner host. Set only by a partner-host sign-in (routes/auth.ts). */
+    partnerHost?: string
+    /** A setup-only partner session: signed in with a password while the second factor is not
+     *  set up yet (or the account is still 'pending'). It may call only
+     *  partner-hosts.ts partnerSetupRouteAllowed; authenticate clears it once the account is
+     *  'active' with a second factor. */
+    partnerSetup?: boolean
+    /** A setup-only partner session proved the account's second factor itself (successful TOTP
+     *  enrolment on /api/two-factor/verify, an emailed code check, or the code step at sign-in).
+     *  Only such a session is upgraded; one that sees a factor it did not prove is ended. */
+    partnerFactorProven?: boolean
+    /** The partner host a pending second factor (TOTP / email code) was started on: it must be
+     *  completed on the same host (undefined = started on an internal host). */
+    pendingPartnerHost?: string
+    /** A partner sign-in waiting for its emailed code (the email-code routes complete it). */
+    pendingEmailCodeUserId?: string
+  }
+}
+
 /** Session fields a sign-in carries into the new session id (where to go next). */
 const CARRIED_ON_SIGN_IN = ['returnTo'] as const
 
