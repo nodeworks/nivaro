@@ -172,6 +172,20 @@ describe('createPartnerInvite', () => {
     expect(mail).toHaveBeenCalledTimes(1)
   })
 
+  it('a staff invite to an address that already has an account says so (nothing sent)', async () => {
+    const org = await fx.seedOrg(d)
+    const out = await inv.createPartnerInvite(app(), {
+      orgId: org,
+      email: 'staff@internal.example',
+      by: fx.STAFF_ID,
+      asStaff: true
+    })
+    expect(out).toMatchObject({ needsStaffApproval: false, existingAccount: true })
+    expect(mail).not.toHaveBeenCalled()
+    const fresh = await staffInvite(org, 'brand-new@acme.example')
+    expect('existingAccount' in fresh).toBe(false)
+  })
+
   it('only an admin of that organisation invites; at most 10 a day per inviter (Redis down = BUSY)', async () => {
     const org = await fx.seedOrg(d)
     const admin = await fx.seedMember(d, org, { admin: true })
@@ -322,8 +336,11 @@ describe('acceptPartnerInvite', () => {
         password: GOOD
       })
     ).rejects.toMatchObject({ code: 'RATE_LIMITED', statusCode: 429 })
-    // The key never holds the address in clear.
-    for (const k of redis.store.keys()) expect(k).not.toContain(ip)
+    // The key never holds the address in clear, nor a bare hash of it (an HMAC instead).
+    for (const k of redis.store.keys()) {
+      expect(k).not.toContain(ip)
+      expect(k).not.toContain(sha256(ip))
+    }
     // Another address still gets through.
     await inv.acceptPartnerInvite(app(), onHost(fx.WS), { code, name: 'Robin', password: GOOD })
   })

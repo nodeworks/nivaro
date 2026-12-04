@@ -41,12 +41,18 @@ vi.mock('./partner/config.js', () => ({
   }),
   partnerConfig: vi.fn(async () => {
     if (partnerDb.config === 'throw') throw new Error('db blip')
-    return { workspaces: new Map(), hosts: partnerDb.hosts, views: new Map() }
+    // Tables missing = an empty config (services/partner/config.ts).
+    return {
+      workspaces: new Map(),
+      hosts: partnerDb.tables === true ? partnerDb.hosts : [],
+      views: new Map()
+    }
   })
 }))
 
 import { roleAllowsSignIn } from '../auth/role-sign-in.js'
 import { config } from '../config.js'
+import { runWithTenantDb } from '../db/tenant-context.js'
 import {
   directTokenSignInRefused,
   forgetPartnerAccount,
@@ -56,14 +62,15 @@ import {
   partnerAccountIds,
   partnerAccountState,
   partnerAccountsActive,
+  partnerSecondFactor,
   partnerSetupOpen,
   partnerSignInRefusal,
   registerCorePartnerAccountCheck,
   registerCorePartnerAccountLister,
   registerPartnerAccountCheck,
   registerPartnerAccountLister,
+  registerPartnerSecondFactor,
   resetPartnerAccountsForTest,
-  settleDbHostsLookForTest,
   withoutPartnerAccounts
 } from './partner-accounts.js'
 import { handshakeSessionUser } from './socket-handshake-session.js'
@@ -339,16 +346,15 @@ describe('stream identity (graphql-sse, view / events streams, graphql-ws)', () 
 
 describe('realtime tier', () => {
   it('refuses direct tokens only on the realtime tier with partner hosts configured', async () => {
-    // No partner host rows in this app's database, once looked at.
-    directTokenSignInRefused({ NIVARO_ROLE: 'realtime' })
-    await settleDbHostsLookForTest()
-    expect(directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOSTS: '[]' })).toBe(true)
-    expect(directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOST_PROOF: 'x' })).toBe(
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOSTS: '[]' })).toBe(
       true
     )
-    expect(directTokenSignInRefused({ NIVARO_ROLE: 'realtime' })).toBe(false)
-    expect(directTokenSignInRefused({ NIVARO_ROLE: 'web', PARTNER_HOSTS: '[]' })).toBe(false)
-    expect(directTokenSignInRefused({ PARTNER_HOSTS: '[]' })).toBe(false)
+    expect(
+      await directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOST_PROOF: 'x' })
+    ).toBe(true)
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'realtime' })).toBe(false)
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'web', PARTNER_HOSTS: '[]' })).toBe(false)
+    expect(await directTokenSignInRefused({ PARTNER_HOSTS: '[]' })).toBe(false)
   })
 
   it('wiring: socket.io View-as + static token and graphql-ws static token honour it; tickets do not', () => {
@@ -357,11 +363,13 @@ describe('realtime tier', () => {
       io.indexOf('const onAuth = async'),
       io.indexOf('const mintedForThisTenant')
     )
-    const gate = onAuth.indexOf('if (directTokenSignInRefused()) return')
+    const gate = onAuth.indexOf('if (await directTokenSignInRefused()) return')
     expect(gate).toBeGreaterThan(onAuth.indexOf('ws:token:'))
     expect(gate).toBeLessThan(onAuth.indexOf("token.startsWith('nvm_')"))
     const gql = readFileSync(new URL('../plugins/graphql.ts', import.meta.url), 'utf8')
-    expect(gql).toContain('else if (token && !directTokenSignInRefused())')
+    expect(gql).toContain('else if (token && !(await inTenant(() => directTokenSignInRefused())))')
+    const auth = readFileSync(new URL('../middleware/authenticate.ts', import.meta.url), 'utf8')
+    expect(auth).toContain('(await directTokenSignInRefused())')
   })
 
   it('wiring: the pending-access timer re-runs the partner rule before signing in fully', () => {
@@ -493,6 +501,18 @@ describe('core partner accounts (partner workspaces)', () => {
     expect([...(await partnerAccountIds({ fresh: true }))]).toEqual([])
   })
 
+  it('a second-factor check registered twice is asked once', async () => {
+    let calls = 0
+    const fn = async () => {
+      calls++
+      return 'email' as const
+    }
+    registerPartnerSecondFactor(fn)
+    registerPartnerSecondFactor(fn)
+    expect(await partnerSecondFactor({ id: 'C' })).toBe('email')
+    expect(calls).toBe(1)
+  })
+
   it('registering the same core check twice keeps one', async () => {
     let calls = 0
     const fn = async () => {
@@ -509,26 +529,53 @@ describe('core partner accounts (partner workspaces)', () => {
 
 describe('realtime tier: partner hosts in the database', () => {
   const RT = { NIVARO_ROLE: 'realtime' }
-  it('not looked at yet = refused (fail closed); then the rows decide', async () => {
-    partnerDb.hosts = [{ id: 1 }]
-    expect(directTokenSignInRefused(RT)).toBe(true)
-    await settleDbHostsLookForTest()
-    expect(directTokenSignInRefused(RT)).toBe(true)
-    resetPartnerAccountsForTest()
-    partnerDb.hosts = []
-    directTokenSignInRefused(RT)
-    await settleDbHostsLookForTest()
-    expect(directTokenSignInRefused(RT)).toBe(false)
-    // Never on a web process.
-    partnerDb.hosts = [{ id: 1 }]
-    expect(directTokenSignInRefused({ NIVARO_ROLE: 'web' })).toBe(false)
+  const CLOUD_RT = { ...RT, CLOUD_META_DB_URL: 'postgres://meta@127.0.0.1:1/meta' }
+  const inApp = <T>(id: string, fn: () => Promise<T>) =>
+    new Promise<T>((resolve, reject) => {
+      runWithTenantDb({} as never, id, () => void fn().then(resolve, reject), id)
+    })
+
+  it('the first request after a start with no partner tables is allowed (nothing primed)', async () => {
+    partnerDb.tables = false
+    expect(await directTokenSignInRefused(RT)).toBe(false)
   })
 
-  it('a failed read refuses', async () => {
+  it('partner host rows refuse; none allow; a failed read refuses and is not kept', async () => {
+    partnerDb.hosts = [{ id: 1 }]
+    expect(await directTokenSignInRefused(RT)).toBe(true)
+    resetPartnerAccountsForTest()
+    partnerDb.hosts = []
+    expect(await directTokenSignInRefused(RT)).toBe(false)
+    resetPartnerAccountsForTest()
     partnerDb.config = 'throw'
-    directTokenSignInRefused(RT)
-    await settleDbHostsLookForTest()
-    expect(directTokenSignInRefused(RT)).toBe(true)
+    expect(await directTokenSignInRefused(RT)).toBe(true)
+    partnerDb.config = 'ok'
+    expect(await directTokenSignInRefused(RT)).toBe(false)
+    // Never on a web process.
+    partnerDb.hosts = [{ id: 1 }]
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'web' })).toBe(false)
+  })
+
+  it('multi-tenant: refused outside an app (nothing read), judged per app inside one', async () => {
+    const { partnerConfig } = await import('./partner/config.js')
+    vi.mocked(partnerConfig).mockClear()
+    partnerDb.hosts = []
+    expect(await directTokenSignInRefused(CLOUD_RT)).toBe(true)
+    expect(partnerConfig).not.toHaveBeenCalled()
+    expect(await inApp('tenant-a', () => directTokenSignInRefused(CLOUD_RT))).toBe(false)
+    partnerDb.hosts = [{ id: 1 }]
+    expect(await inApp('tenant-b', () => directTokenSignInRefused(CLOUD_RT))).toBe(true)
+    // Each app keeps its own answer.
+    expect(await inApp('tenant-a', () => directTokenSignInRefused(CLOUD_RT))).toBe(false)
+  })
+
+  it('an answer made outside an app never answers for an app', async () => {
+    // Single-app process: the outside answer is cached for the process's own app only.
+    partnerDb.hosts = [{ id: 1 }]
+    expect(await directTokenSignInRefused(RT)).toBe(true)
+    partnerDb.hosts = []
+    expect(await inApp('tenant-a', () => directTokenSignInRefused(RT))).toBe(false)
+    expect(await inApp('tenant-c', () => directTokenSignInRefused(RT))).toBe(false)
   })
 })
 

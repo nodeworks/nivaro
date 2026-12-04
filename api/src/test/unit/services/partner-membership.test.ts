@@ -118,6 +118,12 @@ describe('corePartnerAccountAnswer', () => {
     expect(new Date(got.setupUntil as never).getTime()).toBe(until.getTime())
   })
 
+  it('a pending member that turned core TOTP on reads active (enrolment never writes the member row)', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { status: 'pending', totp: true })
+    expect(await m.corePartnerAccountAnswer(u)).toBe('active')
+  })
+
   it('tables missing: null for everyone, staff unaffected, nobody is a partner caller', async () => {
     await fresh(false)
     expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
@@ -277,15 +283,41 @@ describe('organisation and member admin', () => {
     expect(await accounts.partnerAccountState(u)).toBe('disabled')
   })
 
+  it('turning a member back on: with no second factor = pending with a fresh window; with one = active', async () => {
+    const o = await fx.seedOrg(d)
+    const bare = await fx.seedMember(d, o, { status: 'disabled', totp: false })
+    const withApp = await fx.seedMember(d, o, { status: 'disabled', totp: true })
+    const withMail = await fx.seedMember(d, o, {
+      status: 'disabled',
+      totp: false,
+      emailFactor: true
+    })
+    for (const u of [bare, withApp, withMail])
+      await m.setPartnerMemberStatus(app(), u, 'active', fx.STAFF_ID)
+    const row = async (u: string) => d('nivaro_partner_members').where({ user_id: u }).first()
+    const b = await row(bare)
+    expect(b.status).toBe('pending')
+    expect(new Date(b.setup_until).getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000)
+    const info = await accounts.partnerAccountInfo(bare, { fresh: true })
+    expect(accounts.partnerSetupOpen(info.v, info.setupUntil, null)).toBe(true)
+    for (const u of [withApp, withMail]) {
+      const r = await row(u)
+      expect(r.status).toBe('active')
+      expect(r.setup_until).toBeNull()
+    }
+  })
+
   it('a factor reset clears core TOTP, opens 24 h to set up, ends sessions', async () => {
     const o = await fx.seedOrg(d)
-    const u = await fx.seedMember(d, o)
+    const u = await fx.seedMember(d, o, { emailFactor: true })
     const before = Date.now()
     await m.resetPartnerFactor(app(), u, fx.STAFF_ID)
     const user = await d('nivaro_users').where({ id: u }).first()
     expect(user.totp_secret).toBeNull()
     expect(Boolean(user.totp_enabled)).toBe(false)
     const row = await d('nivaro_partner_members').where({ user_id: u }).first()
+    expect(Boolean(row.email_factor)).toBe(false)
+    expect(await accounts.partnerSecondFactor({ id: u, totp_enabled: false })).toBeNull()
     const until = new Date(row.setup_until).getTime()
     expect(until).toBeGreaterThanOrEqual(before + 24 * 3600_000 - 2000)
     expect(until).toBeLessThanOrEqual(Date.now() + 24 * 3600_000 + 2000)
@@ -365,6 +397,46 @@ describe('second-factor rule', () => {
     expect(await m.partnerEmailCodeAllowed(strict)).toBe(false)
     expect(await m.partnerEmailCodeAllowed(relaxed)).toBe(true)
     expect(await m.partnerEmailCodeAllowed(fx.STAFF_ID)).toBe(true)
+  })
+
+  it('a core member enrols the emailed code during setup: the factor answers email, the member turns active', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { status: 'pending' })
+    expect(await accounts.partnerSecondFactor({ id: u, totp_enabled: false })).toBeNull()
+    expect(await accounts.partnerAccountState(u, { fresh: true })).toBe('pending')
+    expect(await m.markPartnerEmailFactor(u)).toBe('marked')
+    expect(await accounts.partnerSecondFactor({ id: u, totp_enabled: false })).toBe('email')
+    expect(await accounts.partnerAccountState(u)).toBe('active')
+    const row = await d('nivaro_partner_members').where({ user_id: u }).first()
+    expect(row.status).toBe('active')
+    expect(Boolean(row.email_factor)).toBe(true)
+    // Not a core member: left to the extension.
+    expect(await m.markPartnerEmailFactor(fx.STAFF_ID)).toBe('not_member')
+  })
+
+  it('app_only: the emailed code is never enrolled nor answered as a factor', async () => {
+    const o = await fx.seedOrg(d, { workspace: fx.WS_APP_ONLY })
+    const u = await fx.seedMember(d, o, { status: 'pending' })
+    expect(await m.markPartnerEmailFactor(u)).toBe('refused')
+    expect(
+      Boolean((await d('nivaro_partner_members').where({ user_id: u }).first()).email_factor)
+    ).toBe(false)
+    // Even a flag set before the rule changed is not a factor there.
+    await d('nivaro_partner_members').where({ user_id: u }).update({ email_factor: true })
+    expect(await accounts.partnerSecondFactor({ id: u, totp_enabled: false })).toBeNull()
+    expect(await m.coreEmailFactor(u)).toBeNull()
+  })
+
+  it('wiring: the setup-only email-code verify marks the core factor before proving the session', () => {
+    const src = readFileSync(new URL('../../../routes/partner-auth.ts', import.meta.url), 'utf8')
+    const verify = src.slice(
+      src.indexOf("app.post('/email-code/verify'"),
+      src.indexOf('async function completeSignIn')
+    )
+    const mark = verify.indexOf('markPartnerEmailFactor(target.userId)')
+    expect(mark).toBeGreaterThan(-1)
+    expect(mark).toBeLessThan(verify.indexOf('req.session.partnerFactorProven = true'))
+    expect(verify).toMatch(/marked === 'refused'[^\n]*EMAIL_CODE_NOT_ALLOWED/)
   })
 
   it('wiring: the emailed-code send and verify routes apply it', () => {

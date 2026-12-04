@@ -14,7 +14,7 @@ import { db } from '../db/index.js'
 import { authenticate } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { sendMail } from '../services/mail.js'
-import { partnerEmailCodeAllowed } from '../services/partner/membership.js'
+import { markPartnerEmailFactor, partnerEmailCodeAllowed } from '../services/partner/membership.js'
 import {
   PARTNER_PASSWORD_MIN,
   partnerAccountInfo,
@@ -38,7 +38,8 @@ import { pendingSecondFactorStale, startSignedInSession } from './auth.js'
  *                              (b) a setup-only session enrolling email as its second factor.
  *   POST /email-code/verify    {code}: (a) completes the sign-in like POST /auth/totp; (b) marks
  *                              this session as having proved the factor (partnerFactorProven),
- *                              like a TOTP enrolment's verify.
+ *                              like a TOTP enrolment's verify; for a core partner member the
+ *                              emailed code becomes its second factor (markPartnerEmailFactor).
  *   POST /password-reset/request   {email}: always 202 with the same words; mails a link to an
  *                              'active' or 'pending' partner account (never anyone else).
  *   POST /password-reset/complete  {token, password}: sets the password (>= 12 characters) and
@@ -426,6 +427,15 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
       await app.redis.del(triesKey(sid))
       await clearLoginFailures(app.redis, 'totp', target.userId)
       if (target.purpose === 'setup') {
+        // A core partner member: the emailed code becomes its second factor now (an extension
+        // account keeps its own record). Refused under an 'app_only' rule.
+        let marked: Awaited<ReturnType<typeof markPartnerEmailFactor>>
+        try {
+          marked = await markPartnerEmailFactor(target.userId)
+        } catch {
+          return reply.code(503).header('Retry-After', '60').send(SIGN_IN_UNAVAILABLE)
+        }
+        if (marked === 'refused') return reply.code(403).send(EMAIL_CODE_NOT_ALLOWED)
         req.session.partnerFactorProven = true
         await logActivity({
           action: 'two-factor-verified',

@@ -8,7 +8,8 @@ import {
   forgetPartnerAccount,
   type PartnerAccountAnswer,
   registerCorePartnerAccountCheck,
-  registerCorePartnerAccountLister
+  registerCorePartnerAccountLister,
+  registerPartnerSecondFactor
 } from '../partner-accounts.js'
 import { onPermissionCacheReset } from '../permission-cache.js'
 import { emitPartnerEvent } from './bus.js'
@@ -23,8 +24,13 @@ import type { PartnerCaller } from './types.js'
  *  - corePartnerAccountAnswer is core's partner account check (services/partner-accounts.ts
  *    registerCorePartnerAccountCheck): member + organisation both 'active' = 'active' (with the
  *    member's setup window after a staff factor reset); a 'pending' member = pending with its
- *    setup window; a 'disabled' member or organisation (or an organisation row that is gone) =
- *    'disabled' (still a partner account: refused everywhere); no member row = null.
+ *    setup window, or 'active' once it has core TOTP turned on (TOTP enrolment, routes/two-factor
+ *    .ts, never writes the member row); a 'disabled' member or organisation (or an organisation
+ *    row that is gone) = 'disabled' (still a partner account: refused everywhere); no member
+ *    row = null.
+ *  - coreEmailFactor is core's second-factor check (registerPartnerSecondFactor): 'email' for a
+ *    member whose emailed code is set up (email_factor, set by markPartnerEmailFactor when a
+ *    setup-only session proves an emailed code), never in an 'app_only' workspace.
  *  - Tables missing (an install before 603, SKIP_BOOT_MIGRATIONS) = nobody is a partner here:
  *    null / empty, so staff are never refused for it. A failed read THROWS (the account check
  *    reads that as a failure: stale-if-error on internal paths, refused on a partner host).
@@ -67,6 +73,8 @@ type MemberRow = {
   is_org_admin: unknown
   status: unknown
   setup_until: unknown
+  email_factor: unknown
+  totp_enabled: unknown
   org_found: unknown
   org_status: unknown
   workspace_id: unknown
@@ -78,6 +86,7 @@ type MemberRow = {
 async function memberWithOrg(userId: string): Promise<MemberRow | undefined> {
   return (await db('nivaro_partner_members as m')
     .leftJoin('nivaro_partner_orgs as o', 'o.id', 'm.org_id')
+    .leftJoin('nivaro_users as u', 'u.id', 'm.user_id')
     .where('m.user_id', userId)
     .first(
       'm.user_id as user_id',
@@ -85,6 +94,8 @@ async function memberWithOrg(userId: string): Promise<MemberRow | undefined> {
       'm.is_org_admin as is_org_admin',
       'm.status as status',
       'm.setup_until as setup_until',
+      'm.email_factor as email_factor',
+      'u.totp_enabled as totp_enabled',
       'o.id as org_found',
       'o.status as org_status',
       'o.workspace_id as workspace_id',
@@ -101,9 +112,11 @@ export async function corePartnerAccountAnswer(userId: string): Promise<PartnerA
   if (!row) return null
   const setupUntil = row.setup_until == null || row.setup_until === '' ? null : row.setup_until
   if (row.org_found == null || row.org_status !== 'active') return 'disabled'
-  if (row.status === 'pending')
+  // A pending member that turned core TOTP on has finished setting up.
+  const pendingDone = row.status === 'pending' && truthy(row.totp_enabled)
+  if (row.status === 'pending' && !pendingDone)
     return { state: 'pending', setupUntil: setupUntil as Date | string | number | null }
-  if (row.status !== 'active') return 'disabled'
+  if (row.status !== 'active' && !pendingDone) return 'disabled'
   return setupUntil == null
     ? 'active'
     : { state: 'active', setupUntil: setupUntil as Date | string | number }
@@ -122,6 +135,46 @@ async function corePartnerAccountIds(): Promise<string[]> {
 export function registerCorePartnerAccounts(): void {
   registerCorePartnerAccountCheck(corePartnerAccountAnswer)
   registerCorePartnerAccountLister(corePartnerAccountIds)
+  registerPartnerSecondFactor(coreEmailFactor)
+}
+
+/** Core's second-factor check: 'email' for a member whose emailed code is set up, in a
+ *  workspace that allows it; null otherwise. THROWS on a failed read (partnerSecondFactor reads
+ *  that as 'unknown': refused). */
+export async function coreEmailFactor(userId: string): Promise<'email' | null> {
+  const id = String(userId ?? '')
+  if (!UUID_RE.test(id)) return null
+  if (!(await partnerTablesPresent())) return null
+  const row = await memberWithOrg(id)
+  if (!row || !truthy(row.email_factor) || row.org_found == null) return null
+  const ws = (await partnerConfig()).workspaces.get(lower(row.workspace_id))
+  return ws && ws.secondFactor !== 'app_only' ? 'email' : null
+}
+
+/**
+ * A setup-only session proved an emailed code: for a core member, the emailed code becomes the
+ * second factor (email_factor) and a 'pending' member turns 'active'. 'not_member' = not a core
+ * member (an extension keeps its own record); 'refused' = the workspace allows the authenticator
+ * app only, or the member / organisation is off. THROWS on a failed read or write.
+ */
+export async function markPartnerEmailFactor(
+  userId: string
+): Promise<'marked' | 'not_member' | 'refused'> {
+  const id = String(userId ?? '')
+  if (!UUID_RE.test(id)) return 'not_member'
+  if (!(await partnerTablesPresent())) return 'not_member'
+  const row = await memberWithOrg(id)
+  if (!row) return 'not_member'
+  if (row.org_found == null || row.org_status !== 'active') return 'refused'
+  if (row.status !== 'pending' && row.status !== 'active') return 'refused'
+  const ws = (await partnerConfig()).workspaces.get(lower(row.workspace_id))
+  if (!ws || ws.secondFactor === 'app_only') return 'refused'
+  await db('nivaro_partner_members')
+    .where({ user_id: id })
+    .whereIn('status', ['pending', 'active'])
+    .update({ email_factor: true, status: 'active', updated_at: new Date() })
+  forgetPartnerMembership(id)
+  return 'marked'
 }
 
 /** Per app and user id (upper case): the caller answer and when it was read. */
@@ -446,14 +499,25 @@ export async function setPartnerMemberStatus(
 ): Promise<void> {
   if (status !== 'active' && status !== 'disabled')
     throw partnerAdminError(400, 'PARTNER_STATUS', 'Status is active or disabled.')
-  await memberRow(userId)
-  await db('nivaro_partner_members')
-    .where({ user_id: userId })
-    .update({
-      status,
-      updated_at: new Date(),
-      ...(status === 'active' ? { setup_until: null } : {})
-    })
+  const member = await memberRow(userId)
+  const now = new Date()
+  let update: Record<string, unknown> = { status, updated_at: now }
+  if (status === 'active') {
+    // Turned back on with no second factor: 'pending' with a fresh setup window (else there is
+    // no way in); with a factor: 'active', any open setup window closed.
+    const user = (await db('nivaro_users').where({ id: userId }).first('totp_enabled')) as
+      | { totp_enabled?: unknown }
+      | undefined
+    const hasFactor = truthy(user?.totp_enabled) || truthy(member.email_factor)
+    update = hasFactor
+      ? { ...update, setup_until: null }
+      : {
+          ...update,
+          status: 'pending',
+          setup_until: new Date(now.getTime() + PARTNER_FACTOR_RESET_WINDOW_MS)
+        }
+  }
+  await db('nivaro_partner_members').where({ user_id: userId }).update(update)
   forgetPartnerMembership(userId)
   let failed = 0
   if (status === 'disabled') {
@@ -490,7 +554,7 @@ export async function setPartnerOrgAdmin(
 
 /**
  * Lost second factor (staff only, logged): core TOTP is turned off the way routes/two-factor.ts
- * does it, the person gets PARTNER_FACTOR_RESET_WINDOW_MS to set up a new one (setup_until), and
+ * does it, the emailed-code factor is cleared, the person gets PARTNER_FACTOR_RESET_WINDOW_MS to set up a new one (setup_until), and
  * every session ends.
  */
 export async function resetPartnerFactor(
@@ -508,6 +572,7 @@ export async function resetPartnerFactor(
       .where({ user_id: userId })
       .update({
         setup_until: new Date(now.getTime() + PARTNER_FACTOR_RESET_WINDOW_MS),
+        email_factor: false,
         updated_at: now
       })
   })

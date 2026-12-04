@@ -1,6 +1,7 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Knex } from 'knex'
+import { config } from '../../config.js'
 import { whereEqualsCi } from '../../db/dialect/h2.js'
 import { db } from '../../db/index.js'
 import { startPartnerSetupSession } from '../../routes/partner-auth.js'
@@ -33,11 +34,13 @@ import type { PartnerConfig } from './types.js'
  *    an address off the organisation's email domains (free mail never counts) waits for staff
  *    approval and nothing is sent until then. An address that already has an account gets the
  *    same answer as any other invite and nothing is sent: the row waits for staff
- *    (needs_staff_approval) and can never be approved (staff see the address has an account).
+ *    (needs_staff_approval) and can never be approved. Staff are told (`existingAccount: true`,
+ *    staff path only); an org admin's answer carries no such key.
  *  - Approving gives a fresh code and a fresh 7 days, and sends it.
  *  - Accepting works only on a live partner host of the invite's own workspace, at most
  *    PARTNER_ACCEPT_MAX attempts per client address per PARTNER_ACCEPT_WINDOW_S (Redis, the
- *    address kept only as a SHA-256; no Redis = BUSY, fail closed). It makes the nivaro_users row
+ *    address kept only as an HMAC keyed with SESSION_SECRET, as the partner reset limits do: a
+ *    bare hash of an address is a lookup table away from it; no Redis = BUSY, fail closed). It makes the nivaro_users row
  *    (the workspace's partner role, which must hold neither admin nor app access; no
  *    account_kind: that marks machine accounts), a 'pending' member row with a setup window,
  *    sets the password (setPartnerPassword, at least PARTNER_PASSWORD_MIN) and opens a setup-only
@@ -82,6 +85,10 @@ const CODE_RE = /^[A-Za-z0-9_-]{20,128}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const sha256 = (v: string) => createHash('sha256').update(v, 'utf8').digest('hex')
+/** The client address as an accept-limit key part: an HMAC (SESSION_SECRET), never the bare
+ *  address nor a bare hash of it. */
+const addressDigest = (ip: string) =>
+  createHmac('sha256', config.SESSION_SECRET).update(`partner-invite-accept-ip:${ip}`).digest('hex')
 const lower = (v: unknown) => String(v ?? '').toLowerCase()
 const truthy = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true'
 const domainOf = (email: string) => email.slice(email.lastIndexOf('@') + 1).toLowerCase()
@@ -205,7 +212,7 @@ async function insertInvite(trx: Knex, row: Row): Promise<number> {
 export async function createPartnerInvite(
   app: FastifyInstance,
   input: { orgId: string; email: string; by: string; asStaff: boolean }
-): Promise<{ inviteId: number; needsStaffApproval: boolean }> {
+): Promise<{ inviteId: number; needsStaffApproval: boolean; existingAccount?: true }> {
   const email = inviteEmail(input.email)
   if (!(await partnerTablesPresent())) throw refuse('NOT_FOUND')
   const org = UUID_RE.test(String(input.orgId))
@@ -291,7 +298,11 @@ export async function createPartnerInvite(
         ? 'waiting for staff approval'
         : undefined
   })
-  return { inviteId, needsStaffApproval }
+  // Staff learn the address already has an account (nothing was sent); an org admin's answer
+  // stays the same as for any other address.
+  return asStaff && existing
+    ? { inviteId, needsStaffApproval, existingAccount: true }
+    : { inviteId, needsStaffApproval }
 }
 
 async function inviteRow(id: number): Promise<Row> {
@@ -431,7 +442,7 @@ export async function acceptPartnerInvite(
   // Every attempt counts, before anything about it is judged.
   await countOrRefuse(
     app,
-    `nvr:partner-invite-accept:${currentTenantKey()}:${sha256(String(req.ip ?? ''))}`,
+    `nvr:partner-invite-accept:${currentTenantKey()}:${addressDigest(String(req.ip ?? ''))}`,
     PARTNER_ACCEPT_MAX,
     PARTNER_ACCEPT_WINDOW_S
   )

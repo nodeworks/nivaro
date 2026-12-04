@@ -7,6 +7,7 @@ import { isMultiTenant } from './deployment-mode.js'
 import { partnerConfig, partnerTablesPresent } from './partner/config.js'
 import type { PartnerHost } from './partner-hosts.js'
 import { isRealtimeRole } from './process-role.js'
+import { currentTenantKey } from './tenant-rooms.js'
 
 /**
  * Partner accounts — people from outside the organisation (a supplier's staff) who sign in only
@@ -100,9 +101,11 @@ export function registerPartnerAccountCheck(fn: PartnerAccountCheck): void {
   if (typeof fn === 'function') accountChecks.push(fn)
 }
 
-/** ctx.partnerHosts.registerSecondFactor: a second factor an extension provides ('email'). */
+/** ctx.partnerHosts.registerSecondFactor: a second factor an extension provides ('email'); core
+ *  registers its own for partner workspace members (services/partner/membership.ts). The same
+ *  function registered twice is kept once. */
 export function registerPartnerSecondFactor(fn: PartnerSecondFactorCheck): void {
-  if (typeof fn === 'function') factorChecks.push(fn)
+  if (typeof fn === 'function' && !factorChecks.includes(fn)) factorChecks.push(fn)
 }
 
 /** ctx.partnerHosts.registerAccountLister: every partner account's user id, so bulk people lists
@@ -384,50 +387,11 @@ export function partnerSetupOpen(
   return created != null && now < created + PARTNER_SETUP_WINDOW_MS
 }
 
-/** How long one look at "does this app have partner host rows" answers directTokenSignInRefused. */
+/** How long one read of "does this app have partner host rows" answers directTokenSignInRefused. */
 export const PARTNER_DB_HOSTS_TTL_MS = 30_000
-/** After a failed look, the next one is tried this soon (meanwhile: refused). */
-const DB_HOSTS_RETRY_MS = 5_000
-/** Per app: whether partner host rows exist (true also after a failed read: fail closed), when
- *  read, and the look under way. */
-const dbHostsSeen = appBox<{ has: boolean; at: number; ttl: number } | null>(() => null)
-const dbHostsLook = appBox<Promise<void> | null>(() => null)
-
-/** Starts one look at this app's partner host rows (never throws, never two at once). */
-function lookAtDbHosts(): void {
-  if (dbHostsLook.value) return
-  // The boxes are read and written inside this app's context (the promise callbacks keep it).
-  const p = partnerConfig()
-    .then(
-      (cfg) => {
-        dbHostsSeen.value = {
-          has: cfg.hosts.length > 0,
-          at: Date.now(),
-          ttl: PARTNER_DB_HOSTS_TTL_MS
-        }
-      },
-      () => {
-        dbHostsSeen.value = { has: true, at: Date.now(), ttl: DB_HOSTS_RETRY_MS }
-      }
-    )
-    .finally(() => {
-      dbHostsLook.value = null
-    })
-  dbHostsLook.value = p
-}
-
-/** Whether this app has partner host rows in its database, as last seen (sync). Not seen yet,
- *  or a failed read: true (fail closed); a look is started when the answer is old or missing. */
-function dbPartnerHostsSeen(): boolean {
-  const hit = dbHostsSeen.value
-  if (!hit || Date.now() - hit.at >= hit.ttl) lookAtDbHosts()
-  return hit ? hit.has : true
-}
-
-/** Tests: wait for the look under way (if any). */
-export async function settleDbHostsLookForTest(): Promise<void> {
-  await dbHostsLook.value
-}
+/** Per app: whether partner host rows exist and when that was read. Only a SUCCESSFUL read made
+ *  inside the app (or on a single-app deployment) is kept; a failure is never cached. */
+const dbHostsSeen = appBox<{ has: boolean; at: number } | null>(() => null)
 
 /**
  * The realtime tier (NIVARO_ROLE=realtime) loads no extension (and registers no core check), so
@@ -437,14 +401,29 @@ export async function settleDbHostsLookForTest(): Promise<void> {
  * authenticate (the SSE streams: static, nvm_, nvk_, nvq_, nvd_, nvo_). Ws tokens and stream
  * tickets minted through a web process's authenticate stay accepted (judged there).
  *
- * Synchronous: the database answer is the last one seen for this app (30 s), read in the
- * background. Not read yet, or a read that failed, counts as "hosts exist" (fail closed): the
- * first direct token of an app after a realtime process starts may be refused once.
+ * Call it INSIDE the app the credential is for (the request / socket tenant context). The
+ * database answer is read per app and kept 30 s:
+ *  - no partner tables (or no host rows) = no database hosts = not refused (env still decides);
+ *  - a read that fails = refused (fail closed), never cached;
+ *  - outside any app on a multi-tenant deployment there is no app database to read: refused,
+ *    nothing read or cached (a verdict made there must never answer for an app).
  */
-export function directTokenSignInRefused(env: NodeJS.ProcessEnv = process.env): boolean {
+export async function directTokenSignInRefused(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
   if (!isRealtimeRole(env)) return false
   if ((env.PARTNER_HOSTS ?? '').trim() || (env.PARTNER_HOST_PROOF ?? '').trim()) return true
-  return dbPartnerHostsSeen()
+  if (isMultiTenant(env) && !currentTenantKey()) return true
+  const hit = dbHostsSeen.value
+  if (hit && Date.now() - hit.at < PARTNER_DB_HOSTS_TTL_MS) return hit.has
+  let has: boolean
+  try {
+    has = (await partnerConfig()).hosts.length > 0
+  } catch {
+    return true
+  }
+  dbHostsSeen.value = { has, at: Date.now() }
+  return has
 }
 
 export type PartnerRefusalCode =

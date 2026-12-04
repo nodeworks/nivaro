@@ -140,8 +140,17 @@ export async function seedOrg(
 export async function seedMember(
   d: Knex,
   orgId: string,
-  o: { status?: string; admin?: boolean; setupUntil?: Date | null; email?: string } = {}
+  o: {
+    status?: string
+    admin?: boolean
+    setupUntil?: Date | null
+    email?: string
+    /** Core TOTP on; default: on unless the member is still pending. */
+    totp?: boolean
+    emailFactor?: boolean
+  } = {}
 ): Promise<string> {
+  const totp = o.totp ?? o.status !== 'pending'
   const id = uid()
   await d('nivaro_users').insert({
     id,
@@ -149,8 +158,8 @@ export async function seedMember(
     first_name: 'Pat',
     role: PARTNER_ROLE,
     status: 'active',
-    totp_enabled: true,
-    totp_secret: 'SECRET',
+    totp_enabled: totp,
+    totp_secret: totp ? 'SECRET' : null,
     created_at: new Date()
   })
   await d('nivaro_partner_members').insert({
@@ -158,7 +167,8 @@ export async function seedMember(
     org_id: orgId,
     is_org_admin: o.admin ?? false,
     status: o.status ?? 'active',
-    setup_until: o.setupUntil ?? null
+    setup_until: o.setupUntil ?? null,
+    email_factor: o.emailFactor ?? false
   })
   return id
 }

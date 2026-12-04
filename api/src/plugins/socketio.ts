@@ -1861,8 +1861,9 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
         }
 
         // The realtime tier (no partner account check) with partner hosts configured: no direct
-        // View-as or static token sign-in (services/partner-accounts.ts directTokenSignInRefused).
-        if (directTokenSignInRefused()) return
+        // View-as or static token sign-in (services/partner-accounts.ts directTokenSignInRefused;
+        // onAuth runs inside the socket's app, inSocketTenant).
+        if (await directTokenSignInRefused()) return
 
         // Masquerade token (nvm_) — resolves to the target user; NOT one-time,
         // lives as long as the Redis masq:<token> entry the auth route minted.
