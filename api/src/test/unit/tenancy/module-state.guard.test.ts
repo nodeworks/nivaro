@@ -829,6 +829,8 @@ const SHARED: Record<string, string> = {
     'partner account listers extensions register at boot (code); never run on a multi-tenant deployment (partnerAccountIds)',
   'services/partner-accounts.ts :: lastListWarnAt': DIAG,
   'services/partner-accounts.ts :: lastStaleWarnAt': DIAG,
+  'services/partner/wall.ts :: perRequest': WEAK,
+  'services/partner/wall.ts :: previewCallers': WEAK,
   'services/partner-hosts.ts :: extraRoutes':
     'route prefixes extensions allow on partner hosts at boot; partner hosts are off on any multi-tenant deployment (loadPartnerHosts)',
   'services/partner-hosts.ts :: loaded':

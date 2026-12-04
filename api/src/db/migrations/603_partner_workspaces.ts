@@ -9,9 +9,10 @@ import { longText } from '../portable-ddl.js'
  * columns are plain uuids.
  *
  *  - nivaro_workspaces.kind        internal (default; null = internal) | partner
- *  - nivaro_partner_workspaces     a partner workspace's settings: the collection whose rows are the
- *                                  organisations, the front-end origin, the second-factor rule, the
- *                                  partner role and branding (JSON)
+ *  - nivaro_partner_workspaces     a partner workspace's settings, keyed by workspace_id: the
+ *                                  collection whose rows are the organisations, the front-end
+ *                                  origin, the second-factor rule, the partner role and branding
+ *                                  (JSON)
  *  - nivaro_partner_hosts          the partner host names of a workspace (hostname unique), the
  *                                  public origin for mailed links, the SHA-256 of the edge proof
  *  - nivaro_partner_orgs           the organisations: one per linked item of the org collection
@@ -37,7 +38,7 @@ export async function up(knex: Knex): Promise<void> {
 
   if (!(await knex.schema.hasTable('nivaro_partner_workspaces')))
     await knex.schema.createTable('nivaro_partner_workspaces', (t) => {
-      t.uuid('workspace_id').notNullable()
+      t.uuid('workspace_id').primary()
       t.string('org_collection', 64).notNullable()
       t.string('frontend_origin', 300).nullable()
       t.string('second_factor', 16).notNullable().defaultTo('app_or_email')
@@ -46,7 +47,6 @@ export async function up(knex: Knex): Promise<void> {
       t.dateTime('created_at').nullable().defaultTo(utcNow(knex))
       t.dateTime('updated_at').nullable().defaultTo(utcNow(knex))
       t.uuid('created_by').nullable()
-      t.unique(['workspace_id'], { indexName: 'ux_nivaro_partner_workspaces_ws' })
     })
 
   if (!(await knex.schema.hasTable('nivaro_partner_hosts')))

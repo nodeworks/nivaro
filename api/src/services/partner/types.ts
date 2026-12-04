@@ -58,7 +58,8 @@ export type PartnerConfig = {
   /** key: workspace id (lower case) */
   workspaces: Map<string, PartnerWorkspaceConfig>
   hosts: PartnerHostRow[]
-  /** workspace id (lower case) → collection → view */
+  /** workspace id → collection → view; BOTH keys are lower case (view.collection keeps the stored
+   *  name). Look up through partnerViewFor, which lower-cases its arguments. */
   views: Map<string, Map<string, PartnerCollectionView>>
 }
 
@@ -84,3 +85,9 @@ export type PartnerBusEvent =
   | { kind: 'notification'; userId: string }
   | { kind: 'member_disabled'; userId: string }
   | { kind: 'org_disabled'; orgId: string }
+
+/** A plain identifier (table, field or alias name) the partner wall and field view accept. */
+export const PARTNER_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+
+/** read < reply < edit. */
+export const PARTNER_MAY_RANK: Readonly<Record<PartnerMay, number>> = { read: 1, reply: 2, edit: 3 }

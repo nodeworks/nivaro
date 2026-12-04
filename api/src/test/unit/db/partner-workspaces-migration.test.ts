@@ -155,6 +155,28 @@ describe('migration 603: partner workspaces', () => {
     }
   })
 
+  it('every partner table has a primary key (a replication publisher cannot publish one without)', async () => {
+    const pk: Record<string, string[]> = {}
+    for (const table of Object.keys(TABLES)) {
+      const cols = (await db.raw(`PRAGMA table_info(${table})`)) as Array<{
+        name: string
+        pk: number
+      }>
+      pk[table] = cols.filter((c) => c.pk > 0).map((c) => c.name)
+    }
+    expect(pk).toEqual({
+      nivaro_partner_workspaces: ['workspace_id'],
+      nivaro_partner_hosts: ['id'],
+      nivaro_partner_orgs: ['id'],
+      nivaro_partner_members: ['user_id'],
+      nivaro_partner_invites: ['id'],
+      nivaro_partner_collections: ['id'],
+      nivaro_partner_shares: ['id'],
+      nivaro_partner_file_shares: ['id'],
+      nivaro_partner_activity: ['id']
+    })
+  })
+
   it('adds nivaro_workspaces.kind (older rows read as internal) and nivaro_comments.partner_org_id (null)', async () => {
     expect(await db.schema.hasColumn('nivaro_workspaces', 'kind')).toBe(true)
     expect(await db.schema.hasColumn('nivaro_comments', 'partner_org_id')).toBe(true)

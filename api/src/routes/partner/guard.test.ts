@@ -15,6 +15,16 @@ const wall = vi.hoisted(() => ({
 vi.mock('../../services/partner/wall.js', () => ({
   partnerWallOf: vi.fn(async () => wall.answer)
 }))
+const tracked = vi.hoisted(() => ({ calls: [] as Array<Record<string, unknown>> }))
+vi.mock('../../services/error-tracking.js', () => ({
+  trackError: vi.fn(async (opts: Record<string, unknown>) => {
+    tracked.calls.push(opts)
+  })
+}))
+
+/** What authenticate throws (middleware/authenticate.ts httpError). */
+const httpError = (statusCode: number, message: string, code?: string) =>
+  Object.assign(new Error(message), { statusCode, ...(code ? { code } : {}) })
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const PROOF = randomBytes(24).toString('hex')
@@ -49,6 +59,9 @@ beforeAll(async () => {
       )
       scope.get('/boom', async () => {
         throw new Error('SQLSTATE secret column x')
+      })
+      scope.get('/status/:n', async (req) => {
+        throw httpError(Number((req.params as { n: string }).n), 'secret text', 'X_SECRET_CODE')
       })
       scope.get('/refuse', async () => {
         throw new PartnerRefusal('INVALID')
@@ -177,6 +190,57 @@ describe('partnerErrorHandler', () => {
   })
 })
 
+describe('partnerErrorHandler: refusals by status (authenticate throws these)', () => {
+  it('401 answers NOT_ALLOWED with HTTP 401, never the message or code, and files nothing', async () => {
+    tracked.calls = []
+    const res = await app.inject({ method: 'GET', url: '/t/status/401' })
+    expect(res.statusCode).toBe(401)
+    expect(res.json()).toEqual({ error: { code: 'NOT_ALLOWED', message: 'Not allowed.' } })
+    expect(res.body).not.toContain('secret text')
+    expect(res.body).not.toContain('X_SECRET_CODE')
+    expect(tracked.calls).toEqual([])
+  })
+
+  it('403 answers NOT_ALLOWED 403', async () => {
+    const res = await app.inject({ method: 'GET', url: '/t/status/403' })
+    expect(res.statusCode).toBe(403)
+    expect(res.json()).toEqual({ error: { code: 'NOT_ALLOWED', message: 'Not allowed.' } })
+  })
+
+  it('404 answers NOT_FOUND 404', async () => {
+    const res = await app.inject({ method: 'GET', url: '/t/status/404' })
+    expect(res.statusCode).toBe(404)
+    expect(res.json()).toEqual(NOT_FOUND)
+  })
+
+  it('any other 4xx answers INVALID 400', async () => {
+    for (const n of [400, 409, 413, 422]) {
+      const res = await app.inject({ method: 'GET', url: `/t/status/${n}` })
+      expect(res.statusCode, String(n)).toBe(400)
+      expect(res.json().error.code).toBe('INVALID')
+      expect(res.body).not.toContain('secret text')
+    }
+    expect(tracked.calls).toEqual([])
+  })
+
+  it('a 5xx answers BUSY 503 and is filed', async () => {
+    tracked.calls = []
+    const res = await app.inject({ method: 'GET', url: '/t/status/502' })
+    expect(res.statusCode).toBe(503)
+    expect(res.json().error.code).toBe('BUSY')
+    expect(res.body).not.toContain('secret text')
+    expect(tracked.calls).toHaveLength(1)
+  })
+
+  it('a plain Error answers BUSY 503 and goes to trackError', async () => {
+    tracked.calls = []
+    const res = await app.inject({ method: 'GET', url: '/t/boom' })
+    expect(res.statusCode).toBe(503)
+    expect(tracked.calls).toHaveLength(1)
+    expect(tracked.calls[0]).toMatchObject({ source: 'server', route: 'GET /t/boom' })
+  })
+})
+
 describe('partnerApiRoutes', () => {
   it('answers NOT_FOUND for a path no route claims, on any host', async () => {
     for (const headers of [{ host: HOST }, onPartnerHost]) {
@@ -188,15 +252,36 @@ describe('partnerApiRoutes', () => {
 
   it('puts partnerHostOnly first on every route under the prefix', async () => {
     const probe = Fastify({ logger: false })
+    const seen = new Map<string, unknown[]>()
     await probe.register(
       async (scope) => {
         await partnerApiRoutes(scope)
+        // Runs after the partner hook (same scope, added later): sees the final list.
+        scope.addHook('onRoute', (r) => {
+          const methods = Array.isArray(r.method) ? r.method : [r.method]
+          if (!methods.includes('GET')) return
+          const pre = r.preHandler
+          seen.set(r.url, pre == null ? [] : Array.isArray(pre) ? [...pre] : [pre])
+        })
         scope.get('/plain', async () => ({}))
         scope.get('/listed', { preHandler: [requirePartnerCaller] }, async () => ({}))
+        await scope.register(async (child) => {
+          child.get('/nested', async () => ({}))
+        })
       },
       { prefix: '/api/partner' }
     )
     await probe.ready()
+    expect(seen.get('/api/partner/plain')).toEqual([partnerHostOnly])
+    expect(seen.get('/api/partner/listed')).toEqual([partnerHostOnly, requirePartnerCaller])
+    expect(seen.get('/api/partner/nested')).toEqual([partnerHostOnly])
+    const nested = await probe.inject({
+      method: 'GET',
+      url: '/api/partner/nested',
+      headers: { host: HOST }
+    })
+    expect(nested.statusCode).toBe(404)
+    expect(nested.json()).toEqual(NOT_FOUND)
     const res = await probe.inject({
       method: 'GET',
       url: '/api/partner/plain',

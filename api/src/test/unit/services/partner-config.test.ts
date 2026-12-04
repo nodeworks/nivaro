@@ -214,6 +214,38 @@ describe('partnerTablesPresent / partnerConfig', () => {
     expect(c.hosts[0].status).toBe('disabled')
   })
 
+  it('drops a whole view whose sharing, owner or parent field is not a plain field name', async () => {
+    const d = await partnerDb(WS_A, 'suppliers')
+    const bad: Array<[string, Record<string, string>]> = [
+      ['by_share', { share_field: 'supplier.id' }],
+      ['by_owner', { owner_field: 'owner; DROP TABLE x' }],
+      ['by_parent', { parent_field: '*' }],
+      ['by_space', { share_field: 'sup plier' }]
+    ]
+    for (const [collection, cols] of bad)
+      await d('nivaro_partner_collections').insert({
+        workspace_id: WS_A,
+        collection,
+        readable_fields: JSON.stringify(['title']),
+        ...cols
+      })
+    await d('nivaro_partner_collections').insert({
+      workspace_id: WS_A,
+      collection: 'good',
+      readable_fields: JSON.stringify(['title']),
+      share_field: 'supplier',
+      owner_field: 'owner_org',
+      parent_field: 'quote'
+    })
+    dbs.set('', d)
+    for (const [collection] of bad) expect(await cfg.partnerViewFor(WS_A, collection)).toBeNull()
+    expect(await cfg.partnerViewFor(WS_A, 'good')).toMatchObject({
+      shareField: 'supplier',
+      ownerField: 'owner_org',
+      parentField: 'quote'
+    })
+  })
+
   it('a read that fails rejects, every time: never a cached empty answer', async () => {
     const d = memoryDb()
     await d.schema.createTable('nivaro_workspaces', (t) => {
