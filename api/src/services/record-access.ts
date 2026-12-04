@@ -19,8 +19,10 @@
  */
 import type { Knex } from 'knex'
 import { db } from '../db/index.js'
+import { qi } from '../db/sql-dialect.js'
 import type { User } from '../types.js'
 import { listPhrase, personName } from './access-words.js'
+import { partnerWallOf, partnerWallSql } from './partner/wall.js'
 import { applyRowFilter, can, getRowFilter } from './permissions.js'
 import {
   applyScopeHops,
@@ -65,9 +67,36 @@ export interface AccessGates {
   rowFilter: unknown | null
   scopes: ScopeGate[]
   strict: { dimension: string; label: string } | null
+  /** The partner wall on the collection's own id (null/absent = an internal caller, no wall;
+   *  compileAccessGates always sets it). A partner caller's gates never bypass; a denied wall is
+   *  `permitted: false` with `1=0` here. */
+  partner?: { sql: string; bindings: unknown[] } | null
 }
 
 const CHUNK = 1500
+const WALL_DENY = { sql: '1=0', bindings: [] as unknown[] }
+
+/** The partner wall predicate on `collection`'s own id (never throws: a failure is `1=0`). */
+async function partnerClauseFor(
+  caller: Parameters<typeof partnerWallSql>[0],
+  collection: string
+): Promise<{ sql: string; bindings: unknown[] }> {
+  try {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(collection)) return WALL_DENY
+    return await partnerWallSql(
+      caller,
+      collection,
+      `${qi(db as unknown as Knex, collection)}.${qi(db as unknown as Knex, 'id')}`,
+      'read'
+    )
+  } catch {
+    return WALL_DENY
+  }
+}
+
+function applyPartner(q: Knex.QueryBuilder, gates: AccessGates): void {
+  if (gates.partner) void q.whereRaw(gates.partner.sql, gates.partner.bindings as Knex.RawBinding[])
+}
 
 export async function compileAccessGates(
   user: User,
@@ -81,12 +110,22 @@ export async function compileAccessGates(
     permitted: true,
     rowFilter: null,
     scopes: [],
-    strict: null
+    strict: null,
+    partner: null
   }
+  // The partner wall first: an acting administrator never skips it. A denied wall (a partner
+  // account that cannot be placed) sees nothing; a partner caller is kept to its rows below.
+  const wall = await partnerWallOf(user)
+  if (wall.kind === 'deny') {
+    base.permitted = false
+    base.partner = WALL_DENY
+    return base
+  }
+  if (wall.kind === 'partner') base.partner = await partnerClauseFor(wall.caller, collection)
   // An acting administrator skips the role policy and row filters, but NOT
   // their own restrict-mode User Scopes (decision 2026-11-08): those bind
   // admins exactly like anyone else. No restriction = the old bypass.
-  if (opts.actingAdmin && /^(nivaro_|directus_)/i.test(collection)) {
+  if (opts.actingAdmin && !base.partner && /^(nivaro_|directus_)/i.test(collection)) {
     // System tables answer to no User Scope (getUserScopeEnforcement's rule).
     base.bypass = true
     return base
@@ -100,7 +139,7 @@ export async function compileAccessGates(
     (s) => s.mode === 'restrict' && s.values.length > 0
   )
   if (restricts.length === 0) {
-    base.bypass = !!opts.actingAdmin
+    base.bypass = !!opts.actingAdmin && !base.partner
     return base
   }
   const routed = await routeScopeGates(restricts, await listScopeDimensions(), collection)
@@ -151,6 +190,7 @@ function applyScope(q: Knex.QueryBuilder, collection: string, g: ScopeGate): voi
 
 /** Every gate (row filter + routed scopes) on a query over the gates' own collection. */
 export function applyAccessGates(q: Knex.QueryBuilder, gates: AccessGates): void {
+  applyPartner(q, gates)
   if (gates.bypass) return
   if (gates.rowFilter) applyRowFilter(q, gates.rowFilter as never, gates.user)
   for (const g of gates.scopes) applyScope(q, gates.collection, g)
@@ -173,10 +213,12 @@ async function passing(
 
 /** The ids (of those given) that pass EVERY gate — what the person can see. */
 export async function visibleIds(gates: AccessGates, ids: string[]): Promise<Set<string>> {
-  if (gates.bypass) return new Set(ids)
+  if (gates.bypass && !gates.partner) return new Set(ids)
   if (!gates.permitted || gates.strict) return new Set()
-  if (!gates.rowFilter && gates.scopes.length === 0) return new Set(ids)
+  if (!gates.partner && !gates.rowFilter && gates.scopes.length === 0) return new Set(ids)
   return passing(gates.collection, ids, (q) => {
+    applyPartner(q, gates)
+    if (gates.bypass) return
     if (gates.rowFilter) applyRowFilter(q, gates.rowFilter as never, gates.user)
     for (const g of gates.scopes) applyScope(q, gates.collection, g)
   })
@@ -191,6 +233,7 @@ export async function countVisible(gates: AccessGates): Promise<number | null> {
   if (!gates.bypass && (!gates.permitted || gates.strict)) return 0
   try {
     const q = db(gates.collection)
+    applyPartner(q, gates)
     if (!gates.bypass) {
       if (gates.rowFilter) applyRowFilter(q, gates.rowFilter as never, gates.user)
       for (const g of gates.scopes) applyScope(q, gates.collection, g)
@@ -232,9 +275,20 @@ export async function explainIds(
   ids: string[]
 ): Promise<Map<string, AccessReason[]>> {
   const out = new Map<string, AccessReason[]>()
-  if (gates.bypass || ids.length === 0) return out
+  if ((gates.bypass && !gates.partner) || ids.length === 0) return out
   const { collection } = gates
   for (const id of ids) out.set(id, [])
+  if (gates.partner) {
+    // Words only for staff tools: they never say why the record is walled, only that it is.
+    const pass = await passing(collection, ids, (q) => applyPartner(q, gates))
+    for (const id of ids)
+      if (!pass.has(id))
+        out.get(id)!.push({
+          type: 'permission',
+          message: 'This record is not shared with this partner organisation.'
+        })
+    if (gates.bypass) return out
+  }
   if (!gates.permitted) {
     for (const id of ids)
       out.get(id)!.push({

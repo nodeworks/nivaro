@@ -11,6 +11,7 @@ import { isMultiTenant } from './deployment-mode.js'
 import { getIo } from './io-holder.js'
 import { grantKey } from './oauth-store.js'
 import { opsTopicGate } from './ops-live.js'
+import { partnerWallOf } from './partner/wall.js'
 import { can, scopesAreOpen } from './permissions.js'
 import { compileAccessGates, visibleIds } from './record-access.js'
 import { inSocketTenant } from './socket-tenant.js'
@@ -343,6 +344,19 @@ function isSystemCollection(c: string): boolean {
 }
 
 /**
+ * Partner workspaces: partners never use sockets (their live updates are the partner event
+ * stream). Every socket gate answers "no" unless the wall reads `user` as internal — a partner
+ * caller or a denied wall gets no room, no collection, no record. Never throws.
+ */
+async function socketCallerInternal(user: User): Promise<boolean> {
+  try {
+    return (await partnerWallOf(user)).kind === 'internal'
+  } catch {
+    return false
+  }
+}
+
+/**
  * May `user` sit in a record's room? The record read gate: role read permission, then the row
  * filter and user scopes (record-access, the gate compiler every per-record route uses).
  * System tables have no row gates — role permission decides, as it always has.
@@ -369,6 +383,7 @@ export async function visibleRecordIds(
 ): Promise<string[]> {
   if (items.length === 0) return []
   try {
+    if (!(await socketCallerInternal(user))) return []
     const admin = isAdmin ?? (await roleIsAdmin(user.role))
     if (!admin && !(await can(user, 'read', collection))) return []
     if (isSystemCollection(collection)) return items
@@ -477,6 +492,7 @@ export async function roomStillAllowed(
   // tenant's, so the gate is the room's own.
   const { tenant: roomTenant, room } = splitTenantRoom(scopedRoom)
   try {
+    if (!(await socketCallerInternal(user))) return false
     // The tenant-wide notice room (record-events.ts TENANT_ALL_ROOM): own tenant only.
     // Self-hosted the bare `all` room is every fully signed-in socket (emitToSignedIn).
     if (room === 'all')
@@ -678,13 +694,15 @@ export function collectionJoinAllowed(
   const key = `${currentTenantKey()}\u0001${String(user.id).toUpperCase()}\u0000${user.role ?? ''}\u0000${keyPart}\u0000${collection}`
   const hit = joinVerdicts.get(key)
   if (hit && now - hit.at < JOIN_VERDICT_TTL_MS) return hit.ok
-  const ok = can(user, 'read', collection).then(
-    (v) => !!v,
-    (err) => {
-      joinVerdicts.delete(key)
-      throw err
-    }
-  )
+  const ok = socketCallerInternal(user)
+    .then((internal) => (internal ? can(user, 'read', collection) : false))
+    .then(
+      (v) => !!v,
+      (err) => {
+        joinVerdicts.delete(key)
+        throw err
+      }
+    )
   if (joinVerdicts.size >= JOIN_VERDICT_MAX) joinVerdicts.clear()
   joinVerdicts.set(key, { at: now, ok })
   return ok

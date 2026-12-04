@@ -19,6 +19,7 @@ import type { Knex } from 'knex'
 import { db } from '../db/index.js'
 import { qi } from '../db/sql-dialect.js'
 import type { User } from '../types.js'
+import { partnerWallOf, partnerWallSql } from './partner/wall.js'
 import { applyRowFilter, getRowFilter } from './permissions.js'
 import { applyScopeEnforcement, getUserScopeEnforcement } from './user-scopes.js'
 
@@ -29,6 +30,8 @@ export interface AccessClause {
 }
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+/** Matches nothing: a denied partner wall, or a partner clause that could not be built. */
+const DENY: AccessClause = { sql: '1=0', bindings: [] }
 
 /** The id column quoted for the database this request reads (`[id]` on SQL Server). */
 export function idColumnSql(): string {
@@ -46,16 +49,32 @@ export async function searchAccessClause(
   collection: string,
   idExpr = idColumnSql()
 ): Promise<AccessClause | null> {
-  if (!IDENT_RE.test(collection)) return null
+  // The partner wall (partner workspaces): a denied wall matches nothing; a partner caller's
+  // candidates always carry the wall, built on the subquery's own qualified id (never `idExpr`,
+  // which may be bare) so `onIdExpr` still re-points the clause. Fails closed for a partner.
+  const wall = await partnerWallOf(user)
+  if (wall.kind === 'deny') return DENY
+  const partner = wall.kind === 'partner' ? wall.caller : null
+  if (!IDENT_RE.test(collection)) return partner ? DENY : null
   const [rowFilter, enforcement] = await Promise.all([
     getRowFilter(user, 'read', collection).catch(() => null),
     getUserScopeEnforcement(user, collection).catch(() => null)
   ])
   if (enforcement?.deny) return { sql: '1 = 0', bindings: [] }
   const scoped = (enforcement?.filters.length ?? 0) > 0
-  if (!rowFilter && !scoped) return null
+  if (!partner && !rowFilter && !scoped) return null
   try {
     const q = db(collection).select(`${collection}.id`)
+    if (partner) {
+      const k = db as unknown as Knex
+      const wallSql = await partnerWallSql(
+        partner,
+        collection,
+        `${qi(k, collection)}.${qi(k, 'id')}`,
+        'read'
+      )
+      q.whereRaw(wallSql.sql, wallSql.bindings as Knex.RawBinding[])
+    }
     if (rowFilter) applyRowFilter(q, rowFilter, user)
     if (enforcement && scoped) applyScopeEnforcement(q, collection, enforcement)
     const built = q.toSQL()
@@ -67,8 +86,9 @@ export async function searchAccessClause(
       : { sql: built.sql, bindings: [...built.bindings] }
     return { sql: `${idExpr} IN (${sql})`, bindings }
   } catch {
-    // A gate that cannot compile here is still applied by the caller's read.
-    return null
+    // A gate that cannot compile here is still applied by the caller's read — never the
+    // partner wall: a partner's candidates without it would be every row.
+    return partner ? DENY : null
   }
 }
 
@@ -107,9 +127,11 @@ export async function searchAccessClauses(
   collections: string[]
 ): Promise<Map<string, AccessClause | null>> {
   const out = new Map<string, AccessClause | null>()
+  // A failure is "no clause" for staff (their read still gates) and "nothing" for anyone else.
+  const internal = (await partnerWallOf(user)).kind === 'internal'
   await Promise.all(
     collections.map(async (c) => {
-      out.set(c, await searchAccessClause(user, c).catch(() => null))
+      out.set(c, await searchAccessClause(user, c).catch(() => (internal ? null : DENY)))
     })
   )
   return out
