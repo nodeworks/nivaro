@@ -1543,7 +1543,7 @@ export async function workspaceColumnExists(collection: string): Promise<boolean
  * Partner workspaces: the partner API (routes/partner/) calls the items service
  * with `workspaceId` undefined, so this adds nothing for a partner caller — a
  * partner workspace is not a row scope. What a partner sees is decided by the
- * partner wall (applyPartnerWall below, services/partner/wall.ts) at every row
+ * partner wall (wallOnSide below, services/partner/wall.ts) at every row
  * filter site, never by this function. Left unchanged on purpose.
  */
 export async function applyWorkspaceScope(
@@ -1606,11 +1606,12 @@ function partnerAllowedFields(view: PartnerCollectionView, role: string[] | null
 
 /**
  * The partner wall on `q` (partnerWallSql, services/partner/wall.ts) for a side resolved once
- * per call: nothing for an internal caller (null side), `1=0` for a denied one. `idExpr` is the
+ * per request (not wall.ts's applyPartnerWall, which resolves the caller again): nothing for
+ * an internal caller (null side), `1=0` for a denied one. `idExpr` is the
  * outer row's TABLE-QUALIFIED id (a bare `id` would bind inside the wall's subqueries; the wall
  * answers it with `1=0`); by default the collection's own, e.g. `"quotes"."id"`.
  */
-async function applyPartnerWall(
+async function wallOnSide(
   q: QB,
   collection: string,
   side: PartnerSide | null,
@@ -1629,18 +1630,6 @@ async function applyPartnerWall(
     action
   )
   q.whereRaw(clause.sql, clause.bindings as Knex.RawBinding[])
-}
-
-/** A record the partner side cannot see (`read` wall) is a 404, for paths with no row filter
- *  site of their own (a step-only move). */
-async function assertPartnerSeesRow(
-  side: PartnerSide,
-  collection: string,
-  id: string | number
-): Promise<void> {
-  const q = db(collection).where({ id }).select('id')
-  await applyPartnerWall(q, collection, side, 'read')
-  if (!(await q.first())) throw new ItemNotFoundError()
 }
 
 /**
@@ -1676,15 +1665,30 @@ async function nullPartnerHiddenLinks(
           const q = db(target)
             .select(`${target}.id as id`)
             .whereIn(`${target}.id`, values.slice(i, i + 500))
-          await applyPartnerWall(q, target, side, 'read')
+          await wallOnSide(q, target, side, 'read')
           for (const r of (await q) as Array<{ id: unknown }>) seen.add(String(r.id).toLowerCase())
         }
       } catch {
         seen.clear()
       }
     }
+    // A many-to-any link names its collection in a second field: it goes with the id.
+    const discriminator = (rel as { one_collection_field?: string | null }).one_collection_field
     for (const r of rows)
-      if (isLink(r[field]) && !seen.has(String(r[field]).toLowerCase())) r[field] = null
+      if (isLink(r[field]) && !seen.has(String(r[field]).toLowerCase())) {
+        r[field] = null
+        if (discriminator && discriminator in r) r[discriminator] = null
+      }
+  }
+}
+
+/** The last word on a partner's rows, after every hook: only the view's readable fields (+ id)
+ *  leave the items service — a hook or a later pass that added a key never reaches a partner. */
+function cutToPartnerView(view: PartnerCollectionView, rows: unknown[]): void {
+  const keep = new Set(partnerReadableFields(view))
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+    for (const k of Object.keys(row)) if (!keep.has(k)) delete (row as Record<string, unknown>)[k]
   }
 }
 
@@ -2618,12 +2622,14 @@ async function expandRelations(
   depth: number,
   workspaceId?: string,
   /** #2444 — a list page: flat M2O expansions may reuse cached display-label rows. */
-  listRead = false
+  listRead = false,
+  /** The caller's partner side as the read resolved it (undefined = resolve it here). */
+  partnerSide?: PartnerSide | null
 ): Promise<void> {
   if (depth > 4 || items.length === 0 || Object.keys(nested).length === 0) return
 
   const rels = await getRelsForCollection(collection)
-  const partner = await partnerSideOf(user)
+  const partner = partnerSide !== undefined ? partnerSide : await partnerSideOf(user)
 
   // Resolve wildcard parent: expand ALL M2O relations for this collection
   const expandEntries = Object.entries(nested).filter(([k]) => k !== '*')
@@ -2728,7 +2734,7 @@ async function expandRelations(
     // Workspace scope and row-level security
     await applyWorkspaceScope(relQ, relCollection, workspaceId)
     if (rowFilter) applyRowFilter(relQ, rowFilter, user)
-    await applyPartnerWall(relQ, relCollection, partner, 'read')
+    await wallOnSide(relQ, relCollection, partner, 'read')
     // User Scopes (zones…), exactly as the primary read applies them: an M2O target outside
     // the caller's scope stays a bare id (army 5 b15 — `workflows_divisions?fields=
     // workflows_id.*` returned every National workflow to a Zone 1-3 creator).
@@ -2769,7 +2775,16 @@ async function expandRelations(
 
     // Recurse for deeper expansion
     if (Object.keys(subNested).length > 0) {
-      await expandRelations(user, relItems, relCollection, subNested, depth + 1, workspaceId)
+      await expandRelations(
+        user,
+        relItems,
+        relCollection,
+        subNested,
+        depth + 1,
+        workspaceId,
+        false,
+        partner
+      )
     }
     if (subToMany.length > 0) {
       await expandToMany(user, relItems, subToMany, workspaceId, toManyDepth.getStore() ?? 0)
@@ -3981,7 +3996,7 @@ async function assertWritableRow(
   const q = db(collection).where({ id }).select('id')
   await applyWorkspaceScope(q, collection, workspaceId)
   if (rowFilter) applyRowFilter(q, rowFilter, user)
-  await applyPartnerWall(q, collection, partner, action)
+  await wallOnSide(q, collection, partner, action)
   scope.apply(q)
   if (!(await q.first())) throw new ItemNotFoundError()
 }
@@ -5535,8 +5550,10 @@ export async function readItems(
   // the role's field list cut to its readable fields, and no `fields` = those fields, never `*`.
   const partner = await partnerSideOf(user, req)
   let allowedFields = roleAllowedFields
+  let partnerView: PartnerCollectionView | null = null
   if (partner) {
     const { view } = await partnerViewOn(partner, collection)
+    partnerView = view
     const rq = req?.query as Record<string, unknown> | undefined
     if (rq?.conditions != null || rq?.agg != null) throw new PartnerRefusal('INVALID')
     assertPartnerQueryFields(view, query as Parameters<typeof assertPartnerQueryFields>[1])
@@ -5777,8 +5794,8 @@ export async function readItems(
     })
   }
   // The partner wall — on the page AND its count (nothing for an internal caller).
-  await applyPartnerWall(q, collection, partner, 'read')
-  await applyPartnerWall(countQ, collection, partner, 'read')
+  await wallOnSide(q, collection, partner, 'read')
+  await wallOnSide(countQ, collection, partner, 'read')
   // Per-user dimensional scoping (restrict-mode user scopes)
   await applyUserScopes(q, collection, user)
   await applyUserScopes(countQ, collection, user)
@@ -6224,7 +6241,9 @@ export async function readItems(
 
   // Inherited field values (tree collections) — before computed fields so
   // formulas see effective values. Adds `_inherited` sidecar per row.
-  await span('inherited-fields', () => applyInheritedFields(collection, data, allowedFields))
+  // Never for a partner: ancestors are read without the wall and `_inherited` names their ids.
+  if (!partner)
+    await span('inherited-fields', () => applyInheritedFields(collection, data, allowedFields))
 
   // Apply read-time computed fields (scoped to the explicit field selection when present)
   await span(
@@ -6258,7 +6277,7 @@ export async function readItems(
   // Expand M2O relations for dotted fields (e.g. 'category.name', 'category.*')
   if (Object.keys(nestedFieldMap).length > 0 && data.length > 0) {
     await span('expand-relations', () =>
-      expandRelations(user, data, collection, nestedFieldMap, 0, workspaceId, true)
+      expandRelations(user, data, collection, nestedFieldMap, 0, workspaceId, true, partner)
     )
   }
 
@@ -6298,6 +6317,8 @@ export async function readItems(
   await span('hooks:after-read', () =>
     hooks.trigger('after', { collection, action: 'read', user, result, database: db, req })
   )
+  // A partner's rows end as the view's readable fields, whatever a hook added.
+  if (partnerView) cutToPartnerView(partnerView, result.data as unknown[])
 
   // Traffic Map data egress (#1179): rows this request handed back.
   if (req) {
@@ -6471,14 +6492,16 @@ export async function readOne(
   collection: string,
   id: string | number,
   workspaceId?: string,
-  fields?: string[]
+  fields?: string[],
+  /** The request, when there is one: the partner wall is resolved once per request. */
+  req?: FastifyRequest
 ) {
   await assertServable(user, collection, 'read')
   const col = await getCollection(collection)
   if (!col) throw new CollectionNotFoundError(collection)
 
   // A partner caller: the field view's readable fields only (no `fields` = those, never `*`).
-  const partner = await partnerSideOf(user)
+  const partner = await partnerSideOf(user, req)
   const partnerView = partner ? (await partnerViewOn(partner, collection)).view : null
   if (partnerView) {
     if (fields?.length) assertPartnerQueryFields(partnerView, { fields })
@@ -6626,14 +6649,15 @@ export async function readOne(
   await applyWorkspaceScope(q, collection, workspaceId)
 
   if (rowFilter) timeAccessSync(() => applyRowFilter(q, rowFilter, user))
-  await applyPartnerWall(q, collection, partner, 'read')
+  await wallOnSide(q, collection, partner, 'read')
   await applyUserScopes(q, collection, user)
 
   let item = (await q.first()) as Record<string, unknown> | undefined
 
   if (item) {
     item = await decryptItemFields(collection, item)
-    await applyInheritedFields(collection, [item], allowedFields)
+    // Never for a partner: ancestors are read without the wall (see readItems).
+    if (!partner) await applyInheritedFields(collection, [item], allowedFields)
     await applyReadComputedFields(
       collection,
       [item],
@@ -6645,11 +6669,22 @@ export async function readOne(
     if (oneInstance.instance)
       await attachRecordInstance(collection, [item], user, oneInstance.instance)
     if (Object.keys(nestedFieldMap).length > 0) {
-      await expandRelations(user, [item], collection, nestedFieldMap, 0, workspaceId)
+      await expandRelations(
+        user,
+        [item],
+        collection,
+        nestedFieldMap,
+        0,
+        workspaceId,
+        false,
+        partner
+      )
     }
     if (toMany.length > 0) {
       await expandToMany(user, [item], toMany, workspaceId, toManyDepth.getStore() ?? 0)
     }
+    // A partner's record ends as the view's readable fields.
+    if (partnerView) cutToPartnerView(partnerView, [item])
   }
 
   return item ?? null
@@ -7845,20 +7880,24 @@ export async function createOne(
   // of that row — the collection stays one-row-per-key no matter which client
   // writes (form grid, REST, GraphQL integration). Judged on the caller's raw
   // payload; the update path applies its own permission/RLS/hook contract.
-  const upsertTarget = await findUpsertTarget(
-    collection,
-    col as { upsert_keys?: string | null },
-    data
-  )
+  // A partner's create is always a create: the natural-key lookup reads without the wall, so
+  // matching another organisation's row would tell the partner it exists.
+  const upsertTarget = partner
+    ? null
+    : await findUpsertTarget(collection, col as { upsert_keys?: string | null }, data)
   if (upsertTarget != null && dry) {
     if (!(await can(user, 'update', collection))) throw new ForbiddenError()
     // A rehearsal echoes the matched row only as the caller reads it — a
     // natural key never reaches past a User Scope, row filter or field list.
     // (The real path's updateOne applies the same gates to the write.)
-    const current = (await readOne(user, collection, upsertTarget, workspaceId)) as Record<
-      string,
-      unknown
-    > | null
+    const current = (await readOne(
+      user,
+      collection,
+      upsertTarget,
+      workspaceId,
+      undefined,
+      req
+    )) as Record<string, unknown> | null
     if (!current) throw new ItemNotFoundError()
     const cols = await getActualColumns(collection)
     const sent = filterToActualColumns(data, cols)
@@ -8251,7 +8290,14 @@ export async function createOne(
       }
     }
 
-    const result = await readOne(user, collection, returnedId as string | number)
+    const result = await readOne(
+      user,
+      collection,
+      returnedId as string | number,
+      undefined,
+      undefined,
+      req
+    )
     if (opts?.outcome) {
       opts.outcome.id = returnedId as string | number
       opts.outcome.readable = result != null
@@ -8327,7 +8373,9 @@ export async function canUpdateItem(
   user: User,
   collection: string,
   id: string | number,
-  workspaceId?: string
+  workspaceId?: string,
+  /** The request, when there is one: the partner wall is resolved once per request. */
+  req?: FastifyRequest
 ): Promise<boolean> {
   try {
     await assertServable(user, collection, 'update')
@@ -8341,7 +8389,7 @@ export async function canUpdateItem(
   const q = db(collection).where({ id }).select('id')
   await applyWorkspaceScope(q, collection, workspaceId)
   if (rowFilter) applyRowFilter(q, rowFilter, user)
-  await applyPartnerWall(q, collection, await partnerSideOf(user), 'update')
+  await wallOnSide(q, collection, await partnerSideOf(user, req), 'update')
   ;(await writeScopeFor(user, collection)).apply(q)
   return !!(await q.first())
 }
@@ -8382,22 +8430,25 @@ export async function updateOne(
   // never `$state` — judged on the body as sent, before anything reads it. `_change_reason` and
   // `_base_revision` are notes, never columns.
   const partner = await partnerSideOf(user, req)
-  if (partner)
+  if (partner) {
     assertPartnerWriteKeys(
       (await partnerViewOn(partner, collection)).view,
       Object.keys(data).filter((k) => k !== '_change_reason' && k !== '_base_revision')
     )
+    // A partner never moves pipeline state here (only through the partner move route), and
+    // never rehearses an update.
+    if (opts?.state !== undefined || dry) throw new PartnerRefusal('NOT_ALLOWED')
+  }
   // A step change is never a column: off the payload before anything reads it. Only the
   // caller's own write (or the GraphQL argument) names one; any other writer's is dropped.
   const stateAsk = await takeStateAsk(collection, data, opts)
+  if (partner && stateAsk) throw new PartnerRefusal('NOT_ALLOWED')
   await assertServable(user, collection, 'update')
   assertRecordId(id)
   if (!(await idFitsCollection(collection, id))) throw new ItemNotFoundError()
   takeBodyId(data, id)
   if (stateAsk && !hasFieldsToWrite(data)) {
-    // A step change alone: the plan and the judgment (dry run), or the move itself. A partner
-    // never moves a record behind the wall (the move's own guard judges the rest).
-    if (partner) await assertPartnerSeesRow(partner, collection, id)
+    // A step change alone: the plan and the judgment (dry run), or the move itself.
     if (dry) return rehearseStepOnly(user, collection, id, stateAsk, req) as never
     return moveRecordStepOnly(user, collection, id, stateAsk, req, workspaceId, opts?.outcome)
   }
@@ -8585,7 +8636,7 @@ export async function updateOne(
   const prevQ = db(collection).where({ id }).select('*')
   await applyWorkspaceScope(prevQ, collection, workspaceId)
   if (rowFilter) applyRowFilter(prevQ, rowFilter, user)
-  await applyPartnerWall(prevQ, collection, partner, 'update')
+  await wallOnSide(prevQ, collection, partner, 'update')
   writeScope.apply(prevQ)
   const previousData = (await prevQ.first()) as Record<string, unknown> | undefined
 
@@ -8802,7 +8853,7 @@ export async function updateOne(
       applyScopes: async (q) => {
         await applyWorkspaceScope(q, collection, workspaceId)
         if (rowFilter) applyRowFilter(q, rowFilter, user)
-        await applyPartnerWall(q, collection, partner, 'update')
+        await wallOnSide(q, collection, partner, 'update')
         writeScope.apply(q)
       },
       callerPayload: opts?.callerPayload === true
@@ -8832,7 +8883,7 @@ export async function updateOne(
       const updQ = db(collection).where({ id })
       await applyWorkspaceScope(updQ, collection, workspaceId)
       if (rowFilter) applyRowFilter(updQ, rowFilter, user)
-      await applyPartnerWall(updQ, collection, partner, 'update')
+      await wallOnSide(updQ, collection, partner, 'update')
       writeScope.apply(updQ)
       await updQ.update(columnPayload)
     })
@@ -8867,7 +8918,9 @@ export async function updateOne(
     recalcOwnFilteredRollups(collection, id, Object.keys(ctx.payload))
   )
 
-  const result = await span('read-back', () => readOne(user, collection, id, workspaceId))
+  const result = await span('read-back', () =>
+    readOne(user, collection, id, workspaceId, undefined, req)
+  )
   if (opts?.outcome) {
     opts.outcome.id = id
     opts.outcome.readable = result != null
@@ -8937,7 +8990,7 @@ export async function updateOne(
     // The answer shows the record where it now stands (the state field follows the move),
     // as the caller now reads it: a move can take it out of their view.
     if (moved.moved) {
-      const after = await readOne(user, collection, id, workspaceId)
+      const after = await readOne(user, collection, id, workspaceId, undefined, req)
       if (opts?.outcome) opts.outcome.readable = after != null
       return after
     }
@@ -9115,7 +9168,7 @@ async function moveRecordStepOnly(
       )
   }
   if (outcome) outcome.state = moved
-  const result = await readOne(user, collection, id, workspaceId)
+  const result = await readOne(user, collection, id, workspaceId, undefined, req)
   if (outcome) {
     outcome.id = id
     outcome.readable = result != null
@@ -9208,7 +9261,7 @@ async function reportUpdateRehearsal(a: {
     notes.push('The update itself was not tried, so refusals of the database are not covered.')
   }
   // Before and after AS THE CALLER READS THEM: a field outside their read list is named only.
-  const current = (await readOne(a.user, a.collection, a.id, a.workspaceId).catch(
+  const current = (await readOne(a.user, a.collection, a.id, a.workspaceId, undefined, a.req).catch(
     () => null
   )) as Record<string, unknown> | null
   const changes: UpdateDryRunReport['changes'] = []
@@ -9412,7 +9465,7 @@ export async function deleteOne(
   const prevQ = db(collection).where({ id }).select('*')
   await applyWorkspaceScope(prevQ, collection, workspaceId)
   if (rowFilter) applyRowFilter(prevQ, rowFilter, user)
-  await applyPartnerWall(prevQ, collection, partner, 'delete')
+  await wallOnSide(prevQ, collection, partner, 'delete')
   writeScope.apply(prevQ)
   const previousData = (await prevQ.first()) as Record<string, unknown> | undefined
 
@@ -9491,7 +9544,7 @@ export async function deleteOne(
   const delQ = db(collection).where({ id })
   await applyWorkspaceScope(delQ, collection, workspaceId)
   if (rowFilter) applyRowFilter(delQ, rowFilter, user)
-  await applyPartnerWall(delQ, collection, partner, 'delete')
+  await wallOnSide(delQ, collection, partner, 'delete')
   writeScope.apply(delQ)
   await delQ.delete()
 

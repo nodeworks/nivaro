@@ -12,7 +12,8 @@ const state = vi.hoisted(() => ({
   db: null as unknown,
   callers: new Map<string, unknown>(),
   accountStates: new Map<string, unknown>(),
-  sql: [] as string[]
+  sql: [] as string[],
+  collectionMeta: {} as Record<string, Record<string, unknown>>
 }))
 
 vi.mock('../../../db/index.js', async (orig) => {
@@ -81,13 +82,15 @@ vi.mock('../../../services/activity.js', async (orig) => ({
   logActivity: vi.fn(async () => 1)
 }))
 
-const COLLECTIONS = ['suppliers', 'quotes', 'quote_invites', 'replies', 'notes']
+const COLLECTIONS = ['suppliers', 'quotes', 'quote_invites', 'replies', 'notes', 'areas']
 vi.mock('../../../services/collections.js', async (orig) => {
   const real = await orig<typeof import('../../../services/collections.js')>()
   return {
     ...real,
     getCollection: vi.fn(async (c: string) =>
-      COLLECTIONS.includes(c) ? { collection: c, singleton: false } : undefined
+      COLLECTIONS.includes(c)
+        ? { collection: c, singleton: false, ...(state.collectionMeta[c] ?? {}) }
+        : undefined
     ),
     getFields: vi.fn(async () => [])
   }
@@ -98,6 +101,7 @@ const { up } = await import('../../../db/migrations/603_partner_workspaces.js')
 const cfg = await import('../../../services/partner/config.js')
 const items = await import('../../../services/items.js')
 const { PartnerRefusal } = await import('../../../services/partner/errors.js')
+const { hooks } = await import('../../../hooks/registry.js')
 
 sqliteCompat()
 
@@ -122,13 +126,29 @@ async function metaTables() {
       t.string(c, 64).nullable()
     for (const c of ['options', 'computed_formula', 'validation', 'conditions', 'note'])
       t.text(c).nullable()
-    for (const c of ['is_encrypted', 'computed_store', 'readonly', 'hidden', 'required'])
+    for (const c of [
+      'is_encrypted',
+      'computed_store',
+      'readonly',
+      'hidden',
+      'required',
+      'is_inheritable'
+    ])
       t.boolean(c).nullable()
+  })
+  await d.schema.createTable('nivaro_tree_configs', (t) => {
+    t.increments('id').primary()
+    t.string('collection', 64)
+    t.string('parent_field', 64)
+    t.string('label_field', 64)
+    t.string('order_field', 64).nullable()
+    t.boolean('maintain_path').nullable()
   })
 }
 
 async function seed() {
-  for (const t of ['quotes', 'quote_invites', 'replies', 'suppliers', 'notes']) await d(t).delete()
+  for (const t of ['quotes', 'quote_invites', 'replies', 'suppliers', 'notes', 'areas'])
+    await d(t).delete()
   await d('suppliers').insert([
     { id: 'sup-a', name: 'A' },
     { id: 'sup-b', name: 'B' }
@@ -137,7 +157,15 @@ async function seed() {
   await d('quotes').insert([
     { id: 1, title: 'q1', supplier: 'sup-a', secret: 's1', note: null },
     { id: 2, title: 'q2', supplier: 'sup-b', secret: 's2', note: null },
-    { id: 3, title: 'q3', supplier: null, secret: 's3', note: 1 },
+    {
+      id: 3,
+      title: 'q3',
+      supplier: null,
+      secret: 's3',
+      note: 1,
+      ref_item: '1',
+      ref_collection: 'notes'
+    },
     { id: 4, title: 'q4', supplier: null, secret: 's4', note: null }
   ])
   await d('quote_invites').insert({ id: 1, quotes_id: 3, suppliers_id: 'sup-a' })
@@ -147,6 +175,11 @@ async function seed() {
     { id: 3, owner_supplier: 'sup-a', quote: 4, body: 'r3' }
   ])
   await d('notes').insert({ id: 1, body: 'internal only' })
+  // A tree: area 1 (A's) under area 2 (B's), whose zone area 1 would inherit.
+  await d('areas').insert([
+    { id: 1, name: 'a1', supplier: 'sup-a', parent: 2, path: '/2/1', zone: null },
+    { id: 2, name: 'a2', supplier: 'sup-b', parent: null, path: '/2', zone: 'east-secret' }
+  ])
   // Rows above were given their ids: new replies take the next free one.
   if (PG) await d.raw(`SELECT setval(pg_get_serial_sequence('replies', 'id'), 100)`)
   await d('nivaro_partner_shares').delete()
@@ -158,7 +191,7 @@ async function setViews(quotes: Record<string, unknown> = {}) {
     {
       workspace_id: WS,
       collection: 'quotes',
-      readable_fields: JSON.stringify(['title', 'supplier', 'note']),
+      readable_fields: JSON.stringify(['title', 'supplier', 'note', 'ref_item', 'ref_collection']),
       writable_fields: JSON.stringify(['title']),
       filterable_fields: JSON.stringify(['title']),
       may_create: false,
@@ -179,6 +212,18 @@ async function setViews(quotes: Record<string, unknown> = {}) {
       share_field_may: 'read',
       owner_field: 'owner_supplier',
       parent_field: 'quote'
+    },
+    {
+      workspace_id: WS,
+      collection: 'areas',
+      readable_fields: JSON.stringify(['name', 'zone']),
+      writable_fields: JSON.stringify([]),
+      filterable_fields: JSON.stringify([]),
+      may_create: false,
+      share_field: 'supplier',
+      share_field_may: 'read',
+      owner_field: null,
+      parent_field: null
     }
   ])
   cfg.forgetPartnerConfig()
@@ -223,6 +268,7 @@ beforeAll(async () => {
     t.string('one_field', 64).nullable()
     t.string('junction_field', 64).nullable()
     t.text('one_allowed_collections').nullable()
+    t.string('one_collection_field', 64).nullable()
   })
   await d.schema.createTable('suppliers', (t) => {
     t.string('id', 36).primary()
@@ -234,6 +280,16 @@ beforeAll(async () => {
     t.string('supplier', 36).nullable()
     t.string('secret', 100).nullable()
     t.integer('note').nullable()
+    t.string('ref_item', 36).nullable()
+    t.string('ref_collection', 64).nullable()
+  })
+  await d.schema.createTable('areas', (t) => {
+    t.integer('id').primary()
+    t.string('name', 100)
+    t.string('supplier', 36).nullable()
+    t.integer('parent').nullable()
+    t.string('path', 200).nullable()
+    t.string('zone', 100).nullable()
   })
   await d.schema.createTable('quote_invites', (t) => {
     t.integer('id').primary()
@@ -278,8 +334,24 @@ beforeAll(async () => {
       junction_field: 'quotes_id'
     },
     { many_collection: 'replies', many_field: 'owner_supplier', one_collection: 'suppliers' },
-    { many_collection: 'replies', many_field: 'quote', one_collection: 'quotes' }
+    { many_collection: 'replies', many_field: 'quote', one_collection: 'quotes' },
+    {
+      many_collection: 'quotes',
+      many_field: 'ref_item',
+      one_collection: null,
+      one_allowed_collections: JSON.stringify(['notes']),
+      one_collection_field: 'ref_collection'
+    },
+    { many_collection: 'areas', many_field: 'supplier', one_collection: 'suppliers' }
   ])
+  await d('nivaro_tree_configs').insert({
+    collection: 'areas',
+    parent_field: 'parent',
+    label_field: 'name',
+    order_field: null,
+    maintain_path: true
+  })
+  await d('nivaro_fields').insert({ collection: 'areas', field: 'zone', is_inheritable: true })
 }, 30_000)
 
 afterAll(async () => {
@@ -293,9 +365,12 @@ beforeEach(async () => {
   state.callers.set('user-b', { ...CALLER_B, isOrgAdmin: false })
   state.accountStates.set('user-a', 'active')
   state.accountStates.set('user-b', 'active')
+  state.collectionMeta = {}
   await seed()
   await setViews()
 })
+
+const QUOTE_KEYS = ['id', 'note', 'ref_collection', 'ref_item', 'supplier', 'title']
 
 const ids = (r: { data: Array<Record<string, unknown>> }) =>
   r.data.map((x) => Number(x.id)).sort((a, b) => a - b)
@@ -421,10 +496,10 @@ describe('partner callers: the wall on reads', () => {
       const r = (await items.readItems(USER_A, 'quotes', fields ? { fields } : {})) as {
         data: Array<Record<string, unknown>>
       }
-      expect(Object.keys(r.data[0]).sort()).toEqual(['id', 'note', 'supplier', 'title'])
+      expect(Object.keys(r.data[0]).sort()).toEqual(QUOTE_KEYS)
     }
     const one = (await items.readOne(USER_A, 'quotes', 1)) as Record<string, unknown>
-    expect(Object.keys(one).sort()).toEqual(['id', 'note', 'supplier', 'title'])
+    expect(Object.keys(one).sort()).toEqual(QUOTE_KEYS)
   })
 
   it("readOne of another org's row is null, the same as a missing one", async () => {
@@ -491,11 +566,19 @@ describe('partner callers: the wall on reads', () => {
     expect(byId.get(3)?.note).toBeNull()
     const one = (await items.readOne(USER_A, 'quotes', 3)) as Record<string, unknown>
     expect(one.note).toBeNull()
+    // A many-to-any link to an internal-only note: the id AND the collection it names go.
+    expect(one.ref_item).toBeNull()
+    expect(one.ref_collection).toBeNull()
+    expect(byId.get(3)?.ref_item).toBeNull()
+    expect(byId.get(3)?.ref_collection).toBeNull()
     // A link to a visible row stays: reply r1 names quote 1, which A sees.
     const rep = (await items.readOne(USER_A, 'replies', 1)) as Record<string, unknown>
     expect(Number(rep.quote)).toBe(1)
     // Staff still get the raw link.
-    expect(((await items.readOne(STAFF, 'quotes', 3)) as Record<string, unknown>).note).toBe(1)
+    const staff3 = (await items.readOne(STAFF, 'quotes', 3)) as Record<string, unknown>
+    expect(staff3.note).toBe(1)
+    expect(staff3.ref_item).toBe('1')
+    expect(staff3.ref_collection).toBe('notes')
   })
 
   it('aggregates are NOT_ALLOWED', async () => {
@@ -557,16 +640,37 @@ describe('partner callers: the wall on writes', () => {
     expect((await d('quotes').where({ id: 4 }).first()).secret).toBe('s4')
   })
 
-  it('update: own child row writes; a dry run is walled too', async () => {
+  it('update: own child row writes; a dry run is NOT_ALLOWED for a partner', async () => {
     await items.updateOne(USER_A, 'replies', 1, { body: 'edited' })
     expect((await d('replies').where({ id: 1 }).first()).body).toBe('edited')
-    expect(
-      await refusal(
-        items.updateOne(USER_A, 'replies', 2, { body: 'x' }, undefined, undefined, {
-          dryRun: true
-        })
-      )
-    ).toMatch(/NotFound/)
+    for (const id of [1, 2])
+      expect(
+        await refusal(
+          items.updateOne(USER_A, 'replies', id, { body: 'x' }, undefined, undefined, {
+            dryRun: true
+          })
+        )
+      ).toBe('NOT_ALLOWED')
+    expect((await d('replies').where({ id: 1 }).first()).body).toBe('edited')
+  })
+
+  it('update: a partner never moves pipeline state through updateOne', async () => {
+    for (const may of ['read', 'edit']) {
+      await d('nivaro_partner_shares').delete()
+      await share(4, ORG_A, may)
+      const asks: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+        [{ $state: 'done' }, { acceptStateMove: true }],
+        [{ title: 't', $state: 'done' }, { acceptStateMove: true }],
+        [{ _state: 'done' }, { acceptStateMove: true }],
+        [{}, { state: 'done' }],
+        [{ title: 't' }, { state: 'done', acceptStateMove: true }]
+      ]
+      for (const [body, opts] of asks)
+        expect(
+          await refusal(items.updateOne(USER_A, 'quotes', 4, body, undefined, undefined, opts))
+        ).toBe('NOT_ALLOWED')
+      expect((await d('quotes').where({ id: 4 }).first()).title).toBe('q4')
+    }
   })
 
   it('canUpdateItem follows the update wall', async () => {
@@ -605,11 +709,121 @@ describe('partner callers: the wall on writes', () => {
     expect(Number((await d('replies').where({ quote: 2 }).count('* as n').first())?.n)).toBe(1)
   })
 
+  it("create: a partner never upserts — another org's matching row changes nothing", async () => {
+    // Natural key `body`: B's reply r2 has body 'r2'.
+    state.collectionMeta.replies = { upsert_keys: JSON.stringify(['body']) }
+    await share(1, ORG_A, 'reply')
+    const clash = (await items.createOne(USER_A, 'replies', { quote: 1, body: 'r2' })) as Record<
+      string,
+      unknown
+    >
+    const fresh = (await items.createOne(USER_A, 'replies', {
+      quote: 1,
+      body: 'fresh'
+    })) as Record<string, unknown>
+    // Both answer the same way: a new row of A's, read back through the view.
+    expect(Object.keys(clash).sort()).toEqual(Object.keys(fresh).sort())
+    expect(Number(clash.id)).not.toBe(2)
+    const r2 = await d('replies').where({ id: 2 }).first()
+    expect(r2).toMatchObject({ owner_supplier: 'sup-b', body: 'r2' })
+    expect(Number(r2.quote)).toBe(2)
+    const mine = await d('replies').where({ quote: 1, owner_supplier: 'sup-a' }).select('body')
+    expect(mine.map((r) => r.body).sort()).toEqual(['fresh', 'r1', 'r2'])
+    // Staff still upsert on the key.
+    const before = Number((await d('replies').count('* as n').first())?.n)
+    await items.createOne(STAFF, 'replies', { quote: 2, body: 'fresh' })
+    expect(Number((await d('replies').count('* as n').first())?.n)).toBe(before)
+  })
+
   it('delete: refused, zero rows removed', async () => {
     await share(4, ORG_A, 'edit')
     expect(await refusal(items.deleteOne(USER_A, 'quotes', 4))).toMatch(/NotFound/)
     expect(await refusal(items.deleteOne(USER_A, 'replies', 1))).toMatch(/NotFound/)
     expect(await d('quotes').where({ id: 4 }).first()).toBeTruthy()
     expect(await d('replies').where({ id: 1 }).first()).toBeTruthy()
+  })
+})
+
+describe('partner callers: rows as they leave the items service', () => {
+  it('no inheritance from an ancestor behind the wall, and no `_inherited`', async () => {
+    const staff = (await items.readOne(STAFF, 'areas', 1)) as Record<string, unknown>
+    expect(staff.zone).toBe('east-secret')
+    expect(staff._inherited).toEqual({ zone: 2 })
+    const one = (await items.readOne(USER_A, 'areas', 1)) as Record<string, unknown>
+    expect(one.zone).toBeNull()
+    expect(one).not.toHaveProperty('_inherited')
+    expect(Object.keys(one).sort()).toEqual(['id', 'name', 'zone'])
+    const list = (await items.readItems(USER_A, 'areas', {})) as {
+      data: Array<Record<string, unknown>>
+    }
+    expect(list.data.map((r) => ({ ...r, id: Number(r.id) }))).toEqual([
+      { id: 1, name: 'a1', zone: null }
+    ])
+  })
+
+  it('a key an after-read hook adds is cut from partner rows', async () => {
+    hooks.after(
+      'quotes',
+      'read',
+      async (ctx) => {
+        const rows = (ctx as { result?: { data?: Array<Record<string, unknown>> } }).result?.data
+        for (const r of rows ?? []) {
+          r.secret = 'leaked'
+          r._extra = 1
+        }
+      },
+      { extensionId: 'pw7-test-hook' }
+    )
+    try {
+      const a = (await items.readItems(USER_A, 'quotes', {})) as {
+        data: Array<Record<string, unknown>>
+      }
+      expect(Object.keys(a.data[0]).sort()).toEqual(QUOTE_KEYS)
+      const staff = (await items.readItems(STAFF, 'quotes', {})) as {
+        data: Array<Record<string, unknown>>
+      }
+      expect(staff.data[0]._extra).toBe(1)
+    } finally {
+      hooks.removeExtensionHooks('pw7-test-hook')
+    }
+  })
+
+  it('a cursor walk pages through the walled rows only', async () => {
+    await share(4, ORG_A, 'read')
+    const seen: number[] = []
+    let after: string | undefined = 'start'
+    for (let i = 0; i < 5 && after; i++) {
+      const page = (await items.readItems(USER_A, 'quotes', {
+        after,
+        sort: ['title'],
+        limit: 1
+      })) as { data: Array<Record<string, unknown>>; total: number; next_cursor?: string | null }
+      seen.push(...page.data.map((r) => Number(r.id)))
+      expect(page.total).toBe(2)
+      after = page.next_cursor ?? undefined
+    }
+    expect(seen).toEqual([1, 4])
+  })
+
+  it("count 'approx' counts the walled rows, per organisation", async () => {
+    for (let i = 0; i < 2; i++) {
+      const a = (await items.readItems(USER_A, 'quotes', { count: 'approx' })) as { total: number }
+      expect(a.total).toBe(1)
+      const b = (await items.readItems(USER_B, 'quotes', { count: 'approx' })) as { total: number }
+      expect(b.total).toBe(1)
+    }
+    const staff = (await items.readItems(STAFF, 'quotes', { count: 'approx' })) as {
+      total: number
+    }
+    expect(staff.total).toBe(4)
+  })
+
+  it('a label lookup returns only walled rows, per organisation', async () => {
+    const q = { filter: { id: { _in: [1, 2, 3, 4] } }, labels: true }
+    for (let i = 0; i < 2; i++) {
+      expect(ids((await items.readItems(USER_A, 'quotes', q)) as never)).toEqual([1])
+      expect(ids((await items.readItems(USER_B, 'quotes', q)) as never)).toEqual([2])
+    }
+    expect(ids((await items.readItems(STAFF, 'quotes', q)) as never)).toEqual([1, 2, 3, 4])
   })
 })

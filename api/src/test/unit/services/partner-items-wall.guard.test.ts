@@ -21,8 +21,15 @@ function functionBodies(src: string): Map<string, string> {
 }
 
 const count = (body: string, needle: RegExp) => (body.match(needle) ?? []).length
-const ROW_FILTER = /\bapplyRowFilter\(/g
-const WALL = /\bapplyPartnerWall\(/g
+// A query narrowed by any of the caller's gates (row filter, User Scopes, write scope) is
+// narrowed by the wall too. A declaration (`function applyUserScopes(`) is not a call.
+const GATES = [
+  /\bapplyRowFilter\(/g,
+  /(?<!function )\bapplyUserScopes\(/g,
+  /\bwriteScope\.apply\(/g
+]
+const ROW_FILTER = GATES[0]
+const WALL = /\bwallOnSide\(/g
 
 const bodies = functionBodies(SOURCE)
 const body = (name: string) => {
@@ -32,15 +39,15 @@ const body = (name: string) => {
 }
 
 describe('items.ts applies the partner wall wherever it applies a row filter', () => {
-  it('every function that applies a row filter applies the wall as often', () => {
+  it('every function that applies a row filter, User Scopes or a write scope applies the wall as often', () => {
     const offenders: string[] = []
     let sites = 0
     for (const [name, b] of bodies) {
-      const filters = count(b, ROW_FILTER)
-      if (filters === 0) continue
-      sites += filters
+      const gates = Math.max(...GATES.map((g) => count(b, g)))
+      if (gates === 0) continue
+      sites += count(b, ROW_FILTER)
       const walls = count(b, WALL)
-      if (walls !== filters) offenders.push(`${name}: ${filters} row filter(s), ${walls} wall(s)`)
+      if (walls !== gates) offenders.push(`${name}: ${gates} gated queries, ${walls} wall(s)`)
     }
     // The map at aacaf7e8f: expandRelations 1, assertWritableRow 1, readItems 2, readOne 1,
     // canUpdateItem 1, updateOne 3, deleteOne 2. Fewer means the parse broke, not that a site went.
@@ -79,6 +86,34 @@ describe('items.ts applies the partner wall wherever it applies a row filter', (
 
   it('the wall is resolved once per request (partnerWallOf memoised by the request)', () => {
     expect(SOURCE).toMatch(/\bpartnerWallOf\(\s*user\s*,\s*req\s*\)/)
+    // The local wrapper is not named like wall.ts's applyPartnerWall (which resolves again).
+    expect(SOURCE).not.toMatch(/\bapplyPartnerWall\(/)
+    // Nested reads take the side or the request the outer read resolved.
+    expect(body('expandRelations')).toMatch(/partnerSide !== undefined \? partnerSide/)
+    expect(body('readOne')).toMatch(/partnerSideOf\(user, req\)/)
+    expect(body('canUpdateItem')).toMatch(/partnerSideOf\(user, req\)/)
+  })
+
+  it('a partner never upserts, never moves state or rehearses through updateOne', () => {
+    expect(body('createOne')).toMatch(/partner\s*\?\s*null\s*:\s*await findUpsertTarget\(/)
+    expect(body('updateOne')).toMatch(
+      /if \(partner && stateAsk\) throw new PartnerRefusal\('NOT_ALLOWED'\)/
+    )
+    expect(body('updateOne')).toMatch(
+      /opts\?\.state !== undefined \|\| dry\) throw new PartnerRefusal/
+    )
+  })
+
+  it('partner rows skip inheritance and end cut to the view, after the hooks', () => {
+    for (const name of ['readItems', 'readOne']) {
+      const b = body(name)
+      expect(b, name).toMatch(
+        /if \(!partner\)\s*(?:await span\('inherited-fields'|await applyInheritedFields)/
+      )
+      expect(b, name).toMatch(/\bcutToPartnerView\(/)
+    }
+    const r = body('readItems')
+    expect(r.indexOf('cutToPartnerView(')).toBeGreaterThan(r.indexOf("hooks.trigger('after'"))
   })
 
   it('applyWorkspaceScope says partner routes pass no workspace', () => {
