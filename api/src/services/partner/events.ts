@@ -14,8 +14,9 @@ import { partnerMayOn, partnerWallOf } from './wall.js'
  * The partner event stream (GET /api/partner/events): server-sent events of KINDS and IDS only
  * (`{kind, collection?, id?}`), never a value, a writer id or an organisation name. Each event
  * is judged against the caller's organisation at send time:
- *  - `record_changed`: only when the row is visible to the caller's organisation (a bulk notice
- *    names the collection only, when the workspace has a view on it);
+ *  - `record_changed`: only when a field the caller's view can read changed AND the row is
+ *    visible to the caller's organisation (bulk notices and aspect-only changes never reach a
+ *    stream);
  *  - `share_added` / `share_removed`: only for the caller's organisation (a removal is still sent,
  *    its row no longer being visible);
  *  - `notification`: only for the caller.
@@ -28,6 +29,8 @@ export const PARTNER_HEARTBEAT_MS = 15_000
 export const MAX_STREAMS_PER_USER = 3
 /** A client reading slower than this many unwritten bytes is closed (it reconnects). */
 const MAX_BUFFERED_BYTES = 1024 * 1024
+/** Events waiting to be judged, per stream; past this the stream closes (it reconnects). */
+export const MAX_PENDING_EVENTS = 500
 
 type Closer = () => void
 /** Open streams per person, oldest first. */
@@ -114,15 +117,9 @@ export function openPartnerStream(
     }
   }
 
-  /** What this event means for this caller: a frame to send, an end, or nothing. */
+  /** What this event means for this caller: a frame to send, or nothing. */
   async function judge(e: PartnerBusEvent): Promise<void> {
     switch (e.kind) {
-      case 'member_disabled':
-        if (e.userId === userId) cleanup()
-        return
-      case 'org_disabled':
-        if (e.orgId === caller.orgId) cleanup()
-        return
       case 'notification':
         if (e.userId === userId) send(frame('notification'))
         return
@@ -134,49 +131,101 @@ export function openPartnerStream(
         if ((await partnerMayOn(caller, e.collection, e.item)) !== null)
           send(frame(e.kind, e.collection, e.item))
         return
-      case 'record_changed':
-        if (e.item === '*') {
-          if (await partnerViewFor(caller.workspaceId, e.collection))
-            send(frame(e.kind, e.collection))
-          return
-        }
+      case 'record_changed': {
+        if (e.item === '*') return // a bulk notice is never sent (an older replica may relay one)
+        // Only a change to a field the caller's view can read is news; the names stay here.
+        const view = await partnerViewFor(caller.workspaceId, e.collection)
+        if (!view || !e.changedFields?.length) return
+        const readable = new Set(view.readable.map((f) => f.toLowerCase()))
+        if (!e.changedFields.some((f) => readable.has(f.toLowerCase()))) return
         if ((await partnerMayOn(caller, e.collection, e.item)) !== null)
           send(frame(e.kind, e.collection, e.item))
+        return
+      }
+      default:
         return
     }
   }
 
-  // Events are judged one after the other, so a person hears them in the order they happened.
-  let chain: Promise<void> = Promise.resolve()
+  // Events wait in order, one record change per record (merged), and are judged one at a time.
+  // A disable never waits behind them; a stream that falls too far behind closes (it reconnects).
+  const pending = new Map<string, PartnerBusEvent>()
+  let seq = 0
+  let draining = false
+  async function drain(): Promise<void> {
+    if (draining) return
+    draining = true
+    try {
+      while (!closed && pending.size > 0) {
+        const [key, e] = pending.entries().next().value as [string, PartnerBusEvent]
+        pending.delete(key)
+        try {
+          await inTenant(() => judge(e))
+        } catch {
+          /* a judge that fails sends nothing (never a guess) */
+        }
+      }
+    } finally {
+      draining = false
+    }
+  }
   stopListening = onPartnerEvent((e) => {
     if (closed) return
-    chain = chain
-      .then(() => (closed ? undefined : inTenant(() => judge(e))))
-      .catch(() => {
-        /* a judge that fails sends nothing (never a guess) */
-      })
+    if (
+      (e.kind === 'member_disabled' && e.userId === userId) ||
+      (e.kind === 'org_disabled' && e.orgId === caller.orgId)
+    ) {
+      pending.clear()
+      cleanup()
+      return
+    }
+    if (e.kind === 'member_disabled' || e.kind === 'org_disabled') return
+    if (e.kind === 'record_changed') {
+      const key = `rc:${e.collection}:${e.item}`
+      const before = pending.get(key)
+      if (before && before.kind === 'record_changed') {
+        const names = new Set([...(before.changedFields ?? []), ...(e.changedFields ?? [])])
+        pending.set(key, { ...e, changedFields: [...names] })
+      } else pending.set(key, e)
+    } else pending.set(`o:${seq++}`, e)
+    if (pending.size > MAX_PENDING_EVENTS) {
+      pending.clear()
+      cleanup()
+      return
+    }
+    void drain()
   })
 
   // Every heartbeat: the session is still good and the caller is still an active partner of the
-  // same organisation. A check that cannot be made keeps the stream; the next one asks again.
+  // same organisation. Any check that fails closes the stream: the client reconnects and is
+  // judged again from the start.
   async function stillAllowed(): Promise<boolean> {
+    let ok = true
     try {
-      const ended = await inTenant(() => checkBind(app.redis, userId, bind))
-      if (ended) return false
-      const wall = await inTenant(() => partnerWallOf(sessionUser))
-      return (
-        wall.kind === 'partner' &&
-        wall.caller.userId === userId &&
-        wall.caller.orgId === caller.orgId &&
-        wall.caller.workspaceId.toLowerCase() === caller.workspaceId.toLowerCase()
-      )
+      if (await inTenant(() => checkBind(app.redis, userId, bind))) ok = false
     } catch {
-      return true
+      ok = false
     }
+    try {
+      const wall = await inTenant(() => partnerWallOf(sessionUser))
+      if (
+        wall.kind !== 'partner' ||
+        wall.caller.userId !== userId ||
+        wall.caller.orgId !== caller.orgId ||
+        wall.caller.workspaceId.toLowerCase() !== caller.workspaceId.toLowerCase()
+      )
+        ok = false
+    } catch {
+      ok = false
+    }
+    return ok
   }
+  let checking = false
   heartbeat = setInterval(() => {
-    if (closed) return
+    if (closed || checking) return
+    checking = true
     void stillAllowed().then((ok) => {
+      checking = false
       if (closed) return
       if (ok) send(': hb\n\n')
       else cleanup()

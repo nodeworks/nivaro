@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emitPartnerEvent } from '../../../services/partner/bus.js'
 import {
   closeAllPartnerStreams,
+  MAX_PENDING_EVENTS,
   MAX_STREAMS_PER_USER,
   openPartnerStream,
   PARTNER_HEARTBEAT_MS
@@ -81,7 +82,7 @@ beforeEach(() => {
   h.view.mockReset()
   h.bind.mockResolvedValue(null)
   h.wall.mockResolvedValue({ kind: 'partner', caller: A })
-  h.view.mockResolvedValue({ collection: 'quotes' })
+  h.view.mockResolvedValue({ collection: 'quotes', readable: ['title', 'Status'] })
 })
 afterEach(() => {
   closeAllPartnerStreams()
@@ -94,8 +95,18 @@ describe('partner event stream', () => {
       c.orgId === 'org-a' && id === '7' ? 'read' : null
     )
     const s = open()
-    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '7' })
-    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '99' })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '7',
+      changedFields: ['title']
+    })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '99',
+      changedFields: ['title']
+    })
     await settle()
     expect(s.events()).toEqual([
       { name: 'record_changed', data: { kind: 'record_changed', collection: 'quotes', id: '7' } }
@@ -103,12 +114,38 @@ describe('partner event stream', () => {
     s.raw.end()
   })
 
-  it('names only the collection for a bulk change', async () => {
+  it('sends nothing for a change to hidden fields, an aspect, or no field names', async () => {
+    h.may.mockResolvedValue('read')
     const s = open()
-    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '*' })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '1',
+      changedFields: ['secret']
+    })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '2',
+      changedFields: ['$comments']
+    })
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '3' })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '*',
+      changedFields: ['title']
+    })
     await settle()
-    expect(s.events()[0]?.data).toEqual({ kind: 'record_changed', collection: 'quotes' })
-    s.raw.end()
+    expect(s.events()).toEqual([])
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '4',
+      changedFields: ['STATUS']
+    })
+    await settle()
+    expect(s.events().map((e) => e.data.id)).toEqual(['4'])
   })
 
   it('sends share events only for the caller org, a removal without a visibility check', async () => {
@@ -141,7 +178,12 @@ describe('partner event stream', () => {
   it('keeps every payload key inside {kind, collection, id}', async () => {
     h.may.mockResolvedValue('edit')
     const s = open()
-    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '1' })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '1',
+      changedFields: ['title']
+    })
     emitPartnerEvent({ kind: 'share_added', orgId: 'org-a', collection: 'quotes', item: '1' })
     emitPartnerEvent({ kind: 'share_removed', orgId: 'org-a', collection: 'quotes', item: '1' })
     emitPartnerEvent({ kind: 'notification', userId: 'user-a' })
@@ -184,12 +226,77 @@ describe('partner event stream', () => {
     expect(s.raw.ended).toBe(true)
   })
 
-  it('keeps the stream when a heartbeat check cannot be made', async () => {
+  it('ends at the heartbeat when any check cannot be made', async () => {
     const s = open()
     h.bind.mockRejectedValue(new Error('redis away'))
     await vi.advanceTimersByTimeAsync(PARTNER_HEARTBEAT_MS)
+    expect(s.raw.ended).toBe(true)
+    const t = open()
+    h.bind.mockResolvedValue(null)
+    h.wall.mockRejectedValue(new Error('db away'))
+    await vi.advanceTimersByTimeAsync(PARTNER_HEARTBEAT_MS)
+    expect(t.raw.ended).toBe(true)
+  })
+
+  it('checks the wall even when the session check throws', async () => {
+    const s = open()
+    h.bind.mockRejectedValue(new Error('redis away'))
+    h.wall.mockResolvedValue({ kind: 'deny' })
+    await vi.advanceTimersByTimeAsync(PARTNER_HEARTBEAT_MS)
+    expect(h.wall).toHaveBeenCalled()
+    expect(s.raw.ended).toBe(true)
+  })
+
+  it('ends a disable at once, past a judge that is still waiting', async () => {
+    let release: (v: string) => void = () => {}
+    h.may.mockImplementation(
+      () =>
+        new Promise((r) => {
+          release = r as never
+        })
+    )
+    const s = open()
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '1',
+      changedFields: ['title']
+    })
+    await settle()
+    emitPartnerEvent({ kind: 'member_disabled', userId: 'user-a' })
+    expect(s.raw.ended).toBe(true)
+    release('read')
+    await settle()
+    expect(s.events()).toEqual([])
+  })
+
+  it('merges repeated changes to one record and closes a stream too far behind', async () => {
+    h.may.mockImplementation(() => new Promise(() => {})) // judge never answers
+    const s = open()
+    for (let i = 0; i < 50; i++)
+      emitPartnerEvent({
+        kind: 'record_changed',
+        collection: 'quotes',
+        item: '1',
+        changedFields: ['title']
+      })
+    await settle()
     expect(s.raw.ended).toBe(false)
-    s.raw.end()
+    for (let i = 0; i < MAX_PENDING_EVENTS + 5; i++)
+      emitPartnerEvent({
+        kind: 'record_changed',
+        collection: 'quotes',
+        item: `r${i}`,
+        changedFields: ['title']
+      })
+    expect(s.raw.ended).toBe(true)
+  })
+
+  it('closeAllPartnerStreams ends every open stream', () => {
+    const a = open()
+    const b = open({ ...A, userId: 'user-b' })
+    closeAllPartnerStreams()
+    expect(a.raw.ended && b.raw.ended).toBe(true)
   })
 
   it('closes the oldest stream when a person opens one past the limit', () => {
@@ -206,7 +313,12 @@ describe('partner event stream', () => {
     h.may.mockResolvedValue('read')
     const s = open()
     s.reqRaw.emit('close')
-    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '1' })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '1',
+      changedFields: ['title']
+    })
     await settle()
     expect(s.events()).toEqual([])
     expect(h.may).not.toHaveBeenCalled()

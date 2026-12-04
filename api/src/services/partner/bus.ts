@@ -49,7 +49,16 @@ function parseEvent(v: unknown): PartnerBusEvent | null {
     case 'record_changed': {
       const collection = s('collection')
       const item = s('item')
-      return collection && item ? { kind: 'record_changed', collection, item } : null
+      if (!collection || !item) return null
+      const fields = Array.isArray(e.changedFields)
+        ? e.changedFields.filter((f): f is string => typeof f === 'string').slice(0, 50)
+        : undefined
+      return {
+        kind: 'record_changed',
+        collection,
+        item,
+        ...(fields ? { changedFields: fields } : {})
+      }
     }
     case 'share_added':
     case 'share_removed': {
@@ -98,8 +107,9 @@ async function startRelay(): Promise<Redis | null> {
   if (!redis || typeof redis.duplicate !== 'function') return null
   const tenant = currentTenantKey()
   const inTenant = captureTenant()
+  let conn: Redis | null = null
   try {
-    const conn = redis.duplicate()
+    conn = redis.duplicate()
     conn.on('error', () => {})
     chaosRedisSubscriber(conn)
     await conn.subscribe(channel(tenant))
@@ -115,7 +125,13 @@ async function startRelay(): Promise<Redis | null> {
     })
     return conn
   } catch {
-    return null // Redis unavailable: events stay within this process
+    // Redis unavailable: events stay within this process; the next listener tries again.
+    try {
+      conn?.disconnect()
+    } catch {
+      /* already gone */
+    }
+    return null
   }
 }
 
@@ -129,7 +145,13 @@ function stopRelay(): void {
 export function onPartnerEvent(fn: Listener): () => void {
   const inTenant = captureTenant()
   listeners.add(fn)
-  if (!relay.value) relay.value = startRelay()
+  if (!relay.value) {
+    const started: Promise<Redis | null> = startRelay()
+    relay.value = started
+    void started.then((c) => {
+      if (!c && relay.value === started) relay.value = null
+    })
+  }
   return () => {
     void inTenant(async () => {
       listeners.delete(fn)
@@ -139,10 +161,22 @@ export function onPartnerEvent(fn: Listener): () => void {
 }
 
 /**
- * A record in `collection` changed (`item` '*' = some records did): tells the streams when the
- * collection has a field view in any partner workspace. One cached config read; never throws.
+ * A record in `collection` changed, with the NAMES of the fields written: tells the streams when
+ * the collection has a field view in any partner workspace. A bulk notice (`*`), one with no
+ * field names and one naming only record aspects (`$comments`, `$state`, ...) is never sent: a
+ * stream judges the names against its own view. One cached config read; never throws.
  */
-export function noteRecordChanged(collection: string, item: string | number): void {
+export function noteRecordChanged(
+  collection: string,
+  item: string | number,
+  changedFields?: readonly string[] | null
+): void {
+  const id = String(item)
+  if (!id || id === '*') return
+  const fields = (changedFields ?? []).filter(
+    (f) => typeof f === 'string' && f && !f.startsWith('$')
+  )
+  if (fields.length === 0) return
   void (async () => {
     try {
       const { partnerConfig, partnerTablesPresent } = await import('./config.js')
@@ -151,7 +185,12 @@ export function noteRecordChanged(collection: string, item: string | number): vo
       const cfg = await partnerConfig()
       for (const byCollection of cfg.views.values())
         if (byCollection.has(want)) {
-          emitPartnerEvent({ kind: 'record_changed', collection, item: String(item) })
+          emitPartnerEvent({
+            kind: 'record_changed',
+            collection,
+            item: id,
+            changedFields: fields.slice(0, 50)
+          })
           return
         }
     } catch {

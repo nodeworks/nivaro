@@ -36,7 +36,7 @@ vi.mock('../../services/partner/wall.js', () => ({
   partnerMayOn: vi.fn(async () => 'read')
 }))
 vi.mock('../../services/partner/config.js', () => ({
-  partnerViewFor: vi.fn(async () => null),
+  partnerViewFor: vi.fn(async () => ({ readable: ['title'] })),
   partnerConfig: vi.fn(async () => ({ workspaces: new Map(), hosts: [], views: new Map() })),
   partnerTablesPresent: vi.fn(async () => true)
 }))
@@ -105,7 +105,12 @@ describe('GET /api/partner/events', () => {
     expect(status).toBe(200)
     expect(String(headers['content-type'])).toContain('text/event-stream')
     expect(headers['content-encoding']).toBeUndefined()
-    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '7' })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '7',
+      changedFields: ['title']
+    })
     await vi.waitFor(() => expect(text).toContain('record_changed'))
     expect(text).toContain(
       'event: record_changed\ndata: {"kind":"record_changed","collection":"quotes","id":"7"}'

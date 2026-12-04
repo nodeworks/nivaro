@@ -63,7 +63,7 @@ export function broadcastCollectionUpdate(
   // #2443 / #2444 — cached list totals and display-label rows of this collection go too.
   noteCollectionWrite(collection)
   // Partner event streams hear ids of changes in collections a partner workspace has a view on.
-  noteRecordChanged(collection, item)
+  noteRecordChanged(collection, item, extra?.changed_fields)
   if (extra?.action) {
     noteWrite({
       collection,
