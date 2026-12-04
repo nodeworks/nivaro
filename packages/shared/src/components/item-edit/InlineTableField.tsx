@@ -238,8 +238,10 @@ import {
 } from './grid-tools'
 import {
   applyDisplayTemplate,
+  type ChoiceTone,
   EMPTY_NESTED_OPS,
   fieldChoiceLabel,
+  fieldChoiceTone,
   parseJson,
   SENTINEL_FIELDS,
   SYSTEM_FIELDS
@@ -7680,7 +7682,23 @@ export function InlineTableField({
     }
     // A select field shows its choice's label, never the stored value (bids walk L2: `matrix`).
     const choiceText = fieldChoiceLabel(col.options, val)
-    if (choiceText != null) return <OverflowCellText text={choiceText} />
+    if (choiceText != null) {
+      // A choice with a `tone` is drawn as a chip (EFP bid lines: Pricing "Overridden").
+      const tone = fieldChoiceTone(col.options, val)
+      if (tone)
+        return (
+          <span
+            data-choice-tone={tone}
+            className={cn(
+              'inline-flex max-w-full items-center truncate rounded-full px-2 py-0.5 text-[10.5px] font-medium',
+              CHOICE_TONE_CLASS[tone]
+            )}
+          >
+            {choiceText}
+          </span>
+        )
+      return <OverflowCellText text={choiceText} />
+    }
     if (col.type === 'boolean')
       return (
         <span className={val ? 'text-emerald-600' : 'text-slate-400'}>{val ? 'Yes' : 'No'}</span>
@@ -12232,6 +12250,15 @@ interface NestedSaveFailure {
  * someone else's edit — no "Reload, then try again" there, reloading changes nothing.
  */
 /** A stored cell as a write sends it back: an expanded relation as its id. */
+/** Chip colours of a select choice's `tone` (solid in light mode, tinted in dark). */
+const CHOICE_TONE_CLASS: Record<ChoiceTone, string> = {
+  amber: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
+  sky: 'bg-sky-100 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300',
+  emerald: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300',
+  rose: 'bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300',
+  slate: 'bg-slate-100 text-slate-700 dark:bg-slate-700/40 dark:text-slate-300'
+}
+
 function plainCellValue(v: unknown): unknown {
   if (v && typeof v === 'object' && !Array.isArray(v) && 'id' in (v as Record<string, unknown>))
     return relatedIdOf(v)
