@@ -2505,6 +2505,19 @@ export function createNivaro(url: string, options: NivaroClientOptions = {}): Ni
     return `${baseUrl}/api/files/${fileId}`
   }
 
+  /** A multipart POST under /api through the shared sender (fetch, credentials, headers, hooks). */
+  async function sendForm(path: string, form: FormData): Promise<Response> {
+    const fullUrl = `${baseUrl}/api${path}`
+    try {
+      return await send('upload', 'POST', path, fullUrl, baseHeaders(false), (headers) =>
+        fetcher(fullUrl, { method: 'POST', headers, credentials: credentialsMode(), body: form })
+      )
+    } catch (err) {
+      reportError(err, { method: 'POST', path, kind: 'upload' })
+      throw err
+    }
+  }
+
   async function importParse(
     templateId: string,
     file: File | Blob,
@@ -2601,7 +2614,7 @@ export function createNivaro(url: string, options: NivaroClientOptions = {}): Ni
         p = createPartnerClient({
           request: (c) => self.request(c),
           url: baseUrl,
-          getToken
+          sendForm
         })
         partnerClients.set(self, p)
       }

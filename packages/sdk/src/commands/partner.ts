@@ -102,8 +102,11 @@ export interface PartnerRequester {
   request<T>(command: Command<T>): Promise<T>
   /** The API origin (no `/api`); needed by `upload`, `downloadUrl` and `events`. */
   url?: string
-  getToken?(): string | undefined
-  fetch?: typeof fetch
+  /**
+   * Sends a multipart POST under `/api` through the client's own pipeline (its fetch, credentials,
+   * headers, request hooks and recovery). Needed by `upload`.
+   */
+  sendForm?(path: string, form: FormData): Promise<Response>
 }
 
 const KNOWN_EVENT_KINDS = ['record_changed', 'share_added', 'share_removed', 'notification']
@@ -261,18 +264,11 @@ export function createPartnerClient(client: PartnerRequester): PartnerClient {
 
   out.upload = async (collection: string, id: PartnerId, file: Blob, name: string) => {
     const path = `${rec(collection, id)}/files`
+    if (!client.sendForm)
+      throw new Error('nivaro.partner.upload needs a client that can send forms.')
     const form = new FormData()
     form.append('file', file, name)
-    const headers: Record<string, string> = {}
-    const token = client.getToken?.()
-    if (token) headers.Authorization = `Bearer ${token}`
-    const doFetch = client.fetch ?? fetch
-    const res = await doFetch(`${origin()}${path}`, {
-      method: 'POST',
-      headers,
-      credentials: token ? 'omit' : 'include',
-      body: form
-    })
+    const res = await client.sendForm(path, form)
     const body = await res.json().catch(() => null)
     if (!res.ok) {
       throw (
