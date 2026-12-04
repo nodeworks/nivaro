@@ -951,6 +951,10 @@ export const adminUxListSignals: DocSection = {
       type: 'p',
       text: 'Line comments (`options.row_comments`) take @mentions like record comments; a mention in a line comment opens the record the line belongs to ("a line of PO-123"), once the server has checked the line is one of that record\'s lines and the writer may open it.'
     },
+    {
+      type: 'p',
+      text: 'A select field\'s choice can carry `tone` (`amber`, `sky`, `emerald`, `rose` or `slate`): in a grid cell that choice is drawn as a small coloured chip instead of plain text, so a value that needs a second look stands out (EFP bid lines: Pricing **Overridden**). Choices without a tone stay plain text; the picker itself is unchanged.'
+    },
     { type: 'h2', id: 'list-signals-facet-builder', text: 'Facet builders on a catalog picker' },
     {
       type: 'p',

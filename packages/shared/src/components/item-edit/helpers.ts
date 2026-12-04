@@ -580,6 +580,23 @@ const stripTags = htmlToText
  * one value, or each value of a multi-select (an array or its JSON text) joined with ", ".
  * Null when the field has no choices or the value matches none (bids walk L2).
  */
+/** A select choice's chip colour (`choices[].tone`, opt-in): the grid draws that one choice as a
+ *  coloured chip instead of plain text (EFP bid lines: Pricing "Overridden"). */
+export const CHOICE_TONES = ['amber', 'sky', 'emerald', 'rose', 'slate'] as const
+export type ChoiceTone = (typeof CHOICE_TONES)[number]
+
+/** The tone of the choice a single value names, or null (no tone, a list value, no match). */
+export function fieldChoiceTone(options: unknown, val: unknown): ChoiceTone | null {
+  if (val === null || val === undefined || val === '' || typeof val === 'object') return null
+  const parsed = parseJson<{ choices?: Array<{ value?: unknown; tone?: unknown }> }>(options)
+  const choices = Array.isArray(parsed?.choices) ? parsed.choices : []
+  const hit = choices.find((c) => c && String(c.value) === String(val))
+  const tone = hit?.tone
+  return typeof tone === 'string' && (CHOICE_TONES as readonly string[]).includes(tone)
+    ? (tone as ChoiceTone)
+    : null
+}
+
 export function fieldChoiceLabel(options: unknown, val: unknown): string | null {
   if (val === null || val === undefined || val === '') return null
   const parsed = parseJson<{ choices?: Array<{ text?: string; value?: unknown }> }>(options)
