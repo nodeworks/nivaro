@@ -41,8 +41,10 @@ const EXTRA_CALLS: Record<string, { multiTenant?: number; nivaroCloud?: number }
   // Task 5: the additive `multi_tenant` field on both /api/health answers
   'routes/health.ts': { multiTenant: 2 },
   // P5-9: the core job hook now opens on a shared deployment too; its one `const multiTenant`
-  // keeps the static-database boot passes inside it self-hosted only (T1).
-  'server.ts': { multiTenant: 1 },
+  // keeps the static-database boot passes inside it self-hosted only (T1). Partner workspaces
+  // (+1): the partner host late gate runs right after the early gate in a single-app process, and
+  // right after the tenant hook in a multi-tenant one (a tenant's tables are readable only then).
+  'server.ts': { multiTenant: 2 },
   // P5-16: a ws-token / View-as entry that names no app is still accepted in Nivaro Cloud (as
   // before) and refused on a Hub shared deployment (C4: Nivaro Cloud's edge trust of old tokens).
   'plugins/socketio.ts': { nivaroCloud: 1 },

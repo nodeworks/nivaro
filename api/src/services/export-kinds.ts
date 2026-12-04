@@ -58,14 +58,17 @@ export async function judgePrincipal(
       reason: 'The export was not made: this account is still waiting for access'
     }
   if (workspaceId) {
-    const { fetchDefaultWorkspaceId, workspaceAllowed } = await import('../middleware/workspace.js')
+    const { fetchDefaultWorkspaceId, partnerWorkspaceIds, workspaceAllowed } = await import(
+      '../middleware/workspace.js'
+    )
     const defaultId = await fetchDefaultWorkspaceId()
     if (
       !workspaceAllowed(
         isAdmin,
         role ? { workspace: role.workspace ?? null } : null,
         workspaceId,
-        defaultId
+        defaultId,
+        await partnerWorkspaceIds()
       )
     )
       return {

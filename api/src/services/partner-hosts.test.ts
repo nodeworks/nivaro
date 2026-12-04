@@ -1,18 +1,63 @@
+import { createHash } from 'node:crypto'
 import { connect } from 'node:net'
-import Fastify from 'fastify'
-import { afterEach, describe, expect, it } from 'vitest'
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Partner hosts from the database (nivaro_partner_hosts through services/partner/config.ts): the
+// config read is faked here; `order` records when it ran against the (fake) tenant hook.
+const pc = vi.hoisted(() => ({
+  hosts: [] as Array<Record<string, unknown>>,
+  workspaces: new Set<string>(),
+  throws: false,
+  calls: 0,
+  order: [] as string[],
+  updates: [] as Array<{ id: unknown; patch: Record<string, unknown> }>,
+  forgets: 0
+}))
+vi.mock('./partner/config.js', () => ({
+  partnerConfig: async () => {
+    pc.calls++
+    pc.order.push('config')
+    if (pc.throws) throw new Error('database unavailable')
+    return {
+      workspaces: new Map([...pc.workspaces].map((id) => [id, { workspaceId: id }])),
+      hosts: pc.hosts,
+      views: new Map()
+    }
+  },
+  forgetPartnerConfig: () => {
+    pc.forgets++
+  }
+}))
+vi.mock('../db/index.js', () => ({
+  db: (table: string) => ({
+    where: (cond: { id: unknown }) => ({
+      update: async (patch: Record<string, unknown>) => {
+        if (table !== 'nivaro_partner_hosts') throw new Error(`unexpected table ${table}`)
+        pc.updates.push({ id: cond.id, patch })
+        return pc.hosts.some((h) => h.id === cond.id) ? 1 : 0
+      }
+    })
+  })
+}))
+
 import {
   allowPartnerRoutes,
   loadPartnerHosts,
   PARTNER_ALWAYS,
+  PARTNER_API_PREFIX,
+  PARTNER_EDGE_HOST_HEADER,
   PARTNER_PROOF_HEADER,
+  partnerHostEarlyGate,
   partnerHostGate,
+  partnerHostLateGate,
   partnerHostOf,
   partnerHostsProblem,
   partnerOrigin,
   partnerRawRequest,
   partnerRouteAllowed,
-  resetPartnerHostsForTest
+  resetPartnerHostsForTest,
+  rotatePartnerHostProof
 } from './partner-hosts.js'
 
 const PROOF = '7c1e9a4f0b2d58e3a6c9f1b0d4e7a2c5'
@@ -193,9 +238,15 @@ describe('partnerHostOf', () => {
     ).toEqual({ host: 'partners.example.com', workspace: null, routes: ['/api/partner'] })
   })
 
-  it('is null for everyone when the feature is off', () => {
+  it('with no env hosts, a proof header is still a STRICT partner request (the database judges it)', () => {
     resetPartnerHostsForTest({})
-    expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toBeNull()
+    expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toMatchObject({
+      host: 'portal.test',
+      workspace: null,
+      routes: [],
+      strict: true
+    })
+    expect(partnerHostOf(fakeReq('portal.test'))).toBeNull()
   })
 })
 
@@ -429,5 +480,346 @@ describe('partnerHostGate (onRequest)', () => {
     })
     expect(fqdn.json()).toMatchObject({ ok: 'portal' })
     await f.close()
+  })
+})
+
+// ─── Partner hosts from the database ─────────────────────────────────────────
+
+describe('partner hosts from the database (early + late gate)', () => {
+  const DB_PROOF = 'b1f4e7a0c3d6928f5e1a4b7c0d3f6a92e5b8c1d4'
+  const sha = (v: string) => createHash('sha256').update(v).digest('hex')
+  const WS = '0a0b0c0d-0000-4000-8000-00000000beef'
+  const row = (over: Record<string, unknown> = {}) => ({
+    id: 7,
+    workspaceId: WS,
+    hostname: 'suppliers.example.test',
+    origin: null,
+    proofHash: sha(DB_PROOF),
+    status: 'active',
+    ...over
+  })
+
+  beforeEach(() => {
+    pc.hosts = [row()]
+    pc.workspaces = new Set([WS])
+    pc.throws = false
+    pc.calls = 0
+    pc.order = []
+    pc.updates = []
+    pc.forgets = 0
+  })
+
+  /** The gates as server.ts registers them: early first; in cloud mode a (fake) tenant hook,
+   *  then the late gate; otherwise the late gate right after the early one. */
+  async function dbApp(opts: { tenantHook?: boolean; trustProxy?: boolean } = {}) {
+    const f = Fastify({ trustProxy: opts.trustProxy ?? false })
+    f.addHook('onRequest', partnerHostEarlyGate)
+    if (opts.tenantHook)
+      f.addHook('onRequest', async (req: FastifyRequest) => {
+        pc.order.push('tenant')
+        ;(req as { tenantSeen?: boolean }).tenantSeen = true
+      })
+    f.addHook('onRequest', partnerHostLateGate)
+    const echo = async (req: FastifyRequest) => ({
+      host: req.partnerHost ?? null,
+      proofSeen: req.headers[PARTNER_PROOF_HEADER] ?? null,
+      edgeSeen: req.headers[PARTNER_EDGE_HOST_HEADER] ?? null
+    })
+    f.get('/api/partner/records/:collection', echo)
+    f.post('/api/partner/records/:collection', echo)
+    f.get('/api/items/:collection', echo)
+    f.get('/api/auth/me', echo)
+    f.get('/socket.io/', echo)
+    f.post('/api/graphql', echo)
+    f.get('/api/version', echo)
+    f.setNotFoundHandler(async (_req, reply: FastifyReply) => reply.code(200).send('spa'))
+    await f.ready()
+    return f
+  }
+  const onDbHost = (extra: Record<string, string> = {}) => ({
+    host: 'suppliers.example.test',
+    [PARTNER_PROOF_HEADER]: DB_PROOF,
+    ...extra
+  })
+
+  it('exports the partner API prefix, allowed on every non-strict partner host (any method)', () => {
+    expect(PARTNER_API_PREFIX).toBe('/api/partner/')
+    const host = { host: 'x.test', workspace: 'w', routes: [] }
+    expect(partnerRouteAllowed(host, 'GET', '/api/partner/records/x')).toBe(true)
+    expect(partnerRouteAllowed(host, 'DELETE', '/api/partner/records/x/1')).toBe(true)
+    expect(partnerRouteAllowed(host, 'GET', '/api/partner')).toBe(false)
+    expect(partnerRouteAllowed(host, 'GET', '/api/partnerx/a')).toBe(false)
+    expect(partnerRouteAllowed({ ...host, strict: true }, 'GET', '/api/partner/records/x')).toBe(
+      false
+    )
+  })
+
+  it('an active host with the right proof is a partner request pinned to its workspace', async () => {
+    resetPartnerHostsForTest({})
+    const f = await dbApp()
+    const res = await f.inject({ url: '/api/partner/records/quotes', headers: onDbHost() })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({
+      host: { host: 'suppliers.example.test', workspace: WS, routes: [] },
+      proofSeen: null,
+      edgeSeen: null
+    })
+    // Case, port and a trailing dot are ignored; duplicates with the proof among them match.
+    const dup = await f.inject({
+      url: '/api/partner/records/quotes',
+      headers: { host: 'Suppliers.Example.Test.:443', [PARTNER_PROOF_HEADER]: `junk, ${DB_PROOF}` }
+    })
+    expect(dup.json().host).toMatchObject({ workspace: WS })
+    // A stored origin is the link origin.
+    pc.hosts = [row({ origin: 'https://suppliers.example.test:8443' })]
+    const withOrigin = await f.inject({ url: '/api/partner/records/q', headers: onDbHost() })
+    expect(withOrigin.json().host.origin).toBe('https://suppliers.example.test:8443')
+    await f.close()
+  })
+
+  it('/api/partner/* answers on a DB host; internal routes, sockets, GraphQL and the SPA never do', async () => {
+    resetPartnerHostsForTest({})
+    const f = await dbApp()
+    expect(
+      (
+        await f.inject({
+          method: 'POST',
+          url: '/api/partner/records/quotes',
+          headers: onDbHost(),
+          payload: {}
+        })
+      ).statusCode
+    ).toBe(200)
+    expect((await f.inject({ url: '/api/auth/me', headers: onDbHost() })).statusCode).toBe(200)
+    for (const [method, url] of [
+      ['GET', '/api/items/x'],
+      ['HEAD', '/api/items/x'],
+      ['GET', '/api/items/x/'],
+      ['GET', '/api/%69tems/x'],
+      ['GET', '/api/partner'],
+      ['GET', '/socket.io/?EIO=4&transport=polling'],
+      ['POST', '/api/graphql'],
+      ['GET', '/'],
+      ['GET', '/api/no-such-route']
+    ]) {
+      const res = await f.inject({ method: method as never, url, headers: onDbHost() })
+      expect(res.statusCode, `${method} ${url}`).toBe(404)
+      if (method !== 'HEAD') expect(res.json(), url).toEqual({ error: 'Not found' })
+    }
+    await f.close()
+  })
+
+  it('a wrong proof, or a pending / disabled host, or a host of no partner workspace is STRICT: nothing answers', async () => {
+    resetPartnerHostsForTest({})
+    const f = await dbApp()
+    const cases: Array<[string, () => void, Record<string, string>]> = [
+      ['wrong proof', () => {}, onDbHost({ [PARTNER_PROOF_HEADER]: 'w'.repeat(40) })],
+      ['empty proof', () => {}, onDbHost({ [PARTNER_PROOF_HEADER]: '' })],
+      ['pending', () => (pc.hosts = [row({ status: 'pending' })]), onDbHost()],
+      ['disabled', () => (pc.hosts = [row({ status: 'disabled' })]), onDbHost()],
+      ['no hash', () => (pc.hosts = [row({ proofHash: null })]), onDbHost()],
+      ['bad hash', () => (pc.hosts = [row({ proofHash: 'zz' })]), onDbHost()],
+      ['no workspace', () => (pc.workspaces = new Set()), onDbHost()],
+      ['bad origin', () => (pc.hosts = [row({ origin: 'https://elsewhere.test' })]), onDbHost()],
+      ['other host', () => {}, { host: 'intranet.test', [PARTNER_PROOF_HEADER]: DB_PROOF }]
+    ]
+    for (const [label, arrange, headers] of cases) {
+      pc.hosts = [row()]
+      pc.workspaces = new Set([WS])
+      arrange()
+      for (const url of ['/api/partner/records/q', '/api/auth/me', '/api/items/x', '/']) {
+        const res = await f.inject({ url, headers })
+        expect(res.statusCode, `${label} ${url}`).toBe(404)
+        expect(res.json(), `${label} ${url}`).toEqual({ error: 'Not found' })
+      }
+    }
+    await f.close()
+  })
+
+  it('a config read that fails answers 404 (fail closed)', async () => {
+    resetPartnerHostsForTest({})
+    pc.throws = true
+    const f = await dbApp()
+    for (const url of ['/api/partner/records/q', '/api/auth/me']) {
+      const res = await f.inject({ url, headers: onDbHost() })
+      expect(res.statusCode, url).toBe(404)
+      expect(res.json()).toEqual({ error: 'Not found' })
+    }
+    // Internal requests never read the partner config and keep working.
+    pc.calls = 0
+    const internal = await f.inject({ url: '/api/items/x', headers: { host: 'intranet.test' } })
+    expect(internal.statusCode).toBe(200)
+    expect(pc.calls).toBe(0)
+    await f.close()
+  })
+
+  it('a path off the candidate list is refused by the early gate without reading the config', async () => {
+    resetPartnerHostsForTest({})
+    const f = await dbApp()
+    expect((await f.inject({ url: '/api/items/x', headers: onDbHost() })).statusCode).toBe(404)
+    expect(pc.calls).toBe(0)
+    await f.close()
+  })
+
+  it('until the late gate runs, the request is a provisional STRICT partner request', async () => {
+    resetPartnerHostsForTest({})
+    const f = Fastify()
+    f.addHook('onRequest', partnerHostEarlyGate)
+    f.get('/api/partner/records/:c', async (req) => ({
+      host: partnerHostOf(req),
+      again: partnerHostOf(req)
+    }))
+    await f.ready()
+    const res = await f.inject({ url: '/api/partner/records/q', headers: onDbHost() })
+    expect(res.json().host).toMatchObject({ strict: true, workspace: null })
+    expect(res.json().again).toMatchObject({ strict: true })
+    expect(pc.calls).toBe(0)
+    await f.close()
+  })
+
+  it('the env override wins for its host: its proof decides, the database is never read', async () => {
+    resetPartnerHostsForTest(ENV)
+    pc.hosts = [row({ hostname: 'portal.test' })]
+    const f = await dbApp()
+    // The database proof on the env host: the env proof does not match → strict.
+    const dbProof = await f.inject({
+      url: '/api/partner/records/q',
+      headers: { host: 'portal.test', [PARTNER_PROOF_HEADER]: DB_PROOF }
+    })
+    expect(dbProof.statusCode).toBe(404)
+    // The env proof: the env entry, at once (routes and workspace from PARTNER_HOSTS).
+    const envProof = await f.inject({
+      url: '/api/partner/records/q',
+      headers: { host: 'portal.test', [PARTNER_PROOF_HEADER]: PROOF }
+    })
+    expect(envProof.statusCode).toBe(200)
+    expect(envProof.json().host).toEqual({
+      host: 'portal.test',
+      workspace: 'ws-portal',
+      routes: ['/api/portal/']
+    })
+    expect(pc.calls).toBe(0)
+    // A database host beside the env hosts still works with its own proof.
+    pc.hosts = [row()]
+    const dbHost = await f.inject({ url: '/api/partner/records/q', headers: onDbHost() })
+    expect(dbHost.json().host).toMatchObject({ workspace: WS })
+    await f.close()
+  })
+
+  it('cloud: the Worker header + proof are judged after the tenant hook', async () => {
+    resetPartnerHostsForTest({ CLOUD_META_DB_URL: 'postgres://meta' })
+    const f = await dbApp({ tenantHook: true })
+    const res = await f.inject({
+      url: '/api/partner/records/q',
+      headers: {
+        host: 'acme.nivaro.test',
+        'x-tenant-host': 'acme.nivaro.test',
+        [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test',
+        [PARTNER_PROOF_HEADER]: DB_PROOF
+      }
+    })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({
+      host: { host: 'suppliers.example.test', workspace: WS, routes: [] },
+      proofSeen: null,
+      edgeSeen: null
+    })
+    expect(pc.order).toEqual(['tenant', 'config'])
+    // The Worker's partner header without the proof (or with a wrong one): strict.
+    for (const proof of [undefined, 'nope'.repeat(10)]) {
+      const r = await f.inject({
+        url: '/api/partner/records/q',
+        headers: {
+          host: 'acme.nivaro.test',
+          [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test',
+          ...(proof ? { [PARTNER_PROOF_HEADER]: proof } : {})
+        }
+      })
+      expect(r.statusCode, String(proof)).toBe(404)
+    }
+    // In cloud the request Host never names the partner host: only the Worker header does.
+    const byHost = await f.inject({
+      url: '/api/partner/records/q',
+      headers: { host: 'suppliers.example.test', [PARTNER_PROOF_HEADER]: DB_PROOF }
+    })
+    expect(byHost.statusCode).toBe(404)
+    await f.close()
+  })
+
+  it('cloud with EDGE_AUTH_SECRET: a request that did not come through the edge has both headers dropped', async () => {
+    const EDGE = 'edge-secret-0123456789abcdef0123456789'
+    resetPartnerHostsForTest({ CLOUD_META_DB_URL: 'postgres://meta', EDGE_AUTH_SECRET: EDGE })
+    const f = await dbApp({ tenantHook: true })
+    const headers = {
+      host: 'acme.nivaro.test',
+      [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test',
+      [PARTNER_PROOF_HEADER]: DB_PROOF
+    }
+    const off = await f.inject({
+      url: '/api/items/x',
+      headers: { ...headers, 'x-edge-auth': 'wrong' }
+    })
+    expect(off.statusCode).toBe(200)
+    expect(off.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
+    const through = await f.inject({
+      url: '/api/partner/records/q',
+      headers: { ...headers, 'x-edge-auth': EDGE }
+    })
+    expect(through.json().host).toMatchObject({ workspace: WS })
+    await f.close()
+  })
+
+  it('self-hosted: a client-sent x-tenant-partner-host is dropped and means nothing', async () => {
+    resetPartnerHostsForTest({})
+    const f = await dbApp()
+    const res = await f.inject({
+      url: '/api/items/x',
+      headers: { host: 'intranet.test', [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test' }
+    })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
+    expect(pc.calls).toBe(0)
+    await f.close()
+  })
+
+  it('partnerRawRequest refuses a proof header with no env, and the Worker header in cloud', () => {
+    const raw = (headers: Record<string, unknown>) => ({ headers }) as never
+    resetPartnerHostsForTest({})
+    expect(partnerRawRequest(raw({ host: 'a.test', [PARTNER_PROOF_HEADER]: 'x' }))).toBe(true)
+    expect(partnerRawRequest(raw({ host: 'a.test', [PARTNER_EDGE_HOST_HEADER]: 'p.test' }))).toBe(
+      false
+    )
+    resetPartnerHostsForTest({ CLOUD_META_DB_URL: 'postgres://meta' })
+    expect(partnerRawRequest(raw({ host: 'a.test', [PARTNER_EDGE_HOST_HEADER]: 'p.test' }))).toBe(
+      true
+    )
+    expect(partnerRawRequest(raw({ host: 'a.test' }))).toBe(false)
+  })
+
+  it('partnerHostGate (both gates in one hook) still works for a single-hook server', async () => {
+    resetPartnerHostsForTest({})
+    const f = Fastify()
+    f.addHook('onRequest', partnerHostGate)
+    f.get('/api/partner/records/:c', async (req) => ({ host: req.partnerHost }))
+    f.get('/api/items/:c', async () => ({ ok: true }))
+    await f.ready()
+    expect(
+      (await f.inject({ url: '/api/partner/records/q', headers: onDbHost() })).json().host
+    ).toMatchObject({ workspace: WS })
+    expect((await f.inject({ url: '/api/items/q', headers: onDbHost() })).statusCode).toBe(404)
+    await f.close()
+  })
+
+  it('rotatePartnerHostProof stores only the SHA-256 and returns the proof once', async () => {
+    const proof = await rotatePartnerHostProof(7)
+    expect(proof).toMatch(/^[0-9a-f]{64}$/)
+    expect(pc.updates).toEqual([
+      { id: 7, patch: { proof_hash: sha(proof), updated_at: expect.any(Date) } }
+    ])
+    expect(JSON.stringify(pc.updates)).not.toContain(proof)
+    expect(pc.forgets).toBe(1)
+    const again = await rotatePartnerHostProof(7)
+    expect(again).not.toBe(proof)
+    await expect(rotatePartnerHostProof(999)).rejects.toThrow()
   })
 })
