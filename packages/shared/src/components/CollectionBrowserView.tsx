@@ -680,6 +680,11 @@ export interface CollectionBrowserViewProps {
     render: () => React.ReactNode
   }>
   showCreate?: boolean
+  /** Host controls for the list toolbar (e.g. a link to a related admin page), drawn directly
+   *  left of the Create button, on the same row at every width: like Create they never fold
+   *  into ⋯ (the list's own tools fold first). With `showCreate` off they sit where Create
+   *  would. Keep it short and secondary: the toolbar's outlined button style, h-8, icon + words. */
+  toolbarActions?: React.ReactNode
   /** The host's header row shows who else has this list open (admin list page), so the
    *  toolbar keeps no slot for it. */
   viewersInHeader?: boolean
@@ -4765,6 +4770,7 @@ export function CollectionBrowserView({
   initialAiPrompt,
   extraViews,
   showCreate = true,
+  toolbarActions,
   viewersInHeader = false,
   className
 }: CollectionBrowserViewProps) {
@@ -10258,145 +10264,154 @@ export function CollectionBrowserView({
               )
             }
           ]}
+          // The host's own control sits directly left of Create and, like Create, never folds
+          // into ⋯ (phones keep it beside Create); with no Create it takes Create's place.
           trail={
-            canCreate &&
-            !meta?.singleton &&
-            (newItemLayouts ? (
-              <div className='relative' data-cbv-newitem-menu ref={newItemMenuRef}>
-                <button
-                  type='button'
-                  onClick={() => setNewItemMenuOpen((v) => !v)}
-                  className='flex h-8 items-center gap-1 rounded-md bg-nvr-cyan px-3 text-[12.5px] font-semibold text-white hover:brightness-105'
-                >
-                  + {createLabel}
-                  <ChevronDown className='h-3.5 w-3.5' />
-                </button>
-                {newItemMenuOpen && (
-                  <div className='nvr-pop-in absolute right-0 top-9 z-[60] w-64 rounded-md border border-slate-200 bg-white p-1 shadow-lg dark:border-border dark:bg-card'>
-                    {[
-                      {
-                        key: 'default',
-                        slug: null as string | null,
-                        label:
-                          newItemLayouts.active?.create_label ??
-                          newItemLayouts.active?.name ??
-                          'Default layout',
-                        isDefault: true,
-                        steps: defaultQuickSteps
-                      },
-                      ...newItemLayouts.options.map((l) => ({
-                        key: String(l.id),
-                        slug: l.slug,
-                        label: l.create_label ?? l.name,
-                        isDefault: false,
-                        steps: stepsFor(l)
-                      }))
-                    ].map((row) => (
-                      <div
-                        key={row.key}
-                        className='group/newrow flex items-center rounded hover:bg-slate-100 dark:hover:bg-muted'
-                      >
-                        <button
-                          type='button'
-                          onClick={() => {
-                            setNewItemMenuOpen(false)
-                            // Goes through openTarget (not onOpenItem) so the
-                            // layout slug rides the host's itemUrl mapping.
-                            startNew(row.slug)
-                          }}
-                          className='flex min-w-0 flex-1 items-center px-2 py-1.5 text-left text-[12px] text-slate-700 dark:text-slate-200'
-                        >
-                          <span className='truncate'>{row.label}</span>
-                          {row.isDefault && (
-                            <span className='ml-auto pl-3 text-[10px] text-slate-400 dark:text-slate-500'>
-                              default
-                            </span>
-                          )}
-                        </button>
-                        {row.steps.length > 0 && (
-                          <button
-                            type='button'
-                            data-cbv-quick-pick={row.slug ?? 'default'}
-                            title='Quick pick — choose the related fields step by step, then open the form prefilled'
-                            onClick={() => {
-                              setNewItemMenuOpen(false)
-                              setQuickPick({ slug: row.slug })
-                            }}
-                            className='mr-1 flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-slate-400 hover:bg-nvr-cyan/10 hover:text-nvr-navy dark:hover:text-nvr-cyan'
+            <>
+              {toolbarActions != null && toolbarActions !== false && (
+                <div className='flex shrink-0 items-center gap-2' data-cbv-toolbar-actions=''>
+                  {toolbarActions}
+                </div>
+              )}
+              {canCreate &&
+                !meta?.singleton &&
+                (newItemLayouts ? (
+                  <div className='relative' data-cbv-newitem-menu ref={newItemMenuRef}>
+                    <button
+                      type='button'
+                      onClick={() => setNewItemMenuOpen((v) => !v)}
+                      className='flex h-8 items-center gap-1 rounded-md bg-nvr-cyan px-3 text-[12.5px] font-semibold text-white hover:brightness-105'
+                    >
+                      + {createLabel}
+                      <ChevronDown className='h-3.5 w-3.5' />
+                    </button>
+                    {newItemMenuOpen && (
+                      <div className='nvr-pop-in absolute right-0 top-9 z-[60] w-64 rounded-md border border-slate-200 bg-white p-1 shadow-lg dark:border-border dark:bg-card'>
+                        {[
+                          {
+                            key: 'default',
+                            slug: null as string | null,
+                            label:
+                              newItemLayouts.active?.create_label ??
+                              newItemLayouts.active?.name ??
+                              'Default layout',
+                            isDefault: true,
+                            steps: defaultQuickSteps
+                          },
+                          ...newItemLayouts.options.map((l) => ({
+                            key: String(l.id),
+                            slug: l.slug,
+                            label: l.create_label ?? l.name,
+                            isDefault: false,
+                            steps: stepsFor(l)
+                          }))
+                        ].map((row) => (
+                          <div
+                            key={row.key}
+                            className='group/newrow flex items-center rounded hover:bg-slate-100 dark:hover:bg-muted'
                           >
-                            <Wand2 className='h-3 w-3' />
-                            Quick pick
-                          </button>
+                            <button
+                              type='button'
+                              onClick={() => {
+                                setNewItemMenuOpen(false)
+                                // Goes through openTarget (not onOpenItem) so the
+                                // layout slug rides the host's itemUrl mapping.
+                                startNew(row.slug)
+                              }}
+                              className='flex min-w-0 flex-1 items-center px-2 py-1.5 text-left text-[12px] text-slate-700 dark:text-slate-200'
+                            >
+                              <span className='truncate'>{row.label}</span>
+                              {row.isDefault && (
+                                <span className='ml-auto pl-3 text-[10px] text-slate-400 dark:text-slate-500'>
+                                  default
+                                </span>
+                              )}
+                            </button>
+                            {row.steps.length > 0 && (
+                              <button
+                                type='button'
+                                data-cbv-quick-pick={row.slug ?? 'default'}
+                                title='Quick pick — choose the related fields step by step, then open the form prefilled'
+                                onClick={() => {
+                                  setNewItemMenuOpen(false)
+                                  setQuickPick({ slug: row.slug })
+                                }}
+                                className='mr-1 flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-slate-400 hover:bg-nvr-cyan/10 hover:text-nvr-navy dark:hover:text-nvr-cyan'
+                              >
+                                <Wand2 className='h-3 w-3' />
+                                Quick pick
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                        {autofillCfg.data?.enabled && (
+                          <>
+                            <div className='my-1 border-t border-slate-100 dark:border-border' />
+                            <button
+                              type='button'
+                              data-cbv-new-from-document
+                              disabled={autofillBusy}
+                              onClick={() => {
+                                setNewItemMenuOpen(false)
+                                newFromDocument(null)
+                              }}
+                              className='flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:text-slate-200 dark:hover:bg-muted'
+                              title='Upload a SOW, quote or spreadsheet — the new record opens with what it says proposed'
+                            >
+                              <FileText className='h-3.5 w-3.5 text-slate-400' />
+                              New from document…
+                            </button>
+                          </>
                         )}
                       </div>
-                    ))}
-                    {autofillCfg.data?.enabled && (
-                      <>
-                        <div className='my-1 border-t border-slate-100 dark:border-border' />
-                        <button
-                          type='button'
-                          data-cbv-new-from-document
-                          disabled={autofillBusy}
-                          onClick={() => {
-                            setNewItemMenuOpen(false)
-                            newFromDocument(null)
-                          }}
-                          className='flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:text-slate-200 dark:hover:bg-muted'
-                          title='Upload a SOW, quote or spreadsheet — the new record opens with what it says proposed'
-                        >
-                          <FileText className='h-3.5 w-3.5 text-slate-400' />
-                          New from document…
-                        </button>
-                      </>
                     )}
                   </div>
-                )}
-              </div>
-            ) : (
-              <div className='flex items-stretch' data-cbv-newitem-split>
-                <button
-                  type='button'
-                  ref={newItemBtnRef}
-                  onClick={() => startNew(null)}
-                  className={cn(
-                    'h-8 bg-nvr-cyan px-3 text-[12.5px] font-semibold text-white hover:brightness-105',
-                    defaultQuickSteps.length > 0 || autofillCfg.data?.enabled
-                      ? 'rounded-l-md'
-                      : 'rounded-md'
-                  )}
-                >
-                  + {createLabel}
-                </button>
-                {defaultQuickSteps.length > 0 && (
-                  <button
-                    type='button'
-                    data-cbv-quick-pick='default'
-                    title='Quick pick — choose the related fields step by step, then open the form prefilled'
-                    aria-label='Quick pick'
-                    onClick={() => setQuickPick({ slug: null })}
-                    className={cn(
-                      'flex h-8 items-center border-l border-white/30 bg-nvr-cyan px-2 text-white hover:brightness-105',
-                      !autofillCfg.data?.enabled && 'rounded-r-md'
+                ) : (
+                  <div className='flex items-stretch' data-cbv-newitem-split>
+                    <button
+                      type='button'
+                      ref={newItemBtnRef}
+                      onClick={() => startNew(null)}
+                      className={cn(
+                        'h-8 bg-nvr-cyan px-3 text-[12.5px] font-semibold text-white hover:brightness-105',
+                        defaultQuickSteps.length > 0 || autofillCfg.data?.enabled
+                          ? 'rounded-l-md'
+                          : 'rounded-md'
+                      )}
+                    >
+                      + {createLabel}
+                    </button>
+                    {defaultQuickSteps.length > 0 && (
+                      <button
+                        type='button'
+                        data-cbv-quick-pick='default'
+                        title='Quick pick — choose the related fields step by step, then open the form prefilled'
+                        aria-label='Quick pick'
+                        onClick={() => setQuickPick({ slug: null })}
+                        className={cn(
+                          'flex h-8 items-center border-l border-white/30 bg-nvr-cyan px-2 text-white hover:brightness-105',
+                          !autofillCfg.data?.enabled && 'rounded-r-md'
+                        )}
+                      >
+                        <Wand2 className='h-3.5 w-3.5' />
+                      </button>
                     )}
-                  >
-                    <Wand2 className='h-3.5 w-3.5' />
-                  </button>
-                )}
-                {autofillCfg.data?.enabled && (
-                  <button
-                    type='button'
-                    data-cbv-new-from-document
-                    disabled={autofillBusy}
-                    title='New from document — upload a SOW, quote or spreadsheet and review what it proposes'
-                    aria-label='New from document'
-                    onClick={() => newFromDocument(null)}
-                    className='flex h-8 items-center rounded-r-md border-l border-white/30 bg-nvr-cyan px-2 text-white hover:brightness-105 disabled:opacity-60'
-                  >
-                    <FileText className='h-3.5 w-3.5' />
-                  </button>
-                )}
-              </div>
-            ))
+                    {autofillCfg.data?.enabled && (
+                      <button
+                        type='button'
+                        data-cbv-new-from-document
+                        disabled={autofillBusy}
+                        title='New from document — upload a SOW, quote or spreadsheet and review what it proposes'
+                        aria-label='New from document'
+                        onClick={() => newFromDocument(null)}
+                        className='flex h-8 items-center rounded-r-md border-l border-white/30 bg-nvr-cyan px-2 text-white hover:brightness-105 disabled:opacity-60'
+                      >
+                        <FileText className='h-3.5 w-3.5' />
+                      </button>
+                    )}
+                  </div>
+                ))}
+            </>
           }
         />
         <input
