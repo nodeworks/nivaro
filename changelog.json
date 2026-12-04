@@ -1,10 +1,63 @@
 {
-  "generated_at": "2026-12-04T01:53:41.356Z",
+  "generated_at": "2026-12-04T03:21:23.208Z",
   "releases": [
+    {
+      "version": "0.3.242",
+      "tag": "v0.3.242",
+      "date": "2026-12-03T22:21:04-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "field-rules",
+              "text": "set_lookup fallback chain (from_field, skip_empty)",
+              "hash": "a69d32537"
+            },
+            {
+              "section": "Added",
+              "scope": "layouts",
+              "text": "locked lines grids stay readable and say why",
+              "hash": "44cd4748d"
+            },
+            {
+              "section": "Added",
+              "scope": "list",
+              "text": "toolbarActions slot on CollectionBrowserView",
+              "hash": "fbebdea15"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "grids",
+              "text": "a refused line write says why",
+              "hash": "406799dd1"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "regenerate docs index after the field-rules fallback merge",
+              "hash": "5b72aaa34"
+            }
+          ]
+        }
+      ],
+      "count": 5
+    },
     {
       "version": "0.3.241",
       "tag": "v0.3.241",
-      "date": "2026-12-03T20:53:06-05:00",
+      "date": "2026-12-03T20:53:41-05:00",
       "sections": [
         {
           "label": "Added",
