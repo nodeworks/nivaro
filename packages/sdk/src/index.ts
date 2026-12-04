@@ -69,6 +69,7 @@ export * from './commands/layout-editor.js'
 export * from './commands/mcp.js'
 export * from './commands/observability.js'
 export * from './commands/ops.js'
+export * from './commands/partner.js'
 export * from './commands/queues.js'
 export * from './commands/records.js'
 export * from './commands/schema-proposals.js'
@@ -658,6 +659,7 @@ export interface NivaroRuntime {
 
 import { type Command, cmd } from './command.js'
 import { createHubClient, type HubClient } from './commands/hub.js'
+import { createPartnerClient, type PartnerClient } from './commands/partner.js'
 import { errorBodyMessage, NivaroError, REQUEST_ID_HEADER, retryAfterMs } from './errors.js'
 import {
   isKeyedWrite,
@@ -2131,6 +2133,11 @@ export interface NivaroClient {
    * every call fails with code `HUB_MODE_OFF` (checked once through GET /api/app-info).
    */
   hub: HubClient
+  /**
+   * Partner workspaces: typed calls to /api/partner/* (the partner host's only data surface).
+   * Refusals throw `PartnerApiError` with the envelope code.
+   */
+  partner: PartnerClient
 }
 
 const DEFAULT_RETRY_STATUSES = [408, 429, 502, 503, 504]
@@ -2498,6 +2505,19 @@ export function createNivaro(url: string, options: NivaroClientOptions = {}): Ni
     return `${baseUrl}/api/files/${fileId}`
   }
 
+  /** A multipart POST under /api through the shared sender (fetch, credentials, headers, hooks). */
+  async function sendForm(path: string, form: FormData): Promise<Response> {
+    const fullUrl = `${baseUrl}/api${path}`
+    try {
+      return await send('upload', 'POST', path, fullUrl, baseHeaders(false), (headers) =>
+        fetcher(fullUrl, { method: 'POST', headers, credentials: credentialsMode(), body: form })
+      )
+    } catch (err) {
+      reportError(err, { method: 'POST', path, kind: 'upload' })
+      throw err
+    }
+  }
+
   async function importParse(
     templateId: string,
     file: File | Blob,
@@ -2568,6 +2588,7 @@ export function createNivaro(url: string, options: NivaroClientOptions = {}): Ni
   // signed-out gate, a read-only design client) sends Hub calls through ITS request: Reflect.get
   // runs the getter with the wrapper as `this`. One Hub client per receiver (its app-info check).
   const hubClients = new WeakMap<object, HubClient>()
+  const partnerClients = new WeakMap<object, PartnerClient>()
   return {
     request,
     graphql,
@@ -2585,6 +2606,19 @@ export function createNivaro(url: string, options: NivaroClientOptions = {}): Ni
         hubClients.set(self, h)
       }
       return h
+    },
+    get partner(): PartnerClient {
+      const self = this as NivaroClient
+      let p = partnerClients.get(self)
+      if (!p) {
+        p = createPartnerClient({
+          request: (c) => self.request(c),
+          url: baseUrl,
+          sendForm
+        })
+        partnerClients.set(self, p)
+      }
+      return p
     }
   }
 }
