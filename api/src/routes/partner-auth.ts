@@ -21,7 +21,7 @@ import {
 } from '../services/partner-accounts.js'
 import { type PartnerHost, partnerHostOf } from '../services/partner-hosts.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
-import { startSignedInSession } from './auth.js'
+import { pendingSecondFactorStale, startSignedInSession } from './auth.js'
 
 /**
  * Partner hosts (services/partner-hosts.ts): the emailed sign-in code and the password reset.
@@ -40,11 +40,17 @@ import { startSignedInSession } from './auth.js'
  *   POST /password-reset/complete  {token, password}: sets the password (>= 12 characters) and
  *                              ends every session and phone of that person; 204.
  *
+ * A pending emailed-code sign-in lapses 15 minutes after the password step, or as soon as the
+ * account's password changes (routes/auth.ts pendingSecondFactorStale).
+ *
  * Secrets: a code is kept in Redis only as an HMAC (SESSION_SECRET) per tenant + session, 10
- * minutes, 5 tries, at most 3 sends per account per 15 minutes; a reset token only as its
- * SHA-256, 30 minutes, single use, sent in the link's FRAGMENT (never the query string, so it
- * never reaches a server log or a Referer). Neither is logged, and the mail log keeps a masked
- * copy (MailOptions.logRedact).
+ * minutes, 5 tries, at most 3 sends per account per 15 minutes (a send that fails gives its count
+ * back); a reset token only as its SHA-256, 30 minutes, single use, host-bound, at most
+ * PARTNER_RESET_LIVE_LINKS live per account (the oldest goes; a completed reset drops them all),
+ * sent as `https://<host>[:port]/reset#token=…` — in the FRAGMENT (never the query string, so
+ * it never reaches a server log or a Referer). Neither is logged; the mail log keeps a masked copy
+ * that is never resent (MailOptions.logRedact). The reset limit keys carry an HMAC of the email /
+ * address, never the bare value.
  */
 
 export const PARTNER_CODE_TTL_S = 10 * 60
@@ -52,6 +58,8 @@ export const PARTNER_CODE_MAX_TRIES = 5
 export const PARTNER_CODE_MAX_SENDS = 3
 export const PARTNER_CODE_SEND_WINDOW_S = 15 * 60
 export const PARTNER_RESET_TTL_S = 30 * 60
+/** Live reset links one account may hold at once: a stranger's request never kills the owner's. */
+export const PARTNER_RESET_LIVE_LINKS = 2
 const RESET_MAX_PER_EMAIL = 3
 const RESET_MAX_PER_ADDRESS = 20
 const RESET_WINDOW_S = 15 * 60
@@ -81,17 +89,28 @@ const resetKey = (tokenHash: string) => `nvr:partner-reset:${tenant()}:${tokenHa
 const resetUserKey = (userId: string) =>
   `nvr:partner-reset-user:${tenant()}:${userId.toUpperCase()}`
 
+/** HMAC (SESSION_SECRET) of `input`: the stored form of a code, and the email / address in the
+ *  reset limit keys (a bare hash of an email is a lookup table away from the address). */
+function keyedDigest(input: string): string {
+  return createHmac('sha256', config.SESSION_SECRET).update(input).digest('hex')
+}
+
 /** The stored form of a code: an HMAC bound to the tenant, session, account and purpose. */
 function codeDigest(sid: string, userId: string, purpose: Purpose, code: string): string {
-  return createHmac('sha256', config.SESSION_SECRET)
-    .update(`partner-code:${tenant()}:${sid}:${userId.toUpperCase()}:${purpose}:${code}`)
-    .digest('hex')
+  return keyedDigest(`partner-code:${tenant()}:${sid}:${userId.toUpperCase()}:${purpose}:${code}`)
 }
 
 function sameHex(a: string, b: string): boolean {
   const x = Buffer.from(a, 'hex')
   const y = Buffer.from(b, 'hex')
   return x.length === y.length && x.length > 0 && timingSafeEqual(x, y)
+}
+
+/** `https://<partner host>[:port]` for a mailed link: the configured host name, with the port the
+ *  request came in on when it is not the default (the edge's own port, e.g. a staging proxy). */
+function linkOrigin(req: FastifyRequest, partner: PartnerHost): string {
+  const port = /:(\d{1,5})$/.exec(String(req.host ?? ''))?.[1]
+  return `https://${partner.host}${port && port !== '443' ? `:${port}` : ''}`
 }
 
 function notFound(reply: FastifyReply) {
@@ -141,7 +160,20 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
   function clearPending(req: FastifyRequest): void {
     req.session.pendingEmailCodeUserId = undefined
     req.session.pendingPartnerHost = undefined
+    req.session.pendingAt = undefined
+    req.session.pendingPwFp = undefined
     req.session.totpFailures = undefined
+  }
+
+  /** The account's reset links still live, oldest first (the per-account list, pruned of links
+   *  that expired or were used). */
+  async function liveResetHashes(userId: string): Promise<string[]> {
+    const list = parseJson<unknown>(await app.redis.get(resetUserKey(userId)))
+    const out: string[] = []
+    for (const h of Array.isArray(list) ? list : [])
+      if (typeof h === 'string' && /^[0-9a-f]{64}$/.test(h) && (await app.redis.get(resetKey(h))))
+        out.push(h)
+    return out
   }
 
   /**
@@ -157,7 +189,15 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
   ): Promise<{ userId: string; purpose: Purpose } | null> {
     const pending = req.session.pendingEmailCodeUserId
     if (pending) {
-      if (req.session.pendingPartnerHost !== partner.host) {
+      // Same host, under 15 minutes old, and the password unchanged since the password step
+      // (a reset in between ends it).
+      const row = (await db('nivaro_users')
+        .where({ id: String(pending) })
+        .first('password_hash')) as { password_hash?: unknown } | undefined
+      if (
+        req.session.pendingPartnerHost !== partner.host ||
+        pendingSecondFactorStale(req.session, row?.password_hash, { requireStamp: true })
+      ) {
         clearPending(req)
         void reply.code(400).send(NO_PENDING)
         return null
@@ -250,6 +290,8 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
     }
     if (!sent || sent.status === 'failed' || sent.status === 'unconfigured') {
       await app.redis.del(codeKey(sid))
+      // A code that never left does not count against the account's sends.
+      await app.redis.decr(sendsKey(target.userId)).catch(() => undefined)
       return reply
         .code(503)
         .send({ error: 'The code could not be sent. Try again shortly.', code: 'CODE_NOT_SENT' })
@@ -360,10 +402,11 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
     const raw = (req.body as { email?: unknown } | null)?.email
     const email = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
     const ip = String(req.ip ?? '')
+    const origin = linkOrigin(req, partner)
     // The work runs after the answer: the answer and its timing are the same for every email.
     if (email && email.length <= 320 && email.includes('@'))
       setImmediate(() => {
-        mailResetLink(partner, email, ip).catch((err: unknown) => {
+        mailResetLink(partner, origin, email, ip).catch((err: unknown) => {
           req.log.warn(
             { err: err instanceof Error ? err.message : String(err) },
             'partner password reset: the link could not be sent'
@@ -374,12 +417,17 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
   })
 
   /** Mail a reset link to an 'active' or 'pending' partner account; nothing for anyone else. */
-  async function mailResetLink(partner: PartnerHost, email: string, ip: string): Promise<void> {
+  async function mailResetLink(
+    partner: PartnerHost,
+    origin: string,
+    email: string,
+    ip: string
+  ): Promise<void> {
     if (
       ip &&
       !(await underLimit(
         app,
-        `nvr:partner-reset-ip:${tenant()}:${sha256(ip)}`,
+        `nvr:partner-reset-ip:${tenant()}:${keyedDigest(`partner-reset-ip:${ip}`)}`,
         RESET_MAX_PER_ADDRESS,
         RESET_WINDOW_S
       ))
@@ -388,7 +436,7 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
     if (
       !(await underLimit(
         app,
-        `nvr:partner-reset-sends:${tenant()}:${sha256(email)}`,
+        `nvr:partner-reset-sends:${tenant()}:${keyedDigest(`partner-reset-email:${email}`)}`,
         RESET_MAX_PER_EMAIL,
         RESET_WINDOW_S
       ))
@@ -405,12 +453,18 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
 
     const token = randomBytes(32).toString('base64url')
     const hash = sha256(token)
-    // A new link replaces the last one.
-    const previous = await app.redis.get(resetUserKey(String(user.id)))
-    if (previous) await app.redis.del(resetKey(previous))
     const record: ResetRecord = { u: String(user.id), h: partner.host }
     await app.redis.setex(resetKey(hash), PARTNER_RESET_TTL_S, JSON.stringify(record))
-    await app.redis.setex(resetUserKey(String(user.id)), PARTNER_RESET_TTL_S, hash)
+    // At most PARTNER_RESET_LIVE_LINKS live links per account: the oldest beyond that goes, so
+    // someone else asking for links never kills the one the owner just got.
+    const live: string[] = []
+    for (const h of await liveResetHashes(String(user.id))) live.push(h)
+    live.push(hash)
+    while (live.length > PARTNER_RESET_LIVE_LINKS) {
+      const oldest = live.shift()
+      if (oldest) await app.redis.del(resetKey(oldest))
+    }
+    await app.redis.setex(resetUserKey(String(user.id)), PARTNER_RESET_TTL_S, JSON.stringify(live))
     await sendMail({
       to: user.email,
       subject: 'Reset your password',
@@ -419,7 +473,7 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
         first_name: user.first_name ?? null,
         host: partner.host,
         // The token rides the fragment: browsers never send it to a server.
-        reset_url: `https://${partner.host}/reset#token=${token}`,
+        reset_url: `${origin}/reset#token=${token}`,
         minutes: PARTNER_RESET_TTL_S / 60
       },
       skipDigest: true,
@@ -457,8 +511,10 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
       await app.redis.del(key)
       return reply.code(400).send(LINK_INVALID)
     }
-    // Single use: only the request that takes the token goes on.
+    // Single use: only the request that takes the token goes on. Every other live link of the
+    // account goes too: the password it was for is gone.
     if (!(await app.redis.getdel(key))) return reply.code(400).send(LINK_INVALID)
+    for (const h of await liveResetHashes(record.u)) await app.redis.del(resetKey(h))
     await app.redis.del(resetUserKey(record.u))
     try {
       // Ends every session and phone of that person (none of them is this request's).

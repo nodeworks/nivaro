@@ -125,8 +125,10 @@ export const partnerHostsDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        "Six digits, valid 10 minutes, works once; 5 tries per code; at most 3 codes per account in 15 minutes (whatever the session); the authenticator's per-account and per-address limits apply too.",
-        'Kept in Redis only as an HMAC, keyed by the session; never logged. The mail goes through the normal mail service (test mode and the catch inbox apply); the mail log keeps a copy with the code masked.',
+        "Six digits, valid 10 minutes, works once; 5 tries per code; at most 3 codes per account in 15 minutes (whatever the session; a send that fails does not count); the authenticator's per-account and per-address limits apply too.",
+        "A sign-in waiting for its code (emailed or authenticator) lapses 15 minutes after the password step, and at once when the account's password changes (a reset): sign in again.",
+        'Kept in Redis only as an HMAC, keyed by the session; never logged. The mail goes through the normal mail service (test mode and the catch inbox apply); the mail log keeps a copy with the code masked, which can never be resent from the log (`RESEND_LOSES_PARTS`).',
+        'Test mode: the copy a catch inbox (Mailpit, `MAIL_CATCH_HOST`) or a test recipient receives carries the REAL code — treat that inbox as sensitive.',
         'A sign-in waiting for an authenticator code never gets an emailed code: email is a factor of its own, not a fallback.'
       ]
     },
@@ -150,8 +152,9 @@ export const partnerHostsDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'A link is mailed only to an `active` or `pending` partner account — never to staff or a disabled account. It reads `https://<partner host>/reset#token=…`: the token is in the fragment, so browsers never send it to a server or in a Referer.',
-        'Valid 30 minutes, works once, only on the host it was sent for; a new request replaces the previous link. Kept in Redis only as its SHA-256; the mail log masks it.',
+        'A link is mailed only to an `active` or `pending` partner account — never to staff or a disabled account. It reads `https://<partner host>[:port]/reset#token=…` (the port only when the host was reached on one other than 443). The portal must serve its reset page at `/reset` and read the token from the fragment — that path is the contract. The token is in the fragment, so browsers never send it to a server or in a Referer.',
+        'Valid 30 minutes, works once, only on the host it was sent for. An account holds at most the 2 newest live links (a third request drops the oldest, so someone else asking for links cannot kill the one the owner just got); a completed reset drops them all. Kept in Redis only as its SHA-256; the request limits (3 per email, 20 per address in 15 minutes) key on an HMAC of the email / address, never the value.',
+        'The mail log masks the token and refuses to resend that mail; the test-mode catch or test-recipient copy carries the REAL link.',
         "Setting the password ends every session and phone of that person, and lifts that host's sign-in lockout for the account."
       ]
     },

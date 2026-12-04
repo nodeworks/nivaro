@@ -192,6 +192,17 @@ describe('POST /mail-log/:id/resend', () => {
     expect(sendRawMail).not.toHaveBeenCalled()
   })
 
+  it('a mail that carried a one-time secret (masked in the log) cannot be resent', async () => {
+    state.row = { ...original, body: `<!--nvr:no-resend:secret-->${original.body}` }
+    const res = await app().inject({ method: 'POST', url: '/mail-log/12/resend' })
+    expect(res.statusCode).toBe(409)
+    const body = res.json()
+    expect(body.code).toBe('RESEND_LOSES_PARTS')
+    expect(body.hint).toMatch(/one-time code or link/)
+    expect(body.data).toEqual({ resent: false, lost: ['secret'] })
+    expect(sendRawMail).not.toHaveBeenCalled()
+  })
+
   it('before migration 534 (no resend_of on the row) the row itself is the original', async () => {
     const { resend_of: _drop, ...old } = original
     state.row = old

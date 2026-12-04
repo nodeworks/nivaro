@@ -1128,8 +1128,10 @@ export async function sendMail(opts: MailOptions): Promise<MailResult> {
   const stamped = await stampMailRecordLinks(html, opts.text)
   html = stamped.html
   const text = stamped.text
-  // What the mail log keeps: the body with any one-time secret masked.
-  const logBody = redactLoggedBody(html, opts.logRedact)
+  // What the mail log keeps: the body with any one-time secret masked, marked so a Resend or an
+  // automatic retry never replays it (mail-no-resend.ts 'secret').
+  const hasSecret = (opts.logRedact ?? []).some((v) => typeof v === 'string' && v !== '')
+  const logBody = markNoResend(redactLoggedBody(html, opts.logRedact), hasSecret ? ['secret'] : [])
   // Digest deferral FIRST, against the ORIGINAL recipients — the preference
   // belongs to the intended reader; test-mode redirection happens after, on
   // whatever still sends.

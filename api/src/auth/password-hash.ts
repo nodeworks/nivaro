@@ -1,4 +1,4 @@
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 
 /**
  * The core password hash: scrypt (N=16384, r=8, p=1 — Node's defaults), 64-byte key, a random
@@ -43,4 +43,12 @@ let dummyHash: Promise<string> | null = null
 export function timingDummyHash(): Promise<string> {
   if (!dummyHash) dummyHash = hashPassword(randomBytes(24).toString('hex'))
   return dummyHash
+}
+
+/** A short fingerprint of a stored password hash (never the hash itself) — kept on a pending
+ *  second-factor sign-in so a password change since the password step ends it. Undefined for an
+ *  account without a password (an identity-provider sign-in). */
+export function passwordFingerprint(stored: unknown): string | undefined {
+  if (typeof stored !== 'string' || !stored) return undefined
+  return createHash('sha256').update(`pending-pw:${stored}`).digest('hex').slice(0, 32)
 }

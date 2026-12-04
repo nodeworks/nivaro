@@ -29,7 +29,12 @@ import {
   handleCallback,
   handleDynamicCallback
 } from '../auth/oidc.js'
-import { hashPassword, timingDummyHash, verifyPassword } from '../auth/password-hash.js'
+import {
+  hashPassword,
+  passwordFingerprint,
+  timingDummyHash,
+  verifyPassword
+} from '../auth/password-hash.js'
 import { primaryOidcEnabled } from '../auth/primary-oidc.js'
 import { isHubSmokeAccount, signInAllowedByRole } from '../auth/role-sign-in.js'
 import {
@@ -252,6 +257,29 @@ export function formBodyAllowed(url: string | undefined): boolean {
   return /\/saml\/callback\/?$/.test(String(url ?? '').split('?')[0])
 }
 
+/** How long a parked second factor (TOTP / emailed code) stays open after the password step. */
+export const PENDING_SECOND_FACTOR_MAX_MS = 15 * 60_000
+
+/**
+ * Whether a parked second-factor sign-in has lapsed: older than PENDING_SECOND_FACTOR_MAX_MS, or
+ * the account's password changed since the password step (pendingPwFp, e.g. a reset). A session
+ * parked before these stamps existed has no `pendingAt`: lapsed only when `requireStamp`
+ * (partner hosts, where every pending sign-in is new).
+ */
+export function pendingSecondFactorStale(
+  session: { pendingAt?: unknown; pendingPwFp?: unknown },
+  passwordHash: unknown,
+  opts: { requireStamp?: boolean; now?: number } = {}
+): boolean {
+  const at = session.pendingAt
+  if (typeof at !== 'number') return !!opts.requireStamp
+  if ((opts.now ?? Date.now()) - at > PENDING_SECOND_FACTOR_MAX_MS) return true
+  return (
+    typeof session.pendingPwFp === 'string' &&
+    session.pendingPwFp !== passwordFingerprint(passwordHash)
+  )
+}
+
 /** Sign a person in on a NEW session id (M13), stamp it and record the sign-in. Shared with the
  *  partner-host sign-in routes (routes/partner-auth.ts). */
 export async function startSignedInSession(
@@ -338,9 +366,14 @@ export async function authRoutes(app: FastifyInstance) {
       })
   }
 
-  /** Park a sign-in that still needs its second factor, on a new session id. */
-  async function beginPendingTotp(req: FastifyRequest, userId: string): Promise<void> {
-    await beginPendingSecondFactor(req, userId, 'totp')
+  /** Park a sign-in that still needs its second factor, on a new session id. `passwordHash` =
+   *  the account's stored hash when the password step started it (a later change ends it). */
+  async function beginPendingTotp(
+    req: FastifyRequest,
+    userId: string,
+    passwordHash?: string | null
+  ): Promise<void> {
+    await beginPendingSecondFactor(req, userId, 'totp', passwordHash)
   }
 
   /** Park a sign-in waiting for its TOTP code or its emailed code (the email-code routes read
@@ -348,12 +381,15 @@ export async function authRoutes(app: FastifyInstance) {
   async function beginPendingSecondFactor(
     req: FastifyRequest,
     userId: string,
-    kind: 'totp' | 'email'
+    kind: 'totp' | 'email',
+    passwordHash?: string | null
   ): Promise<void> {
     await regenerateForSignIn(req, app.redis)
     req.session.userId = undefined
     req.session.pendingTotpUserId = kind === 'totp' ? userId : undefined
     req.session.pendingEmailCodeUserId = kind === 'email' ? userId : undefined
+    req.session.pendingAt = Date.now()
+    req.session.pendingPwFp = passwordFingerprint(passwordHash)
     stampSessionApp(req.session)
     req.session.totpFailures = 0
   }
@@ -957,6 +993,16 @@ export async function authRoutes(app: FastifyInstance) {
       req.session.pendingTotpUserId = undefined
       return reply.code(400).send({ error: 'No pending two-factor login' })
     }
+    // Lapsed (15 minutes), or the password changed since the password step (a reset).
+    if (
+      pendingSecondFactorStale(req.session, (user as { password_hash?: unknown }).password_hash, {
+        requireStamp: !!here
+      })
+    ) {
+      req.session.pendingTotpUserId = undefined
+      req.session.pendingPartnerHost = undefined
+      return reply.code(400).send({ error: 'No pending two-factor login' })
+    }
     if (!(await signInAllowedByRole(user))) {
       req.session.pendingTotpUserId = undefined
       return reply.code(403).send(SIGN_IN_DISABLED)
@@ -1258,17 +1304,17 @@ export async function authRoutes(app: FastifyInstance) {
         return reply.send({ ok: true, setup_required: true })
       }
       if (partnerFactor === 'email') {
-        await beginPendingSecondFactor(req, String(user.id), 'email')
+        await beginPendingSecondFactor(req, String(user.id), 'email', user.password_hash)
         req.session.pendingPartnerHost = partner.host
         return reply.send({ ok: true, email_code_required: true })
       }
-      await beginPendingTotp(req, user.id)
+      await beginPendingTotp(req, user.id, user.password_hash)
       req.session.pendingPartnerHost = partner.host
       return reply.send({ ok: true, totp_required: true })
     }
 
     if (user.totp_enabled) {
-      await beginPendingTotp(req, user.id)
+      await beginPendingTotp(req, user.id, user.password_hash)
       return reply.send({ ok: true, totp_required: true })
     }
 

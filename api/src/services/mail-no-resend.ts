@@ -6,9 +6,12 @@
 // very start of the STORED copy only (never in the mail that goes out), so a body cut at the
 // stored 200,000 characters keeps it.
 
-export type NoResendPart = 'attachments' | 'cc' | 'reply-to'
+// 'secret' (2026-12-04): the mail carried a one-time secret (sign-in code, reset link) that the
+// stored copy masks (MailOptions.logRedact) — a replay would send the mask, and a one-time secret
+// must never be sent twice anyway.
+export type NoResendPart = 'attachments' | 'cc' | 'reply-to' | 'secret'
 
-const ORDER: NoResendPart[] = ['attachments', 'cc', 'reply-to']
+const ORDER: NoResendPart[] = ['attachments', 'cc', 'reply-to', 'secret']
 const MARK = /^<!--nvr:no-resend:([a-z,-]+)-->/
 
 /** The stored copy of `html`, marked with what a resend would lose (unchanged when nothing). */
@@ -26,6 +29,8 @@ export function noResendParts(body: unknown): NoResendPart[] {
 
 /** The sentence a refused Resend shows, naming what the original had. */
 export function noResendReason(parts: NoResendPart[]): string {
+  if (parts.includes('secret'))
+    return 'This email carried a one-time code or link, which the log does not keep. Ask for a new one where it started.'
   const words = parts.map((p) =>
     p === 'attachments' ? 'attachments' : p === 'cc' ? 'copies (CC)' : 'a reply-to address'
   )

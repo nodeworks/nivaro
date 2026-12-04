@@ -48,6 +48,7 @@ vi.mock('../../../services/mail-suppressions.js', () => ({
 }))
 
 import { redactLoggedBody, sendMail } from '../../../services/mail.js'
+import { noResendParts } from '../../../services/mail-no-resend.js'
 
 beforeEach(() => {
   sent.length = 0
@@ -75,6 +76,9 @@ describe('mail log redaction', () => {
     await vi.waitFor(() => expect(logged).toHaveLength(1))
     expect(String(logged[0].body)).not.toContain('482913')
     expect(String(logged[0].body)).toContain('••••••')
+    // Marked: the Resend route and the automatic retry refuse it (RESEND_LOSES_PARTS).
+    expect(noResendParts(logged[0].body)).toEqual(['secret'])
+    expect(String(sent[0]?.html)).not.toContain('nvr:no-resend')
   })
 
   it('the reset mail carries the link (token in the fragment); the log masks the token', async () => {

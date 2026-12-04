@@ -17,7 +17,8 @@ const h = vi.hoisted(() => ({
   emailFactor: new Set<string>(),
   setupUntil: {} as Record<string, number>,
   revoked: [] as Array<{ userId: string; except?: string | null }>,
-  mails: [] as Array<Record<string, any>>
+  mails: [] as Array<Record<string, any>>,
+  mailFails: 0
 }))
 
 vi.mock('../db/index.js', () => {
@@ -90,17 +91,28 @@ vi.mock('otplib', () => ({
   generateSecret: () => 'SECRET',
   generateURI: () => 'otpauth://x'
 }))
-vi.mock('../auth/session.js', async (orig) => ({
-  ...(await orig<typeof import('../auth/session.js')>()),
-  revokeUserSessions: vi.fn(async (_r: unknown, userId: string, opts?: { except?: string }) => {
-    h.revoked.push({ userId, except: opts?.except ?? null })
-    return 1
-  })
-}))
+// The real session revoke (per-sid markers in the in-memory Redis); only the phone sweep, which
+// needs the database, is left out.
+vi.mock('../auth/session.js', async (orig) => {
+  const real = await orig<typeof import('../auth/session.js')>()
+  return {
+    ...real,
+    revokeUserSessions: vi.fn(async (r: any, userId: string, opts?: { except?: string }) => {
+      h.revoked.push({ userId, except: opts?.except ?? null })
+      const sids = await real.sessionIdsForUser(r, userId, opts)
+      await real.revokeSessions(r, sids)
+      return sids.length
+    })
+  }
+})
 // Mail: the spy stands where the core send (and its test mode) would.
 vi.mock('../services/mail.js', async (orig) => ({
   ...(await orig<typeof import('../services/mail.js')>()),
   sendMail: vi.fn(async (opts: Record<string, any>) => {
+    if (h.mailFails > 0) {
+      h.mailFails--
+      throw new Error('relay down')
+    }
     h.mails.push(opts)
     return { status: 'sent', log_id: 1 }
   })
@@ -151,6 +163,15 @@ function memRedis() {
       const n = Number(kv.get(k) ?? 0) + 1
       kv.set(k, String(n))
       return n
+    },
+    decr: async (k: string) => {
+      const n = Number(kv.get(k) ?? 0) - 1
+      kv.set(k, String(n))
+      return n
+    },
+    scan: async (_cursor: string, _m: string, pattern: string) => {
+      const prefix = pattern.replace(/\*$/, '')
+      return ['0', [...kv.keys()].filter((k) => k.startsWith(prefix))]
     },
     ttl: async (k: string) => ttls.get(k) ?? -1,
     expire: async (k: string, s: number) => {
@@ -311,6 +332,7 @@ beforeEach(() => {
   h.setupUntil = {}
   h.revoked = []
   h.mails = []
+  h.mailFails = 0
   resetPartnerAccountsForTest()
   registerPartnerAccountCheck(async (id) => {
     const s = h.states[id.toUpperCase()]
@@ -468,6 +490,70 @@ describe('emailed sign-in code', () => {
     expect(next.json()).toMatchObject({ user: 'U-PN', setup: false })
   })
 
+  it('a code works once even when two checks race; the code is gone after the sign-in', async () => {
+    const cookie = cookieOf(await login(PORTAL, 'pe@supplier.test'))
+    await send(cookie)
+    const code = lastCode()
+    const [a, b] = await Promise.all([verify(code, cookie), verify(code, cookie)])
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 400])
+    expect([...appRedis.kv.keys()].some((k) => k.startsWith('nvr:partner-code:'))).toBe(false)
+  })
+
+  it('a failed send gives back its count', async () => {
+    const cookie = cookieOf(await login(PORTAL, 'pe@supplier.test'))
+    h.mailFails = 1
+    const failed = await send(cookie)
+    expect(failed.statusCode).toBe(503)
+    expect(failed.json()).toMatchObject({ code: 'CODE_NOT_SENT' })
+    expect([...appRedis.kv.keys()].some((k) => k.startsWith('nvr:partner-code:'))).toBe(false)
+    for (let i = 0; i < 3; i++) expect((await send(cookie)).statusCode).toBe(200)
+    expect((await send(cookie)).statusCode).toBe(429)
+  })
+
+  it('a pending email sign-in lapses after 15 minutes', async () => {
+    const cookie = cookieOf(await login(PORTAL, 'pe@supplier.test'))
+    await send(cookie)
+    const code = lastCode()
+    const t0 = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(t0 + 16 * 60_000)
+    try {
+      expect((await verify(code, cookie)).json()).toMatchObject({ code: 'NO_PENDING' })
+    } finally {
+      now.mockRestore()
+    }
+    expect((await verify(code, cookie)).statusCode).toBe(400)
+  })
+
+  it('a password reset in between ends a pending email sign-in', async () => {
+    const cookie = cookieOf(await login(PORTAL, 'pe@supplier.test'))
+    await send(cookie)
+    const code = lastCode()
+    await post('/api/auth/password-reset/request', PORTAL, { email: 'pe@supplier.test' })
+    await vi.waitFor(() => expect(h.mails).toHaveLength(2))
+    const token = decodeURIComponent(String(h.mails[1].data.reset_url).split('#token=')[1])
+    expect(
+      (
+        await post('/api/auth/password-reset/complete', PORTAL, {
+          token,
+          password: 'a-brand-new-passphrase'
+        })
+      ).statusCode
+    ).toBe(204)
+    const v = await verify(code, cookie)
+    expect(v.statusCode).toBe(400)
+    expect(v.json()).toMatchObject({ code: 'NO_PENDING' })
+    expect((await send(cookie)).statusCode).toBe(400)
+    expect((await get('/api/auth/me', PORTAL, cookie)).statusCode).toBe(401)
+  })
+
+  it('a pending TOTP sign-in on a partner host lapses the same way', async () => {
+    const cookie = cookieOf(await login(PORTAL, 'pt@supplier.test'))
+    const row = h.users.find((u) => u.id === 'U-PT')!
+    row.password_hash = hashed('changed-elsewhere-passphrase')
+    const res = await post('/api/auth/totp', PORTAL, { token: '123456' }, cookie)
+    expect(res.statusCode).toBe(400)
+  })
+
   it('a setup-only session with 5 wrong codes keeps its session but loses the code', async () => {
     const cookie = cookieOf(await login(PORTAL, 'pn@supplier.test'))
     await send(cookie)
@@ -527,17 +613,25 @@ describe('password reset', () => {
   })
 
   it('complete: sets the password, ends the other sessions, the token works once', async () => {
-    const before = cookieOf(await login(PORTAL, 'pt@supplier.test'))
-    await request('pe@supplier.test')
-    await vi.waitFor(() => expect(h.mails).toHaveLength(1))
-    const token = tokenOf(h.mails[0])
+    // A full session of the account, signed in with the old password + emailed code.
+    const pending = cookieOf(await login(PORTAL, 'pe@supplier.test'))
+    await send(pending)
+    const signedIn = cookieOf(await verify(lastCode(), pending))
+    expect((await get('/api/portal/ws', PORTAL, signedIn)).statusCode).toBe(200)
+    // Someone else's session stays.
+    const otherPending = cookieOf(await login(PORTAL, 'pt@supplier.test'))
+    const other = cookieOf(await post('/api/auth/totp', PORTAL, { token: '123456' }, otherPending))
 
+    await request('pe@supplier.test')
+    await vi.waitFor(() => expect(h.mails).toHaveLength(2))
+    const token = tokenOf(h.mails[1])
     const done = await complete(token, 'a-brand-new-passphrase')
     expect(done.statusCode).toBe(204)
     const row = h.users.find((u) => u.id === 'U-PE')!
     expect(await verifyPassword('a-brand-new-passphrase', String(row.password_hash))).toBe(true)
-    expect(h.revoked).toContainEqual({ userId: 'U-PE', except: null })
-    expect(before).toBeTruthy()
+    expect(h.revoked).toEqual([{ userId: 'U-PE', except: null }])
+    expect((await get('/api/portal/ws', PORTAL, signedIn)).statusCode).toBe(401)
+    expect((await get('/api/portal/ws', PORTAL, other)).statusCode).toBe(200)
 
     const again = await complete(token, 'another-new-passphrase')
     expect(again.statusCode).toBe(400)
@@ -554,16 +648,44 @@ describe('password reset', () => {
     expect((await complete(token, 'long-enough-passphrase')).statusCode).toBe(204)
   })
 
-  it('a token is used only on the host it was sent for, and a new request replaces the old link', async () => {
+  it('a token is used only on the host it was sent for', async () => {
     await request('pe@supplier.test')
     await vi.waitFor(() => expect(h.mails).toHaveLength(1))
     const first = tokenOf(h.mails[0])
     expect((await complete(first, 'long-enough-passphrase', OTHER)).statusCode).toBe(400)
-    await request('pe@supplier.test')
-    await vi.waitFor(() => expect(h.mails).toHaveLength(2))
-    const second = tokenOf(h.mails[1])
+    expect((await complete(first, 'long-enough-passphrase')).statusCode).toBe(204)
+  })
+
+  it('the 2 newest links stay live (a third request drops the oldest); a completed reset drops the rest', async () => {
+    for (let i = 1; i <= 3; i++) {
+      await request('pe@supplier.test')
+      await vi.waitFor(() => expect(h.mails).toHaveLength(i))
+    }
+    const [first, second, third] = h.mails.map(tokenOf)
     expect((await complete(first, 'long-enough-passphrase')).statusCode).toBe(400)
     expect((await complete(second, 'long-enough-passphrase')).statusCode).toBe(204)
+    expect((await complete(third, 'another-long-passphrase')).statusCode).toBe(400)
+  })
+
+  it('the link keeps the port the partner host was reached on; /reset is the path', async () => {
+    await request('pe@supplier.test', { ...PORTAL, host: 'portal.test:8443' })
+    await vi.waitFor(() => expect(h.mails).toHaveLength(1))
+    expect(String(h.mails[0].data.reset_url)).toMatch(/^https:\/\/portal\.test:8443\/reset#token=/)
+    await request('pp@supplier.test', { ...PORTAL, host: 'portal.test:443' })
+    await vi.waitFor(() => expect(h.mails).toHaveLength(2))
+    expect(String(h.mails[1].data.reset_url)).toMatch(/^https:\/\/portal\.test\/reset#token=/)
+  })
+
+  it('the reset limit keys never hold the email in clear or as a bare hash', async () => {
+    await request('pe@supplier.test')
+    await vi.waitFor(() => expect(h.mails).toHaveLength(1))
+    const { createHash } = await import('node:crypto')
+    const bare = createHash('sha256').update('pe@supplier.test').digest('hex')
+    for (const k of appRedis.kv.keys()) {
+      expect(k).not.toContain('pe@supplier.test')
+      expect(k).not.toContain(bare)
+    }
+    expect([...appRedis.kv.keys()].some((k) => k.startsWith('nvr:partner-reset-sends:'))).toBe(true)
   })
 
   it('an account disabled after the link was sent cannot use it', async () => {

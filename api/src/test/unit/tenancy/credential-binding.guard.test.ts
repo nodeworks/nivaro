@@ -259,7 +259,7 @@ const SECRET_SITES: Record<string, Entry & { reads: number }> = {
   'routes/partner-auth.ts': {
     reads: 1,
     ...T(
-      'emailed sign-in code HMAC: the tenant key, session id, account and purpose are in the HMAC input; never sent, only compared'
+      'keyedDigest: the emailed sign-in code HMAC (tenant key, session id, account and purpose in the input; never sent, only compared) and the reset rate-limit key parts (email / address never stored bare)'
     )
   },
   'auth/session.ts': {

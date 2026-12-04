@@ -247,6 +247,12 @@ declare module '@fastify/session' {
     pendingPartnerHost?: string
     /** A partner sign-in waiting for its emailed code (the email-code routes complete it). */
     pendingEmailCodeUserId?: string
+    /** When the pending second factor (TOTP / emailed code) was parked (ms): it lapses after
+     *  PENDING_SECOND_FACTOR_MAX_MS (routes/auth.ts pendingSecondFactorStale). */
+    pendingAt?: number
+    /** passwordFingerprint of the account's password at the password step: a password changed
+     *  since then (a reset) ends the pending sign-in. Unset for an identity-provider sign-in. */
+    pendingPwFp?: string
   }
 }
 
