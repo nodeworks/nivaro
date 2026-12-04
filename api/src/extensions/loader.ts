@@ -55,6 +55,7 @@ import { registerMailType, renderViaFlow } from '../services/mail-types.js'
 import { notifyUser } from '../services/notification-channels.js'
 import { registerOpsSection } from '../services/ops-report/sections.js'
 import { registerOpsTask } from '../services/ops-tasks.js'
+import { allowPartnerRoutes } from '../services/partner-hosts.js'
 import {
   registerPayloadTemplate,
   renderPayloadTemplate
@@ -1334,6 +1335,14 @@ export function registrationMembers(
         note('environments')
         own('env_refresh', (decl?.directions ?? []).map((d) => `${d.from}→${d.to}`).join(', '))
         registerRefreshDecl(extId, decl)
+      }
+    },
+    // Partner hosts: route prefixes this extension serves on every partner host.
+    partnerHosts: {
+      allowRoutes: (prefixes) => {
+        note('partner_hosts')
+        own('partner_routes', (Array.isArray(prefixes) ? prefixes : []).join(', '))
+        allowPartnerRoutes(prefixes)
       }
     },
     pipelines: {

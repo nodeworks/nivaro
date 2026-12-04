@@ -634,6 +634,14 @@ export interface ExtensionContext {
     /** The environments this extension refreshes, the allowed directions and its runbooks. */
     registerRefresh(decl: import('./environments.js').EnvRefreshDecl): void
   }
+  /** Partner hosts (PARTNER_HOSTS + PARTNER_HOST_PROOF): an internet-facing host name on which
+   *  only listed routes answer. Optional: older APIs do not offer it. */
+  partnerHosts?: {
+    /** Path prefixes this extension serves on EVERY configured partner host (a prefix ending in
+     *  '/' matches anything under it). Sockets and GraphQL never answer there, listed or not.
+     *  A no-op when no partner host is configured. */
+    allowRoutes(prefixes: string[]): void
+  }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {
     /** Record ids of `collection` whose CURRENT step `userId` owns — the My

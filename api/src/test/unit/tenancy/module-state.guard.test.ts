@@ -821,6 +821,10 @@ const SHARED: Record<string, string> = {
   'services/partner-dependencies.ts :: schemaProvider': FN_SLOT,
   'services/partner-needs/index.ts :: analysisCache':
     'content-addressed: keyed by the analysed template text itself (mode + body)',
+  'services/partner-hosts.ts :: extraRoutes':
+    'route prefixes extensions allow on partner hosts at boot; partner hosts are off on any multi-tenant deployment (loadPartnerHosts)',
+  'services/partner-hosts.ts :: loaded':
+    'PARTNER_HOSTS + PARTNER_HOST_PROOF of this process (environment); off on any multi-tenant deployment',
   'services/payload-filters.ts :: shared': 'the Liquid engine with the payload filters (code)',
   'services/payload-templates/evaluate.ts :: pathCache':
     'parsed path segments by path text; no app data',

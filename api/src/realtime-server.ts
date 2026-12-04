@@ -26,6 +26,7 @@ import { trackError } from './services/error-tracking.js'
 import { instanceKey } from './services/instance-key.js'
 import { INSTANCE_ID } from './services/instance-roster.js'
 import { retiredRefusal } from './services/maintenance-freeze.js'
+import { partnerHostGate } from './services/partner-hosts.js'
 import { realtimeBoardRuns, realtimeRoleProblem } from './services/process-role.js'
 import {
   DB_BUDGET_MS,
@@ -134,6 +135,9 @@ export async function buildRealtimeServer(): Promise<FastifyInstance> {
   // shared web process — every later hook, the session store included, reads the app from it).
   // /api/ready answers about the process and needs no app.
   if (shared) app.addHook('onRequest', tenantHook)
+  // Partner hosts (services/partner-hosts.ts): streams never answer on one — the same root gate
+  // as web, so a misrouted partner request meets a 404 here too.
+  app.addHook('onRequest', partnerHostGate)
 
   // POST /api/graphql/stream carries a JSON body; same parser as server.ts (empty = no body,
   // prototype keys stripped).

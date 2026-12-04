@@ -28,6 +28,7 @@ import { isRetiredSync, onRetired } from '../services/hub-link/retire.js'
 import { beginIdempotency, isGraphQLMutation } from '../services/idempotency.js'
 import { type LiveIdentity, liveOperation, liveQuery } from '../services/live-query.js'
 import { maintenanceRefusal } from '../services/maintenance-freeze.js'
+import { partnerRawRequest } from '../services/partner-hosts.js'
 import { buildGraphQLSchema } from '../services/schema-builder.js'
 import { checkBind, type SocketBind, sha } from '../services/socket-access.js'
 import { inSocketTenant, socketTenant } from '../services/socket-tenant.js'
@@ -293,6 +294,11 @@ export async function graphqlPlugin(
   app.server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
     if (url.pathname !== '/api/graphql-ws') return
+    // Partner hosts (services/partner-hosts.ts): GraphQL never answers on one.
+    if (partnerRawRequest(req)) {
+      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
     // Hub phase 6: a retired app (moved away by the Hub) takes no new connection (ruling M17).
     if (isRetiredSync()) {
       socket.end(

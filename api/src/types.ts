@@ -239,6 +239,9 @@ declare module 'fastify' {
      *  it): what it may not do meanwhile is refused BREAK_GLASS_ACTIVE (services/break-glass-guard.ts). */
     breakGlass?: { ref: string; ends_at: string | null } | null
     workspaceId: string | null
+    /** The partner host this request arrived on (host + edge proof header), null = internal,
+     *  undefined = not judged yet. Set by services/partner-hosts.ts partnerHostOf. */
+    partnerHost?: import('./services/partner-hosts.js').PartnerHost | null
     /** The request id (= its trace id), stamped by plugins/request-trace.ts on /api requests. */
     requestId?: string
     /** Cloud: set by the tenant hook when /api/app-info is let through a suspended or provisioning

@@ -68,6 +68,7 @@ import { noteHolderSeen, setLockPresenceProbe } from '../services/lock-presence.
 import { touchMasqueradeMarker } from '../services/masquerade-marker.js'
 import { opsRoom, opsTopicGate } from '../services/ops-live.js'
 import { parsePageAt } from '../services/page-at.js'
+import { partnerRawRequest } from '../services/partner-hosts.js'
 import { createPresenceChangedCoalescer } from '../services/presence-changed.js'
 import {
   distinctViewerIds,
@@ -886,7 +887,10 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
   const io = new SocketIOServer(socketsServed() ? app.server : createServer(), {
     cors: { origin: corsOrigins.length > 0 ? corsOrigins : '*', credentials: true },
     transports: socketPollingAllowed() ? ['websocket', 'polling'] : ['websocket'],
-    perMessageDeflate: socketCompressionOn() ? { threshold: 1024 } : false
+    perMessageDeflate: socketCompressionOn() ? { threshold: 1024 } : false,
+    // Partner hosts (services/partner-hosts.ts): no socket on one — the handshake (polling and
+    // websocket alike) is refused before a session exists.
+    allowRequest: (req, done) => done(null, !partnerRawRequest(req))
   })
   _ioRef = io
   // Hub phase 6 (ruling M17): a retired app (moved away by the Hub) takes no new socket; its

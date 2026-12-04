@@ -86,6 +86,7 @@ import { hubLinkToken } from './services/hub/mode.js'
 import { importerServes } from './services/import-handoff.js'
 import { maintenanceFreezeHook, retiredRequestHook } from './services/maintenance-freeze.js'
 import { markMcpInnerRequest } from './services/mcp-config.js'
+import { partnerHostGate, partnerHostsProblem } from './services/partner-hosts.js'
 import { processRole } from './services/process-role.js'
 import { registerQueueSnapshotCron } from './services/queue-snapshots.js'
 import {
@@ -181,6 +182,10 @@ export async function buildServer() {
   })
 
   if (trustProxy.warning) app.log.warn(`[boot] ${trustProxy.warning}`)
+  {
+    const partnerProblem = partnerHostsProblem()
+    if (partnerProblem) app.log.warn(`[boot] ${partnerProblem}`)
+  }
   // A Hub shared deployment: an in-process call made inside an app (an extension's inject, core's
   // callAsCaller through req.server) reaches that app, never localhost's (services/app-inject-host.ts).
   installAppInject(app)
@@ -333,6 +338,13 @@ export async function buildServer() {
   await app.register(apiLoggerPlugin)
   // #1088 — Prometheus /api/metrics + per-route request histograms.
   await app.register(metricsPlugin)
+
+  // ─── Partner hosts (PARTNER_HOSTS + PARTNER_HOST_PROOF) ────────────────────
+  // On a partner host (host match AND the edge proxy's proof header) only listed routes answer:
+  // the rest 404 here, at the root, before the session is read and before any route plugin's
+  // own hooks (services/partner-hosts.ts). After the rate limit and the request log, so refused
+  // requests still count and are logged. Off unless configured; off in any multi-tenant mode.
+  app.addHook('onRequest', partnerHostGate)
 
   // ─── Sessions ─────────────────────────────────────────────────────────────
   await registerSession(app)
