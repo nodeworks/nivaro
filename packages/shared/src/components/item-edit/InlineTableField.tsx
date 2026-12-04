@@ -9047,11 +9047,10 @@ export function InlineTableField({
         className='inline-flex h-6 max-w-[220px] items-center gap-1 rounded border border-slate-200 px-2 text-[11px] text-slate-600 transition-colors hover:border-slate-400 hover:text-slate-800 disabled:opacity-50 dark:border-border dark:text-slate-300'
       >
         <Undo2 className='h-3 w-3 shrink-0' aria-hidden='true' />
-        <span className='truncate'>
-          {undoing
-            ? 'Undoing…'
-            : `Undo ${lastUndo.label.charAt(0).toLowerCase()}${lastUndo.label.slice(1)}`}
-        </span>
+        <span className='shrink-0 font-medium'>{undoing ? 'Undoing…' : 'Undo'}</span>
+        {!undoing && (
+          <span className='truncate text-slate-500 dark:text-slate-400'>· {lastUndo.label}</span>
+        )}
       </button>
     ) : null
 
