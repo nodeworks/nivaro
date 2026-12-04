@@ -72,20 +72,32 @@ export function faviconBadgeText(count: number): string {
   return count > 9 ? '9+' : String(Math.floor(count))
 }
 
-/** Where the dot sits on an icon of `size` px: top right, a white ring around it. */
+/** Where the badge sits on an icon of `size` px (drawn at the screen's own pixel size, so it is
+ *  never scaled): top right, a round dot for one digit and a pill for "9+", with a transparent
+ *  gap of `ring` px cut around it so it reads on light and dark tab strips alike. */
 export function faviconBadgeLayout(
   text: string,
   size: number
-): { cx: number; cy: number; r: number; ring: number; font: number } {
+): { x: number; y: number; w: number; h: number; r: number; ring: number; font: number } {
+  const unit = size / 16
   const wide = text.length > 1
-  const r = Math.round(size * (wide ? 0.33 : 0.28))
+  const h = Math.round(9 * unit)
+  const w = wide ? Math.round(13 * unit) : h
   return {
-    cx: size - r,
-    cy: r,
-    r,
-    ring: Math.max(1, Math.round(size * 0.05)),
-    font: Math.round(size * (wide ? 0.34 : 0.44))
+    x: size - w,
+    y: 0,
+    w,
+    h,
+    r: h / 2,
+    ring: Math.max(1, Math.round(unit)),
+    font: Math.round((wide ? 6 : 7) * unit)
   }
+}
+
+/** The tab icon's pixel size on this screen: 16 CSS px times the device pixel ratio (1–4). */
+export function faviconPixelSize(dpr: number): number {
+  const ratio = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, Math.max(1, Math.round(dpr))) : 1
+  return 16 * ratio
 }
 
 function currentCount(): number {
@@ -138,22 +150,37 @@ function restoreFavicon() {
   ownIcon = ''
 }
 
+function pill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+  const r = h / 2
+  ctx.beginPath()
+  ctx.moveTo(x + r, y)
+  ctx.lineTo(x + w - r, y)
+  ctx.arc(x + w - r, y + r, r, -Math.PI / 2, Math.PI / 2)
+  ctx.lineTo(x + r, y + h)
+  ctx.arc(x + r, y + r, r, Math.PI / 2, (Math.PI * 3) / 2)
+  ctx.closePath()
+}
+
 function drawBadge(ctx: CanvasRenderingContext2D, size: number, count: number) {
   const text = faviconBadgeText(count)
   const g = faviconBadgeLayout(text, size)
-  ctx.beginPath()
-  ctx.arc(g.cx, g.cy, g.r + g.ring, 0, Math.PI * 2)
-  ctx.fillStyle = '#ffffff'
+  // A clear gap around the badge (cut out of the icon, not painted white).
+  ctx.save()
+  ctx.globalCompositeOperation = 'destination-out'
+  pill(ctx, g.x - g.ring, g.y - g.ring, g.w + g.ring * 2, g.h + g.ring * 2)
   ctx.fill()
-  ctx.beginPath()
-  ctx.arc(g.cx, g.cy, g.r, 0, Math.PI * 2)
-  ctx.fillStyle = '#dc2626'
+  ctx.restore()
+  pill(ctx, g.x, g.y, g.w, g.h)
+  ctx.fillStyle = '#e5242b'
   ctx.fill()
   ctx.fillStyle = '#ffffff'
-  ctx.font = `bold ${g.font}px system-ui, -apple-system, sans-serif`
+  ctx.font = `700 ${g.font}px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`
   ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(text, g.cx, g.cy + size * 0.02)
+  ctx.textBaseline = 'alphabetic'
+  // Centre on the glyphs' real ink box, on whole pixels: no half-pixel blur.
+  const m = ctx.measureText(text)
+  const ink = (m.actualBoundingBoxAscent ?? g.font * 0.7) - (m.actualBoundingBoxDescent ?? 0)
+  ctx.fillText(text, Math.round(g.x + g.w / 2), Math.round(g.y + g.h / 2 + ink / 2))
 }
 
 function applyFavicon() {
@@ -181,7 +208,7 @@ function applyFavicon() {
       l.href = url
     }
   }
-  const size = 64
+  const size = faviconPixelSize(typeof window === 'undefined' ? 1 : window.devicePixelRatio)
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
@@ -195,6 +222,7 @@ function applyFavicon() {
   const c = ctx
   const img = new Image()
   img.onload = () => {
+    c.imageSmoothingQuality = 'high'
     c.drawImage(img, 0, 0, size, size)
     drawBadge(c, size, count)
     put(canvas)
