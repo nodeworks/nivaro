@@ -108,4 +108,26 @@ describe('global search — people', () => {
     const { sql } = compile('a b c d e f g', false)
     expect(sql.split(' order by ')[0].match(/\[title\] LIKE \? ESCAPE/g)).toHaveLength(4)
   })
+
+  it('leaves partner accounts out for a non-admin and an admin alike', () => {
+    for (const admin of [false, true]) {
+      const qb = peopleSearchQuery(knex, 'jane', admin, undefined, ['P-1', 'p-2'])
+      const { sql, bindings } = qb!.toSQL()
+      expect(sql).toMatch(/\[id\] not in/i)
+      expect(bindings).toEqual(expect.arrayContaining(['P-1', 'p-2']))
+    }
+  })
+
+  it('the role / zone facet query leaves them out too', async () => {
+    const { facetPeopleQuery } = await import('../../../services/search-people.js')
+    const qb = facetPeopleQuery(
+      knex,
+      { roleIds: ['r'], userIds: null, terms: [], isAdmin: false },
+      undefined,
+      ['P-1']
+    )
+    const { sql, bindings } = qb!.toSQL()
+    expect(sql).toMatch(/\[id\] not in/i)
+    expect(bindings).toContain('P-1')
+  })
 })

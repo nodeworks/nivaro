@@ -104,43 +104,50 @@ export function registerPartnerAccountLister(fn: PartnerAccountLister): void {
 /** How long one read of every partner account id is used before it is read again. */
 export const PARTNER_LIST_CACHE_MS = 30_000
 
+/** After a failed list read, the lister is not asked again for this long. */
+export const PARTNER_LIST_BACKOFF_MS = 15_000
+/** Per app: until when a failed list read is not retried. */
+const listBackoffUntil = appBox<number>(() => 0)
+
 /**
  * Every partner account's user id (upper case), from the registered listers; empty when none is
- * registered or on a multi-tenant deployment. Cached per app for PARTNER_LIST_CACHE_MS. A lister
- * that fails: the last list read stands, whatever its age (partner accounts are never removed
- * from the people they must stay out of by a failing read); with none read yet it THROWS — a
- * bulk list or audience then fails instead of including partner accounts.
+ * registered or on a multi-tenant deployment. Cached per app for PARTNER_LIST_CACHE_MS. NEVER
+ * throws and never waits twice in a row on a broken lister: after a failed or timed-out read the
+ * lister is left alone for PARTNER_LIST_BACKOFF_MS. In that time (and after) the last list read
+ * stands, whatever its age; with none read yet the answer is an empty set (one rate-limited
+ * warning), so a people picker or audience still answers rather than failing the request.
  */
 export async function partnerAccountIds(opts: { fresh?: boolean } = {}): Promise<Set<string>> {
   if (accountListers.length === 0 || isMultiTenant()) return new Set()
   const box = listedIds.value
   const now = Date.now()
   if (!opts.fresh && box && now - box.at < PARTNER_LIST_CACHE_MS) return box.ids
+  if (!opts.fresh && now < listBackoffUntil.value) return box?.ids ?? new Set()
   try {
     const ids = new Set<string>()
     for (const list of [...accountListers])
       for (const id of await withCheckTimeout(Promise.resolve(list())))
         if (id != null && String(id) !== '') ids.add(String(id).toUpperCase())
     listedIds.value = { ids, at: now }
+    listBackoffUntil.value = 0
     return ids
-  } catch (err) {
-    if (box) {
-      warnListFailed()
-      return box.ids
-    }
-    throw Object.assign(new Error('The list of partner accounts could not be read.'), {
-      code: 'PARTNER_LIST_FAILED',
-      cause: err
-    })
+  } catch {
+    listBackoffUntil.value = Date.now() + PARTNER_LIST_BACKOFF_MS
+    warnListFailed(box != null)
+    return box?.ids ?? new Set()
   }
 }
 
 let lastListWarnAt = 0
-function warnListFailed(): void {
+function warnListFailed(haveLast: boolean): void {
   const now = Date.now()
   if (now - lastListWarnAt < WARN_EVERY_MS) return
   lastListWarnAt = now
-  console.warn('[partner-accounts] the partner account list could not be read: using the last one')
+  console.warn(
+    haveLast
+      ? '[partner-accounts] the partner account list could not be read: using the last one'
+      : '[partner-accounts] the partner account list could not be read and none was read before: not filtering until it can be'
+  )
 }
 
 /** `rows` without partner accounts (by `id`, or the key `idOf` reads). */
@@ -177,6 +184,7 @@ export function resetPartnerAccountsForTest(): void {
   factorChecks.length = 0
   accountListers.length = 0
   listedIds.reset()
+  listBackoffUntil.reset()
   lastListWarnAt = 0
   verdicts.clear()
   failedUntil.clear()

@@ -8,7 +8,9 @@ import { equalsCi } from '../db/sql-dialect.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { tenantState } from '../services/ai-tenant-state.js'
 import { getCollection, getFields } from '../services/collections.js'
+import { whereNotInList } from '../services/db-batch.js'
 import { readItems } from '../services/items.js'
+import { partnerAccountIds } from '../services/partner-accounts.js'
 import { getAllowedFields } from '../services/permissions.js'
 import { withReadGate } from '../services/read-gate.js'
 import { fallbackDisplayRef, recordDisplayRefs } from '../services/record-display-ref.js'
@@ -2312,7 +2314,9 @@ export function peopleSearchQuery(
   knex: Knex,
   q: string,
   isAdmin: boolean,
-  readable: readonly string[] | null = systemReadableColumns('nivaro_users')
+  readable: readonly string[] | null = systemReadableColumns('nivaro_users'),
+  /** Partner account ids (services/partner-accounts.ts): never found as people. */
+  excludeIds: readonly string[] = []
 ): Knex.QueryBuilder | null {
   // Never wider than what a non-admin may read of nivaro_users through /items,
   // and never searched or ranked on a column they cannot read (a match on a
@@ -2325,6 +2329,7 @@ export function peopleSearchQuery(
   const phrase = q.trim()
   if (searchable.length === 0 || !phrase) return null
   const qb = knex('nivaro_users').select(cols).limit(PEOPLE_CAP)
+  whereNotInList(qb, 'id', excludeIds)
   if (isAdmin) {
     // Anonymised and legacy placeholder rows are noise even for an admin.
     const hidden = hiddenEmailSql(knex)
@@ -2359,7 +2364,14 @@ export function peopleSearchQuery(
 
 async function searchPeople(q: string, isAdmin: boolean): Promise<PersonHit[]> {
   try {
-    const qb = peopleSearchQuery(db as unknown as Knex, q, isAdmin)
+    const partners = await partnerAccountIds()
+    const qb = peopleSearchQuery(
+      db as unknown as Knex,
+      q,
+      isAdmin,
+      systemReadableColumns('nivaro_users'),
+      [...partners]
+    )
     return qb ? ((await qb) as PersonHit[]) : []
   } catch {
     return []

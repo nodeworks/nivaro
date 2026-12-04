@@ -2,6 +2,8 @@ import type { Knex } from 'knex'
 import { dialectOf, hiddenEmailSql, sqlText } from '../db/dialect/items-query.js'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
+import { whereNotInList } from './db-batch.js'
+import { partnerAccountIds } from './partner-accounts.js'
 import { systemReadableColumns } from './system-collections.js'
 import { applyDirectoryListingRules } from './user-directory-cols.js'
 
@@ -156,7 +158,9 @@ function escapeLike(v: string): string {
 export function facetPeopleQuery(
   knex: Knex,
   opts: { roleIds: string[] | null; userIds: string[] | null; terms: string[]; isAdmin: boolean },
-  readable: readonly string[] | null = systemReadableColumns('nivaro_users')
+  readable: readonly string[] | null = systemReadableColumns('nivaro_users'),
+  /** Partner account ids (services/partner-accounts.ts): never found as people. */
+  excludeIds: readonly string[] = []
 ): Knex.QueryBuilder | null {
   const allowed = new Set(readable ?? [])
   if (!opts.isAdmin && !allowed.has('id')) return null
@@ -166,6 +170,7 @@ export function facetPeopleQuery(
   const qb = knex('nivaro_users')
     .select((opts.isAdmin ? ADMIN_COLS : DIRECTORY_COLS).filter(may))
     .limit(PEOPLE_EXTRA_CAP)
+  whereNotInList(qb, 'id', excludeIds)
   if (opts.isAdmin) {
     const hidden = hiddenEmailSql(knex)
     qb.where('is_redacted', false).whereRaw(hidden.legacy).whereRaw(hidden.redacted)
@@ -249,7 +254,13 @@ export const defaultPeopleDeps: PeopleDeps = {
     return out
   },
   async facetPeople(opts) {
-    const qb = facetPeopleQuery(db as unknown as Knex, opts)
+    const partners = await partnerAccountIds()
+    const qb = facetPeopleQuery(
+      db as unknown as Knex,
+      opts,
+      systemReadableColumns('nivaro_users'),
+      [...partners]
+    )
     return qb ? ((await qb) as PersonBase[]) : []
   },
   async roleNamesOf(userIds) {

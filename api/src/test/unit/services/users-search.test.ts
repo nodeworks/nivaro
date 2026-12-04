@@ -85,4 +85,29 @@ describe('listUsers and partner accounts', () => {
       resetPartnerAccountsForTest()
     }
   })
+
+  it('a lister that throws never fails the picker; once it recovers the filter applies', async () => {
+    resetPartnerAccountsForTest()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let fail = true
+    registerPartnerAccountLister(async () => {
+      if (fail) throw new Error('db down')
+      return ['p-1']
+    })
+    try {
+      seen.sql = []
+      await expect(listUsers({ directory: true })).resolves.toBeTruthy()
+      expect(seen.sql.some((q) => /not in/i.test(q.sql))).toBe(false)
+      expect(warn).toHaveBeenCalledTimes(1)
+      fail = false
+      resetPartnerAccountsForTest()
+      registerPartnerAccountLister(async () => ['p-1'])
+      seen.sql = []
+      await listUsers({ directory: true })
+      expect(seen.sql.some((q) => /not in/i.test(q.sql))).toBe(true)
+    } finally {
+      warn.mockRestore()
+      resetPartnerAccountsForTest()
+    }
+  })
 })

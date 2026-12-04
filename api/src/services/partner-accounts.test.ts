@@ -378,18 +378,23 @@ describe('account lister (bulk people lists)', () => {
     )
   })
 
-  it('a failing lister keeps the last list; with none read yet the caller fails (never includes them)', async () => {
+  it('a failing lister never fails the caller: no list yet = empty (one warning), backs off, recovers', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     let fail = true
+    let calls = 0
     registerPartnerAccountLister(async () => {
+      calls++
       if (fail) throw new Error('db down')
       return ['p-1']
     })
-    await expect(partnerAccountIds()).rejects.toMatchObject({ code: 'PARTNER_LIST_FAILED' })
-    await expect(withoutPartnerAccounts([{ id: 'x' }])).rejects.toBeTruthy()
+    expect([...(await partnerAccountIds())]).toEqual([])
+    expect(await withoutPartnerAccounts([{ id: 'x' }])).toEqual([{ id: 'x' }])
+    // Backed off: the broken lister is not asked again at once.
+    expect(calls).toBe(1)
+    expect(warn).toHaveBeenCalledTimes(1)
     fail = false
     expect([...(await partnerAccountIds({ fresh: true }))]).toEqual(['P-1'])
     fail = true
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect([...(await partnerAccountIds({ fresh: true }))]).toEqual(['P-1'])
   })
 
