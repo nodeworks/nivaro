@@ -1988,7 +1988,8 @@ async function applyDatetimeAutoFields(
 export async function applyFieldRules(
   collection: string,
   payload: Record<string, unknown>,
-  changedField?: string
+  changedField?: string,
+  opts?: { callerFields?: ReadonlySet<string>; previous?: Record<string, unknown> | null }
 ): Promise<void> {
   let triggerFields: string[]
   try {
@@ -2014,6 +2015,17 @@ export async function applyFieldRules(
 
   // Delegates static set/clear matching and dynamic (set_lookup/set_from_trigger)
   // + only_when_empty resolution to the shared engine used by POST /field-rules/evaluate.
+  // `keep` = targets the CALLER sent with a value (never one an earlier step —
+  // a cross-record default — wrote into the payload): a fill-only set_lookup
+  // never overwrites them. `context` = the stored row on an update, for a
+  // lookup's `from_field` the PATCH did not carry.
+  const keep = new Set(
+    [...(opts?.callerFields ?? [])].filter((k) => {
+      const v = payload[k]
+      return !(v == null || v === '' || (Array.isArray(v) && v.length === 0))
+    })
+  )
+  const previous = opts?.previous ?? undefined
   for (const triggerField of triggerFields) {
     if (!(triggerField in payload)) continue
     const updates = await evaluateRulesForTrigger(
@@ -2021,7 +2033,10 @@ export async function applyFieldRules(
       collection,
       triggerField,
       payload[triggerField],
-      payload
+      payload,
+      undefined,
+      undefined,
+      { keep, context: previous }
     )
     Object.assign(payload, updates)
   }
@@ -7773,7 +7788,7 @@ export async function createOne(
   await evaluateRules(collection, 'before_create', ctx.payload)
 
   // Field rules — apply inline field defaults based on other field values
-  await applyFieldRules(collection, ctx.payload)
+  await applyFieldRules(collection, ctx.payload, undefined, { callerFields })
 
   // Layout row-rule autofill — the grid rules the admin form runs per row
   // (derived category from the picked item, task precedence chain, line type
@@ -8397,7 +8412,12 @@ export async function updateOne(
   )
 
   // Field rules — apply inline field defaults based on other field values
-  await span('field-rules', () => applyFieldRules(collection, ctx.payload))
+  await span('field-rules', () =>
+    applyFieldRules(collection, ctx.payload, undefined, {
+      callerFields,
+      previous: previousData ?? null
+    })
+  )
   await span('row-locks', () =>
     applyRowLocksOnWrite(
       collection,

@@ -343,7 +343,27 @@ export function describeFieldRule(rule: FieldRuleLike, L: SentenceLabels = {}): 
       const by = typeof cfg?.filter_field === 'string' ? cfg.filter_field : null
       const sel = typeof cfg?.select === 'string' ? cfg.select : null
       if (!coll || !by || !sel) return null
-      action = `set ${targetLabel} to the ${relatedFieldLabel(coll, sel, L)} of each ${collectionLabelOf(coll, L)} record whose ${relatedFieldLabel(coll, by, L)} is the new ${fieldLabelOf(trigger, L)}`
+      const fromOf = (s: Record<string, unknown> | null | undefined) =>
+        typeof s?.from_field === 'string' && s.from_field ? s.from_field : null
+      const rawFb = cfg?.fallback
+      const fallbacks = (rawFb == null ? [] : Array.isArray(rawFb) ? rawFb : [rawFb]).filter(
+        (s): s is Record<string, unknown> => !!s && typeof s === 'object'
+      )
+      if (fallbacks.length === 0 && !fromOf(cfg)) {
+        action = `set ${targetLabel} to the ${relatedFieldLabel(coll, sel, L)} of each ${collectionLabelOf(coll, L)} record whose ${relatedFieldLabel(coll, by, L)} is the new ${fieldLabelOf(trigger, L)}`
+        break
+      }
+      // A chain: "the Project's Default Goods Expenditure Type, else the Project Type's".
+      const stepText = (s: Record<string, unknown>) => {
+        const c = typeof s.collection === 'string' ? s.collection : ''
+        const f = typeof s.select === 'string' ? s.select : ''
+        const via = fromOf(s) ?? trigger
+        return `the ${fieldLabelOf(via, L)}’s ${relatedFieldLabel(c, f, L)}`
+      }
+      const steps = [cfg as Record<string, unknown>, ...fallbacks].map(stepText)
+      const keep =
+        cfg?.skip_empty === false ? '' : `; if none has one, leave ${targetLabel} as it is`
+      action = `set ${targetLabel} to ${steps.join(', else ')}${keep}`
       break
     }
     case 'set_from_trigger': {

@@ -169,7 +169,12 @@ export function useDefaultGhosts(
   const triggers = useMemo(() => ruleTriggers(defaults, fieldRules), [defaults, fieldRules])
   const ruleQs = useQueries({
     queries: triggers.map((t) => {
-      const draft = Object.fromEntries(t.targets.map((f) => [f, defaults[f] ?? null]))
+      // Every default rides along: a lookup with a `from_field` reads another
+      // field of the new record ("the project's default, else the type's").
+      const draft = {
+        ...defaults,
+        ...Object.fromEntries(t.targets.map((f) => [f, defaults[f] ?? null]))
+      }
       return {
         queryKey: ['layout-editor', 'default-rule', collection, t.field, t.value, draft],
         queryFn: () =>

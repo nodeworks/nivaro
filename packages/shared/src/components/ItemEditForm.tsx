@@ -90,6 +90,7 @@ import { copyErrorDetails, describeError, type ErrorDescription } from '../lib/e
 import { errorToastOptions } from '../lib/error-toast'
 import { setFormulaConstants } from '../lib/expression'
 import { parseFieldDeepLink } from '../lib/field-comments'
+import { fieldRuleDraftFields } from '../lib/field-rule-lookups'
 import { setFiscalStartMonth } from '../lib/fiscal'
 import { FORM_NOT_READY_MESSAGE, formReadyToSave } from '../lib/form-ready'
 import {
@@ -1359,6 +1360,8 @@ export interface FieldRule {
   trigger_field: string
   target_field: string
   is_active: boolean | number
+  target_type?: string
+  dynamic_config?: unknown
 }
 
 // Active rules that fire when `field` changes. `is_active` may come back as a
@@ -5832,6 +5835,15 @@ function ItemEditFormView({
             ruleFilledBy(rule.target_field, field, cur)
               ? null
               : cur
+        }
+        // A lookup that reads other fields of the record (a `from_field` —
+        // "the project's default, else the project type's") gets their values.
+        for (const rule of rules) {
+          for (const f of fieldRuleDraftFields(rule)) {
+            if (f in targetDraft) continue
+            const ids = getM2MEffectiveIds(f)
+            targetDraft[f] = ids !== undefined ? ids : (draftRef.current[f] ?? null)
+          }
         }
         client
           .request<{ data: Record<string, unknown> }>(
