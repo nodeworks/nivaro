@@ -1,0 +1,351 @@
+/**
+ * Partner workspace client — `nivaro.partner.*`.
+ *
+ * These calls reach /api/partner/*, the only data surface on a partner host (a host an outside
+ * organisation's people sign in on). They return the field view only. A refusal arrives in the
+ * fixed partner envelope `{ error: { code, message } }` and is thrown as a `PartnerApiError`
+ * carrying the code (`NOT_FOUND`, `NOT_ALLOWED`, `INVALID`, `RATE_LIMITED`, `BUSY`) and status.
+ */
+import { type Command, cmd } from '../command.js'
+import { NivaroError } from '../errors.js'
+
+export type PartnerErrorCode = 'NOT_FOUND' | 'NOT_ALLOWED' | 'INVALID' | 'RATE_LIMITED' | 'BUSY'
+
+/** The body of every partner API refusal. */
+export interface PartnerError {
+  error: { code: PartnerErrorCode | string; message: string }
+}
+
+export class PartnerApiError extends Error {
+  readonly code: string
+  readonly status: number
+  constructor(init: { code: string; status: number; message: string }) {
+    super(init.message)
+    this.name = 'PartnerApiError'
+    this.code = init.code
+    this.status = init.status
+  }
+}
+
+export interface PartnerRecordList<T = Record<string, unknown>> {
+  data: T[]
+  meta: { total: number; page: number; limit: number }
+}
+
+export interface PartnerTransition {
+  id: string
+  label: string
+}
+
+export interface PartnerWorkspaceInfo {
+  name: string
+  branding: Record<string, unknown>
+  collections: {
+    collection: string
+    readable: string[]
+    writable: string[]
+    filterable: string[]
+    may_create: boolean
+    transitions: PartnerTransition[]
+  }[]
+}
+
+export interface PartnerMe {
+  id: string
+  email: string
+  first_name: string | null
+  last_name: string | null
+  phone: string | null
+  org: { id: string | number; name: string }
+  is_org_admin: boolean
+}
+
+export interface PartnerListQuery {
+  filter?: Record<string, unknown>
+  sort?: string
+  fields?: string[]
+  page?: number
+  limit?: number
+}
+
+export type PartnerRecord = Record<string, unknown>
+export type PartnerId = string | number
+
+export interface PartnerEvent {
+  kind: 'record_changed' | 'share_added' | 'share_removed' | 'notification' | (string & {})
+  collection?: string
+  id?: string | number
+}
+
+export interface PartnerEventsOptions {
+  onError?: (err: unknown) => void
+  onOpen?: () => void
+  /** First reconnect delay (default 1000 ms); doubles up to `maxBackoffMs` (default 30000). */
+  minBackoffMs?: number
+  maxBackoffMs?: number
+  /** An EventSource implementation to use instead of the global one. */
+  eventSource?: new (
+    url: string,
+    init?: { withCredentials?: boolean }
+  ) => PartnerEventSource
+}
+
+export interface PartnerEventSource {
+  onopen: ((e: unknown) => void) | null
+  onmessage: ((e: { data: string }) => void) | null
+  onerror: ((e: unknown) => void) | null
+  addEventListener(type: string, listener: (e: { data: string }) => void): void
+  close(): void
+}
+
+export interface PartnerRequester {
+  request<T>(command: Command<T>): Promise<T>
+  /** The API origin (no `/api`); needed by `upload`, `downloadUrl` and `events`. */
+  url?: string
+  getToken?(): string | undefined
+  fetch?: typeof fetch
+}
+
+const KNOWN_EVENT_KINDS = ['record_changed', 'share_added', 'share_removed', 'notification']
+
+const seg = (v: PartnerId) => encodeURIComponent(String(v))
+const rec = (collection: string, id?: PartnerId) =>
+  `/partner/records/${seg(collection)}${id === undefined ? '' : `/${seg(id)}`}`
+
+type Data<T> = { data: T }
+
+/** Pure command builders (one per route). */
+export const partnerCommands = {
+  me: () => cmd<PartnerMe>('GET', '/partner/me'),
+  updateMe: (patch: { first_name?: string; last_name?: string; phone?: string }) =>
+    cmd<PartnerMe>('PATCH', '/partner/me', undefined, patch),
+  workspace: () => cmd<PartnerWorkspaceInfo>('GET', '/partner/workspace'),
+  list: (collection: string, query: PartnerListQuery = {}) =>
+    cmd<PartnerRecordList>('GET', rec(collection), {
+      ...(query.filter ? { filter: JSON.stringify(query.filter) } : {}),
+      ...(query.sort ? { sort: query.sort } : {}),
+      ...(query.fields ? { fields: query.fields.join(',') } : {}),
+      ...(query.page != null ? { page: query.page } : {}),
+      ...(query.limit != null ? { limit: query.limit } : {})
+    }),
+  get: (collection: string, id: PartnerId) => cmd<PartnerRecord>('GET', rec(collection, id)),
+  create: (collection: string, data: PartnerRecord) =>
+    cmd<PartnerRecord>('POST', rec(collection), undefined, data),
+  update: (collection: string, id: PartnerId, data: PartnerRecord) =>
+    cmd<PartnerRecord>('PATCH', rec(collection, id), undefined, data),
+  move: (collection: string, id: PartnerId, transitionId: string, comment?: string) =>
+    cmd<{ ok: true; state: string }>('POST', `${rec(collection, id)}/move`, undefined, {
+      transition: transitionId,
+      ...(comment !== undefined ? { comment } : {})
+    }),
+  form: (collection: string, id: PartnerId) =>
+    cmd<Record<string, unknown>>('GET', `${rec(collection, id)}/form`),
+  files: (collection: string, id: PartnerId) =>
+    cmd<Record<string, unknown>[]>('GET', `${rec(collection, id)}/files`),
+  comments: (collection: string, id: PartnerId) =>
+    cmd<Record<string, unknown>[]>('GET', `${rec(collection, id)}/comments`),
+  comment: (collection: string, id: PartnerId, text: string) =>
+    cmd<Record<string, unknown>>('POST', `${rec(collection, id)}/comments`, undefined, { text }),
+  notifications: () => cmd<Record<string, unknown>[]>('GET', '/partner/notifications'),
+  markRead: (ids: (string | number)[]) =>
+    cmd<unknown>('POST', '/partner/notifications/read', undefined, { ids }),
+  team: () => cmd<Record<string, unknown>[]>('GET', '/partner/team'),
+  invite: (email: string) =>
+    cmd<{ status: 'sent' | 'waiting_for_staff' }>('POST', '/partner/team/invites', undefined, {
+      email
+    }),
+  updateMember: (
+    userId: PartnerId,
+    patch: { status?: 'active' | 'disabled'; is_org_admin?: boolean }
+  ) => cmd<unknown>('PATCH', `/partner/team/${seg(userId)}`, undefined, patch),
+  activity: (query: { since?: string; limit?: number } = {}) =>
+    cmd<Record<string, unknown>[]>('GET', '/partner/activity', {
+      ...(query.since ? { since: query.since } : {}),
+      ...(query.limit != null ? { limit: query.limit } : {})
+    }),
+  acceptInvite: (input: { code: string; name: string; password: string }) =>
+    cmd<unknown>('POST', '/partner/invites/accept', undefined, input)
+}
+
+export interface PartnerClient {
+  me(): Promise<PartnerMe>
+  updateMe(patch: { first_name?: string; last_name?: string; phone?: string }): Promise<PartnerMe>
+  workspace(): Promise<PartnerWorkspaceInfo>
+  list<T = PartnerRecord>(
+    collection: string,
+    query?: PartnerListQuery
+  ): Promise<PartnerRecordList<T>>
+  get<T = PartnerRecord>(collection: string, id: PartnerId): Promise<T>
+  create<T = PartnerRecord>(collection: string, data: PartnerRecord): Promise<T>
+  update<T = PartnerRecord>(collection: string, id: PartnerId, data: PartnerRecord): Promise<T>
+  move(
+    collection: string,
+    id: PartnerId,
+    transitionId: string,
+    comment?: string
+  ): Promise<{ ok: true; state: string }>
+  form(collection: string, id: PartnerId): Promise<Record<string, unknown>>
+  files(collection: string, id: PartnerId): Promise<Record<string, unknown>[]>
+  upload(
+    collection: string,
+    id: PartnerId,
+    file: Blob,
+    name: string
+  ): Promise<Record<string, unknown>>
+  downloadUrl(fileId: PartnerId): string
+  comments(collection: string, id: PartnerId): Promise<Record<string, unknown>[]>
+  comment(collection: string, id: PartnerId, text: string): Promise<Record<string, unknown>>
+  notifications(): Promise<Record<string, unknown>[]>
+  markRead(ids: (string | number)[]): Promise<unknown>
+  team(): Promise<Record<string, unknown>[]>
+  invite(email: string): Promise<{ status: 'sent' | 'waiting_for_staff' }>
+  updateMember(
+    userId: PartnerId,
+    patch: { status?: 'active' | 'disabled'; is_org_admin?: boolean }
+  ): Promise<unknown>
+  activity(query?: { since?: string; limit?: number }): Promise<Record<string, unknown>[]>
+  acceptInvite(input: { code: string; name: string; password: string }): Promise<unknown>
+  /** Live changes over EventSource; reconnects with backoff. Browser (EventSource) only. */
+  events(onEvent: (event: PartnerEvent) => void, opts?: PartnerEventsOptions): { close(): void }
+}
+
+/** A partner envelope in a thrown NivaroError or a parsed body, as a PartnerApiError. */
+function envelopeError(body: unknown, status: number): PartnerApiError | null {
+  const e = (body as PartnerError | null | undefined)?.error
+  if (e && typeof e === 'object' && typeof e.code === 'string') {
+    return new PartnerApiError({
+      code: e.code,
+      status,
+      message: typeof e.message === 'string' ? e.message : e.code
+    })
+  }
+  return null
+}
+
+function asPartnerError(err: unknown): unknown {
+  if (err instanceof NivaroError) return envelopeError(err.response, err.status) ?? err
+  return err
+}
+
+/** Builds `nivaro.partner` over a client's `request`. */
+export function createPartnerClient(client: PartnerRequester): PartnerClient {
+  const origin = () => {
+    if (!client.url) throw new Error('nivaro.partner needs the client url for this call.')
+    return `${client.url.replace(/\/$/, '')}/api`
+  }
+
+  const out: Record<string, unknown> = {}
+  for (const [name, build] of Object.entries(partnerCommands)) {
+    out[name] = async (...args: unknown[]) => {
+      const command = (build as (...a: unknown[]) => Command<unknown>)(...args)
+      let res: unknown
+      try {
+        res = await client.request(command)
+      } catch (err) {
+        throw asPartnerError(err)
+      }
+      // Lists keep { data, meta }; every other answer that wraps its payload in { data } is unwrapped.
+      if (
+        name !== 'list' &&
+        res &&
+        typeof res === 'object' &&
+        Object.keys(res).length === 1 &&
+        'data' in res
+      )
+        return (res as Data<unknown>).data
+      return res
+    }
+  }
+
+  out.downloadUrl = (fileId: PartnerId) => `${origin()}/partner/files/${seg(fileId)}`
+
+  out.upload = async (collection: string, id: PartnerId, file: Blob, name: string) => {
+    const path = `${rec(collection, id)}/files`
+    const form = new FormData()
+    form.append('file', file, name)
+    const headers: Record<string, string> = {}
+    const token = client.getToken?.()
+    if (token) headers.Authorization = `Bearer ${token}`
+    const doFetch = client.fetch ?? fetch
+    const res = await doFetch(`${origin()}${path}`, {
+      method: 'POST',
+      headers,
+      credentials: token ? 'omit' : 'include',
+      body: form
+    })
+    const body = await res.json().catch(() => null)
+    if (!res.ok) {
+      throw (
+        envelopeError(body, res.status) ??
+        new NivaroError({
+          message: res.statusText || `HTTP ${res.status}`,
+          status: res.status,
+          method: 'POST',
+          path,
+          response: body
+        })
+      )
+    }
+    return body && typeof body === 'object' && 'data' in body ? (body as Data<unknown>).data : body
+  }
+
+  out.events = (onEvent: (e: PartnerEvent) => void, opts: PartnerEventsOptions = {}) => {
+    const ES =
+      opts.eventSource ??
+      (globalThis as { EventSource?: PartnerEventsOptions['eventSource'] }).EventSource
+    if (!ES) {
+      throw new Error(
+        'nivaro.partner.events() needs EventSource, which this environment does not provide. Run it in a browser or pass opts.eventSource.'
+      )
+    }
+    const url = `${origin()}/partner/events`
+    const min = opts.minBackoffMs ?? 1000
+    const max = opts.maxBackoffMs ?? 30000
+    let delay = min
+    let closed = false
+    let source: PartnerEventSource | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const deliver = (raw: string, fallbackKind?: string) => {
+      try {
+        const parsed = JSON.parse(raw) as PartnerEvent
+        if (parsed && typeof parsed === 'object') {
+          onEvent(fallbackKind && !parsed.kind ? { ...parsed, kind: fallbackKind } : parsed)
+        }
+      } catch {
+        /* heartbeats and junk are ignored */
+      }
+    }
+
+    const connect = () => {
+      if (closed) return
+      const es = new ES(url, { withCredentials: true })
+      source = es
+      es.onopen = () => {
+        delay = min
+        opts.onOpen?.()
+      }
+      es.onmessage = (e) => deliver(e.data)
+      for (const kind of KNOWN_EVENT_KINDS) es.addEventListener(kind, (e) => deliver(e.data, kind))
+      es.onerror = (e) => {
+        es.close()
+        if (closed) return
+        opts.onError?.(e)
+        const wait = delay
+        delay = Math.min(delay * 2, max)
+        timer = setTimeout(connect, wait)
+      }
+    }
+    connect()
+
+    return {
+      close() {
+        closed = true
+        if (timer) clearTimeout(timer)
+        source?.close()
+      }
+    }
+  }
+
+  return out as unknown as PartnerClient
+}
