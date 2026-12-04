@@ -2,17 +2,20 @@ import type { Knex } from 'knex'
 import { db } from '../../db/index.js'
 import { castText, qi } from '../../db/sql-dialect.js'
 import type { CMSRelation, User } from '../../types.js'
-import { getPhysicalColumns, getRelations } from '../collections.js'
+import { appMap } from '../app-state.js'
+import { getRelations, metadataGeneration } from '../collections.js'
 import { partnerAccountState } from '../partner-accounts.js'
 import { partnerConfig, partnerViewFor } from './config.js'
 import { PartnerRefusal } from './errors.js'
 import { partnerCallerOf } from './membership.js'
-import type {
-  PartnerCaller,
-  PartnerCollectionView,
-  PartnerMay,
-  PartnerWall,
-  PartnerWorkspaceConfig
+import {
+  PARTNER_IDENT_RE as IDENT_RE,
+  PARTNER_MAY_RANK as MAY_RANK,
+  type PartnerCaller,
+  type PartnerCollectionView,
+  type PartnerMay,
+  type PartnerWall,
+  type PartnerWorkspaceConfig
 } from './types.js'
 
 /**
@@ -43,16 +46,18 @@ type Clause = { sql: string; bindings: unknown[] }
 type WallAction = 'read' | 'update' | 'delete'
 
 const DENY: Clause = { sql: '1=0', bindings: [] }
-const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
-const MAY_RANK: Record<PartnerMay, number> = { read: 1, reply: 2, edit: 3 }
+const LIVE_COLUMNS_TTL_MS = 60_000
 
 const lower = (v: unknown) => String(v ?? '').toLowerCase()
 const eq = (a: unknown, b: unknown) => a != null && b != null && lower(a) === lower(b)
 
-/** A request's answers (per user id), so one request asks once. */
+/** A request's answers (per user id), so one request asks once. Preview users are never kept
+ *  here: they share one id across organisations. */
 const perRequest = new WeakMap<object, Map<string, Promise<PartnerWall>>>()
 /** Preview users this process made → the caller they stand for. Never persisted, never a session. */
 const previewCallers = new WeakMap<object, PartnerCaller>()
+/** table → its live columns (lower-cased name → the spelling the database uses), per app. */
+const liveColumnCache = appMap<string, { at: number; gen: number; cols: Map<string, string> }>()
 
 // ─── who is asking ────────────────────────────────────────────────────────────
 
@@ -63,13 +68,15 @@ const previewCallers = new WeakMap<object, PartnerCaller>()
  *  - 'unknown' (a failed check), any state but 'active', no caller, a caller lookup that throws,
  *    a failed config read or a caller whose workspace is not configured = deny;
  *  - else partner.
- * Memoised per request object when `req` is passed.
+ * Memoised per request object when `req` is passed (never for a preview user: every preview
+ * user carries the same id, whatever organisation it stands for).
  */
 export function partnerWallOf(
   user: Pick<User, 'id'> | null | undefined,
   req?: object
 ): Promise<PartnerWall> {
-  if (!req) return resolveWall(user)
+  if (!req || isPartnerPreviewUser(user) || lower(user?.id) === PARTNER_PREVIEW_USER_ID)
+    return resolveWall(user)
   const key = String(user?.id ?? '')
   let byUser = perRequest.get(req)
   if (!byUser) {
@@ -145,10 +152,13 @@ export async function partnerWallSql(
   try {
     if (action === 'delete') return DENY
     if (action !== 'read' && action !== 'update') return DENY
+    const qualifier = partnerIdQualifier(idExpr)
+    if (!qualifier) return DENY
+    const id = `${qualifier}.${qi(db, 'id')}`
     const ctx = await wallContext(caller, collection)
     if (!ctx) return DENY
-    if (isChild(ctx.view)) return (await childClause(caller, ctx, idExpr)) ?? DENY
-    return await sharedClause(caller, ctx, idExpr, action)
+    if (isChild(ctx.view)) return (await childClause(caller, ctx, id)) ?? DENY
+    return await sharedClause(caller, ctx, id, action)
   } catch {
     return DENY
   }
@@ -294,23 +304,56 @@ function m2oOf(rels: CMSRelation[], collection: string, field: string): CMSRelat
   )
 }
 
-/** `idExpr` with its id column swapped for `column` (`"t"."id"` → `"t"."owner"`). */
-function besideId(idExpr: string, column: string): string {
-  const id = qi(db, 'id')
-  const col = qi(db, column)
-  if (idExpr === id || idExpr === 'id') return col
-  for (const suffix of [`.${id}`, '.id'])
-    if (idExpr.endsWith(suffix) && idExpr.length > suffix.length)
-      return `${idExpr.slice(0, -suffix.length)}.${col}`
-  throw new Error('partner wall: the id expression does not name an id column')
+/**
+ * The qualifier of a QUALIFIED id expression (`t.id`, `"t"."id"`, `` `t`.`id` ``, `[t].[id]`):
+ * the table or alias, as written. Null for anything else — a bare `id` above all, which inside
+ * the wall's EXISTS subqueries would bind to the inner table, not the outer row. The qualifier
+ * is a plain name, or a plain name quoted the way `knex`'s dialect quotes it.
+ */
+export function partnerIdQualifier(
+  idExpr: string,
+  knex: Knex = db as unknown as Knex
+): string | null {
+  if (typeof idExpr !== 'string') return null
+  const id = qi(knex, 'id')
+  for (const suffix of [`.${id}`, '.id']) {
+    if (!idExpr.endsWith(suffix)) continue
+    const qualifier = idExpr.slice(0, -suffix.length)
+    if (IDENT_RE.test(qualifier)) return qualifier
+    const m = /^["`[]([A-Za-z_][A-Za-z0-9_]{0,63})["`\]]$/.exec(qualifier)
+    if (m && qi(knex, m[1]) === qualifier) return qualifier
+  }
+  return null
 }
 
-/** Lower-cased live columns of `table`; throws when they cannot be read (= 1=0). */
-async function liveColumns(table: string): Promise<Set<string>> {
-  const cols = await getPhysicalColumns(table)
-  if (!cols) throw new Error('partner wall: table columns unreadable')
+/** `idExpr` (already a checked `<qualifier>.<id>`) with its id column swapped for `column`. */
+function besideId(idExpr: string, column: string): string {
+  const qualifier = partnerIdQualifier(idExpr)
+  if (!qualifier) throw new Error('partner wall: the id expression is not a qualified id column')
+  return `${qualifier}.${qi(db, column)}`
+}
+
+/**
+ * The live columns of `table`: lower-cased name → the spelling the database uses (Postgres
+ * quoted names are case-sensitive, so SQL always carries the live spelling). Cached per app for
+ * a minute and until the metadata changes; throws when they cannot be read or there are none
+ * (no such table) = 1=0.
+ */
+async function liveColumns(table: string): Promise<Map<string, string>> {
+  if (!IDENT_RE.test(table)) throw new Error('partner wall: not a plain table name')
+  const gen = metadataGeneration()
+  const hit = liveColumnCache.get(table)
+  if (hit && hit.gen === gen && Date.now() - hit.at < LIVE_COLUMNS_TTL_MS) return hit.cols
+  const info = (await db(table).columnInfo()) as Record<string, unknown>
+  const cols = new Map(Object.keys(info ?? {}).map((c) => [c.toLowerCase(), c] as const))
+  if (cols.size === 0) throw new Error('partner wall: no such table')
+  if (liveColumnCache.size >= 2000) liveColumnCache.clear()
+  liveColumnCache.set(table, { at: Date.now(), gen, cols })
   return cols
 }
+
+/** The live spelling of `name` on a table whose columns are `cols`; null when it is not there. */
+const liveName = (cols: Map<string, string>, name: string) => cols.get(name.toLowerCase()) ?? null
 
 /** The sharing-field branch of a shared view; null = no field branch (none, or broken). */
 async function fieldClause(
@@ -324,11 +367,12 @@ async function fieldClause(
     liveColumns(ctx.collection),
     getRelations(ctx.collection)
   ])
-  if (cols.has(field.toLowerCase())) {
+  const column = liveName(cols, field)
+  if (column) {
     // M2O: the column names the organisation's item.
     const rel = m2oOf(rels, ctx.collection, field)
     if (!rel || !eq(rel.one_collection, ctx.ws.orgCollection)) return null
-    return { sql: `${besideId(idExpr, field)} = ?`, bindings: [caller.orgItemId] }
+    return { sql: `${besideId(idExpr, column)} = ?`, bindings: [caller.orgItemId] }
   }
   // M2M: a junction row pairs the record with the organisation's item.
   const rel = rels.find(
@@ -342,10 +386,12 @@ async function fieldClause(
   if (![junction, parentFk, orgFk].every((x) => IDENT_RE.test(String(x ?? '')))) return null
   const far = m2oOf(rels, junction, orgFk)
   if (!far || !eq(far.one_collection, ctx.ws.orgCollection)) return null
-  const jcols = await getPhysicalColumns(junction)
-  if (!jcols?.has(parentFk.toLowerCase()) || !jcols.has(orgFk.toLowerCase())) return null
+  const jcols = await liveColumns(junction).catch(() => null)
+  const parentCol = jcols && liveName(jcols, parentFk)
+  const orgCol = jcols && liveName(jcols, orgFk)
+  if (!parentCol || !orgCol) return null
   return {
-    sql: `EXISTS (SELECT 1 FROM ${qi(db, junction)} pw_j WHERE pw_j.${qi(db, parentFk)} = ${idExpr} AND pw_j.${qi(db, orgFk)} = ?)`,
+    sql: `EXISTS (SELECT 1 FROM ${qi(db, junction)} pw_j WHERE pw_j.${qi(db, parentCol)} = ${idExpr} AND pw_j.${qi(db, orgCol)} = ?)`,
     bindings: [caller.orgItemId]
   }
 }
@@ -378,7 +424,7 @@ async function sharedClause(
   idExpr: string,
   action: 'read' | 'update'
 ): Promise<Clause> {
-  besideId(idExpr, 'id') // the id expression must name an id column (throws = 1=0)
+  besideId(idExpr, 'id') // the id expression must be a qualified id column (throws = 1=0)
   const parts: Clause[] = []
   if (action === 'read' || ctx.view.shareFieldMay === 'edit') {
     const field = await fieldClause(caller, ctx, idExpr)
@@ -404,7 +450,9 @@ async function childClause(
     liveColumns(ctx.collection),
     getRelations(ctx.collection)
   ])
-  if (!cols.has(ownerField.toLowerCase()) || !cols.has(parentField.toLowerCase())) return null
+  const ownerCol = liveName(cols, ownerField)
+  const parentCol = liveName(cols, parentField)
+  if (!ownerCol || !parentCol) return null
   const owner = m2oOf(rels, ctx.collection, ownerField)
   if (!owner || !eq(owner.one_collection, ctx.ws.orgCollection)) return null
   const parentRel = m2oOf(rels, ctx.collection, parentField)
@@ -413,7 +461,7 @@ async function childClause(
   const parentView = await partnerViewFor(caller.workspaceId, parent)
   if (!parentView || isChild(parentView)) return null
   const parentCols = await liveColumns(parent)
-  if (!parentCols.has('id')) return null
+  if (liveName(parentCols, 'id') !== 'id') return null
   const parentId = `pw_p.${qi(db, 'id')}`
   const visible = await sharedClause(
     caller,
@@ -423,8 +471,8 @@ async function childClause(
   )
   return {
     sql:
-      `(${besideId(idExpr, ownerField)} = ? AND EXISTS (SELECT 1 FROM ${qi(db, parent)} pw_p` +
-      ` WHERE ${parentId} = ${besideId(idExpr, parentField)} AND ${visible.sql}))`,
+      `(${besideId(idExpr, ownerCol)} = ? AND EXISTS (SELECT 1 FROM ${qi(db, parent)} pw_p` +
+      ` WHERE ${parentId} = ${besideId(idExpr, parentCol)} AND ${visible.sql}))`,
     bindings: [caller.orgItemId, ...visible.bindings]
   }
 }

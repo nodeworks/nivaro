@@ -136,6 +136,30 @@ describe('assertPartnerWriteKeys', () => {
     expect(() => fv.assertPartnerWriteKeys(QUOTES, ['price'])).not.toThrow()
   })
 
+  it('owner and parent fields are always refused, even when listed writable', async () => {
+    // REPLIES lists `quote` (its parent field) as writable: still refused on a write.
+    expect(await refusal(() => fv.assertPartnerWriteKeys(REPLIES, ['quote']))).toBe('NOT_ALLOWED')
+    const loose = { ...REPLIES, writable: ['body', 'quote', 'owner_supplier'] }
+    expect(await refusal(() => fv.assertPartnerWriteKeys(loose, ['owner_supplier']))).toBe(
+      'NOT_ALLOWED'
+    )
+    // Config-driven, not a fixed list: another view's owner / parent names are the locked ones.
+    const other = {
+      ...REPLIES,
+      writable: ['body', 'org', 'parent', 'quote', 'owner_supplier'],
+      ownerField: 'org',
+      parentField: 'parent'
+    }
+    expect(await refusal(() => fv.assertPartnerWriteKeys(other, ['org']))).toBe('NOT_ALLOWED')
+    expect(await refusal(() => fv.assertPartnerWriteKeys(other, ['parent']))).toBe('NOT_ALLOWED')
+    expect(() =>
+      fv.assertPartnerWriteKeys(other, ['quote', 'owner_supplier', 'body'])
+    ).not.toThrow()
+    const mixed = { ...other, writable: [...other.writable, 'Org'] }
+    expect(await refusal(() => fv.assertPartnerWriteKeys(mixed, ['Org']))).toBe('NOT_ALLOWED')
+    expect(() => fv.assertPartnerWriteKeys(REPLIES, ['body'])).not.toThrow()
+  })
+
   it('a key outside writable = NOT_ALLOWED, message names no field', async () => {
     expect(await refusal(() => fv.assertPartnerWriteKeys(QUOTES, ['price', 'secret']))).toBe(
       'NOT_ALLOWED'

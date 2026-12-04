@@ -1,7 +1,12 @@
 import type { User } from '../../types.js'
 import { partnerViewFor } from './config.js'
 import { PartnerRefusal } from './errors.js'
-import type { PartnerCaller, PartnerCollectionView, PartnerMay } from './types.js'
+import {
+  PARTNER_IDENT_RE as IDENT_RE,
+  PARTNER_MAY_RANK as MAY_RANK,
+  type PartnerCaller,
+  type PartnerCollectionView
+} from './types.js'
 import { partnerMayOn, partnerParentCollection, partnerWallOf } from './wall.js'
 
 /**
@@ -12,11 +17,9 @@ import { partnerMayOn, partnerParentCollection, partnerWallOf } from './wall.js'
  * whose message names no field: a hidden field must not be told apart from a missing one.
  */
 
-const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const OPERATOR_RE = /^_[A-Za-z_]{1,32}$/
 const MAX_FILTER_DEPTH = 16
 const MAX_FILTER_NODES = 500
-const MAY_RANK: Record<PartnerMay, number> = { read: 1, reply: 2, edit: 3 }
 
 const invalid = () => new PartnerRefusal('INVALID')
 const absent = (v: unknown) => v === undefined || v === null || v === ''
@@ -44,9 +47,18 @@ export function partnerReadableFields(view: PartnerCollectionView): string[] {
   return view.readable.includes('id') ? [...view.readable] : ['id', ...view.readable]
 }
 
-/** Throws NOT_ALLOWED for any key outside `writable` (the message names no field). */
+/**
+ * Throws NOT_ALLOWED for any key outside `writable`, and ALWAYS for the view's owner and parent
+ * fields (whatever `writable` says, in any letter case): a partner never moves a row to another
+ * organisation or under another parent. The message names no field.
+ */
 export function assertPartnerWriteKeys(view: PartnerCollectionView, keys: string[]): void {
-  for (const k of keys) if (!view.writable.includes(k)) throw new PartnerRefusal('NOT_ALLOWED')
+  const locked = [view.ownerField, view.parentField]
+    .filter((f): f is string => !!f)
+    .map((f) => f.toLowerCase())
+  for (const k of keys)
+    if (!view.writable.includes(k) || locked.includes(String(k).toLowerCase()))
+      throw new PartnerRefusal('NOT_ALLOWED')
 }
 
 /**

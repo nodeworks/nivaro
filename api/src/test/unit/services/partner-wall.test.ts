@@ -312,6 +312,18 @@ describe('partnerWallOf', () => {
     }
   })
 
+  it('preview users are never memoised: two orgs in one request each get their own', async () => {
+    const req = {}
+    const a = await wall.partnerPreviewUser(ORG_A)
+    const b = await wall.partnerPreviewUser(ORG_B)
+    const wa = await wall.partnerWallOf(a, req)
+    const wb = await wall.partnerWallOf(b, req)
+    expect(wa.kind === 'partner' && wa.caller.orgId).toBe(ORG_A)
+    expect(wb.kind === 'partner' && wb.caller.orgId).toBe(ORG_B)
+    // A copy of a preview user in the same request is still denied, not handed a cached caller.
+    expect(await wall.partnerWallOf({ ...a }, req)).toEqual({ kind: 'deny' })
+  })
+
   it('is memoised per request object', async () => {
     const req = {}
     await wall.partnerWallOf(USER_A, req)
@@ -398,6 +410,74 @@ describe('applyPartnerWall — shared collection', () => {
     expect(built.sql).not.toContain(ORG_A)
     expect(built.bindings).toContain('sup-a')
     expect(built.bindings).toContain(ORG_A)
+  })
+
+  it('a bare id expression = 1=0 (it would bind to the inner table of the EXISTS)', async () => {
+    await share(1, ORG_A, 'read') // share row id 1, item '1': a bare id would match every quote
+    for (const bare of ['"id"', 'id', '[id]', '`id`'])
+      expect(await wall.partnerWallSql(CALLER_A, 'quotes', bare, 'read')).toEqual({
+        sql: '1=0',
+        bindings: []
+      })
+    const q = d('quotes').select('id')
+    await wall.applyPartnerWall(q, 'quotes', USER_A, 'read', { idExpr: '"id"' })
+    expect(await q).toEqual([])
+  })
+
+  it('an aliased, qualified id expression works', async () => {
+    await share(2, ORG_A, 'read')
+    for (const idExpr of ['t."id"', '"t"."id"', 't.id']) {
+      const q = d('quotes as t').select('t.id').orderBy('t.id')
+      await wall.applyPartnerWall(q, 'quotes', USER_A, 'read', { idExpr })
+      expect((await q).map((r: { id: number }) => r.id)).toEqual([1, 2])
+    }
+  })
+
+  it('partnerIdQualifier: qualified ids in each dialect quoting pass, anything else is refused', () => {
+    const k = (client: string) => ({ client: { config: { client } } }) as unknown as Knex
+    const cases: Array<[string, string, string | null]> = [
+      ['pg', '"t"."id"', '"t"'],
+      ['pg', 't."id"', 't'],
+      ['pg', 't.id', 't'],
+      ['pg', '"id"', null],
+      ['pg', '`t`.`id`', null],
+      ['mysql', '`t`.`id`', '`t`'],
+      ['mysql', 't.`id`', 't'],
+      ['mysql', '"t"."id"', null],
+      ['mssql', '[t].[id]', '[t]'],
+      ['mssql', 't.[id]', 't'],
+      ['mssql', '[id]', null],
+      ['mssql', '[t"].[id]', null],
+      ['better-sqlite3', '"quotes"."id"', '"quotes"'],
+      ['better-sqlite3', 'id', null],
+      ['better-sqlite3', 'a.b.id', null],
+      ['better-sqlite3', 'x) OR 1=1 --.id', null],
+      ['better-sqlite3', '.id', null]
+    ]
+    for (const [client, idExpr, want] of cases)
+      expect([client, idExpr, wall.partnerIdQualifier(idExpr, k(client))]).toEqual([
+        client,
+        idExpr,
+        want
+      ])
+  })
+
+  it('a missing junction table = the M2M branch is 1=0', async () => {
+    await setViews({ share_field: 'invited' })
+    await d('nivaro_relations')
+      .where({ many_collection: 'quote_invites' })
+      .update({ many_collection: 'gone_invites' })
+    expect(await visible('quotes', USER_A)).toEqual([])
+    await share(4, ORG_A, 'read')
+    expect(await visible('quotes', USER_A)).toEqual([4])
+  })
+
+  it('config field names in another letter case emit the live column spelling', async () => {
+    await setViews({ share_field: 'SUPPLIER' })
+    const built = await wall.partnerWallSql(CALLER_A, 'quotes', '"quotes"."id"', 'read')
+    expect(built.sql).toContain('"quotes"."supplier"')
+    expect(built.sql).not.toContain('SUPPLIER')
+    expect(await visible('quotes', USER_A)).toEqual([1])
   })
 
   it('an unusable collection name or id expression = 1=0', async () => {
