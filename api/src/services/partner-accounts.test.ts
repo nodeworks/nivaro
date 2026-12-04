@@ -28,9 +28,31 @@ vi.mock('../db/index.js', () => {
   })
   return { db, _staticDb: db, _backgroundDb: null, resolveDb: () => db }
 })
+// The partner tables of this app (services/partner/config.ts), steered per test.
+const partnerDb = vi.hoisted(() => ({
+  tables: true as boolean | 'throw',
+  hosts: [] as unknown[],
+  config: 'ok' as 'ok' | 'throw'
+}))
+vi.mock('./partner/config.js', () => ({
+  partnerTablesPresent: vi.fn(async () => {
+    if (partnerDb.tables === 'throw') throw new Error('db blip')
+    return partnerDb.tables
+  }),
+  partnerConfig: vi.fn(async () => {
+    if (partnerDb.config === 'throw') throw new Error('db blip')
+    // Tables missing = an empty config (services/partner/config.ts).
+    return {
+      workspaces: new Map(),
+      hosts: partnerDb.tables === true ? partnerDb.hosts : [],
+      views: new Map()
+    }
+  })
+}))
 
 import { roleAllowsSignIn } from '../auth/role-sign-in.js'
 import { config } from '../config.js'
+import { runWithTenantDb } from '../db/tenant-context.js'
 import {
   directTokenSignInRefused,
   forgetPartnerAccount,
@@ -39,10 +61,15 @@ import {
   PARTNER_STALE_MAX_MS,
   partnerAccountIds,
   partnerAccountState,
+  partnerAccountsActive,
+  partnerSecondFactor,
   partnerSetupOpen,
   partnerSignInRefusal,
+  registerCorePartnerAccountCheck,
+  registerCorePartnerAccountLister,
   registerPartnerAccountCheck,
   registerPartnerAccountLister,
+  registerPartnerSecondFactor,
   resetPartnerAccountsForTest,
   withoutPartnerAccounts
 } from './partner-accounts.js'
@@ -54,6 +81,9 @@ const saved = { ...process.env }
 
 beforeEach(() => {
   resetPartnerAccountsForTest()
+  partnerDb.tables = true
+  partnerDb.hosts = []
+  partnerDb.config = 'ok'
   for (const k of Object.keys(states)) delete states[k]
   registerPartnerAccountCheck(async (id) => {
     const s = states[id]
@@ -315,14 +345,16 @@ describe('stream identity (graphql-sse, view / events streams, graphql-ws)', () 
 })
 
 describe('realtime tier', () => {
-  it('refuses direct tokens only on the realtime tier with partner hosts configured', () => {
-    expect(directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOSTS: '[]' })).toBe(true)
-    expect(directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOST_PROOF: 'x' })).toBe(
+  it('refuses direct tokens only on the realtime tier with partner hosts configured', async () => {
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOSTS: '[]' })).toBe(
       true
     )
-    expect(directTokenSignInRefused({ NIVARO_ROLE: 'realtime' })).toBe(false)
-    expect(directTokenSignInRefused({ NIVARO_ROLE: 'web', PARTNER_HOSTS: '[]' })).toBe(false)
-    expect(directTokenSignInRefused({ PARTNER_HOSTS: '[]' })).toBe(false)
+    expect(
+      await directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOST_PROOF: 'x' })
+    ).toBe(true)
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'realtime' })).toBe(false)
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'web', PARTNER_HOSTS: '[]' })).toBe(false)
+    expect(await directTokenSignInRefused({ PARTNER_HOSTS: '[]' })).toBe(false)
   })
 
   it('wiring: socket.io View-as + static token and graphql-ws static token honour it; tickets do not', () => {
@@ -331,11 +363,13 @@ describe('realtime tier', () => {
       io.indexOf('const onAuth = async'),
       io.indexOf('const mintedForThisTenant')
     )
-    const gate = onAuth.indexOf('if (directTokenSignInRefused()) return')
+    const gate = onAuth.indexOf('if (await directTokenSignInRefused()) return')
     expect(gate).toBeGreaterThan(onAuth.indexOf('ws:token:'))
     expect(gate).toBeLessThan(onAuth.indexOf("token.startsWith('nvm_')"))
     const gql = readFileSync(new URL('../plugins/graphql.ts', import.meta.url), 'utf8')
-    expect(gql).toContain('else if (token && !directTokenSignInRefused())')
+    expect(gql).toContain('else if (token && !(await inTenant(() => directTokenSignInRefused())))')
+    const auth = readFileSync(new URL('../middleware/authenticate.ts', import.meta.url), 'utf8')
+    expect(auth).toContain('(await directTokenSignInRefused())')
   })
 
   it('wiring: the pending-access timer re-runs the partner rule before signing in fully', () => {
@@ -402,6 +436,146 @@ describe('account lister (bulk people lists)', () => {
     registerPartnerAccountLister(async () => ['p-1'])
     process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
     expect([...(await partnerAccountIds({ fresh: true }))]).toEqual([])
+  })
+})
+
+describe('core partner accounts (partner workspaces)', () => {
+  const core: Record<string, 'active' | 'pending' | 'disabled' | 'throw' | undefined> = {}
+  beforeEach(() => {
+    resetPartnerAccountsForTest()
+    for (const k of Object.keys(core)) delete core[k]
+    registerCorePartnerAccountCheck(async (id) => {
+      const s = core[id]
+      if (s === 'throw') throw new Error('db blip')
+      return s ?? null
+    })
+  })
+
+  it('runs per app wherever the partner tables are there, in every deployment mode', async () => {
+    core.C = 'active'
+    expect(await partnerAccountsActive()).toBe(true)
+    expect(await partnerAccountState('C')).toBe('active')
+    forgetPartnerAccount()
+    process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
+    expect(await partnerAccountState('C')).toBe('active')
+    expect(await partnerAccountState('S')).toBeNull()
+  })
+
+  it('tables missing: never asked, nobody is a partner account (staff unaffected)', async () => {
+    partnerDb.tables = false
+    core.C = 'disabled'
+    expect(await partnerAccountsActive()).toBe(false)
+    expect(await partnerAccountState('C')).toBeNull()
+    expect(await partnerSignInRefusal({ host: null, userId: 'S', session: null })).toBeNull()
+  })
+
+  it('a failing table check is a failing check: stale verdict on internal paths, else unknown', async () => {
+    core.C = 'active'
+    expect(await partnerAccountState('C')).toBe('active')
+    partnerDb.tables = 'throw'
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await partnerAccountState('C', { fresh: true, onError: 'stale' })).toBe('active')
+    expect(await partnerAccountState('N', { fresh: true, onError: 'stale' })).toBe('unknown')
+    expect(await partnerAccountState('C', { fresh: true, onError: 'refuse' })).toBe('unknown')
+  })
+
+  it('an extension answer that is not null wins; null leaves the core answer', async () => {
+    core.C = 'active'
+    core.E = 'active'
+    registerPartnerAccountCheck(async (id) => (id === 'E' ? 'disabled' : null))
+    expect(await partnerAccountState('C')).toBe('active')
+    expect(await partnerAccountState('E')).toBe('disabled')
+    // Multi-tenant: only core runs.
+    forgetPartnerAccount()
+    process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
+    expect(await partnerAccountState('E')).toBe('active')
+  })
+
+  it('the core lister runs per app in every mode; extension listers not on multi-tenant', async () => {
+    registerCorePartnerAccountLister(async () => ['c-1'])
+    registerPartnerAccountLister(async () => ['e-1'])
+    expect([...(await partnerAccountIds({ fresh: true }))].sort()).toEqual(['C-1', 'E-1'])
+    process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
+    expect([...(await partnerAccountIds({ fresh: true }))]).toEqual(['C-1'])
+    partnerDb.tables = false
+    expect([...(await partnerAccountIds({ fresh: true }))]).toEqual([])
+  })
+
+  it('a second-factor check registered twice is asked once', async () => {
+    let calls = 0
+    const fn = async () => {
+      calls++
+      return 'email' as const
+    }
+    registerPartnerSecondFactor(fn)
+    registerPartnerSecondFactor(fn)
+    expect(await partnerSecondFactor({ id: 'C' })).toBe('email')
+    expect(calls).toBe(1)
+  })
+
+  it('registering the same core check twice keeps one', async () => {
+    let calls = 0
+    const fn = async () => {
+      calls++
+      return null
+    }
+    resetPartnerAccountsForTest()
+    registerCorePartnerAccountCheck(fn)
+    registerCorePartnerAccountCheck(fn)
+    await partnerAccountState('Z')
+    expect(calls).toBe(1)
+  })
+})
+
+describe('realtime tier: partner hosts in the database', () => {
+  const RT = { NIVARO_ROLE: 'realtime' }
+  const CLOUD_RT = { ...RT, CLOUD_META_DB_URL: 'postgres://meta@127.0.0.1:1/meta' }
+  const inApp = <T>(id: string, fn: () => Promise<T>) =>
+    new Promise<T>((resolve, reject) => {
+      runWithTenantDb({} as never, id, () => void fn().then(resolve, reject), id)
+    })
+
+  it('the first request after a start with no partner tables is allowed (nothing primed)', async () => {
+    partnerDb.tables = false
+    expect(await directTokenSignInRefused(RT)).toBe(false)
+  })
+
+  it('partner host rows refuse; none allow; a failed read refuses and is not kept', async () => {
+    partnerDb.hosts = [{ id: 1 }]
+    expect(await directTokenSignInRefused(RT)).toBe(true)
+    resetPartnerAccountsForTest()
+    partnerDb.hosts = []
+    expect(await directTokenSignInRefused(RT)).toBe(false)
+    resetPartnerAccountsForTest()
+    partnerDb.config = 'throw'
+    expect(await directTokenSignInRefused(RT)).toBe(true)
+    partnerDb.config = 'ok'
+    expect(await directTokenSignInRefused(RT)).toBe(false)
+    // Never on a web process.
+    partnerDb.hosts = [{ id: 1 }]
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'web' })).toBe(false)
+  })
+
+  it('multi-tenant: refused outside an app (nothing read), judged per app inside one', async () => {
+    const { partnerConfig } = await import('./partner/config.js')
+    vi.mocked(partnerConfig).mockClear()
+    partnerDb.hosts = []
+    expect(await directTokenSignInRefused(CLOUD_RT)).toBe(true)
+    expect(partnerConfig).not.toHaveBeenCalled()
+    expect(await inApp('tenant-a', () => directTokenSignInRefused(CLOUD_RT))).toBe(false)
+    partnerDb.hosts = [{ id: 1 }]
+    expect(await inApp('tenant-b', () => directTokenSignInRefused(CLOUD_RT))).toBe(true)
+    // Each app keeps its own answer.
+    expect(await inApp('tenant-a', () => directTokenSignInRefused(CLOUD_RT))).toBe(false)
+  })
+
+  it('an answer made outside an app never answers for an app', async () => {
+    // Single-app process: the outside answer is cached for the process's own app only.
+    partnerDb.hosts = [{ id: 1 }]
+    expect(await directTokenSignInRefused(RT)).toBe(true)
+    partnerDb.hosts = []
+    expect(await inApp('tenant-a', () => directTokenSignInRefused(RT))).toBe(false)
+    expect(await inApp('tenant-c', () => directTokenSignInRefused(RT))).toBe(false)
   })
 })
 

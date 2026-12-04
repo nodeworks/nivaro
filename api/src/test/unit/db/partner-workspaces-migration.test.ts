@@ -48,6 +48,7 @@ const TABLES: Record<string, string[]> = {
     'is_org_admin',
     'status',
     'setup_until',
+    'email_factor',
     'invited_by',
     'created_at',
     'updated_at'
@@ -208,6 +209,7 @@ describe('migration 603: partner workspaces', () => {
     const m = await db('nivaro_partner_members').first()
     expect(m.status).toBe('pending')
     expect(Boolean(m.is_org_admin)).toBe(false)
+    expect(Boolean(m.email_factor)).toBe(false)
     const v = await db('nivaro_partner_collections').first()
     expect(v.share_field_may).toBe('read')
     expect(Boolean(v.may_create)).toBe(false)
@@ -264,6 +266,28 @@ describe('migration 603: partner workspaces', () => {
       await down(bare)
     } finally {
       await bare.destroy()
+    }
+  })
+
+  it('a members table made before email_factor gets it (default false) on the next run', async () => {
+    const older = knex({
+      client: 'better-sqlite3',
+      connection: { filename: ':memory:' },
+      useNullAsDefault: true,
+      pool: { min: 1, max: 1, afterCreate: sqliteAfterCreate }
+    })
+    try {
+      await older.schema.createTable('nivaro_partner_members', (t) => {
+        t.uuid('user_id').primary()
+        t.uuid('org_id').notNullable()
+        t.string('status', 16).notNullable().defaultTo('pending')
+      })
+      await older('nivaro_partner_members').insert({ user_id: WS, org_id: ORG })
+      await up(older)
+      expect(await older.schema.hasColumn('nivaro_partner_members', 'email_factor')).toBe(true)
+      expect(Boolean((await older('nivaro_partner_members').first()).email_factor)).toBe(false)
+    } finally {
+      await older.destroy()
     }
   })
 

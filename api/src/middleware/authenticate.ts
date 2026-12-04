@@ -804,8 +804,9 @@ async function authenticateIdentity(req: FastifyRequest, reply: FastifyReply) {
   // The realtime tier runs no partner account check: there, with partner hosts configured, no
   // credential in an Authorization header signs anything in — static, View-as, API key,
   // run-as-key, phone or OAuth alike (partner-accounts.ts directTokenSignInRefused); stream
-  // tickets minted on a web process (judged there) stay accepted.
-  if (directTokenSignInRefused() && (req.headers.authorization ?? '').trim() !== '') {
+  // tickets minted on a web process (judged there) stay accepted. Judged inside the request's
+  // app (its partner host rows), only when an Authorization header is there at all.
+  if ((req.headers.authorization ?? '').trim() !== '' && (await directTokenSignInRefused())) {
     req.authMethod = 'token'
     throw httpError(401, 'Sign in through the app to continue.', 'DIRECT_TOKEN_REFUSED')
   }
