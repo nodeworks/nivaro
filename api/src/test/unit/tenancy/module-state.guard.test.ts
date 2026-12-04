@@ -825,6 +825,9 @@ const SHARED: Record<string, string> = {
     'partner account checks extensions register at boot (code); never run on a multi-tenant deployment (partnerAccountsActive)',
   'services/partner-accounts.ts :: factorChecks':
     'second-factor checks extensions register at boot (code); only read for partner accounts, never on a multi-tenant deployment',
+  'services/partner-accounts.ts :: accountListers':
+    'partner account listers extensions register at boot (code); never run on a multi-tenant deployment (partnerAccountIds)',
+  'services/partner-accounts.ts :: lastListWarnAt': DIAG,
   'services/partner-accounts.ts :: lastStaleWarnAt': DIAG,
   'services/partner-hosts.ts :: extraRoutes':
     'route prefixes extensions allow on partner hosts at boot; partner hosts are off on any multi-tenant deployment (loadPartnerHosts)',

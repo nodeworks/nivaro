@@ -402,7 +402,7 @@ function roleIsAdmin(role: Pick<Role, 'admin_access'> | null | undefined): boole
 async function hydrateRole(
   req: FastifyRequest,
   user: User,
-  opts?: { touch?: boolean; session?: boolean }
+  opts?: { touch?: boolean; session?: boolean; partnerOnHost?: boolean }
 ) {
   // The role row WITH the account's Nivaro Hub break-glass grant, one statement
   // (services/break-glass-grants.ts): a grant that has ended (or cannot be read) runs as the
@@ -418,7 +418,9 @@ async function hydrateRole(
   // A role with sign-in turned off (app_access false) admits no person by any
   // credential — the one place every sign-in path passes (services/users.ts
   // roleAllowsSignIn). A session ends here, so the next page asks for sign-in.
-  if (!roleAllowsSignIn(role, user)) {
+  // A partner account's session on its own partner host (judged by sessionPrincipal just before:
+  // the host matches and the account is 'active' / 'pending') is admitted whatever the role says.
+  if (!roleAllowsSignIn(role, user, { partnerOnHost: opts?.partnerOnHost === true })) {
     if (opts?.session) await req.session.destroy()
     throw httpError(
       401,
@@ -841,6 +843,16 @@ async function endSession(req: FastifyRequest): Promise<void> {
   }
 }
 
+/** Routes only a SETUP-ONLY partner session may call (partnerPrincipalGate). */
+const PARTNER_ENROL_ONLY_IN_SETUP = new Set(['/api/two-factor/setup', '/api/two-factor/verify'])
+
+/** The request path the partner rules judge: the matched route pattern when there is one (no
+ *  `..` or `//` trick reaches a route under another name), else the URL without its query. */
+function partnerPath(req: FastifyRequest): string {
+  const pattern = req.routeOptions?.url
+  return typeof pattern === 'string' && pattern ? pattern : String(req.url ?? '').split('?')[0]
+}
+
 /** Session fields an upgraded (setup → full) partner session keeps on its new id. */
 const PARTNER_UPGRADE_KEEPS = [
   'userId',
@@ -905,6 +917,14 @@ export async function partnerPrincipalGate(req: FastifyRequest, partner: Partner
       throw refuseIdentity(req, 'Sign in again.', 'PARTNER_SETUP_EXPIRED')
     }
   }
+  // A full partner session never changes its own second factor (no self-service change: the
+  // people who manage partner accounts reset it). TOTP enrolment is for setup-only sessions.
+  if (!req.session.partnerSetup && PARTNER_ENROL_ONLY_IN_SETUP.has(partnerPath(req)))
+    throw httpError(
+      403,
+      'Your second sign-in step can be changed only by the people who manage your account.',
+      'PARTNER_FACTOR_LOCKED'
+    )
   if (req.session.partnerSetup) {
     const pattern = req.routeOptions?.url
     if (
@@ -1086,7 +1106,13 @@ async function authenticateCredential(req: FastifyRequest, reply: FastifyReply) 
     throw httpError(401, 'Unauthorized', signedIn.code)
   }
   req.authMethod = 'session'
-  await hydrateRole(req, signedIn.user, { session: true })
+  // sessionPrincipal applied the partner rule: on a partner host only a session signed in on THIS
+  // host, of an 'active' or 'pending' partner account, gets here.
+  const partner = partnerHostOf(req)
+  await hydrateRole(req, signedIn.user, {
+    session: true,
+    partnerOnHost: !!partner && !partner.strict && req.session.partnerHost === partner.host
+  })
 }
 
 export type SessionPrincipal =

@@ -29,6 +29,7 @@ vi.mock('../db/index.js', () => {
   return { db, _staticDb: db, _backgroundDb: null, resolveDb: () => db }
 })
 
+import { roleAllowsSignIn } from '../auth/role-sign-in.js'
 import { config } from '../config.js'
 import {
   directTokenSignInRefused,
@@ -36,11 +37,14 @@ import {
   PARTNER_CHECK_BACKOFF_MS,
   PARTNER_CHECK_TIMEOUT_MS,
   PARTNER_STALE_MAX_MS,
+  partnerAccountIds,
   partnerAccountState,
   partnerSetupOpen,
   partnerSignInRefusal,
   registerPartnerAccountCheck,
-  resetPartnerAccountsForTest
+  registerPartnerAccountLister,
+  resetPartnerAccountsForTest,
+  withoutPartnerAccounts
 } from './partner-accounts.js'
 import { handshakeSessionUser } from './socket-handshake-session.js'
 import { loadStreamIdentity, recheckStreamIdentity } from './stream-ticket.js'
@@ -340,5 +344,69 @@ describe('realtime tier', () => {
     const timer = io.slice(start, io.indexOf('ACCESS_PENDING_RECHECK_MS', start))
     expect(timer.indexOf('partnerSignInRefusal({ host: null, userId: fresh.id')).toBeGreaterThan(-1)
     expect(timer.indexOf('partnerSignInRefusal')).toBeLessThan(timer.indexOf('signIn(fresh, bind)'))
+  })
+})
+
+describe('a setup-only session asks fresh', () => {
+  it('sees an account turn active at once (no 30 s old pending)', async () => {
+    states.P = 'pending'
+    const setup = { partnerHost: 'portal.test', partnerSetup: true }
+    expect(await partnerSignInRefusal({ host: PORTAL, userId: 'P', session: setup })).toBeNull()
+    expect(await partnerAccountState('P')).toBe('pending')
+    states.P = 'active'
+    // A full session reads the cache (still 'pending' for up to 30 s) …
+    expect(await partnerAccountState('P')).toBe('pending')
+    // … a setup-only one asks again, and refreshes the cache for the rest of the request.
+    expect(await partnerSignInRefusal({ host: PORTAL, userId: 'P', session: setup })).toBeNull()
+    expect(await partnerAccountState('P')).toBe('active')
+  })
+})
+
+describe('account lister (bulk people lists)', () => {
+  it('none registered = no partner accounts; upper-cased; cached 30 s', async () => {
+    expect([...(await partnerAccountIds())]).toEqual([])
+    let calls = 0
+    registerPartnerAccountLister(async () => {
+      calls++
+      return ['ab-1', 'Ab-2', '']
+    })
+    expect([...(await partnerAccountIds())].sort()).toEqual(['AB-1', 'AB-2'])
+    await partnerAccountIds()
+    expect(calls).toBe(1)
+    expect(await withoutPartnerAccounts([{ id: 'ab-1' }, { id: 'staff' }, { id: 'AB-2' }])).toEqual(
+      [{ id: 'staff' }]
+    )
+  })
+
+  it('a failing lister keeps the last list; with none read yet the caller fails (never includes them)', async () => {
+    let fail = true
+    registerPartnerAccountLister(async () => {
+      if (fail) throw new Error('db down')
+      return ['p-1']
+    })
+    await expect(partnerAccountIds()).rejects.toMatchObject({ code: 'PARTNER_LIST_FAILED' })
+    await expect(withoutPartnerAccounts([{ id: 'x' }])).rejects.toBeTruthy()
+    fail = false
+    expect([...(await partnerAccountIds({ fresh: true }))]).toEqual(['P-1'])
+    fail = true
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect([...(await partnerAccountIds({ fresh: true }))]).toEqual(['P-1'])
+  })
+
+  it('is inert on a multi-tenant deployment', async () => {
+    registerPartnerAccountLister(async () => ['p-1'])
+    process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
+    expect([...(await partnerAccountIds({ fresh: true }))]).toEqual([])
+  })
+})
+
+describe('an app-access-off role (roleAllowsSignIn)', () => {
+  it('admits a partner account only on its partner host; machine accounts as before', () => {
+    const off = { app_access: false }
+    expect(roleAllowsSignIn(off, {})).toBe(false)
+    expect(roleAllowsSignIn(off, {}, { partnerOnHost: true })).toBe(true)
+    expect(roleAllowsSignIn(off, { account_kind: 'integration' })).toBe(true)
+    expect(roleAllowsSignIn({ app_access: true }, {})).toBe(true)
+    expect(roleAllowsSignIn(null, {})).toBe(true)
   })
 })

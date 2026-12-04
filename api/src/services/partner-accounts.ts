@@ -2,7 +2,7 @@ import type { Redis } from 'ioredis'
 import { hashPassword } from '../auth/password-hash.js'
 import { revokeUserSessions } from '../auth/session.js'
 import { db } from '../db/index.js'
-import { appMap } from './app-state.js'
+import { appBox, appMap } from './app-state.js'
 import { isMultiTenant } from './deployment-mode.js'
 import type { PartnerHost } from './partner-hosts.js'
 import { isRealtimeRole } from './process-role.js'
@@ -49,6 +49,8 @@ export type PartnerAccountAnswer =
   | { state: PartnerAccountState; setupUntil?: Date | string | number | null }
 export type PartnerAccountCheck = (userId: string) => Promise<PartnerAccountAnswer>
 export type PartnerSecondFactorCheck = (userId: string) => Promise<'totp' | 'email' | null>
+/** Every partner account's user id (any state), for bulk people lists that must leave them out. */
+export type PartnerAccountLister = () => Promise<Iterable<string>>
 /** How a failing check is read: 'refuse' = 'unknown' (partner hosts, credential changes);
  *  'stale' = the cached verdict if younger than PARTNER_STALE_MAX_MS, else 'unknown'. */
 export type PartnerCheckOnError = 'refuse' | 'stale'
@@ -72,6 +74,9 @@ const STATES = new Set<unknown>(['active', 'pending', 'disabled', null])
 
 const accountChecks: PartnerAccountCheck[] = []
 const factorChecks: PartnerSecondFactorCheck[] = []
+const accountListers: PartnerAccountLister[] = []
+/** Per app: the last full list of partner account ids (upper case) and when it was read. */
+const listedIds = appBox<{ ids: Set<string>; at: number } | null>(() => null)
 /** Per app (appMap) and user id (upper case): the last verdict, its setup window, when read.
  *  Kept past the cache window for stale-if-error on internal paths (bounded, ≤ 5 min used). */
 type Cached = { v: PartnerAccountState | null; setupUntil: number | null; at: number }
@@ -88,6 +93,65 @@ export function registerPartnerAccountCheck(fn: PartnerAccountCheck): void {
 /** ctx.partnerHosts.registerSecondFactor: a second factor an extension provides ('email'). */
 export function registerPartnerSecondFactor(fn: PartnerSecondFactorCheck): void {
   if (typeof fn === 'function') factorChecks.push(fn)
+}
+
+/** ctx.partnerHosts.registerAccountLister: every partner account's user id, so bulk people lists
+ *  (pickers, the directory, announcements, required help videos) leave partner accounts out. */
+export function registerPartnerAccountLister(fn: PartnerAccountLister): void {
+  if (typeof fn === 'function') accountListers.push(fn)
+}
+
+/** How long one read of every partner account id is used before it is read again. */
+export const PARTNER_LIST_CACHE_MS = 30_000
+
+/**
+ * Every partner account's user id (upper case), from the registered listers; empty when none is
+ * registered or on a multi-tenant deployment. Cached per app for PARTNER_LIST_CACHE_MS. A lister
+ * that fails: the last list read stands, whatever its age (partner accounts are never removed
+ * from the people they must stay out of by a failing read); with none read yet it THROWS — a
+ * bulk list or audience then fails instead of including partner accounts.
+ */
+export async function partnerAccountIds(opts: { fresh?: boolean } = {}): Promise<Set<string>> {
+  if (accountListers.length === 0 || isMultiTenant()) return new Set()
+  const box = listedIds.value
+  const now = Date.now()
+  if (!opts.fresh && box && now - box.at < PARTNER_LIST_CACHE_MS) return box.ids
+  try {
+    const ids = new Set<string>()
+    for (const list of [...accountListers])
+      for (const id of await withCheckTimeout(Promise.resolve(list())))
+        if (id != null && String(id) !== '') ids.add(String(id).toUpperCase())
+    listedIds.value = { ids, at: now }
+    return ids
+  } catch (err) {
+    if (box) {
+      warnListFailed()
+      return box.ids
+    }
+    throw Object.assign(new Error('The list of partner accounts could not be read.'), {
+      code: 'PARTNER_LIST_FAILED',
+      cause: err
+    })
+  }
+}
+
+let lastListWarnAt = 0
+function warnListFailed(): void {
+  const now = Date.now()
+  if (now - lastListWarnAt < WARN_EVERY_MS) return
+  lastListWarnAt = now
+  console.warn('[partner-accounts] the partner account list could not be read: using the last one')
+}
+
+/** `rows` without partner accounts (by `id`, or the key `idOf` reads). */
+export async function withoutPartnerAccounts<T>(
+  rows: T[],
+  idOf: (row: T) => unknown = (r) => (r as { id?: unknown }).id
+): Promise<T[]> {
+  if (rows.length === 0) return rows
+  const ids = await partnerAccountIds()
+  if (ids.size === 0) return rows
+  return rows.filter((r) => !ids.has(String(idOf(r) ?? '').toUpperCase()))
 }
 
 /** Whether partner account checks run here: one is registered and the deployment is not
@@ -111,6 +175,9 @@ export function forgetPartnerAccount(userId?: string | null): void {
 export function resetPartnerAccountsForTest(): void {
   accountChecks.length = 0
   factorChecks.length = 0
+  accountListers.length = 0
+  listedIds.reset()
+  lastListWarnAt = 0
   verdicts.clear()
   failedUntil.clear()
   lastStaleWarnAt = 0
@@ -289,6 +356,8 @@ export async function partnerSignInRefusal(input: {
   userId: string | number
   session?: { partnerHost?: unknown; partnerSetup?: unknown } | null
 }): Promise<{ code: PartnerRefusalCode; endSession: boolean } | null> {
+  // A setup-only session asks fresh on every request (they are few): the account turns 'active'
+  // the moment its factor is chosen, and a 30 s old 'pending' must not send it back to setup.
   const { host, session } = input
   if (!host) {
     if (session && (session.partnerHost || session.partnerSetup))
@@ -301,7 +370,7 @@ export async function partnerSignInRefusal(input: {
   }
   if (!session || host.strict || session.partnerHost !== host.host)
     return { code: 'PARTNER_SESSION_ELSEWHERE', endSession: false }
-  const v = await partnerAccountState(input.userId)
+  const v = await partnerAccountState(input.userId, { fresh: !!session.partnerSetup })
   if (v === 'unknown') return { code: 'PARTNER_ACCOUNT_UNKNOWN', endSession: false }
   if (v === null || v === 'disabled') return { code: 'ACCOUNT_NOT_ACTIVE', endSession: true }
   return null

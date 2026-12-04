@@ -17,7 +17,9 @@ const h = vi.hoisted(() => ({
   emailFactor: new Set<string>(),
   setupUntil: {} as Record<string, number>,
   asked: [] as string[],
-  revoked: [] as Array<{ userId: string; except?: string | null }>
+  revoked: [] as Array<{ userId: string; except?: string | null }>,
+  /** Roles whose app access is off (an app-access-off role is what partner accounts sit in). */
+  rolesOff: new Set<string>()
 }))
 
 vi.mock('../db/index.js', () => {
@@ -36,7 +38,7 @@ vi.mock('../db/index.js', () => {
         )
       if (table === 'nivaro_roles') {
         const id = String(conds[0]?.id ?? '')
-        return [{ id, name: id, admin_access: id === 'R-ADMIN', app_access: true }]
+        return [{ id, name: id, admin_access: id === 'R-ADMIN', app_access: !h.rolesOff.has(id) }]
       }
       if (table === 'nivaro_workspaces') return [{ id: '00000000-0000-0000-0000-000000000001' }]
       return []
@@ -119,6 +121,7 @@ import {
   resetPartnerHostsForTest
 } from '../services/partner-hosts.js'
 import { authRoutes } from './auth.js'
+import { startPartnerSetupSession } from './partner-auth.js'
 import { twoFactorRoutes } from './two-factor.js'
 
 const PROOF = 'proof-0123456789abcdefghijklmnopqrstuvwxyz'
@@ -233,6 +236,16 @@ async function build() {
       f.get('/portal/ws', { preHandler: authenticate }, who as never)
       f.get('/portal/setup/whoami', { preHandler: authenticate }, who as never)
       f.get('/items/thing', { preHandler: authenticate }, who as never)
+      // An extension's invitation accept (ctx.partnerHosts.startSetupSession).
+      f.post('/portal/accept', async (req, reply) => {
+        try {
+          await startPartnerSetupSession(a, req, String((req.body as { id?: string }).id))
+          return { ok: true }
+        } catch (err) {
+          const e = err as { statusCode?: number; code?: string }
+          return reply.code(e.statusCode ?? 500).send({ code: e.code })
+        }
+      })
     },
     { prefix: '/api' }
   )
@@ -289,6 +302,7 @@ beforeEach(() => {
   h.setupUntil = {}
   h.asked = []
   h.revoked = []
+  h.rolesOff = new Set()
   resetPartnerAccountsForTest()
   registerPartnerAccountCheck(async (id) => {
     h.asked.push(id)
@@ -921,5 +935,148 @@ describe('setup-only session gate (partnerPrincipalGate)', () => {
     })
     expect(destroy).not.toHaveBeenCalled()
     expect(req.session.partnerSetup).toBe(true)
+  })
+})
+
+describe('final review fixes', () => {
+  async function fullTotpSession(): Promise<string> {
+    const first = await login(PORTAL, 'pt@supplier.test')
+    const cookie = cookieOf(first)
+    const done = await app.inject({
+      method: 'POST',
+      url: '/api/auth/totp',
+      headers: { ...PORTAL, cookie, 'content-type': 'application/json' },
+      payload: { token: '123456' }
+    })
+    expect(done.statusCode).toBe(200)
+    return cookieOf(done)
+  }
+
+  it('C1: a partner account in an app-access-off role works on its host and nowhere else', async () => {
+    h.rolesOff.add('R-PARTNER')
+    const cookie = await fullTotpSession()
+    expect((await get('/api/portal/ws', PORTAL, cookie)).json()).toMatchObject({ user: 'U-PT' })
+    // Internal paths stay refused (the partner rule and the role are two locks).
+    expect((await get('/api/items/thing', INTERNAL, cookie)).statusCode).toBe(401)
+    // An internal person in the same role is still refused, session or not.
+    h.users.find((u) => u.id === 'U-STAFF')!.role = 'R-PARTNER'
+    const token = await get('/api/items/thing', {
+      ...INTERNAL,
+      authorization: 'Bearer staff-static-1234'
+    })
+    expect(token.json()).toMatchObject({ code: 'SIGN_IN_DISABLED' })
+  })
+
+  it('M8: /auth/me on a partner host answers only who is signed in', async () => {
+    const cookie = await fullTotpSession()
+    const me = (await get('/api/auth/me', PORTAL, cookie)).json().data
+    expect(Object.keys(me).sort()).toEqual(
+      ['email', 'first_name', 'id', 'last_name', 'totp_enabled'].sort()
+    )
+    expect(me).toMatchObject({ id: 'U-PT', totp_enabled: true })
+  })
+
+  it('M6: a full partner session cannot enrol (or re-enrol) TOTP; a setup-only one can', async () => {
+    h.emailFactor.add('U-PT')
+    const cookie = await fullTotpSession()
+    for (const url of ['/api/two-factor/setup', '/api/two-factor/verify']) {
+      const res = await app.inject({
+        method: 'POST',
+        url,
+        headers: { ...PORTAL, cookie, 'content-type': 'application/json' },
+        payload: { token: '123456' }
+      })
+      expect(res.statusCode).toBe(403)
+      expect(res.json()).toMatchObject({ code: 'PARTNER_FACTOR_LOCKED' })
+    }
+    const setup = cookieOf(await login(PORTAL, 'pp@supplier.test'))
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/api/two-factor/setup',
+      headers: { ...PORTAL, cookie: setup }
+    })
+    expect(ok.statusCode).toBe(200)
+  })
+
+  it('I2: a setup-only session sees the account turn active on its next request (no cache wait)', async () => {
+    const res = await login(PORTAL, 'pp@supplier.test')
+    const cookie = cookieOf(res)
+    // Cache 'pending' first, as the setup requests do.
+    expect((await get('/api/auth/me', PORTAL, cookie)).json().data.partner_setup).toBe(true)
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/two-factor/setup',
+          headers: { ...PORTAL, cookie }
+        })
+      ).statusCode
+    ).toBe(200)
+    await app.inject({
+      method: 'POST',
+      url: '/api/two-factor/verify',
+      headers: { ...PORTAL, cookie, 'content-type': 'application/json' },
+      payload: { token: '123456' }
+    })
+    h.states['U-PP'] = 'active'
+    // No forgetPartnerAccount: the setup-only session asks fresh.
+    expect((await get('/api/portal/ws', PORTAL, cookie)).json()).toMatchObject({
+      user: 'U-PP',
+      setup: false
+    })
+  })
+
+  it('I1: startSetupSession opens a setup-only session for a pending account on its host only', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/portal/accept',
+      headers: { ...PORTAL, 'content-type': 'application/json' },
+      payload: { id: 'U-PP' }
+    })
+    expect(res.json()).toEqual({ ok: true })
+    const cookie = cookieOf(res)
+    expect((await get('/api/auth/me', PORTAL, cookie)).json().data).toMatchObject({
+      id: 'U-PP',
+      partner_setup: true
+    })
+    expect((await get('/api/portal/setup/whoami', PORTAL, cookie)).json()).toMatchObject({
+      setup: true
+    })
+    expect((await get('/api/portal/ws', PORTAL, cookie)).json()).toMatchObject({
+      code: 'PARTNER_SETUP_INCOMPLETE'
+    })
+    // An account with a factor, an internal person, a disabled account: no session.
+    for (const [id, code] of [
+      ['U-PT', 'PARTNER_SETUP_CLOSED'],
+      ['U-STAFF', 'NOT_A_PARTNER_ACCOUNT'],
+      ['U-PD', 'PARTNER_SETUP_CLOSED'],
+      ['U-PX', 'PARTNER_CHECK_FAILED']
+    ] as const) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/portal/accept',
+        headers: { ...PORTAL, 'content-type': 'application/json' },
+        payload: { id }
+      })
+      expect(r.json(), id).toEqual({ code })
+      expect(r.headers['set-cookie'], id).toBeUndefined()
+    }
+  })
+
+  it('partner-host sign-in fails CLOSED when its limits cannot be read; internal fails open', async () => {
+    const mget = appRedis.mget
+    appRedis.mget = async () => {
+      throw new Error('redis down')
+    }
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const partner = await login(PORTAL, 'pt@supplier.test')
+      expect(partner.statusCode).toBe(503)
+      expect(partner.json()).toMatchObject({ code: 'SIGN_IN_UNAVAILABLE' })
+      const staff = await login(INTERNAL, 'staff@intranet.test')
+      expect(staff.statusCode).toBe(200)
+    } finally {
+      appRedis.mget = mget
+    }
   })
 })

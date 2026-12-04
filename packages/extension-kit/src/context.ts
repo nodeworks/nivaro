@@ -673,6 +673,21 @@ export interface ExtensionContext {
     /** A second factor this extension provides: answer 'email' when the account has its emailed
      *  code set up. Core TOTP (`totp_enabled`) always counts; 'totp' from here does not. */
     registerSecondFactor(fn: (userId: string) => Promise<'totp' | 'email' | null>): void
+    /** Every partner account's user id (any state). Bulk people lists leave them out: the people
+     *  directory and every person picker (mentions, assignees, owners, chat), announcement
+     *  audiences (mail and SMS) and required help videos. A single notifyUser to one id is not
+     *  filtered. Read about every 30 s; a lister that fails keeps the last list (none read yet =
+     *  the list or audience fails rather than include partner accounts). Answer [] when the
+     *  extension's tables are not there. */
+    registerAccountLister?(fn: () => Promise<Iterable<string>>): void
+    /** Open a SETUP-ONLY session on `req` (a request on a partner host) for a partner account
+     *  that just proved who it is another way — e.g. accepted an invitation and set its password
+     *  with setPassword — so it goes straight on to choosing a second factor. Same session a
+     *  password sign-in gives an account with no factor yet (new session id). Throws a coded
+     *  error (with statusCode) when the request is not on a partner host (NOT_ON_PARTNER_HOST),
+     *  the account is not a partner account (NOT_A_PARTNER_ACCOUNT), the check failed
+     *  (PARTNER_CHECK_FAILED), or it is not waiting for its set-up (PARTNER_SETUP_CLOSED). */
+    startSetupSession?(req: unknown, userId: string): Promise<void>
     /** Set a partner account's password: at least 12 characters, the core hash; ends that
      *  person's other sessions and phones (`keepSession` = a session id to keep). Throws a coded
      *  error (PASSWORD_TOO_SHORT, PASSWORD_TOO_LONG, NOT_A_PARTNER_ACCOUNT,

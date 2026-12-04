@@ -68,27 +68,73 @@ export async function loginBlockedFor(
   account: string | null | undefined
 ): Promise<number | null> {
   if (!redis) return null
+  try {
+    return await readBlocked(redis, kind, ip, account)
+  } catch (err) {
+    warnFailOpen('sign-in limit check', err)
+    return null
+  }
+}
+
+/**
+ * loginBlockedFor for an internet-facing sign-in (a partner host, services/partner-hosts.ts):
+ * the same counters, but a limit that cannot be read FAILS CLOSED — 'unavailable' (no Redis, or
+ * a Redis error) and the attempt is refused. Internal sign-in keeps failing open.
+ */
+export async function loginBlockedStrict(
+  redis: Redis | null | undefined,
+  kind: LoginKind,
+  ip: string | null | undefined,
+  account: string | null | undefined
+): Promise<number | null | 'unavailable'> {
+  if (!redis) return 'unavailable'
+  try {
+    return await readBlocked(redis, kind, ip, account)
+  } catch (err) {
+    warnFailClosed('partner sign-in limit check', err)
+    return 'unavailable'
+  }
+}
+
+/** The refusal an internet-facing sign-in answers when its limits cannot be read (503). */
+export const SIGN_IN_UNAVAILABLE = {
+  error: 'Sign-in is not available right now. Try again in a few minutes.',
+  code: 'SIGN_IN_UNAVAILABLE'
+} as const
+
+async function readBlocked(
+  redis: Redis,
+  kind: LoginKind,
+  ip: string | null | undefined,
+  account: string | null | undefined
+): Promise<number | null> {
   const keys = loginFailureKeys(kind, ip, account)
   const limits = LOGIN_LIMITS[kind]
   const checks: Array<[string, number]> = []
   if (keys.ip) checks.push([keys.ip, limits.perIp])
   if (keys.account) checks.push([keys.account, limits.perAccount])
   if (checks.length === 0) return null
-  try {
-    const values = await redis.mget(...checks.map(([k]) => k))
-    let wait: number | null = null
-    for (let i = 0; i < checks.length; i++) {
-      if (Number(values[i] ?? 0) >= checks[i][1]) {
-        const ttl = await redis.ttl(checks[i][0])
-        const s = ttl > 0 ? ttl : LOGIN_WINDOW_S
-        wait = Math.max(wait ?? 0, s)
-      }
+  const values = await redis.mget(...checks.map(([k]) => k))
+  let wait: number | null = null
+  for (let i = 0; i < checks.length; i++) {
+    if (Number(values[i] ?? 0) >= checks[i][1]) {
+      const ttl = await redis.ttl(checks[i][0])
+      const s = ttl > 0 ? ttl : LOGIN_WINDOW_S
+      wait = Math.max(wait ?? 0, s)
     }
-    return wait
-  } catch (err) {
-    warnFailOpen('sign-in limit check', err)
-    return null
   }
+  return wait
+}
+
+function warnFailClosed(guard: string, err: unknown): void {
+  const now = Date.now()
+  if (now - (lastFailOpenWarn.get(`closed:${guard}`) ?? 0) < 60_000) return
+  lastFailOpenWarn.set(`closed:${guard}`, now)
+  // biome-ignore lint/suspicious/noConsole: a refused sign-in path must be visible in the log
+  console.warn(
+    `[login-limits] ${guard} failed CLOSED (Redis error): sign-in there is refused until Redis answers:`,
+    err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+  )
 }
 
 /** Count one failed attempt against the address and the account. */

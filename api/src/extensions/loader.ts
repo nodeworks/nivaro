@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { FastifyInstance, FastifyReply } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
   emitTrigger,
   type OpFieldSchema,
@@ -59,6 +59,7 @@ import {
   endPartnerSessions,
   forgetPartnerAccount,
   registerPartnerAccountCheck,
+  registerPartnerAccountLister,
   registerPartnerSecondFactor,
   setPartnerPassword
 } from '../services/partner-accounts.js'
@@ -1370,6 +1371,17 @@ export function registrationMembers(
         note('partner_hosts')
         own('partner_second_factor', extId)
         registerPartnerSecondFactor(fn)
+      },
+      registerAccountLister: (fn) => {
+        note('partner_hosts')
+        own('partner_account_lister', extId)
+        registerPartnerAccountLister(fn)
+      },
+      startSetupSession: (req, userId) => {
+        note('partner_hosts')
+        return import('../routes/partner-auth.js').then((m) =>
+          m.startPartnerSetupSession(ctx.app, req as FastifyRequest, String(userId))
+        )
       },
       setPassword: (userId, password, opts) => {
         note('partner_hosts')

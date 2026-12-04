@@ -17,7 +17,9 @@ import {
   clearLoginFailures,
   type LoginKind,
   loginBlockedFor,
+  loginBlockedStrict,
   noteLoginFailure,
+  SIGN_IN_UNAVAILABLE,
   tooManyAttemptsBody
 } from '../auth/login-limits.js'
 import {
@@ -401,8 +403,18 @@ export async function authRoutes(app: FastifyInstance) {
     kind: LoginKind,
     account: string | null
   ): Promise<boolean> {
-    const wait = await loginBlockedFor(app.redis, kind, req.ip, account)
+    // A partner host (internet-facing) fails CLOSED when the limits cannot be read; the internal
+    // host keeps failing open (auth/login-limits.ts).
+    const partner = partnerHostOf(req)
+    const wait =
+      partner && !partner.strict
+        ? await loginBlockedStrict(app.redis, kind, req.ip, account)
+        : await loginBlockedFor(app.redis, kind, req.ip, account)
     if (wait == null) return false
+    if (wait === 'unavailable') {
+      void reply.code(503).header('Retry-After', '60').send(SIGN_IN_UNAVAILABLE)
+      return true
+    }
     void reply.code(429).header('Retry-After', String(wait)).send(tooManyAttemptsBody(wait))
     return true
   }
@@ -1003,7 +1015,7 @@ export async function authRoutes(app: FastifyInstance) {
       req.session.pendingPartnerHost = undefined
       return reply.code(400).send({ error: 'No pending two-factor login' })
     }
-    if (!(await signInAllowedByRole(user))) {
+    if (!(await signInAllowedByRole(user, { partnerHost: here ? partner : null }))) {
       req.session.pendingTotpUserId = undefined
       return reply.code(403).send(SIGN_IN_DISABLED)
     }
@@ -1281,7 +1293,9 @@ export async function authRoutes(app: FastifyInstance) {
       return reply.code(401).send(WRONG_PASSWORD)
     }
     await clearLoginFailures(app.redis, 'password', throttleKey)
-    if (!(await signInAllowedByRole(user))) {
+    // On a partner host the account was judged above ('active' / 'pending'): its role may keep
+    // app access off (role-sign-in.ts), which still keeps it off every internal path.
+    if (!(await signInAllowedByRole(user, { partnerHost: partner }))) {
       void noteSignInFailure(req, app.redis, {
         reason: 'sign_in_disabled',
         method: 'password',
@@ -1460,6 +1474,21 @@ export async function authRoutes(app: FastifyInstance) {
   })
 
   app.get('/me', { preHandler: authenticate }, async (req, reply) => {
+    // On a partner host: who is signed in and whether set-up is still due — nothing about roles,
+    // permissions or the internal app (services/partner-hosts.ts).
+    if (partnerHostOf(req)) {
+      const u = req.user as unknown as Record<string, unknown>
+      return reply.header('Cache-Control', 'no-store').send({
+        data: {
+          id: u.id,
+          email: u.email ?? null,
+          first_name: u.first_name ?? null,
+          last_name: u.last_name ?? null,
+          totp_enabled: u.totp_enabled === true || u.totp_enabled === 1,
+          ...(req.partnerSetupOnly ? { partner_setup: true } : {})
+        }
+      })
+    }
     // No static token, password hash, TOTP secret or IdP subject (security audit H6).
     const safeUser = withoutCredentials(req.user as unknown as Record<string, unknown>)
     // preferences is stored as nvarchar JSON — clients expect an object

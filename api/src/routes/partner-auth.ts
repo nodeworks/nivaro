@@ -2,8 +2,9 @@ import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
   clearLoginFailures,
-  loginBlockedFor,
+  loginBlockedStrict,
   noteLoginFailure,
+  SIGN_IN_UNAVAILABLE,
   tooManyAttemptsBody
 } from '../auth/login-limits.js'
 import { signInAllowedByRole } from '../auth/role-sign-in.js'
@@ -15,8 +16,10 @@ import { logActivity } from '../services/activity.js'
 import { sendMail } from '../services/mail.js'
 import {
   PARTNER_PASSWORD_MIN,
+  partnerAccountInfo,
   partnerAccountState,
   partnerSecondFactor,
+  partnerSetupOpen,
   setPartnerPassword
 } from '../services/partner-accounts.js'
 import { type PartnerHost, partnerHostOf } from '../services/partner-hosts.js'
@@ -155,6 +158,53 @@ async function underLimit(
   return n <= max
 }
 
+/**
+ * ctx.partnerHosts.startSetupSession: open a SETUP-ONLY session on this request for a partner
+ * account that has just proved who it is some other way (an extension's invitation, which also
+ * set its password through ctx.partnerHosts.setPassword) — so the person goes straight on to
+ * choosing a second factor, with no second password entry. Exactly what a password sign-in gives
+ * a partner account with no factor yet (routes/auth.ts): a NEW session id, partnerHost = this
+ * host, partnerSetup. Refused (coded error, no session) unless the request is on a live partner
+ * host and the account (asked fresh, fail closed) is 'pending' or 'active' inside its setup
+ * window with no second factor yet, in a role it may sign in with there.
+ */
+export async function startPartnerSetupSession(
+  app: FastifyInstance,
+  req: FastifyRequest,
+  userId: string
+): Promise<void> {
+  const fail = (message: string, code: string, statusCode = 409) =>
+    Object.assign(new Error(message), { code, statusCode })
+  const partner = livePartnerHost(req)
+  if (!partner) throw fail('Not on a partner host.', 'NOT_ON_PARTNER_HOST', 404)
+  const user = (await db('nivaro_users')
+    .where({ id: String(userId), status: 'active' })
+    .first('id', 'role', 'totp_enabled', 'created_at', 'account_kind')) as
+    | (Record<string, unknown> & { id: string; role?: string | null })
+    | undefined
+  if (!user) throw fail('Account not found.', 'NOT_FOUND', 404)
+  const info = await partnerAccountInfo(String(user.id), { fresh: true, onError: 'refuse' })
+  if (info.v === 'unknown')
+    throw fail('Could not check this account. Try again.', 'PARTNER_CHECK_FAILED', 503)
+  if (info.v === null) throw fail('Not a partner account.', 'NOT_A_PARTNER_ACCOUNT', 403)
+  const factor = await partnerSecondFactor(user)
+  if (factor === 'unknown')
+    throw fail('Could not check this account. Try again.', 'PARTNER_CHECK_FAILED', 503)
+  if (factor !== null || !partnerSetupOpen(info.v, info.setupUntil, user.created_at))
+    throw fail('This account is not waiting for its set-up.', 'PARTNER_SETUP_CLOSED')
+  if (!(await signInAllowedByRole(user as never, { partnerHost: partner })))
+    throw fail('Sign-in is turned off for this account.', 'SIGN_IN_DISABLED', 403)
+  await startSignedInSession(app, req, String(user.id), 'password')
+  req.session.partnerHost = partner.host
+  req.session.partnerSetup = true
+  await logActivity({
+    action: 'login',
+    user: user.id,
+    req,
+    comment: 'second factor setup (invitation)'
+  })
+}
+
 export async function partnerAuthRoutes(app: FastifyInstance) {
   /** End a pending emailed-code sign-in on this session. */
   function clearPending(req: FastifyRequest): void {
@@ -249,7 +299,13 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
       if (target.purpose === 'signin') clearPending(req)
       return reply.code(400).send(NO_PENDING)
     }
-    const wait = await sendLimitWait(app, target.userId)
+    // No Redis = no send limit and nowhere to keep the code: refused (fail closed).
+    let wait: number | null
+    try {
+      wait = await sendLimitWait(app, target.userId)
+    } catch {
+      return reply.code(503).header('Retry-After', '60').send(SIGN_IN_UNAVAILABLE)
+    }
     if (wait != null)
       return reply
         .code(429)
@@ -309,7 +365,9 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
     const target = await codeTarget(req, reply, partner)
     if (!target) return reply
     // The same per-account and per-address limits as an authenticator code.
-    const blocked = await loginBlockedFor(app.redis, 'totp', req.ip, target.userId)
+    const blocked = await loginBlockedStrict(app.redis, 'totp', req.ip, target.userId)
+    if (blocked === 'unavailable')
+      return reply.code(503).header('Retry-After', '60').send(SIGN_IN_UNAVAILABLE)
     if (blocked != null)
       return reply
         .code(429)
@@ -379,7 +437,7 @@ export async function partnerAuthRoutes(app: FastifyInstance) {
       !!user &&
       (state === 'active' || state === 'pending') &&
       (await partnerSecondFactor(user)) === 'email' &&
-      (await signInAllowedByRole(user as never))
+      (await signInAllowedByRole(user as never, { partnerHost: partner }))
     if (!ok || !user) {
       clearPending(req)
       return reply.code(400).send(NO_PENDING)
