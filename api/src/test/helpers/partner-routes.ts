@@ -27,7 +27,9 @@ export const h = {
   callers: {} as Record<string, unknown>,
   may: {} as Record<string, string | null>,
   /** Collections with a view in the callers' workspace (lower case). */
-  views: new Set<string>(['tasks'])
+  views: new Set<string>(['tasks']),
+  /** partnerItemKey: a raw id that resolves to another stored key (absent = the id itself). */
+  keys: {} as Record<string, string>
 }
 /** A fake Redis for the per-user limiter: counters by key, and `throws` to make it fail. */
 export const redisFake = {
@@ -169,7 +171,9 @@ export function configMock(real: object) {
 
 export function sharesMock() {
   return {
-    partnerItemKey: vi.fn(async (_c: string, id: string) => (id === 'missing' ? null : String(id)))
+    partnerItemKey: vi.fn(async (_c: string, id: string) =>
+      id === 'missing' ? null : (h.keys[id] ?? String(id))
+    )
   }
 }
 
