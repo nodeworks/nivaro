@@ -1,0 +1,297 @@
+import type { DocSection } from '../types.js'
+
+/** Partner workspaces: outside organisations working on shared records on a host of their own. */
+export const partnerWorkspacesGuide: DocSection = {
+  id: 'partner-workspaces',
+  label: 'Partner workspaces',
+  audience: 'admin',
+  content: [
+    { type: 'h1', id: 'partner-workspaces', text: 'Partner workspaces' },
+    {
+      type: 'p',
+      text: 'A partner workspace lets an outside organisation (a supplier, a client, a contractor) work on your instance without custom code. Its people sign in on a host of their own, see only the records you have shared with their organisation, fill in forms, update those records, upload files, comment, and get notifications. Nivaro ships the safe API and the SDK; the front end is yours (any web app that talks to `/api/partner/*`). Everything is configured in the admin, with no code.'
+    },
+    { type: 'h2', id: 'partner-workspaces-model', text: 'The model' },
+    {
+      type: 'ul',
+      items: [
+        '**Partner workspace**: one per kind of partner (for example one for every supplier). It is the surface: its hosts, the collections and fields partners may use, branding, and the second-factor rule. It is a workspace with kind "partner"; it is never the default workspace and nobody selects it with `x-workspace` or a personal setting. It is reached only through its host.',
+        '**Organisation**: one per outside company, and the wall. Each organisation links to one row of the workspace’s organisation collection (an ordinary collection you already have, such as `suppliers`). Records are shared with organisations, never with individual people.',
+        '**Member**: a person in exactly one organisation. A person in two organisations needs two accounts. Members sign in with a password of at least 12 characters and a mandatory second factor (authenticator app, or an emailed code unless the workspace requires the app only).',
+        '**Field view**: per collection, the fields partners may read, write, filter and sort on, whether they may create rows, and the pipeline moves they may run. Anything not configured is unreadable. `*` is never accepted.',
+        '**Share**: "this organisation may read, reply to or edit this record". Read < reply < edit.'
+      ]
+    },
+    { type: 'h2', id: 'partner-workspaces-setup', text: 'Configure a partner workspace' },
+    {
+      type: 'p',
+      text: 'Workspaces page → New partner workspace. A partner workspace has these tabs:'
+    },
+    {
+      type: 'table',
+      head: ['Tab', 'What you set'],
+      rows: [
+        [
+          'Settings',
+          'The organisation collection (an existing user collection), the front-end origin (https, never this API’s own address) where non-API paths on its hosts are served, the second-factor rule (`app_or_email` or `app_only`), the partner role, and branding. The partner role must have app access off and must not be an admin role; its policies still apply on top of the field view.'
+        ],
+        [
+          'Hosts',
+          'Add the host names partners use, verify them, rotate a host’s proof, disable a host. See "Hosts and the edge" below.'
+        ],
+        [
+          'Collections',
+          'The field view per collection: readable, writable and filterable fields (writable and filterable must be inside readable), may-create, the sharing field, the owner field and parent field for rows an organisation creates, the allowed pipeline moves, and the form layout. Saving checks everything against live metadata and warns when the partner role’s policy denies a field you made readable or writable.'
+        ],
+        [
+          'Organisations',
+          'Create an organisation (name, the linked row, email domains), its members and invites; disable an organisation or a member; reset a member’s second factor (logged).'
+        ],
+        [
+          'Shares',
+          'Manual and code shares per record and per organisation, with their source and end date; file shares.'
+        ],
+        ['Activity', 'Everything partners did, per organisation, with JSON or CSV export.'],
+        [
+          'Preview',
+          'View as an organisation: the exact answers the partner API would give that organisation, through the same wall and field view. It never impersonates a real partner account.'
+        ]
+      ]
+    },
+    {
+      type: 'note',
+      text: 'Fail closed: a missing partner table, a failed configuration read, a host with no workspace, or an account with no active membership is refused on a partner host. Staff on internal hosts are never affected by the partner tables.'
+    },
+    { type: 'h2', id: 'partner-workspaces-hosts', text: 'Hosts and the edge' },
+    {
+      type: 'p',
+      text: 'A partner host is a second host name for this instance on which only a short list of routes answers: the partner sign-in routes, `GET /api/version`, and `/api/partner/*`. Sockets and GraphQL never answer there. Every other path is a plain 404. Add each host on the Hosts tab. The proof for a host is shown once when you add it and when you rotate it; only its SHA-256 is stored.'
+    },
+    {
+      type: 'p',
+      text: '**Self-hosted.** Put a reverse proxy in front for the partner host name. For every request it forwards, the proxy must:'
+    },
+    {
+      type: 'ul',
+      items: [
+        'overwrite `Host`, `X-Forwarded-Host` and `X-Forwarded-For` (never pass the client’s copies),',
+        'set `x-nivaro-partner-proof` to the proof for that host (from the admin UI),',
+        'set `x-nivaro-partner-host` to the partner host name, overwriting any client copy,',
+        'forward only the partner allowlist: `/api/partner/`, `/api/auth/login/password`, `/api/auth/totp`, `/api/auth/email-code`, `/api/auth/password-reset`, `/api/auth/logout`, `/api/auth/me`, `/api/two-factor/setup|verify|status` and `/api/version`; serve or proxy every other path to your front end.'
+      ]
+    },
+    {
+      type: 'p',
+      text: 'A request carrying a valid proof is always a partner request and never reaches an internal route. A proof header that is present but wrong gets the strictest policy (everything answers 404). Without a proof header a request is internal, whatever its host. The environment variables `PARTNER_HOSTS` (JSON list of hosts) and `PARTNER_HOST_PROOF` (a shared secret of at least 32 characters) still work as an override: a host named in `PARTNER_HOSTS` is judged by the environment proof alone and its database row is never read.'
+    },
+    {
+      type: 'p',
+      text: '**Nivaro Cloud.** The edge is the Cloudflare Worker, and a partner host must be your own domain (for example `suppliers.example.com`). Add and verify it on the Hosts tab and in the control panel; the control plane pushes the proof hash for the host to your tenant and the host turns active. Non-API paths on the host are proxied to the front-end origin set on the workspace, so the browser sees one origin and the session cookie stays first-party and host-only.'
+    },
+    { type: 'h2', id: 'partner-workspaces-sharing', text: 'Sharing records, three ways' },
+    {
+      type: 'ul',
+      items: [
+        '**By field (the main way).** On the Collections tab, pick a sharing field: a many-to-one or many-to-many field pointing at the organisation collection, and what it allows (read, reply or edit). The wall reads the field live in SQL at query time; nothing is copied. Imports, procedures and raw writes that bypass the items service can never leave a removed organisation with access. Removing the organisation from the field removes access at once.',
+        '**By hand.** Staff add a share on a record’s Shares tab or the workspace Shares tab: an organisation, read / reply / edit, and an optional end date.',
+        '**By code.** A flow operation or an extension adds a share with a source reference; the share is a `code` share.'
+      ]
+    },
+    {
+      type: 'p',
+      text: 'A record is visible to an organisation when the sharing field names it or an unexpired share row exists. Manual and code shares are separate rows, so changing the field never removes a manual or code share. Revoking is removing the organisation from the field or deleting the row; the record is then `NOT_FOUND` for that organisation, with no "closed" stub.'
+    },
+    {
+      type: 'p',
+      text: 'Rows an organisation creates (for example a reply to a shared record) use the owner field and parent field: core sets the owner field to the caller’s organisation, and the parent field must name a record shared with that organisation with at least `reply`. Request-body values for those two fields are ignored. An organisation sees only its own rows there, never another organisation’s reply to the same record.'
+    },
+    { type: 'h2', id: 'partner-workspaces-api', text: 'Partner API reference' },
+    {
+      type: 'p',
+      text: 'All routes live under `/api/partner` and answer only on a partner host (an internal host gets 404). Unless noted, they need a signed-in partner session, and every read and write goes through the items service as that person, inside the wall and the field view. Rate limit: 300 requests per person per 5 minutes.'
+    },
+    {
+      type: 'table',
+      head: ['Method', 'Path', 'Description'],
+      rows: [
+        ['GET', '/api/partner/me', 'The person, their organisation (`id`, `name`) and `is_org_admin`.'],
+        ['PATCH', '/api/partner/me', '`first_name`, `last_name`, `phone` only.'],
+        [
+          'GET',
+          '/api/partner/workspace',
+          'Branding and the collections this person may use: readable / writable / filterable fields, `may_create`, and allowed transitions (id and label only).'
+        ],
+        [
+          'GET',
+          '/api/partner/records/:collection',
+          'List. `filter` (JSON), `sort`, `fields`, `page` (from 1), `limit` (1 to 100, default 25). Filter, sort and fields only on the field view. Answer `{data, meta:{total, page, limit}}`.'
+        ],
+        [
+          'GET',
+          '/api/partner/records/:collection/:id',
+          'One record (audited, one entry per person per record per day).'
+        ],
+        [
+          'POST',
+          '/api/partner/records/:collection',
+          'Create, on collections with `may_create`. Child rows follow the owner / parent rule.'
+        ],
+        [
+          'PATCH',
+          '/api/partner/records/:collection/:id',
+          'Update writable fields (needs a share of `edit`, or the organisation’s own child row).'
+        ],
+        [
+          'POST',
+          '/api/partner/records/:collection/:id/move',
+          'Body `{transition, comment?}`; only transitions on the field view. Answers `{ok, state}` with the state label, never owners, approvers or history.'
+        ],
+        [
+          'GET',
+          '/api/partner/records/:collection/:id/form',
+          'The layout for the partner role with every field outside the readable list removed server-side, and field rules evaluated server-side for in-view fields.'
+        ],
+        ['GET', '/api/partner/records/:collection/:id/files', 'Files visible on the record.'],
+        [
+          'POST',
+          '/api/partner/records/:collection/:id/files',
+          'Multipart upload, 25 MB, content-checked; needs `reply`. The upload is shared with the uploading organisation only.'
+        ],
+        [
+          'GET',
+          '/api/partner/files/:id',
+          'Download a file the organisation may read (always as an attachment).'
+        ],
+        [
+          'GET',
+          '/api/partner/records/:collection/:id/comments',
+          'The organisation’s own thread, oldest first. Staff show as "Staff". Internal comments never appear.'
+        ],
+        [
+          'POST',
+          '/api/partner/records/:collection/:id/comments',
+          '`{text}` (plain text, 10,000 characters); needs `reply`. No mentions are parsed.'
+        ],
+        ['GET', '/api/partner/notifications', 'The person’s partner notifications, newest 50.'],
+        ['POST', '/api/partner/notifications/read', '`{ids}`, own notifications only.'],
+        ['GET', '/api/partner/team', 'Members of the organisation.'],
+        [
+          'POST',
+          '/api/partner/team/invites',
+          'Organisation admins only: `{email}`. Answers `{status: "sent" | "waiting_for_staff"}`; an address on the organisation’s own domains goes straight out, any other waits for staff approval.'
+        ],
+        [
+          'PATCH',
+          '/api/partner/team/:userId',
+          'Organisation admins only: `{status}` or `{is_org_admin}` for a member of their own organisation; never themselves.'
+        ],
+        [
+          'GET',
+          '/api/partner/activity',
+          'The organisation’s own activity; `since`, `limit` (up to 200).'
+        ],
+        [
+          'POST',
+          '/api/partner/invites/accept',
+          'No session needed: `{code, name, password}`. Invite codes are 32 random bytes, stored as SHA-256 only, single use, valid 7 days, and sent in the URL fragment. 10 attempts per client address per 15 minutes.'
+        ],
+        [
+          'GET',
+          '/api/partner/events',
+          'Server-sent events: `{kind, collection?, id?}` only (`record_changed`, `share_added`, `share_removed`, `notification`). Heartbeat every 15 seconds; at most 3 open streams per person.'
+        ]
+      ]
+    },
+    {
+      type: 'p',
+      text: 'Sign-in uses the routes already allowed on a partner host (`/api/auth/login/password`, `/api/auth/totp`, `/api/two-factor/*`, `/api/auth/email-code`, `/api/auth/password-reset`, `/api/auth/logout`, `/api/auth/me`). Sessions are bound to the host; a partner session never works on an internal host and an internal session never works on a partner host.'
+    },
+    { type: 'h3', text: 'Error codes' },
+    {
+      type: 'p',
+      text: 'Every failure is `{ "error": { "code": ..., "message": ... } }` with one of five fixed codes. The message is fixed text: never driver text, a stack, or a field name outside the field view.'
+    },
+    {
+      type: 'table',
+      head: ['Code', 'Status', 'Message', 'When'],
+      rows: [
+        [
+          'NOT_FOUND',
+          '404',
+          'Not found.',
+          'The record is missing OR outside the organisation’s wall (the same answer, byte for byte), an unconfigured collection, an unknown path, or a partner route on an internal host.'
+        ],
+        [
+          'NOT_ALLOWED',
+          '403',
+          'Not allowed.',
+          'Visible but not permitted: a transition outside the field view, a write needing `reply` or `edit`, an organisation-admin-only route. Signed out answers HTTP 401 with this code so the front end signs in again.'
+        ],
+        [
+          'INVALID',
+          '400',
+          'That request is not valid.',
+          'A malformed request, a filter or sort on a field outside the filterable list, an unknown field in a write, or any other client error.'
+        ],
+        ['RATE_LIMITED', '429', 'Too many requests. Try again shortly.', 'A rate limit was hit.'],
+        [
+          'BUSY',
+          '503',
+          'Busy. Try again shortly.',
+          'A server-side failure. It is logged for staff and never described to the partner.'
+        ]
+      ]
+    },
+    { type: 'h2', id: 'partner-workspaces-sdk', text: 'SDK example' },
+    {
+      type: 'p',
+      text: 'The TypeScript SDK has a `partner` client over these routes, so a custom front end does not hand-roll fetches. Run it in the browser on the partner host (same origin, cookie session).'
+    },
+    {
+      type: 'pre',
+      code: `import { createNivaro } from '@nivaro/sdk'
+
+const nivaro = createNivaro(window.location.origin)
+
+const me = await nivaro.partner.me()
+const { data, meta } = await nivaro.partner.list('requests', {
+  filter: { status: { _eq: 'open' } },
+  sort: '-date_created',
+  limit: 25
+})
+
+const record = await nivaro.partner.get('requests', data[0].id)
+await nivaro.partner.update('requests', record.id, { reply_notes: 'Confirmed.' })
+await nivaro.partner.comment('requests', record.id, 'We can deliver on Friday.')
+await nivaro.partner.move('requests', record.id, 'submit')
+
+const stream = nivaro.partner.events((e) => {
+  if (e.kind === 'record_changed') void nivaro.partner.get(e.collection!, e.id!)
+})
+// stream.close() when the page unmounts`
+    },
+    { type: 'h2', id: 'partner-workspaces-security', text: 'Security model' },
+    {
+      type: 'ul',
+      items: [
+        '**One wall, many places.** `services/partner/wall.ts` compiles the wall once: the sharing field names my organisation, OR an unexpired share row exists (or, for child rows, the owner field is my organisation AND the parent is visible). It is applied wherever the items service filters rows (list, read, update, delete, relation expansion), in the access gates, search, sockets and file access. A guard test fails when a read path runs for a partner without it. No admin bypass applies; a partner account can never be an admin.',
+        '**Two walls.** The partner API is the only data surface on a partner host and the core gate runs first, so a route nobody listed answers 404 even if a later change forgets the partner check.',
+        '**Field view everywhere.** Projection, writes (any other key is refused without naming a field), filters and sort (only filterable fields), relation labels and display templates all use the field view. A link to a record the caller cannot see comes back as nothing: no id and no label. Filters on hidden fields are refused with `INVALID` so they cannot act as value oracles.',
+        '**Files.** A file is readable only through a shared record’s file field, a file explicitly shared with partners, or the organisation’s own uploads.',
+        '**Disable timing.** Disabling a member or an organisation ends their sessions and event streams at once (a stream closes at the next heartbeat at the latest) and kills pending invites. Shares and history stay.',
+        '**Audit.** Every partner sign-in, download, write, move, comment, upload, share and team change is an activity row carrying the organisation. Record reads are folded to one row per person per record per day; a list page logs nothing per row. Staff see partner activity on the record timeline and can export it per organisation.'
+      ]
+    },
+    { type: 'h2', id: 'partner-workspaces-never', text: 'What partners never see' },
+    {
+      type: 'ul',
+      items: [
+        'Another organisation: its name, replies, files, comments, counts, presence or activity.',
+        'Any field outside the field view, including through filters, sorts, relation labels, display templates, counts, error text, file names, activity text or notification text.',
+        'Internal comments, internal people, owner names, approvers or pipeline history.',
+        'Generic routes: `/items`, batch, GraphQL, sockets, global search, Ask AI, MCP, chat, presence, the people directory, dashboards, reports, custom queries, exports and aggregates.',
+        'Partner accounts are also left out of every person picker, mention list, announcement and directory on the internal side.'
+      ]
+    }
+  ]
+}
