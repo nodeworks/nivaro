@@ -189,6 +189,27 @@ const viewOut = (r: Record<string, unknown>) => ({
   form_layout: r.form_layout ?? null
 })
 
+/** The configured display labels of `fields` on `collection` (field → label); a field with
+ *  no label, or a failed read, is left out. */
+async function fieldLabels(collection: string, fields: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const wanted = [...new Set(fields.filter(Boolean))]
+  if (!wanted.length) return out
+  try {
+    const rows = (await db('nivaro_fields')
+      .where({ collection })
+      .whereIn('field', wanted)
+      .select('field', 'label')) as Array<{ field: string; label: string | null }>
+    for (const r of rows) {
+      const label = String(r.label ?? '').trim()
+      if (label) out.set(String(r.field), label)
+    }
+  } catch {
+    // the keys stand in
+  }
+  return out
+}
+
 /** A spreadsheet cell: quoted, and never read as a formula (leading = + - @ tab or CR). */
 export function csvCell(v: unknown): string {
   let s = v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v)
@@ -845,6 +866,10 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
         listPartnerShares({ collection: q.collection, item: q.item }),
         partnerFieldShareOrgs(q.collection, q.item)
       ])
+      const labels = await fieldLabels(
+        q.collection,
+        byField.map((f) => f.field)
+      )
       return {
         data: [
           ...stored.map((r) => ({ ...r, removable: true })),
@@ -857,6 +882,8 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
             may: f.may,
             source: 'field' as const,
             sourceRef: f.field,
+            // How staff know the field ("From Supplier"); its key when no label is configured.
+            fieldLabel: labels.get(f.field) || f.field,
             expiresAt: null,
             expired: false,
             createdBy: null,

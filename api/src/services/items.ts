@@ -54,6 +54,7 @@ import {
 import { fetchDefaultWorkspaceId } from '../middleware/workspace.js'
 import { deferEffect, withUnitOfWork } from '../services/unit-of-work.js'
 import type { CMSField, CMSRelation, ItemsQuery, User } from '../types.js'
+import { actionWriter } from './action-writes.js'
 import {
   type AliasLink,
   dedupeAliasLinks,
@@ -1632,6 +1633,35 @@ async function wallOnSide(
     action
   )
   q.whereRaw(clause.sql, clause.bindings as Knex.RawBinding[])
+}
+
+/**
+ * A partner's write as the record keeps it: the row read back staff side (an administrator
+ * reader, no wall, no field view), the same full row a staff write's read-back gives. Everything
+ * that RECORDS or BROADCASTS the write (the after-rules, rollups, the after-hooks: history,
+ * revision, webhooks, watches) reads this; only the answer to the partner stays walled and cut
+ * to the view. A partner's own read-back nulls the links it may not follow and drops the fields
+ * outside its view, which history would otherwise take for "cleared" (a revision that, restored,
+ * would clear the sharing field). No administrator role, or a failed read: the stored row.
+ */
+async function recordedRowOf(
+  collection: string,
+  id: string | number,
+  workspaceId?: string
+): Promise<Record<string, unknown> | null> {
+  try {
+    const reader = await actionWriter(null)
+    if (reader) {
+      const row = await readOne(reader, collection, id, workspaceId, undefined, undefined, {
+        quiet: true
+      })
+      if (row) return row as Record<string, unknown>
+    }
+  } catch {
+    // the stored row below
+  }
+  const raw = (await db(collection).where({ id }).first()) as Record<string, unknown> | undefined
+  return raw ?? null
 }
 
 /**
@@ -6500,7 +6530,10 @@ export async function readOne(
   workspaceId?: string,
   fields?: string[],
   /** The request, when there is one: the partner wall is resolved once per request. */
-  req?: FastifyRequest
+  req?: FastifyRequest,
+  /** `quiet`: the service reading a row back for itself (recordedRowOf), not a person reading
+   *  it — no read-access log row. */
+  readOpts?: { quiet?: boolean }
 ) {
   await assertServable(user, collection, 'read')
   const col = await getCollection(collection)
@@ -6535,7 +6568,7 @@ export async function readOne(
   // Opt-in read-access logging: single-record reads only (list reads would
   // drown the log), throttled to one row per user/record/hour, and strictly
   // fire-and-forget — visibility must never slow the read it observes.
-  if ((col as { read_logging?: boolean | number }).read_logging) {
+  if (!readOpts?.quiet && (col as { read_logging?: boolean | number }).read_logging) {
     const throttleKey = `${getTenantId() ?? ''}:read:${collection}:${id}:${user?.id}`
     const now = Date.now()
     const seenUntil = readLogThrottle.get(throttleKey)
@@ -8320,23 +8353,28 @@ export async function createOne(
       opts.outcome.readable = result != null
       opts.outcome.linkFailures = linkFailures
     }
+    // What the create records and broadcasts: the row staff side for a partner (see updateOne,
+    // recordedRowOf); the partner's answer stays `result`.
+    const recorded = partner
+      ? await recordedRowOf(collection, returnedId as string | number, workspaceId)
+      : result
 
     // Recalc any stored rollups this new row contributes to (never throws). Callers
     // that create many rows in one batch (e.g. import execute) can opt out and run
     // one deduped recalc pass of their own after the whole batch commits.
     if (!opts?.skipRollupRecalc) {
-      await recalcAffectedRollups(collection, (result ?? ctx.payload) as Record<string, unknown>)
+      await recalcAffectedRollups(collection, (recorded ?? ctx.payload) as Record<string, unknown>)
     }
 
     // If this collection is an M2M junction table, recompute any parent auto_id
     // fields whose pattern draws from it (never throws).
-    await recomputeJunctionAutoIds(collection, (result ?? ctx.payload) as Record<string, unknown>)
+    await recomputeJunctionAutoIds(collection, (recorded ?? ctx.payload) as Record<string, unknown>)
 
     // after_create rules
     await evaluateRules(
       collection,
       'after_create',
-      (result ?? ctx.payload) as Record<string, unknown>
+      (recorded ?? ctx.payload) as Record<string, unknown>
     )
 
     // The start step rides the after-hook context: pipeline-autostart starts the
@@ -8345,7 +8383,7 @@ export async function createOne(
     await hooks.trigger('after', {
       ...ctx,
       keys: [returnedId as string | number],
-      result,
+      result: recorded,
       changeReason: createReason || undefined,
       ...(startRun ? { startState: startRun } : {})
     })
@@ -8367,10 +8405,10 @@ export async function createOne(
         action: 'create'
       })
       await broadcastJunctionParents(req, collection, [
-        (result ?? ctx.payload) as Record<string, unknown>
+        (recorded ?? ctx.payload) as Record<string, unknown>
       ])
       await announceForeignAspects(collection, returnedId as string | number, [
-        { ...(ctx.payload as Record<string, unknown>), ...(result ?? {}) }
+        { ...(ctx.payload as Record<string, unknown>), ...(recorded ?? {}) }
       ])
     })
 
@@ -8945,11 +8983,16 @@ export async function updateOne(
     opts.outcome.id = id
     opts.outcome.readable = result != null
   }
+  // What the write records and broadcasts: a partner's own read-back is walled and cut to its
+  // view (hidden links null, fields outside it gone), so history, revisions and webhooks read
+  // the row staff side (recordedRowOf); the partner's answer stays `result`. previousData is
+  // already the full stored row (the wall above only decides whether it is reachable).
+  const recorded = partner ? await recordedRowOf(collection, id, workspaceId) : result
 
   // Recalc any stored rollups this row contributes to — both the previous and
   // new parent when an FK field changed (never throws)
   await span('rollup-recalc', () =>
-    recalcAffectedRollups(collection, result as Record<string, unknown> | null, previousData)
+    recalcAffectedRollups(collection, recorded as Record<string, unknown> | null, previousData)
   )
 
   // after_update rules
@@ -8957,7 +9000,7 @@ export async function updateOne(
     evaluateRules(
       collection,
       'after_update',
-      (result ?? ctx.payload) as Record<string, unknown>,
+      (recorded ?? ctx.payload) as Record<string, unknown>,
       previousData
     )
   )
@@ -8965,7 +9008,7 @@ export async function updateOne(
   await span('hooks:after-update', () =>
     hooks.trigger('after', {
       ...ctx,
-      result,
+      result: recorded,
       previousData,
       changeReason: changeReason || undefined
     })

@@ -82,6 +82,17 @@ vi.mock('../../../services/activity.js', async (orig) => ({
   logActivity: vi.fn(async () => 1)
 }))
 
+// What a write records and broadcasts: the revision row and the webhook delivery, captured.
+vi.mock('../../../services/revisions.js', async (orig) => ({
+  ...(await orig<object>()),
+  writeRevision: vi.fn(async () => {})
+}))
+
+vi.mock('../../../services/webhook-dispatch.js', async (orig) => ({
+  ...(await orig<object>()),
+  fireWebhooks: vi.fn(async () => {})
+}))
+
 const COLLECTIONS = ['suppliers', 'quotes', 'quote_invites', 'replies', 'notes', 'areas']
 vi.mock('../../../services/collections.js', async (orig) => {
   const real = await orig<typeof import('../../../services/collections.js')>()
@@ -102,6 +113,10 @@ const cfg = await import('../../../services/partner/config.js')
 const items = await import('../../../services/items.js')
 const { PartnerRefusal } = await import('../../../services/partner/errors.js')
 const { hooks } = await import('../../../hooks/registry.js')
+const { registerActivityHooks } = await import('../../../hooks/activity.js')
+const { logActivity } = await import('../../../services/activity.js')
+const { writeRevision } = await import('../../../services/revisions.js')
+const { fireWebhooks } = await import('../../../services/webhook-dispatch.js')
 
 sqliteCompat()
 
@@ -255,6 +270,13 @@ beforeAll(async () => {
   d.on('query', (q: { sql: string }) => {
     state.sql.push(q.sql)
   })
+  // One administrator role: what the service reads a partner's write back as, staff side.
+  await d.schema.createTable('nivaro_roles', (t) => {
+    t.string('id', 36).primary()
+    t.string('name', 100)
+    t.boolean('admin_access')
+  })
+  await d('nivaro_roles').insert({ id: 'admin-role', name: 'Administrator', admin_access: true })
   await d.schema.createTable('nivaro_workspaces', (t) => {
     t.uuid('id').primary()
     t.string('name', 200)
@@ -882,5 +904,95 @@ describe('partner callers: rows as they leave the items service', () => {
       expect(ids((await items.readItems(USER_B, 'quotes', q)) as never)).toEqual([2])
     }
     expect(ids((await items.readItems(STAFF, 'quotes', q)) as never)).toEqual([1, 2, 3, 4])
+  })
+})
+
+describe('partner callers: what a write records and broadcasts', () => {
+  // The real activity hooks (history, revision, webhook), registered under a name so they go
+  // again after this block.
+  beforeAll(() => {
+    const after = hooks.after.bind(hooks)
+    const spy = vi
+      .spyOn(hooks, 'after')
+      .mockImplementation((c, a, fn) => after(c, a, fn, { extensionId: 'pw-activity-test' }))
+    try {
+      registerActivityHooks()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+  afterAll(() => {
+    hooks.removeExtensionHooks('pw-activity-test')
+  })
+  beforeEach(() => {
+    vi.mocked(logActivity).mockClear()
+    vi.mocked(writeRevision).mockClear()
+    vi.mocked(fireWebhooks).mockClear()
+  })
+
+  const onlyCall = <T extends (...a: never[]) => unknown>(fn: T) => {
+    const calls = vi.mocked(fn).mock.calls
+    expect(calls.length).toBe(1)
+    return calls[0] as unknown as Parameters<T>
+  }
+
+  it('an update records only what changed, on the full row; the answer stays walled', async () => {
+    // Quote 1 names A in the sharing field (an M2O to the org collection, which the partner
+    // reads as null) and keeps a field outside the view (secret).
+    await setViews({ share_field_may: 'edit' })
+    const answer = (await items.updateOne(USER_A, 'quotes', 1, {
+      title: 'changed by A'
+    })) as Record<string, unknown>
+
+    // History: exactly the field the partner wrote.
+    const [entry] = onlyCall(logActivity)
+    expect((entry as { changed_fields?: string[] }).changed_fields).toEqual(['title'])
+    // The revision: the full row as stored, the delta the written field only.
+    const [rev] = onlyCall(writeRevision)
+    expect(rev.delta).toEqual({ title: 'changed by A' })
+    expect(rev.data).toMatchObject({ supplier: 'sup-a', secret: 's1', title: 'changed by A' })
+    // The webhook: the real sharing value, and only the written field changed.
+    const [collection, action, payload, meta] = onlyCall(fireWebhooks)
+    expect([collection, action]).toEqual(['quotes', 'update'])
+    expect(payload).toMatchObject({ supplier: 'sup-a', secret: 's1', title: 'changed by A' })
+    expect((meta as { changed_fields: string[] }).changed_fields).toEqual(['title'])
+    // The stored row is untouched apart from the write.
+    expect(await d('quotes').where({ id: 1 }).first()).toMatchObject({
+      supplier: 'sup-a',
+      secret: 's1',
+      title: 'changed by A'
+    })
+    // What goes back to the partner: walled and cut to the view.
+    expect(answer.title).toBe('changed by A')
+    expect(answer.supplier ?? null).toBeNull()
+    expect('secret' in answer).toBe(false)
+  })
+
+  it('a create records the full row; the answer stays walled', async () => {
+    await share(1, ORG_A, 'reply')
+    const answer = (await items.createOne(USER_A, 'replies', {
+      quote: 1,
+      body: 'hello'
+    })) as Record<string, unknown>
+    const row = await d('replies').where({ body: 'hello' }).first()
+    // The owner field is an M2O to the org collection: the partner reads it as null.
+    expect(answer.owner_supplier ?? null).toBeNull()
+    const [rev] = onlyCall(writeRevision)
+    expect(rev.data).toMatchObject({ owner_supplier: 'sup-a', quote: 1, body: 'hello' })
+    expect(String(rev.item)).toBe(String(row.id))
+    const [collection, action, payload] = onlyCall(fireWebhooks)
+    expect([collection, action]).toEqual(['replies', 'create'])
+    expect(payload).toMatchObject({ owner_supplier: 'sup-a', quote: 1, body: 'hello' })
+  })
+
+  it('a staff write records what it always did', async () => {
+    await items.updateOne(STAFF, 'quotes', 2, { title: 'staff edit' })
+    const [entry] = onlyCall(logActivity)
+    expect((entry as { changed_fields?: string[] }).changed_fields).toEqual(['title'])
+    const [rev] = onlyCall(writeRevision)
+    expect(rev.delta).toEqual({ title: 'staff edit' })
+    expect(rev.data).toMatchObject({ supplier: 'sup-b', secret: 's2', title: 'staff edit' })
+    const [, , payload] = onlyCall(fireWebhooks)
+    expect(payload).toMatchObject({ supplier: 'sup-b', secret: 's2' })
   })
 })
