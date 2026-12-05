@@ -283,6 +283,45 @@ describe('assertPartnerQueryFields', () => {
   })
 })
 
+describe('assertPartnerQuery: no probes through link fields', () => {
+  const LINKS: PartnerCollectionView = {
+    ...QUOTES,
+    readable: ['title', 'supplier', 'contact', 'linked_quote', 'subject'],
+    filterable: ['title', 'supplier', 'contact', 'linked_quote', 'subject']
+  }
+  const run = (q: Parameters<typeof fv.assertPartnerQuery>[1]) => fv.assertPartnerQuery(LINKS, q)
+
+  it('the share field: no filter, no sort (it would say which rows name another organisation)', async () => {
+    expect(await refusal(() => run({ filter: { supplier: { _eq: 'sup-b' } } }))).toBe('INVALID')
+    expect(await refusal(() => run({ filter: { _or: [{ SUPPLIER: { _null: true } }] } }))).toBe(
+      'INVALID'
+    )
+    expect(await refusal(() => run({ sort: '-supplier' }))).toBe('INVALID')
+  })
+
+  it('an M2O whose target has no view in the workspace (or a many-to-any) is refused', async () => {
+    expect(await refusal(() => run({ filter: { contact: { _eq: 7 } } }))).toBe('INVALID')
+    expect(await refusal(() => run({ sort: 'contact' }))).toBe('INVALID')
+    expect(await refusal(() => run({ filter: { subject: { _eq: 1 } } }))).toBe('INVALID')
+  })
+
+  it('an M2O to a collection with a view, plain fields and id still pass', async () => {
+    await expect(
+      run({ filter: { linked_quote: { _eq: 3 } }, sort: 'linked_quote' })
+    ).resolves.toBeUndefined()
+    await expect(
+      run({ filter: { title: { _eq: 'x' }, id: { _eq: 1 } }, sort: '-title' })
+    ).resolves.toBeUndefined()
+    // Reading the link (fields) stays allowed: its value is nulled when the target is hidden.
+    await expect(run({ fields: 'title,contact,supplier' })).resolves.toBeUndefined()
+  })
+
+  it('metadata that cannot be read refuses (fail closed)', async () => {
+    state.metaThrows = true
+    expect(await refusal(() => run({ filter: { linked_quote: { _eq: 3 } } }))).toBe('BUSY')
+  })
+})
+
 describe('partnerCreateValues', () => {
   it('mayCreate false = NOT_ALLOWED', async () => {
     expect(await refusal(() => fv.partnerCreateValues(CALLER_A, QUOTES, { price: 1 }))).toBe(

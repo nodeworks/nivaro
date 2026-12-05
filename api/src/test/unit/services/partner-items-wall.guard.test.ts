@@ -73,7 +73,8 @@ describe('items.ts applies the partner wall wherever it applies a row filter', (
   })
 
   it('list and single reads judge the query against the field view', () => {
-    expect(body('readItems')).toMatch(/\bassertPartnerQueryFields\(/)
+    // The list read also refuses link probes (share field, links to hidden collections).
+    expect(body('readItems')).toMatch(/\bawait assertPartnerQuery\(/)
     expect(body('readItems')).toMatch(/\bpartnerReadableFields\(/)
     expect(body('readOne')).toMatch(/\bassertPartnerQueryFields\(/)
     expect(body('readOne')).toMatch(/\bpartnerReadableFields\(/)

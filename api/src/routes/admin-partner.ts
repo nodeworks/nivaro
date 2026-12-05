@@ -559,7 +559,12 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
           | undefined
         return !!row && !row.owner_field && !row.parent_field
       }
-      const v = await validateView(collection, orgCollection, bodyOf(req), hasShareView)
+      const hasView = async (c: string) =>
+        !!(await db('nivaro_partner_collections')
+          .where({ workspace_id: id })
+          .whereRaw('lower(collection) = ?', [c.toLowerCase()])
+          .first('id'))
+      const v = await validateView(collection, orgCollection, bodyOf(req), hasShareView, hasView)
       const values = {
         readable_fields: JSON.stringify(v.readable),
         writable_fields: JSON.stringify(v.writable),

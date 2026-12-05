@@ -229,13 +229,15 @@ const m2o = (rels: CMSRelation[], collection: string, field: string) =>
 /**
  * Validates a collection's field view against live metadata and answers the normalised view.
  * `hasShareView(collection)` says whether a collection has a share-capable partner view in this
- * workspace (for parent_field).
+ * workspace (for parent_field); `hasView(collection)` whether it has any partner view there (for
+ * filterable links: services/partner/field-view.ts partnerProbeFields is the runtime twin).
  */
 export async function validateView(
   collection: string,
   orgCollection: string,
   body: Record<string, unknown>,
-  hasShareView: (collection: string) => Promise<boolean>
+  hasShareView: (collection: string) => Promise<boolean>,
+  hasView: (collection: string) => Promise<boolean>
 ): Promise<ViewInput> {
   const [fields, rels, physical] = await Promise.all([
     getFields(collection),
@@ -306,6 +308,24 @@ export async function validateView(
     const rel = m2o(rels, collection, parentField)
     if (!rel?.one_collection || !(await hasShareView(rel.one_collection)))
       throw invalid('The parent field must point at a collection that is shared with partners.')
+  }
+
+  // A filter or sort on a link probes the row it points at: never on the share field, nor on a
+  // many-to-one whose target has no partner view in this workspace (this collection counts as
+  // having one), nor on a many-to-any (its target cannot be told).
+  for (const f of filterable) {
+    const name = f.toLowerCase()
+    if (shareField && name === shareField.toLowerCase())
+      throw invalid('The share field cannot be filterable.')
+    const rel = rels.find((r) => eq(r.many_collection, collection) && eq(r.many_field, f))
+    if (!rel) continue
+    if (!rel.one_collection || rel.one_collection_field)
+      throw invalid('A link to several kinds of record cannot be filterable.')
+    if (eq(rel.one_collection, collection)) continue
+    if (!(await hasView(rel.one_collection)))
+      throw invalid(
+        'A link field can be filterable only when the collection it points at has a partner view in this workspace.'
+      )
   }
 
   const shareFieldMay = (body.share_field_may ?? 'read') as PartnerMay

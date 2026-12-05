@@ -690,10 +690,36 @@ describe('admin partner API', () => {
           await put(id, {
             readable: ['id', 'title', 'supplier'],
             writable: ['title'],
-            filterable: ['supplier']
+            filterable: ['title']
           })
         ).statusCode
       ).toBe(200)
+    })
+
+    it('refuses filterable link fields that would let a partner probe hidden rows', async () => {
+      const id = await makeWorkspace()
+      // The share field: a filter on it says which rows name another organisation.
+      expect((await put(id, { filterable: ['supplier'] })).statusCode).toBe(422)
+      expect((await put(id, { filterable: ['SUPPLIER'] })).statusCode).toBe(422)
+      // An M2O to the collection itself (it has this view): allowed.
+      expect(
+        (await put(id, { readable: ['id', 'title', 'supplier', 'other'], filterable: ['other'] }))
+          .statusCode
+      ).toBe(200)
+      // notes.quote -> quotes: allowed once quotes has a view in this workspace; notes.owner ->
+      // suppliers (the organisation collection, no view): never.
+      const notes = (b: object) => put(id, { share_field: null, ...b }, 'notes')
+      await k('nivaro_partner_collections').where({ workspace_id: id }).delete()
+      expect((await notes({ readable: ['id', 'quote'], filterable: ['quote'] })).statusCode).toBe(
+        422
+      )
+      expect((await put(id, {})).statusCode).toBe(200)
+      expect((await notes({ readable: ['id', 'quote'], filterable: ['quote'] })).statusCode).toBe(
+        200
+      )
+      expect((await notes({ readable: ['id', 'owner'], filterable: ['owner'] })).statusCode).toBe(
+        422
+      )
     })
 
     it('stores field names in the metadata spelling and refuses an unknown share_field_may', async () => {

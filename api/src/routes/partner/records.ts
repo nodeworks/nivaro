@@ -7,7 +7,7 @@ import { createOne, isOutOfView, readItems, readOne, updateOne } from '../../ser
 import { partnerAudit } from '../../services/partner/audit.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
 import {
-  assertPartnerQueryFields,
+  assertPartnerQuery,
   assertPartnerWriteKeys,
   assertPartnerWriteValues,
   partnerCreateValues,
@@ -258,7 +258,7 @@ export async function recordsRoutes(app: FastifyInstance): Promise<void> {
       if (!LIST_KEYS.has(k) || (v !== undefined && typeof v !== 'string')) throw refuse('INVALID')
     const page = intParam(query.page, 1, 1, 100_000)
     const limit = intParam(query.limit, LIST_DEFAULT_LIMIT, 1, LIST_MAX_LIMIT)
-    assertPartnerQueryFields(view, {
+    await assertPartnerQuery(view, {
       filter: query.filter,
       sort: query.sort,
       fields: query.fields
