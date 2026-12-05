@@ -37,6 +37,22 @@ export async function partnerOrgsOfUsers(
   return out
 }
 
+/** Which of `userIds` are partner accounts (have a partner member row), upper case. */
+export async function partnerMemberIds(userIds: Iterable<unknown>): Promise<Set<string>> {
+  const out = new Set<string>()
+  const ids = [...new Set([...userIds].map((v) => String(v ?? '')).filter((v) => UUID_RE.test(v)))]
+  if (ids.length === 0) return out
+  try {
+    const rows = (await db('nivaro_partner_members')
+      .whereIn('user_id', ids)
+      .select('user_id')) as Array<{ user_id: unknown }>
+    for (const r of rows) out.add(key(r.user_id))
+  } catch {
+    /* no partner tables, or a failed read: nobody is labelled a partner */
+  }
+  return out
+}
+
 /** Organisation names by id, keyed by id in upper case. */
 export async function partnerOrgNamesById(orgIds: Iterable<unknown>): Promise<Map<string, string>> {
   const out = new Map<string, string>()
