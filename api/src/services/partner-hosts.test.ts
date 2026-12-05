@@ -192,6 +192,33 @@ describe('origin (the public origin of mailed links)', () => {
   })
 })
 
+describe('boot warnings name what still works', () => {
+  it('a broken or empty PARTNER_HOSTS refuses the ENV proof only: a database host with its own proof still works', () => {
+    const lines = [
+      partnerHostsProblem({ ...ENV, PARTNER_HOSTS: 'not json' }),
+      partnerHostsProblem({ ...ENV, PARTNER_HOSTS: '[]' }),
+      partnerHostsProblem({
+        ...ENV,
+        PARTNER_HOSTS: JSON.stringify([{ host: 'bad.test', origin: 'https://elsewhere.test' }])
+      }),
+      partnerHostsProblem({
+        ...ENV,
+        PARTNER_HOSTS: JSON.stringify([
+          { host: 'portal.test' },
+          { host: 'bad.test', origin: 'https://elsewhere.test' }
+        ])
+      })
+    ]
+    for (const line of lines) {
+      expect(line).toBeTruthy()
+      expect(line).not.toMatch(/every request carrying the proof is refused/)
+      expect(line).not.toMatch(/refused everywhere/)
+      expect(line).toMatch(/PARTNER_HOST_PROOF/)
+      expect(line).toMatch(/database partner host.*own proof.*still work/)
+    }
+  })
+})
+
 /** A request as partnerHostOf sees it. */
 function fakeReq(hostname: string, headers: Record<string, string> = {}) {
   return { hostname, headers } as never

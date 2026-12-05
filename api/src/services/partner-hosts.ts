@@ -206,19 +206,25 @@ export function partnerHostsProblem(env: NodeJS.ProcessEnv = process.env): strin
     return 'PARTNER_HOST_PROOF is missing or weak (needs >= 32 characters, >= 8 distinct, not a placeholder; openssl rand -hex 32): the PARTNER_HOSTS hosts are off (database partner hosts, each with its own proof, are unaffected)'
   if (!raw)
     return 'PARTNER_HOST_PROOF is set without PARTNER_HOSTS: the env proof opens no host (database partner hosts, each with its own proof, are unaffected)'
+  // A request whose host PARTNER_HOSTS does not (usably) name is judged against the database:
+  // the env proof matches no stored hash there, but a database host's own proof still works.
+  const dbStill = 'database partner hosts, each with its own proof, still work'
   const parsed = parseHosts(raw)
   if (parsed === null)
-    return 'PARTNER_HOSTS is not a JSON array: every request carrying the proof is refused'
+    return `PARTNER_HOSTS is not a JSON array: every request carrying PARTNER_HOST_PROOF is refused (${dbStill})`
   const bad = parsed.refused.length
     ? `PARTNER_HOSTS entries refused for an unusable origin (needs https://<host>[:port], nothing else): ${parsed.refused.join(', ')}`
     : null
   if (parsed.hosts.length === 0)
-    return `${bad ? `${bad}; ` : ''}PARTNER_HOSTS names no usable host: every request carrying the proof is refused`
+    return `${bad ? `${bad}; ` : ''}PARTNER_HOSTS names no usable host: every request carrying PARTNER_HOST_PROOF is refused (${dbStill})`
   const many =
     parsed.hosts.length > 1
       ? `PARTNER_HOSTS names ${parsed.hosts.length} hosts sharing ONE proof: the host is chosen by ${PARTNER_HOST_HEADER} (else the request host), so the edge MUST set it itself and overwrite any client copy (never append or pass it through); per-host proofs are not supported in PARTNER_HOSTS (database partner hosts each carry their own)`
       : null
-  const lines = [bad ? `${bad} — a proof on those hosts is refused everywhere` : null, many]
+  const lines = [
+    bad ? `${bad} — PARTNER_HOST_PROOF on those hosts is refused (${dbStill})` : null,
+    many
+  ]
   return lines.filter(Boolean).join('; ') || null
 }
 
@@ -235,7 +241,8 @@ let loaded: Loaded | null = null
 const extraRoutes = new Set<string>()
 
 /** The proof is judged whenever a strong one is set (not multi-tenant), even when PARTNER_HOSTS
- *  is empty or broken: a request carrying it is then refused everywhere, never internal. */
+ *  is empty or broken: a request carrying the env proof is then refused (strict), never internal;
+ *  a database partner host's own proof is judged by the late gate as always. */
 function build(env: NodeJS.ProcessEnv): Loaded {
   const proof = isMultiTenant(env) ? null : proofOf(env)
   const cloud = isNivaroCloud(env)
