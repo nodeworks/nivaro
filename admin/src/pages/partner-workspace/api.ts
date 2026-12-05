@@ -1,5 +1,8 @@
+import { describeError, type ErrorDescription, errorToastOptions } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { api } from '@/lib/api'
+import { formatDate } from '@/lib/utils'
 
 /**
  * Query hooks for the partner workspace admin routes (/api/admin/partner/*). Every key lives under
@@ -159,7 +162,8 @@ export const partnerKeys = {
   layouts: (collection: string) => ['admin-partner', 'layouts', collection] as const,
   transitions: (collection: string) => ['admin-partner', 'transitions', collection] as const,
   orgItems: (collection: string, search: string) =>
-    ['admin-partner', 'org-items', collection, search] as const
+    ['admin-partner', 'org-items', collection, search] as const,
+  cloud: () => ['admin-partner', 'cloud'] as const
 }
 
 const data = <T>(p: Promise<{ data: { data: T } }>) => p.then((r) => r.data.data)
@@ -355,6 +359,17 @@ export const useOrgItems = (collection: string, search: string) =>
     staleTime: 10_000
   })
 
+/**
+ * Whether this instance runs under Nivaro Cloud (GET /version `cloud`). There the control plane
+ * activates partner hosts and derives their proofs, so those controls are hidden.
+ */
+export const useInstanceCloud = () =>
+  useQuery({
+    queryKey: partnerKeys.cloud(),
+    queryFn: () => api.get<{ cloud?: boolean }>('/version').then((r) => r.data.cloud === true),
+    staleTime: Number.POSITIVE_INFINITY
+  })
+
 // ─── writes ─────────────────────────────────────────────────────────────────
 
 /** A mutation that refreshes every admin-partner read when it lands. */
@@ -548,4 +563,85 @@ export function when(v: string | null | undefined): string {
   return Number.isNaN(d.getTime())
     ? '—'
     : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+// ─── errors ─────────────────────────────────────────────────────────────────
+
+/** What to do next for the partner admin refusals whose generic reading would mislead. */
+const PARTNER_HINTS: Record<string, string> = {
+  MAIL_NOT_CONFIGURED: 'Set up outgoing mail in Settings, then send the invite again.',
+  PARTNER_ROLE_CANNOT_READ:
+    'Give the partner role read access to this collection under Roles, then preview again.',
+  PARTNER_NO_ACTIVE_HOST: 'Make one of this workspace’s hosts active on the Hosts tab first.',
+  PARTNER_HOST_CLOUD_ACTIVATION: 'Under Nivaro Cloud the control plane activates partner hosts.',
+  PARTNER_HOST_CLOUD_PROOF:
+    'Under Nivaro Cloud the edge derives the proof; nothing to rotate here.',
+  PARTNER_HOST_EXISTS: 'Pick a different hostname, or remove the other host first.',
+  PARTNER_WORKSPACE_HAS_ORGS: 'Remove its organisations on the Organisations tab first.',
+  PARTNER_ORG_COLLECTION_IN_USE:
+    'Remove the organisations and collection views first, or keep the collection.',
+  PARTNER_VIEW_IS_PARENT: 'Remove the child view first.'
+}
+
+/**
+ * describeError for the partner admin routes. The server's sentence stays the title; a code
+ * this screen knows gets its own next step instead of a generic one ("Something changed while
+ * you were working" for a 409, "busy or restarting" for a 503 that is really missing mail).
+ */
+export function describePartnerError(err: unknown, fallback: string): ErrorDescription {
+  const d = describeError(err, fallback)
+  const body = (err as { response?: { data?: { hint?: unknown } } })?.response?.data
+  const hint = d.code ? PARTNER_HINTS[d.code] : undefined
+  if (hint && typeof body?.hint !== 'string') {
+    d.hint = hint
+    delete d.action
+  } else if (d.code?.startsWith('PARTNER_') && d.kind === 'conflict') {
+    // A coded refusal, not someone else's edit: a reload changes nothing.
+    delete d.action
+    if (typeof body?.hint !== 'string') delete d.hint
+  }
+  return d
+}
+
+/** One error toast for a partner admin call. */
+export function toastPartnerError(err: unknown, fallback: string): void {
+  const d = describePartnerError(err, fallback)
+  toast.error(d.title, errorToastOptions(d))
+}
+
+const blobText = (b: Blob): Promise<string> =>
+  typeof b.text === 'function'
+    ? b.text()
+    : new Promise((resolve, reject) => {
+        const r = new FileReader()
+        r.onload = () => resolve(String(r.result ?? ''))
+        r.onerror = () => reject(r.error)
+        r.readAsText(b)
+      })
+
+/** A blob request's error body is a Blob: read it back to JSON so describeError sees the code. */
+export async function withJsonErrorBody(err: unknown): Promise<unknown> {
+  const res = (err as { response?: { data?: unknown } })?.response
+  if (res && typeof Blob !== 'undefined' && res.data instanceof Blob) {
+    try {
+      res.data = JSON.parse(await blobText(res.data))
+    } catch {
+      /* not JSON: leave it */
+    }
+  }
+  return err
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
+
+/** A preview cell: dates read as dates (date-only values keep their calendar day), else text. */
+export function previewCell(v: unknown): string {
+  if (v == null) return ''
+  if (typeof v === 'string' && ISO_DATE.test(v)) {
+    if (v.length === 10 || /T00:00:00(?:\.000)?Z$/.test(v)) return formatDate(v)
+    const d = new Date(v)
+    if (!Number.isNaN(d.getTime()))
+      return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  }
+  return typeof v === 'object' ? JSON.stringify(v) : String(v)
 }

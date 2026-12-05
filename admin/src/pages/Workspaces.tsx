@@ -1,6 +1,7 @@
 import { toastError } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ArrowLeft,
   ArrowRight,
   Building2,
   Check,
@@ -1018,7 +1019,8 @@ const PARTNER_SECTIONS = [
   ['organisations', 'Organisations', 'Partner organisations, members and invites'],
   ['shares', 'Shares', 'Records shared by hand or by a flow'],
   ['activity', 'Activity', 'What partners did, per organisation'],
-  ['preview', 'Preview', 'See what an organisation would get']
+  ['preview', 'Preview', 'See what an organisation would get'],
+  ['settings', 'Settings', 'Name, front-end origin, second factor and partner role']
 ] as const
 
 /** A partner workspace is configured on its own page; it is never switched to or worked in. */
@@ -1253,10 +1255,17 @@ export function WorkspacesPage() {
 
   const currentWorkspaceId = user?.current_workspace
   const selectedWs = workspaces.find((w) => w.id === selectedId) ?? null
+  // On a phone the list and the detail take turns: one or the other, never squeezed side by side.
+  const showingDetail = isCreating || isCreatingPartner || !!selectedWs
+  const backToList = () => {
+    setSelectedId(null)
+    setIsCreating(false)
+    setIsCreatingPartner(false)
+  }
 
   return (
     <div className='flex flex-1 min-h-0 flex-col'>
-      <div className='sticky top-0 z-10 shrink-0 border-b border-slate-200 bg-white px-6 py-4 dark:border-border dark:bg-card'>
+      <div className='sticky top-0 z-10 shrink-0 border-b border-slate-200 bg-white px-4 py-4 sm:px-6 dark:border-border dark:bg-card'>
         <div className='flex items-center justify-between'>
           <div className='flex items-center gap-2.5'>
             <h1 className='text-[17px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-foreground'>
@@ -1279,7 +1288,8 @@ export function WorkspacesPage() {
                   setSelectedId(null)
                 }}
               >
-                <Handshake className='mr-1.5 h-3.5 w-3.5' /> New partner workspace
+                <Handshake className='h-3.5 w-3.5 sm:mr-1.5' />
+                <span className='sr-only sm:not-sr-only'>New partner workspace</span>
               </Button>
               <Button
                 size='sm'
@@ -1289,15 +1299,21 @@ export function WorkspacesPage() {
                   setSelectedId(null)
                 }}
               >
-                <Plus className='mr-1.5 h-3.5 w-3.5' /> New Workspace
+                <Plus className='h-3.5 w-3.5 sm:mr-1.5' />
+                <span className='sr-only sm:not-sr-only'>New Workspace</span>
               </Button>
             </div>
           )}
         </div>
       </div>
 
-      <div className='flex flex-1 min-h-0 overflow-hidden'>
-        <aside className='flex w-[272px] shrink-0 flex-col border-r border-slate-200 bg-white dark:border-border dark:bg-card'>
+      <div className='relative flex flex-1 min-h-0 overflow-hidden'>
+        <aside
+          className={cn(
+            'w-full shrink-0 flex-col border-slate-200 bg-white sm:flex sm:w-[272px] sm:border-r dark:border-border dark:bg-card',
+            showingDetail ? 'hidden' : 'flex'
+          )}
+        >
           <div className='flex-1 overflow-y-auto'>
             {isLoading ? (
               <div className='space-y-px p-3'>
@@ -1335,7 +1351,21 @@ export function WorkspacesPage() {
           </div>
         </aside>
 
-        <div className='flex-1 overflow-y-auto bg-slate-50 dark:bg-background'>
+        <div
+          className={cn(
+            'relative flex-1 overflow-y-auto bg-slate-50 sm:block dark:bg-background',
+            !showingDetail && 'hidden'
+          )}
+        >
+          {showingDetail && (
+            <button
+              type='button'
+              onClick={backToList}
+              className='flex items-center gap-1.5 px-4 pt-4 text-[12px] font-medium text-slate-600 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan sm:hidden dark:text-muted-foreground dark:hover:text-foreground'
+            >
+              <ArrowLeft className='h-3.5 w-3.5' /> All workspaces
+            </button>
+          )}
           {isCreatingPartner ? (
             <NewPartnerWorkspacePanel onCancel={() => setIsCreatingPartner(false)} />
           ) : isCreating ? (

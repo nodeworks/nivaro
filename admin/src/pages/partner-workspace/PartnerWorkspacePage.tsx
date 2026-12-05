@@ -93,8 +93,8 @@ export function PartnerWorkspacePage() {
         </nav>
       </div>
 
-      <div className='flex-1 overflow-y-auto bg-slate-50 dark:bg-background'>
-        <div className='space-y-5 px-4 py-5 sm:px-6 sm:py-6'>
+      <div className='relative flex-1 overflow-y-auto bg-slate-50 dark:bg-background'>
+        <div className='space-y-5 px-4 pb-20 pt-5 sm:px-6 sm:pt-6'>
           {ws.isError ? (
             <ErrorNotice
               error={ws.error}

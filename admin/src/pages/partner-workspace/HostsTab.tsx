@@ -1,4 +1,5 @@
-import { ConfirmButton, ErrorNotice, toastError } from '@nivaro/shared'
+import { ConfirmButton, ErrorNotice } from '@nivaro/shared'
+import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check, Copy, KeyRound, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -15,10 +16,14 @@ import {
 import { Input } from '@/components/ui/input'
 import { SimpleSelect } from '@/components/ui/simple-select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { cn } from '@/lib/utils'
 import {
   type PartnerHost,
   type PartnerWorkspace,
   partnerApi,
+  partnerKeys,
+  toastPartnerError,
+  useInstanceCloud,
   usePartnerHosts,
   usePartnerMutation,
   when
@@ -31,7 +36,10 @@ const STATUS_OPTIONS = [
   { value: 'disabled', label: 'Disabled' }
 ]
 
-/** The proof, shown once: copy it now, it is never shown again. */
+/**
+ * The proof, shown once. Escape, an outside click and the corner close are held back until it is
+ * copied; the footer button is the explicit "I have it" (it may have been copied by hand).
+ */
 function ProofDialog({
   host,
   proof,
@@ -42,28 +50,40 @@ function ProofDialog({
   onClose: () => void
 }) {
   const [copied, setCopied] = useState(false)
+  const close = () => {
+    setCopied(false)
+    onClose()
+  }
+  const hold = (e: Event) => {
+    if (!copied) e.preventDefault()
+  }
   const copy = async () => {
     if (!proof) return
     try {
       await navigator.clipboard.writeText(proof)
       setCopied(true)
     } catch (err) {
-      toastError(err, 'Could not copy the proof; select it and copy it by hand')
+      toastPartnerError(err, 'Could not copy the proof; select it and copy it by hand')
     }
   }
   return (
     <Dialog
       open={!!proof}
       onOpenChange={(o) => {
-        if (!o) {
-          setCopied(false)
-          onClose()
-        }
+        if (!o && copied) close()
       }}
     >
-      <DialogContent className='max-w-lg dark:bg-card'>
+      <DialogContent
+        className={cn(
+          'w-[calc(100%-32px)] max-w-lg dark:bg-card',
+          !copied && '[&>button:last-child]:hidden'
+        )}
+        onEscapeKeyDown={hold}
+        onPointerDownOutside={hold}
+        onInteractOutside={hold}
+      >
         <DialogHeader>
-          <DialogTitle className='dark:text-foreground'>Proof for {host}</DialogTitle>
+          <DialogTitle className='pr-6 dark:text-foreground'>Proof for {host}</DialogTitle>
           <DialogDescription className='dark:text-muted-foreground'>
             The edge proxy for this host sends this value in the{' '}
             <code className='font-mono text-[12px]'>x-nivaro-partner-proof</code> header. Any proof
@@ -89,7 +109,7 @@ function ProofDialog({
           </div>
         </DialogBody>
         <DialogFooter className='dark:border-border'>
-          <Button type='button' className={PRIMARY} size='sm' onClick={onClose}>
+          <Button type='button' className={PRIMARY} size='sm' onClick={close}>
             {copied ? 'Done' : 'I have stored it'}
           </Button>
         </DialogFooter>
@@ -98,27 +118,66 @@ function ProofDialog({
   )
 }
 
+const QUIET =
+  'inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-background px-2.5 text-[12px] font-medium transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50'
+
 function HostRow({
   host,
+  cloud,
   onProof
 }: {
   host: PartnerHost
+  cloud: boolean
   onProof: (host: string, proof: string) => void
 }) {
+  const qc = useQueryClient()
   const update = usePartnerMutation((status: PartnerHost['status']) =>
     partnerApi.updateHost(host.id, { status })
   )
   const remove = usePartnerMutation(() => partnerApi.deleteHost(host.id))
-  const rotate = usePartnerMutation(() => partnerApi.rotateProof(host.id))
+  // Not a react-query mutation: the plaintext proof must never sit in a cache (mutation state is
+  // kept for minutes); it lives only in the dialog's state until the dialog closes.
+  const [rotating, setRotating] = useState(false)
+  const rotate = async () => {
+    setRotating(true)
+    try {
+      const proof = await partnerApi.rotateProof(host.id)
+      onProof(host.hostname, proof)
+    } catch (err) {
+      toastPartnerError(err, 'Could not create a proof')
+    } finally {
+      setRotating(false)
+      void qc.invalidateQueries({ queryKey: partnerKeys.hosts(host.workspace_id) })
+    }
+  }
+  // Under Nivaro Cloud the control plane activates hosts: Active is offered only to show it.
+  const options = cloud
+    ? STATUS_OPTIONS.filter((o) => o.value !== 'active' || host.status === 'active')
+    : STATUS_OPTIONS
+  const proofLabel = host.has_proof ? 'Rotate proof' : 'Create proof'
+  const proofInner = (
+    <>
+      <KeyRound className='h-3.5 w-3.5' />
+      <span className='hidden sm:inline'>{proofLabel}</span>
+    </>
+  )
   return (
     <tr>
       <td className={TD}>
         <div className='break-all font-mono text-[12px] text-slate-900 dark:text-foreground'>
           {host.hostname}
         </div>
-        <div className='hidden text-[11px] sm:block text-slate-500 dark:text-muted-foreground'>
+        <div className='hidden text-[11px] text-slate-500 sm:block dark:text-muted-foreground'>
           {host.origin ? `Links use ${host.origin}` : `Links use https://${host.hostname}`}
         </div>
+        {!cloud && (
+          <div className='mt-1 sm:hidden'>
+            <StatusPill
+              status={host.has_proof ? 'active' : 'pending'}
+              label={host.has_proof ? 'Proof set' : 'No proof yet'}
+            />
+          </div>
+        )}
       </td>
       <td className={TD}>
         <div className='w-[112px] sm:w-[130px]'>
@@ -127,47 +186,61 @@ function HostRow({
             onChange={(v) =>
               update.mutate(v as PartnerHost['status'], {
                 onSuccess: () => toast.success(`${host.hostname} is ${v}`),
-                onError: (err) => toastError(err, 'Could not change the host status')
+                onError: (err) => toastPartnerError(err, 'Could not change the host status')
               })
             }
-            options={STATUS_OPTIONS}
+            options={options}
             ariaLabel={`Status of ${host.hostname}`}
             disabled={update.isPending}
             className='h-8 text-[12px]'
           />
         </div>
       </td>
-      <td className={`${TD} ${WIDE}`}>
-        {host.has_proof ? (
-          <StatusPill status='active' label='Proof set' />
-        ) : (
-          <StatusPill status='pending' label='No proof yet' />
-        )}
-      </td>
+      {!cloud && (
+        <td className={`${TD} ${WIDE}`}>
+          {host.has_proof ? (
+            <StatusPill status='active' label='Proof set' />
+          ) : (
+            <StatusPill status='pending' label='No proof yet' />
+          )}
+        </td>
+      )}
       <td className={`${TD} ${WIDE} whitespace-nowrap text-slate-500 dark:text-muted-foreground`}>
         {when(host.created_at)}
       </td>
       <td className={`${TD} text-right`}>
         <div className='flex items-center justify-end gap-1.5'>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            className='h-8 text-[12px]'
-            aria-label={host.has_proof ? 'Rotate proof' : 'Create proof'}
-            disabled={rotate.isPending}
-            onClick={() =>
-              rotate.mutate(undefined, {
-                onSuccess: (proof) => onProof(host.hostname, proof),
-                onError: (err) => toastError(err, 'Could not create a proof')
-              })
-            }
-          >
-            <KeyRound className='h-3.5 w-3.5' />
-            <span className='hidden sm:inline'>
-              {host.has_proof ? 'Rotate proof' : 'Create proof'}
-            </span>
-          </Button>
+          {!cloud &&
+            (host.status === 'active' && host.has_proof ? (
+              // The old proof stops working the moment a new one is made: two presses on a live host.
+              <ConfirmButton
+                title={`${proofLabel} for ${host.hostname}`}
+                confirmLabel={
+                  <>
+                    <KeyRound className='h-3.5 w-3.5' />
+                    <span className='hidden sm:inline'>Old proof stops. Rotate?</span>
+                    <span className='sm:hidden'>Rotate?</span>
+                  </>
+                }
+                confirmTitle={`Rotate the proof for ${host.hostname}? The old proof stops at once.`}
+                disabled={rotating}
+                onConfirm={() => void rotate()}
+                className={QUIET}
+                armedClassName='border-amber-500 bg-amber-500 text-white hover:bg-amber-600 hover:text-white'
+              >
+                {proofInner}
+              </ConfirmButton>
+            ) : (
+              <button
+                type='button'
+                className={QUIET}
+                aria-label={`${proofLabel} for ${host.hostname}`}
+                disabled={rotating}
+                onClick={() => void rotate()}
+              >
+                {proofInner}
+              </button>
+            ))}
           <ConfirmButton
             title={`Remove ${host.hostname}`}
             confirmLabel='Remove?'
@@ -175,7 +248,7 @@ function HostRow({
             onConfirm={() =>
               remove.mutate(undefined, {
                 onSuccess: () => toast.success(`${host.hostname} removed`),
-                onError: (err) => toastError(err, 'Could not remove the host')
+                onError: (err) => toastPartnerError(err, 'Could not remove the host')
               })
             }
             className='inline-flex h-8 items-center gap-1 rounded-md px-2 text-[12px] text-slate-500 hover:bg-red-50 hover:text-red-600 dark:text-muted-foreground dark:hover:bg-red-950/30 dark:hover:text-red-400'
@@ -191,6 +264,7 @@ function HostRow({
 
 export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
   const hosts = usePartnerHosts(workspace.id)
+  const cloud = useInstanceCloud().data === true
   const [hostname, setHostname] = useState('')
   const [origin, setOrigin] = useState('')
   const [proof, setProof] = useState<{ host: string; proof: string } | null>(null)
@@ -204,14 +278,18 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
         setHostname('')
         setOrigin('')
       },
-      onError: (err) => toastError(err, 'Could not add the host')
+      onError: (err) => toastPartnerError(err, 'Could not add the host')
     })
 
   return (
     <>
       <Section
         title='Partner hosts'
-        description='The names partners sign in on. A host answers partner requests only while it is active and its edge proxy sends the proof.'
+        description={
+          cloud
+            ? 'The names partners sign in on. Under Nivaro Cloud the control plane activates each host and manages its proof.'
+            : 'The names partners sign in on. A host answers partner requests only while it is active and its edge proxy sends the proof.'
+        }
       >
         {hosts.isError ? (
           <div className='p-4'>
@@ -224,8 +302,9 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
           </div>
         ) : !hosts.data?.length ? (
           <Empty title='No hosts yet'>
-            Add the hostname partners will use, set up its edge proxy with a proof, then make it
-            active.
+            {cloud
+              ? 'Add the hostname partners will use; the control plane activates it.'
+              : 'Add the hostname partners will use, set up its edge proxy with a proof, then make it active.'}
           </Empty>
         ) : (
           <TableShell>
@@ -233,7 +312,7 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
               <tr>
                 <th className={TH}>Host</th>
                 <th className={TH}>Status</th>
-                <th className={`${TH} ${WIDE}`}>Proof</th>
+                {!cloud && <th className={`${TH} ${WIDE}`}>Proof</th>}
                 <th className={`${TH} ${WIDE}`}>Added</th>
                 <th className={TH}>
                   <span className='sr-only'>Actions</span>
@@ -242,7 +321,12 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
             </thead>
             <tbody>
               {hosts.data.map((h) => (
-                <HostRow key={h.id} host={h} onProof={(host, p) => setProof({ host, proof: p })} />
+                <HostRow
+                  key={h.id}
+                  host={h}
+                  cloud={cloud}
+                  onProof={(host, p) => setProof({ host, proof: p })}
+                />
               ))}
             </tbody>
           </TableShell>

@@ -1,4 +1,4 @@
-import { ConfirmButton, ErrorNotice, toastError } from '@nivaro/shared'
+import { ConfirmButton, ErrorNotice } from '@nivaro/shared'
 import { Plus, ShieldCheck, UserPlus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
@@ -14,6 +14,7 @@ import {
   type PartnerWorkspace,
   partnerApi,
   rowLabel,
+  toastPartnerError,
   useCollectionMeta,
   useOrgItems,
   usePartnerHosts,
@@ -98,7 +99,7 @@ function NewOrgForm({
               setDomains('')
               onCreated(o.id)
             },
-            onError: (err) => toastError(err, 'Could not create the organisation')
+            onError: (err) => toastPartnerError(err, 'Could not create the organisation')
           })
         }}
       >
@@ -123,7 +124,7 @@ function NewOrgForm({
             value={name}
             onChange={(e) => setName(e.target.value)}
             className='h-9 text-[12px]'
-            placeholder='Acme Supplies'
+            placeholder='Organisation name'
             aria-label='Organisation name'
           />
         </div>
@@ -133,7 +134,7 @@ function NewOrgForm({
             value={domains}
             onChange={(e) => setDomains(e.target.value)}
             className='h-9 font-mono text-[12px]'
-            placeholder='acme.com, acme.co.uk'
+            placeholder='example.com, example.org'
             aria-label='Email domains'
           />
         </div>
@@ -177,7 +178,9 @@ function MemberRow({ m }: { m: PartnerMember }) {
           onCheckedChange={(v) =>
             update.mutate(
               { is_org_admin: v },
-              { onError: (err) => toastError(err, 'Could not change the organisation admin') }
+              {
+                onError: (err) => toastPartnerError(err, 'Could not change the organisation admin')
+              }
             )
           }
         />
@@ -192,7 +195,7 @@ function MemberRow({ m }: { m: PartnerMember }) {
               reset.mutate(undefined, {
                 onSuccess: () =>
                   toast.success(`${m.email} sets up a new second factor at next sign-in`),
-                onError: (err) => toastError(err, 'Could not reset the second factor')
+                onError: (err) => toastPartnerError(err, 'Could not reset the second factor')
               })
             }
             className={QUIET_BTN}
@@ -209,7 +212,7 @@ function MemberRow({ m }: { m: PartnerMember }) {
               onClick={() =>
                 update.mutate(
                   { status: 'active' },
-                  { onError: (err) => toastError(err, 'Could not enable the member') }
+                  { onError: (err) => toastPartnerError(err, 'Could not enable the member') }
                 )
               }
             >
@@ -225,7 +228,7 @@ function MemberRow({ m }: { m: PartnerMember }) {
                   { status: 'disabled' },
                   {
                     onSuccess: () => toast.success(`${m.email} is signed out and disabled`),
-                    onError: (err) => toastError(err, 'Could not disable the member')
+                    onError: (err) => toastPartnerError(err, 'Could not disable the member')
                   }
                 )
               }
@@ -285,7 +288,7 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
                   { status: 'active' },
                   {
                     onSuccess: () => toast.success(`${org.name} enabled`),
-                    onError: (err) => toastError(err, 'Could not enable the organisation')
+                    onError: (err) => toastPartnerError(err, 'Could not enable the organisation')
                   }
                 )
               }
@@ -303,7 +306,7 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
                   {
                     onSuccess: () =>
                       toast.success(`${org.name} disabled: sessions ended, invites voided`),
-                    onError: (err) => toastError(err, 'Could not disable the organisation')
+                    onError: (err) => toastPartnerError(err, 'Could not disable the organisation')
                   }
                 )
               }
@@ -323,7 +326,7 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
               { name: name.trim(), email_domains: splitDomains(domains) },
               {
                 onSuccess: () => toast.success('Organisation saved'),
-                onError: (err) => toastError(err, 'Could not save the organisation')
+                onError: (err) => toastPartnerError(err, 'Could not save the organisation')
               }
             )
           }}
@@ -429,7 +432,7 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
                 )
                 setEmail('')
               },
-              onError: (err) => toastError(err, 'Could not send the invite')
+              onError: (err) => toastPartnerError(err, 'Could not send the invite')
             })
           }}
         >
@@ -437,7 +440,7 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
             type='email'
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder='name@acme.com'
+            placeholder='name@example.com'
             className='h-9 text-[12px] sm:max-w-sm'
             aria-label='Email to invite'
             disabled={isDisabled || noHost}
@@ -507,7 +510,8 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
                             approve.mutate(i.id, {
                               onSuccess: () =>
                                 toast.success(`Invite for ${i.email} approved and sent`),
-                              onError: (err) => toastError(err, 'Could not approve the invite')
+                              onError: (err) =>
+                                toastPartnerError(err, 'Could not approve the invite')
                             })
                           }
                         >
@@ -522,7 +526,8 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
                           onConfirm={() =>
                             revoke.mutate(i.id, {
                               onSuccess: () => toast.success('Invite revoked'),
-                              onError: (err) => toastError(err, 'Could not revoke the invite')
+                              onError: (err) =>
+                                toastPartnerError(err, 'Could not revoke the invite')
                             })
                           }
                           className={QUIET_BTN}
@@ -587,7 +592,7 @@ export function OrganisationsTab({ workspace }: { workspace: PartnerWorkspace })
                         <span className='block truncate text-[12px] font-medium text-slate-900 dark:text-foreground'>
                           {o.name}
                         </span>
-                        <span className='block truncate font-mono text-[11px] text-slate-500 dark:text-muted-foreground'>
+                        <span className='block truncate font-mono text-[11px] text-slate-600 dark:text-muted-foreground'>
                           {o.email_domains.join(', ') || 'no domains'}
                         </span>
                       </span>

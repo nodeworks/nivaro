@@ -2,11 +2,17 @@ import { ErrorNotice } from '@nivaro/shared'
 import { Eye } from 'lucide-react'
 import { useState } from 'react'
 import { Skeleton } from '@/components/ui/skeleton'
-import { type PartnerWorkspace, usePartnerOrgs, usePartnerPreview, usePartnerViews } from './api'
+import {
+  describePartnerError,
+  type PartnerWorkspace,
+  previewCell,
+  usePartnerOrgs,
+  usePartnerPreview,
+  usePartnerViews
+} from './api'
 import { Empty, FieldLabel, Picker, Section, TD, TH } from './ui'
 
-const cell = (v: unknown): string =>
-  v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+const cell = previewCell
 
 export function PreviewTab({ workspace }: { workspace: PartnerWorkspace }) {
   const orgs = usePartnerOrgs(workspace.id)
@@ -69,7 +75,10 @@ export function PreviewTab({ workspace }: { workspace: PartnerWorkspace }) {
         </Empty>
       ) : preview.isError ? (
         <div className='p-4'>
-          <ErrorNotice error={preview.error} what='the preview' onRetry={() => preview.refetch()} />
+          <ErrorNotice
+            description={describePartnerError(preview.error, 'Couldn’t load the preview')}
+            onRetry={() => preview.refetch()}
+          />
         </div>
       ) : preview.isLoading ? (
         <div className='space-y-2 p-4'>

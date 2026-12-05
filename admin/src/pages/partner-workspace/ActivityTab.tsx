@@ -1,9 +1,17 @@
-import { ErrorNotice, toastError } from '@nivaro/shared'
+import { ErrorNotice } from '@nivaro/shared'
 import { Download } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { type PartnerWorkspace, partnerApi, usePartnerActivity, usePartnerOrgs, when } from './api'
+import {
+  type PartnerWorkspace,
+  partnerApi,
+  toastPartnerError,
+  usePartnerActivity,
+  usePartnerOrgs,
+  when,
+  withJsonErrorBody
+} from './api'
 import { Empty, FieldLabel, Picker, Section, TableShell, TD, TH } from './ui'
 
 /** "partner_record_read" → "Record read". */
@@ -32,7 +40,8 @@ export function ActivityTab({ workspace }: { workspace: PartnerWorkspace }) {
       a.remove()
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (err) {
-      toastError(err, 'Could not export the activity')
+      // The request asked for a blob, so a refusal's JSON body arrives as one: read it back.
+      toastPartnerError(await withJsonErrorBody(err), 'Could not export the activity')
     } finally {
       setExporting(false)
     }

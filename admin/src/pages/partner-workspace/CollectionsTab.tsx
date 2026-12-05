@@ -1,4 +1,4 @@
-import { ConfirmButton, ErrorNotice, toastError, useUnsavedWork } from '@nivaro/shared'
+import { ConfirmButton, ErrorNotice, useUnsavedWork } from '@nivaro/shared'
 import { AlertTriangle, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
@@ -18,6 +18,7 @@ import {
   type PartnerViewInput,
   type PartnerWorkspace,
   partnerApi,
+  toastPartnerError,
   useCollectionMeta,
   useCollectionTransitions,
   useLayouts,
@@ -54,6 +55,32 @@ const BLANK: PartnerViewInput = {
 
 const reachOf = (v: PartnerViewInput): Reach =>
   v.share_field ? 'field' : v.owner_field || v.parent_field ? 'child' : 'manual'
+
+/**
+ * "The partner role's policy cannot read "a"." once per field reads as a wall of lines: one line
+ * per verb, naming the fields. Any other warning passes through as written.
+ */
+export function groupWarnings(list: string[]): string[] {
+  const byVerb = new Map<string, string[]>()
+  const out: string[] = []
+  for (const w of list) {
+    const m = w.match(/^The partner role's policy cannot (\w+) "(.+)"\.$/)
+    if (!m) {
+      out.push(w)
+      continue
+    }
+    if (!byVerb.has(m[1])) {
+      byVerb.set(m[1], [])
+      out.push(`\u0000${m[1]}`)
+    }
+    byVerb.get(m[1])?.push(m[2])
+  }
+  return out.map((w) =>
+    w.startsWith('\u0000')
+      ? `The partner role's policy cannot ${w.slice(1)}: ${(byVerb.get(w.slice(1)) ?? []).join(', ')}.`
+      : w
+  )
+}
 
 const squash = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, '')
 
@@ -187,10 +214,10 @@ function ViewEditor({
         toast.success(`Partner view for ${collection} saved`)
         onSaved()
       },
-      onError: (err) => toastError(err, 'Could not save the partner view')
+      onError: (err) => toastPartnerError(err, 'Could not save the partner view')
     })
 
-  const warnings = saveWarnings ?? view?.warnings ?? []
+  const warnings = groupWarnings(saveWarnings ?? view?.warnings ?? [])
   if (meta.isError)
     return (
       <ErrorNotice error={meta.error} what='the collection fields' onRetry={() => meta.refetch()} />
@@ -453,7 +480,7 @@ function ViewEditor({
                   toast.success(`${collection} is no longer shown to partners`)
                   onRemoved()
                 },
-                onError: (err) => toastError(err, 'Could not remove the partner view')
+                onError: (err) => toastPartnerError(err, 'Could not remove the partner view')
               })
             }
             className='inline-flex h-9 items-center gap-1.5 rounded-md border border-red-200 px-3 text-[12px] font-medium text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/30'
@@ -547,7 +574,7 @@ export function CollectionsTab({ workspace }: { workspace: PartnerWorkspace }) {
                         <span className='block truncate font-mono text-[12px] text-slate-900 dark:text-foreground'>
                           {v.collection}
                         </span>
-                        <span className='block truncate text-[11px] text-slate-500 dark:text-muted-foreground'>
+                        <span className='block truncate text-[11px] text-slate-600 dark:text-muted-foreground'>
                           {v.share_field
                             ? `Shared by ${v.share_field}`
                             : v.owner_field

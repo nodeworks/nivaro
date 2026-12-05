@@ -1,4 +1,4 @@
-import { ConfirmButton, ErrorNotice, toastError } from '@nivaro/shared'
+import { ConfirmButton, ErrorNotice } from '@nivaro/shared'
 import { Share2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -13,6 +13,7 @@ import {
   type PartnerShare,
   type PartnerWorkspace,
   partnerApi,
+  toastPartnerError,
   usePartnerMutation,
   usePartnerOrgs,
   usePartnerSharesByOrg,
@@ -121,7 +122,7 @@ function ShareTable({
                 onConfirm={() =>
                   unshare.mutate(s.id, {
                     onSuccess: () => toast.success('Share removed'),
-                    onError: (err) => toastError(err, 'Could not remove the share')
+                    onError: (err) => toastPartnerError(err, 'Could not remove the share')
                   })
                 }
                 className='inline-flex h-8 items-center rounded-md border border-slate-200 px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50 dark:border-border dark:text-foreground dark:hover:bg-muted'
@@ -177,10 +178,9 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
         title='Shares'
         description='Shares made by hand or by a flow. They add to what sharing fields already give.'
         actions={
-          <div
-            role='tablist'
+          <fieldset
             aria-label='List shares by'
-            className='inline-flex rounded-md border border-slate-200 p-0.5 dark:border-border'
+            className='m-0 inline-flex min-w-0 rounded-md border border-slate-200 p-0.5 dark:border-border'
           >
             {(
               [
@@ -191,8 +191,7 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
               <button
                 key={k}
                 type='button'
-                role='tab'
-                aria-selected={by === k}
+                aria-pressed={by === k}
                 onClick={() => setBy(k)}
                 className={cn(
                   'rounded px-2.5 py-1 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan',
@@ -204,7 +203,7 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
                 {label}
               </button>
             ))}
-          </div>
+          </fieldset>
         }
       >
         <div className='grid gap-3 border-b border-slate-100 p-4 sm:grid-cols-2 dark:border-border'>
@@ -272,7 +271,7 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
                 )
                 setForm((f) => ({ ...f, item: '' }))
               },
-              onError: (err) => toastError(err, 'Could not share the record')
+              onError: (err) => toastPartnerError(err, 'Could not share the record')
             })
           }}
         >

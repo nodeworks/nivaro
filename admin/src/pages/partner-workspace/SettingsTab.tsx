@@ -1,6 +1,7 @@
-import { ConfirmButton, toastError, useUnsavedWork } from '@nivaro/shared'
+import { ConfirmButton, useUnsavedWork } from '@nivaro/shared'
+import { useQueryClient } from '@tanstack/react-query'
 import { Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -10,7 +11,10 @@ import {
   type PartnerWorkspace,
   partnerApi,
   type SecondFactorRule,
+  toastPartnerError,
   usePartnerMutation,
+  usePartnerOrgs,
+  usePartnerViews,
   useRoles,
   useUserCollections
 } from './api'
@@ -139,10 +143,20 @@ export const bodyOf = (d: PartnerWorkspaceDraft) => ({
 
 export function SettingsTab({ workspace }: { workspace: PartnerWorkspace }) {
   const navigate = useNavigate()
-  const initial = draftOf(workspace)
+  const qc = useQueryClient()
+  // Keyed on the saved values: a refetch with the same values never wipes an edit in progress,
+  // and a save (here or elsewhere) starts the form from what is stored.
+  const savedKey = JSON.stringify(draftOf(workspace))
+  const initial = useMemo(() => JSON.parse(savedKey) as PartnerWorkspaceDraft, [savedKey])
   const [draft, setDraft] = useState(initial)
-  const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
+  useEffect(() => setDraft(initial), [initial])
+  const dirty = JSON.stringify(draft) !== savedKey
   useUnsavedWork(dirty, 'Partner workspace settings')
+  // The server refuses a new organisation collection while organisations or views use it.
+  const orgs = usePartnerOrgs(workspace.id)
+  const views = usePartnerViews(workspace.id)
+  const lockCollection = !!orgs.data?.length || !!views.data?.length
+  const refreshList = () => qc.invalidateQueries({ queryKey: ['workspaces'] })
   const save = usePartnerMutation(() => partnerApi.updateWorkspace(workspace.id, bodyOf(draft)))
   const remove = usePartnerMutation(() => partnerApi.deleteWorkspace(workspace.id))
 
@@ -156,13 +170,18 @@ export function SettingsTab({ workspace }: { workspace: PartnerWorkspace }) {
             save.mutate(undefined, {
               onSuccess: (w) => {
                 setDraft(draftOf(w))
+                void refreshList()
                 toast.success('Settings saved')
               },
-              onError: (err) => toastError(err, 'Could not save the settings')
+              onError: (err) => toastPartnerError(err, 'Could not save the settings')
             })
           }}
         >
-          <PartnerWorkspaceFields draft={draft} onChange={setDraft} />
+          <PartnerWorkspaceFields
+            draft={draft}
+            onChange={setDraft}
+            lockCollection={lockCollection}
+          />
           <div className='flex justify-end gap-2'>
             {dirty && (
               <Button type='button' variant='ghost' size='sm' onClick={() => setDraft(initial)}>
@@ -194,10 +213,11 @@ export function SettingsTab({ workspace }: { workspace: PartnerWorkspace }) {
             onConfirm={() =>
               remove.mutate(undefined, {
                 onSuccess: () => {
+                  void refreshList()
                   toast.success(`${workspace.name} deleted`)
                   navigate('/workspaces', { replace: true })
                 },
-                onError: (err) => toastError(err, 'Could not delete the workspace')
+                onError: (err) => toastPartnerError(err, 'Could not delete the workspace')
               })
             }
             className='inline-flex h-9 items-center gap-1.5 rounded-md border border-red-200 px-3 text-[12px] font-medium text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/30'

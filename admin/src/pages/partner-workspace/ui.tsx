@@ -1,3 +1,4 @@
+import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { AlertTriangle, Check, ChevronsUpDown, X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -132,7 +133,7 @@ export interface PickOption {
   warning?: string | null
 }
 
-/** Searchable multi-select: chips in the trigger, a checklist in the popover. */
+/** Searchable multi-select: removable chips beside the trigger, a checklist in the popover. */
 export function MultiPicker({
   value,
   onChange,
@@ -158,59 +159,74 @@ export function MultiPicker({
         ? value.filter((x) => x.toLowerCase() !== v.toLowerCase())
         : [...value, v]
     )
+  const remove = (v: string) => onChange(value.filter((x) => x.toLowerCase() !== v.toLowerCase()))
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type='button'
-          role='combobox'
-          aria-expanded={open}
-          aria-label={ariaLabel}
-          disabled={disabled}
-          className='flex min-h-9 w-full items-center gap-1.5 rounded-md border border-input bg-background px-2 py-1 text-left text-[12px] transition-colors hover:border-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan disabled:cursor-not-allowed disabled:opacity-50 dark:hover:border-slate-600'
+      {/* The whole box anchors the list; each chip's × is its own button (Tab, Enter/Space), and
+          Backspace on the trigger takes the last chip off. */}
+      <PopoverPrimitive.Anchor asChild>
+        <div
+          className={cn(
+            'flex min-h-9 w-full flex-wrap items-center gap-1 rounded-md border border-input bg-background px-2 py-1 text-[12px] transition-colors focus-within:ring-2 focus-within:ring-nvr-cyan',
+            disabled
+              ? 'cursor-not-allowed opacity-50'
+              : 'hover:border-slate-300 dark:hover:border-slate-600'
+          )}
         >
-          <span className='flex min-w-0 flex-1 flex-wrap gap-1'>
-            {value.length === 0 && <span className='text-muted-foreground'>{placeholder}</span>}
-            {value.map((v) => {
-              const o = byValue.get(v.toLowerCase())
-              return (
-                <span
-                  key={v}
-                  className={cn(
-                    'inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px]',
-                    o?.warning
-                      ? 'bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-900'
-                      : o
-                        ? 'bg-slate-100 text-slate-700 dark:bg-muted dark:text-foreground'
-                        : 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-200 dark:bg-red-950/40 dark:text-red-300 dark:ring-red-900'
-                  )}
-                  data-tip={o?.warning ?? (o ? undefined : 'This field no longer exists')}
-                >
-                  {o?.warning && <AlertTriangle className='h-3 w-3 shrink-0' aria-hidden />}
-                  <span className='truncate'>{o?.label ?? v}</span>
-                  {!disabled && (
-                    // biome-ignore lint/a11y/useSemanticElements: a nested <button> is invalid inside the trigger button
-                    <span
-                      role='button'
-                      tabIndex={-1}
-                      aria-label={`Remove ${o?.label ?? v}`}
-                      onPointerDown={(e) => {
-                        e.preventDefault()
-                        e.stopPropagation()
-                        toggle(v)
-                      }}
-                      className='-mr-0.5 rounded opacity-60 hover:opacity-100'
-                    >
-                      <X className='h-3 w-3' />
-                    </span>
-                  )}
-                </span>
-              )
-            })}
-          </span>
-          <ChevronsUpDown className='h-3 w-3 shrink-0 opacity-50' aria-hidden />
-        </button>
-      </PopoverTrigger>
+          {value.map((v) => {
+            const o = byValue.get(v.toLowerCase())
+            const name = o?.label ?? v
+            return (
+              <span
+                key={v}
+                className={cn(
+                  'inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px]',
+                  o?.warning
+                    ? 'bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-900'
+                    : o
+                      ? 'bg-slate-100 text-slate-700 dark:bg-muted dark:text-foreground'
+                      : 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-200 dark:bg-red-950/40 dark:text-red-300 dark:ring-red-900'
+                )}
+                data-tip={o?.warning ?? (o ? undefined : 'This field no longer exists')}
+              >
+                {o?.warning && <AlertTriangle className='h-3 w-3 shrink-0' aria-hidden />}
+                <span className='truncate'>{name}</span>
+                {!disabled && (
+                  <button
+                    type='button'
+                    aria-label={`Remove ${name}`}
+                    onClick={() => remove(v)}
+                    className='-mr-0.5 rounded opacity-60 hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current'
+                  >
+                    <X className='h-3 w-3' />
+                  </button>
+                )}
+              </span>
+            )
+          })}
+          <PopoverTrigger asChild>
+            <button
+              type='button'
+              role='combobox'
+              aria-expanded={open}
+              aria-label={ariaLabel}
+              disabled={disabled}
+              onKeyDown={(e) => {
+                if (e.key === 'Backspace' && value.length && !disabled) {
+                  e.preventDefault()
+                  remove(value[value.length - 1])
+                }
+              }}
+              className='flex min-w-[96px] flex-1 items-center justify-between gap-1.5 self-stretch text-left focus-visible:outline-none disabled:cursor-not-allowed'
+            >
+              <span className='truncate text-muted-foreground'>
+                {value.length === 0 ? placeholder : ''}
+              </span>
+              <ChevronsUpDown className='h-3 w-3 shrink-0 opacity-50' aria-hidden />
+            </button>
+          </PopoverTrigger>
+        </div>
+      </PopoverPrimitive.Anchor>
       <PopoverContent className='w-[min(320px,calc(100vw-32px))] p-0' align='start'>
         <Command>
           <CommandInput placeholder='Search…' className='h-8 text-[12px]' />
@@ -291,7 +307,10 @@ export function Picker({
   className?: string
 }) {
   const [open, setOpen] = useState(false)
+  // With a server search the picked option can drop out of the list; its label is remembered.
+  const [known, setKnown] = useState<Record<string, string>>({})
   const selected = options.find((o) => o.value === value)
+  const shown = selected?.label ?? known[value]
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -303,8 +322,8 @@ export function Picker({
           disabled={disabled}
           className={cn('h-9 w-full justify-between px-2 text-[12px] font-normal', className)}
         >
-          <span className={cn('truncate', !selected && !value && 'text-muted-foreground')}>
-            {selected ? selected.label : value || placeholder}
+          <span className={cn('truncate', !value && 'text-muted-foreground')}>
+            {shown ?? (value || placeholder)}
           </span>
           <ChevronsUpDown className='ml-1 h-3 w-3 shrink-0 opacity-50' />
         </Button>
@@ -339,6 +358,7 @@ export function Picker({
                   key={o.value}
                   value={`${o.label} ${o.value}`}
                   onSelect={() => {
+                    setKnown((k) => ({ ...k, [o.value]: o.label }))
                     onChange(o.value)
                     setOpen(false)
                   }}
@@ -366,7 +386,6 @@ export function Picker({
   )
 }
 
-/** Tables keep their columns on desktop and scroll sideways inside their section on a phone. */
 /**
  * A table inside a section. Action tables fit a phone by hiding secondary columns (`WIDE`);
  * read-only tables (`scroll`) keep every column and scroll sideways inside their section.
