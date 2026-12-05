@@ -106,6 +106,20 @@ describe('nivaro.partner commands', () => {
     assert.equal(body().code, 'c')
   })
 
+  it('team: the members array; an org admin also gets invites on it', async () => {
+    const member = { user_id: 'u1', email: 'a@b.co', name: 'A', status: 'active', is_org_admin: true }
+    const invite = { email: 'n@b.co', status: 'waiting_for_staff', expires_at: '2026-12-12T00:00:00.000Z' }
+    const plain = await setup({ data: [member] }).nivaro.partner.team()
+    assert.ok(Array.isArray(plain))
+    assert.deepEqual([...plain], [member])
+    assert.equal('invites' in plain, false)
+    const admin = await setup({ data: [member], invites: [invite] }).nivaro.partner.team()
+    assert.ok(Array.isArray(admin))
+    assert.deepEqual([...admin], [member])
+    assert.deepEqual(admin.invites, [invite])
+    assert.equal(admin.length, 1)
+  })
+
   it('downloadUrl points at the partner file route', () => {
     const { nivaro } = setup()
     assert.equal(nivaro.partner.downloadUrl('f 1'), 'https://p.example.com/api/partner/files/f%201')

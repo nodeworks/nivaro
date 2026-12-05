@@ -190,7 +190,11 @@ export const partnerWorkspacesGuide: DocSection = {
           '/api/partner/notifications/read',
           '`{ids}` (up to 200), own notifications only. Answers `{data:{updated}}`.'
         ],
-        ['GET', '/api/partner/team', 'Members of the organisation.'],
+        [
+          'GET',
+          '/api/partner/team',
+          'Members of the organisation: `{data: [{user_id, email, name, status, is_org_admin}]}`. An organisation admin also gets `invites` beside `data`: the open invites (not used, revoked or expired), one per address, as `{email, status: "sent" | "waiting_for_staff", expires_at}`. The status is what the invite answered when it was made, so an address that already has an account looks like any other; never a code, invite id or inviter. Anyone else gets no `invites` key.'
+        ],
         [
           'POST',
           '/api/partner/team/invites',

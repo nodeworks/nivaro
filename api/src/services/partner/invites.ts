@@ -36,6 +36,8 @@ import type { PartnerConfig } from './types.js'
  *    same answer as any other invite and nothing is sent: the row waits for staff
  *    (needs_staff_approval) and can never be approved. Staff are told (`existingAccount: true`,
  *    staff path only); an org admin's answer carries no such key.
+ *    The team page's open-invite list (listOpenTeamInvites) shows such a row with the status
+ *    the org admin was answered, so it never tells either.
  *  - Approving gives a fresh code and a fresh 7 days, and sends it.
  *  - Accepting works only on a live partner host of the invite's own workspace, at most
  *    PARTNER_ACCEPT_MAX attempts per client address per PARTNER_ACCEPT_WINDOW_S (Redis, the
@@ -179,28 +181,128 @@ const mailNotConfigured = () =>
     'No outgoing mail server is configured, so the invitation could not be sent. Set up SMTP under Settings > Email, then try again.'
   )
 
+/** One line of mail text: no line breaks (a subject header never carries one), at most `max`. */
+const oneLine = (v: unknown, max = 200) =>
+  String(v ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+
+/** The instance's own name (Settings > project name); '' when unset or unreadable. */
+async function instanceName(): Promise<string> {
+  try {
+    const row = (await db('nivaro_settings').where({ id: 1 }).first('project_name')) as
+      | Row
+      | undefined
+    return oneLine(row?.project_name)
+  } catch {
+    return ''
+  }
+}
+
+/** Who an invite mail says invited the person: the inviter's name (null = unknown) and where
+ *  they work: the organisation's name for one of its own admins, else the instance's name
+ *  (staff). Never the inviter's address. */
+async function inviterOf(
+  invitedBy: unknown,
+  org: Row
+): Promise<{ name: string | null; at: string }> {
+  const id = String(invitedBy ?? '')
+  let name: string | null = null
+  let member = false
+  if (UUID_RE.test(id)) {
+    try {
+      const u = (await db('nivaro_users').where({ id }).first('first_name', 'last_name')) as
+        | Row
+        | undefined
+      name = oneLine([u?.first_name, u?.last_name].filter((v) => v != null).join(' ')) || null
+      member = !!(await db('nivaro_partner_members')
+        .where({ user_id: id, org_id: String(org.id) })
+        .first('user_id'))
+    } catch {
+      /* the mail still goes, naming "Your contact" */
+    }
+  }
+  const orgName = oneLine(org.name)
+  return { name, at: member && orgName ? orgName : await instanceName() }
+}
+
+/** What an invite mail says (subject, first line, plain-text part): generic, no secrets but the
+ *  link itself (which the mail log never keeps: logRedact). */
+export function partnerInviteMailText(o: {
+  orgName: string
+  workspaceName: string
+  inviterName: string | null
+  inviterAt: string
+  url: string
+  host: string
+  days: number
+}): { subject: string; intro: string; text: string } {
+  const org = oneLine(o.orgName)
+  const ws = oneLine(o.workspaceName)
+  const at = oneLine(o.inviterAt)
+  const who = oneLine(o.inviterName) || 'Your contact'
+  const wsLabel = ws || 'a partner workspace'
+  const wsPhrase = !ws ? 'a partner workspace' : /^the\s/i.test(ws) ? ws : `the ${ws}`
+  const subject = org ? `${org}: you're invited to ${wsLabel}` : `You're invited to ${wsLabel}`
+  const intro = `${who}${at ? ` at ${at}` : ''} invited you to ${wsPhrase}${org ? ` for ${org}` : ''}.`
+  const text = [
+    intro,
+    '',
+    'Accept the invitation to choose your name and password:',
+    o.url,
+    '',
+    `The link opens ${o.host}, works once and expires in ${o.days} days. After the password you set up a second sign-in step.`,
+    '',
+    'If you did not expect this, you can ignore this email.'
+  ].join('\n')
+  return { subject, intro, text }
+}
+
 /** Mails one invite link: 'sent', 'unconfigured' (no mailer set up) or 'failed'. */
 async function mailInvite(o: {
   to: string
   code: string
   origin: string
-  orgName: string
+  org: Row
+  workspaceId: string
   workspaceName: string
+  inviter: { name: string | null; at: string }
 }): Promise<'sent' | 'unconfigured' | 'failed'> {
   const url = `${o.origin}/accept#code=${o.code}`
   try {
+    const inviter = o.inviter
+    const orgName = oneLine(o.org.name)
+    const host = new URL(o.origin).host
+    const days = PARTNER_INVITE_TTL_MS / 86400_000
+    const words = partnerInviteMailText({
+      orgName,
+      workspaceName: o.workspaceName,
+      inviterName: inviter.name,
+      inviterAt: inviter.at,
+      url,
+      host,
+      days
+    })
     const sent = await sendMail({
       to: o.to,
-      subject: `You are invited to ${o.workspaceName || 'a partner workspace'}`,
+      subject: words.subject,
       template: 'partner-invite',
       data: {
         // The code rides the fragment: browsers never send it to a server.
         accept_url: url,
-        org_name: o.orgName,
+        intro: words.intro,
+        inviter_name: inviter.name ?? '',
+        inviter_at: inviter.at,
+        org_name: orgName,
         workspace_name: o.workspaceName,
-        host: new URL(o.origin).host,
-        days: PARTNER_INVITE_TTL_MS / 86400_000
+        host,
+        days
       },
+      // The plain-text part carries the link too; the mail log never stores a text part.
+      text: words.text,
+      workspace_id: o.workspaceId,
       skipDigest: true,
       logRedact: [o.code, url]
     })
@@ -261,6 +363,9 @@ export async function createPartnerInvite(
       'This workspace has no active partner host for the invitation link.'
     )
 
+  // Who the mail names as the inviter, looked up for every invite (sent or not), so an org
+  // admin's request takes the same steps whatever the address.
+  const inviter = await inviterOf(UUID_RE.test(String(input.by)) ? String(input.by) : null, org)
   const code = randomBytes(32).toString('base64url')
   const now = new Date()
   const inviteId = await db.transaction(async (trx) => {
@@ -291,8 +396,10 @@ export async function createPartnerInvite(
       to: email,
       code,
       origin,
-      orgName: String(org.name ?? ''),
-      workspaceName: ws.name
+      org,
+      workspaceId: ws.workspaceId,
+      workspaceName: ws.name,
+      inviter
     }
     const revoke = () =>
       db('nivaro_partner_invites')
@@ -411,8 +518,10 @@ export async function approvePartnerInvite(
     to: email,
     code,
     origin,
-    orgName: String(org.name ?? ''),
-    workspaceName: ws.name
+    org,
+    workspaceId: ws.workspaceId,
+    workspaceName: ws.name,
+    inviter: await inviterOf(row.invited_by, org)
   })
   if (sent !== 'sent') {
     // Back to waiting: staff can approve again once mail works.
@@ -488,6 +597,77 @@ export async function listPartnerInvites(
             ? 'waiting'
             : 'open'
   }))
+}
+
+/** An open invite as an organisation's admin sees it on the team page. */
+export type PartnerTeamInvite = {
+  email: string
+  status: 'sent' | 'waiting_for_staff'
+  expires_at: string
+}
+
+/**
+ * The organisation's open invites (not used, not revoked, not expired), newest first, one per
+ * address (the newest): what GET /api/partner/team shows an org admin. Never the code or its
+ * hash, the invite id or the inviter.
+ *
+ * The status says what POST /team/invites answered when the invite was made, so an address that
+ * already has an account reads exactly like any other: `waiting_for_staff` only while an
+ * invite waits for staff because one of the organisation's own admins invited an address off
+ * its email domains (and staff have not approved it yet); anything else is `sent`. The
+ * placeholder row an address with an account gets (needs_staff_approval, never approvable, never
+ * mailed) therefore shows as `sent` on the organisation's own domains or from staff, and as
+ * `waiting_for_staff` off them: the same as an invite to a new address. It expires the same way.
+ */
+export async function listOpenTeamInvites(orgId: string): Promise<PartnerTeamInvite[]> {
+  if (!UUID_RE.test(String(orgId)) || !(await partnerTablesPresent())) return []
+  const org = (await db('nivaro_partner_orgs')
+    .where({ id: String(orgId) })
+    .first('id', 'email_domains')) as Row | undefined
+  if (!org) return []
+  const rows = (await db('nivaro_partner_invites')
+    .where({ org_id: String(org.id) })
+    .whereNull('used_at')
+    .whereNull('revoked_at')
+    .orderBy('id', 'desc')
+    .select('email', 'expires_at', 'needs_staff_approval', 'approved_by', 'invited_by')) as Row[]
+  const now = Date.now()
+  const live = rows.filter((r) => {
+    const exp = asDate(r.expires_at)
+    return !!exp && exp.getTime() > now
+  })
+  if (live.length === 0) return []
+  const inviters = [
+    ...new Set(live.map((r) => String(r.invited_by ?? '')).filter((id) => UUID_RE.test(id)))
+  ]
+  const admins = new Set(
+    inviters.length
+      ? (
+          (await db('nivaro_partner_members')
+            .where({ org_id: String(org.id) })
+            .whereIn('user_id', inviters)
+            .select('user_id')) as Row[]
+        ).map((m) => lower(m.user_id))
+      : []
+  )
+  const domains = orgDomains(org)
+  const seen = new Set<string>()
+  const out: PartnerTeamInvite[] = []
+  for (const r of live) {
+    const email = lower(r.email)
+    if (!email || seen.has(email)) continue
+    seen.add(email)
+    const waiting =
+      truthy(r.needs_staff_approval) && (r.approved_by == null || r.approved_by === '')
+    const offDomain =
+      r.invited_by != null && admins.has(lower(r.invited_by)) && !domains.includes(domainOf(email))
+    out.push({
+      email,
+      status: waiting && offDomain ? 'waiting_for_staff' : 'sent',
+      expires_at: (asDate(r.expires_at) as Date).toISOString()
+    })
+  }
+  return out
 }
 
 /** "First Last" → first word + the rest; INVALID when empty or too long. */

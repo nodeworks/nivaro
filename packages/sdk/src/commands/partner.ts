@@ -60,6 +60,30 @@ export interface PartnerMe {
   is_org_admin: boolean
 }
 
+/** A person in the caller's organisation (GET /partner/team). */
+export interface PartnerTeamMember {
+  user_id: string
+  email: string
+  name: string | null
+  status: 'active' | 'pending' | 'disabled' | (string & {})
+  is_org_admin: boolean
+  [key: string]: unknown
+}
+
+/** An open invite of the caller's organisation (organisation admins only). */
+export interface PartnerTeamInvite {
+  email: string
+  status: 'sent' | 'waiting_for_staff'
+  expires_at: string
+}
+
+/**
+ * `team()`'s answer: the members as an array (as before), with the organisation's open invites
+ * on `invites` when the caller is an organisation admin (the route answers
+ * `{ data, invites }`; anyone else gets `{ data }` and no `invites`).
+ */
+export type PartnerTeam = PartnerTeamMember[] & { invites?: PartnerTeamInvite[] }
+
 export interface PartnerListQuery {
   filter?: Record<string, unknown>
   sort?: string
@@ -152,7 +176,8 @@ export const partnerCommands = {
   notifications: () => cmd<Record<string, unknown>[]>('GET', '/partner/notifications'),
   markRead: (ids: (string | number)[]) =>
     cmd<unknown>('POST', '/partner/notifications/read', undefined, { ids }),
-  team: () => cmd<Record<string, unknown>[]>('GET', '/partner/team'),
+  team: () =>
+    cmd<{ data: PartnerTeamMember[]; invites?: PartnerTeamInvite[] }>('GET', '/partner/team'),
   invite: (email: string) =>
     cmd<{ status: 'sent' | 'waiting_for_staff' }>('POST', '/partner/team/invites', undefined, {
       email
@@ -200,7 +225,8 @@ export interface PartnerClient {
   comment(collection: string, id: PartnerId, text: string): Promise<Record<string, unknown>>
   notifications(): Promise<Record<string, unknown>[]>
   markRead(ids: (string | number)[]): Promise<unknown>
-  team(): Promise<Record<string, unknown>[]>
+  /** The organisation's people; organisation admins also get `invites` (see PartnerTeam). */
+  team(): Promise<PartnerTeam>
   invite(email: string): Promise<{ status: 'sent' | 'waiting_for_staff' }>
   updateMember(
     userId: PartnerId,
@@ -246,6 +272,13 @@ export function createPartnerClient(client: PartnerRequester): PartnerClient {
         res = await client.request(command)
       } catch (err) {
         throw asPartnerError(err)
+      }
+      // team: the members array, with an org admin's open invites on it as `invites`.
+      if (name === 'team' && res && typeof res === 'object' && 'data' in res) {
+        const body = res as { data: unknown; invites?: unknown }
+        const members = (Array.isArray(body.data) ? body.data : []) as PartnerTeam
+        if (Array.isArray(body.invites)) members.invites = body.invites as PartnerTeamInvite[]
+        return members
       }
       // Lists keep { data, meta }; every other answer that wraps its payload in { data } is unwrapped.
       if (

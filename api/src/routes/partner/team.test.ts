@@ -20,11 +20,15 @@ vi.mock('../../services/partner/audit.js', async (orig) =>
 
 afterAll(shutdown)
 
-const inv = vi.hoisted(() => ({ needs: false, calls: [] as unknown[] }))
+const inv = vi.hoisted(() => ({ needs: false, calls: [] as unknown[], listed: [] as string[] }))
 vi.mock('../../services/partner/invites.js', () => ({
   createPartnerInvite: vi.fn(async (_a: unknown, input: unknown) => {
     inv.calls.push(input)
     return { inviteId: 1, needsStaffApproval: inv.needs }
+  }),
+  listOpenTeamInvites: vi.fn(async (orgId: string) => {
+    inv.listed.push(orgId)
+    return [{ email: 'n@a.test', status: 'sent', expires_at: '2026-12-12T00:00:00.000Z' }]
   })
 }))
 const mem = vi.hoisted(() => ({ status: [] as unknown[][], admin: [] as unknown[][] }))
@@ -48,6 +52,7 @@ beforeAll(() => boot(teamRoutes))
 beforeEach(() => {
   inv.needs = false
   inv.calls.length = 0
+  inv.listed.length = 0
   mem.status.length = 0
   mem.admin.length = 0
 })
@@ -62,11 +67,21 @@ const patch = (user: string, id: string, payload: unknown) =>
   })
 
 describe('partner team', () => {
-  it('lists the own org members', async () => {
+  it('lists the own org members; a non-admin gets no invites key', async () => {
     const res = await ctx.app.inject({ method: 'GET', url: '/api/partner/team', headers: hdr(A2) })
-    expect(res.json().data).toEqual([
-      { user_id: ORG_A, email: 'e@x.test', name: 'N', status: 'active', is_org_admin: true }
-    ])
+    expect(res.json()).toEqual({
+      data: [{ user_id: ORG_A, email: 'e@x.test', name: 'N', status: 'active', is_org_admin: true }]
+    })
+    expect(inv.listed).toHaveLength(0)
+  })
+
+  it("an org admin also gets the org's open invites beside data", async () => {
+    const res = await ctx.app.inject({ method: 'GET', url: '/api/partner/team', headers: hdr(A1) })
+    expect(res.json()).toEqual({
+      data: [{ user_id: ORG_A, email: 'e@x.test', name: 'N', status: 'active', is_org_admin: true }],
+      invites: [{ email: 'n@a.test', status: 'sent', expires_at: '2026-12-12T00:00:00.000Z' }]
+    })
+    expect(inv.listed).toEqual([ORG_A])
   })
 
   it('org admin invites as a partner (asStaff false) and gets only the flag', async () => {

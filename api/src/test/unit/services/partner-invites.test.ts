@@ -566,3 +566,166 @@ describe('approve and revoke', () => {
     })
   })
 })
+
+describe('the invite mail', () => {
+  it('a staff invite: names the inviter at the instance, the workspace and the organisation; one link, 7 days, a plain-text part', async () => {
+    await d.schema.createTable('nivaro_settings', (t) => {
+      t.integer('id').primary()
+      t.string('project_name', 200).nullable()
+    })
+    await d('nivaro_settings').insert({ id: 1, project_name: 'Example Co' })
+    await d('nivaro_users').where({ id: fx.STAFF_ID }).update({ last_name: 'Stone' })
+    const org = await fx.seedOrg(d)
+    const orgName = (await d('nivaro_partner_orgs').where({ id: org }).first()).name as string
+    await staffInvite(org)
+    const sent = mail.mock.calls[0][0]
+    const code = mailedCode()
+    const url = `${fx.HOST_ORIGIN}/accept#code=${code}`
+    expect(sent.subject).toBe(`${orgName}: you're invited to Suppliers`)
+    const data = sent.data as Record<string, unknown>
+    expect(data.intro).toBe(`Sam Stone at Example Co invited you to the Suppliers for ${orgName}.`)
+    expect(data.days).toBe(7)
+    expect(sent.workspace_id).toBe(fx.WS)
+    expect(sent.text).toContain(data.intro as string)
+    expect(sent.text).toContain(url)
+    expect(sent.text).toContain('expires in 7 days')
+    // The secret stays masked in the mail log; the subject never carries it.
+    expect(sent.logRedact).toEqual([code, url])
+    expect(sent.subject).not.toContain(code)
+  })
+
+  it("an org admin's invite names the admin at their organisation", async () => {
+    const org = await fx.seedOrg(d)
+    const orgName = (await d('nivaro_partner_orgs').where({ id: org }).first()).name as string
+    const admin = await fx.seedMember(d, org, { admin: true })
+    await inv.createPartnerInvite(app(), {
+      orgId: org,
+      email: 'kim@acme.example',
+      by: admin,
+      asStaff: false
+    })
+    await vi.waitFor(() => expect(mail).toHaveBeenCalledTimes(1))
+    expect((mail.mock.calls[0][0].data as { intro: string }).intro).toBe(
+      `Pat at ${orgName} invited you to the Suppliers for ${orgName}.`
+    )
+  })
+
+  it('the wording falls back when names are missing and never breaks a header line', () => {
+    const base = { url: 'https://h.example/accept#code=x', host: 'h.example', days: 7 }
+    const bare = inv.partnerInviteMailText({
+      ...base,
+      orgName: '',
+      workspaceName: '',
+      inviterName: null,
+      inviterAt: ''
+    })
+    expect(bare.subject).toBe("You're invited to a partner workspace")
+    expect(bare.intro).toBe('Your contact invited you to a partner workspace.')
+    const named = inv.partnerInviteMailText({
+      ...base,
+      orgName: 'Acme\r\nBcc: x@evil.example',
+      workspaceName: 'The Quote Desk',
+      inviterName: '',
+      inviterAt: 'Example Co'
+    })
+    expect(named.subject).toBe("Acme Bcc: x@evil.example: you're invited to The Quote Desk")
+    expect(named.subject).not.toMatch(/[\r\n]/)
+    expect(named.intro).toBe(
+      'Your contact at Example Co invited you to The Quote Desk for Acme Bcc: x@evil.example.'
+    )
+  })
+})
+
+describe('listOpenTeamInvites', () => {
+  it('open invites only, newest per address, no code, id or inviter', async () => {
+    const org = await fx.seedOrg(d, { domains: ['acme.example'] })
+    const other = await fx.seedOrg(d, { domains: ['acme.example'] })
+    const admin = await fx.seedMember(d, org, { admin: true })
+    const by = { orgId: org, by: admin, asStaff: false }
+    await inv.createPartnerInvite(app(), { ...by, email: 'twice@acme.example' })
+    await inv.createPartnerInvite(app(), { ...by, email: 'twice@acme.example' })
+    await inv.createPartnerInvite(app(), { ...by, email: 'off@elsewhere.example' })
+    const used = await staffInvite(org, 'used@acme.example')
+    const revoked = await staffInvite(org, 'revoked@acme.example')
+    const expired = await staffInvite(org, 'expired@acme.example')
+    await staffInvite(other, 'theirs@acme.example')
+    await d('nivaro_partner_invites').where({ id: used.inviteId }).update({ used_at: new Date() })
+    await d('nivaro_partner_invites')
+      .where({ id: revoked.inviteId })
+      .update({ revoked_at: new Date() })
+    await d('nivaro_partner_invites')
+      .where({ id: expired.inviteId })
+      .update({ expires_at: new Date(Date.now() - 1000) })
+    const list = await inv.listOpenTeamInvites(org)
+    expect(list.map((i) => [i.email, i.status])).toEqual([
+      ['off@elsewhere.example', 'waiting_for_staff'],
+      ['twice@acme.example', 'sent']
+    ])
+    for (const i of list) {
+      expect(Object.keys(i).sort()).toEqual(['email', 'expires_at', 'status'])
+      expect(new Date(i.expires_at).getTime()).toBeGreaterThan(Date.now() + 6 * 86400_000)
+    }
+    expect(await inv.listOpenTeamInvites('not-a-uuid')).toEqual([])
+  })
+
+  it('an address that already has an account reads exactly like a new one', async () => {
+    const org = await fx.seedOrg(d, { domains: ['acme.example', 'internal.example'] })
+    const admin = await fx.seedMember(d, org, { admin: true })
+    await d('nivaro_users').insert({
+      id: fx.uid(),
+      email: 'has@elsewhere.example',
+      role: fx.STAFF_ROLE,
+      status: 'active'
+    })
+    const by = { orgId: org, by: admin, asStaff: false }
+    // On the organisation's domains: one taken address, one new.
+    await inv.createPartnerInvite(app(), { ...by, email: 'staff@internal.example' })
+    await inv.createPartnerInvite(app(), { ...by, email: 'fresh@internal.example' })
+    // Off them: one taken address, one new.
+    await inv.createPartnerInvite(app(), { ...by, email: 'has@elsewhere.example' })
+    await inv.createPartnerInvite(app(), { ...by, email: 'new@elsewhere.example' })
+    const list = await inv.listOpenTeamInvites(org)
+    const status = Object.fromEntries(list.map((i) => [i.email, i.status]))
+    expect(status).toEqual({
+      'staff@internal.example': 'sent',
+      'fresh@internal.example': 'sent',
+      'has@elsewhere.example': 'waiting_for_staff',
+      'new@elsewhere.example': 'waiting_for_staff'
+    })
+    const [taken, fresh] = ['staff@internal.example', 'fresh@internal.example'].map(
+      (e) => list.find((i) => i.email === e) as (typeof list)[number]
+    )
+    expect(Object.keys(taken)).toEqual(Object.keys(fresh))
+    expect(
+      Math.abs(new Date(taken.expires_at).getTime() - new Date(fresh.expires_at).getTime())
+    ).toBeLessThan(60_000)
+    // Re-inviting a taken address leaves one row, as for a new one.
+    await inv.createPartnerInvite(app(), { ...by, email: 'staff@internal.example' })
+    await inv.createPartnerInvite(app(), { ...by, email: 'fresh@internal.example' })
+    const again = await inv.listOpenTeamInvites(org)
+    expect(again.filter((i) => i.email === 'staff@internal.example')).toHaveLength(1)
+    expect(again.filter((i) => i.email === 'fresh@internal.example')).toHaveLength(1)
+  })
+
+  it('a staff invite to a taken address reads as sent, like any staff invite; approved = sent', async () => {
+    const org = await fx.seedOrg(d)
+    const admin = await fx.seedMember(d, org, { admin: true })
+    await staffInvite(org, 'staff@internal.example')
+    await staffInvite(org, 'brand-new@acme.example')
+    const off = await inv.createPartnerInvite(app(), {
+      orgId: org,
+      email: 'guest@elsewhere.example',
+      by: admin,
+      asStaff: false
+    })
+    await inv.approvePartnerInvite(app(), off.inviteId, fx.STAFF_ID)
+    const status = Object.fromEntries(
+      (await inv.listOpenTeamInvites(org)).map((i) => [i.email, i.status])
+    )
+    expect(status).toEqual({
+      'staff@internal.example': 'sent',
+      'brand-new@acme.example': 'sent',
+      'guest@elsewhere.example': 'sent'
+    })
+  })
+})

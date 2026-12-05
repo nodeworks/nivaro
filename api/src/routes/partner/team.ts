@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { db } from '../../db/index.js'
 import { partnerAudit } from '../../services/partner/audit.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
-import { createPartnerInvite } from '../../services/partner/invites.js'
+import { createPartnerInvite, listOpenTeamInvites } from '../../services/partner/invites.js'
 import {
   listPartnerMembers,
   setPartnerMemberStatus,
@@ -16,19 +16,23 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export async function teamRoutes(app: FastifyInstance): Promise<void> {
   const pre = partnerCallerChain
 
+  // `{ data: members }` for everyone; an organisation admin also gets `invites` beside `data`:
+  // the organisation's open invites as `{ email, status, expires_at }` (services/partner/invites.ts
+  // listOpenTeamInvites: never a code, an invite id or the inviter, and an address that already
+  // has an account reads like any other). Anyone else's answer has no `invites` key at all.
   app.get('/team', { preHandler: pre }, async (req) => {
     const caller = req.partnerCaller
     if (!caller) throw new PartnerRefusal('NOT_FOUND')
     const members = await listPartnerMembers(caller.orgId)
-    return {
-      data: members.map((m) => ({
-        user_id: m.userId,
-        email: m.email,
-        name: m.name,
-        status: m.status,
-        is_org_admin: m.isOrgAdmin
-      }))
-    }
+    const data = members.map((m) => ({
+      user_id: m.userId,
+      email: m.email,
+      name: m.name,
+      status: m.status,
+      is_org_admin: m.isOrgAdmin
+    }))
+    if (!caller.isOrgAdmin) return { data }
+    return { data, invites: await listOpenTeamInvites(caller.orgId) }
   })
 
   app.post<{ Body: { email?: unknown } }>('/team/invites', { preHandler: pre }, async (req) => {
