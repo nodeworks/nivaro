@@ -115,7 +115,9 @@ export const PARTNER_ALWAYS: readonly PartnerAlwaysRoute[] = [
 /** Never answer on a partner host, even when a host or an extension lists them. */
 const PARTNER_NEVER = ['/socket.io', '/api/graphql']
 
-function normalizeHost(raw: string): string {
+/** A host name as partner hosts compare it: lower case, no port, no trailing dot (an IPv6
+ *  literal keeps its brackets). Every lookup of a partner host by name uses it. */
+export function normalizeHost(raw: string): string {
   let h = raw.trim().toLowerCase()
   if (h.startsWith('[')) {
     const end = h.indexOf(']')

@@ -11,21 +11,46 @@ const h = vi.hoisted(() => ({
   updates: [] as Array<{ where: unknown; patch: Record<string, unknown> }>,
   connections: [] as Array<{ client: string; connection: string }>,
   destroyed: 0,
-  forgets: 0
+  forgets: 0,
+  reads: 0,
+  beforeUpdate: null as null | (() => void)
 }))
 
 const tenantDb = () => {
   const conn = ((table: string) => {
+    if (table !== 'nivaro_partner_hosts') throw new Error(`unexpected ${table}`)
     let cond: Record<string, unknown> = {}
+    let ids: unknown[] | null = null
+    const nots: Array<[string, unknown]> = []
+    const match = (x: Record<string, unknown>) =>
+      Object.entries(cond).every(([k, v]) => x[k] === v) &&
+      (ids === null || ids.includes(x.id)) &&
+      nots.every(([k, v]) => x[k] !== v)
     const b: Record<string, unknown> = {
       where: (c: Record<string, unknown>) => {
         cond = c
         return b
       },
+      whereIn: (col: string, list: unknown[]) => {
+        if (col !== 'id') throw new Error(`unexpected whereIn ${col}`)
+        ids = list
+        return b
+      },
+      whereNot: (col: string, v: unknown) => {
+        nots.push([col, v])
+        return b
+      },
+      select: async (...cols: string[]) => {
+        h.reads++
+        const rows = h.hosts
+          .filter(match)
+          .map((x) => Object.fromEntries(cols.flat().map((c) => [c, x[c]])))
+        h.beforeUpdate?.()
+        return rows
+      },
       update: async (patch: Record<string, unknown>) => {
-        if (table !== 'nivaro_partner_hosts') throw new Error(`unexpected ${table}`)
-        h.updates.push({ where: cond, patch })
-        const hit = h.hosts.filter((x) => x.hostname === cond.hostname)
+        h.updates.push({ where: { ...cond, ...(ids ? { ids } : {}), nots: [...nots] }, patch })
+        const hit = h.hosts.filter(match)
         for (const x of hit) Object.assign(x, patch)
         return hit.length
       }
@@ -68,7 +93,9 @@ afterAll(async () => {
   delete process.env.PROVISION_SECRET
 })
 beforeEach(() => {
-  h.hosts = [{ hostname: 'suppliers.acme.test', proof_hash: null, status: 'pending' }]
+  h.hosts = [{ id: 1, hostname: 'suppliers.acme.test', proof_hash: null, status: 'pending' }]
+  h.reads = 0
+  h.beforeUpdate = null
   h.updates = []
   h.connections = []
   h.destroyed = 0
@@ -90,6 +117,7 @@ describe('PUT /admin/provision/partner-hosts/:hostname/proof-hash', () => {
     expect(res.json()).toEqual({ ok: true, hostname: 'suppliers.acme.test', status: 'active' })
     expect(res.body).not.toContain(HASH)
     expect(h.hosts[0]).toEqual({
+      id: 1,
       hostname: 'suppliers.acme.test',
       proof_hash: HASH,
       status: 'active',
@@ -121,5 +149,37 @@ describe('PUT /admin/provision/partner-hosts/:hostname/proof-hash', () => {
     const res = await put('other.acme.test', { proof_hash: HASH })
     expect(res.statusCode).toBe(404)
     expect(h.destroyed).toBe(1)
+  })
+
+  it('never re-activates a host staff disabled: 409, the row untouched', async () => {
+    h.hosts[0].status = 'disabled'
+    const res = await put('suppliers.acme.test', { proof_hash: HASH })
+    expect(res.statusCode).toBe(409)
+    expect(h.hosts[0]).toMatchObject({ status: 'disabled', proof_hash: null })
+    expect(h.updates).toEqual([])
+    expect(h.forgets).toBe(0)
+    expect(h.destroyed).toBe(1)
+  })
+
+  it('a host disabled between the read and the write is not re-activated either (409)', async () => {
+    h.beforeUpdate = () => {
+      h.hosts[0].status = 'disabled'
+    }
+    const res = await put('suppliers.acme.test', { proof_hash: HASH })
+    expect(res.statusCode).toBe(409)
+    expect(h.hosts[0]).toMatchObject({ status: 'disabled', proof_hash: null })
+    for (const u of h.updates) expect(u.where.nots).toContainEqual(['status', 'disabled'])
+  })
+
+  it('finds the host by its normalised name (case, port, trailing dot on either side)', async () => {
+    h.hosts = [
+      { id: 4, hostname: 'Suppliers.Acme.Test.', proof_hash: null, status: 'pending' },
+      { id: 5, hostname: 'other.acme.test', proof_hash: null, status: 'pending' }
+    ]
+    const res = await put('SUPPLIERS.acme.test.:443', { proof_hash: HASH })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ hostname: 'suppliers.acme.test', status: 'active' })
+    expect(h.hosts[0]).toMatchObject({ status: 'active', proof_hash: HASH })
+    expect(h.hosts[1]).toMatchObject({ status: 'pending', proof_hash: null })
   })
 })
