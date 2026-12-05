@@ -54,10 +54,7 @@ export async function partnerOrgNamesById(orgIds: Iterable<unknown>): Promise<Ma
 }
 
 /** The activity actions services/partner/shares.ts writes when staff share / unshare a record. */
-export const PARTNER_SHARE_ACTIONS: ReadonlySet<string> = new Set([
-  'partner_share',
-  'partner_unshare'
-])
+export const PARTNER_SHARE_ACTIONS: readonly string[] = ['partner_share', 'partner_unshare']
 
 /**
  * The organisation a share / unshare activity row names: shares.ts writes the comment as
@@ -65,7 +62,7 @@ export const PARTNER_SHARE_ACTIONS: ReadonlySet<string> = new Set([
  */
 export function partnerShareOrgName(action: unknown, comment: unknown): string | null {
   const a = String(action ?? '')
-  if (!PARTNER_SHARE_ACTIONS.has(a)) return null
+  if (!PARTNER_SHARE_ACTIONS.includes(a)) return null
   const m = (a === 'partner_share' ? /^Shared with (.+)$/s : /^Unshared from (.+)$/s).exec(
     String(comment ?? '').trim()
   )

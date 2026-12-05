@@ -641,7 +641,9 @@ export async function listRevisions(
   // Partner workspaces: a row someone at a partner organisation wrote names the organisation
   // (one batch read for every partner writer on the page, never one per row).
   const partnerOrgs = await partnerOrgsOfUsers(
-    all.filter((r) => r.origin === 'partner' && r.user_id).map((r) => r.user_id)
+    (all as Record<string, unknown>[])
+      .filter((r) => r.origin === 'partner' && r.user_id)
+      .map((r) => r.user_id)
   )
   const hydrated = all.map((r) => {
     const settled = settleActor(r as Record<string, unknown>)
