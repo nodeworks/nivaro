@@ -493,14 +493,14 @@ function AddShare({
     )
   return (
     <form
-      className='sticky bottom-0 z-10 space-y-2.5 border-t border-slate-100 bg-slate-50 px-4 pb-4 pt-3 dark:border-border/60 dark:bg-popover'
+      className='sticky bottom-0 z-10 space-y-1.5 border-t border-slate-100 bg-slate-50 px-3 pb-2.5 pt-2 sm:space-y-2.5 sm:px-4 sm:pb-4 sm:pt-3 dark:border-border/60 dark:bg-popover'
       data-partner-share-add=''
       onSubmit={(e) => {
         e.preventDefault()
         if (org && !share.isPending && !seesWhy(org)?.locked) share.mutate()
       }}
     >
-      <p className='text-[12px] font-medium text-slate-700 dark:text-slate-200'>
+      <p className='hidden text-[12px] font-medium text-slate-700 sm:block dark:text-slate-200'>
         Share with an organisation
       </p>
       <OrgPicker
@@ -531,8 +531,8 @@ function AddShare({
           />
         </label>
       </div>
-      <div className='flex items-center justify-between gap-3'>
-        <p className='text-[11px] text-slate-500 dark:text-slate-400'>
+      <div className='flex items-center justify-end gap-3 sm:justify-between'>
+        <p className='hidden text-[11px] text-slate-500 sm:block dark:text-slate-400'>
           {until ? 'Access ends at the end of that day.' : 'No end date: shared until removed.'}
         </p>
         <Button

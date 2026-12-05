@@ -194,7 +194,7 @@ function HostRow({
         )}
       </td>
       <td className={TD}>
-        <div className='w-[112px] sm:w-[130px]'>
+        <div className='w-[84px] sm:w-[130px]'>
           <SimpleSelect
             value={host.status}
             onChange={(v) =>
@@ -325,7 +325,7 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
             <thead>
               <tr>
                 <th className={TH}>Host</th>
-                <th className={TH}>Status</th>
+                <th className={`${TH} w-px`}>Status</th>
                 {!cloud && <th className={`${TH} ${WIDE}`}>Proof</th>}
                 <th className={`${TH} ${WIDE}`}>Added</th>
                 <th className={TH}>

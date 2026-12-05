@@ -100,6 +100,8 @@ export interface PartnerShare {
   /** False for a field-driven row: unshare has nothing to delete. */
   removable?: boolean
   sourceRef: string | null
+  /** Label of the sharing field for a field-driven row (server-sent). */
+  fieldLabel?: string | null
   expiresAt: string | null
   expired: boolean
   createdBy: string | null
