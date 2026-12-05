@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { sessionSecretProblem } from '../auth/secret-policy.js'
-import { cloudEdgeAuthPasses } from '../middleware/tenant.js'
+import { cloudEdgeAuthPasses } from '../lib/edge-auth.js'
 import { isMultiTenant, isNivaroCloud } from './deployment-mode.js'
 import type { PartnerHostRow } from './partner/types.js'
 
@@ -60,7 +60,7 @@ import type { PartnerHostRow } from './partner/types.js'
  * Cloud: the Cloudflare Worker is the edge. It strips the client's copies, names the partner domain
  * in `x-tenant-partner-host` (beside X-Tenant-Host, which still picks the tenant) and adds the
  * proof. Those headers are believed only in cloud mode and only from the edge (the X-Edge-Auth
- * rule, middleware/tenant.ts cloudEdgeAuthPasses, the same function tenantHook calls); a cloud
+ * rule, lib/edge-auth.ts cloudEdgeAuthPasses, the same function tenantHook calls); a cloud
  * request carrying either that FAILS the edge check gets the strict entry (404), never internal.
  * Self-hosted, the Worker header is dropped by the early gate and means nothing. The control plane pushes each domain's proof hash to the tenant
  * (PUT /admin/provision/partner-hosts/:hostname/proof-hash, routes/admin/provision.ts).
@@ -234,7 +234,7 @@ type Loaded = {
   /** Nivaro Cloud: the Worker's x-tenant-partner-host names the partner domain. */
   cloud: boolean
   /** The settings the edge rule reads per request (process.env in production): EDGE_AUTH_SECRET
-   *  is judged by middleware/tenant.ts's cloudEdgeAuthPasses, never copied here. */
+   *  is judged by lib/edge-auth.ts's cloudEdgeAuthPasses (tenantHook's rule), never copied here. */
   env: NodeJS.ProcessEnv
 }
 let loaded: Loaded | null = null
@@ -293,7 +293,7 @@ const present = (v: unknown) => v !== undefined && v !== null
 /** The partner headers a request may be judged by: the proof (self-hosted always; cloud only from
  *  the edge) and, in cloud from the edge, the Worker's partner domain. `offEdge`: cloud, a partner
  *  header (proof or Worker domain) is present, and the request FAILS the edge check
- *  (middleware/tenant.ts's cloudEdgeAuthPasses, the one edge rule) — a strict partner request. */
+ *  (lib/edge-auth.ts's cloudEdgeAuthPasses, the one edge rule) — a strict partner request. */
 function partnerHeaders(
   headers: Record<string, unknown>,
   cfg: Loaded

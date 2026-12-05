@@ -1156,8 +1156,8 @@ describe('partner hosts from the database (early + late gate)', () => {
     await f.close()
   })
 
-  it("cloud: the edge check is tenant.ts's own (untrimmed EDGE_AUTH_SECRET, read per request)", async () => {
-    const { cloudEdgeAuthPasses } = await import('../middleware/tenant.js')
+  it("cloud: the edge check is tenant.ts's rule (lib/edge-auth.ts) (untrimmed EDGE_AUTH_SECRET, read per request)", async () => {
+    const { cloudEdgeAuthPasses } = await import('../lib/edge-auth.js')
     const headers = {
       host: 'acme.nivaro.test',
       [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test',
