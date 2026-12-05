@@ -34,6 +34,19 @@ import {
   WIDE
 } from './ui'
 
+/** The sharing field's label: the server's, else the key title-cased ("supplier_id" -> "Supplier Id"). */
+export function shareFieldLabel(s: Pick<PartnerShare, 'fieldLabel' | 'sourceRef'>): string {
+  const label = s.fieldLabel?.trim()
+  if (label) return label
+  const key = (s.sourceRef ?? '').trim()
+  if (!key) return 'Sharing field'
+  return key
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ')
+}
+
 const mayLabel = (m: PartnerMay) => MAY_OPTIONS.find((o) => o.value === m)?.label ?? m
 
 export function ShareTable({
@@ -106,10 +119,7 @@ export function ShareTable({
             <td className={`${TD} ${WIDE}`}>
               {s.source === 'field' ? (
                 <span data-share-source='field'>
-                  <StatusPill
-                    status='active'
-                    label={`From the ${s.sourceRef ?? 'sharing'} field`}
-                  />
+                  <StatusPill status='active' label={`From ${shareFieldLabel(s)}`} />
                 </span>
               ) : s.source === 'code' ? (
                 <span data-tip={s.sourceRef ?? undefined}>
@@ -128,14 +138,14 @@ export function ShareTable({
                 'Never'
               )}
             </td>
-            <td className={`${TD} text-right`}>
+            <td className={cn(TD, !fieldRow(s) && 'text-right')}>
               {fieldRow(s) ? (
                 <span
                   data-share-field-why=''
-                  className='block max-w-[16rem] text-[11.5px] leading-snug text-slate-500 dark:text-muted-foreground'
+                  className='block max-w-[18rem] text-left text-[12px] leading-snug text-slate-600 dark:text-muted-foreground'
                 >
-                  Follows the {s.sourceRef ?? 'sharing'} field on the record. Change that field to
-                  stop sharing.
+                  Follows the {shareFieldLabel(s)} field on the record. Change that field to stop
+                  sharing.
                 </span>
               ) : (
                 <ConfirmButton
@@ -200,7 +210,7 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
     <>
       <Section
         title='Shares'
-        description='Shares made by hand or by a flow. They add to what sharing fields already give.'
+        description='Shares made by hand, by a flow, or by the record’s sharing field. Hand and flow shares add to what the field already gives.'
         actions={
           <fieldset
             aria-label='List shares by'

@@ -10,7 +10,7 @@ import type { PartnerShare } from './api'
 vi.mock('@/lib/api', () => ({ api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
-const { ShareTable } = await import('./SharesTab')
+const { ShareTable, shareFieldLabel } = await import('./SharesTab')
 
 const row = (over: Partial<PartnerShare>): PartnerShare => ({
   id: 1,
@@ -60,15 +60,23 @@ describe('SharesTab By record', () => {
     expect(rows).toHaveLength(2)
     const field = rows[1]
     expect(field.textContent).toContain('Cobalt Co')
-    expect(field.textContent).toContain('From the logistics field')
+    expect(field.textContent).toContain('From Logistics')
     expect(field.textContent).not.toContain('By hand')
     expect(field.querySelector('button')).toBeNull()
-    expect(field.querySelector('[data-share-field-why]')?.textContent).toMatch(/logistics/)
+    expect(field.querySelector('[data-share-field-why]')?.textContent).toMatch(/Logistics/)
     // The manual row keeps its action.
     expect(rows[0].querySelector('button')).not.toBeNull()
     // No duplicate-key warning from a null id.
     expect(err.mock.calls.flat().join(' ')).not.toMatch(/same key/i)
     err.mockRestore()
+  })
+
+  it('prefers the server field label over the title-cased key', () => {
+    expect(shareFieldLabel({ fieldLabel: 'Preferred Supplier', sourceRef: 'supplier_id' })).toBe(
+      'Preferred Supplier'
+    )
+    expect(shareFieldLabel({ fieldLabel: null, sourceRef: 'from_supplier' })).toBe('From Supplier')
+    expect(shareFieldLabel({ sourceRef: null })).toBe('Sharing field')
   })
 
   it('two field rows with a null id for different orgs both render', () => {
