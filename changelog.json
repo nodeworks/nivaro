@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-05T22:25:59.646Z",
+  "generated_at": "2026-12-05T23:21:02.906Z",
   "releases": [
+    {
+      "version": "0.3.252",
+      "tag": "v0.3.252",
+      "date": "2026-12-05T18:20:39-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "ctx.partners.touch tells partner streams a record changed",
+              "hash": "36530e7c8"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "touch targets one org at a level; touches never close streams",
+              "hash": "ded6f541a"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.251",
       "tag": "v0.3.251",
-      "date": "2026-12-05T17:25:38-05:00",
+      "date": "2026-12-05T17:25:59-05:00",
       "sections": [
         {
           "label": "Fixed",
