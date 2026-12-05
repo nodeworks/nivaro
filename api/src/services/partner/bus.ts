@@ -55,6 +55,11 @@ function parseEvent(v: unknown): PartnerBusEvent | null {
         : undefined
       const touch = e.touch === true
       const workspace = touch ? s('workspace') : null
+      const orgId = touch ? s('orgId') : null
+      const minMay =
+        touch && (e.minMay === 'read' || e.minMay === 'reply' || e.minMay === 'edit')
+          ? e.minMay
+          : null
       return {
         kind: 'record_changed',
         collection,
@@ -62,7 +67,9 @@ function parseEvent(v: unknown): PartnerBusEvent | null {
         ...(fields ? { changedFields: fields } : {}),
         ...(e.action === 'create' || e.action === 'update' ? { action: e.action } : {}),
         ...(touch ? { touch: true as const } : {}),
-        ...(workspace && workspace.length <= 64 ? { workspace } : {})
+        ...(workspace && workspace.length <= 64 ? { workspace } : {}),
+        ...(orgId && orgId.length <= 64 ? { orgId } : {}),
+        ...(minMay ? { minMay } : {})
       }
     }
     case 'share_added':

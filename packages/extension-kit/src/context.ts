@@ -762,13 +762,26 @@ export interface ExtensionContext {
      *  change the partner's view of the record does not show as a field — e.g. a staff action
      *  stored in another table (a round, an answer, a file, an outcome). Puts one
      *  `record_changed` (`{kind, collection, id}`, no field names) on the partner bus, relayed
-     *  to every API replica; each stream sends it only when its organisation sees the record at
-     *  send time (the partner wall). Touches of the same record within about a second are sent
-     *  as one event, at the end of that second. `workspace` keeps it to one partner workspace.
-     *  Answers how many active organisations may see the record now (0 = none, no partner view,
-     *  unknown record, no partner tables: nothing is sent). Never throws (logs and answers 0).
-     *  Optional: older APIs do not offer it. */
-    touch?(input: { collection: string; item: string; workspace?: string }): Promise<number>
+     *  to every API replica; each stream sends it only when its organisation's level on the
+     *  record at send time (the partner wall) is at least `minMay`. Touches with the same input
+     *  within about a second are sent as one event, at the end of that second (and answer the
+     *  same count without a new read). Answers how many active organisations may see the record
+     *  now at `minMay` or above (0 = none, no partner view, unknown record or organisation, no
+     *  partner tables: nothing is sent). Never throws (logs and answers 0). Optional: older APIs
+     *  do not offer it. */
+    touch?(input: {
+      collection: string
+      item: string
+      /** Only this partner workspace's streams. */
+      workspace?: string
+      /** Only the organisation linked to this item (resolved like share / unshare; name
+       *  `workspace` when the item is an organisation in more than one workspace). Use it when
+       *  the record belongs to one organisation: an older share another organisation still
+       *  holds (e.g. after the record moved to a new organisation) then hears nothing. */
+      orgItem?: string
+      /** Only organisations whose level on the record is at least this. Default 'read'. */
+      minMay?: 'read' | 'reply' | 'edit'
+    }): Promise<number>
     /** The partner caller of a request to this extension's own route on a partner host (a
      *  prefix opened with partnerHosts.allowRoutes; the route already ran authentication): an
      *  active member of an active organisation of the workspace the host pins. Counts the same

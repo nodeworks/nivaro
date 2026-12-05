@@ -91,6 +91,11 @@ export type PartnerBusEvent =
       touch?: true
       /** With `touch`: only streams of this partner workspace (absent = any workspace). */
       workspace?: string
+      /** With `touch`: only streams of this organisation (absent = any organisation). */
+      orgId?: string
+      /** With `touch`: sent only when the organisation's level on the row at send time is at
+       *  least this (absent = 'read'). */
+      minMay?: PartnerMay
     }
   | { kind: 'share_added' | 'share_removed'; orgId: string; collection: string; item: string }
   | { kind: 'notification'; userId: string }

@@ -453,6 +453,130 @@ describe('touch', () => {
     }
   })
 
+  const drainTouches = () => new Promise((r) => setTimeout(r, x.PARTNER_TOUCH_COALESCE_MS + 100))
+
+  it('orgItem keeps the touch to that organisation (an older share elsewhere hears nothing)', async () => {
+    const now = await fx.seedOrg(d, { item: '1' })
+    const old = await fx.seedOrg(d, { item: '2' })
+    await fx.seedOrg(d, { item: '3', status: 'disabled' })
+    await d('nivaro_partner_shares').insert([
+      { collection: 'bids', item: '3', org_id: now, may: 'read', source: 'code' },
+      // The bid moved: the old organisation's share still stands.
+      { collection: 'bids', item: '3', org_id: old, may: 'read', source: 'code' }
+    ])
+    const heard: Heard[] = []
+    const stop = onPartnerEvent((e) => heard.push(e))
+    try {
+      expect(await x.partnerExtensionTouch(app(), { collection: 'bids', item: '3' })).toBe(2)
+      expect(
+        await x.partnerExtensionTouch(app(), { collection: 'bids', item: '3', orgItem: '1' })
+      ).toBe(1)
+      // Unknown, disabled, or an organisation that does not see it: 0.
+      expect(
+        await x.partnerExtensionTouch(app(), { collection: 'bids', item: '3', orgItem: '77' })
+      ).toBe(0)
+      expect(
+        await x.partnerExtensionTouch(app(), { collection: 'bids', item: '3', orgItem: '3' })
+      ).toBe(0)
+      expect(
+        await x.partnerExtensionTouch(app(), { collection: 'bids', item: '4', orgItem: '1' })
+      ).toBe(0)
+      await drainTouches()
+      expect(heard).toContainEqual({
+        kind: 'record_changed',
+        collection: 'bids',
+        item: '3',
+        touch: true,
+        orgId: now
+      })
+      expect(heard.length).toBe(2)
+    } finally {
+      stop()
+    }
+  })
+
+  it('minMay counts and targets only organisations at that level or above', async () => {
+    const a = await fx.seedOrg(d, { item: '1' })
+    const b = await fx.seedOrg(d, { item: '2' })
+    await d('nivaro_partner_shares').insert([
+      { collection: 'bids', item: '1', org_id: a, may: 'read', source: 'code' },
+      { collection: 'bids', item: '1', org_id: b, may: 'reply', source: 'manual' }
+    ])
+    const heard: Heard[] = []
+    const stop = onPartnerEvent((e) => heard.push(e))
+    try {
+      expect(
+        await x.partnerExtensionTouch(app(), { collection: 'bids', item: '1', minMay: 'reply' })
+      ).toBe(1)
+      expect(
+        await x.partnerExtensionTouch(app(), { collection: 'bids', item: '1', minMay: 'edit' })
+      ).toBe(0)
+      expect(
+        await x.partnerExtensionTouch(app(), {
+          collection: 'bids',
+          item: '1',
+          minMay: 'x' as never
+        })
+      ).toBe(0)
+      await drainTouches()
+      expect(heard).toEqual([
+        { kind: 'record_changed', collection: 'bids', item: '1', touch: true, minMay: 'reply' }
+      ])
+    } finally {
+      stop()
+    }
+  })
+
+  it('inside the window a repeat answers the same count without reading again', async () => {
+    const a = await fx.seedOrg(d, { item: '1' })
+    await d('nivaro_partner_shares').insert({
+      collection: 'bids',
+      item: '4',
+      org_id: a,
+      may: 'read',
+      source: 'code'
+    })
+    expect(await x.partnerExtensionTouch(app(), { collection: 'bids', item: '4' })).toBe(1)
+    holder.db = null // any read now would fail and answer 0
+    try {
+      expect(await x.partnerExtensionTouch(app(), { collection: 'bids', item: '4' })).toBe(1)
+    } finally {
+      holder.db = d
+    }
+    await drainTouches()
+  })
+
+  it('a child view without both owner and parent field shows the row to no one: 0', async () => {
+    const a = await fx.seedOrg(d, { item: '1' })
+    await d.schema.createTable('bid_lines', (t) => {
+      t.increments('id').primary()
+      t.integer('bid')
+      t.integer('supplier')
+    })
+    await d('bid_lines').insert({ bid: 1, supplier: 1 })
+    await d('nivaro_partner_collections').insert({
+      workspace_id: fx.WS,
+      collection: 'bid_lines',
+      readable_fields: JSON.stringify(['bid']),
+      writable_fields: JSON.stringify([]),
+      filterable_fields: JSON.stringify([]),
+      parent_field: 'bid'
+    })
+    await d('nivaro_partner_shares').insert({
+      collection: 'bid_lines',
+      item: '1',
+      org_id: a,
+      may: 'read',
+      source: 'code'
+    })
+    forgetPartnerConfig()
+    // The wall agrees: no organisation sees such a row.
+    const caller = { userId: '', orgId: a, orgItemId: '1', workspaceId: fx.WS, isOrgAdmin: false }
+    const { partnerMayOn } = await import('../../../services/partner/wall.js')
+    expect(await partnerMayOn(caller, 'bid_lines', '1')).toBeNull()
+    expect(await x.partnerExtensionTouch(app(), { collection: 'bid_lines', item: '1' })).toBe(0)
+  })
+
   it('a burst of touches of one record is one bus event, ids only, marked touch', async () => {
     const a = await fx.seedOrg(d, { item: '1' })
     await d('nivaro_partner_shares').insert({

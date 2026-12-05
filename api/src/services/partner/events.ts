@@ -7,7 +7,7 @@ import { trackSse } from '../traffic-taps/realtime.js'
 import { onPartnerEvent } from './bus.js'
 import { partnerViewFor } from './config.js'
 import { PartnerRefusal } from './errors.js'
-import type { PartnerBusEvent, PartnerCaller } from './types.js'
+import { PARTNER_MAY_RANK as MAY_RANK, type PartnerBusEvent, type PartnerCaller } from './types.js'
 import { partnerMayOn, partnerWallOf } from './wall.js'
 
 /**
@@ -17,7 +17,10 @@ import { partnerMayOn, partnerWallOf } from './wall.js'
  *  - `record_changed`: only when a field the caller's view can read changed AND the row is
  *    visible to the caller's organisation (bulk notices and aspect-only changes never reach a
  *    stream); an extension's explicit signal (`touch`, ctx.partners.touch) skips the field rule
- *    but not the wall, and a touch naming another workspace is never sent;
+ *    but not the wall: it is sent only when the organisation's level on the row at send time is
+ *    at least the touch's `minMay`, and never to another workspace or organisation than the one
+ *    it names. Touches wait apart from other events (one per record, at most
+ *    MAX_PENDING_TOUCHES; more are dropped) and never close a stream that falls behind;
  *  - `share_added` / `share_removed`: only for the caller's organisation (a removal is still sent,
  *    its row no longer being visible);
  *  - `notification`: only for the caller.
@@ -35,6 +38,9 @@ export const MAX_STREAMS_PER_USER = 3
 const MAX_BUFFERED_BYTES = 1024 * 1024
 /** Events waiting to be judged, per stream; past this the stream closes (it reconnects). */
 export const MAX_PENDING_EVENTS = 500
+/** Touches waiting to be judged, per stream (one per record); past this new ones are dropped —
+ *  never a reason to close the stream. */
+export const MAX_PENDING_TOUCHES = 100
 /** A heartbeat check that has not answered by then counts as failed (the stream closes). */
 export const HEARTBEAT_CHECK_TIMEOUT_MS = 10_000
 
@@ -158,9 +164,15 @@ export function openPartnerStream(
         // Only a change to a field the caller's view can read is news; the names stay here.
         const view = await partnerViewFor(caller.workspaceId, e.collection)
         if (!view) return
-        if (e.action !== 'create' && e.touch !== true) {
-          // Only a change to a field the caller's view can read is news; a create is news, and
-          // so is an extension's explicit touch (it names no fields).
+        if (e.touch === true) {
+          // An extension's explicit touch names no fields: the wall alone, at the asked level.
+          const may = await partnerMayOn(caller, e.collection, e.item)
+          if (may !== null && MAY_RANK[may] >= MAY_RANK[e.minMay ?? 'read'])
+            send(frame(e.kind, e.collection, e.item))
+          return
+        }
+        if (e.action !== 'create') {
+          // Only a change to a field the caller's view can read is news; a create is news.
           if (!e.changedFields?.length) return
           const readable = new Set(view.readable.map((f) => f.toLowerCase()))
           if (!e.changedFields.some((f) => readable.has(f.toLowerCase()))) return
@@ -177,6 +189,8 @@ export function openPartnerStream(
   // Events wait in order, one record change per record (merged), and are judged one at a time.
   // A disable never waits behind them; a stream that falls too far behind closes (it reconnects).
   const pending = new Map<string, PartnerBusEvent>()
+  /** How many of `pending` are touches (keys `rt:`). */
+  let pendingTouches = 0
   let seq = 0
   let draining = false
   async function drain(): Promise<void> {
@@ -186,6 +200,7 @@ export function openPartnerStream(
       while (!closed && pending.size > 0) {
         const [key, e] = pending.entries().next().value as [string, PartnerBusEvent]
         pending.delete(key)
+        if (key.startsWith('rt:')) pendingTouches--
         try {
           await inTenant(() => judge(e))
         } catch {
@@ -205,29 +220,52 @@ export function openPartnerStream(
       (e.kind === 'org_disabled' && sameId(e.orgId, caller.orgId))
     ) {
       pending.clear()
+      pendingTouches = 0
       cleanup()
       return
     }
     if (e.kind === 'member_disabled' || e.kind === 'org_disabled') return
+    if (e.kind === 'record_changed' && e.touch === true) {
+      // A touch for another partner workspace or organisation is not for this stream.
+      if (e.workspace != null && !sameId(e.workspace, caller.workspaceId)) return
+      if (e.orgId != null && !sameId(e.orgId, caller.orgId)) return
+      // One waiting touch per record (the lowest level asked wins); past the cap, dropped.
+      const key = `rt:${e.collection}:${e.item}`
+      const before = pending.get(key)
+      const minMay = e.minMay ?? 'read'
+      if (before && before.kind === 'record_changed') {
+        const had = before.minMay ?? 'read'
+        if (MAY_RANK[minMay] < MAY_RANK[had]) pending.set(key, { ...before, minMay })
+      } else {
+        if (pendingTouches >= MAX_PENDING_TOUCHES) return
+        pending.set(key, {
+          kind: 'record_changed',
+          collection: e.collection,
+          item: e.item,
+          touch: true,
+          minMay
+        })
+        pendingTouches++
+      }
+      void drain()
+      return
+    }
     if (e.kind === 'record_changed') {
-      // A touch scoped to another partner workspace is not for this stream.
-      if (e.touch === true && e.workspace != null && !sameId(e.workspace, caller.workspaceId))
-        return
       const key = `rc:${e.collection}:${e.item}`
       const before = pending.get(key)
-      const { workspace: _scope, ...plain } = e
       if (before && before.kind === 'record_changed') {
         const names = new Set([...(before.changedFields ?? []), ...(e.changedFields ?? [])])
         pending.set(key, {
-          ...plain,
+          ...e,
           changedFields: [...names],
-          action: e.action === 'create' || before.action === 'create' ? 'create' : e.action,
-          ...(e.touch === true || before.touch === true ? { touch: true as const } : {})
+          action: e.action === 'create' || before.action === 'create' ? 'create' : e.action
         })
-      } else pending.set(key, plain)
+      } else pending.set(key, e)
     } else pending.set(`o:${seq++}`, e)
-    if (pending.size > MAX_PENDING_EVENTS) {
+    // Touches never count toward closing a stream that falls behind.
+    if (pending.size - pendingTouches > MAX_PENDING_EVENTS) {
       pending.clear()
+      pendingTouches = 0
       cleanup()
       return
     }

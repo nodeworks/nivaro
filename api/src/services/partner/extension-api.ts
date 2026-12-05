@@ -24,7 +24,13 @@ import {
 import { notifyPartnerOrg } from './notify.js'
 import { countPartnerApiCall } from './rate-limit.js'
 import { codeSharePartnerRecord, partnerItemKey } from './shares.js'
-import { PARTNER_IDENT_RE, type PartnerCaller, type PartnerMay } from './types.js'
+import {
+  PARTNER_IDENT_RE,
+  PARTNER_MAY_RANK,
+  type PartnerBusEvent,
+  type PartnerCaller,
+  type PartnerMay
+} from './types.js'
 import {
   PARTNER_MAY_MANY_MAX,
   partnerFieldShareOrgs,
@@ -103,27 +109,41 @@ export async function partnerExtensionShare(
 /** Touches of one record within this window (per process) make one event, sent at its end. */
 export const PARTNER_TOUCH_COALESCE_MS = 1000
 
-/** record key → the pending send of this process (per app). */
-const touchWindows = appMap<string, ReturnType<typeof setTimeout>>()
+/** touch key → this process's pending send and the count it answered (per app). */
+const touchWindows = appMap<string, { timer: ReturnType<typeof setTimeout>; count: number }>()
 
 type TouchLog = { log?: { warn?: (o: unknown, msg?: string) => void } } | null | undefined
+
+export type PartnerTouchInput = {
+  collection: string
+  item: string | number
+  workspace?: string | null
+  /** Only the organisation linked to this item (resolved like share / unshare). */
+  orgItem?: string | null
+  /** Only organisations whose level on the record is at least this. Default 'read'. */
+  minMay?: PartnerMay | null
+}
 
 /**
  * ctx.partners.touch: an extension's explicit "this record changed" for the partner streams —
  * e.g. a staff action stored in another table (a round, an answer, a file) that the partner's
  * view of the record does not show as a field. Puts ONE `record_changed` (ids only, no field
  * names, marked `touch`) on the partner bus at the end of a PARTNER_TOUCH_COALESCE_MS window
- * (a burst of touches of the same record = one event); the bus relays it to the other replicas,
- * and each stream sends it only when its organisation sees the row at send time (the wall; the
- * changed-fields rule is skipped for a touch). `workspace` keeps it to that partner workspace.
+ * (a burst of touches with the same input = one event, and one count: the window is checked
+ * before any read); the bus relays it to the other replicas, and each stream sends it only when
+ * its organisation's level on the row at send time is at least `minMay` (the wall; the
+ * changed-fields rule is skipped for a touch). `workspace` keeps it to that partner workspace,
+ * `orgItem` to that one organisation (an unknown, ambiguous or inactive one = 0, nothing sent):
+ * a record that left an organisation whose old share still stands is touched for the new one
+ * only.
  *
- * Answers how many active organisations may see the record now (0 when none, no partner view,
- * an unknown record or the tables missing: then nothing is sent). Never throws (a failure is
- * logged and answers 0).
+ * Answers how many active organisations may see the record now at `minMay` or above (0 when
+ * none, no partner view, an unknown record or the tables missing: then nothing is sent). Never
+ * throws (a failure is logged and answers 0).
  */
 export async function partnerExtensionTouch(
   app: TouchLog,
-  input: { collection: string; item: string | number; workspace?: string | null }
+  input: PartnerTouchInput
 ): Promise<number> {
   try {
     const collection = input?.collection
@@ -133,11 +153,35 @@ export async function partnerExtensionTouch(
     if (!item || item.length > 64) return 0
     const ws = input?.workspace == null || input.workspace === '' ? null : input.workspace
     if (ws !== null && (typeof ws !== 'string' || !UUID_RE.test(ws))) return 0
+    const minMay = input?.minMay ?? 'read'
+    if (minMay !== 'read' && minMay !== 'reply' && minMay !== 'edit') return 0
+    const orgItem = input?.orgItem == null || input.orgItem === '' ? null : input.orgItem
+    if (orgItem !== null && typeof orgItem !== 'string' && typeof orgItem !== 'number') return 0
+
+    // Inside a window for the same touch: the same answer, no read, no second event.
+    const winKey = [collection.toLowerCase(), item, lower(ws), lower(orgItem), minMay].join('\n')
+    const open = touchWindows.get(winKey)
+    if (open) return open.count
+
     if (!(await partnerTablesPresent())) return 0
+    let only: OrgRow | null = null
+    if (orgItem !== null) {
+      only = await orgForItem(orgItem, ws)
+      if (!only || only.status !== 'active') return 0
+    }
     const key = await partnerItemKey(collection, item)
     if (key === null) return 0
-    const count = await orgsSeeing(collection, key, ws)
-    if (count > 0) scheduleTouch(collection, key, ws)
+    const count = await orgsSeeing(collection, key, ws, minMay, only?.id ?? null)
+    if (count > 0)
+      scheduleTouch(winKey, count, {
+        kind: 'record_changed',
+        collection,
+        item: key,
+        touch: true,
+        ...(ws ? { workspace: ws } : {}),
+        ...(only ? { orgId: only.id } : {}),
+        ...(minMay !== 'read' ? { minMay } : {})
+      })
     return count
   } catch (err) {
     try {
@@ -152,32 +196,31 @@ export async function partnerExtensionTouch(
   }
 }
 
-function scheduleTouch(collection: string, item: string, workspace: string | null): void {
-  const key = `${collection.toLowerCase()}\n${item}\n${lower(workspace)}`
-  if (touchWindows.has(key)) return
+function scheduleTouch(winKey: string, count: number, event: PartnerBusEvent): void {
+  if (touchWindows.has(winKey)) return
   const inTenant = captureTenant()
   const timer = setTimeout(() => {
-    void inTenant(async () => {
-      touchWindows.delete(key)
-      emitPartnerEvent({
-        kind: 'record_changed',
-        collection,
-        item,
-        touch: true,
-        ...(workspace ? { workspace } : {})
-      })
-    }).catch(() => {})
+    // Out of the map first: a failed send can never leave the window open.
+    touchWindows.delete(winKey)
+    void inTenant(async () => emitPartnerEvent(event)).catch(() => {})
   }, PARTNER_TOUCH_COALESCE_MS)
   timer.unref?.()
-  touchWindows.set(key, timer)
+  touchWindows.set(winKey, { timer, count })
 }
 
 /**
- * How many active organisations see `collection` row `key` now (in `workspace`, or every partner
- * workspace). Candidates — the organisations a share row or the sharing field names, or the
- * owner of a child row — are each judged by the wall (partnerMayOn), never assumed.
+ * How many active organisations see `collection` row `key` now at `minMay` or above (in
+ * `workspace`, or every partner workspace; only `onlyOrg` when given). Candidates — the
+ * organisations a share row or the sharing field names, or the owner of a child row — are each
+ * judged by the wall (partnerMayOn), never assumed.
  */
-async function orgsSeeing(collection: string, key: string, workspace: string | null) {
+async function orgsSeeing(
+  collection: string,
+  key: string,
+  workspace: string | null,
+  minMay: PartnerMay,
+  onlyOrg: string | null
+) {
   const cfg = await partnerConfig()
   const seen = new Set<string>()
   for (const ws of cfg.workspaces.values()) {
@@ -186,8 +229,11 @@ async function orgsSeeing(collection: string, key: string, workspace: string | n
     if (!view) continue
     let orgs: Array<Record<string, unknown>>
     if (view.ownerField || view.parentField) {
-      // A child row: only its owner organisation can see it.
-      if (!view.ownerField || !PARTNER_IDENT_RE.test(view.ownerField)) continue
+      // A child view. The wall needs BOTH the owner and the parent field (wall.ts childClause):
+      // a view with only one of them shows its rows to no organisation, so none is counted
+      // (and nothing is sent) — the same answer the wall gives every stream.
+      if (!view.ownerField || !view.parentField || !PARTNER_IDENT_RE.test(view.ownerField)) continue
+      // Only the row's owner organisation can see it.
       const row = (await db(collection).where('id', key).first(view.ownerField)) as
         | Record<string, unknown>
         | undefined
@@ -214,6 +260,7 @@ async function orgsSeeing(collection: string, key: string, workspace: string | n
     }
     for (const o of orgs) {
       if (o.status !== 'active' || lower(o.workspace_id) !== lower(ws.workspaceId)) continue
+      if (onlyOrg !== null && lower(o.id) !== lower(onlyOrg)) continue
       const caller: PartnerCaller = {
         userId: '',
         orgId: String(o.id),
@@ -221,7 +268,8 @@ async function orgsSeeing(collection: string, key: string, workspace: string | n
         workspaceId: ws.workspaceId,
         isOrgAdmin: false
       }
-      if ((await partnerMayOn(caller, collection, key)) !== null) seen.add(lower(o.id))
+      const may = await partnerMayOn(caller, collection, key)
+      if (may !== null && PARTNER_MAY_RANK[may] >= PARTNER_MAY_RANK[minMay]) seen.add(lower(o.id))
     }
   }
   return seen.size

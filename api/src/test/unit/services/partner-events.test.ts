@@ -5,6 +5,7 @@ import {
   closeAllPartnerStreams,
   HEARTBEAT_CHECK_TIMEOUT_MS,
   MAX_PENDING_EVENTS,
+  MAX_PENDING_TOUCHES,
   MAX_STREAMS_PER_USER,
   openPartnerStream,
   PARTNER_HEARTBEAT_MS
@@ -213,6 +214,89 @@ describe('partner event stream', () => {
     emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '3', touch: true })
     await settle()
     expect(s.events().map((e) => e.data.id)).toEqual(['2'])
+    s.raw.end()
+  })
+
+  it('sends a touch naming an organisation only to that organisation', async () => {
+    h.may.mockResolvedValue('read')
+    const a = open()
+    const b = open({ ...A, userId: 'user-b', orgId: 'org-b', orgItemId: '2' })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '7',
+      touch: true,
+      orgId: 'ORG-A'
+    })
+    await settle()
+    expect(a.events().map((e) => e.data.id)).toEqual(['7'])
+    expect(b.events()).toEqual([])
+    a.raw.end()
+    b.raw.end()
+  })
+
+  it("sends a touch only when the org's level at send time is at least minMay", async () => {
+    h.may.mockResolvedValue('read')
+    const s = open()
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '1',
+      touch: true,
+      minMay: 'reply'
+    })
+    await settle()
+    expect(s.events()).toEqual([])
+    h.may.mockResolvedValue('edit')
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '2',
+      touch: true,
+      minMay: 'reply'
+    })
+    await settle()
+    expect(s.events().map((e) => e.data)).toEqual([
+      { kind: 'record_changed', collection: 'quotes', id: '2' }
+    ])
+    s.raw.end()
+  })
+
+  it('a flood of touches never closes the stream: extras past the touch cap are dropped', async () => {
+    h.may.mockImplementation(() => new Promise(() => {})) // judge never answers
+    const s = open()
+    for (let i = 0; i < MAX_PENDING_EVENTS + 200; i++)
+      emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: `t${i}`, touch: true })
+    // Repeats of a waiting record merge (no new slot).
+    for (let i = 0; i < 50; i++)
+      emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: 't1', touch: true })
+    await settle()
+    expect(s.raw.ended).toBe(false)
+    // At most the cap waits (plus the one being judged).
+    expect(h.may.mock.calls.length).toBe(1)
+    // Other events still have their own room.
+    for (let i = 0; i < 10; i++)
+      emitPartnerEvent({
+        kind: 'record_changed',
+        collection: 'quotes',
+        item: `r${i}`,
+        changedFields: ['title']
+      })
+    await settle()
+    expect(s.raw.ended).toBe(false)
+    s.raw.end()
+  })
+
+  it('drops touches past the cap but sends the ones that waited', async () => {
+    h.may.mockResolvedValue('read')
+    const s = open()
+    for (let i = 0; i < MAX_PENDING_TOUCHES + 50; i++)
+      emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: `t${i}`, touch: true })
+    for (let i = 0; i < 40; i++) await settle()
+    expect(s.raw.ended).toBe(false)
+    const n = s.events().length
+    expect(n).toBeGreaterThan(0)
+    expect(n).toBeLessThanOrEqual(MAX_PENDING_TOUCHES + 1)
     s.raw.end()
   })
 

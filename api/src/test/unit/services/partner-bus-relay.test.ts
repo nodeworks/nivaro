@@ -114,7 +114,9 @@ describe('partner bus relay', () => {
       collection: 'vendor_bids',
       item: '12',
       touch: true,
-      workspace: 'aaaaaaaa-1111-4111-8111-111111111111'
+      workspace: 'aaaaaaaa-1111-4111-8111-111111111111',
+      orgId: 'cccccccc-3333-4333-8333-333333333333',
+      minMay: 'reply'
     }
     emitPartnerEvent(touch)
     expect(JSON.parse(r.published.at(-1)?.[1] ?? '{}').e).toEqual(touch)
@@ -124,7 +126,15 @@ describe('partner bus relay', () => {
       channel,
       JSON.stringify({
         node: 'other',
-        e: { kind: 'record_changed', collection: 'q', item: '1', touch: 'yes', workspace: 'w' }
+        e: {
+          kind: 'record_changed',
+          collection: 'q',
+          item: '1',
+          touch: 'yes',
+          workspace: 'w',
+          orgId: 'o',
+          minMay: 'edit'
+        }
       })
     )
     await tick()
