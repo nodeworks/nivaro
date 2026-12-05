@@ -745,6 +745,10 @@ export interface ExtensionContext {
       workspace?: string
       /** Default 'read'. */
       may?: 'read' | 'reply' | 'edit'
+      /** true = the organisation is not told (no share_added notification), e.g. when the
+       *  extension sends its own notice or backfills old shares. Default false: a NEW share
+       *  tells the organisation. */
+      quiet?: boolean
     }): Promise<{ id: number }>
     /** Removes this extension's kind of share ('code' source) of the record from the organisation;
      *  answers how many rows went. */

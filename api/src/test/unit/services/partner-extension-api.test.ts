@@ -30,6 +30,10 @@ vi.mock('../../../services/mail.js', () => ({
 vi.mock('../../../routes/partner-auth.js', () => ({
   startPartnerSetupSession: vi.fn(async () => undefined)
 }))
+vi.mock('../../../services/partner/notify.js', async (orig) => ({
+  ...(await orig<typeof import('../../../services/partner/notify.js')>()),
+  notifyPartnerOrg: vi.fn(async () => undefined)
+}))
 vi.mock('../../../services/partner-accounts.js', async (orig) => ({
   ...(await orig<typeof import('../../../services/partner-accounts.js')>()),
   endPartnerSessions: vi.fn(async () => 1)
@@ -50,6 +54,7 @@ const fx = await import('./partner-member-fixtures.js')
 sqliteCompat()
 
 const endSessions = vi.mocked(accounts.endPartnerSessions)
+const notified = vi.mocked((await import('../../../services/partner/notify.js')).notifyPartnerOrg)
 let d: Knex
 let redis: ReturnType<typeof fx.fakeRedis>
 const app = () => ({ redis }) as never
@@ -289,6 +294,86 @@ describe('members', () => {
   })
 })
 
+describe('organisation resolution (like partnerOrgIdForLinkedItem)', () => {
+  it('a named workspace scopes the lookup; omitted resolves only when one workspace holds the item', async () => {
+    const other = await fx.seedOrg(d, { item: '5', workspace: fx.WS_APP_ONLY })
+    const u = await fx.seedMember(d, other)
+    // Named: only that workspace.
+    expect(await x.partnerExtensionMembers({ orgItem: '5', workspace: fx.WS })).toEqual([])
+    expect(
+      (await x.partnerExtensionMembers({ orgItem: '5', workspace: fx.WS_APP_ONLY })).map(
+        (r) => r.userId
+      )
+    ).toEqual([u])
+    // A workspace that is not a partner workspace finds nothing.
+    expect(await x.partnerExtensionMembers({ orgItem: '5', workspace: fx.uid() })).toEqual([])
+    expect(await x.partnerExtensionInvites({ orgItem: '5', workspace: fx.WS })).toEqual([])
+    await expect(
+      x.partnerExtensionInvite(app(), {
+        orgItem: '5',
+        workspace: fx.WS,
+        email: 'a@acme.example',
+        by: fx.STAFF_ID
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    // Omitted: exactly one workspace holds an organisation for the item = that one.
+    expect((await x.partnerExtensionMembers({ orgItem: '5' })).map((r) => r.userId)).toEqual([u])
+    // Two workspaces hold one: INVALID for every lookup.
+    await fx.seedOrg(d, { item: '5', workspace: fx.WS })
+    await expect(x.partnerExtensionMembers({ orgItem: '5' })).rejects.toMatchObject({
+      code: 'INVALID'
+    })
+    await expect(x.partnerExtensionInvites({ orgItem: '5' })).rejects.toMatchObject({
+      code: 'INVALID'
+    })
+    await expect(
+      x.partnerExtensionInvite(app(), { orgItem: '5', email: 'a@acme.example', by: fx.STAFF_ID })
+    ).rejects.toMatchObject({ code: 'INVALID' })
+  })
+})
+
+describe('share (code share)', () => {
+  it('a new share tells the organisation; quiet: true does not; a repeat is silent', async () => {
+    const org = await fx.seedOrg(d, { item: '1' })
+    notified.mockClear()
+    const one = await x.partnerExtensionShare(app(), 'efp-ops', {
+      collection: 'bids',
+      item: '1',
+      orgItem: '1',
+      workspace: fx.WS,
+      may: 'reply'
+    })
+    expect(notified).toHaveBeenCalledTimes(1)
+    expect(notified.mock.calls[0][1]).toBe(org)
+    expect(notified.mock.calls[0][2]).toEqual({
+      kind: 'share_added',
+      collection: 'bids',
+      item: '1'
+    })
+    await x.partnerExtensionShare(app(), 'efp-ops', {
+      collection: 'bids',
+      item: '1',
+      orgItem: '1',
+      workspace: fx.WS,
+      may: 'reply'
+    })
+    expect(notified).toHaveBeenCalledTimes(1)
+    const two = await x.partnerExtensionShare(app(), 'efp-ops', {
+      collection: 'bids',
+      item: '2',
+      orgItem: '1',
+      workspace: fx.WS,
+      quiet: true
+    })
+    expect(notified).toHaveBeenCalledTimes(1)
+    const rows = await d('nivaro_partner_shares').where({ org_id: org }).orderBy('id')
+    expect(rows.map((r) => [r.id, r.item, r.may, r.source, r.source_ref])).toEqual([
+      [one.id, '1', 'reply', 'code', 'ext:efp-ops'],
+      [two.id, '2', 'read', 'code', 'ext:efp-ops']
+    ])
+  })
+})
+
 describe('staff calls', () => {
   it('refuse a userId that is not a partner member (NOT_FOUND)', async () => {
     const stranger = fx.uid()
@@ -307,12 +392,26 @@ describe('staff calls', () => {
     expect((await d('nivaro_users').where({ id: fx.STAFF_ID }).first()).status).toBe('active')
   })
 
-  it('a partner account is never `by` (NOT_ALLOWED); a bad input is INVALID', async () => {
+  it('`by` must be an existing, active, non-partner user (NOT_ALLOWED); a bad input is INVALID', async () => {
     const org = await fx.seedOrg(d)
     const u = await fx.seedMember(d, org)
+    const inactive = fx.uid()
+    await d('nivaro_users').insert({
+      id: inactive,
+      email: 'gone@internal.example',
+      role: fx.STAFF_ROLE,
+      status: 'suspended'
+    })
+    for (const by of [u, inactive, fx.uid(), 'not-a-uuid', ''])
+      await expect(
+        x.partnerExtensionSetOrgAdmin({ userId: u, isOrgAdmin: true, by })
+      ).rejects.toMatchObject({ code: 'NOT_ALLOWED', statusCode: 403 })
     await expect(
-      x.partnerExtensionSetOrgAdmin({ userId: u, isOrgAdmin: true, by: u })
-    ).rejects.toMatchObject({ code: 'NOT_ALLOWED', statusCode: 403 })
+      x.partnerExtensionEnsureOrg({ orgItem: '1', workspace: fx.WS, name: 'A', by: inactive })
+    ).rejects.toMatchObject({ code: 'NOT_ALLOWED' })
+    expect(
+      (await d('nivaro_partner_members').where({ user_id: u }).first()).is_org_admin
+    ).toBeFalsy()
     await expect(
       x.partnerExtensionSetMemberStatus(app(), {
         userId: u,
@@ -364,10 +463,28 @@ describe('staff calls', () => {
       by: fx.STAFF_ID
     })
     expect(made.created).toBe(true)
-    // Now linked in exactly one workspace: found without naming it.
+    // Answered as it is, even with another name; still named workspace only.
     expect(
-      await x.partnerExtensionEnsureOrg({ orgItem: '2', name: 'Other', by: fx.STAFF_ID })
+      await x.partnerExtensionEnsureOrg({
+        orgItem: '2',
+        workspace: fx.WS,
+        name: 'Other',
+        by: fx.STAFF_ID
+      })
     ).toEqual({ orgId: made.orgId, created: false })
+    // Linked in exactly one workspace, but two partner workspaces exist: still INVALID.
+    await expect(
+      x.partnerExtensionEnsureOrg({ orgItem: '2', name: 'Other', by: fx.STAFF_ID })
+    ).rejects.toMatchObject({ code: 'INVALID' })
+    // A workspace that is not a partner workspace.
+    await expect(
+      x.partnerExtensionEnsureOrg({
+        orgItem: '2',
+        workspace: fx.uid(),
+        name: 'Other',
+        by: fx.STAFF_ID
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
     expect((await d('nivaro_partner_orgs').where({ id: made.orgId }).first()).name).toBe('Globex')
     await expect(
       x.partnerExtensionEnsureOrg({ orgItem: '999', workspace: fx.WS, name: 'X', by: fx.STAFF_ID })

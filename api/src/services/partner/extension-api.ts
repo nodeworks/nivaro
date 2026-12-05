@@ -18,7 +18,9 @@ import {
   setPartnerMemberStatus,
   setPartnerOrgAdmin
 } from './membership.js'
+import { notifyPartnerOrg } from './notify.js'
 import { countPartnerApiCall } from './rate-limit.js'
+import { codeSharePartnerRecord } from './shares.js'
 import { PARTNER_IDENT_RE, type PartnerMay } from './types.js'
 import { PARTNER_MAY_MANY_MAX, partnerMayOnMany, partnerWallOf } from './wall.js'
 
@@ -47,6 +49,44 @@ export type PartnerExtensionCaller = {
   orgItem: string
   workspaceId: string
   isOrgAdmin: boolean
+}
+
+// ─── code shares ──────────────────────────────────────────────────────────────
+
+/**
+ * ctx.partners.share: a 'code' share (reference `ext:<extension id>`) by linked item
+ * (shares.ts codeSharePartnerRecord). Only a NEW share tells the organisation (share_added,
+ * about the stored record key), and not even that when `quiet` is true.
+ */
+export async function partnerExtensionShare(
+  app: FastifyInstance,
+  extId: string,
+  input: {
+    collection: string
+    item: string
+    orgItem: string
+    workspace?: string | null
+    may?: PartnerMay
+    quiet?: boolean
+  }
+): Promise<{ id: number }> {
+  const done = await codeSharePartnerRecord({
+    action: 'share',
+    collection: String(input.collection),
+    item: String(input.item),
+    orgItem: String(input.orgItem),
+    workspace: input.workspace ?? null,
+    may: input.may,
+    sourceRef: `ext:${extId}`,
+    by: null
+  })
+  if (done.created && input.quiet !== true)
+    await notifyPartnerOrg(app, done.orgId, {
+      kind: 'share_added',
+      collection: String(input.collection),
+      item: done.item ?? String(input.item)
+    })
+  return { id: done.id as number }
 }
 
 // ─── the partner caller ───────────────────────────────────────────────────────
@@ -178,14 +218,22 @@ async function readConfig() {
   }
 }
 
-/** The organisations (any status) linked to `item` in a configured partner workspace
- *  (`workspace` only, when given). */
+/**
+ * The organisations (any status) linked to `item`, resolved like shares.ts
+ * partnerOrgIdForLinkedItem: with `workspace`, only that workspace (and only when it is a
+ * configured partner workspace); without, every configured partner workspace, so the caller can
+ * refuse more than one.
+ */
 async function orgsForItem(item: string, workspace: string | null): Promise<OrgRow[]> {
   if (!(await partnerTablesPresent())) return []
   const cfg = await readConfig()
-  const rows = (await db('nivaro_partner_orgs')
-    .where('linked_item', item)
-    .select('id', 'workspace_id', 'linked_item', 'status')) as Array<Record<string, unknown>>
+  if (workspace && !cfg.workspaces.has(lower(workspace))) return []
+  const q = db('nivaro_partner_orgs').where('linked_item', item)
+  if (workspace)
+    q.whereIn('workspace_id', [workspace, workspace.toLowerCase(), workspace.toUpperCase()])
+  const rows = (await q.select('id', 'workspace_id', 'linked_item', 'status')) as Array<
+    Record<string, unknown>
+  >
   return rows
     .filter((r) => cfg.workspaces.has(lower(r.workspace_id)))
     .filter((r) => !workspace || lower(r.workspace_id) === lower(workspace))
@@ -197,8 +245,9 @@ async function orgsForItem(item: string, workspace: string | null): Promise<OrgR
     }))
 }
 
-/** The one organisation linked to `orgItem` (null = none). The same linked item as an
- *  organisation in more than one partner workspace, with no `workspace` named, is INVALID. */
+/** The one organisation linked to `orgItem` (null = none). Without `workspace`, an item that is
+ *  an organisation in more than one partner workspace is INVALID (name the workspace), never
+ *  "the first". */
 async function orgForItem(orgItem: unknown, workspace: unknown): Promise<OrgRow | null> {
   const rows = await orgsForItem(cleanItem(orgItem), cleanWorkspace(workspace))
   if (rows.length > 1) throw refuse('INVALID')
@@ -220,11 +269,20 @@ async function run<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** `by` is the staff person acting: a non-empty id that is not a partner account (a partner, or
- *  an account whose check fails, is NOT_ALLOWED). */
+/** `by` is the staff person acting: an existing, active user who is not a partner account.
+ *  Anything else (unknown, inactive, a partner, an account whose check fails) is NOT_ALLOWED. */
 async function staffBy(by: unknown): Promise<string> {
   const id = typeof by === 'string' ? by.trim() : ''
-  if (!id || id.length > 64) throw refuse('INVALID')
+  if (!id || !UUID_RE.test(id)) throw refuse('NOT_ALLOWED')
+  let row: { status?: unknown } | undefined
+  try {
+    row = (await db('nivaro_users').where({ id }).first('id', 'status')) as
+      | { status?: unknown }
+      | undefined
+  } catch {
+    throw refuse('BUSY')
+  }
+  if (row?.status !== 'active') throw refuse('NOT_ALLOWED')
   const wall = await partnerWallOf({ id })
   if (wall.kind !== 'internal') throw refuse('NOT_ALLOWED')
   return id
@@ -268,22 +326,11 @@ export async function partnerExtensionMembers(input: {
 
 // ─── staff management ─────────────────────────────────────────────────────────
 
-/** Whether `collection` has a row `item` (a failed read = no). */
-async function itemExists(collection: string, item: string): Promise<boolean> {
-  if (!PARTNER_IDENT_RE.test(collection) || /^(nivaro|directus)_/i.test(collection)) return false
-  try {
-    return !!(await db(collection).where('id', item).first('id'))
-  } catch {
-    return false
-  }
-}
-
 /**
  * The organisation linked to `orgItem`, made when there is none (createPartnerOrg: name, email
  * domains, the linked record must exist). An existing one is answered as it is (nothing
- * changed). Without `workspace`: an organisation already linked to the item in exactly one
- * partner workspace is that one; else the one partner workspace whose organisation collection
- * has the row, or the only partner workspace there is; anything else is INVALID.
+ * changed). `workspace` is required unless exactly one partner workspace exists (INVALID);
+ * a workspace that is not a partner workspace is NOT_FOUND.
  */
 export async function partnerExtensionEnsureOrg(input: {
   orgItem: string
@@ -303,15 +350,9 @@ export async function partnerExtensionEnsureOrg(input: {
     if (!ws) throw refuse('NOT_FOUND')
     wsId = ws.workspaceId
   } else {
-    const existing = await orgsForItem(item, null)
-    if (existing.length > 1) throw refuse('INVALID')
-    if (existing.length === 1) return { orgId: existing[0].id, created: false }
     const all = [...cfg.workspaces.values()]
-    const withRow: string[] = []
-    for (const ws of all) if (await itemExists(ws.orgCollection, item)) withRow.push(ws.workspaceId)
-    if (withRow.length === 1) wsId = withRow[0]
-    else if (all.length === 1) wsId = all[0].workspaceId
-    else throw refuse('INVALID')
+    if (all.length !== 1) throw refuse('INVALID')
+    wsId = all[0].workspaceId
   }
   const found = (await orgsForItem(item, wsId))[0]
   if (found) return { orgId: found.id, created: false }

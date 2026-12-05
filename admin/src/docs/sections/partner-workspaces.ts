@@ -98,7 +98,7 @@ export const partnerWorkspacesGuide: DocSection = {
       items: [
         '**By field (the main way).** On the Collections tab, pick a sharing field: a many-to-one or many-to-many field pointing at the organisation collection, and what it allows (read, reply or edit). The wall reads the field live in SQL at query time; nothing is copied. Imports, procedures and raw writes that bypass the items service can never leave a removed organisation with access. Removing the organisation from the field removes access at once.',
         '**By hand.** Staff add a share on a record’s Shares tab or the workspace Shares tab: an organisation, read / reply / edit, and an optional end date.',
-        '**By code.** The flow operation `partner-share`, or `ctx.partners.share` / `ctx.partners.unshare` in an extension, adds or removes a share with a source reference; it is a `code` share.'
+        '**By code.** The flow operation `partner-share`, or `ctx.partners.share` / `ctx.partners.unshare` in an extension, adds or removes a share with a source reference; it is a `code` share. A new share notifies the organisation unless the extension passes `quiet: true`.'
       ]
     },
     {
