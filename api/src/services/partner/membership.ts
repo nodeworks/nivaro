@@ -13,7 +13,7 @@ import {
 } from '../partner-accounts.js'
 import { onPermissionCacheReset } from '../permission-cache.js'
 import { emitPartnerEvent } from './bus.js'
-import { noPartnerMembersHere, partnerConfig, partnerTablesPresent } from './config.js'
+import { partnerConfig, partnerTablesPresent } from './config.js'
 import type { PartnerCaller } from './types.js'
 
 /**
@@ -125,9 +125,9 @@ export async function corePartnerAccountAnswer(userId: string): Promise<PartnerA
   const id = String(userId ?? '')
   if (!UUID_RE.test(id)) return null
   if (!(await partnerTablesPresent())) return null
-  // No partner workspace and no organisation in this app (cached config): nobody is a member,
-  // answered with no query. A config that cannot be read throws (the check fails, fail closed).
-  if (await noPartnerMembersHere()) return null
+  // One primary-key read of the member row (+ its organisation), never a cached "nobody is a
+  // member here": a negative answer from a stale cache would let a new partner account read as
+  // internal. The per-user verdict cache (partner-accounts.ts, 30 s) bounds the cost.
   const row = await memberWithOrg(id)
   if (!row) return null
   const setupUntil = row.setup_until == null || row.setup_until === '' ? null : row.setup_until
@@ -143,7 +143,6 @@ export async function corePartnerAccountAnswer(userId: string): Promise<PartnerA
 /** Every member's user id (any state): core's partner account lister. */
 async function corePartnerAccountIds(): Promise<string[]> {
   if (!(await partnerTablesPresent())) return []
-  if (await noPartnerMembersHere()) return []
   const rows = (await db('nivaro_partner_members').select('user_id')) as Array<{
     user_id: unknown
   }>
@@ -210,7 +209,6 @@ export async function markPartnerFactorProven(
   const id = String(userId ?? '')
   if (!UUID_RE.test(id)) return 'not_member'
   if (!(await partnerTablesPresent())) return 'not_member'
-  if (await noPartnerMembersHere()) return 'not_member'
   const row = await memberWithOrg(id)
   if (!row) return 'not_member'
   if (row.org_found == null || row.org_status !== 'active') return 'refused'

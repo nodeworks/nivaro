@@ -131,7 +131,7 @@ export async function isPartnerWorkspace(workspaceId: string): Promise<boolean> 
 // ─── reading ──────────────────────────────────────────────────────────────────
 
 function emptyConfig(): PartnerConfig {
-  return { workspaces: new Map(), hosts: [], views: new Map(), hasOrgs: false }
+  return { workspaces: new Map(), hosts: [], views: new Map() }
 }
 
 const lower = (v: unknown) => String(v ?? '').toLowerCase()
@@ -286,14 +286,5 @@ async function readPartnerConfig(): Promise<PartnerConfig> {
     }
     byCollection.set(collection.toLowerCase(), view)
   }
-  out.hasOrgs = !!(await db('nivaro_partner_orgs').first('id'))
   return out
-}
-
-/** True when this app's (cached) partner config says nobody here can be a partner member: no
- *  configured partner workspace and no organisation row. Tables missing = true. THROWS when the
- *  config cannot be read (fail closed: the caller's check fails). */
-export async function noPartnerMembersHere(): Promise<boolean> {
-  const cfg = await partnerConfig()
-  return cfg.workspaces.size === 0 && cfg.hasOrgs === false
 }

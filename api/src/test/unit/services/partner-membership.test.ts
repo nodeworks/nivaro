@@ -120,19 +120,16 @@ describe('corePartnerAccountAnswer', () => {
     expect(new Date(got.setupUntil as never).getTime()).toBe(until.getTime())
   })
 
-  it('no partner workspace and no organisation here: a staff check makes no query at all', async () => {
-    await d('nivaro_partner_workspaces').delete()
-    forgetPartnerConfig()
-    accounts.forgetPartnerAccount()
-    // The first read fills the cached config; after that nothing is asked of the database.
+  it('a staff verdict costs at most one primary-key read on the partner tables, never nivaro_users', async () => {
+    // Prime the table presence and the config (both cached), then judge staff fresh.
     expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+    accounts.forgetPartnerAccount()
     const sql: string[] = []
     const onQuery = (q: { sql: string }) => sql.push(q.sql)
     d.on('query', onQuery)
     try {
-      expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
-      expect(await m.corePartnerAccountAnswer(fx.uid())).toBeNull()
-      accounts.forgetPartnerAccount()
+      expect(await accounts.partnerAccountState(fx.STAFF_ID)).toBeNull()
+      // Cached: the next requests read nothing.
       expect(await accounts.partnerAccountState(fx.STAFF_ID)).toBeNull()
       expect(
         await accounts.partnerSignInRefusal({ host: null, userId: fx.STAFF_ID, session: null })
@@ -140,7 +137,25 @@ describe('corePartnerAccountAnswer', () => {
     } finally {
       d.removeListener('query', onQuery)
     }
-    expect(sql).toEqual([])
+    expect(sql).toHaveLength(1)
+    expect(sql[0]).toMatch(/nivaro_partner_members/)
+    expect(sql[0]).not.toMatch(/nivaro_users/i)
+  })
+
+  it('a member added after a staff-only config was cached is judged at once (no cached negative)', async () => {
+    await d('nivaro_partner_workspaces').delete()
+    forgetPartnerConfig()
+    expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+    // The cached config says no workspace; a member row appears (another replica's write).
+    await d('nivaro_partner_workspaces').insert({
+      workspace_id: fx.WS,
+      org_collection: 'suppliers',
+      partner_role: fx.PARTNER_ROLE,
+      second_factor: 'app_or_email'
+    })
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { status: 'active' })
+    expect(await m.corePartnerAccountAnswer(u)).toBe('active')
   })
 
   it('organisations left after their workspace was turned off: members are still judged', async () => {
