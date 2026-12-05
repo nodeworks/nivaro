@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-05T21:51:45.898Z",
+  "generated_at": "2026-12-05T22:25:59.646Z",
   "releases": [
+    {
+      "version": "0.3.251",
+      "tag": "v0.3.251",
+      "date": "2026-12-05T17:25:38-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "admin",
+              "text": "the workspace switcher opens a partner workspace's settings",
+              "hash": "8954bc68d"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.250",
       "tag": "v0.3.250",
-      "date": "2026-12-05T16:51:23-05:00",
+      "date": "2026-12-05T16:51:45-05:00",
       "sections": [
         {
           "label": "Fixed",
