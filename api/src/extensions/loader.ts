@@ -1445,6 +1445,64 @@ export function registrationMembers(
           by: null
         })
         return done.removed
+      },
+      // The partner caller, what its organisation sees, and staff management of an
+      // organisation's people (services/partner/extension-api.ts). Each fails closed with a
+      // coded error; the staff calls trust the extension's own permission check.
+      caller: async (req) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionCaller(req as FastifyRequest)
+      },
+      visible: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionVisible(input)
+      },
+      members: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionMembers(input)
+      },
+      ensureOrg: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionEnsureOrg(input)
+      },
+      invites: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionInvites(input)
+      },
+      invite: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionInvite(ctx.app, input)
+      },
+      approveInvite: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionApproveInvite(ctx.app, input)
+      },
+      revokeInvite: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionRevokeInvite(input)
+      },
+      setMemberStatus: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionSetMemberStatus(ctx.app, input)
+      },
+      setOrgAdmin: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionSetOrgAdmin(input)
+      },
+      resetFactor: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionResetFactor(ctx.app, input)
       }
     },
     pipelines: {

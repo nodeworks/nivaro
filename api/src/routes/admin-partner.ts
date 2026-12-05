@@ -14,6 +14,7 @@ import { sharePartnerFile, unsharePartnerFile } from '../services/partner/file-s
 import {
   approvePartnerInvite,
   createPartnerInvite,
+  listPartnerInvites,
   revokePartnerInvite
 } from '../services/partner/invites.js'
 import {
@@ -774,37 +775,7 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
     guarded(async (req) => {
       await orgRow(paramsOf(req).orgId)
       // Never the code or its hash.
-      const rows = (await db('nivaro_partner_invites')
-        .where({ org_id: paramsOf(req).orgId })
-        .orderBy('id', 'desc')
-        .select(
-          'id',
-          'email',
-          'expires_at',
-          'used_at',
-          'revoked_at',
-          'needs_staff_approval',
-          'approved_by',
-          'invited_by',
-          'created_at'
-        )) as Array<Record<string, unknown>>
-      const now = Date.now()
-      return {
-        data: rows.map((r) => ({
-          ...r,
-          id: Number(r.id),
-          needs_staff_approval: r.needs_staff_approval === true || r.needs_staff_approval === 1,
-          state: r.used_at
-            ? 'used'
-            : r.revoked_at
-              ? 'revoked'
-              : new Date(r.expires_at as string).getTime() <= now
-                ? 'expired'
-                : r.needs_staff_approval && !r.approved_by
-                  ? 'waiting'
-                  : 'open'
-        }))
-      }
+      return { data: await listPartnerInvites(paramsOf(req).orgId) }
     })
   )
 

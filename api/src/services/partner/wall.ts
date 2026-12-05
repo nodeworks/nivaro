@@ -213,6 +213,95 @@ export async function partnerMayOn(
   }
 }
 
+/** The most ids partnerMayOnMany judges in one call. */
+export const PARTNER_MAY_MANY_MAX = 500
+
+/**
+ * partnerMayOn for a list, in ONE query: which of `ids` `caller`'s organisation sees now, with
+ * the highest `may` it holds on each (the sharing field = the view's share_field_may, an
+ * unexpired share row = its may, an own child row under a visible parent = edit). Keyed by the
+ * id as asked (a uuid asked in another case still matches its row). Not visible, no view, more
+ * than PARTNER_MAY_MANY_MAX ids, or any failure = left out (fail closed, like the wall).
+ */
+export async function partnerMayOnMany(
+  caller: PartnerCaller,
+  collection: string,
+  ids: ReadonlyArray<string | number>
+): Promise<Map<string, PartnerMay>> {
+  const out = new Map<string, PartnerMay>()
+  try {
+    const asked = new Map<string, string[]>()
+    for (const raw of ids) {
+      if (raw == null || String(raw) === '') continue
+      const k = lower(raw)
+      const list = asked.get(k) ?? []
+      if (!list.includes(String(raw))) list.push(String(raw))
+      asked.set(k, list)
+    }
+    if (asked.size === 0 || ids.length > PARTNER_MAY_MANY_MAX) return out
+    const ctx = await wallContext(caller, collection)
+    if (!ctx) return out
+    const table = ctx.collection
+    const idExpr = `${qi(db, table)}.${qi(db, 'id')}`
+    const keys = [...new Set([...asked.values()].flat())]
+    const put = (rowId: unknown, may: PartnerMay) => {
+      for (const k of asked.get(lower(rowId)) ?? []) out.set(k, may)
+    }
+
+    if (isChild(ctx.view)) {
+      const clause = await childClause(caller, ctx, idExpr)
+      if (!clause) return out
+      const rows = (await db(table)
+        .whereIn(`${table}.id`, keys)
+        .whereRaw(clause.sql, clause.bindings as Knex.RawBinding[])
+        .select(`${table}.id as pw_id`)) as Array<{ pw_id: unknown }>
+      for (const r of rows) put(r.pw_id, 'edit')
+      return out
+    }
+
+    const visible = await sharedClause(caller, ctx, idExpr, 'read')
+    const field = await fieldClause(caller, ctx, idExpr)
+    // The best share row per record, as a rank (1 read, 2 reply, 3 edit), beside the row.
+    const shareRank = {
+      sql:
+        `(SELECT MAX(CASE pw_s.${qi(db, 'may')} WHEN 'edit' THEN 3 WHEN 'reply' THEN 2 ELSE 1 END)` +
+        ` FROM ${qi(db, 'nivaro_partner_shares')} pw_s` +
+        ` WHERE pw_s.${qi(db, 'collection')} = ?` +
+        ` AND pw_s.${qi(db, 'item')} = ${castText(db, idExpr, 64)}` +
+        ` AND pw_s.${qi(db, 'org_id')} = ?` +
+        ` AND (pw_s.${qi(db, 'expires_at')} IS NULL OR pw_s.${qi(db, 'expires_at')} > ?))`,
+      bindings: [table, caller.orgId, new Date()]
+    }
+    const q = db(table)
+      .whereIn(`${table}.id`, keys)
+      .whereRaw(visible.sql, visible.bindings as Knex.RawBinding[])
+      .select(`${table}.id as pw_id`)
+      .select(
+        db.raw(`${shareRank.sql} AS ${qi(db, 'pw_rank')}`, shareRank.bindings as Knex.RawBinding[])
+      )
+    if (field)
+      q.select(
+        db.raw(
+          `CASE WHEN (${field.sql}) THEN 1 ELSE 0 END AS ${qi(db, 'pw_field')}`,
+          field.bindings as Knex.RawBinding[]
+        )
+      )
+    const rows = (await q) as Array<{ pw_id: unknown; pw_rank: unknown; pw_field?: unknown }>
+    const byRank: Record<number, PartnerMay> = { 1: 'read', 2: 'reply', 3: 'edit' }
+    for (const r of rows) {
+      let best: PartnerMay | null = byRank[Number(r.pw_rank)] ?? null
+      if (Number(r.pw_field) === 1) {
+        const f = ctx.view.shareFieldMay
+        if (!best || MAY_RANK[f] > MAY_RANK[best]) best = f
+      }
+      if (best) put(r.pw_id, best)
+    }
+    return out
+  } catch {
+    return new Map()
+  }
+}
+
 /** The collection a child view's parent field points at; null when that cannot be told. */
 export async function partnerParentCollection(view: PartnerCollectionView): Promise<string | null> {
   if (!view.parentField || !IDENT_RE.test(view.collection)) return null

@@ -668,6 +668,8 @@ export async function listPartnerMembers(orgId: string): Promise<
     userId: string
     email: string
     name: string
+    firstName: string | null
+    lastName: string | null
     status: string
     isOrgAdmin: boolean
     createdAt: Date | null
@@ -693,6 +695,8 @@ export async function listPartnerMembers(orgId: string): Promise<
       userId: String(r.user_id),
       email: String(r.email ?? ''),
       name: [r.first_name, r.last_name].filter((p) => typeof p === 'string' && p.trim()).join(' '),
+      firstName: typeof r.first_name === 'string' ? r.first_name : null,
+      lastName: typeof r.last_name === 'string' ? r.last_name : null,
       status: String(r.status ?? ''),
       isOrgAdmin: truthy(r.is_org_admin),
       createdAt: created && !Number.isNaN(created.getTime()) ? created : null

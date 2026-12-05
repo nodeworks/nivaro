@@ -547,6 +547,7 @@ describe('partner host name (source)', () => {
       'routes/auth.ts',
       'routes/partner-auth.ts',
       'routes/partner/guard.ts',
+      'services/partner/extension-api.ts',
       'services/partner/invites.ts'
     ])
   })

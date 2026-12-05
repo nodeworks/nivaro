@@ -657,7 +657,8 @@ export interface ExtensionContext {
      *  sign-in anywhere; partner accounts are still kept off internal paths). A check that
      *  throws refuses on a partner host; on internal paths a cached answer under 5 minutes old
      *  stands, else the person is refused. Cached about 30 s per user; call accountChanged
-     *  after a change that must apply at once. */
+     *  after a change that must apply at once.
+     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
     registerAccountCheck(
       fn: (userId: string) => Promise<
         | 'active'
@@ -671,14 +672,16 @@ export interface ExtensionContext {
       >
     ): void
     /** A second factor this extension provides: answer 'email' when the account has its emailed
-     *  code set up. Core TOTP (`totp_enabled`) always counts; 'totp' from here does not. */
+     *  code set up. Core TOTP (`totp_enabled`) always counts; 'totp' from here does not.
+     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
     registerSecondFactor(fn: (userId: string) => Promise<'totp' | 'email' | null>): void
     /** Every partner account's user id (any state). Bulk people lists leave them out: the people
      *  directory and every person picker (mentions, assignees, owners, chat), announcement
      *  audiences (mail and SMS) and required help videos. A single notifyUser to one id is not
      *  filtered. Read about every 30 s; a lister that fails keeps the last list (none read yet =
      *  the list or audience fails rather than include partner accounts). Answer [] when the
-     *  extension's tables are not there. */
+     *  extension's tables are not there.
+     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
     registerAccountLister?(fn: () => Promise<Iterable<string>>): void
     /** Open a SETUP-ONLY session on `req` (a request on a partner host) for a partner account
      *  that just proved who it is another way — e.g. accepted an invitation and set its password
@@ -686,12 +689,14 @@ export interface ExtensionContext {
      *  password sign-in gives an account with no factor yet (new session id). Throws a coded
      *  error (with statusCode) when the request is not on a partner host (NOT_ON_PARTNER_HOST),
      *  the account is not a partner account (NOT_A_PARTNER_ACCOUNT), the check failed
-     *  (PARTNER_CHECK_FAILED), or it is not waiting for its set-up (PARTNER_SETUP_CLOSED). */
+     *  (PARTNER_CHECK_FAILED), or it is not waiting for its set-up (PARTNER_SETUP_CLOSED).
+     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
     startSetupSession?(req: unknown, userId: string): Promise<void>
     /** Set a partner account's password: at least 12 characters, the core hash; ends that
      *  person's other sessions and phones (`keepSession` = a session id to keep). Throws a coded
      *  error (PASSWORD_TOO_SHORT, PASSWORD_TOO_LONG, NOT_A_PARTNER_ACCOUNT,
-     *  PARTNER_CHECK_FAILED, NOT_FOUND). */
+     *  PARTNER_CHECK_FAILED, NOT_FOUND).
+     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
     setPassword(
       userId: string,
       password: string,
@@ -749,6 +754,108 @@ export interface ExtensionContext {
       orgItem: string
       workspace?: string
     }): Promise<number>
+    /** The partner caller of a request to this extension's own route on a partner host (a
+     *  prefix opened with partnerHosts.allowRoutes; the route already ran authentication): an
+     *  active member of an active organisation of the workspace the host pins. Counts the same
+     *  per-user limit as the core partner API (once per request, however often it is asked).
+     *  Throws a coded error (`code`, `statusCode`): PARTNER_SETUP_INCOMPLETE 403 for a
+     *  setup-only session on a partner host (send the person to set-up), NOT_FOUND 404 for
+     *  anything else that is not a partner caller (an internal host, staff, another workspace,
+     *  a pending or disabled person), RATE_LIMITED 429, BUSY 503 (Redis or the partner settings
+     *  cannot be read). Optional: older APIs do not offer it. */
+    caller?(req: unknown): Promise<{
+      userId: string
+      orgId: string
+      /** The organisation's linked item (its row of the organisation collection). */
+      orgItem: string
+      workspaceId: string
+      isOrgAdmin: boolean
+    }>
+    /** Which of `items` (at most 500, else INVALID) the partner's organisation may see now in
+     *  `collection` — the view's sharing field, or an unexpired manual or code share; own child
+     *  rows — with the effective level, in one query. Keyed by the item as asked. The person
+     *  (`caller` from caller(), or `userId`) must be an active partner member (NOT_FOUND
+     *  otherwise). A collection without a partner view = an empty map. Optional: older APIs do
+     *  not offer it. */
+    visible?(
+      input: ({ caller: { userId: string; orgId?: string } } | { userId: string }) & {
+        collection: string
+        items: string[]
+      }
+    ): Promise<Map<string, 'read' | 'reply' | 'edit'>>
+    /** The people of the organisation linked to `orgItem`, oldest first (`status` is the
+     *  person's own; an organisation that is off refuses everyone). Unknown organisation = [].
+     *  `workspace` is required when the linked item is an organisation in more than one
+     *  partner workspace (else INVALID). Optional: older APIs do not offer it. */
+    members?(input: { orgItem: string; workspace?: string }): Promise<
+      Array<{
+        userId: string
+        email: string
+        firstName: string | null
+        lastName: string | null
+        status: 'active' | 'pending' | 'disabled'
+        isOrgAdmin: boolean
+      }>
+    >
+    /** STAFF (check your own staff permission first; `by` is that staff person, never a partner
+     *  account = NOT_ALLOWED): the organisation linked to `orgItem`, made when there is none
+     *  (the linked record must exist, NOT_FOUND; `emailDomains` like acme.com). An existing one
+     *  is answered unchanged. Without `workspace`: an organisation already linked in exactly
+     *  one partner workspace, else the one workspace whose organisation collection has the
+     *  row, else the only partner workspace; anything else is INVALID. Optional: older APIs do
+     *  not offer it. */
+    ensureOrg?(input: {
+      orgItem: string
+      workspace?: string
+      name: string
+      emailDomains?: string[]
+      by: string
+    }): Promise<{ orgId: string; created: boolean }>
+    /** STAFF: the organisation's invitations, newest first (never the code or its hash).
+     *  Unknown organisation = []. Optional: older APIs do not offer it. */
+    invites?(input: { orgItem: string; workspace?: string }): Promise<
+      Array<{
+        id: number
+        email: string
+        status: 'open' | 'waiting_for_staff' | 'used' | 'revoked' | 'expired'
+        expiresAt: string | null
+        createdAt: string | null
+        invitedBy: string | null
+      }>
+    >
+    /** STAFF: invite `email` into the organisation (core mails the link; an address that
+     *  already has an account is not sent and answers `existingAccount: true`). Unknown
+     *  organisation = NOT_FOUND; core's own refusals keep their code and words
+     *  (PARTNER_NO_ACTIVE_HOST 409, PARTNER_MAIL_NOT_CONFIGURED 503, ...). Optional: older APIs
+     *  do not offer it. */
+    invite?(input: {
+      orgItem: string
+      workspace?: string
+      email: string
+      by: string
+    }): Promise<{ inviteId: number; needsStaffApproval: boolean; existingAccount?: true }>
+    /** STAFF: let an invitation that waits for staff through (a fresh code, sent now). Unknown
+     *  invitation = NOT_FOUND; PARTNER_INVITE_NOT_WAITING 409, PARTNER_INVITE_EXISTING_ACCOUNT
+     *  409. Optional: older APIs do not offer it. */
+    approveInvite?(input: { id: number; by: string }): Promise<void>
+    /** STAFF: withdraw an invitation. Unknown = NOT_FOUND; PARTNER_INVITE_USED 409. Optional:
+     *  older APIs do not offer it. */
+    revokeInvite?(input: { id: number; by: string }): Promise<void>
+    /** STAFF: turn a partner person off (every session ends, their pending invitations are
+     *  revoked) or on. Not a partner person = NOT_FOUND; PARTNER_SESSIONS_NOT_ENDED 503 = saved,
+     *  some sessions end on their next request. Optional: older APIs do not offer it. */
+    setMemberStatus?(input: {
+      userId: string
+      status: 'active' | 'disabled'
+      by: string
+    }): Promise<void>
+    /** STAFF: make a partner person their organisation's admin, or not (taking it away revokes
+     *  the invitations they issued). Not a partner person = NOT_FOUND. Optional: older APIs do
+     *  not offer it. */
+    setOrgAdmin?(input: { userId: string; isOrgAdmin: boolean; by: string }): Promise<void>
+    /** STAFF: reset a partner person's lost second factor (24 h to set up a new one; every
+     *  session ends). Not a partner person = NOT_FOUND. Optional: older APIs do not offer it. */
+    resetFactor?(input: { userId: string; by: string }): Promise<void>
   }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {

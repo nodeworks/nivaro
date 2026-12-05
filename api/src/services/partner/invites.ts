@@ -448,6 +448,48 @@ export async function revokePartnerInvite(id: number, by: string): Promise<void>
   })
 }
 
+/** An invite's state: used, revoked, expired, waiting (for staff) or open. */
+export type PartnerInviteState = 'used' | 'revoked' | 'expired' | 'waiting' | 'open'
+
+/**
+ * An organisation's invites, newest first: never the code or its hash. Each row keeps its stored
+ * columns (id, email, expires_at, used_at, revoked_at, needs_staff_approval, approved_by,
+ * invited_by, created_at) plus its `state`. The caller has checked the organisation.
+ */
+export async function listPartnerInvites(
+  orgId: string
+): Promise<Array<Row & { id: number; needs_staff_approval: boolean; state: PartnerInviteState }>> {
+  const rows = (await db('nivaro_partner_invites')
+    .where({ org_id: String(orgId) })
+    .orderBy('id', 'desc')
+    .select(
+      'id',
+      'email',
+      'expires_at',
+      'used_at',
+      'revoked_at',
+      'needs_staff_approval',
+      'approved_by',
+      'invited_by',
+      'created_at'
+    )) as Row[]
+  const now = Date.now()
+  return rows.map((r) => ({
+    ...r,
+    id: Number(r.id),
+    needs_staff_approval: r.needs_staff_approval === true || r.needs_staff_approval === 1,
+    state: r.used_at
+      ? 'used'
+      : r.revoked_at
+        ? 'revoked'
+        : new Date(r.expires_at as string).getTime() <= now
+          ? 'expired'
+          : r.needs_staff_approval && !r.approved_by
+            ? 'waiting'
+            : 'open'
+  }))
+}
+
 /** "First Last" → first word + the rest; INVALID when empty or too long. */
 function splitName(raw: unknown): { first: string; last: string | null } {
   const s = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : ''

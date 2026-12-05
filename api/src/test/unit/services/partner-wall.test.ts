@@ -574,6 +574,52 @@ describe('partnerMayOn', () => {
   })
 })
 
+describe('partnerMayOnMany (one query for a list)', () => {
+  it('field (M2O and M2M), share rows (best level wins), expired left out, keyed as asked', async () => {
+    await share(1, ORG_A, 'reply')
+    await share(4, ORG_A, 'edit')
+    await share(2, ORG_B, 'edit')
+    await share(3, ORG_A, 'edit', new Date(Date.now() - 1000))
+    const got = await wall.partnerMayOnMany(CALLER_A, 'quotes', ['1', 2, '3', '4', '999', '1'])
+    // 1: field (read) + reply share = reply; 2: another org's; 3: invited by M2M only when the
+    // view's field is the M2M (it is the M2O here), its share expired; 4: edit share.
+    expect([...got.entries()].sort()).toEqual([
+      ['1', 'reply'],
+      ['4', 'edit']
+    ])
+    await setViews({ share_field: 'invited', share_field_may: 'reply' })
+    const m2m = await wall.partnerMayOnMany(CALLER_A, 'quotes', ['1', '3'])
+    expect([...m2m.entries()].sort()).toEqual([
+      ['1', 'reply'],
+      ['3', 'reply']
+    ])
+  })
+
+  it('child rows: own rows under a visible parent = edit', async () => {
+    const got = await wall.partnerMayOnMany(CALLER_A, 'replies', [1, 2, 3])
+    expect([...got.entries()]).toEqual([['1', 'edit']])
+  })
+
+  it('no view, no ids, too many ids or a broken caller = empty', async () => {
+    expect((await wall.partnerMayOnMany(CALLER_A, 'notes', ['1'])).size).toBe(0)
+    expect((await wall.partnerMayOnMany(CALLER_A, 'quotes', [])).size).toBe(0)
+    const many = Array.from({ length: wall.PARTNER_MAY_MANY_MAX + 1 }, (_, i) => String(i + 1))
+    expect((await wall.partnerMayOnMany(CALLER_A, 'quotes', many)).size).toBe(0)
+    expect(
+      (await wall.partnerMayOnMany({ ...CALLER_A, orgItemId: '' }, 'quotes', ['1'])).size
+    ).toBe(0)
+  })
+
+  it('agrees with partnerMayOn row by row', async () => {
+    await share(1, ORG_A, 'edit')
+    await share(3, ORG_A, 'read')
+    const ids = [1, 2, 3, 4]
+    const many = await wall.partnerMayOnMany(CALLER_A, 'quotes', ids)
+    for (const id of ids)
+      expect(many.get(String(id)) ?? null).toBe(await wall.partnerMayOn(CALLER_A, 'quotes', id))
+  })
+})
+
 describe('preview users', () => {
   it('a preview user answers its stored caller without any lookup', async () => {
     const user = await wall.partnerPreviewUser(ORG_A)

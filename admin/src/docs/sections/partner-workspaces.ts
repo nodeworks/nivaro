@@ -118,8 +118,16 @@ export const partnerWorkspacesGuide: DocSection = {
       type: 'table',
       head: ['Method', 'Path', 'Description'],
       rows: [
-        ['GET', '/api/partner/me', 'The person, their organisation (`id`, `name`) and `is_org_admin`.'],
-        ['PATCH', '/api/partner/me', '`first_name`, `last_name`, `phone` only; answers the updated profile.'],
+        [
+          'GET',
+          '/api/partner/me',
+          'The person, their organisation (`id`, `name`) and `is_org_admin`.'
+        ],
+        [
+          'PATCH',
+          '/api/partner/me',
+          '`first_name`, `last_name`, `phone` only; answers the updated profile.'
+        ],
         [
           'GET',
           '/api/partner/workspace',
@@ -177,7 +185,11 @@ export const partnerWorkspacesGuide: DocSection = {
           '`{text}` (plain text, 10,000 characters); needs `reply`. No mentions are parsed.'
         ],
         ['GET', '/api/partner/notifications', 'The person’s partner notifications, newest 50.'],
-        ['POST', '/api/partner/notifications/read', '`{ids}` (up to 200), own notifications only. Answers `{data:{updated}}`.'],
+        [
+          'POST',
+          '/api/partner/notifications/read',
+          '`{ids}` (up to 200), own notifications only. Answers `{data:{updated}}`.'
+        ],
         ['GET', '/api/partner/team', 'Members of the organisation.'],
         [
           'POST',
@@ -275,6 +287,21 @@ const stream = nivaro.partner.events((e) => {
   if (e.kind === 'record_changed') void nivaro.partner.get(e.collection!, e.id!)
 })
 // stream.close() when the page unmounts`
+    },
+    { type: 'h2', id: 'partner-workspaces-extensions', text: 'Extensions on partner workspaces' },
+    {
+      type: 'p',
+      text: 'An extension can serve its own routes on a partner host (a prefix opened with `ctx.partnerHosts.allowRoutes`) on top of the same membership, wall and limits. Every call below fails closed and throws a coded error with `code` and `statusCode`.'
+    },
+    {
+      type: 'ul',
+      items: [
+        '`ctx.partners.caller(req)`: the partner caller of the request (user, organisation, its linked item, workspace, org admin), judged like the partner API and counted against the same per-person limit. A setup-only session answers `PARTNER_SETUP_INCOMPLETE` (403), anything else that is not a partner caller `NOT_FOUND`, then `RATE_LIMITED` or `BUSY`.',
+        '`ctx.partners.visible({ caller, collection, items })`: which of up to 500 records the organisation sees now, with the level (read, reply or edit), in one query.',
+        '`ctx.partners.members({ orgItem })`: the people of the organisation linked to a record of the organisation collection.',
+        '`ctx.partners.ensureOrg`, `invites`, `invite`, `approveInvite`, `revokeInvite`, `setMemberStatus`, `setOrgAdmin`, `resetFactor`: staff management through the same services as the admin pages. The extension checks its own staff permission first; core checks the input, that the target is a partner person, organisation or invitation (`NOT_FOUND` otherwise), and that the acting person is not a partner account.',
+        'The older extension account hooks (`registerAccountCheck`, `registerSecondFactor`, `registerAccountLister`, `startSetupSession`, `setPassword`) are deprecated: partner workspaces replace extension-managed accounts.'
+      ]
     },
     { type: 'h2', id: 'partner-workspaces-security', text: 'Security model' },
     {
