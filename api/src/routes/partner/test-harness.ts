@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import multipart from '@fastify/multipart'
 import Fastify, { type FastifyInstance } from 'fastify'
 import type { Knex } from 'knex'
-import { vi } from 'vitest'
+import { expect, vi } from 'vitest'
 import { PARTNER_PROOF_HEADER, resetPartnerHostsForTest } from '../../services/partner-hosts.js'
 
 /**
@@ -25,6 +25,52 @@ export const h = {
   callers: {} as Record<string, unknown>,
   may: {} as Record<string, string | null>
 }
+/** A fake Redis for the per-user limiter: counters by key, and `throws` to make it fail. */
+export const redisFake = {
+  counters: new Map<string, number>(),
+  throws: false,
+  incr: async (k: string) => {
+    if (redisFake.throws) throw new Error('connect ECONNREFUSED 10.0.0.5:6379')
+    const n = (redisFake.counters.get(k) ?? 0) + 1
+    redisFake.counters.set(k, n)
+    return n
+  },
+  ttl: async () => 100,
+  expire: async () => 1
+}
+
+/** One route's limiter: over the limit answers RATE_LIMITED, a failing Redis answers BUSY. */
+export async function expectRateLimited(
+  req: { method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; url: string; user: string }
+): Promise<void> {
+  const { PARTNER_API_RATE_MAX } = await import('./guard.js')
+  const go = () =>
+    ctx.app.inject({ method: req.method, url: req.url, headers: hdr(req.user) })
+  redisFake.counters.clear()
+  redisFake.counters.set(
+    `nvr:partner-api:${await tenantKey()}:${req.user.toLowerCase()}`,
+    PARTNER_API_RATE_MAX
+  )
+  const over = await go()
+  expect(over.statusCode).toBe(429)
+  expect(over.json().error.code).toBe('RATE_LIMITED')
+  redisFake.counters.clear()
+  redisFake.throws = true
+  try {
+    const busy = await go()
+    expect(busy.statusCode).toBe(503)
+    expect(busy.json().error.code).toBe('BUSY')
+    expect(busy.body).not.toContain('ECONNREFUSED')
+  } finally {
+    redisFake.throws = false
+    redisFake.counters.clear()
+  }
+}
+
+async function tenantKey(): Promise<string> {
+  return (await import('../../services/tenant-rooms.js')).currentTenantKey()
+}
+
 export const ctx = { app: null as unknown as FastifyInstance, k: null as unknown as Knex }
 
 export const WS = '11111111-1111-4111-8111-111111111111'
@@ -180,6 +226,7 @@ export async function boot(routes: (a: FastifyInstance) => Promise<void>): Promi
   await schema()
   const { partnerErrorHandler, partnerHostOnly, partnerNotFound } = await import('./guard.js')
   const app = Fastify({ logger: false })
+  app.decorate('redis', redisFake as never)
   await app.register(multipart)
   await app.register(
     async (scope) => {

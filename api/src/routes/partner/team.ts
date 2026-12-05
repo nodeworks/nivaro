@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../../db/index.js'
-import { authenticate } from '../../middleware/authenticate.js'
 import { partnerAudit } from '../../services/partner/audit.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
 import { createPartnerInvite } from '../../services/partner/invites.js'
@@ -9,13 +8,13 @@ import {
   setPartnerMemberStatus,
   setPartnerOrgAdmin
 } from '../../services/partner/membership.js'
-import { requirePartnerCaller } from './guard.js'
+import { partnerCallerChain } from './guard.js'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Partner team: the organisation's people; organisation admins invite and manage them. */
 export async function teamRoutes(app: FastifyInstance): Promise<void> {
-  const pre = [authenticate, requirePartnerCaller]
+  const pre = partnerCallerChain
 
   app.get('/team', { preHandler: pre }, async (req) => {
     const caller = req.partnerCaller

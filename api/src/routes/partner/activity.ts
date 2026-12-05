@@ -1,8 +1,7 @@
 import type { FastifyInstance } from 'fastify'
-import { authenticate } from '../../middleware/authenticate.js'
 import { listPartnerActivity } from '../../services/partner/audit.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
-import { requirePartnerCaller } from './guard.js'
+import { partnerCallerChain } from './guard.js'
 
 const MAX_LIMIT = 200
 const DEFAULT_LIMIT = 50
@@ -11,7 +10,7 @@ const DEFAULT_LIMIT = 50
 export async function activityRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { since?: string; limit?: string } }>(
     '/activity',
-    { preHandler: [authenticate, requirePartnerCaller] },
+    { preHandler: partnerCallerChain },
     async (req) => {
       const caller = req.partnerCaller
       if (!caller) throw new PartnerRefusal('NOT_FOUND')

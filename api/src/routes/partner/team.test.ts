@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { A1, A2, B1, boot, ctx, hdr, ORG_A, shutdown } from './test-harness.js'
+import { A1, A2, B1, boot, expectRateLimited, ctx, hdr, ORG_A, shutdown } from './test-harness.js'
 
 // Partner team routes. The shared harness (schema, host, callers) is ./test-harness.ts.
 vi.mock('../../db/index.js', async (orig) =>
@@ -115,5 +115,11 @@ describe('partner team', () => {
 
   it('a non-admin cannot patch', async () => {
     expect((await patch(A2, A1, { status: 'disabled' })).json().error.code).toBe('NOT_ALLOWED')
+  })
+})
+
+describe('partner team rate limit', () => {
+  it('answers RATE_LIMITED over the limit and BUSY when Redis fails', async () => {
+    await expectRateLimited({ method: 'GET', url: '/api/partner/team', user: A1 })
   })
 })
