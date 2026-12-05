@@ -276,20 +276,14 @@ export function parseMailAddresses(to: string): string[] {
             .trim()
             .toLowerCase()
         )
-        .filter((a) => a.includes('@'))
+        .filter((a) => STRICT_ADDR_SPEC.test(a))
     )
   ]
 }
 
-/** Split a mail op's `to` into addresses (comma / semicolon / whitespace). */
-const splitAddresses = (to: string) => [
-  ...new Set(
-    to
-      .split(/[,;\s]+/)
-      .map((s) => s.trim())
-      .filter((s) => s.includes('@'))
-  )
-]
+/** A bare addr-spec and nothing else: no space, comma, semicolon, quote, angle bracket or
+ *  parenthesis that another parser could read differently. Anything else is not sent. */
+const STRICT_ADDR_SPEC = /^[^\s@,;"<>()]+@[^\s@,;"<>()]+$/
 
 /**
  * A mail / notification op's optional `exclude` (templated, #army4 2026-11-05):
@@ -402,7 +396,10 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
   const listed = parseMailAddresses(rawTo).filter((a) => !excluded.emails.has(a))
   // Partner accounts get partner mail only (notification-channels.ts partnerRecipientRefused):
   // `{{actor_email}}` after a partner's move, or an owner list, never mails them internal text.
-  const to = (await withoutPartnerAddresses(listed, category)).join(', ')
+  // `recipients` is exactly what is judged AND sent: handed to the mailer as an array (never
+  // re-joined and re-split) and used by the split, preview and rolePicked paths alike.
+  const recipients = await withoutPartnerAddresses(listed, category)
+  const to = recipients.join(', ')
   if (rawTo && !to) {
     ctx.log.info(
       { flowId: ctx.flowId, key: op.key },
@@ -510,7 +507,7 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
   if (ctx.dryRun) {
     // Preview for ONE recipient in split mode — the harness names the person
     // it is rendering for; otherwise the first address stands in.
-    const addresses = splitAddresses(to)
+    const addresses = recipients
     const previewFor =
       typeof dataRec.__preview_recipient === 'string' &&
       addresses.includes(String(dataRec.__preview_recipient).toLowerCase())
@@ -522,7 +519,7 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
         : sharedWhy
           ? {
               ...dataRec,
-              ...(await (await import('./mail.js')).whyContext(to, sharedWhy, ownRulesUrl))
+              ...(await (await import('./mail.js')).whyContext(recipients, sharedWhy, ownRulesUrl))
             }
           : dataRec
     const body = await renderBody(context)
@@ -545,7 +542,7 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
 
   try {
     if (split) {
-      const addresses = splitAddresses(to)
+      const addresses = recipients
       let sent = 0
       const failures: string[] = []
       for (const email of addresses) {
@@ -575,16 +572,16 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
     const context = sharedWhy
       ? {
           ...dataRec,
-          ...(await (await import('./mail.js')).whyContext(to, sharedWhy, ownRulesUrl))
+          ...(await (await import('./mail.js')).whyContext(recipients, sharedWhy, ownRulesUrl))
         }
       : dataRec
     const body = await renderBody(context)
     await sendRawMail({
-      to,
+      to: recipients,
       subject,
       html: body,
       why: sharedWhy,
-      rolePicked: splitAddresses(to).filter((a) => reasonForRecipient(a, dataRec) != null),
+      rolePicked: recipients.filter((a) => reasonForRecipient(a, dataRec) != null),
       template: logTemplate,
       ...(category ? { category } : {}),
       ...recordContext

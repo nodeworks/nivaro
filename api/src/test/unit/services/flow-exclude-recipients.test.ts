@@ -117,7 +117,7 @@ describe('mail op exclude', () => {
       payload
     )
     expect(sendRawMail).toHaveBeenCalledTimes(1)
-    expect(sendRawMail.mock.calls[0][0].to).toBe('owner1@x.com, owner2@x.com')
+    expect(sendRawMail.mock.calls[0][0].to).toEqual(['owner1@x.com', 'owner2@x.com'])
   })
 
   it('sends nothing (and does not fail) when everyone is excluded', async () => {
@@ -130,7 +130,7 @@ describe('mail op exclude', () => {
 
   it('without exclude, every address is kept (rebuilt from the parsed, normalised list)', async () => {
     await run([op('mail', { to: '{{owner_emails}}', subject: 's', body: 'b' })], payload)
-    expect(sendRawMail.mock.calls[0][0].to).toBe('owner1@x.com, actor@x.com, owner2@x.com')
+    expect(sendRawMail.mock.calls[0][0].to).toEqual(['owner1@x.com', 'actor@x.com', 'owner2@x.com'])
   })
 })
 

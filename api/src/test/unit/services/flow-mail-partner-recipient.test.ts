@@ -106,7 +106,11 @@ describe('flow mail op: partner accounts get partner mail only', () => {
   it('a shared send drops partner addresses (and an unknown verdict), keeps staff and typed ones', async () => {
     await run([op('mail', { to: '{{owner_emails}}', subject: 's', body: 'b' })], payload)
     expect(sendRawMail).toHaveBeenCalledTimes(1)
-    expect(sendRawMail.mock.calls[0][0].to).toBe('owner1@x.com, owner2@x.com, typed@shared.test')
+    expect(sendRawMail.mock.calls[0][0].to).toEqual([
+      'owner1@x.com',
+      'owner2@x.com',
+      'typed@shared.test'
+    ])
   })
 
   it('a split send never renders a mail for the partner', async () => {
@@ -132,7 +136,7 @@ describe('flow mail op: partner accounts get partner mail only', () => {
       [op('mail', { to: '{{actor_email}}', subject: 's', body: 'b', category: 'partner' })],
       payload
     )
-    expect(sendRawMail.mock.calls.map((c) => c[0].to)).toEqual(['partner@acme.test'])
+    expect(sendRawMail.mock.calls.map((c) => c[0].to)).toEqual([['partner@acme.test']])
   })
 
   it('addresses are parsed the way the mailer parses them: display names, case, quoted commas, groups', async () => {
@@ -141,7 +145,7 @@ describe('flow mail op: partner accounts get partner mail only', () => {
     await run([op('mail', { to, subject: 's', body: 'b' })], payload)
     expect(sendRawMail).toHaveBeenCalledTimes(1)
     // Always rebuilt from the kept, normalised list.
-    expect(sendRawMail.mock.calls[0][0].to).toBe('owner1@x.com, owner2@x.com')
+    expect(sendRawMail.mock.calls[0][0].to).toEqual(['owner1@x.com', 'owner2@x.com'])
     sendRawMail.mockClear()
     await run([op('mail', { to, subject: 's', body: 'b', split: true })], payload)
     expect(sendRawMail.mock.calls.map((c) => c[0].to)).toEqual(['owner1@x.com', 'owner2@x.com'])
@@ -149,6 +153,58 @@ describe('flow mail op: partner accounts get partner mail only', () => {
 
   it('an address whose account lookup fails is dropped (fail closed)', async () => {
     await run([op('mail', { to: 'owner1@x.com, Broken@x.com', subject: 's', body: 'b' })], payload)
-    expect(sendRawMail.mock.calls[0][0].to).toBe('owner1@x.com')
+    expect(sendRawMail.mock.calls[0][0].to).toEqual(['owner1@x.com'])
+  })
+
+  it('an input the mailer parser and a plain splitter read differently cannot smuggle a partner through any path', async () => {
+    const tricky = [
+      // A plain splitter reads two addresses; the mailer parser reads one (the second is a name).
+      'owner1@x.com partner@acme.test',
+      // The partner address as a display name in front of a staff address.
+      '"partner@acme.test" <owner1@x.com>',
+      // Run together, a comment, a semicolon-joined pair, a stray bracket.
+      'partner@acme.test<owner1@x.com>',
+      'owner1@x.com (partner@acme.test)',
+      'owner1@x.com;partner@acme.test',
+      'partner@acme.test>, owner1@x.com'
+    ]
+    const leaks = (v: unknown) => JSON.stringify(v).toLowerCase().includes('partner@acme.test')
+    for (const to of tricky) {
+      for (const split of [false, true]) {
+        sendRawMail.mockClear()
+        await run([op('mail', { to, subject: 's', body: 'b', split })], payload)
+        for (const c of sendRawMail.mock.calls) {
+          expect(leaks(c[0].to), `${to} split=${split}`).toBe(false)
+          expect(leaks(c[0].rolePicked), `${to} split=${split}`).toBe(false)
+          // Handed to the mailer as an array (shared) or one address (split): never re-split text.
+          if (!split) expect(Array.isArray(c[0].to)).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('the dry-run preview names only what would be sent', async () => {
+    vi.mocked(db as unknown as (t: string) => unknown).mockImplementation((t: string) =>
+      chainFor(t, [
+        op('mail', {
+          to: 'owner1@x.com partner@acme.test, "x" <Partner@ACME.test>, owner2@x.com',
+          subject: 's',
+          body: 'b'
+        })
+      ])
+    )
+    const trace: Array<{ preview?: unknown }> = []
+    const out = (await executeFlow({
+      flowId: 'flow-1',
+      flowName: 'Test',
+      trigger: 'test',
+      payload,
+      dryRun: true,
+      trace: trace as never,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as never
+    })) as Record<string, unknown>
+    const preview = out.$preview_op as { to: string }
+    expect(preview.to).toBe('owner1@x.com, owner2@x.com')
+    expect(sendRawMail).not.toHaveBeenCalled()
   })
 })
