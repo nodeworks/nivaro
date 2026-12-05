@@ -139,15 +139,8 @@ beforeAll(async () => {
   await app.register(formStatusPublicRoutes)
   await app.register(oauthPublicRoutes)
   await app.register(statusPublicRoutes)
-  // A stand-in partner API route (the partner API's own routes come with its tasks): anything
-  // under /api/partner/ answers on every partner host, any method.
-  await app.register(
-    async (f) => {
-      f.get('/partner/guard-probe/:id', async () => ({ ok: true }))
-      f.post('/partner/guard-probe/:id', async () => ({ ok: true }))
-    },
-    { prefix: '/api' }
-  )
+  // The partner API (/api/partner/*) is the real one, mounted by registerRoutes
+  // (routes/partner/index.ts); test/unit/partner/partner-routes.guard.test.ts pins its route list.
   // An extension's routes, the way the loader mounts them (ctx.app.register under /api).
   await app.register(
     async (f) => {
@@ -244,6 +237,9 @@ describe('partner host route guard', () => {
     expect(answered.filter((a) => !MAY_ANSWER.has(a) && !isPartnerApi(a.split(' ')[1]))).toEqual([])
     expect(answered.length).toBeGreaterThan(0)
     expect(answered).not.toContain('PATCH /api/auth/me')
+    // The real partner API is in the table and answers there.
+    expect(answered).toContain('GET /api/partner/records/:collection')
+    expect(answered).toContain('POST /api/partner/invites/accept')
   }, 180_000)
 
   it('on a database partner host, only the sign-in set and the partner API answer', async () => {
@@ -515,7 +511,11 @@ describe('partner host name (source)', () => {
     'plugins/graphql.ts': 'builds a URL base for the upgrade path; partner check = proof only',
     'services/socket-handshake-session.ts': 'Origin check of the socket handshake',
     'services/partner/invites.ts':
-      'reads the STORED nivaro_partner_hosts.hostname for mailed-link origins; the request host comes from partnerHostOf'
+      'reads the STORED nivaro_partner_hosts.hostname for mailed-link origins; the request host comes from partnerHostOf',
+    'routes/admin-partner.ts':
+      'staff admin API: reads the hostname a staff member sends for a host row (body / stored row), never to judge a request',
+    'routes/admin-partner/validate.ts':
+      "staff admin API: refuses a partner host named like this instance's own host (PUBLIC_URL, ADMIN_URL, the request host)"
   }
   it('partner code never reads the request host itself', () => {
     const PARTNER = /partner-hosts\.js|partner-accounts\.js|partner-auth\.js|\.partnerHost\b/
