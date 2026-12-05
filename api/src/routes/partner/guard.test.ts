@@ -62,6 +62,10 @@ beforeAll(async () => {
           org: req.partnerCaller?.orgId
         })
       )
+      scope.get('/forbidden', async () => {
+        const { ForbiddenError } = await import('../../services/items.js')
+        throw new ForbiddenError()
+      })
       scope.get('/boom', async () => {
         throw new Error('SQLSTATE secret column x')
       })
@@ -157,6 +161,14 @@ describe('partnerErrorHandler', () => {
     expect(res.statusCode).toBe(503)
     expect(res.json()).toEqual({ error: { code: 'BUSY', message: 'Busy. Try again shortly.' } })
     expect(res.body).not.toMatch(/SQLSTATE|secret|column|\bx\b/)
+  })
+
+  it('answers the items ForbiddenError (partner role policy gap) NOT_FOUND, filing nothing', async () => {
+    tracked.calls = []
+    const res = await app.inject({ method: 'GET', url: '/t/forbidden' })
+    expect(res.statusCode).toBe(404)
+    expect(res.json()).toEqual(NOT_FOUND)
+    expect(tracked.calls).toEqual([])
   })
 
   it('answers a PartnerRefusal with its envelope', async () => {

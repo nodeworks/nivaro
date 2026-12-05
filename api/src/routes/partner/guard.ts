@@ -89,6 +89,13 @@ function isClientRequestError(err: FastifyError): boolean {
  */
 export function partnerErrorHandler(err: FastifyError, req: FastifyRequest, reply: FastifyReply) {
   if (err instanceof PartnerRefusal) return refuse(reply, err.code)
+  // The items service's ForbiddenError (no statusCode): the partner role's policy does not reach
+  // the record or field. A configuration gap, not an outage: the same NOT_FOUND a walled record
+  // gets (never BUSY, never filed as an error); the admin view warnings name the missing policy.
+  if ((err as { name?: unknown } | null)?.name === 'ForbiddenError' && err.statusCode == null) {
+    logRouteError(req.log, err, 404, maskUrlQuery(req.url))
+    return refuse(reply, 'NOT_FOUND')
+  }
   const status = typeof err.statusCode === 'number' ? err.statusCode : null
   if (status !== null && status >= 400 && status < 500) {
     logRouteError(req.log, err, status, maskUrlQuery(req.url))
