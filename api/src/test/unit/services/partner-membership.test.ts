@@ -351,6 +351,62 @@ describe('partnerAccountIdList', () => {
     expect(stale?.fresh).toBe(false)
     holder.db = d
   })
+
+  it('a stale list answered while another call refreshed the list is still not fresh', async () => {
+    const o = await fx.seedOrg(d)
+    await fx.seedMember(d, o)
+    const now = Date.now()
+    expect((await accounts.partnerAccountIdList())?.fresh).toBe(true)
+    vi.spyOn(Date, 'now').mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 1)
+    // This call's list read is slow and fails: it answers the stale list it started from.
+    let failNext = true
+    holder.db = new Proxy(d, {
+      apply(target, thisArg, args: unknown[]) {
+        if (failNext && args[0] === 'nivaro_partner_members') {
+          failNext = false
+          return {
+            select: () =>
+              new Promise((_, reject) => setTimeout(() => reject(new Error('slow failure')), 30))
+          }
+        }
+        return Reflect.apply(target as never, thisArg, args)
+      }
+    })
+    try {
+      const slow = accounts.partnerAccountIdList()
+      await new Promise((r) => setTimeout(r, 5))
+      // Meanwhile another request refreshes the shared list successfully.
+      await accounts.partnerAccountIds({ fresh: true })
+      const answered = await slow
+      expect(answered?.fresh).toBe(false)
+    } finally {
+      holder.db = d
+    }
+  })
+
+  it('a stale list answered during the lister backoff is not fresh (freshness from that list only)', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    const now = Date.now()
+    expect((await accounts.partnerAccountIdList())?.fresh).toBe(true)
+    const clock = vi.spyOn(Date, 'now')
+    clock.mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 1)
+    // The lister fails once: the backoff starts and the old (stale) list is answered.
+    holder.db = null
+    expect((await accounts.partnerAccountIdList())?.fresh).toBe(false)
+    // Inside the backoff the lister is not asked: the same stale list, still not fresh, even
+    // though the database is back.
+    holder.db = d
+    clock.mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 2)
+    const during = await accounts.partnerAccountIdList()
+    expect(during?.ids.has(u.toUpperCase())).toBe(true)
+    expect(during?.fresh).toBe(false)
+    // After the backoff a good read is fresh again.
+    clock.mockReturnValue(
+      now + accounts.PARTNER_STALE_MAX_MS + accounts.PARTNER_LIST_BACKOFF_MS + 10
+    )
+    expect((await accounts.partnerAccountIdList())?.fresh).toBe(true)
+  })
 })
 
 describe('organisation and member admin', () => {

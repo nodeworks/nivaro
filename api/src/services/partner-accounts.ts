@@ -165,39 +165,51 @@ export async function partnerAccountIds(opts: { fresh?: boolean } = {}): Promise
 export async function partnerAccountIdsOrNull(
   opts: { fresh?: boolean } = {}
 ): Promise<Set<string> | null> {
-  if (coreListers.length === 0 && (accountListers.length === 0 || isMultiTenant())) return new Set()
+  return (await readPartnerIdList(opts))?.ids ?? null
+}
+
+/**
+ * The list behind partnerAccountIdsOrNull, with the read time of the list it ACTUALLY answers
+ * (`at`): the cached box's own time, or now for a list just read (or the empty "no lister here"
+ * answer). Callers judge freshness from this `at` only, never from the shared box after an await
+ * (another request may have refreshed it meanwhile).
+ */
+async function readPartnerIdList(
+  opts: { fresh?: boolean } = {}
+): Promise<{ ids: Set<string>; at: number } | null> {
+  if (coreListers.length === 0 && (accountListers.length === 0 || isMultiTenant()))
+    return { ids: new Set(), at: Date.now() }
   const box = listedIds.value
   const now = Date.now()
-  if (!opts.fresh && box && now - box.at < PARTNER_LIST_CACHE_MS) return box.ids
-  if (!opts.fresh && now < listBackoffUntil.value) return box?.ids ?? null
+  if (!opts.fresh && box && now - box.at < PARTNER_LIST_CACHE_MS) return box
+  if (!opts.fresh && now < listBackoffUntil.value) return box ?? null
   try {
     const ids = new Set<string>()
     for (const list of await activeHooks(accountListers, coreListers))
       for (const id of await withCheckTimeout(Promise.resolve(list())))
         if (id != null && String(id) !== '') ids.add(String(id).toUpperCase())
-    listedIds.value = { ids, at: now }
+    const read = { ids, at: now }
+    listedIds.value = read
     listBackoffUntil.value = 0
-    return ids
+    return read
   } catch {
     listBackoffUntil.value = Date.now() + PARTNER_LIST_BACKOFF_MS
     warnListFailed(box != null)
-    return box?.ids ?? null
+    return box ?? null
   }
 }
 
 /**
  * The last good list of partner account ids with whether it is FRESH: read within
- * PARTNER_STALE_MAX_MS. A stale list may still say "this id is a partner" (drop), never "this id
- * is not one" (deliver): the caller retries instead. null = no good list was ever read. With no
- * lister registered here the (empty) answer is fresh: nobody can be a partner account. Never
- * throws.
+ * PARTNER_STALE_MAX_MS, judged from the read time of the list this call answers. A stale list
+ * may still say "this id is a partner" (drop), never "this id is not one" (deliver): the caller
+ * retries instead. null = no good list was ever read. With no lister registered here the (empty)
+ * answer is fresh: nobody can be a partner account. Never throws.
  */
 export async function partnerAccountIdList(): Promise<{ ids: Set<string>; fresh: boolean } | null> {
-  const ids = await partnerAccountIdsOrNull()
-  if (!ids) return null
-  const box = listedIds.value
-  if (!box || box.ids !== ids) return { ids, fresh: true }
-  return { ids, fresh: Date.now() - box.at <= PARTNER_STALE_MAX_MS }
+  const list = await readPartnerIdList()
+  if (!list) return null
+  return { ids: list.ids, fresh: Date.now() - list.at <= PARTNER_STALE_MAX_MS }
 }
 
 let lastListWarnAt = 0
