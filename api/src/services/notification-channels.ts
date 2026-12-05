@@ -485,7 +485,8 @@ export async function partnerRecipientVerdict(
   // PARTNER_STALE_MAX_MS) may say "not a partner" (deliver). Otherwise: retry, never guess.
   const list = await accounts.partnerAccountIdList().catch(() => null)
   if (list?.ids.has(String(userId).toUpperCase())) return 'drop'
-  if (list?.fresh) return 'deliver'
+  // "Not listed" counts only on a fresh list that covers every registered check.
+  if (list?.fresh && list.complete) return 'deliver'
   throw new PartnerCheckUnavailableError()
 }
 

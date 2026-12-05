@@ -258,33 +258,70 @@ export async function runExecScript(op: FlowOperation, data: FlowData, ctx: Exec
 
 /**
  * A mail op's `to` as the list of bare addresses it names, each once, lower case, plus how many
- * tokens were dropped as not a plain address:
- *  - every `[,;\s]+` token already a bare addr-spec (`a@x.com b@y.com`, one per line, tabs):
- *    those tokens, so a list separated by spaces or newlines reaches every address;
- *  - anything else (display names, quotes, angle brackets, groups): the mailer's own parser
+ * were dropped. The field is cut into segments at `,` `;` and line breaks (never inside a quoted
+ * display name or angle brackets); per segment:
+ *  - every whitespace token already a bare addr-spec (`a@x.com b@y.com`, tabs): those tokens;
+ *  - anything else (display names, quotes, brackets, groups): the mailer's own parser
  *    (nodemailer addressparser), keeping only the bare addr-specs it yields.
+ * `dropped` counts every `@` word that was not kept (one the parser folded into a display name,
+ * one that is not a plain address) and every entry with no address at all, so the caller warns.
  * Either way the answer holds only strict addr-specs: what is judged is exactly what is sent.
  */
 export function parseMailAddresses(to: string): { addresses: string[]; dropped: number } {
-  const raw = String(to ?? '')
-  const tokens = raw.split(/[,;\s]+/).filter((t) => t !== '')
-  if (tokens.length > 0 && tokens.every((t) => isStrictAddrSpec(t)))
-    return { addresses: [...new Set(tokens.map((t) => t.toLowerCase()))], dropped: 0 }
-  let parsed: Array<{ address?: string }>
-  try {
-    parsed = addressparser(raw, { flatten: true })
-  } catch {
-    parsed = []
+  const kept: string[] = []
+  let dropped = 0
+  for (const segment of mailSegments(String(to ?? ''))) {
+    const tokens = segment.split(/\s+/).filter((t) => t !== '')
+    if (tokens.length === 0) continue
+    if (tokens.every((t) => isStrictAddrSpec(t))) {
+      for (const t of tokens) kept.push(t.toLowerCase())
+      continue
+    }
+    let parsed: Array<{ address?: string }>
+    try {
+      parsed = addressparser(segment, { flatten: true })
+    } catch {
+      parsed = []
+    }
+    const mine = new Set<string>()
+    for (const a of parsed) {
+      const address = String(a.address ?? '')
+        .trim()
+        .toLowerCase()
+      if (isStrictAddrSpec(address)) mine.add(address)
+      else if (!address.includes('@')) dropped++
+    }
+    for (const word of segment.split(/[\s<>()":]+/))
+      if (word.includes('@') && !mine.has(word.toLowerCase())) dropped++
+    kept.push(...mine)
   }
-  const all = parsed.map((a) =>
-    String(a.address ?? '')
-      .trim()
-      .toLowerCase()
-  )
-  const kept = all.filter((a) => isStrictAddrSpec(a))
-  // Nothing parsed out of a non-empty field counts every token as dropped.
-  const dropped = parsed.length === 0 ? tokens.length : all.length - kept.length
   return { addresses: [...new Set(kept)], dropped }
+}
+
+/** `raw` cut at `,` `;` and line breaks outside double quotes and angle brackets. */
+function mailSegments(raw: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let quoted = false
+  let angle = false
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]
+    if (quoted && c === '\\' && i + 1 < raw.length) {
+      cur += c + raw[++i]
+      continue
+    }
+    if (c === '"' && !angle) quoted = !quoted
+    else if (c === '<' && !quoted) angle = true
+    else if (c === '>' && !quoted) angle = false
+    if (!quoted && !angle && (c === ',' || c === ';' || c === '\n' || c === '\r')) {
+      out.push(cur)
+      cur = ''
+      continue
+    }
+    cur += c
+  }
+  out.push(cur)
+  return out
 }
 
 /** A bare addr-spec and nothing else: a dot-atom local part (RFC 5321 atext and dots) and a
@@ -441,6 +478,14 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
     return { status: 'reject' as const, output: { ...data, $error: errorText(err) } }
   }
   const to = recipients.join(', ')
+  if (rawTo && parsedTo.addresses.length === 0) {
+    // Not one address the mailer could be handed: a broken template or list, never "excluded".
+    ctx.log.warn(
+      { flowId: ctx.flowId, key: op.key, reason: 'no sendable address' },
+      'Mail operation: no sendable address, nothing sent'
+    )
+    return { status: 'reject' as const, output: { ...data, $error: 'no sendable address' } }
+  }
   if (rawTo && !to) {
     ctx.log.info(
       { flowId: ctx.flowId, key: op.key },

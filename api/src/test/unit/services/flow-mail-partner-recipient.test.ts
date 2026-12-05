@@ -30,7 +30,9 @@ const LIST = vi.hoisted(() => ({ ids: new Set(['UP', 'UQ']) as Set<string> | nul
 vi.mock('../../../services/partner-accounts.js', () => ({
   partnerAccountState: vi.fn(async (id: string) => VERDICTS[id] ?? null),
   partnerAccountsActive: vi.fn(async () => true),
-  partnerAccountIdList: vi.fn(async () => (LIST.ids ? { ids: LIST.ids, fresh: true } : null))
+  partnerAccountIdList: vi.fn(async () =>
+    LIST.ids ? { ids: LIST.ids, fresh: true, complete: true } : null
+  )
 }))
 const flowLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
 vi.mock('../../../services/app-links.js', () => ({
@@ -326,5 +328,55 @@ describe('flow mail op: partner accounts get partner mail only', () => {
         for (const c of sendRawMail.mock.calls)
           expect(JSON.stringify(c[0]).toLowerCase()).not.toContain('partner@acme.test')
       }
+  })
+
+  it('one address per line next to a display-name entry: every address reaches the mailer', async () => {
+    flowLog.warn.mockClear()
+    await run(
+      [
+        op('mail', {
+          to: 'owner1@x.com\nowner2@x.com\n"Jo Smith, Ops" <typed@shared.test>',
+          subject: 's',
+          body: 'b'
+        })
+      ],
+      payload
+    )
+    expect(sendRawMail.mock.calls[0][0].to).toEqual([
+      'owner1@x.com',
+      'owner2@x.com',
+      'typed@shared.test'
+    ])
+    expect(flowLog.warn).not.toHaveBeenCalled()
+  })
+
+  it('an address the parser folds into a display name is counted as dropped (warned)', async () => {
+    flowLog.warn.mockClear()
+    await run(
+      [op('mail', { to: 'owner1@x.com "Jo" <owner2@x.com>', subject: 's', body: 'b' })],
+      payload
+    )
+    expect(sendRawMail.mock.calls[0][0].to).toEqual(['owner2@x.com'])
+    expect(flowLog.warn).toHaveBeenCalledTimes(1)
+    expect((flowLog.warn.mock.calls[0][0] as Record<string, unknown>).dropped).toBe(1)
+  })
+
+  it('no sendable address at all fails the step with its own reason (not "every recipient excluded")', async () => {
+    flowLog.info.mockClear()
+    const out = (await run(
+      [op('mail', { to: 'not-an-address, [a]@x.com', subject: 's', body: 'b' })],
+      payload
+    )) as Record<string, unknown>
+    expect(sendRawMail).not.toHaveBeenCalled()
+    expect(String(out.$error)).toBe('no sendable address')
+    expect(
+      flowLog.info.mock.calls.some((c) => String(c[1]).includes('every recipient excluded'))
+    ).toBe(false)
+    // Everyone excluded on purpose (a partner) still resolves quietly as before.
+    const ok = (await run(
+      [op('mail', { to: 'partner@acme.test', subject: 's', body: 'b' })],
+      payload
+    )) as Record<string, unknown>
+    expect(ok.$error).toBeUndefined()
   })
 })

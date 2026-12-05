@@ -203,13 +203,19 @@ async function readPartnerIdList(
  * The last good list of partner account ids with whether it is FRESH: read within
  * PARTNER_STALE_MAX_MS, judged from the read time of the list this call answers. A stale list
  * may still say "this id is a partner" (drop), never "this id is not one" (deliver): the caller
- * retries instead. null = no good list was ever read. With no lister registered here the (empty)
- * answer is fresh: nobody can be a partner account. Never throws.
+ * retries instead. `complete` = every registered account check also lists its accounts (else a
+ * "not listed" proves nothing). null = no good list was ever read. With no lister registered here
+ * the (empty) answer is fresh: nobody can be a partner account. Never throws.
  */
-export async function partnerAccountIdList(): Promise<{ ids: Set<string>; fresh: boolean } | null> {
-  const list = await readPartnerIdList()
+export async function partnerAccountIdList(
+  opts: { fresh?: boolean } = {}
+): Promise<{ ids: Set<string>; fresh: boolean; complete: boolean } | null> {
+  const list = await readPartnerIdList(opts)
   if (!list) return null
-  return { ids: list.ids, fresh: Date.now() - list.at <= PARTNER_STALE_MAX_MS }
+  // An extension account check with no lister of its own: its accounts are on no list, so
+  // "not listed" proves nothing for them (complete = false).
+  const complete = isMultiTenant() || accountChecks.length === 0 || accountListers.length > 0
+  return { ids: list.ids, fresh: Date.now() - list.at <= PARTNER_STALE_MAX_MS, complete }
 }
 
 let lastListWarnAt = 0

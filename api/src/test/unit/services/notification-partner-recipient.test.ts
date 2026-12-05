@@ -4,8 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // null) receives ONLY `category: 'partner'` notifications. Anything else addressed to it by user
 // id (a flow or transition action naming the actor, a role audience, a watcher) is dropped for
 // that person on every channel (in-app row, socket, push, Teams, email, SMS) by the one decision
-// notifyUser runs (decideDelivery). A check that fails ('unknown') drops too (fail closed). Staff
-// are unaffected.
+// notifyUser runs (decideDelivery). Staff are unaffected. A check that fails ('unknown') is
+// never guessed: a partner id list of any age may say "partner" (dropped); only a fresh list that
+// covers every registered check may say "not a partner" (delivered); otherwise the delivery is
+// retried through the outbox (PARTNER_CHECK_UNAVAILABLE).
 
 const state = vi.hoisted(() => ({
   verdicts: new Map<string, unknown>(),
@@ -13,7 +15,9 @@ const state = vi.hoisted(() => ({
   /** The last good partner id list (upper case); null = none was ever read. */
   list: null as Set<string> | null,
   /** Whether that list is young enough to say "not a partner" (PARTNER_STALE_MAX_MS). */
-  fresh: true
+  fresh: true,
+  /** Whether every registered account check also lists its accounts. */
+  complete: true
 }))
 
 vi.mock('../../../db/index.js', () => {
@@ -61,7 +65,7 @@ vi.mock('../../../services/partner-accounts.js', () => ({
   ),
   partnerAccountsActive: vi.fn(async () => true),
   partnerAccountIdList: vi.fn(async () =>
-    state.list ? { ids: state.list, fresh: state.fresh } : null
+    state.list ? { ids: state.list, fresh: state.fresh, complete: state.complete } : null
   )
 }))
 
@@ -83,6 +87,7 @@ beforeEach(() => {
   state.inserts.length = 0
   state.list = null
   state.fresh = true
+  state.complete = true
   vi.mocked(enqueueOutbox).mockClear()
   vi.mocked(sendMail).mockClear()
   vi.mocked(sendDevicePush).mockClear()
@@ -142,6 +147,13 @@ describe('decideDelivery: partner accounts get partner notifications only', () =
       decideDelivery(UNKNOWN, { subject: 'x', category: 'mentions' })
     ).rejects.toMatchObject({ code: 'PARTNER_CHECK_UNAVAILABLE', retryable: true })
     state.fresh = true
+    // An extension check with no lister: its accounts are on no list, so "not listed" proves
+    // nothing — retry instead of delivering.
+    state.complete = false
+    await expect(
+      decideDelivery(UNKNOWN, { subject: 'x', category: 'mentions' })
+    ).rejects.toMatchObject({ code: 'PARTNER_CHECK_UNAVAILABLE', retryable: true })
+    state.complete = true
     // No list ever read: neither guessed nor dropped, a retryable error.
     state.list = null
     await expect(

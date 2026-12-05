@@ -352,6 +352,15 @@ describe('partnerAccountIdList', () => {
     holder.db = d
   })
 
+  it('complete only while every registered account check also lists its accounts', async () => {
+    expect((await accounts.partnerAccountIdList())?.complete).toBe(true)
+    // An extension check with no lister: its accounts can never be on the list.
+    accounts.registerPartnerAccountCheck(async () => null)
+    expect((await accounts.partnerAccountIdList())?.complete).toBe(false)
+    accounts.registerPartnerAccountLister(async () => [])
+    expect((await accounts.partnerAccountIdList({ fresh: true }))?.complete).toBe(true)
+  })
+
   it('a stale list answered while another call refreshed the list is still not fresh', async () => {
     const o = await fx.seedOrg(d)
     await fx.seedMember(d, o)
