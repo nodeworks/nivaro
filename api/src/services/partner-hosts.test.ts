@@ -230,6 +230,20 @@ describe('partnerHostOf', () => {
     expect(partnerHostOf(fakeReq('portal.test'))).toBeNull()
   })
 
+  it('no headers at all → internal (null, cached); the proof header present → the partner entry', () => {
+    resetPartnerHostsForTest(ENV)
+    const bare = { hostname: '', headers: {} } as { partnerHost?: unknown }
+    expect(partnerHostOf(bare as never)).toBeNull()
+    expect(bare.partnerHost).toBeNull()
+    const withProof = {
+      hostname: 'portal.test',
+      headers: { host: 'portal.test', [PARTNER_PROOF_HEADER]: PROOF }
+    } as { partnerHost?: unknown }
+    const entry = { host: 'portal.test', workspace: 'ws-portal', routes: ['/api/portal/'] }
+    expect(partnerHostOf(withProof as never)).toEqual(entry)
+    expect(withProof.partnerHost).toEqual(entry)
+  })
+
   it('a present but invalid proof header is a STRICT partner request, never internal', () => {
     resetPartnerHostsForTest(ENV)
     for (const value of ['q'.repeat(40), PROOF.slice(1), 'junk', '', ' ', ',', `junk,${PROOF}x`])
@@ -1156,8 +1170,8 @@ describe('partner hosts from the database (early + late gate)', () => {
     await f.close()
   })
 
-  it("cloud: the edge check is tenant.ts's own (untrimmed EDGE_AUTH_SECRET, read per request)", async () => {
-    const { cloudEdgeAuthPasses } = await import('../middleware/tenant.js')
+  it("cloud: the edge check is tenant.ts's rule (lib/edge-auth.ts) (untrimmed EDGE_AUTH_SECRET, read per request)", async () => {
+    const { cloudEdgeAuthPasses } = await import('../lib/edge-auth.js')
     const headers = {
       host: 'acme.nivaro.test',
       [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test',
@@ -1177,6 +1191,11 @@ describe('partner hosts from the database (early + late gate)', () => {
       expect(r.statusCode === 200 && !!r.json().host?.workspace, JSON.stringify(got)).toBe(
         tenantSays
       )
+      // The trimmed secret is not the secret: the partner headers are strict, the gate's 404.
+      if (got === SPACED.trim()) {
+        expect(tenantSays).toBe(false)
+        expect(r.statusCode).toBe(404)
+      }
     }
     expect(cloudEdgeAuthPasses({ 'x-edge-auth': SPACED }, env)).toBe(true)
     await f.close()

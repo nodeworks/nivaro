@@ -255,21 +255,33 @@ describe('partnerApiRoutes', () => {
     }
   })
 
-  it('puts partnerHostOnly first on every route under the prefix', async () => {
+  it('runs partnerHostOnly as the first onRequest hook of every route under the prefix', async () => {
     const probe = Fastify({ logger: false })
-    const seen = new Map<string, unknown[]>()
+    const seen = new Map<string, { onRequest: unknown[]; preHandler: unknown[] }>()
+    const list = (v: unknown) => (v == null ? [] : Array.isArray(v) ? [...v] : [v])
+    const parsed = { count: 0 }
+    probe.removeContentTypeParser('application/json')
+    probe.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+      parsed.count++
+      try {
+        done(null, JSON.parse(String(body)))
+      } catch (err) {
+        done(Object.assign(err as Error, { statusCode: 400 }), undefined)
+      }
+    })
     await probe.register(
       async (scope) => {
         await partnerApiRoutes(scope)
-        // Runs after the partner hook (same scope, added later): sees the final list.
+        // Runs after the partner hook (same scope, added later): sees the final lists.
         scope.addHook('onRoute', (r) => {
           const methods = Array.isArray(r.method) ? r.method : [r.method]
-          if (!methods.includes('GET')) return
-          const pre = r.preHandler
-          seen.set(r.url, pre == null ? [] : Array.isArray(pre) ? [...pre] : [pre])
+          if (!methods.includes('GET') && !methods.includes('POST')) return
+          seen.set(r.url, { onRequest: list(r.onRequest), preHandler: list(r.preHandler) })
         })
         scope.get('/plain', async () => ({}))
         scope.get('/listed', { preHandler: [requirePartnerCaller] }, async () => ({}))
+        scope.get('/own-on-request', { onRequest: [requirePartnerCaller] }, async () => ({}))
+        scope.post('/body', async () => ({ ok: true }))
         await scope.register(async (child) => {
           child.get('/nested', async () => ({}))
         })
@@ -277,9 +289,19 @@ describe('partnerApiRoutes', () => {
       { prefix: '/api/partner' }
     )
     await probe.ready()
-    expect(seen.get('/api/partner/plain')).toEqual([partnerHostOnly])
-    expect(seen.get('/api/partner/listed')).toEqual([partnerHostOnly, requirePartnerCaller])
-    expect(seen.get('/api/partner/nested')).toEqual([partnerHostOnly])
+    expect(seen.get('/api/partner/plain')).toEqual({ onRequest: [partnerHostOnly], preHandler: [] })
+    expect(seen.get('/api/partner/listed')).toEqual({
+      onRequest: [partnerHostOnly],
+      preHandler: [requirePartnerCaller]
+    })
+    expect(seen.get('/api/partner/own-on-request')).toEqual({
+      onRequest: [partnerHostOnly, requirePartnerCaller],
+      preHandler: []
+    })
+    expect(seen.get('/api/partner/nested')).toEqual({
+      onRequest: [partnerHostOnly],
+      preHandler: []
+    })
     const nested = await probe.inject({
       method: 'GET',
       url: '/api/partner/nested',
@@ -300,6 +322,25 @@ describe('partnerApiRoutes', () => {
       headers: onPartnerHost
     })
     expect(ok.statusCode).toBe(200)
+    // Off a partner host the body is never read: a body that does not parse still answers
+    // NOT_FOUND, and the parser never ran.
+    const bad = await probe.inject({
+      method: 'POST',
+      url: '/api/partner/body',
+      headers: { host: HOST, 'content-type': 'application/json' },
+      payload: '{not json'
+    })
+    expect(bad.statusCode).toBe(404)
+    expect(bad.json()).toEqual(NOT_FOUND)
+    expect(parsed.count).toBe(0)
+    const good = await probe.inject({
+      method: 'POST',
+      url: '/api/partner/body',
+      headers: { ...onPartnerHost, 'content-type': 'application/json' },
+      payload: '{}'
+    })
+    expect(good.statusCode).toBe(200)
+    expect(parsed.count).toBe(1)
     await probe.close()
   })
 })

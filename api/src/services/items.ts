@@ -1649,6 +1649,12 @@ async function nullPartnerHiddenLinks(
     const field = rel.many_field
     if (rel.many_collection !== collection || !field || field === 'id') continue
     const isLink = (v: unknown) => v != null && v !== '' && typeof v !== 'object'
+    // A many-to-any link names its collection in a second field: it goes with the id. A row that
+    // carries the collection without the id (the id field not asked for) cannot be judged, so the
+    // name goes too (fail closed) — it would say what a hidden link points at.
+    const discriminator = (rel as { one_collection_field?: string | null }).one_collection_field
+    if (discriminator && discriminator !== field)
+      for (const r of rows) if (discriminator in r && !(field in r)) r[discriminator] = null
     const values = [
       ...new Set(
         rows
@@ -1673,8 +1679,6 @@ async function nullPartnerHiddenLinks(
         seen.clear()
       }
     }
-    // A many-to-any link names its collection in a second field: it goes with the id.
-    const discriminator = (rel as { one_collection_field?: string | null }).one_collection_field
     for (const r of rows)
       if (isLink(r[field]) && !seen.has(String(r[field]).toLowerCase())) {
         r[field] = null
@@ -7823,6 +7827,9 @@ export async function createOne(
   const partner = await partnerSideOf(user, req)
   let partnerOwner: { field: string; value: string } | null = null
   if (partner) {
+    // A partner never rehearses a write (as on updates, updateOne): NOT_ALLOWED before anything
+    // is read.
+    if (opts?.dryRun) throw new PartnerRefusal('NOT_ALLOWED')
     const { caller, view } = await partnerViewOn(partner, collection)
     data = await partnerCreateValues(caller, view, data)
     // Scalars only, never the sharing field or a relation list, M2O targets the org can see.

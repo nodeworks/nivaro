@@ -64,24 +64,34 @@ function hostOfUrl(raw: unknown): string | null {
   }
 }
 
-function headerHost(v: unknown): string | null {
-  const first = String(Array.isArray(v) ? v[0] : (v ?? ''))
-    .split(',')[0]
-    .trim()
-  return first ? normaliseHostname(first) : null
+/** Every comma-separated entry of a header (an array header: every entry of every value),
+ *  normalised; entries that are not plain DNS names are dropped. */
+function headerHosts(v: unknown): string[] {
+  const values = Array.isArray(v) ? v : [v]
+  const out: string[] = []
+  for (const value of values)
+    for (const entry of String(value ?? '').split(',')) {
+      const h = entry.trim() ? normaliseHostname(entry) : null
+      if (h) out.push(h)
+    }
+  return out
 }
 
-/** This instance's own host names: PUBLIC_URL, ADMIN_URL and the host this request came on —
- *  by the one TRUST_PROXY rule (lib/trust-proxy.ts trustedRequestHost: the proxy's own
- *  X-Forwarded-Host entry from a trusted peer, else Host), never a client-written header. */
+/** This instance's own host names — a REFUSAL list (a partner host or front-end origin may not
+ *  be one of them), so more names only refuse more admin input: PUBLIC_URL, ADMIN_URL, the host
+ *  this request came on by the one TRUST_PROXY rule (lib/trust-proxy.ts trustedRequestHost), and
+ *  besides it every raw X-Forwarded-Host entry and the Host header, whoever wrote them — a name
+ *  the instance answers on through any proxy hop is never taken as a partner's. Nothing here
+ *  decides what a request may do. */
 export function instanceHosts(req: FastifyRequest): Set<string> {
   const out = new Set<string>()
+  for (const h of [hostOfUrl(config.PUBLIC_URL), hostOfUrl(config.ADMIN_URL)]) if (h) out.add(h)
   for (const h of [
-    hostOfUrl(config.PUBLIC_URL),
-    hostOfUrl(config.ADMIN_URL),
-    headerHost(trustedRequestHost(req.headers, req.socket?.remoteAddress))
+    ...headerHosts(trustedRequestHost(req.headers, req.socket?.remoteAddress)),
+    ...headerHosts(req.headers['x-forwarded-host']),
+    ...headerHosts(req.headers.host)
   ])
-    if (h) out.add(h)
+    out.add(h)
   return out
 }
 

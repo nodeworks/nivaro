@@ -1,8 +1,8 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import type { Knex } from 'knex'
 import { getOrCreateTenantPool, runWithTenantDb, tenantPoolOpts } from '../db/tenant-context.js'
 import { isAppInfoPath } from '../lib/app-info-path.js'
+import { cloudEdgeAuthPasses } from '../lib/edge-auth.js'
 import { trustedRequestHost } from '../lib/trust-proxy.js'
 import { isNivaroCloud } from '../services/deployment-mode.js'
 import { appReadyForRequests, nudgeAppMigrations } from '../services/tenancy/app-migrations.js'
@@ -920,30 +920,6 @@ async function resolveTenant(hostname: string, customHost?: string | null): Prom
 // Fastify hook
 // ---------------------------------------------------------------------------
 
-/** Constant-time check of the X-Edge-Auth header against EDGE_AUTH_SECRET (C-1). */
-function edgeAuthOk(got: string | undefined, want: string): boolean {
-  if (typeof got !== 'string' || got.length === 0) return false
-  return timingSafeEqual(
-    createHash('sha256').update(got).digest(),
-    createHash('sha256').update(want).digest()
-  )
-}
-
-/** Whether a request passes Nivaro Cloud's edge proof (security audit C-1): true while
- *  EDGE_AUTH_SECRET is unset or empty (dormant), else only when X-Edge-Auth equals it
- *  (constant-time). The secret is read on every call and compared as written (never trimmed).
- *  The ONE edge rule: tenantHook and services/partner-hosts.ts (the cloud partner headers) both
- *  call it, so they can never disagree. Callers apply it in cloud mode only. */
-export function cloudEdgeAuthPasses(
-  headers: Record<string, unknown>,
-  env: NodeJS.ProcessEnv = process.env
-): boolean {
-  const want = env.EDGE_AUTH_SECRET
-  if (!want) return true
-  const got = headers['x-edge-auth']
-  return edgeAuthOk(typeof got === 'string' ? got : undefined, want)
-}
-
 /** Returns true when the request is from a browser and should receive HTML. */
 function wantsHtml(req: FastifyRequest): boolean {
   // Requests to /api/* are always JSON API calls
@@ -984,6 +960,7 @@ export function tenantHook(req: FastifyRequest, reply: FastifyReply, done: (err?
   // Security audit C-1: prove the request came through the Cloudflare Worker, which injects
   // X-Edge-Auth (and strips any client-supplied copy). Dormant unless EDGE_AUTH_SECRET is set,
   // so enabling it is a coordinated change with the Worker — off by default, no behavior change.
+  // The one edge rule (lib/edge-auth.ts), shared with partner hosts and sockets.
   if (cloud && !cloudEdgeAuthPasses(req.headers as Record<string, unknown>)) {
     reply.code(403).send({ error: 'Forbidden' })
     return

@@ -581,6 +581,28 @@ describe('partner callers: the wall on reads', () => {
     expect(staff3.ref_collection).toBe('notes')
   })
 
+  it('a hidden many-to-any link loses its collection even when the id field is not asked for', async () => {
+    await share(3, ORG_A, 'read')
+    const list = (await items.readItems(USER_A, 'quotes', {
+      fields: ['id', 'ref_collection']
+    })) as { data: Array<Record<string, unknown>> }
+    const q3 = list.data.find((x) => Number(x.id) === 3)
+    expect(q3).toBeDefined()
+    expect(q3?.ref_collection).toBeNull()
+    expect(q3 && 'ref_item' in q3).toBe(false)
+    const one = (await items.readOne(USER_A, 'quotes', 3, undefined, [
+      'id',
+      'ref_collection'
+    ])) as Record<string, unknown>
+    expect(one.ref_collection).toBeNull()
+    // Staff asking the same keep the name.
+    const staff = (await items.readOne(STAFF, 'quotes', 3, undefined, [
+      'id',
+      'ref_collection'
+    ])) as Record<string, unknown>
+    expect(staff.ref_collection).toBe('notes')
+  })
+
   it('aggregates are NOT_ALLOWED', async () => {
     expect(
       await refusal(items.aggregateItems(USER_A, 'quotes', { aggregate: { countAll: true } }))
@@ -696,6 +718,29 @@ describe('partner callers: the wall on writes', () => {
     expect(row.owner_supplier).toBe('sup-a')
     expect(Number(made.id)).toBe(Number(row.id))
     expect(Object.keys(made).sort()).toEqual(['body', 'id', 'owner_supplier', 'quote'])
+  })
+
+  it('create: a dry run is NOT_ALLOWED for a partner (like updates); nothing is written', async () => {
+    await share(1, ORG_A, 'reply')
+    const before = (await d('replies').count('* as n').first()) as { n: number | string }
+    for (const dryRun of [{ insert: false }, { insert: true }])
+      expect(
+        await refusal(
+          items.createOne(
+            USER_A,
+            'replies',
+            { quote: 1, body: 'rehearsed' },
+            undefined,
+            undefined,
+            {
+              dryRun
+            }
+          )
+        )
+      ).toBe('NOT_ALLOWED')
+    const after = (await d('replies').count('* as n').first()) as { n: number | string }
+    expect(Number(after.n)).toBe(Number(before.n))
+    expect(await d('replies').where({ body: 'rehearsed' }).first()).toBeUndefined()
   })
 
   it('create: under a parent the org cannot see is NOT_FOUND; a key outside writable NOT_ALLOWED', async () => {

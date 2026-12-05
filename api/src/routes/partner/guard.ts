@@ -15,7 +15,8 @@ import { maskUrlQuery } from '../../services/secret-mask.js'
 import { currentTenantKey } from '../../services/tenant-rooms.js'
 
 /**
- * The partner API's gates (/api/partner/*). Every route runs `partnerHostOnly` first; every route
+ * The partner API's gates (/api/partner/*). Every route runs `partnerHostOnly` as its first onRequest
+ * hook (index.ts places it, before the body is read); every route
  * a signed-in partner uses runs `authenticate` then `requirePartnerCaller`. Every answer that is
  * not a success is the fixed partner envelope (services/partner/errors.ts) — never driver text,
  * a stack or a field name.
@@ -25,7 +26,8 @@ function refuse(reply: FastifyReply, code: PartnerErrorCode) {
   return reply.code(PARTNER_ERROR_STATUS[code]).send(partnerErrorBody(code))
 }
 
-/** preHandler: 404 NOT_FOUND unless the request came in on a (non-strict) partner host. */
+/** onRequest (index.ts adds it to every route): 404 NOT_FOUND unless the request came in on a
+ *  (non-strict) partner host. Runs before the body is parsed, so nothing else runs off one. */
 export async function partnerHostOnly(req: FastifyRequest, reply: FastifyReply) {
   const host = partnerHostOf(req)
   if (!host || host.strict) return refuse(reply, 'NOT_FOUND')
@@ -76,8 +78,8 @@ export async function partnerApiRateLimit(req: FastifyRequest, reply: FastifyRep
   }
 }
 
-/** The preHandlers every signed-in partner route runs, after `partnerHostOnly` (index.ts adds
- *  that first): authenticate, the partner caller, the per-user limit. */
+/** The preHandlers every signed-in partner route runs (`partnerHostOnly` already ran as the
+ *  route's onRequest hook, index.ts): authenticate, the partner caller, the per-user limit. */
 export const partnerCallerChain = [authenticate, requirePartnerCaller, partnerApiRateLimit]
 
 /** Fastify's own client-side errors (schema validation, unreadable / unsupported / oversized body). */

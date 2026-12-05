@@ -103,13 +103,14 @@ export function emitPartnerEvent(e: PartnerBusEvent): void {
   }
 }
 
-/** Never rejects (onPartnerEvent does not wait on it): no app, no Redis or a failed subscribe =
- *  null, and the events stay within this process. */
+/** Never rejects (onPartnerEvent does not wait on it): no app, no Redis, an unreadable tenant
+ *  or a failed subscribe = null, and the events stay within this process. Everything it reads —
+ *  the tenant included — is inside the try. */
 async function startRelay(): Promise<Redis | null> {
-  const tenant = currentTenantKey()
-  const inTenant = captureTenant()
   let conn: Redis | null = null
   try {
+    const tenant = currentTenantKey()
+    const inTenant = captureTenant()
     const redis = getApp()?.redis as Redis | undefined
     if (!redis || typeof redis.duplicate !== 'function') return null
     conn = redis.duplicate()

@@ -6,8 +6,8 @@
  * handshake host (the same headers the hook reads) and run a handler inside that tenant's
  * AsyncLocalStorage context. Self-hosted: a straight pass-through.
  */
-import { createHash, timingSafeEqual } from 'node:crypto'
 import { cleanTenantHost, getTenantId, runWithTenantDb } from '../db/tenant-context.js'
+import { cloudEdgeAuthPasses } from '../lib/edge-auth.js'
 import { trustedRequestHost } from '../lib/trust-proxy.js'
 import { isMultiTenant, isNivaroCloud } from './deployment-mode.js'
 import { tenantStoreId } from './traffic-taps.js'
@@ -31,15 +31,6 @@ function headerOf(socket: SocketLike, name: string): string | undefined {
   return Array.isArray(v) ? v[0] : v
 }
 
-/** Constant-time check of the socket's X-Edge-Auth handshake header (C-1). */
-function edgeAuthOk(got: string | undefined, want: string): boolean {
-  if (typeof got !== 'string' || got.length === 0) return false
-  return timingSafeEqual(
-    createHash('sha256').update(got).digest(),
-    createHash('sha256').update(want).digest()
-  )
-}
-
 /** The host the tenant is resolved from — X-Tenant-Host (Nivaro Cloud's edge only), then
  *  X-Forwarded-Host, then Host. A Hub shared deployment (no edge Worker, ruling P5-16) believes
  *  X-Forwarded-Host only from a trusted proxy (TRUST_PROXY), and then only its last entry (the
@@ -59,10 +50,10 @@ export async function socketTenant(socket: SocketLike): Promise<ReadyTenant | nu
   if (!isMultiTenant()) return null
   // Security audit C-1: dormant unless EDGE_AUTH_SECRET is set; refuse a socket that did not
   // arrive through the Worker (which injects X-Edge-Auth) so it joins no tenant rooms.
-  // Nivaro Cloud's edge only: a Hub shared deployment has no Worker in front of it.
+  // Nivaro Cloud's edge only: a Hub shared deployment has no Worker in front of it. The one
+  // edge rule (lib/edge-auth.ts), as on requests: an array header is refused.
   const cloud = isNivaroCloud()
-  const edgeSecret = cloud ? process.env.EDGE_AUTH_SECRET : undefined
-  if (edgeSecret && !edgeAuthOk(headerOf(socket, 'x-edge-auth'), edgeSecret)) return null
+  if (cloud && !cloudEdgeAuthPasses(socket.handshake?.headers)) return null
   if (!socket.data) socket.data = {}
   const data = socket.data
   const cached = data.nvrTenant as Promise<ReadyTenant | null> | undefined
