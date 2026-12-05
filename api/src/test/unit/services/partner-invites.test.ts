@@ -305,6 +305,23 @@ describe('createPartnerInvite', () => {
     ).rejects.toMatchObject({ code: 'BUSY', statusCode: 503 })
   })
 
+  it('no mailer configured: staff hear 503 PARTNER_MAIL_NOT_CONFIGURED (no live invite); an org admin hears the same as always', async () => {
+    const org = await fx.seedOrg(d, { domains: ['acme.example'] })
+    mail.mockImplementationOnce(async () => ({ status: 'unconfigured', log_id: null }) as never)
+    const err = await staffInvite(org).catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: 'PARTNER_MAIL_NOT_CONFIGURED', statusCode: 503 })
+    expect(String((err as Error).message)).toMatch(/mail/i)
+    expect(await d('nivaro_partner_invites').whereNull('revoked_at')).toHaveLength(0)
+
+    const admin = await fx.seedMember(d, org, { admin: true })
+    const by = { orgId: org, by: admin, asStaff: false }
+    const ok = await inv.createPartnerInvite(app(), { ...by, email: 'one@acme.example' })
+    mail.mockImplementationOnce(async () => ({ status: 'unconfigured', log_id: null }) as never)
+    const none = await inv.createPartnerInvite(app(), { ...by, email: 'two@acme.example' })
+    expect(Object.keys(none)).toEqual(Object.keys(ok))
+    expect(none.needsStaffApproval).toBe(ok.needsStaffApproval)
+  })
+
   it('a mail that could not be sent leaves no live invite', async () => {
     const org = await fx.seedOrg(d)
     mail.mockImplementationOnce(async () => ({ status: 'failed' }) as never)
@@ -481,6 +498,25 @@ describe('approve and revoke', () => {
     await expect(inv.approvePartnerInvite(app(), out.inviteId, fx.STAFF_ID)).rejects.toMatchObject({
       code: 'PARTNER_INVITE_NOT_WAITING'
     })
+  })
+
+  it('approving with no mailer configured: 503 PARTNER_MAIL_NOT_CONFIGURED, still waiting', async () => {
+    const org = await fx.seedOrg(d)
+    const admin = await fx.seedMember(d, org, { admin: true })
+    const out = await inv.createPartnerInvite(app(), {
+      orgId: org,
+      email: 'guest@elsewhere.example',
+      by: admin,
+      asStaff: false
+    })
+    mail.mockImplementationOnce(async () => ({ status: 'unconfigured', log_id: null }) as never)
+    await expect(inv.approvePartnerInvite(app(), out.inviteId, fx.STAFF_ID)).rejects.toMatchObject({
+      code: 'PARTNER_MAIL_NOT_CONFIGURED',
+      statusCode: 503
+    })
+    const row = await d('nivaro_partner_invites').where({ id: out.inviteId }).first()
+    expect(Boolean(row.needs_staff_approval)).toBe(true)
+    expect(row.approved_by).toBeNull()
   })
 
   it('a used invite cannot be revoked', async () => {
