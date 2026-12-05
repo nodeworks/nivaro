@@ -164,8 +164,22 @@ function HostRow({
   return (
     <tr>
       <td className={TD}>
-        <div className='break-all font-mono text-[12px] text-slate-900 dark:text-foreground'>
-          {host.hostname}
+        {/* Wraps after a dot, never mid-label; only a label longer than the cell breaks. */}
+        <div
+          className='break-words font-mono text-[12px] text-slate-900 dark:text-foreground'
+          title={host.hostname}
+        >
+          {host.hostname.split('.').map((part, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: static split of a string
+            <span key={i}>
+              {i > 0 && (
+                <>
+                  .<wbr />
+                </>
+              )}
+              {part}
+            </span>
+          ))}
         </div>
         <div className='hidden text-[11px] text-slate-500 sm:block dark:text-muted-foreground'>
           {host.origin ? `Links use ${host.origin}` : `Links use https://${host.hostname}`}

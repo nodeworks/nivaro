@@ -493,7 +493,7 @@ function AddShare({
     )
   return (
     <form
-      className='space-y-2.5 border-t border-slate-100 bg-slate-50/60 px-4 pb-4 pt-3 dark:border-border/60 dark:bg-white/[0.02]'
+      className='sticky bottom-0 z-10 space-y-2.5 border-t border-slate-100 bg-slate-50 px-4 pb-4 pt-3 dark:border-border/60 dark:bg-popover'
       data-partner-share-add=''
       onSubmit={(e) => {
         e.preventDefault()

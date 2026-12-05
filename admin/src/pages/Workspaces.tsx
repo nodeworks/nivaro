@@ -1059,27 +1059,31 @@ function PartnerWorkspaceDetail({ ws }: { ws: WorkspaceWithQuotas }) {
         Outside organisations sign in on this workspace's partner hosts and see only the records
         shared with them, through the fields set for each collection. Staff never work in it.
       </p>
-      <ul className='grid gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 sm:grid-cols-2 xl:grid-cols-3 dark:border-border dark:bg-border'>
-        {PARTNER_SECTIONS.map(([key, label, hint]) => (
-          <li key={key}>
-            <button
-              type='button'
-              onClick={() => navigate(`/workspaces/${ws.id}/partner/${key}`)}
-              className='group flex h-full w-full items-start justify-between gap-3 bg-white px-4 py-3 text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-nvr-cyan dark:bg-card dark:hover:bg-muted/50'
-            >
-              <span>
-                <span className='block text-[13px] font-medium text-slate-900 dark:text-foreground'>
-                  {label}
+      {/* Dividers are each cell's own right/bottom border (not a grey grid background), so an
+          unfilled last cell stays empty. */}
+      <div className='overflow-hidden rounded-lg border border-slate-200 dark:border-border'>
+        <ul className='-mb-px -mr-px grid sm:grid-cols-2 xl:grid-cols-3'>
+          {PARTNER_SECTIONS.map(([key, label, hint]) => (
+            <li key={key} className='border-b border-r border-slate-200 dark:border-border'>
+              <button
+                type='button'
+                onClick={() => navigate(`/workspaces/${ws.id}/partner/${key}`)}
+                className='group flex h-full w-full items-start justify-between gap-3 bg-white px-4 py-3 text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-nvr-cyan dark:bg-card dark:hover:bg-muted/50'
+              >
+                <span>
+                  <span className='block text-[13px] font-medium text-slate-900 dark:text-foreground'>
+                    {label}
+                  </span>
+                  <span className='block text-[12px] text-slate-500 dark:text-muted-foreground'>
+                    {hint}
+                  </span>
                 </span>
-                <span className='block text-[12px] text-slate-500 dark:text-muted-foreground'>
-                  {hint}
-                </span>
-              </span>
-              <ArrowRight className='mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5' />
-            </button>
-          </li>
-        ))}
-      </ul>
+                <ArrowRight className='mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5' />
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
     </div>
   )
 }

@@ -214,4 +214,11 @@ describe('PartnerSharePanel', () => {
       calls.some((c) => c.path.startsWith('/items/') || c.path.startsWith('/collections/'))
     ).toBe(false)
   })
+
+  it('keeps the Share form pinned to the popover bottom so a phone reaches the button', async () => {
+    const { host } = await mount()
+    const form = host.querySelector('[data-partner-share-add]')
+    expect(form?.className).toMatch(/\bsticky\b/)
+    expect(form?.className).toMatch(/\bbottom-0\b/)
+  })
 })

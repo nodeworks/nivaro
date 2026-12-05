@@ -173,7 +173,7 @@ export const STATUS_HINTS: Readonly<Record<number, string>> = {
   404: 'It may have been deleted or moved. Reload, or search for it again.',
   409: 'Something changed while you were working. Reload, then try again.',
   413: 'Send less at once: split the upload or the change into parts.',
-  422: 'Correct the highlighted values, then try again.',
+  422: 'Check what was entered, then try again.',
   423: 'Someone else is working on this. Wait a moment, then reload.',
   429: 'Too many requests in a short time. Wait a minute, then try again.',
   500: 'Try again. If it keeps happening, copy the details and send them to your administrator.',

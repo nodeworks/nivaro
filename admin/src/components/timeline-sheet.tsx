@@ -24,7 +24,7 @@ import { cn, formatRelative } from '@/lib/utils'
  * type filter chips. Data unchanged (GET /timeline/:collection/:item).
  */
 
-interface TimelineEvent {
+export interface TimelineEvent {
   id: string
   type: 'activity' | 'revision' | 'workflow' | 'comment' | 'task' | 'addendum'
   timestamp: string
@@ -42,6 +42,46 @@ interface TimelineEvent {
   action?: string | null
 }
 
+/** Readable titles for the partner_* audit rows (api services/partner/org-labels.ts). */
+const PARTNER_AUDIT_TITLES: Record<string, string> = {
+  partner_sign_in: 'Signed in — {org}',
+  partner_read: 'Opened by {org}',
+  partner_download: 'File downloaded by {org}',
+  partner_create: 'Created by {org}',
+  partner_update: 'Updated by {org}',
+  partner_move: 'Moved by {org}',
+  partner_comment: 'Commented — {org}',
+  partner_upload: 'File uploaded by {org}',
+  partner_invite: 'Invite sent by {org}',
+  partner_team_change: 'Team changed by {org}',
+  partner_profile: 'Profile changed by {org}'
+}
+
+const DEDUPE_MS = 10_000
+
+/**
+ * A partner comment / update writes an audit row beside the comment / fields-changed row that
+ * already shows it: drop the audit row when its twin (same organisation or writer, within a few
+ * seconds) is on the list.
+ */
+export function dropDuplicatePartnerAudit(events: TimelineEvent[]): TimelineEvent[] {
+  const twin = (a: TimelineEvent, type: TimelineEvent['type']) =>
+    events.some(
+      (o) =>
+        o.type === type &&
+        o.origin === 'partner' &&
+        (!a.partner_org_id || !o.partner_org_id || a.partner_org_id === o.partner_org_id) &&
+        Math.abs(new Date(o.timestamp).getTime() - new Date(a.timestamp).getTime()) <= DEDUPE_MS
+    )
+  return events.filter((e) => {
+    if (e.type !== 'activity') return true
+    const action = e.action ?? e.title
+    if (action === 'partner_comment') return !twin(e, 'comment')
+    if (action === 'partner_update') return !twin(e, 'revision')
+    return true
+  })
+}
+
 /**
  * How a partner event reads on the timeline (null = an ordinary event):
  *  - a share / unshare: "Shared with {org}" / "Stopped sharing with {org}", detail dropped (the
@@ -57,6 +97,8 @@ export function partnerTimelineView(e: TimelineEvent): {
   /** Organisation whose thread a staff comment sits in (no badge: staff wrote it). */
   thread: string | null
   share: boolean
+  /** A partner audit row (read, update, ...): plain words, no raw action key. */
+  audit?: boolean
 } | null {
   const action = e.action ?? (e.type === 'activity' ? e.title : null)
   const org = e.partner_org_name?.trim() || null
@@ -68,6 +110,18 @@ export function partnerTimelineView(e: TimelineEvent): {
       thread: null,
       share: true
     }
+  const audit = action && e.type === 'activity' ? PARTNER_AUDIT_TITLES[action] : undefined
+  if (audit) {
+    const who = org ?? 'a partner organisation'
+    return {
+      title: audit.replace('{org}', who),
+      detail: null,
+      badge: null,
+      thread: null,
+      share: false,
+      audit: true
+    }
+  }
   const inThread = e.type === 'comment' && !!e.partner_org_id
   if (!inThread && e.origin !== 'partner') return null
   return {
@@ -136,7 +190,7 @@ export function TimelineSheet({
     () => [...new Set(events.map((e) => e.type))] as TimelineEvent['type'][],
     [events]
   )
-  const visible = events.filter((e) => !hidden.has(e.type))
+  const visible = dropDuplicatePartnerAudit(events).filter((e) => !hidden.has(e.type))
   const byDay = new Map<string, TimelineEvent[]>()
   for (const e of visible) {
     const k = dayKey(e.timestamp)
@@ -245,7 +299,7 @@ export function TimelineSheet({
                           <p
                             className={cn(
                               'min-w-0 text-[12.5px] font-medium leading-snug text-slate-800 dark:text-slate-200',
-                              e.type === 'activity' && !partner?.share && 'font-mono text-[11.5px]'
+                              e.type === 'activity' && !partner && 'font-mono text-[11.5px]'
                             )}
                             data-timeline-partner-share={partner?.share ? '' : undefined}
                           >
