@@ -482,3 +482,35 @@ describe('partner-share flow step', () => {
     expect((miss.output as Record<string, unknown>).$error).toBe('partner-share: Not found.')
   })
 })
+
+describe('partnerItemKey (the stored key a route acts on)', () => {
+  const lowerId = 'abcdef01-2345-4678-9abc-def012345678'
+  const upperId = lowerId.toUpperCase()
+  const mixedId = 'AbCdEf01-2345-4678-9abc-def012345678'
+
+  it('prefers the exact spelling, resolves a single case variant, refuses several variants', async () => {
+    await d.schema.createTable('keyed', (t) => {
+      t.string('id', 36).primary()
+    })
+    await d('keyed').insert({ id: lowerId })
+    // One row: exact as typed, or its only case variant.
+    expect(await shares.partnerItemKey('keyed', lowerId)).toBe(lowerId)
+    expect(await shares.partnerItemKey('keyed', upperId)).toBe(lowerId)
+    expect(await shares.partnerItemKey('keyed', 'no-such-row')).toBeNull()
+    // Two rows differing only in case (a case-sensitive engine): the exact one wins; a spelling
+    // that matches neither exactly is refused, never guessed.
+    let twoRows = true
+    try {
+      await d('keyed').insert({ id: upperId })
+    } catch {
+      twoRows = false // this engine compares the key case-insensitively: one row only
+    }
+    if (twoRows) {
+      expect(await shares.partnerItemKey('keyed', lowerId)).toBe(lowerId)
+      expect(await shares.partnerItemKey('keyed', upperId)).toBe(upperId)
+      await expect(shares.partnerItemKey('keyed', mixedId)).rejects.toMatchObject({
+        code: 'INVALID'
+      })
+    }
+  })
+})

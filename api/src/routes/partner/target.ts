@@ -34,7 +34,9 @@ export async function partnerViewOf(
  * walled record cost the same and answer the same NOT_FOUND:
  *  1. the collection has a view in the caller's workspace (else NOT_FOUND, no query);
  *  2. the wall on the id AS TYPED (`partnerMayOn`, one query shape whatever the row);
- *  3. only then the stored key (`partnerItemKey`, how the share tables spell the id).
+ *  3. only then the stored key (`partnerItemKey`, how the share tables spell the id: an exact
+ *     match first, refused when several case variants exist), and the wall AGAIN on that key,
+ *     whose answer is the one returned.
  * Never reads a table that has no view, nor a row the wall refused.
  */
 export async function partnerRecordTarget(
@@ -45,9 +47,12 @@ export async function partnerRecordTarget(
   const view = await partnerViewOf(caller, rawCollection)
   if (typeof rawId !== 'string' || !PARTNER_PATH_ID_RE.test(rawId))
     throw new PartnerRefusal('NOT_FOUND')
-  const may = await partnerMayOn(caller, view.collection, rawId)
-  if (!may) throw new PartnerRefusal('NOT_FOUND')
+  if (!(await partnerMayOn(caller, view.collection, rawId))) throw new PartnerRefusal('NOT_FOUND')
   const key = await partnerItemKey(view.collection, rawId)
   if (key === null) throw new PartnerRefusal('NOT_FOUND')
+  // Bound to the row the route acts on: the wall is judged again on the resolved key, and that
+  // answer is the one used (a raw id that resolves to a row the org cannot see = NOT_FOUND).
+  const may = await partnerMayOn(caller, view.collection, key)
+  if (!may) throw new PartnerRefusal('NOT_FOUND')
   return { view, key, may }
 }

@@ -228,6 +228,35 @@ describe('partner files: view first, then the wall, then the key', () => {
     }
   })
 
+  it('the wall is judged again on the resolved key: a raw id that resolves to a hidden row is NOT_FOUND', async () => {
+    // The raw id `alias5` passes the wall, but its stored key is row 6, which A cannot see.
+    h.may[`${ORG_A}:tasks:alias5`] = 'reply'
+    h.keys.alias5 = '6'
+    try {
+      for (const method of ['GET', 'POST'] as const) {
+        const res = await go(method, 'tasks', 'alias5')
+        expect(res.statusCode, method).toBe(404)
+        expect(res.json()).toEqual({ error: { code: 'NOT_FOUND', message: 'Not found.' } })
+      }
+      // Resolving to a visible row: the answer from the second check is the one used.
+      h.keys.alias5 = '5'
+      const ok = await go('GET', 'tasks', 'alias5')
+      expect(ok.statusCode).toBe(200)
+      expect(
+        vi
+          .mocked(partnerMayOn)
+          .mock.calls.map((c) => c.slice(1))
+          .slice(-2)
+      ).toEqual([
+        ['tasks', 'alias5'],
+        ['tasks', '5']
+      ])
+    } finally {
+      delete h.keys.alias5
+      delete h.may[`${ORG_A}:tasks:alias5`]
+    }
+  })
+
   it('a visible record: the key is resolved only after the wall said yes', async () => {
     const res = await go('GET', 'tasks', '5')
     expect(res.statusCode).toBe(200)
