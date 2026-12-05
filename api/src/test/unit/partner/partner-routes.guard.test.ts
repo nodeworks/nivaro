@@ -81,6 +81,7 @@ import Fastify, { type FastifyInstance, type RouteOptions } from 'fastify'
 import { registerJsonBodyParser } from '../../../lib/json-body.js'
 import { authenticate } from '../../../middleware/authenticate.js'
 import { partnerHostOnly, requirePartnerCaller } from '../../../routes/partner/guard.js'
+import { partnerNamespaceGuard } from '../../../routes/partner/namespace.js'
 import {
   allowPartnerRoutes,
   PARTNER_ALWAYS,
@@ -193,6 +194,8 @@ beforeAll(async () => {
   delete process.env.PARTNER_HOST_PROOF
   resetPartnerHostsForTest({})
   app = Fastify({ logger: false, trustProxy: true })
+  // As server.ts: core owns /api/partner/ — the whole real table registers under the guard.
+  app.addHook('onRoute', partnerNamespaceGuard)
   app.addHook('onRoute', (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method]
     for (const method of methods)
@@ -306,7 +309,8 @@ describe('partner API route guard', () => {
       if (onRequest[0] !== partnerHostOnly)
         problems.push(`${key(r)}: partnerHostOnly is not the first onRequest hook`)
       if (onRequest.length !== 1) problems.push(`${key(r)}: other onRequest hooks`)
-      if (list.includes(partnerHostOnly)) problems.push(`${key(r)}: partnerHostOnly as a preHandler`)
+      if (list.includes(partnerHostOnly))
+        problems.push(`${key(r)}: partnerHostOnly as a preHandler`)
       for (const hook of ['preParsing', 'preValidation'] as const)
         if (asList(r.options[hook]).length > 0) problems.push(`${key(r)}: ${hook} hooks`)
       if (NO_SESSION.has(key(r))) {

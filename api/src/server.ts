@@ -53,6 +53,7 @@ import { formRendererRoutes } from './routes/form-renderer.js'
 import { formStatusPublicRoutes } from './routes/form-status.js'
 import { registerRoutes } from './routes/index.js'
 import { oauthPublicRoutes } from './routes/oauth.js'
+import { partnerNamespaceGuard } from './routes/partner/namespace.js'
 import { presencePublicRoutes } from './routes/presence.js'
 import { sharePublicRoutes } from './routes/share-links.js'
 import { statusPublicRoutes } from './routes/status.js'
@@ -201,6 +202,9 @@ export async function buildServer() {
   // they declare their own; routes registered after `coreRoutes` closes (extensions, often
   // lazily) keep the large global one. lib/body-limits.ts.
   let coreRoutes = true
+  // Core owns /api/partner/: a route there not registered by routes/partner (an extension's)
+  // fails at registration — it would skip the partner gates (routes/partner/namespace.ts).
+  app.addHook('onRoute', partnerNamespaceGuard)
   app.addHook('onRoute', (route) => {
     const limit = routeBodyLimit(route, { core: coreRoutes, small: smallBodyLimit })
     if (limit !== undefined) route.bodyLimit = limit

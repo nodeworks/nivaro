@@ -298,7 +298,10 @@ describe('partnerApiRoutes', () => {
       onRequest: [partnerHostOnly, requirePartnerCaller],
       preHandler: []
     })
-    expect(seen.get('/api/partner/nested')).toEqual({ onRequest: [partnerHostOnly], preHandler: [] })
+    expect(seen.get('/api/partner/nested')).toEqual({
+      onRequest: [partnerHostOnly],
+      preHandler: []
+    })
     const nested = await probe.inject({
       method: 'GET',
       url: '/api/partner/nested',

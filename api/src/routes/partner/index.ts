@@ -6,6 +6,7 @@ import { filesRoutes } from './files.js'
 import { partnerErrorHandler, partnerHostOnly, partnerNotFound } from './guard.js'
 import { invitesRoutes } from './invites.js'
 import { meRoutes } from './me.js'
+import { markPartnerApiScope } from './namespace.js'
 import { notificationsRoutes } from './notifications.js'
 import { recordsRoutes } from './records.js'
 import { teamRoutes } from './team.js'
@@ -22,6 +23,8 @@ import { teamRoutes } from './team.js'
  * `authenticate` then `requirePartnerCaller` themselves (preHandlers).
  */
 export async function partnerApiRoutes(app: FastifyInstance): Promise<void> {
+  // Core owns /api/partner/: only routes registered in this scope may use it (namespace.ts).
+  markPartnerApiScope(app)
   app.setErrorHandler(partnerErrorHandler)
   app.setNotFoundHandler(partnerNotFound)
   app.addHook('onRoute', (route) => {
