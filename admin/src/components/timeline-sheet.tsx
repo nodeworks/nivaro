@@ -65,21 +65,43 @@ const DEDUPE_MS = 10_000
  * seconds) is on the list.
  */
 export function dropDuplicatePartnerAudit(events: TimelineEvent[]): TimelineEvent[] {
-  const twin = (a: TimelineEvent, type: TimelineEvent['type']) =>
-    events.some(
+  const used = new Set<string>()
+  const drop = new Set<string>()
+  for (const a of events) {
+    if (a.type !== 'activity') continue
+    const action = a.action ?? a.title
+    const twinType =
+      action === 'partner_comment' ? 'comment' : action === 'partner_update' ? 'revision' : null
+    if (!twinType || !a.user?.id || !a.partner_org_id) continue
+    const at = new Date(a.timestamp).getTime()
+    // One-to-one: the same writer, the same organisation, within a few seconds, each twin once.
+    const twin = events.find(
       (o) =>
-        o.type === type &&
+        o.type === twinType &&
         o.origin === 'partner' &&
-        (!a.partner_org_id || !o.partner_org_id || a.partner_org_id === o.partner_org_id) &&
-        Math.abs(new Date(o.timestamp).getTime() - new Date(a.timestamp).getTime()) <= DEDUPE_MS
+        !used.has(o.id) &&
+        o.user?.id === a.user?.id &&
+        !!o.partner_org_id &&
+        o.partner_org_id === a.partner_org_id &&
+        Math.abs(new Date(o.timestamp).getTime() - at) <= DEDUPE_MS
     )
-  return events.filter((e) => {
-    if (e.type !== 'activity') return true
-    const action = e.action ?? e.title
-    if (action === 'partner_comment') return !twin(e, 'comment')
-    if (action === 'partner_update') return !twin(e, 'revision')
-    return true
-  })
+    if (twin) {
+      used.add(twin.id)
+      drop.add(a.id)
+    }
+  }
+  return events.filter((e) => !drop.has(e.id))
+}
+
+/** Title of a partner audit row: the known words, else a humanised unknown action. */
+export function partnerAuditTitle(action: string, org: string | null): string | null {
+  if (!action.startsWith('partner_')) return null
+  const who = org ?? 'a partner organisation'
+  const known = PARTNER_AUDIT_TITLES[action]
+  if (known) return known.replace('{org}', who)
+  const words = action.slice('partner_'.length).replace(/_+/g, ' ').trim()
+  if (!words) return null
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)} by ${who}`
 }
 
 /**
@@ -110,11 +132,10 @@ export function partnerTimelineView(e: TimelineEvent): {
       thread: null,
       share: true
     }
-  const audit = action && e.type === 'activity' ? PARTNER_AUDIT_TITLES[action] : undefined
+  const audit = action && e.type === 'activity' ? partnerAuditTitle(action, org) : null
   if (audit) {
-    const who = org ?? 'a partner organisation'
     return {
-      title: audit.replace('{org}', who),
+      title: audit,
       detail: null,
       badge: null,
       thread: null,
@@ -190,7 +211,7 @@ export function TimelineSheet({
     () => [...new Set(events.map((e) => e.type))] as TimelineEvent['type'][],
     [events]
   )
-  const visible = dropDuplicatePartnerAudit(events).filter((e) => !hidden.has(e.type))
+  const visible = dropDuplicatePartnerAudit(events.filter((e) => !hidden.has(e.type)))
   const byDay = new Map<string, TimelineEvent[]>()
   for (const e of visible) {
     const k = dayKey(e.timestamp)
