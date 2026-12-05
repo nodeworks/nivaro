@@ -34,7 +34,12 @@ import {
   unsharePartnerRecord
 } from '../services/partner/shares.js'
 import type { PartnerMay } from '../services/partner/types.js'
-import { partnerMayOn, partnerPreviewUser, partnerWallOf } from '../services/partner/wall.js'
+import {
+  partnerFieldShareOrgs,
+  partnerMayOn,
+  partnerPreviewUser,
+  partnerWallOf
+} from '../services/partner/wall.js'
 import { rotatePartnerHostProof } from '../services/partner-hosts.js'
 import {
   checkedFrontendOrigin,
@@ -823,11 +828,38 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
       const q = queryOf(req)
       if (q.org) {
         if (!UUID_RE.test(q.org)) throw invalid('Organisation is not valid.')
-        return { data: await listPartnerShares({ orgId: q.org }) }
+        const rows = await listPartnerShares({ orgId: q.org })
+        return { data: rows.map((r) => ({ ...r, removable: true })) }
       }
       if (!q.collection || q.item === undefined || q.item === '')
         throw invalid('Give either an organisation, or a collection and a record.')
-      return { data: await listPartnerShares({ collection: q.collection, item: q.item }) }
+      // A record's shares: the stored ones (manual, code; removable) and every organisation the
+      // view's sharing field names (source 'field', read the wall's way; changed on the record,
+      // never removable here).
+      const [stored, byField] = await Promise.all([
+        listPartnerShares({ collection: q.collection, item: q.item }),
+        partnerFieldShareOrgs(q.collection, q.item)
+      ])
+      return {
+        data: [
+          ...stored.map((r) => ({ ...r, removable: true })),
+          ...byField.map((f) => ({
+            id: null,
+            collection: q.collection as string,
+            item: String(q.item),
+            orgId: f.orgId,
+            orgName: f.orgName,
+            may: f.may,
+            source: 'field' as const,
+            sourceRef: f.field,
+            expiresAt: null,
+            expired: false,
+            createdBy: null,
+            createdAt: null,
+            removable: false
+          }))
+        ]
+      }
     })
   )
 

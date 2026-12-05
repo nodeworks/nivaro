@@ -157,6 +157,11 @@ vi.mock('../services/items.js', async (orig) => ({
 // Which org the preview user stands for, and which records each org may see.
 const visible: Record<string, string[]> = {}
 let previewOrg = ''
+// The wall's field-share answer per `${collection}:${item}` (partnerFieldShareOrgs).
+const fieldShares = vi.hoisted(() => ({
+  calls: [] as unknown[][],
+  rows: new Map<string, unknown[]>()
+}))
 vi.mock('../services/partner/wall.js', async (orig) => ({
   ...(await orig<object>()),
   partnerPreviewUser: async (org: string) => {
@@ -168,7 +173,11 @@ vi.mock('../services/partner/wall.js', async (orig) => ({
     caller: { orgId: previewOrg, userId: 'p', orgItemId: '1', workspaceId: 'w', isOrgAdmin: false }
   }),
   partnerMayOn: async (c: { orgId: string }, _col: string, id: string) =>
-    visible[c.orgId]?.includes(String(id)) ? 'read' : null
+    visible[c.orgId]?.includes(String(id)) ? 'read' : null,
+  partnerFieldShareOrgs: async (collection: string, item: string) => {
+    fieldShares.calls.push([collection, item])
+    return fieldShares.rows.get(`${collection}:${item}`) ?? []
+  }
 }))
 
 const { adminPartnerRoutes, csvCell } = await import('./admin-partner.js')
@@ -410,6 +419,63 @@ describe('admin partner API', () => {
   describe('shares', () => {
     it('lists shares only with a scope', async () => {
       expect((await call('GET', '/shares')).statusCode).toBe(422)
+    })
+
+    it("a record's shares also list the organisations its sharing field names (source 'field', not removable)", async () => {
+      const id = await makeWorkspace()
+      const ORG_M = 'd0000000-0000-4000-8000-00000000000d'
+      const ORG_F = 'e0000000-0000-4000-8000-00000000000e'
+      await k('nivaro_partner_orgs').insert([
+        { id: ORG_M, workspace_id: id, linked_item: '41', name: 'Manual Co', status: 'active' },
+        { id: ORG_F, workspace_id: id, linked_item: '42', name: 'Field Co', status: 'active' }
+      ])
+      await k('quotes').insert({ id: 7 })
+      await k('nivaro_partner_shares').insert({
+        collection: 'quotes',
+        item: '7',
+        org_id: ORG_M,
+        may: 'edit',
+        source: 'manual'
+      })
+      try {
+        fieldShares.calls.length = 0
+        fieldShares.rows.set('quotes:7', [
+          { orgId: ORG_F, orgName: 'Field Co', workspaceId: id, may: 'reply', field: 'supplier' }
+        ])
+        const res = await call('GET', '/shares?collection=quotes&item=7')
+        expect(res.statusCode).toBe(200)
+        const data = res.json().data as Array<Record<string, unknown>>
+        expect(fieldShares.calls).toEqual([['quotes', '7']])
+        expect(data).toHaveLength(2)
+        expect(data.find((r) => r.source === 'manual')).toMatchObject({
+          orgId: ORG_M,
+          may: 'edit',
+          removable: true
+        })
+        expect(data.find((r) => r.source === 'field')).toMatchObject({
+          id: null,
+          collection: 'quotes',
+          item: '7',
+          orgId: ORG_F,
+          orgName: 'Field Co',
+          may: 'reply',
+          source: 'field',
+          sourceRef: 'supplier',
+          expiresAt: null,
+          expired: false,
+          removable: false
+        })
+        // an organisation's own list stays the stored shares (no field scan)
+        fieldShares.calls.length = 0
+        const own = await call('GET', `/shares?org=${ORG_M}`)
+        expect(own.json().data.map((r: { source: string }) => r.source)).toEqual(['manual'])
+        expect(fieldShares.calls).toEqual([])
+      } finally {
+        fieldShares.rows.clear()
+        await k('nivaro_partner_shares').where({ org_id: ORG_M }).delete()
+        await k('nivaro_partner_orgs').whereIn('id', [ORG_M, ORG_F]).delete()
+        await k('quotes').where({ id: 7 }).delete()
+      }
     })
   })
 
