@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pause, Play, Zap } from 'lucide-react'
+import { Building2, Pause, Play, Zap } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { useNivaroClient } from '../../context'
@@ -12,6 +12,7 @@ import {
   guardMatches,
   useAvailableBulkActions
 } from '../bulk/BulkActionButtons'
+import { usePartnerViewsFor } from '../partner/partner-api'
 import { Button } from '../ui/button'
 import {
   Dialog,
@@ -237,5 +238,53 @@ export function RecordHeaderActionDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/**
+ * "Share with…" (partner workspaces): shown to administrators (v1) on a saved record whose
+ * collection some partner workspace shows. Opening it hands its own button to the host, which
+ * renders PartnerSharePanel OUTSIDE the header tool strip (a folded strip unmounts its
+ * children) as a popover anchored beside it.
+ */
+export function RecordShareWithButton({
+  collection,
+  itemId,
+  isAdmin,
+  onOpen
+}: {
+  collection: string
+  itemId: string | null
+  isAdmin: boolean
+  onOpen: (anchor: HTMLElement) => void
+}) {
+  const saved = !!itemId && itemId !== 'new'
+  const { data: views } = usePartnerViewsFor(collection, isAdmin && saved)
+  if (!isAdmin || !saved || !views || views.length === 0) return null
+  return (
+    <Button
+      type='button'
+      variant='outline'
+      size='sm'
+      data-record-share-with=''
+      data-nvr-menu-close
+      data-tip='Choose which partner organisations see this record'
+      onClick={(e) =>
+        // A folded strip's menu closes with this click: anchor to its button instead.
+        onOpen(
+          document.querySelector<HTMLElement>(
+            '[data-nvr-header-tools-btn][aria-expanded="true"]'
+          ) ??
+            document.querySelector<HTMLElement>(
+              '[data-nvr-header-menu-btn][aria-expanded="true"]'
+            ) ??
+            e.currentTarget
+        )
+      }
+      className='gap-1.5'
+    >
+      <Building2 className='h-3.5 w-3.5' aria-hidden />
+      Share with…
+    </Button>
   )
 }
