@@ -1,6 +1,6 @@
 {
   "name": "@nivaro/react",
-  "version": "0.3.172",
+  "version": "0.3.173",
   "description": "React hooks and components for Nivaro CMS forms",
   "type": "module",
   "main": "./dist/index.js",
