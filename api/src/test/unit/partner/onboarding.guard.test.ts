@@ -379,3 +379,68 @@ describe('partner onboarding: invite -> accept -> TOTP -> partner data', () => {
     expect(member?.status).toBe('active')
   }, 60_000)
 })
+
+describe('partner sign-ins are written to partner activity (with the organisation)', () => {
+  const signIns = async (userId?: string) =>
+    (await k('nivaro_partner_activity')
+      .where({ action: 'sign_in', ...(userId ? { user_id: userId } : {}) })
+      .select('org_id', 'user_id')) as Array<{ org_id: string; user_id: string }>
+
+  it('the setup session upgraded after enrolment is a sign-in of its organisation', async () => {
+    // The app_only member from the first test was upgraded on its first partner request.
+    const member = (await k('nivaro_partner_members')
+      .join('nivaro_users', 'nivaro_users.id', 'nivaro_partner_members.user_id')
+      .where('nivaro_users.email', 'pat@app.test')
+      .first('nivaro_partner_members.user_id as id')) as { id: string }
+    const rows = await signIns(member.id)
+    expect(rows).toHaveLength(1)
+    expect(String(rows[0].org_id).toLowerCase()).toBe(ORG_APP)
+  })
+
+  it('password + TOTP on the partner host writes one sign_in row; a setup-only session none', async () => {
+    const pw = 'a long enough password 123'
+    const member = (await k('nivaro_users')
+      .where({ email: 'pat@app.test' })
+      .first('id', 'totp_secret')) as {
+      id: string
+      totp_secret: string
+    }
+    const before = (await signIns(member.id)).length
+    const sid = randomUUID()
+    sessions.set(sid, {})
+    const login = await call(APP_HOST, APP_PROOF, sid, 'POST', '/api/auth/login/password', {
+      email: 'pat@app.test',
+      password: pw
+    })
+    expect(login.status, login.body).toBe(200)
+    expect((login.json as { totp_required?: boolean }).totp_required).toBe(true)
+    // The password alone is no sign-in.
+    expect((await signIns(member.id)).length).toBe(before)
+    const totp = await call(APP_HOST, APP_PROOF, sid, 'POST', '/api/auth/totp', {
+      token: generateSync({ secret: member.totp_secret })
+    })
+    expect(totp.status, totp.body).toBe(200)
+    const rows = await signIns(member.id)
+    expect(rows.length).toBe(before + 1)
+    expect(String(rows[rows.length - 1].org_id).toLowerCase()).toBe(ORG_APP)
+  }, 60_000)
+
+  it('staff signing in on the internal host write no partner activity', async () => {
+    const { hashPassword } = await import('../../../auth/password-hash.js')
+    await k('nivaro_users')
+      .where({ id: STAFF })
+      .update({ password_hash: await hashPassword('staff password 1234') })
+    const before = (await signIns()).length
+    const sid = randomUUID()
+    sessions.set(sid, {})
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login/password',
+      headers: { host: 'intranet.test', cookie: `sid=${sid}` },
+      payload: { email: 'sam@internal.test', password: 'staff password 1234' }
+    })
+    expect(res.statusCode, res.body).toBe(200)
+    expect((await signIns()).length).toBe(before)
+    expect(await signIns(STAFF)).toEqual([])
+  }, 60_000)
+})

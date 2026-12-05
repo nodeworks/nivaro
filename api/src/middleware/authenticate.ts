@@ -925,6 +925,10 @@ export async function partnerPrincipalGate(req: FastifyRequest, partner: Partner
       Object.assign(req.session, keep)
       req.session.partnerSetup = undefined
       req.session.partnerFactorProven = undefined
+      // The setup session became a full sign-in (password + a factor it proved): written to the
+      // organisation's partner activity (core members only; never throws).
+      const { auditPartnerSignIn } = await import('../services/partner/audit.js')
+      await auditPartnerSignIn(req.server, req, String(user.id), 'setup')
     } else if (
       !partnerSetupOpen(state, info.setupUntil, (user as { created_at?: unknown }).created_at)
     ) {

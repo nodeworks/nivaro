@@ -173,6 +173,28 @@ export async function partnerAudit(
   }
 }
 
+/**
+ * A full sign-in on a partner host (password and second factor both done) by a core partner
+ * member: one 'sign_in' row in its organisation's partner activity (the admin Activity tab and
+ * its per-organisation export). Staff and extension-owned accounts (no core partner caller) write
+ * nothing here. Never throws.
+ */
+export async function auditPartnerSignIn(
+  app: FastifyInstance,
+  req: FastifyRequest | undefined,
+  userId: string,
+  method: 'totp' | 'email' | 'setup'
+): Promise<void> {
+  try {
+    const { partnerCallerOf } = await import('./membership.js')
+    const caller = await partnerCallerOf(String(userId))
+    if (!caller) return
+    await partnerAudit(app, req, caller, 'sign_in', undefined, { method })
+  } catch (err) {
+    app.log?.warn?.({ err }, 'partner sign-in audit failed')
+  }
+}
+
 export type PartnerActivityRow = {
   id: number
   action: string
