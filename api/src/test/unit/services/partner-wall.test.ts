@@ -484,6 +484,36 @@ describe('applyPartnerWall — shared collection', () => {
     expect((await wall.partnerWallSql(CALLER_A, 'quotes; drop', '"id"', 'read')).sql).toBe('1=0')
     expect((await wall.partnerWallSql(CALLER_A, 'quotes', 'whatever()', 'read')).sql).toBe('1=0')
   })
+
+  it("a qualifier that names one of the wall's own inner aliases (pw_*) is refused = 1=0", async () => {
+    // pw_s / pw_j / pw_p / pw_r are the wall's subquery aliases: an outer qualifier with the same
+    // name would bind to the INNER table inside EXISTS, so the wall would compare a row to itself.
+    const k = (client: string) => ({ client: { config: { client } } }) as unknown as Knex
+    const cases: Array<[string, string]> = [
+      ['pg', 'pw_s.id'],
+      ['pg', '"pw_j"."id"'],
+      ['pg', 'pw_p."id"'],
+      ['pg', 'PW_R.id'],
+      ['pg', '"Pw_S"."id"'],
+      ['pg', 'pw_anything.id'],
+      ['mysql', '`pw_s`.`id`'],
+      ['mssql', '[pw_r].[id]'],
+      ['better-sqlite3', '"pw_p"."id"']
+    ]
+    for (const [client, idExpr] of cases)
+      expect([client, idExpr, wall.partnerIdQualifier(idExpr, k(client))]).toEqual([
+        client,
+        idExpr,
+        null
+      ])
+    // A near miss that is not the prefix still passes.
+    expect(wall.partnerIdQualifier('pws.id', k('pg'))).toBe('pws')
+    expect(wall.partnerIdQualifier('"xpw_s"."id"', k('pg'))).toBe('"xpw_s"')
+    for (const idExpr of ['pw_s.id', 'pw_r.id', '"pw_p"."id"', 'pw_j.id'])
+      for (const action of ['read', 'update'] as const)
+        expect((await wall.partnerWallSql(CALLER_A, 'quotes', idExpr, action)).sql).toBe('1=0')
+    expect((await wall.partnerWallSql(CALLER_A, 'replies', 'pw_p.id', 'read')).sql).toBe('1=0')
+  })
 })
 
 describe('applyPartnerWall — child collection', () => {

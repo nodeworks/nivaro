@@ -20,6 +20,12 @@
  *      the role's UPDATE row filter (it can be narrower than the read one) and
  *      a subtree permission that denies update. Visible-but-not-changeable is
  *      a 403 — the caller can already see the record exists.
+ *   0. Before all of that, the partner wall (partner workspaces): a denied wall is a 404; a
+ *      preview user (staff seeing what an organisation sees) never moves or opens anything
+ *      (403); a partner caller needs the record visible to its organisation for `read` and an
+ *      `edit` share for `update` (not visible = 404, visible but less than edit = 403), judged
+ *      on an addendum's parent, and then every rule above still applies. An admin role never
+ *      skips it.
  */
 import type { User } from '../types.js'
 import { ADDENDUM_COLLECTION, resolvePipelineSubject } from './pipeline-subject.js'
@@ -77,6 +83,38 @@ async function defaultDeps(): Promise<GuardDeps> {
 const FORBIDDEN = 'You do not have permission to change this record'
 const NOT_FOUND = 'Record not found'
 
+/** The partner wall's part (rule 0). Resolves for an internal caller and a partner caller who
+ *  may; throws InstanceAccessError otherwise. A failure is a 404, never a pass. */
+async function assertPartnerInstanceAccess(
+  user: User,
+  collection: string,
+  item: string,
+  d: GuardDeps,
+  action: 'read' | 'update'
+): Promise<void> {
+  let verdict: 'ok' | 403 | 404
+  try {
+    const { partnerWallOf, partnerMayOn, isPartnerPreviewUser } = await import('./partner/wall.js')
+    const wall = await partnerWallOf(user)
+    if (wall.kind === 'internal') return
+    if (wall.kind === 'deny') verdict = 404
+    else if (isPartnerPreviewUser(user)) verdict = 403
+    else {
+      let target = { collection, itemId: String(item) }
+      if (collection === ADDENDUM_COLLECTION) target = await d.subject(collection, String(item))
+      const may =
+        target.collection === ADDENDUM_COLLECTION
+          ? null
+          : await partnerMayOn(wall.caller, target.collection, target.itemId)
+      verdict = !may ? 404 : action === 'update' && may !== 'edit' ? 403 : 'ok'
+    }
+  } catch {
+    verdict = 404
+  }
+  if (verdict === 404) throw new InstanceAccessError(404, NOT_FOUND)
+  if (verdict === 403) throw new InstanceAccessError(403, FORBIDDEN)
+}
+
 /**
  * Throws InstanceAccessError unless `user` may start or move the pipeline on
  * (collection, item). `deps` exists for unit tests.
@@ -92,6 +130,7 @@ export async function assertInstanceAccess(
   if (isAdmin && !user) return
   if (!user) throw new InstanceAccessError(403, FORBIDDEN)
   const d = deps ?? (await defaultDeps())
+  await assertPartnerInstanceAccess(user, collection, item, d, action)
   if (isAdmin && !(await (d.restricted ?? (async () => false))(user))) return
   let target = { collection, itemId: String(item) }
   if (collection === ADDENDUM_COLLECTION) {

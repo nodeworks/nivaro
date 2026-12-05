@@ -391,6 +391,31 @@ describe('assertPartnerWriteValues', () => {
     expect(await refusal(() => W({ contact: 9 }))).toBe('NOT_FOUND')
   })
 
+  it('an m2o-marked field (special or interface) with no plain M2O relation row = NOT_ALLOWED (fail closed)', async () => {
+    // A writable column that looks like a link but whose relation row is missing (dropped,
+    // renamed, never created): the target-visibility check cannot run, so the write is refused.
+    const view = { ...QUOTES, readable: [...QUOTES.readable, 'buyer', 'owner_ref', 'lead'] }
+    view.writable = [...view.writable, 'buyer', 'owner_ref', 'lead']
+    state.fields.push(
+      { collection: 'quotes', field: 'buyer', type: 'uuid', special: ['m2o'], interface: null },
+      {
+        collection: 'quotes',
+        field: 'owner_ref',
+        type: 'integer',
+        special: null,
+        interface: 'select-dropdown-m2o'
+      },
+      { collection: 'quotes', field: 'lead', type: 'integer', special: ['M2O'], interface: 'input' }
+    )
+    state.mays.set('suppliers:sup-b', 'edit')
+    for (const k of ['buyer', 'owner_ref', 'lead']) {
+      expect(await refusal(() => W({ [k]: 'sup-b' }, view)), k).toBe('NOT_ALLOWED')
+      expect(await refusal(() => W({ [k]: null }, view)), `${k} null`).toBe('NOT_ALLOWED')
+    }
+    // A plain scalar column with no relation marker still passes.
+    await expect(W({ price: 3 })).resolves.toBeUndefined()
+  })
+
   it('a failed metadata or view read = BUSY', async () => {
     state.metaThrows = true
     expect(await refusal(() => W({ price: 1 }))).toBe('BUSY')

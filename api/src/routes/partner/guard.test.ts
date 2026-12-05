@@ -3,7 +3,12 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { PartnerRefusal } from '../../services/partner/errors.js'
 import { PARTNER_PROOF_HEADER, resetPartnerHostsForTest } from '../../services/partner-hosts.js'
-import { partnerErrorHandler, partnerHostOnly, requirePartnerCaller } from './guard.js'
+import {
+  partnerApiRateLimit,
+  partnerErrorHandler,
+  partnerHostOnly,
+  requirePartnerCaller
+} from './guard.js'
 import { partnerApiRoutes } from './index.js'
 
 // The partner API's gates: partner host only, the partner caller, and the fixed error envelope
@@ -296,5 +301,27 @@ describe('partnerApiRoutes', () => {
     })
     expect(ok.statusCode).toBe(200)
     await probe.close()
+  })
+})
+
+describe('partnerApiRoutes: the per-user limit', () => {
+  it('runs partnerApiRateLimit on every signed-in route (only POST /invites/accept is open)', async () => {
+    const probe = Fastify({ logger: false })
+    const routes: Array<{ key: string; pre: unknown[] }> = []
+    probe.addHook('onRoute', (r) => {
+      const pre = r.preHandler
+      const list = pre == null ? [] : Array.isArray(pre) ? [...pre] : [pre]
+      const methods = Array.isArray(r.method) ? r.method : [r.method]
+      for (const m of methods)
+        if (m !== 'HEAD' && m !== 'OPTIONS' && r.url.startsWith('/api/partner'))
+          routes.push({ key: `${m} ${r.url}`, pre: list })
+    })
+    probe.decorate('redis', {} as never)
+    await probe.register(partnerApiRoutes, { prefix: '/api/partner' })
+    await probe.ready()
+    await probe.close()
+    expect(routes.length).toBeGreaterThan(10)
+    const open = routes.filter((r) => !r.pre.includes(partnerApiRateLimit)).map((r) => r.key)
+    expect(open).toEqual(['POST /api/partner/invites/accept'])
   })
 })
