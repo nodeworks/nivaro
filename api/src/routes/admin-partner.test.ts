@@ -450,6 +450,28 @@ describe('admin partner API', () => {
       expect(own.json().data).toEqual({ id: 2, title: 'b' })
     })
 
+    it('a partner role with no read policy on the collection = 422 PARTNER_ROLE_CANNOT_READ, never 500', async () => {
+      const id = await makeWorkspace()
+      await call('PUT', `/workspaces/${id}/collections/quotes`, {
+        readable: ['id', 'title'],
+        share_field: 'supplier'
+      })
+      const ORG_C = 'c0000000-0000-4000-8000-00000000000c'
+      await k('nivaro_partner_orgs').insert([
+        { id: ORG_C, workspace_id: id, linked_item: '3', name: 'C', status: 'active' }
+      ])
+      const { ForbiddenError } = await import('../services/items.js')
+      readItems.mockRejectedValue(new ForbiddenError())
+      const list = await call('GET', `/workspaces/${id}/preview?org=${ORG_C}&collection=quotes`)
+      expect(list.statusCode).toBe(422)
+      expect(list.json().code).toBe('PARTNER_ROLE_CANNOT_READ')
+      expect(list.json().error).toContain('quotes')
+      readOne.mockRejectedValue(new ForbiddenError())
+      const one = await call('GET', `/workspaces/${id}/preview?org=${ORG_C}&collection=quotes&id=2`)
+      expect(one.statusCode).toBe(422)
+      expect(one.json().code).toBe('PARTNER_ROLE_CANNOT_READ')
+    })
+
     it('refuses an organisation of another workspace', async () => {
       const id = await makeWorkspace()
       expect(

@@ -6,7 +6,7 @@ import { forgetPartnerWorkspaceIds } from '../middleware/workspace.js'
 import { logActivity } from '../services/activity.js'
 import { getRelations } from '../services/collections.js'
 import { isNivaroCloud } from '../services/deployment-mode.js'
-import { readItems, readOne } from '../services/items.js'
+import { ForbiddenError, readItems, readOne } from '../services/items.js'
 import { listPartnerActivity } from '../services/partner/audit.js'
 import { forgetPartnerConfig, partnerViewFor } from '../services/partner/config.js'
 import { partnerReadableFields } from '../services/partner/field-view.js'
@@ -1020,11 +1020,21 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
       const visible = async (row: Record<string, unknown>) =>
         row.id != null &&
         (await partnerMayOn(wall.caller, view.collection, row.id as string)) !== null
+      // A partner role with no read policy on the collection: items refuses. Staff-only route, so
+      // name the collection and say why (a coded 422, never a 500).
+      const cannotRead = (err: unknown): never => {
+        if (err instanceof ForbiddenError)
+          throw partnerAdminError(
+            422,
+            'PARTNER_ROLE_CANNOT_READ',
+            `The workspace's partner role has no read permission on "${view.collection}". Give the role a read policy on that collection to preview it.`
+          )
+        throw err
+      }
       if (q.id !== undefined && q.id !== '') {
-        const row = (await readOne(user, view.collection, q.id, undefined, fields)) as Record<
-          string,
-          unknown
-        > | null
+        const row = (await readOne(user, view.collection, q.id, undefined, fields).catch(
+          cannotRead
+        )) as Record<string, unknown> | null
         if (!row || !(await visible(row))) throw notFound('Record')
         return { data: project(row) }
       }
@@ -1034,7 +1044,7 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
         { fields, limit: 50 },
         undefined,
         undefined
-      )) as {
+      ).catch(cannotRead)) as {
         data?: Array<Record<string, unknown>>
         total?: number | null
       }
