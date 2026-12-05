@@ -147,6 +147,17 @@ export async function partnerCreateValues(
 /** `special` flags that mark a field holding no column of its own (a relation list, a group…). */
 const ALIAS_SPECIALS = new Set(['alias', 'o2m', 'm2m', 'm2a', 'files', 'translations', 'no-data'])
 
+/** A field the schema marks as a many-to-one link: `special` m2o (array or a legacy comma list),
+ *  or an m2o interface (`m2o`, `select-dropdown-m2o`, `relation-m2o`, any `*-m2o` /
+ *  many-to-one). */
+function looksLikeM2o(meta: CMSField): boolean {
+  const raw = meta.special as unknown
+  const specials = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : []
+  if (specials.some((s) => String(s).trim().toLowerCase() === 'm2o')) return true
+  const iface = String(meta.interface ?? '').toLowerCase()
+  return /(^|-)m2o($|-)/.test(iface) || iface.includes('many-to-one')
+}
+
 const isWriteScalar = (v: unknown) =>
   v === null ||
   typeof v === 'string' ||
@@ -201,6 +212,9 @@ export async function assertPartnerWriteValues(
     const own = rels.filter(
       (r) => same(r.many_collection, view.collection) && same(r.many_field, k)
     )
+    // A column marked as a link (special m2o or an m2o interface) whose relation row is missing:
+    // the target-visibility check below cannot run, so refuse (fail closed), never a free write.
+    if (!own.length && meta && looksLikeM2o(meta)) throw new PartnerRefusal('NOT_ALLOWED')
     if (!own.length) continue
     const m2o = own.find((r) => !!r.one_collection && !r.one_collection_field)
     // M2A (any-collection link) or anything else that is not a plain M2O.

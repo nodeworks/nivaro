@@ -7,6 +7,7 @@ import { checkServerFlavor, knexClientFor } from '../../db/mysql-flavor.js'
 import { runWithTenantDb } from '../../db/tenant-context.js'
 import { insertAdministratorRole } from '../../services/admin-role.js'
 import { forgetPartnerConfig } from '../../services/partner/config.js'
+import { normalizeHost } from '../../services/partner-hosts.js'
 import { cleanRelayUrl, RELAY_KEY_MASK, storeTenantRelay } from '../../services/push-relay.js'
 
 /**
@@ -315,10 +316,8 @@ export async function adminProvisionRoutes(app: FastifyInstance) {
       dbClient?: unknown
       proof_hash?: unknown
     }
-    let name = String(hostname ?? '')
-      .trim()
-      .toLowerCase()
-    while (name.endsWith('.')) name = name.slice(0, -1)
+    // The name as the partner gate compares it (case, port, trailing dot ignored).
+    const name = normalizeHost(String(hostname ?? ''))
     if (
       typeof connectionString !== 'string' ||
       !connectionString ||
@@ -340,10 +339,28 @@ export async function adminProvisionRoutes(app: FastifyInstance) {
       pool: { min: 0, max: 1 }
     })
     try {
+      // Look the row up by its normalised name, as the late gate matches it (a row written by
+      // hand may differ in case or a trailing dot). The table holds one row per partner host.
+      const rows = (await db('nivaro_partner_hosts').select('id', 'hostname', 'status')) as Array<{
+        id: number
+        hostname: string
+        status: string
+      }>
+      const hits = rows.filter((r) => normalizeHost(String(r.hostname ?? '')) === name)
+      if (hits.length === 0) return reply.code(404).send({ error: 'Partner host not found' })
+      // A host staff disabled stays disabled: the control plane never re-activates it.
+      const disabled = () =>
+        reply.code(409).send({ error: 'Partner host is disabled; an administrator must enable it' })
+      if (hits.some((r) => r.status === 'disabled')) return disabled()
       const n = await db('nivaro_partner_hosts')
-        .where({ hostname: name })
+        .whereIn(
+          'id',
+          hits.map((r) => r.id)
+        )
+        .whereNot('status', 'disabled')
         .update({ proof_hash: proof_hash.toLowerCase(), status: 'active', updated_at: new Date() })
-      if (!Number(n)) return reply.code(404).send({ error: 'Partner host not found' })
+      // Disabled between the read and the write: nothing changed.
+      if (!Number(n)) return disabled()
       forgetPartnerConfig()
       app.log.info({ hostname: name }, 'Partner host proof hash stored; host active')
       return { ok: true, hostname: name, status: 'active' }
