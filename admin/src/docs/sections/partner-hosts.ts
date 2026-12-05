@@ -35,12 +35,13 @@ export const partnerHostsDocs: DocSection = {
     { type: 'h2', id: 'partner-hosts-edge', text: 'The edge proxy' },
     {
       type: 'p',
-      text: 'What makes a request a partner request is the proof header, not the host name: a request carrying a valid proof is ALWAYS a partner request (its host only picks which `PARTNER_HOSTS` entry applies; no match = nothing answers), and a proof header that is present but wrong, empty or junk is treated the same strict way. Only a request with no proof header at all is internal. So the proxy in front of the partner host must:'
+      text: "What makes a request a partner request is the proof header, not the host name: a request carrying a valid proof is ALWAYS a partner request (its host only picks which `PARTNER_HOSTS` entry applies; no match = nothing answers), and a proof header that is present but wrong, empty or junk is treated the same strict way. Only a request with no proof header at all is internal. The host comes from the `x-nivaro-partner-host` header the edge sets when the request carries a valid proof (case, port and a trailing dot ignored; empty, unknown or duplicated = no match), otherwise from the request host (`X-Forwarded-Host` when `TRUST_PROXY` trusts the hop). Use the header whenever another proxy sits between the edge and the API: Traefik v3, for one, rewrites `X-Forwarded-Host` from an untrusted hop to the host it received (the API's own name), and the request would then match no partner host. Without a valid proof `x-nivaro-partner-host` is ignored entirely. So the proxy in front of the partner host must:"
     },
     {
       type: 'ul',
       items: [
         'SET `x-nivaro-partner-proof` to the secret on every request for the partner host — overwrite, never append, so a value the client sent never survives;',
+        'SET `x-nivaro-partner-host` to the partner host name itself — overwrite any copy the client sent, never append or pass it through;',
         "OVERWRITE `Host` and `X-Forwarded-Host` with the partner host name (never pass the client's through);",
         "never forward the partner host's traffic to the internal host name, and never add the proof on the internal host;",
         'serve the partner site over HTTPS only (sign-in cookies are host-only and Secure).'
@@ -48,7 +49,7 @@ export const partnerHostsDocs: DocSection = {
     },
     {
       type: 'warn',
-      text: 'The proof header is removed from the request as soon as it is judged, so logs, traces and handlers never see it. Rotate it like any other secret: change it on the proxy and in the app together.'
+      text: 'The proof header and `x-nivaro-partner-host` are removed from the request as soon as they are judged, so logs, traces, replays and handlers never see them. Rotate the proof like any other secret: change it on the proxy and in the app together.'
     },
     { type: 'h2', id: 'partner-hosts-routes', text: 'What answers on a partner host' },
     {

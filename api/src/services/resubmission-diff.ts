@@ -2,6 +2,7 @@ import type { FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import { jsonValue } from '../db/sql-dialect.js'
 import type { User } from '../types.js'
+import { gatesUnrestricted } from './access-gates-open.js'
 import { isAdminMoveRow } from './admin-move-note.js'
 import { linkLabelKey, linkLabelsAsUser } from './ai-link-labels.js'
 import { isDerivedField } from './approval-brief.js'
@@ -643,7 +644,7 @@ export async function buildResubmissionDiff(
     if (changes.length === 0) continue
     const existing = changes.filter((c) => c.kind !== 'removed').map((c) => c.id)
     const visible = await visibleIds(gates, existing).catch(() => new Set<string>())
-    const exact = gates.bypass || (!gates.rowFilter && gates.scopes.length === 0)
+    const exact = gatesUnrestricted(gates)
     const shown = changes.filter((c) => (c.kind === 'removed' ? true : visible.has(c.id)))
     if (shown.length === 0) continue
     const labels = await linkLabelsAsUser(user, new Map([[child, new Set(existing)]])).catch(

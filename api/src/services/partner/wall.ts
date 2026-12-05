@@ -308,27 +308,39 @@ function m2oOf(rels: CMSRelation[], collection: string, field: string): CMSRelat
  * The qualifier of a QUALIFIED id expression (`t.id`, `"t"."id"`, `` `t`.`id` ``, `[t].[id]`):
  * the table or alias, as written. Null for anything else — a bare `id` above all, which inside
  * the wall's EXISTS subqueries would bind to the inner table, not the outer row. The qualifier
- * is a plain name, or a plain name quoted the way `knex`'s dialect quotes it.
+ * is a plain name, or a plain name quoted the way `knex`'s dialect quotes it. A caller's name
+ * starting `pw_` (any case, quoted or not) is refused too: the wall's own subquery aliases (pw_s,
+ * pw_j, pw_p, pw_r) use that prefix, and an outer qualifier equal to one would bind to the inner
+ * table. (The wall's own inner expressions, e.g. `pw_p.id`, go through qualifierOf.)
  */
 export function partnerIdQualifier(
   idExpr: string,
   knex: Knex = db as unknown as Knex
 ): string | null {
+  const q = qualifierOf(idExpr, knex)
+  return q && WALL_ALIAS_RE.test(q.name) ? null : (q?.qualifier ?? null)
+}
+
+/** The prefix of the wall's own inner aliases (pw_s, pw_j, pw_p, pw_r); never an outer one. */
+const WALL_ALIAS_RE = /^pw_/i
+
+/** The qualifier as written and its bare name, or null (see partnerIdQualifier). */
+function qualifierOf(idExpr: string, knex: Knex): { qualifier: string; name: string } | null {
   if (typeof idExpr !== 'string') return null
   const id = qi(knex, 'id')
   for (const suffix of [`.${id}`, '.id']) {
     if (!idExpr.endsWith(suffix)) continue
     const qualifier = idExpr.slice(0, -suffix.length)
-    if (IDENT_RE.test(qualifier)) return qualifier
+    if (IDENT_RE.test(qualifier)) return { qualifier, name: qualifier }
     const m = /^["`[]([A-Za-z_][A-Za-z0-9_]{0,63})["`\]]$/.exec(qualifier)
-    if (m && qi(knex, m[1]) === qualifier) return qualifier
+    if (m && qi(knex, m[1]) === qualifier) return { qualifier, name: m[1] }
   }
   return null
 }
 
 /** `idExpr` (already a checked `<qualifier>.<id>`) with its id column swapped for `column`. */
 function besideId(idExpr: string, column: string): string {
-  const qualifier = partnerIdQualifier(idExpr)
+  const qualifier = qualifierOf(idExpr, db as unknown as Knex)?.qualifier
   if (!qualifier) throw new Error('partner wall: the id expression is not a qualified id column')
   return `${qualifier}.${qi(db, column)}`
 }

@@ -75,7 +75,9 @@ vi.mock('../../../db/index.js', () => ({
 }))
 vi.mock('../../../services/permission-cache.js', () => ({
   cachedAccess: (_u: unknown, _o: unknown, _q: unknown, compute: (c: unknown) => unknown) =>
-    compute({ degraded() {} })
+    compute({ degraded() {} }),
+  // record-access loads the partner wall, whose config registers a reset listener at load.
+  onPermissionCacheReset: () => {}
 }))
 vi.mock('../../../services/role-change-impact.js', () => ({
   approxRows: async (cols: string[]) => new Map(cols.map((c) => [c, c === 'docs' ? 5000 : 10]))

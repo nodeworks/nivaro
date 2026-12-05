@@ -38,6 +38,16 @@ vi.mock('../../../auth/session.js', async (orig) => ({
 vi.mock('../../../routes/partner-auth.js', () => ({
   startPartnerSetupSession: vi.fn(async () => undefined)
 }))
+// The Hub offboard guard (services/hub/people/block.ts): Hub mode only, so it answers "not
+// blocked" here unless a test says otherwise.
+const offboard = vi.hoisted(() => ({ blocked: new Set<string>(), asked: [] as unknown[] }))
+vi.mock('../../../services/hub/people/block.js', async (orig) => ({
+  ...(await orig<typeof import('../../../services/hub/people/block.js')>()),
+  emailOffboarded: vi.fn(async (next: { email?: unknown }) => {
+    offboard.asked.push(next)
+    return offboard.blocked.has(String(next.email ?? ''))
+  })
+}))
 
 const { sqliteAfterCreate, sqliteCompat } = await import('../../../db/sqlite.js')
 const { up } = await import('../../../db/migrations/603_partner_workspaces.js')
@@ -172,6 +182,77 @@ describe('createPartnerInvite', () => {
     expect(mail).toHaveBeenCalledTimes(1)
   })
 
+  it("an org admin's invite answers the same whatever the mailer does, and never waits for it", async () => {
+    const org = await fx.seedOrg(d, { domains: ['acme.example', 'internal.example'] })
+    const admin = await fx.seedMember(d, org, { admin: true })
+    const by = { orgId: org, by: admin, asStaff: false }
+    const shape = (r: { inviteId: number; needsStaffApproval: boolean }) => ({
+      keys: Object.keys(r),
+      needs: r.needsStaffApproval
+    })
+    const ok = await inv.createPartnerInvite(app(), { ...by, email: 'one@acme.example' })
+    mail.mockImplementationOnce(async () => {
+      throw new Error('smtp down')
+    })
+    const threw = await inv.createPartnerInvite(app(), { ...by, email: 'two@acme.example' })
+    mail.mockImplementationOnce(async () => ({ status: 'failed' }) as never)
+    const failed = await inv.createPartnerInvite(app(), { ...by, email: 'three@acme.example' })
+    const taken = await inv.createPartnerInvite(app(), { ...by, email: 'staff@internal.example' })
+    for (const r of [threw, failed, taken]) expect(shape(r)).toEqual(shape(ok))
+    // A mail that never left leaves no live invite (revoked in the background).
+    await vi.waitFor(async () => {
+      const live = await d('nivaro_partner_invites')
+        .whereIn('id', [threw.inviteId, failed.inviteId])
+        .whereNull('revoked_at')
+      expect(live).toHaveLength(0)
+    })
+    // An org admin's request is not refused for a missing host either.
+    await d('nivaro_partner_hosts').update({ status: 'disabled' })
+    forgetPartnerConfig()
+    const nohost = await inv.createPartnerInvite(app(), { ...by, email: 'four@acme.example' })
+    expect(shape(nohost)).toEqual(shape(ok))
+  })
+
+  it('a failing mailer is logged without the address, and the invite is revoked', async () => {
+    const org = await fx.seedOrg(d, { domains: ['acme.example'] })
+    const admin = await fx.seedMember(d, org, { admin: true })
+    const warn = vi.fn()
+    const logged = { redis, log: { warn } } as never
+    mail.mockImplementationOnce(async () => {
+      throw new Error('smtp down for secret@acme.example')
+    })
+    const out = await inv.createPartnerInvite(logged, {
+      orgId: org,
+      email: 'secret@acme.example',
+      by: admin,
+      asStaff: false
+    })
+    await vi.waitFor(async () => {
+      const row = await d('nivaro_partner_invites').where({ id: out.inviteId }).first()
+      expect(row.revoked_at).not.toBeNull()
+    })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0][0]).toEqual({ inviteId: out.inviteId, orgId: org })
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret@acme.example')
+  })
+
+  it("an org admin's invite answers without waiting for a mailer that never returns", async () => {
+    const org = await fx.seedOrg(d, { domains: ['acme.example'] })
+    const admin = await fx.seedMember(d, org, { admin: true })
+    mail.mockImplementationOnce(() => new Promise(() => {}))
+    const out = await Promise.race([
+      inv.createPartnerInvite(app(), {
+        orgId: org,
+        email: 'slow@acme.example',
+        by: admin,
+        asStaff: false
+      }),
+      new Promise<string>((res) => setTimeout(() => res('waited'), 1000))
+    ])
+    expect(out).not.toBe('waited')
+    expect(mail).toHaveBeenCalledTimes(1)
+  })
+
   it('a staff invite to an address that already has an account says so (nothing sent)', async () => {
     const org = await fx.seedOrg(d)
     const out = await inv.createPartnerInvite(app(), {
@@ -301,6 +382,25 @@ describe('acceptPartnerInvite', () => {
     await expect(
       inv.acceptPartnerInvite(app(), onHost(fx.WS), { code, name: 'Robin', password: GOOD })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
+
+  it('an address the Hub offboard still blocks: NOT_FOUND, no account, the code not spent', async () => {
+    const { code } = await invited()
+    offboard.asked.length = 0
+    offboard.blocked.add('new@acme.example')
+    try {
+      await expect(
+        inv.acceptPartnerInvite(app(), onHost(fx.WS), { code, name: 'Robin', password: GOOD })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+      expect(offboard.asked).toEqual([{ email: 'new@acme.example' }])
+      expect(await d('nivaro_users').where({ email: 'new@acme.example' }).first()).toBeUndefined()
+      expect(setup).not.toHaveBeenCalled()
+    } finally {
+      offboard.blocked.clear()
+    }
+    // Block lifted: the same code still works.
+    await inv.acceptPartnerInvite(app(), onHost(fx.WS), { code, name: 'Robin', password: GOOD })
+    expect(await d('nivaro_users').where({ email: 'new@acme.example' }).first()).toBeTruthy()
   })
 
   it('a password under 12 characters or no name: INVALID, the code not spent', async () => {

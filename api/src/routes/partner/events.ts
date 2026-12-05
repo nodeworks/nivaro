@@ -1,8 +1,7 @@
 import type { FastifyInstance } from 'fastify'
-import { authenticate } from '../../middleware/authenticate.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
 import { closeAllPartnerStreams, openPartnerStream } from '../../services/partner/events.js'
-import { requirePartnerCaller } from './guard.js'
+import { partnerCallerChain } from './guard.js'
 
 /**
  * GET /api/partner/events: the partner event stream (SSE) — kinds and ids only, each judged
@@ -14,7 +13,7 @@ export async function eventsRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preClose', async () => closeAllPartnerStreams())
   app.get(
     '/events',
-    { compress: false, preHandler: [authenticate, requirePartnerCaller] } as never,
+    { compress: false, preHandler: partnerCallerChain } as never,
     async (req, reply) => {
       const caller = req.partnerCaller
       if (!caller) throw new PartnerRefusal('NOT_FOUND')

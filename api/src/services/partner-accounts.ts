@@ -394,9 +394,11 @@ export const PARTNER_DB_HOSTS_TTL_MS = 30_000
 const dbHostsSeen = appBox<{ has: boolean; at: number } | null>(() => null)
 
 /**
- * The realtime tier (NIVARO_ROLE=realtime) loads no extension (and registers no core check), so
- * no partner account check runs there: wherever partner hosts are configured (env, or any
- * partner host row in this app's database), it refuses DIRECT static-token and View-as (nvm_)
+ * The realtime tier (NIVARO_ROLE=realtime) loads no extension, so an extension's partner account
+ * check never runs there (core's does: realtime-server.ts calls registerCorePartnerAccounts, like
+ * server.ts). Because an extension-owned partner account would read as internal there, wherever
+ * partner hosts are configured (env, or any partner host row in this app's database), the
+ * realtime tier refuses DIRECT static-token and View-as (nvm_)
  * sign-in on socket.io and graphql-ws, and EVERY Authorization-header credential on its own
  * authenticate (the SSE streams: static, nvm_, nvk_, nvq_, nvd_, nvo_). Ws tokens and stream
  * tickets minted through a web process's authenticate stay accepted (judged there).

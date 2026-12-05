@@ -26,6 +26,7 @@ import { trackError } from './services/error-tracking.js'
 import { instanceKey } from './services/instance-key.js'
 import { INSTANCE_ID } from './services/instance-roster.js'
 import { retiredRefusal } from './services/maintenance-freeze.js'
+import { registerCorePartnerAccounts } from './services/partner/membership.js'
 import { partnerHostEarlyGate, partnerHostLateGate } from './services/partner-hosts.js'
 import { realtimeBoardRuns, realtimeRoleProblem } from './services/process-role.js'
 import {
@@ -83,6 +84,9 @@ export async function buildRealtimeServer(): Promise<FastifyInstance> {
   if (refused) throw new Error(refused)
   // A Hub shared deployment: many apps, each with its own database, none outside an app.
   const shared = tenantSource() === 'hub'
+  // Partner workspaces: the realtime tier answers the partner account check from core's tables,
+  // like the API server (server.ts), so a partner account never reads as internal here.
+  registerCorePartnerAccounts()
 
   const app = fastify({
     trustProxy: fastifyTrustProxy(trustProxyFromEnv().value),

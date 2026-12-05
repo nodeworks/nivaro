@@ -4,6 +4,8 @@ import QRCode from 'qrcode'
 import { db } from '../db/index.js'
 import { authenticate } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { forgetPartnerMembership } from '../services/partner/membership.js'
+import { forgetPartnerAccount } from '../services/partner-accounts.js'
 
 const TOTP_ISSUER = 'Nivaro CMS'
 
@@ -69,6 +71,11 @@ export async function twoFactorRoutes(app: FastifyInstance) {
     await db('nivaro_users')
       .where({ id: row.id })
       .update({ totp_enabled: true, updated_at: new Date() })
+    // A partner account's verdict (setup-only until a factor exists) and membership are cached
+    // up to 30 s: drop them now so the session that just enrolled is judged on the new factor at
+    // once. A no-op for a user who is not a partner account.
+    forgetPartnerAccount(row.id)
+    forgetPartnerMembership(row.id)
     await logActivity({ action: 'totp_enabled', user: row.id, req })
     // A setup-only partner session that enrolled the factor itself may be upgraded
     // (middleware/authenticate.ts partnerPrincipalGate); no other session is.

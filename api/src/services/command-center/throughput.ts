@@ -2,6 +2,7 @@ import type { FastifyRequest } from 'fastify'
 import { hourBucket } from '../../db/dialect/ef.js'
 import { db } from '../../db/index.js'
 import type { User } from '../../types.js'
+import { gatesUnrestricted } from '../access-gates-open.js'
 import { excludeStartRows } from '../instance-start.js'
 import { memo } from '../overview/data.js'
 import { can } from '../permissions.js'
@@ -234,7 +235,7 @@ async function narrowedBuckets(
     const g = gates.get(collection)
     // Gates that could not be compiled fail closed: nothing of this collection is counted.
     if (g === null) continue
-    const restricted = !!g && (!!g.strict || !!g.rowFilter || g.scopes.length > 0)
+    const restricted = !!g && !gatesUnrestricted(g)
     let allowed: Set<string> | null = null
     if (scope.region) {
       const ids = await recordIdsInRegion(collection, scope.region).catch(() => null)
@@ -288,8 +289,7 @@ export async function readThroughput(
         gates.set(r.collection, await compileAccessGates(user, r.collection).catch(() => null))
     }
   const narrowing =
-    !!scope.region ||
-    [...gates.values()].some((g) => g === null || g.strict || g.rowFilter || g.scopes.length > 0)
+    !!scope.region || [...gates.values()].some((g) => g === null || !gatesUnrestricted(g))
   let regionApplies = !!scope.region
   let buckets: HourBucket[] = []
   if (!narrowing) {

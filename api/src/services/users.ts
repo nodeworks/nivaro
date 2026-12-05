@@ -720,6 +720,7 @@ export async function updateUser(
       User,
       | 'first_name'
       | 'last_name'
+      | 'phone'
       | 'status'
       | 'role'
       | 'last_page'

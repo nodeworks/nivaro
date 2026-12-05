@@ -15,7 +15,23 @@ const state = vi.hoisted(() => ({
   views: new Map<string, unknown>(),
   mays: new Map<string, unknown>(),
   parents: new Map<string, string | null>(),
-  viewThrows: false
+  viewThrows: false,
+  relations: [] as Array<Record<string, unknown>>,
+  fields: [] as Array<Record<string, unknown>>,
+  metaThrows: false
+}))
+
+vi.mock('../../../services/collections.js', () => ({
+  getRelations: vi.fn(async (collection: string) => {
+    if (state.metaThrows) throw new Error('SQLSTATE 08001 relations table x')
+    return state.relations.filter(
+      (r) => r.many_collection === collection || r.one_collection === collection
+    )
+  }),
+  getFields: vi.fn(async (collection: string) => {
+    if (state.metaThrows) throw new Error('busy')
+    return state.fields.filter((f) => f.collection === collection)
+  })
 }))
 
 vi.mock('../../../services/partner/wall.js', () => ({
@@ -101,6 +117,39 @@ beforeEach(() => {
   state.parents.clear()
   state.parents.set('replies', 'quotes')
   state.viewThrows = false
+  state.metaThrows = false
+  state.relations = [
+    { many_collection: 'quotes', many_field: 'supplier', one_collection: 'suppliers' },
+    { many_collection: 'quotes', many_field: 'linked_quote', one_collection: 'quotes' },
+    { many_collection: 'quotes', many_field: 'contact', one_collection: 'contacts' },
+    {
+      many_collection: 'quotes',
+      many_field: 'subject',
+      one_collection: null,
+      one_collection_field: 'subject_collection',
+      one_allowed_collections: ['quotes', 'replies']
+    },
+    // replies.quote is the M2O; quotes.replies is its O2M alias.
+    {
+      many_collection: 'replies',
+      many_field: 'quote',
+      one_collection: 'quotes',
+      one_field: 'replies'
+    },
+    // quote_tags: an M2M through a junction, alias `tags` on quotes.
+    {
+      many_collection: 'quote_tags',
+      many_field: 'quotes_id',
+      one_collection: 'quotes',
+      one_field: 'tags',
+      junction_field: 'tags_id'
+    }
+  ]
+  state.fields = [
+    { collection: 'quotes', field: 'price', type: 'decimal', special: null },
+    { collection: 'quotes', field: 'notes_group', type: 'alias', special: ['alias', 'no-data'] },
+    { collection: 'quotes', field: 'files', type: 'alias', special: ['files'] }
+  ]
 })
 
 describe('partnerFieldViewOf', () => {
@@ -293,5 +342,85 @@ describe('partnerCreateValues', () => {
         fv.partnerCreateValues(CALLER_A, REPLIES, { body: 'x', quote: 1, secret: 'y' })
       )
     ).toBe('NOT_ALLOWED')
+  })
+})
+
+describe('assertPartnerWriteValues', () => {
+  const W = (data: Record<string, unknown>, view: PartnerCollectionView = QUOTES) =>
+    fv.assertPartnerWriteValues(CALLER_A, view, data)
+
+  it('scalars on plain fields pass', async () => {
+    await expect(W({ price: 12.5 })).resolves.toBeUndefined()
+    await expect(W({ price: null })).resolves.toBeUndefined()
+    await expect(W({ price: '12' })).resolves.toBeUndefined()
+    await expect(W({ body: 'x' }, REPLIES)).resolves.toBeUndefined()
+    await expect(W({})).resolves.toBeUndefined()
+  })
+
+  it('a nested object or array (a nested relational write) = INVALID', async () => {
+    expect(await refusal(() => W({ linked_quote: { create: [{ title: 'x' }] } }))).toBe('INVALID')
+    expect(await refusal(() => W({ linked_quote: { update: { id: 2 } } }))).toBe('INVALID')
+    expect(await refusal(() => W({ price: [1, 2] }))).toBe('INVALID')
+    expect(await refusal(() => W({ price: Number.NaN }))).toBe('INVALID')
+    expect(await refusal(() => W({ tags: [{ tags_id: 1 }] }))).toBe('INVALID')
+  })
+
+  it('the sharing field is never writable, in any letter case', async () => {
+    expect(await refusal(() => W({ supplier: 'sup-b' }))).toBe('NOT_ALLOWED')
+    expect(await refusal(() => W({ SUPPLIER: null }))).toBe('NOT_ALLOWED')
+  })
+
+  it('an alias / O2M / M2M / M2A field = NOT_ALLOWED', async () => {
+    expect(await refusal(() => W({ replies: 5 }))).toBe('NOT_ALLOWED')
+    expect(await refusal(() => W({ tags: 5 }))).toBe('NOT_ALLOWED')
+    expect(await refusal(() => W({ subject: 1 }))).toBe('NOT_ALLOWED')
+    expect(await refusal(() => W({ notes_group: 'x' }))).toBe('NOT_ALLOWED')
+    expect(await refusal(() => W({ files: 'f1' }))).toBe('NOT_ALLOWED')
+  })
+
+  it('an M2O to a row the organisation cannot see = NOT_FOUND; a visible row passes', async () => {
+    state.mays.set('quotes:3', 'read')
+    await expect(W({ linked_quote: 3 })).resolves.toBeUndefined()
+    await expect(W({ linked_quote: null })).resolves.toBeUndefined()
+    expect(await refusal(() => W({ linked_quote: 2 }))).toBe('NOT_FOUND')
+    expect(await refusal(() => W({ linked_quote: true }))).toBe('INVALID')
+  })
+
+  it('an M2O whose target collection has no view in the workspace = NOT_FOUND', async () => {
+    state.mays.set('contacts:9', 'edit')
+    expect(await refusal(() => W({ contact: 9 }))).toBe('NOT_FOUND')
+  })
+
+  it('an m2o-marked field (special or interface) with no plain M2O relation row = NOT_ALLOWED (fail closed)', async () => {
+    // A writable column that looks like a link but whose relation row is missing (dropped,
+    // renamed, never created): the target-visibility check cannot run, so the write is refused.
+    const view = { ...QUOTES, readable: [...QUOTES.readable, 'buyer', 'owner_ref', 'lead'] }
+    view.writable = [...view.writable, 'buyer', 'owner_ref', 'lead']
+    state.fields.push(
+      { collection: 'quotes', field: 'buyer', type: 'uuid', special: ['m2o'], interface: null },
+      {
+        collection: 'quotes',
+        field: 'owner_ref',
+        type: 'integer',
+        special: null,
+        interface: 'select-dropdown-m2o'
+      },
+      { collection: 'quotes', field: 'lead', type: 'integer', special: ['M2O'], interface: 'input' }
+    )
+    state.mays.set('suppliers:sup-b', 'edit')
+    for (const k of ['buyer', 'owner_ref', 'lead']) {
+      expect(await refusal(() => W({ [k]: 'sup-b' }, view)), k).toBe('NOT_ALLOWED')
+      expect(await refusal(() => W({ [k]: null }, view)), `${k} null`).toBe('NOT_ALLOWED')
+    }
+    // A plain scalar column with no relation marker still passes.
+    await expect(W({ price: 3 })).resolves.toBeUndefined()
+  })
+
+  it('a failed metadata or view read = BUSY', async () => {
+    state.metaThrows = true
+    expect(await refusal(() => W({ price: 1 }))).toBe('BUSY')
+    state.metaThrows = false
+    state.viewThrows = true
+    expect(await refusal(() => W({ linked_quote: 3 }))).toBe('BUSY')
   })
 })

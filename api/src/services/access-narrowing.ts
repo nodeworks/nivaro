@@ -1,5 +1,6 @@
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
+import { gatesUnrestricted } from './access-gates-open.js'
 import { describeNarrowing, type NarrowingFacts } from './access-words.js'
 import { appMap } from './app-state.js'
 import { getAllowedFields } from './permissions.js'
@@ -72,12 +73,13 @@ export async function narrowingFacts(
         ? null
         : await getAllowedFields(user, 'read', collection).catch(() => null)
       const f: NarrowingFacts = {
-        rowFilter: !!gates.rowFilter,
+        // A partner wall narrows like a row rule (the words stay generic).
+        rowFilter: !!gates.rowFilter || !!gates.partner,
         scopes,
         fieldsLimited: Array.isArray(fields) && !fields.includes('*'),
         strict: gates.strict?.label ?? null
       }
-      if (f.rowFilter || f.scopes.length > 0 || f.fieldsLimited || f.strict) facts = f
+      if (!gatesUnrestricted(gates) || f.fieldsLimited) facts = f
     }
   }
   cache.set(key, { at: Date.now(), facts })

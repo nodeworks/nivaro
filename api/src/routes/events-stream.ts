@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { markEndlessStream } from '../lib/drain-streams.js'
 import { authenticate, requireAuth } from '../middleware/authenticate.js'
+import { partnerWallOf } from '../services/partner/wall.js'
 import { can } from '../services/permissions.js'
 import { bindFromRequest, type SocketBind } from '../services/socket-access.js'
 import { type SseEvent, sseEventForTenant, subscribeSse } from '../services/sse-hub.js'
@@ -69,10 +70,24 @@ async function readableOf(
   return new Set(checks.filter((c): c is string => c != null))
 }
 
+/** Partner workspaces: this stream is internal. A partner caller (or a denied wall) is answered
+ *  like a missing route; partners have their own event stream on the partner API. */
+async function partnerRefused(
+  user: Parameters<typeof partnerWallOf>[0],
+  req: object
+): Promise<boolean> {
+  try {
+    return (await partnerWallOf(user, req)).kind !== 'internal'
+  } catch {
+    return true
+  }
+}
+
 export async function eventsStreamRoutes(app: FastifyInstance) {
   /** Mint a one-shot connect ticket (ws-token precedent) — the ONLY way a
    *  credential-less EventSource may authenticate; 60s TTL, single use. */
-  app.get('/ticket', { preHandler: [authenticate, requireAuth] }, async (req) => {
+  app.get('/ticket', { preHandler: [authenticate, requireAuth] }, async (req, reply) => {
+    if (await partnerRefused(req.user, req)) return reply.code(404).send({ error: 'Not found' })
     // The ticket remembers what signed this request in (#1719, H1): the stream it opens ends
     // with that session, View-as, token or API key, and acts as the key when it is one.
     // The same ticket opens /events/stream, /graphql/stream and a graphql-ws connection (#1749).
@@ -108,6 +123,7 @@ export async function eventsStreamRoutes(app: FastifyInstance) {
     // revoked or expired, account no longer active) at the next heartbeat. A sign-in with
     // nothing to bind to opens no stream.
     if (!signedIn || !bind) return reply.code(401).send({ error: 'Unauthorized' })
+    if (await partnerRefused(signedIn, req)) return reply.code(404).send({ error: 'Not found' })
     let user = signedIn
 
     // Per-connection collection filter. Unauthorized collections are dropped
@@ -216,6 +232,13 @@ export async function eventsStreamRoutes(app: FastifyInstance) {
     // per-collection read answers are dropped then, so a role or policy change applies to this
     // stream within one heartbeat instead of lasting as long as the connection.
     const stillSignedIn = async (): Promise<boolean> => {
+      // The partner wall first, OUTSIDE the fail-open catch below (partnerWallOf never throws):
+      // a sign-in the wall no longer reads as internal (a partner caller, a denied wall) never
+      // keeps the internal stream past this heartbeat.
+      const wall = await inTenant(() => partnerWallOf(user)).catch(() => ({
+        kind: 'deny' as const
+      }))
+      if (wall.kind !== 'internal') return false
       try {
         const r = await inTenant(() => recheckStreamIdentity(app.redis, userId, streamBind, last))
         if (!r.identity) return false

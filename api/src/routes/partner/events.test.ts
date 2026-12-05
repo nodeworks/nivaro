@@ -13,6 +13,18 @@ const PROOF = randomBytes(24).toString('hex')
 const HOST = 'partners.example.com'
 
 const h = vi.hoisted(() => ({ signedIn: true }))
+const redis = {
+  counters: new Map<string, number>(),
+  throws: false,
+  incr: async (k: string) => {
+    if (redis.throws) throw new Error('connect ECONNREFUSED 10.0.0.5:6379')
+    const n = (redis.counters.get(k) ?? 0) + 1
+    redis.counters.set(k, n)
+    return n
+  },
+  ttl: async () => 100,
+  expire: async () => 1
+}
 vi.mock('../../middleware/authenticate.js', () => ({
   authenticate: vi.fn(async (req: { user?: unknown; authMethod?: string; session?: unknown }) => {
     if (!h.signedIn) throw Object.assign(new Error('Unauthorized'), { statusCode: 401 })
@@ -54,7 +66,7 @@ beforeAll(async () => {
     PARTNER_HOST_PROOF: PROOF
   })
   app = Fastify({ logger: false })
-  app.decorate('redis', {} as never)
+  app.decorate('redis', redis as never)
   await app.register(partnerApiRoutes, { prefix: '/api/partner' })
   await app.listen({ port: 0, host: '127.0.0.1' })
   base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`
@@ -64,6 +76,29 @@ afterAll(async () => {
 })
 
 const partnerHeaders = { host: HOST, [PARTNER_PROOF_HEADER]: PROOF }
+
+describe('GET /api/partner/events rate limit', () => {
+  it('answers RATE_LIMITED over the limit and BUSY when Redis fails', async () => {
+    const { PARTNER_API_RATE_MAX } = await import('./guard.js')
+    const { currentTenantKey } = await import('../../services/tenant-rooms.js')
+    const get = () =>
+      app.inject({ method: 'GET', url: '/api/partner/events', headers: partnerHeaders })
+    redis.counters.set(
+      `nvr:partner-api:${currentTenantKey()}:33333333-3333-4333-8333-333333333333`,
+      PARTNER_API_RATE_MAX
+    )
+    const over = await get()
+    expect(over.statusCode).toBe(429)
+    expect(over.json().error.code).toBe('RATE_LIMITED')
+    redis.counters.clear()
+    redis.throws = true
+    const busy = await get()
+    redis.throws = false
+    expect(busy.statusCode).toBe(503)
+    expect(busy.json().error.code).toBe('BUSY')
+    redis.counters.clear()
+  })
+})
 
 describe('GET /api/partner/events', () => {
   it('answers NOT_FOUND off a partner host', async () => {

@@ -168,6 +168,8 @@ async function logged(opts: Parameters<typeof logActivity>[0]): Promise<void> {
   }
 }
 
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
 /** Mails one invite link; false when it did not leave. */
 async function mailInvite(o: {
   to: string
@@ -240,14 +242,14 @@ export async function createPartnerInvite(
   const existing = await accountExists(db, email)
   const send = !needsStaffApproval && !existing
   const origin = send ? partnerInviteOrigin(cfg, ws.workspaceId) : null
-  if (send && !origin)
-    throw asStaff
-      ? partnerAdminError(
-          409,
-          'PARTNER_NO_ACTIVE_HOST',
-          'This workspace has no active partner host for the invitation link.'
-        )
-      : refuse('BUSY')
+  // Staff learn about a missing host; an org admin's request never differs by address (a missing
+  // host just means no mail leaves, like for any other address that is not mailed).
+  if (asStaff && send && !origin)
+    throw partnerAdminError(
+      409,
+      'PARTNER_NO_ACTIVE_HOST',
+      'This workspace has no active partner host for the invitation link.'
+    )
 
   const code = randomBytes(32).toString('base64url')
   const now = new Date()
@@ -275,16 +277,44 @@ export async function createPartnerInvite(
     })
   })
   if (send && origin) {
-    const ok = await mailInvite({
+    const mail = {
       to: email,
       code,
       origin,
       orgName: String(org.name ?? ''),
       workspaceName: ws.name
-    })
-    if (!ok) {
-      await db('nivaro_partner_invites').where({ id: inviteId }).update({ revoked_at: new Date() })
-      throw refuse('BUSY')
+    }
+    const revoke = () =>
+      db('nivaro_partner_invites')
+        .where({ id: inviteId })
+        .update({ revoked_at: new Date() })
+        .catch((err) => {
+          app.log?.warn(
+            { err: errText(err), inviteId, orgId: String(org.id) },
+            'partner invite: the unsent invitation could not be revoked'
+          )
+        })
+    if (asStaff) {
+      if (!(await mailInvite(mail))) {
+        await revoke()
+        throw refuse('BUSY')
+      }
+    } else {
+      // An org admin's request never waits on the mailer and never learns its outcome: the answer
+      // is the same for a new address, an existing account and a failed send. A failure is logged
+      // (invite and organisation ids only, never the address) and the invitation revoked.
+      const warn = (why: string) =>
+        app.log?.warn({ inviteId, orgId: String(org.id) }, `partner invite: ${why}`)
+      void mailInvite(mail)
+        .then((ok) => {
+          if (ok) return undefined
+          warn('the invitation mail was not sent')
+          return revoke()
+        })
+        .catch(() => {
+          warn('the invitation mail failed')
+          return revoke()
+        })
     }
   }
   await logged({
@@ -482,6 +512,11 @@ export async function acceptPartnerInvite(
         throw refuse('NOT_FOUND')
       const email = String(invite.email ?? '').toLowerCase()
       if (!ADDRESS_RE.test(email) || (await accountExists(trx, email))) throw refuse('NOT_FOUND')
+      // Nivaro Hub: the ONE offboard guard every path that leaves an account ACTIVE runs
+      // (services/hub/people/block.ts; Hub mode only, a no-op elsewhere). An address the Hub
+      // still blocks never becomes an account here, answered like any other refusal (NOT_FOUND).
+      const { emailOffboarded } = await import('../hub/people/block.js')
+      if (await emailOffboarded({ email })) throw refuse('NOT_FOUND')
       // Claim the invite: only one acceptance wins a race.
       const claimed = await trx('nivaro_partner_invites')
         .where({ id: Number(invite.id) })

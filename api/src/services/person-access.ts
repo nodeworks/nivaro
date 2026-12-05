@@ -1,5 +1,6 @@
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
+import { gatesUnrestricted } from './access-gates-open.js'
 import {
   humanCollection,
   type PersonCollectionFact,
@@ -187,10 +188,11 @@ export async function summarizePersonAccess(
     readable.map(async (c) => {
       const label = humanCollection(c, names.get(c))
       const gates = await compileAccessGates(user, c)
-      const narrowed = !!gates.rowFilter || gates.scopes.length > 0 || !!gates.strict
+      const narrowed = !gatesUnrestricted(gates)
       // Unnarrowed: what they see IS the whole table, so its size is theirs
       // to know. Narrowed: the table's size is computed for admins only.
-      const tableSize = async () => sizes.get(c) ?? (await countVisible({ ...gates, bypass: true }))
+      const tableSize = async () =>
+        sizes.get(c) ?? (await countVisible({ ...gates, bypass: true, partner: null }))
       const visible = narrowed ? await countVisible(gates) : await tableSize()
       const total = narrowed ? (opts.viewerIsAdmin ? await tableSize() : null) : visible
       // Stats lag a little; never print "4,300 of 4,271".
@@ -215,7 +217,7 @@ export async function summarizePersonAccess(
         can_create: canCreate,
         can_delete: canDelete,
         scopes,
-        row_filter: !!gates.rowFilter,
+        row_filter: !!gates.rowFilter || !!gates.partner,
         strict: gates.strict?.label ?? null
       }
     })
