@@ -127,7 +127,8 @@ describe('ready-to-send visibility', () => {
       permitted: true,
       rowFilter: null,
       scopes: [],
-      strict: null
+      strict: null,
+      partner: null
     }) as AccessGates
 
   it('keeps only the records the viewer can read, judged per collection', async () => {

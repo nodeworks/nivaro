@@ -26,6 +26,9 @@ import { mentionReceipts, receiptKey } from '../services/mention-receipts.js'
 import { sendTeamsNotification } from '../services/microsoft.js'
 import { notifyUser } from '../services/notification-channels.js'
 import { renderNotificationTemplate } from '../services/notification-templates.js'
+import { partnerTablesPresent } from '../services/partner/config.js'
+import { notifyPartnerOrg } from '../services/partner/notify.js'
+import { partnerMayOn, partnerPreviewUser, partnerWallOf } from '../services/partner/wall.js'
 import { can } from '../services/permissions.js'
 import { resolveStateOwners } from '../services/pipeline-engine.js'
 import { recordDisplayRef } from '../services/record-display-ref.js'
@@ -61,6 +64,8 @@ interface CommentRow {
   field?: string | null
   resolved_at?: Date | null
   resolved_by?: string | null
+  /** Migration 603: the partner organisation's thread this comment belongs to; null = internal. */
+  partner_org_id?: string | null
 }
 
 interface MentionUserRow {
@@ -213,6 +218,58 @@ async function fieldCommentListeners(
   }
 }
 
+// ─── Partner threads (partner workspaces) ───────────────────────────────────
+
+/** Whether this app keeps partner threads (nivaro_comments.partner_org_id arrives with the
+ *  partner tables, migration 603). Never throws. */
+async function partnerThreadsOn(): Promise<boolean> {
+  return partnerTablesPresent().catch(() => false)
+}
+
+/** The organisation's own id (as stored) when it is ACTIVE and sees this record right now (a
+ *  preview caller for it, at least 'read'); null otherwise. Staff post into an organisation's
+ *  thread only then, and the row carries this id, never the one the request spelled. Never
+ *  throws: a failure = null. */
+async function orgSeesRecord(
+  orgId: string,
+  collection: string,
+  item: string
+): Promise<string | null> {
+  try {
+    const org = (await db('nivaro_partner_orgs').where('id', orgId).first('id', 'status')) as
+      | { id: unknown; status: unknown }
+      | undefined
+    if (!org || org.id == null || org.status !== 'active') return null
+    const id = String(org.id)
+    const preview = await partnerPreviewUser(id)
+    const wall = await partnerWallOf(preview)
+    if (wall.kind !== 'partner') return null
+    return (await partnerMayOn(wall.caller, collection, item)) != null ? id : null
+  } catch {
+    return null
+  }
+}
+
+/** Organisation id (lower case) → name, for the threads a list shows. Never throws. */
+async function partnerOrgNames(ids: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  if (ids.length === 0) return out
+  try {
+    const rows = (await db('nivaro_partner_orgs')
+      .whereIn('id', [...new Set(ids)])
+      .select('id', 'name')) as Array<{ id: unknown; name: unknown }>
+    for (const r of rows) out.set(String(r.id).toLowerCase(), String(r.name ?? ''))
+  } catch {
+    /* names are a label: the id still says which thread */
+  }
+  return out
+}
+
+const PARTNER_THREAD_REFUSED = {
+  error: 'That organisation cannot see this record, so it has no thread here.',
+  code: 'PARTNER_THREAD_REFUSED'
+}
+
 // ─── Routes ─────────────────────────────────────────────────────────────────
 
 /** The 400 body when `text` links a file the writer cannot open (new links only). */
@@ -234,6 +291,18 @@ async function fileIdsRefused(
 
 export async function commentsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireAuth)
+  // Partner workspaces: these are the INTERNAL comment routes. A partner caller (or a denied
+  // wall) is answered like a missing route; partners comment through the partner API.
+  app.addHook('preHandler', async (req, reply) => {
+    if (!req.user) return
+    let internal = false
+    try {
+      internal = (await partnerWallOf(req.user, req)).kind === 'internal'
+    } catch {
+      internal = false
+    }
+    if (!internal) return reply.code(404).send({ error: 'Not found' })
+  })
   // Idempotency-Key on a comment write (post, edit, delete, resolve, react): an app's
   // automatic retry after a lost answer gets the first answer, never a second comment or a
   // reaction toggled back off. Runs after authentication.
@@ -252,6 +321,7 @@ export async function commentsRoutes(app: FastifyInstance) {
 
     const fieldCols = await hasFieldCommentColumns()
     const metaCol = await hasCommentMetaColumn()
+    const partnerCol = await partnerThreadsOn()
     const allComments = (await db('nivaro_comments as c')
       .leftJoin('nivaro_users as u', 'c.user', 'u.id')
       .where({ 'c.collection': collection, 'c.item': item })
@@ -268,6 +338,7 @@ export async function commentsRoutes(app: FastifyInstance) {
         'c.deleted_by',
         ...(fieldCols ? ['c.field', 'c.resolved_at'] : []),
         ...(metaCol ? ['c.meta'] : []),
+        ...(partnerCol ? ['c.partner_org_id'] : []),
         'u.first_name',
         'u.last_name',
         'u.email'
@@ -284,6 +355,13 @@ export async function commentsRoutes(app: FastifyInstance) {
       ? await fieldCommentGate(req.user!, !!req.isAdmin, collection)
       : () => true
     const comments = allComments.filter((c) => mayReadField(c.field))
+    // Partner threads: staff see which organisation each thread belongs to, by name.
+    const orgNames = await partnerOrgNames(
+      comments
+        .map((c) => c.partner_org_id)
+        .filter((v): v is string => !!v)
+        .map(String)
+    )
 
     // Edit history: how many earlier versions each comment has (edited = at least one).
     const ids0 = comments.map((c) => c.id)
@@ -462,7 +540,12 @@ export async function commentsRoutes(app: FastifyInstance) {
       field: c.field ?? null,
       resolved_at: c.resolved_at ?? null,
       // Mirrored in from GitLab: badge + the GitLab author's name (never the link / note ids).
-      tracker: c.deleted_at ? null : trackerBadgeOf(c.meta)
+      tracker: c.deleted_at ? null : trackerBadgeOf(c.meta),
+      // Partner workspaces: the organisation thread this comment belongs to (null = internal).
+      partner_org_id: c.partner_org_id ? String(c.partner_org_id) : null,
+      partner_org_name: c.partner_org_id
+        ? (orgNames.get(String(c.partner_org_id).toLowerCase()) ?? null)
+        : null
     }))
 
     return { data }
@@ -618,12 +701,20 @@ export async function commentsRoutes(app: FastifyInstance) {
       /** A line comment (grid `row_comments`): the record the line belongs to. A mention then
        *  opens that record, when the line really is one of its lines and the writer may open it. */
       on_parent?: { collection?: string; item?: string | number }
+      /** Partner workspaces: post into this organisation's thread (staff only; the organisation
+       *  must see the record now, else 422). */
+      partner_org_id?: string | null
     }
   }>('/', async (req, reply) => {
     const body = req.body
     if (!body?.collection || !body?.item || !body?.text) {
       return reply.code(400).send({ error: 'collection, item and text are required' })
     }
+    const rawOrg = body.partner_org_id
+    if (rawOrg != null && rawOrg !== '' && (typeof rawOrg !== 'string' || rawOrg.length > 64)) {
+      return reply.code(400).send({ error: 'partner_org_id must be an organisation id' })
+    }
+    const askedOrgId = typeof rawOrg === 'string' && rawOrg !== '' ? rawOrg : null
     // #3232: a comment on one field of the record (`field`), else on the whole record.
     const field = cleanCommentField(body.field)
     if (field === 'invalid') {
@@ -665,6 +756,15 @@ export async function commentsRoutes(app: FastifyInstance) {
     // A comment may only link files its writer can open.
     const unreadable = await fileIdsRefused(req, body.text)
     if (unreadable) return reply.code(400).send(unreadable)
+    // An organisation's thread hangs on a whole record an active organisation sees right now.
+    let partnerOrgId: string | null = null
+    if (askedOrgId) {
+      partnerOrgId =
+        body.collection === 'nivaro_revisions' || field || !(await partnerThreadsOn())
+          ? null
+          : await orgSeesRecord(askedOrgId, body.collection, String(body.item))
+      if (!partnerOrgId) return reply.code(422).send(PARTNER_THREAD_REFUSED)
+    }
 
     const userId = req.user!.id
     const id = randomUUID()
@@ -678,8 +778,17 @@ export async function commentsRoutes(app: FastifyInstance) {
       text: body.text,
       created_at: now,
       updated_at: now,
-      ...(field ? { field } : {})
+      ...(field ? { field } : {}),
+      ...(partnerOrgId ? { partner_org_id: partnerOrgId } : {})
     })
+    // A staff reply into an organisation's thread tells that organisation (fixed text, never
+    // the comment; off the request, never fails it).
+    if (partnerOrgId)
+      void notifyPartnerOrg(app, partnerOrgId, {
+        kind: 'comment_reply',
+        collection: body.collection,
+        item: String(body.item)
+      })
     // GitLab sync: a whole-issue comment on a linked issue goes to GitLab (outbox, background
     // pool; never slows or fails this request).
     void commentWritten(id, body.collection, field || null)

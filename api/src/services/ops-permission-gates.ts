@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'f
 import { db } from '../db/index.js'
 import { authenticate, requireAdminOrPermission } from '../middleware/authenticate.js'
 import type { User } from '../types.js'
+import { gatesUnrestricted } from './access-gates-open.js'
 import { can, getAllowedFields } from './permissions.js'
 import { compileAccessGates } from './record-access.js'
 import { hasPermission } from './special-permissions.js'
@@ -44,7 +45,7 @@ export async function readsCollectionsInFull(
   for (const c of collections as string[]) {
     try {
       const g = await compileAccessGates(user as User, c)
-      if (!g.permitted || g.rowFilter || g.scopes.length > 0 || g.strict) return false
+      if (!gatesUnrestricted(g)) return false
       const fields = await getAllowedFields(user as User, 'read', c)
       if (fields !== null && !fields.includes('*')) return false
     } catch {
