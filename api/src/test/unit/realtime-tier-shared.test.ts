@@ -658,6 +658,10 @@ describe('realtime tier on a Hub shared deployment (NIVARO_ROLE=realtime, many a
       await waitFor(() => s.body().includes(': connected'))
       expect(seen.calls).toContainEqual(['identity', 'app-a'])
       expect(seen.calls).toContainEqual(['checkBind', 'app-a'])
+      // The partner account check asked A (never B, never no app) whether it has partner tables.
+      const tables = seen.calls.filter(([k]) => k === 'partnerTables').map(([, t]) => t)
+      expect(tables).toContain('app-a')
+      expect(tables.every((t) => t === 'app-a')).toBe(true)
     } finally {
       s.close()
     }

@@ -24,6 +24,23 @@ vi.mock('../../../services/partner/config.js', () => ({
   }
 }))
 
+// currentTenantKey can be made to throw once when the relay start (startRelay) reads it — that
+// read must stay inside its try. app-state's own reads (the relay box, listeners) are untouched.
+const tk = vi.hoisted(() => ({ throwNext: 0 }))
+vi.mock('../../../services/tenant-rooms.js', async (orig) => {
+  const real = await orig<typeof import('../../../services/tenant-rooms.js')>()
+  return {
+    ...real,
+    currentTenantKey: () => {
+      if (tk.throwNext > 0 && /\bstartRelay\b/.test(new Error().stack ?? '')) {
+        tk.throwNext--
+        throw new Error('no tenant store')
+      }
+      return real.currentTenantKey()
+    }
+  }
+})
+
 const r = vi.hoisted(() => {
   const subs = { conn: null as unknown, published: [] as Array<[string, string]> }
   return subs
@@ -104,6 +121,30 @@ describe('partner bus relay', () => {
     expect(good.subscribe).toHaveBeenCalled()
     off1()
     off2()
+  })
+
+  it('never rejects when reading the tenant fails: no relay this time, the next listener retries', async () => {
+    const rejections: unknown[] = []
+    const onRejection = (err: unknown) => rejections.push(err)
+    process.on('unhandledRejection', onRejection)
+    try {
+      const unused = fakeConn()
+      tk.throwNext = 1
+      const off1 = onPartnerEvent(() => {})
+      await tick()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(tk.throwNext).toBe(0)
+      expect(rejections).toEqual([])
+      expect(unused.subscribe).not.toHaveBeenCalled()
+      const good = fakeConn()
+      const off2 = onPartnerEvent(() => {})
+      await tick()
+      expect(good.subscribe).toHaveBeenCalled()
+      off1()
+      off2()
+    } finally {
+      process.off('unhandledRejection', onRejection)
+    }
   })
 })
 
