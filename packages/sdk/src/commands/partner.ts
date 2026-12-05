@@ -159,7 +159,7 @@ export const partnerCommands = {
     }),
   updateMember: (
     userId: PartnerId,
-    patch: { status?: 'active' | 'disabled'; is_org_admin?: boolean }
+    patch: { status?: 'disabled'; is_org_admin?: boolean }
   ) => cmd<unknown>('PATCH', `/partner/team/${seg(userId)}`, undefined, patch),
   activity: (query: { since?: string; limit?: number } = {}) =>
     cmd<Record<string, unknown>[]>('GET', '/partner/activity', {
@@ -204,7 +204,7 @@ export interface PartnerClient {
   invite(email: string): Promise<{ status: 'sent' | 'waiting_for_staff' }>
   updateMember(
     userId: PartnerId,
-    patch: { status?: 'active' | 'disabled'; is_org_admin?: boolean }
+    patch: { status?: 'disabled'; is_org_admin?: boolean }
   ): Promise<unknown>
   activity(query?: { since?: string; limit?: number }): Promise<Record<string, unknown>[]>
   acceptInvite(input: { code: string; name: string; password: string }): Promise<unknown>

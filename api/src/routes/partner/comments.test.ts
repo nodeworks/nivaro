@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { A1, A2, B1, boot, ctx, h, hdr, ORG_A, ORG_B, STAFF, shutdown } from './test-harness.js'
+import { A1, A2, B1, boot, expectRateLimited, ctx, h, hdr, ORG_A, ORG_B, STAFF, shutdown } from './test-harness.js'
 
 // Partner comments routes. The shared harness (schema, host, callers) is ./test-harness.ts.
 vi.mock('../../db/index.js', async (orig) =>
@@ -154,5 +154,11 @@ describe('partner comments', () => {
   it('refuses without a session and for a non-partner', async () => {
     expect((await ctx.app.inject({ method: 'GET', url, headers: hdr() })).statusCode).toBe(401)
     expect((await ctx.app.inject({ method: 'GET', url, headers: hdr(STAFF) })).statusCode).toBe(404)
+  })
+})
+
+describe('partner comments rate limit', () => {
+  it('answers RATE_LIMITED over the limit and BUSY when Redis fails', async () => {
+    await expectRateLimited({ method: 'GET', url: '/api/partner/records/quotes/1/comments', user: A1 })
   })
 })

@@ -1,16 +1,15 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../../db/index.js'
-import { authenticate } from '../../middleware/authenticate.js'
 import { parseStoredTarget } from '../../services/notification-target.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
-import { requirePartnerCaller } from './guard.js'
+import { partnerCallerChain } from './guard.js'
 
 const LIST_LIMIT = 50
 const READ_MAX_IDS = 200
 
 /** The caller's partner notifications (category 'partner' only; every other kind is internal). */
 export async function notificationsRoutes(app: FastifyInstance): Promise<void> {
-  const pre = [authenticate, requirePartnerCaller]
+  const pre = partnerCallerChain
 
   app.get('/notifications', { preHandler: pre }, async (req) => {
     const caller = req.partnerCaller

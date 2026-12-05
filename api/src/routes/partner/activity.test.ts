@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { A2, boot, ctx, hdr, ORG_A, STAFF, shutdown } from './test-harness.js'
+import { A2, boot, expectRateLimited, ctx, hdr, ORG_A, STAFF, shutdown } from './test-harness.js'
 
 // Partner activity routes. The shared harness (schema, host, callers) is ./test-harness.ts.
 vi.mock('../../db/index.js', async (orig) =>
@@ -68,5 +68,11 @@ describe('partner activity', () => {
   it('refuses an internal caller and no session', async () => {
     expect((await get('', STAFF)).statusCode).toBe(404)
     expect((await get('', null)).statusCode).toBe(401)
+  })
+})
+
+describe('partner activity rate limit', () => {
+  it('answers RATE_LIMITED over the limit and BUSY when Redis fails', async () => {
+    await expectRateLimited({ method: 'GET', url: '/api/partner/activity', user: A2 })
   })
 })

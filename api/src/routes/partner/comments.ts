@@ -1,13 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { db } from '../../db/index.js'
-import { authenticate } from '../../middleware/authenticate.js'
 import { partnerAudit, partnerOrgNames } from '../../services/partner/audit.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
 import { partnerItemKey } from '../../services/partner/shares.js'
 import { partnerMayOn } from '../../services/partner/wall.js'
 import { announceRecordAspect } from '../../services/record-events.js'
-import { requirePartnerCaller } from './guard.js'
+import { partnerCallerChain } from './guard.js'
 
 export const PARTNER_COMMENT_MAX = 10_000
 
@@ -46,7 +45,7 @@ function storedForm(text: string): string {
  * Staff who write in the thread read as "Staff".
  */
 export async function commentsRoutes(app: FastifyInstance): Promise<void> {
-  const pre = [authenticate, requirePartnerCaller]
+  const pre = partnerCallerChain
 
   app.get<{ Params: { collection: string; id: string } }>(
     '/records/:collection/:id/comments',

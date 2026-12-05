@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../../db/index.js'
-import { authenticate } from '../../middleware/authenticate.js'
 import { deleteFile } from '../../services/files.js'
 import { partnerAudit } from '../../services/partner/audit.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
@@ -13,7 +12,7 @@ import { partnerItemKey } from '../../services/partner/shares.js'
 import type { PartnerCaller } from '../../services/partner/types.js'
 import { partnerMayOn } from '../../services/partner/wall.js'
 import { sendPartnerFile, storePartnerFile } from '../../services/partner-files.js'
-import { requirePartnerCaller } from './guard.js'
+import { partnerCallerChain } from './guard.js'
 
 /** Largest partner upload. */
 export const PARTNER_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
@@ -44,7 +43,7 @@ async function grantingRecord(
  * download of any file the partner may read. Every refusal is a partner envelope code.
  */
 export async function filesRoutes(app: FastifyInstance): Promise<void> {
-  const pre = [authenticate, requirePartnerCaller]
+  const pre = partnerCallerChain
 
   app.get<{ Params: { collection: string; id: string } }>(
     '/records/:collection/:id/files',

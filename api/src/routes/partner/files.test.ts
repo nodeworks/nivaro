@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { A1, B1, boot, ctx, h, hdr, ORG_A, shutdown } from './test-harness.js'
+import { A1, B1, boot, expectRateLimited, ctx, h, hdr, ORG_A, shutdown } from './test-harness.js'
 
 // Partner files routes. The shared harness (schema, host, callers) is ./test-harness.ts.
 vi.mock('../../db/index.js', async (orig) =>
@@ -163,5 +163,11 @@ describe('partner files', () => {
       headers: hdr(A1)
     })
     expect(bad.statusCode).toBe(404)
+  })
+})
+
+describe('partner files rate limit', () => {
+  it('answers RATE_LIMITED over the limit and BUSY when Redis fails', async () => {
+    await expectRateLimited({ method: 'GET', url: '/api/partner/files/f1', user: A1 })
   })
 })
