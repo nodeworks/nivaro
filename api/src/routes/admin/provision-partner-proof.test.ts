@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 const h = vi.hoisted(() => ({
   hosts: [] as Array<Record<string, unknown>>,
-  updates: [] as Array<{ where: unknown; patch: Record<string, unknown> }>,
+  updates: [] as Array<{ where: Record<string, unknown>; patch: Record<string, unknown> }>,
   connections: [] as Array<{ client: string; connection: string }>,
   destroyed: 0,
   forgets: 0,
@@ -168,7 +168,8 @@ describe('PUT /admin/provision/partner-hosts/:hostname/proof-hash', () => {
     const res = await put('suppliers.acme.test', { proof_hash: HASH })
     expect(res.statusCode).toBe(409)
     expect(h.hosts[0]).toMatchObject({ status: 'disabled', proof_hash: null })
-    for (const u of h.updates) expect(u.where.nots).toContainEqual(['status', 'disabled'])
+    for (const u of h.updates)
+      expect(u.where.nots as unknown[]).toContainEqual(['status', 'disabled'])
   })
 
   it('finds the host by its normalised name (case, port, trailing dot on either side)', async () => {
