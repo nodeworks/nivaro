@@ -235,6 +235,7 @@ const SHARED: Record<string, string> = {
   'middleware/authenticate.ts :: identityRegistered': REGISTRY,
   'middleware/authenticate.ts :: identitySeamAttached': REGISTRY,
   'middleware/authenticate.ts :: identitySeams': WEAK,
+  'services/partner/extension-api.ts :: callerOfRequest': WEAK,
   'plugins/api-logger.ts :: internalDispatchStamps':
     "random one-request tokens of this process's in-process dispatches, removed as soon as read",
   'plugins/api-logger.ts :: internalDispatchTokens':
