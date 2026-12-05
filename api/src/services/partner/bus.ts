@@ -53,12 +53,16 @@ function parseEvent(v: unknown): PartnerBusEvent | null {
       const fields = Array.isArray(e.changedFields)
         ? e.changedFields.filter((f): f is string => typeof f === 'string').slice(0, 50)
         : undefined
+      const touch = e.touch === true
+      const workspace = touch ? s('workspace') : null
       return {
         kind: 'record_changed',
         collection,
         item,
         ...(fields ? { changedFields: fields } : {}),
-        ...(e.action === 'create' || e.action === 'update' ? { action: e.action } : {})
+        ...(e.action === 'create' || e.action === 'update' ? { action: e.action } : {}),
+        ...(touch ? { touch: true as const } : {}),
+        ...(workspace && workspace.length <= 64 ? { workspace } : {})
       }
     }
     case 'share_added':

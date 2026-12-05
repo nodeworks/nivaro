@@ -50,6 +50,7 @@ const { PARTNER_API_RATE_MAX, partnerApiRateLimit } = await import(
 )
 const { currentTenantKey } = await import('../../../services/tenant-rooms.js')
 const fx = await import('./partner-member-fixtures.js')
+const { onPartnerEvent } = await import('../../../services/partner/bus.js')
 
 sqliteCompat()
 
@@ -371,6 +372,120 @@ describe('share (code share)', () => {
       [one.id, '1', 'reply', 'code', 'ext:efp-ops'],
       [two.id, '2', 'read', 'code', 'ext:efp-ops']
     ])
+  })
+})
+
+describe('touch', () => {
+  type Heard = import('../../../services/partner/types.js').PartnerBusEvent
+
+  it('counts the active organisations that see the record now, in the asked workspace', async () => {
+    const a = await fx.seedOrg(d, { item: '1' })
+    const b = await fx.seedOrg(d, { item: '2' })
+    const off = await fx.seedOrg(d, { item: '3', status: 'disabled' })
+    const late = await fx.seedOrg(d, { item: '4' })
+    const other = await fx.seedOrg(d, { item: '5', workspace: fx.WS_APP_ONLY })
+    await d('nivaro_partner_shares').insert([
+      { collection: 'bids', item: '1', org_id: a, may: 'read', source: 'code' },
+      { collection: 'bids', item: '1', org_id: a, may: 'reply', source: 'manual' },
+      { collection: 'bids', item: '2', org_id: b, may: 'read', source: 'code' },
+      { collection: 'bids', item: '1', org_id: off, may: 'read', source: 'code' },
+      {
+        collection: 'bids',
+        item: '1',
+        org_id: late,
+        may: 'read',
+        source: 'code',
+        expires_at: new Date(Date.now() - 1000)
+      },
+      // Shared, but its workspace has no view of bids.
+      { collection: 'bids', item: '1', org_id: other, may: 'read', source: 'code' }
+    ])
+    expect(await x.partnerExtensionTouch(app(), { collection: 'bids', item: '1' })).toBe(1)
+    expect(
+      await x.partnerExtensionTouch(app(), {
+        collection: 'bids',
+        item: 1 as never,
+        workspace: fx.WS
+      })
+    ).toBe(1)
+    expect(
+      await x.partnerExtensionTouch(app(), {
+        collection: 'bids',
+        item: '1',
+        workspace: fx.WS_APP_ONLY
+      })
+    ).toBe(0)
+    expect(await x.partnerExtensionTouch(app(), { collection: 'bids', item: '3' })).toBe(0)
+    // Let this test's pending sends go out before the next test listens.
+    await new Promise((r) => setTimeout(r, x.PARTNER_TOUCH_COALESCE_MS + 100))
+  })
+
+  it('answers 0 and sends nothing for no view, an unknown record or bad input; never throws', async () => {
+    const heard: Heard[] = []
+    const stop = onPartnerEvent((e) => heard.push(e))
+    try {
+      const a = await fx.seedOrg(d, { item: '1' })
+      await d('nivaro_partner_shares').insert({
+        collection: 'suppliers',
+        item: '1',
+        org_id: a,
+        may: 'read',
+        source: 'code'
+      })
+      const warn = vi.fn()
+      const log = { log: { warn } }
+      expect(await x.partnerExtensionTouch(log, { collection: 'suppliers', item: '1' })).toBe(0)
+      expect(await x.partnerExtensionTouch(log, { collection: 'bids', item: '99' })).toBe(0)
+      expect(await x.partnerExtensionTouch(log, { collection: 'bids; drop', item: '1' })).toBe(0)
+      expect(await x.partnerExtensionTouch(log, { collection: 'bids', item: '' })).toBe(0)
+      expect(
+        await x.partnerExtensionTouch(log, { collection: 'bids', item: '1', workspace: 'nope' })
+      ).toBe(0)
+      expect(await x.partnerExtensionTouch(log, null as never)).toBe(0)
+      holder.db = null
+      expect(await x.partnerExtensionTouch(log, { collection: 'bids', item: '1' })).toBe(0)
+      holder.db = d
+      await new Promise((r) => setTimeout(r, x.PARTNER_TOUCH_COALESCE_MS + 100))
+      expect(heard).toEqual([])
+    } finally {
+      holder.db = d
+      stop()
+    }
+  })
+
+  it('a burst of touches of one record is one bus event, ids only, marked touch', async () => {
+    const a = await fx.seedOrg(d, { item: '1' })
+    await d('nivaro_partner_shares').insert({
+      collection: 'bids',
+      item: '2',
+      org_id: a,
+      may: 'read',
+      source: 'code'
+    })
+    const heard: Heard[] = []
+    const stop = onPartnerEvent((e) => heard.push(e))
+    try {
+      for (let i = 0; i < 4; i++)
+        expect(await x.partnerExtensionTouch(app(), { collection: 'bids', item: '2' })).toBe(1)
+      expect(heard).toEqual([]) // sent at the end of the window, not per touch
+      await new Promise((r) => setTimeout(r, x.PARTNER_TOUCH_COALESCE_MS + 100))
+      expect(heard).toEqual([
+        { kind: 'record_changed', collection: 'bids', item: '2', touch: true }
+      ])
+      // The next window sends again.
+      await x.partnerExtensionTouch(app(), { collection: 'bids', item: '2', workspace: fx.WS })
+      await new Promise((r) => setTimeout(r, x.PARTNER_TOUCH_COALESCE_MS + 100))
+      expect(heard.at(-1)).toEqual({
+        kind: 'record_changed',
+        collection: 'bids',
+        item: '2',
+        touch: true,
+        workspace: fx.WS
+      })
+      expect(heard.length).toBe(2)
+    } finally {
+      stop()
+    }
   })
 })
 

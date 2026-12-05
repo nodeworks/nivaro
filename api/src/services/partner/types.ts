@@ -86,6 +86,11 @@ export type PartnerBusEvent =
       item: string
       changedFields?: string[]
       action?: 'create' | 'update' | 'delete'
+      /** An extension's explicit signal (ctx.partners.touch): no field names; the stream skips
+       *  the changed-fields rule and sends it wherever the wall shows the row at send time. */
+      touch?: true
+      /** With `touch`: only streams of this partner workspace (absent = any workspace). */
+      workspace?: string
     }
   | { kind: 'share_added' | 'share_removed'; orgId: string; collection: string; item: string }
   | { kind: 'notification'; userId: string }

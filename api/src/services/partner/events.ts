@@ -16,7 +16,8 @@ import { partnerMayOn, partnerWallOf } from './wall.js'
  * is judged against the caller's organisation at send time:
  *  - `record_changed`: only when a field the caller's view can read changed AND the row is
  *    visible to the caller's organisation (bulk notices and aspect-only changes never reach a
- *    stream);
+ *    stream); an extension's explicit signal (`touch`, ctx.partners.touch) skips the field rule
+ *    but not the wall, and a touch naming another workspace is never sent;
  *  - `share_added` / `share_removed`: only for the caller's organisation (a removal is still sent,
  *    its row no longer being visible);
  *  - `notification`: only for the caller.
@@ -157,8 +158,9 @@ export function openPartnerStream(
         // Only a change to a field the caller's view can read is news; the names stay here.
         const view = await partnerViewFor(caller.workspaceId, e.collection)
         if (!view) return
-        if (e.action !== 'create') {
-          // Only a change to a field the caller's view can read is news; a create is news.
+        if (e.action !== 'create' && e.touch !== true) {
+          // Only a change to a field the caller's view can read is news; a create is news, and
+          // so is an extension's explicit touch (it names no fields).
           if (!e.changedFields?.length) return
           const readable = new Set(view.readable.map((f) => f.toLowerCase()))
           if (!e.changedFields.some((f) => readable.has(f.toLowerCase()))) return
@@ -208,16 +210,21 @@ export function openPartnerStream(
     }
     if (e.kind === 'member_disabled' || e.kind === 'org_disabled') return
     if (e.kind === 'record_changed') {
+      // A touch scoped to another partner workspace is not for this stream.
+      if (e.touch === true && e.workspace != null && !sameId(e.workspace, caller.workspaceId))
+        return
       const key = `rc:${e.collection}:${e.item}`
       const before = pending.get(key)
+      const { workspace: _scope, ...plain } = e
       if (before && before.kind === 'record_changed') {
         const names = new Set([...(before.changedFields ?? []), ...(e.changedFields ?? [])])
         pending.set(key, {
-          ...e,
+          ...plain,
           changedFields: [...names],
-          action: e.action === 'create' || before.action === 'create' ? 'create' : e.action
+          action: e.action === 'create' || before.action === 'create' ? 'create' : e.action,
+          ...(e.touch === true || before.touch === true ? { touch: true as const } : {})
         })
-      } else pending.set(key, e)
+      } else pending.set(key, plain)
     } else pending.set(`o:${seq++}`, e)
     if (pending.size > MAX_PENDING_EVENTS) {
       pending.clear()

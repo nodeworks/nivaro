@@ -1,7 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../../db/index.js'
+import { appMap } from '../app-state.js'
 import { partnerHostOf } from '../partner-hosts.js'
-import { partnerConfig, partnerTablesPresent } from './config.js'
+import { captureTenant } from '../tenant-capture.js'
+import { emitPartnerEvent } from './bus.js'
+import { partnerConfig, partnerTablesPresent, partnerViewFor } from './config.js'
 import { type PartnerErrorCode, PartnerRefusal } from './errors.js'
 import {
   approvePartnerInvite,
@@ -20,9 +23,15 @@ import {
 } from './membership.js'
 import { notifyPartnerOrg } from './notify.js'
 import { countPartnerApiCall } from './rate-limit.js'
-import { codeSharePartnerRecord } from './shares.js'
-import { PARTNER_IDENT_RE, type PartnerMay } from './types.js'
-import { PARTNER_MAY_MANY_MAX, partnerMayOnMany, partnerWallOf } from './wall.js'
+import { codeSharePartnerRecord, partnerItemKey } from './shares.js'
+import { PARTNER_IDENT_RE, type PartnerCaller, type PartnerMay } from './types.js'
+import {
+  PARTNER_MAY_MANY_MAX,
+  partnerFieldShareOrgs,
+  partnerMayOn,
+  partnerMayOnMany,
+  partnerWallOf
+} from './wall.js'
 
 /**
  * The extension side of partner workspaces (ctx.partners in extensions/loader.ts): an extension
@@ -87,6 +96,135 @@ export async function partnerExtensionShare(
       item: done.item ?? String(input.item)
     })
   return { id: done.id as number }
+}
+
+// ─── touch: tell the partner streams a record changed ─────────────────────────
+
+/** Touches of one record within this window (per process) make one event, sent at its end. */
+export const PARTNER_TOUCH_COALESCE_MS = 1000
+
+/** record key → the pending send of this process (per app). */
+const touchWindows = appMap<string, ReturnType<typeof setTimeout>>()
+
+type TouchLog = { log?: { warn?: (o: unknown, msg?: string) => void } } | null | undefined
+
+/**
+ * ctx.partners.touch: an extension's explicit "this record changed" for the partner streams —
+ * e.g. a staff action stored in another table (a round, an answer, a file) that the partner's
+ * view of the record does not show as a field. Puts ONE `record_changed` (ids only, no field
+ * names, marked `touch`) on the partner bus at the end of a PARTNER_TOUCH_COALESCE_MS window
+ * (a burst of touches of the same record = one event); the bus relays it to the other replicas,
+ * and each stream sends it only when its organisation sees the row at send time (the wall; the
+ * changed-fields rule is skipped for a touch). `workspace` keeps it to that partner workspace.
+ *
+ * Answers how many active organisations may see the record now (0 when none, no partner view,
+ * an unknown record or the tables missing: then nothing is sent). Never throws (a failure is
+ * logged and answers 0).
+ */
+export async function partnerExtensionTouch(
+  app: TouchLog,
+  input: { collection: string; item: string | number; workspace?: string | null }
+): Promise<number> {
+  try {
+    const collection = input?.collection
+    if (typeof collection !== 'string' || !PARTNER_IDENT_RE.test(collection)) return 0
+    const raw = input?.item
+    const item = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : ''
+    if (!item || item.length > 64) return 0
+    const ws = input?.workspace == null || input.workspace === '' ? null : input.workspace
+    if (ws !== null && (typeof ws !== 'string' || !UUID_RE.test(ws))) return 0
+    if (!(await partnerTablesPresent())) return 0
+    const key = await partnerItemKey(collection, item)
+    if (key === null) return 0
+    const count = await orgsSeeing(collection, key, ws)
+    if (count > 0) scheduleTouch(collection, key, ws)
+    return count
+  } catch (err) {
+    try {
+      app?.log?.warn?.(
+        { err, collection: input?.collection },
+        'partners.touch failed; nothing was sent'
+      )
+    } catch {
+      /* no logger */
+    }
+    return 0
+  }
+}
+
+function scheduleTouch(collection: string, item: string, workspace: string | null): void {
+  const key = `${collection.toLowerCase()}\n${item}\n${lower(workspace)}`
+  if (touchWindows.has(key)) return
+  const inTenant = captureTenant()
+  const timer = setTimeout(() => {
+    void inTenant(async () => {
+      touchWindows.delete(key)
+      emitPartnerEvent({
+        kind: 'record_changed',
+        collection,
+        item,
+        touch: true,
+        ...(workspace ? { workspace } : {})
+      })
+    }).catch(() => {})
+  }, PARTNER_TOUCH_COALESCE_MS)
+  timer.unref?.()
+  touchWindows.set(key, timer)
+}
+
+/**
+ * How many active organisations see `collection` row `key` now (in `workspace`, or every partner
+ * workspace). Candidates — the organisations a share row or the sharing field names, or the
+ * owner of a child row — are each judged by the wall (partnerMayOn), never assumed.
+ */
+async function orgsSeeing(collection: string, key: string, workspace: string | null) {
+  const cfg = await partnerConfig()
+  const seen = new Set<string>()
+  for (const ws of cfg.workspaces.values()) {
+    if (workspace && lower(ws.workspaceId) !== lower(workspace)) continue
+    const view = await partnerViewFor(ws.workspaceId, collection)
+    if (!view) continue
+    let orgs: Array<Record<string, unknown>>
+    if (view.ownerField || view.parentField) {
+      // A child row: only its owner organisation can see it.
+      if (!view.ownerField || !PARTNER_IDENT_RE.test(view.ownerField)) continue
+      const row = (await db(collection).where('id', key).first(view.ownerField)) as
+        | Record<string, unknown>
+        | undefined
+      const owner = row?.[view.ownerField]
+      if (owner == null || owner === '') continue
+      orgs = await db('nivaro_partner_orgs')
+        .where('linked_item', String(owner))
+        .select('id', 'workspace_id', 'linked_item', 'status')
+    } else {
+      const shared = (await db('nivaro_partner_shares')
+        .whereIn('collection', [...new Set([collection, view.collection])])
+        .where('item', key)
+        .distinct('org_id')) as Array<{ org_id: unknown }>
+      const byField = (await partnerFieldShareOrgs(collection, key)).filter(
+        (o) => lower(o.workspaceId) === lower(ws.workspaceId)
+      )
+      const ids = [
+        ...new Set([...shared.map((r) => String(r.org_id)), ...byField.map((o) => o.orgId)])
+      ]
+      if (ids.length === 0) continue
+      orgs = await db('nivaro_partner_orgs')
+        .whereIn('id', ids)
+        .select('id', 'workspace_id', 'linked_item', 'status')
+    }
+    for (const o of orgs) {
+      if (o.status !== 'active' || lower(o.workspace_id) !== lower(ws.workspaceId)) continue
+      const caller: PartnerCaller = {
+        userId: '',
+        orgId: String(o.id),
+        orgItemId: String(o.linked_item),
+        workspaceId: ws.workspaceId,
+        isOrgAdmin: false
+      }
+      if ((await partnerMayOn(caller, collection, key)) !== null) seen.add(lower(o.id))
+    }
+  }
+  return seen.size
 }
 
 // ─── the partner caller ───────────────────────────────────────────────────────

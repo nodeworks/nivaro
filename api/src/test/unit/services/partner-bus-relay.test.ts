@@ -103,6 +103,36 @@ describe('partner bus relay', () => {
     expect(conn.quit).toHaveBeenCalled()
   })
 
+  it("relays an extension touch (and its workspace) from another replica; a stray flag isn't one", async () => {
+    const conn = fakeConn()
+    const heard: PartnerBusEvent[] = []
+    const off = onPartnerEvent((e) => heard.push(e))
+    await tick()
+    const channel = (conn.subscribe.mock.calls[0] as unknown as [string])[0]
+    const touch: PartnerBusEvent = {
+      kind: 'record_changed',
+      collection: 'vendor_bids',
+      item: '12',
+      touch: true,
+      workspace: 'aaaaaaaa-1111-4111-8111-111111111111'
+    }
+    emitPartnerEvent(touch)
+    expect(JSON.parse(r.published.at(-1)?.[1] ?? '{}').e).toEqual(touch)
+    conn.emit('message', channel, JSON.stringify({ node: 'other', e: touch }))
+    conn.emit(
+      'message',
+      channel,
+      JSON.stringify({
+        node: 'other',
+        e: { kind: 'record_changed', collection: 'q', item: '1', touch: 'yes', workspace: 'w' }
+      })
+    )
+    await tick()
+    expect(heard).toEqual([touch, touch, { kind: 'record_changed', collection: 'q', item: '1' }])
+    off()
+    await tick()
+  })
+
   it('retries the subscription after a failed start', async () => {
     const bad = Object.assign(new EventEmitter(), {
       subscribe: vi.fn(async () => {

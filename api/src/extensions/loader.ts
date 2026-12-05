@@ -1428,6 +1428,17 @@ export function registrationMembers(
         })
         return done.removed
       },
+      // An explicit "this record changed" for the partner event streams (ids only; walled at
+      // send time; coalesced per record). Never throws: answers 0 on any failure.
+      touch: async (input) => {
+        note('partners')
+        try {
+          const m = await import('../services/partner/extension-api.js')
+          return await m.partnerExtensionTouch(ctx.app, input)
+        } catch {
+          return 0
+        }
+      },
       // The partner caller, what its organisation sees, and staff management of an
       // organisation's people (services/partner/extension-api.ts). Each fails closed with a
       // coded error; the staff calls trust the extension's own permission check.

@@ -167,6 +167,72 @@ describe('partner event stream', () => {
     s.raw.end()
   })
 
+  it("sends an extension touch (no field names) to an org that sees the row, never another org's", async () => {
+    h.may.mockImplementation(async (c: PartnerCaller, _col: string, id: string) =>
+      c.orgId === 'org-a' && id === '7' ? 'read' : null
+    )
+    const a = open()
+    const b = open({ ...A, userId: 'user-b', orgId: 'org-b', orgItemId: '2' })
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '7', touch: true })
+    await settle()
+    const sent = [
+      { name: 'record_changed', data: { kind: 'record_changed', collection: 'quotes', id: '7' } }
+    ]
+    expect(a.events()).toEqual(sent)
+    expect(b.events()).toEqual([])
+    // No field names anywhere on the wire, and no extra keys.
+    expect(a.raw.chunks.join('')).not.toMatch(/touch|changedFields|title/)
+    // A touch for a row the org does not see is not sent.
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '8', touch: true })
+    await settle()
+    expect(a.events()).toEqual(sent)
+    a.raw.end()
+    b.raw.end()
+  })
+
+  it('sends a workspace-scoped touch only to streams of that workspace; no view = nothing', async () => {
+    h.may.mockResolvedValue('read')
+    const s = open()
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '1',
+      touch: true,
+      workspace: 'other-ws'
+    })
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '2',
+      touch: true,
+      workspace: 'WS1'
+    })
+    await settle()
+    expect(s.events().map((e) => e.data.id)).toEqual(['2'])
+    h.view.mockResolvedValue(null)
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '3', touch: true })
+    await settle()
+    expect(s.events().map((e) => e.data.id)).toEqual(['2'])
+    s.raw.end()
+  })
+
+  it('a touch merged with a hidden-field change still goes out once', async () => {
+    h.may.mockResolvedValue('read')
+    const s = open()
+    emitPartnerEvent({
+      kind: 'record_changed',
+      collection: 'quotes',
+      item: '5',
+      changedFields: ['secret']
+    })
+    emitPartnerEvent({ kind: 'record_changed', collection: 'quotes', item: '5', touch: true })
+    await settle()
+    expect(s.events().map((e) => e.data)).toEqual([
+      { kind: 'record_changed', collection: 'quotes', id: '5' }
+    ])
+    s.raw.end()
+  })
+
   it('sends a notification only to its person, with no ids', async () => {
     const s = open()
     emitPartnerEvent({ kind: 'notification', userId: 'user-b' })

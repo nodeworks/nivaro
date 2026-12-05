@@ -758,6 +758,17 @@ export interface ExtensionContext {
       orgItem: string
       workspace?: string
     }): Promise<number>
+    /** Tells the partner event streams (GET /api/partner/events) that a record changed, for a
+     *  change the partner's view of the record does not show as a field — e.g. a staff action
+     *  stored in another table (a round, an answer, a file, an outcome). Puts one
+     *  `record_changed` (`{kind, collection, id}`, no field names) on the partner bus, relayed
+     *  to every API replica; each stream sends it only when its organisation sees the record at
+     *  send time (the partner wall). Touches of the same record within about a second are sent
+     *  as one event, at the end of that second. `workspace` keeps it to one partner workspace.
+     *  Answers how many active organisations may see the record now (0 = none, no partner view,
+     *  unknown record, no partner tables: nothing is sent). Never throws (logs and answers 0).
+     *  Optional: older APIs do not offer it. */
+    touch?(input: { collection: string; item: string; workspace?: string }): Promise<number>
     /** The partner caller of a request to this extension's own route on a partner host (a
      *  prefix opened with partnerHosts.allowRoutes; the route already ran authentication): an
      *  active member of an active organisation of the workspace the host pins. Counts the same
