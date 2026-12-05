@@ -116,6 +116,29 @@ export async function fileRecordRefs(fileIds: string[]): Promise<FileRecordRefMa
 type FileRow = { id: unknown; uploaded_by?: unknown; uploaded_on?: unknown }
 type Caller = Pick<FastifyRequest, 'user' | 'isAdmin' | 'workspaceId'>
 
+/**
+ * The partner wall on files (partner workspaces): an internal caller (or none) = null, judged
+ * by the rules below; a partner caller = its own file rule (partnerMayReadFile: a readable file
+ * field, a file share or its organisation's upload, on a record it sees) and nothing else — not
+ * the uploader rule, not the admin pass; a denied wall = no file. Never throws (a failure = deny).
+ */
+async function partnerFileJudge(
+  req: Caller
+): Promise<null | ((fileId: string) => Promise<boolean>)> {
+  if (!req.user) return null
+  try {
+    const { partnerWallOf } = await import('./partner/wall.js')
+    const wall = await partnerWallOf(req.user, req)
+    if (wall.kind === 'internal') return null
+    if (wall.kind === 'deny') return async () => false
+    const { partnerMayReadFile } = await import('./partner/file-shares.js')
+    const caller = wall.caller
+    return (fileId) => partnerMayReadFile(caller, fileId).catch(() => false)
+  } catch {
+    return async () => false
+  }
+}
+
 function isUploader(file: FileRow, user: User | null | undefined): boolean {
   return (
     !!user?.id &&
@@ -126,6 +149,8 @@ function isUploader(file: FileRow, user: User | null | undefined): boolean {
 
 /** May the caller read this file's bytes and metadata? */
 export async function mayReadFile(file: FileRow, req: Caller): Promise<boolean> {
+  const partner = await partnerFileJudge(req)
+  if (partner) return partner(String(file.id))
   if (req.isAdmin) return (await adminReadable([file], req, 0)).size > 0
   const user = req.user
   if (!user) return false
@@ -154,6 +179,11 @@ export async function readableFileIds(files: FileRow[], req: Caller): Promise<Se
 
 async function readableSet(files: FileRow[], req: Caller, depth: number): Promise<Set<string>> {
   const out = new Set<string>()
+  const partner = await partnerFileJudge(req)
+  if (partner) {
+    for (const f of files) if (await partner(String(f.id))) out.add(String(f.id).toLowerCase())
+    return out
+  }
   if (req.isAdmin) return adminReadable(files, req, depth)
   const user = req.user
   if (!user) return out
@@ -483,6 +513,7 @@ export async function chatComplianceRead(
   req: FastifyRequest
 ): Promise<boolean> {
   if (!req.isAdmin || !req.user) return false
+  if (await partnerFileJudge(req)) return false
   const id = Number(messageId)
   if (!Number.isSafeInteger(id) || id <= 0) return false
   const want = String(file.id).toUpperCase()
@@ -527,7 +558,8 @@ export async function chatComplianceRead(
  */
 export async function unreadableFileIds(ids: string[], req: Caller): Promise<string[]> {
   const asked = [...new Set(ids.map(String).filter((i) => UUID_RE.test(i)))]
-  if (asked.length === 0 || req.isAdmin) return []
+  if (asked.length === 0) return []
+  if (req.isAdmin && !(await partnerFileJudge(req))) return []
   const existing = (await db('nivaro_files').whereIn('id', asked).select('id')) as Array<{
     id: unknown
   }>
@@ -561,7 +593,8 @@ export async function assertFileIdsReadable(
   req: Caller | undefined,
   previous?: unknown
 ): Promise<void> {
-  if (!req?.user || req.isAdmin || value == null) return
+  if (!req?.user || value == null) return
+  if (req.isAdmin && !(await partnerFileJudge(req))) return
   const text = typeof value === 'string' ? value : JSON.stringify(value)
   const before = previous == null ? new Set<string>() : extractFileIds(previous)
   const ids = [...extractFileIds(text)].filter((id) => !before.has(id))
@@ -584,7 +617,8 @@ export async function assertEmbeddedFilesReadable(
   req: Caller | undefined,
   previous?: Record<string, unknown> | null
 ): Promise<void> {
-  if (!req?.user || req.isAdmin || isSystemCollection(collection)) return
+  if (!req?.user || isSystemCollection(collection)) return
+  if (req.isAdmin && !(await partnerFileJudge(req))) return
   const { getFields } = await import('./collections.js')
   const fields = await getFields(collection).catch(() => [])
   for (const f of fields) {
@@ -628,6 +662,8 @@ export async function mayChangeFile(
   file: FileRow,
   req: FastifyRequest
 ): Promise<FileChangeVerdict> {
+  // A partner caller (or a denied wall) never renames, replaces or deletes a stored file.
+  if (await partnerFileJudge(req)) return { ok: false, message: 'You cannot change this file' }
   if (req.isAdmin) return { ok: true }
   const user = req.user
   if (!user) return { ok: false, message: 'Sign in to change files' }

@@ -1,5 +1,6 @@
 import type { FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
+import { gatesUnrestricted } from './access-gates-open.js'
 import { RECORDS_PURGE, RECORDS_RESTORE } from './core-permissions/records-workflow.js'
 import { can } from './permissions.js'
 import { compileAccessGates } from './record-access.js'
@@ -61,7 +62,7 @@ async function judge(
   if (!(await can(user, ability === 'purge' ? 'delete' : 'create', collection))) return false
   if (!(await can(user, 'update', collection))) return false
   const g = await compileAccessGates(user, collection, { actingAdmin: false })
-  return g.permitted && !g.rowFilter && g.scopes.length === 0 && !g.strict
+  return gatesUnrestricted(g)
 }
 
 /**

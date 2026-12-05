@@ -1,0 +1,167 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { A1, B1, boot, ctx, h, hdr, ORG_A, shutdown } from './test-harness.js'
+
+// Partner files routes. The shared harness (schema, host, callers) is ./test-harness.ts.
+vi.mock('../../db/index.js', async (orig) =>
+  (await import('./test-harness.js')).dbMock(await orig())
+)
+vi.mock('../../middleware/authenticate.js', async () =>
+  (await import('./test-harness.js')).authMock()
+)
+vi.mock('../../services/partner/wall.js', async () =>
+  (await import('./test-harness.js')).wallMock()
+)
+vi.mock('../../services/partner/shares.js', async () =>
+  (await import('./test-harness.js')).sharesMock()
+)
+vi.mock('../../services/partner/audit.js', async (orig) =>
+  (await import('./test-harness.js')).auditMock(await orig())
+)
+
+afterAll(shutdown)
+
+const fs = vi.hoisted(() => ({ readable: new Set<string>(), shared: [] as unknown[] }))
+vi.mock('../../services/partner/file-shares.js', () => ({
+  partnerRecordFiles: vi.fn(async (c: { orgId: string }, col: string, id: string) =>
+    h.may[`${c.orgId}:${col}:${id}`] ? [{ id: 'f' }] : []
+  ),
+  partnerMayReadFile: vi.fn(async (c: { orgId: string }, id: string) =>
+    fs.readable.has(`${c.orgId}:${id}`)
+  ),
+  sharePartnerFile: vi.fn(async (i: unknown) => void fs.shared.push(i))
+}))
+const store = vi.hoisted(() => ({
+  fn: vi.fn(async (..._a: unknown[]) => ({
+    id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+    name: 'a.txt',
+    size: 3
+  }))
+}))
+vi.mock('../../services/partner-files.js', () => ({
+  storePartnerFile: store.fn,
+  sendPartnerFile: vi.fn(async (reply: { send: (x: unknown) => unknown }) => reply.send('BYTES'))
+}))
+const gone = vi.hoisted(() => ({ fn: vi.fn(async (..._a: unknown[]) => {}) }))
+vi.mock('../../services/files.js', () => ({ deleteFile: gone.fn }))
+const { partnerAudit } = await import('../../services/partner/audit.js')
+const { filesRoutes } = await import('./files.js')
+const FID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+beforeAll(async () => {
+  await boot(filesRoutes)
+  await ctx.k('nivaro_files').insert({ id: FID, filename_download: 'plan.pdf' })
+  await ctx.k('nivaro_partner_file_shares').insert({
+    collection: 'tasks',
+    item: '5',
+    file_id: FID,
+    org_id: null,
+    source: 'staff'
+  })
+})
+beforeEach(() => {
+  fs.shared.length = 0
+  fs.readable.clear()
+  store.fn.mockClear()
+  gone.fn.mockClear()
+  vi.mocked(partnerAudit).mockClear()
+  for (const key of Object.keys(h.may)) delete h.may[key]
+  h.may[`${ORG_A}:tasks:5`] = 'reply'
+})
+
+function upload(user: string, id = '5', name = 'a.txt', content = 'abc') {
+  const b = 'XBOUNDARY'
+  const payload = `--${b}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: text/plain\r\n\r\n${content}\r\n--${b}--\r\n`
+  return ctx.app.inject({
+    method: 'POST',
+    url: `/api/partner/records/tasks/${id}/files`,
+    headers: { ...hdr(user), 'content-type': `multipart/form-data; boundary=${b}` },
+    payload
+  })
+}
+
+describe('partner files', () => {
+  it('lists record files only for a visible record', async () => {
+    const ok = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/partner/records/tasks/5/files',
+      headers: hdr(A1)
+    })
+    expect(ok.json().data).toEqual([{ id: 'f' }])
+    const other = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/partner/records/tasks/5/files',
+      headers: hdr(B1)
+    })
+    expect(other.statusCode).toBe(404)
+    expect(other.json().error.code).toBe('NOT_FOUND')
+    const missing = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/partner/records/tasks/missing/files',
+      headers: hdr(A1)
+    })
+    expect(missing.json().error.code).toBe('NOT_FOUND')
+  })
+
+  it('uploads with reply access, shared to the own org only', async () => {
+    const res = await upload(A1)
+    expect(res.statusCode).toBe(200)
+    expect(fs.shared[0]).toMatchObject({
+      collection: 'tasks',
+      item: '5',
+      orgId: ORG_A,
+      source: 'partner_upload'
+    })
+    expect(store.fn.mock.calls[0][0]).toMatchObject({
+      filename: 'a.txt',
+      maxBytes: 25 * 1024 * 1024
+    })
+  })
+
+  it('takes the stored file back when it cannot be shared', async () => {
+    const share = await import('../../services/partner/file-shares.js')
+    vi.mocked(share.sharePartnerFile).mockRejectedValueOnce(new Error('db down'))
+    const res = await upload(A1)
+    expect(res.statusCode).toBe(503)
+    expect(gone.fn).toHaveBeenCalledWith('ffffffff-ffff-4fff-8fff-ffffffffffff')
+  })
+
+  it('refuses read-only, invisible and content-refused uploads', async () => {
+    h.may[`${ORG_A}:tasks:5`] = 'read'
+    expect((await upload(A1)).json().error.code).toBe('NOT_ALLOWED')
+    expect((await upload(B1)).statusCode).toBe(404)
+    h.may[`${ORG_A}:tasks:5`] = 'edit'
+    store.fn.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'FILE_REFUSED' }))
+    expect((await upload(A1)).json().error.code).toBe('INVALID')
+    expect(fs.shared).toHaveLength(0)
+  })
+
+  it('downloads a readable file; a cross-org or unknown id is NOT_FOUND', async () => {
+    fs.readable.add(`${ORG_A}:${FID}`)
+    const ok = await ctx.app.inject({
+      method: 'GET',
+      url: `/api/partner/files/${FID}`,
+      headers: hdr(A1)
+    })
+    expect(ok.statusCode).toBe(200)
+    expect(partnerAudit).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ userId: A1 }),
+      'download',
+      { collection: 'tasks', item: '5' },
+      { filename: 'plan.pdf' }
+    )
+    const cross = await ctx.app.inject({
+      method: 'GET',
+      url: `/api/partner/files/${FID}`,
+      headers: hdr(B1)
+    })
+    expect(cross.statusCode).toBe(404)
+    expect(cross.json().error.code).toBe('NOT_FOUND')
+    const bad = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/partner/files/not-a-uuid',
+      headers: hdr(A1)
+    })
+    expect(bad.statusCode).toBe(404)
+  })
+})

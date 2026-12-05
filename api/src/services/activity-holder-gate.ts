@@ -2,6 +2,7 @@ import type { Knex } from 'knex'
 import { db } from '../db/index.js'
 import { castText } from '../db/sql-dialect.js'
 import type { User } from '../types.js'
+import { gatesUnrestricted } from './access-gates-open.js'
 import { guardFieldFilter } from './activity-field-guard.js'
 import { type normalizeActivityFilters, VIEW_AS_MOVE_ACTION } from './activity-filters.js'
 import { getAllowedFields } from './permissions.js'
@@ -155,7 +156,7 @@ async function buildScope(user: User, wanted: string[] | null): Promise<ScopeFn>
   names.forEach((c, i) => {
     const g = gates[i]
     if (!g?.permitted || g.strict) return
-    if (g.bypass || (!g.rowFilter && g.scopes.length === 0)) {
+    if (gatesUnrestricted(g)) {
       open.push(c)
       return
     }

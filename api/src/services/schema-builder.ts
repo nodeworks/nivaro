@@ -64,6 +64,7 @@ import {
 } from './items.js'
 import { LiveDirective, type LiveTypeInfo, setLiveTypes } from './live-query.js'
 import { peopleReadable } from './m2a-expand.js'
+import { partnerWallOf } from './partner/wall.js'
 import { boundCollections, resolveRecordInstanceGql } from './record-instance.js'
 import { timedGate, timedResolver } from './traffic-taps/graphql-resolvers.js'
 import { runUnit } from './unit-of-work.js'
@@ -442,6 +443,61 @@ function wrapWorkflowError(err: unknown): never {
 async function parentFieldHidden(ctx: GQLContext, collection: string, field: string) {
   const gate = await timedGate(ctx, collection, () => nestedGate(ctx, collection))
   return !gate.allowed || (gate.fields !== null && !gate.fields.has(field))
+}
+
+// ─── Partner callers ──────────────────────────────────────────────────────────
+
+/** The answer a partner caller gets from any GraphQL root field (the same as a missing record). */
+function partnerNotFound(): Error {
+  return Object.assign(new Error('Not found'), { extensions: { code: 'NOT_FOUND', status: 404 } })
+}
+
+/** Throws NOT_FOUND unless the wall reads the context's caller as internal (no caller = the
+ *  field's own sign-in check answers). A failed wall read refuses too. */
+async function assertGraphQLInternal(ctx: GQLContext | undefined): Promise<void> {
+  if (!ctx?.user) return
+  let internal = false
+  try {
+    internal = (await partnerWallOf(ctx.user, ctx.req)).kind === 'internal'
+  } catch {
+    internal = false
+  }
+  if (!internal) throw partnerNotFound()
+}
+
+/**
+ * Partner workspaces: GraphQL never answers a partner caller (a partner host refuses /graphql
+ * outright; this is the second lock). Every root field's resolve and subscribe is wrapped so a
+ * partner caller, or a denied wall, gets NOT_FOUND before the field runs. Returns new configs;
+ * the given ones (shared module objects among them) are left untouched.
+ */
+export function refusePartnerCallers<
+  T extends Record<string, GraphQLFieldConfig<unknown, GQLContext>>
+>(fields: T): T {
+  const out: Record<string, GraphQLFieldConfig<unknown, GQLContext>> = {}
+  for (const [name, f] of Object.entries(fields)) {
+    const { resolve, subscribe } = f
+    out[name] = {
+      ...f,
+      ...(resolve
+        ? {
+            resolve: async (src, args, ctx, info) => {
+              await assertGraphQLInternal(ctx)
+              return resolve(src, args, ctx, info)
+            }
+          }
+        : {}),
+      ...(subscribe
+        ? {
+            subscribe: async (src, args, ctx, info) => {
+              await assertGraphQLInternal(ctx)
+              return subscribe(src, args, ctx, info)
+            }
+          }
+        : {})
+    }
+  }
+  return out as T
 }
 
 // ─── Schema builder ───────────────────────────────────────────────────────────
@@ -2154,9 +2210,15 @@ export async function buildGraphQLSchema(): Promise<GraphQLSchema> {
   }
 
   const schema = new GraphQLSchema({
-    query: new GraphQLObjectType({ name: 'Query', fields: queryFields }),
-    mutation: new GraphQLObjectType({ name: 'Mutation', fields: mutationFields }),
-    subscription: new GraphQLObjectType({ name: 'Subscription', fields: domainSubscriptionFields }),
+    query: new GraphQLObjectType({ name: 'Query', fields: refusePartnerCallers(queryFields) }),
+    mutation: new GraphQLObjectType({
+      name: 'Mutation',
+      fields: refusePartnerCallers(mutationFields)
+    }),
+    subscription: new GraphQLObjectType({
+      name: 'Subscription',
+      fields: refusePartnerCallers(domainSubscriptionFields)
+    }),
     types: [
       GraphQLJSON,
       DeleteResponseType,
