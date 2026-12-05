@@ -379,4 +379,17 @@ describe('flow mail op: partner accounts get partner mail only', () => {
     )) as Record<string, unknown>
     expect(ok.$error).toBeUndefined()
   })
+
+  it('a `to` that templated to separators only resolves quietly, as an empty list always did', async () => {
+    flowLog.warn.mockClear()
+    for (const to of ['{{nobody}}, {{none}}', ' ; \n ,']) {
+      const out = (await run([op('mail', { to, subject: 's', body: 'b' })], payload)) as Record<
+        string,
+        unknown
+      >
+      expect(out.$error, to).toBeUndefined()
+    }
+    expect(sendRawMail).not.toHaveBeenCalled()
+    expect(flowLog.warn).not.toHaveBeenCalled()
+  })
 })

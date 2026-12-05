@@ -478,6 +478,15 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
     return { status: 'reject' as const, output: { ...data, $error: errorText(err) } }
   }
   const to = recipients.join(', ')
+  // Templated to separators only (`{{a}}, {{b}}` with both empty): nobody to tell, quietly, as
+  // an empty list always was.
+  if (rawTo && rawTo.replace(/[,;\s]+/g, '') === '') {
+    ctx.log.info(
+      { flowId: ctx.flowId, key: op.key },
+      'Mail operation: no recipient after templating, nothing to send'
+    )
+    return { status: 'resolve' as const, output: data }
+  }
   if (rawTo && parsedTo.addresses.length === 0) {
     // Not one address the mailer could be handed: a broken template or list, never "excluded".
     ctx.log.warn(
