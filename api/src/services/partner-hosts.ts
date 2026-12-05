@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { sessionSecretProblem } from '../auth/secret-policy.js'
+import { cloudEdgeAuthPasses } from '../middleware/tenant.js'
 import { isMultiTenant, isNivaroCloud } from './deployment-mode.js'
 import type { PartnerHostRow } from './partner/types.js'
 
@@ -59,8 +60,9 @@ import type { PartnerHostRow } from './partner/types.js'
  * Cloud: the Cloudflare Worker is the edge. It strips the client's copies, names the partner domain
  * in `x-tenant-partner-host` (beside X-Tenant-Host, which still picks the tenant) and adds the
  * proof. Those headers are believed only in cloud mode and only from the edge (the X-Edge-Auth
- * rule middleware/tenant.ts applies when EDGE_AUTH_SECRET is set); anywhere else both are dropped
- * by the early gate. The control plane pushes each domain's proof hash to the tenant
+ * rule, middleware/tenant.ts cloudEdgeAuthPasses, the same function tenantHook calls); a cloud
+ * request carrying either that FAILS the edge check gets the strict entry (404), never internal.
+ * Self-hosted, the Worker header is dropped by the early gate and means nothing. The control plane pushes each domain's proof hash to the tenant
  * (PUT /admin/provision/partner-hosts/:hostname/proof-hash, routes/admin/provision.ts).
  */
 
@@ -223,8 +225,9 @@ type Loaded = {
   proofDigest: Buffer | null
   /** Nivaro Cloud: the Worker's x-tenant-partner-host names the partner domain. */
   cloud: boolean
-  /** EDGE_AUTH_SECRET (cloud only): when set, only a request carrying it came through the edge. */
-  edgeSecret: string | null
+  /** The settings the edge rule reads per request (process.env in production): EDGE_AUTH_SECRET
+   *  is judged by middleware/tenant.ts's cloudEdgeAuthPasses, never copied here. */
+  env: NodeJS.ProcessEnv
 }
 let loaded: Loaded | null = null
 const extraRoutes = new Set<string>()
@@ -238,7 +241,7 @@ function build(env: NodeJS.ProcessEnv): Loaded {
     hosts: loadPartnerHosts(env),
     proofDigest: proof ? createHash('sha256').update(proof).digest() : null,
     cloud,
-    edgeSecret: cloud ? (env.EDGE_AUTH_SECRET ?? '').trim() || null : null
+    env
   }
 }
 
@@ -276,28 +279,23 @@ export function proofState(given: unknown, digest: Buffer): 'absent' | 'valid' |
   return valid ? 'valid' : 'invalid'
 }
 
-/** Whether this request came through Nivaro Cloud's edge: cloud mode, and the X-Edge-Auth proof
- *  when EDGE_AUTH_SECRET is set — the rule middleware/tenant.ts applies to X-Tenant-Host. */
-function fromCloudEdge(headers: Record<string, unknown>, cfg: Loaded): boolean {
-  if (!cfg.cloud) return false
-  if (!cfg.edgeSecret) return true
-  const got = headers['x-edge-auth']
-  if (typeof got !== 'string' || !got) return false
-  return timingSafeEqual(sha256(got), sha256(cfg.edgeSecret))
-}
+const present = (v: unknown) => v !== undefined && v !== null
 
 /** The partner headers a request may be judged by: the proof (self-hosted always; cloud only from
- *  the edge) and, in cloud from the edge, the Worker's partner domain. */
+ *  the edge) and, in cloud from the edge, the Worker's partner domain. `offEdge`: cloud, a partner
+ *  header (proof or Worker domain) is present, and the request FAILS the edge check
+ *  (middleware/tenant.ts's cloudEdgeAuthPasses, the one edge rule) — a strict partner request. */
 function partnerHeaders(
   headers: Record<string, unknown>,
   cfg: Loaded
-): { proof: unknown; edgeHost: unknown } {
-  if (!cfg.cloud) return { proof: headers[PARTNER_PROOF_HEADER], edgeHost: undefined }
-  if (!fromCloudEdge(headers, cfg)) return { proof: undefined, edgeHost: undefined }
-  return { proof: headers[PARTNER_PROOF_HEADER], edgeHost: headers[PARTNER_EDGE_HOST_HEADER] }
+): { proof: unknown; edgeHost: unknown; offEdge: boolean } {
+  if (!cfg.cloud)
+    return { proof: headers[PARTNER_PROOF_HEADER], edgeHost: undefined, offEdge: false }
+  const proof = headers[PARTNER_PROOF_HEADER]
+  const edgeHost = headers[PARTNER_EDGE_HOST_HEADER]
+  if (cloudEdgeAuthPasses(headers, cfg.env)) return { proof, edgeHost, offEdge: false }
+  return { proof: undefined, edgeHost: undefined, offEdge: present(proof) || present(edgeHost) }
 }
-
-const present = (v: unknown) => v !== undefined && v !== null
 
 /** The partner host NAME a request names — the ONE place it is picked (both gates use it, via
  *  judge). Normalised (case, port, trailing dot); read before the early gate drops the headers.
@@ -310,13 +308,13 @@ const present = (v: unknown) => v !== undefined && v !== null
  *    plain     the name WITHOUT the edge host header: what a request whose proof does not prove
  *              `claimed` is reported as — the header is honoured only beside a valid proof (the
  *              env proof for an env host, the host's own stored proof for a database host). */
-function partnerHostNameOf(req: FastifyRequest): { claimed: string; plain: string } {
-  const cfg = current()
-  if (cfg.cloud) {
-    const v = fromCloudEdge(req.headers as Record<string, unknown>, cfg)
-      ? req.headers[PARTNER_EDGE_HOST_HEADER]
-      : undefined
-    const name = normalizeHost(typeof v === 'string' ? v : '')
+function partnerHostNameOf(
+  req: FastifyRequest,
+  edgeHost: unknown
+): { claimed: string; plain: string } {
+  if (current().cloud) {
+    // `edgeHost` is the Worker header partnerHeaders already proved came from the edge.
+    const name = normalizeHost(typeof edgeHost === 'string' ? edgeHost : '')
     return { claimed: name, plain: name }
   }
   const plain = normalizeHost(req.hostname ?? '')
@@ -342,9 +340,11 @@ function strictEntry(name: string): PartnerHost {
  *  database host: the entry stays strict under the plain name until the late gate proves it. */
 function judge(req: FastifyRequest): { entry: PartnerHost | null; pending: Pending | null } {
   const cfg = current()
-  const { proof, edgeHost } = partnerHeaders(req.headers as Record<string, unknown>, cfg)
+  const { proof, edgeHost, offEdge } = partnerHeaders(req.headers as Record<string, unknown>, cfg)
+  // Cloud: partner headers that did not come through the edge are never internal: strict.
+  if (offEdge) return { entry: strictEntry(''), pending: null }
   if (!present(proof) && !present(edgeHost)) return { entry: null, pending: null }
-  const { claimed, plain } = partnerHostNameOf(req)
+  const { claimed, plain } = partnerHostNameOf(req, edgeHost)
   // The env override: a host PARTNER_HOSTS names is judged by the env proof alone, at once.
   const envHost = cfg.proofDigest && claimed ? cfg.hosts.find((x) => x.host === claimed) : undefined
   if (envHost && cfg.proofDigest)

@@ -1092,7 +1092,7 @@ describe('partner hosts from the database (early + late gate)', () => {
     await f.close()
   })
 
-  it('cloud with EDGE_AUTH_SECRET: a request that did not come through the edge has both headers dropped', async () => {
+  it('cloud with EDGE_AUTH_SECRET: partner headers that did not come through the edge are STRICT (404), never internal', async () => {
     const EDGE = 'edge-secret-0123456789abcdef0123456789'
     resetPartnerHostsForTest({ CLOUD_META_DB_URL: 'postgres://meta', EDGE_AUTH_SECRET: EDGE })
     const f = await dbApp({ tenantHook: true })
@@ -1101,17 +1101,74 @@ describe('partner hosts from the database (early + late gate)', () => {
       [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test',
       [PARTNER_PROOF_HEADER]: DB_PROOF
     }
-    const off = await f.inject({
+    // Both partner headers, the Worker header alone, or the proof alone: each failing the edge
+    // check (wrong or missing X-Edge-Auth) gets the strict entry, on internal and partner paths.
+    const variants: Array<Record<string, string>> = [
+      headers,
+      { host: 'acme.nivaro.test', [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test' },
+      { host: 'acme.nivaro.test', [PARTNER_PROOF_HEADER]: DB_PROOF }
+    ]
+    for (const h of variants)
+      for (const edge of [{ 'x-edge-auth': 'wrong' }, {}])
+        for (const url of ['/api/items/x', '/api/partner/records/q', '/api/auth/me']) {
+          const r = await f.inject({ url, headers: { ...h, ...edge } })
+          expect(r.statusCode, `${url} ${JSON.stringify(h)} ${JSON.stringify(edge)}`).toBe(404)
+        }
+    expect(pc.calls).toBe(0)
+    // No partner header at all: internal, whatever X-Edge-Auth says (tenant.ts refuses it).
+    const plain = await f.inject({
       url: '/api/items/x',
-      headers: { ...headers, 'x-edge-auth': 'wrong' }
+      headers: { host: 'acme.nivaro.test', 'x-edge-auth': 'wrong' }
     })
-    expect(off.statusCode).toBe(200)
-    expect(off.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
+    expect(plain.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
     const through = await f.inject({
       url: '/api/partner/records/q',
       headers: { ...headers, 'x-edge-auth': EDGE }
     })
     expect(through.json().host).toMatchObject({ workspace: WS })
+    await f.close()
+  })
+
+  it("cloud: the edge check is tenant.ts's own (untrimmed EDGE_AUTH_SECRET, read per request)", async () => {
+    const { cloudEdgeAuthPasses } = await import('../middleware/tenant.js')
+    const headers = {
+      host: 'acme.nivaro.test',
+      [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test',
+      [PARTNER_PROOF_HEADER]: DB_PROOF
+    }
+    // A secret with surrounding spaces: tenant.ts compares it as is, so must the partner gate.
+    const SPACED = '  edge-secret-0123456789abcdef  '
+    const env = { CLOUD_META_DB_URL: 'postgres://meta', EDGE_AUTH_SECRET: SPACED }
+    resetPartnerHostsForTest(env)
+    let f = await dbApp({ tenantHook: true })
+    for (const got of [SPACED, SPACED.trim()]) {
+      const r = await f.inject({
+        url: '/api/partner/records/q',
+        headers: { ...headers, 'x-edge-auth': got }
+      })
+      const tenantSays = cloudEdgeAuthPasses({ 'x-edge-auth': got }, env)
+      expect(r.statusCode === 200 && !!r.json().host?.workspace, JSON.stringify(got)).toBe(
+        tenantSays
+      )
+    }
+    expect(cloudEdgeAuthPasses({ 'x-edge-auth': SPACED }, env)).toBe(true)
+    await f.close()
+    // A whitespace-only secret is still a secret to tenant.ts: a request without it is not
+    // from the edge, so its partner headers are strict, never a database host.
+    const blank = { CLOUD_META_DB_URL: 'postgres://meta', EDGE_AUTH_SECRET: '   ' }
+    expect(cloudEdgeAuthPasses({}, blank)).toBe(false)
+    resetPartnerHostsForTest(blank)
+    f = await dbApp({ tenantHook: true })
+    const r = await f.inject({ url: '/api/partner/records/q', headers })
+    expect(r.statusCode).toBe(404)
+    // The secret is read per request, like tenant.ts: a change applies without a reset.
+    const live = { CLOUD_META_DB_URL: 'postgres://meta' } as NodeJS.ProcessEnv
+    resetPartnerHostsForTest(live)
+    await f.close()
+    f = await dbApp({ tenantHook: true })
+    expect((await f.inject({ url: '/api/partner/records/q', headers })).statusCode).toBe(200)
+    live.EDGE_AUTH_SECRET = 'edge-secret-0123456789abcdef0123456789'
+    expect((await f.inject({ url: '/api/partner/records/q', headers })).statusCode).toBe(404)
     await f.close()
   })
 

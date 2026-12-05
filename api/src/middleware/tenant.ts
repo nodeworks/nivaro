@@ -929,6 +929,21 @@ function edgeAuthOk(got: string | undefined, want: string): boolean {
   )
 }
 
+/** Whether a request passes Nivaro Cloud's edge proof (security audit C-1): true while
+ *  EDGE_AUTH_SECRET is unset or empty (dormant), else only when X-Edge-Auth equals it
+ *  (constant-time). The secret is read on every call and compared as written (never trimmed).
+ *  The ONE edge rule: tenantHook and services/partner-hosts.ts (the cloud partner headers) both
+ *  call it, so they can never disagree. Callers apply it in cloud mode only. */
+export function cloudEdgeAuthPasses(
+  headers: Record<string, unknown>,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  const want = env.EDGE_AUTH_SECRET
+  if (!want) return true
+  const got = headers['x-edge-auth']
+  return edgeAuthOk(typeof got === 'string' ? got : undefined, want)
+}
+
 /** Returns true when the request is from a browser and should receive HTML. */
 function wantsHtml(req: FastifyRequest): boolean {
   // Requests to /api/* are always JSON API calls
@@ -969,8 +984,7 @@ export function tenantHook(req: FastifyRequest, reply: FastifyReply, done: (err?
   // Security audit C-1: prove the request came through the Cloudflare Worker, which injects
   // X-Edge-Auth (and strips any client-supplied copy). Dormant unless EDGE_AUTH_SECRET is set,
   // so enabling it is a coordinated change with the Worker — off by default, no behavior change.
-  const edgeSecret = cloud ? process.env.EDGE_AUTH_SECRET : undefined
-  if (edgeSecret && !edgeAuthOk(req.headers['x-edge-auth'] as string | undefined, edgeSecret)) {
+  if (cloud && !cloudEdgeAuthPasses(req.headers as Record<string, unknown>)) {
     reply.code(403).send({ error: 'Forbidden' })
     return
   }
