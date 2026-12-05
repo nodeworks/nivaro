@@ -1,0 +1,73 @@
+import { db } from '../../db/index.js'
+
+/**
+ * Partner organisation labels for staff history surfaces (record history, the timeline): which
+ * organisation a partner person belongs to, and the organisation a share / unshare names. Batch
+ * reads only (one statement per call, never one per row); a failed read or a database without
+ * the partner tables answers an empty map — the labels are decoration, never access.
+ */
+
+export interface PartnerOrgLabel {
+  id: string
+  name: string
+}
+
+const key = (v: unknown) => String(v ?? '').toUpperCase()
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The organisation of each partner person, keyed by user id in upper case. */
+export async function partnerOrgsOfUsers(
+  userIds: Iterable<unknown>
+): Promise<Map<string, PartnerOrgLabel>> {
+  const out = new Map<string, PartnerOrgLabel>()
+  const ids = [...new Set([...userIds].map((v) => String(v ?? '')).filter((v) => UUID_RE.test(v)))]
+  if (ids.length === 0) return out
+  try {
+    const rows = (await db('nivaro_partner_members as m')
+      .join('nivaro_partner_orgs as o', 'o.id', 'm.org_id')
+      .whereIn('m.user_id', ids)
+      .select('m.user_id as user_id', 'o.id as org_id', 'o.name as org_name')) as Array<
+      Record<string, unknown>
+    >
+    for (const r of rows)
+      out.set(key(r.user_id), { id: String(r.org_id), name: String(r.org_name ?? '') })
+  } catch {
+    /* no partner tables, or a failed read: no labels */
+  }
+  return out
+}
+
+/** Organisation names by id, keyed by id in upper case. */
+export async function partnerOrgNamesById(orgIds: Iterable<unknown>): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const ids = [...new Set([...orgIds].map((v) => String(v ?? '')).filter((v) => UUID_RE.test(v)))]
+  if (ids.length === 0) return out
+  try {
+    const rows = (await db('nivaro_partner_orgs').whereIn('id', ids).select('id', 'name')) as Array<
+      Record<string, unknown>
+    >
+    for (const r of rows) out.set(key(r.id), String(r.name ?? ''))
+  } catch {
+    /* no partner tables, or a failed read: no labels */
+  }
+  return out
+}
+
+/** The activity actions services/partner/shares.ts writes when staff share / unshare a record. */
+export const PARTNER_SHARE_ACTIONS: ReadonlySet<string> = new Set([
+  'partner_share',
+  'partner_unshare'
+])
+
+/**
+ * The organisation a share / unshare activity row names: shares.ts writes the comment as
+ * `Shared with <name>` / `Unshared from <name>` (the name as it was then). Null for any other row.
+ */
+export function partnerShareOrgName(action: unknown, comment: unknown): string | null {
+  const a = String(action ?? '')
+  if (!PARTNER_SHARE_ACTIONS.has(a)) return null
+  const m = (a === 'partner_share' ? /^Shared with (.+)$/s : /^Unshared from (.+)$/s).exec(
+    String(comment ?? '').trim()
+  )
+  return m ? m[1].trim() || null : null
+}

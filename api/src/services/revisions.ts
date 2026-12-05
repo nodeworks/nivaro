@@ -9,6 +9,7 @@ import { type ActivityActor, actorOf } from './activity-sentence.js'
 import { whereInList } from './db-batch.js'
 import { agentBadgesForActivity } from './mcp-attribution.js'
 import { agentDisplayName, peekMcpSettings } from './mcp-calls.js'
+import { partnerOrgsOfUsers } from './partner/org-labels.js'
 import { noteDerivedWrite } from './request-trace.js'
 import { rollupChildrenOf } from './rollup-moves.js'
 import { hideViewAsActor, viewAsMovesFor } from './view-as-attribution.js'
@@ -35,6 +36,11 @@ export interface Revision {
   actor?: ActivityActor | null
   /** Migration 516 — the burst the write belonged to (bulk action, import run, flow run…). */
   group_key?: string | null
+  /** Who wrote it (#518; 'partner' = someone at a partner organisation, on the partner site). */
+  origin?: string | null
+  /** Partner workspaces: on an origin 'partner' row, the writer's organisation. */
+  partner_org_id?: string | null
+  partner_org_name?: string | null
   /** A pipeline event folded into the history (no snapshot): a transition
    *  from nivaro_workflow_history, or the instance start. */
   event?: {
@@ -214,14 +220,9 @@ const ACTOR_INPUTS = [
   'group_key',
   'actor'
 ]
-const INTERNAL_INPUTS = [
-  'origin',
-  'chain_parent',
-  'auth_method',
-  'api_key_id',
-  'mcp_conn',
-  'via_app'
-]
+// `origin` is NOT internal: it says who wrote the row (person, machine, partner...) and the
+// history shows a partner organisation's badge from it.
+const INTERNAL_INPUTS = ['chain_parent', 'auth_method', 'api_key_id', 'mcp_conn', 'via_app']
 
 function withActorInputs(q: ReturnType<typeof db>, cols: Set<string>) {
   const present = ACTOR_INPUTS.filter((c) => cols.has(c))
@@ -637,11 +638,24 @@ export async function listRevisions(
   const badges = await agentBadgesForActivity(
     all.map((r) => Number(r.activity)).filter((n) => Number.isInteger(n) && n > 0)
   ).catch(() => new Map<number, string>())
+  // Partner workspaces: a row someone at a partner organisation wrote names the organisation
+  // (one batch read for every partner writer on the page, never one per row).
+  const partnerOrgs = await partnerOrgsOfUsers(
+    all.filter((r) => r.origin === 'partner' && r.user_id).map((r) => r.user_id)
+  )
   const hydrated = all.map((r) => {
     const settled = settleActor(r as Record<string, unknown>)
     const rev = hydrateRevision(isAdmin ? settled : hideViewAsActor(settled))
     const badge = rev.activity != null ? badges.get(Number(rev.activity)) : undefined
-    return badge ? { ...rev, via_agent: badge } : rev
+    const org =
+      rev.origin === 'partner' && rev.user_id
+        ? partnerOrgs.get(String(rev.user_id).toUpperCase())
+        : undefined
+    const withOrg =
+      rev.origin === 'partner'
+        ? { ...rev, partner_org_id: org?.id ?? null, partner_org_name: org?.name ?? null }
+        : rev
+    return badge ? { ...withOrg, via_agent: badge } : withOrg
   })
   // Links written as link rows (a Divisions pick) fold back onto the saves they belong to.
   const { withLinkHistory } = await import('./revision-link-fold.js')

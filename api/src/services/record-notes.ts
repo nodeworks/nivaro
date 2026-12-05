@@ -235,11 +235,15 @@ const LOG_ACTIONS = new Set(['file-download'])
 
 /**
  * True for an activity row that is a machine log, not something a person wrote: a log action
- * (the file-download log), or a comment that is a JSON object or array (an extension's send log,
+ * (the file-download log, a partner share / audit row), or a comment that is a JSON object or array (an extension's send log,
  * a run summary). Such a row is never a Notes entry — its JSON would show raw (bids walk I1).
  */
 export function isMachineActivityNote(action: unknown, comment: unknown): boolean {
-  if (LOG_ACTIONS.has(String(action ?? '').toLowerCase())) return true
+  const a = String(action ?? '').toLowerCase()
+  if (LOG_ACTIONS.has(a)) return true
+  // Partner workspaces: staff share / unshare logs (partner_share, partner_unshare) and the
+  // partner audit rows (partner_read, partner_update, ...) say what happened, never why.
+  if (a.startsWith('partner_')) return true
   const t = String(comment ?? '').trim()
   if (!((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))))
     return false

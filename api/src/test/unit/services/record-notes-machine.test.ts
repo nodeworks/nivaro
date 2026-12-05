@@ -46,6 +46,32 @@ const ROWS = vi.hoisted(() => ({
       action: 'update',
       legacy_id: null,
       comment: '{braces in a sentence} are still words'
+    },
+    // Partner workspaces: a share / unshare log (services/partner/shares.ts) and a partner audit
+    // row are logs, never a reason anyone gave.
+    {
+      id: 26,
+      user: 'U-PM',
+      timestamp: '2026-12-02T16:05:00Z',
+      action: 'partner_share',
+      legacy_id: null,
+      comment: 'Shared with Acme Supply'
+    },
+    {
+      id: 27,
+      user: 'U-PM',
+      timestamp: '2026-12-02T16:06:00Z',
+      action: 'partner_unshare',
+      legacy_id: null,
+      comment: 'Unshared from Acme Supply'
+    },
+    {
+      id: 28,
+      user: 'U-PARTNER',
+      timestamp: '2026-12-02T16:07:00Z',
+      action: 'partner_read',
+      legacy_id: null,
+      comment: 'Partner viewed this record'
     }
   ]
 }))
@@ -81,6 +107,7 @@ describe('record notes skip machine log rows (bids walk I1)', () => {
       ['Vendor quote went up', '{braces in a sentence} are still words'].sort()
     )
     expect(JSON.stringify(notes)).not.toMatch(/mail_log|aberdeen|"kind"/)
+    expect(JSON.stringify(notes)).not.toMatch(/Acme Supply|Partner viewed/)
   })
   it('classifies rows', () => {
     expect(isMachineActivityNote('file-download', 'Downloaded it')).toBe(true)
@@ -88,5 +115,8 @@ describe('record notes skip machine log rows (bids walk I1)', () => {
     expect(isMachineActivityNote('update', ' [ "a" ] ')).toBe(true)
     expect(isMachineActivityNote('update', 'Price corrected')).toBe(false)
     expect(isMachineActivityNote('update', '{not json')).toBe(false)
+    expect(isMachineActivityNote('partner_share', 'Shared with Acme')).toBe(true)
+    expect(isMachineActivityNote('partner_unshare', 'Unshared from Acme')).toBe(true)
+    expect(isMachineActivityNote('partner_update', 'Partner updated this record')).toBe(true)
   })
 })
