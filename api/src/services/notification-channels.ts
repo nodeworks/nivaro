@@ -463,7 +463,8 @@ export function isPartnerCheckUnavailable(err: unknown): err is PartnerCheckUnav
  * partnerAccountState not null) receives only `category: 'partner'`; anything else addressed to
  * it is 'drop' for that person. Staff (null) are 'deliver'. A check that failed ('unknown': no
  * verdict under 5 minutes old) is never guessed either way: the last good list of partner account
- * ids decides (listed = 'drop', not listed = 'deliver'); with no list ever read it THROWS
+ * ids decides (listed = 'drop'; not listed = 'deliver' only when that list is fresh); a stale or
+ * missing list THROWS
  * PartnerCheckUnavailableError (retryable), so a staff delivery is delayed, never silently lost.
  */
 export async function partnerRecipientVerdict(
@@ -480,8 +481,11 @@ export async function partnerRecipientVerdict(
   }
   if (v === null) return 'deliver'
   if (v !== 'unknown') return 'drop'
-  const ids = await accounts.partnerAccountIdsOrNull().catch(() => null)
-  if (ids) return ids.has(String(userId).toUpperCase()) ? 'drop' : 'deliver'
+  // The last good id list: any age may say "partner" (drop); only a fresh one (read within
+  // PARTNER_STALE_MAX_MS) may say "not a partner" (deliver). Otherwise: retry, never guess.
+  const list = await accounts.partnerAccountIdList().catch(() => null)
+  if (list?.ids.has(String(userId).toUpperCase())) return 'drop'
+  if (list?.fresh) return 'deliver'
   throw new PartnerCheckUnavailableError()
 }
 

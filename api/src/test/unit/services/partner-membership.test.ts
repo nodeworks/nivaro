@@ -334,6 +334,25 @@ describe('partnerCallerOf', () => {
   })
 })
 
+describe('partnerAccountIdList', () => {
+  it('answers the last good list with whether it is fresh enough to say "not a partner"', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    const now = Date.now()
+    const list = await accounts.partnerAccountIdList()
+    expect(list?.ids.has(u.toUpperCase())).toBe(true)
+    expect(list?.fresh).toBe(true)
+    // Older than PARTNER_STALE_MAX_MS: still the list (it may say "partner"), but not fresh.
+    vi.spyOn(Date, 'now').mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 1)
+    // The lister fails from here on: the old list stands, marked stale.
+    holder.db = null
+    const stale = await accounts.partnerAccountIdList()
+    expect(stale?.ids.has(u.toUpperCase())).toBe(true)
+    expect(stale?.fresh).toBe(false)
+    holder.db = d
+  })
+})
+
 describe('organisation and member admin', () => {
   it('disabling an organisation ends every member session, revokes pending invites, emits org_disabled', async () => {
     const o = await fx.seedOrg(d)

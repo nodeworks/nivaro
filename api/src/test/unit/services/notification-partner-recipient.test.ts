@@ -11,7 +11,9 @@ const state = vi.hoisted(() => ({
   verdicts: new Map<string, unknown>(),
   inserts: [] as Array<Record<string, unknown>>,
   /** The last good partner id list (upper case); null = none was ever read. */
-  list: null as Set<string> | null
+  list: null as Set<string> | null,
+  /** Whether that list is young enough to say "not a partner" (PARTNER_STALE_MAX_MS). */
+  fresh: true
 }))
 
 vi.mock('../../../db/index.js', () => {
@@ -58,7 +60,9 @@ vi.mock('../../../services/partner-accounts.js', () => ({
     state.verdicts.has(id) ? state.verdicts.get(id) : null
   ),
   partnerAccountsActive: vi.fn(async () => true),
-  partnerAccountIdsOrNull: vi.fn(async () => state.list)
+  partnerAccountIdList: vi.fn(async () =>
+    state.list ? { ids: state.list, fresh: state.fresh } : null
+  )
 }))
 
 const { decideDelivery, notifyUser } = await import('../../../services/notification-channels.js')
@@ -78,6 +82,7 @@ beforeEach(() => {
   state.verdicts.set(UNKNOWN, 'unknown')
   state.inserts.length = 0
   state.list = null
+  state.fresh = true
   vi.mocked(enqueueOutbox).mockClear()
   vi.mocked(sendMail).mockClear()
   vi.mocked(sendDevicePush).mockClear()
@@ -127,6 +132,16 @@ describe('decideDelivery: partner accounts get partner notifications only', () =
     const d = await decideDelivery(UNKNOWN, { subject: 'x', category: 'mentions' })
     expect(d.dropped).toBe(true)
     expect(d.reasons[0].code).toBe('partner_account')
+    // A STALE list may still say "partner" (drop), never "not a partner": retry instead.
+    state.fresh = false
+    expect((await decideDelivery(UNKNOWN, { subject: 'x', category: 'mentions' })).dropped).toBe(
+      true
+    )
+    state.list = new Set([PARTNER.toUpperCase()])
+    await expect(
+      decideDelivery(UNKNOWN, { subject: 'x', category: 'mentions' })
+    ).rejects.toMatchObject({ code: 'PARTNER_CHECK_UNAVAILABLE', retryable: true })
+    state.fresh = true
     // No list ever read: neither guessed nor dropped, a retryable error.
     state.list = null
     await expect(

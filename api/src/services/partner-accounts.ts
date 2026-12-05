@@ -185,6 +185,21 @@ export async function partnerAccountIdsOrNull(
   }
 }
 
+/**
+ * The last good list of partner account ids with whether it is FRESH: read within
+ * PARTNER_STALE_MAX_MS. A stale list may still say "this id is a partner" (drop), never "this id
+ * is not one" (deliver): the caller retries instead. null = no good list was ever read. With no
+ * lister registered here the (empty) answer is fresh: nobody can be a partner account. Never
+ * throws.
+ */
+export async function partnerAccountIdList(): Promise<{ ids: Set<string>; fresh: boolean } | null> {
+  const ids = await partnerAccountIdsOrNull()
+  if (!ids) return null
+  const box = listedIds.value
+  if (!box || box.ids !== ids) return { ids, fresh: true }
+  return { ids, fresh: Date.now() - box.at <= PARTNER_STALE_MAX_MS }
+}
+
 let lastListWarnAt = 0
 function warnListFailed(haveLast: boolean): void {
   const now = Date.now()
