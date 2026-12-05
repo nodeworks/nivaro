@@ -27,6 +27,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Check,
+  Handshake,
   LogOut,
   Menu,
   PanelLeftClose,
@@ -61,6 +62,7 @@ import { getRecorderState, subscribeRecorder } from '@/lib/e2e-recorder'
 import { adminListTarget, adminRecordTarget, preloadRoute } from '@/lib/route-preload'
 import { adminRealtime } from '@/lib/socket'
 import { applyThemeSettings } from '@/lib/theme-settings'
+import { partnerWorkspacePath, splitSwitcherWorkspaces } from './workspace-switcher'
 
 /** '/collections/workflows/312100' → '/collections/:c/:id' — RUM aggregates
  *  per page, not per record. */
@@ -275,15 +277,21 @@ function WorkspaceSwitcher() {
     queryFn: () => api.get<{ data: Workspace[] }>('/workspaces').then((r) => r.data.data)
   })
 
+  const navigate = useNavigate()
   const switchMut = useMutation({
     mutationFn: (id: string) => api.post(`/workspaces/${id}/switch`),
     onSuccess: (_, id) => {
       localStorage.setItem(WORKSPACE_KEY, id)
       window.location.reload()
-    }
+    },
+    onError: () => toast.error('Could not switch workspace. Try again.')
   })
+  // A partner workspace is never switched to (the API refuses it): it opens its configuration.
+  const { work: workWorkspaces, partner: partnerWorkspaces } = splitSwitcherWorkspaces(
+    workspaces as Array<Workspace & { kind?: string | null }>
+  )
 
-  const current = workspaces.find((w) => w.id === user?.current_workspace) ?? workspaces[0]
+  const current = workWorkspaces.find((w) => w.id === user?.current_workspace) ?? workWorkspaces[0]
   const dotColor = current?.color ?? '#00ceff'
 
   return (
@@ -307,7 +315,7 @@ function WorkspaceSwitcher() {
           <p className='px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground'>
             Workspaces
           </p>
-          {workspaces.map((ws) => {
+          {workWorkspaces.map((ws) => {
             const isCurrent = ws.id === user?.current_workspace
             return (
               <button
@@ -328,6 +336,32 @@ function WorkspaceSwitcher() {
               </button>
             )
           })}
+          {partnerWorkspaces.length > 0 && (
+            <>
+              <p className='mt-2 border-t border-border px-2 pb-1 pt-2.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground'>
+                Partner workspaces
+              </p>
+              {partnerWorkspaces.map((ws) => (
+                <button
+                  key={ws.id}
+                  type='button'
+                  title='Configure (partners sign in on its own hosts; staff never work in it)'
+                  onClick={() => {
+                    setOpen(false)
+                    navigate(partnerWorkspacePath(ws.id))
+                  }}
+                  className='flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-accent'
+                >
+                  <Handshake
+                    className='h-3 w-3 shrink-0 text-violet-600 dark:text-violet-300'
+                    aria-hidden
+                  />
+                  <span className='flex-1 min-w-0 truncate'>{ws.name}</span>
+                  <span className='shrink-0 text-[11px] text-muted-foreground'>Configure</span>
+                </button>
+              ))}
+            </>
+          )}
         </PopoverContent>
       </Popover>
     </Tooltip>
