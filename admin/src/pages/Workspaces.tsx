@@ -1,15 +1,19 @@
+import { toastError } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ArrowRight,
   Building2,
   Check,
   ChevronsUpDown,
   Gauge,
+  Handshake,
   LayoutTemplate,
   Mail,
   Plus,
   Trash2
 } from 'lucide-react'
 import { useState } from 'react'
+import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,6 +32,13 @@ import { Switch } from '@/components/ui/switch'
 import { api, WORKSPACE_KEY, type Workspace } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, formatDate, formatNumber } from '@/lib/utils'
+import { partnerApi, partnerKeys, usePartnerWorkspace } from './partner-workspace/api'
+import {
+  bodyOf,
+  draftOf,
+  type PartnerWorkspaceDraft,
+  PartnerWorkspaceFields
+} from './partner-workspace/SettingsTab'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -53,7 +64,9 @@ interface WorkspaceTemplate {
   created_at: string
 }
 
-type WorkspaceWithQuotas = Workspace & { quotas?: string | null }
+type WorkspaceWithQuotas = Workspace & { quotas?: string | null; kind?: string | null }
+
+const isPartner = (w: { kind?: string | null }) => w.kind === 'partner'
 
 const QUOTA_FIELDS: Array<{ key: keyof WorkspaceQuotas; label: string }> = [
   { key: 'max_items', label: 'Max items' },
@@ -250,11 +263,12 @@ function WorkspaceListItem({
   selected,
   onClick
 }: {
-  ws: Workspace
+  ws: WorkspaceWithQuotas
   isCurrent: boolean
   selected: boolean
   onClick: () => void
 }) {
+  const partner = isPartner(ws)
   return (
     <li>
       <button
@@ -268,10 +282,17 @@ function WorkspaceListItem({
         )}
       >
         <div className='mb-1 flex items-center gap-2.5'>
-          <span
-            className='h-2.5 w-2.5 shrink-0 rounded-full'
-            style={{ backgroundColor: ws.color ?? '#00ceff' }}
-          />
+          {partner ? (
+            <Handshake
+              className='h-3 w-3 shrink-0 text-violet-600 dark:text-violet-300'
+              aria-hidden
+            />
+          ) : (
+            <span
+              className='h-2.5 w-2.5 shrink-0 rounded-full'
+              style={{ backgroundColor: ws.color ?? '#00ceff' }}
+            />
+          )}
           <span
             className={cn(
               'flex-1 truncate text-[13px] font-medium',
@@ -287,8 +308,15 @@ function WorkspaceListItem({
               <Check className='h-2.5 w-2.5' /> Active
             </span>
           )}
+          {partner && (
+            <span className='shrink-0 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-950/60 dark:text-violet-300'>
+              Partner
+            </span>
+          )}
         </div>
-        <p className='pl-5 text-[11px] text-slate-400 dark:text-muted-foreground'>/{ws.slug}</p>
+        <p className='pl-5 text-[11px] text-slate-500 dark:text-muted-foreground'>
+          {partner ? 'Reached only on its partner hosts' : `/${ws.slug}`}
+        </p>
       </button>
     </li>
   )
@@ -982,6 +1010,133 @@ function NewWorkspacePanel({
   )
 }
 
+// ─── Partner workspace ────────────────────────────────────────────────────────
+
+const PARTNER_SECTIONS = [
+  ['hosts', 'Hosts', 'Hostnames partners sign in on, their proof and status'],
+  ['collections', 'Collections', 'The fields partners read and how records reach them'],
+  ['organisations', 'Organisations', 'Partner organisations, members and invites'],
+  ['shares', 'Shares', 'Records shared by hand or by a flow'],
+  ['activity', 'Activity', 'What partners did, per organisation'],
+  ['preview', 'Preview', 'See what an organisation would get']
+] as const
+
+/** A partner workspace is configured on its own page; it is never switched to or worked in. */
+function PartnerWorkspaceDetail({ ws }: { ws: WorkspaceWithQuotas }) {
+  const navigate = useNavigate()
+  const settings = usePartnerWorkspace(ws.id)
+  return (
+    <div className='p-6 sm:p-8'>
+      <div className='mb-6 flex flex-wrap items-start gap-3'>
+        <div className='flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300'>
+          <Handshake className='h-4 w-4' aria-hidden />
+        </div>
+        <div className='min-w-0 flex-1'>
+          <h2 className='text-[18px] font-semibold tracking-[-0.015em] text-slate-900 dark:text-foreground'>
+            {ws.name}
+          </h2>
+          <p className='text-[12px] text-slate-500 dark:text-muted-foreground'>
+            Partner workspace
+            {settings.data && (
+              <>
+                {' · '}organisations from{' '}
+                <span className='font-mono'>{settings.data.org_collection}</span>
+              </>
+            )}
+          </p>
+        </div>
+        <Button
+          size='sm'
+          className='bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
+          onClick={() => navigate(`/workspaces/${ws.id}/partner/hosts`)}
+        >
+          Configure <ArrowRight className='h-3.5 w-3.5' />
+        </Button>
+      </div>
+      <p className='mb-5 max-w-[70ch] text-[13px] text-slate-600 dark:text-muted-foreground'>
+        Outside organisations sign in on this workspace's partner hosts and see only the records
+        shared with them, through the fields set for each collection. Staff never work in it.
+      </p>
+      <ul className='grid gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 sm:grid-cols-2 xl:grid-cols-3 dark:border-border dark:bg-border'>
+        {PARTNER_SECTIONS.map(([key, label, hint]) => (
+          <li key={key}>
+            <button
+              type='button'
+              onClick={() => navigate(`/workspaces/${ws.id}/partner/${key}`)}
+              className='group flex h-full w-full items-start justify-between gap-3 bg-white px-4 py-3 text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-nvr-cyan dark:bg-card dark:hover:bg-muted/50'
+            >
+              <span>
+                <span className='block text-[13px] font-medium text-slate-900 dark:text-foreground'>
+                  {label}
+                </span>
+                <span className='block text-[12px] text-slate-500 dark:text-muted-foreground'>
+                  {hint}
+                </span>
+              </span>
+              <ArrowRight className='mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5' />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function NewPartnerWorkspacePanel({ onCancel }: { onCancel: () => void }) {
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const [draft, setDraft] = useState<PartnerWorkspaceDraft>(draftOf())
+  const create = useMutation({
+    mutationFn: () => partnerApi.createWorkspace(bodyOf(draft)),
+    onSuccess: (ws) => {
+      qc.invalidateQueries({ queryKey: ['workspaces'] })
+      qc.invalidateQueries({ queryKey: partnerKeys.all })
+      toast.success(`${ws.name} created. Add a host next.`)
+      navigate(`/workspaces/${ws.id}/partner/hosts`)
+    },
+    onError: (err) => toastError(err, 'Could not create the partner workspace')
+  })
+  return (
+    <div className='p-6 sm:p-8'>
+      <h2 className='mb-1 text-[18px] font-semibold tracking-[-0.015em] text-slate-900 dark:text-foreground'>
+        New partner workspace
+      </h2>
+      <p className='mb-6 max-w-[70ch] text-[13px] text-slate-500 dark:text-muted-foreground'>
+        One workspace per kind of partner (suppliers, contractors…). Each organisation in it is a
+        record of the organisation collection.
+      </p>
+      <form
+        className='space-y-5'
+        onSubmit={(e) => {
+          e.preventDefault()
+          create.mutate()
+        }}
+      >
+        <PartnerWorkspaceFields draft={draft} onChange={setDraft} />
+        <div className='flex items-center gap-2'>
+          <Button
+            type='submit'
+            size='sm'
+            className='bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
+            disabled={!draft.name.trim() || !draft.org_collection || create.isPending}
+          >
+            {create.isPending ? 'Creating…' : 'Create partner workspace'}
+          </Button>
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            onClick={onCancel}
+            disabled={create.isPending}
+          >
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
 // ─── Empty state ──────────────────────────────────────────────────────────────
 
 function NoWorkspaceSelected({ isAdmin, onCreate }: { isAdmin: boolean; onCreate: () => void }) {
@@ -1021,6 +1176,7 @@ export function WorkspacesPage() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
+  const [isCreatingPartner, setIsCreatingPartner] = useState(false)
 
   const createMut = useMutation({
     mutationFn: (body: {
@@ -1113,15 +1269,29 @@ export function WorkspacesPage() {
             )}
           </div>
           {isAdmin && (
-            <Button
-              size='sm'
-              onClick={() => {
-                setIsCreating(true)
-                setSelectedId(null)
-              }}
-            >
-              <Plus className='mr-1.5 h-3.5 w-3.5' /> New Workspace
-            </Button>
+            <div className='flex items-center gap-2'>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => {
+                  setIsCreatingPartner(true)
+                  setIsCreating(false)
+                  setSelectedId(null)
+                }}
+              >
+                <Handshake className='mr-1.5 h-3.5 w-3.5' /> New partner workspace
+              </Button>
+              <Button
+                size='sm'
+                onClick={() => {
+                  setIsCreating(true)
+                  setIsCreatingPartner(false)
+                  setSelectedId(null)
+                }}
+              >
+                <Plus className='mr-1.5 h-3.5 w-3.5' /> New Workspace
+              </Button>
+            </div>
           )}
         </div>
       </div>
@@ -1152,10 +1322,11 @@ export function WorkspacesPage() {
                     key={ws.id}
                     ws={ws}
                     isCurrent={ws.id === currentWorkspaceId}
-                    selected={!isCreating && selectedId === ws.id}
+                    selected={!isCreating && !isCreatingPartner && selectedId === ws.id}
                     onClick={() => {
                       setSelectedId(ws.id)
                       setIsCreating(false)
+                      setIsCreatingPartner(false)
                     }}
                   />
                 ))}
@@ -1165,12 +1336,16 @@ export function WorkspacesPage() {
         </aside>
 
         <div className='flex-1 overflow-y-auto bg-slate-50 dark:bg-background'>
-          {isCreating ? (
+          {isCreatingPartner ? (
+            <NewPartnerWorkspacePanel onCancel={() => setIsCreatingPartner(false)} />
+          ) : isCreating ? (
             <NewWorkspacePanel
               onSave={(body) => createMut.mutate(body)}
               onCancel={() => setIsCreating(false)}
               saving={createMut.isPending}
             />
+          ) : selectedWs && isPartner(selectedWs) ? (
+            <PartnerWorkspaceDetail ws={selectedWs} />
           ) : selectedWs ? (
             <WorkspaceDetail
               ws={selectedWs}

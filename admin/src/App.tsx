@@ -158,6 +158,11 @@ const ProfilePage = lazy(() => import('@/pages/Profile').then((m) => ({ default:
 const WorkspacesPage = lazy(() =>
   import('@/pages/Workspaces').then((m) => ({ default: m.WorkspacesPage }))
 )
+const PartnerWorkspacePage = lazy(() =>
+  import('@/pages/partner-workspace/PartnerWorkspacePage').then((m) => ({
+    default: m.PartnerWorkspacePage
+  }))
+)
 const ScopeDimensionsPage = lazy(() =>
   import('@/pages/ScopeDimensions').then((m) => ({ default: m.ScopeDimensionsPage }))
 )
@@ -539,6 +544,7 @@ export default function App() {
                   <Route path='dashboards/:id' element={<DashboardEditPage />} />
                   <Route path='profile' element={<ProfilePage />} />
                   <Route path='workspaces' element={<WorkspacesPage />} />
+                  <Route path='workspaces/:id/partner/:tab?' element={<PartnerWorkspacePage />} />
                   <Route path='scope-dimensions' element={<ScopeDimensionsPage />} />
                   <Route path='submission-forms' element={<SubmissionFormsPage />} />
                   <Route path='submission-forms/:id' element={<SubmissionFormEditPage />} />
