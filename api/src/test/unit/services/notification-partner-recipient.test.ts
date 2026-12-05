@@ -9,7 +9,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   verdicts: new Map<string, unknown>(),
-  inserts: [] as Array<Record<string, unknown>>
+  inserts: [] as Array<Record<string, unknown>>,
+  /** The last good partner id list (upper case); null = none was ever read. */
+  list: null as Set<string> | null
 }))
 
 vi.mock('../../../db/index.js', () => {
@@ -55,13 +57,15 @@ vi.mock('../../../services/partner-accounts.js', () => ({
   partnerAccountState: vi.fn(async (id: string) =>
     state.verdicts.has(id) ? state.verdicts.get(id) : null
   ),
-  partnerAccountsActive: vi.fn(async () => true)
+  partnerAccountsActive: vi.fn(async () => true),
+  partnerAccountIdsOrNull: vi.fn(async () => state.list)
 }))
 
 const { decideDelivery, notifyUser } = await import('../../../services/notification-channels.js')
 const { sendMail } = await import('../../../services/mail.js')
 const { sendDevicePush } = await import('../../../services/web-push.js')
 const { emitNotification } = await import('../../../plugins/socketio.js')
+const { enqueueOutbox } = await import('../../../services/outbox.js')
 
 const PARTNER = 'a0000000-0000-4000-8000-00000000000a'
 const STAFF = 'c0000000-0000-4000-8000-0000000000ff'
@@ -73,6 +77,8 @@ beforeEach(() => {
   state.verdicts.set(PARTNER, 'active')
   state.verdicts.set(UNKNOWN, 'unknown')
   state.inserts.length = 0
+  state.list = null
+  vi.mocked(enqueueOutbox).mockClear()
   vi.mocked(sendMail).mockClear()
   vi.mocked(sendDevicePush).mockClear()
   vi.mocked(emitNotification).mockClear()
@@ -104,13 +110,28 @@ describe('decideDelivery: partner accounts get partner notifications only', () =
     expect(d.inapp).toBe(true)
   })
 
-  it('a check that failed drops it (fail closed); staff are unchanged', async () => {
-    expect((await decideDelivery(UNKNOWN, { subject: 'x', category: 'mentions' })).dropped).toBe(
-      true
-    )
+  it('staff are unchanged', async () => {
     const staff = await decideDelivery(STAFF, { subject: 'x', category: 'mentions' })
     expect(staff.dropped).toBe(false)
     expect(staff.inapp).toBe(true)
+  })
+
+  it("a failed check ('unknown'): the last partner id list decides; with none it throws a retryable error", async () => {
+    // Not on the last list: staff, delivered (never silenced because the check failed).
+    state.list = new Set([PARTNER.toUpperCase()])
+    expect((await decideDelivery(UNKNOWN, { subject: 'x', category: 'mentions' })).dropped).toBe(
+      false
+    )
+    // On the last list: a partner account, dropped.
+    state.list = new Set([UNKNOWN.toUpperCase()])
+    const d = await decideDelivery(UNKNOWN, { subject: 'x', category: 'mentions' })
+    expect(d.dropped).toBe(true)
+    expect(d.reasons[0].code).toBe('partner_account')
+    // No list ever read: neither guessed nor dropped, a retryable error.
+    state.list = null
+    await expect(
+      decideDelivery(UNKNOWN, { subject: 'x', category: 'mentions' })
+    ).rejects.toMatchObject({ code: 'PARTNER_CHECK_UNAVAILABLE', retryable: true })
   })
 })
 
@@ -138,6 +159,27 @@ describe('notifyUser: nothing stored or sent to a partner account outside the pa
     })
     expect(state.inserts).toHaveLength(1)
     expect(state.inserts[0]).toMatchObject({ recipient: PARTNER, category: 'partner' })
+  })
+
+  it('a check that cannot be told goes to the outbox (retried), and throws on a retry run', async () => {
+    const opts = {
+      subject: 'You were mentioned',
+      message: 'x',
+      category: 'mentions' as const,
+      channels: { inapp: true }
+    }
+    const res = await notifyUser(app, UNKNOWN, opts)
+    expect(res.id).toBeNull()
+    expect(state.inserts).toEqual([])
+    expect(enqueueOutbox).toHaveBeenCalledWith('notification', {
+      userId: UNKNOWN,
+      opts: { ...opts, _retry: true }
+    })
+    // The outbox worker's own run: thrown, so the worker backs off and tries again.
+    await expect(
+      notifyUser(app, UNKNOWN, { ...opts, _retry: true } as never)
+    ).rejects.toMatchObject({ code: 'PARTNER_CHECK_UNAVAILABLE' })
+    expect(state.inserts).toEqual([])
   })
 
   it('staff still get an internal notification', async () => {
