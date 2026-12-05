@@ -1,21 +1,21 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { boot, ctx, hdr, shutdown } from './test-harness.js'
+import { boot, ctx, hdr, shutdown } from '../../test/helpers/partner-routes.js'
 
-// Partner invites routes. The shared harness (schema, host, callers) is ./test-harness.ts.
+// Partner invites routes. The shared harness (schema, host, callers) is src/test/helpers/partner-routes.ts.
 vi.mock('../../db/index.js', async (orig) =>
-  (await import('./test-harness.js')).dbMock(await orig())
+  (await import('../../test/helpers/partner-routes.js')).dbMock(await orig())
 )
 vi.mock('../../middleware/authenticate.js', async () =>
-  (await import('./test-harness.js')).authMock()
+  (await import('../../test/helpers/partner-routes.js')).authMock()
 )
 vi.mock('../../services/partner/wall.js', async () =>
-  (await import('./test-harness.js')).wallMock()
+  (await import('../../test/helpers/partner-routes.js')).wallMock()
 )
 vi.mock('../../services/partner/shares.js', async () =>
-  (await import('./test-harness.js')).sharesMock()
+  (await import('../../test/helpers/partner-routes.js')).sharesMock()
 )
 vi.mock('../../services/partner/audit.js', async (orig) =>
-  (await import('./test-harness.js')).auditMock(await orig())
+  (await import('../../test/helpers/partner-routes.js')).auditMock(await orig())
 )
 
 afterAll(shutdown)

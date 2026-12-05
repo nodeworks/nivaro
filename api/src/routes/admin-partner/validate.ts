@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { config } from '../../config.js'
 import { db } from '../../db/index.js'
 import { cloudBaseDomain } from '../../db/tenant-context.js'
+import { trustedRequestHost } from '../../lib/trust-proxy.js'
 import {
   getCollection,
   getFields,
@@ -70,14 +71,15 @@ function headerHost(v: unknown): string | null {
   return first ? normaliseHostname(first) : null
 }
 
-/** This instance's own host names: PUBLIC_URL, ADMIN_URL and the host this request came on. */
+/** This instance's own host names: PUBLIC_URL, ADMIN_URL and the host this request came on —
+ *  by the one TRUST_PROXY rule (lib/trust-proxy.ts trustedRequestHost: the proxy's own
+ *  X-Forwarded-Host entry from a trusted peer, else Host), never a client-written header. */
 export function instanceHosts(req: FastifyRequest): Set<string> {
   const out = new Set<string>()
   for (const h of [
     hostOfUrl(config.PUBLIC_URL),
     hostOfUrl(config.ADMIN_URL),
-    headerHost(req.hostname),
-    headerHost(req.headers['x-forwarded-host'])
+    headerHost(trustedRequestHost(req.headers, req.socket?.remoteAddress))
   ])
     if (h) out.add(h)
   return out

@@ -6,14 +6,16 @@ import { vi } from 'vitest'
 import { PARTNER_PROOF_HEADER, resetPartnerHostsForTest } from '../../services/partner-hosts.js'
 
 /**
- * Shared harness for the partner route tests (not a test file). Each test file keeps its own
- * vi.mock stubs (vitest hoists those per file) and points the common ones here:
+ * Shared harness for the partner route tests (src/routes/partner/*.test.ts; not a test file).
+ * It lives under src/test so the build (tsconfig.build.json) and the source guards skip it.
+ * Each test file keeps its own vi.mock stubs (vitest hoists those per file) and points the
+ * common ones here:
  *
- *   vi.mock('../../db/index.js', async (orig) => (await import('./test-harness.js')).dbMock(await orig()))
- *   vi.mock('../../middleware/authenticate.js', async () => (await import('./test-harness.js')).authMock())
- *   vi.mock('../../services/partner/wall.js', async () => (await import('./test-harness.js')).wallMock())
- *   vi.mock('../../services/partner/shares.js', async () => (await import('./test-harness.js')).sharesMock())
- *   vi.mock('../../services/partner/audit.js', async (orig) => (await import('./test-harness.js')).auditMock(await orig()))
+ *   vi.mock('../../db/index.js', async (orig) => (await import('../../test/helpers/partner-routes.js')).dbMock(await orig()))
+ *   vi.mock('../../middleware/authenticate.js', async () => (await import('../../test/helpers/partner-routes.js')).authMock())
+ *   vi.mock('../../services/partner/wall.js', async () => (await import('../../test/helpers/partner-routes.js')).wallMock())
+ *   vi.mock('../../services/partner/shares.js', async () => (await import('../../test/helpers/partner-routes.js')).sharesMock())
+ *   vi.mock('../../services/partner/audit.js', async (orig) => (await import('../../test/helpers/partner-routes.js')).auditMock(await orig()))
  *
  * `boot(routes)` makes the schema (users, members, comments, notifications, files), seeds two
  * organisations and a staff user, and mounts `routes` under /api/partner with the partner error
@@ -178,7 +180,9 @@ export async function boot(routes: (a: FastifyInstance) => Promise<void>): Promi
     PARTNER_HOST_PROOF: PROOF
   })
   await schema()
-  const { partnerErrorHandler, partnerHostOnly, partnerNotFound } = await import('./guard.js')
+  const { partnerErrorHandler, partnerHostOnly, partnerNotFound } = await import(
+    '../../routes/partner/guard.js'
+  )
   const app = Fastify({ logger: false })
   await app.register(multipart)
   await app.register(

@@ -103,13 +103,15 @@ export function emitPartnerEvent(e: PartnerBusEvent): void {
   }
 }
 
+/** Never rejects (onPartnerEvent does not wait on it): no app, no Redis or a failed subscribe =
+ *  null, and the events stay within this process. */
 async function startRelay(): Promise<Redis | null> {
-  const redis = getApp()?.redis as Redis | undefined
-  if (!redis || typeof redis.duplicate !== 'function') return null
   const tenant = currentTenantKey()
   const inTenant = captureTenant()
   let conn: Redis | null = null
   try {
+    const redis = getApp()?.redis as Redis | undefined
+    if (!redis || typeof redis.duplicate !== 'function') return null
     conn = redis.duplicate()
     conn.on('error', () => {})
     chaosRedisSubscriber(conn)

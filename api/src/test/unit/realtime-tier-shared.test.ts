@@ -285,6 +285,20 @@ vi.mock('../../services/socket-access.js', async (orig) => {
     })
   }
 })
+// Partner workspaces: the realtime tier registers core's partner account check, which first asks
+// whether the app has the partner tables. These apps' pools are tagged objects (no schema), so
+// they answer "no partner tables" — read inside the app the request resolved to. (A read that
+// fails is refused: the stream would answer 404, fail closed.)
+vi.mock('../../services/partner/config.js', async (orig) => {
+  const { getTenantId } = await import('../../db/tenant-context.js')
+  return {
+    ...(await orig<typeof import('../../services/partner/config.js')>()),
+    partnerTablesPresent: vi.fn(async () => {
+      seen.calls.push(['partnerTables', getTenantId() ?? null])
+      return false
+    })
+  }
+})
 vi.mock('../../services/stream-ticket.js', async (orig) => {
   const { getTenantId } = await import('../../db/tenant-context.js')
   const real = await orig<typeof import('../../services/stream-ticket.js')>()

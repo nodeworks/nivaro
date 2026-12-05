@@ -342,7 +342,9 @@ function strictEntry(name: string): PartnerHost {
  *  database host: the entry stays strict under the plain name until the late gate proves it. */
 function judge(req: FastifyRequest): { entry: PartnerHost | null; pending: Pending | null } {
   const cfg = current()
-  const { proof, edgeHost } = partnerHeaders(req.headers as Record<string, unknown>, cfg)
+  // A request object with no headers at all (an in-process caller's stand-in) carries no proof:
+  // internal, as before database hosts (no header read can throw here).
+  const { proof, edgeHost } = partnerHeaders((req.headers ?? {}) as Record<string, unknown>, cfg)
   if (!present(proof) && !present(edgeHost)) return { entry: null, pending: null }
   const { claimed, plain } = partnerHostNameOf(req)
   // The env override: a host PARTNER_HOSTS names is judged by the env proof alone, at once.

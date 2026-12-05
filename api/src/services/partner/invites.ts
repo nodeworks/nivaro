@@ -512,6 +512,11 @@ export async function acceptPartnerInvite(
         throw refuse('NOT_FOUND')
       const email = String(invite.email ?? '').toLowerCase()
       if (!ADDRESS_RE.test(email) || (await accountExists(trx, email))) throw refuse('NOT_FOUND')
+      // Nivaro Hub: the ONE offboard guard every path that leaves an account ACTIVE runs
+      // (services/hub/people/block.ts; Hub mode only, a no-op elsewhere). An address the Hub
+      // still blocks never becomes an account here, answered like any other refusal (NOT_FOUND).
+      const { emailOffboarded } = await import('../hub/people/block.js')
+      if (await emailOffboarded({ email })) throw refuse('NOT_FOUND')
       // Claim the invite: only one acceptance wins a race.
       const claimed = await trx('nivaro_partner_invites')
         .where({ id: Number(invite.id) })
