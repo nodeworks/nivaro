@@ -20,17 +20,20 @@ import {
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { SimpleSelect } from '../ui/SimpleSelect'
 import {
+  alreadySees,
   fetchPartnerRecordShares,
+  type PartnerFieldShare,
   type PartnerMay,
   type PartnerOrgLite,
   type PartnerShareEntry,
+  type PartnerShareRow,
   partnerShareKeys,
   shareEntries,
   usePartnerViewsFor
 } from './partner-api'
 
 /**
- * "Share with…" on a record page (administrators, v1): which partner organisations see this
+ * "Share with partners…" on a record page (administrators, v1): which partner organisations see this
  * record and why, with add and remove. An anchored popover beside the header button (the
  * helper-surface rule), never a centred dialog.
  *
@@ -151,12 +154,15 @@ export function PartnerSharePanelBody({ collection, item }: { collection: string
             }}
           />
         ) : entries.length === 0 ? (
-          <p
-            className='py-2 text-[12.5px] text-slate-500 dark:text-slate-400'
-            data-partner-share-empty
-          >
-            No organisation sees this record yet.
-          </p>
+          // Nothing listed AND the sharing field unread is "can't tell", never "nobody".
+          record.data?.fieldUnknown ? null : (
+            <p
+              className='py-2 text-[12.5px] text-slate-500 dark:text-slate-400'
+              data-partner-share-empty
+            >
+              No organisation sees this record yet.
+            </p>
+          )
         ) : (
           <ul className='-mx-1 space-y-0.5' aria-label='Organisations that see this record'>
             {entries.map((e) => (
@@ -171,9 +177,16 @@ export function PartnerSharePanelBody({ collection, item }: { collection: string
           </ul>
         )}
         {record.data?.fieldUnknown && (
-          <p className='mt-2 text-[11.5px] text-amber-700 dark:text-amber-300'>
-            The record’s sharing field could not be read, so organisations it names may be missing
-            here.
+          <p
+            className={cn(
+              'text-[11.5px] leading-snug text-amber-700 dark:text-amber-300',
+              entries.length > 0 && 'mt-2'
+            )}
+            data-partner-share-field-unknown=''
+          >
+            {entries.length === 0
+              ? 'No share was made here or by a flow. The record’s sharing field could not be read, so an organisation it names may still see this record.'
+              : 'The record’s sharing field could not be read, so an organisation it names may be missing here.'}
           </p>
         )}
       </div>
@@ -183,13 +196,8 @@ export function PartnerSharePanelBody({ collection, item }: { collection: string
           collection={collection}
           item={item}
           orgs={record.data.orgs}
-          manualOrgIds={
-            new Set(
-              record.data.rows
-                .filter((r) => r.source === 'manual')
-                .map((r) => r.orgId.toLowerCase())
-            )
-          }
+          rows={record.data.rows}
+          fieldShares={record.data.fieldShares}
           workspaceName={(id) =>
             manyWorkspaces
               ? (viewList.find((v) => v.workspace.id.toLowerCase() === id.toLowerCase())?.workspace
@@ -315,12 +323,16 @@ function OrgPicker({
   orgs,
   value,
   onChange,
-  workspaceName
+  workspaceName,
+  seesWhy
 }: {
   orgs: PartnerOrgLite[]
   value: string
   onChange: (id: string) => void
   workspaceName: (id: string) => string | null
+  /** Why an organisation already sees the record (shown beside it); `locked` = field-driven,
+   *  which a manual share must not duplicate, so it cannot be picked. */
+  seesWhy: (id: string) => { text: string; locked: boolean } | null
 }) {
   const [open, setOpen] = useState(false)
   const picked = orgs.find((o) => o.id === value)
@@ -352,24 +364,39 @@ function OrgPicker({
             <CommandGroup>
               {orgs.map((o) => {
                 const ws = workspaceName(o.workspace_id)
+                const sees = seesWhy(o.id)
                 return (
                   <CommandItem
                     key={o.id}
                     value={o.id}
                     keywords={[o.name, ...(ws ? [ws] : [])]}
+                    disabled={sees?.locked === true}
+                    data-partner-share-org-option={o.id}
+                    data-sees={sees ? (sees.locked ? 'field' : 'share') : undefined}
                     onSelect={() => {
+                      if (sees?.locked) return
                       onChange(o.id)
                       setOpen(false)
                     }}
                     className='text-[12.5px]'
                   >
                     <Check
-                      className={cn('mr-2 h-3 w-3', value === o.id ? 'opacity-100' : 'opacity-0')}
+                      className={cn(
+                        'mr-2 h-3 w-3 shrink-0',
+                        value === o.id ? 'opacity-100' : 'opacity-0'
+                      )}
                       aria-hidden
                     />
-                    <span className='truncate'>{o.name}</span>
+                    <span className='min-w-0 flex-1'>
+                      <span className='block truncate'>{o.name}</span>
+                      {sees && (
+                        <span className='block truncate text-[11px] text-muted-foreground'>
+                          {sees.text}
+                        </span>
+                      )}
+                    </span>
                     {ws && (
-                      <span className='ml-auto pl-2 text-[11px] text-muted-foreground'>{ws}</span>
+                      <span className='shrink-0 pl-2 text-[11px] text-muted-foreground'>{ws}</span>
                     )}
                   </CommandItem>
                 )
@@ -398,14 +425,16 @@ function AddShare({
   collection,
   item,
   orgs,
-  manualOrgIds,
+  rows,
+  fieldShares,
   workspaceName,
   onShared
 }: {
   collection: string
   item: string
   orgs: PartnerOrgLite[]
-  manualOrgIds: Set<string>
+  rows: PartnerShareRow[]
+  fieldShares: PartnerFieldShare[]
   workspaceName: (id: string) => string | null
   onShared: () => void
 }) {
@@ -417,7 +446,16 @@ function AddShare({
   const [org, setOrg] = useState('')
   const [may, setMay] = useState<PartnerMay>('read')
   const [until, setUntil] = useState('')
-  const updating = !!org && manualOrgIds.has(org.toLowerCase())
+  const seesWhy = (id: string) => {
+    const s = alreadySees(id, rows, fieldShares)
+    if (!s) return null
+    // Field-driven first: it already gives access, and a manual share beside it would only
+    // linger after the field changes.
+    if (s.field) return { text: `Already sees it — from ${s.field.fieldLabel}`, locked: true }
+    if (s.manual) return { text: 'Already shared by staff — pick to change access', locked: false }
+    return { text: 'Already shared by a flow', locked: false }
+  }
+  const updating = !!org && alreadySees(org, rows, fieldShares)?.manual === true
   const share = useMutation({
     mutationFn: () =>
       client.request<{ data: { id: number; created: boolean; changed: boolean } }>(
@@ -459,13 +497,19 @@ function AddShare({
       data-partner-share-add=''
       onSubmit={(e) => {
         e.preventDefault()
-        if (org && !share.isPending) share.mutate()
+        if (org && !share.isPending && !seesWhy(org)?.locked) share.mutate()
       }}
     >
       <p className='text-[12px] font-medium text-slate-700 dark:text-slate-200'>
         Share with an organisation
       </p>
-      <OrgPicker orgs={active} value={org} onChange={setOrg} workspaceName={workspaceName} />
+      <OrgPicker
+        orgs={active}
+        value={org}
+        onChange={setOrg}
+        workspaceName={workspaceName}
+        seesWhy={seesWhy}
+      />
       <div className='grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]'>
         <SimpleSelect
           ariaLabel='Access'

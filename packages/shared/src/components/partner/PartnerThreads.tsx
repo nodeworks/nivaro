@@ -39,8 +39,7 @@ export function PartnerThreadTabs({
     <button
       key={key}
       type='button'
-      role='tab'
-      aria-selected={selected}
+      aria-pressed={selected}
       data-partner-thread-tab={key}
       data-tip={tip}
       onClick={pick}
@@ -56,11 +55,11 @@ export function PartnerThreadTabs({
     </button>
   )
   return (
-    <div
-      role='tablist'
+    // Plain toggle buttons (aria-pressed) in a labelled group: one press shows that thread.
+    <fieldset
       aria-label='Comment threads'
       data-partner-thread-tabs=''
-      className='mb-3 flex flex-wrap items-center gap-1'
+      className='m-0 mb-3 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0'
     >
       {tab(
         'internal',
@@ -87,7 +86,7 @@ export function PartnerThreadTabs({
           `People at ${t.name} see this thread`
         )
       )}
-    </div>
+    </fieldset>
   )
 }
 
@@ -157,7 +156,12 @@ export function PartnerReplyBox({
         <p className='text-[11px] text-slate-500 dark:text-slate-400'>
           Plain text. Mentions and pictures stay in the internal thread.
         </p>
-        <Button type='submit' size='sm' disabled={!text || send.isPending}>
+        <Button
+          type='submit'
+          size='sm'
+          disabled={!text || send.isPending}
+          className='bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
+        >
           {send.isPending ? 'Posting…' : 'Reply'}
         </Button>
       </div>

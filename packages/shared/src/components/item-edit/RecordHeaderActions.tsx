@@ -242,7 +242,7 @@ export function RecordHeaderActionDialog({
 }
 
 /**
- * "Share with…" (partner workspaces): shown to administrators (v1) on a saved record whose
+ * "Share with partners…" (partner workspaces): shown to administrators (v1) on a saved record whose
  * collection some partner workspace shows. Opening it hands its own button to the host, which
  * renders PartnerSharePanel OUTSIDE the header tool strip (a folded strip unmounts its
  * children) as a popover anchored beside it.
@@ -284,7 +284,7 @@ export function RecordShareWithButton({
       className='gap-1.5'
     >
       <Building2 className='h-3.5 w-3.5' aria-hidden />
-      Share with…
+      Share with partners…
     </Button>
   )
 }

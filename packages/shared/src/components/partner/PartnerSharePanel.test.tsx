@@ -8,6 +8,13 @@ import { NivaroProvider } from '../../context'
 import { PartnerSharePanelBody } from './PartnerSharePanel'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+// cmdk (the organisation picker) measures its list.
+;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+Element.prototype.scrollIntoView ??= () => {}
 
 // Partner workspaces (Task 15): the "Share with…" panel lists every reason an organisation sees
 // the record — a share made by staff, one a flow made, the record's sharing field — and only the
@@ -43,7 +50,7 @@ function share(id: number, org: string, name: string, source: 'manual' | 'code',
   }
 }
 
-async function mount() {
+async function mount(opts: { shares?: unknown[]; relations?: unknown[] } = {}) {
   const calls: Array<{ method: string; path: string; body?: unknown }> = []
   const client = {
     url: '',
@@ -81,7 +88,7 @@ async function mount() {
         }
       if (path === '/admin/partner/shares')
         return {
-          data: [
+          data: opts.shares ?? [
             share(1, ORG_A, 'Acme Supply', 'manual', {
               expiresAt: '2026-12-31T23:59:59Z'
             }),
@@ -93,7 +100,7 @@ async function mount() {
           data: {
             collection: 'quotes',
             fields: [{ field: 'supplier', label: 'Supplier' }],
-            relations: [
+            relations: opts.relations ?? [
               {
                 id: 1,
                 many_collection: 'quotes',
@@ -121,8 +128,15 @@ async function mount() {
       </QueryClientProvider>
     )
   )
-  for (let i = 0; i < 40 && host.querySelectorAll('[data-partner-share-row]').length < 3; i++)
+  for (
+    let i = 0;
+    i < 40 &&
+    host.querySelectorAll('[data-partner-share-row]').length < (opts.shares ? 1 : 3) &&
+    !host.querySelector('[data-partner-share-add]');
+    i++
+  )
     await act(async () => new Promise((r) => setTimeout(r, 10)))
+  for (let i = 0; i < 5; i++) await act(async () => new Promise((r) => setTimeout(r, 10)))
   return { host, calls }
 }
 
@@ -167,5 +181,49 @@ describe('PartnerSharePanel', () => {
     expect(why?.textContent).toMatch(/Supplier/)
     expect(why?.textContent).toMatch(/change that field/i)
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+  })
+
+  it('reads every workspace view once, not once per collection', async () => {
+    const { calls } = await mount()
+    expect(calls.filter((c) => c.path === '/admin/partner/workspaces')).toHaveLength(1)
+    expect(calls.filter((c) => c.path.endsWith('/collections'))).toHaveLength(1)
+  })
+
+  it('the organisation picker marks who already sees the record; a field-driven one cannot be picked', async () => {
+    const { host } = await mount()
+    const trigger = host.querySelector<HTMLButtonElement>('[data-partner-share-org]')
+    await act(async () => {
+      trigger?.click()
+    })
+    for (let i = 0; i < 20 && !document.querySelector('[data-partner-share-org-option]'); i++)
+      await act(async () => new Promise((r) => setTimeout(r, 10)))
+    const opt = (id: string) =>
+      document.querySelector<HTMLElement>(`[data-partner-share-org-option="${id}"]`)
+    expect(opt(ORG_C)?.getAttribute('data-sees')).toBe('field')
+    expect(opt(ORG_C)?.getAttribute('aria-disabled')).toBe('true')
+    expect(opt(ORG_C)?.textContent).toMatch(/from Supplier/i)
+    expect(opt(ORG_A)?.getAttribute('data-sees')).toBe('share')
+    expect(opt(ORG_A)?.getAttribute('aria-disabled')).not.toBe('true')
+    expect(opt(ORG_B)?.getAttribute('data-sees')).toBe('share')
+  })
+
+  it('a sharing field it cannot match says it cannot tell, never "no organisation"', async () => {
+    const { host } = await mount({
+      shares: [],
+      relations: [
+        {
+          id: 1,
+          many_collection: 'quotes',
+          many_field: 'supplier',
+          one_collection: 'somewhere_else',
+          one_field: null,
+          junction_field: null
+        }
+      ]
+    })
+    expect(host.querySelector('[data-partner-share-empty]')).toBeNull()
+    expect(host.querySelector('[data-partner-share-field-unknown]')?.textContent).toMatch(
+      /could not be read/i
+    )
   })
 })

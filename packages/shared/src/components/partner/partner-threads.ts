@@ -8,7 +8,21 @@
 export interface PartnerThreadComment {
   partner_org_id?: string | null
   partner_org_name?: string | null
+  /** 'partner' when someone at the organisation wrote it (server, when it sends it). */
+  origin?: string | null
   created_at?: string
+}
+
+/**
+ * Whether a comment in an organisation's thread was written by someone AT the organisation (vs
+ * staff). The server's `origin: 'partner'` decides whenever it is sent. Without it, the stored
+ * form decides: the partner API always stores paragraphs (`<p>…</p>`, routes/partner/comments.ts
+ * storedForm) while staff reply in an organisation's thread in plain text (PartnerReplyBox).
+ */
+export function writtenByPartner(c: PartnerThreadComment & { text?: string | null }): boolean {
+  if (!c.partner_org_id) return false
+  if (c.origin) return c.origin === 'partner'
+  return /^\s*<p>/i.test(String(c.text ?? ''))
 }
 
 export interface PartnerThread {
@@ -44,7 +58,9 @@ export function inPartnerThread(c: PartnerThreadComment, orgId: string | null): 
 const BLOCKS = 'p,div,li,tr,blockquote,pre,h1,h2,h3,h4,h5,h6'
 
 /**
- * The words of a stored comment as plain text, paragraphs kept as line breaks. Parsed into an
+ * The words of a stored comment as plain text, paragraphs kept as line breaks. A sibling of
+ * `htmlToText()` (lib/sanitize-html.ts), which collapses every break to a space: change the two
+ * together (same inert-DOMParser rule). Parsed into an
  * INERT document (DOMParser: nothing loads, no handler runs) and read back as text: the result
  * is rendered as a text node, so no markup a partner typed ever becomes markup on this page.
  */

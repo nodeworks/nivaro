@@ -86,7 +86,8 @@ export type PartnerShareEntry =
 
 export const partnerShareKeys = {
   all: ['admin-partner', 'record-share'] as const,
-  views: (collection: string) => ['admin-partner', 'record-share', 'views', collection] as const,
+  /** Every partner workspace with its field views: ONE read shared by every record page. */
+  allViews: () => ['admin-partner', 'record-share', 'all-views'] as const,
   record: (collection: string, item: string) =>
     ['admin-partner', 'record-share', 'record', collection, item] as const
 }
@@ -96,39 +97,53 @@ type Req = Pick<NivaroClient, 'request'>
 const s = (v: unknown) => (v == null ? '' : String(v))
 const MAYS: readonly string[] = ['read', 'reply', 'edit']
 
-/** Every partner workspace whose field views include `collection`. */
-export async function fetchPartnerViewsFor(
-  client: Req,
-  collection: string
-): Promise<PartnerViewOfCollection[]> {
+/**
+ * Every partner workspace's field views, in one go: the workspace list, then each workspace's
+ * views read side by side (one request per workspace, once per cache window — never per record
+ * or per collection).
+ */
+export async function fetchAllPartnerViews(client: Req): Promise<PartnerViewOfCollection[]> {
   const ws = await client.request<{ data: Array<Record<string, unknown>> }>(
     get('/admin/partner/workspaces')
   )
-  const out: PartnerViewOfCollection[] = []
-  for (const w of ws.data ?? []) {
-    const id = s(w.id)
-    if (!id) continue
-    const views = await client.request<{ data: Array<Record<string, unknown>> }>(
-      get(`/admin/partner/workspaces/${encodeURIComponent(id)}/collections`)
+  const workspaces = (ws.data ?? []).filter((w) => s(w.id))
+  const lists = await Promise.all(
+    workspaces.map((w) =>
+      client.request<{ data: Array<Record<string, unknown>> }>(
+        get(`/admin/partner/workspaces/${encodeURIComponent(s(w.id))}/collections`)
+      )
     )
-    const v = (views.data ?? []).find((x) => s(x.collection) === collection)
-    if (!v) continue
-    out.push({
-      workspace: {
-        id,
-        name: s(w.name) || 'Partner workspace',
-        org_collection: s(w.org_collection)
-      },
-      view: {
-        collection,
-        share_field: v.share_field ? s(v.share_field) : null,
-        share_field_may: (MAYS.includes(s(v.share_field_may))
-          ? s(v.share_field_may)
-          : 'read') as PartnerMay
-      }
-    })
-  }
+  )
+  const out: PartnerViewOfCollection[] = []
+  workspaces.forEach((w, i) => {
+    for (const v of lists[i]?.data ?? []) {
+      const collection = s(v.collection)
+      if (!collection) continue
+      out.push({
+        workspace: {
+          id: s(w.id),
+          name: s(w.name) || 'Partner workspace',
+          org_collection: s(w.org_collection)
+        },
+        view: {
+          collection,
+          share_field: v.share_field ? s(v.share_field) : null,
+          share_field_may: (MAYS.includes(s(v.share_field_may))
+            ? s(v.share_field_may)
+            : 'read') as PartnerMay
+        }
+      })
+    }
+  })
   return out
+}
+
+/** The workspaces (with their view) that show `collection`. */
+export function viewsOfCollection(
+  all: PartnerViewOfCollection[],
+  collection: string
+): PartnerViewOfCollection[] {
+  return all.filter((v) => v.view.collection === collection)
 }
 
 /** The organisations of the given workspaces (every status; the panel offers active ones). */
@@ -137,11 +152,15 @@ export async function fetchPartnerOrgs(
   workspaceIds: string[]
 ): Promise<PartnerOrgLite[]> {
   const out: PartnerOrgLite[] = []
-  for (const id of workspaceIds) {
-    const r = await client.request<{ data: Array<Record<string, unknown>> }>(
-      get(`/admin/partner/workspaces/${encodeURIComponent(id)}/orgs`)
+  const lists = await Promise.all(
+    workspaceIds.map((id) =>
+      client.request<{ data: Array<Record<string, unknown>> }>(
+        get(`/admin/partner/workspaces/${encodeURIComponent(id)}/orgs`)
+      )
     )
-    for (const o of r.data ?? [])
+  )
+  workspaceIds.forEach((id, i) => {
+    for (const o of lists[i]?.data ?? [])
       out.push({
         id: s(o.id),
         workspace_id: s(o.workspace_id) || id,
@@ -149,7 +168,7 @@ export async function fetchPartnerOrgs(
         name: s(o.name) || 'Organisation',
         status: s(o.status)
       })
-  }
+  })
   return out
 }
 
@@ -176,8 +195,8 @@ const idOf = (v: unknown): string | null => {
 
 /**
  * The organisation rows (their ids in the organisation collection) this record's sharing field
- * names: an M2O holds one, an M2M holds them on its junction. A shape this does not know names
- * none.
+ * names: an M2O holds one, an M2M holds them on its junction. A relation this cannot match
+ * answers null ("can't tell"), never "names none".
  */
 export async function fetchSharingFieldItems(
   client: Req,
@@ -186,7 +205,7 @@ export async function fetchSharingFieldItems(
   shareField: string,
   orgCollection: string,
   relations: CMSRelation[]
-): Promise<string[]> {
+): Promise<string[] | null> {
   const m2o = relations.find(
     (r) =>
       r.many_collection === collection &&
@@ -210,7 +229,7 @@ export async function fetchSharingFieldItems(
       !!r.many_field &&
       !!r.junction_field
   )
-  if (!o2m?.many_collection || !o2m.many_field || !o2m.junction_field) return []
+  if (!o2m?.many_collection || !o2m.many_field || !o2m.junction_field) return null
   const junctionField = o2m.junction_field
   const rows = await client.request<{ data: Array<Record<string, unknown>> }>(
     get(`/items/${encodeURIComponent(o2m.many_collection)}`, {
@@ -303,6 +322,10 @@ export async function fetchPartnerRecordShares(
         v.workspace.org_collection,
         Array.isArray(meta?.relations) ? meta.relations : []
       )
+      if (items === null) {
+        fieldUnknown = true
+        continue
+      }
       for (const o of orgsNamedByField(items, orgs, v.workspace.id))
         fieldShares.push({
           orgId: o.id,
@@ -329,10 +352,26 @@ export async function fetchPartnerRecordShares(
 export function usePartnerViewsFor(collection: string, enabled: boolean) {
   const client = useNivaroClient()
   return useQuery({
-    queryKey: partnerShareKeys.views(collection),
-    queryFn: () => fetchPartnerViewsFor(client, collection),
+    queryKey: partnerShareKeys.allViews(),
+    queryFn: () => fetchAllPartnerViews(client),
     enabled: enabled && !!collection,
     staleTime: 60_000,
-    retry: false
+    retry: false,
+    // One cached read of every workspace's views; each record page narrows it here.
+    select: (all) => viewsOfCollection(all, collection)
   })
+}
+
+/** Why an organisation already sees the record, for the picker: null when it does not. */
+export function alreadySees(
+  orgId: string,
+  rows: PartnerShareRow[],
+  fieldShares: PartnerFieldShare[]
+): { field: PartnerFieldShare | null; manual: boolean; code: boolean } | null {
+  const id = orgId.toLowerCase()
+  const field = fieldShares.find((f) => f.orgId.toLowerCase() === id) ?? null
+  const mine = rows.filter((r) => r.orgId.toLowerCase() === id && !r.expired)
+  const manual = mine.some((r) => r.source === 'manual')
+  const code = mine.some((r) => r.source === 'code')
+  return field || manual || code ? { field, manual, code } : null
 }

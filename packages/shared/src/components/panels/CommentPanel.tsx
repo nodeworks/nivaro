@@ -42,8 +42,14 @@ import { AgentBadge } from '../AgentBadge'
 import { AutolinkedText } from '../AutolinkedText'
 import { InboundRequestPopover } from '../integrations/InboundRequest'
 import { useFieldComments } from '../item-edit/field-comments-context'
+import { PartnerThreadBadge } from '../partner/PartnerThreadBadge'
 import { PartnerPlainBody, PartnerReplyBox, PartnerThreadTabs } from '../partner/PartnerThreads'
-import { inPartnerThread, partnerPlainText, partnerThreadsOf } from '../partner/partner-threads'
+import {
+  inPartnerThread,
+  partnerPlainText,
+  partnerThreadsOf,
+  writtenByPartner
+} from '../partner/partner-threads'
 import { RelativeTime } from '../RelativeTime'
 import {
   GitlabSharedNotice,
@@ -101,6 +107,8 @@ interface Comment {
   /** Partner workspaces: the organisation whose thread this is (null = internal), and its name. */
   partner_org_id?: string | null
   partner_org_name?: string | null
+  /** 'partner' when someone at the organisation wrote it (when the server sends it). */
+  origin?: string | null
 }
 
 /** Newest first, in place. */
@@ -946,7 +954,7 @@ export function CommentPanel({
   onUnsentDraft?: (text: string) => void
 }) {
   const client = useNivaroClient()
-  const { userId } = useItemEditAuth()
+  const { userId, isAdmin } = useItemEditAuth()
   const myId = useMyUserId()
   const queryClient = useQueryClient()
   // #3232: the record form's field-comment context — labels for "on <Field>" and the jump.
@@ -1030,7 +1038,9 @@ export function CommentPanel({
   const partnerCommentCount = comments.length - internalComments.length
   // Realtime round 7: replies others post while this box holds an unsent draft are named above
   // it, so nobody answers past them. Nothing scrolls; posting or clearing the box ends it.
-  const whileTyping = useRepliesWhileTyping(draft, data, userId || myId)
+  // The internal composer's draft: only internal replies are "said while you typed".
+  const internalData = useMemo(() => data?.filter((c) => inPartnerThread(c, null)), [data])
+  const whileTyping = useRepliesWhileTyping(draft, internalData, userId || myId)
   // The note sits ABOVE the box: when it appears or grows, the box stays put on screen.
   const composerRef = useRef<HTMLFormElement>(null)
   useHoldInPlace(composerRef, whileTyping.replies.length)
@@ -1311,7 +1321,7 @@ export function CommentPanel({
             </div>
           ) : (
             <>
-              {whileTyping.replies.length > 0 && (
+              {!thread && whileTyping.replies.length > 0 && (
                 <div className='mb-2'>
                   <RepliesWhileTyping
                     replies={whileTyping.replies.map((c) => ({
@@ -1492,6 +1502,10 @@ export function CommentPanel({
                     }
                     const c = entry.comment
                     const isOwn = userId === c.user.id
+                    // An organisation's thread: delete only (own, or an administrator), never
+                    // a rich-text edit of text stored as escaped paragraphs.
+                    const inOrgThread = !!c.partner_org_id
+                    const mayDelete = isOwn || (inOrgThread && isAdmin)
                     const isEditing = editingId === c.id
                     return (
                       <div
@@ -1525,6 +1539,22 @@ export function CommentPanel({
                                 {authorName(c)}
                               </span>
                             )}
+                            {inOrgThread &&
+                              (writtenByPartner(c) ? (
+                                <PartnerThreadBadge
+                                  name={c.partner_org_name}
+                                  tip={`Written by someone at ${c.partner_org_name || 'the partner organisation'}`}
+                                  className='border-transparent dark:border-transparent'
+                                />
+                              ) : (
+                                <span
+                                  data-comment-staff=''
+                                  data-tip='Written by staff — the organisation sees it as “Staff”'
+                                  className='inline-flex shrink-0 items-center rounded bg-slate-100 px-1.5 py-px text-[10.5px] font-medium leading-4 text-slate-600 dark:bg-muted dark:text-slate-300'
+                                >
+                                  Staff
+                                </span>
+                              ))}
                             <AgentBadge label={c.via_agent} />
                             <span
                               className='text-[11px] text-slate-400'
@@ -1560,7 +1590,7 @@ export function CommentPanel({
                                 >
                                   <ClipboardPlus className='h-3 w-3' />
                                 </button>
-                                {isOwn &&
+                                {mayDelete &&
                                   (confirmDeleteId === c.id ? (
                                     <>
                                       <button
@@ -1588,18 +1618,20 @@ export function CommentPanel({
                                     </>
                                   ) : (
                                     <>
-                                      <button
-                                        type='button'
-                                        title='Edit comment'
-                                        aria-label='Edit comment'
-                                        className='rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700'
-                                        onClick={() => {
-                                          setEditingId(c.id)
-                                          setEditText(c.text)
-                                        }}
-                                      >
-                                        <Pencil className='h-3 w-3' />
-                                      </button>
+                                      {!inOrgThread && (
+                                        <button
+                                          type='button'
+                                          title='Edit comment'
+                                          aria-label='Edit comment'
+                                          className='rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700'
+                                          onClick={() => {
+                                            setEditingId(c.id)
+                                            setEditText(c.text)
+                                          }}
+                                        >
+                                          <Pencil className='h-3 w-3' />
+                                        </button>
+                                      )}
                                       <button
                                         type='button'
                                         title='Delete comment'

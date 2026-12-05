@@ -57,7 +57,7 @@ describe('RecordShareWithButton', () => {
   it('shows for an administrator when the collection has a partner view, and opens the panel', async () => {
     const { host, onOpen } = await mount({ isAdmin: true, collection: 'quotes' })
     const btn = host.querySelector<HTMLButtonElement>('[data-record-share-with]')
-    expect(btn?.textContent).toContain('Share with')
+    expect(btn?.textContent).toContain('Share with partners')
     await act(async () => btn?.click())
     expect(onOpen).toHaveBeenCalledWith(btn)
   })

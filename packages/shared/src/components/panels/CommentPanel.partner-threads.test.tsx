@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { NivaroProvider } from '../../context'
+import { ItemEditAuthContext, NivaroProvider } from '../../context'
 import { CommentPanel } from './CommentPanel'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -37,6 +37,16 @@ const COMMENTS = [
     partner_org_name: 'Acme Supply'
   },
   {
+    id: 'c4',
+    text: 'Thanks, please confirm the warranty',
+    user: { id: 'U-STAFF', first_name: 'Rae', last_name: 'Staff', email: 'r@x' },
+    created_at: '2026-12-02T12:00:00Z',
+    updated_at: '2026-12-02T12:00:00Z',
+    mentions: [],
+    partner_org_id: ORG_A,
+    partner_org_name: 'Acme Supply'
+  },
+  {
     id: 'c3',
     text: '<p>We can deliver Friday</p>',
     user: { id: 'U-8', first_name: 'Bo', last_name: 'Builder', email: 'b@b' },
@@ -55,7 +65,7 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-async function mount() {
+async function mount(auth: { userId?: string; isAdmin?: boolean } = {}) {
   const posts: Array<Record<string, unknown>> = []
   const client = {
     url: '',
@@ -78,7 +88,11 @@ async function mount() {
     root?.render(
       <QueryClientProvider client={new QueryClient()}>
         <NivaroProvider client={client}>
-          <CommentPanel collection='quotes' item='42' defaultExpanded />
+          <ItemEditAuthContext.Provider
+            value={{ isAdmin: auth.isAdmin ?? false, userId: auth.userId ?? 'U-STAFF' } as never}
+          >
+            <CommentPanel collection='quotes' item='42' defaultExpanded />
+          </ItemEditAuthContext.Provider>
         </NivaroProvider>
       </QueryClientProvider>
     )
@@ -107,7 +121,9 @@ describe('CommentPanel partner threads', () => {
       ORG_A,
       ORG_B
     ])
-    expect(tabs[0].getAttribute('aria-selected')).toBe('true')
+    expect(tabs[0].getAttribute('aria-pressed')).toBe('true')
+    expect(tabs[1].getAttribute('aria-pressed')).toBe('false')
+    expect(host.querySelector('fieldset[aria-label="Comment threads"]')).not.toBeNull()
     expect(tabs[1].querySelector('[data-partner-org-badge]')?.textContent).toContain('Acme Supply')
     expect(ids(host)).toEqual(['c1'])
   })
@@ -115,7 +131,7 @@ describe('CommentPanel partner threads', () => {
   it('an organisation thread holds only its comments, as plain text', async () => {
     const { host } = await mount()
     await click(host.querySelector(`[data-partner-thread-tab="${ORG_A}"]`))
-    expect(ids(host)).toEqual(['c2'])
+    expect(ids(host)).toEqual(['c4', 'c2'])
     const body = host.querySelector('[data-comment-id="c2"] [data-partner-plain]')
     expect(body?.textContent).toContain('Quote attached <b>today</b>')
     expect(body?.textContent).toContain('Second line')
@@ -149,8 +165,55 @@ describe('CommentPanel partner threads', () => {
       text: 'Friday works',
       partner_org_id: ORG_B
     })
-    // Back on the internal thread, the ordinary composer posts without an organisation.
+    // Back on the internal thread, the ordinary composer posts WITHOUT an organisation.
     await click(host.querySelector('[data-partner-thread-tab="internal"]'))
     expect(host.querySelector('[data-partner-reply]')).toBeNull()
+    const internal = host.querySelector<HTMLTextAreaElement>('[data-panel="notes"] form textarea')
+    expect(internal).not.toBeNull()
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      set?.call(internal, 'Internal only note')
+      internal?.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      internal
+        ?.closest('form')
+        ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    for (let i = 0; i < 20 && posts.length < 2; i++)
+      await act(async () => new Promise((r) => setTimeout(r, 10)))
+    expect(posts).toHaveLength(2)
+    expect(posts[1]).toMatchObject({ collection: 'quotes', item: '42', text: 'Internal only note' })
+    expect(posts[1]).not.toHaveProperty('partner_org_id')
+  })
+
+  it('marks who wrote each comment in an organisation thread: the organisation or staff', async () => {
+    const { host } = await mount()
+    await click(host.querySelector(`[data-partner-thread-tab="${ORG_A}"]`))
+    const partner = host.querySelector('[data-comment-id="c2"]')
+    const staff = host.querySelector('[data-comment-id="c4"]')
+    expect(partner?.querySelector('[data-partner-org-badge]')?.textContent).toContain('Acme Supply')
+    expect(partner?.querySelector('[data-comment-staff]')).toBeNull()
+    expect(staff?.querySelector('[data-comment-staff]')?.textContent).toBe('Staff')
+    expect(staff?.querySelector('[data-partner-org-badge]')).toBeNull()
+  })
+
+  it('an organisation thread offers delete, never edit; administrators may delete partner comments', async () => {
+    const { host } = await mount({ userId: 'U-STAFF', isAdmin: true })
+    await click(host.querySelector(`[data-partner-thread-tab="${ORG_A}"]`))
+    for (const id of ['c2', 'c4']) {
+      const row = host.querySelector(`[data-comment-id="${id}"]`)
+      expect(row?.querySelector('[aria-label="Edit comment"]')).toBeNull()
+      expect(row?.querySelector('[aria-label="Delete comment"]')).not.toBeNull()
+    }
+  })
+
+  it('a staff member who is not an administrator cannot delete a partner comment', async () => {
+    const { host } = await mount({ userId: 'U-STAFF', isAdmin: false })
+    await click(host.querySelector(`[data-partner-thread-tab="${ORG_A}"]`))
+    expect(host.querySelector('[data-comment-id="c2"] [aria-label="Delete comment"]')).toBeNull()
+    expect(
+      host.querySelector('[data-comment-id="c4"] [aria-label="Delete comment"]')
+    ).not.toBeNull()
   })
 })
