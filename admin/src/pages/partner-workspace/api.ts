@@ -1,4 +1,9 @@
-import { describeError, type ErrorDescription, errorToastOptions } from '@nivaro/shared'
+import {
+  describeError,
+  type ErrorDescription,
+  errorToastOptions,
+  STATUS_HINTS
+} from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
@@ -83,13 +88,17 @@ export interface PartnerInvite {
 }
 
 export interface PartnerShare {
-  id: number
+  /** Null for a field-driven row. */
+  id: number | null
   collection: string
   item: string
   orgId: string
   orgName: string
   may: PartnerMay
-  source: 'manual' | 'code'
+  /** 'field' = reached through a sharing field: no share row, nothing to remove. */
+  source: 'manual' | 'code' | 'field'
+  /** False for a field-driven row: unshare has nothing to delete. */
+  removable?: boolean
   sourceRef: string | null
   expiresAt: string | null
   expired: boolean
@@ -593,15 +602,18 @@ const PARTNER_HINTS: Record<string, string> = {
  */
 export function describePartnerError(err: unknown, fallback: string): ErrorDescription {
   const d = describeError(err, fallback)
-  const body = (err as { response?: { data?: { hint?: unknown } } })?.response?.data
+  const res = (err as { response?: { status?: number; data?: { hint?: unknown } } })?.response
+  const body = res?.data
   const hint = d.code ? PARTNER_HINTS[d.code] : undefined
-  if (hint && typeof body?.hint !== 'string') {
+  // The server's own hint wins unless it is only the generic one for the status.
+  const serverHint = typeof body?.hint === 'string' && body.hint !== STATUS_HINTS[res?.status ?? 0]
+  if (hint && !serverHint) {
     d.hint = hint
     delete d.action
   } else if (d.code?.startsWith('PARTNER_') && d.kind === 'conflict') {
     // A coded refusal, not someone else's edit: a reload changes nothing.
     delete d.action
-    if (typeof body?.hint !== 'string') delete d.hint
+    if (!serverHint) delete d.hint
   }
   return d
 }

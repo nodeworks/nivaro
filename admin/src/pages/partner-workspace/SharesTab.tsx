@@ -36,7 +36,7 @@ import {
 
 const mayLabel = (m: PartnerMay) => MAY_OPTIONS.find((o) => o.value === m)?.label ?? m
 
-function ShareTable({
+export function ShareTable({
   query,
   show
 }: {
@@ -50,6 +50,8 @@ function ShareTable({
   show: 'org' | 'record'
 }) {
   const unshare = usePartnerMutation((id: number) => partnerApi.unshare(id))
+  const fieldRow = (s: PartnerShare) =>
+    s.source === 'field' || s.removable === false || s.id == null
   if (query.isError)
     return (
       <div className='p-4'>
@@ -65,7 +67,9 @@ function ShareTable({
   if (!query.data?.length)
     return (
       <Empty title='No shares'>
-        Records reached through a sharing field do not show here: the field itself is the share.
+        {show === 'org'
+          ? 'Nothing was shared with this organisation by hand or by a flow. Records it reaches through a sharing field show under By record.'
+          : 'No organisation sees this record: nothing was shared by hand or by a flow, and no sharing field names one.'}
       </Empty>
     )
   return (
@@ -83,7 +87,10 @@ function ShareTable({
       </thead>
       <tbody>
         {query.data.map((s) => (
-          <tr key={s.id} className={cn(s.expired && 'opacity-60')}>
+          <tr
+            key={`${s.source}:${s.orgId}:${s.id ?? `${s.collection}:${s.item}`}`}
+            className={cn(s.expired && 'opacity-60')}
+          >
             <td className={TD}>
               {show === 'org' ? (
                 <span className='font-mono'>
@@ -97,7 +104,14 @@ function ShareTable({
             </td>
             <td className={TD}>{mayLabel(s.may)}</td>
             <td className={`${TD} ${WIDE}`}>
-              {s.source === 'code' ? (
+              {s.source === 'field' ? (
+                <span data-share-source='field'>
+                  <StatusPill
+                    status='active'
+                    label={`From the ${s.sourceRef ?? 'sharing'} field`}
+                  />
+                </span>
+              ) : s.source === 'code' ? (
                 <span data-tip={s.sourceRef ?? undefined}>
                   <StatusPill status='used' label='Flow' />
                 </span>
@@ -115,21 +129,31 @@ function ShareTable({
               )}
             </td>
             <td className={`${TD} text-right`}>
-              <ConfirmButton
-                title='Stop sharing'
-                confirmLabel='Stop sharing?'
-                disabled={unshare.isPending}
-                onConfirm={() =>
-                  unshare.mutate(s.id, {
-                    onSuccess: () => toast.success('Share removed'),
-                    onError: (err) => toastPartnerError(err, 'Could not remove the share')
-                  })
-                }
-                className='inline-flex h-8 items-center rounded-md border border-slate-200 px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50 dark:border-border dark:text-foreground dark:hover:bg-muted'
-                armedClassName='border-red-600 bg-red-600 text-white hover:bg-red-700 dark:bg-red-600 dark:text-white'
-              >
-                Stop sharing
-              </ConfirmButton>
+              {fieldRow(s) ? (
+                <span
+                  data-share-field-why=''
+                  className='block max-w-[16rem] text-[11.5px] leading-snug text-slate-500 dark:text-muted-foreground'
+                >
+                  Follows the {s.sourceRef ?? 'sharing'} field on the record. Change that field to
+                  stop sharing.
+                </span>
+              ) : (
+                <ConfirmButton
+                  title='Stop sharing'
+                  confirmLabel='Stop sharing?'
+                  disabled={unshare.isPending}
+                  onConfirm={() =>
+                    unshare.mutate(s.id as number, {
+                      onSuccess: () => toast.success('Share removed'),
+                      onError: (err) => toastPartnerError(err, 'Could not remove the share')
+                    })
+                  }
+                  className='inline-flex h-8 items-center rounded-md border border-slate-200 px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50 dark:border-border dark:text-foreground dark:hover:bg-muted'
+                  armedClassName='border-red-600 bg-red-600 text-white hover:bg-red-700 dark:bg-red-600 dark:text-white'
+                >
+                  Stop sharing
+                </ConfirmButton>
+              )}
             </td>
           </tr>
         ))}

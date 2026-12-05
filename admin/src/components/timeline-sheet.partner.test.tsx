@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, waitFor } from '@testing-library/react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -15,7 +15,8 @@ vi.mock('@/lib/api', () => ({
 }))
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ user: { is_admin: false } }) }))
 
-const { TimelineSheet, partnerTimelineView } = await import('./timeline-sheet')
+const { TimelineSheet, partnerTimelineView, dropDuplicatePartnerAudit, partnerAuditTitle } =
+  await import('./timeline-sheet')
 
 const at = (m: number) => new Date(Date.UTC(2026, 11, 4, 10, m)).toISOString()
 
@@ -132,5 +133,160 @@ describe('TimelineSheet partner events', () => {
         detail: null
       })?.title
     ).toBe('Shared with a partner organisation')
+  })
+})
+
+describe('partner audit rows', () => {
+  const audit = (id: string, action: string, m: number, extra: Record<string, unknown> = {}) => ({
+    id,
+    type: 'activity' as const,
+    timestamp: at(m),
+    user: { id: 'u1', name: 'Sam' },
+    title: action,
+    action,
+    detail: null,
+    origin: 'partner',
+    partner_org_id: ORG,
+    partner_org_name: 'Acme Supply',
+    ...extra
+  })
+  const mk = (
+    id: string,
+    type: 'comment' | 'revision',
+    m: number,
+    extra: Record<string, unknown> = {}
+  ) => ({
+    id,
+    type,
+    timestamp: at(m),
+    user: { id: 'u1', name: 'Sam' },
+    title: type === 'comment' ? 'Comment' : 'Fields changed',
+    detail: 'x',
+    origin: 'partner',
+    partner_org_id: ORG,
+    ...extra
+  })
+  const ids = (l: { id: string }[]) => l.map((e) => e.id)
+  const renderSheet = () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <TimelineSheet collection='quotes' item='1' open onOpenChange={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+  }
+
+  it('drops an audit row whose twin is shown', () => {
+    expect(
+      ids(
+        dropDuplicatePartnerAudit([
+          mk('c', 'comment', 2),
+          mk('r', 'revision', 3),
+          audit('a1', 'partner_comment', 2),
+          audit('a2', 'partner_update', 3),
+          audit('a3', 'partner_read', 3)
+        ])
+      )
+    ).toEqual(['c', 'r', 'a3'])
+  })
+
+  it('keeps an audit row with no twin, another org, another writer, or too far in time', () => {
+    expect(ids(dropDuplicatePartnerAudit([audit('a1', 'partner_comment', 2)]))).toEqual(['a1'])
+    expect(
+      ids(
+        dropDuplicatePartnerAudit([
+          mk('c', 'comment', 2, { partner_org_id: 'other-org' }),
+          audit('a1', 'partner_comment', 2)
+        ])
+      )
+    ).toContain('a1')
+    expect(
+      ids(
+        dropDuplicatePartnerAudit([
+          mk('c', 'comment', 2, { user: { id: 'u2', name: 'Kim' } }),
+          audit('a1', 'partner_comment', 2)
+        ])
+      )
+    ).toContain('a1')
+    expect(
+      ids(dropDuplicatePartnerAudit([mk('c', 'comment', 2), audit('a1', 'partner_comment', 30)]))
+    ).toContain('a1')
+    expect(
+      ids(
+        dropDuplicatePartnerAudit([
+          mk('c', 'comment', 2, { partner_org_id: null }),
+          audit('a1', 'partner_comment', 2, { partner_org_id: null })
+        ])
+      )
+    ).toContain('a1')
+  })
+
+  it('two comments within 10 s: both comments stay, both audit rows go; one twin per row', () => {
+    expect(
+      ids(
+        dropDuplicatePartnerAudit([
+          mk('c1', 'comment', 2),
+          mk('c2', 'comment', 2),
+          audit('a1', 'partner_comment', 2),
+          audit('a2', 'partner_comment', 2)
+        ])
+      )
+    ).toEqual(['c1', 'c2'])
+    expect(
+      ids(
+        dropDuplicatePartnerAudit([
+          mk('c1', 'comment', 2),
+          audit('a1', 'partner_comment', 2),
+          audit('a2', 'partner_comment', 2)
+        ])
+      )
+    ).toEqual(['c1', 'a2'])
+  })
+
+  it('hiding Comments keeps the audit row, because the comment is not shown', async () => {
+    h.events = [mk('c1', 'comment', 2), audit('a1', 'partner_comment', 2)]
+    renderSheet()
+    await waitFor(() => expect(document.body.textContent).toContain('Comments'))
+    expect(document.body.textContent).not.toContain('Commented — Acme Supply')
+    fireEvent.click(
+      [...document.querySelectorAll('button')].find((b) => b.textContent === 'Comments') as Element
+    )
+    await waitFor(() => expect(document.body.textContent).toContain('Commented — Acme Supply'))
+  })
+
+  it('every partner audit action has a readable title; unknown ones are humanised', () => {
+    for (const a of [
+      'sign_in',
+      'read',
+      'download',
+      'create',
+      'update',
+      'move',
+      'comment',
+      'upload',
+      'invite',
+      'team_change',
+      'profile'
+    ]) {
+      const t = partnerAuditTitle(`partner_${a}`, 'Acme Supply')
+      expect(t).toContain('Acme Supply')
+      expect(t).not.toContain('_')
+    }
+    expect(partnerAuditTitle('partner_export_all', 'Acme Supply')).toBe('Export all by Acme Supply')
+    expect(partnerAuditTitle('update', 'x')).toBeNull()
+    expect(partnerTimelineView(audit('z', 'partner_future_thing', 1))?.title).toBe(
+      'Future thing by Acme Supply'
+    )
+  })
+
+  it('renders without monospace raw keys', async () => {
+    h.events = [audit('a1', 'partner_read', 1), audit('a2', 'partner_future_thing', 2)]
+    renderSheet()
+    await waitFor(() => expect(document.body.textContent).toContain('Opened by Acme Supply'))
+    expect(document.body.textContent).toContain('Future thing by Acme Supply')
+    expect(document.body.textContent).not.toContain('partner_')
+    expect(document.querySelector('.font-mono')).toBeNull()
   })
 })

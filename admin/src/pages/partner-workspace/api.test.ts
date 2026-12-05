@@ -1,3 +1,4 @@
+import { STATUS_HINTS } from '@nivaro/shared'
 import { describe, expect, it } from 'vitest'
 import { describePartnerError, previewCell, withJsonErrorBody } from './api'
 import { groupWarnings } from './CollectionsTab'
@@ -49,6 +50,19 @@ describe('partner admin errors', () => {
     )
     expect(d.title).toBe('The partner role cannot read quotes.')
     expect(d.hint).toMatch(/read access/i)
+  })
+
+  it('a server hint that is only the generic 422 one does not hide the specific fix', () => {
+    const d = describePartnerError(
+      axiosError(422, {
+        error: 'The partner role cannot read quotes.',
+        code: 'PARTNER_ROLE_CANNOT_READ',
+        hint: STATUS_HINTS[422]
+      }),
+      'Couldn’t load the preview'
+    )
+    expect(d.hint).toMatch(/read access/i)
+    expect(d.hint).not.toMatch(/highlighted/i)
   })
 
   it('a coded 409 drops the generic "someone else changed it" reload', () => {
