@@ -53,31 +53,33 @@ vi.mock('../../../services/partner/config.js', async (orig) => {
 
 // The two modules that build their OWN access gates (no partner wall in them: Task 8 relies on
 // the route guard). Every exported function records its calls here.
-const ownGateCalls = vi.hoisted(() => ({ list: [] as string[] }))
-vi.mock('../../../services/queue-access.js', async (orig) => {
-  const real = (await orig()) as Record<string, unknown>
-  const out: Record<string, unknown> = { ...real }
-  for (const [k, v] of Object.entries(real))
-    if (typeof v === 'function')
-      out[k] = (...args: unknown[]) => {
-        ownGateCalls.list.push(`queue-access.${k}`)
-        return (v as (...a: unknown[]) => unknown)(...args)
-      }
-  return out
+const ownGateCalls = vi.hoisted(() => {
+  const list: string[] = []
+  /** The real module with every exported function wrapped to record `label.name` first. */
+  const counted = async (label: string, orig: () => Promise<unknown>) => {
+    const real = (await orig()) as Record<string, unknown>
+    const out: Record<string, unknown> = { ...real }
+    for (const [k, v] of Object.entries(real))
+      if (typeof v === 'function')
+        out[k] = (...args: unknown[]) => {
+          list.push(`${label}.${k}`)
+          return (v as (...a: unknown[]) => unknown)(...args)
+        }
+    return out
+  }
+  return { list, counted }
 })
-vi.mock('../../../services/graphql-nested-access.js', async (orig) => {
-  const real = (await orig()) as Record<string, unknown>
-  const out: Record<string, unknown> = { ...real }
-  for (const [k, v] of Object.entries(real))
-    if (typeof v === 'function')
-      out[k] = (...args: unknown[]) => {
-        ownGateCalls.list.push(`graphql-nested-access.${k}`)
-        return (v as (...a: unknown[]) => unknown)(...args)
-      }
-  return out
-})
+vi.mock('../../../services/queue-access.js', (orig) => ownGateCalls.counted('queue-access', orig))
+vi.mock('../../../services/graphql-nested-access.js', (orig) =>
+  ownGateCalls.counted('graphql-nested-access', orig)
+)
 
-import Fastify, { type FastifyInstance, type RouteOptions } from 'fastify'
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+  type RouteOptions
+} from 'fastify'
 import { registerJsonBodyParser } from '../../../lib/json-body.js'
 import { authenticate } from '../../../middleware/authenticate.js'
 import { partnerHostOnly, requirePartnerCaller } from '../../../routes/partner/guard.js'
@@ -118,6 +120,13 @@ import {
 const INTERNAL = 'intranet.test'
 const PROOF_HEADERS = { host: dbHost.hostname, [PARTNER_PROOF_HEADER]: dbHost.proof }
 const REAL_CHAIN = 'x-real-chain'
+/** Asks the terminator for the matched route's merged hook lists instead of an answer. */
+const HOOKS = 'x-route-hooks'
+type HookList = Array<(...a: never[]) => unknown> | null
+type RouteHooks = Record<'onRequest' | 'preParsing' | 'preValidation' | 'preHandler', HookList>
+const hooksSeen: { value: RouteHooks | null } = { value: null }
+/** The harness's root onRequest hooks (server.ts's gates and the terminator). */
+const HARNESS_ROOT_HOOKS = new Set<unknown>()
 
 type Route = { method: string; url: string; path: string; options: RouteOptions }
 let app: FastifyInstance
@@ -204,12 +213,20 @@ beforeAll(async () => {
   app.addHook('onRequest', partnerHostEarlyGate)
   app.addHook('onRequest', partnerHostLateGate)
   registerJsonBodyParser(app)
-  app.addHook('onRequest', async (req, reply) => {
+  const terminator = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (req.headers[HOOKS] === '1') {
+      // The route's merged hook lists (scope-level and route-level), as Fastify runs them.
+      const sym = Object.getOwnPropertySymbols(req).find((x) => x.description === 'fastify.context')
+      hooksSeen.value = sym ? ((req as never)[sym] as RouteHooks) : null
+      return reply.code(204).send()
+    }
     if (req.headers[REAL_CHAIN] === '1') return
     const route = req.is404 ? null : (req.routeOptions.url ?? null)
     if (route) reply.header('x-test-route', route)
     return reply.code(200).send({ passed: true, route })
-  })
+  }
+  app.addHook('onRequest', terminator)
+  for (const f of [partnerHostEarlyGate, partnerHostLateGate, terminator]) HARNESS_ROOT_HOOKS.add(f)
   const { registerRoutes } = await import('../../../routes/index.js')
   const { presencePublicRoutes } = await import('../../../routes/presence.js')
   const { legacyCompatRoutes } = await import('../../../plugins/legacy-compat.js')
@@ -273,6 +290,17 @@ const INVALID = JSON.stringify({
   error: { code: 'INVALID', message: 'That request is not valid.' }
 })
 const isPartnerApi = (url: string) => url.startsWith('/api/partner/')
+
+/** The merged hook lists Fastify runs for `method path` (asked on the internal host). */
+async function hooksOf(method: string, path: string): Promise<RouteHooks | null> {
+  hooksSeen.value = null
+  const res = await app.inject({
+    method: method as never,
+    url: path,
+    headers: { host: INTERNAL, [HOOKS]: '1' }
+  })
+  return res.statusCode === 204 ? hooksSeen.value : null
+}
 const key = (r: { method: string; url: string }) => `${r.method} ${r.url}`
 const partnerRoutes = () => routes.filter((r) => isPartnerApi(r.url))
 
@@ -331,6 +359,64 @@ describe('partner API route guard', () => {
     }
     expect(problems).toEqual([])
     expect(NO_SESSION.size).toBe(1)
+  })
+
+  it('every partner route, scope-level hooks included: the host gate first, nothing reads the body or the caller before authenticate', async () => {
+    const { configWatchPreHandler, configTargetOf } = await import(
+      '../../../services/config-watch.js'
+    )
+    const { breakGlassWriteGuard } = await import('../../../services/break-glass-guard.js')
+    // Fastify binds every hook to its instance (`bound name`): compared by function name.
+    const nameOf = (f: unknown) =>
+      String((f as { name?: string }).name || 'anonymous').replace(/^(bound )+/, '')
+    const names = (l: HookList) => (l ?? []).map(nameOf)
+    // Hooks other scopes add that run on partner routes, each reviewed. The harness's own root
+    // onRequest hooks (the two host gates, the terminator) stand in for server.ts's.
+    const REVIEWED_BEFORE_AUTH = new Map<string, string>([
+      [
+        configWatchPreHandler.name,
+        '/api scope (routes/index.ts): names a config object for a write to a config path — ' +
+          'never a /api/partner/ path (asserted below); reads no body, never answers'
+      ],
+      [
+        breakGlassWriteGuard.name,
+        "every /api write's LAST preHandler (services/break-glass-guard.ts): acts only on a " +
+          'break-glass session and only ever refuses; on the invite accept nothing follows it'
+      ]
+    ])
+    const ROOT = new Set([...HARNESS_ROOT_HOOKS].map(nameOf))
+    const [HOST_ONLY, AUTH, CALLER] = [partnerHostOnly, authenticate, requirePartnerCaller].map(
+      nameOf
+    )
+    const problems: string[] = []
+    for (const r of partnerRoutes()) {
+      const ctx = await hooksOf(r.method, r.path)
+      if (!ctx) {
+        problems.push(`${key(r)}: no route context`)
+        continue
+      }
+      const all = names(ctx.onRequest)
+      const own = all.filter((n) => !ROOT.has(n))
+      // The root gates come first (server.ts), then the partner gate and nothing else.
+      if (own.length !== 1 || own[0] !== HOST_ONLY || all.indexOf(HOST_ONLY) !== ROOT.size)
+        problems.push(`${key(r)}: onRequest = ${all}`)
+      for (const hook of ['preParsing', 'preValidation'] as const)
+        if (names(ctx[hook]).length > 0) problems.push(`${key(r)}: ${hook} = ${names(ctx[hook])}`)
+      const pre = names(ctx.preHandler)
+      const auth = pre.indexOf(AUTH)
+      for (const n of auth < 0 ? pre : pre.slice(0, auth))
+        if (!REVIEWED_BEFORE_AUTH.has(n))
+          problems.push(`${key(r)}: unreviewed preHandler before authenticate: ${n}`)
+      if (pre.includes(HOST_ONLY)) problems.push(`${key(r)}: partnerHostOnly as a preHandler`)
+      if (NO_SESSION.has(key(r))) {
+        if (pre.includes(CALLER))
+          problems.push(`${key(r)}: requirePartnerCaller on a route with no session`)
+      } else if (auth < 0 || pre.indexOf(CALLER) < auth)
+        problems.push(`${key(r)}: authenticate → requirePartnerCaller missing or out of order`)
+      if (configTargetOf(r.method, r.path) !== null)
+        problems.push(`${key(r)}: config-watch names a target on a partner path`)
+    }
+    expect(problems).toEqual([])
   })
 
   it('HEAD /api/partner/events opens no stream (no HEAD route; the partner 404)', async () => {

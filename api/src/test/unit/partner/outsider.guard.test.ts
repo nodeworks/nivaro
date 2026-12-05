@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // A real app on a real, fully migrated SQLite database (every core migration, 603 included), with
 // the real host gates, the real `authenticate`, the real wall / field view / items service and the
@@ -23,35 +23,33 @@ const env = vi.hoisted(() => {
 vi.unmock('../../../db/index.js')
 
 // Gates with no partner wall in them (Task 8 relies on the route guard): every call is counted.
-const ownGateCalls = vi.hoisted(() => ({ list: [] as string[] }))
-vi.mock('../../../services/queue-access.js', async (orig) => {
-  const real = (await orig()) as Record<string, unknown>
-  const out: Record<string, unknown> = { ...real }
-  for (const [k, v] of Object.entries(real))
-    if (typeof v === 'function')
-      out[k] = (...args: unknown[]) => {
-        ownGateCalls.list.push(`queue-access.${k}`)
-        return (v as (...a: unknown[]) => unknown)(...args)
-      }
-  return out
+const ownGateCalls = vi.hoisted(() => {
+  const list: string[] = []
+  /** The real module with every exported function wrapped to record `label.name` first. */
+  const counted = async (label: string, orig: () => Promise<unknown>) => {
+    const real = (await orig()) as Record<string, unknown>
+    const out: Record<string, unknown> = { ...real }
+    for (const [k, v] of Object.entries(real))
+      if (typeof v === 'function')
+        out[k] = (...args: unknown[]) => {
+          list.push(`${label}.${k}`)
+          return (v as (...a: unknown[]) => unknown)(...args)
+        }
+    return out
+  }
+  return { list, counted }
 })
-vi.mock('../../../services/graphql-nested-access.js', async (orig) => {
-  const real = (await orig()) as Record<string, unknown>
-  const out: Record<string, unknown> = { ...real }
-  for (const [k, v] of Object.entries(real))
-    if (typeof v === 'function')
-      out[k] = (...args: unknown[]) => {
-        ownGateCalls.list.push(`graphql-nested-access.${k}`)
-        return (v as (...a: unknown[]) => unknown)(...args)
-      }
-  return out
-})
+vi.mock('../../../services/queue-access.js', (orig) => ownGateCalls.counted('queue-access', orig))
+vi.mock('../../../services/graphql-nested-access.js', (orig) =>
+  ownGateCalls.counted('graphql-nested-access', orig)
+)
 
 import multipart from '@fastify/multipart'
 import Fastify, { type FastifyInstance } from 'fastify'
 import type { Knex } from 'knex'
 import { db, migrationDb, sqliteAfterMigrations } from '../../../db/index.js'
 import { registerJsonBodyParser } from '../../../lib/json-body.js'
+import { partnerNamespaceGuard } from '../../../routes/partner/namespace.js'
 import { forgetPartnerConfig } from '../../../services/partner/config.js'
 import { registerCorePartnerAccounts } from '../../../services/partner/membership.js'
 import { registerPartnerAccountCheck } from '../../../services/partner-accounts.js'
@@ -139,6 +137,10 @@ function fakeRedis() {
   const api: Record<string, unknown> = {
     unknown,
     status: 'ready',
+    /** Test helper, not a command: drops every key under `prefix`. */
+    clearPrefix(prefix: string) {
+      for (const key of [...kv.keys()]) if (key.startsWith(prefix)) kv.delete(key)
+    },
     async get(k: string) {
       return live(k)?.v ?? null
     },
@@ -200,6 +202,28 @@ function fakeRedis() {
     async publish() {
       return 0
     },
+    async mget(...keys: string[]) {
+      return keys.flat().map((k) => live(k)?.v ?? null)
+    },
+    // No hashes or sets are ever written here: empty, as Redis answers for a missing key.
+    async hgetall() {
+      return {}
+    },
+    async smembers() {
+      return []
+    },
+    /** The partner bus relay's subscriber connection: subscribes, hears nothing. */
+    duplicate() {
+      const sub: Record<string, unknown> = {
+        status: 'ready',
+        on: () => sub,
+        subscribe: async () => 1,
+        unsubscribe: async () => 1,
+        quit: async () => 'OK',
+        disconnect: () => {}
+      }
+      return sub
+    },
     on() {
       return api
     }
@@ -208,6 +232,8 @@ function fakeRedis() {
     get(t, prop) {
       if (prop in t) return t[prop as string]
       // Not commands: Fastify's decorate reads getter/setter, promises read then.
+      // Anything else is a command the stand-in does not know: recorded, and every test fails
+      // on one (afterEach below) rather than answering null unseen.
       if (typeof prop !== 'string' || ['then', 'getter', 'setter', 'toJSON'].includes(prop))
         return undefined
       return async () => {
@@ -533,6 +559,8 @@ async function buildApp() {
   registerPartnerAccountCheck(async (userId: string) => (userId === ENVP ? 'active' : null))
   resetPartnerHostsForTest(process.env)
   app = Fastify({ logger: false, trustProxy: true })
+  // As server.ts: core owns /api/partner/.
+  app.addHook('onRoute', partnerNamespaceGuard)
   app.decorate('redis', redis as never)
   app.addHook('onRequest', partnerHostEarlyGate)
   app.addHook('onRequest', partnerHostLateGate)
@@ -627,6 +655,9 @@ const INVALID = JSON.stringify({
   error: { code: 'INVALID', message: 'That request is not valid.' }
 })
 const GATE_404 = JSON.stringify({ error: 'Not found' })
+/** A refusal: signed out / not allowed / not found — never a 400 that would say the route ran,
+ *  never a 5xx. */
+const REFUSED = new Set([401, 403, 404])
 
 /** Every forbidden token found in a response (body and headers). */
 function leaksIn(r: Res): string[] {
@@ -774,6 +805,20 @@ describe('outsider: organisation A against the partner wall', () => {
 
   beforeAll(() => {
     sidA = signIn(A1, SUPPLIER_HOST)
+  })
+
+  // The per-user partner limit (300 per 5 min) counts across tests: a sweep must never meet a
+  // window an earlier sweep filled, so every test starts with the counters gone.
+  beforeEach(() => {
+    ;(redis as unknown as { clearPrefix: (p: string) => void }).clearPrefix('nvr:partner-api:')
+  })
+
+  // The Redis stand-in answers the commands the request paths use; any other is a gap in it.
+  afterEach(() => {
+    const unknown = (redis as unknown as { unknown: string[] }).unknown
+    const seen = [...new Set(unknown)]
+    unknown.length = 0
+    expect(seen, 'Redis commands the stand-in does not implement').toEqual([])
   })
 
   it('A reads only its own rows: two quotes (field share + share row), cut to the view', async () => {
@@ -1046,7 +1091,14 @@ describe('outsider: organisation A against the partner wall', () => {
     ])
       answers.push(await call('POST', '/api/partner/team/invites', { sid, payload: { email } }))
     for (const r of answers) expect(leaksIn(r)).toEqual([])
-    expect(answers.map((r) => r.body)).toEqual([answers[2].body, answers[2].body, answers[2].body])
+    // The new address is a real invite (sent, or waiting for staff), and the others answer the same.
+    const fresh = answers[2]
+    expect(fresh.status, fresh.body).toBe(200)
+    expect(['sent', 'waiting_for_staff']).toContain(
+      (fresh.json as { data?: { status?: unknown } } | null)?.data?.status
+    )
+    expect(answers.map((r) => r.body)).toEqual([fresh.body, fresh.body, fresh.body])
+    expect(answers.map((r) => r.status)).toEqual([200, 200, 200])
   })
 
   it('writes: scalar, writable fields only; never the share field, a hidden field or a state', async () => {
@@ -1118,10 +1170,10 @@ describe('outsider: organisation A against the partner wall', () => {
         ['GET', '/api/items/internal_notes'],
         ['GET', '/api/auth/me'],
         ['GET', '/api/activity'],
-        ['GET', '/api/revisions'],
+        ['GET', '/api/revisions?collection=quotes&item=1'],
         ['GET', '/api/users'],
         ['GET', '/api/files'],
-        ['GET', '/api/comments?filter[collection][_eq]=quotes'],
+        ['GET', '/api/comments?collection=quotes&item=1'],
         ['GET', '/api/partner/me'],
         ['GET', '/api/partner/records/quotes']
       ]) {
@@ -1131,7 +1183,7 @@ describe('outsider: organisation A against the partner wall', () => {
           { host: SUPPLIER_HOST, proof: null, sid }
         ]) {
           const r = await call(method, url, opts)
-          if (r.status < 400) wrong.push(`${method} ${url} @${opts.host}: ${r.status}`)
+          if (!REFUSED.has(r.status)) wrong.push(`${method} ${url} @${opts.host}: ${r.status}`)
           for (const t of leaksIn(r)) wrong.push(`${method} ${url}: leaks ${t}`)
         }
       }
@@ -1139,7 +1191,20 @@ describe('outsider: organisation A against the partner wall', () => {
     expect(wrong).toEqual([])
     // The internal sign-in of a partner account does not open the partner host either.
     const elsewhere = await call('GET', '/api/partner/me', { sid: signIn(A1) })
-    expect(elsewhere.status).toBeGreaterThanOrEqual(400)
+    expect(REFUSED).toContain(elsewhere.status)
+    // Controls: the same internal routes answer 200 to staff on the internal host, so each
+    // refusal above is the partner's, not a broken route.
+    const staff = signIn(STAFF)
+    for (const url of [
+      '/api/activity',
+      '/api/revisions?collection=quotes&item=1',
+      '/api/users',
+      '/api/files',
+      '/api/comments?collection=quotes&item=1'
+    ]) {
+      const r = await call('GET', url, { host: INTERNAL, sid: staff })
+      expect(r.status, `${url}: ${r.body.slice(0, 200)}`).toBe(200)
+    }
   })
 
   it('an internal session on the partner host is refused (staff, and a session from another host)', async () => {
@@ -1156,7 +1221,7 @@ describe('outsider: organisation A against the partner wall', () => {
           sid,
           payload: method === 'POST' ? { text: 'x' } : undefined
         })
-        if (r.status < 400)
+        if (!REFUSED.has(r.status))
           wrong.push(
             `${sid === staff ? 'staff' : 'env-host session'} ${method} ${url}: ${r.status}`
           )
@@ -1213,7 +1278,7 @@ describe('outsider: organisation A against the partner wall', () => {
       host: ENV_HOST,
       sid: signIn(A1, ENV_HOST)
     })
-    expect(a.status).toBeGreaterThanOrEqual(400)
+    expect(REFUSED).toContain(a.status)
   })
 
   it('the event stream: A hears changes to readable fields of its own records only', async () => {
@@ -1343,7 +1408,9 @@ describe('outsider: organisation A against the partner wall', () => {
         if (
           res.status >= 500 &&
           res.body !==
-            JSON.stringify({ error: { code: 'BUSY', message: 'Busy. Try again shortly.' } })
+            (r.method === 'HEAD'
+              ? ''
+              : JSON.stringify({ error: { code: 'BUSY', message: 'Busy. Try again shortly.' } }))
         )
           wrong.push(`${label} ${r.method} ${r.url}: ${res.status} ${res.body.slice(0, 100)}`)
         if (strict && (res.status !== 404 || (r.method !== 'HEAD' && res.body !== GATE_404)))
