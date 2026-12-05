@@ -359,6 +359,40 @@ describe('acceptPartnerInvite', () => {
     expect(setup).toHaveBeenCalledWith(expect.anything(), req, user.id)
   })
 
+  it("an org admin's invite works only while the inviter is still an active admin of that organisation", async () => {
+    const org = await fx.seedOrg(d)
+    const admin = await fx.seedMember(d, org, { admin: true })
+    await inv.createPartnerInvite(app(), {
+      orgId: org,
+      email: 'kim@acme.example',
+      by: admin,
+      asStaff: false
+    })
+    const code = mailedCode()
+    const accept = () =>
+      inv.acceptPartnerInvite(app(), onHost(fx.WS), { code, name: 'Kim', password: GOOD })
+    // Demoted (written straight to the row: the defence holds even if no revoke ran).
+    await d('nivaro_partner_members').where({ user_id: admin }).update({ is_org_admin: false })
+    await expect(accept()).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    // Disabled.
+    await d('nivaro_partner_members')
+      .where({ user_id: admin })
+      .update({ is_org_admin: true, status: 'disabled' })
+    await expect(accept()).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    expect(await d('nivaro_users').where({ email: 'kim@acme.example' }).first()).toBeUndefined()
+    expect(setup).not.toHaveBeenCalled()
+    // An active admin again: the code was never spent.
+    await d('nivaro_partner_members').where({ user_id: admin }).update({ status: 'active' })
+    await accept()
+    expect(await d('nivaro_users').where({ email: 'kim@acme.example' }).first()).toBeTruthy()
+  })
+
+  it('a staff-issued invite does not depend on any partner member', async () => {
+    const { code } = await invited()
+    await inv.acceptPartnerInvite(app(), onHost(fx.WS), { code, name: 'Robin', password: GOOD })
+    expect(await d('nivaro_users').where({ email: 'new@acme.example' }).first()).toBeTruthy()
+  })
+
   it('single use: a second accept of the same code is NOT_FOUND', async () => {
     const { code } = await invited()
     await inv.acceptPartnerInvite(app(), onHost(fx.WS), { code, name: 'Robin', password: GOOD })

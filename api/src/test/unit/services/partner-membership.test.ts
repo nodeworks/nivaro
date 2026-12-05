@@ -411,6 +411,25 @@ describe('organisation and member admin', () => {
     expect(rows[2].revoked_at).toBeNull()
   })
 
+  it('demoting an org admin revokes the pending invites it issued; promoting touches none', async () => {
+    const o = await fx.seedOrg(d)
+    const admin = await fx.seedMember(d, o, { admin: true })
+    const later = new Date(Date.now() + 86400_000)
+    await d('nivaro_partner_invites').insert({
+      org_id: o,
+      email: 'z@acme.example',
+      code_hash: 'f'.repeat(64),
+      expires_at: later,
+      invited_by: admin
+    })
+    await m.setPartnerOrgAdmin(admin, true, fx.STAFF_ID)
+    expect((await d('nivaro_partner_invites').where({ org_id: o }).first()).revoked_at).toBeNull()
+    await m.setPartnerOrgAdmin(admin, false, fx.STAFF_ID)
+    expect(
+      (await d('nivaro_partner_invites').where({ org_id: o }).first()).revoked_at
+    ).not.toBeNull()
+  })
+
   it('disabling a member ends its sessions and emits member_disabled', async () => {
     const o = await fx.seedOrg(d)
     const u = await fx.seedMember(d, o)

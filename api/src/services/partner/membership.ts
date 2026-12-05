@@ -604,16 +604,25 @@ export async function setPartnerMemberStatus(
   if (failed > 0) throw sessionsNotEnded()
 }
 
-/** Staff make a person their organisation's admin (or not). */
+/** Staff make a person their organisation's admin (or not); taking it away revokes the pending
+ *  invites the person issued. */
 export async function setPartnerOrgAdmin(
   userId: string,
   isAdmin: boolean,
   by: string
 ): Promise<void> {
   await memberRow(userId)
+  const now = new Date()
   await db('nivaro_partner_members')
     .where({ user_id: userId })
-    .update({ is_org_admin: isAdmin === true, updated_at: new Date() })
+    .update({ is_org_admin: isAdmin === true, updated_at: now })
+  // No longer an admin: the pending invites the person issued end (as on a disable).
+  if (isAdmin !== true)
+    await db('nivaro_partner_invites')
+      .where({ invited_by: userId })
+      .whereNull('used_at')
+      .whereNull('revoked_at')
+      .update({ revoked_at: now })
   forgetPartnerMembership(userId)
   await logged(
     isAdmin === true ? 'partner_org_admin_on' : 'partner_org_admin_off',
