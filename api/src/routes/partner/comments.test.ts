@@ -4,8 +4,8 @@ import {
   A2,
   B1,
   boot,
-  expectRateLimited,
   ctx,
+  expectRateLimited,
   h,
   hdr,
   ORG_A,
@@ -27,6 +27,9 @@ vi.mock('../../services/partner/wall.js', async () =>
 vi.mock('../../services/partner/shares.js', async () =>
   (await import('../../test/helpers/partner-routes.js')).sharesMock()
 )
+vi.mock('../../services/partner/config.js', async (orig) =>
+  (await import('../../test/helpers/partner-routes.js')).configMock(await orig())
+)
 vi.mock('../../services/partner/audit.js', async (orig) =>
   (await import('../../test/helpers/partner-routes.js')).auditMock(await orig())
 )
@@ -35,6 +38,8 @@ vi.mock('../../services/record-events.js', () => ({ announceRecordAspect: vi.fn(
 afterAll(shutdown)
 
 const { commentsRoutes } = await import('./comments.js')
+const { partnerItemKey } = await import('../../services/partner/shares.js')
+const { partnerMayOn } = await import('../../services/partner/wall.js')
 const { announceRecordAspect } = await import('../../services/record-events.js')
 beforeAll(() => boot(commentsRoutes))
 beforeEach(async () => {
@@ -172,6 +177,60 @@ describe('partner comments', () => {
 
 describe('partner comments rate limit', () => {
   it('answers RATE_LIMITED over the limit and BUSY when Redis fails', async () => {
-    await expectRateLimited({ method: 'GET', url: '/api/partner/records/quotes/1/comments', user: A1 })
+    await expectRateLimited({
+      method: 'GET',
+      url: '/api/partner/records/quotes/1/comments',
+      user: A1
+    })
+  })
+})
+
+describe('partner comments: view first, then the wall, then the key', () => {
+  const go = (method: 'GET' | 'POST', col: string, id: string) =>
+    ctx.app.inject({
+      method,
+      url: `/api/partner/records/${col}/${id}/comments`,
+      headers: { ...hdr(A1), 'content-type': 'application/json' },
+      ...(method === 'POST' ? { payload: { text: 'hi' } } : {})
+    })
+  beforeEach(() => {
+    vi.mocked(partnerItemKey).mockClear()
+    vi.mocked(partnerMayOn).mockClear()
+  })
+
+  it('a collection with no view (unconfigured or a system table) is NOT_FOUND with no record read', async () => {
+    for (const method of ['GET', 'POST'] as const)
+      for (const col of ['nivaro_users', 'internal_notes', 'Tasks2']) {
+        const res = await go(method, col, A1)
+        expect(res.statusCode, `${method} ${col}`).toBe(404)
+        expect(res.json()).toEqual({ error: { code: 'NOT_FOUND', message: 'Not found.' } })
+      }
+    expect(partnerItemKey).not.toHaveBeenCalled()
+    expect(partnerMayOn).not.toHaveBeenCalled()
+  })
+
+  it('missing and walled answer the same, after the same work: the wall on the raw id, never the key', async () => {
+    for (const method of ['GET', 'POST'] as const) {
+      vi.mocked(partnerItemKey).mockClear()
+      vi.mocked(partnerMayOn).mockClear()
+      const walled = await go(method, 'tasks', '6')
+      const missing = await go(method, 'tasks', '999999')
+      expect(walled.statusCode).toBe(404)
+      expect(missing.body).toBe(walled.body)
+      expect(missing.statusCode).toBe(walled.statusCode)
+      expect(vi.mocked(partnerMayOn).mock.calls.map((c) => c.slice(1))).toEqual([
+        ['tasks', '6'],
+        ['tasks', '999999']
+      ])
+      expect(partnerItemKey).not.toHaveBeenCalled()
+    }
+  })
+
+  it('a visible record: the key is resolved only after the wall said yes', async () => {
+    const res = await go('GET', 'tasks', '5')
+    expect(res.statusCode).toBe(200)
+    expect(vi.mocked(partnerMayOn).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(partnerItemKey).mock.invocationCallOrder[0]
+    )
   })
 })

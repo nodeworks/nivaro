@@ -5,7 +5,6 @@ import { qi } from '../../db/sql-dialect.js'
 import { computeFormState } from '../../services/form-state.js'
 import { createOne, isOutOfView, readItems, readOne, updateOne } from '../../services/items.js'
 import { partnerAudit } from '../../services/partner/audit.js'
-import { partnerViewFor } from '../../services/partner/config.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
 import {
   assertPartnerQueryFields,
@@ -15,16 +14,16 @@ import {
   partnerReadableFields
 } from '../../services/partner/field-view.js'
 import { notifyPartnerOrg } from '../../services/partner/notify.js'
-import {
-  PARTNER_IDENT_RE,
-  type PartnerCaller,
-  type PartnerCollectionView,
-  type PartnerMay
+import type {
+  PartnerCaller,
+  PartnerCollectionView,
+  PartnerMay
 } from '../../services/partner/types.js'
 import { partnerMayOn, partnerWallSql } from '../../services/partner/wall.js'
 import { runRecordTransition } from '../../services/record-transition.js'
 import type { User } from '../../types.js'
 import { partnerCallerChain } from './guard.js'
+import { PARTNER_PATH_ID_RE, partnerViewOf } from './target.js'
 
 /**
  * Partner records (/api/partner/records/*): list, read, create, update, move and the partner form.
@@ -46,7 +45,7 @@ const LIST_DEFAULT_LIMIT = 25
 const LIST_MAX_LIMIT = 100
 const COMMENT_MAX = 4000
 /** A record id in a path: plain ids and uuids only (anything else cannot exist = NOT_FOUND). */
-const ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+const ID_RE = PARTNER_PATH_ID_RE
 const LIST_KEYS = new Set(['filter', 'sort', 'fields', 'page', 'limit'])
 
 const refuse = (code: ConstructorParameters<typeof PartnerRefusal>[0]) => new PartnerRefusal(code)
@@ -60,17 +59,7 @@ function callerOf(req: FastifyRequest): { caller: PartnerCaller; user: User } {
 }
 
 /** The caller's view of `raw` (the path's collection); NOT_FOUND when there is none. */
-async function viewOf(caller: PartnerCaller, raw: unknown): Promise<PartnerCollectionView> {
-  if (typeof raw !== 'string' || !PARTNER_IDENT_RE.test(raw)) throw refuse('NOT_FOUND')
-  let view: PartnerCollectionView | null
-  try {
-    view = await partnerViewFor(caller.workspaceId, raw)
-  } catch {
-    throw refuse('BUSY')
-  }
-  if (!view || !PARTNER_IDENT_RE.test(view.collection)) throw refuse('NOT_FOUND')
-  return view
-}
+const viewOf = partnerViewOf
 
 function idOf(raw: unknown): string {
   if (typeof raw !== 'string' || !ID_RE.test(raw)) throw refuse('NOT_FOUND')

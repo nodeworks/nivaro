@@ -3,10 +3,9 @@ import type { FastifyInstance } from 'fastify'
 import { db } from '../../db/index.js'
 import { partnerAudit, partnerOrgNames } from '../../services/partner/audit.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
-import { partnerItemKey } from '../../services/partner/shares.js'
-import { partnerMayOn } from '../../services/partner/wall.js'
 import { announceRecordAspect } from '../../services/record-events.js'
 import { partnerCallerChain } from './guard.js'
+import { partnerRecordTarget } from './target.js'
 
 export const PARTNER_COMMENT_MAX = 10_000
 
@@ -53,10 +52,9 @@ export async function commentsRoutes(app: FastifyInstance): Promise<void> {
     async (req) => {
       const caller = req.partnerCaller
       if (!caller) throw new PartnerRefusal('NOT_FOUND')
-      const { collection } = req.params
-      const key = await partnerItemKey(collection, req.params.id)
-      if (key === null || !(await partnerMayOn(caller, collection, key)))
-        throw new PartnerRefusal('NOT_FOUND')
+      // View first, then the wall on the id as typed, then the stored key (target.ts).
+      const { view, key } = await partnerRecordTarget(caller, req.params.collection, req.params.id)
+      const collection = view.collection
       const rows = (await db('nivaro_comments')
         .where({ collection, item: key, partner_org_id: caller.orgId })
         .whereNull('deleted_at')
@@ -85,11 +83,12 @@ export async function commentsRoutes(app: FastifyInstance): Promise<void> {
     async (req) => {
       const caller = req.partnerCaller
       if (!caller) throw new PartnerRefusal('NOT_FOUND')
-      const { collection } = req.params
-      const key = await partnerItemKey(collection, req.params.id)
-      if (key === null) throw new PartnerRefusal('NOT_FOUND')
-      const may = await partnerMayOn(caller, collection, key)
-      if (!may) throw new PartnerRefusal('NOT_FOUND')
+      const { view, key, may } = await partnerRecordTarget(
+        caller,
+        req.params.collection,
+        req.params.id
+      )
+      const collection = view.collection
       if (may === 'read') throw new PartnerRefusal('NOT_ALLOWED')
       const raw = (req.body as { text?: unknown } | null)?.text
       if (typeof raw !== 'string' || raw.length > PARTNER_COMMENT_MAX * 4)
