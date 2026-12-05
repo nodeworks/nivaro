@@ -405,6 +405,7 @@ import { PickerExclusionToggle, ScheduleChangeButton } from './item-edit/RecordG
 import {
   RecordHeaderActionButtons,
   RecordHeaderActionDialog,
+  RecordShareWithButton,
   useRecordHeaderActions
 } from './item-edit/RecordHeaderActions'
 import { RecordHelpChip } from './item-edit/RecordHelpChip'
@@ -453,6 +454,7 @@ import { LegalHoldBanner } from './panels/LegalHoldBanner'
 import { RecordIntegrityBanner, useRecordIntegrity } from './panels/RecordIntegrityBanner'
 import { ResubmissionStrip } from './panels/ResubmissionDiff'
 import { SlaBreachBanner } from './panels/SlaBreachBanner'
+import { PartnerSharePanel } from './partner/PartnerSharePanel'
 import { RecordGraphSheet } from './RecordGraph'
 import { type ReadViewLayout, RecordReadView } from './RecordReadView'
 import { ScreenRefreshButton } from './ScreenRefreshButton'
@@ -9254,6 +9256,8 @@ function ItemEditFormView({
   const [mergeWithOpen, setMergeWithOpen] = useState(false)
   // Suggest a form change (#2609) — about the form, not this record's data.
   const [suggestOpen, setSuggestOpen] = useState(false)
+  // Partner workspaces: "Share with…" (administrators), a popover beside its header button.
+  const [shareWithAnchor, setShareWithAnchor] = useState<HTMLElement | null>(null)
   // The More (or folded tools) button the suggestion was picked from: its popover sits there.
   const [suggestAnchor, setSuggestAnchor] = useState<HTMLElement | null>(null)
   const [templateName, setTemplateName] = useState('')
@@ -15849,6 +15853,12 @@ function ItemEditFormView({
                                               {isAdmin && (
                                                 <>
                                                   <div data-nvr-menu-divider />
+                                                  <RecordShareWithButton
+                                                    collection={collection}
+                                                    itemId={String(itemId)}
+                                                    isAdmin={isAdmin}
+                                                    onOpen={setShareWithAnchor}
+                                                  />
                                                   <Button
                                                     type='button'
                                                     variant='outline'
@@ -16665,6 +16675,17 @@ function ItemEditFormView({
                                       onOpenChange={(o) => {
                                         if (!o) setGitlabMode(null)
                                       }}
+                                    />
+                                  )}
+                                  {isAdmin && !isNew && itemId && (
+                                    <PartnerSharePanel
+                                      open={!!shareWithAnchor}
+                                      onOpenChange={(o) => {
+                                        if (!o) setShareWithAnchor(null)
+                                      }}
+                                      anchor={shareWithAnchor}
+                                      collection={collection}
+                                      item={String(itemId)}
                                     />
                                   )}
                                   {!isAdmin && !isNew && itemId && (

@@ -70,6 +70,7 @@ import { AgentBadge } from '../AgentBadge'
 import { HScrollProxy } from '../HScrollProxy'
 import { RelatedItemLabel } from '../item-edit/RelationCombobox'
 import { UserChip } from '../item-edit/UserChip'
+import { PartnerThreadBadge } from '../partner/PartnerThreadBadge'
 import { UserAvatar } from '../UserAvatar'
 import { Button } from '../ui/button'
 import { Checkbox } from '../ui/checkbox'
@@ -151,6 +152,10 @@ interface Revision {
   /** Migration 516 — who really did it when not simply the person (View-as, API key,
    *  assistant, import, flow, scheduled job). */
   actor?: ActivityActor | null
+  /** Partner workspaces: 'partner' when a partner organisation's person did it on the partner
+   *  site; the organisation's name when the server sends it. */
+  origin?: string | null
+  partner_org_name?: string | null
   group_key?: string | null
   event?: {
     kind: 'transition' | 'start'
@@ -1278,6 +1283,17 @@ function RevisionRow({
             )}
           </span>
           <AgentBadge label={revision.via_agent} />
+          {revision.origin === 'partner' && (
+            <PartnerThreadBadge
+              name={revision.partner_org_name}
+              tip={
+                revision.partner_org_name
+                  ? `Done on the partner site by someone at ${revision.partner_org_name}`
+                  : 'Done on the partner site by a partner organisation'
+              }
+              className='max-w-[45%] shrink'
+            />
+          )}
           <span
             className='shrink-0 text-[11px] tabular-nums text-slate-400'
             title={revision.timestamp ? formatDateTime(revision.timestamp) : undefined}

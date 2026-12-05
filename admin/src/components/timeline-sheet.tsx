@@ -1,4 +1,4 @@
-import { UserAvatar } from '@nivaro/shared'
+import { PartnerThreadBadge, partnerPlainText, UserAvatar } from '@nivaro/shared'
 import { useQuery } from '@tanstack/react-query'
 import {
   CheckSquare,
@@ -33,6 +33,45 @@ interface TimelineEvent {
   on_behalf_of?: { id: string; name: string } | null
   title: string
   detail: string | null
+  /** Partner workspaces: 'partner' when someone at a partner organisation did it. */
+  origin?: string | null
+  /** The organisation's thread (comments) or the organisation a share names. */
+  partner_org_id?: string | null
+  partner_org_name?: string | null
+  /** Activity rows: the action ('partner_share' / 'partner_unshare'); older APIs put it in title. */
+  action?: string | null
+}
+
+/**
+ * How a partner event reads on the timeline (null = an ordinary event):
+ *  - a share / unshare: "Shared with {org}" / "Stopped sharing with {org}", detail dropped (the
+ *    activity comment only repeats it);
+ *  - a comment in an organisation's thread: its words as plain text, never markup;
+ *  - anything a partner did (origin 'partner'): the organisation's badge.
+ */
+export function partnerTimelineView(e: TimelineEvent): {
+  title: string
+  detail: string | null
+  badge: string | null
+  share: boolean
+} | null {
+  const action = e.action ?? (e.type === 'activity' ? e.title : null)
+  const org = e.partner_org_name?.trim() || null
+  if (action === 'partner_share' || action === 'partner_unshare')
+    return {
+      title: `${action === 'partner_share' ? 'Shared with' : 'Stopped sharing with'} ${org ?? 'a partner organisation'}`,
+      detail: null,
+      badge: null,
+      share: true
+    }
+  const inThread = e.type === 'comment' && !!e.partner_org_id
+  if (!inThread && e.origin !== 'partner') return null
+  return {
+    title: e.title,
+    detail: inThread && e.detail ? partnerPlainText(e.detail) : e.detail,
+    badge: e.origin === 'partner' || inThread ? (org ?? 'Partner') : null,
+    share: false
+  }
 }
 
 const TYPE_META: Record<
@@ -103,7 +142,8 @@ export function TimelineSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className='w-[460px] overflow-y-auto sm:max-w-[460px]'>
+      {/* Phones: the whole width (a fixed 460px cut the timeline off at 390px). */}
+      <SheetContent className='w-full max-w-full overflow-y-auto sm:w-[460px] sm:max-w-[460px]'>
         <SheetHeader>
           <SheetTitle className='flex items-center gap-2 text-[15px]'>
             <History className='h-4 w-4 text-nvr-cyan' /> Timeline
@@ -185,6 +225,9 @@ export function TimelineSheet({
                   {list.map((e) => {
                     const meta = TYPE_META[e.type]
                     const Icon = meta.icon
+                    const partner = partnerTimelineView(e)
+                    const title = partner?.title ?? e.title
+                    const detail = partner ? partner.detail : e.detail
                     return (
                       <div key={e.id} className='nvr-rise-in relative'>
                         <span
@@ -196,11 +239,23 @@ export function TimelineSheet({
                         <div className='flex items-baseline justify-between gap-2'>
                           <p
                             className={cn(
-                              'text-[12.5px] font-medium leading-snug text-slate-800 dark:text-slate-200',
-                              e.type === 'activity' && 'font-mono text-[11.5px]'
+                              'min-w-0 text-[12.5px] font-medium leading-snug text-slate-800 dark:text-slate-200',
+                              e.type === 'activity' && !partner?.share && 'font-mono text-[11.5px]'
                             )}
+                            data-timeline-partner-share={partner?.share ? '' : undefined}
                           >
-                            {e.title}
+                            {title}
+                            {partner?.badge && (
+                              <PartnerThreadBadge
+                                name={partner.badge}
+                                tip={
+                                  e.type === 'comment'
+                                    ? `In ${partner.badge}'s thread — people there see it`
+                                    : `Done on the partner site by someone at ${partner.badge}`
+                                }
+                                className='ml-1.5 align-[1px]'
+                              />
+                            )}
                           </p>
                           <span
                             className='shrink-0 text-[10.5px] text-slate-400'
@@ -209,9 +264,17 @@ export function TimelineSheet({
                             {formatRelative(e.timestamp)}
                           </span>
                         </div>
-                        {e.detail && (
-                          <p className='mt-0.5 break-words text-[11.5px] leading-snug text-slate-500 dark:text-muted-foreground'>
-                            {e.detail}
+                        {detail && (
+                          <p
+                            className={cn(
+                              'mt-0.5 break-words text-[11.5px] leading-snug text-slate-500 dark:text-muted-foreground',
+                              partner && e.type === 'comment' && 'whitespace-pre-wrap'
+                            )}
+                            data-timeline-partner-plain={
+                              partner && e.type === 'comment' ? '' : undefined
+                            }
+                          >
+                            {detail}
                           </p>
                         )}
                         {e.user?.name && (

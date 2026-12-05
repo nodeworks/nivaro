@@ -25,6 +25,7 @@ import {
   useRepliesWhileTyping
 } from '../../lib/comment-awareness'
 import { stripCommentImages } from '../../lib/comment-images'
+import { toastError } from '../../lib/error-toast'
 import { useLivePreference } from '../../lib/live-preference'
 import { usePresenceOnlinePoll } from '../../lib/presence-live'
 import {
@@ -41,6 +42,14 @@ import { AgentBadge } from '../AgentBadge'
 import { AutolinkedText } from '../AutolinkedText'
 import { InboundRequestPopover } from '../integrations/InboundRequest'
 import { useFieldComments } from '../item-edit/field-comments-context'
+import { PartnerThreadBadge } from '../partner/PartnerThreadBadge'
+import { PartnerPlainBody, PartnerReplyBox, PartnerThreadTabs } from '../partner/PartnerThreads'
+import {
+  inPartnerThread,
+  partnerAuthorship,
+  partnerPlainText,
+  partnerThreadsOf
+} from '../partner/partner-threads'
 import { RelativeTime } from '../RelativeTime'
 import {
   GitlabSharedNotice,
@@ -95,6 +104,16 @@ interface Comment {
   delivery_visible?: boolean
   /** Mirrored in from GitLab: the GitLab author (the writer is the GitLab machine user). */
   tracker?: MirroredFrom | null
+  /** Partner workspaces: the organisation whose thread this is (null = internal), and its name. */
+  partner_org_id?: string | null
+  partner_org_name?: string | null
+  /** 'partner' when someone at the organisation wrote it (when the server sends it). */
+  origin?: string | null
+}
+
+/** Newest first, in place. */
+function byNewest<T extends { at: string }>(xs: T[]): T[] {
+  return xs.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
 }
 
 const REACTION_EMOJI = ['👍', '✅', '👀', '🎉', '❤️', '😂'] as const
@@ -935,7 +954,7 @@ export function CommentPanel({
   onUnsentDraft?: (text: string) => void
 }) {
   const client = useNivaroClient()
-  const { userId } = useItemEditAuth()
+  const { userId, isAdmin } = useItemEditAuth()
   const myId = useMyUserId()
   const queryClient = useQueryClient()
   // #3232: the record form's field-comment context — labels for "on <Field>" and the jump.
@@ -998,9 +1017,30 @@ export function CommentPanel({
   // gone from the thread and its counts — an empty entry with live Edit /
   // Delete / React buttons read as a comment that lost its words.
   const comments: Comment[] = useMemo(() => (data ?? []).filter((c) => !c.deleted), [data])
+  // Partner workspaces: one thread per partner organisation beside the internal one. `thread`
+  // null = internal; a thread whose last comment went away falls back to internal.
+  const partnerThreads = useMemo(() => partnerThreadsOf(comments), [comments])
+  const [pickedThread, setPickedThread] = useState<string | null>(null)
+  const thread =
+    pickedThread && partnerThreads.some((t) => t.orgId.toLowerCase() === pickedThread.toLowerCase())
+      ? pickedThread
+      : null
+  const threadInfo = thread
+    ? partnerThreads.find((t) => t.orgId.toLowerCase() === thread.toLowerCase())
+    : undefined
+  // Each organisation thread keeps its own unsent reply: a note typed for the internal thread
+  // never lands in a partner's thread by switching tabs.
+  const [partnerDrafts, setPartnerDrafts] = useState<Record<string, string>>({})
+  const internalComments = useMemo(
+    () => comments.filter((c) => inPartnerThread(c, null)),
+    [comments]
+  )
+  const partnerCommentCount = comments.length - internalComments.length
   // Realtime round 7: replies others post while this box holds an unsent draft are named above
   // it, so nobody answers past them. Nothing scrolls; posting or clearing the box ends it.
-  const whileTyping = useRepliesWhileTyping(draft, data, userId || myId)
+  // The internal composer's draft: only internal replies are "said while you typed".
+  const internalData = useMemo(() => data?.filter((c) => inPartnerThread(c, null)), [data])
+  const whileTyping = useRepliesWhileTyping(draft, internalData, userId || myId)
   // The note sits ABOVE the box: when it appears or grows, the box stays put on screen.
   const composerRef = useRef<HTMLFormElement>(null)
   useHoldInPlace(composerRef, whileTyping.replies.length)
@@ -1024,11 +1064,32 @@ export function CommentPanel({
 
   /** One time-ordered thread, NEWEST FIRST: the latest note is what a reader
    *  opens the panel for — history scrolls down, not up. */
-  const threadEntries = useMemo(() => {
-    const own = comments.map((c) => ({ kind: 'comment' as const, at: c.created_at, comment: c }))
+  const internalEntries = useMemo(() => {
+    const own = internalComments.map((c) => ({
+      kind: 'comment' as const,
+      at: c.created_at,
+      comment: c
+    }))
     const rel = related.map((r) => ({ kind: 'related' as const, at: r.created_at, note: r }))
-    return [...own, ...rel].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
-  }, [comments, related])
+    return byNewest([...own, ...rel])
+  }, [internalComments, related])
+  // An organisation's thread holds its comments only (system notes stay internal).
+  const threadEntries = useMemo(() => {
+    if (!thread) return internalEntries
+    return byNewest(
+      comments
+        .filter((c) => inPartnerThread(c, thread))
+        .map((c) => ({ kind: 'comment' as const, at: c.created_at, comment: c }))
+    )
+  }, [thread, internalEntries, comments])
+  /** Newest first across every thread: what the folded header previews. */
+  const allEntries = useMemo(() => {
+    if (partnerCommentCount === 0) return internalEntries
+    const partner = comments
+      .filter((c) => !inPartnerThread(c, null))
+      .map((c) => ({ kind: 'comment' as const, at: c.created_at, comment: c }))
+    return byNewest([...internalEntries, ...partner])
+  }, [internalEntries, comments, partnerCommentCount])
 
   // #3 / #22 — People / System / Integration chips with counts, and a search
   // over text, author, label and context. Both narrow the SAME thread; the
@@ -1040,7 +1101,11 @@ export function CommentPanel({
     for (const e of threadEntries) c[noteKindOf(e)]++
     return c
   }, [threadEntries])
-  const badgeCount = isNew ? (queuedComments ?? []).length : kindCounts.people
+  const internalPeople = useMemo(
+    () => internalEntries.filter((e) => noteKindOf(e) === 'people').length,
+    [internalEntries]
+  )
+  const badgeCount = isNew ? (queuedComments ?? []).length : internalPeople + partnerCommentCount
   // "2 new" while folded shut: comments others wrote since you last had it open.
   const commentsSeen = useMemo<SeenEntry[]>(
     () => (data ?? []).map((c) => ({ at: c.created_at, by: c.user?.id ?? null })),
@@ -1057,6 +1122,8 @@ export function CommentPanel({
   })
   const visibleEntries = useMemo(() => {
     const q = noteQuery.trim().toLowerCase()
+    // The kind chips and the search sit on the internal thread only.
+    if (thread) return threadEntries
     return threadEntries.filter((e) => {
       if (kindOff.has(noteKindOf(e))) return false
       if (!q) return true
@@ -1066,7 +1133,7 @@ export function CommentPanel({
           : `${e.note.text} ${e.note.user_name ?? ''} ${e.note.label} ${e.note.context ?? ''} ${e.note.provider ?? ''}`
       return hay.toLowerCase().includes(q)
     })
-  }, [threadEntries, kindOff, noteQuery])
+  }, [threadEntries, kindOff, noteQuery, thread])
   const toggleKind = (k: NoteKind) =>
     setKindOff((prev) => {
       const next = new Set(prev)
@@ -1074,7 +1141,7 @@ export function CommentPanel({
       else next.add(k)
       return next
     })
-  const filtering = kindOff.size > 0 || noteQuery.trim() !== ''
+  const filtering = !thread && (kindOff.size > 0 || noteQuery.trim() !== '')
 
   const create = useMutation({
     mutationFn: (text: string) => client.request(post('/comments', { collection, item, text })),
@@ -1083,7 +1150,7 @@ export function CommentPanel({
       setDraft('')
       images.reset()
     },
-    onError: () => toast.error('Failed to post comment')
+    onError: (err) => toastError(err, 'The comment was not posted')
   })
 
   const update = useMutation({
@@ -1186,16 +1253,20 @@ export function CommentPanel({
             "anything new?" without a click. */}
         {!expanded &&
           !isNew &&
-          threadEntries.length > 0 &&
+          allEntries.length > 0 &&
           (() => {
             // Newest entry — the thread sorts newest-first now.
-            const last = threadEntries[0]
+            const last = allEntries[0]
             const who =
               last.kind === 'comment' ? authorName(last.comment) : (last.note.user_name ?? 'System')
             // A recorded note (a Send Back reason) is plain text as typed —
             // "qty <5 per site>" must not lose its words to the tag strip a
             // comment's markup needs (army 11 a1 F-5).
-            const text = notePreviewText(last)
+            // A partner's comment previews as its plain words (it is never markup here).
+            const text =
+              last.kind === 'comment' && last.comment.partner_org_id
+                ? partnerPlainText(last.comment.text).replace(/\s+/g, ' ')
+                : notePreviewText(last)
             if (!text) return null
             return (
               <span className='mt-1 w-full truncate pl-6 text-[11.5px] text-slate-400'>
@@ -1250,7 +1321,7 @@ export function CommentPanel({
             </div>
           ) : (
             <>
-              {whileTyping.replies.length > 0 && (
+              {!thread && whileTyping.replies.length > 0 && (
                 <div className='mb-2'>
                   <RepliesWhileTyping
                     replies={whileTyping.replies.map((c) => ({
@@ -1264,44 +1335,71 @@ export function CommentPanel({
                   />
                 </div>
               )}
-              <form ref={composerRef} onSubmit={handleSubmit} className='space-y-2'>
-                {gitlab.shown.length > 0 && <GitlabSharedNotice />}
-                <MentionTextarea
-                  value={draft}
-                  onChange={setDraft}
-                  onImages={images.addFiles}
-                  placeholder='Write a comment… paste or drop a screenshot to attach it'
-                  rows={3}
-                  className='text-[13px]'
+              {partnerThreads.length > 0 && (
+                <PartnerThreadTabs
+                  threads={partnerThreads}
+                  internalCount={internalPeople}
+                  current={thread}
+                  onPick={setPickedThread}
                 />
-                <CommentImageStrip images={images} />
-                <div className='flex items-center justify-between'>
-                  <p className='text-[11px] text-slate-400'>
-                    Type @ plus two letters to mention a teammate, or @owners to notify everyone
-                    currently assigned.
-                  </p>
-                  <span className='flex items-center gap-1.5'>
-                    <button
-                      type='button'
-                      disabled={!draft.trim() || cleaning}
-                      onClick={() => void cleanDraft()}
-                      data-tip='✨ Fix grammar & clarity (meaning preserved)'
-                      className='rounded-md border border-slate-200 px-2 py-1 text-[11.5px] text-slate-500 hover:bg-muted disabled:opacity-50 dark:border-border'
-                    >
-                      {cleaning ? '…' : '✨ Polish'}
-                    </button>
-                    <Button
-                      type='submit'
-                      size='sm'
-                      disabled={
-                        (!draft.trim() && !images.hasReady) || images.uploading || create.isPending
-                      }
-                    >
-                      {create.isPending ? 'Posting…' : images.uploading ? 'Uploading…' : 'Comment'}
-                    </Button>
-                  </span>
-                </div>
-              </form>
+              )}
+              {thread && threadInfo ? (
+                <PartnerReplyBox
+                  key={threadInfo.orgId}
+                  collection={collection}
+                  item={String(item)}
+                  orgId={threadInfo.orgId}
+                  orgName={threadInfo.name}
+                  value={partnerDrafts[threadInfo.orgId] ?? ''}
+                  onChange={(text) => setPartnerDrafts((d) => ({ ...d, [threadInfo.orgId]: text }))}
+                  onPosted={() => queryClient.invalidateQueries({ queryKey })}
+                />
+              ) : (
+                <form ref={composerRef} onSubmit={handleSubmit} className='space-y-2'>
+                  {gitlab.shown.length > 0 && <GitlabSharedNotice />}
+                  <MentionTextarea
+                    value={draft}
+                    onChange={setDraft}
+                    onImages={images.addFiles}
+                    placeholder='Write a comment… paste or drop a screenshot to attach it'
+                    rows={3}
+                    className='text-[13px]'
+                  />
+                  <CommentImageStrip images={images} />
+                  <div className='flex items-center justify-between'>
+                    <p className='text-[11px] text-slate-400'>
+                      Type @ plus two letters to mention a teammate, or @owners to notify everyone
+                      currently assigned.
+                    </p>
+                    <span className='flex items-center gap-1.5'>
+                      <button
+                        type='button'
+                        disabled={!draft.trim() || cleaning}
+                        onClick={() => void cleanDraft()}
+                        data-tip='✨ Fix grammar & clarity (meaning preserved)'
+                        className='rounded-md border border-slate-200 px-2 py-1 text-[11.5px] text-slate-500 hover:bg-muted disabled:opacity-50 dark:border-border'
+                      >
+                        {cleaning ? '…' : '✨ Polish'}
+                      </button>
+                      <Button
+                        type='submit'
+                        size='sm'
+                        disabled={
+                          (!draft.trim() && !images.hasReady) ||
+                          images.uploading ||
+                          create.isPending
+                        }
+                      >
+                        {create.isPending
+                          ? 'Posting…'
+                          : images.uploading
+                            ? 'Uploading…'
+                            : 'Comment'}
+                      </Button>
+                    </span>
+                  </div>
+                </form>
+              )}
               {typists.map((t) => (
                 <p
                   key={t.field ?? ''}
@@ -1320,7 +1418,7 @@ export function CommentPanel({
                 </p>
               ))}
               <Separator className='my-4' />
-              {threadEntries.length > 0 && (
+              {threadEntries.length > 0 && !thread && (
                 <div className='mb-3 flex flex-wrap items-center gap-1.5' data-notes-filters>
                   {(['people', 'system', 'integration'] as NoteKind[]).map((k) => {
                     const on = !kindOff.has(k)
@@ -1404,6 +1502,10 @@ export function CommentPanel({
                     }
                     const c = entry.comment
                     const isOwn = userId === c.user.id
+                    // An organisation's thread: delete only (own, or an administrator), never
+                    // a rich-text edit of text stored as escaped paragraphs.
+                    const inOrgThread = !!c.partner_org_id
+                    const mayDelete = isOwn || (inOrgThread && isAdmin)
                     const isEditing = editingId === c.id
                     return (
                       <div
@@ -1437,6 +1539,24 @@ export function CommentPanel({
                                 {authorName(c)}
                               </span>
                             )}
+                            {/* Who wrote it, only as the server says (`origin`); unknown = no label. */}
+                            {inOrgThread &&
+                              partnerAuthorship(c) !== null &&
+                              (partnerAuthorship(c) === 'partner' ? (
+                                <PartnerThreadBadge
+                                  name={c.partner_org_name}
+                                  tip={`Written by someone at ${c.partner_org_name || 'the partner organisation'}`}
+                                  className='border-transparent dark:border-transparent'
+                                />
+                              ) : (
+                                <span
+                                  data-comment-staff=''
+                                  data-tip='Written by staff — the organisation sees it as “Staff”'
+                                  className='inline-flex shrink-0 items-center rounded bg-slate-100 px-1.5 py-px text-[10.5px] font-medium leading-4 text-slate-600 dark:bg-muted dark:text-slate-300'
+                                >
+                                  Staff
+                                </span>
+                              ))}
                             <AgentBadge label={c.via_agent} />
                             <span
                               className='text-[11px] text-slate-400'
@@ -1472,7 +1592,7 @@ export function CommentPanel({
                                 >
                                   <ClipboardPlus className='h-3 w-3' />
                                 </button>
-                                {isOwn &&
+                                {mayDelete &&
                                   (confirmDeleteId === c.id ? (
                                     <>
                                       <button
@@ -1500,18 +1620,20 @@ export function CommentPanel({
                                     </>
                                   ) : (
                                     <>
-                                      <button
-                                        type='button'
-                                        title='Edit comment'
-                                        aria-label='Edit comment'
-                                        className='rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700'
-                                        onClick={() => {
-                                          setEditingId(c.id)
-                                          setEditText(c.text)
-                                        }}
-                                      >
-                                        <Pencil className='h-3 w-3' />
-                                      </button>
+                                      {!inOrgThread && (
+                                        <button
+                                          type='button'
+                                          title='Edit comment'
+                                          aria-label='Edit comment'
+                                          className='rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700'
+                                          onClick={() => {
+                                            setEditingId(c.id)
+                                            setEditText(c.text)
+                                          }}
+                                        >
+                                          <Pencil className='h-3 w-3' />
+                                        </button>
+                                      )}
                                       <button
                                         type='button'
                                         title='Delete comment'
@@ -1556,6 +1678,8 @@ export function CommentPanel({
                                 </Button>
                               </div>
                             </div>
+                          ) : c.partner_org_id ? (
+                            <PartnerPlainBody text={c.text} />
                           ) : c.tracker ? (
                             <MirroredBody
                               text={c.text}

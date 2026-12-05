@@ -638,6 +638,8 @@ export {
   AlertBanners,
   alertBannersKey
 } from './components/panels/AlertBanners'
+export { PartnerThreadBadge } from './components/partner/PartnerThreadBadge'
+export { partnerAuthorship, partnerPlainText } from './components/partner/partner-threads'
 export {
   PeopleExportButton,
   type PeopleExportButtonProps
