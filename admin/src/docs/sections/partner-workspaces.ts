@@ -37,11 +37,11 @@ export const partnerWorkspacesGuide: DocSection = {
         ],
         [
           'Hosts',
-          'Add the host names partners use, verify them, rotate a host’s proof, disable a host. See "Hosts and the edge" below.'
+          'Add the host names partners use (a new host is `pending` and has no proof yet), generate its proof, set it active, disable it. See "Hosts and the edge" below.'
         ],
         [
           'Collections',
-          'The field view per collection: readable, writable and filterable fields (writable and filterable must be inside readable), may-create, the sharing field, the owner field and parent field for rows an organisation creates, the allowed pipeline moves, and the form layout. Saving checks everything against live metadata and warns when the partner role’s policy denies a field you made readable or writable.'
+          'The field view per collection: readable, writable and filterable fields (all must be real columns, not relation aliases; writable and filterable must be inside readable; the sharing, owner and parent fields are never writable), may-create, either a sharing field, or an owner field plus a parent field (one or the other, never both) for rows an organisation creates, the allowed pipeline moves, and the form layout. Saving checks everything against live metadata and warns when the partner role’s policy denies a field you made readable or writable.'
         ],
         [
           'Organisations',
@@ -65,7 +65,7 @@ export const partnerWorkspacesGuide: DocSection = {
     { type: 'h2', id: 'partner-workspaces-hosts', text: 'Hosts and the edge' },
     {
       type: 'p',
-      text: 'A partner host is a second host name for this instance on which only a short list of routes answers: the partner sign-in routes, `GET /api/version`, and `/api/partner/*`. Sockets and GraphQL never answer there. Every other path is a plain 404. Add each host on the Hosts tab. The proof for a host is shown once when you add it and when you rotate it; only its SHA-256 is stored.'
+      text: 'A partner host is a second host name for this instance on which only a short list of routes answers: the partner sign-in routes, `GET /api/version`, and `/api/partner/*`. Sockets and GraphQL never answer there. Every other path is a plain 404. Add each host on the Hosts tab: it is created `pending` and stores no proof. Generate the proof with Rotate proof (`POST /api/admin/partner/hosts/:hostId/rotate-proof`); it is shown once and only its SHA-256 is stored. Then configure the proxy with it and set the host `active` (`PATCH` its status).'
     },
     {
       type: 'p',
@@ -82,11 +82,11 @@ export const partnerWorkspacesGuide: DocSection = {
     },
     {
       type: 'p',
-      text: 'A request carrying a valid proof is always a partner request and never reaches an internal route. A proof header that is present but wrong gets the strictest policy (everything answers 404). Without a proof header a request is internal, whatever its host. The environment variables `PARTNER_HOSTS` (JSON list of hosts) and `PARTNER_HOST_PROOF` (a shared secret of at least 32 characters) still work as an override: a host named in `PARTNER_HOSTS` is judged by the environment proof alone and its database row is never read.'
+      text: 'A request carrying a valid proof is always a partner request and never reaches an internal route. A proof header that is present but wrong gets the strictest policy (everything answers 404). Without a proof header a request is internal, whatever its host. The environment variables `PARTNER_HOSTS` (JSON list of `{host, workspace, routes, origin?}`) and `PARTNER_HOST_PROOF` (a shared secret of at least 32 characters) still work as an override on self-hosted instances (they are ignored in cloud mode and on a Hub shared deployment): a host named in `PARTNER_HOSTS` is judged by the environment proof alone and its database row is never read.'
     },
     {
       type: 'p',
-      text: '**Nivaro Cloud.** The edge is the Cloudflare Worker, and a partner host must be your own domain (for example `suppliers.example.com`). Add and verify it on the Hosts tab and in the control panel; the control plane pushes the proof hash for the host to your tenant and the host turns active. Non-API paths on the host are proxied to the front-end origin set on the workspace, so the browser sees one origin and the session cookie stays first-party and host-only.'
+      text: '**Nivaro Cloud.** The edge is the Cloudflare Worker, and a partner host must be your own domain (for example `suppliers.example.com`). Add it on the Hosts tab and in the control panel. In cloud, Rotate proof is refused (409 `PARTNER_HOST_CLOUD_PROOF`) and an admin cannot set the host active (409 `PARTNER_HOST_CLOUD_ACTIVATION`): the Worker derives the proof itself and the control plane pushes its hash to your tenant, which activates the host. Non-API paths on the host are proxied to the front-end origin set on the workspace, so the browser sees one origin and the session cookie stays first-party and host-only.'
     },
     { type: 'h2', id: 'partner-workspaces-sharing', text: 'Sharing records, three ways' },
     {
@@ -94,7 +94,7 @@ export const partnerWorkspacesGuide: DocSection = {
       items: [
         '**By field (the main way).** On the Collections tab, pick a sharing field: a many-to-one or many-to-many field pointing at the organisation collection, and what it allows (read, reply or edit). The wall reads the field live in SQL at query time; nothing is copied. Imports, procedures and raw writes that bypass the items service can never leave a removed organisation with access. Removing the organisation from the field removes access at once.',
         '**By hand.** Staff add a share on a record’s Shares tab or the workspace Shares tab: an organisation, read / reply / edit, and an optional end date.',
-        '**By code.** A flow operation or an extension adds a share with a source reference; the share is a `code` share.'
+        '**By code.** The flow operation `partner-share`, or `ctx.partners.share` / `ctx.partners.unshare` in an extension, adds or removes a share with a source reference; it is a `code` share.'
       ]
     },
     {
@@ -108,14 +108,14 @@ export const partnerWorkspacesGuide: DocSection = {
     { type: 'h2', id: 'partner-workspaces-api', text: 'Partner API reference' },
     {
       type: 'p',
-      text: 'All routes live under `/api/partner` and answer only on a partner host (an internal host gets 404). Unless noted, they need a signed-in partner session, and every read and write goes through the items service as that person, inside the wall and the field view. Rate limit: 300 requests per person per 5 minutes.'
+      text: 'All routes live under `/api/partner` and answer only on a partner host (an internal host gets 404). Unless noted, they need a signed-in partner session, and every read and write goes through the items service as that person, inside the wall and the field view. Rate limit: every signed-in partner route (records, me, files, comments, notifications, team, activity, and opening an event stream) shares 300 requests per person per 5 minutes; invite accept has its own limit of 10 per client address per 15 minutes.'
     },
     {
       type: 'table',
       head: ['Method', 'Path', 'Description'],
       rows: [
         ['GET', '/api/partner/me', 'The person, their organisation (`id`, `name`) and `is_org_admin`.'],
-        ['PATCH', '/api/partner/me', '`first_name`, `last_name`, `phone` only.'],
+        ['PATCH', '/api/partner/me', '`first_name`, `last_name`, `phone` only; answers the updated profile.'],
         [
           'GET',
           '/api/partner/workspace',
@@ -134,7 +134,7 @@ export const partnerWorkspacesGuide: DocSection = {
         [
           'POST',
           '/api/partner/records/:collection',
-          'Create, on collections with `may_create`. Child rows follow the owner / parent rule.'
+          'Create. In this release creating is for organisation-owned child rows only: the view needs an owner field and a parent field, the body must name the parent, the caller needs at least `reply` on that parent, and core sets the owner.'
         ],
         [
           'PATCH',
@@ -144,12 +144,12 @@ export const partnerWorkspacesGuide: DocSection = {
         [
           'POST',
           '/api/partner/records/:collection/:id/move',
-          'Body `{transition, comment?}`; only transitions on the field view. Answers `{ok, state}` with the state label, never owners, approvers or history.'
+          'Body `{transition, comment?}` where `transition` is an id from `workspace().collections[].transitions[].id`; only transitions on the field view. Answers `{ok, state}` with the state label, never owners, approvers or history.'
         ],
         [
           'GET',
           '/api/partner/records/:collection/:id/form',
-          'The layout for the partner role with every field outside the readable list removed server-side, and field rules evaluated server-side for in-view fields.'
+          'The layout for the partner role with every field outside the readable list removed server-side, and field rules evaluated server-side for in-view fields. Optional `?viewport=phone|desktop`; any other query key is INVALID. Fields read as locked unless the share is `edit`.'
         ],
         ['GET', '/api/partner/records/:collection/:id/files', 'Files visible on the record.'],
         [
@@ -173,17 +173,17 @@ export const partnerWorkspacesGuide: DocSection = {
           '`{text}` (plain text, 10,000 characters); needs `reply`. No mentions are parsed.'
         ],
         ['GET', '/api/partner/notifications', 'The person’s partner notifications, newest 50.'],
-        ['POST', '/api/partner/notifications/read', '`{ids}`, own notifications only.'],
+        ['POST', '/api/partner/notifications/read', '`{ids}` (up to 200), own notifications only. Answers `{data:{updated}}`.'],
         ['GET', '/api/partner/team', 'Members of the organisation.'],
         [
           'POST',
           '/api/partner/team/invites',
-          'Organisation admins only: `{email}`. Answers `{status: "sent" | "waiting_for_staff"}`; an address on the organisation’s own domains goes straight out, any other waits for staff approval.'
+          'Organisation admins only: `{email}`; 10 invites per account per day. Answers `{status: "sent" | "waiting_for_staff"}`; an address on the organisation’s own domains goes straight out, any other waits for staff approval.'
         ],
         [
           'PATCH',
           '/api/partner/team/:userId',
-          'Organisation admins only: `{status}` or `{is_org_admin}` for a member of their own organisation; never themselves.'
+          'Organisation admins only, for a member of their own organisation, exactly one of `{status: "disabled"}` or `{is_org_admin}` per request. Re-enabling a member is staff-only (NOT_ALLOWED). Refused: disabling yourself, removing your own admin flag.'
         ],
         [
           'GET',
@@ -193,12 +193,12 @@ export const partnerWorkspacesGuide: DocSection = {
         [
           'POST',
           '/api/partner/invites/accept',
-          'No session needed: `{code, name, password}`. Invite codes are 32 random bytes, stored as SHA-256 only, single use, valid 7 days, and sent in the URL fragment. 10 attempts per client address per 15 minutes.'
+          'No session needed: `{code, name, password}`; answers `{data:{status:"accepted"}}`. Invite codes are 32 random bytes, stored as SHA-256 only, single use, valid 7 days, and sent in the URL fragment. 10 attempts per client address per 15 minutes.'
         ],
         [
           'GET',
           '/api/partner/events',
-          'Server-sent events: `{kind, collection?, id?}` only (`record_changed`, `share_added`, `share_removed`, `notification`). Heartbeat every 15 seconds; at most 3 open streams per person.'
+          'Server-sent events, one named event per kind (`event: record_changed` and so on; use `addEventListener`, not `onmessage`) with data `{kind, collection?, id?}` only (`record_changed`, `share_added`, `share_removed`, `notification`). Heartbeat every 15 seconds; at most 3 open streams per person.'
         ]
       ]
     },
@@ -263,8 +263,10 @@ const { data, meta } = await nivaro.partner.list('requests', {
 const record = await nivaro.partner.get('requests', data[0].id)
 await nivaro.partner.update('requests', record.id, { reply_notes: 'Confirmed.' })
 await nivaro.partner.comment('requests', record.id, 'We can deliver on Friday.')
-await nivaro.partner.move('requests', record.id, 'submit')
+const transitionId = (await nivaro.partner.workspace()).collections[0].transitions[0].id
+await nivaro.partner.move('requests', record.id, transitionId)
 
+// Named SSE events: the client wires addEventListener for each kind for you.
 const stream = nivaro.partner.events((e) => {
   if (e.kind === 'record_changed') void nivaro.partner.get(e.collection!, e.id!)
 })
