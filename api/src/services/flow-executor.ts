@@ -257,28 +257,34 @@ export async function runExecScript(op: FlowOperation, data: FlowData, ctx: Exec
 }
 
 /**
- * A mail op's `to` parsed the way the mailer parses an address field (nodemailer addressparser:
- * `Name <addr>`, quoted display names with commas, groups): each addr-spec once, lower case.
- * Anything that is not an address is left out.
+ * A mail op's `to` as the list of bare addresses it names, each once, lower case, plus how many
+ * tokens were dropped as not a plain address:
+ *  - every `[,;\s]+` token already a bare addr-spec (`a@x.com b@y.com`, one per line, tabs):
+ *    those tokens, so a list separated by spaces or newlines reaches every address;
+ *  - anything else (display names, quotes, angle brackets, groups): the mailer's own parser
+ *    (nodemailer addressparser), keeping only the bare addr-specs it yields.
+ * Either way the answer holds only strict addr-specs: what is judged is exactly what is sent.
  */
-export function parseMailAddresses(to: string): string[] {
+export function parseMailAddresses(to: string): { addresses: string[]; dropped: number } {
+  const raw = String(to ?? '')
+  const tokens = raw.split(/[,;\s]+/).filter((t) => t !== '')
+  if (tokens.length > 0 && tokens.every((t) => STRICT_ADDR_SPEC.test(t)))
+    return { addresses: [...new Set(tokens.map((t) => t.toLowerCase()))], dropped: 0 }
   let parsed: Array<{ address?: string }>
   try {
-    parsed = addressparser(String(to ?? ''), { flatten: true })
+    parsed = addressparser(raw, { flatten: true })
   } catch {
     parsed = []
   }
-  return [
-    ...new Set(
-      parsed
-        .map((a) =>
-          String(a.address ?? '')
-            .trim()
-            .toLowerCase()
-        )
-        .filter((a) => STRICT_ADDR_SPEC.test(a))
-    )
-  ]
+  const all = parsed.map((a) =>
+    String(a.address ?? '')
+      .trim()
+      .toLowerCase()
+  )
+  const kept = all.filter((a) => STRICT_ADDR_SPEC.test(a))
+  // Nothing parsed out of a non-empty field counts every token as dropped.
+  const dropped = parsed.length === 0 ? tokens.length : all.length - kept.length
+  return { addresses: [...new Set(kept)], dropped }
 }
 
 /** A bare addr-spec and nothing else: no space, comma, semicolon, quote, angle bracket or
@@ -393,12 +399,29 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
   // and rebuilt from the kept addresses: what is judged below is exactly what is sent.
   // `exclude` narrows the list (never adds): the actor, an address already told.
   const excluded = await resolveExclusions(opts.exclude, data)
-  const listed = parseMailAddresses(rawTo).filter((a) => !excluded.emails.has(a))
-  // Partner accounts get partner mail only (notification-channels.ts partnerRecipientRefused):
+  const parsedTo = parseMailAddresses(rawTo)
+  if (parsedTo.dropped > 0)
+    ctx.log.warn(
+      { flowId: ctx.flowId, key: op.key, dropped: parsedTo.dropped, reason: 'not a plain address' },
+      'Mail operation: recipients that are not a plain address were left out'
+    )
+  const listed = parsedTo.addresses.filter((a) => !excluded.emails.has(a))
+  // Partner accounts get partner mail only (notification-channels.ts partnerRecipientVerdict):
   // `{{actor_email}}` after a partner's move, or an owner list, never mails them internal text.
   // `recipients` is exactly what is judged AND sent: handed to the mailer as an array (never
   // re-joined and re-split) and used by the split, preview and rolePicked paths alike.
-  const recipients = await withoutPartnerAddresses(listed, category)
+  let recipients: string[]
+  try {
+    recipients = await withoutPartnerAddresses(listed, category)
+  } catch (err) {
+    // A recipient's account could not be checked: the step fails visibly with a coded error
+    // (retryable), never a silent drop and never "every recipient excluded".
+    ctx.log.warn(
+      { flowId: ctx.flowId, key: op.key, code: (err as { code?: string }).code },
+      'Mail operation: a recipient could not be checked, nothing sent'
+    )
+    return { status: 'reject' as const, output: { ...data, $error: errorText(err) } }
+  }
   const to = recipients.join(', ')
   if (rawTo && !to) {
     ctx.log.info(

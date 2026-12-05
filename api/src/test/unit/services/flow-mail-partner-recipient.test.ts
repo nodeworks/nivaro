@@ -25,10 +25,14 @@ const USERS: Record<string, string> = {
   'unknown@acme.test': 'UQ'
 }
 const VERDICTS: Record<string, unknown> = { UP: 'active', UQ: 'unknown' }
+/** The last good list of partner account ids ('unknown' verdicts fall back to it); null = none. */
+const LIST = vi.hoisted(() => ({ ids: new Set(['UP', 'UQ']) as Set<string> | null }))
 vi.mock('../../../services/partner-accounts.js', () => ({
   partnerAccountState: vi.fn(async (id: string) => VERDICTS[id] ?? null),
-  partnerAccountsActive: vi.fn(async () => true)
+  partnerAccountsActive: vi.fn(async () => true),
+  partnerAccountIdsOrNull: vi.fn(async () => LIST.ids)
 }))
+const flowLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
 vi.mock('../../../services/app-links.js', () => ({
   userIdForEmail: vi.fn(async (e: string) => USERS[String(e).toLowerCase()] ?? null),
   // The strict lookup the partner filter uses: a failed read throws (never "no account").
@@ -86,7 +90,7 @@ async function run(ops: unknown[], payload: Record<string, unknown>) {
     flowName: 'Test',
     trigger: 'test',
     payload,
-    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as never
+    log: flowLog as never
   })
 }
 const payload = {
@@ -151,9 +155,96 @@ describe('flow mail op: partner accounts get partner mail only', () => {
     expect(sendRawMail.mock.calls.map((c) => c[0].to)).toEqual(['owner1@x.com', 'owner2@x.com'])
   })
 
-  it('an address whose account lookup fails is dropped (fail closed)', async () => {
-    await run([op('mail', { to: 'owner1@x.com, Broken@x.com', subject: 's', body: 'b' })], payload)
+  it('an account lookup that fails fails the step with a coded error (nothing sent, never "excluded")', async () => {
+    flowLog.info.mockClear()
+    const out = (await run(
+      [op('mail', { to: 'owner1@x.com, Broken@x.com', subject: 's', body: 'b' })],
+      payload
+    )) as Record<string, unknown>
+    expect(sendRawMail).not.toHaveBeenCalled()
+    expect(String(out.$error)).toContain('PARTNER_CHECK_UNAVAILABLE')
+    const excludedLog = flowLog.info.mock.calls.some((c) =>
+      String(c[1]).includes('every recipient excluded')
+    )
+    expect(excludedLog).toBe(false)
+    // Only Broken@x.com failing: the same, even when it is the only recipient.
+    const alone = (await run(
+      [op('mail', { to: 'broken@x.com', subject: 's', body: 'b' })],
+      payload
+    )) as Record<string, unknown>
+    expect(String(alone.$error)).toContain('PARTNER_CHECK_UNAVAILABLE')
+  })
+
+  it("an 'unknown' verdict: the last partner list decides; with no list the step fails (coded)", async () => {
+    // In the list (the payload's default): dropped as a partner.
+    await run(
+      [op('mail', { to: 'owner1@x.com, unknown@acme.test', subject: 's', body: 'b' })],
+      payload
+    )
     expect(sendRawMail.mock.calls[0][0].to).toEqual(['owner1@x.com'])
+    sendRawMail.mockClear()
+    // Not in the last list: a staff address, delivered.
+    LIST.ids = new Set(['UP'])
+    try {
+      await run(
+        [op('mail', { to: 'owner1@x.com, unknown@acme.test', subject: 's', body: 'b' })],
+        payload
+      )
+      expect(sendRawMail.mock.calls[0][0].to).toEqual(['owner1@x.com', 'unknown@acme.test'])
+      sendRawMail.mockClear()
+      LIST.ids = null
+      const out = (await run(
+        [op('mail', { to: 'owner1@x.com, unknown@acme.test', subject: 's', body: 'b' })],
+        payload
+      )) as Record<string, unknown>
+      expect(sendRawMail).not.toHaveBeenCalled()
+      expect(String(out.$error)).toContain('PARTNER_CHECK_UNAVAILABLE')
+    } finally {
+      LIST.ids = new Set(['UP', 'UQ'])
+    }
+  })
+
+  it('space, newline and tab separated lists reach every address; a partner among them is removed', async () => {
+    for (const sep of [' ', '\n', '\t', ' ,\n']) {
+      sendRawMail.mockClear()
+      flowLog.warn.mockClear()
+      await run(
+        [
+          op('mail', {
+            to: `owner1@x.com${sep}OWNER2@x.com${sep}partner@acme.test`,
+            subject: 's',
+            body: 'b'
+          })
+        ],
+        payload
+      )
+      expect(sendRawMail.mock.calls[0][0].to, JSON.stringify(sep)).toEqual([
+        'owner1@x.com',
+        'owner2@x.com'
+      ])
+      // Nothing was unparseable: no warning.
+      expect(flowLog.warn).not.toHaveBeenCalled()
+    }
+  })
+
+  it('a token that is not a plain address is dropped with a warning (count, no address)', async () => {
+    flowLog.warn.mockClear()
+    await run(
+      [
+        op('mail', {
+          to: 'owner1@x.com, "x" <owner2@x.com>, not-an-address',
+          subject: 's',
+          body: 'b'
+        })
+      ],
+      payload
+    )
+    expect(sendRawMail.mock.calls[0][0].to).toEqual(['owner1@x.com', 'owner2@x.com'])
+    expect(flowLog.warn).toHaveBeenCalledTimes(1)
+    const [fields, msg] = flowLog.warn.mock.calls[0] as [Record<string, unknown>, string]
+    expect(fields.dropped).toBe(1)
+    expect(JSON.stringify([fields, msg])).not.toContain('not-an-address')
+    expect(JSON.stringify([fields, msg])).not.toContain('@')
   })
 
   it('an input the mailer parser and a plain splitter read differently cannot smuggle a partner through any path', async () => {
