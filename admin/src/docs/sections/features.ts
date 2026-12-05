@@ -936,7 +936,7 @@ export const userWorkspacesGuide: DocSection = {
     },
     {
       type: 'note',
-      text: 'Workspace isolation applies to collections and roles — which collections appear in the sidebar and which roles exist for assignment. Data rows (items) are not filtered by workspace; all records in a table are visible regardless of active workspace. Full row-level isolation would require a `workspace_id` FK column per business table and can be added in a future migration.'
+      text: 'Workspaces scope collections and roles, and they filter rows on any table that has a `workspace_id` column. The default workspace sees rows with no workspace plus its own; every other workspace sees only rows tagged with its own id. Tables without a `workspace_id` column are not filtered. A partner workspace (see Partner workspaces) is never selectable here: it is reached only through its host, and it uses the partner wall instead of this row filter.'
     },
     { type: 'h3', text: 'Managing workspaces' },
     {
@@ -963,7 +963,7 @@ export const workspacesApiDoc: DocSection = {
     { type: 'h1', id: 'workspaces-api', text: 'Workspaces API' },
     {
       type: 'p',
-      text: 'Management endpoints require admin access. The switch endpoint is available to any authenticated user.'
+      text: 'Creating, changing and deleting workspaces requires admin access. Listing and reading workspaces, and the switch endpoint, are available to any signed-in user.'
     },
     { type: 'h3', text: 'Workspace header' },
     {
@@ -974,14 +974,14 @@ export const workspacesApiDoc: DocSection = {
       type: 'table',
       head: ['Method', 'Path', 'Auth', 'Description'],
       rows: [
-        ['GET', '/api/workspaces', 'Admin', 'List all workspaces.'],
+        ['GET', '/api/workspaces', 'Signed in', 'List all workspaces.'],
         [
           'POST',
           '/api/workspaces',
           'Admin',
           'Create workspace. Body: { name, slug, icon?, color? }.'
         ],
-        ['GET', '/api/workspaces/:id', 'Admin', 'Single workspace.'],
+        ['GET', '/api/workspaces/:id', 'Signed in', 'Single workspace.'],
         ['PATCH', '/api/workspaces/:id', 'Admin', 'Update workspace.'],
         ['DELETE', '/api/workspaces/:id', 'Admin', 'Delete (blocked if last workspace).'],
         [
