@@ -54,6 +54,17 @@ describe('TimelineSheet partner events', () => {
         partner_org_name: 'Acme Supply'
       },
       {
+        id: 'c-2',
+        type: 'comment',
+        timestamp: at(3),
+        user: null,
+        title: 'Comment',
+        detail: '<p>Thanks, we will review</p>',
+        origin: 'person',
+        partner_org_id: ORG,
+        partner_org_name: 'Acme Supply'
+      },
+      {
         id: 'r-1',
         type: 'revision',
         timestamp: at(4),
@@ -92,7 +103,12 @@ describe('TimelineSheet partner events', () => {
     expect(document.querySelector('img')).toBeNull()
     expect((window as { __tl?: number }).__tl).toBeUndefined()
     // Badges on the partner comment and the partner change, not on the staff change.
+    // The staff comment in the thread gets a neutral note, not the badge.
     expect(document.querySelectorAll('[data-partner-org-badge]')).toHaveLength(2)
+    expect(document.querySelectorAll('[data-timeline-thread-note]')).toHaveLength(1)
+    expect(document.querySelector('[data-timeline-thread-note]')?.textContent).toContain(
+      'Acme Supply'
+    )
   })
 
   it('tolerates an API that sends no partner fields', () => {

@@ -47,12 +47,15 @@ interface TimelineEvent {
  *  - a share / unshare: "Shared with {org}" / "Stopped sharing with {org}", detail dropped (the
  *    activity comment only repeats it);
  *  - a comment in an organisation's thread: its words as plain text, never markup;
- *  - anything a partner did (origin 'partner'): the organisation's badge.
+ *  - anything a partner did (origin 'partner'): the organisation's badge — and only that: a staff
+ *    comment in an organisation's thread gets a neutral "in {org}'s thread" note, not the badge.
  */
 export function partnerTimelineView(e: TimelineEvent): {
   title: string
   detail: string | null
   badge: string | null
+  /** Organisation whose thread a staff comment sits in (no badge: staff wrote it). */
+  thread: string | null
   share: boolean
 } | null {
   const action = e.action ?? (e.type === 'activity' ? e.title : null)
@@ -62,6 +65,7 @@ export function partnerTimelineView(e: TimelineEvent): {
       title: `${action === 'partner_share' ? 'Shared with' : 'Stopped sharing with'} ${org ?? 'a partner organisation'}`,
       detail: null,
       badge: null,
+      thread: null,
       share: true
     }
   const inThread = e.type === 'comment' && !!e.partner_org_id
@@ -69,7 +73,8 @@ export function partnerTimelineView(e: TimelineEvent): {
   return {
     title: e.title,
     detail: inThread && e.detail ? partnerPlainText(e.detail) : e.detail,
-    badge: e.origin === 'partner' || inThread ? (org ?? 'Partner') : null,
+    badge: e.origin === 'partner' ? (org ?? 'Partner') : null,
+    thread: inThread && e.origin !== 'partner' ? (org ?? 'a partner organisation') : null,
     share: false
   }
 }
@@ -255,6 +260,14 @@ export function TimelineSheet({
                                 }
                                 className='ml-1.5 align-[1px]'
                               />
+                            )}
+                            {partner?.thread && (
+                              <span
+                                className='ml-1.5 text-[11px] font-normal text-slate-500 dark:text-muted-foreground'
+                                data-timeline-thread-note=''
+                              >
+                                in {partner.thread}’s thread
+                              </span>
                             )}
                           </p>
                           <span

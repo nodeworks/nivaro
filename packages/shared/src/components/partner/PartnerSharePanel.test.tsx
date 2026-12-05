@@ -46,11 +46,12 @@ function share(id: number, org: string, name: string, source: 'manual' | 'code',
     expired: false,
     createdBy: null,
     createdAt: '2026-12-01T10:00:00Z',
+    removable: true,
     ...extra
   }
 }
 
-async function mount(opts: { shares?: unknown[]; relations?: unknown[] } = {}) {
+async function mount(opts: { shares?: unknown[]; sharesFail?: boolean } = {}) {
   const calls: Array<{ method: string; path: string; body?: unknown }> = []
   const client = {
     url: '',
@@ -86,33 +87,25 @@ async function mount(opts: { shares?: unknown[]; relations?: unknown[] } = {}) {
             { id: ORG_C, workspace_id: WS, linked_item: '9', name: 'Cobalt Co', status: 'active' }
           ]
         }
-      if (path === '/admin/partner/shares')
+      if (path === '/admin/partner/shares') {
+        if (opts.sharesFail) throw new Error('boom')
         return {
           data: opts.shares ?? [
             share(1, ORG_A, 'Acme Supply', 'manual', {
               expiresAt: '2026-12-31T23:59:59Z'
             }),
-            share(2, ORG_B, 'Beacon Parts', 'code')
+            share(2, ORG_B, 'Beacon Parts', 'code'),
+            {
+              ...share(0, ORG_C, 'Cobalt Co', 'manual'),
+              id: null,
+              source: 'field',
+              sourceRef: 'supplier',
+              may: 'edit',
+              removable: false
+            }
           ]
         }
-      if (path === '/collections/quotes')
-        return {
-          data: {
-            collection: 'quotes',
-            fields: [{ field: 'supplier', label: 'Supplier' }],
-            relations: opts.relations ?? [
-              {
-                id: 1,
-                many_collection: 'quotes',
-                many_field: 'supplier',
-                one_collection: 'suppliers',
-                one_field: null,
-                junction_field: null
-              }
-            ]
-          }
-        }
-      if (path === '/items/quotes/42') return { data: { supplier: 9 } }
+      }
       return { data: [] }
     })
   } as unknown as NivaroClient
@@ -207,23 +200,18 @@ describe('PartnerSharePanel', () => {
     expect(opt(ORG_B)?.getAttribute('data-sees')).toBe('share')
   })
 
-  it('a sharing field it cannot match says it cannot tell, never "no organisation"', async () => {
-    const { host } = await mount({
-      shares: [],
-      relations: [
-        {
-          id: 1,
-          many_collection: 'quotes',
-          many_field: 'supplier',
-          one_collection: 'somewhere_else',
-          one_field: null,
-          junction_field: null
-        }
-      ]
-    })
+  it('says it cannot tell when the shares call fails, never "no organisation"', async () => {
+    const { host } = await mount({ sharesFail: true })
     expect(host.querySelector('[data-partner-share-empty]')).toBeNull()
     expect(host.querySelector('[data-partner-share-field-unknown]')?.textContent).toMatch(
       /could not be read/i
     )
+  })
+
+  it('does not read the record or its relations to work out field shares', async () => {
+    const { calls } = await mount()
+    expect(
+      calls.some((c) => c.path.startsWith('/items/') || c.path.startsWith('/collections/'))
+    ).toBe(false)
   })
 })
