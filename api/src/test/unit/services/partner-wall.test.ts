@@ -640,6 +640,49 @@ describe('partnerFieldShareOrgs (staff shares panel)', () => {
     }
   })
 
+  it('a disabled organisation is not listed', async () => {
+    await d('nivaro_partner_orgs').where({ id: ORG_A }).update({ status: 'disabled' })
+    try {
+      expect(await wall.partnerFieldShareOrgs('quotes', '1')).toEqual([])
+    } finally {
+      await d('nivaro_partner_orgs').where({ id: ORG_A }).update({ status: 'active' })
+    }
+  })
+
+  it('the record id is read the way the database prints it (a uuid typed in another case)', async () => {
+    const DOC = 'd0c00000-0000-4000-8000-00000000abcd'
+    if (!(await d.schema.hasTable('docs')))
+      await d.schema.createTable('docs', (t) => {
+        t.string('id', 36).primary()
+        t.string('supplier', 36).nullable()
+      })
+    await d('docs').insert({ id: DOC, supplier: 'sup-a' })
+    await d('nivaro_relations').insert({
+      many_collection: 'docs',
+      many_field: 'supplier',
+      one_collection: 'suppliers'
+    })
+    await d('nivaro_partner_collections').insert({
+      workspace_id: WS,
+      collection: 'docs',
+      readable_fields: JSON.stringify(['supplier']),
+      writable_fields: JSON.stringify([]),
+      filterable_fields: JSON.stringify([]),
+      may_create: false,
+      share_field: 'supplier',
+      share_field_may: 'read',
+      owner_field: null,
+      parent_field: null
+    })
+    cfg.forgetPartnerConfig()
+    try {
+      const got = await wall.partnerFieldShareOrgs('docs', DOC.toUpperCase())
+      expect(got.map((o) => o.orgId)).toEqual([ORG_A])
+    } finally {
+      await d('docs').delete()
+    }
+  })
+
   it('fails closed: no view, a child view, a retargeted relation or a bad name = none', async () => {
     expect(await wall.partnerFieldShareOrgs('notes', '1')).toEqual([])
     expect(await wall.partnerFieldShareOrgs('replies', '1')).toEqual([])

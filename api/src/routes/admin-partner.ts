@@ -1059,7 +1059,7 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
           throw partnerAdminError(
             422,
             'PARTNER_ROLE_CANNOT_READ',
-            `The workspace's partner role has no read permission on "${view.collection}". Give the role a read policy on that collection to preview it.`
+            `The partner role cannot read ${view.collection}.`
           )
         throw err
       }

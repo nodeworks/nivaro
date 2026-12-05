@@ -516,7 +516,16 @@ export async function setPartnerMemberStatus(
       const org = (await db('nivaro_partner_orgs')
         .where({ id: String(member.org_id ?? '') })
         .first('workspace_id')) as { workspace_id?: unknown } | undefined
-      const ws = (await partnerConfig()).workspaces.get(lower(org?.workspace_id))
+      // A failed settings read is a coded 503 for staff (try again), never a raw 500, and
+      // never a guess either way: nothing is written.
+      const cfg = await partnerConfig().catch(() => {
+        throw partnerAdminError(
+          503,
+          'PARTNER_BUSY',
+          'The partner settings could not be read just now. Nothing was changed; try again.'
+        )
+      })
+      const ws = cfg.workspaces.get(lower(org?.workspace_id))
       mailCounts = !!ws && ws.secondFactor !== 'app_only'
     }
     const hasFactor = truthy(user?.totp_enabled) || mailCounts

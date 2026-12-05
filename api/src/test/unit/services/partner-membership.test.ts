@@ -38,7 +38,9 @@ vi.mock('../../../services/partner-accounts.js', async (orig) => ({
 const { sqliteAfterCreate, sqliteCompat } = await import('../../../db/sqlite.js')
 const { up } = await import('../../../db/migrations/603_partner_workspaces.js')
 const accounts = await import('../../../services/partner-accounts.js')
-const { forgetPartnerConfig } = await import('../../../services/partner/config.js')
+const { forgetPartnerConfig, partnerTablesPresent } = await import(
+  '../../../services/partner/config.js'
+)
 const { onPartnerEvent } = await import('../../../services/partner/bus.js')
 const { logActivity } = await import('../../../services/activity.js')
 const m = await import('../../../services/partner/membership.js')
@@ -333,6 +335,20 @@ describe('organisation and member admin', () => {
     const a = await row(withApp)
     expect(a.status).toBe('active')
     expect(a.setup_until).toBeNull()
+  })
+
+  it('turning a member back on when the partner settings cannot be read: a coded 503, nothing changed', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { status: 'disabled', totp: false, emailFactor: true })
+    forgetPartnerConfig()
+    expect(await partnerTablesPresent()).toBe(true)
+    await d.raw('ALTER TABLE nivaro_partner_workspaces RENAME TO pw_ws_gone')
+    await expect(m.setPartnerMemberStatus(app(), u, 'active', fx.STAFF_ID)).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'PARTNER_BUSY'
+    })
+    const r = await d('nivaro_partner_members').where({ user_id: u }).first()
+    expect(r.status).toBe('disabled')
   })
 
   it('a factor reset clears core TOTP, opens 24 h to set up, ends sessions', async () => {

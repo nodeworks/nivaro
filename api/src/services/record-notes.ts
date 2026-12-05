@@ -21,6 +21,7 @@ import { registerAppKeyed } from './app-forget.js'
 import { hasFieldCommentColumns, recordCommentsOnly } from './field-comments.js'
 import { accountKindOf } from './machine-accounts.js'
 import { originOfRow } from './note-authorship.js'
+import { PARTNER_LOG_ACTIONS } from './partner/org-labels.js'
 import { isO2mActivity } from './revision-fields.js'
 
 export interface NoteEntry {
@@ -241,9 +242,9 @@ const LOG_ACTIONS = new Set(['file-download'])
 export function isMachineActivityNote(action: unknown, comment: unknown): boolean {
   const a = String(action ?? '').toLowerCase()
   if (LOG_ACTIONS.has(a)) return true
-  // Partner workspaces: staff share / unshare logs (partner_share, partner_unshare) and the
-  // partner audit rows (partner_read, partner_update, ...) say what happened, never why.
-  if (a.startsWith('partner_')) return true
+  // Partner workspaces: staff share / unshare logs and the partner audit rows say what
+  // happened, never why (an explicit list: any other partner_* key keeps a typed reason).
+  if (PARTNER_LOG_ACTIONS.includes(a)) return true
   const t = String(comment ?? '').trim()
   if (!((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))))
     return false

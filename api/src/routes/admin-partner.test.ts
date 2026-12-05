@@ -24,6 +24,12 @@ vi.mock('../middleware/authenticate.js', () => ({
     req.user = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }
   }
 }))
+// The mailer: 'sent' unless a test says otherwise (the invite routes).
+const mailer = vi.hoisted(() => ({ status: 'sent' as string }))
+vi.mock('../services/mail.js', async (orig) => ({
+  ...(await orig<object>()),
+  sendMail: async () => ({ status: mailer.status, log_id: null })
+}))
 const logActivity = vi.fn(async () => 1)
 vi.mock('../services/activity.js', () => ({
   logActivity: (...a: unknown[]) => logActivity(...(a as []))
@@ -479,6 +485,50 @@ describe('admin partner API', () => {
     })
   })
 
+  describe('invites', () => {
+    it('no mailer configured: 503 with code PARTNER_MAIL_NOT_CONFIGURED and a hint; no live invite', async () => {
+      const id = await makeWorkspace()
+      const ORG_I = 'f0000000-0000-4000-8000-00000000000f'
+      if (!(await k.schema.hasTable('nivaro_users')))
+        await k.schema.createTable('nivaro_users', (t) => {
+          t.uuid('id').primary()
+          t.string('email')
+        })
+      await k('nivaro_partner_hosts').insert({
+        workspace_id: id,
+        hostname: 'invites.example.com',
+        origin: null,
+        status: 'active'
+      })
+      await k('nivaro_partner_orgs').insert({
+        id: ORG_I,
+        workspace_id: id,
+        linked_item: '77',
+        name: 'Invite Co',
+        status: 'active'
+      })
+      const { forgetPartnerConfig } = await import('../services/partner/config.js')
+      forgetPartnerConfig()
+      mailer.status = 'unconfigured'
+      try {
+        const res = await call('POST', `/orgs/${ORG_I}/invites`, { email: 'new@invite.example' })
+        expect(res.statusCode).toBe(503)
+        const body = res.json()
+        expect(body.code).toBe('PARTNER_MAIL_NOT_CONFIGURED')
+        expect(body.error).toMatch(/Settings > Email/)
+        expect(
+          await k('nivaro_partner_invites').where({ org_id: ORG_I }).whereNull('revoked_at')
+        ).toHaveLength(0)
+      } finally {
+        mailer.status = 'sent'
+        await k('nivaro_partner_invites').where({ org_id: ORG_I }).delete()
+        await k('nivaro_partner_orgs').where({ id: ORG_I }).delete()
+        await k('nivaro_partner_hosts').where({ hostname: 'invites.example.com' }).delete()
+        forgetPartnerConfig()
+      }
+    })
+  })
+
   describe('preview', () => {
     it('shows org B only its rows and only readable fields', async () => {
       const id = await makeWorkspace()
@@ -531,7 +581,7 @@ describe('admin partner API', () => {
       const list = await call('GET', `/workspaces/${id}/preview?org=${ORG_C}&collection=quotes`)
       expect(list.statusCode).toBe(422)
       expect(list.json().code).toBe('PARTNER_ROLE_CANNOT_READ')
-      expect(list.json().error).toContain('quotes')
+      expect(list.json().error).toBe('The partner role cannot read quotes.')
       readOne.mockRejectedValue(new ForbiddenError())
       const one = await call('GET', `/workspaces/${id}/preview?org=${ORG_C}&collection=quotes&id=2`)
       expect(one.statusCode).toBe(422)

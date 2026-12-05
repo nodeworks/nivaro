@@ -8,6 +8,7 @@ import { partnerAccountState } from '../partner-accounts.js'
 import { partnerConfig, partnerViewFor } from './config.js'
 import { PartnerRefusal } from './errors.js'
 import { partnerCallerOf } from './membership.js'
+import { partnerItemKey } from './shares.js'
 import {
   PARTNER_IDENT_RE as IDENT_RE,
   PARTNER_MAY_RANK as MAY_RANK,
@@ -451,6 +452,10 @@ export async function partnerFieldShareOrgs(
   item: string | number
 ): Promise<PartnerFieldShareOrg[]> {
   if (!IDENT_RE.test(String(collection ?? '')) || item == null || String(item) === '') return []
+  // The record's id as the database prints it (a uuid typed in another case still finds its row
+  // and its junction rows); no such record = no field shares.
+  const key = await partnerItemKey(collection, String(item)).catch(() => null)
+  if (key === null) return []
   const out: PartnerFieldShareOrg[] = []
   let cfg: Awaited<ReturnType<typeof partnerConfig>>
   try {
@@ -469,20 +474,22 @@ export async function partnerFieldShareOrgs(
         shape.kind === 'm2o'
           ? [
               (
-                (await db(collection).where('id', item).first(shape.column)) as
+                (await db(collection).where('id', key).first(shape.column)) as
                   | Record<string, unknown>
                   | undefined
               )?.[shape.column]
             ]
           : (
-              (await db(shape.junction).where(shape.parentCol, item).select(shape.orgCol)) as Array<
+              (await db(shape.junction).where(shape.parentCol, key).select(shape.orgCol)) as Array<
                 Record<string, unknown>
               >
             ).map((r) => r[shape.orgCol])
       const ids = [...new Set(named.filter((v) => v != null && v !== '').map(String))]
       if (ids.length === 0) continue
+      // A disabled organisation sees nothing (the wall never reads it as a caller): not listed.
       const orgs = (await db('nivaro_partner_orgs')
         .where('workspace_id', ws.workspaceId)
+        .where('status', 'active')
         .whereIn('linked_item', ids)
         .orderBy('name', 'asc')
         .select('id', 'name')) as Array<{ id: unknown; name: unknown }>

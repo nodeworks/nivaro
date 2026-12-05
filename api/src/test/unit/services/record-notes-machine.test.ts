@@ -118,5 +118,9 @@ describe('record notes skip machine log rows (bids walk I1)', () => {
     expect(isMachineActivityNote('partner_share', 'Shared with Acme')).toBe(true)
     expect(isMachineActivityNote('partner_unshare', 'Unshared from Acme')).toBe(true)
     expect(isMachineActivityNote('partner_update', 'Partner updated this record')).toBe(true)
+    expect(isMachineActivityNote('partner_sign_in', 'Partner signed in')).toBe(true)
+    expect(isMachineActivityNote('partner_team_change', 'Partner changed their team')).toBe(true)
+    // Only the partner actions that are logs: any other `partner_*` key keeps a typed reason.
+    expect(isMachineActivityNote('partner_rollout', 'Moved to the new supplier')).toBe(false)
   })
 })

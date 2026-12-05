@@ -1,4 +1,5 @@
 import { db } from '../../db/index.js'
+import type { PartnerAuditAction } from './audit.js'
 
 /**
  * Partner organisation labels for staff history surfaces (record history, the timeline): which
@@ -71,6 +72,36 @@ export async function partnerOrgNamesById(orgIds: Iterable<unknown>): Promise<Ma
 
 /** The activity actions services/partner/shares.ts writes when staff share / unshare a record. */
 export const PARTNER_SHARE_ACTIONS: readonly string[] = ['partner_share', 'partner_unshare']
+
+/** Every partner audit action (services/partner/audit.ts writes `partner_<action>` rows). The
+ *  type check below fails the build when audit.ts gains an action this list does not name. */
+const PARTNER_AUDIT_ACTIONS = [
+  'sign_in',
+  'read',
+  'download',
+  'create',
+  'update',
+  'move',
+  'comment',
+  'upload',
+  'share',
+  'unshare',
+  'invite',
+  'team_change',
+  'profile'
+] as const satisfies readonly PartnerAuditAction[]
+type MissingAuditAction = Exclude<PartnerAuditAction, (typeof PARTNER_AUDIT_ACTIONS)[number]>
+const auditListComplete: [MissingAuditAction] extends [never] ? true : never = true
+void auditListComplete
+
+/**
+ * Partner activity rows that are LOGS, never a reason anyone gave: staff share / unshare and every
+ * partner audit row. The record Notes thread leaves them out (services/record-notes.ts).
+ */
+export const PARTNER_LOG_ACTIONS: readonly string[] = [
+  ...PARTNER_SHARE_ACTIONS,
+  ...PARTNER_AUDIT_ACTIONS.map((a) => `partner_${a}`)
+]
 
 /**
  * The organisation a share / unshare activity row names: shares.ts writes the comment as
