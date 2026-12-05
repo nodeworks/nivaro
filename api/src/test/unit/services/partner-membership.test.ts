@@ -307,6 +307,34 @@ describe('organisation and member admin', () => {
     }
   })
 
+  it('turning a member back on under app_only: an emailed-code factor counts as none (pending, fresh window)', async () => {
+    const o = await fx.seedOrg(d, { workspace: fx.WS_APP_ONLY })
+    const mailOnly = await fx.seedMember(d, o, {
+      status: 'disabled',
+      totp: false,
+      emailFactor: true
+    })
+    const withApp = await fx.seedMember(d, o, {
+      status: 'disabled',
+      totp: true,
+      emailFactor: true
+    })
+    const before = Date.now()
+    for (const u of [mailOnly, withApp])
+      await m.setPartnerMemberStatus(app(), u, 'active', fx.STAFF_ID)
+    const row = async (u: string) => d('nivaro_partner_members').where({ user_id: u }).first()
+    const r = await row(mailOnly)
+    expect(r.status).toBe('pending')
+    const until = new Date(r.setup_until).getTime()
+    expect(until).toBeGreaterThanOrEqual(before + 24 * 3600_000 - 2000)
+    expect(until).toBeLessThanOrEqual(Date.now() + 24 * 3600_000 + 2000)
+    const info = await accounts.partnerAccountInfo(mailOnly, { fresh: true })
+    expect(accounts.partnerSetupOpen(info.v, info.setupUntil, null)).toBe(true)
+    const a = await row(withApp)
+    expect(a.status).toBe('active')
+    expect(a.setup_until).toBeNull()
+  })
+
   it('a factor reset clears core TOTP, opens 24 h to set up, ends sessions', async () => {
     const o = await fx.seedOrg(d)
     const u = await fx.seedMember(d, o, { emailFactor: true })
