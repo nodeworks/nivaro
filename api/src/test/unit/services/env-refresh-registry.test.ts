@@ -116,6 +116,13 @@ describe('environment refresh registry — every table and settings column has a
     expect(creds.filter((c) => !keep.has(c))).toEqual([])
   })
 
+  it('partner hosts (per environment, not promoted) are kept by a refresh', () => {
+    const e = CORE_KEEPS.find((k) => k.id === 'core:partner-hosts')
+    expect(e?.table).toBe('nivaro_partner_hosts')
+    expect(e?.kind).toBe('table')
+    expect(CONFIG_TABLES).not.toContain('nivaro_partner_hosts')
+  })
+
   it('every config table with a credential column has a refresh decision', () => {
     const decided = new Set([...keptTables, ...Object.keys(SOURCE_CREDENTIAL_DECISIONS)])
     const open: string[] = []
