@@ -89,6 +89,7 @@ import { api, exportFlow } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useGoBack } from '@/lib/nav'
 import { cn, formatNumber, formatRelative } from '@/lib/utils'
+import { PartnerWorkspaceSelect } from '@/pages/partner-workspace/PartnerWorkspaceSelect'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1769,12 +1770,16 @@ function EditOperationDialog({
                 <>
                   <div className='rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-[11px] text-violet-800 dark:border-violet-800 dark:bg-violet-900/20 dark:text-violet-300'>
                     <Share2 className='mr-1 inline h-3 w-3' />
-                    Shares a record with a partner organisation, or takes this kind of share back.
-                    Shares made here are marked as made by a flow and are removed only by a flow;
-                    access from a record's sharing field is never touched. The organisation is the
-                    id of its row in the workspace's organisation collection.
+                    Shares a record with a partner organisation, or takes a flow's share back.
+                    Shares made here are marked as made by a flow and only a flow removes them;
+                    access from a record's sharing field is never touched.
                   </div>
-                  <div className='grid grid-cols-2 gap-3'>
+                  <div
+                    className={cn(
+                      'grid gap-3',
+                      (optsState.action as string) !== 'unshare' && 'grid-cols-2'
+                    )}
+                  >
                     <div className='space-y-1.5'>
                       <Label>Action</Label>
                       <SimpleSelect
@@ -1786,18 +1791,20 @@ function EditOperationDialog({
                         ]}
                       />
                     </div>
-                    <div className='space-y-1.5'>
-                      <Label>Partner may</Label>
-                      <SimpleSelect
-                        value={(optsState.may as string) || 'read'}
-                        onChange={(v) => setOpt('may', v)}
-                        options={[
-                          { value: 'read', label: 'Read' },
-                          { value: 'reply', label: 'Read and reply' },
-                          { value: 'edit', label: 'Read, reply and edit' }
-                        ]}
-                      />
-                    </div>
+                    {(optsState.action as string) !== 'unshare' && (
+                      <div className='space-y-1.5'>
+                        <Label>Partner may</Label>
+                        <SimpleSelect
+                          value={(optsState.may as string) || 'read'}
+                          onChange={(v) => setOpt('may', v)}
+                          options={[
+                            { value: 'read', label: 'Read' },
+                            { value: 'reply', label: 'Read and reply' },
+                            { value: 'edit', label: 'Read, reply and edit' }
+                          ]}
+                        />
+                      </div>
+                    )}
                   </div>
                   <div className='space-y-1.5'>
                     <Label>
@@ -1824,7 +1831,7 @@ function EditOperationDialog({
                     </div>
                     <div className='space-y-1.5'>
                       <Label>
-                        Organisation item <span className='text-red-500'>*</span>
+                        Organisation record <span className='text-red-500'>*</span>
                       </Label>
                       <Input
                         value={(optsState.org_item as string) ?? ''}
@@ -1834,14 +1841,20 @@ function EditOperationDialog({
                       />
                     </div>
                   </div>
+                  <p className='-mt-1 text-[11px] text-slate-500 dark:text-muted-foreground'>
+                    The organisation record is the id of its row in the workspace's organisation
+                    collection (the value a sharing field holds).
+                  </p>
                   <div className='space-y-1.5'>
-                    <Label>Partner workspace id</Label>
-                    <Input
+                    <Label>Partner workspace</Label>
+                    <PartnerWorkspaceSelect
                       value={(optsState.workspace as string) ?? ''}
-                      onChange={(e) => setOpt('workspace', e.target.value)}
-                      placeholder='Only needed when two workspaces share the organisation'
-                      className='font-mono text-[13px]'
+                      onChange={(v) => setOpt('workspace', v)}
                     />
+                    <p className='text-[11px] text-slate-500 dark:text-muted-foreground'>
+                      Pick one only when two partner workspaces use the same organisation
+                      collection.
+                    </p>
                   </div>
                 </>
               )}
