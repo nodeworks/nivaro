@@ -192,6 +192,11 @@ export async function up(knex: Knex): Promise<void> {
     })
 }
 
+/**
+ * Development and test use only: never run on production. It drops columns on tables that are
+ * published replication articles there (nivaro_comments, nivaro_workspaces: DROP COLUMN fails on a
+ * publisher), and with `kind` gone every partner workspace reads as an internal one.
+ */
 export async function down(knex: Knex): Promise<void> {
   if (
     (await knex.schema.hasTable('nivaro_comments')) &&
