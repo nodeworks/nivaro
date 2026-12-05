@@ -2,9 +2,7 @@ import type { NivaroClient } from '@nivaro/sdk'
 import { useQuery } from '@tanstack/react-query'
 import { useNivaroClient } from '../../context'
 import { get } from '../../lib/commands'
-import { fetchCollectionMeta } from '../../lib/query-keys'
 import { titleCase } from '../../lib/utils'
-import type { CMSRelation } from '../item-edit/types'
 
 /**
  * Staff side of partner workspaces on a record page: which partner workspaces show this
@@ -44,7 +42,7 @@ export interface PartnerOrgLite {
   status: string
 }
 
-/** A row of GET /admin/partner/shares (manual and code shares only). */
+/** A stored row of GET /admin/partner/shares (manual and code shares). */
 export interface PartnerShareRow {
   id: number
   collection: string
@@ -58,6 +56,14 @@ export interface PartnerShareRow {
   expired: boolean
   createdBy: string | null
   createdAt: string | null
+  removable?: boolean
+}
+
+/** A row of GET /admin/partner/shares as the server sends it: stored rows, plus field-driven ones (no id). */
+export interface PartnerServerShare extends Omit<PartnerShareRow, 'id' | 'source'> {
+  id: number | null
+  source: 'manual' | 'code' | 'field'
+  removable: boolean
 }
 
 /** An organisation the record's sharing field names. */
@@ -172,94 +178,16 @@ export async function fetchPartnerOrgs(
   return out
 }
 
-/** Manual and code shares of one record. */
+/** Every reason an organisation sees one record: stored shares and the server's field rows. */
 export async function fetchPartnerShares(
   client: Req,
   collection: string,
   item: string
-): Promise<PartnerShareRow[]> {
-  const r = await client.request<{ data: PartnerShareRow[] }>(
+): Promise<PartnerServerShare[]> {
+  const r = await client.request<{ data: PartnerServerShare[] }>(
     get('/admin/partner/shares', { collection, item })
   )
   return Array.isArray(r.data) ? r.data : []
-}
-
-const idOf = (v: unknown): string | null => {
-  if (v == null || v === '') return null
-  if (typeof v === 'object') {
-    const id = (v as { id?: unknown }).id
-    return id == null || id === '' ? null : String(id)
-  }
-  return String(v)
-}
-
-/**
- * The organisation rows (their ids in the organisation collection) this record's sharing field
- * names: an M2O holds one, an M2M holds them on its junction. A relation this cannot match
- * answers null ("can't tell"), never "names none".
- */
-export async function fetchSharingFieldItems(
-  client: Req,
-  collection: string,
-  item: string,
-  shareField: string,
-  orgCollection: string,
-  relations: CMSRelation[]
-): Promise<string[] | null> {
-  const m2o = relations.find(
-    (r) =>
-      r.many_collection === collection &&
-      r.many_field === shareField &&
-      r.one_collection === orgCollection
-  )
-  if (m2o) {
-    const rec = await client.request<{ data: Record<string, unknown> | null }>(
-      get(`/items/${encodeURIComponent(collection)}/${encodeURIComponent(item)}`, {
-        fields: shareField
-      })
-    )
-    const id = idOf(rec.data?.[shareField])
-    return id ? [id] : []
-  }
-  const o2m = relations.find(
-    (r) =>
-      r.one_collection === collection &&
-      r.one_field === shareField &&
-      !!r.many_collection &&
-      !!r.many_field &&
-      !!r.junction_field
-  )
-  if (!o2m?.many_collection || !o2m.many_field || !o2m.junction_field) return null
-  const junctionField = o2m.junction_field
-  const rows = await client.request<{ data: Array<Record<string, unknown>> }>(
-    get(`/items/${encodeURIComponent(o2m.many_collection)}`, {
-      filter: JSON.stringify({ [o2m.many_field]: { _eq: item } }),
-      fields: junctionField,
-      limit: -1
-    })
-  )
-  const out: string[] = []
-  for (const row of rows.data ?? []) {
-    const id = idOf(row[junctionField])
-    if (id) out.push(id)
-  }
-  return out
-}
-
-const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
-
-/** The active organisations a sharing field names, matched on their linked item. */
-export function orgsNamedByField(
-  linkedItems: string[],
-  orgs: PartnerOrgLite[],
-  workspaceId: string
-): PartnerOrgLite[] {
-  return orgs.filter(
-    (o) =>
-      sameId(o.workspace_id, workspaceId) &&
-      o.status === 'active' &&
-      linkedItems.some((li) => sameId(li, o.linked_item))
-  )
 }
 
 /** Who sees the record and why: share rows in the API's order, then field-driven reasons. */
@@ -283,61 +211,50 @@ export interface PartnerRecordShares {
   orgs: PartnerOrgLite[]
   rows: PartnerShareRow[]
   fieldShares: PartnerFieldShare[]
-  /** A sharing field could not be read: field-driven reasons may be missing. */
+  /** The shares call failed: who sees the record is unknown. */
   fieldUnknown: boolean
 }
 
-/** Everything the Share panel lists for one record. */
+/**
+ * Everything the Share panel lists for one record. The server decides who sees it, including the
+ * organisations the sharing field names (rows with source 'field', never removable); nothing is
+ * worked out here. Only a failed shares call reads "can't tell".
+ */
 export async function fetchPartnerRecordShares(
   client: Req,
   collection: string,
   item: string,
   views: PartnerViewOfCollection[]
 ): Promise<PartnerRecordShares> {
-  const [orgs, rows] = await Promise.all([
-    fetchPartnerOrgs(
-      client,
-      views.map((v) => v.workspace.id)
-    ),
-    fetchPartnerShares(client, collection, item)
-  ])
-  const fieldShares: PartnerFieldShare[] = []
+  const orgs = await fetchPartnerOrgs(
+    client,
+    views.map((v) => v.workspace.id)
+  )
+  let server: PartnerServerShare[] = []
   let fieldUnknown = false
-  const sharing = views.filter((v) => !!v.view.share_field)
-  const meta = sharing.length
-    ? await fetchCollectionMeta(client, collection).catch(() => null)
-    : null
-  if (sharing.length && !meta) fieldUnknown = true
-  for (const v of meta ? sharing : []) {
-    const field = v.view.share_field as string
-    const label =
-      (meta?.fields ?? []).find((f) => f.field === field)?.label ||
-      titleCase(field.replace(/_/g, ' '))
-    try {
-      const items = await fetchSharingFieldItems(
-        client,
-        collection,
-        item,
-        field,
-        v.workspace.org_collection,
-        Array.isArray(meta?.relations) ? meta.relations : []
+  try {
+    server = await fetchPartnerShares(client, collection, item)
+  } catch {
+    fieldUnknown = true
+  }
+  const rows: PartnerShareRow[] = []
+  const fieldShares: PartnerFieldShare[] = []
+  for (const r of server) {
+    if (r.source === 'field' || r.id === null) {
+      const org = orgs.find((o) => o.id.toLowerCase() === r.orgId.toLowerCase())
+      const ws = views.find(
+        (v) => org && v.workspace.id.toLowerCase() === org.workspace_id.toLowerCase()
       )
-      if (items === null) {
-        fieldUnknown = true
-        continue
-      }
-      for (const o of orgsNamedByField(items, orgs, v.workspace.id))
-        fieldShares.push({
-          orgId: o.id,
-          orgName: o.name,
-          may: v.view.share_field_may,
-          field,
-          fieldLabel: label,
-          workspaceName: v.workspace.name
-        })
-    } catch {
-      fieldUnknown = true
-    }
+      const field = r.sourceRef ?? ''
+      fieldShares.push({
+        orgId: r.orgId,
+        orgName: r.orgName || org?.name || 'Organisation',
+        may: r.may,
+        field,
+        fieldLabel: titleCase(field.replace(/_/g, ' ')),
+        workspaceName: ws?.workspace.name ?? ''
+      })
+    } else rows.push({ ...r, id: r.id, source: r.source })
   }
   return { orgs, rows, fieldShares, fieldUnknown }
 }

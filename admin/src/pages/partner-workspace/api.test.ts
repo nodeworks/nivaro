@@ -13,7 +13,7 @@ describe('partner admin errors', () => {
     const d = describePartnerError(
       axiosError(503, {
         error: 'Outgoing mail is not set up, so the invite cannot be sent.',
-        code: 'MAIL_NOT_CONFIGURED'
+        code: 'PARTNER_MAIL_NOT_CONFIGURED'
       }),
       'Could not send the invite'
     )
@@ -22,15 +22,32 @@ describe('partner admin errors', () => {
     expect(d.action).toBeUndefined()
   })
 
+  it('the unprefixed mail code still reads the same', () => {
+    const d = describePartnerError(
+      axiosError(503, { error: 'No mail.', code: 'MAIL_NOT_CONFIGURED' }),
+      'Could not send the invite'
+    )
+    expect(d.hint).toMatch(/set up outgoing mail/i)
+  })
+
+  it('a busy workspace says to wait, not "restarting"', () => {
+    const d = describePartnerError(
+      axiosError(503, { error: 'The workspace is busy.', code: 'PARTNER_BUSY' }),
+      'Could not re-enable'
+    )
+    expect(d.hint).toMatch(/try again/i)
+    expect(d.hint).not.toMatch(/restart/i)
+  })
+
   it('a preview the partner role cannot read names the fix', () => {
     const d = describePartnerError(
       axiosError(422, {
-        error: 'The partner role cannot read this collection.',
+        error: 'The partner role cannot read quotes.',
         code: 'PARTNER_ROLE_CANNOT_READ'
       }),
       'Couldn’t load the preview'
     )
-    expect(d.title).toBe('The partner role cannot read this collection.')
+    expect(d.title).toBe('The partner role cannot read quotes.')
     expect(d.hint).toMatch(/read access/i)
   })
 

@@ -569,7 +569,10 @@ export function when(v: string | null | undefined): string {
 
 /** What to do next for the partner admin refusals whose generic reading would mislead. */
 const PARTNER_HINTS: Record<string, string> = {
+  PARTNER_MAIL_NOT_CONFIGURED: 'Set up outgoing mail in Settings, then send the invite again.',
+  // Older servers sent the unprefixed code.
   MAIL_NOT_CONFIGURED: 'Set up outgoing mail in Settings, then send the invite again.',
+  PARTNER_BUSY: 'Another change to this workspace is in progress. Wait a moment, then try again.',
   PARTNER_ROLE_CANNOT_READ:
     'Give the partner role read access to this collection under Roles, then preview again.',
   PARTNER_NO_ACTIVE_HOST: 'Make one of this workspace’s hosts active on the Hosts tab first.',

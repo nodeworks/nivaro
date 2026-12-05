@@ -185,8 +185,8 @@ export function PartnerSharePanelBody({ collection, item }: { collection: string
             data-partner-share-field-unknown=''
           >
             {entries.length === 0
-              ? 'No share was made here or by a flow. The record’s sharing field could not be read, so an organisation it names may still see this record.'
-              : 'The record’s sharing field could not be read, so an organisation it names may be missing here.'}
+              ? 'Who sees this record could not be read, so an organisation may still see it.'
+              : 'Who sees this record could not be fully read, so an organisation may be missing here.'}
           </p>
         )}
       </div>
@@ -290,7 +290,7 @@ function ShareRow({
             </p>
           )}
         </div>
-        {row && (
+        {row && row.removable !== false && (
           <ConfirmButton
             onConfirm={() => onRemove(row.id)}
             disabled={removing}
