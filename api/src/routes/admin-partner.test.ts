@@ -222,6 +222,13 @@ beforeAll(async () => {
   })
   await k.schema.createTable('suppliers', (t) => t.increments('id'))
   await k.schema.createTable('quotes', (t) => t.increments('id'))
+  // Field labels (the shares list names a sharing field by its label).
+  await k.schema.createTable('nivaro_fields', (t) => {
+    t.increments('id')
+    t.string('collection', 64)
+    t.string('field', 64)
+    t.string('label', 200).nullable()
+  })
   await k.schema.createTable('notes', (t) => t.increments('id'))
   await up(k)
   await k('nivaro_roles').insert([
@@ -467,10 +474,25 @@ describe('admin partner API', () => {
           may: 'reply',
           source: 'field',
           sourceRef: 'supplier',
+          // No label configured for the field: its key.
+          fieldLabel: 'supplier',
           expiresAt: null,
           expired: false,
           removable: false
         })
+        // A configured label names the field the way staff know it.
+        await k('nivaro_fields').insert({
+          collection: 'quotes',
+          field: 'supplier',
+          label: 'Supplier'
+        })
+        const labelled = (await call('GET', '/shares?collection=quotes&item=7')).json()
+          .data as Array<Record<string, unknown>>
+        expect(labelled.find((r) => r.source === 'field')).toMatchObject({
+          sourceRef: 'supplier',
+          fieldLabel: 'Supplier'
+        })
+        await k('nivaro_fields').delete()
         // an organisation's own list stays the stored shares (no field scan)
         fieldShares.calls.length = 0
         const own = await call('GET', `/shares?org=${ORG_M}`)
