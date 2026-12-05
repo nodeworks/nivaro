@@ -515,7 +515,13 @@ describe('partner host name (source)', () => {
     'plugins/graphql.ts': 'builds a URL base for the upgrade path; partner check = proof only',
     'services/socket-handshake-session.ts': 'Origin check of the socket handshake',
     'services/partner/invites.ts':
-      'reads the STORED nivaro_partner_hosts.hostname for mailed-link origins; the request host comes from partnerHostOf'
+      'reads the STORED nivaro_partner_hosts.hostname for mailed-link origins; the request host comes from partnerHostOf',
+    'routes/admin-partner/validate.ts':
+      'parses URL hostnames (PUBLIC_URL, ADMIN_URL, a submitted origin) to refuse the instance’s own names; the request host it adds comes from lib/trust-proxy.ts trustedRequestHost',
+    'routes/admin-partner.ts':
+      'reads the STORED nivaro_partner_hosts.hostname and the admin body field `hostname` (validated by admin-partner/validate.ts); it never reads the request host',
+    'routes/admin/provision.ts':
+      'normalises the STORED nivaro_partner_hosts.hostname to find the row the control plane provisions; it never reads the request host'
   }
   it('partner code never reads the request host itself', () => {
     const PARTNER = /partner-hosts\.js|partner-accounts\.js|partner-auth\.js|\.partnerHost\b/
