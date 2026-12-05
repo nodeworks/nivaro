@@ -335,26 +335,44 @@ describe('partnerCallerOf', () => {
 })
 
 describe('partnerAccountIdList', () => {
+  // Independent of real time and of the database: an in-memory extension lister whose answer
+  // (or failure) the test controls, a fixed clock (Date.now), and fake timers so the lister's
+  // 2 s timeout can never fire on a busy machine.
+  const T0 = 1_800_000_000_000
+  let listed: string[]
+  let listerImpl: () => Promise<string[]>
+  let clock: ReturnType<typeof vi.spyOn>
+  const at = (ms: number) => clock.mockReturnValue(T0 + ms)
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    clock = vi.spyOn(Date, 'now').mockReturnValue(T0)
+    accounts.resetPartnerAccountsForTest()
+    listed = ['USER-A']
+    listerImpl = async () => listed
+    accounts.registerPartnerAccountLister(() => listerImpl())
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('answers the last good list with whether it is fresh enough to say "not a partner"', async () => {
-    const o = await fx.seedOrg(d)
-    const u = await fx.seedMember(d, o)
-    const now = Date.now()
     const list = await accounts.partnerAccountIdList()
-    expect(list?.ids.has(u.toUpperCase())).toBe(true)
+    expect(list?.ids.has('USER-A')).toBe(true)
     expect(list?.fresh).toBe(true)
-    // Older than PARTNER_STALE_MAX_MS: still the list (it may say "partner"), but not fresh.
-    vi.spyOn(Date, 'now').mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 1)
-    // The lister fails from here on: the old list stands, marked stale.
-    holder.db = null
+    // Older than PARTNER_STALE_MAX_MS and the lister fails: the old list stands, marked stale.
+    at(accounts.PARTNER_STALE_MAX_MS + 1)
+    listerImpl = async () => {
+      throw new Error('lister down')
+    }
     const stale = await accounts.partnerAccountIdList()
-    expect(stale?.ids.has(u.toUpperCase())).toBe(true)
+    expect(stale?.ids.has('USER-A')).toBe(true)
     expect(stale?.fresh).toBe(false)
-    holder.db = d
   })
 
   it('complete only while every registered account check also lists its accounts', async () => {
     expect((await accounts.partnerAccountIdList())?.complete).toBe(true)
     // An extension check with no lister: its accounts can never be on the list.
+    accounts.resetPartnerAccountsForTest()
     accounts.registerPartnerAccountCheck(async () => null)
     expect((await accounts.partnerAccountIdList())?.complete).toBe(false)
     accounts.registerPartnerAccountLister(async () => [])
@@ -362,58 +380,44 @@ describe('partnerAccountIdList', () => {
   })
 
   it('a stale list answered while another call refreshed the list is still not fresh', async () => {
-    const o = await fx.seedOrg(d)
-    await fx.seedMember(d, o)
-    const now = Date.now()
     expect((await accounts.partnerAccountIdList())?.fresh).toBe(true)
-    vi.spyOn(Date, 'now').mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 1)
-    // This call's list read is slow and fails: it answers the stale list it started from.
-    let failNext = true
-    holder.db = new Proxy(d, {
-      apply(target, thisArg, args: unknown[]) {
-        if (failNext && args[0] === 'nivaro_partner_members') {
-          failNext = false
-          return {
-            select: () =>
-              new Promise((_, reject) => setTimeout(() => reject(new Error('slow failure')), 30))
-          }
-        }
-        return Reflect.apply(target as never, thisArg, args)
-      }
-    })
-    try {
-      const slow = accounts.partnerAccountIdList()
-      await new Promise((r) => setTimeout(r, 5))
-      // Meanwhile another request refreshes the shared list successfully.
-      await accounts.partnerAccountIds({ fresh: true })
-      const answered = await slow
-      expect(answered?.fresh).toBe(false)
-    } finally {
-      holder.db = d
-    }
+    at(accounts.PARTNER_STALE_MAX_MS + 1)
+    // This call's list read hangs until the test fails it: it answers the stale list it
+    // started from.
+    let failSlow: ((err: Error) => void) | null = null
+    listerImpl = () =>
+      new Promise<string[]>((_, reject) => {
+        failSlow = reject
+      })
+    const slow = accounts.partnerAccountIdList()
+    // Let the slow read reach the lister (microtasks only: no timer, no wall clock).
+    for (let i = 0; i < 100 && !failSlow; i++) await Promise.resolve()
+    expect(failSlow).not.toBeNull()
+    // Meanwhile another request refreshes the shared list successfully.
+    listerImpl = async () => listed
+    expect((await accounts.partnerAccountIds({ fresh: true })).has('USER-A')).toBe(true)
+    ;(failSlow as unknown as (err: Error) => void)(new Error('slow failure'))
+    const answered = await slow
+    expect(answered?.fresh).toBe(false)
   })
 
   it('a stale list answered during the lister backoff is not fresh (freshness from that list only)', async () => {
-    const o = await fx.seedOrg(d)
-    const u = await fx.seedMember(d, o)
-    const now = Date.now()
     expect((await accounts.partnerAccountIdList())?.fresh).toBe(true)
-    const clock = vi.spyOn(Date, 'now')
-    clock.mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 1)
+    at(accounts.PARTNER_STALE_MAX_MS + 1)
     // The lister fails once: the backoff starts and the old (stale) list is answered.
-    holder.db = null
+    listerImpl = async () => {
+      throw new Error('lister down')
+    }
     expect((await accounts.partnerAccountIdList())?.fresh).toBe(false)
     // Inside the backoff the lister is not asked: the same stale list, still not fresh, even
-    // though the database is back.
-    holder.db = d
-    clock.mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 2)
+    // though the lister works again.
+    listerImpl = async () => listed
+    at(accounts.PARTNER_STALE_MAX_MS + 2)
     const during = await accounts.partnerAccountIdList()
-    expect(during?.ids.has(u.toUpperCase())).toBe(true)
+    expect(during?.ids.has('USER-A')).toBe(true)
     expect(during?.fresh).toBe(false)
     // After the backoff a good read is fresh again.
-    clock.mockReturnValue(
-      now + accounts.PARTNER_STALE_MAX_MS + accounts.PARTNER_LIST_BACKOFF_MS + 10
-    )
+    at(accounts.PARTNER_STALE_MAX_MS + accounts.PARTNER_LIST_BACKOFF_MS + 10)
     expect((await accounts.partnerAccountIdList())?.fresh).toBe(true)
   })
 })
