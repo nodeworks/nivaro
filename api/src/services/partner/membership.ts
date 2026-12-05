@@ -24,8 +24,8 @@ import type { PartnerCaller } from './types.js'
  *  - corePartnerAccountAnswer is core's partner account check (services/partner-accounts.ts
  *    registerCorePartnerAccountCheck): member + organisation both 'active' = 'active' (with the
  *    member's setup window after a staff factor reset); a 'pending' member = pending with its
- *    setup window, or 'active' once it has core TOTP turned on (TOTP enrolment, routes/two-factor
- *    .ts, never writes the member row); a 'disabled' member or organisation (or an organisation
+ *    setup window; a member that proves a second factor turns 'active' (markPartnerFactorProven,
+ *    markPartnerEmailFactor; partnerMemberState is the one rule); a 'disabled' member or organisation (or an organisation
  *    row that is gone) = 'disabled' (still a partner account: refused everywhere); no member
  *    row = null.
  *  - coreEmailFactor is core's second-factor check (registerPartnerSecondFactor): 'email' for a
@@ -103,6 +103,24 @@ async function memberWithOrg(userId: string): Promise<MemberRow | undefined> {
     )) as MemberRow | undefined
 }
 
+/**
+ * THE member-status rule, used by the account check (corePartnerAccountAnswer) and the partner
+ * caller (readCaller) alike, so the two never disagree: the organisation gone or not 'active' =
+ * 'disabled'; else the member's own status ('active' / 'pending'), anything else 'disabled'.
+ * Only the member row counts: proving a second factor writes 'active' there
+ * (markPartnerFactorProven, markPartnerEmailFactor), so a 'pending' member with a factor is
+ * still in setup until that write (a setup-only session that proved it is marked on its next
+ * request, middleware/authenticate.ts partnerPrincipalGate).
+ */
+export function partnerMemberState(
+  row: Pick<MemberRow, 'status' | 'org_found' | 'org_status'>
+): 'active' | 'pending' | 'disabled' {
+  if (row.org_found == null || row.org_status !== 'active') return 'disabled'
+  if (row.status === 'active') return 'active'
+  if (row.status === 'pending') return 'pending'
+  return 'disabled'
+}
+
 /** Core's partner account check (see the header). */
 export async function corePartnerAccountAnswer(userId: string): Promise<PartnerAccountAnswer> {
   const id = String(userId ?? '')
@@ -111,12 +129,10 @@ export async function corePartnerAccountAnswer(userId: string): Promise<PartnerA
   const row = await memberWithOrg(id)
   if (!row) return null
   const setupUntil = row.setup_until == null || row.setup_until === '' ? null : row.setup_until
-  if (row.org_found == null || row.org_status !== 'active') return 'disabled'
-  // A pending member that turned core TOTP on has finished setting up.
-  const pendingDone = row.status === 'pending' && truthy(row.totp_enabled)
-  if (row.status === 'pending' && !pendingDone)
+  const state = partnerMemberState(row)
+  if (state === 'disabled') return 'disabled'
+  if (state === 'pending')
     return { state: 'pending', setupUntil: setupUntil as Date | string | number | null }
-  if (row.status !== 'active' && !pendingDone) return 'disabled'
   return setupUntil == null
     ? 'active'
     : { state: 'active', setupUntil: setupUntil as Date | string | number }
@@ -177,6 +193,32 @@ export async function markPartnerEmailFactor(
   return 'marked'
 }
 
+/**
+ * A core member proved a second factor (TOTP enrolment, routes/two-factor.ts verify, or a
+ * setup-only session that proved its factor, middleware/authenticate.ts partnerPrincipalGate):
+ * a 'pending' member turns 'active', the way markPartnerEmailFactor does for the emailed code,
+ * and the caches are dropped. 'not_member' = not a core member (an extension keeps its own
+ * record); 'refused' = the member or organisation is off (nothing written). THROWS on a failed
+ * read or write.
+ */
+export async function markPartnerFactorProven(
+  userId: string
+): Promise<'marked' | 'not_member' | 'refused'> {
+  const id = String(userId ?? '')
+  if (!UUID_RE.test(id)) return 'not_member'
+  if (!(await partnerTablesPresent())) return 'not_member'
+  const row = await memberWithOrg(id)
+  if (!row) return 'not_member'
+  if (row.org_found == null || row.org_status !== 'active') return 'refused'
+  if (row.status !== 'pending' && row.status !== 'active') return 'refused'
+  if (row.status === 'pending')
+    await db('nivaro_partner_members')
+      .where({ user_id: id, status: 'pending' })
+      .update({ status: 'active', updated_at: new Date() })
+  forgetPartnerMembership(id)
+  return 'marked'
+}
+
 /** Per app and user id (upper case): the caller answer and when it was read. */
 const callers = appMap<string, { v: PartnerCaller | null; at: number }>()
 
@@ -221,7 +263,7 @@ export async function partnerCallerOf(userId: string): Promise<PartnerCaller | n
 async function readCaller(id: string): Promise<PartnerCaller | null> {
   if (!(await partnerTablesPresent())) return null
   const row = await memberWithOrg(id)
-  if (row?.status !== 'active' || row.org_found == null || row.org_status !== 'active') return null
+  if (!row || partnerMemberState(row) !== 'active') return null
   const workspaceId = lower(row.workspace_id)
   const cfg = await partnerConfig()
   if (!cfg.workspaces.has(workspaceId)) return null

@@ -884,8 +884,8 @@ export async function partnerPrincipalGate(req: FastifyRequest, partner: Partner
     return
   }
   if (!partner) return
-  const info = await partnerAccountInfo(user.id)
-  const state = info.v
+  let info = await partnerAccountInfo(user.id)
+  let state = info.v
   // A failing check refuses and keeps the session: only a real verdict (or a closed setup
   // window, below) ends one.
   if (state === 'unknown') throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_UNKNOWN')
@@ -896,6 +896,22 @@ export async function partnerPrincipalGate(req: FastifyRequest, partner: Partner
     if (factor !== null && !req.session.partnerFactorProven) {
       await endSession(req)
       throw refuseIdentity(req, 'Sign in again.', 'PARTNER_SETUP_SUPERSEDED')
+    }
+    if (factor !== null && state === 'pending') {
+      // A core member still 'pending' although this session proved its factor (the member write
+      // at enrolment did not land, or the factor was proven at sign-in): it has set up, so it
+      // turns 'active' now and is judged again, fresh. Not a core member = unchanged. A failure
+      // refuses and keeps the session (fail closed).
+      try {
+        const { markPartnerFactorProven } = await import('../services/partner/membership.js')
+        if ((await markPartnerFactorProven(String(user.id))) === 'marked') {
+          info = await partnerAccountInfo(user.id, { fresh: true })
+          state = info.v
+        }
+      } catch {
+        throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_UNKNOWN')
+      }
+      if (state === 'unknown') throw refuseIdentity(req, 'Unauthorized', 'PARTNER_ACCOUNT_UNKNOWN')
     }
     if (factor !== null && state === 'active') {
       // Setup → full: a new session id (the setup-era id never becomes a full sign-in).

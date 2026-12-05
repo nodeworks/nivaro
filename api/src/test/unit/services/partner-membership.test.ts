@@ -120,10 +120,44 @@ describe('corePartnerAccountAnswer', () => {
     expect(new Date(got.setupUntil as never).getTime()).toBe(until.getTime())
   })
 
-  it('a pending member that turned core TOTP on reads active (enrolment never writes the member row)', async () => {
+  it('one member-status rule: the account check and the partner caller agree on every row', async () => {
+    const o = await fx.seedOrg(d)
+    // A pending member with TOTP on is still in setup until the member row says 'active'.
+    const pendingTotp = await fx.seedMember(d, o, { status: 'pending', totp: true })
+    expect(await m.corePartnerAccountAnswer(pendingTotp)).toEqual(
+      expect.objectContaining({ state: 'pending' })
+    )
+    expect(await m.partnerCallerOf(pendingTotp)).toBeNull()
+    const active = await fx.seedMember(d, o, { status: 'active', totp: true })
+    expect(await m.corePartnerAccountAnswer(active)).toBe('active')
+    expect(await m.partnerCallerOf(active)).not.toBeNull()
+  })
+
+  it('markPartnerFactorProven: a pending member turns active (account check and caller)', async () => {
     const o = await fx.seedOrg(d)
     const u = await fx.seedMember(d, o, { status: 'pending', totp: true })
+    expect(await m.partnerCallerOf(u)).toBeNull()
+    expect(await m.markPartnerFactorProven(u)).toBe('marked')
+    expect((await d('nivaro_partner_members').where({ user_id: u }).first()).status).toBe('active')
     expect(await m.corePartnerAccountAnswer(u)).toBe('active')
+    // The cached caller was dropped: active at once.
+    expect(await m.partnerCallerOf(u)).not.toBeNull()
+  })
+
+  it('markPartnerFactorProven: staff, disabled members and disabled organisations are untouched', async () => {
+    expect(await m.markPartnerFactorProven(fx.STAFF_ID)).toBe('not_member')
+    const o = await fx.seedOrg(d)
+    const off = await fx.seedMember(d, o, { status: 'disabled' })
+    expect(await m.markPartnerFactorProven(off)).toBe('refused')
+    expect((await d('nivaro_partner_members').where({ user_id: off }).first()).status).toBe(
+      'disabled'
+    )
+    const o2 = await fx.seedOrg(d, { status: 'disabled' })
+    const inOff = await fx.seedMember(d, o2, { status: 'pending' })
+    expect(await m.markPartnerFactorProven(inOff)).toBe('refused')
+    expect((await d('nivaro_partner_members').where({ user_id: inOff }).first()).status).toBe(
+      'pending'
+    )
   })
 
   it('tables missing: null for everyone, staff unaffected, nobody is a partner caller', async () => {
