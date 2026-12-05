@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { FastifyBaseLogger } from 'fastify'
+import addressparser from 'nodemailer/lib/addressparser'
 import { adminBaseUrl } from '../admin-base.js'
 import { db } from '../db/index.js'
 import { errorText } from '../lib/db-refusal.js'
@@ -255,6 +256,31 @@ export async function runExecScript(op: FlowOperation, data: FlowData, ctx: Exec
   }
 }
 
+/**
+ * A mail op's `to` parsed the way the mailer parses an address field (nodemailer addressparser:
+ * `Name <addr>`, quoted display names with commas, groups): each addr-spec once, lower case.
+ * Anything that is not an address is left out.
+ */
+export function parseMailAddresses(to: string): string[] {
+  let parsed: Array<{ address?: string }>
+  try {
+    parsed = addressparser(String(to ?? ''), { flatten: true })
+  } catch {
+    parsed = []
+  }
+  return [
+    ...new Set(
+      parsed
+        .map((a) =>
+          String(a.address ?? '')
+            .trim()
+            .toLowerCase()
+        )
+        .filter((a) => a.includes('@'))
+    )
+  ]
+}
+
 /** Split a mail op's `to` into addresses (comma / semicolon / whitespace). */
 const splitAddresses = (to: string) => [
   ...new Set(
@@ -369,21 +395,14 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
   // Optional `category` op option pins the recipient's notification-rules
   // row (reports / workflow / alerts …) instead of sniffing the subject.
   const category = NOTIFY_CATEGORIES.find((c) => c === opts.category)
+  // The recipients, parsed the way the mailer parses them (display names, quoted commas, groups)
+  // and rebuilt from the kept addresses: what is judged below is exactly what is sent.
   // `exclude` narrows the list (never adds): the actor, an address already told.
   const excluded = await resolveExclusions(opts.exclude, data)
-  let to =
-    excluded.emails.size > 0
-      ? splitAddresses(rawTo)
-          .filter((a) => !excluded.emails.has(a.toLowerCase()))
-          .join(', ')
-      : rawTo
+  const listed = parseMailAddresses(rawTo).filter((a) => !excluded.emails.has(a))
   // Partner accounts get partner mail only (notification-channels.ts partnerRecipientRefused):
   // `{{actor_email}}` after a partner's move, or an owner list, never mails them internal text.
-  if (to) {
-    const listed = splitAddresses(to)
-    const kept = await withoutPartnerAddresses(listed, category)
-    if (kept.length !== listed.length) to = kept.join(', ')
-  }
+  const to = (await withoutPartnerAddresses(listed, category)).join(', ')
   if (rawTo && !to) {
     ctx.log.info(
       { flowId: ctx.flowId, key: op.key },

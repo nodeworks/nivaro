@@ -31,6 +31,11 @@ vi.mock('../../../services/partner-accounts.js', () => ({
 }))
 vi.mock('../../../services/app-links.js', () => ({
   userIdForEmail: vi.fn(async (e: string) => USERS[String(e).toLowerCase()] ?? null),
+  // The strict lookup the partner filter uses: a failed read throws (never "no account").
+  userIdForEmailStrict: vi.fn(async (e: string) => {
+    if (String(e).toLowerCase() === 'broken@x.com') throw new Error('connection reset')
+    return USERS[String(e).toLowerCase()] ?? null
+  }),
   recordLink: vi.fn(async () => 'https://portal.test/r')
 }))
 
@@ -128,5 +133,22 @@ describe('flow mail op: partner accounts get partner mail only', () => {
       payload
     )
     expect(sendRawMail.mock.calls.map((c) => c[0].to)).toEqual(['partner@acme.test'])
+  })
+
+  it('addresses are parsed the way the mailer parses them: display names, case, quoted commas, groups', async () => {
+    const to =
+      '"Pat Partner" <Partner@ACME.test>, "Acme, Inc" <partner@acme.test>, Team: partner@ACME.TEST, Owner1@x.com;, <owner2@x.com>'
+    await run([op('mail', { to, subject: 's', body: 'b' })], payload)
+    expect(sendRawMail).toHaveBeenCalledTimes(1)
+    // Always rebuilt from the kept, normalised list.
+    expect(sendRawMail.mock.calls[0][0].to).toBe('owner1@x.com, owner2@x.com')
+    sendRawMail.mockClear()
+    await run([op('mail', { to, subject: 's', body: 'b', split: true })], payload)
+    expect(sendRawMail.mock.calls.map((c) => c[0].to)).toEqual(['owner1@x.com', 'owner2@x.com'])
+  })
+
+  it('an address whose account lookup fails is dropped (fail closed)', async () => {
+    await run([op('mail', { to: 'owner1@x.com, Broken@x.com', subject: 's', body: 'b' })], payload)
+    expect(sendRawMail.mock.calls[0][0].to).toBe('owner1@x.com')
   })
 })

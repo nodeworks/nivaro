@@ -476,12 +476,13 @@ export async function withoutPartnerAddresses(
   } catch {
     /* cannot tell: every address is judged below */
   }
-  const { userIdForEmail } = await import('./app-links.js')
+  const { userIdForEmailStrict } = await import('./app-links.js')
   const out: string[] = []
   for (const address of addresses) {
     let id: string | null
     try {
-      id = await userIdForEmail(address)
+      // Strict: a failed read throws (never cached as "no account") and the address is dropped.
+      id = await userIdForEmailStrict(address)
     } catch {
       continue
     }
