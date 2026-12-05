@@ -513,7 +513,7 @@ describe('partner host name (source)', () => {
     'services/partner/invites.ts':
       'reads the STORED nivaro_partner_hosts.hostname for mailed-link origins; the request host comes from partnerHostOf',
     'routes/admin-partner/validate.ts':
-      'parses URL hostnames (PUBLIC_URL, ADMIN_URL, a submitted origin) to refuse the instance’s own names; the request host it adds comes from lib/trust-proxy.ts trustedRequestHost',
+      'builds a REFUSAL list of the instance’s own names (PUBLIC_URL, ADMIN_URL, trustedRequestHost, every raw X-Forwarded-Host entry and Host) that a partner host or front-end origin may not be; more names only refuse more admin input, and it never judges a request',
     'routes/admin-partner.ts':
       'reads the STORED nivaro_partner_hosts.hostname and the admin body field `hostname` (validated by admin-partner/validate.ts); it never reads the request host',
     'routes/admin/provision.ts':
@@ -521,7 +521,8 @@ describe('partner host name (source)', () => {
   }
   it('partner code never reads the request host itself', () => {
     const PARTNER = /partner-hosts\.js|partner-accounts\.js|partner-auth\.js|\.partnerHost\b/
-    const HOST_READ = /\.hostname\b|headers\.host\b|headers\[['"]host['"]\]|x-forwarded-host/
+    const HOST_READ =
+      /\.hostname\b|headers\.host\b|headers\[['"]host['"]\]|x-forwarded-host|trustedRequestHost\(/
     const offenders = files
       .filter((f) => f.rel !== 'services/partner-hosts.ts')
       .filter((f) => PARTNER.test(f.src) && HOST_READ.test(f.src))
