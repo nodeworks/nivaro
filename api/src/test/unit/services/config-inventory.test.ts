@@ -55,6 +55,17 @@ describe('classifyTables', () => {
     expect(CONFIG_TABLES).toContain('nivaro_managed_procedure_versions')
   })
 
+  it('partner hosts are per environment: never promoted or diffed as configuration', () => {
+    // A host name and its edge proof belong to one environment's edge (env refresh keeps the
+    // target's rows); the other partner settings and field views are authored configuration.
+    expect(CONFIG_TABLES).not.toContain('nivaro_partner_hosts')
+    expect(RUNTIME_TABLES).toContain('nivaro_partner_hosts')
+    expect(CONFIG_TABLES).toEqual(
+      expect.arrayContaining(['nivaro_partner_workspaces', 'nivaro_partner_collections'])
+    )
+    expect(classifyTables(['nivaro_partner_hosts']).config).toEqual([])
+  })
+
   it('reports a table it has never heard of rather than ignoring it', () => {
     // This is the whole point: a new migration must surface here, because a
     // silently-skipped table produces a diff that claims agreement it never

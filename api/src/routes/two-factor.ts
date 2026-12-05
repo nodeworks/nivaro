@@ -4,7 +4,7 @@ import QRCode from 'qrcode'
 import { db } from '../db/index.js'
 import { authenticate } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
-import { forgetPartnerMembership } from '../services/partner/membership.js'
+import { forgetPartnerMembership, markPartnerFactorProven } from '../services/partner/membership.js'
 import { forgetPartnerAccount } from '../services/partner-accounts.js'
 
 const TOTP_ISSUER = 'Nivaro CMS'
@@ -76,6 +76,17 @@ export async function twoFactorRoutes(app: FastifyInstance) {
     // once. A no-op for a user who is not a partner account.
     forgetPartnerAccount(row.id)
     forgetPartnerMembership(row.id)
+    // A core partner member that proved TOTP has set up: 'pending' turns 'active' (and the
+    // caches are dropped there). A failure here only delays it: the setup session's next request
+    // (authenticate partnerPrincipalGate) marks it again before upgrading. No-op for staff.
+    try {
+      await markPartnerFactorProven(row.id)
+    } catch (err) {
+      req.log?.warn(
+        { err: err instanceof Error ? err.message : String(err) },
+        'two-factor: the partner member could not be marked active yet'
+      )
+    }
     await logActivity({ action: 'totp_enabled', user: row.id, req })
     // A setup-only partner session that enrolled the factor itself may be upgraded
     // (middleware/authenticate.ts partnerPrincipalGate); no other session is.

@@ -120,10 +120,112 @@ describe('corePartnerAccountAnswer', () => {
     expect(new Date(got.setupUntil as never).getTime()).toBe(until.getTime())
   })
 
-  it('a pending member that turned core TOTP on reads active (enrolment never writes the member row)', async () => {
+  it('a staff verdict costs at most one primary-key read on the partner tables, never nivaro_users', async () => {
+    // Prime the table presence and the config (both cached), then judge staff fresh.
+    expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+    accounts.forgetPartnerAccount()
+    const sql: string[] = []
+    const onQuery = (q: { sql: string }) => sql.push(q.sql)
+    d.on('query', onQuery)
+    try {
+      expect(await accounts.partnerAccountState(fx.STAFF_ID)).toBeNull()
+      // Cached: the next requests read nothing.
+      expect(await accounts.partnerAccountState(fx.STAFF_ID)).toBeNull()
+      expect(
+        await accounts.partnerSignInRefusal({ host: null, userId: fx.STAFF_ID, session: null })
+      ).toBeNull()
+    } finally {
+      d.removeListener('query', onQuery)
+    }
+    expect(sql).toHaveLength(1)
+    expect(sql[0]).toMatch(/nivaro_partner_members/)
+    expect(sql[0]).not.toMatch(/nivaro_users/i)
+  })
+
+  it('a member added after a staff-only config was cached is judged at once (no cached negative)', async () => {
+    await d('nivaro_partner_workspaces').delete()
+    forgetPartnerConfig()
+    expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+    // The cached config says no workspace; a member row appears (another replica's write).
+    await d('nivaro_partner_workspaces').insert({
+      workspace_id: fx.WS,
+      org_collection: 'suppliers',
+      partner_role: fx.PARTNER_ROLE,
+      second_factor: 'app_or_email'
+    })
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { status: 'active' })
+    expect(await m.corePartnerAccountAnswer(u)).toBe('active')
+  })
+
+  it('organisations left after their workspace was turned off: members are still judged', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { status: 'active' })
+    await d('nivaro_partner_workspaces').delete()
+    forgetPartnerConfig()
+    expect(await m.corePartnerAccountAnswer(u)).toBe('active')
+    expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+  })
+
+  it('the account check reads only partner tables, never nivaro_users', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { status: 'active' })
+    await m.partnerCallerOf(u)
+    forgetPartnerConfig()
+    m.forgetPartnerMembership()
+    await m.corePartnerAccountAnswer(fx.STAFF_ID)
+    const sql: string[] = []
+    const onQuery = (q: { sql: string }) => sql.push(q.sql)
+    d.on('query', onQuery)
+    try {
+      expect(await m.corePartnerAccountAnswer(u)).toBe('active')
+      expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+      expect(await m.partnerCallerOf(u)).not.toBeNull()
+    } finally {
+      d.removeListener('query', onQuery)
+    }
+    expect(sql.length).toBeGreaterThan(0)
+    expect(sql.filter((q) => /nivaro_users/i.test(q))).toEqual([])
+  })
+
+  it('one member-status rule: the account check and the partner caller agree on every row', async () => {
+    const o = await fx.seedOrg(d)
+    // A pending member with TOTP on is still in setup until the member row says 'active'.
+    const pendingTotp = await fx.seedMember(d, o, { status: 'pending', totp: true })
+    expect(await m.corePartnerAccountAnswer(pendingTotp)).toEqual(
+      expect.objectContaining({ state: 'pending' })
+    )
+    expect(await m.partnerCallerOf(pendingTotp)).toBeNull()
+    const active = await fx.seedMember(d, o, { status: 'active', totp: true })
+    expect(await m.corePartnerAccountAnswer(active)).toBe('active')
+    expect(await m.partnerCallerOf(active)).not.toBeNull()
+  })
+
+  it('markPartnerFactorProven: a pending member turns active (account check and caller)', async () => {
     const o = await fx.seedOrg(d)
     const u = await fx.seedMember(d, o, { status: 'pending', totp: true })
+    expect(await m.partnerCallerOf(u)).toBeNull()
+    expect(await m.markPartnerFactorProven(u)).toBe('marked')
+    expect((await d('nivaro_partner_members').where({ user_id: u }).first()).status).toBe('active')
     expect(await m.corePartnerAccountAnswer(u)).toBe('active')
+    // The cached caller was dropped: active at once.
+    expect(await m.partnerCallerOf(u)).not.toBeNull()
+  })
+
+  it('markPartnerFactorProven: staff, disabled members and disabled organisations are untouched', async () => {
+    expect(await m.markPartnerFactorProven(fx.STAFF_ID)).toBe('not_member')
+    const o = await fx.seedOrg(d)
+    const off = await fx.seedMember(d, o, { status: 'disabled' })
+    expect(await m.markPartnerFactorProven(off)).toBe('refused')
+    expect((await d('nivaro_partner_members').where({ user_id: off }).first()).status).toBe(
+      'disabled'
+    )
+    const o2 = await fx.seedOrg(d, { status: 'disabled' })
+    const inOff = await fx.seedMember(d, o2, { status: 'pending' })
+    expect(await m.markPartnerFactorProven(inOff)).toBe('refused')
+    expect((await d('nivaro_partner_members').where({ user_id: inOff }).first()).status).toBe(
+      'pending'
+    )
   })
 
   it('tables missing: null for everyone, staff unaffected, nobody is a partner caller', async () => {
@@ -232,6 +334,90 @@ describe('partnerCallerOf', () => {
   })
 })
 
+describe('partnerAccountIdList', () => {
+  it('answers the last good list with whether it is fresh enough to say "not a partner"', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    const now = Date.now()
+    const list = await accounts.partnerAccountIdList()
+    expect(list?.ids.has(u.toUpperCase())).toBe(true)
+    expect(list?.fresh).toBe(true)
+    // Older than PARTNER_STALE_MAX_MS: still the list (it may say "partner"), but not fresh.
+    vi.spyOn(Date, 'now').mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 1)
+    // The lister fails from here on: the old list stands, marked stale.
+    holder.db = null
+    const stale = await accounts.partnerAccountIdList()
+    expect(stale?.ids.has(u.toUpperCase())).toBe(true)
+    expect(stale?.fresh).toBe(false)
+    holder.db = d
+  })
+
+  it('complete only while every registered account check also lists its accounts', async () => {
+    expect((await accounts.partnerAccountIdList())?.complete).toBe(true)
+    // An extension check with no lister: its accounts can never be on the list.
+    accounts.registerPartnerAccountCheck(async () => null)
+    expect((await accounts.partnerAccountIdList())?.complete).toBe(false)
+    accounts.registerPartnerAccountLister(async () => [])
+    expect((await accounts.partnerAccountIdList({ fresh: true }))?.complete).toBe(true)
+  })
+
+  it('a stale list answered while another call refreshed the list is still not fresh', async () => {
+    const o = await fx.seedOrg(d)
+    await fx.seedMember(d, o)
+    const now = Date.now()
+    expect((await accounts.partnerAccountIdList())?.fresh).toBe(true)
+    vi.spyOn(Date, 'now').mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 1)
+    // This call's list read is slow and fails: it answers the stale list it started from.
+    let failNext = true
+    holder.db = new Proxy(d, {
+      apply(target, thisArg, args: unknown[]) {
+        if (failNext && args[0] === 'nivaro_partner_members') {
+          failNext = false
+          return {
+            select: () =>
+              new Promise((_, reject) => setTimeout(() => reject(new Error('slow failure')), 30))
+          }
+        }
+        return Reflect.apply(target as never, thisArg, args)
+      }
+    })
+    try {
+      const slow = accounts.partnerAccountIdList()
+      await new Promise((r) => setTimeout(r, 5))
+      // Meanwhile another request refreshes the shared list successfully.
+      await accounts.partnerAccountIds({ fresh: true })
+      const answered = await slow
+      expect(answered?.fresh).toBe(false)
+    } finally {
+      holder.db = d
+    }
+  })
+
+  it('a stale list answered during the lister backoff is not fresh (freshness from that list only)', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o)
+    const now = Date.now()
+    expect((await accounts.partnerAccountIdList())?.fresh).toBe(true)
+    const clock = vi.spyOn(Date, 'now')
+    clock.mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 1)
+    // The lister fails once: the backoff starts and the old (stale) list is answered.
+    holder.db = null
+    expect((await accounts.partnerAccountIdList())?.fresh).toBe(false)
+    // Inside the backoff the lister is not asked: the same stale list, still not fresh, even
+    // though the database is back.
+    holder.db = d
+    clock.mockReturnValue(now + accounts.PARTNER_STALE_MAX_MS + 2)
+    const during = await accounts.partnerAccountIdList()
+    expect(during?.ids.has(u.toUpperCase())).toBe(true)
+    expect(during?.fresh).toBe(false)
+    // After the backoff a good read is fresh again.
+    clock.mockReturnValue(
+      now + accounts.PARTNER_STALE_MAX_MS + accounts.PARTNER_LIST_BACKOFF_MS + 10
+    )
+    expect((await accounts.partnerAccountIdList())?.fresh).toBe(true)
+  })
+})
+
 describe('organisation and member admin', () => {
   it('disabling an organisation ends every member session, revokes pending invites, emits org_disabled', async () => {
     const o = await fx.seedOrg(d)
@@ -271,6 +457,61 @@ describe('organisation and member admin', () => {
     expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
       expect.objectContaining({ user: fx.STAFF_ID, item: o })
     )
+  })
+
+  it("disabling a member revokes the pending invites it issued (never other people's)", async () => {
+    const o = await fx.seedOrg(d)
+    const admin = await fx.seedMember(d, o, { admin: true })
+    const colleague = await fx.seedMember(d, o, { admin: true })
+    const later = new Date(Date.now() + 86400_000)
+    await d('nivaro_partner_invites').insert([
+      {
+        org_id: o,
+        email: 'a@acme.example',
+        code_hash: 'c'.repeat(64),
+        expires_at: later,
+        invited_by: admin
+      },
+      {
+        org_id: o,
+        email: 'b@acme.example',
+        code_hash: 'd'.repeat(64),
+        expires_at: later,
+        invited_by: admin,
+        used_at: new Date()
+      },
+      {
+        org_id: o,
+        email: 'c@acme.example',
+        code_hash: 'e'.repeat(64),
+        expires_at: later,
+        invited_by: colleague
+      }
+    ])
+    await m.setPartnerMemberStatus(app(), admin, 'disabled', fx.STAFF_ID)
+    const rows = await d('nivaro_partner_invites').where({ org_id: o }).orderBy('id')
+    expect(rows[0].revoked_at).not.toBeNull()
+    expect(rows[1].revoked_at).toBeNull()
+    expect(rows[2].revoked_at).toBeNull()
+  })
+
+  it('demoting an org admin revokes the pending invites it issued; promoting touches none', async () => {
+    const o = await fx.seedOrg(d)
+    const admin = await fx.seedMember(d, o, { admin: true })
+    const later = new Date(Date.now() + 86400_000)
+    await d('nivaro_partner_invites').insert({
+      org_id: o,
+      email: 'z@acme.example',
+      code_hash: 'f'.repeat(64),
+      expires_at: later,
+      invited_by: admin
+    })
+    await m.setPartnerOrgAdmin(admin, true, fx.STAFF_ID)
+    expect((await d('nivaro_partner_invites').where({ org_id: o }).first()).revoked_at).toBeNull()
+    await m.setPartnerOrgAdmin(admin, false, fx.STAFF_ID)
+    expect(
+      (await d('nivaro_partner_invites').where({ org_id: o }).first()).revoked_at
+    ).not.toBeNull()
   })
 
   it('disabling a member ends its sessions and emits member_disabled', async () => {

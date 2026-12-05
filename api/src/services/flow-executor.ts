@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { FastifyBaseLogger } from 'fastify'
+import addressparser from 'nodemailer/lib/addressparser'
 import { adminBaseUrl } from '../admin-base.js'
 import { db } from '../db/index.js'
 import { errorText } from '../lib/db-refusal.js'
@@ -29,7 +30,12 @@ import {
   resolveUrlTemplate
 } from './flow-template-render.js'
 import { renderMailTemplate, sendRawMail } from './mail.js'
-import { NOTIFY_CATEGORIES, NOTIFY_CATEGORY_LABELS, notifyUser } from './notification-channels.js'
+import {
+  NOTIFY_CATEGORIES,
+  NOTIFY_CATEGORY_LABELS,
+  notifyUser,
+  withoutPartnerAddresses
+} from './notification-channels.js'
 import { roomListeners } from './realtime-board.js'
 import { announceAutomation, flowRecordOf } from './record-events.js'
 import { tenantScopedRoom } from './tenant-rooms.js'
@@ -250,15 +256,95 @@ export async function runExecScript(op: FlowOperation, data: FlowData, ctx: Exec
   }
 }
 
-/** Split a mail op's `to` into addresses (comma / semicolon / whitespace). */
-const splitAddresses = (to: string) => [
-  ...new Set(
-    to
-      .split(/[,;\s]+/)
-      .map((s) => s.trim())
-      .filter((s) => s.includes('@'))
-  )
-]
+/**
+ * A mail op's `to` as the list of bare addresses it names, each once, lower case, plus how many
+ * were dropped. The field is cut into segments at `,` `;` and line breaks (never inside a quoted
+ * display name or angle brackets); per segment:
+ *  - every whitespace token already a bare addr-spec (`a@x.com b@y.com`, tabs): those tokens;
+ *  - anything else (display names, quotes, brackets, groups): the mailer's own parser
+ *    (nodemailer addressparser), keeping only the bare addr-specs it yields.
+ * `dropped` counts every `@` word that was not kept (one the parser folded into a display name,
+ * one that is not a plain address) and every entry with no address at all, so the caller warns.
+ * Either way the answer holds only strict addr-specs: what is judged is exactly what is sent.
+ */
+export function parseMailAddresses(to: string): { addresses: string[]; dropped: number } {
+  const kept: string[] = []
+  let dropped = 0
+  for (const segment of mailSegments(String(to ?? ''))) {
+    const tokens = segment.split(/\s+/).filter((t) => t !== '')
+    if (tokens.length === 0) continue
+    if (tokens.every((t) => isStrictAddrSpec(t))) {
+      for (const t of tokens) kept.push(t.toLowerCase())
+      continue
+    }
+    let parsed: Array<{ address?: string }>
+    try {
+      parsed = addressparser(segment, { flatten: true })
+    } catch {
+      parsed = []
+    }
+    const mine = new Set<string>()
+    for (const a of parsed) {
+      const address = String(a.address ?? '')
+        .trim()
+        .toLowerCase()
+      if (isStrictAddrSpec(address)) mine.add(address)
+      else if (!address.includes('@')) dropped++
+    }
+    for (const word of segment.split(/[\s<>()":]+/))
+      if (word.includes('@') && !mine.has(word.toLowerCase())) dropped++
+    kept.push(...mine)
+  }
+  return { addresses: [...new Set(kept)], dropped }
+}
+
+/** `raw` cut at `,` `;` and line breaks outside double quotes and angle brackets. */
+function mailSegments(raw: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let quoted = false
+  let angle = false
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]
+    if (quoted && c === '\\' && i + 1 < raw.length) {
+      cur += c + raw[++i]
+      continue
+    }
+    if (c === '"' && !angle) quoted = !quoted
+    else if (c === '<' && !quoted) angle = true
+    else if (c === '>' && !quoted) angle = false
+    if (!quoted && !angle && (c === ',' || c === ';' || c === '\n' || c === '\r')) {
+      out.push(cur)
+      cur = ''
+      continue
+    }
+    cur += c
+  }
+  out.push(cur)
+  return out
+}
+
+/** A bare addr-spec and nothing else: a dot-atom local part (RFC 5321 atext and dots) and a
+ *  host name. No `:` (group syntax), `\`, brackets, quotes or spaces that the mailer's parser
+ *  could read differently. Anything else is not sent as typed. */
+const STRICT_ADDR_RE =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/
+
+/** STRICT_ADDR_RE, and the mailer's own parser reads the address back as exactly that one
+ *  address (no display name): what is judged is what the mailer will send to. */
+function isStrictAddrSpec(a: string): boolean {
+  if (!STRICT_ADDR_RE.test(a)) return false
+  try {
+    const back = addressparser(a, { flatten: true })
+    return (
+      back.length === 1 &&
+      !back[0].name &&
+      String(back[0].address ?? '').toLowerCase() === a.toLowerCase()
+    )
+  } catch {
+    return false
+  }
+}
 
 /**
  * A mail / notification op's optional `exclude` (templated, #army4 2026-11-05):
@@ -361,14 +447,54 @@ async function richTextFieldsOf(dataRec: Record<string, unknown>): Promise<Set<s
 async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext) {
   const opts = parseOpts(op)
   const rawTo = resolveTemplate((opts.to as string) ?? '', data)
+  // Optional `category` op option pins the recipient's notification-rules
+  // row (reports / workflow / alerts …) instead of sniffing the subject.
+  const category = NOTIFY_CATEGORIES.find((c) => c === opts.category)
+  // The recipients, parsed the way the mailer parses them (display names, quoted commas, groups)
+  // and rebuilt from the kept addresses: what is judged below is exactly what is sent.
   // `exclude` narrows the list (never adds): the actor, an address already told.
   const excluded = await resolveExclusions(opts.exclude, data)
-  const to =
-    excluded.emails.size > 0
-      ? splitAddresses(rawTo)
-          .filter((a) => !excluded.emails.has(a.toLowerCase()))
-          .join(', ')
-      : rawTo
+  const parsedTo = parseMailAddresses(rawTo)
+  if (parsedTo.dropped > 0)
+    ctx.log.warn(
+      { flowId: ctx.flowId, key: op.key, dropped: parsedTo.dropped, reason: 'not a plain address' },
+      'Mail operation: recipients that are not a plain address were left out'
+    )
+  const listed = parsedTo.addresses.filter((a) => !excluded.emails.has(a))
+  // Partner accounts get partner mail only (notification-channels.ts partnerRecipientVerdict):
+  // `{{actor_email}}` after a partner's move, or an owner list, never mails them internal text.
+  // `recipients` is exactly what is judged AND sent: handed to the mailer as an array (never
+  // re-joined and re-split) and used by the split, preview and rolePicked paths alike.
+  let recipients: string[]
+  try {
+    recipients = await withoutPartnerAddresses(listed, category)
+  } catch (err) {
+    // A recipient's account could not be checked: the step fails visibly with a coded error
+    // (retryable), never a silent drop and never "every recipient excluded".
+    ctx.log.warn(
+      { flowId: ctx.flowId, key: op.key, code: (err as { code?: string }).code },
+      'Mail operation: a recipient could not be checked, nothing sent'
+    )
+    return { status: 'reject' as const, output: { ...data, $error: errorText(err) } }
+  }
+  const to = recipients.join(', ')
+  // Templated to separators only (`{{a}}, {{b}}` with both empty): nobody to tell, quietly, as
+  // an empty list always was.
+  if (rawTo && rawTo.replace(/[,;\s]+/g, '') === '') {
+    ctx.log.info(
+      { flowId: ctx.flowId, key: op.key },
+      'Mail operation: no recipient after templating, nothing to send'
+    )
+    return { status: 'resolve' as const, output: data }
+  }
+  if (rawTo && parsedTo.addresses.length === 0) {
+    // Not one address the mailer could be handed: a broken template or list, never "excluded".
+    ctx.log.warn(
+      { flowId: ctx.flowId, key: op.key, reason: 'no sendable address' },
+      'Mail operation: no sendable address, nothing sent'
+    )
+    return { status: 'reject' as const, output: { ...data, $error: 'no sendable address' } }
+  }
   if (rawTo && !to) {
     ctx.log.info(
       { flowId: ctx.flowId, key: op.key },
@@ -393,9 +519,6 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
   }
 
   const dataRec = data as Record<string, unknown>
-  // Optional `category` op option pins the recipient's notification-rules
-  // row (reports / workflow / alerts …) instead of sniffing the subject.
-  const category = NOTIFY_CATEGORIES.find((c) => c === opts.category)
   // Optional named mail template (core or extension-registered): rendered with
   // the FULL flow data as its context, replacing the plain-text body. A plain
   // body still gets the branded chrome via sendRawMail's auto-wrap.
@@ -479,7 +602,7 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
   if (ctx.dryRun) {
     // Preview for ONE recipient in split mode — the harness names the person
     // it is rendering for; otherwise the first address stands in.
-    const addresses = splitAddresses(to)
+    const addresses = recipients
     const previewFor =
       typeof dataRec.__preview_recipient === 'string' &&
       addresses.includes(String(dataRec.__preview_recipient).toLowerCase())
@@ -491,7 +614,7 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
         : sharedWhy
           ? {
               ...dataRec,
-              ...(await (await import('./mail.js')).whyContext(to, sharedWhy, ownRulesUrl))
+              ...(await (await import('./mail.js')).whyContext(recipients, sharedWhy, ownRulesUrl))
             }
           : dataRec
     const body = await renderBody(context)
@@ -514,7 +637,7 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
 
   try {
     if (split) {
-      const addresses = splitAddresses(to)
+      const addresses = recipients
       let sent = 0
       const failures: string[] = []
       for (const email of addresses) {
@@ -544,16 +667,16 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
     const context = sharedWhy
       ? {
           ...dataRec,
-          ...(await (await import('./mail.js')).whyContext(to, sharedWhy, ownRulesUrl))
+          ...(await (await import('./mail.js')).whyContext(recipients, sharedWhy, ownRulesUrl))
         }
       : dataRec
     const body = await renderBody(context)
     await sendRawMail({
-      to,
+      to: recipients,
       subject,
       html: body,
       why: sharedWhy,
-      rolePicked: splitAddresses(to).filter((a) => reasonForRecipient(a, dataRec) != null),
+      rolePicked: recipients.filter((a) => reasonForRecipient(a, dataRec) != null),
       template: logTemplate,
       ...(category ? { category } : {}),
       ...recordContext

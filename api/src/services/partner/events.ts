@@ -25,6 +25,9 @@ import { partnerMayOn, partnerWallOf } from './wall.js'
  * Up to MAX_STREAMS_PER_USER open per person (the oldest is closed).
  */
 
+const sameId = (a: unknown, b: unknown) =>
+  String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase()
+
 export const PARTNER_HEARTBEAT_MS = 15_000
 export const MAX_STREAMS_PER_USER = 3
 /** A client reading slower than this many unwritten bytes is closed (it reconnects). */
@@ -194,8 +197,10 @@ export function openPartnerStream(
   stopListening = onPartnerEvent((e) => {
     if (closed) return
     if (
-      (e.kind === 'member_disabled' && e.userId === userId) ||
-      (e.kind === 'org_disabled' && e.orgId === caller.orgId)
+      // Ids as the admin URL spelled them vs as the database prints them (upper case on SQL
+      // Server): compared case-insensitively.
+      (e.kind === 'member_disabled' && sameId(e.userId, userId)) ||
+      (e.kind === 'org_disabled' && sameId(e.orgId, caller.orgId))
     ) {
       pending.clear()
       cleanup()

@@ -1,5 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { A1, B1, boot, expectRateLimited, ctx, h, hdr, ORG_A, shutdown } from '../../test/helpers/partner-routes.js'
+import {
+  A1,
+  B1,
+  boot,
+  ctx,
+  expectRateLimited,
+  h,
+  hdr,
+  ORG_A,
+  shutdown
+} from '../../test/helpers/partner-routes.js'
 
 // Partner files routes. The shared harness (schema, host, callers) is src/test/helpers/partner-routes.ts.
 vi.mock('../../db/index.js', async (orig) =>
@@ -13,6 +23,9 @@ vi.mock('../../services/partner/wall.js', async () =>
 )
 vi.mock('../../services/partner/shares.js', async () =>
   (await import('../../test/helpers/partner-routes.js')).sharesMock()
+)
+vi.mock('../../services/partner/config.js', async (orig) =>
+  (await import('../../test/helpers/partner-routes.js')).configMock(await orig())
 )
 vi.mock('../../services/partner/audit.js', async (orig) =>
   (await import('../../test/helpers/partner-routes.js')).auditMock(await orig())
@@ -45,6 +58,8 @@ const gone = vi.hoisted(() => ({ fn: vi.fn(async (..._a: unknown[]) => {}) }))
 vi.mock('../../services/files.js', () => ({ deleteFile: gone.fn }))
 const { partnerAudit } = await import('../../services/partner/audit.js')
 const { filesRoutes } = await import('./files.js')
+const { partnerItemKey } = await import('../../services/partner/shares.js')
+const { partnerMayOn } = await import('../../services/partner/wall.js')
 const FID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 beforeAll(async () => {
   await boot(filesRoutes)
@@ -169,5 +184,55 @@ describe('partner files', () => {
 describe('partner files rate limit', () => {
   it('answers RATE_LIMITED over the limit and BUSY when Redis fails', async () => {
     await expectRateLimited({ method: 'GET', url: '/api/partner/files/f1', user: A1 })
+  })
+})
+
+describe('partner files: view first, then the wall, then the key', () => {
+  const go = (method: 'GET' | 'POST', col: string, id: string) =>
+    ctx.app.inject({
+      method,
+      url: `/api/partner/records/${col}/${id}/files`,
+      headers: { ...hdr(A1), 'content-type': 'application/json' },
+      ...(method === 'POST' ? { payload: { text: 'hi' } } : {})
+    })
+  beforeEach(() => {
+    vi.mocked(partnerItemKey).mockClear()
+    vi.mocked(partnerMayOn).mockClear()
+  })
+
+  it('a collection with no view (unconfigured or a system table) is NOT_FOUND with no record read', async () => {
+    for (const method of ['GET', 'POST'] as const)
+      for (const col of ['nivaro_users', 'internal_notes', 'Tasks2']) {
+        const res = await go(method, col, A1)
+        expect(res.statusCode, `${method} ${col}`).toBe(404)
+        expect(res.json()).toEqual({ error: { code: 'NOT_FOUND', message: 'Not found.' } })
+      }
+    expect(partnerItemKey).not.toHaveBeenCalled()
+    expect(partnerMayOn).not.toHaveBeenCalled()
+  })
+
+  it('missing and walled answer the same, after the same work: the wall on the raw id, never the key', async () => {
+    for (const method of ['GET', 'POST'] as const) {
+      vi.mocked(partnerItemKey).mockClear()
+      vi.mocked(partnerMayOn).mockClear()
+      const walled = await go(method, 'tasks', '6')
+      const missing = await go(method, 'tasks', '999999')
+      expect(walled.statusCode).toBe(404)
+      expect(missing.body).toBe(walled.body)
+      expect(missing.statusCode).toBe(walled.statusCode)
+      expect(vi.mocked(partnerMayOn).mock.calls.map((c) => c.slice(1))).toEqual([
+        ['tasks', '6'],
+        ['tasks', '999999']
+      ])
+      expect(partnerItemKey).not.toHaveBeenCalled()
+    }
+  })
+
+  it('a visible record: the key is resolved only after the wall said yes', async () => {
+    const res = await go('GET', 'tasks', '5')
+    expect(res.statusCode).toBe(200)
+    expect(vi.mocked(partnerMayOn).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(partnerItemKey).mock.invocationCallOrder[0]
+    )
   })
 })

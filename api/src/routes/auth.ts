@@ -1075,6 +1075,11 @@ export async function authRoutes(app: FastifyInstance) {
         req.session.partnerFactorProven = true
       }
       await logActivity({ action: 'login', user: user.id, req })
+      // A full partner sign-in (password + TOTP) is written to its organisation's activity.
+      if (partnerState === 'active') {
+        const { auditPartnerSignIn } = await import('../services/partner/audit.js')
+        await auditPartnerSignIn(app, req, String(user.id), 'totp')
+      }
       // Never the internal app's address on a partner host.
       return reply.send({ ok: true, returnTo: '/' })
     }

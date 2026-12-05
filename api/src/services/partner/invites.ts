@@ -205,7 +205,7 @@ async function mailInvite(o: {
       logRedact: [o.code, url]
     })
     if (sent?.status === 'unconfigured') return 'unconfigured'
-    return !!sent && sent.status !== 'failed' ? 'sent' : 'failed'
+    return sent && sent.status !== 'failed' ? 'sent' : 'failed'
   } catch {
     return 'failed'
   }
@@ -510,6 +510,21 @@ export async function acceptPartnerInvite(
         .where({ id: String(invite.org_id) })
         .first()) as Row | undefined
       if (org?.status !== 'active') throw refuse('NOT_FOUND')
+      // An invite an org admin issued holds only while that person is still an active admin of
+      // this organisation (a demote or disable revokes them too; this is the second lock). A
+      // staff-issued invite (the inviter is no partner member) is not affected.
+      if (invite.invited_by != null && String(invite.invited_by) !== '') {
+        const inviter = (await trx('nivaro_partner_members')
+          .where({ user_id: String(invite.invited_by) })
+          .first('org_id', 'status', 'is_org_admin')) as Row | undefined
+        if (
+          inviter &&
+          (inviter.status !== 'active' ||
+            !truthy(inviter.is_org_admin) ||
+            lower(inviter.org_id) !== lower(invite.org_id))
+        )
+          throw refuse('NOT_FOUND')
+      }
       const wsId = lower(org.workspace_id)
       if (wsId !== lower(host.workspace)) throw refuse('NOT_FOUND')
       const ws = cfg.workspaces.get(wsId)

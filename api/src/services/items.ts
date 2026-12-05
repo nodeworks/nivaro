@@ -127,6 +127,7 @@ import {
 import { partnerViewFor } from './partner/config.js'
 import { PartnerRefusal } from './partner/errors.js'
 import {
+  assertPartnerQuery,
   assertPartnerQueryFields,
   assertPartnerWriteKeys,
   assertPartnerWriteValues,
@@ -5561,7 +5562,7 @@ export async function readItems(
     partnerView = view
     const rq = req?.query as Record<string, unknown> | undefined
     if (rq?.conditions != null || rq?.agg != null) throw new PartnerRefusal('INVALID')
-    assertPartnerQueryFields(view, query as Parameters<typeof assertPartnerQueryFields>[1])
+    await assertPartnerQuery(view, query as Parameters<typeof assertPartnerQuery>[1])
     if (!query.fields?.length) query = { ...query, fields: partnerReadableFields(view) }
     allowedFields = partnerAllowedFields(view, roleAllowedFields)
   }

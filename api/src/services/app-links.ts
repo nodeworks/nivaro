@@ -195,24 +195,34 @@ export function bustAppCache(userId?: string): void {
 const emailCache = registerAppKeyed(new Map<string, { at: number; id: string | null }>())
 /** The user behind an address — a mail sent BY EMAIL (flow ops, raw sends)
  *  still resolves its links and footer for the person, when there is one.
- *  Only a single, exact, active address matches; anything else is null. */
+ *  Only a single, exact, active address matches; anything else is null. A
+ *  failed read answers null too (and is not cached): use userIdForEmailStrict
+ *  where "could not tell" must not read as "no account". */
 export async function userIdForEmail(email: string | null | undefined): Promise<string | null> {
+  try {
+    return await userIdForEmailStrict(email)
+  } catch {
+    return null
+  }
+}
+
+/** userIdForEmail, but a failed read THROWS: "no account" (null, cached 60 s) and "the read
+ *  failed" (thrown, never cached) stay apart. The partner recipient filter needs it (fail
+ *  closed: notification-channels.ts withoutPartnerAddresses). */
+export async function userIdForEmailStrict(
+  email: string | null | undefined
+): Promise<string | null> {
   const key = String(email ?? '')
     .trim()
     .toLowerCase()
   if (!key.includes('@')) return null
   const hit = emailCache.get(appKey(key))
   if (hit && Date.now() - hit.at < 60_000) return hit.id
-  let id: string | null = null
-  try {
-    const row = (await db('nivaro_users')
-      .whereRaw('LOWER(email) = ?', [key])
-      .where((q) => q.whereNull('status').orWhereNot('status', 'suspended'))
-      .first('id')) as { id: string } | undefined
-    id = row?.id ?? null
-  } catch {
-    id = null
-  }
+  const row = (await db('nivaro_users')
+    .whereRaw('LOWER(email) = ?', [key])
+    .where((q) => q.whereNull('status').orWhereNot('status', 'suspended'))
+    .first('id')) as { id: string } | undefined
+  const id = row?.id ?? null
   remember(emailCache, appKey(key), { at: Date.now(), id })
   return id
 }

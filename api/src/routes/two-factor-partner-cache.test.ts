@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   updates: [] as Array<Record<string, unknown>>,
   forgotAccount: [] as unknown[],
   forgotMembership: [] as unknown[],
+  marked: [] as unknown[],
   session: {} as Record<string, unknown>
 }))
 
@@ -49,6 +50,10 @@ vi.mock('../services/partner-accounts.js', () => ({
 vi.mock('../services/partner/membership.js', () => ({
   forgetPartnerMembership: (id?: unknown) => {
     h.forgotMembership.push(id)
+  },
+  markPartnerFactorProven: async (id: unknown) => {
+    h.marked.push(id)
+    return 'marked'
   }
 }))
 
@@ -68,6 +73,7 @@ beforeEach(() => {
   h.updates = []
   h.forgotAccount = []
   h.forgotMembership = []
+  h.marked = []
   h.session = { userId: 'U-PT', partnerSetup: true }
 })
 
@@ -82,6 +88,8 @@ describe('two-factor enrolment drops the partner caches for that account', () =>
     expect(h.forgotAccount).toEqual(['U-PT'])
     expect(h.forgotMembership).toEqual(['U-PT'])
     expect(h.session.partnerFactorProven).toBe(true)
+    // A core member that proved TOTP turns 'active' (a no-op for anyone else).
+    expect(h.marked).toEqual(['U-PT'])
   })
 
   it('a wrong code changes nothing and forgets nothing', async () => {
@@ -90,6 +98,7 @@ describe('two-factor enrolment drops the partner caches for that account', () =>
     expect(h.updates).toEqual([])
     expect(h.forgotAccount).toEqual([])
     expect(h.forgotMembership).toEqual([])
+    expect(h.marked).toEqual([])
   })
 
   it('setup (a secret stored, not yet enabled) leaves the verdict alone', async () => {

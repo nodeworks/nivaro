@@ -63,26 +63,24 @@ export function assertPartnerWriteKeys(view: PartnerCollectionView, keys: string
 }
 
 /**
- * Throws INVALID for: a filter or sort on a field outside `filterable` (id is always allowed),
+ * Throws INVALID for: a filter or sort on a field outside `filterable` (id is always allowed) or
+ * in `refused` (see partnerProbeFields; runtime callers use assertPartnerQuery),
  * anywhere in nested `_and` / `_or`; any dotted path or nested relational filter; aggregate,
  * groupBy, deep or search; `fields` outside readable or carrying `*` or a dot.
  */
 export function assertPartnerQueryFields(
   view: PartnerCollectionView,
-  q: {
-    filter?: unknown
-    sort?: unknown
-    fields?: unknown
-    search?: unknown
-    aggregate?: unknown
-    groupBy?: unknown
-    deep?: unknown
-  }
+  q: PartnerQueryInput,
+  /** Lower-case names never filtered or sorted on, even when listed filterable
+   *  (partnerProbeFields: the share field and links to collections the workspace hides). */
+  refused: ReadonlySet<string> = new Set()
 ): void {
   if (!absent(q.aggregate) || !absent(q.groupBy) || !absent(q.deep) || !absent(q.search))
     throw invalid()
 
-  const filterable = new Set(['id', ...view.filterable])
+  const filterable = new Set(
+    ['id', ...view.filterable].filter((f) => f === 'id' || !refused.has(f.toLowerCase()))
+  )
   const readable = new Set(partnerReadableFields(view))
 
   if (!absent(q.fields))
@@ -109,6 +107,64 @@ export function assertPartnerQueryFields(
     const budget = { nodes: 0 }
     walkFilter(filter, filterable, 0, budget)
   }
+}
+
+export type PartnerQueryInput = {
+  filter?: unknown
+  sort?: unknown
+  fields?: unknown
+  search?: unknown
+  aggregate?: unknown
+  groupBy?: unknown
+  deep?: unknown
+}
+
+/**
+ * The fields of `view` a partner may never filter or sort on, whatever `filterable` says (lower
+ * case): a filter or sort on a link is a probe of the row it points at, even when the link's
+ * VALUE is nulled on the way out (items.ts nullPartnerHiddenLinks). So:
+ *  - the share field (an `_eq` on another organisation's item says which rows name it);
+ *  - every filterable many-to-one whose target collection has no view in the caller's workspace
+ *    (an `_eq` would confirm a hidden row's id), and every many-to-any (its target cannot be told).
+ * A link to a collection the workspace has a view of stays allowed (the wall judges that side).
+ * Metadata or config that cannot be read = BUSY (never a guess).
+ */
+export async function partnerProbeFields(view: PartnerCollectionView): Promise<Set<string>> {
+  const out = new Set<string>()
+  if (view.shareField) out.add(view.shareField.toLowerCase())
+  const candidates = new Set(view.filterable.map((f) => f.toLowerCase()))
+  candidates.delete('id')
+  if (candidates.size === 0) return out
+  try {
+    const rels = await getRelations(view.collection)
+    for (const rel of rels) {
+      if (String(rel.many_collection).toLowerCase() !== view.collection.toLowerCase()) continue
+      const field = String(rel.many_field ?? '').toLowerCase()
+      if (!field || !candidates.has(field) || out.has(field)) continue
+      const target = rel.one_collection
+      if (!target) {
+        out.add(field)
+        continue
+      }
+      if (target.toLowerCase() === view.collection.toLowerCase()) continue
+      if (!(await partnerViewFor(view.workspaceId, target))) out.add(field)
+    }
+  } catch {
+    throw new PartnerRefusal('BUSY')
+  }
+  return out
+}
+
+/** assertPartnerQueryFields with the link-probe fields (partnerProbeFields) refused too: the
+ *  check every partner list read runs (routes/partner/records.ts, items.ts readItems). */
+export async function assertPartnerQuery(
+  view: PartnerCollectionView,
+  q: PartnerQueryInput
+): Promise<void> {
+  // The cheap checks first: a query that is refused anyway reads no metadata.
+  assertPartnerQueryFields(view, q)
+  if (absent(q.filter) && absent(q.sort)) return
+  assertPartnerQueryFields(view, q, await partnerProbeFields(view))
 }
 
 /**

@@ -36,9 +36,9 @@ export const CONFIG_TABLES: string[] = [
   'nivaro_user_scopes',
   'nivaro_workspaces',
   'nivaro_workspace_templates',
-  // partner workspaces (migration 603): settings, hosts (proof_hash is a secret) and field views
+  // partner workspaces (migration 603): settings and field views. The hosts are NOT here: a host
+  // name and its edge proof belong to one environment (RUNTIME_TABLES; env refresh keeps them).
   'nivaro_partner_workspaces',
-  'nivaro_partner_hosts',
   'nivaro_partner_collections',
   // schema registry
   'nivaro_collections',
@@ -501,6 +501,9 @@ export const RUNTIME_TABLES: string[] = [
   'nivaro_activity_views', // migration 517 — saved audit views per person (promote SKIP)
   // Partner workspaces (migration 603): the organisations, their people, invites, shares and
   // activity are this instance's data, never promoted.
+  // Partner hosts: per environment (host names and edge proof hashes never cross environments;
+  // env refresh keeps the target's rows, core:partner-hosts). Promote SKIP.
+  'nivaro_partner_hosts',
   'nivaro_partner_orgs',
   'nivaro_partner_members',
   'nivaro_partner_invites',

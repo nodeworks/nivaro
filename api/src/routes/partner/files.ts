@@ -8,11 +8,11 @@ import {
   partnerRecordFiles,
   sharePartnerFile
 } from '../../services/partner/file-shares.js'
-import { partnerItemKey } from '../../services/partner/shares.js'
 import type { PartnerCaller } from '../../services/partner/types.js'
 import { partnerMayOn } from '../../services/partner/wall.js'
 import { sendPartnerFile, storePartnerFile } from '../../services/partner-files.js'
 import { partnerCallerChain } from './guard.js'
+import { partnerRecordTarget } from './target.js'
 
 /** Largest partner upload. */
 export const PARTNER_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
@@ -51,11 +51,9 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     async (req) => {
       const caller = req.partnerCaller
       if (!caller) throw new PartnerRefusal('NOT_FOUND')
-      const { collection } = req.params
-      const key = await partnerItemKey(collection, req.params.id)
-      if (key === null || !(await partnerMayOn(caller, collection, key)))
-        throw new PartnerRefusal('NOT_FOUND')
-      return { data: await partnerRecordFiles(caller, collection, key) }
+      // View first, then the wall on the id as typed, then the stored key (target.ts).
+      const { view, key } = await partnerRecordTarget(caller, req.params.collection, req.params.id)
+      return { data: await partnerRecordFiles(caller, view.collection, key) }
     }
   )
 
@@ -65,11 +63,12 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     async (req) => {
       const caller = req.partnerCaller
       if (!caller) throw new PartnerRefusal('NOT_FOUND')
-      const { collection } = req.params
-      const key = await partnerItemKey(collection, req.params.id)
-      if (key === null) throw new PartnerRefusal('NOT_FOUND')
-      const may = await partnerMayOn(caller, collection, key)
-      if (!may) throw new PartnerRefusal('NOT_FOUND')
+      const { view, key, may } = await partnerRecordTarget(
+        caller,
+        req.params.collection,
+        req.params.id
+      )
+      const collection = view.collection
       if (may === 'read') throw new PartnerRefusal('NOT_ALLOWED')
       const part = await req.file({ limits: { fileSize: PARTNER_UPLOAD_MAX_BYTES, files: 1 } })
       if (!part) throw new PartnerRefusal('INVALID')

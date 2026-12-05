@@ -210,6 +210,17 @@ describe('partner event stream', () => {
     expect(s.raw.ended).toBe(true)
   })
 
+  it('a disable naming the id in another letter case still ends the stream at once', async () => {
+    const m = open()
+    emitPartnerEvent({ kind: 'member_disabled', userId: 'USER-A' })
+    await settle()
+    expect(m.raw.ended).toBe(true)
+    const o = open()
+    emitPartnerEvent({ kind: 'org_disabled', orgId: 'ORG-A' })
+    await settle()
+    expect(o.raw.ended).toBe(true)
+  })
+
   it('sends a heartbeat comment and ends within one heartbeat of a revoked session', async () => {
     const s = open()
     await vi.advanceTimersByTimeAsync(PARTNER_HEARTBEAT_MS)

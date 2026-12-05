@@ -24,8 +24,8 @@ import type { PartnerCaller } from './types.js'
  *  - corePartnerAccountAnswer is core's partner account check (services/partner-accounts.ts
  *    registerCorePartnerAccountCheck): member + organisation both 'active' = 'active' (with the
  *    member's setup window after a staff factor reset); a 'pending' member = pending with its
- *    setup window, or 'active' once it has core TOTP turned on (TOTP enrolment, routes/two-factor
- *    .ts, never writes the member row); a 'disabled' member or organisation (or an organisation
+ *    setup window; a member that proves a second factor turns 'active' (markPartnerFactorProven,
+ *    markPartnerEmailFactor; partnerMemberState is the one rule); a 'disabled' member or organisation (or an organisation
  *    row that is gone) = 'disabled' (still a partner account: refused everywhere); no member
  *    row = null.
  *  - coreEmailFactor is core's second-factor check (registerPartnerSecondFactor): 'email' for a
@@ -74,7 +74,6 @@ type MemberRow = {
   status: unknown
   setup_until: unknown
   email_factor: unknown
-  totp_enabled: unknown
   org_found: unknown
   org_status: unknown
   workspace_id: unknown
@@ -82,11 +81,12 @@ type MemberRow = {
 }
 
 /** One person's member row joined to its organisation; undefined = no member row. Throws on a
- *  failed read. The caller has checked the tables are there. */
+ *  failed read. The caller has checked the tables are there. Reads ONLY the partner tables:
+ *  never nivaro_users (on EFP production a published article that the replication snapshot
+ *  locks), so a staff check never waits on the people table. */
 async function memberWithOrg(userId: string): Promise<MemberRow | undefined> {
   return (await db('nivaro_partner_members as m')
     .leftJoin('nivaro_partner_orgs as o', 'o.id', 'm.org_id')
-    .leftJoin('nivaro_users as u', 'u.id', 'm.user_id')
     .where('m.user_id', userId)
     .first(
       'm.user_id as user_id',
@@ -95,7 +95,6 @@ async function memberWithOrg(userId: string): Promise<MemberRow | undefined> {
       'm.status as status',
       'm.setup_until as setup_until',
       'm.email_factor as email_factor',
-      'u.totp_enabled as totp_enabled',
       'o.id as org_found',
       'o.status as org_status',
       'o.workspace_id as workspace_id',
@@ -103,20 +102,39 @@ async function memberWithOrg(userId: string): Promise<MemberRow | undefined> {
     )) as MemberRow | undefined
 }
 
+/**
+ * THE member-status rule, used by the account check (corePartnerAccountAnswer) and the partner
+ * caller (readCaller) alike, so the two never disagree: the organisation gone or not 'active' =
+ * 'disabled'; else the member's own status ('active' / 'pending'), anything else 'disabled'.
+ * Only the member row counts: proving a second factor writes 'active' there
+ * (markPartnerFactorProven, markPartnerEmailFactor), so a 'pending' member with a factor is
+ * still in setup until that write (a setup-only session that proved it is marked on its next
+ * request, middleware/authenticate.ts partnerPrincipalGate).
+ */
+export function partnerMemberState(
+  row: Pick<MemberRow, 'status' | 'org_found' | 'org_status'>
+): 'active' | 'pending' | 'disabled' {
+  if (row.org_found == null || row.org_status !== 'active') return 'disabled'
+  if (row.status === 'active') return 'active'
+  if (row.status === 'pending') return 'pending'
+  return 'disabled'
+}
+
 /** Core's partner account check (see the header). */
 export async function corePartnerAccountAnswer(userId: string): Promise<PartnerAccountAnswer> {
   const id = String(userId ?? '')
   if (!UUID_RE.test(id)) return null
   if (!(await partnerTablesPresent())) return null
+  // One primary-key read of the member row (+ its organisation), never a cached "nobody is a
+  // member here": a negative answer from a stale cache would let a new partner account read as
+  // internal. The per-user verdict cache (partner-accounts.ts, 30 s) bounds the cost.
   const row = await memberWithOrg(id)
   if (!row) return null
   const setupUntil = row.setup_until == null || row.setup_until === '' ? null : row.setup_until
-  if (row.org_found == null || row.org_status !== 'active') return 'disabled'
-  // A pending member that turned core TOTP on has finished setting up.
-  const pendingDone = row.status === 'pending' && truthy(row.totp_enabled)
-  if (row.status === 'pending' && !pendingDone)
+  const state = partnerMemberState(row)
+  if (state === 'disabled') return 'disabled'
+  if (state === 'pending')
     return { state: 'pending', setupUntil: setupUntil as Date | string | number | null }
-  if (row.status !== 'active' && !pendingDone) return 'disabled'
   return setupUntil == null
     ? 'active'
     : { state: 'active', setupUntil: setupUntil as Date | string | number }
@@ -177,6 +195,32 @@ export async function markPartnerEmailFactor(
   return 'marked'
 }
 
+/**
+ * A core member proved a second factor (TOTP enrolment, routes/two-factor.ts verify, or a
+ * setup-only session that proved its factor, middleware/authenticate.ts partnerPrincipalGate):
+ * a 'pending' member turns 'active', the way markPartnerEmailFactor does for the emailed code,
+ * and the caches are dropped. 'not_member' = not a core member (an extension keeps its own
+ * record); 'refused' = the member or organisation is off (nothing written). THROWS on a failed
+ * read or write.
+ */
+export async function markPartnerFactorProven(
+  userId: string
+): Promise<'marked' | 'not_member' | 'refused'> {
+  const id = String(userId ?? '')
+  if (!UUID_RE.test(id)) return 'not_member'
+  if (!(await partnerTablesPresent())) return 'not_member'
+  const row = await memberWithOrg(id)
+  if (!row) return 'not_member'
+  if (row.org_found == null || row.org_status !== 'active') return 'refused'
+  if (row.status !== 'pending' && row.status !== 'active') return 'refused'
+  if (row.status === 'pending')
+    await db('nivaro_partner_members')
+      .where({ user_id: id, status: 'pending' })
+      .update({ status: 'active', updated_at: new Date() })
+  forgetPartnerMembership(id)
+  return 'marked'
+}
+
 /** Per app and user id (upper case): the caller answer and when it was read. */
 const callers = appMap<string, { v: PartnerCaller | null; at: number }>()
 
@@ -221,7 +265,7 @@ export async function partnerCallerOf(userId: string): Promise<PartnerCaller | n
 async function readCaller(id: string): Promise<PartnerCaller | null> {
   if (!(await partnerTablesPresent())) return null
   const row = await memberWithOrg(id)
-  if (row?.status !== 'active' || row.org_found == null || row.org_status !== 'active') return null
+  if (!row || partnerMemberState(row) !== 'active') return null
   const workspaceId = lower(row.workspace_id)
   const cfg = await partnerConfig()
   if (!cfg.workspaces.has(workspaceId)) return null
@@ -487,8 +531,9 @@ export async function setPartnerOrgStatus(
 }
 
 /**
- * Staff (or an org admin, through the partner routes) turn a person off or on. Off: sessions end
- * and the partner streams hear `member_disabled`. On: 'active', with any open setup window
+ * Staff (or an org admin, through the partner routes) turn a person off or on. Off: sessions end,
+ * the pending invites the person issued are revoked and the partner streams hear
+ * `member_disabled`. On: 'active', with any open setup window
  * closed (a fresh factor reset opens one) - unless the person has no usable second factor (an
  * emailed code under an 'app_only' workspace is none): then 'pending' with a fresh 24 h window.
  */
@@ -541,6 +586,12 @@ export async function setPartnerMemberStatus(
   forgetPartnerMembership(userId)
   let failed = 0
   if (status === 'disabled') {
+    // The pending invites this person issued (as org admin) end with them.
+    await db('nivaro_partner_invites')
+      .where({ invited_by: userId })
+      .whereNull('used_at')
+      .whereNull('revoked_at')
+      .update({ revoked_at: now })
     emitPartnerEvent({ kind: 'member_disabled', userId })
     failed = await endAll(app, [userId])
   }
@@ -553,16 +604,25 @@ export async function setPartnerMemberStatus(
   if (failed > 0) throw sessionsNotEnded()
 }
 
-/** Staff make a person their organisation's admin (or not). */
+/** Staff make a person their organisation's admin (or not); taking it away revokes the pending
+ *  invites the person issued. */
 export async function setPartnerOrgAdmin(
   userId: string,
   isAdmin: boolean,
   by: string
 ): Promise<void> {
   await memberRow(userId)
+  const now = new Date()
   await db('nivaro_partner_members')
     .where({ user_id: userId })
-    .update({ is_org_admin: isAdmin === true, updated_at: new Date() })
+    .update({ is_org_admin: isAdmin === true, updated_at: now })
+  // No longer an admin: the pending invites the person issued end (as on a disable).
+  if (isAdmin !== true)
+    await db('nivaro_partner_invites')
+      .where({ invited_by: userId })
+      .whereNull('used_at')
+      .whereNull('revoked_at')
+      .update({ revoked_at: now })
   forgetPartnerMembership(userId)
   await logged(
     isAdmin === true ? 'partner_org_admin_on' : 'partner_org_admin_off',

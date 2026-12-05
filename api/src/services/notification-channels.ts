@@ -397,6 +397,8 @@ export interface DeliveryReason {
     | 'no_email'
     | 'no_phone'
     | 'sender_cadence'
+    | 'partner_account'
+    | 'partner_check_retry'
   channel: 'all' | 'inapp' | 'push' | 'teams' | 'email' | 'sms'
   text: string
   /** #3077 — which rules layer this reason came from (rules-driven reasons only). */
@@ -438,6 +440,90 @@ export interface DeliveryDecision {
  * (critical subjects, always_inbox) is judged here so the two can never
  * disagree.
  */
+/** A partner recipient check that could not be told (the check failed with no recent verdict and
+ *  no partner id list was ever read). Retryable: notifyUser hands the delivery to the outbox; the
+ *  flow mail op fails its step with this code. */
+export class PartnerCheckUnavailableError extends Error {
+  code = 'PARTNER_CHECK_UNAVAILABLE'
+  statusCode = 503
+  retryable = true
+  constructor() {
+    super(
+      'PARTNER_CHECK_UNAVAILABLE: could not tell whether a recipient is a partner account. Try again shortly.'
+    )
+  }
+}
+
+export function isPartnerCheckUnavailable(err: unknown): err is PartnerCheckUnavailableError {
+  return (err as { code?: unknown } | null)?.code === 'PARTNER_CHECK_UNAVAILABLE'
+}
+
+/**
+ * THE partner recipient rule (partner workspaces): a partner account (services/partner-accounts.ts
+ * partnerAccountState not null) receives only `category: 'partner'`; anything else addressed to
+ * it is 'drop' for that person. Staff (null) are 'deliver'. A check that failed ('unknown': no
+ * verdict under 5 minutes old) is never guessed either way: the last good list of partner account
+ * ids decides (listed = 'drop'; not listed = 'deliver' only when that list is fresh); a stale or
+ * missing list THROWS
+ * PartnerCheckUnavailableError (retryable), so a staff delivery is delayed, never silently lost.
+ */
+export async function partnerRecipientVerdict(
+  userId: string,
+  category: NotifyCategory | string | null | undefined
+): Promise<'deliver' | 'drop'> {
+  if (category === 'partner') return 'deliver'
+  const accounts = await import('./partner-accounts.js')
+  let v: Awaited<ReturnType<typeof accounts.partnerAccountState>>
+  try {
+    v = await accounts.partnerAccountState(userId, { onError: 'stale' })
+  } catch {
+    v = 'unknown'
+  }
+  if (v === null) return 'deliver'
+  if (v !== 'unknown') return 'drop'
+  // The last good id list: any age may say "partner" (drop); only a fresh one (read within
+  // PARTNER_STALE_MAX_MS) may say "not a partner" (deliver). Otherwise: retry, never guess.
+  const list = await accounts.partnerAccountIdList().catch(() => null)
+  if (list?.ids.has(String(userId).toUpperCase())) return 'drop'
+  // "Not listed" counts only on a fresh list that covers every registered check.
+  if (list?.fresh && list.complete) return 'deliver'
+  throw new PartnerCheckUnavailableError()
+}
+
+/**
+ * Mail addresses with every partner account's address left out (partnerRecipientVerdict, by the
+ * account the address belongs to), unless the category is 'partner'. An address with no account
+ * (a typed shared mailbox) is kept. An account that cannot be looked up, or a verdict that cannot
+ * be told, THROWS PartnerCheckUnavailableError: the caller fails visibly (and can retry), never
+ * drops a staff address in silence. No partner account check active here = unchanged, no lookup.
+ */
+export async function withoutPartnerAddresses(
+  addresses: string[],
+  category: NotifyCategory | string | null | undefined
+): Promise<string[]> {
+  if (category === 'partner' || addresses.length === 0) return addresses
+  try {
+    const { partnerAccountsActive } = await import('./partner-accounts.js')
+    if (!(await partnerAccountsActive())) return addresses
+  } catch {
+    /* cannot tell: every address is judged below */
+  }
+  const { userIdForEmailStrict } = await import('./app-links.js')
+  const out: string[] = []
+  for (const address of addresses) {
+    let id: string | null
+    try {
+      // Strict: a failed read throws (never cached as "no account").
+      id = await userIdForEmailStrict(address)
+    } catch {
+      throw new PartnerCheckUnavailableError()
+    }
+    if (id && (await partnerRecipientVerdict(id, category)) === 'drop') continue
+    out.push(address)
+  }
+  return out
+}
+
 export async function decideDelivery(
   userId: string,
   opts: Pick<
@@ -493,6 +579,14 @@ export async function decideDelivery(
     return dropped('suspended', 'The account is suspended — nothing is delivered.')
   if (recipient?.is_redacted === true || recipient?.is_redacted === 1)
     return dropped('redacted', 'The account is redacted — nothing is delivered.')
+  // Partner accounts get partner notifications only, on every channel (in-app, push, Teams,
+  // email, SMS): internal subjects and bodies carry record values and staff names.
+  // A check that cannot be told throws (retryable): notifyUser hands it to the outbox.
+  if ((await partnerRecipientVerdict(userId, opts.category)) === 'drop')
+    return dropped(
+      'partner_account',
+      'This person signs in on a partner site and receives partner notifications only — this one is not delivered.'
+    )
 
   if (critical)
     reasons.push({
@@ -1012,7 +1106,41 @@ export async function notifyUser(
   opts: NotifyUserOptionsCore
 ): Promise<NotifyUserResult> {
   const now = new Date()
-  const decision = await decideDelivery(userId, opts, now)
+  let decision: DeliveryDecision
+  try {
+    decision = await decideDelivery(userId, opts, now)
+  } catch (err) {
+    if (!isPartnerCheckUnavailable(err)) throw err
+    // Whether this person is a partner account cannot be told right now: nothing is delivered
+    // yet and nothing is lost. The outbox retries with backoff (its worker run throws, so the
+    // worker counts the attempt and tries again).
+    if (opts._retry) throw err
+    console.warn('[notification-channels] partner check unavailable: delivery queued for retry')
+    const { enqueueOutbox } = await import('./outbox.js')
+    await enqueueOutbox('notification', { userId, opts: { ...opts, _retry: true } })
+    return {
+      id: null,
+      decision: {
+        category: opts.category ?? classifyNotification(opts.subject),
+        critical: false,
+        inapp: false,
+        push: false,
+        teams: false,
+        email: 'off',
+        sms: false,
+        reasons: [
+          {
+            code: 'partner_check_retry',
+            channel: 'all',
+            text: 'Could not check yet whether this person is a partner account — delivery is retried shortly.',
+            layer: 'system'
+          }
+        ],
+        dropped: true
+      },
+      lane: null
+    }
+  }
   if (decision.dropped) return { id: null, decision, lane: null }
   const channels = {
     inapp: decision.inapp,

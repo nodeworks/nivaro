@@ -25,7 +25,9 @@ import { PARTNER_PROOF_HEADER, resetPartnerHostsForTest } from '../../services/p
 export const h = {
   knex: null as unknown,
   callers: {} as Record<string, unknown>,
-  may: {} as Record<string, string | null>
+  may: {} as Record<string, string | null>,
+  /** Collections with a view in the callers' workspace (lower case). */
+  views: new Set<string>(['tasks'])
 }
 /** A fake Redis for the per-user limiter: counters by key, and `throws` to make it fail. */
 export const redisFake = {
@@ -42,12 +44,13 @@ export const redisFake = {
 }
 
 /** One route's limiter: over the limit answers RATE_LIMITED, a failing Redis answers BUSY. */
-export async function expectRateLimited(
-  req: { method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; url: string; user: string }
-): Promise<void> {
+export async function expectRateLimited(req: {
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE'
+  url: string
+  user: string
+}): Promise<void> {
   const { PARTNER_API_RATE_MAX } = await import('../../routes/partner/guard.js')
-  const go = () =>
-    ctx.app.inject({ method: req.method, url: req.url, headers: hdr(req.user) })
+  const go = () => ctx.app.inject({ method: req.method, url: req.url, headers: hdr(req.user) })
   redisFake.counters.clear()
   redisFake.counters.set(
     `nvr:partner-api:${await tenantKey()}:${req.user.toLowerCase()}`,
@@ -139,6 +142,31 @@ export function wallMock() {
 }
 
 /** Every id resolves to itself except 'missing'. */
+/** The partner config: `h.views` lists the collections with a view (any field). */
+export function configMock(real: object) {
+  return {
+    ...real,
+    partnerViewFor: vi.fn(async (_ws: string, col: string) =>
+      h.views.has(String(col).toLowerCase())
+        ? {
+            workspaceId: WS,
+            collection: String(col).toLowerCase(),
+            readable: ['title'],
+            writable: [],
+            filterable: [],
+            mayCreate: false,
+            shareField: null,
+            shareFieldMay: 'read',
+            ownerField: null,
+            parentField: null,
+            transitions: [],
+            formLayout: null
+          }
+        : null
+    )
+  }
+}
+
 export function sharesMock() {
   return {
     partnerItemKey: vi.fn(async (_c: string, id: string) => (id === 'missing' ? null : String(id)))
