@@ -36,7 +36,8 @@ export interface Revision {
   actor?: ActivityActor | null
   /** Migration 516 — the burst the write belonged to (bulk action, import run, flow run…). */
   group_key?: string | null
-  /** Who wrote it (#518; 'partner' = someone at a partner organisation, on the partner site). */
+  /** Who wrote it (#518). 'partner' = the writer has a partner member row (decided by
+   *  membership at read time, whatever the row stored). */
   origin?: string | null
   /** Partner workspaces: on an origin 'partner' row, the writer's organisation. */
   partner_org_id?: string | null
@@ -638,25 +639,23 @@ export async function listRevisions(
   const badges = await agentBadgesForActivity(
     all.map((r) => Number(r.activity)).filter((n) => Number.isInteger(n) && n > 0)
   ).catch(() => new Map<number, string>())
-  // Partner workspaces: a row someone at a partner organisation wrote names the organisation
-  // (one batch read for every partner writer on the page, never one per row).
+  // Partner workspaces — the `origin` contract the staff UI codes against (`=== 'partner'`):
+  // a row whose WRITER has a partner member row reads origin 'partner' and names the writer's
+  // organisation (partner_org_id, partner_org_name). Item writes store the request's own origin
+  // ('person', ...), never 'partner', so membership decides — the rule GET /comments and the
+  // timeline use too. One batch read over every writer on the page, never one per row; every
+  // other row keeps its stored origin and gets no organisation fields.
   const partnerOrgs = await partnerOrgsOfUsers(
-    (all as Record<string, unknown>[])
-      .filter((r) => r.origin === 'partner' && r.user_id)
-      .map((r) => r.user_id)
+    (all as Record<string, unknown>[]).map((r) => r.user_id).filter(Boolean)
   )
   const hydrated = all.map((r) => {
     const settled = settleActor(r as Record<string, unknown>)
     const rev = hydrateRevision(isAdmin ? settled : hideViewAsActor(settled))
     const badge = rev.activity != null ? badges.get(Number(rev.activity)) : undefined
-    const org =
-      rev.origin === 'partner' && rev.user_id
-        ? partnerOrgs.get(String(rev.user_id).toUpperCase())
-        : undefined
-    const withOrg =
-      rev.origin === 'partner'
-        ? { ...rev, partner_org_id: org?.id ?? null, partner_org_name: org?.name ?? null }
-        : rev
+    const org = rev.user_id ? partnerOrgs.get(String(rev.user_id).toUpperCase()) : undefined
+    const withOrg = org
+      ? { ...rev, origin: 'partner', partner_org_id: org.id, partner_org_name: org.name }
+      : rev
     return badge ? { ...withOrg, via_agent: badge } : withOrg
   })
   // Links written as link rows (a Divisions pick) fold back onto the saves they belong to.

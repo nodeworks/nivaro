@@ -356,8 +356,10 @@ export async function commentsRoutes(app: FastifyInstance) {
       ? await fieldCommentGate(req.user!, !!req.isAdmin, collection)
       : () => true
     const comments = allComments.filter((c) => mayReadField(c.field))
-    // Partner threads: who wrote each comment (a partner account = origin 'partner'; one batch
-    // read of the member rows), so the staff UI never guesses from the stored text.
+    // Partner workspaces — the `origin` contract the staff UI codes against (`=== 'partner'`),
+    // the same rule as record history and the timeline: a comment whose author has a partner
+    // member row reads 'partner', every other one 'person'. One batch read of the member rows,
+    // so the UI never guesses from the stored text.
     const partnerAuthors = partnerCol
       ? await partnerMemberIds(comments.map((c) => c.user))
       : new Set<string>()

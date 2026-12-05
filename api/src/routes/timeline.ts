@@ -28,7 +28,8 @@ interface TimelineEvent {
   detail: string | null
   /** Activity rows: the action key (e.g. 'partner_share' / 'partner_unshare'). */
   action?: string | null
-  /** Who wrote it (#518); 'partner' = someone at a partner organisation. */
+  /** Who wrote it (#518); 'partner' = the writer has a partner member row (membership, at read
+   *  time); comments: 'partner' or 'person'. */
   origin?: string | null
   /** Partner workspaces: the writer's organisation (origin 'partner'), a comment's organisation
    *  thread, or the organisation a share / unshare names (name only). */
@@ -233,26 +234,28 @@ export async function timelineRoutes(app: FastifyInstance) {
       })
     }
 
-    // Partner workspaces (two batch reads, never one per row): the organisation of every partner
-    // writer, and the name of every organisation thread a comment is in. A comment in a thread
-    // written by someone at that organisation reads origin 'partner'; staff replies stay internal.
+    // Partner workspaces — the `origin` contract the staff UI codes against (`=== 'partner'`),
+    // the same rule as GET /comments and record history: an event whose WRITER has a partner
+    // member row reads origin 'partner'. Stored origins never say 'partner' for item writes, so
+    // membership decides. Activity / revision rows by a partner name the writer's organisation;
+    // a comment names its organisation thread (and reads 'person' when no partner wrote it).
+    // Two batch reads (every writer's membership, every thread's name), never one per row.
     const threadIds = events.map((e) => e.partner_org_id).filter(Boolean) as string[]
-    const partnerWriters = events
-      .filter((e) => e.user && (e.origin === 'partner' || e.partner_org_id))
-      .map((e) => e.user!.id)
+    const writers = events.map((e) => e.user?.id).filter(Boolean) as string[]
     const [writerOrgs, threadNames] = await Promise.all([
-      partnerOrgsOfUsers(partnerWriters),
+      partnerOrgsOfUsers(writers),
       partnerOrgNamesById(threadIds)
     ])
     for (const e of events) {
       const writer = e.user ? writerOrgs.get(e.user.id.toUpperCase()) : undefined
-      if (e.type === 'comment' && e.partner_org_id) {
-        e.partner_org_name = threadNames.get(e.partner_org_id.toUpperCase()) ?? null
-        if (writer && writer.id.toUpperCase() === e.partner_org_id.toUpperCase())
-          e.origin = 'partner'
-      } else if (e.origin === 'partner') {
-        e.partner_org_id = writer?.id ?? null
-        e.partner_org_name = writer?.name ?? null
+      if (e.type === 'comment') {
+        e.origin = writer ? 'partner' : 'person'
+        if (e.partner_org_id)
+          e.partner_org_name = threadNames.get(e.partner_org_id.toUpperCase()) ?? null
+      } else if (writer) {
+        e.origin = 'partner'
+        e.partner_org_id = writer.id
+        e.partner_org_name = writer.name
       }
     }
 

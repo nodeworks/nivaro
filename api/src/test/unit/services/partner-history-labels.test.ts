@@ -2,14 +2,17 @@ import Fastify from 'fastify'
 import type { Knex } from 'knex'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Partner labels on staff history (the contract the staff UI codes against):
-//  - record history (services/revisions.ts listRevisions) keeps `origin` on each row; a row
-//    with origin 'partner' names the writer's organisation (partner_org_id, partner_org_name);
-//  - the record timeline (routes/timeline.ts) carries `action` + `origin` on activity rows, the
-//    same organisation fields on partner rows and on comments in an organisation's thread
-//    (origin 'partner' only when someone AT that organisation wrote it), and partner_org_name on
-//    a share / unshare row (partner_share / partner_unshare);
-//  - the organisation lookups are batch reads, never one per row.
+// Partner labels on staff history (the contract the staff UI codes against, comparing
+// `origin === 'partner'`): a row is a partner's when its WRITER has a partner member row. Item
+// writes store the request's own origin ('person', ...), never 'partner', so the label comes from
+// membership (one batch read per page), the same rule GET /comments uses.
+//  - record history (services/revisions.ts listRevisions): a partner member's row reads origin
+//    'partner' with the writer's organisation (partner_org_id, partner_org_name); other rows keep
+//    their stored origin and get no organisation fields;
+//  - the record timeline (routes/timeline.ts): `action` + `origin` on activity rows, the same
+//    rule on activity / revision / comment rows, comments in an organisation's thread name that
+//    organisation, and a share / unshare row (partner_share / partner_unshare) carries
+//    partner_org_name.
 
 const holder = vi.hoisted(() => ({ db: null as unknown, queries: [] as string[] }))
 
@@ -144,9 +147,10 @@ const nameOf = async (org: string) =>
   String((await d('nivaro_partner_orgs').where({ id: org }).first('name')).name)
 
 describe('record history (listRevisions)', () => {
-  it('keeps origin; partner rows name the organisation; staff rows do not', async () => {
-    await act('update', partnerA, { origin: 'partner', revision: true })
-    await act('update', partnerA2, { origin: 'partner', revision: true })
+  it("a partner member's rows read origin 'partner' + the organisation (stored 'person'); staff rows keep theirs", async () => {
+    // What items really stores for a partner's edit: the request origin 'person'.
+    await act('update', partnerA, { origin: 'person', revision: true })
+    await act('update', partnerA2, { origin: null, revision: true })
     await act('update', fx.STAFF_ID, { origin: 'person', revision: true })
     const revs = await listRevisions('suppliers', '1', { isAdmin: true })
     expect(revs).toHaveLength(3)
@@ -164,7 +168,8 @@ describe('record history (listRevisions)', () => {
   })
 
   it('reads the organisations in one batch, not one per row', async () => {
-    for (let i = 0; i < 4; i++) await act('update', partnerA, { origin: 'partner', revision: true })
+    for (let i = 0; i < 4; i++) await act('update', partnerA, { origin: 'person', revision: true })
+    await act('update', fx.STAFF_ID, { origin: 'person', revision: true })
     const sql: string[] = []
     const onQuery = (q: { sql: string }) => sql.push(q.sql)
     d.on('query', onQuery)
@@ -184,12 +189,18 @@ async function timeline() {
 }
 
 describe('record timeline', () => {
-  it('partner revision / activity rows carry origin + the organisation; staff rows do not', async () => {
-    await act('update', partnerA, { origin: 'partner', revision: true })
-    await act('partner_read', partnerA, { origin: 'partner', comment: 'Partner viewed this record' })
+  it("a partner member's revision / activity rows read origin 'partner' + the organisation; staff rows do not", async () => {
+    await act('update', partnerA, { origin: 'person', revision: true })
+    await act('partner_read', partnerA, {
+      origin: 'partner',
+      comment: 'Partner viewed this record'
+    })
+    await act('note', partnerA, { origin: 'person', comment: 'checked the dates' })
     await act('update', fx.STAFF_ID, { origin: 'person', revision: true })
     const events = await timeline()
-    const rev = events.find((e) => e.type === 'revision' && (e.user as { id: string }).id === partnerA)!
+    const rev = events.find(
+      (e) => e.type === 'revision' && (e.user as { id: string }).id === partnerA
+    )!
     expect(rev).toMatchObject({
       origin: 'partner',
       partner_org_id: orgA,
@@ -197,6 +208,13 @@ describe('record timeline', () => {
     })
     const read = events.find((e) => e.action === 'partner_read')!
     expect(read).toMatchObject({ type: 'activity', origin: 'partner', partner_org_id: orgA })
+    const note = events.find((e) => e.action === 'note')!
+    expect(note).toMatchObject({
+      type: 'activity',
+      origin: 'partner',
+      partner_org_id: orgA,
+      partner_org_name: await nameOf(orgA)
+    })
     const staff = events.find(
       (e) => e.type === 'revision' && (e.user as { id: string }).id === fx.STAFF_ID
     )!
@@ -215,7 +233,7 @@ describe('record timeline', () => {
     expect(unshare).toMatchObject({ type: 'activity', partner_org_name: name })
   })
 
-  it("comments in an organisation's thread: the org name; origin 'partner' only for its own people", async () => {
+  it("comments: the thread's organisation name; origin by membership ('partner' / 'person')", async () => {
     const at = (m: number) => new Date(Date.parse('2026-12-04T09:00:00Z') + m * 60_000)
     await d('nivaro_comments').insert([
       {
@@ -260,9 +278,9 @@ describe('record timeline', () => {
       partner_org_name: name
     })
     const reply = byText('Staff reply')
-    expect(reply).toMatchObject({ partner_org_id: orgA, partner_org_name: name })
-    expect(reply.origin).not.toBe('partner')
+    expect(reply).toMatchObject({ origin: 'person', partner_org_id: orgA, partner_org_name: name })
     const internal = byText('Internal note')
+    expect(internal.origin).toBe('person')
     expect(internal.partner_org_id).toBeUndefined()
     expect(internal.partner_org_name).toBeUndefined()
     // batch reads: one members read, one organisations read
