@@ -120,6 +120,59 @@ describe('corePartnerAccountAnswer', () => {
     expect(new Date(got.setupUntil as never).getTime()).toBe(until.getTime())
   })
 
+  it('no partner workspace and no organisation here: a staff check makes no query at all', async () => {
+    await d('nivaro_partner_workspaces').delete()
+    forgetPartnerConfig()
+    accounts.forgetPartnerAccount()
+    // The first read fills the cached config; after that nothing is asked of the database.
+    expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+    const sql: string[] = []
+    const onQuery = (q: { sql: string }) => sql.push(q.sql)
+    d.on('query', onQuery)
+    try {
+      expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+      expect(await m.corePartnerAccountAnswer(fx.uid())).toBeNull()
+      accounts.forgetPartnerAccount()
+      expect(await accounts.partnerAccountState(fx.STAFF_ID)).toBeNull()
+      expect(
+        await accounts.partnerSignInRefusal({ host: null, userId: fx.STAFF_ID, session: null })
+      ).toBeNull()
+    } finally {
+      d.removeListener('query', onQuery)
+    }
+    expect(sql).toEqual([])
+  })
+
+  it('organisations left after their workspace was turned off: members are still judged', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { status: 'active' })
+    await d('nivaro_partner_workspaces').delete()
+    forgetPartnerConfig()
+    expect(await m.corePartnerAccountAnswer(u)).toBe('active')
+    expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+  })
+
+  it('the account check reads only partner tables, never nivaro_users', async () => {
+    const o = await fx.seedOrg(d)
+    const u = await fx.seedMember(d, o, { status: 'active' })
+    await m.partnerCallerOf(u)
+    forgetPartnerConfig()
+    m.forgetPartnerMembership()
+    await m.corePartnerAccountAnswer(fx.STAFF_ID)
+    const sql: string[] = []
+    const onQuery = (q: { sql: string }) => sql.push(q.sql)
+    d.on('query', onQuery)
+    try {
+      expect(await m.corePartnerAccountAnswer(u)).toBe('active')
+      expect(await m.corePartnerAccountAnswer(fx.STAFF_ID)).toBeNull()
+      expect(await m.partnerCallerOf(u)).not.toBeNull()
+    } finally {
+      d.removeListener('query', onQuery)
+    }
+    expect(sql.length).toBeGreaterThan(0)
+    expect(sql.filter((q) => /nivaro_users/i.test(q))).toEqual([])
+  })
+
   it('one member-status rule: the account check and the partner caller agree on every row', async () => {
     const o = await fx.seedOrg(d)
     // A pending member with TOTP on is still in setup until the member row says 'active'.

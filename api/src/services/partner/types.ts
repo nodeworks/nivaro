@@ -61,6 +61,10 @@ export type PartnerConfig = {
   /** workspace id → collection → view; BOTH keys are lower case (view.collection keeps the stored
    *  name). Look up through partnerViewFor, which lower-cases its arguments. */
   views: Map<string, Map<string, PartnerCollectionView>>
+  /** Whether any partner organisation row exists (any workspace, any state). With no
+   *  workspace and no organisation nobody here can be a partner member: the account check
+   *  answers null without a query. Absent (a hand-built config) = unknown: checks still run. */
+  hasOrgs?: boolean
 }
 
 /** A signed-in partner: an active member of an active organisation in a configured workspace. */

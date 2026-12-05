@@ -13,7 +13,7 @@ import {
 } from '../partner-accounts.js'
 import { onPermissionCacheReset } from '../permission-cache.js'
 import { emitPartnerEvent } from './bus.js'
-import { partnerConfig, partnerTablesPresent } from './config.js'
+import { noPartnerMembersHere, partnerConfig, partnerTablesPresent } from './config.js'
 import type { PartnerCaller } from './types.js'
 
 /**
@@ -74,7 +74,6 @@ type MemberRow = {
   status: unknown
   setup_until: unknown
   email_factor: unknown
-  totp_enabled: unknown
   org_found: unknown
   org_status: unknown
   workspace_id: unknown
@@ -82,11 +81,12 @@ type MemberRow = {
 }
 
 /** One person's member row joined to its organisation; undefined = no member row. Throws on a
- *  failed read. The caller has checked the tables are there. */
+ *  failed read. The caller has checked the tables are there. Reads ONLY the partner tables:
+ *  never nivaro_users (on EFP production a published article that the replication snapshot
+ *  locks), so a staff check never waits on the people table. */
 async function memberWithOrg(userId: string): Promise<MemberRow | undefined> {
   return (await db('nivaro_partner_members as m')
     .leftJoin('nivaro_partner_orgs as o', 'o.id', 'm.org_id')
-    .leftJoin('nivaro_users as u', 'u.id', 'm.user_id')
     .where('m.user_id', userId)
     .first(
       'm.user_id as user_id',
@@ -95,7 +95,6 @@ async function memberWithOrg(userId: string): Promise<MemberRow | undefined> {
       'm.status as status',
       'm.setup_until as setup_until',
       'm.email_factor as email_factor',
-      'u.totp_enabled as totp_enabled',
       'o.id as org_found',
       'o.status as org_status',
       'o.workspace_id as workspace_id',
@@ -126,6 +125,9 @@ export async function corePartnerAccountAnswer(userId: string): Promise<PartnerA
   const id = String(userId ?? '')
   if (!UUID_RE.test(id)) return null
   if (!(await partnerTablesPresent())) return null
+  // No partner workspace and no organisation in this app (cached config): nobody is a member,
+  // answered with no query. A config that cannot be read throws (the check fails, fail closed).
+  if (await noPartnerMembersHere()) return null
   const row = await memberWithOrg(id)
   if (!row) return null
   const setupUntil = row.setup_until == null || row.setup_until === '' ? null : row.setup_until
@@ -141,6 +143,7 @@ export async function corePartnerAccountAnswer(userId: string): Promise<PartnerA
 /** Every member's user id (any state): core's partner account lister. */
 async function corePartnerAccountIds(): Promise<string[]> {
   if (!(await partnerTablesPresent())) return []
+  if (await noPartnerMembersHere()) return []
   const rows = (await db('nivaro_partner_members').select('user_id')) as Array<{
     user_id: unknown
   }>
@@ -207,6 +210,7 @@ export async function markPartnerFactorProven(
   const id = String(userId ?? '')
   if (!UUID_RE.test(id)) return 'not_member'
   if (!(await partnerTablesPresent())) return 'not_member'
+  if (await noPartnerMembersHere()) return 'not_member'
   const row = await memberWithOrg(id)
   if (!row) return 'not_member'
   if (row.org_found == null || row.org_status !== 'active') return 'refused'
