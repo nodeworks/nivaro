@@ -613,3 +613,83 @@ describe('preview users', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' })
   })
 })
+
+describe('partnerFieldShareOrgs (staff shares panel)', () => {
+  it('M2O share field: the organisation the field names, with the view may; none when empty', async () => {
+    await setViews({ share_field_may: 'reply' })
+    expect(await wall.partnerFieldShareOrgs('quotes', '1')).toEqual([
+      { orgId: ORG_A, orgName: 'Org A', workspaceId: WS, may: 'reply', field: 'supplier' }
+    ])
+    expect(await wall.partnerFieldShareOrgs('quotes', 2)).toEqual([
+      { orgId: ORG_B, orgName: 'Org B', workspaceId: WS, may: 'reply', field: 'supplier' }
+    ])
+    expect(await wall.partnerFieldShareOrgs('quotes', '3')).toEqual([])
+    expect(await wall.partnerFieldShareOrgs('quotes', '999')).toEqual([])
+  })
+
+  it('M2M share field: every organisation a junction row pairs the record with', async () => {
+    await setViews({ share_field: 'invited' })
+    await d('quote_invites').insert({ quotes_id: 3, suppliers_id: 'sup-b' })
+    try {
+      const got = await wall.partnerFieldShareOrgs('quotes', '3')
+      expect(got.map((o) => o.orgId).sort()).toEqual([ORG_A, ORG_B].sort())
+      for (const o of got) expect(o).toMatchObject({ may: 'read', field: 'invited' })
+      expect(await wall.partnerFieldShareOrgs('quotes', '1')).toEqual([])
+    } finally {
+      await d('quote_invites').where({ quotes_id: 3, suppliers_id: 'sup-b' }).delete()
+    }
+  })
+
+  it('a disabled organisation is not listed', async () => {
+    await d('nivaro_partner_orgs').where({ id: ORG_A }).update({ status: 'disabled' })
+    try {
+      expect(await wall.partnerFieldShareOrgs('quotes', '1')).toEqual([])
+    } finally {
+      await d('nivaro_partner_orgs').where({ id: ORG_A }).update({ status: 'active' })
+    }
+  })
+
+  it('the record id is read the way the database prints it (a uuid typed in another case)', async () => {
+    const DOC = 'd0c00000-0000-4000-8000-00000000abcd'
+    if (!(await d.schema.hasTable('docs')))
+      await d.schema.createTable('docs', (t) => {
+        t.string('id', 36).primary()
+        t.string('supplier', 36).nullable()
+      })
+    await d('docs').insert({ id: DOC, supplier: 'sup-a' })
+    await d('nivaro_relations').insert({
+      many_collection: 'docs',
+      many_field: 'supplier',
+      one_collection: 'suppliers'
+    })
+    await d('nivaro_partner_collections').insert({
+      workspace_id: WS,
+      collection: 'docs',
+      readable_fields: JSON.stringify(['supplier']),
+      writable_fields: JSON.stringify([]),
+      filterable_fields: JSON.stringify([]),
+      may_create: false,
+      share_field: 'supplier',
+      share_field_may: 'read',
+      owner_field: null,
+      parent_field: null
+    })
+    cfg.forgetPartnerConfig()
+    try {
+      const got = await wall.partnerFieldShareOrgs('docs', DOC.toUpperCase())
+      expect(got.map((o) => o.orgId)).toEqual([ORG_A])
+    } finally {
+      await d('docs').delete()
+    }
+  })
+
+  it('fails closed: no view, a child view, a retargeted relation or a bad name = none', async () => {
+    expect(await wall.partnerFieldShareOrgs('notes', '1')).toEqual([])
+    expect(await wall.partnerFieldShareOrgs('replies', '1')).toEqual([])
+    expect(await wall.partnerFieldShareOrgs('quotes; drop', '1')).toEqual([])
+    await d('nivaro_relations')
+      .where({ many_collection: 'quotes', many_field: 'supplier' })
+      .update({ one_collection: 'other_orgs' })
+    expect(await wall.partnerFieldShareOrgs('quotes', '1')).toEqual([])
+  })
+})

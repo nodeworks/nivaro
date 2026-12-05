@@ -170,14 +170,23 @@ async function logged(opts: Parameters<typeof logActivity>[0]): Promise<void> {
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-/** Mails one invite link; false when it did not leave. */
+/** Staff only: the mailer is not set up, so no invitation can leave (an org admin's answer never
+ *  says so: it stays the same whatever the mailer does). */
+const mailNotConfigured = () =>
+  partnerAdminError(
+    503,
+    'PARTNER_MAIL_NOT_CONFIGURED',
+    'No outgoing mail server is configured, so the invitation could not be sent. Set up SMTP under Settings > Email, then try again.'
+  )
+
+/** Mails one invite link: 'sent', 'unconfigured' (no mailer set up) or 'failed'. */
 async function mailInvite(o: {
   to: string
   code: string
   origin: string
   orgName: string
   workspaceName: string
-}): Promise<boolean> {
+}): Promise<'sent' | 'unconfigured' | 'failed'> {
   const url = `${o.origin}/accept#code=${o.code}`
   try {
     const sent = await sendMail({
@@ -195,9 +204,10 @@ async function mailInvite(o: {
       skipDigest: true,
       logRedact: [o.code, url]
     })
-    return !!sent && sent.status !== 'failed' && sent.status !== 'unconfigured'
+    if (sent?.status === 'unconfigured') return 'unconfigured'
+    return !!sent && sent.status !== 'failed' ? 'sent' : 'failed'
   } catch {
-    return false
+    return 'failed'
   }
 }
 
@@ -295,9 +305,10 @@ export async function createPartnerInvite(
           )
         })
     if (asStaff) {
-      if (!(await mailInvite(mail))) {
+      const sent = await mailInvite(mail)
+      if (sent !== 'sent') {
         await revoke()
-        throw refuse('BUSY')
+        throw sent === 'unconfigured' ? mailNotConfigured() : refuse('BUSY')
       }
     } else {
       // An org admin's request never waits on the mailer and never learns its outcome: the answer
@@ -306,8 +317,8 @@ export async function createPartnerInvite(
       const warn = (why: string) =>
         app.log?.warn({ inviteId, orgId: String(org.id) }, `partner invite: ${why}`)
       void mailInvite(mail)
-        .then((ok) => {
-          if (ok) return undefined
+        .then((sent) => {
+          if (sent === 'sent') return undefined
           warn('the invitation mail was not sent')
           return revoke()
         })
@@ -396,20 +407,20 @@ export async function approvePartnerInvite(
       expires_at: new Date(now.getTime() + PARTNER_INVITE_TTL_MS)
     })
   if (Number(n) !== 1) throw notWaiting()
-  const ok = await mailInvite({
+  const sent = await mailInvite({
     to: email,
     code,
     origin,
     orgName: String(org.name ?? ''),
     workspaceName: ws.name
   })
-  if (!ok) {
+  if (sent !== 'sent') {
     // Back to waiting: staff can approve again once mail works.
     await db('nivaro_partner_invites')
       .where({ id: Number(row.id) })
       .whereNull('used_at')
       .update({ needs_staff_approval: true, approved_by: null })
-    throw refuse('BUSY')
+    throw sent === 'unconfigured' ? mailNotConfigured() : refuse('BUSY')
   }
   await logged({
     action: 'partner_invite_approve',

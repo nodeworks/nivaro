@@ -28,6 +28,7 @@ import { notifyUser } from '../services/notification-channels.js'
 import { renderNotificationTemplate } from '../services/notification-templates.js'
 import { partnerTablesPresent } from '../services/partner/config.js'
 import { notifyPartnerOrg } from '../services/partner/notify.js'
+import { partnerMemberIds } from '../services/partner/org-labels.js'
 import { partnerMayOn, partnerPreviewUser, partnerWallOf } from '../services/partner/wall.js'
 import { can } from '../services/permissions.js'
 import { resolveStateOwners } from '../services/pipeline-engine.js'
@@ -355,6 +356,13 @@ export async function commentsRoutes(app: FastifyInstance) {
       ? await fieldCommentGate(req.user!, !!req.isAdmin, collection)
       : () => true
     const comments = allComments.filter((c) => mayReadField(c.field))
+    // Partner workspaces — the `origin` contract the staff UI codes against (`=== 'partner'`),
+    // the same rule as record history and the timeline: a comment whose author has a partner
+    // member row reads 'partner', every other one 'person'. One batch read of the member rows,
+    // so the UI never guesses from the stored text.
+    const partnerAuthors = partnerCol
+      ? await partnerMemberIds(comments.map((c) => c.user))
+      : new Set<string>()
     // Partner threads: staff see which organisation each thread belongs to, by name.
     const orgNames = await partnerOrgNames(
       comments
@@ -541,6 +549,8 @@ export async function commentsRoutes(app: FastifyInstance) {
       resolved_at: c.resolved_at ?? null,
       // Mirrored in from GitLab: badge + the GitLab author's name (never the link / note ids).
       tracker: c.deleted_at ? null : trackerBadgeOf(c.meta),
+      // Partner workspaces: who wrote it ('partner' = someone at a partner organisation).
+      origin: c.user && partnerAuthors.has(String(c.user).toUpperCase()) ? 'partner' : 'person',
       // Partner workspaces: the organisation thread this comment belongs to (null = internal).
       partner_org_id: c.partner_org_id ? String(c.partner_org_id) : null,
       partner_org_name: c.partner_org_id

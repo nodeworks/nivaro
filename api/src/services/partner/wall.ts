@@ -8,6 +8,7 @@ import { partnerAccountState } from '../partner-accounts.js'
 import { partnerConfig, partnerViewFor } from './config.js'
 import { PartnerRefusal } from './errors.js'
 import { partnerCallerOf } from './membership.js'
+import { partnerItemKey } from './shares.js'
 import {
   PARTNER_IDENT_RE as IDENT_RE,
   PARTNER_MAY_RANK as MAY_RANK,
@@ -367,29 +368,35 @@ async function liveColumns(table: string): Promise<Map<string, string>> {
 /** The live spelling of `name` on a table whose columns are `cols`; null when it is not there. */
 const liveName = (cols: Map<string, string>, name: string) => cols.get(name.toLowerCase()) ?? null
 
-/** The sharing-field branch of a shared view; null = no field branch (none, or broken). */
-async function fieldClause(
-  caller: PartnerCaller,
-  ctx: WallContext,
-  idExpr: string
-): Promise<Clause | null> {
-  const field = ctx.view.shareField
+/** How a shared view's sharing field names organisations: an M2O column on the record, or an
+ *  M2M junction pairing the record with the organisation's item. */
+type FieldShape =
+  | { kind: 'm2o'; column: string }
+  | { kind: 'm2m'; junction: string; parentCol: string; orgCol: string }
+
+/**
+ * The live shape of a shared view's sharing field; null = no field branch (none, or broken: a
+ * relation that no longer points at the org collection, a missing junction column...). Throws
+ * when the collection's own columns cannot be read (the caller fails closed).
+ */
+async function fieldShareShape(
+  collection: string,
+  view: PartnerCollectionView,
+  ws: PartnerWorkspaceConfig
+): Promise<FieldShape | null> {
+  const field = view.shareField
   if (!field || !IDENT_RE.test(field)) return null
-  const [cols, rels] = await Promise.all([
-    liveColumns(ctx.collection),
-    getRelations(ctx.collection)
-  ])
+  const [cols, rels] = await Promise.all([liveColumns(collection), getRelations(collection)])
   const column = liveName(cols, field)
   if (column) {
     // M2O: the column names the organisation's item.
-    const rel = m2oOf(rels, ctx.collection, field)
-    if (!rel || !eq(rel.one_collection, ctx.ws.orgCollection)) return null
-    return { sql: `${besideId(idExpr, column)} = ?`, bindings: [caller.orgItemId] }
+    const rel = m2oOf(rels, collection, field)
+    if (!rel || !eq(rel.one_collection, ws.orgCollection)) return null
+    return { kind: 'm2o', column }
   }
   // M2M: a junction row pairs the record with the organisation's item.
   const rel = rels.find(
-    (r) =>
-      eq(r.one_collection, ctx.collection) && eq(r.one_field, field) && r.junction_field != null
+    (r) => eq(r.one_collection, collection) && eq(r.one_field, field) && r.junction_field != null
   )
   if (!rel) return null
   const junction = rel.many_collection
@@ -397,15 +404,108 @@ async function fieldClause(
   const orgFk = rel.junction_field as string
   if (![junction, parentFk, orgFk].every((x) => IDENT_RE.test(String(x ?? '')))) return null
   const far = m2oOf(rels, junction, orgFk)
-  if (!far || !eq(far.one_collection, ctx.ws.orgCollection)) return null
+  if (!far || !eq(far.one_collection, ws.orgCollection)) return null
   const jcols = await liveColumns(junction).catch(() => null)
   const parentCol = jcols && liveName(jcols, parentFk)
   const orgCol = jcols && liveName(jcols, orgFk)
   if (!parentCol || !orgCol) return null
+  return { kind: 'm2m', junction, parentCol, orgCol }
+}
+
+/** The sharing-field branch of a shared view; null = no field branch (none, or broken). */
+async function fieldClause(
+  caller: PartnerCaller,
+  ctx: WallContext,
+  idExpr: string
+): Promise<Clause | null> {
+  const shape = await fieldShareShape(ctx.collection, ctx.view, ctx.ws)
+  if (!shape) return null
+  if (shape.kind === 'm2o')
+    return { sql: `${besideId(idExpr, shape.column)} = ?`, bindings: [caller.orgItemId] }
   return {
-    sql: `EXISTS (SELECT 1 FROM ${qi(db, junction)} pw_j WHERE pw_j.${qi(db, parentCol)} = ${idExpr} AND pw_j.${qi(db, orgCol)} = ?)`,
+    sql: `EXISTS (SELECT 1 FROM ${qi(db, shape.junction)} pw_j WHERE pw_j.${qi(db, shape.parentCol)} = ${idExpr} AND pw_j.${qi(db, shape.orgCol)} = ?)`,
     bindings: [caller.orgItemId]
   }
+}
+
+/** One organisation that sees a record through a view's sharing field (staff shares panel). */
+export interface PartnerFieldShareOrg {
+  orgId: string
+  orgName: string
+  workspaceId: string
+  /** What the field grants (the view's share_field_may). */
+  may: PartnerMay
+  /** The view's sharing field. */
+  field: string
+}
+
+/**
+ * Every organisation that sees `collection` row `item` through a partner view's sharing field
+ * (the wall's field branch, read the other way round: which organisations the field names, in
+ * every partner workspace that shows the collection as a shared view). Staff use it to list
+ * field shares beside the manual and code ones; a field share is removed by changing the field,
+ * never here. Fails closed per workspace: a broken or missing branch, or a failed read, lists
+ * nothing for that workspace.
+ */
+export async function partnerFieldShareOrgs(
+  collection: string,
+  item: string | number
+): Promise<PartnerFieldShareOrg[]> {
+  if (!IDENT_RE.test(String(collection ?? '')) || item == null || String(item) === '') return []
+  // The record's id as the database prints it (a uuid typed in another case still finds its row
+  // and its junction rows); no such record = no field shares.
+  const key = await partnerItemKey(collection, String(item)).catch(() => null)
+  if (key === null) return []
+  const out: PartnerFieldShareOrg[] = []
+  let cfg: Awaited<ReturnType<typeof partnerConfig>>
+  try {
+    cfg = await partnerConfig()
+  } catch {
+    return []
+  }
+  for (const ws of cfg.workspaces.values()) {
+    try {
+      if (!IDENT_RE.test(ws.orgCollection)) continue
+      const view = await partnerViewFor(ws.workspaceId, collection)
+      if (!view || isChild(view) || !view.shareField) continue
+      const shape = await fieldShareShape(collection, view, ws)
+      if (!shape) continue
+      const named: unknown[] =
+        shape.kind === 'm2o'
+          ? [
+              (
+                (await db(collection).where('id', key).first(shape.column)) as
+                  | Record<string, unknown>
+                  | undefined
+              )?.[shape.column]
+            ]
+          : (
+              (await db(shape.junction).where(shape.parentCol, key).select(shape.orgCol)) as Array<
+                Record<string, unknown>
+              >
+            ).map((r) => r[shape.orgCol])
+      const ids = [...new Set(named.filter((v) => v != null && v !== '').map(String))]
+      if (ids.length === 0) continue
+      // A disabled organisation sees nothing (the wall never reads it as a caller): not listed.
+      const orgs = (await db('nivaro_partner_orgs')
+        .where('workspace_id', ws.workspaceId)
+        .where('status', 'active')
+        .whereIn('linked_item', ids)
+        .orderBy('name', 'asc')
+        .select('id', 'name')) as Array<{ id: unknown; name: unknown }>
+      for (const o of orgs)
+        out.push({
+          orgId: String(o.id),
+          orgName: String(o.name ?? ''),
+          workspaceId: ws.workspaceId,
+          may: view.shareFieldMay,
+          field: view.shareField
+        })
+    } catch {
+      /* fail closed: this workspace lists nothing */
+    }
+  }
+  return out
 }
 
 /** The share-row branch: an unexpired nivaro_partner_shares row for this org (edit only on update). */

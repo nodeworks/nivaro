@@ -423,6 +423,43 @@ describe('internal comment routes', () => {
     })
   })
 
+  it("each comment says who wrote it: origin 'partner' for a partner account, 'person' for staff (one batch read)", async () => {
+    const PARTNER_USER = 'a1000000-0000-4000-8000-0000000000a1'
+    tables.nivaro_partner_members = [{ user_id: PARTNER_USER, org_id: ORG_A, status: 'active' }]
+    tables.nivaro_comments.push({
+      id: 'c3',
+      collection: 'quotes',
+      item: '1',
+      user: PARTNER_USER,
+      text: '<p>from acme</p>',
+      partner_org_id: ORG_A
+    })
+    const { db } = await import('../../../db/index.js')
+    const calls = vi.mocked(db as unknown as (n: string) => unknown).mock.calls
+    const before = calls.length
+    const a = await commentsApp('staff')
+    const r = await a.inject({ method: 'GET', url: '/comments?collection=quotes&item=1' })
+    expect(r.statusCode).toBe(200)
+    const data = r.json().data as Array<Record<string, unknown>>
+    expect(data.find((c) => c.id === 'c3')).toMatchObject({
+      origin: 'partner',
+      partner_org_id: ORG_A,
+      partner_org_name: 'Acme'
+    })
+    expect(data.find((c) => c.id === 'c2')).toMatchObject({
+      origin: 'person',
+      partner_org_id: ORG_A
+    })
+    expect(data.find((c) => c.id === 'c1')).toMatchObject({
+      origin: 'person',
+      partner_org_id: null
+    })
+    const memberReads = calls
+      .slice(before)
+      .filter((c) => String(c[0]).startsWith('nivaro_partner_members'))
+    expect(memberReads).toHaveLength(1)
+  })
+
   it('staff post into an org thread only while that org sees the record, and the org is told', async () => {
     const a = await commentsApp('staff')
     const ok = await a.inject({

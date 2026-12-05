@@ -489,7 +489,8 @@ export async function setPartnerOrgStatus(
 /**
  * Staff (or an org admin, through the partner routes) turn a person off or on. Off: sessions end
  * and the partner streams hear `member_disabled`. On: 'active', with any open setup window
- * closed (a fresh factor reset opens one).
+ * closed (a fresh factor reset opens one) - unless the person has no usable second factor (an
+ * emailed code under an 'app_only' workspace is none): then 'pending' with a fresh 24 h window.
  */
 export async function setPartnerMemberStatus(
   app: FastifyInstance,
@@ -508,7 +509,26 @@ export async function setPartnerMemberStatus(
     const user = (await db('nivaro_users').where({ id: userId }).first('totp_enabled')) as
       | { totp_enabled?: unknown }
       | undefined
-    const hasFactor = truthy(user?.totp_enabled) || truthy(member.email_factor)
+    // The emailed code only counts where the workspace allows it: under 'app_only' (or a
+    // workspace no longer configured) it is refused at sign-in, so it is no factor here either.
+    let mailCounts = false
+    if (truthy(member.email_factor)) {
+      const org = (await db('nivaro_partner_orgs')
+        .where({ id: String(member.org_id ?? '') })
+        .first('workspace_id')) as { workspace_id?: unknown } | undefined
+      // A failed settings read is a coded 503 for staff (try again), never a raw 500, and
+      // never a guess either way: nothing is written.
+      const cfg = await partnerConfig().catch(() => {
+        throw partnerAdminError(
+          503,
+          'PARTNER_BUSY',
+          'The partner settings could not be read just now. Nothing was changed; try again.'
+        )
+      })
+      const ws = cfg.workspaces.get(lower(org?.workspace_id))
+      mailCounts = !!ws && ws.secondFactor !== 'app_only'
+    }
+    const hasFactor = truthy(user?.totp_enabled) || mailCounts
     update = hasFactor
       ? { ...update, setup_until: null }
       : {

@@ -3,6 +3,11 @@ import { db } from '../db/index.js'
 import { hasColumn } from '../lib/column-probe.js'
 import { requireAuth } from '../middleware/authenticate.js'
 import { hasFieldCommentColumns, recordCommentsOnly } from '../services/field-comments.js'
+import {
+  partnerOrgNamesById,
+  partnerOrgsOfUsers,
+  partnerShareOrgName
+} from '../services/partner/org-labels.js'
 import { can, getAllowedFields } from '../services/permissions.js'
 
 /**
@@ -21,6 +26,15 @@ interface TimelineEvent {
   on_behalf_of?: { id: string; name: string } | null
   title: string
   detail: string | null
+  /** Activity rows: the action key (e.g. 'partner_share' / 'partner_unshare'). */
+  action?: string | null
+  /** Who wrote it (#518); 'partner' = the writer has a partner member row (membership, at read
+   *  time); comments: 'partner' or 'person'. */
+  origin?: string | null
+  /** Partner workspaces: the writer's organisation (origin 'partner'), a comment's organisation
+   *  thread, or the organisation a share / unshare names (name only). */
+  partner_org_id?: string | null
+  partner_org_name?: string | null
 }
 
 const CAP = 300
@@ -54,18 +68,29 @@ export async function timelineRoutes(app: FastifyInstance) {
       readable = allowed === null || allowed.includes('*') ? null : new Set(allowed)
     }
 
+    const [originCol, threadCol] = await Promise.all([
+      hasColumn('nivaro_activity', 'origin').catch(() => false),
+      hasColumn('nivaro_comments', 'partner_org_id').catch(() => false)
+    ])
     const [activity, revisions, instances, comments, tasks, addendums] = await Promise.all([
       db('nivaro_activity')
         .where({ collection, item })
         .orderBy('timestamp', 'desc')
         .limit(CAP)
-        .select('id', 'action', 'user', 'timestamp', 'comment'),
+        .select('id', 'action', 'user', 'timestamp', 'comment', ...(originCol ? ['origin'] : [])),
       db('nivaro_revisions as r')
         .join('nivaro_activity as a', 'a.id', 'r.activity')
         .where({ 'r.collection': collection, 'r.item': item })
         .orderBy('a.timestamp', 'desc')
         .limit(CAP)
-        .select('r.id', 'r.delta', 'a.timestamp', 'a.user', 'a.action'),
+        .select(
+          'r.id',
+          'r.delta',
+          'a.timestamp',
+          'a.user',
+          'a.action',
+          ...(originCol ? ['a.origin'] : [])
+        ),
       db('nivaro_workflow_instances').where({ collection, item }).select('id'),
       db('nivaro_comments')
         .where({ collection, item })
@@ -73,7 +98,7 @@ export async function timelineRoutes(app: FastifyInstance) {
         .modify(recordCommentsOnly(await hasFieldCommentColumns()))
         .orderBy('created_at', 'desc')
         .limit(CAP)
-        .select('id', 'user', 'text', 'created_at'),
+        .select('id', 'user', 'text', 'created_at', ...(threadCol ? ['partner_org_id'] : [])),
       db('nivaro_tasks')
         .where({ collection, item })
         .orderBy('created_at', 'desc')
@@ -124,13 +149,17 @@ export async function timelineRoutes(app: FastifyInstance) {
       const key = `${new Date(a.timestamp as string).getTime()}:${String(a.action)}`
       if ((a.action === 'update' || a.action === 'create') && revisionActivityKeys.has(key))
         continue
+      const shareOrg = partnerShareOrgName(a.action, a.comment)
       events.push({
         id: `a-${a.id}`,
         type: 'activity',
         timestamp: new Date(a.timestamp as string).toISOString(),
         user: a.user ? { id: String(a.user), name: '' } : null,
         title: String(a.action),
-        detail: a.comment ? String(a.comment) : null
+        detail: a.comment ? String(a.comment) : null,
+        action: String(a.action),
+        origin: (a.origin as string | null | undefined) ?? null,
+        ...(shareOrg ? { partner_org_name: shareOrg } : {})
       })
     }
     for (const r of revisions as Array<Record<string, unknown>>) {
@@ -144,7 +173,8 @@ export async function timelineRoutes(app: FastifyInstance) {
         timestamp: new Date(r.timestamp as string).toISOString(),
         user: r.user ? { id: String(r.user), name: '' } : null,
         title: r.action === 'create' ? 'Record created' : 'Fields changed',
-        detail: changed.length > 0 ? changed.slice(0, 12).join(', ') : null
+        detail: changed.length > 0 ? changed.slice(0, 12).join(', ') : null,
+        origin: (r.origin as string | null | undefined) ?? null
       })
     }
     for (const h of history as Array<Record<string, unknown>>) {
@@ -167,7 +197,10 @@ export async function timelineRoutes(app: FastifyInstance) {
         timestamp: new Date(c.created_at as string).toISOString(),
         user: c.user ? { id: String(c.user), name: '' } : null,
         title: 'Comment',
-        detail: String(c.text ?? '').slice(0, 300)
+        detail: String(c.text ?? '').slice(0, 300),
+        ...(c.partner_org_id
+          ? { partner_org_id: String(c.partner_org_id), partner_org_name: null }
+          : {})
       })
     }
     for (const t of tasks as Array<Record<string, unknown>>) {
@@ -199,6 +232,31 @@ export async function timelineRoutes(app: FastifyInstance) {
         title: `Addendum: ${String(ad.title)}`,
         detail: `status: ${String(ad.status)}`
       })
+    }
+
+    // Partner workspaces — the `origin` contract the staff UI codes against (`=== 'partner'`),
+    // the same rule as GET /comments and record history: an event whose WRITER has a partner
+    // member row reads origin 'partner'. Stored origins never say 'partner' for item writes, so
+    // membership decides. Activity / revision rows by a partner name the writer's organisation;
+    // a comment names its organisation thread (and reads 'person' when no partner wrote it).
+    // Two batch reads (every writer's membership, every thread's name), never one per row.
+    const threadIds = events.map((e) => e.partner_org_id).filter(Boolean) as string[]
+    const writers = events.map((e) => e.user?.id).filter(Boolean) as string[]
+    const [writerOrgs, threadNames] = await Promise.all([
+      partnerOrgsOfUsers(writers),
+      partnerOrgNamesById(threadIds)
+    ])
+    for (const e of events) {
+      const writer = e.user ? writerOrgs.get(e.user.id.toUpperCase()) : undefined
+      if (e.type === 'comment') {
+        e.origin = writer ? 'partner' : 'person'
+        if (e.partner_org_id)
+          e.partner_org_name = threadNames.get(e.partner_org_id.toUpperCase()) ?? null
+      } else if (writer) {
+        e.origin = 'partner'
+        e.partner_org_id = writer.id
+        e.partner_org_name = writer.name
+      }
     }
 
     // Resolve user names in one batch

@@ -6,7 +6,7 @@ import { forgetPartnerWorkspaceIds } from '../middleware/workspace.js'
 import { logActivity } from '../services/activity.js'
 import { getRelations } from '../services/collections.js'
 import { isNivaroCloud } from '../services/deployment-mode.js'
-import { readItems, readOne } from '../services/items.js'
+import { ForbiddenError, readItems, readOne } from '../services/items.js'
 import { listPartnerActivity } from '../services/partner/audit.js'
 import { forgetPartnerConfig, partnerViewFor } from '../services/partner/config.js'
 import { partnerReadableFields } from '../services/partner/field-view.js'
@@ -34,7 +34,12 @@ import {
   unsharePartnerRecord
 } from '../services/partner/shares.js'
 import type { PartnerMay } from '../services/partner/types.js'
-import { partnerMayOn, partnerPreviewUser, partnerWallOf } from '../services/partner/wall.js'
+import {
+  partnerFieldShareOrgs,
+  partnerMayOn,
+  partnerPreviewUser,
+  partnerWallOf
+} from '../services/partner/wall.js'
 import { rotatePartnerHostProof } from '../services/partner-hosts.js'
 import {
   checkedFrontendOrigin,
@@ -823,11 +828,38 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
       const q = queryOf(req)
       if (q.org) {
         if (!UUID_RE.test(q.org)) throw invalid('Organisation is not valid.')
-        return { data: await listPartnerShares({ orgId: q.org }) }
+        const rows = await listPartnerShares({ orgId: q.org })
+        return { data: rows.map((r) => ({ ...r, removable: true })) }
       }
       if (!q.collection || q.item === undefined || q.item === '')
         throw invalid('Give either an organisation, or a collection and a record.')
-      return { data: await listPartnerShares({ collection: q.collection, item: q.item }) }
+      // A record's shares: the stored ones (manual, code; removable) and every organisation the
+      // view's sharing field names (source 'field', read the wall's way; changed on the record,
+      // never removable here).
+      const [stored, byField] = await Promise.all([
+        listPartnerShares({ collection: q.collection, item: q.item }),
+        partnerFieldShareOrgs(q.collection, q.item)
+      ])
+      return {
+        data: [
+          ...stored.map((r) => ({ ...r, removable: true })),
+          ...byField.map((f) => ({
+            id: null,
+            collection: q.collection as string,
+            item: String(q.item),
+            orgId: f.orgId,
+            orgName: f.orgName,
+            may: f.may,
+            source: 'field' as const,
+            sourceRef: f.field,
+            expiresAt: null,
+            expired: false,
+            createdBy: null,
+            createdAt: null,
+            removable: false
+          }))
+        ]
+      }
     })
   )
 
@@ -1020,11 +1052,21 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
       const visible = async (row: Record<string, unknown>) =>
         row.id != null &&
         (await partnerMayOn(wall.caller, view.collection, row.id as string)) !== null
+      // A partner role with no read policy on the collection: items refuses. Staff-only route, so
+      // name the collection and say why (a coded 422, never a 500).
+      const cannotRead = (err: unknown): never => {
+        if (err instanceof ForbiddenError)
+          throw partnerAdminError(
+            422,
+            'PARTNER_ROLE_CANNOT_READ',
+            `The partner role cannot read ${view.collection}.`
+          )
+        throw err
+      }
       if (q.id !== undefined && q.id !== '') {
-        const row = (await readOne(user, view.collection, q.id, undefined, fields)) as Record<
-          string,
-          unknown
-        > | null
+        const row = (await readOne(user, view.collection, q.id, undefined, fields).catch(
+          cannotRead
+        )) as Record<string, unknown> | null
         if (!row || !(await visible(row))) throw notFound('Record')
         return { data: project(row) }
       }
@@ -1034,7 +1076,7 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
         { fields, limit: 50 },
         undefined,
         undefined
-      )) as {
+      ).catch(cannotRead)) as {
         data?: Array<Record<string, unknown>>
         total?: number | null
       }

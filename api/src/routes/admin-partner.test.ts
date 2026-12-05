@@ -24,6 +24,12 @@ vi.mock('../middleware/authenticate.js', () => ({
     req.user = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }
   }
 }))
+// The mailer: 'sent' unless a test says otherwise (the invite routes).
+const mailer = vi.hoisted(() => ({ status: 'sent' as string }))
+vi.mock('../services/mail.js', async (orig) => ({
+  ...(await orig<object>()),
+  sendMail: async () => ({ status: mailer.status, log_id: null })
+}))
 const logActivity = vi.fn(async () => 1)
 vi.mock('../services/activity.js', () => ({
   logActivity: (...a: unknown[]) => logActivity(...(a as []))
@@ -157,6 +163,11 @@ vi.mock('../services/items.js', async (orig) => ({
 // Which org the preview user stands for, and which records each org may see.
 const visible: Record<string, string[]> = {}
 let previewOrg = ''
+// The wall's field-share answer per `${collection}:${item}` (partnerFieldShareOrgs).
+const fieldShares = vi.hoisted(() => ({
+  calls: [] as unknown[][],
+  rows: new Map<string, unknown[]>()
+}))
 vi.mock('../services/partner/wall.js', async (orig) => ({
   ...(await orig<object>()),
   partnerPreviewUser: async (org: string) => {
@@ -168,7 +179,11 @@ vi.mock('../services/partner/wall.js', async (orig) => ({
     caller: { orgId: previewOrg, userId: 'p', orgItemId: '1', workspaceId: 'w', isOrgAdmin: false }
   }),
   partnerMayOn: async (c: { orgId: string }, _col: string, id: string) =>
-    visible[c.orgId]?.includes(String(id)) ? 'read' : null
+    visible[c.orgId]?.includes(String(id)) ? 'read' : null,
+  partnerFieldShareOrgs: async (collection: string, item: string) => {
+    fieldShares.calls.push([collection, item])
+    return fieldShares.rows.get(`${collection}:${item}`) ?? []
+  }
 }))
 
 const { adminPartnerRoutes, csvCell } = await import('./admin-partner.js')
@@ -411,6 +426,107 @@ describe('admin partner API', () => {
     it('lists shares only with a scope', async () => {
       expect((await call('GET', '/shares')).statusCode).toBe(422)
     })
+
+    it("a record's shares also list the organisations its sharing field names (source 'field', not removable)", async () => {
+      const id = await makeWorkspace()
+      const ORG_M = 'd0000000-0000-4000-8000-00000000000d'
+      const ORG_F = 'e0000000-0000-4000-8000-00000000000e'
+      await k('nivaro_partner_orgs').insert([
+        { id: ORG_M, workspace_id: id, linked_item: '41', name: 'Manual Co', status: 'active' },
+        { id: ORG_F, workspace_id: id, linked_item: '42', name: 'Field Co', status: 'active' }
+      ])
+      await k('quotes').insert({ id: 7 })
+      await k('nivaro_partner_shares').insert({
+        collection: 'quotes',
+        item: '7',
+        org_id: ORG_M,
+        may: 'edit',
+        source: 'manual'
+      })
+      try {
+        fieldShares.calls.length = 0
+        fieldShares.rows.set('quotes:7', [
+          { orgId: ORG_F, orgName: 'Field Co', workspaceId: id, may: 'reply', field: 'supplier' }
+        ])
+        const res = await call('GET', '/shares?collection=quotes&item=7')
+        expect(res.statusCode).toBe(200)
+        const data = res.json().data as Array<Record<string, unknown>>
+        expect(fieldShares.calls).toEqual([['quotes', '7']])
+        expect(data).toHaveLength(2)
+        expect(data.find((r) => r.source === 'manual')).toMatchObject({
+          orgId: ORG_M,
+          may: 'edit',
+          removable: true
+        })
+        expect(data.find((r) => r.source === 'field')).toMatchObject({
+          id: null,
+          collection: 'quotes',
+          item: '7',
+          orgId: ORG_F,
+          orgName: 'Field Co',
+          may: 'reply',
+          source: 'field',
+          sourceRef: 'supplier',
+          expiresAt: null,
+          expired: false,
+          removable: false
+        })
+        // an organisation's own list stays the stored shares (no field scan)
+        fieldShares.calls.length = 0
+        const own = await call('GET', `/shares?org=${ORG_M}`)
+        expect(own.json().data.map((r: { source: string }) => r.source)).toEqual(['manual'])
+        expect(fieldShares.calls).toEqual([])
+      } finally {
+        fieldShares.rows.clear()
+        await k('nivaro_partner_shares').where({ org_id: ORG_M }).delete()
+        await k('nivaro_partner_orgs').whereIn('id', [ORG_M, ORG_F]).delete()
+        await k('quotes').where({ id: 7 }).delete()
+      }
+    })
+  })
+
+  describe('invites', () => {
+    it('no mailer configured: 503 with code PARTNER_MAIL_NOT_CONFIGURED and a hint; no live invite', async () => {
+      const id = await makeWorkspace()
+      const ORG_I = 'f0000000-0000-4000-8000-00000000000f'
+      if (!(await k.schema.hasTable('nivaro_users')))
+        await k.schema.createTable('nivaro_users', (t) => {
+          t.uuid('id').primary()
+          t.string('email')
+        })
+      await k('nivaro_partner_hosts').insert({
+        workspace_id: id,
+        hostname: 'invites.example.com',
+        origin: null,
+        status: 'active'
+      })
+      await k('nivaro_partner_orgs').insert({
+        id: ORG_I,
+        workspace_id: id,
+        linked_item: '77',
+        name: 'Invite Co',
+        status: 'active'
+      })
+      const { forgetPartnerConfig } = await import('../services/partner/config.js')
+      forgetPartnerConfig()
+      mailer.status = 'unconfigured'
+      try {
+        const res = await call('POST', `/orgs/${ORG_I}/invites`, { email: 'new@invite.example' })
+        expect(res.statusCode).toBe(503)
+        const body = res.json()
+        expect(body.code).toBe('PARTNER_MAIL_NOT_CONFIGURED')
+        expect(body.error).toMatch(/Settings > Email/)
+        expect(
+          await k('nivaro_partner_invites').where({ org_id: ORG_I }).whereNull('revoked_at')
+        ).toHaveLength(0)
+      } finally {
+        mailer.status = 'sent'
+        await k('nivaro_partner_invites').where({ org_id: ORG_I }).delete()
+        await k('nivaro_partner_orgs').where({ id: ORG_I }).delete()
+        await k('nivaro_partner_hosts').where({ hostname: 'invites.example.com' }).delete()
+        forgetPartnerConfig()
+      }
+    })
   })
 
   describe('preview', () => {
@@ -448,6 +564,28 @@ describe('admin partner API', () => {
       readOne.mockResolvedValue({ id: 2, title: 'b', secret: 'B-SECRET' })
       const own = await call('GET', `/workspaces/${id}/preview?org=${ORG_B}&collection=quotes&id=2`)
       expect(own.json().data).toEqual({ id: 2, title: 'b' })
+    })
+
+    it('a partner role with no read policy on the collection = 422 PARTNER_ROLE_CANNOT_READ, never 500', async () => {
+      const id = await makeWorkspace()
+      await call('PUT', `/workspaces/${id}/collections/quotes`, {
+        readable: ['id', 'title'],
+        share_field: 'supplier'
+      })
+      const ORG_C = 'c0000000-0000-4000-8000-00000000000c'
+      await k('nivaro_partner_orgs').insert([
+        { id: ORG_C, workspace_id: id, linked_item: '3', name: 'C', status: 'active' }
+      ])
+      const { ForbiddenError } = await import('../services/items.js')
+      readItems.mockRejectedValue(new ForbiddenError())
+      const list = await call('GET', `/workspaces/${id}/preview?org=${ORG_C}&collection=quotes`)
+      expect(list.statusCode).toBe(422)
+      expect(list.json().code).toBe('PARTNER_ROLE_CANNOT_READ')
+      expect(list.json().error).toBe('The partner role cannot read quotes.')
+      readOne.mockRejectedValue(new ForbiddenError())
+      const one = await call('GET', `/workspaces/${id}/preview?org=${ORG_C}&collection=quotes&id=2`)
+      expect(one.statusCode).toBe(422)
+      expect(one.json().code).toBe('PARTNER_ROLE_CANNOT_READ')
     })
 
     it('refuses an organisation of another workspace', async () => {

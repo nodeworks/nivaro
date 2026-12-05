@@ -21,6 +21,7 @@ import { registerAppKeyed } from './app-forget.js'
 import { hasFieldCommentColumns, recordCommentsOnly } from './field-comments.js'
 import { accountKindOf } from './machine-accounts.js'
 import { originOfRow } from './note-authorship.js'
+import { PARTNER_LOG_ACTIONS } from './partner/org-labels.js'
 import { isO2mActivity } from './revision-fields.js'
 
 export interface NoteEntry {
@@ -235,11 +236,15 @@ const LOG_ACTIONS = new Set(['file-download'])
 
 /**
  * True for an activity row that is a machine log, not something a person wrote: a log action
- * (the file-download log), or a comment that is a JSON object or array (an extension's send log,
+ * (the file-download log, a partner share / audit row), or a comment that is a JSON object or array (an extension's send log,
  * a run summary). Such a row is never a Notes entry — its JSON would show raw (bids walk I1).
  */
 export function isMachineActivityNote(action: unknown, comment: unknown): boolean {
-  if (LOG_ACTIONS.has(String(action ?? '').toLowerCase())) return true
+  const a = String(action ?? '').toLowerCase()
+  if (LOG_ACTIONS.has(a)) return true
+  // Partner workspaces: staff share / unshare logs and the partner audit rows say what
+  // happened, never why (an explicit list: any other partner_* key keeps a typed reason).
+  if (PARTNER_LOG_ACTIONS.includes(a)) return true
   const t = String(comment ?? '').trim()
   if (!((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))))
     return false
