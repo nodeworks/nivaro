@@ -1,10 +1,607 @@
 {
-  "generated_at": "2026-12-04T22:37:53.933Z",
+  "generated_at": "2026-12-05T18:44:58.005Z",
   "releases": [
+    {
+      "version": "0.3.248",
+      "tag": "v0.3.248",
+      "date": "2026-12-05T13:44:38-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "name the sharing field by its label in a record's shares",
+              "hash": "ea8660465"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "internal comment list says whether a partner wrote each comment",
+              "hash": "9f94df5ef"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "admin shares list includes organisations a sharing field names",
+              "hash": "a7202678f"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner organisation labels on record history and timeline",
+              "hash": "5e252e1d0"
+            },
+            {
+              "section": "Added",
+              "scope": "shared",
+              "text": "share records with partner organisations and reply in their threads",
+              "hash": "7cec3a4af"
+            },
+            {
+              "section": "Added",
+              "scope": "admin",
+              "text": "partner workspace configuration",
+              "hash": "9ff1b2639"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner wall in access gates, search, sockets, files, moves and comments",
+              "hash": "1abc7ac72"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner API files, comments, notifications, team and activity",
+              "hash": "e8e12f668"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner API records, moves and forms",
+              "hash": "77ef56ce3"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "admin API for partner workspaces",
+              "hash": "1d38c81be"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "items service applies the partner wall and field view",
+              "hash": "517f8a60b"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner event stream",
+              "hash": "fe4962aa8"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner hosts from the database, cloud-ready gate, partner workspaces never selectable",
+              "hash": "31e16109d"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner organisations, members and invites in core",
+              "hash": "78a1316d6"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner shares, file shares, audit and notifications",
+              "hash": "0a02f6947"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner wall and field view",
+              "hash": "f18ba479d"
+            },
+            {
+              "section": "Added",
+              "scope": "core",
+              "text": "partner workspace tables, config cache and partner API skeleton (migration 603)",
+              "hash": "725552bc1"
+            },
+            {
+              "section": "Added",
+              "scope": "sdk",
+              "text": "partner client",
+              "hash": "ed1ae89f8"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "record a partner's write from the full row, not the walled read-back",
+              "hash": "5dedf84bc"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "UI polish from final design sign-off",
+              "hash": "d920aa12e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "judge the wall again on the resolved record key",
+              "hash": "afd659501"
+            },
+            {
+              "section": "Fixed",
+              "scope": "flow",
+              "text": "a mail `to` of separators only resolves quietly again",
+              "hash": "60020af88"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "mixed mail lists, unsendable lists and listless checks",
+              "hash": "775c631e0"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "judge list freshness from the list actually answered",
+              "hash": "ef6f8ea13"
+            },
+            {
+              "section": "Fixed",
+              "scope": "flow",
+              "text": "mail recipients must be dot-atom addresses the mailer reads back",
+              "hash": "5cd82b82b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "notifications",
+              "text": "only a fresh partner list may clear a failed check",
+              "hash": "88b284ce0"
+            },
+            {
+              "section": "Fixed",
+              "scope": "notifications",
+              "text": "a failed partner check delays staff delivery, never drops it",
+              "hash": "8e1dcb1dc"
+            },
+            {
+              "section": "Fixed",
+              "scope": "flow",
+              "text": "space and newline separated mail lists reach every address again",
+              "hash": "d64902ae1"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "an org admin's invites end when the admin role does",
+              "hash": "777963166"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "disabling a member revokes the invites it issued",
+              "hash": "93ced726f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "flow mail sends exactly the strict address list it judged",
+              "hash": "7a0804db6"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "end the partner stream on a disable whatever the id's letter case",
+              "hash": "4388aa501"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "list the partner workspace admin route segments for usage masking",
+              "hash": "4248d512b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "partner hosts are per environment, never promoted as config",
+              "hash": "c96626135"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "flow mail parses recipients like the mailer; failed lookups drop",
+              "hash": "f7f1b2e18"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "write partner sign-ins to the organisation's activity",
+              "hash": "5b847a61b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "partner accounts receive partner notifications only",
+              "hash": "99195fc0d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "no filter or sort probes through link fields",
+              "hash": "1abf6f671"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "no cached \"no members here\" shortcut in the account check",
+              "hash": "e382f380a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "files and comments judge the view, then the wall, then the key",
+              "hash": "56a838185"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "staff account check reads only partner tables and skips when unused",
+              "hash": "c5d531d33"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "a member who proves TOTP becomes active and reaches partner data",
+              "hash": "1505660b8"
+            },
+            {
+              "section": "Fixed",
+              "scope": "admin",
+              "text": "partner share panel reads the server's field rows; timeline badge only for partner writers",
+              "hash": "8ebba3480"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner review follow-ups for notes, re-enable, preview and shares",
+              "hash": "d2405d229"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "label partner history rows by membership, not stored origin",
+              "hash": "92bf54727"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner M2A collection name hidden without its id; no partner create rehearsal",
+              "hash": "bdfc96517"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner bus relay never rejects; tighter partner host tests",
+              "hash": "2100320b8"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "own-host refusal list counts every forwarded host name",
+              "hash": "4dc7998ad"
+            },
+            {
+              "section": "Fixed",
+              "scope": "shared",
+              "text": "partner thread authorship only from the server's origin",
+              "hash": "7ad65450a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "keep partner history labels within the module-state and type guards",
+              "hash": "2c2f5d128"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "core owns the /api/partner/ namespace",
+              "hash": "b5423fe19"
+            },
+            {
+              "section": "Fixed",
+              "scope": "admin",
+              "text": "partner workspace review fixes",
+              "hash": "e1df1c418"
+            },
+            {
+              "section": "Fixed",
+              "scope": "shared",
+              "text": "partner threads, share picker and timeline per design review",
+              "hash": "5a348f58d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner host gate runs before the body is read",
+              "hash": "e2ae3d48f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "staff partner invites say when no mailer is configured",
+              "hash": "fa8b12982"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "staff preview answers 422 when the partner role cannot read",
+              "hash": "756e69603"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "re-enabling an app_only partner with only an emailed code opens setup",
+              "hash": "9401cf849"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner workspaces pass the full API suite",
+              "hash": "db538ad6f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "per-person limit on every signed-in partner route",
+              "hash": "c16b12c34"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "TOTP enrolment drops the partner account and membership caches",
+              "hash": "de9c260c2"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner wall refuses an outer qualifier named like its inner aliases",
+              "hash": "2b5506d1d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner writes refuse an m2o column with no relation row",
+              "hash": "aae0c7444"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "provision proof hash never re-activates a disabled partner host",
+              "hash": "88a142831"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "one edge-auth rule for the tenant hook and the partner gate",
+              "hash": "9717e68e2"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner writes judge their values in the items service",
+              "hash": "2fc0704ae"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "one \"unrestricted\" test for access gates, stream heartbeat wall, org thread ids",
+              "hash": "f15841d98"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "log background partner invite mail failures",
+              "hash": "1df91ad49"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner wall review round 1 in the items service",
+              "hash": "fa8bff3dc"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner views allow only physical columns",
+              "hash": "d3404336b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner writes refuse nested and unseen links, share-aware forms",
+              "hash": "0bc7030de"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner API review fixes",
+              "hash": "016fa809f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner admin API review fixes",
+              "hash": "150e4fb7a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner stream sends creates, times out hung heartbeat checks",
+              "hash": "3dd678006"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner event stream judges changed fields, drops bulk notices",
+              "hash": "5940d43f6"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "re-sharing is silent, system collections refused in the service, file shares checked",
+              "hash": "67376ba8c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner direct-token rule per app, emailed-code factor for core members",
+              "hash": "3fc86008c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner wall refuses bare id expressions; owner/parent never writable",
+              "hash": "1183ce4ed"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner record key resolves exactly first, case variants only for uuid columns",
+              "hash": "0eaafb6a5"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner shares store the database's own id text and resolve orgs by workspace",
+              "hash": "5fc789c2f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "core",
+              "text": "partner error envelope by status, fail-closed view identifiers, workspace PK",
+              "hash": "6fe1e0320"
+            },
+            {
+              "section": "Fixed",
+              "scope": "sdk",
+              "text": "partner tests run in the sdk suite; upload goes through the client sender",
+              "hash": "8e65426e2"
+            }
+          ]
+        },
+        {
+          "label": "Changed",
+          "entries": [
+            {
+              "section": "Changed",
+              "scope": "core",
+              "text": "one neutral edge-auth helper for requests, partners and sockets",
+              "hash": "f3ebb69f1"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": "partner",
+              "text": "bring the partner workspaces guide up to date with the final fixes",
+              "hash": "4867c4510"
+            },
+            {
+              "section": "Documentation",
+              "scope": "partner",
+              "text": "say migration 603 down() is never for production",
+              "hash": "b03220590"
+            },
+            {
+              "section": "Documentation",
+              "scope": "core",
+              "text": "partner boot warnings and realtime comment match the code",
+              "hash": "ceea3e72a"
+            },
+            {
+              "section": "Documentation",
+              "scope": "core",
+              "text": "partner workspaces guide matches the merged code",
+              "hash": "89e2ad453"
+            },
+            {
+              "section": "Documentation",
+              "scope": "core",
+              "text": "partner workspaces guide; workspace row filtering corrected",
+              "hash": "f503322a6"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "partner",
+              "text": "partner list freshness tests no longer depend on real time",
+              "hash": "cc536c2d0"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Partner timeline: one-to-one audit dedupe, visible-list dedupe, humanised unknown actions, tests",
+              "hash": "b5ae23d3c"
+            },
+            {
+              "section": "Other",
+              "scope": null,
+              "text": "Partner workspaces UI: field shares, readable partner timeline rows, phone fixes",
+              "hash": "e696084c7"
+            },
+            {
+              "section": "Other",
+              "scope": "core",
+              "text": "tighter outsider and route-guard tests for partner workspaces",
+              "hash": "8756e7d6c"
+            },
+            {
+              "section": "Other",
+              "scope": "core",
+              "text": "host-read guard also catches trustedRequestHost calls",
+              "hash": "7d97f31eb"
+            },
+            {
+              "section": "Other",
+              "scope": "core",
+              "text": "partner wall outsider and route guards",
+              "hash": "e992c63d1"
+            },
+            {
+              "section": "Other",
+              "scope": "core",
+              "text": "type the provision proof-hash test's recorded update conditions",
+              "hash": "fb75c6591"
+            }
+          ]
+        }
+      ],
+      "count": 94
+    },
     {
       "version": "0.3.247",
       "tag": "v0.3.247",
-      "date": "2026-12-04T17:36:39-05:00",
+      "date": "2026-12-04T17:37:54-05:00",
       "sections": [
         {
           "label": "Fixed",
