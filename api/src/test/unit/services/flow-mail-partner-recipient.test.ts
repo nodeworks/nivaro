@@ -30,7 +30,7 @@ const LIST = vi.hoisted(() => ({ ids: new Set(['UP', 'UQ']) as Set<string> | nul
 vi.mock('../../../services/partner-accounts.js', () => ({
   partnerAccountState: vi.fn(async (id: string) => VERDICTS[id] ?? null),
   partnerAccountsActive: vi.fn(async () => true),
-  partnerAccountIdsOrNull: vi.fn(async () => LIST.ids)
+  partnerAccountIdList: vi.fn(async () => (LIST.ids ? { ids: LIST.ids, fresh: true } : null))
 }))
 const flowLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
 vi.mock('../../../services/app-links.js', () => ({
@@ -297,5 +297,34 @@ describe('flow mail op: partner accounts get partner mail only', () => {
     const preview = out.$preview_op as { to: string }
     expect(preview.to).toBe('owner1@x.com, owner2@x.com')
     expect(sendRawMail).not.toHaveBeenCalled()
+  })
+
+  it('tokens another parser reads as group syntax or quoting never reach a partner; normal lists unchanged', async () => {
+    const cases: Array<[string, string[]]> = [
+      // The mailer reads `x:partner@acme.test` as a group named x: the partner is judged and removed.
+      // (`owner1@x.com x:` is the group's name to the mailer too, so nobody is left to send to.)
+      ['owner1@x.com x:partner@acme.test', []],
+      ['x:partner@acme.test, owner2@x.com', ['owner2@x.com']],
+      ['Team: partner@acme.test, owner1@x.com;', ['owner1@x.com']],
+      // Not a dot-atom: left out, never sent as typed.
+      ['owner1@x.com a\\b@x.com', ['owner1@x.com']],
+      ['owner1@x.com [a]@x.com', ['owner1@x.com']],
+      // Plain lists stay exactly as they were.
+      [
+        "owner1@x.com o'brien+tag@x.com\nowner2@x.com",
+        ['owner1@x.com', "o'brien+tag@x.com", 'owner2@x.com']
+      ]
+    ]
+    for (const [to, want] of cases)
+      for (const split of [false, true]) {
+        sendRawMail.mockClear()
+        await run([op('mail', { to, subject: 's', body: 'b', split })], payload)
+        const sent = sendRawMail.mock.calls.flatMap((c) =>
+          Array.isArray(c[0].to) ? c[0].to : [c[0].to]
+        )
+        expect(sent, `${JSON.stringify(to)} split=${split}`).toEqual(want)
+        for (const c of sendRawMail.mock.calls)
+          expect(JSON.stringify(c[0]).toLowerCase()).not.toContain('partner@acme.test')
+      }
   })
 })

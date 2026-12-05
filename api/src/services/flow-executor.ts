@@ -268,7 +268,7 @@ export async function runExecScript(op: FlowOperation, data: FlowData, ctx: Exec
 export function parseMailAddresses(to: string): { addresses: string[]; dropped: number } {
   const raw = String(to ?? '')
   const tokens = raw.split(/[,;\s]+/).filter((t) => t !== '')
-  if (tokens.length > 0 && tokens.every((t) => STRICT_ADDR_SPEC.test(t)))
+  if (tokens.length > 0 && tokens.every((t) => isStrictAddrSpec(t)))
     return { addresses: [...new Set(tokens.map((t) => t.toLowerCase()))], dropped: 0 }
   let parsed: Array<{ address?: string }>
   try {
@@ -281,15 +281,33 @@ export function parseMailAddresses(to: string): { addresses: string[]; dropped: 
       .trim()
       .toLowerCase()
   )
-  const kept = all.filter((a) => STRICT_ADDR_SPEC.test(a))
+  const kept = all.filter((a) => isStrictAddrSpec(a))
   // Nothing parsed out of a non-empty field counts every token as dropped.
   const dropped = parsed.length === 0 ? tokens.length : all.length - kept.length
   return { addresses: [...new Set(kept)], dropped }
 }
 
-/** A bare addr-spec and nothing else: no space, comma, semicolon, quote, angle bracket or
- *  parenthesis that another parser could read differently. Anything else is not sent. */
-const STRICT_ADDR_SPEC = /^[^\s@,;"<>()]+@[^\s@,;"<>()]+$/
+/** A bare addr-spec and nothing else: a dot-atom local part (RFC 5321 atext and dots) and a
+ *  host name. No `:` (group syntax), `\`, brackets, quotes or spaces that the mailer's parser
+ *  could read differently. Anything else is not sent as typed. */
+const STRICT_ADDR_RE =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/
+
+/** STRICT_ADDR_RE, and the mailer's own parser reads the address back as exactly that one
+ *  address (no display name): what is judged is what the mailer will send to. */
+function isStrictAddrSpec(a: string): boolean {
+  if (!STRICT_ADDR_RE.test(a)) return false
+  try {
+    const back = addressparser(a, { flatten: true })
+    return (
+      back.length === 1 &&
+      !back[0].name &&
+      String(back[0].address ?? '').toLowerCase() === a.toLowerCase()
+    )
+  } catch {
+    return false
+  }
+}
 
 /**
  * A mail / notification op's optional `exclude` (templated, #army4 2026-11-05):
