@@ -1,10 +1,51 @@
 {
-  "generated_at": "2026-12-05T18:44:58.005Z",
+  "generated_at": "2026-12-05T19:42:13.319Z",
   "releases": [
+    {
+      "version": "0.3.249",
+      "tag": "v0.3.249",
+      "date": "2026-12-05T14:41:55-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "ctx.partners caller, visible, members and staff calls for extensions",
+              "hash": "0ab2c68f2"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "scope ctx.partners org lookups, check the acting staff user, quiet shares",
+              "hash": "53982f3d7"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "tenancy",
+              "text": "list the per-request partner caller cache",
+              "hash": "aad5ef0a9"
+            }
+          ]
+        }
+      ],
+      "count": 3
+    },
     {
       "version": "0.3.248",
       "tag": "v0.3.248",
-      "date": "2026-12-05T13:44:38-05:00",
+      "date": "2026-12-05T13:44:58-05:00",
       "sections": [
         {
           "label": "Added",
