@@ -639,7 +639,7 @@ export {
   alertBannersKey
 } from './components/panels/AlertBanners'
 export { PartnerThreadBadge } from './components/partner/PartnerThreadBadge'
-export { partnerPlainText, writtenByPartner } from './components/partner/partner-threads'
+export { partnerAuthorship, partnerPlainText } from './components/partner/partner-threads'
 export {
   PeopleExportButton,
   type PeopleExportButtonProps

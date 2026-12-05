@@ -34,6 +34,19 @@ const COMMENTS = [
     updated_at: '2026-12-02T10:00:00Z',
     mentions: [],
     partner_org_id: ORG_A,
+    partner_org_name: 'Acme Supply',
+    origin: 'partner'
+  },
+  {
+    // Staff rich text in the organisation's thread, with NO origin from the server: it starts
+    // with <p> exactly like a partner's stored form, and must not be labelled from that.
+    id: 'c5',
+    text: '<p>Staff note in <b>rich</b> text</p>',
+    user: { id: 'U-OTHER', first_name: 'Kim', last_name: 'Staff', email: 'k@x' },
+    created_at: '2026-12-02T11:00:00Z',
+    updated_at: '2026-12-02T11:00:00Z',
+    mentions: [],
+    partner_org_id: ORG_A,
     partner_org_name: 'Acme Supply'
   },
   {
@@ -44,7 +57,8 @@ const COMMENTS = [
     updated_at: '2026-12-02T12:00:00Z',
     mentions: [],
     partner_org_id: ORG_A,
-    partner_org_name: 'Acme Supply'
+    partner_org_name: 'Acme Supply',
+    origin: 'app'
   },
   {
     id: 'c3',
@@ -131,7 +145,7 @@ describe('CommentPanel partner threads', () => {
   it('an organisation thread holds only its comments, as plain text', async () => {
     const { host } = await mount()
     await click(host.querySelector(`[data-partner-thread-tab="${ORG_A}"]`))
-    expect(ids(host)).toEqual(['c4', 'c2'])
+    expect(ids(host)).toEqual(['c4', 'c5', 'c2'])
     const body = host.querySelector('[data-comment-id="c2"] [data-partner-plain]')
     expect(body?.textContent).toContain('Quote attached <b>today</b>')
     expect(body?.textContent).toContain('Second line')
@@ -187,7 +201,7 @@ describe('CommentPanel partner threads', () => {
     expect(posts[1]).not.toHaveProperty('partner_org_id')
   })
 
-  it('marks who wrote each comment in an organisation thread: the organisation or staff', async () => {
+  it('marks who wrote each comment only as the server says (origin); no origin = no label', async () => {
     const { host } = await mount()
     await click(host.querySelector(`[data-partner-thread-tab="${ORG_A}"]`))
     const partner = host.querySelector('[data-comment-id="c2"]')
@@ -196,6 +210,11 @@ describe('CommentPanel partner threads', () => {
     expect(partner?.querySelector('[data-comment-staff]')).toBeNull()
     expect(staff?.querySelector('[data-comment-staff]')?.textContent).toBe('Staff')
     expect(staff?.querySelector('[data-partner-org-badge]')).toBeNull()
+    // A staff <p> comment the server sent without origin: neither partner nor "Staff".
+    const unknown = host.querySelector('[data-comment-id="c5"]')
+    expect(unknown).not.toBeNull()
+    expect(unknown?.querySelector('[data-partner-org-badge]')).toBeNull()
+    expect(unknown?.querySelector('[data-comment-staff]')).toBeNull()
   })
 
   it('an organisation thread offers delete, never edit; administrators may delete partner comments', async () => {

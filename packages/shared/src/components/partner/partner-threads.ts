@@ -14,15 +14,14 @@ export interface PartnerThreadComment {
 }
 
 /**
- * Whether a comment in an organisation's thread was written by someone AT the organisation (vs
- * staff). The server's `origin: 'partner'` decides whenever it is sent. Without it, the stored
- * form decides: the partner API always stores paragraphs (`<p>…</p>`, routes/partner/comments.ts
- * storedForm) while staff reply in an organisation's thread in plain text (PartnerReplyBox).
+ * Who wrote a comment in an organisation's thread, ONLY as the server says it (`origin`):
+ * 'partner' = someone at the organisation, any other origin = staff, no origin = unknown (null,
+ * so no label at all). Authorship is never inferred from the text: comment text is
+ * user-controlled, and staff rich text starts with `<p>` just as a partner's stored form does.
  */
-export function writtenByPartner(c: PartnerThreadComment & { text?: string | null }): boolean {
-  if (!c.partner_org_id) return false
-  if (c.origin) return c.origin === 'partner'
-  return /^\s*<p>/i.test(String(c.text ?? ''))
+export function partnerAuthorship(c: PartnerThreadComment): 'partner' | 'staff' | null {
+  if (!c.partner_org_id || !c.origin) return null
+  return c.origin === 'partner' ? 'partner' : 'staff'
 }
 
 export interface PartnerThread {

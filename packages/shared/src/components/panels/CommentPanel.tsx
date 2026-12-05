@@ -46,9 +46,9 @@ import { PartnerThreadBadge } from '../partner/PartnerThreadBadge'
 import { PartnerPlainBody, PartnerReplyBox, PartnerThreadTabs } from '../partner/PartnerThreads'
 import {
   inPartnerThread,
+  partnerAuthorship,
   partnerPlainText,
-  partnerThreadsOf,
-  writtenByPartner
+  partnerThreadsOf
 } from '../partner/partner-threads'
 import { RelativeTime } from '../RelativeTime'
 import {
@@ -1539,8 +1539,10 @@ export function CommentPanel({
                                 {authorName(c)}
                               </span>
                             )}
+                            {/* Who wrote it, only as the server says (`origin`); unknown = no label. */}
                             {inOrgThread &&
-                              (writtenByPartner(c) ? (
+                              partnerAuthorship(c) !== null &&
+                              (partnerAuthorship(c) === 'partner' ? (
                                 <PartnerThreadBadge
                                   name={c.partner_org_name}
                                   tip={`Written by someone at ${c.partner_org_name || 'the partner organisation'}`}
