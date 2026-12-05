@@ -17,7 +17,7 @@ export const partnerWorkspacesGuide: DocSection = {
       items: [
         '**Partner workspace**: one per kind of partner (for example one for every supplier). It is the surface: its hosts, the collections and fields partners may use, branding, and the second-factor rule. It is a workspace with kind "partner"; it is never the default workspace and nobody selects it with `x-workspace` or a personal setting. It is reached only through its host.',
         '**Organisation**: one per outside company, and the wall. Each organisation links to one row of the workspace’s organisation collection (an ordinary collection you already have, such as `suppliers`). Records are shared with organisations, never with individual people.',
-        '**Member**: a person in exactly one organisation. A person in two organisations needs two accounts. Members sign in with a password of at least 12 characters and a mandatory second factor (authenticator app, or an emailed code unless the workspace requires the app only).',
+        '**Member**: a person in exactly one organisation. A person in two organisations needs two accounts. Members sign in with a password of at least 12 characters and a mandatory second factor (authenticator app, or an emailed code unless the workspace requires the app only). A new member is `pending` and becomes `active` the first time they prove their second factor (an authenticator app code or an emailed code); until then they reach no data.',
         '**Field view**: per collection, the fields partners may read, write, filter and sort on, whether they may create rows, and the pipeline moves they may run. Anything not configured is unreadable. `*` is never accepted.',
         '**Share**: "this organisation may read, reply to or edit this record". Read < reply < edit.'
       ]
@@ -25,19 +25,15 @@ export const partnerWorkspacesGuide: DocSection = {
     { type: 'h2', id: 'partner-workspaces-setup', text: 'Configure a partner workspace' },
     {
       type: 'p',
-      text: 'Workspaces page → New partner workspace. A partner workspace has these tabs:'
+      text: 'Workspaces page → New partner workspace. Its configuration page has these tabs, in this order:'
     },
     {
       type: 'table',
       head: ['Tab', 'What you set'],
       rows: [
         [
-          'Settings',
-          'The organisation collection (an existing user collection), the front-end origin (https, never this API’s own address) where non-API paths on its hosts are served, the second-factor rule (`app_or_email` or `app_only`), the partner role, and branding. The partner role must have app access off and must not be an admin role; its policies still apply on top of the field view.'
-        ],
-        [
           'Hosts',
-          'Add the host names partners use (a new host is `pending` and has no proof yet), generate its proof, set it active, disable it. See "Hosts and the edge" below.'
+          'Add the host names partners use (a new host is `pending` and has no proof yet), generate its proof, set it active, disable it. See "Hosts and the edge" below. Host rows belong to one environment and are never promoted between environments (`nivaro_partner_hosts` is skipped by promote, and an environment refresh keeps the target’s own rows).'
         ],
         [
           'Collections',
@@ -55,6 +51,10 @@ export const partnerWorkspacesGuide: DocSection = {
         [
           'Preview',
           'View as an organisation: the exact answers the partner API would give that organisation, through the same wall and field view. It never impersonates a real partner account.'
+        ],
+        [
+          'Settings',
+          'The organisation collection (an existing user collection), the front-end origin (https, never this API’s own address) where non-API paths on its hosts are served, the second-factor rule (`app_or_email` or `app_only`), the partner role, and branding. The partner role must have app access off and must not be an admin role; its policies still apply on top of the field view.'
         ]
       ]
     },
@@ -65,7 +65,7 @@ export const partnerWorkspacesGuide: DocSection = {
     { type: 'h2', id: 'partner-workspaces-hosts', text: 'Hosts and the edge' },
     {
       type: 'p',
-      text: 'A partner host is a second host name for this instance on which only a short list of routes answers: the partner sign-in routes, `GET /api/version`, and `/api/partner/*`. Sockets and GraphQL never answer there. Every other path is a plain 404. Add each host on the Hosts tab: it is created `pending` and stores no proof. Generate the proof with Rotate proof (`POST /api/admin/partner/hosts/:hostId/rotate-proof`); it is shown once and only its SHA-256 is stored. Then configure the proxy with it and set the host `active` (`PATCH` its status).'
+      text: 'A partner host is a second host name for this instance on which only a short list of routes answers: the partner sign-in routes, `GET /api/version`, and `/api/partner/*`. Sockets and GraphQL never answer there. Every other path is a plain 404. The partner host gate runs as an `onRequest` hook on `/api/partner`, before any body is parsed, so a malformed body sent to a partner route on an internal host still answers 404 (never a 400 that would reveal the route exists), and `HEAD /api/partner/events` never opens a stream. Add each host on the Hosts tab: it is created `pending` and stores no proof. Generate the proof with Rotate proof (`POST /api/admin/partner/hosts/:hostId/rotate-proof`); it is shown once and only its SHA-256 is stored. Then configure the proxy with it and set the host `active` (`PATCH` its status).'
     },
     {
       type: 'p',
@@ -82,7 +82,11 @@ export const partnerWorkspacesGuide: DocSection = {
     },
     {
       type: 'p',
-      text: 'A request carrying a valid proof is always a partner request and never reaches an internal route. A proof header that is present but wrong gets the strictest policy (everything answers 404). Without a proof header a request is internal, whatever its host. The environment variables `PARTNER_HOSTS` (JSON list of `{host, workspace, routes, origin?}`) and `PARTNER_HOST_PROOF` (a shared secret of at least 32 characters) still work as an override on self-hosted instances (they are ignored in cloud mode and on a Hub shared deployment): a host named in `PARTNER_HOSTS` is judged by the environment proof alone and its database row is never read.'
+      text: 'Core owns the whole `/api/partner/` namespace. An extension cannot register a route there (its registration fails, closed); it uses its own prefix and opens it to partner hosts with `ctx.partnerHosts.allowRoutes`. The edge check that decides whether a request really came from the edge is one shared helper used by the host gate, tenant resolution and sockets.'
+    },
+    {
+      type: 'p',
+      text: 'A request carrying a valid proof is always a partner request and never reaches an internal route. A proof header that is present but wrong gets the strictest policy (everything answers 404). Without a proof header a request is internal, whatever its host. In cloud mode a request that did not come from the edge but carries partner headers answers 404, even on paths that need no tenant. The environment variables `PARTNER_HOSTS` (JSON list of `{host, workspace, routes, origin?}`) and `PARTNER_HOST_PROOF` (a shared secret of at least 32 characters) still work as an override on self-hosted instances (they are ignored in cloud mode and on a Hub shared deployment): a host named in `PARTNER_HOSTS` is judged by the environment proof alone and its database row is never read.'
     },
     {
       type: 'p',
@@ -139,7 +143,7 @@ export const partnerWorkspacesGuide: DocSection = {
         [
           'PATCH',
           '/api/partner/records/:collection/:id',
-          'Update writable fields (needs a share of `edit`, or the organisation’s own child row).'
+          'Update writable fields (needs a share of `edit`, or the organisation’s own child row). Plain values only; never moves pipeline state.'
         ],
         [
           'POST',
@@ -278,11 +282,18 @@ const stream = nivaro.partner.events((e) => {
       items: [
         '**One wall, many places.** `services/partner/wall.ts` compiles the wall once: the sharing field names my organisation, OR an unexpired share row exists (or, for child rows, the owner field is my organisation AND the parent is visible). It is applied wherever the items service filters rows (list, read, update, delete, relation expansion), in the access gates, search, sockets and file access. A guard test fails when a read path runs for a partner without it. No admin bypass applies; a partner account can never be an admin.',
         '**Two walls.** The partner API is the only data surface on a partner host and the core gate runs first, so a route nobody listed answers 404 even if a later change forgets the partner check.',
-        '**Field view everywhere.** Projection, writes (any other key is refused without naming a field), filters and sort (only filterable fields), relation labels and display templates all use the field view. A link to a record the caller cannot see comes back as nothing: no id and no label. Filters on hidden fields are refused with `INVALID` so they cannot act as value oracles.',
+        '**Field view everywhere.** Projection, writes (any other key is refused without naming a field), filters and sort (only filterable fields), relation labels and display templates all use the field view. A link to a record the caller cannot see comes back as nothing: no id and no label. Filters on hidden fields are refused with `INVALID` so they cannot act as value oracles. For the same reason filter and sort are refused on the sharing field and on a link field whose target collection has no field view (the saved configuration is checked too).',
+        '**Writes are plain.** A partner write carries plain values only: no nested or relational payloads, and never the sharing, owner or parent field. Partners never upsert, and a partner `PATCH` never moves pipeline state; moving is only `POST .../move` with an `edit` share and a transition on the field view.',
         '**Files.** A file is readable only through a shared record’s file field, a file explicitly shared with partners, or the organisation’s own uploads.',
         '**Disable timing.** Disabling a member or an organisation ends their sessions and event streams at once (a stream closes at the next heartbeat at the latest) and kills pending invites. Shares and history stay.',
+        '**Notifications and mail.** A partner account receives only notifications and mail of the `partner` category. Internal notices, and flow mail whose recipients include a partner address, never reach it: those addresses are dropped. If the check for partner addresses fails, the send is retried rather than delivered or dropped silently.',
         '**Audit.** Every partner sign-in, download, write, move, comment, upload, share and team change is an activity row carrying the organisation. Record reads are folded to one row per person per record per day; a list page logs nothing per row. Staff see partner activity on the record timeline and can export it per organisation.'
       ]
+    },
+    { type: 'h2', id: 'partner-workspaces-staff', text: 'On the staff side' },
+    {
+      type: 'p',
+      text: 'Administrators see **Share with partners…** in the header of a saved record whose collection a partner workspace shows; it opens a panel to choose which organisations see that record and at what level. The record timeline labels what partners did with their organisation, and each organisation with a thread on the record has its own partner comment thread, separate from internal comments; staff replies there are visible to that organisation only.'
     },
     { type: 'h2', id: 'partner-workspaces-never', text: 'What partners never see' },
     {
