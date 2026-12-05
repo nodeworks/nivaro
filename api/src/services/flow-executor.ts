@@ -29,7 +29,12 @@ import {
   resolveUrlTemplate
 } from './flow-template-render.js'
 import { renderMailTemplate, sendRawMail } from './mail.js'
-import { NOTIFY_CATEGORIES, NOTIFY_CATEGORY_LABELS, notifyUser } from './notification-channels.js'
+import {
+  NOTIFY_CATEGORIES,
+  NOTIFY_CATEGORY_LABELS,
+  notifyUser,
+  withoutPartnerAddresses
+} from './notification-channels.js'
 import { roomListeners } from './realtime-board.js'
 import { announceAutomation, flowRecordOf } from './record-events.js'
 import { tenantScopedRoom } from './tenant-rooms.js'
@@ -361,14 +366,24 @@ async function richTextFieldsOf(dataRec: Record<string, unknown>): Promise<Set<s
 async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext) {
   const opts = parseOpts(op)
   const rawTo = resolveTemplate((opts.to as string) ?? '', data)
+  // Optional `category` op option pins the recipient's notification-rules
+  // row (reports / workflow / alerts …) instead of sniffing the subject.
+  const category = NOTIFY_CATEGORIES.find((c) => c === opts.category)
   // `exclude` narrows the list (never adds): the actor, an address already told.
   const excluded = await resolveExclusions(opts.exclude, data)
-  const to =
+  let to =
     excluded.emails.size > 0
       ? splitAddresses(rawTo)
           .filter((a) => !excluded.emails.has(a.toLowerCase()))
           .join(', ')
       : rawTo
+  // Partner accounts get partner mail only (notification-channels.ts partnerRecipientRefused):
+  // `{{actor_email}}` after a partner's move, or an owner list, never mails them internal text.
+  if (to) {
+    const listed = splitAddresses(to)
+    const kept = await withoutPartnerAddresses(listed, category)
+    if (kept.length !== listed.length) to = kept.join(', ')
+  }
   if (rawTo && !to) {
     ctx.log.info(
       { flowId: ctx.flowId, key: op.key },
@@ -393,9 +408,6 @@ async function runMail(op: FlowOperation, data: FlowData, ctx: ExecutionContext)
   }
 
   const dataRec = data as Record<string, unknown>
-  // Optional `category` op option pins the recipient's notification-rules
-  // row (reports / workflow / alerts …) instead of sniffing the subject.
-  const category = NOTIFY_CATEGORIES.find((c) => c === opts.category)
   // Optional named mail template (core or extension-registered): rendered with
   // the FULL flow data as its context, replacing the plain-text body. A plain
   // body still gets the branded chrome via sendRawMail's auto-wrap.

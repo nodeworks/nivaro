@@ -397,6 +397,7 @@ export interface DeliveryReason {
     | 'no_email'
     | 'no_phone'
     | 'sender_cadence'
+    | 'partner_account'
   channel: 'all' | 'inapp' | 'push' | 'teams' | 'email' | 'sms'
   text: string
   /** #3077 — which rules layer this reason came from (rules-driven reasons only). */
@@ -438,6 +439,58 @@ export interface DeliveryDecision {
  * (critical subjects, always_inbox) is judged here so the two can never
  * disagree.
  */
+/**
+ * THE partner recipient rule (partner workspaces): a partner account (services/partner-accounts.ts
+ * partnerAccountState not null) receives only `category: 'partner'`; anything else addressed to
+ * it is dropped for that person. A check that fails ('unknown', or a throw) refuses too (fail
+ * closed); staff (null) are never refused. On an internal path a verdict under 5 minutes old
+ * stands for a failing check (stale-if-error), so a database blip does not silence staff.
+ */
+export async function partnerRecipientRefused(
+  userId: string,
+  category: NotifyCategory | string | null | undefined
+): Promise<boolean> {
+  if (category === 'partner') return false
+  try {
+    const { partnerAccountState } = await import('./partner-accounts.js')
+    return (await partnerAccountState(userId, { onError: 'stale' })) !== null
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Mail addresses with every partner account's address left out (partnerRecipientRefused, by the
+ * account the address belongs to), unless the category is 'partner'. An address with no account
+ * (a typed shared mailbox) is kept; one whose account cannot be looked up is left out (fail
+ * closed). No partner account check active here = unchanged, with no lookup.
+ */
+export async function withoutPartnerAddresses(
+  addresses: string[],
+  category: NotifyCategory | string | null | undefined
+): Promise<string[]> {
+  if (category === 'partner' || addresses.length === 0) return addresses
+  try {
+    const { partnerAccountsActive } = await import('./partner-accounts.js')
+    if (!(await partnerAccountsActive())) return addresses
+  } catch {
+    /* cannot tell: every address is judged below */
+  }
+  const { userIdForEmail } = await import('./app-links.js')
+  const out: string[] = []
+  for (const address of addresses) {
+    let id: string | null
+    try {
+      id = await userIdForEmail(address)
+    } catch {
+      continue
+    }
+    if (id && (await partnerRecipientRefused(id, category))) continue
+    out.push(address)
+  }
+  return out
+}
+
 export async function decideDelivery(
   userId: string,
   opts: Pick<
@@ -493,6 +546,13 @@ export async function decideDelivery(
     return dropped('suspended', 'The account is suspended — nothing is delivered.')
   if (recipient?.is_redacted === true || recipient?.is_redacted === 1)
     return dropped('redacted', 'The account is redacted — nothing is delivered.')
+  // Partner accounts get partner notifications only, on every channel (in-app, push, Teams,
+  // email, SMS): internal subjects and bodies carry record values and staff names.
+  if (await partnerRecipientRefused(userId, opts.category))
+    return dropped(
+      'partner_account',
+      'A partner account receives only partner notifications — nothing is delivered.'
+    )
 
   if (critical)
     reasons.push({
