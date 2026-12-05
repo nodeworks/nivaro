@@ -375,6 +375,42 @@ describe('organisation and member admin', () => {
     )
   })
 
+  it("disabling a member revokes the pending invites it issued (never other people's)", async () => {
+    const o = await fx.seedOrg(d)
+    const admin = await fx.seedMember(d, o, { admin: true })
+    const colleague = await fx.seedMember(d, o, { admin: true })
+    const later = new Date(Date.now() + 86400_000)
+    await d('nivaro_partner_invites').insert([
+      {
+        org_id: o,
+        email: 'a@acme.example',
+        code_hash: 'c'.repeat(64),
+        expires_at: later,
+        invited_by: admin
+      },
+      {
+        org_id: o,
+        email: 'b@acme.example',
+        code_hash: 'd'.repeat(64),
+        expires_at: later,
+        invited_by: admin,
+        used_at: new Date()
+      },
+      {
+        org_id: o,
+        email: 'c@acme.example',
+        code_hash: 'e'.repeat(64),
+        expires_at: later,
+        invited_by: colleague
+      }
+    ])
+    await m.setPartnerMemberStatus(app(), admin, 'disabled', fx.STAFF_ID)
+    const rows = await d('nivaro_partner_invites').where({ org_id: o }).orderBy('id')
+    expect(rows[0].revoked_at).not.toBeNull()
+    expect(rows[1].revoked_at).toBeNull()
+    expect(rows[2].revoked_at).toBeNull()
+  })
+
   it('disabling a member ends its sessions and emits member_disabled', async () => {
     const o = await fx.seedOrg(d)
     const u = await fx.seedMember(d, o)

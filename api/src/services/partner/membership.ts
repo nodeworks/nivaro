@@ -531,8 +531,9 @@ export async function setPartnerOrgStatus(
 }
 
 /**
- * Staff (or an org admin, through the partner routes) turn a person off or on. Off: sessions end
- * and the partner streams hear `member_disabled`. On: 'active', with any open setup window
+ * Staff (or an org admin, through the partner routes) turn a person off or on. Off: sessions end,
+ * the pending invites the person issued are revoked and the partner streams hear
+ * `member_disabled`. On: 'active', with any open setup window
  * closed (a fresh factor reset opens one) - unless the person has no usable second factor (an
  * emailed code under an 'app_only' workspace is none): then 'pending' with a fresh 24 h window.
  */
@@ -585,6 +586,12 @@ export async function setPartnerMemberStatus(
   forgetPartnerMembership(userId)
   let failed = 0
   if (status === 'disabled') {
+    // The pending invites this person issued (as org admin) end with them.
+    await db('nivaro_partner_invites')
+      .where({ invited_by: userId })
+      .whereNull('used_at')
+      .whereNull('revoked_at')
+      .update({ revoked_at: now })
     emitPartnerEvent({ kind: 'member_disabled', userId })
     failed = await endAll(app, [userId])
   }
