@@ -1,4 +1,4 @@
-import type { FastifyInstance, preHandlerHookHandler } from 'fastify'
+import type { FastifyInstance, onRequestHookHandler } from 'fastify'
 import { activityRoutes } from './activity.js'
 import { commentsRoutes } from './comments.js'
 import { eventsRoutes } from './events.js'
@@ -15,18 +15,23 @@ import { teamRoutes } from './team.js'
  * route reads and writes as the partner caller, and every refusal is the fixed partner envelope.
  *
  * Installed here for the whole prefix: the partner error handler, a NOT_FOUND for any path no
- * route claims, and `partnerHostOnly` as the FIRST preHandler of every route (added when a route
- * does not already start with it), so no route under this prefix ever answers on an internal host.
- * Routes a signed-in partner uses add `authenticate` then `requirePartnerCaller` themselves.
+ * route claims, and `partnerHostOnly` as the FIRST onRequest hook of every route (moved there when
+ * a route lists it elsewhere). onRequest runs before the body is read, so off a partner host
+ * nothing else runs — no body parse, no validation, no auth: every route under this prefix answers
+ * NOT_FOUND on an internal host, whatever the body. Routes a signed-in partner uses add
+ * `authenticate` then `requirePartnerCaller` themselves (preHandlers).
  */
 export async function partnerApiRoutes(app: FastifyInstance): Promise<void> {
   app.setErrorHandler(partnerErrorHandler)
   app.setNotFoundHandler(partnerNotFound)
   app.addHook('onRoute', (route) => {
-    const first = partnerHostOnly as preHandlerHookHandler
-    const given = route.preHandler
-    const list = given == null ? [] : Array.isArray(given) ? [...given] : [given]
-    if (list[0] !== first) route.preHandler = [first, ...list.filter((h) => h !== first)]
+    const first = partnerHostOnly as onRequestHookHandler
+    const asList = <T>(v: T | T[] | undefined | null): T[] =>
+      v == null ? [] : Array.isArray(v) ? [...v] : [v]
+    const onRequest = asList(route.onRequest)
+    route.onRequest = [first, ...onRequest.filter((h) => h !== first)]
+    const pre = asList(route.preHandler)
+    if (pre.includes(first as never)) route.preHandler = pre.filter((h) => h !== (first as never))
   })
 
   await app.register(recordsRoutes)

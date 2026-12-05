@@ -107,6 +107,17 @@ describe('GET /api/partner/events', () => {
     expect(res.json()).toEqual({ error: { code: 'NOT_FOUND', message: 'Not found.' } })
   })
 
+  it('HEAD opens no stream: the partner NOT_FOUND, signed in on the partner host', async () => {
+    const res = await app.inject({
+      method: 'HEAD',
+      url: '/api/partner/events',
+      headers: partnerHeaders
+    })
+    expect(res.statusCode).toBe(404)
+    expect(String(res.headers['content-type'])).not.toContain('text/event-stream')
+    expect(res.json()).toEqual({ error: { code: 'NOT_FOUND', message: 'Not found.' } })
+  })
+
   it('answers 401 NOT_ALLOWED when signed out', async () => {
     h.signedIn = false
     const res = await app.inject({

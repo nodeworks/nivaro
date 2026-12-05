@@ -99,8 +99,9 @@ import {
  *     extension opened answer — every route, every method, HEAD included; path tricks (trailing
  *     slash, case, percent-encoding, dot segments) never reach anything else, and neither GraphQL
  *     nor sockets open even when an extension lists them;
- *  2. every /api/partner/* route runs `partnerHostOnly` FIRST and, except the invite accept,
- *     `authenticate` and then `requirePartnerCaller` (no route treats a missing user as internal);
+ *  2. every /api/partner/* route runs `partnerHostOnly` as its FIRST onRequest hook (before the
+ *     body is read) and, except the invite accept, `authenticate` and then `requirePartnerCaller`
+ *     as preHandlers (no route treats a missing user as internal);
  *  3. every /api/partner/* route answers 404 NOT_FOUND on an internal host — real handler chain,
  *     with no body, a JSON body and a body that does not parse;
  *  4. the /api/partner/* route list is written out here: a new route fails this test until it is
@@ -154,8 +155,12 @@ const PARTNER_API = [
 ]
 /** The one partner route with no signed-in caller: accepting an invite. */
 const NO_SESSION = new Set(['POST /api/partner/invites/accept'])
+/** GET routes with no HEAD twin: a HEAD on the event stream must never open a stream. */
+const NO_HEAD = new Set(['GET /api/partner/events'])
 const EXPECTED_PARTNER_API = new Set(
-  PARTNER_API.flatMap((r) => (r.startsWith('GET ') ? [r, `HEAD ${r.slice(4)}`] : [r]))
+  PARTNER_API.flatMap((r) =>
+    r.startsWith('GET ') && !NO_HEAD.has(r) ? [r, `HEAD ${r.slice(4)}`] : [r]
+  )
 )
 
 /** What may answer on the database partner host besides the partner API, written out
@@ -292,30 +297,46 @@ describe('partner API route guard', () => {
     expect(gone, 'listed partner routes that no longer exist').toEqual([])
   })
 
-  it('every partner route runs partnerHostOnly first, then authenticate → requirePartnerCaller', () => {
+  it('every partner route runs partnerHostOnly as its first onRequest hook, then authenticate → requirePartnerCaller', () => {
     const problems: string[] = []
+    const asList = (v: unknown) => (v == null ? [] : Array.isArray(v) ? v : [v])
     for (const r of partnerRoutes()) {
-      const given = r.options.preHandler
-      const list = given == null ? [] : Array.isArray(given) ? given : [given]
-      if (list[0] !== partnerHostOnly) problems.push(`${key(r)}: partnerHostOnly is not first`)
+      const onRequest = asList(r.options.onRequest)
+      const list = asList(r.options.preHandler)
+      if (onRequest[0] !== partnerHostOnly)
+        problems.push(`${key(r)}: partnerHostOnly is not the first onRequest hook`)
+      if (onRequest.length !== 1) problems.push(`${key(r)}: other onRequest hooks`)
+      if (list.includes(partnerHostOnly)) problems.push(`${key(r)}: partnerHostOnly as a preHandler`)
+      for (const hook of ['preParsing', 'preValidation'] as const)
+        if (asList(r.options[hook]).length > 0) problems.push(`${key(r)}: ${hook} hooks`)
       if (NO_SESSION.has(key(r))) {
-        // The invite accept signs nobody in: the host gate first, and never the caller check (it
-        // would read a missing user). Global write guards (break-glass) may follow.
+        // The invite accept signs nobody in: never the caller check (it would read a missing
+        // user). Global write guards (break-glass) may follow.
         if (list.includes(requirePartnerCaller as never))
           problems.push(`${key(r)}: requirePartnerCaller on a route with no session`)
         continue
       }
       const auth = list.indexOf(authenticate)
       const caller = list.indexOf(requirePartnerCaller)
-      if (auth < 1) problems.push(`${key(r)}: no authenticate`)
+      if (auth < 0) problems.push(`${key(r)}: no authenticate`)
       if (caller < 0) problems.push(`${key(r)}: no requirePartnerCaller`)
       if (auth >= 0 && caller >= 0 && caller < auth)
         problems.push(`${key(r)}: requirePartnerCaller before authenticate`)
-      // Nothing but the host gate before authenticate.
-      if (auth > 1) problems.push(`${key(r)}: preHandlers between the host gate and authenticate`)
+      // Nothing runs before authenticate.
+      if (auth > 0) problems.push(`${key(r)}: preHandlers before authenticate`)
     }
     expect(problems).toEqual([])
     expect(NO_SESSION.size).toBe(1)
+  })
+
+  it('HEAD /api/partner/events opens no stream (no HEAD route; the partner 404)', async () => {
+    expect(routes.some((r) => r.method === 'HEAD' && r.url === '/api/partner/events')).toBe(false)
+    for (const headers of [PROOF_HEADERS, { host: INTERNAL }]) {
+      const a = await ask('HEAD', '/api/partner/events', { ...headers, [REAL_CHAIN]: '1' })
+      // No route: the host gate's 404 or the partner NOT_FOUND — never a stream.
+      expect(a.status).toBe(404)
+      expect([GATE_404, NOT_FOUND]).toContain(a.body)
+    }
   })
 
   it('on a database partner host only the sign-in set, the partner API and opened extension prefixes answer — every route, every method', async () => {
