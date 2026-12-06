@@ -177,6 +177,15 @@ export async function checkDirectory(
       'employee_id',
       'preferred_language'
     )
+    // Partner people (vendor portal and other partner workspaces) sign in on a partner host and
+    // are never in the staff directory: "missing" from it says nothing about them, and suspending
+    // them locks every partner out overnight.
+    .whereNotExists(
+      db('nivaro_partner_members').whereRaw('?? = ??', [
+        'nivaro_partner_members.user_id',
+        'nivaro_users.id'
+      ])
+    )
   if (opts.userIds && opts.userIds.length > 0) q = q.whereIn('id', opts.userIds)
   // A machine identity has no directory entry by design — reading its absence
   // as "left the company" would suspend the integration it belongs to.
