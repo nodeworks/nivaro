@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-05T23:21:02.906Z",
+  "generated_at": "2026-12-06T00:38:44.564Z",
   "releases": [
+    {
+      "version": "0.3.253",
+      "tag": "v0.3.253",
+      "date": "2026-12-05T19:38:21-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "team lists open invites for org admins; clearer invite mail",
+              "hash": "f62d0c9d3"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "team invite list shows only the answer given at creation",
+              "hash": "4060d2384"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.252",
       "tag": "v0.3.252",
-      "date": "2026-12-05T18:20:39-05:00",
+      "date": "2026-12-05T18:21:02-05:00",
       "sections": [
         {
           "label": "Added",
