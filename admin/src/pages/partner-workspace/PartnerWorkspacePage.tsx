@@ -1,5 +1,6 @@
 import { ErrorNotice } from '@nivaro/shared'
 import { ArrowLeft, Handshake } from 'lucide-react'
+import { useEffect, useRef } from 'react'
 import { Navigate, NavLink, useParams } from 'react-router'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useGoBack } from '@/lib/nav'
@@ -11,13 +12,16 @@ import { HostsTab } from './HostsTab'
 import { OrganisationsTab } from './OrganisationsTab'
 import { PreviewTab } from './PreviewTab'
 import { SettingsTab } from './SettingsTab'
+import { SetupTab } from './SetupTab'
 import { SharesTab } from './SharesTab'
 
+// Path segments stay as they were (old links keep working); the labels are the plain words.
 const TABS = [
-  { key: 'hosts', label: 'Hosts' },
-  { key: 'collections', label: 'Collections' },
-  { key: 'organisations', label: 'Organisations' },
-  { key: 'shares', label: 'Shares' },
+  { key: 'setup', label: 'Setup' },
+  { key: 'hosts', label: 'Web address' },
+  { key: 'collections', label: 'What partners see' },
+  { key: 'organisations', label: 'Companies' },
+  { key: 'shares', label: 'Who sees what' },
   { key: 'activity', label: 'Activity' },
   { key: 'preview', label: 'Preview' },
   { key: 'settings', label: 'Settings' }
@@ -34,7 +38,15 @@ export function PartnerWorkspacePage() {
   const goBack = useGoBack('/workspaces')
   const ws = usePartnerWorkspace(id)
   const active = (TABS.find((t) => t.key === tab)?.key ?? null) as TabKey | null
-  if (!active) return <Navigate to={`/workspaces/${id}/partner/hosts`} replace />
+  const nav = useRef<HTMLElement>(null)
+  // On a narrow screen the strip scrolls: keep the open tab in view (re-run on each tab change).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `active` is the trigger, not a read
+  useEffect(() => {
+    nav.current
+      ?.querySelector('[aria-current="page"]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [active])
+  if (!active) return <Navigate to={`/workspaces/${id}/partner/setup`} replace />
 
   return (
     <div className='flex min-h-0 flex-1 flex-col'>
@@ -61,19 +73,20 @@ export function PartnerWorkspacePage() {
               </h1>
             )}
             <p className='truncate text-[12px] text-slate-500 dark:text-muted-foreground'>
-              Partner workspace
+              Partner portal
               {ws.data && (
                 <>
-                  {' · '}organisations come from{' '}
-                  <span className='font-mono'>{ws.data.org_collection}</span>
+                  {' · '}each company is one{' '}
+                  <span className='font-mono'>{ws.data.org_collection}</span> record
                 </>
               )}
             </p>
           </div>
         </div>
         <nav
-          aria-label='Partner workspace sections'
-          className='-mb-px flex gap-1 overflow-x-auto px-4 pt-3 [scrollbar-width:none] sm:px-6'
+          ref={nav}
+          aria-label='Partner portal sections'
+          className='-mb-px flex gap-1 overflow-x-auto px-4 pt-3 [mask-image:linear-gradient(to_right,black_calc(100%-28px),transparent)] [scrollbar-width:none] sm:px-6 md:[mask-image:none]'
         >
           {TABS.map((t) => (
             <NavLink
@@ -107,6 +120,8 @@ export function PartnerWorkspacePage() {
               <Skeleton className='h-24 w-full' />
               <Skeleton className='h-40 w-full' />
             </div>
+          ) : active === 'setup' ? (
+            <SetupTab workspace={ws.data} />
           ) : active === 'hosts' ? (
             <HostsTab workspace={ws.data} />
           ) : active === 'collections' ? (

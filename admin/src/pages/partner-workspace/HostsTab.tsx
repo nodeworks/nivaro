@@ -31,9 +31,9 @@ import {
 import { Empty, FieldLabel, PRIMARY, Section, StatusPill, TableShell, TD, TH, WIDE } from './ui'
 
 const STATUS_OPTIONS = [
-  { value: 'pending', label: 'Pending' },
-  { value: 'active', label: 'Active' },
-  { value: 'disabled', label: 'Disabled' }
+  { value: 'pending', label: 'Not live yet' },
+  { value: 'active', label: 'Live' },
+  { value: 'disabled', label: 'Turned off' }
 ]
 
 /**
@@ -63,7 +63,7 @@ function ProofDialog({
       await navigator.clipboard.writeText(proof)
       setCopied(true)
     } catch (err) {
-      toastPartnerError(err, 'Could not copy the proof; select it and copy it by hand')
+      toastPartnerError(err, 'Could not copy the key; select it and copy it by hand')
     }
   }
   return (
@@ -83,11 +83,12 @@ function ProofDialog({
         onInteractOutside={hold}
       >
         <DialogHeader>
-          <DialogTitle className='pr-6 dark:text-foreground'>Proof for {host}</DialogTitle>
+          <DialogTitle className='pr-6 dark:text-foreground'>Security key for {host}</DialogTitle>
           <DialogDescription className='dark:text-muted-foreground'>
-            The edge proxy for this host sends this value in the{' '}
-            <code className='font-mono text-[12px]'>x-nivaro-partner-proof</code> header. Any proof
-            set before is no longer accepted.
+            Give this key to whoever runs the web server in front of the portal. They add it to
+            every request as the{' '}
+            <code className='font-mono text-[12px]'>x-nivaro-partner-proof</code> header. Any key
+            set before stops working now.
           </DialogDescription>
         </DialogHeader>
         <DialogBody className='space-y-3'>
@@ -103,8 +104,8 @@ function ProofDialog({
           <div className='flex gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200'>
             <AlertTriangle className='mt-px h-3.5 w-3.5 shrink-0' aria-hidden />
             <span>
-              This proof will not be shown again. Only its hash is stored; if it is lost, create a
-              new one.
+              This key is shown only now and is not stored anywhere you can read it again. If it is
+              lost, create a new one.
             </span>
           </div>
         </DialogBody>
@@ -144,7 +145,7 @@ function HostRow({
       const proof = await partnerApi.rotateProof(host.id)
       onProof(host.hostname, proof)
     } catch (err) {
-      toastPartnerError(err, 'Could not create a proof')
+      toastPartnerError(err, 'Could not create a key')
     } finally {
       setRotating(false)
       void qc.invalidateQueries({ queryKey: partnerKeys.hosts(host.workspace_id) })
@@ -154,7 +155,7 @@ function HostRow({
   const options = cloud
     ? STATUS_OPTIONS.filter((o) => o.value !== 'active' || host.status === 'active')
     : STATUS_OPTIONS
-  const proofLabel = host.has_proof ? 'Rotate proof' : 'Create proof'
+  const proofLabel = host.has_proof ? 'Replace security key' : 'Create security key'
   const proofInner = (
     <>
       <KeyRound className='h-3.5 w-3.5' />
@@ -188,7 +189,7 @@ function HostRow({
           <div className='mt-1 sm:hidden'>
             <StatusPill
               status={host.has_proof ? 'active' : 'pending'}
-              label={host.has_proof ? 'Proof set' : 'No proof yet'}
+              label={host.has_proof ? 'Key set' : 'No key yet'}
             />
           </div>
         )}
@@ -199,8 +200,11 @@ function HostRow({
             value={host.status}
             onChange={(v) =>
               update.mutate(v as PartnerHost['status'], {
-                onSuccess: () => toast.success(`${host.hostname} is ${v}`),
-                onError: (err) => toastPartnerError(err, 'Could not change the host status')
+                onSuccess: () =>
+                  toast.success(
+                    `${host.hostname}: ${STATUS_OPTIONS.find((o) => o.value === v)?.label ?? v}`
+                  ),
+                onError: (err) => toastPartnerError(err, 'Could not change the address status')
               })
             }
             options={options}
@@ -213,9 +217,9 @@ function HostRow({
       {!cloud && (
         <td className={`${TD} ${WIDE}`}>
           {host.has_proof ? (
-            <StatusPill status='active' label='Proof set' />
+            <StatusPill status='active' label='Key set' />
           ) : (
-            <StatusPill status='pending' label='No proof yet' />
+            <StatusPill status='pending' label='No key yet' />
           )}
         </td>
       )}
@@ -232,11 +236,11 @@ function HostRow({
                 confirmLabel={
                   <>
                     <KeyRound className='h-3.5 w-3.5' />
-                    <span className='hidden sm:inline'>Old proof stops. Rotate?</span>
-                    <span className='sm:hidden'>Rotate?</span>
+                    <span className='hidden sm:inline'>Old key stops. Replace?</span>
+                    <span className='sm:hidden'>Replace?</span>
                   </>
                 }
-                confirmTitle={`Rotate the proof for ${host.hostname}? The old proof stops at once.`}
+                confirmTitle={`Replace the security key for ${host.hostname}? The old key stops at once.`}
                 disabled={rotating}
                 onConfirm={() => void rotate()}
                 className={QUIET}
@@ -262,7 +266,7 @@ function HostRow({
             onConfirm={() =>
               remove.mutate(undefined, {
                 onSuccess: () => toast.success(`${host.hostname} removed`),
-                onError: (err) => toastPartnerError(err, 'Could not remove the host')
+                onError: (err) => toastPartnerError(err, 'Could not remove the address')
               })
             }
             className='inline-flex h-8 items-center gap-1 rounded-md px-2 text-[12px] text-slate-500 hover:bg-red-50 hover:text-red-600 dark:text-muted-foreground dark:hover:bg-red-950/30 dark:hover:text-red-400'
@@ -288,26 +292,30 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
   const submit = () =>
     add.mutate(undefined, {
       onSuccess: (h) => {
-        toast.success(`${h.hostname} added as pending`)
+        toast.success(`${h.hostname} added; it goes live once you turn it on`)
         setHostname('')
         setOrigin('')
       },
-      onError: (err) => toastPartnerError(err, 'Could not add the host')
+      onError: (err) => toastPartnerError(err, 'Could not add the address')
     })
 
   return (
     <>
       <Section
-        title='Partner hosts'
+        title='Portal web address'
         description={
           cloud
-            ? 'The names partners sign in on. Under Nivaro Cloud the control plane activates each host and manages its proof.'
-            : 'The names partners sign in on. A host answers partner requests only while it is active and its edge proxy sends the proof.'
+            ? 'Where partners sign in. Under Nivaro Cloud the control plane activates each host and manages its key.'
+            : 'Where partners sign in. An address works only while it is Live and the web server in front of it sends its security key.'
         }
       >
         {hosts.isError ? (
           <div className='p-4'>
-            <ErrorNotice error={hosts.error} what='the hosts' onRetry={() => hosts.refetch()} />
+            <ErrorNotice
+              error={hosts.error}
+              what='the web addresses'
+              onRetry={() => hosts.refetch()}
+            />
           </div>
         ) : hosts.isLoading ? (
           <div className='space-y-2 p-4'>
@@ -315,18 +323,18 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
             <Skeleton className='h-10 w-full' />
           </div>
         ) : !hosts.data?.length ? (
-          <Empty title='No hosts yet'>
+          <Empty title='No web address yet'>
             {cloud
-              ? 'Add the hostname partners will use; the control plane activates it.'
-              : 'Add the hostname partners will use, set up its edge proxy with a proof, then make it active.'}
+              ? 'Add the address partners will use; the control plane activates it.'
+              : 'Add the address partners will use, create its security key for the web server, then make it active.'}
           </Empty>
         ) : (
           <TableShell>
             <thead>
               <tr>
-                <th className={TH}>Host</th>
+                <th className={TH}>Address</th>
                 <th className={`${TH} w-px`}>Status</th>
-                {!cloud && <th className={`${TH} ${WIDE}`}>Proof</th>}
+                {!cloud && <th className={`${TH} ${WIDE}`}>Security key</th>}
                 <th className={`${TH} ${WIDE}`}>Added</th>
                 <th className={TH}>
                   <span className='sr-only'>Actions</span>
@@ -347,7 +355,10 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
         )}
       </Section>
 
-      <Section title='Add a host' description='New hosts start pending, with no proof.'>
+      <Section
+        title='Add a web address'
+        description='A new address is not live until it has its security key and you set it Live.'
+      >
         <form
           className='grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end'
           onSubmit={(e) => {
@@ -356,7 +367,7 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
           }}
         >
           <div>
-            <FieldLabel>Hostname</FieldLabel>
+            <FieldLabel hint='Where partners sign in, without https://.'>Address</FieldLabel>
             <Input
               value={hostname}
               onChange={(e) => setHostname(e.target.value)}
@@ -366,13 +377,15 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
             />
           </div>
           <div>
-            <FieldLabel>Public origin (optional)</FieldLabel>
+            <FieldLabel hint='Leave blank unless email links must point somewhere else.'>
+              Link address (optional)
+            </FieldLabel>
             <Input
               value={origin}
               onChange={(e) => setOrigin(e.target.value)}
               placeholder='https://partners.example.com'
               className='h-9 font-mono text-[12px]'
-              aria-label='Public origin'
+              aria-label='Link address'
             />
           </div>
           <Button
@@ -382,7 +395,7 @@ export function HostsTab({ workspace }: { workspace: PartnerWorkspace }) {
             disabled={!hostname.trim() || add.isPending}
           >
             <Plus className='h-3.5 w-3.5' />
-            {add.isPending ? 'Adding…' : 'Add host'}
+            {add.isPending ? 'Adding…' : 'Add address'}
           </Button>
         </form>
       </Section>

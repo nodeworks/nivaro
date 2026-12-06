@@ -73,7 +73,7 @@ describe('HostsTab proof', () => {
     h.hosts = [host()]
     h.rotate.mockResolvedValue({ data: { proof: PROOF } })
     const qc = renderTab()
-    fireEvent.click(await screen.findByRole('button', { name: /create proof for/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /create security key for/i }))
     expect(await screen.findByText(PROOF)).toBeInTheDocument()
     expect(h.rotate).toHaveBeenCalledWith('/admin/partner/hosts/7/rotate-proof')
 
@@ -105,10 +105,10 @@ describe('HostsTab proof', () => {
     h.hosts = [host({ status: 'active', has_proof: true })]
     h.rotate.mockResolvedValue({ data: { proof: PROOF } })
     renderTab()
-    const button = await screen.findByRole('button', { name: /rotate proof for/i })
+    const button = await screen.findByRole('button', { name: /replace security key for/i })
     fireEvent.click(button)
     expect(h.rotate).not.toHaveBeenCalled()
-    fireEvent.click(await screen.findByRole('button', { name: /old proof stops at once/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /old key stops at once/i }))
     await waitFor(() => expect(h.rotate).toHaveBeenCalledTimes(1))
   })
 
@@ -117,7 +117,7 @@ describe('HostsTab proof', () => {
     h.hosts = [host()]
     renderTab()
     expect(await screen.findByText(/control plane activates each host/i)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /create proof/i })).not.toBeInTheDocument()
-    expect(screen.queryByText('No proof yet')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /create security key/i })).not.toBeInTheDocument()
+    expect(screen.queryByText('No key yet')).not.toBeInTheDocument()
   })
 })

@@ -25,7 +25,7 @@ export function ActivityTab({ workspace }: { workspace: PartnerWorkspace }) {
   const [org, setOrg] = useState('')
   const activity = usePartnerActivity(workspace.id, org)
   const [exporting, setExporting] = useState(false)
-  const orgName = orgs.data?.find((o) => o.id === org)?.name ?? 'organisation'
+  const orgName = orgs.data?.find((o) => o.id === org)?.name ?? 'company'
 
   const exportCsv = async () => {
     setExporting(true)
@@ -50,7 +50,7 @@ export function ActivityTab({ workspace }: { workspace: PartnerWorkspace }) {
   return (
     <Section
       title='Partner activity'
-      description='Sign-ins, downloads, writes, moves, comments and shares, one organisation at a time. Opening a record counts once per person per day.'
+      description='Sign-ins, downloads, writes, moves, comments and shares, one company at a time. Opening a record counts once per person per day.'
       actions={
         <Button
           type='button'
@@ -67,19 +67,19 @@ export function ActivityTab({ workspace }: { workspace: PartnerWorkspace }) {
     >
       <div className='border-b border-slate-100 p-4 dark:border-border'>
         <div className='sm:max-w-xs'>
-          <FieldLabel>Organisation</FieldLabel>
+          <FieldLabel>Company</FieldLabel>
           <Picker
-            ariaLabel='Organisation'
+            ariaLabel='Company'
             value={org}
             onChange={setOrg}
             options={(orgs.data ?? []).map((o) => ({ value: o.id, label: o.name }))}
-            placeholder={orgs.data?.length === 0 ? 'No organisations yet' : 'Pick an organisation'}
+            placeholder={orgs.data?.length === 0 ? 'No companies yet' : 'Pick a company'}
             disabled={orgs.data?.length === 0}
           />
         </div>
       </div>
       {!org ? (
-        <Empty title='Pick an organisation'>Its latest 500 events show here, newest first.</Empty>
+        <Empty title='Pick a company'>Its latest 500 events show here, newest first.</Empty>
       ) : activity.isError ? (
         <div className='p-4'>
           <ErrorNotice
@@ -96,7 +96,7 @@ export function ActivityTab({ workspace }: { workspace: PartnerWorkspace }) {
         </div>
       ) : !activity.data?.length ? (
         <Empty title='Nothing yet'>
-          Nobody from this organisation has done anything that is logged.
+          Nobody from this company has done anything that is logged.
         </Empty>
       ) : (
         <TableShell scroll>

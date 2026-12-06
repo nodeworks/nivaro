@@ -34,21 +34,21 @@ export function PreviewTab({ workspace }: { workspace: PartnerWorkspace }) {
     <Section
       title={
         <span className='flex items-center gap-2'>
-          <Eye className='h-4 w-4 text-slate-400' aria-hidden /> View as a partner organisation
+          <Eye className='h-4 w-4 text-slate-400' aria-hidden /> View as a partner company
         </span>
       }
-      description='What the organisation would get, read through the same wall and field view as the partner API. A stand-in for the organisation is used; no real partner account is signed in.'
+      description='What the company would get, read through the same wall and field view as the partner API. A stand-in for the company is used; no real partner account is signed in.'
     >
       <div className='border-b border-slate-100 p-4 dark:border-border'>
         <div className='grid gap-3 sm:grid-cols-2 lg:max-w-2xl'>
           <div>
-            <FieldLabel>Organisation</FieldLabel>
+            <FieldLabel>Company</FieldLabel>
             <Picker
-              ariaLabel='Preview as organisation'
+              ariaLabel='Preview as company'
               value={org}
               onChange={setOrg}
               options={(orgs.data ?? []).map((o) => ({ value: o.id, label: o.name }))}
-              placeholder='Pick an organisation'
+              placeholder='Pick a company'
             />
           </div>
           <div>
@@ -70,8 +70,8 @@ export function PreviewTab({ workspace }: { workspace: PartnerWorkspace }) {
         </div>
       </div>
       {!org || !collection ? (
-        <Empty title='Pick an organisation and a collection'>
-          The first 50 records the organisation can see show here, with only the fields in its view.
+        <Empty title='Pick a company and a collection'>
+          The first 50 records the company can see show here, with only the fields in its view.
         </Empty>
       ) : preview.isError ? (
         <div className='p-4'>
@@ -86,7 +86,7 @@ export function PreviewTab({ workspace }: { workspace: PartnerWorkspace }) {
           <Skeleton className='h-8 w-full' />
         </div>
       ) : rows.length === 0 ? (
-        <Empty title='This organisation sees no records here'>
+        <Empty title='This company sees no records here'>
           Nothing in {collection} is shared with it, through a sharing field or a share.
         </Empty>
       ) : (

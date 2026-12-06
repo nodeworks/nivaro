@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { PartnerShare } from './api'
 
 // The By record view lists what the server sends, including rows a sharing field gives
-// (source 'field', id null, removable false): they read "From the <field> field", offer no
+// (source 'field', id null, removable false): they read "Named in <field>", offer no
 // "Stop sharing", and never key on the null id.
 
 vi.mock('@/lib/api', () => ({ api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
@@ -60,8 +60,8 @@ describe('SharesTab By record', () => {
     expect(rows).toHaveLength(2)
     const field = rows[1]
     expect(field.textContent).toContain('Cobalt Co')
-    expect(field.textContent).toContain('From Logistics')
-    expect(field.textContent).not.toContain('By hand')
+    expect(field.textContent).toContain('Named in Logistics')
+    expect(field.textContent).not.toContain('Added by hand')
     expect(field.querySelector('button')).toBeNull()
     expect(field.querySelector('[data-share-field-why]')?.textContent).toMatch(/Logistics/)
     // The manual row keeps its action.
@@ -104,6 +104,6 @@ describe('SharesTab By record', () => {
   it('the empty state no longer says field rows are hidden', () => {
     renderTable([], 'record')
     expect(document.body.textContent).not.toMatch(/do not show here/)
-    expect(document.body.textContent).toMatch(/No organisation sees this record/)
+    expect(document.body.textContent).toMatch(/No company sees this record/)
   })
 })

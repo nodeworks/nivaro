@@ -1,6 +1,6 @@
 import { ConfirmButton, ErrorNotice, useUnsavedWork } from '@nivaro/shared'
 import { AlertTriangle, Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { SimpleSelect } from '@/components/ui/simple-select'
@@ -28,6 +28,7 @@ import {
   viewableFields
 } from './api'
 import {
+  Advanced,
   Empty,
   FieldLabel,
   MultiPicker,
@@ -99,21 +100,64 @@ const inputOf = (v: PartnerView): PartnerViewInput => ({
   form_layout: v.form_layout
 })
 
+/** A titled group inside the Advanced fold: no border of its own (never a card in a card). */
+function Group({
+  title,
+  description,
+  children
+}: {
+  title: string
+  description?: string
+  children: ReactNode
+}) {
+  return (
+    <div className='border-t border-slate-100 pt-5 first:border-t-0 first:pt-0 dark:border-border'>
+      <h4 className='text-[13px] font-semibold text-slate-900 dark:text-foreground'>{title}</h4>
+      {description && (
+        <p className='mt-0.5 max-w-[70ch] text-[12px] text-slate-500 dark:text-muted-foreground'>
+          {description}
+        </p>
+      )}
+      <div className='mt-3 space-y-4'>{children}</div>
+    </div>
+  )
+}
+
+const sameSet = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((x) => b.some((y) => y.toLowerCase() === x.toLowerCase()))
+
+/** One line for the closed Advanced fold: how records arrive, what partners may change. */
+export function advancedSummary(v: PartnerViewInput, reach: Reach): string {
+  const how =
+    reach === 'field' && v.share_field
+      ? `Shared by the ${v.share_field} field`
+      : reach === 'child'
+        ? 'Rows a company adds under a shared record'
+        : 'Shared by hand or automatically'
+  const change = v.writable.length
+    ? `can change ${v.writable.length} field${v.writable.length === 1 ? '' : 's'}`
+    : "partners can't change anything"
+  const steps = v.transitions.length
+    ? `${v.transitions.length} step${v.transitions.length === 1 ? '' : 's'}`
+    : null
+  return [how, change, v.may_create ? 'can add records' : null, steps].filter(Boolean).join(' · ')
+}
+
 const REACH_OPTIONS: Array<{ value: Reach; label: string; hint: string }> = [
   {
     value: 'field',
-    label: 'A field names the organisation',
-    hint: 'Records reach every organisation their sharing field names, read live.'
+    label: 'A field on the record names the company',
+    hint: 'Each company sees the records whose field names it, checked live.'
   },
   {
     value: 'child',
-    label: 'Rows owned by an organisation',
-    hint: 'Child rows a partner adds under a record shared with them (quotes, replies).'
+    label: 'Rows a company adds',
+    hint: 'Replies or quotes a company adds under a record shared with it.'
   },
   {
     value: 'manual',
-    label: 'Only shared by hand or by a flow',
-    hint: 'No field gives access; records reach an organisation only through a share.'
+    label: 'Shared by hand or automatically',
+    hint: 'A record reaches a company only when staff, a flow or an extension shares it.'
   }
 ]
 
@@ -141,13 +185,19 @@ function ViewEditor({
   const [draft, setDraft] = useState<PartnerViewInput>(initial)
   const [reach, setReach] = useState<Reach>(reachOf(initial))
   const [saveWarnings, setSaveWarnings] = useState<string[] | null>(null)
+  // "Filter and sort by the visible fields" is the default; a different list is an Advanced choice.
+  const filterSameOf = (v: PartnerViewInput) =>
+    !view || (v.readable.length > 0 && sameSet(v.filterable, v.readable))
+  const [filterSame, setFilterSame] = useState(filterSameOf(initial))
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the saved view changes
   useEffect(() => {
     setDraft(initial)
     setReach(reachOf(initial))
+    setFilterSame(filterSameOf(initial))
     setSaveWarnings(null)
   }, [initial])
-  const dirty = !view || !same(draft, initial)
-  useUnsavedWork(!!view && dirty, `Partner view for ${collection}`)
+  const dirty = !view || !same(draft, initial) || filterSame !== filterSameOf(initial)
+  useUnsavedWork(!!view && dirty, `What partners see in ${collection}`)
 
   const fields = useMemo(() => viewableFields(meta.data), [meta.data])
   const fieldBy = useMemo(() => new Map(fields.map((f) => [f.field.toLowerCase(), f])), [fields])
@@ -197,7 +247,11 @@ function ViewEditor({
   const setReadable = (readable: string[]) => {
     const keep = (list: string[]) =>
       list.filter((f) => readable.some((r) => r.toLowerCase() === f.toLowerCase()))
-    set({ readable, writable: keep(draft.writable), filterable: keep(draft.filterable) })
+    set({
+      readable,
+      writable: keep(draft.writable),
+      filterable: filterSame ? readable : keep(draft.filterable)
+    })
   }
   const changeReach = (r: Reach) => {
     setReach(r)
@@ -205,16 +259,22 @@ function ViewEditor({
     if (r !== 'child') set({ owner_field: null, parent_field: null })
   }
 
-  const save = usePartnerMutation(() => partnerApi.saveView(workspace.id, collection, draft))
+  const save = usePartnerMutation(() =>
+    partnerApi.saveView(
+      workspace.id,
+      collection,
+      filterSame ? { ...draft, filterable: draft.readable } : draft
+    )
+  )
   const remove = usePartnerMutation(() => partnerApi.deleteView(workspace.id, collection))
   const onSave = () =>
     save.mutate(undefined, {
       onSuccess: (res) => {
         setSaveWarnings(res.warnings ?? [])
-        toast.success(`Partner view for ${collection} saved`)
+        toast.success(`${collection} saved`)
         onSaved()
       },
-      onError: (err) => toastPartnerError(err, 'Could not save the partner view')
+      onError: (err) => toastPartnerError(err, 'Could not save what partners see')
     })
 
   const warnings = groupWarnings(saveWarnings ?? view?.warnings ?? [])
@@ -236,19 +296,19 @@ function ViewEditor({
 
       <Section
         title='What partners see'
-        description='Only these fields ever leave the server for a partner. Nothing else is readable, filterable or sortable.'
+        description='Only these fields ever leave the server for a partner. Everything else stays hidden.'
       >
         <div className='space-y-4 p-4'>
           <div>
             <FieldLabel hint='Real columns of the collection. Lists of related rows cannot be shared.'>
-              Readable fields
+              Visible fields
             </FieldLabel>
             <MultiPicker
-              ariaLabel='Readable fields'
+              ariaLabel='Visible fields'
               value={draft.readable}
               onChange={setReadable}
               options={readableOptions}
-              placeholder='Pick the fields partners may read'
+              placeholder='Pick the fields partners see'
             />
             {risky.length > 0 && (
               <WarningNote className='mt-2'>
@@ -261,34 +321,23 @@ function ViewEditor({
               </WarningNote>
             )}
           </div>
-          <div>
-            <FieldLabel hint='Filter and sort are refused on any other field.'>
-              Filterable and sortable
-            </FieldLabel>
-            <MultiPicker
-              ariaLabel='Filterable and sortable fields'
-              value={draft.filterable}
-              onChange={(filterable) => set({ filterable })}
-              options={fromReadable}
-              placeholder={
-                draft.readable.length
-                  ? 'Pick from the readable fields'
-                  : 'Pick readable fields first'
-              }
-              emptyText='Only readable fields can be filterable'
-              disabled={!draft.readable.length}
-            />
-          </div>
         </div>
       </Section>
 
-      <Section
-        title='How records reach an organisation'
-        description='The wall checks this live on every request; removing an organisation from the field takes the record away at once.'
+      <Advanced
+        defaultOpen={!view || warnings.length > 0}
+        summary={
+          view && dirty
+            ? `Unsaved changes · ${advancedSummary(draft, reach)}`
+            : advancedSummary(draft, reach)
+        }
       >
-        <div className='space-y-4 p-4'>
+        <Group
+          title='How records reach a company'
+          description='Checked live on every request: take the company off the record and it loses the record at once.'
+        >
           <fieldset
-            aria-label='How records reach an organisation'
+            aria-label='How records reach a company'
             className='m-0 grid min-w-0 gap-2 border-0 p-0 lg:grid-cols-3'
           >
             {REACH_OPTIONS.map((o) => (
@@ -324,10 +373,10 @@ function ViewEditor({
                     </>
                   }
                 >
-                  Sharing field
+                  Field that names the company
                 </FieldLabel>
                 <Picker
-                  ariaLabel='Sharing field'
+                  ariaLabel='Field that names the company'
                   value={draft.share_field ?? ''}
                   onChange={(v) => set({ share_field: v || null })}
                   options={orgLinks.map((f) => ({ value: f, label: f }))}
@@ -336,11 +385,9 @@ function ViewEditor({
                 />
               </div>
               <div>
-                <FieldLabel hint='What an organisation named in the field may do.'>
-                  Share level
-                </FieldLabel>
+                <FieldLabel hint='What a company named in the field may do.'>Access</FieldLabel>
                 <SimpleSelect
-                  ariaLabel='Share level'
+                  ariaLabel='Access'
                   value={draft.share_field_may}
                   onChange={(v) => set({ share_field_may: v as PartnerMay })}
                   options={MAY_OPTIONS}
@@ -353,11 +400,11 @@ function ViewEditor({
           {reach === 'child' && (
             <div className='grid gap-4 sm:grid-cols-2'>
               <div>
-                <FieldLabel hint={<>Set by the server to the partner's organisation on create.</>}>
-                  Owner field
+                <FieldLabel hint={<>Set to the partner's company when they add a row.</>}>
+                  Company field
                 </FieldLabel>
                 <Picker
-                  ariaLabel='Owner field'
+                  ariaLabel='Company field'
                   value={draft.owner_field ?? ''}
                   onChange={(v) => set({ owner_field: v || null })}
                   options={m2oFields(meta.data, org).map((f) => ({ value: f, label: f }))}
@@ -365,9 +412,7 @@ function ViewEditor({
                 />
               </div>
               <div>
-                <FieldLabel hint='The shared record a child row hangs under.'>
-                  Parent field
-                </FieldLabel>
+                <FieldLabel hint='The shared record a row hangs under.'>Parent field</FieldLabel>
                 <Picker
                   ariaLabel='Parent field'
                   value={draft.parent_field ?? ''}
@@ -390,31 +435,71 @@ function ViewEditor({
 
           {reach === 'manual' && (
             <p className='text-[12px] text-slate-500 dark:text-muted-foreground'>
-              Records of this collection reach an organisation only from the Shares tab or a flow's
-              Partner share step.
+              Share records from the Who sees what tab, a flow's Partner share step, or an
+              extension.
             </p>
           )}
-        </div>
-      </Section>
+        </Group>
 
-      <Section
-        title='What partners may do'
-        description='Edits need a share at "Read, reply and edit" (or the organisation owning the row). The sharing, owner and parent fields are never writable.'
-      >
-        <div className='space-y-4 p-4'>
+        <Group title='Filter and sort'>
+          <div className='flex items-start justify-between gap-4'>
+            <span>
+              <span
+                id='partner-filter-same'
+                className='block text-[12px] font-medium text-slate-700 dark:text-foreground'
+              >
+                Partners can filter and sort by every visible field
+              </span>
+              <span className='block text-[11px] text-slate-500 dark:text-muted-foreground'>
+                Turn off to pick fewer.
+              </span>
+            </span>
+            <Switch
+              aria-labelledby='partner-filter-same'
+              checked={filterSame}
+              onCheckedChange={(v) => {
+                setFilterSame(v)
+                if (v) set({ filterable: draft.readable })
+              }}
+            />
+          </div>
+          {!filterSame && (
+            <div>
+              <FieldLabel hint='Filter and sort are refused on any other field.'>
+                Filter and sort by
+              </FieldLabel>
+              <MultiPicker
+                ariaLabel='Filterable and sortable fields'
+                value={draft.filterable}
+                onChange={(filterable) => set({ filterable })}
+                options={fromReadable}
+                placeholder={
+                  draft.readable.length
+                    ? 'Pick from the visible fields'
+                    : 'Pick visible fields first'
+                }
+                emptyText='Only visible fields can be filtered'
+                disabled={!draft.readable.length}
+              />
+            </div>
+          )}
+        </Group>
+
+        <Group
+          title='What partners can change'
+          description='Changes need "Can edit" access (or the company owning the row). The fields that decide who sees a record are never changeable.'
+        >
           <div>
-            <FieldLabel>Writable fields</FieldLabel>
+            <FieldLabel>Fields partners can change</FieldLabel>
             <MultiPicker
-              ariaLabel='Writable fields'
+              ariaLabel='Fields partners can change'
               value={draft.writable}
               onChange={(writable) => set({ writable })}
               options={writableOptions}
               placeholder={
-                draft.readable.length
-                  ? 'Pick from the readable fields'
-                  : 'Pick readable fields first'
+                draft.readable.length ? 'Pick from the visible fields' : 'Pick visible fields first'
               }
-              emptyText='Only readable fields can be writable'
+              emptyText='Only visible fields can be changed'
               disabled={!draft.readable.length}
             />
           </div>
@@ -424,11 +509,11 @@ function ViewEditor({
                 id='partner-may-create'
                 className='block text-[12px] font-medium text-slate-700 dark:text-foreground'
               >
-                Partners may create records
+                Partners can add records
               </span>
               <span className='block text-[11px] text-slate-500 dark:text-muted-foreground'>
-                Uses the writable fields. For child rows the parent must be shared at reply or
-                higher.
+                Uses the fields above. For rows under a record, that record needs "Can reply" or
+                more.
               </span>
             </span>
             <Switch
@@ -439,24 +524,24 @@ function ViewEditor({
           </div>
           <div className='grid gap-4 sm:grid-cols-2'>
             <div>
-              <FieldLabel hint='Moves on this collection’s pipeline a partner may run.'>
-                Partner moves
+              <FieldLabel hint='Pipeline steps on this collection a partner may take.'>
+                Steps partners can take
               </FieldLabel>
               <MultiPicker
-                ariaLabel='Partner moves'
+                ariaLabel='Steps partners can take'
                 value={draft.transitions}
                 onChange={(t) => set({ transitions: t })}
                 options={transitions.data ?? []}
-                placeholder={transitions.isLoading ? 'Loading moves…' : 'None'}
+                placeholder={transitions.isLoading ? 'Loading steps…' : 'None'}
                 emptyText='No pipeline is bound to this collection'
               />
             </div>
             <div>
-              <FieldLabel hint='Fields outside the view are removed from it for partners.'>
-                Partner form
+              <FieldLabel hint='Fields partners cannot see are removed from it.'>
+                Form partners use
               </FieldLabel>
               <Picker
-                ariaLabel='Partner form'
+                ariaLabel='Form partners use'
                 value={draft.form_layout ?? ''}
                 onChange={(v) => set({ form_layout: v || null })}
                 options={(layouts.data ?? []).map((l) => ({ value: String(l.id), label: l.name }))}
@@ -465,14 +550,14 @@ function ViewEditor({
               />
             </div>
           </div>
-        </div>
-      </Section>
+        </Group>
+      </Advanced>
 
       <div className='flex flex-wrap items-center justify-between gap-3'>
         {view ? (
           <ConfirmButton
-            title={`Stop sharing ${collection} with partners`}
-            confirmLabel='Remove the view?'
+            title={`Stop showing ${collection} to partners`}
+            confirmLabel='Stop showing it?'
             disabled={remove.isPending}
             onConfirm={() =>
               remove.mutate(undefined, {
@@ -480,13 +565,13 @@ function ViewEditor({
                   toast.success(`${collection} is no longer shown to partners`)
                   onRemoved()
                 },
-                onError: (err) => toastPartnerError(err, 'Could not remove the partner view')
+                onError: (err) => toastPartnerError(err, 'Could not stop showing it')
               })
             }
             className='inline-flex h-9 items-center gap-1.5 rounded-md border border-red-200 px-3 text-[12px] font-medium text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/30'
             armedClassName='border-red-600 bg-red-600 text-white hover:bg-red-700 dark:bg-red-600 dark:text-white'
           >
-            <Trash2 className='h-3.5 w-3.5' /> Remove view
+            <Trash2 className='h-3.5 w-3.5' /> Stop showing to partners
           </ConfirmButton>
         ) : (
           <span />
@@ -500,6 +585,7 @@ function ViewEditor({
               onClick={() => {
                 setDraft(initial)
                 setReach(reachOf(initial))
+                setFilterSame(filterSameOf(initial))
               }}
             >
               Discard changes
@@ -512,7 +598,7 @@ function ViewEditor({
             disabled={!dirty || save.isPending || !draft.readable.length}
             onClick={onSave}
           >
-            {save.isPending ? 'Saving…' : view ? 'Save view' : 'Create view'}
+            {save.isPending ? 'Saving…' : view ? 'Save' : 'Show to partners'}
           </Button>
         </div>
       </div>
@@ -536,7 +622,7 @@ export function CollectionsTab({ workspace }: { workspace: PartnerWorkspace }) {
     return (
       <ErrorNotice
         error={views.error}
-        what='the collection views'
+        what='the collections partners see'
         onRetry={() => views.refetch()}
       />
     )
@@ -544,7 +630,7 @@ export function CollectionsTab({ workspace }: { workspace: PartnerWorkspace }) {
   return (
     <div className='grid gap-5 lg:grid-cols-[260px_minmax(0,1fr)]'>
       <div className='space-y-3'>
-        <Section title='Collections partners use'>
+        <Section title='Collections partners see'>
           {views.isLoading ? (
             <div className='space-y-2 p-3'>
               <Skeleton className='h-9 w-full' />
@@ -576,10 +662,10 @@ export function CollectionsTab({ workspace }: { workspace: PartnerWorkspace }) {
                         </span>
                         <span className='block truncate text-[11px] text-slate-600 dark:text-muted-foreground'>
                           {v.share_field
-                            ? `Shared by ${v.share_field}`
+                            ? `Named in ${v.share_field}`
                             : v.owner_field
-                              ? `Owned rows under ${v.parent_field}`
-                              : 'Shared by hand'}
+                              ? `Rows added under ${v.parent_field}`
+                              : 'Shared by hand or automatically'}
                           {` · ${v.readable.length} field${v.readable.length === 1 ? '' : 's'}`}
                         </span>
                       </span>
@@ -647,8 +733,7 @@ export function CollectionsTab({ workspace }: { workspace: PartnerWorkspace }) {
           !views.isLoading && (
             <Section title='Start with a collection'>
               <Empty title='Partners see nothing yet'>
-                Add a collection on the left, then choose which of its fields partners read and how
-                its records reach an organisation.
+                Add a collection on the left, then pick which of its fields partners see.
               </Empty>
             </Section>
           )

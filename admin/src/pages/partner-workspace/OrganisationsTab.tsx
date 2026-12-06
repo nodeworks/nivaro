@@ -78,12 +78,11 @@ function NewOrgForm({
   )
   return (
     <Section
-      title='New organisation'
+      title='New company'
       description={
         <>
-          Each organisation is one record of{' '}
-          <span className='font-mono'>{workspace.org_collection}</span>. Sharing fields name that
-          record.
+          Each company is one record of{' '}
+          <span className='font-mono'>{workspace.org_collection}</span>.
         </>
       }
     >
@@ -99,14 +98,14 @@ function NewOrgForm({
               setDomains('')
               onCreated(o.id)
             },
-            onError: (err) => toastPartnerError(err, 'Could not create the organisation')
+            onError: (err) => toastPartnerError(err, 'Could not create the company')
           })
         }}
       >
         <div>
-          <FieldLabel>Linked record</FieldLabel>
+          <FieldLabel>Record it stands for</FieldLabel>
           <Picker
-            ariaLabel='Linked record'
+            ariaLabel='Record it stands for'
             value={linked}
             onChange={(v) => {
               setLinked(v)
@@ -124,8 +123,8 @@ function NewOrgForm({
             value={name}
             onChange={(e) => setName(e.target.value)}
             className='h-9 text-[12px]'
-            placeholder='Organisation name'
-            aria-label='Organisation name'
+            placeholder='Company name'
+            aria-label='Company name'
           />
         </div>
         <div>
@@ -174,12 +173,13 @@ function MemberRow({ m }: { m: PartnerMember }) {
         <Switch
           checked={m.isOrgAdmin}
           disabled={update.isPending || disabled}
-          aria-label={`${m.name || m.email} is an organisation admin`}
+          aria-label={`${m.name || m.email} can invite coworkers`}
           onCheckedChange={(v) =>
             update.mutate(
               { is_org_admin: v },
               {
-                onError: (err) => toastPartnerError(err, 'Could not change the organisation admin')
+                onError: (err) =>
+                  toastPartnerError(err, 'Could not change who can invite coworkers')
               }
             )
           }
@@ -188,21 +188,21 @@ function MemberRow({ m }: { m: PartnerMember }) {
       <td className={`${TD} text-right`}>
         <div className='flex items-center justify-end gap-1.5'>
           <ConfirmButton
-            title='Reset second factor'
-            confirmLabel='Reset factor?'
+            title='Reset sign-in code'
+            confirmLabel='Reset code?'
             disabled={reset.isPending}
             onConfirm={() =>
               reset.mutate(undefined, {
                 onSuccess: () =>
-                  toast.success(`${m.email} sets up a new second factor at next sign-in`),
-                onError: (err) => toastPartnerError(err, 'Could not reset the second factor')
+                  toast.success(`${m.email} sets up their sign-in code again at next sign-in`),
+                onError: (err) => toastPartnerError(err, 'Could not reset the sign-in code')
               })
             }
             className={QUIET_BTN}
             armedClassName={ARMED}
           >
             <ShieldCheck className='h-3.5 w-3.5' />
-            <span className='hidden sm:inline'>Reset factor</span>
+            <span className='hidden sm:inline'>Reset sign-in code</span>
           </ConfirmButton>
           {disabled ? (
             <button
@@ -212,36 +212,44 @@ function MemberRow({ m }: { m: PartnerMember }) {
               onClick={() =>
                 update.mutate(
                   { status: 'active' },
-                  { onError: (err) => toastPartnerError(err, 'Could not enable the member') }
+                  { onError: (err) => toastPartnerError(err, 'Could not turn this person back on') }
                 )
               }
             >
-              Enable
+              Turn on
             </button>
           ) : (
             <ConfirmButton
-              title={`Disable ${m.email}`}
-              confirmLabel='Disable?'
+              title={`Turn off ${m.email}`}
+              confirmLabel='Turn off?'
               disabled={update.isPending}
               onConfirm={() =>
                 update.mutate(
                   { status: 'disabled' },
                   {
-                    onSuccess: () => toast.success(`${m.email} is signed out and disabled`),
-                    onError: (err) => toastPartnerError(err, 'Could not disable the member')
+                    onSuccess: () => toast.success(`${m.email} is signed out and turned off`),
+                    onError: (err) => toastPartnerError(err, 'Could not turn this person off')
                   }
                 )
               }
               className={QUIET_BTN}
               armedClassName={ARMED}
             >
-              Disable
+              Turn off
             </ConfirmButton>
           )}
         </div>
       </td>
     </tr>
   )
+}
+
+const INVITE_STATE: Record<string, string> = {
+  waiting: 'Needs approval',
+  open: 'Sent',
+  used: 'Accepted',
+  revoked: 'Cancelled',
+  expired: 'Expired'
 }
 
 function OrgDetail({ org }: { org: PartnerOrg }) {
@@ -276,7 +284,7 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
             {org.name} <StatusPill status={org.status} />
           </span>
         }
-        description={`Linked record #${org.linked_item}`}
+        description={`Record #${org.linked_item}`}
         actions={
           isDisabled ? (
             <button
@@ -287,33 +295,35 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
                 update.mutate(
                   { status: 'active' },
                   {
-                    onSuccess: () => toast.success(`${org.name} enabled`),
-                    onError: (err) => toastPartnerError(err, 'Could not enable the organisation')
+                    onSuccess: () => toast.success(`${org.name} turned back on`),
+                    onError: (err) => toastPartnerError(err, 'Could not turn the company back on')
                   }
                 )
               }
             >
-              Enable
+              Turn on
             </button>
           ) : (
             <ConfirmButton
-              title={`Disable ${org.name}`}
-              confirmLabel='Disable everyone?'
+              title={`Turn off ${org.name}`}
+              confirmLabel='Turn off everyone?'
               disabled={update.isPending}
               onConfirm={() =>
                 update.mutate(
                   { status: 'disabled' },
                   {
                     onSuccess: () =>
-                      toast.success(`${org.name} disabled: sessions ended, invites voided`),
-                    onError: (err) => toastPartnerError(err, 'Could not disable the organisation')
+                      toast.success(
+                        `${org.name} turned off: everyone signed out, invites cancelled`
+                      ),
+                    onError: (err) => toastPartnerError(err, 'Could not turn the company off')
                   }
                 )
               }
               className={cn(QUIET_BTN, 'text-red-600 dark:text-red-400')}
               armedClassName={ARMED}
             >
-              Disable organisation
+              Turn off company
             </ConfirmButton>
           )
         }
@@ -325,8 +335,8 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
             update.mutate(
               { name: name.trim(), email_domains: splitDomains(domains) },
               {
-                onSuccess: () => toast.success('Organisation saved'),
-                onError: (err) => toastPartnerError(err, 'Could not save the organisation')
+                onSuccess: () => toast.success('Company saved'),
+                onError: (err) => toastPartnerError(err, 'Could not save the company')
               }
             )
           }}
@@ -362,10 +372,7 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
         </form>
       </Section>
 
-      <Section
-        title='Members'
-        description='Disabling a member ends their sessions and live stream at once.'
-      >
+      <Section title='People' description='Turning someone off signs them out everywhere at once.'>
         {members.isError ? (
           <div className='p-4'>
             <ErrorNotice
@@ -379,14 +386,14 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
             <Skeleton className='h-10 w-full' />
           </div>
         ) : !members.data?.length ? (
-          <Empty title='No members yet'>Invite the organisation's first person below.</Empty>
+          <Empty title='No one yet'>Invite the company's first person below.</Empty>
         ) : (
           <TableShell>
             <thead>
               <tr>
                 <th className={TH}>Person</th>
                 <th className={`${TH} ${WIDE}`}>Status</th>
-                <th className={TH}>Org admin</th>
+                <th className={TH}>Can invite coworkers</th>
                 <th className={TH}>
                   <span className='sr-only'>Actions</span>
                 </th>
@@ -403,17 +410,17 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
 
       <Section
         title='Invites'
-        description='Codes last 7 days and work once. Coworkers an organisation admin invites from other domains wait here for approval.'
+        description='Invites last 7 days and work once. When a company’s own person invites someone outside the company’s email domains, it waits here for your approval.'
       >
         {noHost && (
           <WarningNote className='mx-4 mt-4'>
             <p>
-              Invitation links point at a partner host, and this workspace has no active one yet.{' '}
+              Invites link to the portal’s web address, and it is not live yet.{' '}
               <Link
                 to={`/workspaces/${org.workspace_id}/partner/hosts`}
                 className='font-medium underline underline-offset-2'
               >
-                Set up a host
+                Set up the web address
               </Link>{' '}
               first.
             </p>
@@ -486,10 +493,7 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
                 <tr key={i.id}>
                   <td className={TD}>{i.email}</td>
                   <td className={TD}>
-                    <StatusPill
-                      status={i.state}
-                      label={i.state === 'waiting' ? 'Needs approval' : i.state}
-                    />
+                    <StatusPill status={i.state} label={INVITE_STATE[i.state] ?? i.state} />
                   </td>
                   <td
                     className={`${TD} ${WIDE} whitespace-nowrap text-slate-500 dark:text-muted-foreground`}
@@ -520,20 +524,20 @@ function OrgDetail({ org }: { org: PartnerOrg }) {
                       )}
                       {(i.state === 'waiting' || i.state === 'open') && (
                         <ConfirmButton
-                          title={`Revoke the invite for ${i.email}`}
-                          confirmLabel='Revoke?'
+                          title={`Cancel the invite for ${i.email}`}
+                          confirmLabel='Cancel invite?'
                           disabled={revoke.isPending}
                           onConfirm={() =>
                             revoke.mutate(i.id, {
-                              onSuccess: () => toast.success('Invite revoked'),
+                              onSuccess: () => toast.success('Invite cancelled'),
                               onError: (err) =>
-                                toastPartnerError(err, 'Could not revoke the invite')
+                                toastPartnerError(err, 'Could not cancel the invite')
                             })
                           }
                           className={QUIET_BTN}
                           armedClassName={ARMED}
                         >
-                          Revoke
+                          Cancel invite
                         </ConfirmButton>
                       )}
                     </div>
@@ -555,22 +559,20 @@ export function OrganisationsTab({ workspace }: { workspace: PartnerWorkspace })
   const current = list.find((o) => o.id === selected) ?? list[0] ?? null
 
   if (orgs.isError)
-    return (
-      <ErrorNotice error={orgs.error} what='the organisations' onRetry={() => orgs.refetch()} />
-    )
+    return <ErrorNotice error={orgs.error} what='the companies' onRetry={() => orgs.refetch()} />
 
   return (
     <>
       <NewOrgForm workspace={workspace} onCreated={setSelected} />
       <div className='grid gap-5 lg:grid-cols-[260px_minmax(0,1fr)]'>
-        <Section title={`Organisations${list.length ? ` (${list.length})` : ''}`}>
+        <Section title={`Companies${list.length ? ` (${list.length})` : ''}`}>
           {orgs.isLoading ? (
             <div className='space-y-2 p-3'>
               <Skeleton className='h-9 w-full' />
               <Skeleton className='h-9 w-full' />
             </div>
           ) : !list.length ? (
-            <Empty title='No organisations yet'>
+            <Empty title='No companies yet'>
               Create one above from a record of {workspace.org_collection}.
             </Empty>
           ) : (

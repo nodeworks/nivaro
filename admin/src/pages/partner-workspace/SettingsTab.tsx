@@ -18,7 +18,7 @@ import {
   useRoles,
   useUserCollections
 } from './api'
-import { FieldLabel, Picker, PRIMARY, Section } from './ui'
+import { Advanced, FieldLabel, Picker, PRIMARY, Section } from './ui'
 
 export type PartnerWorkspaceDraft = {
   name: string
@@ -62,7 +62,7 @@ export function PartnerWorkspaceFields({
         <Input
           value={draft.name}
           onChange={(e) => set({ name: e.target.value })}
-          placeholder='Supplier portal'
+          placeholder='Vendor portal'
           className='h-9 text-[12px]'
           aria-label='Name'
         />
@@ -71,14 +71,14 @@ export function PartnerWorkspaceFields({
         <FieldLabel
           hint={
             lockCollection
-              ? 'Fixed while organisations or collection views exist.'
-              : 'Each organisation is one record of this collection.'
+              ? 'Fixed once companies or visible collections exist.'
+              : 'Each company is one record of this collection.'
           }
         >
-          Organisation collection
+          Companies come from
         </FieldLabel>
         <Picker
-          ariaLabel='Organisation collection'
+          ariaLabel='Companies come from'
           value={draft.org_collection}
           onChange={(v) => set({ org_collection: v })}
           options={(collections.data ?? []).map((c) => ({
@@ -90,23 +90,11 @@ export function PartnerWorkspaceFields({
         />
       </div>
       <div>
-        <FieldLabel hint='Pages on partner hosts are served from here. https, origin only.'>
-          Front-end origin
-        </FieldLabel>
-        <Input
-          value={draft.frontend_origin}
-          onChange={(e) => set({ frontend_origin: e.target.value })}
-          placeholder='https://portal.example.com'
-          className='h-9 font-mono text-[12px]'
-          aria-label='Front-end origin'
-        />
-      </div>
-      <div>
-        <FieldLabel hint='Every partner proves a second factor at sign-in.'>
-          Second factor
+        <FieldLabel hint='After the password, every partner proves it is them a second way.'>
+          Second sign-in check
         </FieldLabel>
         <SimpleSelect
-          ariaLabel='Second factor'
+          ariaLabel='Second sign-in check'
           value={draft.second_factor}
           onChange={(v) => set({ second_factor: v as SecondFactorRule })}
           options={[
@@ -116,8 +104,8 @@ export function PartnerWorkspaceFields({
           className='h-9 text-[12px]'
         />
       </div>
-      <div className='md:col-span-2 md:max-w-[calc(50%-8px)]'>
-        <FieldLabel hint='Its policy applies under the field views. Roles with app or admin access cannot be used.'>
+      <div>
+        <FieldLabel hint='What partners may read and do, within the visible fields. Only roles without app or admin access.'>
           Partner role
         </FieldLabel>
         <Picker
@@ -128,6 +116,22 @@ export function PartnerWorkspaceFields({
           placeholder='No role: partners read nothing'
           noneLabel='No role'
         />
+      </div>
+      <div className='md:col-span-2'>
+        <Advanced bare summary={`Portal app address: ${draft.frontend_origin.trim() || 'not set'}`}>
+          <div className='md:max-w-[calc(50%-8px)]'>
+            <FieldLabel hint='The address of the portal website, like https://portal.example.com. Leave blank unless whoever set up the portal gave you one. Emails use it for links.'>
+              Portal app address
+            </FieldLabel>
+            <Input
+              value={draft.frontend_origin}
+              onChange={(e) => set({ frontend_origin: e.target.value })}
+              placeholder='https://portal.example.com'
+              className='h-9 font-mono text-[12px]'
+              aria-label='Portal app address'
+            />
+          </div>
+        </Advanced>
       </div>
     </div>
   )
@@ -152,7 +156,7 @@ export function SettingsTab({ workspace }: { workspace: PartnerWorkspace }) {
   useEffect(() => setDraft(initial), [initial])
   const dirty = JSON.stringify(draft) !== savedKey
   useUnsavedWork(dirty, 'Partner workspace settings')
-  // The server refuses a new organisation collection while organisations or views use it.
+  // The server refuses a new company collection while companies or views use it.
   const orgs = usePartnerOrgs(workspace.id)
   const views = usePartnerViews(workspace.id)
   const lockCollection = !!orgs.data?.length || !!views.data?.length
@@ -202,7 +206,7 @@ export function SettingsTab({ workspace }: { workspace: PartnerWorkspace }) {
 
       <Section
         title='Delete this partner workspace'
-        description='Removes its hosts and collection views. Organisations must be removed first; their history stays.'
+        description='Removes its hosts and collection views. Companies must be removed first; their history stays.'
         className='border-red-200 dark:border-red-900/50'
       >
         <div className='p-4'>

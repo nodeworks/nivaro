@@ -1,5 +1,5 @@
 import * as PopoverPrimitive from '@radix-ui/react-popover'
-import { AlertTriangle, Check, ChevronsUpDown, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronRight, ChevronsUpDown, X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -82,6 +82,18 @@ const PILL: Record<string, string> = {
   used: 'bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:ring-sky-900'
 }
 
+/** Plain words for the stored statuses ("disabled" reads as "Turned off" to staff). */
+const PILL_LABEL: Record<string, string> = {
+  active: 'Active',
+  pending: 'Pending',
+  disabled: 'Turned off',
+  revoked: 'Cancelled',
+  expired: 'Expired',
+  used: 'Accepted',
+  open: 'Sent',
+  waiting: 'Needs approval'
+}
+
 export function StatusPill({ status, label }: { status: string; label?: string }) {
   return (
     <span
@@ -90,8 +102,70 @@ export function StatusPill({ status, label }: { status: string; label?: string }
         PILL[status] ?? PILL.disabled
       )}
     >
-      {label ?? status.charAt(0).toUpperCase() + status.slice(1)}
+      {label ?? PILL_LABEL[status] ?? status.charAt(0).toUpperCase() + status.slice(1)}
     </span>
+  )
+}
+
+/**
+ * Settings most people never change, folded away. The summary line says what they are set to now,
+ * so a closed fold still tells the truth.
+ */
+export function Advanced({
+  summary,
+  defaultOpen,
+  bare,
+  children
+}: {
+  summary: ReactNode
+  defaultOpen?: boolean
+  /** Inside a bordered section already: no border of its own (never a card in a card). */
+  bare?: boolean
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(!!defaultOpen)
+  return (
+    <div
+      className={cn(
+        !bare && 'rounded-lg border border-slate-200 bg-white dark:border-border dark:bg-card'
+      )}
+    >
+      <button
+        type='button'
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={cn(
+          'flex w-full items-start gap-2 rounded-lg text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-nvr-cyan dark:hover:bg-muted/50',
+          bare ? '-mx-2 w-[calc(100%+1rem)] px-2 py-2' : 'px-4 py-3'
+        )}
+      >
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            'mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform duration-200 ease-out motion-reduce:transition-none dark:text-muted-foreground',
+            open && 'rotate-90'
+          )}
+        />
+        <span className='min-w-0'>
+          <span className='block text-[13px] font-semibold text-slate-900 dark:text-foreground'>
+            Advanced
+          </span>
+          <span className='mt-0.5 block text-[12px] text-slate-500 dark:text-muted-foreground'>
+            {summary}
+          </span>
+        </span>
+      </button>
+      {open && (
+        <div
+          className={cn(
+            'space-y-5',
+            bare ? 'pt-3' : 'border-t border-slate-100 p-4 dark:border-border'
+          )}
+        >
+          {children}
+        </div>
+      )}
+    </div>
   )
 }
 

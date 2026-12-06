@@ -47,6 +47,20 @@ export function shareFieldLabel(s: Pick<PartnerShare, 'fieldLabel' | 'sourceRef'
     .join(' ')
 }
 
+/** Where a hand or code share came from, in plain words: "Added automatically · Dec 4". */
+export function shareSourceText(s: Pick<PartnerShare, 'source' | 'createdAt'>): string {
+  const how = s.source === 'code' ? 'Added automatically' : 'Added by hand'
+  return s.createdAt ? `${how} · ${when(s.createdAt)}` : how
+}
+
+/** The tooltip on an automatic share: which extension or flow made it. */
+export function shareCodeTip(ref: string | null): string {
+  const r = (ref ?? '').trim()
+  if (r.startsWith('ext:')) return `By the ${r.slice(4)} extension`
+  if (r.startsWith('flow:')) return 'By a flow'
+  return r ? `By ${r}` : 'By a flow or an extension'
+}
+
 const mayLabel = (m: PartnerMay) => MAY_OPTIONS.find((o) => o.value === m)?.label ?? m
 
 export function ShareTable({
@@ -81,17 +95,17 @@ export function ShareTable({
     return (
       <Empty title='No shares'>
         {show === 'org'
-          ? 'Nothing was shared with this organisation by hand or by a flow. Records it reaches through a sharing field show under By record.'
-          : 'No organisation sees this record: nothing was shared by hand or by a flow, and no sharing field names one.'}
+          ? 'Nothing was shared with this company by hand or by a flow. Records it reaches through a sharing field show under By record.'
+          : 'No company sees this record: nothing was shared by hand or by a flow, and no sharing field names one.'}
       </Empty>
     )
   return (
     <TableShell>
       <thead>
         <tr>
-          <th className={TH}>{show === 'org' ? 'Record' : 'Organisation'}</th>
-          <th className={TH}>May</th>
-          <th className={`${TH} ${WIDE}`}>Source</th>
+          <th className={TH}>{show === 'org' ? 'Record' : 'Company'}</th>
+          <th className={TH}>Access</th>
+          <th className={`${TH} ${WIDE}`}>Why they see it</th>
           <th className={`${TH} ${WIDE}`}>Expires</th>
           <th className={TH}>
             <span className='sr-only'>Actions</span>
@@ -119,14 +133,16 @@ export function ShareTable({
             <td className={`${TD} ${WIDE}`}>
               {s.source === 'field' ? (
                 <span data-share-source='field'>
-                  <StatusPill status='active' label={`From ${shareFieldLabel(s)}`} />
-                </span>
-              ) : s.source === 'code' ? (
-                <span data-tip={s.sourceRef ?? undefined}>
-                  <StatusPill status='used' label='Flow' />
+                  <StatusPill status='active' label={`Named in ${shareFieldLabel(s)}`} />
                 </span>
               ) : (
-                <StatusPill status='disabled' label='By hand' />
+                <span
+                  data-share-source={s.source}
+                  data-tip={s.source === 'code' ? shareCodeTip(s.sourceRef) : undefined}
+                  className='text-[12px] text-slate-700 dark:text-foreground'
+                >
+                  {shareSourceText(s)}
+                </span>
               )}
             </td>
             <td className={`${TD} ${WIDE} whitespace-nowrap`}>
@@ -209,8 +225,8 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
   return (
     <>
       <Section
-        title='Shares'
-        description='Shares made by hand, by a flow, or by the record’s sharing field. Hand and flow shares add to what the field already gives.'
+        title='Who sees what'
+        description='Every record a company can see, and why: added by hand, added automatically, or named in a field on the record.'
         actions={
           <fieldset
             aria-label='List shares by'
@@ -218,7 +234,7 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
           >
             {(
               [
-                ['org', 'By organisation'],
+                ['org', 'By company'],
                 ['record', 'By record']
               ] as const
             ).map(([k, label]) => (
@@ -243,13 +259,13 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
         <div className='grid gap-3 border-b border-slate-100 p-4 sm:grid-cols-2 dark:border-border'>
           {by === 'org' ? (
             <div>
-              <FieldLabel>Organisation</FieldLabel>
+              <FieldLabel>Company</FieldLabel>
               <Picker
-                ariaLabel='Organisation'
+                ariaLabel='Company'
                 value={org}
                 onChange={setOrg}
                 options={orgOptions}
-                placeholder='Pick an organisation'
+                placeholder='Pick a company'
               />
             </div>
           ) : (
@@ -265,7 +281,7 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
                 />
               </div>
               <div>
-                <FieldLabel>Record id</FieldLabel>
+                <FieldLabel>Record ID</FieldLabel>
                 <Input
                   value={item}
                   onChange={(e) => setItem(e.target.value)}
@@ -280,15 +296,15 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
         {(by === 'org' ? org : collection && item.trim()) ? (
           <ShareTable query={by === 'org' ? byOrg : byRecord} show={by} />
         ) : (
-          <Empty title={by === 'org' ? 'Pick an organisation' : 'Pick a collection and a record'}>
-            Its shares list here, with where each came from.
+          <Empty title={by === 'org' ? 'Pick a company' : 'Pick a collection and a record'}>
+            The records it can see list here, with why.
           </Empty>
         )}
       </Section>
 
       <Section
         title='Share a record'
-        description='The organisation is told when a record is shared with it.'
+        description='The company is told when a record is shared with it.'
       >
         <form
           className='grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-[1fr_1fr_120px_180px_160px_auto] xl:items-end'
@@ -310,13 +326,13 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
           }}
         >
           <div>
-            <FieldLabel>Organisation</FieldLabel>
+            <FieldLabel>Company</FieldLabel>
             <Picker
-              ariaLabel='Share with organisation'
+              ariaLabel='Share with company'
               value={form.org}
               onChange={(v) => setForm((f) => ({ ...f, org: v }))}
               options={orgOptions}
-              placeholder='Pick an organisation'
+              placeholder='Pick a company'
             />
           </div>
           <div>
@@ -333,7 +349,7 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
             />
           </div>
           <div>
-            <FieldLabel>Record id</FieldLabel>
+            <FieldLabel>Record ID</FieldLabel>
             <Input
               value={form.item}
               onChange={(e) => setForm((f) => ({ ...f, item: e.target.value }))}
@@ -342,7 +358,7 @@ export function SharesTab({ workspace }: { workspace: PartnerWorkspace }) {
             />
           </div>
           <div>
-            <FieldLabel>May</FieldLabel>
+            <FieldLabel>Access</FieldLabel>
             <SimpleSelect
               ariaLabel='Share level'
               value={form.may}

@@ -146,9 +146,9 @@ export interface CollectionMeta {
 }
 
 export const MAY_OPTIONS: Array<{ value: PartnerMay; label: string }> = [
-  { value: 'read', label: 'Read' },
-  { value: 'reply', label: 'Read and reply' },
-  { value: 'edit', label: 'Read, reply and edit' }
+  { value: 'read', label: 'Can view' },
+  { value: 'reply', label: 'Can reply' },
+  { value: 'edit', label: 'Can edit' }
 ]
 
 const P = '/admin/partner'

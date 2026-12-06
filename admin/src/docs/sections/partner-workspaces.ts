@@ -25,36 +25,40 @@ export const partnerWorkspacesGuide: DocSection = {
     { type: 'h2', id: 'partner-workspaces-setup', text: 'Configure a partner workspace' },
     {
       type: 'p',
-      text: 'Workspaces page → New partner workspace. Its configuration page has these tabs, in this order:'
+      text: 'Workspaces page → New partner workspace. Its configuration page has these tabs, in this order. The admin calls organisations "companies", the host the "web address" and its proof the "security key"; the API and this guide keep the technical names. Settings most people never change sit under an Advanced fold whose one-line summary says what they are set to.'
     },
     {
       type: 'table',
       head: ['Tab', 'What you set'],
       rows: [
         [
-          'Hosts',
-          'Add the host names partners use (a new host is `pending` and has no proof yet), generate its proof, set it active, disable it. See "Hosts and the edge" below. Host rows belong to one environment and are never promoted between environments (`nivaro_partner_hosts` is skipped by promote, and an environment refresh keeps the target’s own rows).'
+          'Setup',
+          'The checklist the page opens on: web address live (active, with its security key unless Nivaro Cloud), partner role set, at least one collection with visible fields and no warnings, at least one active company. Each open step links to the tab that finishes it.'
         ],
         [
-          'Collections',
-          'The field view per collection: readable, writable and filterable fields (all must be real columns, not relation aliases; writable and filterable must be inside readable; the sharing, owner and parent fields are never writable), may-create, either a sharing field, or an owner field plus a parent field (one or the other, never both) for rows an organisation creates, the allowed pipeline moves, and the form layout. Saving checks everything against live metadata and warns when the partner role’s policy denies a field you made readable or writable.'
+          'Web address (hosts)',
+          'Add the host names partners use (a new host is `pending` and has no proof yet), create its security key (proof), set it active, disable it. See "Hosts and the edge" below. Host rows belong to one environment and are never promoted between environments (`nivaro_partner_hosts` is skipped by promote, and an environment refresh keeps the target’s own rows).'
         ],
         [
-          'Organisations',
-          'Create an organisation (name, the linked row, email domains), its members and invites; disable an organisation or a member; reset a member’s second factor (logged).'
+          'What partners see (collections)',
+          'Per collection, the visible (readable) fields. Under Advanced: how records reach a company (a sharing field, an owner field plus a parent field for rows a company adds, or shared by hand or automatically), filter and sort fields (by default every visible field), the fields partners can change (writable), may-create, the allowed pipeline steps, and the form layout. All fields must be real columns, not relation aliases; writable and filterable must be inside readable; the sharing, owner and parent fields are never writable. Saving checks everything against live metadata and warns when the partner role’s policy denies a field you made visible or changeable.'
         ],
         [
-          'Shares',
-          'Manual and code shares per record and per organisation, with their source and end date; file shares.'
+          'Companies (organisations)',
+          'Create a company (name, the record it stands for, email domains), its people and invites; turn a company or a person off or back on; reset a person’s sign-in code (second factor, logged); say who can invite coworkers (organisation admin).'
         ],
-        ['Activity', 'Everything partners did, per organisation, with JSON or CSV export.'],
+        [
+          'Who sees what (shares)',
+          'Every record a company sees and why: named in a field on the record, added by hand, or added automatically (a flow or an extension; the tooltip names which), with the date and any end date; file shares. Access levels read "Can view", "Can reply" and "Can edit" (read, reply, edit).'
+        ],
+        ['Activity', 'Everything partners did, per company, with JSON or CSV export.'],
         [
           'Preview',
-          'View as an organisation: the exact answers the partner API would give that organisation, through the same wall and field view. It never impersonates a real partner account.'
+          'View as a company: the exact answers the partner API would give that organisation, through the same wall and field view. It never impersonates a real partner account.'
         ],
         [
           'Settings',
-          'The organisation collection (an existing user collection), the front-end origin (https, never this API’s own address) where non-API paths on its hosts are served, the second-factor rule (`app_or_email` or `app_only`), the partner role, and branding. The partner role must have app access off and must not be an admin role; its policies still apply on top of the field view.'
+          'Where companies come from (the organisation collection, an existing user collection), the second sign-in check (`app_or_email` or `app_only`), the partner role, and branding. Under Advanced: the portal app address (front-end origin; https, never this API’s own address) where non-API paths on its hosts are served, also used for links when no web address is live. The partner role must have app access off and must not be an admin role; its policies still apply on top of the field view.'
         ]
       ]
     },

@@ -1050,7 +1050,7 @@ function PartnerWorkspaceDetail({ ws }: { ws: WorkspaceWithQuotas }) {
         <Button
           size='sm'
           className='bg-nvr-cyan text-white hover:bg-nvr-cyan/90'
-          onClick={() => navigate(`/workspaces/${ws.id}/partner/hosts`)}
+          onClick={() => navigate(`/workspaces/${ws.id}/partner/setup`)}
         >
           Configure <ArrowRight className='h-3.5 w-3.5' />
         </Button>
@@ -1098,7 +1098,7 @@ function NewPartnerWorkspacePanel({ onCancel }: { onCancel: () => void }) {
       qc.invalidateQueries({ queryKey: ['workspaces'] })
       qc.invalidateQueries({ queryKey: partnerKeys.all })
       toast.success(`${ws.name} created. Add a host next.`)
-      navigate(`/workspaces/${ws.id}/partner/hosts`)
+      navigate(`/workspaces/${ws.id}/partner/setup`)
     },
     onError: (err) => toastError(err, 'Could not create the partner workspace')
   })
