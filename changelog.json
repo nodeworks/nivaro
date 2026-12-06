@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-06T23:09:11.599Z",
+  "generated_at": "2026-12-06T23:43:18.823Z",
   "releases": [
+    {
+      "version": "0.3.255",
+      "tag": "v0.3.255",
+      "date": "2026-12-06T18:42:58-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "plain-language partner portal admin with a setup checklist",
+              "hash": "d8f4645ea"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.254",
       "tag": "v0.3.254",
-      "date": "2026-12-06T18:08:49-05:00",
+      "date": "2026-12-06T18:09:11-05:00",
       "sections": [
         {
           "label": "Fixed",
