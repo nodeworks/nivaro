@@ -18,8 +18,9 @@ export async function teamRoutes(app: FastifyInstance): Promise<void> {
 
   // `{ data: members }` for everyone; an organisation admin also gets `invites` beside `data`:
   // the organisation's open invites as `{ email, status, expires_at }` (services/partner/invites.ts
-  // listOpenTeamInvites: never a code, an invite id or the inviter, and an address that already
-  // has an account reads like any other). Anyone else's answer has no `invites` key at all.
+  // listOpenTeamInvites: each as answered when made, until its first expiry; never a code, an
+  // invite id or the inviter, and an address that already has an account reads like any other).
+  // Anyone else's answer has no `invites` key at all.
   app.get('/team', { preHandler: pre }, async (req) => {
     const caller = req.partnerCaller
     if (!caller) throw new PartnerRefusal('NOT_FOUND')

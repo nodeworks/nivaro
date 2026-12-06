@@ -6,6 +6,7 @@ import { whereEqualsCi } from '../../db/dialect/h2.js'
 import { db } from '../../db/index.js'
 import { startPartnerSetupSession } from '../../routes/partner-auth.js'
 import { logActivity } from '../activity.js'
+import { appBox } from '../app-state.js'
 import { sendMail } from '../mail.js'
 import { PARTNER_PASSWORD_MIN, setPartnerPassword } from '../partner-accounts.js'
 import { partnerHostOf, partnerOrigin } from '../partner-hosts.js'
@@ -36,8 +37,9 @@ import type { PartnerConfig } from './types.js'
  *    same answer as any other invite and nothing is sent: the row waits for staff
  *    (needs_staff_approval) and can never be approved. Staff are told (`existingAccount: true`,
  *    staff path only); an org admin's answer carries no such key.
- *    The team page's open-invite list (listOpenTeamInvites) shows such a row with the status
- *    the org admin was answered, so it never tells either.
+ *    The team page's open-invite list (listOpenTeamInvites) shows every invite only as it was
+ *    answered when made (answered_status, migration 604) until its first expiry, whatever
+ *    happens to it later, so it never tells either.
  *  - Approving gives a fresh code and a fresh 7 days, and sends it.
  *  - Accepting works only on a live partner host of the invite's own workspace, at most
  *    PARTNER_ACCEPT_MAX attempts per client address per PARTNER_ACCEPT_WINDOW_S (Redis, the
@@ -386,6 +388,11 @@ export async function createPartnerInvite(
       revoked_at: null,
       // An address with an account waits for staff too, and can never be approved.
       needs_staff_approval: needsStaffApproval || existing,
+      // What the maker is answered (an org admin: the domain rule only; staff: 'sent'), the only
+      // status the team page ever shows for this row.
+      ...((await answerColumnPresent(trx))
+        ? { answered_status: needsStaffApproval ? 'waiting_for_staff' : 'sent' }
+        : {}),
       approved_by: null,
       invited_by: UUID_RE.test(String(input.by)) ? String(input.by) : null,
       created_at: now
@@ -606,65 +613,67 @@ export type PartnerTeamInvite = {
   expires_at: string
 }
 
+const ANSWERED = new Set(['sent', 'waiting_for_staff'])
+const answerProbe = appBox<{ at: number; has: boolean } | null>(() => null)
+
+/** Whether nivaro_partner_invites.answered_status exists (migration 604): kept once seen, a
+ *  miss is asked again after 30 s. */
+async function answerColumnPresent(q: Knex = db): Promise<boolean> {
+  const hit = answerProbe.value
+  if (hit && (hit.has || Date.now() - hit.at < 30_000)) return hit.has
+  let has = false
+  try {
+    has = await q.schema.hasColumn('nivaro_partner_invites', 'answered_status')
+  } catch {
+    has = false
+  }
+  answerProbe.value = { at: Date.now(), has }
+  return has
+}
+
+/** Tests: forget the answered_status probe. */
+export function forgetPartnerInviteColumns(): void {
+  answerProbe.value = null
+}
+
 /**
- * The organisation's open invites (not used, not revoked, not expired), newest first, one per
- * address (the newest): what GET /api/partner/team shows an org admin. Never the code or its
- * hash, the invite id or the inviter.
+ * The organisation's invites as its admin sees them on the team page: GET /api/partner/team.
+ * Newest first, one per address (the newest), never the code or its hash, the invite id or the
+ * inviter.
  *
- * The status says what POST /team/invites answered when the invite was made, so an address that
- * already has an account reads exactly like any other: `waiting_for_staff` only while an
- * invite waits for staff because one of the organisation's own admins invited an address off
- * its email domains (and staff have not approved it yet); anything else is `sent`. The
- * placeholder row an address with an account gets (needs_staff_approval, never approvable, never
- * mailed) therefore shows as `sent` on the organisation's own domains or from staff, and as
- * `waiting_for_staff` off them: the same as an invite to a new address. It expires the same way.
+ * A row shows exactly what its maker was answered (answered_status: an org admin's invite off
+ * the organisation's email domains `waiting_for_staff`, anything else `sent`) and its FIRST
+ * expiry (created_at + 7 days), and stays until then: a failed mail, a staff approval (which
+ * gives a real invite a new code and expiry), a staff or automatic revocation, none of them
+ * changes or hides it. Only an accepted invite leaves early, when its person joins the team
+ * (which the admin sees anyway). So the placeholder row an address that already has an account
+ * gets (needs_staff_approval, never mailed, never approvable) reads exactly like an invite to a
+ * new address from creation to expiry. Rows from before migration 604 (no answer) are not listed.
  */
 export async function listOpenTeamInvites(orgId: string): Promise<PartnerTeamInvite[]> {
   if (!UUID_RE.test(String(orgId)) || !(await partnerTablesPresent())) return []
-  const org = (await db('nivaro_partner_orgs')
-    .where({ id: String(orgId) })
-    .first('id', 'email_domains')) as Row | undefined
-  if (!org) return []
+  if (!(await answerColumnPresent())) return []
   const rows = (await db('nivaro_partner_invites')
-    .where({ org_id: String(org.id) })
+    .where({ org_id: String(orgId) })
     .whereNull('used_at')
-    .whereNull('revoked_at')
+    .whereNotNull('answered_status')
     .orderBy('id', 'desc')
-    .select('email', 'expires_at', 'needs_staff_approval', 'approved_by', 'invited_by')) as Row[]
+    .select('email', 'answered_status', 'created_at')) as Row[]
   const now = Date.now()
-  const live = rows.filter((r) => {
-    const exp = asDate(r.expires_at)
-    return !!exp && exp.getTime() > now
-  })
-  if (live.length === 0) return []
-  const inviters = [
-    ...new Set(live.map((r) => String(r.invited_by ?? '')).filter((id) => UUID_RE.test(id)))
-  ]
-  const admins = new Set(
-    inviters.length
-      ? (
-          (await db('nivaro_partner_members')
-            .where({ org_id: String(org.id) })
-            .whereIn('user_id', inviters)
-            .select('user_id')) as Row[]
-        ).map((m) => lower(m.user_id))
-      : []
-  )
-  const domains = orgDomains(org)
   const seen = new Set<string>()
   const out: PartnerTeamInvite[] = []
-  for (const r of live) {
+  for (const r of rows) {
     const email = lower(r.email)
-    if (!email || seen.has(email)) continue
+    const status = String(r.answered_status ?? '')
+    const made = asDate(r.created_at)
+    if (!email || !made || !ANSWERED.has(status) || seen.has(email)) continue
     seen.add(email)
-    const waiting =
-      truthy(r.needs_staff_approval) && (r.approved_by == null || r.approved_by === '')
-    const offDomain =
-      r.invited_by != null && admins.has(lower(r.invited_by)) && !domains.includes(domainOf(email))
+    const expires = made.getTime() + PARTNER_INVITE_TTL_MS
+    if (expires <= now) continue
     out.push({
       email,
-      status: waiting && offDomain ? 'waiting_for_staff' : 'sent',
-      expires_at: (asDate(r.expires_at) as Date).toISOString()
+      status: status as PartnerTeamInvite['status'],
+      expires_at: new Date(expires).toISOString()
     })
   }
   return out

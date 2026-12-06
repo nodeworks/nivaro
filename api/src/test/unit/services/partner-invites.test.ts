@@ -51,6 +51,7 @@ vi.mock('../../../services/hub/people/block.js', async (orig) => ({
 
 const { sqliteAfterCreate, sqliteCompat } = await import('../../../db/sqlite.js')
 const { up } = await import('../../../db/migrations/603_partner_workspaces.js')
+const m604 = await import('../../../db/migrations/604_partner_invite_answer.js')
 const accounts = await import('../../../services/partner-accounts.js')
 const { forgetPartnerConfig } = await import('../../../services/partner/config.js')
 const { sendMail } = await import('../../../services/mail.js')
@@ -84,7 +85,9 @@ beforeEach(async () => {
   mail.mockImplementation(async () => ({ status: 'sent' }) as never)
   setup.mockClear()
   d = await fx.partnerDb(up, sqliteAfterCreate)
+  await m604.up(d)
   holder.db = d
+  inv.forgetPartnerInviteColumns()
   forgetPartnerConfig()
   m.forgetPartnerMembership()
   accounts.resetPartnerAccountsForTest()
@@ -637,7 +640,7 @@ describe('the invite mail', () => {
 })
 
 describe('listOpenTeamInvites', () => {
-  it('open invites only, newest per address, no code, id or inviter', async () => {
+  it('only email, answered status and first expiry; newest per address; another org never', async () => {
     const org = await fx.seedOrg(d, { domains: ['acme.example'] })
     const other = await fx.seedOrg(d, { domains: ['acme.example'] })
     const admin = await fx.seedMember(d, org, { admin: true })
@@ -645,17 +648,11 @@ describe('listOpenTeamInvites', () => {
     await inv.createPartnerInvite(app(), { ...by, email: 'twice@acme.example' })
     await inv.createPartnerInvite(app(), { ...by, email: 'twice@acme.example' })
     await inv.createPartnerInvite(app(), { ...by, email: 'off@elsewhere.example' })
-    const used = await staffInvite(org, 'used@acme.example')
-    const revoked = await staffInvite(org, 'revoked@acme.example')
-    const expired = await staffInvite(org, 'expired@acme.example')
+    const old = await staffInvite(org, 'old@acme.example')
     await staffInvite(other, 'theirs@acme.example')
-    await d('nivaro_partner_invites').where({ id: used.inviteId }).update({ used_at: new Date() })
     await d('nivaro_partner_invites')
-      .where({ id: revoked.inviteId })
-      .update({ revoked_at: new Date() })
-    await d('nivaro_partner_invites')
-      .where({ id: expired.inviteId })
-      .update({ expires_at: new Date(Date.now() - 1000) })
+      .where({ id: old.inviteId })
+      .update({ created_at: new Date(Date.now() - 8 * 86400_000) })
     const list = await inv.listOpenTeamInvites(org)
     expect(list.map((i) => [i.email, i.status])).toEqual([
       ['off@elsewhere.example', 'waiting_for_staff'],
@@ -665,67 +662,108 @@ describe('listOpenTeamInvites', () => {
       expect(Object.keys(i).sort()).toEqual(['email', 'expires_at', 'status'])
       expect(new Date(i.expires_at).getTime()).toBeGreaterThan(Date.now() + 6 * 86400_000)
     }
+    // Rows from before migration 604 carry no answer and are never listed.
+    await d('nivaro_partner_invites').update({ answered_status: null })
+    expect(await inv.listOpenTeamInvites(org)).toEqual([])
     expect(await inv.listOpenTeamInvites('not-a-uuid')).toEqual([])
   })
 
-  it('an address that already has an account reads exactly like a new one', async () => {
-    const org = await fx.seedOrg(d, { domains: ['acme.example', 'internal.example'] })
-    const admin = await fx.seedMember(d, org, { admin: true })
-    await d('nivaro_users').insert({
-      id: fx.uid(),
-      email: 'has@elsewhere.example',
-      role: fx.STAFF_ROLE,
-      status: 'active'
-    })
-    const by = { orgId: org, by: admin, asStaff: false }
-    // On the organisation's domains: one taken address, one new.
-    await inv.createPartnerInvite(app(), { ...by, email: 'staff@internal.example' })
-    await inv.createPartnerInvite(app(), { ...by, email: 'fresh@internal.example' })
-    // Off them: one taken address, one new.
-    await inv.createPartnerInvite(app(), { ...by, email: 'has@elsewhere.example' })
-    await inv.createPartnerInvite(app(), { ...by, email: 'new@elsewhere.example' })
-    const list = await inv.listOpenTeamInvites(org)
-    const status = Object.fromEntries(list.map((i) => [i.email, i.status]))
-    expect(status).toEqual({
-      'staff@internal.example': 'sent',
-      'fresh@internal.example': 'sent',
-      'has@elsewhere.example': 'waiting_for_staff',
-      'new@elsewhere.example': 'waiting_for_staff'
-    })
-    const [taken, fresh] = ['staff@internal.example', 'fresh@internal.example'].map(
-      (e) => list.find((i) => i.email === e) as (typeof list)[number]
-    )
-    expect(Object.keys(taken)).toEqual(Object.keys(fresh))
-    expect(
-      Math.abs(new Date(taken.expires_at).getTime() - new Date(fresh.expires_at).getTime())
-    ).toBeLessThan(60_000)
-    // Re-inviting a taken address leaves one row, as for a new one.
-    await inv.createPartnerInvite(app(), { ...by, email: 'staff@internal.example' })
-    await inv.createPartnerInvite(app(), { ...by, email: 'fresh@internal.example' })
-    const again = await inv.listOpenTeamInvites(org)
-    expect(again.filter((i) => i.email === 'staff@internal.example')).toHaveLength(1)
-    expect(again.filter((i) => i.email === 'fresh@internal.example')).toHaveLength(1)
+  it('a database behind migration 604 still invites and lists nothing', async () => {
+    await m604.down(d)
+    inv.forgetPartnerInviteColumns()
+    const org = await fx.seedOrg(d)
+    await staffInvite(org)
+    expect(mail).toHaveBeenCalledTimes(1)
+    expect(await inv.listOpenTeamInvites(org)).toEqual([])
   })
 
-  it('a staff invite to a taken address reads as sent, like any staff invite; approved = sent', async () => {
-    const org = await fx.seedOrg(d)
+  /** One real invite and one placeholder (the address already has an account), as the org admin
+   *  sees them: everything but the address. */
+  async function pair(domainOn: boolean) {
+    const org = await fx.seedOrg(d, { domains: ['acme.example', 'internal.example'] })
     const admin = await fx.seedMember(d, org, { admin: true })
+    const taken = domainOn ? 'staff@internal.example' : 'has@elsewhere.example'
+    const fresh = domainOn ? 'fresh@internal.example' : 'new@elsewhere.example'
+    if (!domainOn) await d('nivaro_users').insert({ id: fx.uid(), email: taken, status: 'active' })
+    const by = { orgId: org, by: admin, asStaff: false }
+    const real = await inv.createPartnerInvite(app(), { ...by, email: fresh })
+    const placeholder = await inv.createPartnerInvite(app(), { ...by, email: taken })
+    const seen = async () => {
+      const list = await inv.listOpenTeamInvites(org)
+      const row = (e: string) => list.find((i) => i.email === e)
+      const [r, ph] = [row(fresh), row(taken)]
+      // Both made in the same second: their first expiries match (never the approval's new one).
+      if (r && ph)
+        expect(
+          Math.abs(new Date(r.expires_at).getTime() - new Date(ph.expires_at).getTime())
+        ).toBeLessThan(5_000)
+      const view = (i: typeof r) => i && { keys: Object.keys(i).sort(), status: i.status }
+      return { real: view(r), placeholder: view(ph) }
+    }
+    return { org, real, placeholder, seen }
+  }
+
+  it('real vs placeholder: identical when made, after a failed mail, a staff approval and a staff revoke', async () => {
+    for (const domainOn of [true, false]) {
+      mail.mockClear()
+      mail.mockImplementation(async () => ({ status: 'failed' }) as never)
+      const p = await pair(domainOn)
+      const want = { status: domainOn ? 'sent' : 'waiting_for_staff' }
+      const same = async () => {
+        const v = await p.seen()
+        expect(v.real).toMatchObject(want)
+        expect(v.real).toEqual(v.placeholder)
+      }
+      await same()
+      // A failed mail revokes the real invite in the background: it still reads the same.
+      if (domainOn)
+        await vi.waitFor(async () => {
+          const row = await d('nivaro_partner_invites').where({ id: p.real.inviteId }).first()
+          expect(row.revoked_at).not.toBeNull()
+        })
+      await same()
+      mail.mockImplementation(async () => ({ status: 'sent' }) as never)
+      // Staff approve the real one (off-domain waits for them): a new code and expiry, same view.
+      if (!domainOn) {
+        await inv.approvePartnerInvite(app(), p.real.inviteId, fx.STAFF_ID)
+        await expect(
+          inv.approvePartnerInvite(app(), p.placeholder.inviteId, fx.STAFF_ID)
+        ).rejects.toMatchObject({ code: 'PARTNER_INVITE_EXISTING_ACCOUNT' })
+        await same()
+      }
+      // Staff revoke the real one: still the same.
+      await d('nivaro_partner_invites').where({ id: p.real.inviteId }).update({ revoked_at: null })
+      await inv.revokePartnerInvite(p.real.inviteId, fx.STAFF_ID)
+      await same()
+      // At the first expiry both leave together.
+      await d('nivaro_partner_invites')
+        .whereIn('id', [p.real.inviteId, p.placeholder.inviteId])
+        .update({ created_at: new Date(Date.now() - 7 * 86400_000 - 1000) })
+      expect(await p.seen()).toEqual({ real: undefined, placeholder: undefined })
+    }
+  })
+
+  it('accepted: the real invite leaves as its person joins; a placeholder reads as pending until expiry', async () => {
+    const p = await pair(true)
+    const before = await p.seen()
+    await inv.acceptPartnerInvite(app(), onHost(fx.WS), {
+      code: mailedCode(),
+      name: 'Fresh Person',
+      password: GOOD
+    })
+    const after = await p.seen()
+    expect(after.real).toBeUndefined()
+    expect(after.placeholder).toEqual(before.placeholder)
+    expect(after.placeholder).toEqual(before.real)
+  })
+
+  it('staff invites read as sent, whether or not the address has an account', async () => {
+    const org = await fx.seedOrg(d)
     await staffInvite(org, 'staff@internal.example')
     await staffInvite(org, 'brand-new@acme.example')
-    const off = await inv.createPartnerInvite(app(), {
-      orgId: org,
-      email: 'guest@elsewhere.example',
-      by: admin,
-      asStaff: false
-    })
-    await inv.approvePartnerInvite(app(), off.inviteId, fx.STAFF_ID)
     const status = Object.fromEntries(
       (await inv.listOpenTeamInvites(org)).map((i) => [i.email, i.status])
     )
-    expect(status).toEqual({
-      'staff@internal.example': 'sent',
-      'brand-new@acme.example': 'sent',
-      'guest@elsewhere.example': 'sent'
-    })
+    expect(status).toEqual({ 'staff@internal.example': 'sent', 'brand-new@acme.example': 'sent' })
   })
 })
