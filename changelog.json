@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-06T00:38:44.564Z",
+  "generated_at": "2026-12-06T23:09:11.599Z",
   "releases": [
+    {
+      "version": "0.3.254",
+      "tag": "v0.3.254",
+      "date": "2026-12-06T18:08:49-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "directory",
+              "text": "nightly directory check never suspends partner logins",
+              "hash": "a6f09489a"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.253",
       "tag": "v0.3.253",
-      "date": "2026-12-05T19:38:21-05:00",
+      "date": "2026-12-05T19:38:44-05:00",
       "sections": [
         {
           "label": "Added",
