@@ -51,7 +51,7 @@ import {
   splitBySize,
   writeResume
 } from './replayUploadQueue'
-import { useAutoRecord } from './useAutoRecord'
+import { type AutoRecordSignals, useAutoRecord } from './useAutoRecord'
 
 /**
  * rrweb session recorder for headless frontends — two modes, one hook
@@ -102,6 +102,13 @@ export interface SessionRecorderOptions {
    * starts a recording (those use the internal route).
    */
   pathBase?: string
+  /**
+   * A host's own feed of the server's auto-record signal (#1371), for a recorder on another base:
+   * a partner portal hands its event stream's `replay_record` frames here, so its people get the
+   * same server-started recordings (rage clicks, dead clicks) as staff. Keep the function stable
+   * (useCallback / module level): a new one restarts the listener.
+   */
+  autoRecordSignals?: AutoRecordSignals
 }
 
 /** The recorder's default command base (the internal routes). */
@@ -324,9 +331,14 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
   const disabled = options.disabled ?? false
   const build = options.build ?? PACKAGE_BUILD
   const pathBase = options.pathBase ?? DEFAULT_REPLAY_PATH_BASE
-  // #1371 — replay:record signals (rage click, monitor, breaker…). They start through the
-  // internal route, so a recorder on another base (a partner portal) takes none.
-  useAutoRecord({ client, disabled: disabled || pathBase !== DEFAULT_REPLAY_PATH_BASE })
+  // #1371 — replay:record signals (rage click, monitor, breaker…). The default base hears them
+  // on the host's socket; another base (a partner portal) hears them from the host's own feed.
+  useAutoRecord({
+    client,
+    disabled: disabled || (pathBase !== DEFAULT_REPLAY_PATH_BASE && !options.autoRecordSignals),
+    pathBase,
+    signals: options.autoRecordSignals
+  })
 
   const stateRef = useRef<{
     // Full mode's recording id and seq live in its ReplayUploader.

@@ -23,7 +23,8 @@ import { partnerMayOn, partnerWallOf } from './wall.js'
  *    MAX_PENDING_TOUCHES; more are dropped) and never close a stream that falls behind;
  *  - `share_added` / `share_removed`: only for the caller's organisation (a removal is still sent,
  *    its row no longer being visible);
- *  - `notification`: only for the caller.
+ *  - `notification`: only for the caller;
+ *  - `replay_record` (`{signal, minutes}`): only for the caller, never the token.
  * The stream ends on `member_disabled` (the caller), `org_disabled` (the caller's organisation),
  * and at the next heartbeat when the session ended or the caller is no longer an active partner.
  * Up to MAX_STREAMS_PER_USER open per person (the oldest is closed).
@@ -77,7 +78,9 @@ export const PARTNER_FRAME_KEYS: readonly string[] = [
   'room',
   'user',
   'state',
-  'users'
+  'users',
+  'signal',
+  'minutes'
 ]
 
 /** The wire frame of one event; the keys are always a subset of PARTNER_FRAME_KEYS. */
@@ -85,7 +88,14 @@ function frame(
   kind: string,
   collection?: string,
   id?: string,
-  chat: { room?: string; user?: string; state?: string; users?: string[] } = {}
+  chat: {
+    room?: string
+    user?: string
+    state?: string
+    users?: string[]
+    signal?: string
+    minutes?: number
+  } = {}
 ): string {
   const data: Record<string, unknown> = { kind }
   if (collection !== undefined) data.collection = collection
@@ -94,6 +104,8 @@ function frame(
   if (chat.user !== undefined) data.user = chat.user
   if (chat.state !== undefined) data.state = chat.state
   if (chat.users !== undefined) data.users = chat.users
+  if (chat.signal !== undefined) data.signal = chat.signal
+  if (chat.minutes !== undefined) data.minutes = chat.minutes
   return `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`
 }
 
@@ -235,6 +247,13 @@ export function openPartnerStream(
       }
       case 'notification':
         if (e.userId === userId) send(frame('notification'))
+        return
+      case 'replay_record':
+        // Only the person asked: the signal and length, never the token.
+        if (sameId(e.userId, userId))
+          send(
+            frame('replay_record', undefined, undefined, { signal: e.signal, minutes: e.minutes })
+          )
         return
       case 'share_removed':
         if (e.orgId === caller.orgId) send(frame(e.kind, e.collection, e.item))

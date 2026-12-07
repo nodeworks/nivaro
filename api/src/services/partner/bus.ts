@@ -39,7 +39,8 @@ const KINDS = new Set([
   'org_disabled',
   'chat',
   'chat_typing',
-  'presence'
+  'presence',
+  'replay_record'
 ])
 /** An outside room key (services/chat-outside.ts OUTSIDE_ROOM_RE; repeated here so the bus
  *  stays a light module). */
@@ -113,6 +114,14 @@ export function parseEvent(v: unknown): PartnerBusEvent | null {
       const userIds = e.userIds.filter((v): v is string => typeof v === 'string' && ID_RE.test(v))
       if (userIds.length !== e.userIds.length || userIds.length === 0) return null
       return { kind: 'presence', userIds }
+    }
+    case 'replay_record': {
+      const userId = s('userId')
+      const signal = s('signal')
+      const minutes = Number(e.minutes)
+      if (!userId || !ID_RE.test(userId) || !signal || !/^[a-z-]{1,24}$/.test(signal)) return null
+      if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 10) return null
+      return { kind: 'replay_record', userId, signal, minutes }
     }
     case 'notification':
     case 'member_disabled': {

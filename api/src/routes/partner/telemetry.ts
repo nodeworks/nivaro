@@ -6,6 +6,10 @@ import {
   PartnerRefusal,
   partnerErrorBody
 } from '../../services/partner/errors.js'
+import {
+  firePartnerReplaySignal,
+  takePartnerAutoToken
+} from '../../services/partner/replay-auto.js'
 import { countPartnerTelemetry } from '../../services/partner/telemetry-limit.js'
 import {
   type PartnerTelemetrySettings,
@@ -127,7 +131,7 @@ async function replayAllowed(
   }
 }
 
-const START_KEYS = ['app', 'origin', 'clip', 'clip_kind', 'meta'] as const
+const START_KEYS = ['app', 'origin', 'clip', 'clip_kind', 'meta', 'auto'] as const
 const EVENT_KEYS = ['seq', 'events', 'route', 'build', 'retries'] as const
 const PAGEVIEW_KEYS = [
   'sessionId',
@@ -149,11 +153,15 @@ export async function telemetryRoutes(app: FastifyInstance): Promise<void> {
     const caller = callerOf(req)
     if (!(await settingsOf(caller)).rum) return { data: { accepted: 0 } }
     const body = isObject(req.body) ? req.body : {}
-    // A frustration burst never asks a partner's browser to record (no auto-signal here).
-    const { accepted } = await ingestRum(body.events, {
+    const { accepted, frustrated } = await ingestRum(body.events, {
       userAgent: req.headers['user-agent'],
       stamp: stampOf(caller)
     })
+    // #1371 for partners: a rage click or a dead-click burst asks THIS person's portal to record
+    // the next minutes (instance rules: replay_auto_signals, cooldown, hourly cap), unless the
+    // workspace switched replay off (services/partner/replay-auto.ts).
+    if (frustrated && (await settingsOf(caller)).replay !== 'off')
+      void firePartnerReplaySignal(caller, frustrated === 'rage' ? 'rage-click' : 'dead-click')
     return { data: { accepted } }
   })
 
@@ -210,9 +218,11 @@ export async function telemetryRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/telemetry/replay/start', { preHandler: pre }, async (req) => {
     const caller = callerOf(req)
-    // No auto-record token (or any other key) from a partner: INVALID.
-    const body = strictBody(req.body, START_KEYS)
+    // No auto-record token (or any other key) from a partner: INVALID. `auto: true` asks for the
+    // auto recording the server signalled (its token waits on the server, replay-auto.ts).
+    const { auto, ...body } = strictBody(req.body, START_KEYS)
     if (
+      (auto !== undefined && typeof auto !== 'boolean') ||
       !optString(body.app, 100) ||
       !optString(body.origin, 255) ||
       !optString(body.clip_kind, 20) ||
@@ -221,6 +231,22 @@ export async function telemetryRoutes(app: FastifyInstance): Promise<void> {
     )
       throw refuse('INVALID')
     const settings = await settingsOf(caller)
+    if (auto === true) {
+      if (settings.replay === 'off') throw refuse('NOT_ALLOWED')
+      const token = await takePartnerAutoToken(caller)
+      if (!token) throw refuse('NOT_ALLOWED')
+      const started = await startRecording(
+        { ...body, auto_token: token },
+        {
+          referer: typeof req.headers.referer === 'string' ? req.headers.referer : '',
+          stamp: stampOf(caller),
+          allowFull: async () => false,
+          allowClip: async () => false
+        }
+      )
+      if ('refused' in started) throw refuse('NOT_ALLOWED')
+      return { data: { id: started.id } }
+    }
     let allowed: Promise<{ full: boolean; clip: boolean }> | null = null
     const allow = () => {
       allowed ??= replayAllowed(settings)

@@ -108,6 +108,8 @@ const { PARTNER_TELEMETRY_RATE_MAX } = await import('../../services/partner/tele
 const { PARTNER_API_RATE_MAX } = await import('../../services/partner/rate-limit.js')
 const { maintenanceExemptPath } = await import('../../services/maintenance-freeze.js')
 const { partnerApiRoutes } = await import('./index.js')
+const { resetAutoSignalsForTest } = await import('../../services/replay-auto-signals.js')
+const { onPartnerEvent } = await import('../../services/partner/bus.js')
 
 sqliteCompat()
 
@@ -198,6 +200,7 @@ beforeAll(async () => {
     t.integer('id').primary()
     t.boolean('session_recording_enabled')
     t.boolean('error_replay_enabled')
+    t.boolean('replay_auto_signals')
   })
   await d.schema.createTable('nivaro_partner_orgs', (t) => {
     t.uuid('id').primary()
@@ -207,7 +210,8 @@ beforeAll(async () => {
   await d('nivaro_settings').insert({
     id: 1,
     session_recording_enabled: true,
-    error_replay_enabled: true
+    error_replay_enabled: true,
+    replay_auto_signals: true
   })
   await d('nivaro_partner_orgs').insert([
     { id: ORG_A, name: 'Org A' },
@@ -235,6 +239,7 @@ beforeEach(() => {
   redis.counters.clear()
   redis.throws = false
   recordCrash.mockClear()
+  resetAutoSignalsForTest()
 })
 
 const startAs = async (user = ME, payload: unknown = {}) => {
@@ -529,5 +534,54 @@ describe('partner telemetry doorway', () => {
       '/api/partner/telemetry/replay/x/events/more'
     ])
       expect(maintenanceExemptPath(p), p).toBe(false)
+  })
+
+  it('auto-start equivalent works on the partner route: a rage click signals, {auto:true} starts once', async () => {
+    const seen: unknown[] = []
+    const off = onPartnerEvent((e) => {
+      if (e.kind === 'replay_record') seen.push(e)
+    })
+    try {
+      expect((await post('/replay/start', { auto: true })).statusCode).toBe(403)
+      const rum = await post('/rum', {
+        events: [{ kind: 'rage', route: "/bids :: button 'Send'" }]
+      })
+      expect(rum.statusCode).toBe(200)
+      await new Promise((r) => setTimeout(r, 20))
+      expect(seen).toEqual([
+        { kind: 'replay_record', userId: ME, signal: 'rage-click', minutes: 3 }
+      ])
+      // Another person has no waiting token.
+      expect((await post('/replay/start', { auto: true }, OTHER)).statusCode).toBe(403)
+      const res = await post('/replay/start', {
+        auto: true,
+        origin: 'https://partners.example.com'
+      })
+      expect(res.statusCode).toBe(200)
+      const row = await d('nivaro_session_recordings').where({ id: res.json().data.id }).first()
+      expect([row.user, row.app, row.partner_org_id]).toEqual([ME, 'auto:rage-click', ORG_A])
+      // Single use.
+      expect((await post('/replay/start', { auto: true })).statusCode).toBe(403)
+      // A token is never sent by the client: the key is INVALID.
+      expect((await post('/replay/start', { auto_token: 'a'.repeat(36) })).statusCode).toBe(400)
+    } finally {
+      off()
+    }
+  })
+
+  it('with replay off no auto signal fires and {auto:true} is refused', async () => {
+    const seen: unknown[] = []
+    const off = onPartnerEvent((e) => {
+      if (e.kind === 'replay_record') seen.push(e)
+    })
+    try {
+      state.settings = { replay: 'off' }
+      await post('/rum', { events: [{ kind: 'dead', route: "/bids :: a 'Next'" }] })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(seen).toEqual([])
+      expect((await post('/replay/start', { auto: true })).statusCode).toBe(403)
+    } finally {
+      off()
+    }
   })
 })

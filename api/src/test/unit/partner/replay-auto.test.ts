@@ -1,0 +1,76 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// services/partner/replay-auto.ts: the partner auto-record signal keeps its token on the server;
+// the relayed bus event carries the signal only, in an exact shape.
+
+const settings = vi.hoisted(() => ({ on: true }))
+vi.mock('../../../db/index.js', () => ({
+  db: () => ({
+    where: () => ({ first: async () => ({ replay_auto_signals: settings.on }) })
+  })
+}))
+
+const { parseEvent, onPartnerEvent } = await import('../../../services/partner/bus.js')
+const { firePartnerReplaySignal, takePartnerAutoToken } = await import(
+  '../../../services/partner/replay-auto.js'
+)
+const { memoryStore, resetAutoSignalsForTest, consumeAutoToken } = await import(
+  '../../../services/replay-auto-signals.js'
+)
+
+const caller = (userId: string) => ({
+  userId,
+  orgId: 'a0000000-0000-4000-8000-00000000000a',
+  orgItemId: '1',
+  workspaceId: 'w',
+  isOrgAdmin: false
+})
+const ME = '33333333-3333-4333-8333-333333333333'
+const OTHER = '44444444-4444-4444-8444-444444444444'
+
+beforeEach(() => {
+  resetAutoSignalsForTest()
+  settings.on = true
+})
+
+describe('partner auto-record signal', () => {
+  it('keeps the token for the person only; the event names the signal, never the token', async () => {
+    const store = memoryStore()
+    const events: unknown[] = []
+    const off = onPartnerEvent((e) => events.push(e))
+    try {
+      expect((await firePartnerReplaySignal(caller(ME), 'rage-click', { store })).sent).toBe(1)
+      await new Promise((r) => setTimeout(r, 5))
+      expect(events).toEqual([
+        { kind: 'replay_record', userId: ME, signal: 'rage-click', minutes: 3 }
+      ])
+      expect(await takePartnerAutoToken(caller(OTHER), { store })).toBeNull()
+      const token = await takePartnerAutoToken(caller(ME), { store })
+      expect(token).toMatch(/^[0-9a-f]{36}$/)
+      expect(await takePartnerAutoToken(caller(ME), { store })).toBeNull()
+      expect(await consumeAutoToken(store, token, ME)).toBe('rage-click')
+      // One per person per ten minutes, as for staff.
+      expect((await firePartnerReplaySignal(caller(ME), 'dead-click', { store })).sent).toBe(0)
+    } finally {
+      off()
+    }
+  })
+
+  it('nothing fires while the instance has auto signals off', async () => {
+    settings.on = false
+    expect(
+      await firePartnerReplaySignal(caller(ME), 'rage-click', { store: memoryStore() })
+    ).toEqual({ sent: 0, reason: 'off' })
+  })
+
+  it('a relayed replay_record must have the exact shape', () => {
+    expect(
+      parseEvent({ kind: 'replay_record', userId: ME, signal: 'rage-click', minutes: 3 })
+    ).toEqual({ kind: 'replay_record', userId: ME, signal: 'rage-click', minutes: 3 })
+    expect(parseEvent({ kind: 'replay_record', userId: ME, signal: 'x y', minutes: 3 })).toBeNull()
+    expect(
+      parseEvent({ kind: 'replay_record', userId: ME, signal: 'rage-click', minutes: 99 })
+    ).toBeNull()
+    expect(parseEvent({ kind: 'replay_record', signal: 'rage-click', minutes: 3 })).toBeNull()
+  })
+})

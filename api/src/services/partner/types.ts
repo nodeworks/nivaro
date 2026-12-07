@@ -118,6 +118,9 @@ export type PartnerBusEvent =
   /** Partner chat: these people's online / idle state changed (each stream keeps the ones its
    *  organisation may see). */
   | { kind: 'presence'; userIds: string[] }
+  /** Ask this person's portal to start an auto recording (#1371 for partners): the signal only;
+   *  the single-use token stays on the server (services/partner/replay-auto.ts). */
+  | { kind: 'replay_record'; userId: string; signal: string; minutes: number }
 
 /** A plain identifier (table, field or alias name) the partner wall and field view accept. */
 export const PARTNER_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/

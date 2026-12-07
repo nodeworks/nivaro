@@ -83,6 +83,11 @@ function storeOf(redis: AutoStore | null | undefined): AutoStore {
   return fallback
 }
 
+/** The token store auto starts use: Redis when given, else this process's memory store. */
+export function autoSignalStore(redis: AutoStore | null | undefined): AutoStore {
+  return storeOf(redis)
+}
+
 /** Test seam. */
 export function resetAutoSignalsForTest(): void {
   fallback = null

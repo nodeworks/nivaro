@@ -40,20 +40,31 @@ const PARTNER = '/partner/telemetry/replay'
 
 function fakeClient(base: string, eventsAnswer: unknown = { data: { ok: true } }) {
   const calls: string[] = []
+  const bodies: Array<{ path: string; body: unknown }> = []
   const client = {
-    request: vi.fn(async (cmd: Cmd) => {
+    request: vi.fn(async (cmd: Cmd & { _body?: unknown }) => {
       calls.push(`${cmd._method} ${cmd._path}`)
+      bodies.push({ path: String(cmd._path), body: cmd._body })
       if (cmd._path === `${base}/enabled`) return { data: { enabled: true } }
       if (cmd._path === `${base}/start`) return { data: { id: 'R1' } }
       if (cmd._path?.endsWith('/events')) return eventsAnswer
       return { data: { ended: true } }
     })
   }
-  return { client: client as unknown as NivaroClient, calls }
+  return { client: client as unknown as NivaroClient, calls, bodies }
 }
 
-function Recorder({ client, pathBase }: { client: NivaroClient; pathBase?: string }) {
-  useSessionRecorder({ client, app: 'test', pathBase })
+type Signals = NonNullable<Parameters<typeof useSessionRecorder>[0]>['autoRecordSignals']
+function Recorder({
+  client,
+  pathBase,
+  signals
+}: {
+  client: NivaroClient
+  pathBase?: string
+  signals?: Signals
+}) {
+  useSessionRecorder({ client, app: 'test', pathBase, autoRecordSignals: signals })
   return null
 }
 
@@ -77,10 +88,10 @@ afterEach(() => {
   host?.remove()
 })
 
-async function mount(client: NivaroClient, pathBase?: string) {
+async function mount(client: NivaroClient, pathBase?: string, signals?: Signals) {
   root = createRoot(host as HTMLDivElement)
   await act(async () => {
-    root?.render(createElement(Recorder, { client, pathBase }))
+    root?.render(createElement(Recorder, { client, pathBase, signals }))
     await flushPromises()
   })
   await act(async () => {
@@ -152,6 +163,87 @@ describe('useSessionRecorder pathBase', () => {
     expect(eventsAccepted({ data: { ok: true, duplicate: true } })).toBe(true)
     expect(eventsAccepted(null)).toBe(true)
     expect(eventsAccepted({ data: { ok: false, reason: 'off' } })).toBe(false)
+  })
+})
+
+describe('a partner session is recorded whole, like a staff session', () => {
+  it('records the whole session across page changes into one recording', async () => {
+    const { client, calls, bodies } = fakeClient(PARTNER)
+    await mount(client, PARTNER)
+    rr.emit?.({ type: 2, timestamp: 1 })
+    window.history.pushState({}, '', '/bids/42')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    rr.emit?.({ type: 3, timestamp: 2 })
+    await hide()
+    window.history.pushState({}, '', '/team')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    rr.emit?.({ type: 3, timestamp: 3 })
+    await hide()
+    expect(calls.filter((c) => c.endsWith('/start'))).toEqual([`POST ${PARTNER}/start`])
+    const posts = bodies.filter((b) => b.path === `${PARTNER}/R1/events`)
+    expect(posts.length).toBeGreaterThanOrEqual(2)
+    const seqs = posts.map((p) => (p.body as { seq: number }).seq)
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
+    const events = posts.flatMap((p) => (p.body as { events: unknown[] }).events)
+    expect(events).toHaveLength(3)
+    window.history.pushState({}, '', '/')
+  })
+
+  it('a reload in the same tab continues the same recording (no new start)', async () => {
+    sessionStorage.setItem(
+      'nvr_replay_resume:test',
+      JSON.stringify({
+        recordingId: 'R-PREV',
+        nextSeq: 4,
+        startedAt: Date.now() - 60_000,
+        lastActivityAt: Date.now() - 5_000
+      })
+    )
+    const { client, calls, bodies } = fakeClient(PARTNER)
+    await mount(client, PARTNER)
+    rr.emit?.({ type: 2, timestamp: 1 })
+    await hide()
+    expect(calls.filter((c) => c.endsWith('/start'))).toEqual([])
+    const post = bodies.find((b) => b.path === `${PARTNER}/R-PREV/events`)
+    expect((post?.body as { seq: number }).seq).toBe(4)
+  })
+
+  it('the server-started auto recording works on the partner route', async () => {
+    let fire: ((p: { signal: string; minutes?: number }) => void) | null = null
+    const signals: Signals = (on) => {
+      fire = on
+      return () => {
+        fire = null
+      }
+    }
+    // Recording is off on the instance: only the server's signal starts one.
+    const calls: string[] = []
+    const bodies: Array<{ path: string; body: unknown }> = []
+    const client = {
+      request: vi.fn(async (cmd: Cmd & { _body?: unknown }) => {
+        calls.push(`${cmd._method} ${cmd._path}`)
+        bodies.push({ path: String(cmd._path), body: cmd._body })
+        if (cmd._path === `${PARTNER}/enabled`) return { data: { enabled: false } }
+        if (cmd._path === `${PARTNER}/start`) return { data: { id: 'AUTO1' } }
+        return { data: { ok: true } }
+      })
+    } as unknown as NivaroClient
+    await mount(client, PARTNER, signals)
+    expect(fire).toBeTypeOf('function')
+    await act(async () => {
+      fire?.({ signal: 'rage-click', minutes: 3 })
+      await flushPromises()
+    })
+    const start = bodies.find((b) => b.path === `${PARTNER}/start`)
+    expect(start?.body).toMatchObject({ auto: true })
+    expect(JSON.stringify(start?.body)).not.toContain('auto_token')
+    expect(calls.some((c) => c.includes('/session-recordings'))).toBe(false)
+  })
+
+  it('without a signal feed a custom base takes no auto recording', async () => {
+    const { client, calls } = fakeClient(PARTNER)
+    await mount(client, PARTNER)
+    expect(calls.every((c) => !c.includes('/session-recordings'))).toBe(true)
   })
 })
 
