@@ -110,11 +110,14 @@ export async function toPartnerRooms(rooms: RoomSummary[]): Promise<PartnerChatR
 
 /**
  * People rows: `staff` for anyone who is not a person of the caller's organisation, `team` for
- * its people. Names and presence only.
+ * its people. Names and presence only — and presence only for `live` (the people the caller may
+ * reach now); anyone else (staff who lost reach, still in an old conversation) is a name with
+ * presence offline and no last-active time.
  */
 export async function toPartnerPeople(
   userIds: string[],
-  orgPeople: Set<string>
+  orgPeople: Set<string>,
+  live?: Set<string>
 ): Promise<PartnerChatPerson[]> {
   const ids = [...new Set(userIds.map(up))]
   if (ids.length === 0) return []
@@ -125,7 +128,7 @@ export async function toPartnerPeople(
         .whereIn('id', ids.slice(i, i + 500))
         .select('id', 'first_name', 'last_name')) as Array<Record<string, unknown>>)
     )
-  const presence = await presenceOf(ids)
+  const presence = await presenceOf(live ? ids.filter((id) => live.has(id)) : ids)
   return rows
     .map((r) => {
       const id = up(r.id)

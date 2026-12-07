@@ -108,8 +108,8 @@ async function roomFor(user: User, raw: unknown): Promise<string> {
   return room
 }
 
-/** Whom the caller may start a conversation with: reachable staff and their organisation's
- *  active people (never themselves). Upper case. */
+/** Whom the caller may start a conversation with — and whose presence, read times and typing
+ *  it may see: reachable staff and its organisation's active people (never itself). Upper case. */
 async function startable(caller: PartnerCaller): Promise<Set<string>> {
   const team = (await db('nivaro_partner_members')
     .where({ org_id: caller.orgId, status: 'active' })
@@ -230,10 +230,13 @@ export async function partnerChatRoutes(app: FastifyInstance): Promise<void> {
       const rows = (await db('nivaro_chat_memberships').where({ room }).select('user')) as Array<{
         user: unknown
       }>
+      const live = await startable(caller)
+      live.add(up(caller.userId))
       return {
         data: await toPartnerPeople(
           rows.map((r) => String(r.user)),
-          await orgPeopleOf(caller.orgId)
+          await orgPeopleOf(caller.orgId),
+          live
         )
       }
     }
@@ -243,8 +246,11 @@ export async function partnerChatRoutes(app: FastifyInstance): Promise<void> {
     '/chat/rooms/:room/read-marks',
     { preHandler: pre },
     async (req) => {
-      const { user } = who(req)
+      const { caller, user } = who(req)
       const room = await roomFor(user, req.params.room)
+      // Read times only of people the caller may reach now (and its own).
+      const live = await startable(caller)
+      live.add(up(caller.userId))
       const marks = (await db('nivaro_chat_memberships as ms')
         .join('nivaro_users as u', 'ms.user', 'u.id')
         .where('ms.room', room)
@@ -253,11 +259,13 @@ export async function partnerChatRoutes(app: FastifyInstance): Promise<void> {
         Record<string, unknown>
       >
       return {
-        data: marks.map((m) => ({
-          user: up(m.user),
-          last_read_at: new Date(m.last_read_at as string).toISOString(),
-          name: [m.first_name, m.last_name].filter(Boolean).join(' ')
-        }))
+        data: marks
+          .filter((m) => live.has(up(m.user)))
+          .map((m) => ({
+            user: up(m.user),
+            last_read_at: new Date(m.last_read_at as string).toISOString(),
+            name: [m.first_name, m.last_name].filter(Boolean).join(' ')
+          }))
       }
     }
   )
@@ -525,6 +533,6 @@ export async function partnerChatRoutes(app: FastifyInstance): Promise<void> {
   app.get('/chat/people', { preHandler: pre }, async (req) => {
     const { caller } = who(req)
     const ids = [...(await startable(caller))]
-    return { data: await toPartnerPeople(ids, await orgPeopleOf(caller.orgId)) }
+    return { data: await toPartnerPeople(ids, await orgPeopleOf(caller.orgId), new Set(ids)) }
   })
 }

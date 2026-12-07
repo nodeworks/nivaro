@@ -193,6 +193,36 @@ describe('chat frames on the partner stream', () => {
     ann.req?.destroy()
   })
 
+  it('a person the caller may not reach: no read frame, no typing, no user on a message (review I-1)', async () => {
+    const ann = open(fx.USER_A)
+    await vi.waitFor(() => expect(ann.text).toContain(': connected'))
+    await live.announceOutsideChat(room, 'read', fx.STAFF2)
+    await live.announceOutsideTyping(room, fx.STAFF2, 'start')
+    await live.announceOutsideChat(room, 'message', fx.STAFF2)
+    await vi.waitFor(() => expect(ann.text).toContain('chat_message'))
+    await new Promise((r) => setTimeout(r, 50))
+    const got = frames(ann.text)
+    expect(got.filter((f) => f.kind === 'chat_read' || f.kind === 'chat_typing')).toEqual([])
+    expect(got.find((f) => f.kind === 'chat_message')).toEqual({ kind: 'chat_message', room })
+    ann.req?.destroy()
+  })
+
+  it('more than 200 waiting presence ids become one id-less frame (review M-4)', async () => {
+    const ann = open(fx.USER_A)
+    await vi.waitFor(() => expect(ann.text).toContain(': connected'))
+    const many = (n: number, p: string) =>
+      Array.from({ length: n }, (_, i) => `${p}${String(i).padStart(4, '0')}`)
+    // the first is taken by the drain at once; the next two wait together and merge past 200
+    bus.emitPartnerEvent({ kind: 'presence', userIds: [fx.STAFF.toUpperCase()] })
+    bus.emitPartnerEvent({ kind: 'presence', userIds: many(150, 'A') })
+    bus.emitPartnerEvent({ kind: 'presence', userIds: many(150, 'B') })
+    await vi.waitFor(() =>
+      expect(frames(ann.text).filter((f) => f.kind === 'presence')).toHaveLength(2)
+    )
+    expect(frames(ann.text).filter((f) => f.kind === 'presence')[1]).toEqual({ kind: 'presence' })
+    ann.req?.destroy()
+  })
+
   it('rooms clears the membership memo', async () => {
     const amy = open(fx.USER_A3)
     await vi.waitFor(() => expect(amy.text).toContain(': connected'))
