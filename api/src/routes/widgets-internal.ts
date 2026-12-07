@@ -7,6 +7,7 @@ import { customQueryCacheValue, hitFreshness } from '../services/custom-query-ca
 import { cachedDefinition } from '../services/definition-cache.js'
 import { recordWriteRefusal } from '../services/edit-lock.js'
 import { readOne, updateOne } from '../services/items.js'
+import { maskedKeysOf } from '../services/masked-keys.js'
 import { can } from '../services/permissions.js'
 import { recordCacheOutcome, recordSharedRun } from '../services/query-cache-stats.js'
 import { liveReadSources, queryFreshness } from '../services/query-freshness.js'
@@ -1126,9 +1127,18 @@ export async function widgetsInternalRoutes(app: FastifyInstance) {
         collection,
         String(itemId),
         req.workspaceId ?? undefined,
-        ['id', field]
+        ['id', field],
+        undefined,
+        { keepMasked: true }
       )) as Record<string, unknown> | null
       if (!existing) return reply.code(404).send({ error: 'Record not found' })
+      // A value a read hook masks for this person cannot be toggled: toggling it would write the
+      // opposite of a value they never saw.
+      if (maskedKeysOf(existing).includes(field))
+        return reply.code(409).send({
+          error: 'This value is hidden from you right now, so it cannot be switched here.',
+          code: 'VALUE_MASKED'
+        })
       const currentRaw = existing[field]
       const newValue = normBit(currentRaw) === normBit(onValue) ? offValue : onValue
 

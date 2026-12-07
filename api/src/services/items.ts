@@ -125,6 +125,7 @@ import {
   peopleFields,
   peopleReadable
 } from './m2a-expand.js'
+import { stripMaskedMark } from './masked-keys.js'
 import { partnerViewFor } from './partner/config.js'
 import { PartnerRefusal } from './partner/errors.js'
 import {
@@ -199,7 +200,13 @@ import {
   type VirtualParent
 } from './row-rules-autofill.js'
 import { openSaveProgress } from './save-progress.js'
-import { fallbackSearchColumns, narrowSearchColumns, parseSearchFields } from './search-fields.js'
+import {
+  fallbackSearchColumns,
+  markHookNarrowed,
+  narrowedSearchFields,
+  narrowSearchColumns,
+  parseSearchFields
+} from './search-fields.js'
 import { BINARY_COLLATION, fastContainsKind, fastLike, textKindOf } from './search-like.js'
 import {
   groupSearchRelations,
@@ -1653,7 +1660,8 @@ async function recordedRowOf(
     const reader = await actionWriter(null)
     if (reader) {
       const row = await readOne(reader, collection, id, workspaceId, undefined, undefined, {
-        quiet: true
+        quiet: true,
+        internal: true
       })
       if (row) return row as Record<string, unknown>
     }
@@ -5597,6 +5605,47 @@ export async function readItems(
     allowedFields = partnerAllowedFields(view, roleAllowedFields)
   }
 
+  // Read hooks run before anything is compiled, with the parsed query (the same for the REST
+  // route, batch-read, GraphQL and widget reads). A before-read hook may refuse (throw with a
+  // statusCode) or NARROW the search to fewer text fields; core reads back only that, and never
+  // lets a hook widen it (services/search-fields.ts narrowedSearchFields). The hook gets a deep
+  // copy: a change it makes to filter / fields / sort never reaches the read.
+  let hookNarrowed = false
+  {
+    let hookQuery: ItemsQuery
+    try {
+      hookQuery = structuredClone(query)
+    } catch {
+      // Not cloneable (a function or a class instance in it): a JSON copy, which shares nothing
+      // with the running query. A query neither can copy is refused: a read hook that judges
+      // the query (an extension keeping sorts off masked fields) must never see an empty one.
+      try {
+        hookQuery = JSON.parse(JSON.stringify(query)) as ItemsQuery
+      } catch {
+        throw Object.assign(new Error('This read could not be checked, so it was refused.'), {
+          statusCode: 400,
+          code: 'QUERY_NOT_CHECKABLE'
+        })
+      }
+    }
+    await span('hooks:before-read', () =>
+      hooks.trigger('before', {
+        collection,
+        action: 'read',
+        user,
+        database: db,
+        req,
+        query: hookQuery
+      })
+    )
+    const narrowed = narrowedSearchFields(query.search_fields, hookQuery.search_fields)
+    if (narrowed !== query.search_fields) {
+      query = { ...query, search_fields: narrowed }
+      hookNarrowed = true
+      markHookNarrowed(req)
+    }
+  }
+
   const conditions = parseConditionsParam(
     (req?.query as Record<string, string> | undefined)?.conditions
   )
@@ -5870,7 +5919,10 @@ export async function readItems(
           .map((f) => f.field),
         parseSearchFields(collectionMeta?.browser_config)
       ),
-      query.search_fields?.length ? query.search_fields.filter(readable) : null
+      query.search_fields?.length ? query.search_fields.filter(readable) : null,
+      // A list a read HOOK narrowed never falls back to every column (it narrows or matches
+      // nothing). A request's own list keeps the documented fallback (none matching = as without).
+      { strict: hookNarrowed }
     )
     const hadTextFields = fieldMeta.some(
       (f) => ['string', 'text'].includes(f.type) && actualColSet.has(f.field)
@@ -5896,6 +5948,9 @@ export async function readItems(
       searchCols = fallbackSearchColumns(collection, textCols)
       // Never a column outside the caller's field list (a match is a read).
       searchCols = searchCols.filter(readable)
+      // A hook-narrowed list narrows the fallback too.
+      const asked = query.search_fields
+      if (hookNarrowed && asked?.length) searchCols = searchCols.filter((c) => asked.includes(c))
     }
     // Nothing the caller may read to search in: nothing matches (no clause would
     // answer every row as a match).
@@ -6037,10 +6092,6 @@ export async function readItems(
       applyPeoplePickerFilter(countQ)
     }
   }
-
-  await span('hooks:before-read', () =>
-    hooks.trigger('before', { collection, action: 'read', user, database: db, req })
-  )
 
   // Optional footer aggregates (?agg=field1,field2): SUMs computed on a clone
   // of the fully-gated count query — identical filters/RLS/scopes/search, so
@@ -6351,10 +6402,12 @@ export async function readItems(
   }
 
   await span('hooks:after-read', () =>
-    hooks.trigger('after', { collection, action: 'read', user, result, database: db, req })
+    hooks.trigger('after', { collection, action: 'read', user, result, database: db, req, query })
   )
   // A partner's rows end as the view's readable fields, whatever a hook added.
   if (partnerView) cutToPartnerView(partnerView, result.data as unknown[])
+  // The masked-keys mark never reaches a list answer (services/masked-keys.ts).
+  stripMaskedMark(result.data)
 
   // Traffic Map data egress (#1179): rows this request handed back.
   if (req) {
@@ -6523,6 +6576,54 @@ export async function resolveAliasId(
   }
 }
 
+/**
+ * The caller's copy of a row the items service read back for itself (`internal`): the after-read
+ * hooks run on a CLONE (`one: true`), so the caller's answer is masked like any read while the
+ * service — previousData, revisions, activity, after-write hooks — keeps the stored values.
+ */
+export async function answerCopy<T>(
+  user: User,
+  collection: string,
+  row: T,
+  id: string | number,
+  req?: FastifyRequest
+): Promise<T> {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row
+  let copy: Record<string, unknown>
+  try {
+    copy = structuredClone(row as Record<string, unknown>)
+  } catch {
+    copy = { ...(row as Record<string, unknown>) }
+  }
+  const hooked: { data: unknown[] } = { data: [copy] }
+  await span('hooks:after-read', () =>
+    hooks.trigger('after', {
+      collection,
+      action: 'read',
+      user,
+      result: hooked,
+      database: db,
+      req,
+      keys: [id],
+      one: true
+    })
+  )
+  const shaped = hooked.data[0]
+  const out = (
+    shaped && typeof shaped === 'object' && !Array.isArray(shaped) ? shaped : copy
+  ) as Record<string, unknown>
+  // A partner's answer ends as the view's readable fields, as readItems / readOne do: a key a
+  // hook added never reaches a partner. A side that cannot be worked out answers the id alone.
+  try {
+    const partner = await partnerSideOf(user, req)
+    if (partner) cutToPartnerView((await partnerViewOn(partner, collection)).view, [out])
+  } catch {
+    for (const k of Object.keys(out)) if (k !== 'id') delete out[k]
+  }
+  stripMaskedMark(out)
+  return out as T
+}
+
 export async function readOne(
   user: User,
   collection: string,
@@ -6532,8 +6633,12 @@ export async function readOne(
   /** The request, when there is one: the partner wall is resolved once per request. */
   req?: FastifyRequest,
   /** `quiet`: the service reading a row back for itself (recordedRowOf), not a person reading
-   *  it — no read-access log row. */
-  readOpts?: { quiet?: boolean }
+   *  it — no read-access log row. `internal`: the items service's OWN read-back (a write's
+   *  read-back, previousData, the recorded row for revisions / activity / hooks): the after-read
+   *  hooks do not run, so it carries the stored values. Every other read — every route, share
+   *  links, tools — runs them (an extension may mask fields): masked unless said otherwise.
+   *  Only the call sites in read-internal.guard.test.ts may pass it. */
+  readOpts?: { quiet?: boolean; internal?: boolean; keepMasked?: boolean }
 ) {
   await assertServable(user, collection, 'read')
   const col = await getCollection(collection)
@@ -6722,8 +6827,38 @@ export async function readOne(
     if (toMany.length > 0) {
       await expandToMany(user, [item], toMany, workspaceId, toManyDepth.getStore() ?? 0)
     }
+    // Read hooks see every one-record read as they see a list read (`one: true`, one row in
+    // `result.data`): a hook may reshape the row (mask fields), never add one. Only the items
+    // service's own read-backs skip them (`internal`): a masked value must never be written
+    // back, diffed into a revision or handed to a write hook as previousData.
+  }
+  // An existence check has nothing a hook may mask: no hook call (about a third of all
+  // one-record reads are such checks). Judged on the ANSWER, not the request: a tree collection
+  // fills inherited fields nobody asked for (applyInheritedFields), so `fields=id` can answer more.
+  const idOnly = !!item && Object.keys(item).length === 1 && 'id' in item
+  if (item && !readOpts?.internal && !idOnly) {
+    const hooked: { data: unknown[] } = { data: [item] }
+    await span('hooks:after-read', () =>
+      hooks.trigger('after', {
+        collection,
+        action: 'read',
+        user,
+        result: hooked,
+        database: db,
+        req,
+        keys: [key],
+        one: true
+      })
+    )
+    const shaped = hooked.data[0]
+    if (shaped && typeof shaped === 'object' && !Array.isArray(shaped))
+      item = shaped as Record<string, unknown>
+  }
+  if (item) {
     // A partner's record ends as the view's readable fields.
     if (partnerView) cutToPartnerView(partnerView, [item])
+    // The masked-keys mark goes only to the copy / undo paths that ask (services/masked-keys.ts).
+    if (!readOpts?.keepMasked) stripMaskedMark(item)
   }
 
   return item ?? null
@@ -8340,13 +8475,16 @@ export async function createOne(
       }
     }
 
+    // The service's own read-back (recorded, hooks): stored values. The caller gets a copy
+    // through the read hooks (answerCopy) at the return.
     const result = await readOne(
       user,
       collection,
       returnedId as string | number,
       undefined,
       undefined,
-      req
+      req,
+      { internal: true }
     )
     if (opts?.outcome) {
       opts.outcome.id = returnedId as string | number
@@ -8413,7 +8551,9 @@ export async function createOne(
     })
 
     // Hidden from its own writer: the id, never null (see markOutOfView).
-    return result ?? markOutOfView(returnedId as string | number)
+    return result
+      ? await answerCopy(user, collection, result, returnedId as string | number, req)
+      : markOutOfView(returnedId as string | number)
   })
 }
 
@@ -8977,7 +9117,7 @@ export async function updateOne(
   )
 
   const result = await span('read-back', () =>
-    readOne(user, collection, id, workspaceId, undefined, req)
+    readOne(user, collection, id, workspaceId, undefined, req, { internal: true })
   )
   if (opts?.outcome) {
     opts.outcome.id = id
@@ -9058,7 +9198,8 @@ export async function updateOne(
       return after
     }
   }
-  return result
+  // The caller's answer: a copy through the read hooks (the hooks above had the stored row).
+  return result ? answerCopy(user, collection, result, id, req) : result
 }
 
 /** The step an update names (payload `$state` / the `state` option) and its note. */

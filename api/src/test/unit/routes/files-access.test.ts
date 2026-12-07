@@ -171,6 +171,19 @@ describe('record attachments follow the record', () => {
     expect((await a.inject({ method: 'DELETE', url: `/api/files/${PUBLIC}` })).statusCode).toBe(204)
   })
 
+  it('a file another row still points at is refused with 409 FILE_IN_USE, not a 500', async () => {
+    const files = await import('../../../services/files.js')
+    vi.mocked(files.deleteFile).mockRejectedValueOnce(
+      Object.assign(new Error('The DELETE statement conflicted with the REFERENCE constraint'), {
+        number: 547
+      })
+    )
+    const res = await (await app()).inject({ method: 'DELETE', url: `/api/files/${PUBLIC}` })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().code).toBe('FILE_IN_USE')
+    expect(res.body).not.toMatch(/REFERENCE/)
+  })
+
   it('a non-admin library listing asks for their own uploads; an admin listing does not', async () => {
     const a = await app()
     await a.inject({ url: '/api/files' })

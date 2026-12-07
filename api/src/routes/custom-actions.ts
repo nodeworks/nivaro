@@ -166,7 +166,9 @@ export async function customActionRoutes(app: FastifyInstance): Promise<void> {
       }
 
       // Read THROUGH the items service — RLS/scopes gate what the caller can
-      // act on, and the guard re-check needs the real current values.
+      // act on. The guard re-check runs on the record AS THE CALLER READS IT: a field
+      // an extension masks for them reads null here (judging it on the stored value
+      // would answer what it holds).
       const { readOne, updateOne } = await import('../services/items.js')
       const record = (await readOne(req.user!, collection, item).catch(() => null)) as Record<
         string,

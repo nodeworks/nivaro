@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import mime from 'mime-types'
 import sharp from 'sharp'
 import { db } from '../db/index.js'
+import { isForeignKeyViolation } from '../lib/foreign-key-violation.js'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import {
@@ -740,7 +741,18 @@ export async function filesRoutes(app: FastifyInstance) {
     if (!verdict.ok) return reply.code(403).send({ error: verdict.message, code: verdict.code })
     // Who carried it, read before it goes: their open Files panels show it as removed.
     const carriers = await recordsCarryingFile(String(file.id))
-    await deleteFile(String(file.id))
+    try {
+      await deleteFile(String(file.id))
+    } catch (err) {
+      // A row the caller cannot see still points at the file (an extension's held material, a
+      // vendor return): a clear refusal, not a 500. The stored object is untouched (the row
+      // delete runs first).
+      if (!isForeignKeyViolation(err)) throw err
+      return reply.code(409).send({
+        error: 'This file is still kept by another record, so it cannot be deleted.',
+        code: 'FILE_IN_USE'
+      })
+    }
     announceFileCarriers(carriers)
     await logActivity({
       action: 'delete',

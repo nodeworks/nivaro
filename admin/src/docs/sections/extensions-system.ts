@@ -521,6 +521,26 @@ ctx.hooks.after('*', 'delete', async (payload) => {
         ['itemId', 'Primary key of the affected record (update/delete).'],
         ['userId', 'ID of the Nivaro user who initiated the action.']
       ]
+    },
+    { type: 'h2', id: 'ext-hooks-read', text: 'Read hooks' },
+    {
+      type: 'p',
+      text: 'A `read` hook runs on every read OF its collection through the items service, whatever the route: REST lists and records, batch-read, GraphQL top-level reads, widgets, exports and MCP tools. Use it to mask fields a caller may not see right now (sealed prices, say) or to keep a query off them.'
+    },
+    {
+      type: 'warn',
+      text: 'Rows of your collection read as part of ANOTHER collection’s read do not run your hook: a REST relation expansion (`fields=orders.*` on a customer), GraphQL nested fields, and queues (which read their source columns directly). The outer collection’s hook sees those nested rows. Mask nested rows from that hook too, or keep the fields off those paths.'
+    },
+    {
+      type: 'ul',
+      items: [
+        '`before` read gets `ctx.query`, a deep copy of the parsed list query (fields, filter, sort, search, search_fields, aggregate). The hook may refuse by throwing an error with a `statusCode`, or NARROW `search_fields` to fewer columns. Core reads back only `search_fields` and never lets a hook widen it; any other change to the copy is ignored.',
+        '`after` read gets `ctx.result.data` (the rows) and may reshape a row in place, for example answer `null` for a field. It never adds or removes rows. `ctx.one` is true on a one-record read, where `result.data` holds the one row.',
+        'A hook that masks a field lists the keys on the row as `$masked: string[]`. Copy and undo paths (clone, integrity undo, record-merge undo, the widget toggle) then leave those keys out, so a masked `null` is never written back. Core strips `$masked` from every answer.',
+        'Reads the core makes for itself fire no read hook: a write’s read-back, `previousData`, revisions and the activity row keep stored values. The create / update ANSWER the caller gets is masked like any read. An existence check whose answer holds `id` alone fires no hook either.',
+        'An after-read hook that throws is logged and the rows are answered as they were, so a masking hook must never throw: mask everything it cannot work out instead (fail closed).',
+        'A partner caller’s rows are cut to its field view after the hooks: a key a hook adds (a `sealed` flag, say) never reaches a partner.'
+      ]
     }
   ]
 }

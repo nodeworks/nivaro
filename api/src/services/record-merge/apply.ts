@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto'
 import type { FastifyRequest } from 'fastify'
 import { db } from '../../db/index.js'
 import type { User } from '../../types.js'
+import { withoutMasked } from '../masked-keys.js'
 import { announceRawWrites } from '../raw-write-announcer.js'
 import { announceRecordAspect, type RecordAspect } from '../record-events.js'
 import { type AttachedRow, attachedRows } from './attached.js'
@@ -625,7 +626,12 @@ export const defaultMergeDeps: MergeDeps = {
   },
   async read(req, collection, id) {
     const { readOne } = await import('../items.js')
-    return ((await readOne(req.user as User, collection, id, ws(req))) as Row | null) ?? null
+    // `keepMasked` + withoutMasked: a field a read hook masks is left out (as unreadable), so
+    // the undo neither compares nor writes back a masked null.
+    const row = (await readOne(req.user as User, collection, id, ws(req), undefined, undefined, {
+      keepMasked: true
+    })) as Row | null
+    return row ? withoutMasked(row) : null
   },
   async restore(req, collection, id, since) {
     // deleteOne writes its trash row without waiting: give a just-deleted one a moment.

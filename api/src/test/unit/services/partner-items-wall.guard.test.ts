@@ -123,6 +123,10 @@ describe('items.ts applies the partner wall wherever it applies a row filter', (
     }
     const r = body('readItems')
     expect(r.indexOf('cutToPartnerView(')).toBeGreaterThan(r.indexOf("hooks.trigger('after'"))
+    // The write answer (createOne / updateOne → answerCopy) runs the read hooks again: cut after.
+    const a = body('answerCopy')
+    expect(a).toMatch(/partnerSideOf\(user, req\)/)
+    expect(a.indexOf('cutToPartnerView(')).toBeGreaterThan(a.indexOf("hooks.trigger('after'"))
   })
 
   it('applyWorkspaceScope says partner routes pass no workspace', () => {

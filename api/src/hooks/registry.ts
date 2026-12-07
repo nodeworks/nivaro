@@ -3,7 +3,7 @@ import type { FastifyRequest } from 'fastify'
 import type { Database } from '../db/index.js'
 import { noteExtensionMs, span } from '../services/request-trace.js'
 import type { StartStateRun } from '../services/start-state.js'
-import type { User } from '../types.js'
+import type { ItemsQuery, User } from '../types.js'
 
 export type { HookAction, HookTiming } from '@nivaro/extension-kit'
 
@@ -29,6 +29,12 @@ export interface HookContext {
   user?: User
   database: Database
   req?: FastifyRequest
+  /** Read hooks: the parsed list query readItems runs (REST, batch-read, GraphQL, widgets).
+   *  A before-read hook may only NARROW `search_fields` on it or refuse; nothing else is read
+   *  back. */
+  query?: ItemsQuery
+  /** After-read of a one-record read (readOne): `result.data` holds the one row. */
+  one?: boolean
 }
 
 type HookFn = (ctx: HookContext) => void | Promise<void>

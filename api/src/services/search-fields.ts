@@ -73,11 +73,35 @@ export function withLabelSearchFields(
 /** The searchable columns narrowed to the configured list; a configured list
  *  that matches none of them falls back to all of them (search never goes
  *  silently empty). */
-export function narrowSearchColumns(searchable: string[], configured: string[] | null): string[] {
+export function narrowSearchColumns(
+  searchable: string[],
+  configured: string[] | null,
+  /** A list a read hook narrowed: keeping nothing matches nothing, never every column. (A
+   *  request's own list keeps the fallback.) */
+  opts: { strict?: boolean } = {}
+): string[] {
   if (!configured) return searchable
   const want = new Set(configured)
   const kept = searchable.filter((c) => want.has(c))
-  return kept.length ? kept : searchable
+  return kept.length || opts.strict ? kept : searchable
+}
+
+/**
+ * The search fields after a before-read hook had the query (readItems): a hook may only NARROW.
+ * `next` is what the hook left on its copy. Unchanged, absent or not a list → `asked` as it was;
+ * a list → its names that `asked` allows (every name when nothing was asked: any list narrows
+ * "all text fields"). An empty result keeps the search matching nothing (strict narrowing).
+ */
+export function narrowedSearchFields(
+  asked: string[] | undefined,
+  next: unknown
+): string[] | undefined {
+  if (!Array.isArray(next)) return asked
+  const names = next.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+  if (asked && names.length === asked.length && names.every((n, i) => n === asked[i])) return asked
+  const out = asked ? names.filter((n) => asked.includes(n)) : names
+  // A hook that cleared the list narrowed to nothing: one name no column has.
+  return out.length ? out : ['\u0000none']
 }
 
 /** Text columns a fallback search (no field metadata) never reads: secrets, images, JSON. */
@@ -96,6 +120,22 @@ const PEOPLE_SEARCH_COLUMNS: Record<string, string[]> = {
     'city',
     'employee_id'
   ]
+}
+
+/** Set on the request when a before-read hook narrowed its search (readItems). */
+const HOOK_NARROWED = Symbol('nivaro:search-hook-narrowed')
+
+/** Mark the request: a read hook narrowed this search (an extension keeps it off some columns). */
+export function markHookNarrowed(req: unknown): void {
+  if (req && typeof req === 'object') (req as Record<symbol, unknown>)[HOOK_NARROWED] = true
+}
+
+/** Did a read hook narrow a search on this request? Paths that search on their own (the picker
+ *  typo pass runs its own SQL over display columns) then stay out. */
+export function hookNarrowedOn(req: unknown): boolean {
+  return (
+    !!req && typeof req === 'object' && (req as Record<symbol, unknown>)[HOOK_NARROWED] === true
+  )
 }
 
 /**
