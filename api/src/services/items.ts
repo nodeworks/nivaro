@@ -199,7 +199,12 @@ import {
   type VirtualParent
 } from './row-rules-autofill.js'
 import { openSaveProgress } from './save-progress.js'
-import { fallbackSearchColumns, narrowSearchColumns, parseSearchFields } from './search-fields.js'
+import {
+  fallbackSearchColumns,
+  narrowedSearchFields,
+  narrowSearchColumns,
+  parseSearchFields
+} from './search-fields.js'
 import { BINARY_COLLATION, fastContainsKind, fastLike, textKindOf } from './search-like.js'
 import {
   groupSearchRelations,
@@ -5597,6 +5602,29 @@ export async function readItems(
     allowedFields = partnerAllowedFields(view, roleAllowedFields)
   }
 
+  // Read hooks run before anything is compiled, with the parsed query (the same for the REST
+  // route, batch-read, GraphQL and widget reads). A before-read hook may refuse (throw with a
+  // statusCode) or NARROW the search to fewer text fields; core reads back only that, and never
+  // lets a hook widen it (hooks/read-query.ts).
+  {
+    const hookQuery: ItemsQuery = {
+      ...query,
+      ...(query.search_fields ? { search_fields: [...query.search_fields] } : {})
+    }
+    await span('hooks:before-read', () =>
+      hooks.trigger('before', {
+        collection,
+        action: 'read',
+        user,
+        database: db,
+        req,
+        query: hookQuery
+      })
+    )
+    const narrowed = narrowedSearchFields(query.search_fields, hookQuery.search_fields)
+    if (narrowed !== query.search_fields) query = { ...query, search_fields: narrowed }
+  }
+
   const conditions = parseConditionsParam(
     (req?.query as Record<string, string> | undefined)?.conditions
   )
@@ -5870,7 +5898,9 @@ export async function readItems(
           .map((f) => f.field),
         parseSearchFields(collectionMeta?.browser_config)
       ),
-      query.search_fields?.length ? query.search_fields.filter(readable) : null
+      query.search_fields?.length ? query.search_fields.filter(readable) : null,
+      // A request's own list never falls back to every column (it narrows or matches nothing).
+      { strict: !!query.search_fields?.length }
     )
     const hadTextFields = fieldMeta.some(
       (f) => ['string', 'text'].includes(f.type) && actualColSet.has(f.field)
@@ -5896,6 +5926,9 @@ export async function readItems(
       searchCols = fallbackSearchColumns(collection, textCols)
       // Never a column outside the caller's field list (a match is a read).
       searchCols = searchCols.filter(readable)
+      // A request's own list narrows the fallback too.
+      const asked = query.search_fields
+      if (asked?.length) searchCols = searchCols.filter((c) => asked.includes(c))
     }
     // Nothing the caller may read to search in: nothing matches (no clause would
     // answer every row as a match).
@@ -6037,10 +6070,6 @@ export async function readItems(
       applyPeoplePickerFilter(countQ)
     }
   }
-
-  await span('hooks:before-read', () =>
-    hooks.trigger('before', { collection, action: 'read', user, database: db, req })
-  )
 
   // Optional footer aggregates (?agg=field1,field2): SUMs computed on a clone
   // of the fully-gated count query — identical filters/RLS/scopes/search, so
@@ -6351,7 +6380,7 @@ export async function readItems(
   }
 
   await span('hooks:after-read', () =>
-    hooks.trigger('after', { collection, action: 'read', user, result, database: db, req })
+    hooks.trigger('after', { collection, action: 'read', user, result, database: db, req, query })
   )
   // A partner's rows end as the view's readable fields, whatever a hook added.
   if (partnerView) cutToPartnerView(partnerView, result.data as unknown[])

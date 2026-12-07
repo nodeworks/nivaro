@@ -182,7 +182,7 @@ export interface ItemsQuery {
   page?: number
   search?: string
   /** Narrow `search` to these text fields (only ever narrows; unknown names are
-   *  ignored, and a list matching none searches every field as before). */
+   *  ignored, and a list matching none matches no row). */
   search_fields?: string[]
   /** With `search`: order matches by how well they match the searched columns
    *  (exact → prefix → word starts → other; services/list-search-rank.ts), then by

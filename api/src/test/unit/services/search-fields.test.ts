@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   labelSearchFieldsOf,
+  narrowedSearchFields,
   narrowSearchColumns,
   parseSearchFields,
   searchGroupOf,
@@ -31,6 +32,36 @@ describe('browser_config.search_fields', () => {
     expect(narrowSearchColumns(all, null)).toEqual(all)
     // Nothing configured is searchable → fall back rather than search nothing.
     expect(narrowSearchColumns(all, ['password'])).toEqual(all)
+  })
+
+  it("a request's own list never falls back to every column (strict)", () => {
+    const all = ['name', 'description']
+    expect(narrowSearchColumns(all, ['nope'], { strict: true })).toEqual([])
+    expect(narrowSearchColumns(all, ['name', 'nope'], { strict: true })).toEqual(['name'])
+    expect(narrowSearchColumns(all, null, { strict: true })).toEqual(all)
+  })
+})
+
+describe('narrowedSearchFields (a before-read hook may only narrow)', () => {
+  it('keeps the asked list when the hook left it alone', () => {
+    const asked = ['a', 'b']
+    expect(narrowedSearchFields(asked, asked)).toBe(asked)
+    expect(narrowedSearchFields(asked, ['a', 'b'])).toBe(asked)
+    expect(narrowedSearchFields(asked, undefined)).toBe(asked)
+    expect(narrowedSearchFields(undefined, undefined)).toBeUndefined()
+  })
+
+  it('narrows, never widens', () => {
+    expect(narrowedSearchFields(['a', 'b'], ['b'])).toEqual(['b'])
+    expect(narrowedSearchFields(['a'], ['a', 'z'])).toEqual(['a'])
+    expect(narrowedSearchFields(undefined, ['bid_number', 'name'])).toEqual(['bid_number', 'name'])
+  })
+
+  it('a list left with nothing matches nothing (a name no column has)', () => {
+    const out = narrowedSearchFields(['a'], ['z']) as string[]
+    expect(out).toHaveLength(1)
+    expect(narrowSearchColumns(['a', 'b'], out, { strict: true })).toEqual([])
+    expect(narrowedSearchFields(undefined, [])).toEqual(out)
   })
 })
 

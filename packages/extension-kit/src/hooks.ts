@@ -23,6 +23,11 @@ export interface ExtensionHookContext {
   user?: ExtensionUser
   database: Knex
   req?: FastifyRequest
+  /** Read hooks: the parsed list query (fields, filter, sort, search, search_fields, aggregate…)
+   *  the core runs, whatever the route (REST, batch-read, GraphQL, widgets). A before-read hook
+   *  may only NARROW `search_fields` (a subset; an empty list matches nothing) or refuse by
+   *  throwing an error with a statusCode. Absent on an older core. */
+  query?: Record<string, unknown>
 }
 
 export type ExtensionHookHandler = (ctx: ExtensionHookContext) => void | Promise<void>

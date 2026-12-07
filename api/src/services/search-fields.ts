@@ -73,11 +73,34 @@ export function withLabelSearchFields(
 /** The searchable columns narrowed to the configured list; a configured list
  *  that matches none of them falls back to all of them (search never goes
  *  silently empty). */
-export function narrowSearchColumns(searchable: string[], configured: string[] | null): string[] {
+export function narrowSearchColumns(
+  searchable: string[],
+  configured: string[] | null,
+  /** A request's own list: keeping nothing matches nothing, never every column. */
+  opts: { strict?: boolean } = {}
+): string[] {
   if (!configured) return searchable
   const want = new Set(configured)
   const kept = searchable.filter((c) => want.has(c))
-  return kept.length ? kept : searchable
+  return kept.length || opts.strict ? kept : searchable
+}
+
+/**
+ * The search fields after a before-read hook had the query (readItems): a hook may only NARROW.
+ * `next` is what the hook left on its copy. Unchanged, absent or not a list → `asked` as it was;
+ * a list → its names that `asked` allows (every name when nothing was asked: any list narrows
+ * "all text fields"). An empty result keeps the search matching nothing (strict narrowing).
+ */
+export function narrowedSearchFields(
+  asked: string[] | undefined,
+  next: unknown
+): string[] | undefined {
+  if (!Array.isArray(next)) return asked
+  const names = next.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+  if (asked && names.length === asked.length && names.every((n, i) => n === asked[i])) return asked
+  const out = asked ? names.filter((n) => asked.includes(n)) : names
+  // A hook that cleared the list narrowed to nothing: one name no column has.
+  return out.length ? out : ['\u0000none']
 }
 
 /** Text columns a fallback search (no field metadata) never reads: secrets, images, JSON. */
