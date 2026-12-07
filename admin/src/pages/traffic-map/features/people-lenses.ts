@@ -3,6 +3,7 @@
 import './credentials'
 import './follow-person'
 import './egress'
+import './partner-portal'
 import './client-crash-replay'
 import './roles'
 import './payload-peek'

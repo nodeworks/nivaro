@@ -1,4 +1,4 @@
-import type { NivaroClient } from '@nivaro/sdk'
+import type { Command, NivaroClient } from '@nivaro/sdk'
 import {
   appendSessionRecordingEvents,
   endSessionRecording,
@@ -51,7 +51,7 @@ import {
   splitBySize,
   writeResume
 } from './replayUploadQueue'
-import { useAutoRecord } from './useAutoRecord'
+import { type AutoRecordSignals, useAutoRecord } from './useAutoRecord'
 
 /**
  * rrweb session recorder for headless frontends — two modes, one hook
@@ -95,7 +95,44 @@ export interface SessionRecorderOptions {
    * @nivaro/react version.
    */
   build?: string
+  /**
+   * Where the recorder's commands go, under `/api` (default `/session-recordings`): `/enabled`,
+   * `/start`, `/:id/events`, `/:id/end` and the pagehide keepalive URL all use it. A partner
+   * portal sets `/partner/telemetry/replay`. With a custom base no server auto-record signal
+   * starts a recording (those use the internal route).
+   */
+  pathBase?: string
+  /**
+   * A host's own feed of the server's auto-record signal (#1371), for a recorder on another base:
+   * a partner portal hands its event stream's `replay_record` frames here, so its people get the
+   * same server-started recordings (rage clicks, dead clicks) as staff. Keep the function stable
+   * (useCallback / module level): a new one restarts the listener.
+   */
+  autoRecordSignals?: AutoRecordSignals
 }
+
+/** The recorder's default command base (the internal routes). */
+export const DEFAULT_REPLAY_PATH_BASE = '/session-recordings'
+
+/** `command` re-pointed from `/session-recordings…` to `base…` (unchanged for the default). */
+export function withReplayPathBase<T>(command: Command<T>, base: string): Command<T> {
+  if (base === DEFAULT_REPLAY_PATH_BASE || !command._path.startsWith(DEFAULT_REPLAY_PATH_BASE))
+    return command
+  return { ...command, _path: base + command._path.slice(DEFAULT_REPLAY_PATH_BASE.length) }
+}
+
+/**
+ * An events answer that took the chunk: anything but `{ data: { ok: false } }`. A server that
+ * cannot answer a 409 (the partner doorway) says `ok:false` with a reason (daily cap, size cap,
+ * recording off): the recorder stops quietly, exactly as on a 409.
+ */
+export function eventsAccepted(answer: unknown): boolean {
+  const data = (answer as { data?: { ok?: unknown } } | null | undefined)?.data
+  return !(data && data.ok === false)
+}
+
+/** The refusal a stopped-by-answer upload throws: the queue reads it as a 409 (closed). */
+const stoppedByAnswer = () => Object.assign(new Error('Recording stopped'), { status: 409 })
 
 declare const __NIVARO_REACT_VERSION__: string | undefined
 const PACKAGE_BUILD =
@@ -135,14 +172,15 @@ const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== 
  * URL (a test double): callers fall back to client.request.
  */
 function keepaliveSender(
-  client: NivaroClient
+  client: NivaroClient,
+  pathBase: string = DEFAULT_REPLAY_PATH_BASE
 ): ((recordingId: string, body: string) => Promise<Response>) | null {
   if (typeof client.url !== 'string' || typeof fetch !== 'function') return null
   return (recordingId, body) => {
     const token = typeof client.getToken === 'function' ? client.getToken() : undefined
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (token) headers.Authorization = `Bearer ${token}`
-    return fetch(`${client.url}/api/session-recordings/${recordingId}/events`, {
+    return fetch(`${client.url}/api${pathBase}/${recordingId}/events`, {
       method: 'POST',
       keepalive: true,
       credentials: token ? 'omit' : 'include',
@@ -164,19 +202,23 @@ async function postEventChunks(
   recordingId: string,
   nextSeq: () => number,
   events: unknown[],
-  extra: { startRoute: string; build: string }
+  extra: { startRoute: string; build: string; pathBase?: string }
 ): Promise<'ok' | 'closed'> {
   const chunks = splitBySize(events)
   const { routes } = attributeChunkRoutes(chunks, extra.startRoute)
   for (const [i, chunk] of chunks.entries()) {
     const seq = nextSeq()
     try {
-      await client.request(
-        appendSessionRecordingEvents(recordingId, seq, chunk, {
-          route: routes[i],
-          ...(extra.build ? { build: extra.build } : {})
-        })
+      const answer = await client.request(
+        withReplayPathBase(
+          appendSessionRecordingEvents(recordingId, seq, chunk, {
+            route: routes[i],
+            ...(extra.build ? { build: extra.build } : {})
+          }),
+          extra.pathBase ?? DEFAULT_REPLAY_PATH_BASE
+        )
       )
+      if (!eventsAccepted(answer)) return 'closed'
     } catch (err) {
       const status = errorStatus(err)
       if (clipChunkFailure(status) === 'stop') return 'closed'
@@ -288,8 +330,15 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
   const appLabel = options.app
   const disabled = options.disabled ?? false
   const build = options.build ?? PACKAGE_BUILD
-  // #1371 — replay:record signals (rage click, monitor, breaker…).
-  useAutoRecord({ client, disabled })
+  const pathBase = options.pathBase ?? DEFAULT_REPLAY_PATH_BASE
+  // #1371 — replay:record signals (rage click, monitor, breaker…). The default base hears them
+  // on the host's socket; another base (a partner portal) hears them from the host's own feed.
+  useAutoRecord({
+    client,
+    disabled: disabled || (pathBase !== DEFAULT_REPLAY_PATH_BASE && !options.autoRecordSignals),
+    pathBase,
+    signals: options.autoRecordSignals
+  })
 
   const stateRef = useRef<{
     // Full mode's recording id and seq live in its ReplayUploader.
@@ -334,7 +383,9 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
     const storage = sessionStore()
     const RESUME_KEY = resumeKey(appLabel)
     const store = sharedChunkStore()
-    const viaKeepalive = keepaliveSender(api)
+    const viaKeepalive = keepaliveSender(api, pathBase)
+    /** Every recorder command, on this recorder's base. */
+    const at = <T>(command: Command<T>): Command<T> => withReplayPathBase(command, pathBase)
     /**
      * POST one queued chunk. While the page is hidden (it may be unloading)
      * a small chunk rides fetch keepalive so it outlives the page.
@@ -347,11 +398,15 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
       extra: ChunkExtra = {}
     ) => {
       if (!keepalive || !viaKeepalive) {
-        await api.request(appendSessionRecordingEvents(id, seq, events, extra))
+        const answer = await api.request(at(appendSessionRecordingEvents(id, seq, events, extra)))
+        if (!eventsAccepted(answer)) throw stoppedByAnswer()
         return
       }
       const res = await viaKeepalive(id, JSON.stringify({ seq, events, ...extra }))
       if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status })
+      // A keepalive answer may be read (the page is usually still there): ok:false stops too.
+      const answer = typeof res.json === 'function' ? await res.json().catch(() => null) : null
+      if (!eventsAccepted(answer)) throw stoppedByAnswer()
     }
     const uploader = new ReplayUploader({ store, send: sendChunk, online: isOnline })
     let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -438,7 +493,7 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
         // this identity's). Start a fresh one and move this page's chunks —
         // the opening full snapshot among them — onto it.
         try {
-          const started = await api.request(startSessionRecording(appLabel))
+          const started = await api.request(at(startSessionRecording(appLabel)))
           if (cancelled) return
           uploader.rebase(started.data.id)
           state.startedAt = Date.now()
@@ -494,9 +549,9 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
         return
       }
       try {
-        const started = await api.request(startSessionRecording(appLabel))
+        const started = await api.request(at(startSessionRecording(appLabel)))
         if (cancelled || state.dead) return
-        void api.request(endSessionRecording(previous)).catch(() => {})
+        void api.request(at(endSessionRecording(previous))).catch(() => {})
         uploader.begin(started.data.id)
         state.startedAt = Date.now()
         saveResume()
@@ -536,7 +591,7 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
           void store.clear(saved.recordingId)
           clearResume(storage, RESUME_KEY)
         }
-        const started = await api.request(startSessionRecording(appLabel))
+        const started = await api.request(at(startSessionRecording(appLabel)))
         if (cancelled) return
         uploader.begin(started.data.id)
         state.startedAt = Date.now()
@@ -697,16 +752,17 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
         const offset = clipEndOffset(events, kind)
         return async () => {
           const started = await client.request(
-            withClipKind(startSessionRecording(appLabel ?? 'error-clip', undefined, true), kind)
+            at(withClipKind(startSessionRecording(appLabel ?? 'error-clip', undefined, true), kind))
           )
           const id = started.data.id
           let clipSeq = 0
           const sent = await postEventChunks(client, id, () => clipSeq++, events, {
             startRoute,
-            build
+            build,
+            pathBase
           })
           // A refused clip (closed, signed out) takes no end call either.
-          if (sent === 'ok') await client.request(endSessionRecording(id)).catch(() => {})
+          if (sent === 'ok') await client.request(at(endSessionRecording(id))).catch(() => {})
           return { recording_id: id, offset_ms: offset }
         }
       }
@@ -733,7 +789,7 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
     let sampling: ReplaySampling = normalizeReplaySampling(null)
     async function start() {
       try {
-        const modes = await client!.request(sessionRecordingEnabled())
+        const modes = await client!.request(at(sessionRecordingEnabled()))
         if (cancelled) return
         masking = normalizeReplayMasking(modes.data.masking)
         sampling = normalizeReplaySampling(modes.data.sampling)
@@ -808,13 +864,13 @@ export function useSessionRecorder(options: SessionRecorderOptions = {}) {
       void flush(true).then(() => {
         const id = uploader.recordingId
         if (!id) return
-        if (!state.dead) void api.request(endSessionRecording(id)).catch(() => {})
+        if (!state.dead) void api.request(at(endSessionRecording(id))).catch(() => {})
         uploader.discard()
         uploader.recordingId = null
         clearResume(storage, RESUME_KEY)
       })
     }
-  }, [client, disabled, appLabel, build])
+  }, [client, disabled, appLabel, build, pathBase])
 }
 
 // #1370 — shared surfaces (reportClientCrash, the support dialog, Report a

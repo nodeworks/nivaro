@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { canSeeRoom } from '../services/chat.js'
+import { outsideBody, outsideHuddleRefused } from '../services/chat-outside-rules.js'
 import { type HuddleRedis, huddlePeers, huddleRoomKind } from '../services/huddle.js'
 import { destinationPatchError, iceProbeAllowed } from '../services/huddle-destinations.js'
 import { defaultSessionStore, type SessionRedis } from '../services/huddle-sessions.js'
@@ -36,6 +37,9 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
   app.get('/ice', async (req, reply) => {
     const raw = String((req.query as { room?: string }).room ?? '')
     const room = huddleRoomKind(raw) === 'ok' ? raw : null
+    // Partner chat: no huddles in rooms shared with an outside organisation yet (part B).
+    if (room && (await canSeeRoom(req.user!, room)) && (await outsideHuddleRefused(room)))
+      return reply.code(409).send(outsideBody('OUTSIDE_HUDDLE_NOT_YET'))
     const data = await iceServersFor(String(req.user!.id), room, (r) => canSeeRoom(req.user!, r))
     return reply.send({ data })
   })

@@ -3,6 +3,7 @@ import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { getAiClient, getAiModelSettings } from './ai-client.js'
 import { getApp } from './io-holder.js'
+import { internalTelemetryOnly } from './partner/telemetry-scope.js'
 import { isSensitiveKey, MASK } from './secret-mask.js'
 
 /**
@@ -842,11 +843,14 @@ const gatherRumRoute: Gatherer = async (params) => {
   if (!route) throw new ExplainError(400, 'route is required')
   const days = Math.min(14, Math.max(1, Number(params.days) || 1))
   const since = new Date(Date.now() - days * 86_400_000)
-  const rows = (await db('nivaro_rum_events')
+  const q = db('nivaro_rum_events')
     .where('route', route)
     .where('created_at', '>=', since)
     .select('kind', 'ttfb_ms', 'fcp_ms', 'lcp_ms', 'duration_ms')
-    .limit(5000)) as Array<{
+    .limit(5000)
+  // The staff app's timings: partner portal rows left out (services/partner/telemetry-scope.ts).
+  await internalTelemetryOnly(q, 'nivaro_rum_events')
+  const rows = (await q) as Array<{
     kind: string
     ttfb_ms: number | null
     fcp_ms: number | null

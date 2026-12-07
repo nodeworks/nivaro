@@ -1,5 +1,6 @@
 import { db } from '../db/index.js'
 import { dateAdd, nowUtc } from '../db/sql-dialect.js'
+import { internalTelemetryOnly } from './partner/telemetry-scope.js'
 
 /**
  * Worst dead-click elements per route (#1314). The RUM collector reports a
@@ -114,7 +115,9 @@ export interface ReplayLink {
 /** The recording running for `user` at `at`, if one exists (retention may have purged it). */
 export async function replayAt(user: string, at: string): Promise<ReplayLink | null> {
   const when = new Date(at)
-  const row = (await db('nivaro_session_recordings')
+  const recordings = db('nivaro_session_recordings')
+  await internalTelemetryOnly(recordings, 'nivaro_session_recordings')
+  const row = (await recordings
     .where('user', user)
     .where('started_at', '<=', when)
     .whereRaw(
@@ -130,12 +133,16 @@ export async function replayAt(user: string, at: string): Promise<ReplayLink | n
 
 export async function deadClickReport(days: number) {
   const since = new Date(Date.now() - days * 86_400_000)
-  const rows = (await db('nivaro_rum_events')
+  // Partner portal rows left out (services/partner/telemetry-scope.ts).
+  const q = db('nivaro_rum_events')
     .whereIn('kind', ['dead', 'rage'])
     .where('created_at', '>=', since)
     .orderBy('created_at', 'desc')
     .limit(20_000)
-    .select('route', 'kind', 'user', 'created_at')) as FrustrationRow[]
+    .select('route', 'kind', 'user', 'created_at')
+  // Partner portal rows left out (services/partner/telemetry-scope.ts).
+  await internalTelemetryOnly(q, 'nivaro_rum_events')
+  const rows = (await q) as FrustrationRow[]
   const routes = summarizeDeadClicks(rows)
   // One replay lookup per listed element (≤ 125) — failures just drop the link.
   const withLinks = await Promise.all(

@@ -1,6 +1,8 @@
 import { db } from '../../db/index.js'
+import { hasColumn } from '../../lib/column-probe.js'
 import { appBox } from '../app-state.js'
 import { onPermissionCacheReset } from '../permission-cache.js'
+import { normalizePartnerTelemetry } from './telemetry-settings.js'
 import type {
   PartnerCollectionView,
   PartnerConfig,
@@ -200,13 +202,17 @@ async function readPartnerConfig(): Promise<PartnerConfig> {
     .select('id', 'name')) as Array<{ id: unknown; name: unknown }>
   const names = new Map(partnerWorkspaces.map((w) => [lower(w.id), String(w.name ?? '')]))
 
+  // `telemetry` (migration 607) is read only where it exists: a database behind 607 keeps its
+  // partner config, with the telemetry defaults.
+  const withTelemetry = await hasColumn('nivaro_partner_workspaces', 'telemetry')
   const settings = (await db('nivaro_partner_workspaces').select(
     'workspace_id',
     'org_collection',
     'frontend_origin',
     'second_factor',
     'partner_role',
-    'branding'
+    'branding',
+    ...(withTelemetry ? ['telemetry'] : [])
   )) as Array<Record<string, unknown>>
   for (const r of settings) {
     const id = lower(r.workspace_id)
@@ -219,7 +225,8 @@ async function readPartnerConfig(): Promise<PartnerConfig> {
       frontendOrigin: textOrNull(r.frontend_origin),
       secondFactor: secondFactorOf(r.second_factor),
       partnerRole: r.partner_role == null ? null : lower(r.partner_role),
-      branding: objectOf(r.branding)
+      branding: objectOf(r.branding),
+      ...(withTelemetry ? { telemetry: normalizePartnerTelemetry(r.telemetry) } : {})
     }
     out.workspaces.set(id, ws)
     out.views.set(id, new Map())

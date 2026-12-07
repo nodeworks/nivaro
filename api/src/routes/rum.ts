@@ -1,13 +1,12 @@
 import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
 import { likeCi, likeEscape } from '../db/sql-dialect.js'
-import { hasColumn } from '../lib/column-probe.js'
 import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
-import { navColumns, reloadStats } from '../services/reload-stats.js'
+import { internalTelemetryOnly } from '../services/partner/telemetry-scope.js'
+import { reloadStats } from '../services/reload-stats.js'
 import { deadClickReport } from '../services/rum-dead-clicks.js'
 import { rumSummary } from '../services/rum-summary.js'
-import { parseBrowser, screenClass } from '../services/traffic-inspect/people-ux-logic.js'
-import { NIVARO_VERSION } from '../version.js'
+import { ingestRum } from '../services/telemetry-ingest.js'
 
 /**
  * Real-user monitoring intake + summary. Intake accepts small batches from
@@ -15,85 +14,25 @@ import { NIVARO_VERSION } from '../version.js'
  * public beacon endpoint); the summary powers the /api-analytics section.
  */
 
-const MAX_EVENTS = 20
-/** Widget rows (#1353) ride existing columns — no migration. route = `widget:<catalog key>@<ROLE UUID>`
- *  (`@-` with no role), ttfb_ms = fetch, fcp_ms = paint, duration_ms = fetch + paint. */
-const WIDGET_KEY = /^[A-Za-z0-9._:-]{1,80}$/
 const ROLE_ID = /^[0-9A-F-]{36}$/
-const widgetRoute = (e: Record<string, unknown>): string | null => {
-  if (typeof e.widget !== 'string' || !WIDGET_KEY.test(e.widget)) return null
-  const role =
-    typeof e.role === 'string' && ROLE_ID.test(e.role.toUpperCase()) ? e.role.toUpperCase() : '-'
-  return `widget:${e.widget}@${role}`
-}
-const NUM = (v: unknown, cap = 600_000): number | null => {
-  const n = Number(v)
-  return Number.isFinite(n) && n >= 0 && n <= cap ? Math.round(n) : null
-}
 
 export async function rumRoutes(app: FastifyInstance): Promise<void> {
   app.post('/', { preHandler: requireAuth }, async (req) => {
     const b = req.body as { events?: Array<Record<string, unknown>> }
-    const events = (Array.isArray(b?.events) ? b.events : []).slice(0, MAX_EVENTS)
-    // #2191 — browser, OS and a width class ride each row (migration 453; skipped until it lands).
-    const device = (await hasColumn('nivaro_rum_events', 'browser'))
-      ? parseBrowser(req.headers['user-agent'])
-      : null
-    // Realtime idea 15 — how the page was reached (migration 530; skipped until it lands).
-    const navOn = await hasColumn('nivaro_rum_events', 'nav_type')
-    const rows = events
-      .filter(
-        (e) =>
-          (e.kind === 'widget' && widgetRoute(e) !== null && NUM(e.fetch_ms) !== null) ||
-          (typeof e.route === 'string' &&
-            (e.kind === 'load' || e.kind === 'route' || e.kind === 'rage' || e.kind === 'dead'))
-      )
-      .map((e) => {
-        if (e.kind !== 'widget') return e
-        const fetch = NUM(e.fetch_ms) ?? 0
-        const paint = NUM(e.paint_ms) ?? 0
-        return {
-          ...e,
-          route: widgetRoute(e) as string,
-          ttfb_ms: fetch,
-          fcp_ms: paint,
-          lcp_ms: null,
-          duration_ms: fetch + paint
-        }
-      })
-      .map((e) => ({
-        route: String(e.route).slice(0, 300),
-        kind: e.kind,
-        ttfb_ms: NUM(e.ttfb_ms),
-        fcp_ms: NUM(e.fcp_ms),
-        lcp_ms: NUM(e.lcp_ms),
-        duration_ms: NUM(e.duration_ms),
-        app: typeof e.app === 'string' ? e.app.slice(0, 100) : null,
-        user: req.user?.id ?? null,
-        created_at: new Date(),
-        ...(device
-          ? {
-              browser: device.browser.slice(0, 40),
-              os: device.os.slice(0, 30),
-              screen: screenClass(e.vw)
-            }
-          : {}),
-        ...(navOn ? navColumns(e, NIVARO_VERSION) : {})
-      }))
-    if (rows.length > 0)
-      await db('nivaro_rum_events')
-        .insert(rows)
-        .catch(() => {})
+    // One writer for the store (services/telemetry-ingest.ts, shared with the partner doorway).
+    const { accepted, frustrated } = await ingestRum(b?.events, {
+      userAgent: req.headers['user-agent'],
+      stamp: { userId: req.user?.id ?? '' }
+    })
     // #1371 — a rage click or a dead-click burst asks this person's browser
     // to record the next three minutes (when replay_auto_signals is on).
-    const frustrated = rows.find((r) => r.kind === 'rage') ?? rows.find((r) => r.kind === 'dead')
     if (frustrated && req.user?.id) {
       const { fireReplaySignal } = await import('../services/replay-auto-signals.js')
-      void fireReplaySignal(frustrated.kind === 'rage' ? 'rage-click' : 'dead-click', {
+      void fireReplaySignal(frustrated === 'rage' ? 'rage-click' : 'dead-click', {
         userIds: [req.user.id]
       })
     }
-    return { data: { accepted: rows.length } }
+    return { data: { accepted } }
   })
 
   /** Per-route p75s for a window (services/rum-summary.ts — also the Overview's slowest page). */
@@ -132,6 +71,7 @@ export async function rumRoutes(app: FastifyInstance): Promise<void> {
       .limit(20_000)
       .select('route', 'ttfb_ms', 'fcp_ms', 'duration_ms')
     if (role) qb.whereRaw(`route ${likeCi(db)} ? ${likeEscape(db)}`, [`widget:%@${role}`])
+    await internalTelemetryOnly(qb, 'nivaro_rum_events')
     const rows = (await qb) as Array<{
       route: string
       ttfb_ms: number | null

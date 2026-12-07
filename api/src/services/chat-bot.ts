@@ -94,6 +94,10 @@ export async function handleBotMention(
 ): Promise<void> {
   const botName = await chatBotName()
   if (!botName) return
+  // Partner chat: the assistant never answers in a room shared with an outside organisation
+  // (an outside-shaped key whose lookup fails counts as one).
+  const { OUTSIDE_ROOM_RE, outsideRoomOf } = await import('./chat-outside.js')
+  if (OUTSIDE_ROOM_RE.test(room) && (await outsideRoomOf(room).catch(() => true))) return
   const question = stripBotMention(text, botName) || text.trim()
   if (!question) return
 
@@ -304,6 +308,8 @@ export async function postBotMessage(
       date_created: new Date().toISOString()
     }
     app.io?.to(tenantScopedRoom(`chat:${room}`)).emit('chat:message', row)
+    // The assistant never answers in an outside room (handleBotMention); kept for the guard.
+    void import('./partner/chat-live.js').then((m) => m.announceOutsideChat(room, 'message'))
     const parsed = parseRoom(room)
     if (parsed.kind === 'dm') {
       for (const p of parsed.participants ?? []) {

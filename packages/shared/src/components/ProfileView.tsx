@@ -70,6 +70,7 @@ export { DelegationCard }
 import { CopyValueButton } from './CopyValueButton'
 import { NotificationSourcesCard } from './NotificationSourcesCard'
 import { MyDefaultsCard } from './profile/MyDefaultsCard'
+import { PartnerVisibilityCard } from './profile/PartnerVisibilityCard'
 import { UserScopesCard } from './profile/PersonAccess'
 import { PersonProfile } from './profile/PersonProfile'
 import { ConfirmButton, Field, SectionCard, Toggle } from './profile/primitives'
@@ -1788,6 +1789,8 @@ function OwnProfile({
           ) : (
             <ScopeDefaultsCard />
           )}
+          {/* Partner chat: an admin's own "Visible to <partners>" switch. */}
+          {ownAuth.isAdmin && me?.id ? <PartnerVisibilityCard userId={String(me.id)} /> : null}
           <RemindersCard />
           {/* Renders nothing for someone with no direct reports. */}
           <TeamLoadCard userId='me' />

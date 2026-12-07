@@ -40,6 +40,12 @@ export function maintenanceExemptPath(url: string, routeUrl?: string | null): bo
     /^\/api\/items\/user_presence(\/|\?|$)/.test(url) ||
     /^\/api\/analytics\/pageview(\/[^/?]+)?(\?|$)/.test(url) ||
     /^\/api\/session-recordings(\/[^/?]+\/(events|end))?(\?|$)/.test(url) ||
+    // The partner telemetry doorway's beacons (routes/partner/telemetry.ts): the same quiet
+    // telemetry, written for the signed-in partner caller into the same stores. Starting a new
+    // recording and filing a crash (issue log, alerts) stay frozen, like the internal ones.
+    /^\/api\/partner\/telemetry\/(rum|rum\/screen-timing|realtime\/missed-updates|pageview(\/[^/?]+)?|replay\/[^/?]+\/(events|end))(\?|$)/.test(
+      url
+    ) ||
     /^\/api\/record-views\/[^/?]+\/[^/?]+\/touch(\?|$)/.test(url) ||
     // Chaos Stop all (#2861) must work during maintenance (operators, and the phone push).
     url.startsWith('/api/chaos/stop-all') ||

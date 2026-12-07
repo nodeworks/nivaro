@@ -136,7 +136,9 @@ describe('settings caches', () => {
     })
     expect((await asApp(A, dbA, () => readExtensionSettings('x'))).mode).toBe('A')
     expect((await asApp(B, dbB, () => readExtensionSettings('x'))).mode).toBe('B')
-  })
+    // The loader's cold import graph (every route module) runs inside this test: 3–6 s on a busy
+    // machine, so it gets its own budget (gotchas: heavy dynamic import inside it()).
+  }, 30_000)
 })
 
 describe('encryption (I-1)', () => {

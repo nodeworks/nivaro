@@ -95,6 +95,9 @@ export interface CrashInput {
   userId?: string | null
   recordingId?: string | null
   recordingOffsetMs?: number | null
+  /** A partner person's report (the partner telemetry doorway): their organisation, stamped on
+   *  the occurrence row (migration 607). */
+  partnerOrgId?: string | null
 }
 
 export interface CrashDeps {
@@ -216,7 +219,8 @@ export async function recordCrash(
     recordingOffsetMs: input.recordingOffsetMs ?? null,
     fingerprint,
     detailsHeader: crashHeaderLines(meta),
-    awaitOccurrence: true
+    awaitOccurrence: true,
+    ...(input.partnerOrgId ? { partnerOrgId: input.partnerOrgId } : {})
   })
   const opened = issueId != null && !existing
   if (issueId != null) {

@@ -29,9 +29,22 @@ export const PARTNER_NOTIFY_KIND_RE = /^[a-z][a-z0-9_]{0,31}$/
 export const PARTNER_NOTIFY_SUBJECT_MAX = 200
 export const PARTNER_NOTIFY_MESSAGE_MAX = 1000
 /** A link on the partner host: one path, no scheme, no host, no `//`. */
-export const PARTNER_NOTIFY_PATH_RE = /^\/[A-Za-z0-9/_\-.#?=&]{0,200}$/
-export const partnerNotifyPathOk = (path: unknown): path is string =>
-  typeof path === 'string' && PARTNER_NOTIFY_PATH_RE.test(path) && !path.includes('//')
+// `%` lets a query carry an encoded value (partner chat: `/chat?room=ch%3Aout-…`).
+export const PARTNER_NOTIFY_PATH_RE = /^\/[A-Za-z0-9/_\-.#?=&%]{0,200}$/
+export const partnerNotifyPathOk = (path: unknown): path is string => {
+  if (typeof path !== 'string' || !PARTNER_NOTIFY_PATH_RE.test(path) || path.includes('//'))
+    return false
+  if (!path.includes('%')) return true
+  // Only well-formed escapes, never an encoded slash, backslash or nul (a client that decodes
+  // before routing must not be walked to `//host` or out of the path).
+  if (/%(?![0-9A-Fa-f]{2})/.test(path) || /%(2f|5c|00)/i.test(path)) return false
+  try {
+    const decoded = decodeURIComponent(path)
+    return !decoded.includes('//') && !decoded.includes('\\') && !decoded.includes('\0')
+  } catch {
+    return false
+  }
+}
 
 export type PartnerNotifyEvent = {
   /** A core kind (fixed text) or an extension's kind (then `text` is required). */

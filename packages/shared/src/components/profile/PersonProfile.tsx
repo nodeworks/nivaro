@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import { DayTimelineCard } from './DayTimeline'
 import { DelegationCard } from './DelegationCard'
 import { MyDefaultsCard } from './MyDefaultsCard'
+import { PartnerVisibilityCard } from './PartnerVisibilityCard'
 import {
   AccessCard,
   ApiTokenCard,
@@ -180,6 +181,8 @@ export function PersonProfile({
               </div>
               <div className='space-y-4'>
                 <UserDirectoryCard profile={profile} />
+                {/* Partner chat: admins only, for a person whose role is an admin role. */}
+                <PartnerVisibilityCard userId={profile.id} />
                 <SessionsCard userId={profile.id} />
                 <SignedInDevices userId={profile.id} name={profile.first_name ?? profile.name} />
                 <ApiTokenCard profile={profile} />

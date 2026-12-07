@@ -38,6 +38,14 @@ import {
   parseOffset,
   wantsPaging
 } from '../services/chat-member-page.js'
+import { OUTSIDE_CHANNEL_KEY_RE, outsideRoomOf } from '../services/chat-outside.js'
+import {
+  outsideBody,
+  outsideMemberRefusal,
+  outsideSendRefusal,
+  outsideStatus,
+  partnerIdsAmong
+} from '../services/chat-outside-rules.js'
 import {
   castVote,
   closeDuePolls,
@@ -45,6 +53,7 @@ import {
   createPoll,
   loadPolls
 } from '../services/chat-polls.js'
+import { type ChatPageQuery, ChatReadError, readChatPage } from '../services/chat-read.js'
 import { clearRoomTypeCache, roomForRecord, roomRecordFacts } from '../services/chat-records.js'
 import { dropEmbedding, indexChatMessage, searchByMeaning } from '../services/chat-semantic.js'
 import {
@@ -70,12 +79,14 @@ import {
   opsOnlyHider,
   patchOpensOpsRoom
 } from '../services/ops-room-guard.js'
+import { announceOutsideChat } from '../services/partner/chat-live.js'
 import { announceRecordAspect, emitRecordEvent } from '../services/record-events.js'
 import { hasPermission } from '../services/special-permissions.js'
 import { tenantScopedRoom } from '../services/tenant-rooms.js'
 import { commentWritten } from '../services/trackers/comment-out-hook.js'
 import { announceChatRead } from '../services/user-sync.js'
 import { registerChatExtras } from './chat-extras.js'
+import { registerChatOutside } from './chat-outside.js'
 
 /**
  * Chat (`/api/chat`).
@@ -107,6 +118,8 @@ export async function chatRoutes(app: FastifyInstance) {
 
   // Custom emoji, draft sync, archive suggestions, membership history.
   registerChatExtras(app)
+  // Rooms shared with partner organisations (partner chat): /outside/*.
+  registerChatOutside(app)
 
   // ── Rooms ─────────────────────────────────────────────────────────────────
 
@@ -129,227 +142,16 @@ export async function chatRoutes(app: FastifyInstance) {
    * context) or `date` (#976 — jump to a day, loads the history around it).
    */
   app.get('/messages', async (req, reply) => {
-    const q = req.query as {
-      room?: string
-      limit?: string
-      before?: string
-      after?: string
-      around?: string
-      date?: string
-      thread?: string
+    try {
+      return await readChatPage(req.user!, !!req.isAdmin, req.query as ChatPageQuery)
+    } catch (err) {
+      if (err instanceof ChatReadError)
+        return reply
+          .code(err.statusCode)
+          .send(err.statusCode === 403 ? forbidden : { error: err.message })
+      throw err
     }
-    const room = String(q.room ?? '').trim()
-    if (!room) return reply.code(400).send({ error: 'room is required' })
-    if (!(await canSeeRoom(req.user!, room))) return reply.code(403).send(forbidden)
-    const cols = await chatColumns()
-    const limit = Math.min(Number(q.limit ?? 200) || 200, 500)
-    const thread = q.thread ? Number(q.thread) : null
-    // #1967 — the assistant's ops posts are for administrators only.
-    const hideOps = await opsOnlyHider(!!req.isAdmin)
-
-    const base = () => {
-      const qb = hideOps(db('chat_messages').where({ room }))
-      if (cols.has('parent_id')) {
-        if (thread) qb.andWhere((w) => w.where('parent_id', thread).orWhere('id', thread))
-        else qb.whereNull('parent_id')
-      }
-      return qb
-    }
-    const selectCols = [
-      'id',
-      'sender',
-      'sender_name',
-      'room',
-      'message',
-      'date_created',
-      'edited_at',
-      'deleted_at',
-      'attachments',
-      ...[...cols]
-    ]
-
-    let rows: Array<Record<string, unknown>>
-    let hasOlder = false
-    let hasNewer = false
-    let anchorId: number | null = null
-    if (q.around || q.date) {
-      if (q.around) anchorId = Number(q.around) || null
-      else {
-        const day = new Date(String(q.date))
-        if (Number.isNaN(day.getTime())) return reply.code(400).send({ error: 'Invalid date' })
-        const first = (await base()
-          .where('date_created', '>=', day)
-          .orderBy('id', 'asc')
-          .first('id')) as { id?: number } | undefined
-        const last = first?.id
-          ? null
-          : ((await base().orderBy('id', 'desc').first('id')) as { id?: number } | undefined)
-        anchorId = first?.id ?? last?.id ?? null
-      }
-      if (!anchorId) return { data: [], meta: { has_older: false, has_newer: false, anchor: null } }
-      const half = Math.max(10, Math.floor(limit / 2))
-      const older = (await base()
-        .where('id', '<', anchorId)
-        .orderBy('id', 'desc')
-        .limit(half + 1)
-        .select(selectCols)) as Array<Record<string, unknown>>
-      const newer = (await base()
-        .where('id', '>=', anchorId)
-        .orderBy('id', 'asc')
-        .limit(half + 1)
-        .select(selectCols)) as Array<Record<string, unknown>>
-      hasOlder = older.length > half
-      hasNewer = newer.length > half
-      rows = [...older.slice(0, half).reverse(), ...newer.slice(0, half)]
-    } else if (q.after) {
-      const newer = (await base()
-        .where('id', '>', Number(q.after) || 0)
-        .orderBy('id', 'asc')
-        .limit(limit + 1)
-        .select(selectCols)) as Array<Record<string, unknown>>
-      hasNewer = newer.length > limit
-      rows = newer.slice(0, limit)
-    } else {
-      const older = (await base()
-        .modify((qb) => {
-          if (q.before) qb.where('id', '<', Number(q.before) || 0)
-        })
-        .orderBy('id', 'desc')
-        .limit(limit + 1)
-        .select(selectCols)) as Array<Record<string, unknown>>
-      hasOlder = older.length > limit
-      rows = older.slice(0, limit).reverse()
-    }
-
-    const data = await decorateMessages(rows, cols, hideOps, String(req.user!.id))
-    return { data, meta: { has_older: hasOlder, has_newer: hasNewer, anchor: anchorId } }
   })
-
-  /** Reactions, masquerade names, quotes and thread summaries for a window. */
-  async function decorateMessages(
-    rows: Array<Record<string, unknown>>,
-    cols: Set<string>,
-    hideOps: (qb: Knex.QueryBuilder) => Knex.QueryBuilder = (qb) => qb,
-    viewerId?: string
-  ): Promise<Array<Record<string, unknown>>> {
-    const masqAdmins = [
-      ...new Set(
-        rows.map((r) => (r.masquerade_admin ? String(r.masquerade_admin) : null)).filter(Boolean)
-      )
-    ] as string[]
-    const masqNames = new Map<string, string>()
-    if (masqAdmins.length) {
-      const admins = (await db('nivaro_users')
-        .whereIn('id', masqAdmins)
-        .select('id', 'first_name', 'last_name', 'email')) as Array<Record<string, unknown>>
-      for (const a of admins)
-        masqNames.set(
-          String(a.id).toUpperCase(),
-          [a.first_name, a.last_name].filter(Boolean).join(' ') || String(a.email ?? '')
-        )
-    }
-
-    const ids = rows.map((r) => Number(r.id))
-    const reactionRows = ids.length
-      ? ((await db('nivaro_chat_reactions as r')
-          .leftJoin('nivaro_users as u', 'u.id', 'r.user')
-          .whereIn('r.message_id', ids)
-          .select('r.message_id', 'r.emoji', 'r.user', 'u.first_name', 'u.last_name')) as Array<
-          Record<string, unknown>
-        >)
-      : []
-    const reactionsByMsg = new Map<number, Array<Record<string, unknown>>>()
-    for (const r of reactionRows) {
-      const list = reactionsByMsg.get(Number(r.message_id)) ?? []
-      list.push({
-        emoji: String(r.emoji),
-        user: String(r.user),
-        user_name: [r.first_name, r.last_name].filter(Boolean).join(' ') || null
-      })
-      reactionsByMsg.set(Number(r.message_id), list)
-    }
-
-    // Quoted originals (#928), one read.
-    const quoteIds = cols.has('quote_id')
-      ? [...new Set(rows.map((r) => Number(r.quote_id)).filter((n) => n > 0))]
-      : []
-    const quotes = new Map<number, Record<string, unknown>>()
-    if (quoteIds.length) {
-      const qrows = (await hideOps(db('chat_messages'))
-        .whereIn('id', quoteIds)
-        .select('id', 'sender_name', 'message', 'deleted_at', 'attachments')) as Array<
-        Record<string, unknown>
-      >
-      for (const qr of qrows)
-        quotes.set(Number(qr.id), {
-          id: Number(qr.id),
-          sender_name: qr.sender_name ?? null,
-          message: qr.deleted_at ? '' : String(qr.message ?? '').slice(0, 280),
-          deleted: !!qr.deleted_at,
-          has_attachments: !qr.deleted_at && parseAttachments(qr.attachments).length > 0
-        })
-    }
-
-    // Thread summaries (#927) for roots in the window, one grouped read.
-    const threads = new Map<number, Record<string, unknown>>()
-    if (cols.has('parent_id') && ids.length) {
-      const trows = (await db('chat_messages')
-        .whereIn('parent_id', ids)
-        .whereNull('deleted_at')
-        .groupBy('parent_id')
-        .select('parent_id')
-        .count({ n: 'id' })
-        .max({ last: 'date_created' })) as Array<Record<string, unknown>>
-      if (trows.length) {
-        const who = (await db('chat_messages')
-          .whereIn(
-            'parent_id',
-            trows.map((t) => Number(t.parent_id))
-          )
-          .whereNull('deleted_at')
-          .whereNotNull('sender')
-          .select('parent_id', 'sender', 'sender_name')) as Array<Record<string, unknown>>
-        const people = new Map<number, Map<string, string | null>>()
-        for (const w of who) {
-          const m = people.get(Number(w.parent_id)) ?? new Map()
-          m.set(String(w.sender).toUpperCase(), (w.sender_name as string | null) ?? null)
-          people.set(Number(w.parent_id), m)
-        }
-        for (const t of trows)
-          threads.set(Number(t.parent_id), {
-            count: Number(t.n),
-            last_reply_at: t.last ? new Date(String(t.last)).toISOString() : null,
-            people: [...(people.get(Number(t.parent_id)) ?? new Map()).entries()]
-              .slice(0, 5)
-              .map(([id, name]) => ({ id, name }))
-          })
-      }
-    }
-
-    // Polls (#2337), one batched read; due polls close lazily here too.
-    const polls = await loadPolls(ids, String(viewerId ?? ''))
-    if ([...polls.values()].some((p) => !p.closed_at && p.closed)) void closeDuePolls(app)
-
-    return rows.map((r) => ({
-      ...r,
-      poll: polls.get(Number(r.id)) ?? null,
-      message: r.deleted_at ? '' : r.message,
-      attachments: r.deleted_at ? [] : parseAttachments(r.attachments),
-      reactions: reactionsByMsg.get(Number(r.id)) ?? [],
-      parent_id: r.parent_id ? Number(r.parent_id) : null,
-      quote_id: r.quote_id ? Number(r.quote_id) : null,
-      quote: r.quote_id ? (quotes.get(Number(r.quote_id)) ?? null) : null,
-      thread: threads.get(Number(r.id)) ?? null,
-      urgent: !!r.urgent,
-      is_system: !!r.is_system,
-      no_preview: !!r.no_preview,
-      mentions: parseJsonList(r.mentions),
-      time_refs: r.deleted_at ? [] : parseJsonList(r.time_refs),
-      masquerade_admin_name: r.masquerade_admin
-        ? (masqNames.get(String(r.masquerade_admin).toUpperCase()) ?? 'an administrator')
-        : null
-    }))
-  }
 
   app.post('/messages', async (req, reply) => {
     const b = req.body as {
@@ -409,6 +211,7 @@ export async function chatRoutes(app: FastifyInstance) {
     if (!(await canSeeRoom(req.user!, room))) return reply.code(403).send(forbidden)
     await touchWatermark(String(req.user!.id), room)
     announceChatRead(String(req.user!.id), room)
+    void announceOutsideChat(room, 'read', String(req.user!.id))
     return { data: { room, read: true } }
   })
 
@@ -509,6 +312,12 @@ export async function chatRoutes(app: FastifyInstance) {
     const msg = await loadVisibleMessage(Number(req.params.id), !!req.isAdmin)
     if (!msg) return reply.code(404).send({ error: 'Not found' })
     if (!(await canSeeRoom(req.user!, String(msg.room)))) return reply.code(403).send(forbidden)
+    // Partner chat: a reaction in an outside room follows the send rules (read-only = none).
+    const reactRefused = await outsideSendRefusal(String(msg.room), String(req.user!.id))
+    if (reactRefused)
+      return reply
+        .code(reactRefused.statusCode)
+        .send({ error: reactRefused.message, code: reactRefused.code })
     const emoji = String((req.body as { emoji?: string })?.emoji ?? '')
     if (!REACTION_EMOJI.has(emoji) && !(await customEmojiExists(emoji)))
       return reply.code(400).send({ error: 'Unknown reaction' })
@@ -537,6 +346,12 @@ export async function chatRoutes(app: FastifyInstance) {
       return reply.code(403).send({ error: 'You can only edit your own messages' })
     }
     if (msg.deleted_at) return reply.code(400).send({ error: 'Message was deleted' })
+    // Partner chat: an edit in an outside room follows the send rules (read-only = no edits).
+    const editRefused = await outsideSendRefusal(String(msg.room), String(req.user!.id))
+    if (editRefused)
+      return reply
+        .code(editRefused.statusCode)
+        .send({ error: editRefused.message, code: editRefused.code })
     const body = req.body as { message?: string; no_preview?: boolean }
     // Removing (or restoring) a link preview is the sender's call at any time
     // and is not an edit of the words.
@@ -588,6 +403,15 @@ export async function chatRoutes(app: FastifyInstance) {
     if (!own && !req.isAdmin) {
       return reply.code(403).send({ error: 'You can only delete your own messages' })
     }
+    // Partner chat: in a room shared with an outside organisation an admin acts as a member,
+    // never by id from outside it (the compliance view is the admin's way in).
+    if (
+      !own &&
+      String(msg.room).startsWith('ch:out-') &&
+      (await outsideRoomOf(String(msg.room)).catch(() => true)) &&
+      !(await canSeeRoom(req.user!, String(msg.room)))
+    )
+      return reply.code(403).send(forbidden)
     // a repeat delete hits a tombstone: nothing left to version
     // (changeChatMessage skips the version when the locked row is already one)
     await changeChatMessage(Number(msg.id), 'delete', req.user!.id, async (trx) => {
@@ -860,6 +684,9 @@ export async function chatRoutes(app: FastifyInstance) {
       closes_at?: string | null
       parent_id?: number | null
     }
+    if (!(await canSeeRoom(req.user!, String(b.room ?? '')))) return reply.code(403).send(forbidden)
+    if (await outsideRoomOf(String(b.room ?? '')).catch(() => true))
+      return reply.code(409).send(outsideBody('OUTSIDE_ROOM_LOCKED'))
     const via = mcpAppLabel(req)
     try {
       const out = await createPoll(
@@ -1228,6 +1055,10 @@ export async function chatRoutes(app: FastifyInstance) {
     )
     if (userIds.length < 1) return reply.code(400).send({ error: 'Pick at least one person' })
     if (userIds.length > 20) return reply.code(400).send({ error: 'Too many people for a group' })
+    // Partner chat: people from an outside organisation are never in an internal group.
+    const partnerRefused = await outsideMemberRefusal('', userIds)
+    if (partnerRefused)
+      return reply.code(outsideStatus(partnerRefused.code)).send(outsideBody(partnerRefused.code))
 
     const users = (await db('nivaro_users')
       .whereIn('id', userIds)
@@ -1316,6 +1147,9 @@ export async function chatRoutes(app: FastifyInstance) {
         .replace(/[^a-z0-9-]+/g, '-')
         .replace(/^-+|-+$/g, '') || slugify(name)
     if (!key) return reply.code(400).send({ error: 'A channel key could not be derived' })
+    // `out-<12 hex>` keys belong to rooms shared with outside organisations (partner chat).
+    if (OUTSIDE_CHANNEL_KEY_RE.test(key))
+      return reply.code(409).send({ error: `The channel key "${key}" is reserved` })
     if (await channelByKey(key)) {
       return reply.code(409).send({ error: `A channel named "${key}" already exists` })
     }
@@ -1396,6 +1230,12 @@ export async function chatRoutes(app: FastifyInstance) {
       return reply.code(403).send({ error: 'Only the channel owner or an admin can change it' })
     }
     const b = req.body as Record<string, unknown>
+    // Partner chat: a room shared with an outside organisation is changed only by its members,
+    // and only its name, topic and look — who sees it is fixed.
+    const outsideHere = await outsideGate(`ch:${row.key}`, req)
+    if (outsideHere === 'hidden') return reply.code(403).send(forbidden)
+    if (outsideHere && Object.keys(b).some((k) => !OUTSIDE_PATCHABLE.has(k)))
+      return reply.code(409).send(outsideBody('OUTSIDE_ROOM_LOCKED'))
     const patch: Record<string, unknown> = {}
     for (const f of ['name', 'topic', 'visibility', 'role']) {
       if (b[f] !== undefined) patch[f] = b[f]
@@ -1452,6 +1292,7 @@ export async function chatRoutes(app: FastifyInstance) {
     if (Object.keys(patch).length > 0) {
       await db('nivaro_chat_channels').where('id', row.id).update(patch)
       clearChatCaches()
+      if (outsideHere) void announceOutsideChat(`ch:${row.key}`, 'rooms')
     }
     await logActivity({
       action: 'chat-channel-update',
@@ -1486,13 +1327,26 @@ export async function chatRoutes(app: FastifyInstance) {
         limit: parseLimit(qs.limit),
         offset: parseOffset(qs.offset)
       })
-      return { data: page.rows, total: page.total, has_more: page.has_more }
+      const pageMarks = await partnerMarks(page.rows.map((r) => r.user))
+      return {
+        data: page.rows.map((r) => ({
+          ...r,
+          partner: pageMarks.get(String(r.user).toUpperCase()) ?? null
+        })),
+        total: page.total,
+        has_more: page.has_more
+      }
     }
-    const rows = await db('nivaro_chat_memberships as m')
+    const rows = (await db('nivaro_chat_memberships as m')
       .leftJoin('nivaro_users as u', 'u.id', 'm.user')
       .where('m.room', row.room)
-      .select('m.user', 'u.first_name', 'u.last_name', 'u.email', 'm.joined_at')
-    return { data: rows }
+      .select('m.user', 'u.first_name', 'u.last_name', 'u.email', 'm.joined_at')) as Array<
+      Record<string, unknown>
+    >
+    const marks = await partnerMarks(rows.map((r) => String(r.user)))
+    return {
+      data: rows.map((r) => ({ ...r, partner: marks.get(String(r.user).toUpperCase()) ?? null }))
+    }
   })
 
   /** Add someone to a private channel (owner/admin only). */
@@ -1507,7 +1361,11 @@ export async function chatRoutes(app: FastifyInstance) {
     if (!isUuidLike(b.user_id)) return reply.code(400).send({ error: 'user_id is not a user id' })
     if ((await nonAdminsFor(row.room, [String(b.user_id)])).length)
       return reply.code(403).send({ error: OPS_ONLY_MESSAGE, code: OPS_ONLY_CODE })
+    const outsideAdd = await outsideAddRefusal(row.room, [String(b.user_id)], req)
+    if (outsideAdd) return reply.code(outsideAdd.status).send(outsideAdd.body)
     await upsertMembership(String(b.user_id), row.room, {})
+    await noteTeamStaff(row.room, [String(b.user_id)], true, req)
+    void announceOutsideChat(row.room, 'rooms')
     void logActivity({
       action: 'chat-channel-member-add',
       user: req.user?.id ?? null,
@@ -1529,7 +1387,21 @@ export async function chatRoutes(app: FastifyInstance) {
           .code(403)
           .send({ error: 'Only the channel owner or an admin can remove members' })
       }
+      // Partner chat: only members change an outside room's people; the organisation's own
+      // people stay in its team rooms (the membership sync puts them back anyway).
+      const outsideRm = self ? null : await outsideGate(row.room, req)
+      if (outsideRm === 'hidden') return reply.code(403).send(forbidden)
+      if (outsideRm) {
+        const isPartner = (await partnerIdsAmong([String(req.params.userId)])).length > 0
+        if (
+          outsideRm.kind === 'outside_dm' ||
+          (isPartner && (outsideRm.kind === 'outside_team' || outsideRm.kind === 'org_team'))
+        )
+          return reply.code(409).send(outsideBody('OUTSIDE_ROOM_LOCKED'))
+      }
       await db('nivaro_chat_memberships').where({ user: req.params.userId, room: row.room }).del()
+      if (!self) await noteTeamStaff(row.room, [String(req.params.userId)], false, req)
+      void announceOutsideChat(row.room, 'rooms')
       void logActivity({
         action: 'chat-channel-member-remove',
         user: req.user?.id ?? null,
@@ -1679,8 +1551,12 @@ export async function chatRoutes(app: FastifyInstance) {
         error: `${OPS_ONLY_MESSAGE} ${refused.length} of the people in ${source} are not administrators.`,
         code: OPS_ONLY_CODE
       })
+    const outsideBulk = await outsideAddRefusal(room, toAdd, req)
+    if (outsideBulk) return reply.code(outsideBulk.status).send(outsideBulk.body)
     if (b.dry_run) return { data: { would_add: toAdd.length, skipped, source } }
     for (const u of toAdd) await upsertMembership(u, room, { last_read_at: new Date() })
+    await noteTeamStaff(room, toAdd, true, req)
+    void announceOutsideChat(room, 'rooms')
     // One history line per person (#2784) while the batch is small; a large batch keeps the single summary line.
     if (toAdd.length > 0 && toAdd.length <= 200) {
       const actorId = req.user?.id ?? null
@@ -1868,8 +1744,15 @@ export async function chatRoutes(app: FastifyInstance) {
       limit: parseLimit(qs.limit),
       offset: parseOffset(qs.offset)
     })
+    const marks = await partnerMarks(page.rows.map((r) => r.user))
     return {
-      data: page.rows.map((r) => ({ id: r.user, name: r.name, title: r.title, online: r.online })),
+      data: page.rows.map((r) => ({
+        id: r.user,
+        name: r.name,
+        title: r.title,
+        online: r.online,
+        partner: marks.get(String(r.user).toUpperCase()) ?? null
+      })),
       total: page.total,
       has_more: page.has_more,
       online_total: page.online_total
@@ -1963,27 +1846,33 @@ export async function chatRoutes(app: FastifyInstance) {
     const membership = (await db('nivaro_chat_memberships')
       .where({ user: req.user!.id, room })
       .first()) as Record<string, unknown> | undefined
+    // Partner chat: people of an outside organisation are marked ("Vendor · Acme").
+    const plainMembers = bigPage
+      ? bigPage.rows.map((r) => ({
+          id: r.user,
+          name: r.name,
+          title: r.title,
+          online: r.online
+        }))
+      : users
+          .filter((u) => u.status !== 'suspended')
+          .map((u) => ({
+            id: String(u.id),
+            name: [u.first_name, u.last_name].filter(Boolean).join(' ') || String(u.email ?? ''),
+            title: u.title ?? null,
+            online: online.has(String(u.id).toUpperCase())
+          }))
+          .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
+    const memberMarks = await partnerMarks(plainMembers.map((m) => String(m.id)))
+    const memberRows = plainMembers.map((m) => ({
+      ...m,
+      partner: memberMarks.get(String(m.id).toUpperCase()) ?? null
+    }))
     return {
       data: {
         room,
         kind: parsed.kind,
-        members: bigPage
-          ? bigPage.rows.map((r) => ({
-              id: r.user,
-              name: r.name,
-              title: r.title,
-              online: r.online
-            }))
-          : users
-              .filter((u) => u.status !== 'suspended')
-              .map((u) => ({
-                id: String(u.id),
-                name:
-                  [u.first_name, u.last_name].filter(Boolean).join(' ') || String(u.email ?? ''),
-                title: u.title ?? null,
-                online: online.has(String(u.id).toUpperCase())
-              }))
-              .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name)),
+        members: memberRows,
         member_count: bigPage
           ? bigPage.total
           : users.filter((u) => u.status !== 'suspended').length,
@@ -2256,6 +2145,8 @@ export async function chatRoutes(app: FastifyInstance) {
    *  invalidate on; the payload only needs the room. */
   function emitRoomTouch(room: string): void {
     app.io?.to(tenantScopedRoom(`chat:${room}`)).emit('chat:message', { room, touch: true })
+    // Partner chat: the partner streams of an outside room's organisation (ids only).
+    void announceOutsideChat(room, 'message')
   }
 
   /**
@@ -2323,6 +2214,97 @@ interface ChannelTarget {
 }
 
 /** A channel by id or key, or General for id 0 (the `global` room, no channel row). */
+/**
+ * Partner chat: the organisation of each partner person among `userIds` (upper-case keys), with
+ * the workspace's noun, for the "Vendor · Acme" marker on member rows. Never throws (a failed
+ * read marks nobody).
+ */
+async function partnerMarks(
+  userIds: string[]
+): Promise<Map<string, { org_id: string; org_name: string; noun: string }>> {
+  const out = new Map<string, { org_id: string; org_name: string; noun: string }>()
+  if (userIds.length === 0) return out
+  const { partnerOrgsOfUsers } = await import('../services/partner/org-labels.js')
+  const orgs = await partnerOrgsOfUsers(userIds)
+  if (orgs.size === 0) return out
+  const { partnerNouns } = await import('../services/partner/nouns.js')
+  const noun = (await partnerNouns()).one
+  for (const [id, o] of orgs) out.set(id, { org_id: o.id.toUpperCase(), org_name: o.name, noun })
+  return out
+}
+
+/** What may change on a channel shared with an outside organisation (PATCH /channels/:id). */
+const OUTSIDE_PATCHABLE = new Set(['name', 'topic', 'icon', 'color', 'description'])
+
+/**
+ * Partner chat: null for an internal room; for an outside room its side row when the caller is
+ * a member (only members change an outside room — no admin bypass), else 'hidden'. A failed
+ * lookup on an outside-shaped key answers 'hidden'.
+ */
+async function outsideGate(
+  room: string,
+  req: FastifyRequest
+): Promise<Awaited<ReturnType<typeof outsideRoomOf>> | 'hidden'> {
+  let outside: Awaited<ReturnType<typeof outsideRoomOf>>
+  try {
+    outside = await outsideRoomOf(room)
+  } catch {
+    return 'hidden'
+  }
+  if (!outside) return null
+  return (await canSeeRoom(req.user!, room)) ? outside : 'hidden'
+}
+
+/** Why these people may not be added to `room` (partner chat), as a route answer; null = may. */
+async function outsideAddRefusal(
+  room: string,
+  userIds: string[],
+  req: FastifyRequest
+): Promise<{ status: number; body: { error: string; code: string } } | null> {
+  if (userIds.length === 0) return null
+  const gate = await outsideGate(room, req)
+  if (gate === 'hidden')
+    return {
+      status: 403,
+      body: { error: 'That conversation is not available to you', code: 'NOT_A_MEMBER' }
+    }
+  if (gate?.kind === 'outside_dm') return { status: 409, body: outsideBody('OUTSIDE_ROOM_LOCKED') }
+  let ids = userIds
+  if (gate?.kind === 'outside_team' && req.isAdmin) {
+    // An admin adding staff to the team room puts them on its staff list (noteTeamStaff): any
+    // active staff person may be added; partner people still follow the rule below.
+    const partners = new Set(await partnerIdsAmong(userIds))
+    const staff = userIds.filter((id) => !partners.has(String(id).toUpperCase()))
+    const { activeStaffAmong } = await import('../services/partner/reach.js')
+    const ok = await activeStaffAmong(staff)
+    if (staff.some((id) => !ok.has(String(id).toUpperCase())))
+      return { status: 403, body: outsideBody('OUTSIDE_MEMBER_NOT_ALLOWED') }
+    ids = userIds.filter((id) => partners.has(String(id).toUpperCase()))
+  }
+  const refused = await outsideMemberRefusal(room, ids)
+  return refused ? { status: outsideStatus(refused.code), body: outsideBody(refused.code) } : null
+}
+
+/**
+ * The team room's staff list follows an admin's adds and removes of staff there (partner chat:
+ * nivaro_partner_team_staff, so the membership sync keeps them). Others' changes are not kept.
+ */
+async function noteTeamStaff(
+  room: string,
+  userIds: string[],
+  on: boolean,
+  req: FastifyRequest
+): Promise<void> {
+  if (!req.isAdmin || userIds.length === 0) return
+  const outside = await outsideRoomOf(room).catch(() => null)
+  if (outside?.kind !== 'outside_team') return
+  const partners = new Set(await partnerIdsAmong(userIds))
+  const { setTeamStaff } = await import('../services/partner/reach.js')
+  for (const id of userIds)
+    if (!partners.has(String(id).toUpperCase()))
+      await setTeamStaff(outside.orgId, String(id), on, String(req.user!.id))
+}
+
 async function channelTarget(id: string): Promise<ChannelTarget | null> {
   if (String(id) === String(GENERAL_CHANNEL_ID)) {
     return {

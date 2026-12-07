@@ -2373,6 +2373,21 @@ export async function buildServer() {
         },
         { quiet: true }
       )
+      // Partner chat (migration 606): outside-room memberships follow who may be in them.
+      app.cron.schedule(
+        'partner-chat-sync',
+        '*/10 * * * *',
+        async () => {
+          const { syncAllOutsideRooms } = await import('./services/chat-outside-sync.js')
+          await syncAllOutsideRooms(app)
+        },
+        {
+          quiet: true,
+          idempotent: 'safe',
+          description:
+            "Keeps the people of rooms shared with partner organisations in step: each organisation's team rooms, and staff who may no longer reach it leave its group conversations."
+        }
+      )
       // Email fallback for unread DMs (#965) — opt-in per person.
       app.cron.schedule('chat-dm-email-fallback', '*/5 * * * *', async () => {
         const { sweepDmEmailFallback } = await import('./services/chat-send.js')

@@ -18,6 +18,7 @@ import { inspectorActionRoutes } from './inspector-actions.js'
 import { integrationsRoutes } from './integrations.js'
 import { mapDataRoutes } from './map-data.js'
 import { trafficOpsRoutes } from './ops.js'
+import { partnerPortalRoutes } from './partner-portal.js'
 import { partnersRoutes } from './partners.js'
 import { peopleLensesRoutes } from './people-lenses.js'
 import { peopleUxRoutes } from './people-ux.js'
@@ -79,7 +80,8 @@ const FEATURES: FastifyPluginAsync[] = [
   securityRoutes,
   historyRoutes,
   baselineRoutes,
-  tmActionsRoutes
+  tmActionsRoutes,
+  partnerPortalRoutes
 ]
 
 export async function trafficMapExtraRoutes(app: FastifyInstance): Promise<void> {

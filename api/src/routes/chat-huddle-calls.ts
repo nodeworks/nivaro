@@ -3,6 +3,7 @@ import { db } from '../db/index.js'
 import { authenticate } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { canSeeRoom } from '../services/chat.js'
+import { outsideBody, outsideHuddleRefused } from '../services/chat-outside-rules.js'
 import { ChatSendError } from '../services/chat-send.js'
 import { type HuddleRedis, huddlePeers, huddleRoomKind } from '../services/huddle.js'
 import {
@@ -100,6 +101,9 @@ export async function chatHuddleCallRoutes(app: FastifyInstance) {
     const parsed = parseScheduleInput(req.body)
     if (!parsed.ok) return reply.code(400).send({ error: parsed.error })
     if (!(await canSeeRoom(req.user!, parsed.value.room))) return reply.code(404).send(notFound)
+    // Partner chat: no huddles in rooms shared with an outside organisation yet (part B).
+    if (await outsideHuddleRefused(parsed.value.room))
+      return reply.code(409).send(outsideBody('OUTSIDE_HUDDLE_NOT_YET'))
     // Each schedule notifies its invitees three times: upcoming ones and the pace are capped.
     const over = await scheduleQuota(String(req.user!.id))
     if (over) return reply.code(429).send({ error: over.error, code: over.code })

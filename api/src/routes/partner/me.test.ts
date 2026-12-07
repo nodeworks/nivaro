@@ -214,9 +214,19 @@ describe('GET /me', () => {
         phone: null,
         org: { id: ORG_A, name: 'Org A' },
         is_org_admin: true,
-        second_factor: null
+        second_factor: null,
+        insights: true
       }
     })
+  })
+
+  it('/me says insights true for an org admin, false for a member while the audience is org_admins', async () => {
+    const me = async () =>
+      (await app.inject({ method: 'GET', url: '/api/partner/me', headers: as('user-a') })).json()
+        .data.insights
+    expect(await me()).toBe(true)
+    state.callers.set('user-a', { ...CALLER_A, isOrgAdmin: false })
+    expect(await me()).toBe(false)
   })
 
   it('second_factor says which sign-in step the person has: totp, email or null', async () => {

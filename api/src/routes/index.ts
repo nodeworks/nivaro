@@ -28,6 +28,7 @@ import { activityTrailRoutes } from './activity-trail.js'
 import { activityViewRoutes } from './activity-views.js'
 import { addendumsRoutes } from './addendums.js'
 import { adminPartnerRoutes } from './admin-partner.js'
+import { adminPartnerInsightsRoutes } from './admin-partner-insights.js'
 import { agentQuestionRoutes } from './agent-questions.js'
 import { agentTriggerRoutes } from './agent-triggers.js'
 import { aiRoutes } from './ai.js'
@@ -281,6 +282,7 @@ import { partnerApiRoutes } from './partner/index.js'
 import { partnerAuthRoutes } from './partner-auth.js'
 import { partnerDependencyRoutes } from './partner-dependencies.js'
 import { partnerNeedsRoutes } from './partner-needs.js'
+import { partnerVisibilityRoutes } from './partner-visibility.js'
 import { payloadTemplateRoutes } from './payload-templates.js'
 import { pdfTemplatesRoutes } from './pdf-templates.js'
 import { persistedQueriesRoutes } from './persisted-queries.js'
@@ -673,6 +675,7 @@ export async function registerRoutes(app: FastifyInstance) {
   // and its administration (admins).
   await app.register(partnerApiRoutes, { prefix: '/partner' })
   await app.register(adminPartnerRoutes, { prefix: '/admin/partner' })
+  await app.register(adminPartnerInsightsRoutes, { prefix: '/admin/partner' })
   await app.register(aiRoutes, { prefix: '/ai' })
   await app.register(aiQualityRoutes, { prefix: '/ai' })
   await app.register(aiCallLogRoutes, { prefix: '/ai' })
@@ -792,6 +795,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(personSummaryRoutes, { prefix: '/users' })
   await app.register(teamUserRoutes, { prefix: '/users' })
   await app.register(aiMemoryAdminRoutes, { prefix: '/users' })
+  // Partner chat: "Visible to <partners>" per admin (GET|PUT /users/:id/partner-visibility).
+  await app.register(partnerVisibilityRoutes, { prefix: '/users' })
   await app.register(directoryRoutes, { prefix: '/directory' })
   await app.register(revisionsRoutes, { prefix: '/revisions' })
   await app.register(changesRoutes, { prefix: '/changes' })

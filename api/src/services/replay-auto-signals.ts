@@ -60,8 +60,10 @@ export function memoryStore(now: () => number = Date.now): AutoStore {
       return 'OK'
     },
     async del(k) {
+      // Like Redis: how many keys were removed (the single-use take below depends on it).
+      const had = live(k) != null
       m.delete(k)
-      return 1
+      return had ? 1 : 0
     },
     async incr(k) {
       const n = Number(live(k)?.v ?? 0) + 1
@@ -81,6 +83,22 @@ function storeOf(redis: AutoStore | null | undefined): AutoStore {
   if (redis) return redis
   fallback ??= memoryStore()
   return fallback
+}
+
+/** The token store auto starts use: Redis when given, else this process's memory store. */
+export function autoSignalStore(redis: AutoStore | null | undefined): AutoStore {
+  return storeOf(redis)
+}
+
+/**
+ * Read a single-use value and take it: only the caller whose DEL removed the key gets it, so two
+ * takes at once (every open tab hears the same signal and asks) give it to exactly one. DEL is
+ * atomic in Redis and answers how many keys it removed; no GETDEL, which Redis < 6.2 lacks.
+ */
+export async function takeOnce(store: AutoStore, key: string): Promise<string | null> {
+  const value = await store.get(key)
+  if (!value) return null
+  return Number(await store.del(key)) === 1 ? value : null
 }
 
 /** Test seam. */
@@ -154,9 +172,8 @@ export async function consumeAutoToken(
   if (typeof token !== 'string' || !/^[0-9a-f]{36}$/.test(token)) return null
   const s = storeOf(store)
   const key = `replay:auto:tok:${token}`
-  const raw = await s.get(key)
+  const raw = await takeOnce(s, key)
   if (!raw) return null
-  await s.del(key)
   try {
     const v = JSON.parse(raw) as { user?: string; signal?: string }
     if (String(v.user) !== userId.toUpperCase() || !isAutoSignal(v.signal)) return null

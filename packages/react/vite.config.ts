@@ -62,7 +62,9 @@ export default defineConfig({
       // hosts import() it for admins only, so it stays out of the barrel.
       entry: {
         index: resolve(__dirname, 'src/index.ts'),
-        'layout-editor': resolve(__dirname, 'src/layout-editor.ts')
+        'layout-editor': resolve(__dirname, 'src/layout-editor.ts'),
+        // `@nivaro/react/telemetry`: the collectors alone (RUM, crash reporter, recorder).
+        telemetry: resolve(__dirname, 'src/telemetry.ts')
       },
       formats: ['es']
     },

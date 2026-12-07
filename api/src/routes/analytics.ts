@@ -2,13 +2,8 @@ import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
 import { likeCi } from '../db/sql-dialect.js'
 import { requireAdmin } from '../middleware/authenticate.js'
-
-/** A beacon string trimmed to what is stored (never refuse the beacon for a long value). */
-function clip(v: string | null | undefined, max: number): string | null {
-  if (v == null) return null
-  const s = String(v)
-  return s.length > max ? s.slice(0, max) : s
-}
+import { hasPartnerTelemetry } from '../services/partner/telemetry-scope.js'
+import { closePageView, insertPageView } from '../services/telemetry-ingest.js'
 
 function periodStart(period: string): Date {
   const ms = period === '1d' ? 86_400_000 : period === '30d' ? 30 * 86_400_000 : 7 * 86_400_000
@@ -50,45 +45,20 @@ export async function analyticsRoutes(app: FastifyInstance) {
             pageTitle: { type: ['string', 'null'], maxLength: 4096 },
             referrer: { type: ['string', 'null'], maxLength: 32768 },
             deviceType: { type: ['string', 'null'], maxLength: 16 },
-            previousViewId: { type: ['number', 'null'] },
+            // A whole number: it is matched against the integer id column.
+            previousViewId: { type: ['integer', 'null'] },
             previousDuration: { type: ['number', 'null'] }
           }
         }
       }
     },
     async (req, reply) => {
-      const b = req.body
-
-      if (b.previousViewId && b.previousDuration != null) {
-        await db('nivaro_page_views')
-          .where({ id: b.previousViewId })
-          .whereNull('duration_seconds')
-          .update({
-            duration_seconds: Math.min(Math.max(0, Math.round(b.previousDuration)), 86400)
-          })
-      }
-
-      // user_id / user_email / user_name are client-asserted — same pattern as
-      // presence ping. They cannot be verified for public tracker requests.
-      // Surface as "self-reported" in the admin UI rather than treating as authoritative.
-      const [idRow] = await db('nivaro_page_views')
-        .insert({
-          session_id: b.sessionId.slice(0, 64),
-          user_id: b.userId ?? null,
-          user_email: b.userEmail ?? null,
-          user_name: b.userName ?? null,
-          page_url: clip(b.pageUrl, 2048) ?? '',
-          page_title: b.pageTitle ?? null,
-          referrer: clip(b.referrer, 2048),
-          device_type: b.deviceType ?? null,
-          ip: req.ip ?? null,
-          user_agent: ((req.headers['user-agent'] as string) ?? '').slice(0, 500) || null,
-          viewed_at: new Date()
-          // MSSQL/tedious returns row count on bare insert — OUTPUT the identity
-        })
-        .returning('id')
-      const id = typeof idRow === 'object' ? (idRow as { id: number }).id : idRow
-
+      // One writer for the store (services/telemetry-ingest.ts, shared with the partner doorway):
+      // user_id / user_email / user_name are client-asserted here — self-reported.
+      const { id } = await insertPageView(req.body, {
+        ip: req.ip ?? null,
+        userAgent: (req.headers['user-agent'] as string) ?? ''
+      })
       return reply.code(201).send({ id })
     }
   )
@@ -112,10 +82,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
       }
     },
     async (req, reply) => {
-      await db('nivaro_page_views')
-        .where({ id: Number(req.params.id), session_id: req.body.sessionId })
-        .whereNull('duration_seconds')
-        .update({ duration_seconds: Math.round(req.body.duration) })
+      await closePageView(Number(req.params.id), req.body)
       return reply.code(204).send()
     }
   )
@@ -124,16 +91,21 @@ export async function analyticsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { period?: string } }>(
     '/pageviews/stats',
     { preHandler: requireAdmin },
-    async (req, reply) => {
+    async (req, _reply) => {
       const since = periodStart(req.query.period ?? '7d')
 
-      const [totals] = await db('nivaro_page_views')
-        .where('viewed_at', '>=', since)
+      // The staff app's own figures: partner portal page views left out (migration 607).
+      const partnerColumn = await hasPartnerTelemetry('nivaro_page_views')
+      const internal = () => {
+        const q = db('nivaro_page_views').where('viewed_at', '>=', since)
+        if (partnerColumn) q.whereNull('partner_org_id')
+        return q
+      }
+      const [totals] = await internal()
         .count({ total_views: '*' })
         .countDistinct({ unique_sessions: 'session_id', unique_pages: 'page_url' })
 
-      const topPages = await (db('nivaro_page_views')
-        .where('viewed_at', '>=', since)
+      const topPages = await (internal()
         .groupBy('page_url')
         .select('page_url')
         .count({ views: '*' })
@@ -165,7 +137,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
       search?: string
       session_id?: string
     }
-  }>('/pageviews', { preHandler: requireAdmin }, async (req, reply) => {
+  }>('/pageviews', { preHandler: requireAdmin }, async (req, _reply) => {
     const since = periodStart(req.query.period ?? '7d')
     const page = Math.max(1, parseInt(req.query.page ?? '1', 10))
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit ?? '50', 10)))

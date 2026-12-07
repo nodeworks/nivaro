@@ -87,7 +87,9 @@ vi.mock('../../../db/index.js', () => {
   const db = Object.assign((table: string) => make(table), {
     from: (table: unknown) => make(typeof table === 'string' ? table : 'user_presence'),
     raw: () => ({}),
-    client: { config: { client: 'pg' } }
+    client: { config: { client: 'pg' } },
+    // No partner tables here (partner chat reads them to mark vendor rows).
+    schema: { hasTable: async () => false, hasColumn: async () => false }
   })
   return { db }
 })

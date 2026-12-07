@@ -68,7 +68,14 @@ export function useRoomShared(room: string, enabled: boolean) {
 export interface RoomInfoData {
   room: string
   kind: string
-  members: Array<{ id: string; name: string; title: string | null; online: boolean }>
+  members: Array<{
+    id: string
+    name: string
+    title: string | null
+    online: boolean
+    /** A person of an outside organisation (partner chat). */
+    partner?: { org_id: string; org_name: string; noun: string } | null
+  }>
   member_count: number
   online_count: number
   created_by: string | null

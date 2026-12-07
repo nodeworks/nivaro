@@ -648,16 +648,25 @@ export async function visibleToViewer(
 ): Promise<Set<string>> {
   const all = new Set(ids.map((i) => String(i).toUpperCase()))
   if (isAdmin || all.size === 0) return all
-  const viewerRestrictions = await viewerRestrictionsOf(viewer.id)
-  if (viewerRestrictions.size === 0) return all
-  const out = visibleUnderRestrictions(
-    viewerRestrictions,
-    [...all],
-    await listedRestrictions([...all])
-  )
-  // The viewer always sees themself.
+  // Partner chat: partner people only for staff their organisation may reach. A failed read
+  // cannot tell partners from staff: only the viewer is answered.
   const me = String(viewer.id).toUpperCase()
+  const { partnerByUser, partnerUnknown } = await partnerRowsOf([...all])
+  if (partnerUnknown) return new Set(all.has(me) ? [me] : [])
+  const partnerOk = await partnerPeopleVisible(viewer, false, partnerByUser, [...all])
+  const staff = new Set([...all].filter((u) => !partnerByUser.has(u)))
+  const viewerRestrictions = await viewerRestrictionsOf(viewer.id)
+  const out =
+    viewerRestrictions.size === 0
+      ? staff
+      : visibleUnderRestrictions(
+          viewerRestrictions,
+          [...staff],
+          await listedRestrictions([...staff])
+        )
+  // The viewer always sees themself.
   if (all.has(me)) out.add(me)
+  for (const u of partnerOk) out.add(u)
   return out
 }
 
@@ -827,6 +836,11 @@ interface PresenceBase {
   managerByUser: Map<string, string>
   /** Who is an admin and how each listed person is restricted — read once, on first need. */
   listed: () => Promise<ListedRestrictions>
+  /** Partner chat: listed partner people → their organisation (upper-cased ids). */
+  partnerByUser: Map<string, { org_id: string; org_name: string; noun: string }>
+  /** The partner read failed: rows written by the partner heartbeat (app 'partner') reach
+   *  administrators only (fail closed). */
+  partnerUnknown: boolean
 }
 
 interface PresenceAdminExtras {
@@ -1035,7 +1049,21 @@ async function loadPresenceBase(app: FastifyInstance): Promise<PresenceBase> {
   const connected = await import('../plugins/socketio.js')
     .then((m) => m.isUserConnected)
     .catch(() => undefined)
-  const rows = await withoutMachineAccounts(onlineByRowOrSocket(await readOnlineRows(), connected))
+  const staffRows = await withoutMachineAccounts(
+    onlineByRowOrSocket(await readOnlineRows(), connected)
+  )
+  // Partner chat: vendor heartbeats live in their own table (services/partner/presence.ts);
+  // their rows join here and are filtered per viewer by reach (personAnswer).
+  const { partnerPresenceRows } = await import('../services/partner/presence.js')
+  const partnerRows = await partnerPresenceRows(new Date(Date.now() - ONLINE_WINDOW_MS))
+  const partnerIds = new Set(partnerRows.map((r) => upper(r.user_id)))
+  const rows = [...staffRows.filter((r) => !partnerIds.has(upper(r.user_id))), ...partnerRows]
+  if (partnerRows.length)
+    rows.sort(
+      (a, b) =>
+        String(a.display_name ?? '').localeCompare(String(b.display_name ?? '')) ||
+        upper(a.user_id).localeCompare(upper(b.user_id))
+    )
 
   let cfg: { fields?: string[]; scope_dimensions?: string[] } | null = null
   try {
@@ -1252,8 +1280,77 @@ async function loadPresenceBase(app: FastifyInstance): Promise<PresenceBase> {
     stuckMinutesByUser,
     managerByUser,
     // Only restricted viewers need it; read once per base for all of them.
-    listed: memo(() => listedRestrictions([...new Set(userIds.map(upper))]))
+    listed: memo(() => listedRestrictions([...new Set(userIds.map(upper))])),
+    ...(await partnerRowsOf(userIds))
   }
+}
+
+/**
+ * Partner chat: which listed people are partner accounts, and of which organisation (read once
+ * per base). A read that fails marks the base `partnerUnknown` (never "nobody is a partner").
+ */
+async function partnerRowsOf(userIds: string[]): Promise<{
+  partnerByUser: PresenceBase['partnerByUser']
+  partnerUnknown: boolean
+}> {
+  const partnerByUser: PresenceBase['partnerByUser'] = new Map()
+  if (userIds.length === 0) return { partnerByUser, partnerUnknown: false }
+  try {
+    const { partnerTablesPresent } = await import('../services/partner/config.js')
+    if (!(await partnerTablesPresent())) return { partnerByUser, partnerUnknown: false }
+    const rows: Array<Record<string, unknown>> = []
+    for (let i = 0; i < userIds.length; i += 500)
+      rows.push(
+        ...((await db('nivaro_partner_members as m')
+          .leftJoin('nivaro_partner_orgs as o', 'o.id', 'm.org_id')
+          .whereIn('m.user_id', userIds.slice(i, i + 500))
+          .select('m.user_id', 'm.org_id', 'o.name')) as Array<Record<string, unknown>>)
+      )
+    if (rows.length === 0) return { partnerByUser, partnerUnknown: false }
+    const { partnerNouns } = await import('../services/partner/nouns.js')
+    const noun = (await partnerNouns()).one
+    for (const r of rows)
+      partnerByUser.set(upper(r.user_id), {
+        org_id: upper(r.org_id),
+        org_name: String(r.name ?? ''),
+        noun
+      })
+    return { partnerByUser, partnerUnknown: false }
+  } catch {
+    return { partnerByUser, partnerUnknown: true }
+  }
+}
+
+/** A row the partner heartbeat wrote, or of a known partner person. */
+function isPartnerRow(base: PresenceBase, uid: string, row: Record<string, unknown>): boolean {
+  return base.partnerByUser.has(uid) || row.app === 'partner'
+}
+
+/**
+ * Partner chat: of the partner people among `uids`, the ones `viewer` may see — every one for
+ * an administrator, else only people of organisations that may reach the viewer
+ * (services/partner/reach.ts). Unknown organisation or a failed check = hidden.
+ */
+async function partnerPeopleVisible(
+  viewer: { id: string },
+  isAdmin: boolean,
+  partnerByUser: Map<string, { org_id: string }>,
+  uids: string[]
+): Promise<Set<string>> {
+  const out = new Set<string>()
+  const mine = uids.filter((u) => partnerByUser.has(u))
+  if (mine.length === 0) return out
+  if (isAdmin) return new Set(mine)
+  try {
+    const { reachableOrgsFor } = await import('../services/partner/reach.js')
+    const orgs = await reachableOrgsFor(String(viewer.id), [
+      ...new Set(mine.map((u) => partnerByUser.get(u)!.org_id))
+    ])
+    for (const u of mine) if (orgs.has(partnerByUser.get(u)!.org_id)) out.add(u)
+  } catch {
+    /* hidden */
+  }
+  return out
 }
 
 /** Administrator-only decoration, the same for every administrator of a tenant. */
@@ -1357,6 +1454,22 @@ function buildRows(base: PresenceBase, isAdmin: boolean, extras: PresenceAdminEx
             }
           : null
     }
+    if (isPartnerRow(base, uid, r)) {
+      // Partner chat: a partner person's row says who and which organisation, never a page, a
+      // role, scopes, a recording or a build.
+      out.role_name = null
+      out.current_path = undefined
+      out.scopes = []
+      out.scopes_by_dimension = {}
+      out.recording_id = null
+      out.custom_status = null
+      out.in_huddle = false
+      out.masquerade = null
+      delete out.stale_build
+      out.partner = base.partnerByUser.get(uid) ?? null
+      return { uid, row: { ...r, current_path: null }, idle, out }
+    }
+    out.partner = null
     return { uid, row: r, idle, out }
   })
 }
@@ -1425,9 +1538,20 @@ async function personAnswer(sig: SignatureAnswer, viewer: User): Promise<OnlineA
   const me = upper(viewer.id)
   // The viewer always sees themself, whatever their signature shows.
   const visible = sig.visible
-  const entries = sig.built.filter(
-    (e) => e.uid !== '' && (!visible || visible.has(e.uid) || e.uid === me)
+  // Partner chat: a partner person is listed only for administrators and staff their
+  // organisation may reach; with the partner read failed, partner rows reach admins only.
+  const partnerOk = await partnerPeopleVisible(
+    viewer,
+    sig.admin,
+    base.partnerByUser,
+    sig.built.map((e) => e.uid)
   )
+  const entries = sig.built.filter((e) => {
+    if (e.uid === '') return false
+    if (isPartnerRow(base, e.uid, e.row))
+      return base.partnerByUser.has(e.uid) ? partnerOk.has(e.uid) : sig.admin
+    return !visible || visible.has(e.uid) || e.uid === me
+  })
 
   const recordLabels = await resolveRecordLabels(
     entries.map((e) => (e.row.current_path as string | null) ?? null),
@@ -1565,9 +1689,21 @@ export async function presenceOnlineRoutes(app: FastifyInstance) {
     const visible = [...(await visibleToViewer(req.user!, !!req.isAdmin, ids))]
     if (visible.length === 0) return reply.send({ data: [] })
     const [presenceRows, userRows] = await Promise.all([
-      db('user_presence').whereIn('user_id', visible).select('user_id', 'last_seen') as Promise<
-        Array<{ user_id: string; last_seen: Date | null }>
-      >,
+      Promise.all([
+        db('user_presence').whereIn('user_id', visible).select('user_id', 'last_seen') as Promise<
+          Array<{ user_id: string; last_seen: Date | null }>
+        >,
+        // Partner chat: a vendor person's last seen is in their own heartbeat table.
+        (async () => {
+          try {
+            return (await db('nivaro_partner_presence')
+              .whereIn('user_id', visible)
+              .select('user_id', 'last_seen')) as Array<{ user_id: string; last_seen: Date | null }>
+          } catch {
+            return []
+          }
+        })()
+      ]).then(([staff, partner]) => [...staff, ...partner]),
       db('nivaro_users')
         .whereIn('id', visible)
         .select(

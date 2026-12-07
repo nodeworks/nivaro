@@ -116,6 +116,13 @@ function keys(tenant: string | null, room: string) {
   }
 }
 
+/** Partner chat: whether huddles are refused in `room` (an outside room), loaded lazily so this
+ *  module stays light. */
+async function outsideHuddleRefusedLazy(room: string): Promise<boolean> {
+  const { outsideHuddleRefused } = await import('./chat-outside-rules.js')
+  return outsideHuddleRefused(room)
+}
+
 /** Rooms a huddle may run in: channels, General, record rooms and, since #2843, direct messages. */
 export function huddleRoomKind(room: string): 'ok' | 'dm' | 'bad' {
   if (typeof room !== 'string' || !room || room.length > ROOM_MAX) return 'bad'
@@ -585,6 +592,9 @@ export function registerHuddle(
       const settings = await deps.settings()
       if (!settings.enabled) return deny(r, 'off')
       if (!(await deps.canSeeRoom(user, r))) return deny(r, 'no-access')
+      // Partner chat: no huddles in rooms shared with an outside organisation yet (part B,
+      // OUTSIDE_HUDDLE_NOT_YET).
+      if (await outsideHuddleRefusedLazy(r)) return deny(r, 'outside-not-yet')
       const tenant = scope.tenantNow()
       const peers = await peersOf(r)
       const already = peers.some((p) => p.socket === socket.id)

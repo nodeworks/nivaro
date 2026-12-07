@@ -47,6 +47,7 @@ import { toast } from 'sonner'
 import { useItemEditAuth, useNavigation, useNivaroClient } from '../../context'
 import { get, patch as patchCmd, post } from '../../lib/commands'
 import { useDeadlineNow } from '../../lib/deadline-ticker'
+import { toastError } from '../../lib/error-toast'
 import { batchTouches, LIVE_ASPECTS, useLiveRecord } from '../../lib/live'
 import { usePresenceOnlinePoll } from '../../lib/presence-live'
 import { fullHref, presencePlaceHref, type StuckState, stuckText } from '../../lib/presence-state'
@@ -96,9 +97,11 @@ import {
   dmRoom,
   GENERAL_CHANNEL_ID,
   openDmWith,
+  type PartnerMark,
   REACTION_EMOJI,
   type RoomInfo,
   sortOnlineUsers,
+  startOutsideDm,
   useArchivedRooms,
   useChannelAdmin,
   useChannelDirectory,
@@ -149,6 +152,8 @@ import { useHuddle } from './huddle/useHuddle'
 import { MemberLoadMore, MemberOnlineDot, MemberSearchBox } from './MemberPaging'
 import { actionsForMessage, MessageActionsMenu, useMessageActions } from './MessageActions'
 import { FormattedMessage, LinkPreviews, type TokenRenderer } from './MessageFormat'
+import { OutsideRoomBadge } from './OutsideRoomBadge'
+import { outsideReadOnlyText, turnOnVisibilityText } from './outside-room'
 import { PollCard } from './PollCard'
 import {
   headerIconButton,
@@ -1465,6 +1470,11 @@ export function ChatRoomView({
         ? 'Only admins post here. Hover a message and reply in its thread.'
         : 'Only the channel owner and admins post here. Hover a message and reply in its thread.'
       : null
+  // Partner chat: a room shared with an outside organisation that this person may read but no
+  // longer write in (threads too).
+  const outsideClosed = roomInfo?.outside?.read_only
+    ? outsideReadOnlyText(roomInfo.outside, label)
+    : null
   // Quiet composer note (#2484): writing to a DM peer outside their working hours.
   const dmPeerId = me ? dmPeer(room, me.id) : null
   const dmPeerInfo = usePersonInfo(dmPeerId)
@@ -2017,7 +2027,7 @@ export function ChatRoomView({
       quote={parentId ? threadQuote : quote}
       onClearQuote={() => (parentId ? setThreadQuote(null) : setQuote(null))}
       onSent={onSent}
-      disabledReason={parentId ? null : announceClosed}
+      disabledReason={outsideClosed ?? (parentId ? null : announceClosed)}
       quietNote={dmOffHoursNote}
       th={th}
       renderAvatar={(id, name) => (
@@ -3637,6 +3647,7 @@ export function ChatRoomList({
                       <span className='truncate text-[13px] font-medium text-slate-800 dark:text-slate-100'>
                         {r.label}
                       </span>
+                      {r.outside && <OutsideRoomBadge mark={r.outside} />}
                       {r.muted && (
                         <BellOff className='h-3 w-3 shrink-0 text-slate-300' strokeWidth={2} />
                       )}
@@ -4006,6 +4017,10 @@ export function ChatChannelBrowser({
  */
 interface PresenceExtra {
   user_id: string
+  display_name?: string | null
+  /** A person of an outside organisation (partner chat); the server lists them only to
+   *  administrators and staff that organisation may reach. */
+  partner?: PartnerMark | null
   role_name?: string | null
   current_path?: string | null
   page?: string | null
@@ -4194,6 +4209,26 @@ function MyStatusRow({
       )}
     </div>
   )
+}
+
+/** Partner chat: people of outside organisations on the server's Online list, as list rows. */
+function partnerOnlineUsers(
+  byUser: Map<string, PresenceExtra>,
+  hostRows: ChatOnlineUser[]
+): ChatOnlineUser[] {
+  const have = new Set(hostRows.map((u) => String(u.user_id).toUpperCase()))
+  const out: ChatOnlineUser[] = []
+  for (const [id, px] of byUser) {
+    if (!px.partner || have.has(id)) continue
+    out.push({
+      user_id: px.user_id,
+      display_name: px.display_name ?? null,
+      partner: px.partner,
+      is_idle: px.is_idle,
+      last_active: px.last_active ?? null
+    })
+  }
+  return out
 }
 
 function usePresenceExtras(): {
@@ -4553,9 +4588,14 @@ body[data-nvr-chat-pinned] [data-nvr-dock-aware] { margin-right: ${PINNED_WIDTH}
   // restricted the same way, plus admins). Defer to it once it has answered —
   // before that, show nothing rather than briefly leaking the full list.
   const alphabetical = presenceExtras.loaded
-    ? sortOnlineUsers(
-        cfg.onlineUsers.filter((u) => presenceExtras.byUser.has(String(u.user_id).toUpperCase()))
-      )
+    ? sortOnlineUsers([
+        ...cfg.onlineUsers.filter((u) =>
+          presenceExtras.byUser.has(String(u.user_id).toUpperCase())
+        ),
+        // Partner chat: people of outside organisations come only from the server's own list
+        // (their heartbeats are not in the presence collection the host reads).
+        ...partnerOnlineUsers(presenceExtras.byUser, cfg.onlineUsers)
+      ])
     : []
   const users = onlineFirst
     ? onlineFirstOrder(alphabetical, (u) =>
@@ -4579,8 +4619,26 @@ body[data-nvr-chat-pinned] [data-nvr-dock-aware] { margin-right: ${PINNED_WIDTH}
     else navigate(href)
   }
 
+  const panelClient = useNivaroClient()
   const openDm = (u: ChatOnlineUser) => {
     if (!me) return
+    const partner = u.partner ?? presenceExtras.byUser.get(String(u.user_id).toUpperCase())?.partner
+    if (partner) {
+      // Partner chat: never a dm: room — the one conversation shared with their organisation.
+      void startOutsideDm(panelClient, u.user_id).then(
+        ({ room }) => {
+          setTab('chat')
+          setActiveRoom({ room, label: u.display_name ?? 'Direct message' })
+        },
+        (err: { code?: string; body?: { code?: string } }) => {
+          const code = err?.code ?? err?.body?.code
+          if (code === 'TURN_ON_VISIBILITY')
+            toastError(err, turnOnVisibilityText(`${partner.noun.toLowerCase()}s`))
+          else toastError(err, `Could not message ${u.display_name ?? 'this person'}`)
+        }
+      )
+      return
+    }
     setTab('chat')
     setActiveRoom({ room: dmRoom(me.id, u.user_id), label: u.display_name ?? 'Direct message' })
   }
@@ -4838,6 +4896,12 @@ body[data-nvr-chat-pinned] [data-nvr-dock-aware] { margin-right: ${PINNED_WIDTH}
                           <span className='min-w-0 flex-1'>
                             <span className='block truncate text-[13px] font-medium text-slate-800 dark:text-slate-100'>
                               {u.display_name ?? 'Unknown user'}
+                              {(u.partner ?? px?.partner) && (
+                                <OutsideRoomBadge
+                                  mark={(u.partner ?? px?.partner) as PartnerMark}
+                                  className='ml-1.5 align-middle'
+                                />
+                              )}
                               {isIdle && (
                                 <span className='ml-1.5 rounded-full bg-amber-500/10 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:text-amber-400'>
                                   {px?.away ? 'Away' : idleLabel(idleSrc)}

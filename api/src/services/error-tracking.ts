@@ -47,10 +47,18 @@ const OCCURRENCE_DAYS = 30
 /** Best-effort: store the hit, then keep only the last 50 (and 30 days) for that issue. */
 async function recordOccurrence(
   issueId: number,
-  opts: { source: string; route: string; userId?: string | null; build?: string | null }
+  opts: {
+    source: string
+    route: string
+    userId?: string | null
+    build?: string | null
+    partnerOrgId?: string | null
+  }
 ): Promise<void> {
   try {
     if (!(await db.schema.hasTable('nivaro_issue_occurrences'))) return
+    // A partner person's hit carries their organisation (migration 607), where the column exists.
+    const org = opts.partnerOrgId ? await partnerOrgColumn(opts.partnerOrgId) : {}
     await db('nivaro_issue_occurrences').insert({
       issue: issueId,
       occurred_at: new Date(),
@@ -58,12 +66,22 @@ async function recordOccurrence(
       route: opts.route.slice(0, 300),
       build:
         (opts.build ?? (opts.source === 'server' ? NIVARO_VERSION : null))?.slice(0, 60) ?? null,
-      source: opts.source.slice(0, 10)
+      source: opts.source.slice(0, 10),
+      ...org
     })
     await pruneOccurrences(issueId)
   } catch {
     /* the log is best-effort */
   }
+}
+
+/** `{ partner_org_id }` when the occurrence table has the column (probed once per tenant). The
+ *  probe is imported when needed: this module sits low in the import graph. */
+async function partnerOrgColumn(orgId: string): Promise<Record<string, string>> {
+  const { hasColumn } = await import('../lib/column-probe.js')
+  return (await hasColumn('nivaro_issue_occurrences', 'partner_org_id'))
+    ? { partner_org_id: orgId }
+    : {}
 }
 
 /** Keep the last 50 hits (and 30 days) of one issue. */
@@ -120,6 +138,9 @@ export async function trackError(opts: {
   detailsHeader?: string[]
   /** Wait for the occurrence row before returning (a caller that counts recent hits next). */
   awaitOccurrence?: boolean
+  /** A partner person's hit (front-end crashes through the partner telemetry doorway): the
+   *  organisation stamped on the occurrence row (migration 607). */
+  partnerOrgId?: string | null
   /**
    * The title a person reads, when the caller has one. Unset: a server issue whose message is
    * one of the known machine shapes (services/issue-readable.ts — missed cron runs, deadlocks,

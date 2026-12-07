@@ -89,7 +89,9 @@ const PARTNER_AUDIT_ACTIONS = [
   'invite',
   'team_change',
   'profile',
-  'factor_change'
+  'factor_change',
+  'chat_send',
+  'chat_upload'
 ] as const satisfies readonly PartnerAuditAction[]
 type MissingAuditAction = Exclude<PartnerAuditAction, (typeof PARTNER_AUDIT_ACTIONS)[number]>
 const auditListComplete: [MissingAuditAction] extends [never] ? true : never = true

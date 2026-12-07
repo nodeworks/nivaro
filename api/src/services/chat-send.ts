@@ -17,7 +17,15 @@ import {
   parseRoom
 } from './chat.js'
 import { recordChatSend, recordChatSendFailure } from './chat-health.js'
+import { OUTSIDE_ROOM_RE, outsideRoomOf } from './chat-outside.js'
+import {
+  outsideError,
+  outsideMemberRefusal,
+  outsideSendRefusal,
+  partnerIdsAmong
+} from './chat-outside-rules.js'
 import { parseTimeRefs, type TimeRef } from './chat-time-refs.js'
+import { announceOutsideChat } from './partner/chat-live.js'
 import { appCredentialRefused, appCredentialTag, appKeyPart } from './tenancy/credential-binding.js'
 import { tenantScopedRoom } from './tenant-rooms.js'
 
@@ -77,6 +85,11 @@ export interface PostChatActor {
   viaApp?: string | null
   /** The credential behind viaApp ("oauth client nvc_…", "api key 12") — kept on the activity row. */
   viaRef?: string | null
+  /**
+   * A partner account writing through the partner doorway (partner chat): never urgent, never a
+   * link preview, never the assistant; mentions only of the room's members.
+   */
+  partner?: { orgId: string }
 }
 
 export interface ChatRow {
@@ -180,6 +193,14 @@ export async function upsertMembership(
   const { nonAdminsFor, OPS_ONLY_CODE, OPS_ONLY_MESSAGE } = await import('./ops-room-guard.js')
   if ((await nonAdminsFor(room, [user])).length > 0)
     throw new ChatSendError(403, OPS_ONLY_MESSAGE, OPS_ONLY_CODE)
+  // Partner chat: a partner account never gets a membership in an internal room, nor in another
+  // organisation's outside room (services/chat-outside-rules.ts) — the backstop under every add.
+  const asPartner = await partnerIdsAmong([user]).catch(() => null)
+  if (asPartner === null) throw outsideError('OUTSIDE_CHECK_FAILED')
+  if (asPartner.length > 0) {
+    const refusedMember = await outsideMemberRefusal(room, [user])
+    if (refusedMember) throw outsideError(refusedMember.code)
+  }
   try {
     await db('nivaro_chat_memberships').insert({ user, room, joined_at: new Date(), ...patch })
   } catch {
@@ -354,10 +375,18 @@ async function postInner(
   // Attach only files the sender can open: a stored id must never name someone
   // else's file (file-access.ts — admins and the uploader pass).
   if (attachments.length > 0 && actor.user && !actor.system) {
-    const { unreadableFileIds } = await import('./file-access.js')
-    const caller = { user: actor.user, isAdmin: !!actor.isAdmin, workspaceId: null }
-    if ((await unreadableFileIds(attachments, caller as never)).length > 0)
-      throw new ChatSendError(400, 'An attachment is a file you cannot open')
+    if (actor.partner) {
+      // Partner chat: the person's own upload, or a file a message in one of their outside rooms
+      // already carries (services/partner/chat-files.ts) — never any other file.
+      const { partnerChatFilesRefused } = await import('./partner/chat-files.js')
+      if ((await partnerChatFilesRefused(actor.user, attachments, { ownUploads: true })).length)
+        throw new ChatSendError(400, 'An attachment is a file you cannot open')
+    } else {
+      const { unreadableFileIds } = await import('./file-access.js')
+      const caller = { user: actor.user, isAdmin: !!actor.isAdmin, workspaceId: null }
+      if ((await unreadableFileIds(attachments, caller as never)).length > 0)
+        throw new ChatSendError(400, 'An attachment is a file you cannot open')
+    }
   }
   const user = actor.user
   if (!actor.skipVisibility) {
@@ -390,6 +419,14 @@ async function postInner(
       .first()) as Record<string, unknown> | undefined
     if (prior) return { ...toRow(prior), duplicate: true }
   }
+
+  // Partner chat: outside-room rules at send time (reach lost, organisation off, a partner in an
+  // internal room or DM) — for every writer, the doorway included.
+  const outsideRefused = await outsideSendRefusal(room, senderId)
+  if (outsideRefused) throw outsideRefused
+  const outside = OUTSIDE_ROOM_RE.test(room) ? await outsideRoomOf(room).catch(() => null) : null
+  if (actor.partner && input.urgent)
+    throw new ChatSendError(400, 'Urgent messages are not available here.', 'URGENT_NOT_ALLOWED')
 
   // Thread and quote targets load as the sender may see them: an assistant
   // ops post does not exist for a sender who is not an administrator
@@ -449,9 +486,31 @@ async function postInner(
   if (!senderId) urgent = false
 
   // Mentions: only ids that are real people, capped.
-  const mentionIds = [
+  let mentionIds = [
     ...new Set((input.mentions ?? []).map((m) => String(m).toUpperCase()).filter(Boolean))
   ].slice(0, 20)
+  if (mentionIds.length > 0) {
+    if (outside) {
+      // An outside room: only its members can be named.
+      const members = new Set(
+        (
+          (await db('nivaro_chat_memberships').where({ room }).select('user')) as Array<{
+            user: unknown
+          }>
+        ).map((m) => String(m.user).toUpperCase())
+      )
+      mentionIds = mentionIds.filter((m) => members.has(m))
+    } else {
+      let partners: string[]
+      try {
+        partners = await partnerIdsAmong(mentionIds)
+      } catch {
+        throw outsideError('OUTSIDE_CHECK_FAILED')
+      }
+      if (partners.length > 0) throw outsideError('PARTNER_NOT_IN_INTERNAL_ROOMS')
+    }
+  }
+  const noPreview = !!input.noPreview || !!actor.partner
 
   // Times, read in the sender's own zone.
   let timeRefs: TimeRef[] = []
@@ -479,7 +538,7 @@ async function postInner(
   if (cols.has('quote_id') && quoteId) insert.quote_id = quoteId
   if (cols.has('urgent') && urgent) insert.urgent = true
   if (cols.has('is_system') && system) insert.is_system = true
-  if (cols.has('no_preview') && input.noPreview) insert.no_preview = true
+  if (cols.has('no_preview') && noPreview) insert.no_preview = true
   if (cols.has('client_id') && clientId) insert.client_id = clientId
   if (cols.has('mentions') && mentionIds.length) insert.mentions = JSON.stringify(mentionIds)
   if (cols.has('time_refs') && timeRefs.length) insert.time_refs = JSON.stringify(timeRefs)
@@ -511,7 +570,7 @@ async function postInner(
     quote_id: quoteId,
     urgent,
     is_system: system,
-    no_preview: !!input.noPreview,
+    no_preview: noPreview,
     client_id: clientId,
     mentions: mentionIds,
     time_refs: timeRefs,
@@ -542,6 +601,8 @@ async function postInner(
   // Live delivery: the room, plus both DM participants' own rooms (the
   // recipient of a brand-new DM has not joined a room they don't know of).
   app.io?.to(tenantScopedRoom(`chat:${room}`)).emit('chat:message', row)
+  // Partner chat: the partner streams of an outside room's organisation (ids only).
+  void announceOutsideChat(room, 'message', senderId)
   if (parsedRoom.kind === 'dm') {
     for (const p of parsedRoom.participants ?? []) app.io?.to(`user:${p}`).emit('chat:message', row)
   }
@@ -561,7 +622,7 @@ async function postInner(
   }
 
   if (!system && senderId) {
-    void fanOut(app, actor, row, parsedRoom).catch((err) =>
+    void fanOut(app, actor, row, parsedRoom, outside).catch((err) =>
       app.log.warn({ err, room }, 'chat fan-out failed')
     )
     // Sending is also reading; writing in an archived room brings it back.
@@ -611,7 +672,8 @@ async function fanOut(
   app: FastifyInstance,
   actor: PostChatActor,
   row: ChatRow,
-  parsedRoom: ReturnType<typeof parseRoom>
+  parsedRoom: ReturnType<typeof parseRoom>,
+  outside: import('./chat-outside.js').OutsideRoom | null = null
 ): Promise<void> {
   const { notifyUser } = await import('./notification-channels.js')
   const room = row.room
@@ -619,6 +681,28 @@ async function fanOut(
   const senderName = row.sender_name
   const text = row.message
   const told = new Set<string>([senderId.toUpperCase()])
+  // Partner accounts get only partner-category notices (services/partner/chat-notify.ts tells
+  // them about outside-room messages): the staff notices below never name one.
+  const { partnerAccountIdsOrNull } = await import('./partner-accounts.js')
+  for (const p of (await partnerAccountIdsOrNull()) ?? []) told.add(p)
+  if (outside) {
+    // Partner people of the room hear about it as partner notices (never the staff ones below).
+    void import('./partner/chat-notify.js')
+      .then((m) => m.notifyPartnersOfChat(app, row, outside))
+      .catch(() => {})
+    // The list may be stale or unread: an outside room's own partner people are read here, and
+    // when even that fails nobody in the room gets a staff notice.
+    const members = (
+      (await db('nivaro_chat_memberships').where({ room }).select('user')) as Array<{
+        user: unknown
+      }>
+    ).map((m) => String(m.user).toUpperCase())
+    try {
+      for (const p of await partnerIdsAmong(members)) told.add(p)
+    } catch {
+      for (const m of members) told.add(m)
+    }
+  }
 
   // ── DMs: push (grouped per room, inline reply), OOO auto-reply, email fallback
   if (parsedRoom.kind === 'dm') {
@@ -794,7 +878,14 @@ async function fanOut(
   const { botUserId, chatBotName, handleBotMention, mentionsBot } = await import('./chat-bot.js')
   const botName = await chatBotName()
   const bot = botName ? (await botUserId().catch(() => null))?.toUpperCase() : null
-  if (botName && text && actor.user && senderId.toUpperCase() !== bot) {
+  if (
+    botName &&
+    text &&
+    actor.user &&
+    !actor.partner &&
+    !outside &&
+    senderId.toUpperCase() !== bot
+  ) {
     if (mentionsBot(text, botName)) {
       void handleBotMention(app, actor.user, room, text)
     } else if (parsedRoom.kind === 'dm' && bot && (parsedRoom.participants ?? []).includes(bot)) {
@@ -813,6 +904,9 @@ async function fanOut(
         room_kind: parsedRoom.kind,
         room_prefix: parsedRoom.kind === 'entity' ? (parsedRoom.prefix ?? null) : null,
         room_token: parsedRoom.kind === 'entity' ? (parsedRoom.token ?? null) : null,
+        // Partner chat: a room shared with an outside organisation says so (and which one).
+        outside: !!outside,
+        partner_org_id: outside?.orgId ?? null,
         message_id: row.id,
         parent_id: row.parent_id,
         sender: senderId,

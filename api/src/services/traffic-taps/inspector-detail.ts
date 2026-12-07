@@ -12,6 +12,7 @@
 import { db } from '../../db/index.js'
 import { likeCi, likeEscape } from '../../db/sql-dialect.js'
 import { hooks } from '../../hooks/registry.js'
+import { internalTelemetryOnly } from '../partner/telemetry-scope.js'
 import { listTraces, type TraceRecord, unaccountedMs } from '../request-trace.js'
 import type { TrafficLane } from '../traffic-entities.js'
 import { historyNarrowing, traceBelongsTo } from '../traffic-history.js'
@@ -140,18 +141,20 @@ registerTrafficTap({
     const k = split(entityKey)
     if (k?.lane !== 'pages' || k.entity.startsWith('__')) return
     const slug = k.entity.replace(/[\\%_[]/g, (c) => `\\${c}`)
-    const rows = (await Promise.resolve(
-      db('nivaro_rum_events')
-        .where('created_at', '>=', new Date(Date.now() - RUM_HOURS * 3600_000))
-        .whereIn('kind', ['load', 'route'])
-        .where((b) => {
-          for (const like of rumRoutesFor(slug))
-            b.orWhereRaw(`route ${likeCi(db)} ? ${likeEscape(db)}`, [like])
-        })
-        .orderBy('created_at', 'desc')
-        .limit(5000)
-        .select('route', 'kind', 'lcp_ms', 'duration_ms', 'app')
-    ).catch(() => [])) as Parameters<typeof summarizeRum>[0]
+    const q = db('nivaro_rum_events')
+      .where('created_at', '>=', new Date(Date.now() - RUM_HOURS * 3600_000))
+      .whereIn('kind', ['load', 'route'])
+      .where((b) => {
+        for (const like of rumRoutesFor(slug))
+          b.orWhereRaw(`route ${likeCi(db)} ? ${likeEscape(db)}`, [like])
+      })
+      .orderBy('created_at', 'desc')
+      .limit(5000)
+      .select('route', 'kind', 'lcp_ms', 'duration_ms', 'app')
+    // The staff app's timings: partner portal rows left out (services/partner/telemetry-scope.ts).
+    const rows = (await internalTelemetryOnly(q, 'nivaro_rum_events')
+      .then(() => q)
+      .catch(() => [])) as Parameters<typeof summarizeRum>[0]
     return { hours: RUM_HOURS, rows: summarizeRum(rows) } satisfies ClientExperience
   }
 })

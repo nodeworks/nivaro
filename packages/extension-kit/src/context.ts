@@ -739,7 +739,7 @@ export interface ExtensionContext {
      *  EXTENSION owns its content: put nothing in `subject` / `message` that the organisation
      *  may not read (no staff notes, no other organisation's data). `subject` is at most 200
      *  and `message` at most 1000 characters (longer = INVALID), plain text. `path` is the link
-     *  on the partner host (`/^\/[A-Za-z0-9/_\-.#?=&]{0,200}$/`, no `//`; default
+     *  on the partner host (`/^\/[A-Za-z0-9/_\-.#?=&%]{0,200}$/`, no `//`; default
      *  `/records/<collection>/<item>` when a record is named, else no link). Bad input
      *  (kind, text, path, workspace, a `collection` without an `item`, an unknown or ambiguous
      *  organisation) = INVALID; delivery failures answer 0 and are logged. Optional: older APIs
@@ -944,6 +944,32 @@ export interface ExtensionContext {
     /** STAFF: reset a partner person's lost second factor (24 h to set up a new one; every
      *  session ends). Not a partner person = NOT_FOUND. Optional: older APIs do not offer it. */
     resetFactor?(input: { userId: string; by: string }): Promise<void>
+    /** Who staff a partner organisation may see online and chat with (partner chat), besides
+     *  admins switched "Visible to <partners>" and the organisation's team-room staff. `fn` gets
+     *  the organisation's linked item and its partner workspace id and answers staff user ids
+     *  (partner, machine and inactive accounts are dropped by core). Called at most once a minute
+     *  per organisation (cached per access stamp); 5 s budget; a throw or a timeout counts as
+     *  nobody. One function per extension (a second call replaces the first). Optional: older
+     *  APIs do not offer it. */
+    registerReachable?(fn: (orgItem: string, workspace: string) => Promise<string[]>): void
+    /** Extra figures on an organisation's Team insights page, about that organisation only.
+     *  3 s budget; a throw shows nothing. Keys are deduped across extensions (first wins), at
+     *  most 12 rows in all. One function per extension (a second call replaces the first).
+     *  Optional: older APIs do not offer it. */
+    registerInsightMetrics?(
+      fn: (
+        orgItem: string,
+        workspace: string,
+        window: { from: Date; to: Date }
+      ) => Promise<
+        Array<{
+          key: string
+          label: string
+          value: number | null
+          unit?: 'count' | 'hours' | 'percent'
+        }>
+      >
+    ): void
   }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {

@@ -28,6 +28,19 @@ async function app() {
 describe('POST /issues/client and browser chaos mode (#2840)', () => {
   beforeEach(() => trackError.mockClear())
 
+  it('a recording_id that is not a recording id files the crash without a link (no read)', async () => {
+    const f = await app()
+    const res = await f.inject({
+      method: 'POST',
+      url: '/issues/client',
+      payload: { message: 'boom', url: '/x', recording_id: '-'.repeat(36) }
+    })
+    expect(res.statusCode).toBe(204)
+    expect(trackError).toHaveBeenCalledTimes(1)
+    expect((trackError.mock.calls[0] as unknown[])[0]).toMatchObject({ recordingId: null })
+    await f.close()
+  })
+
   it('files an ordinary crash', async () => {
     const f = await app()
     const res = await f.inject({

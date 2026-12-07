@@ -107,6 +107,8 @@ export async function integrationsRoutes(app: FastifyInstance): Promise<void> {
         room: row.room,
         touch: true
       })
+      const { announceOutsideChat } = await import('../../services/partner/chat-live.js')
+      void announceOutsideChat(row.room, 'message')
       return true
     }
   }

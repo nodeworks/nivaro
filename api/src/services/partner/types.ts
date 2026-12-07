@@ -24,6 +24,9 @@ export type PartnerWorkspaceConfig = {
   secondFactor: PartnerSecondFactorRule
   partnerRole: string | null
   branding: Record<string, unknown>
+  /** The workspace's telemetry switches (migration 607), normalized; absent on a database behind
+   *  607 (read it through partnerTelemetryFor, which answers the defaults then). */
+  telemetry?: import('./telemetry-settings.js').PartnerTelemetrySettings
 }
 
 export type PartnerHostRow = {
@@ -101,6 +104,23 @@ export type PartnerBusEvent =
   | { kind: 'notification'; userId: string }
   | { kind: 'member_disabled'; userId: string }
   | { kind: 'org_disabled'; orgId: string }
+  /** Partner chat: something changed in an outside room of `orgId` (a message, a read mark,
+   *  or the room list itself). Room key only, never text. */
+  | {
+      kind: 'chat'
+      orgId: string
+      room: string
+      what: 'message' | 'read' | 'rooms'
+      /** Who sent the message / read the room, when known (an id, never a name). */
+      userId?: string
+    }
+  | { kind: 'chat_typing'; orgId: string; room: string; userId: string; state: 'start' | 'stop' }
+  /** Partner chat: these people's online / idle state changed (each stream keeps the ones its
+   *  organisation may see). */
+  | { kind: 'presence'; userIds: string[] }
+  /** Ask this person's portal to start an auto recording (#1371 for partners): the signal only;
+   *  the single-use token stays on the server (services/partner/replay-auto.ts). */
+  | { kind: 'replay_record'; userId: string; signal: string; minutes: number }
 
 /** A plain identifier (table, field or alias name) the partner wall and field view accept. */
 export const PARTNER_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/

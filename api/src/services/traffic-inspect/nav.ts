@@ -16,6 +16,7 @@ import { db } from '../../db/index.js'
 import { hasColumn } from '../../lib/column-probe.js'
 import { instanceKey } from '../instance-key.js'
 import { INSTANCE_ID } from '../instance-roster.js'
+import { internalTelemetryOnly } from '../partner/telemetry-scope.js'
 import { getTrace } from '../request-trace.js'
 import { normalizeLoadId, normalizeScreenPath } from '../traffic-client-facts.js'
 import { callerKeyFor, classifyRequest, entityKey } from '../traffic-entities.js'
@@ -144,6 +145,7 @@ async function rumFor(screen: string): Promise<LoadRum | null> {
     .where('route', path)
     .andWhere('created_at', '>=', since)
     .whereIn('kind', ['load', 'route'])
+  await internalTelemetryOnly(q, 'nivaro_rum_events')
   if (app) q.andWhere((w) => w.where('app', app).orWhereNull('app'))
   const rows = (await q
     .orderBy('id', 'desc')

@@ -188,6 +188,7 @@ vi.mock('../services/partner/wall.js', async (orig) => ({
 
 const { adminPartnerRoutes, csvCell } = await import('./admin-partner.js')
 const { up } = await import('../db/migrations/603_partner_workspaces.js')
+const { up: up607 } = await import('../db/migrations/607_partner_telemetry.js')
 
 let k: Knex
 let app: FastifyInstance
@@ -231,6 +232,7 @@ beforeAll(async () => {
   })
   await k.schema.createTable('notes', (t) => t.increments('id'))
   await up(k)
+  await up607(k)
   await k('nivaro_roles').insert([
     { id: ROLE_OK, name: 'partner', admin_access: false, app_access: false },
     { id: ROLE_APP, name: 'staffish', admin_access: false, app_access: true }
@@ -329,6 +331,40 @@ describe('admin partner API', () => {
             })
           ).statusCode
         ).toBe(422)
+    })
+
+    it('PATCH telemetry {replay:off} then GET answers replay off with the other defaults', async () => {
+      const id = await makeWorkspace()
+      const before = await call('GET', `/workspaces/${id}`)
+      expect(before.json().data.telemetry).toEqual({
+        rum: true,
+        crash: true,
+        pageviews: true,
+        replay: 'follow',
+        insights_audience: 'org_admins'
+      })
+      const res = await call('PATCH', `/workspaces/${id}`, { telemetry: { replay: 'off' } })
+      expect(res.statusCode).toBe(200)
+      expect(res.json().data.telemetry.replay).toBe('off')
+      const got = (await call('GET', `/workspaces/${id}`)).json().data.telemetry
+      expect(got).toEqual({
+        rum: true,
+        crash: true,
+        pageviews: true,
+        replay: 'off',
+        insights_audience: 'org_admins'
+      })
+      const stored = await k('nivaro_partner_workspaces').where({ workspace_id: id }).first()
+      expect(JSON.parse(stored.telemetry).replay).toBe('off')
+    })
+
+    it('PATCH telemetry {replay:1} answers 400 INVALID_TELEMETRY and stores nothing', async () => {
+      const id = await makeWorkspace()
+      const res = await call('PATCH', `/workspaces/${id}`, { telemetry: { replay: 1 } })
+      expect(res.statusCode).toBe(400)
+      expect(res.json().code).toBe('INVALID_TELEMETRY')
+      const stored = await k('nivaro_partner_workspaces').where({ workspace_id: id }).first()
+      expect(stored.telemetry).toBeNull()
     })
   })
 
