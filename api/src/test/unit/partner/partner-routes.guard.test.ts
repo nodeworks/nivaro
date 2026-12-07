@@ -176,6 +176,8 @@ const PARTNER_API = [
   'POST /api/partner/telemetry/replay/:id/end',
   'POST /api/partner/telemetry/pageview',
   'PATCH /api/partner/telemetry/pageview/:id',
+  // Team insights (routes/partner/insights.ts): the caller's own organisation, audience rule.
+  'GET /api/partner/insights',
   // Partner chat (routes/partner/chat.ts, presence.ts): partner host, signed-in partner caller,
   // the chat budget; every room judged by canSeeRoom, every file by its chat message's room.
   'GET /api/partner/chat/rooms',

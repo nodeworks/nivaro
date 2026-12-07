@@ -106,4 +106,14 @@ describe('admin partner insights routes', () => {
     const sessions = (await get(`${base}/sessions?org=${seed.ORG_B}&days=1`)).json().data
     expect(sessions.crashes).toHaveLength(1)
   })
+
+  it('/insights/org answers the organisation view; another workspace org is 404; days 14 is 400', async () => {
+    const res = await get(`${base}/org?org=${seed.ORG_A}&days=30`)
+    expect(res.statusCode).toBe(200)
+    expect(res.json().data.people.length).toBe(3)
+    expect((await get(`${base}/org?org=${seed.ORG_X}`)).statusCode).toBe(404)
+    expect((await get(`${base}/org?org=${seed.ORG_A}&days=14`)).statusCode).toBe(400)
+    state.admin = false
+    expect((await get(`${base}/org?org=${seed.ORG_A}`)).statusCode).toBe(403)
+  })
 })

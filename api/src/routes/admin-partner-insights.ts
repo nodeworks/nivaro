@@ -9,6 +9,7 @@ import {
   workspaceOrg,
   workspaceSummary
 } from '../services/partner/admin-insights.js'
+import { orgInsights } from '../services/partner/insights.js'
 import { partnerAdminError } from '../services/partner/membership.js'
 import { sendCoded } from './admin-partner/validate.js'
 
@@ -89,6 +90,17 @@ export async function adminPartnerInsightsRoutes(app: FastifyInstance): Promise<
       const id = await workspaceOf(req)
       const days = choice(q(req).days, [1, 7, 14] as const, 7, 'Days')
       return { data: await workspaceSummary(id, days) }
+    })
+  )
+
+  // The organisation's own Team insights, exactly as its people see them.
+  app.get(
+    '/workspaces/:id/insights/org',
+    guarded(async (req) => {
+      const id = await workspaceOf(req)
+      const org = await orgOf(req, id)
+      const days = choice(q(req).days, [7, 30] as const, 7, 'Days')
+      return { data: await orgInsights(org, days) }
     })
   )
 

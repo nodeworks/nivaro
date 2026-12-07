@@ -72,7 +72,7 @@ describe('admin partner insights', () => {
       page_views: 3,
       requests: 4,
       active_people: 2,
-      crashes: 1,
+      crashes: 2,
       replays: 2,
       errors_4xx: 1
     })
@@ -84,7 +84,10 @@ describe('admin partner insights', () => {
 
   it('trail drops nivaro_activity rows whose action starts partner_', async () => {
     const rows = await insights.partnerTrail(seed.WS, { org: seed.ORG_A, limit: 50 })
+    // Staff actions on the organisation's records (logged per organisation) are part of the
+    // admin trail; partner_* rows of the activity log are not (they duplicate partner rows).
     expect(rows.map((r) => [r.source, r.action, r.user_name])).toEqual([
+      ['partner', 'share', 'Staff Person'],
       ['activity', 'update', 'Ann Acme'],
       ['partner', 'read', 'Bob']
     ])
@@ -117,6 +120,7 @@ describe('admin partner insights', () => {
     const a = await insights.partnerSessions(seed.WS, { org: seed.ORG_A, days: 1 })
     expect(a.replays.map((r) => [r.user_name, r.clip])).toEqual([['Ann Acme', false]])
     expect(a.crashes.map((c) => [c.user_name, c.screen, c.title])).toEqual([
+      ['Ann Acme', '/bids/:id', 'Bolt secret 42'],
       ['Bob', '/bids/:id', 'TypeError: x']
     ])
     const b = await insights.partnerSessions(seed.WS, { org: seed.ORG_B, days: 1 })

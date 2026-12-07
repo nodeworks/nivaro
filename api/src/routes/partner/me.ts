@@ -4,6 +4,8 @@ import { partnerAudit } from '../../services/partner/audit.js'
 import { partnerConfig } from '../../services/partner/config.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
 import { partnerReadableFields } from '../../services/partner/field-view.js'
+import { insightsAllowed } from '../../services/partner/insights.js'
+import { partnerTelemetryFor } from '../../services/partner/telemetry-settings.js'
 import type { PartnerCaller } from '../../services/partner/types.js'
 import { partnerSecondFactor } from '../../services/partner-accounts.js'
 import { getUser, updateUser } from '../../services/users.js'
@@ -60,7 +62,12 @@ async function profile(caller: PartnerCaller, userId: string) {
     phone: text(u.phone),
     org: { id: String(org.id), name: String(org.name ?? '') },
     is_org_admin: !!caller.isOrgAdmin,
-    second_factor: factor
+    second_factor: factor,
+    // May this person open Team insights (the workspace's insights_audience)? A settings read
+    // that fails answers false (the page is then simply not offered).
+    insights: await partnerTelemetryFor(caller.workspaceId)
+      .then((s) => insightsAllowed(caller, s))
+      .catch(() => false)
   }
 }
 

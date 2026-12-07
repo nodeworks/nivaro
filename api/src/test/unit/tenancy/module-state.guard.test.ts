@@ -501,6 +501,7 @@ const SHARED: Record<string, string> = {
   'services/comment-listeners.ts :: isEnabled': FN_SLOT,
   'services/comment-listeners.ts :: listeners': REGISTRY,
   'services/partner/reach.ts :: hooks': REGISTRY,
+  'services/partner/insights.ts :: providers': REGISTRY,
   'services/partner/reach.ts :: ownerEnabled': FN_SLOT,
   'routes/partner-visibility.ts :: afterChange': FN_SLOT,
   'services/chat-outside-sync.ts :: announceRooms': FN_SLOT,

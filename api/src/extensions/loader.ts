@@ -115,6 +115,7 @@ import {
   forgetLayoutDependencies,
   registerLayoutDependency
 } from '../services/layout-dependencies.js'
+import { registerInsightMetrics, unregisterInsightMetrics } from '../services/partner/insights.js'
 import { registerPartnerReach, unregisterPartnerReach } from '../services/partner/reach.js'
 import { syncQueueRecords } from '../services/queue-sync-records.js'
 import { clientGoneSignal, gateServerTiming, withReadGate } from '../services/read-gate.js'
@@ -1535,6 +1536,13 @@ export function registrationMembers(
         if (typeof fn !== 'function') return
         registerPartnerReach(extId, fn)
         own('partner_reach', 'registerReachable')
+      },
+      // Team insights: extra figures about one organisation (services/partner/insights.ts).
+      registerInsightMetrics: (fn) => {
+        note('partners')
+        if (typeof fn !== 'function') return
+        registerInsightMetrics(extId, fn)
+        own('partner_insights', 'registerInsightMetrics')
       }
     },
     pipelines: {
@@ -2043,6 +2051,7 @@ async function loadExtension(
     unregisterChatMessageActions(extId)
     unregisterCommentListeners(extId)
     unregisterPartnerReach(extId)
+    unregisterInsightMetrics(extId)
     forgetDeclaredPermissions(extId)
     unregisterExtensionTools(extId)
     forgetRecordChangeListeners(extId)
@@ -2554,6 +2563,7 @@ export function removeExtension(id: string): boolean {
   unregisterCommentListeners(id)
   unregisterExtensionTools(id)
   unregisterPartnerReach(id)
+  unregisterInsightMetrics(id)
 
   const config = readConfig()
   delete config[id]

@@ -40,6 +40,17 @@ export async function insightsDb(): Promise<Knex> {
     t.string('first_name', 100)
     t.string('last_name', 100)
     t.string('email', 200)
+    t.text('preferences')
+  })
+  await d.schema.createTable('user_presence', (t) => {
+    t.increments('id')
+    t.string('user_id', 36)
+    t.boolean('is_online')
+    t.boolean('is_idle')
+    t.dateTime('last_seen')
+    t.dateTime('last_active')
+    t.dateTime('last_input')
+    t.string('app', 40)
   })
   await d.schema.createTable('nivaro_api_logs', (t) => {
     t.increments('id')
@@ -78,6 +89,7 @@ export async function insightsDb(): Promise<Knex> {
   await d.schema.createTable('nivaro_issues', (t) => {
     t.increments('id')
     t.string('title', 500)
+    t.string('raised_by', 36)
   })
   await d.schema.createTable('nivaro_issue_occurrences', (t) => {
     t.increments('id')
@@ -87,7 +99,14 @@ export async function insightsDb(): Promise<Knex> {
     t.string('route', 300)
     t.string('source', 10)
   })
-  await d.schema.createTable('nivaro_rum_events', (t) => t.increments('id'))
+  await d.schema.createTable('nivaro_rum_events', (t) => {
+    t.increments('id')
+    t.string('route', 300)
+    t.string('kind', 20)
+    t.integer('duration_ms')
+    t.string('user', 36)
+    t.dateTime('created_at')
+  })
   await up603(d)
   await up607(d)
 
@@ -220,7 +239,10 @@ export async function insightsDb(): Promise<Knex> {
       partner_org_id: ORG_B
     }
   ])
-  await d('nivaro_issues').insert([{ id: 1, title: 'TypeError: x' }])
+  await d('nivaro_issues').insert([
+    { id: 1, title: 'TypeError: x', raised_by: BOB },
+    { id: 2, title: 'Bolt secret 42', raised_by: CAT }
+  ])
   await d('nivaro_issue_occurrences').insert([
     {
       issue: 1,
@@ -245,7 +267,51 @@ export async function insightsDb(): Promise<Knex> {
       route: '/x',
       source: 'client',
       partner_org_id: null
+    },
+    // Bolt's crash group, hit once by Acme's Ann: Acme sees it without Bolt's message.
+    {
+      issue: 2,
+      occurred_at: ago(22),
+      user_id: ANN,
+      route: '/bids/:id',
+      source: 'client',
+      partner_org_id: ORG_A
     }
   ])
+  const rum = (user: string, org: string | null, route: string, kind: string, ms: number) => ({
+    route,
+    kind,
+    duration_ms: ms,
+    user,
+    created_at: ago(30),
+    partner_org_id: org
+  })
+  await d('nivaro_rum_events').insert([
+    rum(ANN, ORG_A, '/bids', 'load', 1000),
+    rum(ANN, ORG_A, '/bids', 'route', 300),
+    rum(BOB, ORG_A, '/bids', 'route', 500),
+    rum(BOB, ORG_A, '/team', 'route', 100),
+    rum(MOVER, ORG_B, '/bids', 'load', 9000),
+    rum(STAFF, null, '/bids', 'load', 7000)
+  ])
+  await d('user_presence').insert([
+    {
+      user_id: ANN,
+      is_online: true,
+      is_idle: false,
+      last_seen: new Date(),
+      last_active: ago(1),
+      app: 'partner'
+    }
+  ])
+  // A staff action on Acme's records is logged per organisation but is never team activity.
+  await d('nivaro_partner_activity').insert({
+    org_id: ORG_A,
+    user_id: STAFF,
+    action: 'share',
+    collection: 'quotes',
+    item: '7',
+    created_at: ago(9)
+  })
   return d
 }

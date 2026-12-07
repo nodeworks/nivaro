@@ -952,6 +952,24 @@ export interface ExtensionContext {
      *  nobody. One function per extension (a second call replaces the first). Optional: older
      *  APIs do not offer it. */
     registerReachable?(fn: (orgItem: string, workspace: string) => Promise<string[]>): void
+    /** Extra figures on an organisation's Team insights page, about that organisation only.
+     *  3 s budget; a throw shows nothing. Keys are deduped across extensions (first wins), at
+     *  most 12 rows in all. One function per extension (a second call replaces the first).
+     *  Optional: older APIs do not offer it. */
+    registerInsightMetrics?(
+      fn: (
+        orgItem: string,
+        workspace: string,
+        window: { from: Date; to: Date }
+      ) => Promise<
+        Array<{
+          key: string
+          label: string
+          value: number | null
+          unit?: 'count' | 'hours' | 'percent'
+        }>
+      >
+    ): void
   }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {
