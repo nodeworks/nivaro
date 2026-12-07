@@ -4,6 +4,12 @@ import { castText } from '../db/sql-dialect.js'
 import type { User } from '../types.js'
 import { registerAppKeyed } from './app-forget.js'
 import { autoJoinDue, markAutoJoinChecked } from './chat-default-joins.js'
+import {
+  chatPartnerOf,
+  forgetOutsideRooms,
+  OUTSIDE_ROOM_RE,
+  outsideRoomOf
+} from './chat-outside.js'
 import { selectInChunks, whereInList } from './db-batch.js'
 import { readItems } from './items.js'
 import { can } from './permissions.js'
@@ -276,6 +282,7 @@ export async function wireChatRegistryRelay(): Promise<void> {
 /** A channel, room type or General changed: forget them here and on every other replica. */
 export function clearChatCaches(): void {
   dropRegistry(currentTenantKey())
+  forgetOutsideRooms()
   relayClear?.()
 }
 
@@ -525,6 +532,29 @@ export async function canSeeRoom(
 }
 
 async function computeVisibility(user: User, room: string): Promise<boolean> {
+  // Partner chat (services/chat-outside.ts): a partner account sees only the outside rooms of
+  // its own organisation, as a member, while it and the organisation are active — no other room
+  // kind, ever. Staff see an outside room only as a member (no open / role path, no admin
+  // bypass: admins read outside rooms through the logged compliance view). A lookup that fails
+  // answers "no".
+  let outside: Awaited<ReturnType<typeof outsideRoomOf>>
+  let partner: Awaited<ReturnType<typeof chatPartnerOf>>
+  try {
+    partner = await chatPartnerOf(String(user.id))
+    outside = OUTSIDE_ROOM_RE.test(room) ? await outsideRoomOf(room) : null
+  } catch {
+    return false
+  }
+  if (partner) {
+    if (partner.state !== 'active' || !partner.orgActive || !partner.orgId) return false
+    if (!outside || outside.orgId !== partner.orgId) return false
+    return isRoomMember(user.id, room)
+  }
+  if (outside) {
+    const channel = await channelByKey(room.slice(3))
+    if (!channel || channel.is_archived) return false
+    return isRoomMember(user.id, room)
+  }
   const parsed = parseRoom(room)
   switch (parsed.kind) {
     case 'global':
@@ -573,6 +603,14 @@ async function computeVisibility(user: User, room: string): Promise<boolean> {
 
     default:
       return false
+  }
+}
+
+async function isRoomMember(userId: unknown, room: string): Promise<boolean> {
+  try {
+    return !!(await db('nivaro_chat_memberships').where({ user: userId, room }).first())
+  } catch {
+    return false
   }
 }
 
