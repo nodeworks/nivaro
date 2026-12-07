@@ -404,15 +404,17 @@ describe('telemetry ingest — crashes', () => {
     expect(recordCrash.mock.calls[1][0].recordingId).toBeNull()
   })
 
-  it('a recording_id that is not a strict uuid is 400 for both stamps, before any read', async () => {
-    for (const stamp of [partner(), { userId: OTHER }])
-      expect(
-        await ingest.ingestClientCrash(
-          { message: 'x', recording_id: '-'.repeat(36) },
-          { headers: {}, stamp, redis: null }
-        )
-      ).toEqual({ status: 400, error: 'recording_id must be a recording id' })
-    expect(recordCrash).not.toHaveBeenCalled()
+  it('a recording_id that is not a strict uuid files the crash without a link, before any read', async () => {
+    for (const stamp of [partner(), { userId: OTHER }]) {
+      const done = await ingest.ingestClientCrash(
+        { message: 'x', recording_id: '-'.repeat(36) },
+        { headers: {}, stamp, redis: null }
+      )
+      expect(done.status).toBe(204)
+      expect(done.filed?.recording_id).toBeNull()
+    }
+    expect(recordCrash).toHaveBeenCalledTimes(2)
+    expect(recordCrash.mock.calls.map((c) => c[0].recordingId)).toEqual([null, null])
   })
 
   it('without a stamp org no partnerOrgId reaches recordCrash; a missing message is 400', async () => {

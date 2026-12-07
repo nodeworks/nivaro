@@ -647,13 +647,6 @@ export async function ingestClientCrash(
   const b = (body && typeof body === 'object' ? body : {}) as CrashBody
   if (typeof b.message !== 'string' || !b.message.trim())
     return { status: 400, error: 'message is required' }
-  // A replay link that is not a recording id is refused before any read (a malformed value
-  // must never reach a uuid column: Postgres would fail the statement).
-  if (
-    b.recording_id != null &&
-    !(typeof b.recording_id === 'string' && UUID_RE.test(b.recording_id))
-  )
-    return { status: 400, error: 'recording_id must be a recording id' }
   // A browser extension's own script failing is not the app's crash.
   if (fromBrowserExtension(b.stack)) return { status: 204 }
   // #2840 — a crash in a tab running browser chaos mode was provoked on purpose (the client marks
@@ -673,7 +666,9 @@ export async function ingestClientCrash(
   // AND belongs to the reporting user (and, for a partner, their organisation), or a client could
   // attach someone else's recording to an issue.
   let recordingId: string | null = null
-  if (typeof b.recording_id === 'string') {
+  // Only a strict uuid is looked up (a malformed value never reaches a uuid column: Postgres
+  // would fail the statement); anything else files the crash without a link, as always.
+  if (typeof b.recording_id === 'string' && UUID_RE.test(b.recording_id)) {
     const q = db('nivaro_session_recordings').where({
       id: b.recording_id,
       user: ctx.stamp.userId ?? ''

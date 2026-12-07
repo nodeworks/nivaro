@@ -314,11 +314,11 @@ describe('partner telemetry doorway', () => {
     expect(recordCrash.mock.calls[1][0].recordingId).toBe(mine)
   })
 
-  it('a malformed recording_id or previousViewId is INVALID before any read', async () => {
+  it('a malformed recording_id files the crash unlinked; a malformed previousViewId is INVALID', async () => {
     const crash = await post('/crash', { message: 'x', recording_id: '-'.repeat(36) })
-    expect(crash.statusCode).toBe(400)
-    expect(crash.json()).toEqual(INVALID)
-    expect(recordCrash).not.toHaveBeenCalled()
+    expect(crash.statusCode).toBe(204)
+    expect(recordCrash).toHaveBeenCalledTimes(1)
+    expect(recordCrash.mock.calls[0][0].recordingId).toBeNull()
     const pv = await post('/pageview', {
       sessionId: 's7',
       pageUrl: '/x',
