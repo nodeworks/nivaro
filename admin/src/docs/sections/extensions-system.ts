@@ -525,7 +525,11 @@ ctx.hooks.after('*', 'delete', async (payload) => {
     { type: 'h2', id: 'ext-hooks-read', text: 'Read hooks' },
     {
       type: 'p',
-      text: 'A `read` hook sees every read through the items service, whatever the route: REST lists and records, batch-read, GraphQL, widgets, exports and MCP tools. Use it to mask fields a caller may not see right now (sealed prices, say) or to keep a query off them.'
+      text: 'A `read` hook runs on every read OF its collection through the items service, whatever the route: REST lists and records, batch-read, GraphQL top-level reads, widgets, exports and MCP tools. Use it to mask fields a caller may not see right now (sealed prices, say) or to keep a query off them.'
+    },
+    {
+      type: 'warn',
+      text: 'Rows of your collection read as part of ANOTHER collection’s read do not run your hook: a REST relation expansion (`fields=orders.*` on a customer), GraphQL nested fields, and queues (which read their source columns directly). The outer collection’s hook sees those nested rows. Mask nested rows from that hook too, or keep the fields off those paths.'
     },
     {
       type: 'ul',

@@ -24,7 +24,9 @@ export interface ExtensionHookContext {
   database: Knex
   req?: FastifyRequest
   /** Read hooks: the parsed list query (fields, filter, sort, search, search_fields, aggregate…)
-   *  the core runs, whatever the route (REST, batch-read, GraphQL, widgets). A before-read hook
+   *  the core runs for a read OF this collection, whatever the route (REST, batch-read, GraphQL
+   *  top-level reads, widgets). Rows of this collection read inside ANOTHER collection's read (a
+   *  REST relation expansion, GraphQL nested fields, queues) do not run this hook. A before-read hook
    *  may only NARROW `search_fields` (a subset; an empty list matches nothing) or refuse by
    *  throwing an error with a statusCode. Absent on an older core. */
   query?: Record<string, unknown>
