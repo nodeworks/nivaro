@@ -76,7 +76,8 @@ export function withLabelSearchFields(
 export function narrowSearchColumns(
   searchable: string[],
   configured: string[] | null,
-  /** A request's own list: keeping nothing matches nothing, never every column. */
+  /** A list a read hook narrowed: keeping nothing matches nothing, never every column. (A
+   *  request's own list keeps the fallback.) */
   opts: { strict?: boolean } = {}
 ): string[] {
   if (!configured) return searchable

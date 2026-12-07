@@ -27,6 +27,9 @@ describe('read hooks (services/items.ts)', () => {
     expect(b.slice(before, before + 200)).toMatch(/query: hookQuery/)
     expect(before).toBeLessThan(b.indexOf('if (search) {'))
     expect(b).toMatch(/narrowedSearchFields\(query\.search_fields, hookQuery\.search_fields\)/)
+    // The hook gets a deep copy; only a hook-narrowed list is strict (R2-I3).
+    expect(b).toMatch(/hookQuery = structuredClone\(query\)/)
+    expect(b).toMatch(/\{ strict: hookNarrowed \}/)
   })
 
   it('readItems after-read carries the query', () => {

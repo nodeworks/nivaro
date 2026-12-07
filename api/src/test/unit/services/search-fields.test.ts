@@ -34,11 +34,12 @@ describe('browser_config.search_fields', () => {
     expect(narrowSearchColumns(all, ['password'])).toEqual(all)
   })
 
-  it("a request's own list never falls back to every column (strict)", () => {
+  it('a hook-narrowed list never falls back to every column (strict); a plain list does', () => {
     const all = ['name', 'description']
     expect(narrowSearchColumns(all, ['nope'], { strict: true })).toEqual([])
     expect(narrowSearchColumns(all, ['name', 'nope'], { strict: true })).toEqual(['name'])
     expect(narrowSearchColumns(all, null, { strict: true })).toEqual(all)
+    expect(narrowSearchColumns(all, ['nope'])).toEqual(all)
   })
 })
 

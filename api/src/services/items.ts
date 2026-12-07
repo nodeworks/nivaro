@@ -5606,11 +5606,18 @@ export async function readItems(
   // Read hooks run before anything is compiled, with the parsed query (the same for the REST
   // route, batch-read, GraphQL and widget reads). A before-read hook may refuse (throw with a
   // statusCode) or NARROW the search to fewer text fields; core reads back only that, and never
-  // lets a hook widen it (hooks/read-query.ts).
+  // lets a hook widen it (services/search-fields.ts narrowedSearchFields). The hook gets a deep
+  // copy: a change it makes to filter / fields / sort never reaches the read.
+  let hookNarrowed = false
   {
-    const hookQuery: ItemsQuery = {
-      ...query,
-      ...(query.search_fields ? { search_fields: [...query.search_fields] } : {})
+    let hookQuery: ItemsQuery
+    try {
+      hookQuery = structuredClone(query)
+    } catch {
+      hookQuery = {
+        ...query,
+        ...(query.search_fields ? { search_fields: [...query.search_fields] } : {})
+      }
     }
     await span('hooks:before-read', () =>
       hooks.trigger('before', {
@@ -5623,7 +5630,10 @@ export async function readItems(
       })
     )
     const narrowed = narrowedSearchFields(query.search_fields, hookQuery.search_fields)
-    if (narrowed !== query.search_fields) query = { ...query, search_fields: narrowed }
+    if (narrowed !== query.search_fields) {
+      query = { ...query, search_fields: narrowed }
+      hookNarrowed = true
+    }
   }
 
   const conditions = parseConditionsParam(
@@ -5900,8 +5910,9 @@ export async function readItems(
         parseSearchFields(collectionMeta?.browser_config)
       ),
       query.search_fields?.length ? query.search_fields.filter(readable) : null,
-      // A request's own list never falls back to every column (it narrows or matches nothing).
-      { strict: !!query.search_fields?.length }
+      // A list a read HOOK narrowed never falls back to every column (it narrows or matches
+      // nothing). A request's own list keeps the documented fallback (none matching = as without).
+      { strict: hookNarrowed }
     )
     const hadTextFields = fieldMeta.some(
       (f) => ['string', 'text'].includes(f.type) && actualColSet.has(f.field)
@@ -5927,9 +5938,9 @@ export async function readItems(
       searchCols = fallbackSearchColumns(collection, textCols)
       // Never a column outside the caller's field list (a match is a read).
       searchCols = searchCols.filter(readable)
-      // A request's own list narrows the fallback too.
+      // A hook-narrowed list narrows the fallback too.
       const asked = query.search_fields
-      if (asked?.length) searchCols = searchCols.filter((c) => asked.includes(c))
+      if (hookNarrowed && asked?.length) searchCols = searchCols.filter((c) => asked.includes(c))
     }
     // Nothing the caller may read to search in: nothing matches (no clause would
     // answer every row as a match).
