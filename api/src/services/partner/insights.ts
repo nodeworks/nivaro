@@ -217,7 +217,11 @@ export async function orgInsights(orgId: string, days: 7 | 30): Promise<OrgInsig
       perUser.set(up(r.user_id), { views: Number(r.n) || 0, sessions: Number(r.s) || 0 })
   }
 
-  // Activity: the organisation's partner activity rows written by partner people.
+  // Activity: the organisation's partner activity rows written by partner people. The per-action
+  // counts are exact (GROUP BY, no cap); the per-day series reads at most ROW_CAP (newest) stamps,
+  // so on an organisation past ROW_CAP rows in the window its oldest days read low and the two no
+  // longer add up. Bucketing by day in SQL would need a per-engine date cast and the stamps are UTC
+  // instants bucketed by UTC day here; 20,000 actions in 30 days is far past any portal team.
   const partnerPeople = db('nivaro_partner_members').select('user_id')
   const byAction = (await db('nivaro_partner_activity')
     .where('org_id', orgId)
