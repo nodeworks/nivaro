@@ -15,6 +15,9 @@ const state = vi.hoisted(() => ({
   users: [] as Array<Record<string, unknown>>,
   settings: undefined as Record<string, unknown> | undefined,
   hasDirColumn: true,
+  partnerTables: false,
+  partnerRead: 'ok' as 'ok' | 'fail',
+  members: [] as Array<{ user_id: string }>,
   activity: [] as Array<Record<string, unknown>>
 }))
 
@@ -23,6 +26,10 @@ vi.mock('../../../db/index.js', async () => {
   const fake = makeFakeDb((q) => {
     state.ran.push(q)
     if (q.sql.includes('[nivaro_settings]')) return state.settings
+    if (q.sql.includes('[nivaro_partner_members]')) {
+      if (state.partnerRead === 'fail') throw new Error('connection reset')
+      return state.members
+    }
     if (q.sql.includes('from [nivaro_users]') && q.method === 'select') return state.users
     if (q.method === 'update') return 1
     if (q.method === 'insert') return []
@@ -38,6 +45,9 @@ vi.mock('../../../db/index.js', async () => {
   )
   return { db }
 })
+vi.mock('../../../services/partner/config.js', () => ({
+  partnerTablesPresent: vi.fn(async () => state.partnerTables)
+}))
 vi.mock('../../../lib/column-probe.js', () => ({
   hasColumn: vi.fn(async () => state.hasDirColumn),
   resetColumnProbes: vi.fn()
@@ -105,6 +115,9 @@ beforeEach(() => {
   state.users = []
   state.settings = { directory_sync_enabled: true, directory_sync_last_run: checked }
   state.hasDirColumn = true
+  state.partnerTables = false
+  state.partnerRead = 'ok'
+  state.members = []
   state.activity = []
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
@@ -320,5 +333,85 @@ describe('runRetentionPolicy', () => {
     expect(state.activity.map((a) => a.comment).join(' | ')).toMatch(
       /dry run \(schedule\): 1 affected .*refused/
     )
+  })
+})
+
+describe('partner people are never retention candidates', () => {
+  it('a partner member is skipped and counted, an ordinary person still in scope', async () => {
+    state.partnerTables = true
+    // Ids are compared case-insensitively (stored upper or lower case).
+    state.members = [{ user_id: 'P1' }]
+    state.users = [person('p1'), person('a')]
+    const r = await executeRetentionPolicy(policy(), 'admin', true)
+    expect(r.affectedIds).toEqual(['a'])
+    expect(r.skipped.partner).toBe(1)
+    expect(r.skipped.machine).toBe(0)
+  })
+
+  it('reads the membership once per run, not once per person', async () => {
+    state.partnerTables = true
+    state.members = [{ user_id: 'p1' }]
+    state.users = [person('p1'), person('b'), person('c')]
+    await executeRetentionPolicy(policy(), 'admin', true)
+    expect(state.ran.filter((q) => q.sql.includes('[nivaro_partner_members]'))).toHaveLength(1)
+  })
+
+  it('a live run never redacts a partner member', async () => {
+    state.partnerTables = true
+    state.members = [{ user_id: 'p1' }]
+    state.users = [person('p1')]
+    const r = await executeRetentionPolicy(policy(), 'admin', false)
+    expect(r.redactedIds).toEqual([])
+    expect(r.skipped.partner).toBe(1)
+    expect(writes().filter((q) => q.sql.includes('[nivaro_users]'))).toHaveLength(0)
+  })
+
+  it('without the partner tables nothing is skipped and nothing fails', async () => {
+    state.partnerTables = false
+    state.users = [person('p1')]
+    const r = await executeRetentionPolicy(policy(), 'admin', true)
+    expect(r.refused).toBeUndefined()
+    expect(r.affectedIds).toEqual(['p1'])
+    expect(r.skipped.partner).toBe(0)
+    expect(state.ran.some((q) => q.sql.includes('[nivaro_partner_members]'))).toBe(false)
+  })
+
+  it('a membership read that fails refuses the run: nobody judged, nothing written', async () => {
+    state.partnerTables = true
+    state.partnerRead = 'fail'
+    state.users = [person('a')]
+    const r = await executeRetentionPolicy(policy(), 'admin', false)
+    expect(r.refused).toBe('partner membership could not be read')
+    expect(r.affectedCount).toBe(0)
+    expect(r.redactedIds).toEqual([])
+    expect(r.errors).toEqual([r.refused])
+    expect(state.ran.some((q) => q.sql.includes('from [nivaro_users]'))).toBe(false)
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('a legal hold plus partner is still skipped (the hold read leaves them out before judging)', async () => {
+    state.partnerTables = true
+    state.members = [{ user_id: 'held' }]
+    // The legal-hold NOT EXISTS keeps a held person out of the read; a partner member who reached
+    // the judge anyway is still skipped.
+    state.users = [person('held')]
+    const r = await executeRetentionPolicy(policy(), 'admin', true)
+    expect(r.affectedCount).toBe(0)
+    expect(r.skipped.partner).toBe(1)
+    const read = state.ran.find((q) => q.sql.includes('from [nivaro_users]'))
+    expect(read?.sql).toMatch(/not exists \(select \* from \[nivaro_legal_holds\]/i)
+  })
+
+  it('judgeRetentionCandidates skips partner ids beside the machine check', () => {
+    const cutoff = retentionCutoff(36, NOW)
+    const r = judgeRetentionCandidates(
+      [person('p1'), person('svc', { account_kind: 'service' }), person('a')],
+      policy(),
+      cutoff,
+      NOW,
+      new Set(['P1'])
+    )
+    expect(r.candidates.map((c) => c.id)).toEqual(['a'])
+    expect(r.skipped).toMatchObject({ partner: 1, machine: 1 })
   })
 })

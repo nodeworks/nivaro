@@ -5,6 +5,7 @@ import { logActivity } from './activity.js'
 import { deleteDefaultsForUser } from './field-defaults.js'
 import { noteUsersDeactivated } from './inactive-people-notice.js'
 import { isMachineAccount } from './machine-accounts.js'
+import { partnerTablesPresent } from './partner/config.js'
 import { roleListMatches, roleListOf } from './role-list-access.js'
 import { permKeyOf } from './role-list-rule.js'
 
@@ -84,6 +85,8 @@ export interface RetentionCandidate {
 /** How many people each gate kept out — the dry run's "why not" side. */
 export interface RetentionSkips {
   machine: number
+  /** Members of a partner workspace organisation: kept out like machine accounts. */
+  partner: number
   excluded: number
   signed_in: number
   directory_present: number
@@ -93,6 +96,7 @@ export interface RetentionSkips {
 
 const noSkips = (): RetentionSkips => ({
   machine: 0,
+  partner: 0,
   excluded: 0,
   signed_in: 0,
   directory_present: 0
@@ -151,7 +155,8 @@ export function judgeRetentionCandidates(
     | 'inactivity_threshold_months'
   >,
   cutoff: Date,
-  now = new Date()
+  now = new Date(),
+  partnerIds?: ReadonlySet<string>
 ): { candidates: RetentionCandidate[]; skipped: RetentionSkips } {
   const emails = new Set(
     (parseJson<string[]>(policy.exclusion_emails) ?? [])
@@ -177,6 +182,12 @@ export function judgeRetentionCandidates(
     // suspending it breaks the next call it makes.
     if (u.account_kind || isMachineAccount(u)) {
       skipped.machine++
+      continue
+    }
+    // Partner people (members of a partner workspace organisation) are never candidates either:
+    // an organisation's people are turned off by staff or their organisation's admins.
+    if (partnerIds?.has(String(u.id).toUpperCase())) {
+      skipped.partner++
       continue
     }
     const email = String(u.email ?? '')
@@ -272,6 +283,25 @@ export async function findRetentionCandidates(
     if (refused) return { cutoff, candidates: [], skipped: noSkips(), refused }
   }
 
+  // Partner members, read once. Redaction cannot be undone, so a membership list that cannot be
+  // read stops the run (fail closed) instead of judging a partner person as an ordinary account.
+  let partnerIds: Set<string> | undefined
+  try {
+    if (await partnerTablesPresent()) {
+      const rows = (await db('nivaro_partner_members').select('user_id')) as Array<{
+        user_id: unknown
+      }>
+      partnerIds = new Set(rows.map((r) => String(r.user_id).toUpperCase()))
+    }
+  } catch {
+    return {
+      cutoff,
+      candidates: [],
+      skipped: noSkips(),
+      refused: 'partner membership could not be read'
+    }
+  }
+
   const dirCols = policyGate ? ['directory_status', 'directory_checked_at'] : []
   const users = (await db('nivaro_users')
     .select(
@@ -293,7 +323,7 @@ export async function findRetentionCandidates(
         .whereNull('released_at')
     )) as RetentionUserRow[]
 
-  const { candidates, skipped } = judgeRetentionCandidates(users, policy, cutoff, now)
+  const { candidates, skipped } = judgeRetentionCandidates(users, policy, cutoff, now, partnerIds)
   const { kept, excluded, unknown } = await withoutPermissionExclusions(
     candidates,
     users,
