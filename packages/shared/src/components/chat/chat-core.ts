@@ -110,9 +110,26 @@ export type ChatAnchor = { around: number } | { date: string } | null
 /** The reaction palette — mirrored server-side; anything else is rejected. */
 export const REACTION_EMOJI = ['👍', '✅', '👀', '🎉', '❤️', '😂'] as const
 
+/** Partner chat: the outside organisation a person or room belongs to ("Vendor · Acme"). */
+export interface PartnerMark {
+  org_id: string
+  org_name: string
+  /** What the workspace calls its people ("Vendor"; default "Partner"). */
+  noun: string
+}
+
+/** Partner chat: a room shared with one outside organisation (server RoomSummary.outside). */
+export interface OutsideRoomInfo extends PartnerMark {
+  kind: 'outside_dm' | 'outside_group' | 'outside_team' | 'org_team'
+  /** This person may read but not send now. */
+  read_only: boolean
+}
+
 export interface ChatOnlineUser {
   user_id: string
   display_name: string | null
+  /** A person of an outside organisation (partner chat); null / absent for staff. */
+  partner?: PartnerMark | null
   role_name?: string | null
   current_path?: string | null
   /** Reported by the client: a tab left open is not the same as being here. */
@@ -472,6 +489,8 @@ export interface RoomInfo {
   /** Unread messages that name this person. */
   mentions?: number
   welcome_seen_at?: string | null
+  /** Shared with an outside organisation (partner chat); null for every internal room. */
+  outside?: OutsideRoomInfo | null
 }
 
 export interface ChannelMeta {
@@ -510,6 +529,7 @@ interface ServerRoom {
   welcome_seen_at?: string | null
   channel: ChannelMeta | null
   last_message: ChatMessage | null
+  outside?: OutsideRoomInfo | null
 }
 
 function toRoomInfos(data: ServerRoom[], meId: string | undefined, cfg: ChatConfig): RoomInfo[] {
@@ -542,7 +562,8 @@ function toRoomInfos(data: ServerRoom[], meId: string | undefined, cfg: ChatConf
       archived: !!r.archived,
       starred: !!r.starred,
       mentions: r.mentions ?? 0,
-      welcome_seen_at: r.welcome_seen_at ?? null
+      welcome_seen_at: r.welcome_seen_at ?? null,
+      outside: r.outside ?? null
     }
   })
   // General is opt-in (joined from the directory) — no synthetic row when
@@ -1764,6 +1785,21 @@ export function canOpenChatRoom(): boolean {
 
 export function openChatRoom(room: string, label?: string): void {
   roomOpener?.(room, label)
+}
+
+/**
+ * Partner chat: open (or make) the one conversation with a person of an outside organisation
+ * (POST /chat/outside/dm). Throws the server's refusal (409 with `code`, e.g.
+ * TURN_ON_VISIBILITY) for the caller to show.
+ */
+export async function startOutsideDm(
+  client: NivaroClient,
+  userId: string
+): Promise<{ room: string; created: boolean }> {
+  const res = (await client.request(
+    post<{ data: { room: string; created: boolean } }>('/chat/outside/dm', { user_id: userId })
+  )) as { data: { room: string; created: boolean } }
+  return res.data
 }
 
 // ── Record rooms outside the chat tree ───────────────────────────────────────

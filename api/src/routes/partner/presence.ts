@@ -10,22 +10,6 @@ import { partnerChatChain } from './chat.js'
  * shared partner API budget.
  */
 export async function partnerPresenceRoutes(app: FastifyInstance): Promise<void> {
-  // sendBeacon posts text/plain: read it as JSON in this scope only (empty = no body).
-  if (app.hasContentTypeParser('text/plain')) app.removeContentTypeParser('text/plain')
-  app.addContentTypeParser(
-    'text/plain',
-    { parseAs: 'string', bodyLimit: 1024 },
-    (_req, body, done) => {
-      const text = String(body ?? '').trim()
-      if (!text) return done(null, {})
-      try {
-        done(null, JSON.parse(text))
-      } catch {
-        done(new PartnerRefusal('INVALID'), undefined)
-      }
-    }
-  )
-
   app.post<{ Body: { idle: boolean; last_input_at?: string | null } }>(
     '/presence/ping',
     {
@@ -50,10 +34,29 @@ export async function partnerPresenceRoutes(app: FastifyInstance): Promise<void>
     }
   )
 
-  app.post('/presence/disconnect', { preHandler: partnerChatChain }, async (req, reply) => {
-    const caller = req.partnerCaller
-    if (!caller) throw new PartnerRefusal('NOT_FOUND')
-    await partnerPresenceDisconnect(caller)
-    return reply.code(204).send()
+  // The goodbye only (review M-3): its own scope reads a sendBeacon `text/plain` body as JSON;
+  // the ping stays JSON-only. The partner session cookie is SameSite=Lax.
+  await app.register(async (scope) => {
+    // sendBeacon posts text/plain: read it as JSON in this scope only (empty = no body).
+    if (scope.hasContentTypeParser('text/plain')) scope.removeContentTypeParser('text/plain')
+    scope.addContentTypeParser(
+      'text/plain',
+      { parseAs: 'string', bodyLimit: 1024 },
+      (_req, body, done) => {
+        const text = String(body ?? '').trim()
+        if (!text) return done(null, {})
+        try {
+          done(null, JSON.parse(text))
+        } catch {
+          done(new PartnerRefusal('INVALID'), undefined)
+        }
+      }
+    )
+    scope.post('/presence/disconnect', { preHandler: partnerChatChain }, async (req, reply) => {
+      const caller = req.partnerCaller
+      if (!caller) throw new PartnerRefusal('NOT_FOUND')
+      await partnerPresenceDisconnect(caller)
+      return reply.code(204).send()
+    })
   })
 }

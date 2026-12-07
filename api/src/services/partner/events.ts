@@ -216,16 +216,22 @@ export function openPartnerStream(
           return
         }
         if (!(await inRoom(e.room))) return
+        // Who did it is named only when the caller may see that person now (reachable staff,
+        // its own active people, itself); a read by anyone else sends nothing at all.
+        const who = e.userId ? e.userId.toUpperCase() : null
+        const named = who != null && (sameId(who, userId) || (await mayWatch()).has(who))
+        if (e.what === 'read' && who != null && !named) return
         send(
           frame(e.what === 'read' ? 'chat_read' : 'chat_message', undefined, undefined, {
             room: e.room,
-            ...(e.userId ? { user: e.userId.toUpperCase() } : {})
+            ...(named ? { user: who } : {})
           })
         )
         return
       }
       case 'chat_typing': {
         if (!sameId(e.orgId, caller.orgId) || sameId(e.userId, userId)) return
+        if (!(await mayWatch()).has(e.userId.toUpperCase())) return
         if (!(await inRoom(e.room))) return
         send(
           frame('chat_typing', undefined, undefined, {
@@ -237,6 +243,11 @@ export function openPartnerStream(
         return
       }
       case 'presence': {
+        // An id-less presence event (too many changed while this stream waited): refetch all.
+        if (e.userIds.length === 0) {
+          send(frame('presence'))
+          return
+        }
         const allowed = await mayWatch()
         const me = userId.toUpperCase()
         const users = [...new Set(e.userIds.map((v) => v.toUpperCase()))]
@@ -383,11 +394,15 @@ export function openPartnerStream(
       pending.delete(key)
       pending.set(key, e)
     } else if (e.kind === 'presence') {
-      // One waiting presence event: the changed ids merged (at most 200).
+      // One waiting presence event: the changed ids merged. Past 200 ids (or once it already
+      // means "everyone") it becomes an id-less event: the client refetches all.
       const before = pending.get('pr')
-      const ids =
-        before && before.kind === 'presence' ? [...before.userIds, ...e.userIds] : e.userIds
-      pending.set('pr', { kind: 'presence', userIds: [...new Set(ids)].slice(0, 200) })
+      const everyone = before?.kind === 'presence' && before.userIds.length === 0
+      const ids = new Set([...(before?.kind === 'presence' ? before.userIds : []), ...e.userIds])
+      pending.set('pr', {
+        kind: 'presence',
+        userIds: everyone || ids.size > 200 ? [] : [...ids]
+      })
     } else pending.set(`o:${seq++}`, e)
     // Touches never count toward closing a stream that falls behind.
     if (pending.size - pendingTouches > MAX_PENDING_EVENTS) {

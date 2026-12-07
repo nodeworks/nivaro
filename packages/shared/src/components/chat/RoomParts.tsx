@@ -9,7 +9,6 @@ import {
   Users,
   X
 } from 'lucide-react'
-
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useNivaroClient } from '../../context'
 import { safeLinkKind } from '../../lib/safe-href'
@@ -27,6 +26,7 @@ import {
 } from './chat-core'
 import { useRoomInfo, useRoomShared, useRoomSummary } from './chat-hooks'
 import { MemberLoadMore, MemberOnlineDot, MemberSearchBox, memberCountLabel } from './MemberPaging'
+import { OutsideRoomBadge } from './OutsideRoomBadge'
 
 /**
  * Pieces of a chat room that are not the message list itself: the thread
@@ -809,6 +809,9 @@ export function MemberCountLine({
                   <span className='block truncate text-[12px] text-slate-800 dark:text-slate-100'>
                     {m.name}
                     {self && <span className='ml-1 text-slate-500 dark:text-slate-400'>(you)</span>}
+                    {m.partner && (
+                      <OutsideRoomBadge mark={m.partner} className='ml-1.5 align-middle' />
+                    )}
                   </span>
                   {m.title && (
                     <span className='block truncate text-[10.5px] text-slate-500 dark:text-slate-400'>

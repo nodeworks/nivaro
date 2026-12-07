@@ -121,6 +121,14 @@ describe('staff outside routes', () => {
     ).toEqual([U(fx.USER_A), U(fx.USER_A3)].sort())
   })
 
+  it('reach by the linked item alone finds the one organisation', async () => {
+    const r = await app.inject({ method: 'GET', url: '/api/chat/outside/reach?org_item=s1' })
+    expect(r.json().data).toMatchObject({ org_id: U(fx.ORG_A), may_start: true, reason: null })
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/chat/outside/reach?org_item=nope' })).statusCode
+    ).toBe(404)
+  })
+
   it('staff the org may not reach see no people and cannot start', async () => {
     holder.me = fx.STAFF2
     const r = await app.inject({ method: 'GET', url: `/api/chat/outside/reach?org_id=${fx.ORG_A}` })
@@ -164,6 +172,17 @@ describe('staff outside routes', () => {
     const team = r.json().data.room
     expect((await outside.outsideRoomOf(team))?.kind).toBe('outside_team')
     expect(await chat.canSeeRoom(fx.asUser(fx.STAFF), team)).toBe(true)
+    // the self-join is logged naming the organisation, and starts the read mark now (review M-1)
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'chat-outside-team-join',
+        comment: expect.stringContaining('Acme')
+      })
+    )
+    const mine = await d('nivaro_chat_memberships')
+      .where({ room: team, user: U(fx.STAFF) })
+      .first()
+    expect(mine.last_read_at).not.toBeNull()
   })
 
   it('GET /rooms lists the outside room with outside.kind, org_name and read_only', async () => {

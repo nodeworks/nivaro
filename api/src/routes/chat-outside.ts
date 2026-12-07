@@ -20,7 +20,8 @@ import { partnerVisibilityOf, staffMayReach } from '../services/partner/reach.js
  * Staff routes for rooms shared with a partner organisation (partner chat), registered inside
  * chatRoutes (`authenticate` already ran). A partner account gets 404 on every one of them.
  *
- *   GET  /outside/reach?org_id= | ?org_item=&workspace=   may I message this organisation?
+ *   GET  /outside/reach?org_id= | ?org_item=[&workspace=]   may I message this organisation?
+ *                     (org_item alone: the one organisation linked to that item; ambiguous = 404)
  *   POST /outside/dm    { user_id }                         the one DM with that person
  *   POST /outside/group { org_id, user_ids, name? }         a group with them and staff
  *   POST /outside/team  { org_id }                          the organisation's team room
@@ -57,6 +58,13 @@ async function orgBy(q: { org_id?: unknown; org_item?: unknown; workspace?: unkn
     row = await db('nivaro_partner_orgs')
       .where({ linked_item: String(q.org_item).slice(0, 64), workspace_id: String(q.workspace) })
       .first()
+  else if (q.org_item != null && String(q.org_item) !== '') {
+    // No workspace named: the organisation linked to this item, when exactly one is.
+    const rows = (await db('nivaro_partner_orgs')
+      .where({ linked_item: String(q.org_item).slice(0, 64) })
+      .limit(2)) as Array<Record<string, unknown>>
+    row = rows.length === 1 ? rows[0] : undefined
+  }
   if (!row) return null
   return {
     id: up(row.id),
@@ -231,7 +239,23 @@ export function registerChatOutside(app: FastifyInstance): void {
     const team = (await outsideRoomsOfOrg(org.id)).find((r) => r.kind === 'outside_team')
     // The team room is made once the organisation has someone active.
     if (!team) return reply.code(404).send(notFound)
-    await upsertMembership(up(req.user!.id), team.room, {})
+    // A reachable staff member may join (review M-1, ruled): the join is logged naming the
+    // organisation, and their read mark starts now (no unread backlog).
+    const me = up(req.user!.id)
+    const already = await db('nivaro_chat_memberships').where({ user: me, room: team.room }).first()
+    if (!already) {
+      await upsertMembership(me, team.room, { last_read_at: new Date() })
+      await logActivity({
+        action: 'chat-outside-team-join',
+        user: req.user!.id,
+        collection: 'nivaro_chat_channels',
+        item: team.room.slice(3),
+        comment: `joined the team room shared with ${org.name}`,
+        req
+      })
+      const { announceOutsideChat } = await import('../services/partner/chat-live.js')
+      void announceOutsideChat(team.room, 'rooms')
+    }
     return { data: { room: team.room } }
   })
 }

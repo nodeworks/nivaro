@@ -515,6 +515,57 @@ describe('partner chat doorway', () => {
   })
 })
 
+describe('people the caller may no longer reach (review I-1)', () => {
+  it('a read-only DM shows the staff person by name only: no presence, no read time', async () => {
+    const dm = await room('outside_dm', [fx.USER_A, fx.STAFF])
+    const now = new Date()
+    await d('user_presence').insert({
+      user_id: U(fx.STAFF),
+      is_online: true,
+      last_seen: now,
+      last_active: now
+    })
+    await d('nivaro_chat_memberships').where({ room: dm }).update({ last_read_at: now })
+    // reachable: presence and read time show
+    let members = (await get(`/chat/rooms/${encodeURIComponent(dm)}/members`)).json().data
+    expect(members.find((m: { user_id: string }) => m.user_id === U(fx.STAFF)).presence.state).toBe(
+      'online'
+    )
+    let marks = (await get(`/chat/rooms/${encodeURIComponent(dm)}/read-marks`)).json().data
+    expect(marks.map((m: { user: string }) => m.user).sort()).toEqual(
+      [U(fx.STAFF), U(fx.USER_A)].sort()
+    )
+    // reach lost
+    hook = []
+    reach.forgetPartnerReach()
+    members = (await get(`/chat/rooms/${encodeURIComponent(dm)}/members`)).json().data
+    const sam = members.find((m: { user_id: string }) => m.user_id === U(fx.STAFF))
+    expect(sam).toMatchObject({
+      first_name: 'Sam',
+      presence: { state: 'offline', last_active: null }
+    })
+    marks = (await get(`/chat/rooms/${encodeURIComponent(dm)}/read-marks`)).json().data
+    expect(marks.map((m: { user: string }) => m.user)).toEqual([U(fx.USER_A)])
+  })
+})
+
+describe('notification link rule (review M-2)', () => {
+  it('allows well-formed escapes, never an encoded slash, backslash or nul', async () => {
+    const { partnerNotifyPathOk } = await import('../../services/partner/notify.js')
+    expect(partnerNotifyPathOk('/chat?room=ch%3Aout-0123456789ab')).toBe(true)
+    for (const bad of [
+      '/chat?room=%2F%2Fevil.test',
+      '/chat?room=%2f%2fevil.test',
+      '/x/%5C%5Cevil',
+      '/x/%00',
+      '/x/%zz',
+      '/x/%',
+      '//evil.test'
+    ])
+      expect(partnerNotifyPathOk(bad), bad).toBe(false)
+  })
+})
+
 describe('the chat budget is its own', () => {
   it('chat calls never spend the shared partner API budget, and a spent API budget never stops chat', async () => {
     const chatKey = `nvr:partner-chat:${currentTenantKey()}:${fx.USER_A.toLowerCase()}`
@@ -538,17 +589,19 @@ describe('partner presence routes', () => {
   it('ping writes app partner and no path', async () => {
     const r = await post('/presence/ping', { idle: false, last_input_at: null })
     expect(r.statusCode).toBe(204)
-    const row = await d('user_presence').where({ user_id: fx.USER_A }).first()
-    expect(row).toMatchObject({ app: 'partner', current_path: null, display_name: 'Ann Acme' })
+    const row = await d('nivaro_partner_presence').where({ user_id: fx.USER_A }).first()
+    expect(row).toMatchObject({ display_name: 'Ann Acme' })
     expect(Boolean(row.is_online)).toBe(true)
+    // never in the generic user_presence collection (items, GraphQL, profile reads)
+    expect(await d('user_presence')).toEqual([])
   })
 
   it('idle ping keeps last_active; disconnect marks offline (text/plain beacon too)', async () => {
     await post('/presence/ping', { idle: false })
-    const first = await d('user_presence').where({ user_id: fx.USER_A }).first()
+    const first = await d('nivaro_partner_presence').where({ user_id: fx.USER_A }).first()
     await new Promise((r) => setTimeout(r, 15))
     await post('/presence/ping', { idle: true })
-    const idle = await d('user_presence').where({ user_id: fx.USER_A }).first()
+    const idle = await d('nivaro_partner_presence').where({ user_id: fx.USER_A }).first()
     expect(String(idle.last_active)).toBe(String(first.last_active))
     expect(Boolean(idle.is_idle)).toBe(true)
     const r = await app.inject({
@@ -559,8 +612,19 @@ describe('partner presence routes', () => {
     })
     expect(r.statusCode).toBe(204)
     expect(
-      Boolean((await d('user_presence').where({ user_id: fx.USER_A }).first()).is_online)
+      Boolean((await d('nivaro_partner_presence').where({ user_id: fx.USER_A }).first()).is_online)
     ).toBe(false)
+  })
+
+  it('only the goodbye takes a text/plain body; the ping stays JSON-only', async () => {
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/partner/presence/ping',
+      headers: hdr(fx.USER_A, { 'content-type': 'text/plain' }),
+      payload: '{"idle":false}'
+    })
+    expect(r.statusCode).not.toBe(204)
+    expect(await d('nivaro_partner_presence')).toEqual([])
   })
 
   it('ping on an internal host answers NOT_FOUND', async () => {

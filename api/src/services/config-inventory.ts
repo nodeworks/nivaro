@@ -515,6 +515,7 @@ export const RUNTIME_TABLES: string[] = [
   'nivaro_chat_outside_rooms',
   'nivaro_partner_team_staff',
   'nivaro_partner_staff_visibility',
+  'nivaro_partner_presence',
   // Not a migration: a deployment's one-off data-move scratch table, staged by an extension
   // script and carried by database copies. Classified so it never reads as a new migration.
   'nivaro_forecast_stage'
