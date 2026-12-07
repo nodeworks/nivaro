@@ -164,7 +164,18 @@ const PARTNER_API = [
   'PATCH /api/partner/team/:userId',
   'GET /api/partner/activity',
   'GET /api/partner/events',
-  'POST /api/partner/invites/accept'
+  'POST /api/partner/invites/accept',
+  // The telemetry doorway (routes/partner/telemetry.ts): its own budget (partnerTelemetryChain).
+  'POST /api/partner/telemetry/rum',
+  'POST /api/partner/telemetry/rum/screen-timing',
+  'POST /api/partner/telemetry/realtime/missed-updates',
+  'POST /api/partner/telemetry/crash',
+  'GET /api/partner/telemetry/replay/enabled',
+  'POST /api/partner/telemetry/replay/start',
+  'POST /api/partner/telemetry/replay/:id/events',
+  'POST /api/partner/telemetry/replay/:id/end',
+  'POST /api/partner/telemetry/pageview',
+  'PATCH /api/partner/telemetry/pageview/:id'
 ]
 /** The one partner route with no signed-in caller: accepting an invite. */
 const NO_SESSION = new Set(['POST /api/partner/invites/accept'])

@@ -11,6 +11,7 @@ import { markPartnerApiScope } from './namespace.js'
 import { notificationsRoutes } from './notifications.js'
 import { recordsRoutes } from './records.js'
 import { teamRoutes } from './team.js'
+import { telemetryRoutes } from './telemetry.js'
 
 /**
  * The partner API (/api/partner/*): the only data routes that answer on a partner host. Every
@@ -48,4 +49,5 @@ export async function partnerApiRoutes(app: FastifyInstance): Promise<void> {
   await app.register(activityRoutes)
   await app.register(invitesRoutes)
   await app.register(eventsRoutes)
+  await app.register(telemetryRoutes)
 }

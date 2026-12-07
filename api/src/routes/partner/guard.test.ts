@@ -375,7 +375,19 @@ describe('partnerApiRoutes: the per-user limit', () => {
     await probe.ready()
     await probe.close()
     expect(routes.length).toBeGreaterThan(10)
-    const open = routes.filter((r) => !r.pre.includes(partnerApiRateLimit)).map((r) => r.key)
+    // The telemetry doorway runs its OWN budget instead (routes/partner/telemetry.ts): never the
+    // API budget, so a beacon storm never spends the person's real work.
+    const { partnerTelemetryRateLimit } = await import('./telemetry.js')
+    const telemetry = routes.filter((r) => r.key.includes(' /api/partner/telemetry/'))
+    expect(telemetry.length).toBeGreaterThan(5)
+    for (const r of telemetry) {
+      expect(r.pre, r.key).toContain(partnerTelemetryRateLimit)
+      expect(r.pre, r.key).not.toContain(partnerApiRateLimit)
+    }
+    const open = routes
+      .filter((r) => !r.key.includes(' /api/partner/telemetry/'))
+      .filter((r) => !r.pre.includes(partnerApiRateLimit))
+      .map((r) => r.key)
     expect(open).toEqual(['POST /api/partner/invites/accept'])
   })
 })
