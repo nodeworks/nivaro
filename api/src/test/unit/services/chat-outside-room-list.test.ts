@@ -2,7 +2,7 @@ import type { Knex } from 'knex'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as fx from './chat-outside-fixture.js'
 
-// Final review I-1: a staff room list over many partner organisations reads the read-only
+// Final review I-1 / M-6: a staff room list over many partner organisations reads the read-only
 // state of every outside room with shared reads, a reach hook at most once per organisation and
 // a few at a time, and the cheap sources (visible admin, team staff) before any hook. Every
 // fail-closed rule holds: a failed hook or read leaves the room read-only, never sendable.
@@ -210,5 +210,27 @@ describe('staff room list over many organisations (review I-1)', () => {
     const states2 = await rules.outsideReadOnlyStates(rooms, fx.STAFF2)
     expect(states2.get(dmOk)?.read_only).toBe(true)
     expect(U(fx.STAFF2)).not.toBe(U(fx.STAFF))
+  })
+})
+
+describe('reachableOrgsFor (review M-6)', () => {
+  it('asks each org at most once, a few at a time, and skips the hook for a visible admin', async () => {
+    const hook = slowHook(30, (item) => (item === 'o3' ? [fx.STAFF2] : []))
+    reach.registerPartnerReach('ext', hook.fn)
+    await orgsWithRooms(12, fx.STAFF2)
+    const orgs = Array.from({ length: 12 }, (_, i) => orgId(i))
+    const got = await reach.reachableOrgsFor(fx.STAFF2, [...orgs, ...orgs])
+    expect([...got]).toEqual([U(orgId(3))])
+    expect(hook.fn).toHaveBeenCalledTimes(12)
+    expect(hook.max()).toBeLessThanOrEqual(reach.REACH_BATCH_CONCURRENCY)
+    hook.fn.mockClear()
+    await d('nivaro_partner_staff_visibility').insert({
+      user_id: fx.ADMIN,
+      visible: true,
+      set_at: new Date()
+    })
+    reach.forgetPartnerReach()
+    expect((await reach.reachableOrgsFor(fx.ADMIN, orgs)).size).toBe(12)
+    expect(hook.fn).not.toHaveBeenCalled()
   })
 })

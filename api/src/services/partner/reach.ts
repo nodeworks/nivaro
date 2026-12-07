@@ -458,11 +458,19 @@ export async function staffMayReach(userId: string, orgId: string): Promise<bool
   return (await reachableStaff(orgId)).has(up(userId))
 }
 
-/** Of `orgIds`, the organisations whose reachable set holds `userId`. Upper case. */
+/** Of `orgIds`, the organisations whose reachable set holds `userId`. Upper case. Answered
+ *  through one reachBatch: the cheap sources first, a hook at most once per organisation and
+ *  REACH_BATCH_CONCURRENCY at once (review M-6). THROWS on a failed read. */
 export async function reachableOrgsFor(userId: string, orgIds: string[]): Promise<Set<string>> {
+  const orgs = [...new Set(orgIds.map(up).filter((v) => UUID_RE.test(v)))]
   const out = new Set<string>()
-  for (const orgId of [...new Set(orgIds.map(up))])
-    if ((await reachableStaff(orgId)).has(up(userId))) out.add(orgId)
+  if (orgs.length === 0) return out
+  const batch = reachBatch()
+  await batch.preload(orgs)
+  const me = up(userId)
+  await mapLimit(orgs, REACH_BATCH_CONCURRENCY, async (orgId) => {
+    if ((await batch.reachableAmong(orgId, [me])).has(me)) out.add(orgId)
+  })
   return out
 }
 
