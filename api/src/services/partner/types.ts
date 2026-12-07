@@ -24,6 +24,9 @@ export type PartnerWorkspaceConfig = {
   secondFactor: PartnerSecondFactorRule
   partnerRole: string | null
   branding: Record<string, unknown>
+  /** The workspace's telemetry switches (migration 607), normalized; absent on a database behind
+   *  607 (read it through partnerTelemetryFor, which answers the defaults then). */
+  telemetry?: import('./telemetry-settings.js').PartnerTelemetrySettings
 }
 
 export type PartnerHostRow = {

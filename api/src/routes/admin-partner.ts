@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
+import { hasColumn } from '../lib/column-probe.js'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { forgetPartnerWorkspaceIds } from '../middleware/workspace.js'
 import { logActivity } from '../services/activity.js'
@@ -34,6 +35,10 @@ import {
   sharePartnerRecord,
   unsharePartnerRecord
 } from '../services/partner/shares.js'
+import {
+  normalizePartnerTelemetry,
+  validatePartnerTelemetryPatch
+} from '../services/partner/telemetry-settings.js'
 import type { PartnerMay } from '../services/partner/types.js'
 import {
   partnerFieldShareOrgs,
@@ -135,7 +140,9 @@ const workspaceOut = (row: Record<string, unknown>, s: Record<string, unknown>) 
   frontend_origin: s.frontend_origin ?? null,
   second_factor: s.second_factor,
   partner_role: s.partner_role ?? null,
-  branding: parseJson(s.branding, {})
+  branding: parseJson(s.branding, {}),
+  // Migration 607: the workspace's telemetry switches, normalized (NULL or no column = defaults).
+  telemetry: normalizePartnerTelemetry(s.telemetry ?? null)
 })
 
 function checkedBranding(raw: unknown): string | null {
@@ -338,6 +345,17 @@ export async function adminPartnerRoutes(app: FastifyInstance): Promise<void> {
       }
       if (b.partner_role !== undefined) set.partner_role = await checkedPartnerRole(b.partner_role)
       if (b.branding !== undefined) set.branding = checkedBranding(b.branding)
+      if (b.telemetry !== undefined) {
+        // The whole object (keys left out take their defaults); 400 INVALID_TELEMETRY otherwise.
+        const telemetry = validatePartnerTelemetryPatch(b.telemetry)
+        if (!(await hasColumn('nivaro_partner_workspaces', 'telemetry')))
+          throw partnerAdminError(
+            409,
+            'PARTNER_TELEMETRY_UNAVAILABLE',
+            'Telemetry settings need database migration 607, which has not run here yet.'
+          )
+        set.telemetry = JSON.stringify(telemetry)
+      }
       await db.transaction(async (trx) => {
         if (ws.name !== undefined) await trx('nivaro_workspaces').where({ id }).update(ws)
         await trx('nivaro_partner_workspaces').where({ workspace_id: id }).update(set)
