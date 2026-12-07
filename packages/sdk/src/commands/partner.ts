@@ -50,6 +50,10 @@ export interface PartnerWorkspaceInfo {
   }[]
 }
 
+/** How the signed-in person proves a sign-in: an authenticator app ('totp'), emailed codes
+ *  ('email'), or neither yet (null, a person still setting up). */
+export type PartnerSecondFactor = 'totp' | 'email'
+
 export interface PartnerMe {
   id: string
   email: string
@@ -58,6 +62,50 @@ export interface PartnerMe {
   phone: string | null
   org: { id: string | number; name: string }
   is_org_admin: boolean
+  /** Which second factor this person signs in with now. Absent on an API older than the
+   *  add-an-authenticator-later release. */
+  second_factor?: PartnerSecondFactor | null
+}
+
+/** POST /partner/me/authenticator: the pending authenticator's QR and manual key. Nothing is
+ *  switched on until `authenticatorConfirm` accepts a code from it. */
+export interface PartnerAuthenticatorStart {
+  /** A QR code image as a data URL. */
+  qr: string
+  /** The otpauth:// URI the QR holds. */
+  uri: string
+  /** The manual entry key. */
+  secret: string
+}
+
+/** One comment of the caller's organisation thread on a record (GET .../comments). */
+export interface PartnerComment {
+  id: string
+  text: string
+  /** The person's name for the organisation's own people, else 'Staff'. */
+  author: string
+  mine: boolean
+  /** The comment this one answers (the id of another comment of the thread), else null. Absent
+   *  on an API older than the vendor-portal cleanup. */
+  reply_to?: string | null
+  created_at: string | null
+  [key: string]: unknown
+}
+
+/** One notification of the caller (GET /partner/notifications). */
+export interface PartnerNotification {
+  id: number
+  subject: string
+  message: string | null
+  read: boolean
+  created_at: string | null
+  /** Where it points, on the partner host; null = nowhere. */
+  link: string | null
+  /** What raised it: a core kind (share_added, comment_reply, record_moved, invite_approved) or
+   *  an extension's own kind; null for a notification made before kinds were stored. Absent on
+   *  an older API. */
+  kind?: string | null
+  [key: string]: unknown
 }
 
 /** A person in the caller's organisation (GET /partner/team). */
@@ -170,10 +218,16 @@ export const partnerCommands = {
   files: (collection: string, id: PartnerId) =>
     cmd<Record<string, unknown>[]>('GET', `${rec(collection, id)}/files`),
   comments: (collection: string, id: PartnerId) =>
-    cmd<Record<string, unknown>[]>('GET', `${rec(collection, id)}/comments`),
+    cmd<PartnerComment[]>('GET', `${rec(collection, id)}/comments`),
   comment: (collection: string, id: PartnerId, text: string) =>
     cmd<Record<string, unknown>>('POST', `${rec(collection, id)}/comments`, undefined, { text }),
-  notifications: () => cmd<Record<string, unknown>[]>('GET', '/partner/notifications'),
+  /** The newest 50; `before` = a notification id: the 50 older than it (paging). */
+  notifications: (query: { before?: number } = {}) =>
+    cmd<PartnerNotification[]>(
+      'GET',
+      '/partner/notifications',
+      query.before != null ? { before: query.before } : undefined
+    ),
   markRead: (ids: (string | number)[]) =>
     cmd<unknown>('POST', '/partner/notifications/read', undefined, { ids }),
   team: () =>
@@ -182,17 +236,21 @@ export const partnerCommands = {
     cmd<{ status: 'sent' | 'waiting_for_staff' }>('POST', '/partner/team/invites', undefined, {
       email
     }),
-  updateMember: (
-    userId: PartnerId,
-    patch: { status?: 'disabled'; is_org_admin?: boolean }
-  ) => cmd<unknown>('PATCH', `/partner/team/${seg(userId)}`, undefined, patch),
+  updateMember: (userId: PartnerId, patch: { status?: 'disabled'; is_org_admin?: boolean }) =>
+    cmd<unknown>('PATCH', `/partner/team/${seg(userId)}`, undefined, patch),
   activity: (query: { since?: string; limit?: number } = {}) =>
     cmd<Record<string, unknown>[]>('GET', '/partner/activity', {
       ...(query.since ? { since: query.since } : {}),
       ...(query.limit != null ? { limit: query.limit } : {})
     }),
   acceptInvite: (input: { code: string; name: string; password: string }) =>
-    cmd<unknown>('POST', '/partner/invites/accept', undefined, input)
+    cmd<unknown>('POST', '/partner/invites/accept', undefined, input),
+  authenticatorStart: (password: string) =>
+    cmd<PartnerAuthenticatorStart>('POST', '/partner/me/authenticator', undefined, { password }),
+  authenticatorConfirm: (token: string) =>
+    cmd<{ second_factor: 'totp' }>('POST', '/partner/me/authenticator/confirm', undefined, {
+      token
+    })
 }
 
 export interface PartnerClient {
@@ -221,9 +279,10 @@ export interface PartnerClient {
     name: string
   ): Promise<Record<string, unknown>>
   downloadUrl(fileId: PartnerId): string
-  comments(collection: string, id: PartnerId): Promise<Record<string, unknown>[]>
+  comments(collection: string, id: PartnerId): Promise<PartnerComment[]>
   comment(collection: string, id: PartnerId, text: string): Promise<Record<string, unknown>>
-  notifications(): Promise<Record<string, unknown>[]>
+  /** The newest 50 notifications; pass `before` (a notification id) for the next older 50. */
+  notifications(query?: { before?: number }): Promise<PartnerNotification[]>
   markRead(ids: (string | number)[]): Promise<unknown>
   /** The organisation's people; organisation admins also get `invites` (see PartnerTeam). */
   team(): Promise<PartnerTeam>
@@ -234,6 +293,13 @@ export interface PartnerClient {
   ): Promise<unknown>
   activity(query?: { since?: string; limit?: number }): Promise<Record<string, unknown>[]>
   acceptInvite(input: { code: string; name: string; password: string }): Promise<unknown>
+  /** Starts adding an authenticator app (needs the person's password again): answers the QR
+   *  code and manual key. Nothing changes until `authenticatorConfirm`. Refused when one is
+   *  already on (AUTHENTICATOR_ALREADY_ON) or the password is wrong (REAUTH_FAILED). */
+  authenticatorStart(password: string): Promise<PartnerAuthenticatorStart>
+  /** Finishes it with a code from the app: emailed sign-in codes are then off, the person's other
+   *  sessions end. A wrong code is CODE_INVALID; no start is AUTHENTICATOR_NOT_STARTED. */
+  authenticatorConfirm(token: string): Promise<{ second_factor: 'totp' }>
   /** Live changes over EventSource; reconnects with backoff. Browser (EventSource) only. */
   events(onEvent: (event: PartnerEvent) => void, opts?: PartnerEventsOptions): { close(): void }
 }

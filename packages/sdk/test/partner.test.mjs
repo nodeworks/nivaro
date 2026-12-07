@@ -83,11 +83,28 @@ describe('nivaro.partner commands', () => {
     assert.deepEqual(body(), { text: 'hi' })
   })
 
+  it('adds an authenticator later: start with the password, confirm with a code', async () => {
+    const { nivaro, last } = setup({ data: { qr: 'data:image/png;base64,AA', uri: 'otpauth://x', secret: 'S' } })
+    const started = await nivaro.partner.authenticatorStart('pw 1')
+    assert.deepEqual(started, { qr: 'data:image/png;base64,AA', uri: 'otpauth://x', secret: 'S' })
+    assert.equal(last().path, '/api/partner/me/authenticator')
+    assert.equal(last().method, 'POST')
+    assert.deepEqual(JSON.parse(last().body), { password: 'pw 1' })
+    const { nivaro: n2, last: last2 } = setup({ data: { second_factor: 'totp' } })
+    assert.deepEqual(await n2.partner.authenticatorConfirm('123456'), { second_factor: 'totp' })
+    assert.equal(last2().path, '/api/partner/me/authenticator/confirm')
+    assert.deepEqual(JSON.parse(last2().body), { token: '123456' })
+  })
+
   it('notifications, team, activity, invites', async () => {
     const { nivaro, last } = setup()
     const body = () => JSON.parse(last().body)
     await nivaro.partner.notifications()
     assert.equal(last().path, '/api/partner/notifications')
+    assert.deepEqual(last().query, {})
+    await nivaro.partner.notifications({ before: 41 })
+    assert.equal(last().path, '/api/partner/notifications')
+    assert.deepEqual(last().query, { before: '41' })
     await nivaro.partner.markRead(['1', '2'])
     assert.equal(last().path, '/api/partner/notifications/read')
     assert.deepEqual(body(), { ids: ['1', '2'] })
