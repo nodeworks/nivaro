@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto'
-import { gunzipSync, gzipSync } from 'node:zlib'
+import { gunzipSync } from 'node:zlib'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Knex } from 'knex'
 import { castBigint } from '../db/dialect/users-ai-config.js'
@@ -11,32 +10,29 @@ import { logActivity } from '../services/activity.js'
 import { REPLAYS_WATCH } from '../services/core-permissions/admin-abilities.js'
 import {
   chainChunks,
-  chainHasSeq,
   chainMetaOf,
   chainParts,
   chainSummary,
   chunkPlan,
-  endChain,
   ensureChainHot,
   laterPartIds,
-  newestPart,
-  type PartRow,
-  readPlannedChunks,
-  rollOver,
-  rollsOver
+  readPlannedChunks
 } from '../services/session-recording-chain.js'
 import { eventsBodyStream, parsedChunks, primeFirst } from '../services/session-replay-chunks.js'
-import { chunkMeta, dailyCapStatus, noteChunk } from '../services/session-replay-cost.js'
-import { scheduleReplayIndex } from '../services/session-replay-index.js'
 import { replayClientPolicy } from '../services/session-replay-policy.js'
 import { buildEventRail, type RailRecording } from '../services/session-replay-rail.js'
 import { buildReplayPlan, renderPlaywrightScript } from '../services/session-replay-script.js'
-import { recordChunkStats } from '../services/session-replay-stats.js'
 import {
   deleteColdObject,
   ensureRecordingHot,
   purgeColdObjects
 } from '../services/session-replay-storage.js'
+import {
+  appendRecordingEvents,
+  CHUNK_BODY_LIMIT,
+  endRecording,
+  startRecording
+} from '../services/telemetry-ingest.js'
 
 type RrwebEventLike = { type: number; timestamp: number; data?: Record<string, unknown> }
 
@@ -102,21 +98,9 @@ export async function recordingRetentionDays(): Promise<number> {
     return RECORDING_RETENTION_DAYS
   }
 }
-const MAX_BYTES = 15_000_000 // 15MB STORED (gzip) per recording ≈ 100MB+ of raw events
-/**
- * Raw (decoded) size of one chunk. An rrweb full snapshot of a heavy page (a
- * record form with grids, a queue table) runs 2–6MB on its own, and the old
- * 1.5MB cap — plus Fastify's 2MB body limit in front of it — 413'd the
- * snapshot, which the client read as fatal and stopped recording for the rest
- * of the session. Chunks are gzip-stored (`gz:` + base64), so the per-recording
- * cap counts compressed bytes.
- */
-const MAX_CHUNK = 8_000_000
-const CHUNK_BODY_LIMIT = 9_000_000
-
-export function encodeChunk(json: string): string {
-  return `gz:${gzipSync(Buffer.from(json, 'utf8')).toString('base64')}`
-}
+// The write path (start, events, end) lives in services/telemetry-ingest.ts — one writer per
+// store, shared with the partner telemetry doorway. Re-exported for this file's old importers.
+export { clipAppLabel, encodeChunk } from '../services/telemetry-ingest.js'
 
 /** Chunks written before gzip storage are plain JSON — both shapes read. */
 export function decodeChunk(stored: string): string {
@@ -192,17 +176,6 @@ async function withChainTotals(rows: Array<Record<string, unknown>>): Promise<vo
       /* the first part's own figures stand */
     }
   }
-}
-
-/** #1371 — the signal an auto-record token was minted for (consumed), or null. */
-async function autoStartSignal(token: unknown, userId: string): Promise<string | null> {
-  const { autoTokenStore, consumeAutoToken } = await import('../services/replay-auto-signals.js')
-  return consumeAutoToken(await autoTokenStore(), token, userId)
-}
-
-/** A clip's app label, from an allowlist — never the caller's free text. */
-export function clipAppLabel(kind: unknown): 'error-clip' | 'support-clip' {
-  return kind === 'support' ? 'support-clip' : 'error-clip'
 }
 
 async function recordingEnabled(): Promise<boolean> {
@@ -288,89 +261,24 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
       meta?: Record<string, unknown>
     }
   }>('/start', { preHandler: requireAuth }, async (req, reply) => {
-    // A clip start is gated by the error-replay bit, not the full-recording
-    // bit — clips exist precisely so operators can keep continuous
-    // recording OFF and still get the last minute before an error.
-    const isClip = req.body?.clip === true
-    // #1371 — an auto recording (rage click, dead clicks, monitor, breaker)
-    // runs while recording is off, but only with the server's own token.
-    const autoSignal =
-      req.body?.auto_token != null ? await autoStartSignal(req.body.auto_token, req.user!.id) : null
-    if (req.body?.auto_token != null && !autoSignal) {
-      return reply.code(409).send({ error: 'Auto-record token is invalid or used' })
-    }
-    if (autoSignal) {
-      // allowed: the token was minted for this person and this signal
-    } else if (isClip) {
-      const row = await db('nivaro_settings').where({ id: 1 }).first('error_replay_enabled')
-      if (!(row as { error_replay_enabled?: unknown } | undefined)?.error_replay_enabled) {
-        return reply.code(409).send({ error: 'Error replay is disabled' })
+    const started = await startRecording(req.body, {
+      referer: typeof req.headers.referer === 'string' ? req.headers.referer : '',
+      stamp: { userId: req.user!.id, masqueradeAdminId: req.masqueradeAdminId ?? null },
+      allowFull: recordingEnabled,
+      allowClip: async () => {
+        const row = await db('nivaro_settings').where({ id: 1 }).first('error_replay_enabled')
+        return !!(row as { error_replay_enabled?: unknown } | undefined)?.error_replay_enabled
       }
-    } else if (!(await recordingEnabled())) {
-      return reply.code(409).send({ error: 'Session recording is disabled' })
-    }
-    // #1368 — today's byte cap reached: nothing new starts until tomorrow (UTC).
-    if ((await dailyCapStatus()).reached) {
-      return reply.code(409).send({ error: 'Daily recording cap reached', reason: 'daily_cap' })
-    }
-    const id = randomUUID()
-    const appLabel = autoSignal
-      ? `auto:${autoSignal}`
-      : isClip
-        ? clipAppLabel(req.body?.clip_kind)
-        : typeof req.body?.app === 'string'
-          ? req.body.app.slice(0, 100)
-          : null
-    // Where this happened. Taken from the client's own origin, falling back
-    // to the request's host — a recording whose environment is unknown is
-    // hard to act on, and the referer is the closest thing we have.
-    const claimed = typeof req.body?.origin === 'string' ? req.body.origin.slice(0, 255) : ''
-    const referer = typeof req.headers.referer === 'string' ? req.headers.referer : ''
-    const origin =
-      claimed ||
-      (() => {
-        try {
-          return referer ? new URL(referer).origin : ''
-        } catch {
-          return ''
-        }
-      })() ||
-      null
-    // Client environment (OS/browser via UA, screen, viewport, dpr, locale,
-    // timezone) — allowlisted keys, each value capped; junk shapes drop.
-    const META_KEYS = [
-      'user_agent',
-      'platform',
-      'screen',
-      'viewport',
-      'dpr',
-      'language',
-      'timezone'
-    ] as const
-    let meta: string | null = null
-    if (req.body?.meta && typeof req.body.meta === 'object') {
-      const clean: Record<string, string> = {}
-      for (const k of META_KEYS) {
-        const v = (req.body.meta as Record<string, unknown>)[k]
-        if (v != null && (typeof v === 'string' || typeof v === 'number')) {
-          clean[k] = String(v).slice(0, k === 'user_agent' ? 400 : 80)
-        }
-      }
-      if (Object.keys(clean).length > 0) meta = JSON.stringify(clean)
-    }
-    await db('nivaro_session_recordings').insert({
-      id,
-      user: req.user!.id,
-      app: appLabel,
-      origin,
-      meta,
-      // Masquerade context: this recording shows the ADMIN driving, not the
-      // account it's attributed to — the list must say so.
-      masquerade_admin: req.masqueradeAdminId ?? null,
-      started_at: new Date(),
-      last_event_at: new Date()
     })
-    return reply.send({ data: { id } })
+    if ('refused' in started)
+      return reply
+        .code(409)
+        .send(
+          started.refused === 'cap'
+            ? { error: started.error, reason: 'daily_cap' }
+            : { error: started.error }
+        )
+    return reply.send({ data: { id: started.id } })
   })
 
   app.post<{
@@ -381,107 +289,33 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
     '/:id/events',
     { preHandler: requireAuth, bodyLimit: CHUNK_BODY_LIMIT },
     async (req, reply) => {
-      const { seq, events } = req.body ?? {}
-      const meta = chunkMeta(req.body)
-      if (!Array.isArray(events) || events.length === 0 || typeof seq !== 'number') {
-        return reply.code(400).send({ error: 'seq and events[] are required' })
-      }
-      let rec = (await db('nivaro_session_recordings').where({ id: req.params.id }).first()) as
-        | (PartRow & { byte_size: number; truncated: boolean; ended_at: Date | null })
-        | undefined
-      if (!rec) return reply.code(404).send({ error: 'Recording not found' })
-      // army6 M54: a tab that started recording as the admin and then switched to
-      // View-as keeps uploading to the admin's recording. Nothing is stored (the
-      // recording belongs to someone else), but it is not a failure either: 204,
-      // so it never shows on Integrations › Inbound as a refused call.
-      if (rec.user !== req.user!.id && req.masqueradeAdminId) return reply.code(204).send()
-      // Only the recording's own user appends to it
-      if (rec.user !== req.user!.id) return reply.code(403).send({ error: 'Forbidden' })
-      // A recording that rolled over (./services/session-recording-chain): the
-      // recorder still posts to the id it knows; its chunks go to the newest part.
-      const chain = rec.ended_at ? await chainParts(rec.id) : [rec]
-      const newest = chain[chain.length - 1]
-      if (newest && newest.id !== rec.id && !newest.ended_at && !newest.truncated) {
-        rec = newest as typeof rec
-      }
-      if (rec.truncated || rec.ended_at) {
-        noteChunk('closed', meta)
-        return reply.code(409).send({ error: 'Recording is closed' })
-      }
-
-      // Recorders retry a chunk under the SAME seq (#1369) — after a timeout
-      // whose request actually landed, or a pagehide keepalive copy the next
-      // page sends again. A seq this recording already holds is a success
-      // that adds nothing: no second row, no bytes counted twice. After a
-      // roll-over the first copy may sit in an earlier part.
-      const existing =
-        chain.length > 1
-          ? await chainHasSeq(
-              chain.map((p) => p.id),
-              seq
-            )
-          : await db('nivaro_session_events').where({ recording: rec.id, seq }).first('id')
-      if (existing) {
-        noteChunk('duplicate', meta)
-        return reply.send({ data: { ok: true, duplicate: true } })
-      }
-      // #1368 — the instance's daily byte cap: the recorder stops on this 409.
-      if ((await dailyCapStatus()).reached) {
-        noteChunk('daily_cap', meta)
-        return reply.code(409).send({ error: 'Daily recording cap reached', reason: 'daily_cap' })
-      }
-
-      const payload = JSON.stringify(events)
-      if (payload.length > MAX_CHUNK) {
-        noteChunk('too_large', meta)
-        return reply.code(413).send({ error: 'Chunk too large' })
-      }
-      const stored = encodeChunk(payload)
-      if (rec.byte_size + stored.length > MAX_BYTES) {
-        // Full: the session goes on in the chain's next part, nothing lost and
-        // nothing for the recorder to notice. A one-shot clip still stops here.
-        const next = rollsOver(rec.app)
-          ? await rollOver(rec, { maxRawBytes: MAX_CHUNK }).catch((err) => {
-              req.log.warn({ err, recording: rec?.id }, 'session recording roll-over failed')
-              return null
-            })
-          : null
-        if (next) {
-          rec = { ...rec, id: next.id, byte_size: next.byte_size, ended_at: null, truncated: false }
-        } else {
-          // Another request rolled it over (or ended it) first.
-          const newestNow = rollsOver(rec.app) ? await newestPart(rec.id) : null
-          if (newestNow && newestNow.id !== rec.id && !newestNow.ended_at) {
-            rec = newestNow as typeof rec
-          } else {
-            await db('nivaro_session_recordings')
-              .where({ id: rec.id })
-              .update({ truncated: true, ended_at: new Date() })
-            noteChunk('size_cap', meta)
-            return reply.code(409).send({ error: 'Recording size cap reached', reason: 'size_cap' })
-          }
-        }
-      }
-
-      await db('nivaro_session_events').insert({
-        recording: rec.id,
-        seq,
-        events: stored,
-        created_at: new Date()
+      const done = await appendRecordingEvents(req.params.id, req.body, {
+        stamp: { userId: req.user!.id, masqueradeAdminId: req.masqueradeAdminId ?? null },
+        onRollOverError: (err, recording) =>
+          req.log.warn({ err, recording }, 'session recording roll-over failed')
       })
-      await db('nivaro_session_recordings')
-        .where({ id: rec.id })
-        .update({
-          last_event_at: new Date(),
-          event_count: db.raw('event_count + ?', [events.length]),
-          byte_size: db.raw('byte_size + ?', [stored.length])
-        })
-      // #1374 / #1372 — routes, records, field names and selectors touched;
-      // queued, so the upload never waits on it (services/session-replay-index.ts).
-      scheduleReplayIndex(rec.id, seq, events)
-      await recordChunkStats(rec.id, events)
-      noteChunk('accepted', meta, stored.length)
-      return reply.send({ data: { ok: true } })
+      if (!('refused' in done)) return reply.send({ data: done })
+      switch (done.refused) {
+        case 'bad_request':
+          return reply.code(400).send({ error: 'seq and events[] are required' })
+        case 'not_found':
+          return reply.code(404).send({ error: 'Recording not found' })
+        // army6 M54: a tab that switched to View-as keeps uploading to the admin's recording:
+        // nothing stored, not a failure either (never shows on Integrations › Inbound).
+        case 'view_as':
+          return reply.code(204).send()
+        case 'forbidden':
+          return reply.code(403).send({ error: 'Forbidden' })
+        case 'closed':
+          return reply.code(409).send({ error: 'Recording is closed' })
+        // #1368 — the instance's daily byte cap: the recorder stops on this 409.
+        case 'daily_cap':
+          return reply.code(409).send({ error: 'Daily recording cap reached', reason: 'daily_cap' })
+        case 'too_large':
+          return reply.code(413).send({ error: 'Chunk too large' })
+        case 'size_cap':
+          return reply.code(409).send({ error: 'Recording size cap reached', reason: 'size_cap' })
+      }
     }
   )
 
@@ -489,14 +323,15 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
     '/:id/end',
     { preHandler: requireAuth },
     async (req, reply) => {
-      const rec = await db('nivaro_session_recordings').where({ id: req.params.id }).first()
-      if (!rec) return reply.code(404).send({ error: 'Recording not found' })
-      if (rec.user !== req.user!.id && !req.isAdmin) {
-        return reply.code(403).send({ error: 'Forbidden' })
-      }
-      // The recorder names the id it started with; a rolled-over session ends
-      // in its newest part.
-      await endChain(req.params.id)
+      // The recorder names the id it started with; a rolled-over session ends in its newest part.
+      const done = await endRecording(req.params.id, {
+        stamp: { userId: req.user!.id },
+        mayEndAny: !!req.isAdmin
+      })
+      if ('refused' in done)
+        return done.refused === 'not_found'
+          ? reply.code(404).send({ error: 'Recording not found' })
+          : reply.code(403).send({ error: 'Forbidden' })
       return reply.send({ data: { ended: true } })
     }
   )

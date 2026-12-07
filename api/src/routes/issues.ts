@@ -4,9 +4,7 @@ import { db } from '../db/index.js'
 import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
 import { emitNotification } from '../plugins/socketio.js'
 import { logActivity } from '../services/activity.js'
-import { CLIENT_HEADER, parseClientHeader } from '../services/client-version.js'
-import { crashKind, fromBrowserExtension } from '../services/crash-signature.js'
-import { listCrashes, recordCrash } from '../services/crash-tracking.js'
+import { listCrashes } from '../services/crash-tracking.js'
 import { selectInChunks, whereInList } from '../services/db-batch.js'
 import { hitKey, noteIssueWrite } from '../services/issue-raise.js'
 import {
@@ -20,6 +18,7 @@ import { serverIssueTitleForViewer } from '../services/issue-viewer-title.js'
 import { readOne } from '../services/items.js'
 import { notifyUser } from '../services/notification-channels.js'
 import { can } from '../services/permissions.js'
+import { ingestClientCrash } from '../services/telemetry-ingest.js'
 import {
   applyTrackerFilter,
   issueTrackerScope,
@@ -28,36 +27,9 @@ import {
   withTrackers
 } from '../services/trackers/issue-log.js'
 import type { LinkView } from '../services/trackers/links.js'
-import { normalizeApp, normalizeScreenPath } from '../services/traffic-client-facts.js'
-import { overWindowLimit } from '../services/windowed-limit.js'
 
-function envLimit(name: string, fallback: number): number {
-  const n = Number(process.env[name])
-  return Number.isInteger(n) && n > 0 ? n : fallback
-}
-
-/** True when this person has sent too many crash reports (a minute window, then a day). */
-export async function crashReportsOverLimit(
-  redis: Parameters<typeof overWindowLimit>[0],
-  userId: string
-): Promise<boolean> {
-  const who = userId.toLowerCase() || '-'
-  if (
-    await overWindowLimit(
-      redis,
-      `crash-report:m:${who}`,
-      envLimit('CRASH_REPORTS_PER_MINUTE', 20),
-      60
-    )
-  )
-    return true
-  return overWindowLimit(
-    redis,
-    `crash-report:d:${who}`,
-    envLimit('CRASH_REPORTS_PER_DAY', 200),
-    86_400
-  )
-}
+// The per-person crash report limit lives with the crash writer (services/telemetry-ingest.ts).
+export { crashReportsOverLimit } from '../services/telemetry-ingest.js'
 
 const SEVERITIES = ISSUE_SEVERITIES
 const STATUSES = ISSUE_STATUSES
@@ -268,84 +240,17 @@ export async function issuesRoutes(app: FastifyInstance) {
   // rejections; packages/shared lib/crash-report.ts). Grouped by signature + screen + release
   // into one issue (services/crash-tracking.ts); severity fixed to 'high'.
   app.post('/client', { preHandler: requireAuth }, async (req, reply) => {
-    const body = (req.body ?? {}) as {
-      message?: string
-      name?: string
-      stack?: string
-      url?: string
-      kind?: string
-      app?: string
-      screen?: string
-      release?: string
-      recording_id?: string
-      recording_offset_ms?: number
-    }
-    if (typeof body.message !== 'string' || !body.message.trim())
-      return reply.code(400).send({ error: 'message is required' })
-    // A browser extension's own script failing is not the app's crash.
-    if (fromBrowserExtension(body.stack)) return reply.code(204).send()
-    // #2840 — a crash in a tab running browser chaos mode was provoked on purpose (the client
-    // marks its error reports while chaos is on): not a bug to file.
-    if (req.headers['x-nivaro-client-chaos']) return reply.code(204).send()
-    // Reports are untrusted: per person at most CRASH_REPORTS_PER_MINUTE a minute and
-    // CRASH_REPORTS_PER_DAY a day reach the issue log (and so the source mapping and the alert).
-    // Over the limit answers a bare 429 — the browser reporter drops failures quietly.
-    if (await crashReportsOverLimit(app.redis, String(req.user?.id ?? '')))
-      return reply.code(429).send()
-    // The replay link is caller-supplied — accept only a uuid-shaped id, and
-    // only one that exists AND belongs to the reporting user, or a client
-    // could attach someone else's recording to an issue.
-    let recordingId: string | null = null
-    if (typeof body.recording_id === 'string' && /^[0-9a-f-]{36}$/i.test(body.recording_id)) {
-      const rec = await db('nivaro_session_recordings')
-        .where({ id: body.recording_id, user: req.user?.id ?? '' })
-        .first('id')
-      if (rec) recordingId = body.recording_id
-    }
-    // Explicit null must STAY null (a clip has no offset — the whole clip
-    // is the context); Number(null) is 0, which would claim precision the
-    // link does not have.
-    const recordingOffsetMs =
-      recordingId &&
-      body.recording_offset_ms != null &&
-      Number.isFinite(Number(body.recording_offset_ms))
-        ? Math.max(0, Math.floor(Number(body.recording_offset_ms)))
-        : null
-    // Which front end, screen and build: the report's own fields first (the tab may have moved
-    // on), the page-context headers every request carries next. All untrusted, all normalised.
-    const header = (name: string) => {
-      const v = req.headers[name]
-      return Array.isArray(v) ? v[0] : v
-    }
-    const appName = normalizeApp(body.app) ?? normalizeApp(header('x-nivaro-app')) ?? 'app'
-    const screen =
-      normalizeScreenPath(body.screen) ??
-      normalizeScreenPath(header('x-nivaro-page')) ??
-      normalizeScreenPath(body.url) ??
-      'unknown'
-    const bodyRelease =
-      typeof body.release === 'string' ? body.release.replace(/[^\w.+@-]/g, '').slice(0, 60) : ''
-    const release =
-      parseClientHeader(req.headers[CLIENT_HEADER])?.build ?? (bodyRelease || 'unknown')
-    const { issueId } = await recordCrash({
-      app: appName,
-      release,
-      kind: crashKind(body.kind),
-      screen,
-      name: typeof body.name === 'string' ? body.name : null,
-      message: body.message,
-      stack: typeof body.stack === 'string' ? body.stack : null,
-      userId: req.user?.id ?? null,
-      recordingId,
-      recordingOffsetMs
+    // One writer for the store (services/telemetry-ingest.ts, shared with the partner doorway).
+    const done = await ingestClientCrash(req.body, {
+      headers: req.headers as Record<string, unknown>,
+      stamp: { userId: String(req.user?.id ?? '') },
+      redis: app.redis
     })
+    if (done.status === 400) return reply.code(400).send({ error: 'message is required' })
+    // Over the limit answers a bare 429 — the browser reporter drops failures quietly.
+    if (done.status === 429) return reply.code(429).send()
     // Traffic Map (#1181): the crash rides the ticker with its replay link.
-    ;(req as unknown as { __nvrClientCrash?: unknown }).__nvrClientCrash = {
-      issue_id: issueId,
-      recording_id: recordingId,
-      offset_ms: recordingOffsetMs,
-      message: body.message.trim().slice(0, 160)
-    }
+    if (done.filed) (req as unknown as { __nvrClientCrash?: unknown }).__nvrClientCrash = done.filed
     return reply.code(204).send()
   })
 

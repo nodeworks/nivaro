@@ -490,7 +490,13 @@ async function openingFor(partId: string, maxRawBytes: number): Promise<RrwebEve
  */
 export async function rollOver(
   part: PartRow,
-  opts: { maxRawBytes: number; now?: Date }
+  opts: {
+    maxRawBytes: number
+    now?: Date
+    /** A partner session (migration 607): the next part keeps the organisation tag. Set only
+     *  by the partner telemetry path, where the column exists. */
+    partnerOrgId?: string
+  }
 ): Promise<{ id: string; byte_size: number } | null> {
   const now = opts.now ?? new Date()
   const claimed = await db(RECORDINGS)
@@ -538,7 +544,8 @@ export async function rollOver(
         started_at: now,
         last_event_at: now,
         event_count: opening.length,
-        byte_size: stored ? stored.length : 0
+        byte_size: stored ? stored.length : 0,
+        ...(opts.partnerOrgId ? { partner_org_id: opts.partnerOrgId } : {})
       })
       if (stored) {
         await trx(EVENTS).insert({
