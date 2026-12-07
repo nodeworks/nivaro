@@ -101,6 +101,23 @@ describe('maintenanceExemptPath', () => {
       expect(maintenanceExemptPath(p), p).toBe(true)
   })
 
+  it('keeps the partner presence heartbeat open, like staff user_presence (final review M-1)', () => {
+    for (const p of [
+      '/api/partner/presence/ping',
+      '/api/partner/presence/disconnect',
+      '/api/partner/presence/ping?x=1'
+    ])
+      expect(maintenanceExemptPath(p), p).toBe(true)
+    for (const p of [
+      '/api/partner/presence',
+      '/api/partner/presence/ping/x',
+      '/api/partner/presence/pings',
+      '/api/partner/chat/messages',
+      '/api/partner/presencex/ping'
+    ])
+      expect(maintenanceExemptPath(p), p).toBe(false)
+  })
+
   it('keeps the first administrator frozen however its path is spelled (Hub phase 6)', () => {
     for (const p of [
       '/api/hub-link/first%2Dadmin',

@@ -46,6 +46,9 @@ export function maintenanceExemptPath(url: string, routeUrl?: string | null): bo
     /^\/api\/partner\/telemetry\/(rum|rum\/screen-timing|realtime\/missed-updates|pageview(\/[^/?]+)?|replay\/[^/?]+\/(events|end))(\?|$)/.test(
       url
     ) ||
+    // The partner portal's presence heartbeat (routes/partner/presence.ts, final review M-1):
+    // its own presence row only, like staff user_presence above.
+    /^\/api\/partner\/presence\/(ping|disconnect)(\?|$)/.test(url) ||
     /^\/api\/record-views\/[^/?]+\/[^/?]+\/touch(\?|$)/.test(url) ||
     // Chaos Stop all (#2861) must work during maintenance (operators, and the phone push).
     url.startsWith('/api/chaos/stop-all') ||
