@@ -112,7 +112,7 @@ async function post(sender: string, room: string, message: string) {
 
 /** Unread-DM email timers scheduled (the DM fan-out's 30 min + 5 s fallback). */
 const emailTimers = () =>
-  timers.mock.calls.filter((c) => c[1] === send.DM_EMAIL_AFTER_MS + 5_000).length
+  timers.mock.calls.filter((c: unknown[]) => c[1] === send.DM_EMAIL_AFTER_MS + 5_000).length
 
 describe('outside DM fan-out (review I-2)', () => {
   it('a vendor message in an outside DM reaches the staff peer like a DM', {
