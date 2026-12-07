@@ -1021,11 +1021,17 @@ export function registrationMembers(
     hooks: {
       before: (collection, action, fn) => {
         note('hooks')
-        hooks.before(collection, action, fn, { extensionId: extId })
+        // The kit types `query` as a plain record (extensions cannot import core's ItemsQuery);
+        // core hands the parsed ItemsQuery, which has no index signature.
+        hooks.before(collection, action, fn as unknown as Parameters<typeof hooks.before>[2], {
+          extensionId: extId
+        })
       },
       after: (collection, action, fn) => {
         note('hooks')
-        hooks.after(collection, action, fn, { extensionId: extId })
+        hooks.after(collection, action, fn as unknown as Parameters<typeof hooks.after>[2], {
+          extensionId: extId
+        })
       }
     },
     cron: {
