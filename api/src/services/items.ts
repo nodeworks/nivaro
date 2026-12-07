@@ -5617,11 +5617,15 @@ export async function readItems(
       hookQuery = structuredClone(query)
     } catch {
       // Not cloneable (a function or a class instance in it): a JSON copy, which shares nothing
-      // with the running query. A query JSON cannot copy either is not handed to the hooks whole.
+      // with the running query. A query neither can copy is refused: a read hook that judges
+      // the query (an extension keeping sorts off masked fields) must never see an empty one.
       try {
         hookQuery = JSON.parse(JSON.stringify(query)) as ItemsQuery
       } catch {
-        hookQuery = query.search_fields ? { search_fields: [...query.search_fields] } : {}
+        throw Object.assign(new Error('This read could not be checked, so it was refused.'), {
+          statusCode: 400,
+          code: 'QUERY_NOT_CHECKABLE'
+        })
       }
     }
     await span('hooks:before-read', () =>

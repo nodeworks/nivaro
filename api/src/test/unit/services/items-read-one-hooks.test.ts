@@ -105,7 +105,7 @@ vi.mock('../../../services/user-scopes.js', async (orig) => ({
 }))
 
 import { hooks } from '../../../hooks/registry.js'
-import { answerCopy, readOne } from '../../../services/items.js'
+import { answerCopy, readItems, readOne } from '../../../services/items.js'
 
 const ADMIN = { id: 'U-1', role: 'ADMIN' } as never
 
@@ -169,6 +169,14 @@ describe('readOne and after-read hooks (masked unless internal)', () => {
     const row = await readOne(ADMIN, 'workflows', 2, undefined, ['id'])
     expect(seen).toEqual([2])
     expect(row).toMatchObject({ id: 2, name: null })
+  })
+
+  it('a query neither structuredClone nor JSON can copy is refused, never hooked empty (round 5)', async () => {
+    const query = { filter: { id: { _eq: 1 } }, odd: () => 1, big: 1n } as never
+    await expect(readItems(ADMIN, 'workflows', query)).rejects.toMatchObject({
+      statusCode: 400,
+      code: 'QUERY_NOT_CHECKABLE'
+    })
   })
 
   it('answerCopy masks a copy and leaves the original as stored', async () => {
