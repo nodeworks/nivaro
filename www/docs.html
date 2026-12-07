@@ -87,6 +87,8 @@
           <a class="docs-nav-item" data-section="reports-guide" href="#reports-guide">Reports</a>
           <a class="docs-nav-item" data-section="workspaces-guide" href="#workspaces-guide">Workspaces</a>
           <a class="docs-nav-item" data-section="partner-workspaces" href="#partner-workspaces">Partner workspaces</a>
+          <a class="docs-nav-item" data-section="partner-chat" href="#partner-chat">Partner chat and presence</a>
+          <a class="docs-nav-item" data-section="partner-insights" href="#partner-insights">Partner insights</a>
           <a class="docs-nav-item" data-section="external-apis-guide" href="#external-apis-guide">External APIs</a>
           <a class="docs-nav-item" data-section="custom-queries-guide" href="#custom-queries-guide">Custom Queries</a>
           <a class="docs-nav-item" data-section="presence-guide" href="#presence-guide">Presence</a>
@@ -1773,6 +1775,138 @@ const stream = nivaro.partner.events((e) =&gt; {
             <li>Partner accounts are also left out of every person picker, mention list, announcement and directory on the internal side.</li>
           </ul>
           <!-- /SYNC:partner-workspaces -->
+        </div>
+
+        <div class="doc-section" id="s-partner-chat" data-toc='[{"id":"partner-chat","label":"Partner chat and presence"},{"id":"partner-chat-rooms","label":"Outside rooms"},{"id":"partner-chat-reach","label":"Who a partner may reach"},{"id":"partner-chat-api","label":"Partner chat API"},{"id":"partner-chat-live","label":"Live events"},{"id":"partner-chat-presence","label":"Presence"},{"id":"partner-chat-compliance","label":"Compliance view"},{"id":"partner-chat-limits","label":"Limits"}]'>
+          <!-- SYNC:partner-chat -->
+          <h1 class="doc-h1" id="partner-chat">Partner chat and presence</h1>
+          <p class="doc-p">People of a partner organisation (for example a vendor on the vendor portal) can chat with the staff who work with them and see who is online. Their conversations live in outside rooms: ordinary chat channels with a side record (migration 606) that ties them to one organisation. Staff use them in the normal chat; partners use them through the partner API on their own host. Partner accounts never join an internal room, and an internal room never shows a partner person.</p>
+          <h2 class="doc-h2" id="partner-chat-rooms">Outside rooms</h2>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>Kind</th><th>Who is in it</th><th>How it starts</th></tr></thead>
+            <tbody><tr><tr><td>outside_dm</td><td>One staff member and one partner person.</td><td>Staff: Message on a partner row (chat Online list, a vendor or bid page). Partner: Message on an EFP person in the portal. One room per pair (<code class="doc-code">dm:&lt;org&gt;:&lt;a&gt;:&lt;b&gt;</code>).</td></tr>
+              <tr><td>outside_group</td><td>Staff and partner people of ONE organisation (1–20 people).</td><td>Started by either side from people they may reach.</td></tr>
+              <tr><td>outside_team</td><td>The organisation’s active people, its team-room staff and admins switched "Visible to &lt;partners&gt;".</td><td>One per organisation (<code class="doc-code">team:&lt;org&gt;</code>), shown first in the portal as "EFP team". Admins add or remove team-room staff with the room’s normal member list.</td></tr>
+              <tr><td>org_team</td><td>The organisation’s own people only (no staff).</td><td>One per organisation (<code class="doc-code">orgteam:&lt;org&gt;</code>), "Your team" in the portal.</td></tr></tr></tbody>
+          </table></div>
+          <ul class="doc-ul">
+            <li>Room keys look like <code class="doc-code">ch:out-&lt;hex&gt;</code>; a staff channel can never take that shape (409).</li>
+            <li>Only members change an outside room (name, topic, icon, members), admins included: an admin who is not in the room uses the logged compliance view. A DM’s members never change.</li>
+            <li>A room goes **read-only** when sending would break the rules: the organisation was turned off, the partner person was turned off, or the staff member is no longer someone the organisation may reach. Both sides can still read it; the note says why ("…no longer has access", "You’re no longer working with … here").</li>
+            <li>No polls, no huddles or screen sharing yet (409 <code class="doc-code">OUTSIDE_HUDDLE_NOT_YET</code>), no assistant, no link previews of partner-sent links, and no system lines (flows, record activity, extensions posting with no sender) in outside rooms.</li>
+            <li>A partner person mentioned in an internal room is refused (403 <code class="doc-code">PARTNER_NOT_IN_INTERNAL_ROOMS</code>); staff notices never name a partner person.</li>
+          </ul>
+          <h2 class="doc-h2" id="partner-chat-reach">Who a partner may reach</h2>
+          <p class="doc-p">A partner organisation may chat with, and see the presence of, these staff only (partner, machine, placeholder and inactive accounts are always dropped):</p>
+          <ul class="doc-ul">
+            <li>**Admins switched "Visible to &lt;partners&gt;"** (off by default): Profile → Access → the Visible to … card, or <code class="doc-code">PUT /api/users/:id/partner-visibility</code>. The label uses the workspace’s branding nouns (<code class="doc-code">member_noun</code>, <code class="doc-code">member_noun_plural</code>, e.g. "Visible to vendors"). Turning it on for someone who is not an admin answers 409 <code class="doc-code">NOT_AN_ADMIN</code>; each real change is logged (<code class="doc-code">partner-visibility</code>).</li>
+            <li>**The organisation’s team-room staff** (added to its outside_team room).</li>
+            <li>**Whoever an extension names** through <code class="doc-code">ctx.partners.registerReachable((orgItem, workspace, {signal}) =&gt; staffIds)</code>. Core calls it at most once a minute per organisation (cached per access stamp; concurrent asks share one call) with a 5 s budget; at the budget <code class="doc-code">signal</code> aborts. A throw or a timeout counts as nobody AND marks the answer incomplete, so nobody is removed from a room on it — a hook should throw on a failed read rather than answer a narrowed set.</li>
+          </ul>
+          <div class="doc-note">Example (EFP vendor portal): a vendor reaches the staff on the bids it was shown — the creator, internal contact, engineer and current-step owners of its open bids, plus Canceled/Closed bids moved or edited in the last 30 days. Drafts never sent, bids moved to another vendor and expired shares add nobody.</div>
+          <p class="doc-p">The cron <code class="doc-code">partner-chat-sync</code> (every 10 minutes, per app) and every visibility change bring rooms in line: staff no longer reachable leave groups and team rooms (only on a complete reach answer), DMs with them go read-only, and every removal re-judges that person’s open sockets. It never removes partner people and never touches a turned-off organisation.</p>
+          <h2 class="doc-h2" id="partner-chat-api">Partner chat API</h2>
+          <p class="doc-p">Signed-in partner routes on the partner host, judged as the partner caller. They answer the same shapes as the staff chat routes.</p>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>Route</th><th>What it does</th></tr></thead>
+            <tbody><tr><tr><td><code class="doc-code">GET /api/partner/chat/rooms</code></td><td>The caller’s outside rooms with unread and mention counts, <code class="doc-code">last_message</code> (incl. <code class="doc-code">sender</code>), <code class="doc-code">read_only</code>.</td></tr>
+              <tr><td><code class="doc-code">POST /api/partner/chat/rooms/dm</code> <code class="doc-code">{user_id}</code></td><td>Start or reopen a DM with a reachable staff member or someone of the own organisation → 201 <code class="doc-code">{data:{room}}</code>.</td></tr>
+              <tr><td><code class="doc-code">POST /api/partner/chat/rooms/group</code> <code class="doc-code">{user_ids, name?}</code></td><td>Start a group → 201 <code class="doc-code">{data:{room}}</code>.</td></tr>
+              <tr><td><code class="doc-code">GET /api/partner/chat/rooms/:room/members</code></td><td>Members with presence (shown only for people the caller may reach).</td></tr>
+              <tr><td><code class="doc-code">GET /api/partner/chat/rooms/:room/read-marks</code> · <code class="doc-code">POST …/read</code></td><td>Read receipts · mark the room read.</td></tr>
+              <tr><td><code class="doc-code">GET /api/partner/chat/messages?room=&amp;thread=</code></td><td>A page of messages, oldest first.</td></tr>
+              <tr><td><code class="doc-code">POST /api/partner/chat/messages</code></td><td>Send (≤ 8000 characters; files from the caller’s own uploads or files already in one of its rooms; no urgent flag) → 201.</td></tr>
+              <tr><td><code class="doc-code">PATCH</code> / <code class="doc-code">DELETE /api/partner/chat/messages/:id</code></td><td>Edit or delete an own message.</td></tr>
+              <tr><td><code class="doc-code">POST /api/partner/chat/messages/:id/reactions</code> <code class="doc-code">{emoji}</code></td><td>Toggle a reaction.</td></tr>
+              <tr><td><code class="doc-code">POST /api/partner/chat/typing</code> <code class="doc-code">{room, state}</code></td><td>Typing start / stop.</td></tr>
+              <tr><td><code class="doc-code">POST /api/partner/chat/files</code> · <code class="doc-code">GET …/files/:id</code></td><td>Upload an attachment · download one a message in the caller’s rooms carries.</td></tr>
+              <tr><td><code class="doc-code">GET /api/partner/chat/people</code></td><td>EFP people the caller may reach and its own team, with presence.</td></tr>
+              <tr><td><code class="doc-code">POST /api/partner/presence/ping</code> · <code class="doc-code">…/disconnect</code></td><td>Heartbeat → 204; disconnect also accepts a <code class="doc-code">text/plain</code> JSON beacon.</td></tr></tr></tbody>
+          </table></div>
+          <p class="doc-p">Staff side: <code class="doc-code">GET /api/chat/outside/reach?org_id=</code> (or <code class="doc-code">?org_item=</code>; who of the organisation the caller may message, <code class="doc-code">may_start</code>, reason <code class="doc-code">TURN_ON_VISIBILITY</code> | <code class="doc-code">NOT_REACHABLE</code> | <code class="doc-code">ORG_DISABLED</code>), <code class="doc-code">POST /api/chat/outside/dm</code>, <code class="doc-code">/outside/group</code>, <code class="doc-code">/outside/team</code>. A partner caller gets 404 on all of them.</p>
+          <h2 class="doc-h2" id="partner-chat-live">Live events</h2>
+          <p class="doc-p">Partners have no socket: chat reaches them as frames on <code class="doc-code">GET /api/partner/events</code> (ids and kinds only, never message text).</p>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>Frame</th><th>Keys</th><th>Meaning</th></tr></thead>
+            <tbody><tr><tr><td><code class="doc-code">chat_message</code></td><td><code class="doc-code">room</code>, <code class="doc-code">user?</code></td><td>A message was sent, edited, reacted to or deleted in a room the caller is in. <code class="doc-code">user</code> only when one person the caller may see caused every merged change.</td></tr>
+              <tr><td><code class="doc-code">chat_read</code></td><td><code class="doc-code">room</code>, <code class="doc-code">user?</code></td><td>Someone the caller may see read the room.</td></tr>
+              <tr><td><code class="doc-code">chat_rooms</code></td><td>—</td><td>The caller’s room list changed (refetch).</td></tr>
+              <tr><td><code class="doc-code">chat_typing</code></td><td><code class="doc-code">room</code>, <code class="doc-code">user</code>, <code class="doc-code">state</code></td><td>Someone reachable started or stopped typing (never the caller’s own).</td></tr>
+              <tr><td><code class="doc-code">presence</code></td><td><code class="doc-code">users?</code></td><td>Those people’s online/idle state changed. Past 200 ids one id-less frame is sent: refetch people.</td></tr></tr></tbody>
+          </table></div>
+          <p class="doc-p">Server side, every <code class="doc-code">emit('chat:message'</code> site also calls <code class="doc-code">announceOutsideChat</code> (a guard test lists them), because the partner stream has no socket to hear the staff emit.</p>
+          <h2 class="doc-h2" id="partner-chat-presence">Presence</h2>
+          <ul class="doc-ul">
+            <li>A partner person’s heartbeat lands in <code class="doc-code">nivaro_partner_presence</code> (never <code class="doc-code">user_presence</code>, so the staff profile presence read never sees vendors). <code class="doc-code">presenceOf(userIds)</code> reads both stores.</li>
+            <li>Staff see partner rows in the Online list (marked with the organisation) only for organisations they may reach, or as admins; page, role, scopes, recording and huddle details are stripped.</li>
+            <li>Partners see presence only of reachable staff and their own organisation’s active people. Staff "Appear away" shows as idle.</li>
+          </ul>
+          <h2 class="doc-h2" id="partner-chat-compliance">Compliance view</h2>
+          <p class="doc-p">Chat Analytics → Messages (admin) includes outside rooms: rows carry <code class="doc-code">outside {kind, org_name}</code>, and <code class="doc-code">?outside=1</code> lists outside rooms only. Every search and open is logged as <code class="doc-code">chat-admin-search</code> / <code class="doc-code">chat-admin-read</code>, as for internal rooms. Joining an organisation’s team room by oneself is logged too (<code class="doc-code">chat-outside-team-join</code>).</p>
+          <h2 class="doc-h2" id="partner-chat-limits">Limits</h2>
+          <ul class="doc-ul">
+            <li>Chat and presence have their own budget: 600 calls per person per 5 minutes (<code class="doc-code">nvr:partner-chat:&lt;tenant&gt;:&lt;user&gt;</code>). They never spend the shared partner API budget (300 / 5 min), and a spent API budget never stops chat.</li>
+            <li>A new-message notice to a partner person (category <code class="doc-code">partner</code>, link <code class="doc-code">/chat?room=…</code>) is sent at most once per room per 10 minutes.</li>
+            <li>Messages ≤ 8000 characters; groups ≤ 20 people.</li>
+            <li>Fail closed: when a partner lookup fails, staff see no outside room and sends answer 503 <code class="doc-code">OUTSIDE_CHECK_FAILED</code>.</li>
+          </ul>
+          <!-- /SYNC:partner-chat -->
+        </div>
+
+        <div class="doc-section" id="s-partner-insights" data-toc='[{"id":"partner-insights","label":"Partner insights"},{"id":"partner-insights-collected","label":"What is collected and where it lands"},{"id":"partner-insights-settings","label":"Workspace telemetry settings"},{"id":"partner-insights-who","label":"Who sees what"},{"id":"partner-insights-retention","label":"Retention"},{"id":"partner-insights-budget","label":"The telemetry budget"},{"id":"partner-insights-extensions","label":"Extension figures"},{"id":"partner-insights-api","label":"API reference"}]'>
+          <!-- SYNC:partner-insights -->
+          <h1 class="doc-h1" id="partner-insights">Partner insights</h1>
+          <p class="doc-p">A partner front end (such as the vendor portal) sends the same telemetry staff apps send — page timings, crash reports, session replays and page views — through its own doorway on the partner host. Every row is stamped with the person and their organisation when it is written, so administrators can see how each organisation uses the portal, and an organisation can see a summary of its own team.</p>
+          <h2 class="doc-h2" id="partner-insights-collected">What is collected and where it lands</h2>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>What</th><th>Partner route</th><th>Stored in</th></tr></thead>
+            <tbody><tr><tr><td>Page timings (RUM)</td><td><code class="doc-code">POST /api/partner/telemetry/rum</code></td><td><code class="doc-code">nivaro_rum_events</code></td></tr>
+              <tr><td>Crash reports</td><td><code class="doc-code">POST /api/partner/telemetry/crash</code></td><td><code class="doc-code">nivaro_issue_occurrences</code> (grouped into issues like staff crashes)</td></tr>
+              <tr><td>Session replay</td><td><code class="doc-code">GET /api/partner/telemetry/replay/enabled</code>, <code class="doc-code">POST …/replay/start</code>, <code class="doc-code">…/replay/:id/events</code>, <code class="doc-code">…/replay/:id/end</code></td><td><code class="doc-code">nivaro_session_recordings</code> (app <code class="doc-code">partner-portal</code>)</td></tr>
+              <tr><td>Page views</td><td><code class="doc-code">POST /api/partner/telemetry/pageview</code>, <code class="doc-code">PATCH …/pageview/:id</code></td><td><code class="doc-code">nivaro_page_views</code></td></tr>
+              <tr><td>Presence</td><td>part of partner chat (<code class="doc-code">/api/partner/presence/*</code>)</td><td><code class="doc-code">nivaro_partner_presence</code></td></tr></tr></tbody>
+          </table></div>
+          <ul class="doc-ul">
+            <li>Migration 607 adds <code class="doc-code">partner_org_id</code> to the four telemetry tables. The server sets it from the signed-in partner caller, never from the body. Rows keep the organisation they were written under: a person who later moves organisations leaves their old rows with the old one.</li>
+            <li>Partner recordings follow the staff rules: the instance’s replay settings, masking, sampling and daily cap, whole sessions across page changes and reloads, and server-started recording after a rage click or dead-click burst (the portal hears a <code class="doc-code">replay_record</code> event and asks with <code class="doc-code">{auto: true}</code>; the single-use token stays on the server).</li>
+            <li>Screen-timing and missed-update beacons are accepted and dropped.</li>
+            <li>Internal reports (RUM summary, page-view stats, the Overview, Traffic Map page timings, dead-click reports) leave partner rows out. A "Watch session replays" holder who is not an administrator does not list, open or play partner recordings.</li>
+            <li>The vendor portal shows each person a one-time notice that EFP records presence, messages and sessions; replay starts only after that person dismissed it.</li>
+          </ul>
+          <h2 class="doc-h2" id="partner-insights-settings">Workspace telemetry settings</h2>
+          <p class="doc-p">Each partner workspace carries <code class="doc-code">telemetry</code> (JSON on <code class="doc-code">nivaro_partner_workspaces</code>, read and changed with the workspace through <code class="doc-code">/api/admin/partner/workspaces/:id</code>; promoted with the workspace). Missing keys take the defaults.</p>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>Key</th><th>Values</th><th>Default</th></tr></thead>
+            <tbody><tr><tr><td><code class="doc-code">rum</code>, <code class="doc-code">crash</code>, <code class="doc-code">pageviews</code></td><td>true / false (off = accepted and dropped)</td><td>true</td></tr>
+              <tr><td><code class="doc-code">replay</code></td><td><code class="doc-code">follow</code> (the instance’s own replay settings) · <code class="doc-code">off</code> · <code class="doc-code">errors</code> (clips around errors only) · <code class="doc-code">full</code></td><td><code class="doc-code">follow</code></td></tr>
+              <tr><td><code class="doc-code">insights_audience</code></td><td><code class="doc-code">org_admins</code> (an organisation’s admins only) · <code class="doc-code">members</code> (every member)</td><td><code class="doc-code">org_admins</code></td></tr></tr></tbody>
+          </table></div>
+          <h2 class="doc-h2" id="partner-insights-who">Who sees what</h2>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>Who</th><th>Where</th><th>What</th></tr></thead>
+            <tbody><tr><tr><td>Administrators</td><td>Workspaces → a partner workspace → Insights tab (<code class="doc-code">/workspaces/:id/partner/insights</code>); Traffic Map "Partner portals" lens</td><td>Every organisation: traffic, people online, trail per person, sessions with replay, crashes, the organisation view.</td></tr>
+              <tr><td>An organisation’s admins (or every member when <code class="doc-code">insights_audience</code> is <code class="doc-code">members</code>)</td><td>Team insights in the partner front end (<code class="doc-code">GET /api/partner/insights?days=7|30</code>; <code class="doc-code">/me</code> answers <code class="doc-code">insights</code>)</td><td>Their own organisation only: people and their sessions, activity by action and day (actions of their own people only), page speed (p75 and slowest screens), crashes their team hit, and extension figures. Never replays.</td></tr>
+              <tr><td>Other partner people</td><td>—</td><td>Nothing: NOT_ALLOWED.</td></tr></tr></tbody>
+          </table></div>
+          <div class="doc-note">A crash group can span organisations, so its title (the first reporter’s text) shows to an organisation only when one of its own people raised it under that organisation; otherwise "Something went wrong on this screen."</div>
+          <h2 class="doc-h2" id="partner-insights-retention">Retention</h2>
+          <p class="doc-p">Partner rows live in the same stores as staff telemetry and follow their retention settings (RUM, page views, issue occurrences, session recordings). Partner presence is a current-state row per person, not a history.</p>
+          <h2 class="doc-h2" id="partner-insights-budget">The telemetry budget</h2>
+          <p class="doc-p">Telemetry has its own per-person budget: 600 calls per 5 minutes (<code class="doc-code">nvr:partner-telemetry:&lt;tenant&gt;:&lt;user&gt;</code>). It never spends the shared partner API budget, so a busy recorder never blocks a reply to a bid. Crash reports are frozen during maintenance like every other write.</p>
+          <h2 class="doc-h2" id="partner-insights-extensions">Extension figures</h2>
+          <p class="doc-p"><code class="doc-code">ctx.partners.registerInsightMetrics((orgItem, workspace, {from, to}) =&gt; rows)</code> adds figures to an organisation’s Team insights, about that organisation only. Each row is <code class="doc-code">{key, label, value, unit?}</code> (unit <code class="doc-code">count</code> | <code class="doc-code">hours</code> | <code class="doc-code">percent</code>). 3 s budget; a throw or a timeout shows nothing; keys are deduped across extensions (first wins), at most 12 rows. Example (EFP): bids worked, replies sent and median hours to reply.</p>
+          <h2 class="doc-h2" id="partner-insights-api">API reference</h2>
+          <div class="doc-table-wrap"><table class="doc-table">
+            <thead><tr><th>Route</th><th>Who</th><th>Answer</th></tr></thead>
+            <tbody><tr><tr><td><code class="doc-code">GET /api/partner/insights?days=7|30</code></td><td>Partner (audience rule)</td><td>The caller’s organisation insights; 403 NOT_ALLOWED outside the audience.</td></tr>
+              <tr><td><code class="doc-code">GET /api/admin/partner/workspaces/:id/insights?days=1|7|14</code></td><td>Admin</td><td>Workspace summary.</td></tr>
+              <tr><td><code class="doc-code">GET …/insights/traffic?minutes=15|60|240</code></td><td>Admin</td><td>Partner traffic.</td></tr>
+              <tr><td><code class="doc-code">GET …/insights/trail?org=&amp;user=&amp;before=&amp;limit=</code></td><td>Admin</td><td>What a person or organisation did (≤ 200 per page).</td></tr>
+              <tr><td><code class="doc-code">GET …/insights/sessions?org=&amp;user=&amp;days=1|7</code></td><td>Admin</td><td>Sessions with replay links.</td></tr>
+              <tr><td><code class="doc-code">GET …/insights/org?org=&amp;days=7|30</code></td><td>Admin</td><td>The same organisation view partners get.</td></tr>
+              <tr><td><code class="doc-code">GET /api/traffic-map/partner-portal?window=60|300|900</code></td><td>Admin</td><td>Traffic per partner workspace (404 in cloud mode).</td></tr></tr></tbody>
+          </table></div>
+          <!-- /SYNC:partner-insights -->
         </div>
 
         <div class="doc-section" id="s-external-apis-guide" data-toc='[{"id":"external-apis-guide","label":"External APIs"}]'>

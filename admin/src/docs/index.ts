@@ -123,6 +123,8 @@ export * from './sections/ops-daily-report.js'
 export * from './sections/ops-observability.js'
 export * from './sections/ops-tooling.js'
 export * from './sections/overview.js'
+export * from './sections/partner-chat.js'
+export * from './sections/partner-insights.js'
 export * from './sections/partner-needs.js'
 export * from './sections/partner-workspaces.js'
 export * from './sections/payload-templates.js'
@@ -565,6 +567,8 @@ import {
 } from './sections/overview.js'
 import { overviewPageDocs } from './sections/overview-page'
 import { overviewSectionsDocs } from './sections/overview-sections'
+import { partnerChatGuide } from './sections/partner-chat.js'
+import { partnerInsightsGuide } from './sections/partner-insights.js'
 import { partnerNeedsDocs } from './sections/partner-needs.js'
 import { partnerWorkspacesGuide } from './sections/partner-workspaces.js'
 import { payloadTemplates } from './sections/payload-templates.js'
@@ -785,6 +789,8 @@ export const navSections: NavGroup[] = [
       userMicrosoftGuide,
       userWorkspacesGuide,
       partnerWorkspacesGuide,
+      partnerChatGuide,
+      partnerInsightsGuide,
       userExternalApisGuide,
       customQueriesGuide,
       presenceGuide,

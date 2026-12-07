@@ -50,6 +50,8 @@ Headless CMS — Fastify REST + GraphQL API, React admin UI, TypeScript SDK, and
 - **Field Rules** — per-collection cascading defaults: when field A = X, auto-set field B = Y; applied on save and real-time in the item editor
 - **Dynamic Attributes (EAV)** — define custom attributes per collection at runtime without migrations; stored in `nivaro_attribute_definitions` + `nivaro_attribute_values`
 - **Multi-Workspace** — collections and roles scoped per workspace
+- **Partner Chat & Presence** — partner people (e.g. vendors on a portal) chat with the staff who work with them in outside rooms (DMs, groups, an organisation team room), see who is online, and get live updates; who they may reach comes from admins switched "Visible to …", team-room staff and an extension hook; rooms go read-only when access ends, and every outside room shows in the logged compliance view
+- **Partner Insights** — page timings, crash reports, session replays and page views from partner front ends, stamped with the person's organisation at write time: an admin Insights tab per partner workspace and a Traffic Map lens, plus Team insights for an organisation's own admins (people, activity, page speed, crashes, extension figures)
 - **Custom Queries** — named, parameterized SQL endpoints with caching
 - **External API Configs** — managed credentials, live test panel, OpenAPI/Swagger spec import to bulk-create endpoint templates
 - **Tree & Hierarchy** — any collection can be tree-enabled; recursive CTE queries, tree browser, drag-to-reparent, breadcrumb navigation
