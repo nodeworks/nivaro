@@ -545,7 +545,13 @@ export async function rollOver(
         last_event_at: now,
         event_count: opening.length,
         byte_size: stored ? stored.length : 0,
-        ...(opts.partnerOrgId ? { partner_org_id: opts.partnerOrgId } : {})
+        // The part's own organisation first (the chain stays self-consistent), else the caller's.
+        ...(opts.partnerOrgId
+          ? {
+              partner_org_id:
+                (part as { partner_org_id?: string | null }).partner_org_id ?? opts.partnerOrgId
+            }
+          : {})
       })
       if (stored) {
         await trx(EVENTS).insert({

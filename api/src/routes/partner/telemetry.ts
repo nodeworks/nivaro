@@ -174,6 +174,8 @@ export async function telemetryRoutes(app: FastifyInstance): Promise<void> {
     const caller = callerOf(req)
     if (!isObject(req.body)) throw refuse('INVALID')
     if (typeof req.body.message !== 'string' || !req.body.message.trim()) throw refuse('INVALID')
+    const rid = req.body.recording_id
+    if (rid != null && !(typeof rid === 'string' && RECORDING_ID.test(rid))) throw refuse('INVALID')
     if (!(await settingsOf(caller)).crash) return reply.code(204).send()
     const done = await ingestClientCrash(req.body, {
       headers: req.headers as Record<string, unknown>,
@@ -291,7 +293,7 @@ export async function telemetryRoutes(app: FastifyInstance): Promise<void> {
       !optString(b.pageTitle, 4096) ||
       !optString(b.referrer, 32768) ||
       !optString(b.deviceType, 16) ||
-      !optNumber(b.previousViewId) ||
+      !(b.previousViewId == null || Number.isInteger(b.previousViewId)) ||
       !optNumber(b.previousDuration)
     )
       throw refuse('INVALID')

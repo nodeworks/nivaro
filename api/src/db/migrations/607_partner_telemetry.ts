@@ -2,7 +2,7 @@ import type { Knex } from 'knex'
 import { longText } from '../portable-ddl.js'
 
 /**
- * Partner telemetry (vendor portal insights, part 3):
+ * Partner telemetry (partner portal insights):
  *  - `partner_org_id` (uuid, NULL) on the four stores the partner telemetry doorway writes
  *    (/api/partner/telemetry/*): RUM events, session recordings, page views and issue
  *    occurrences. Stamped at WRITE time from the signed-in partner caller's organisation, never

@@ -246,7 +246,7 @@ export async function issuesRoutes(app: FastifyInstance) {
       stamp: { userId: String(req.user?.id ?? '') },
       redis: app.redis
     })
-    if (done.status === 400) return reply.code(400).send({ error: 'message is required' })
+    if (done.status === 400) return reply.code(400).send({ error: done.error })
     // Over the limit answers a bare 429 — the browser reporter drops failures quietly.
     if (done.status === 429) return reply.code(429).send()
     // Traffic Map (#1181): the crash rides the ticker with its replay link.

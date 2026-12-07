@@ -314,6 +314,20 @@ describe('partner telemetry doorway', () => {
     expect(recordCrash.mock.calls[1][0].recordingId).toBe(mine)
   })
 
+  it('a malformed recording_id or previousViewId is INVALID before any read', async () => {
+    const crash = await post('/crash', { message: 'x', recording_id: '-'.repeat(36) })
+    expect(crash.statusCode).toBe(400)
+    expect(crash.json()).toEqual(INVALID)
+    expect(recordCrash).not.toHaveBeenCalled()
+    const pv = await post('/pageview', {
+      sessionId: 's7',
+      pageUrl: '/x',
+      previousViewId: 1.5,
+      previousDuration: 3
+    })
+    expect(pv.statusCode).toBe(400)
+  })
+
   it('crash with no message is INVALID; with crash off nothing is filed', async () => {
     const bad = await post('/crash', { stack: 'x' })
     expect(bad.statusCode).toBe(400)
@@ -495,12 +509,11 @@ describe('partner telemetry doorway', () => {
     expect(res.json().error.code).toBe('NOT_ALLOWED')
   })
 
-  it('maintenance freeze lets /rum through (and the other beacons), never a new recording', () => {
+  it('maintenance freeze lets /rum through (and the other beacons), never a new recording or a crash', () => {
     for (const p of [
       '/api/partner/telemetry/rum',
       '/api/partner/telemetry/rum/screen-timing',
       '/api/partner/telemetry/realtime/missed-updates',
-      '/api/partner/telemetry/crash',
       '/api/partner/telemetry/pageview',
       '/api/partner/telemetry/pageview/12',
       '/api/partner/telemetry/replay/aaaaaaaa-1111-4111-8111-111111111111/events',
@@ -510,6 +523,7 @@ describe('partner telemetry doorway', () => {
     for (const p of [
       '/api/partner/telemetry/replay/start',
       '/api/partner/telemetry/replay/enabled',
+      '/api/partner/telemetry/crash',
       '/api/partner/telemetry/rumx',
       '/api/partner/records/quotes',
       '/api/partner/telemetry/replay/x/events/more'

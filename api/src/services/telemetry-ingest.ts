@@ -64,6 +64,8 @@ async function orgTag(table: string, stamp: TelemetryStamp | undefined): Promise
   return (await hasColumn(table, ORG_COLUMN)) ? String(org) : null
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 const orgColumns = (tag: string | null): Record<string, string> =>
   tag ? { [ORG_COLUMN]: tag } : {}
 
@@ -517,7 +519,8 @@ export async function insertPageView(
   const b = body
   const stamp = ctx.stamp
   const tag = await orgTag('nivaro_page_views', stamp)
-  if (b.previousViewId && b.previousDuration != null) {
+  // Only a whole-number id reaches the integer id column (the routes refuse anything else).
+  if (b.previousViewId && Number.isInteger(b.previousViewId) && b.previousDuration != null) {
     const q = db('nivaro_page_views').where({ id: b.previousViewId }).whereNull('duration_seconds')
     if (stamp) {
       q.where({ session_id: b.sessionId, user_id: stamp.userId })
@@ -640,9 +643,17 @@ export type FiledCrash = {
 export async function ingestClientCrash(
   body: unknown,
   ctx: { headers: Record<string, unknown>; stamp: TelemetryStamp; redis: unknown }
-): Promise<{ status: 204 | 400 | 429; filed?: FiledCrash }> {
+): Promise<{ status: 204 | 400 | 429; error?: string; filed?: FiledCrash }> {
   const b = (body && typeof body === 'object' ? body : {}) as CrashBody
-  if (typeof b.message !== 'string' || !b.message.trim()) return { status: 400 }
+  if (typeof b.message !== 'string' || !b.message.trim())
+    return { status: 400, error: 'message is required' }
+  // A replay link that is not a recording id is refused before any read (a malformed value
+  // must never reach a uuid column: Postgres would fail the statement).
+  if (
+    b.recording_id != null &&
+    !(typeof b.recording_id === 'string' && UUID_RE.test(b.recording_id))
+  )
+    return { status: 400, error: 'recording_id must be a recording id' }
   // A browser extension's own script failing is not the app's crash.
   if (fromBrowserExtension(b.stack)) return { status: 204 }
   // #2840 — a crash in a tab running browser chaos mode was provoked on purpose (the client marks
@@ -662,7 +673,7 @@ export async function ingestClientCrash(
   // AND belongs to the reporting user (and, for a partner, their organisation), or a client could
   // attach someone else's recording to an issue.
   let recordingId: string | null = null
-  if (typeof b.recording_id === 'string' && /^[0-9a-f-]{36}$/i.test(b.recording_id)) {
+  if (typeof b.recording_id === 'string') {
     const q = db('nivaro_session_recordings').where({
       id: b.recording_id,
       user: ctx.stamp.userId ?? ''

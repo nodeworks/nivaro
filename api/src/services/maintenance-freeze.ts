@@ -42,8 +42,8 @@ export function maintenanceExemptPath(url: string, routeUrl?: string | null): bo
     /^\/api\/session-recordings(\/[^/?]+\/(events|end))?(\?|$)/.test(url) ||
     // The partner telemetry doorway's beacons (routes/partner/telemetry.ts): the same quiet
     // telemetry, written for the signed-in partner caller into the same stores. Starting a new
-    // recording stays frozen, like the internal one.
-    /^\/api\/partner\/telemetry\/(rum|rum\/screen-timing|realtime\/missed-updates|crash|pageview(\/[^/?]+)?|replay\/[^/?]+\/(events|end))(\?|$)/.test(
+    // recording and filing a crash (issue log, alerts) stay frozen, like the internal ones.
+    /^\/api\/partner\/telemetry\/(rum|rum\/screen-timing|realtime\/missed-updates|pageview(\/[^/?]+)?|replay\/[^/?]+\/(events|end))(\?|$)/.test(
       url
     ) ||
     /^\/api\/record-views\/[^/?]+\/[^/?]+\/touch(\?|$)/.test(url) ||

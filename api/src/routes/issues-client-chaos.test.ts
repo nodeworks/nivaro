@@ -28,6 +28,19 @@ async function app() {
 describe('POST /issues/client and browser chaos mode (#2840)', () => {
   beforeEach(() => trackError.mockClear())
 
+  it('refuses a recording_id that is not a recording id (400, nothing filed, no read)', async () => {
+    const f = await app()
+    const res = await f.inject({
+      method: 'POST',
+      url: '/issues/client',
+      payload: { message: 'boom', url: '/x', recording_id: '-'.repeat(36) }
+    })
+    expect(res.statusCode).toBe(400)
+    expect(res.json()).toEqual({ error: 'recording_id must be a recording id' })
+    expect(trackError).not.toHaveBeenCalled()
+    await f.close()
+  })
+
   it('files an ordinary crash', async () => {
     const f = await app()
     const res = await f.inject({
