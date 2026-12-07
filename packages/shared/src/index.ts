@@ -231,6 +231,13 @@ export {
   huddleHolds,
   releaseHeld
 } from './components/chat/huddle/huddle-hold'
+// Partner chat (rooms shared with outside organisations): badge, words, profile switch.
+export { OutsideRoomBadge } from './components/chat/OutsideRoomBadge'
+export {
+  outsideBadgeText,
+  outsideReadOnlyText,
+  turnOnVisibilityText
+} from './components/chat/outside-room'
 export {
   CLIENT_CHAOS_STATUS_KEY,
   type ClientChaosGate,
@@ -674,6 +681,7 @@ export {
   type MailSuppression,
   useMailSuppression
 } from './components/profile/MailSuppressedPill'
+export { PartnerVisibilityCard } from './components/profile/PartnerVisibilityCard'
 export { PersonDidPanel } from './components/profile/PersonDidPanel'
 export { PersonHeader } from './components/profile/PersonHeader'
 export { PersonProfile, type PersonProfileTab } from './components/profile/PersonProfile'

@@ -1846,27 +1846,33 @@ export async function chatRoutes(app: FastifyInstance) {
     const membership = (await db('nivaro_chat_memberships')
       .where({ user: req.user!.id, room })
       .first()) as Record<string, unknown> | undefined
+    // Partner chat: people of an outside organisation are marked ("Vendor · Acme").
+    const plainMembers = bigPage
+      ? bigPage.rows.map((r) => ({
+          id: r.user,
+          name: r.name,
+          title: r.title,
+          online: r.online
+        }))
+      : users
+          .filter((u) => u.status !== 'suspended')
+          .map((u) => ({
+            id: String(u.id),
+            name: [u.first_name, u.last_name].filter(Boolean).join(' ') || String(u.email ?? ''),
+            title: u.title ?? null,
+            online: online.has(String(u.id).toUpperCase())
+          }))
+          .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
+    const memberMarks = await partnerMarks(plainMembers.map((m) => String(m.id)))
+    const memberRows = plainMembers.map((m) => ({
+      ...m,
+      partner: memberMarks.get(String(m.id).toUpperCase()) ?? null
+    }))
     return {
       data: {
         room,
         kind: parsed.kind,
-        members: bigPage
-          ? bigPage.rows.map((r) => ({
-              id: r.user,
-              name: r.name,
-              title: r.title,
-              online: r.online
-            }))
-          : users
-              .filter((u) => u.status !== 'suspended')
-              .map((u) => ({
-                id: String(u.id),
-                name:
-                  [u.first_name, u.last_name].filter(Boolean).join(' ') || String(u.email ?? ''),
-                title: u.title ?? null,
-                online: online.has(String(u.id).toUpperCase())
-              }))
-              .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name)),
+        members: memberRows,
         member_count: bigPage
           ? bigPage.total
           : users.filter((u) => u.status !== 'suspended').length,
