@@ -64,6 +64,12 @@ vi.mock('../db/index.js', () => ({
     throw new Error(`unexpected table ${table}`)
   }
 }))
+// Partner chat (migration 606): canSeeRoom first asks whether the reader is a partner account;
+// this test's people are staff, and its db stand-in knows only the chat tables.
+vi.mock('./chat-outside.js', async (orig) => ({
+  ...(await orig<typeof import('./chat-outside.js')>()),
+  chatPartnerOf: vi.fn(async () => null)
+}))
 vi.mock('./items.js', () => ({ readItems: vi.fn() }))
 vi.mock('./permissions.js', () => ({ can: vi.fn() }))
 vi.mock('./tenant-rooms.js', () => ({ currentTenantKey: () => state.tenant }))
