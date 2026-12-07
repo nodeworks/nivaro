@@ -1965,7 +1965,11 @@ export async function buildGraphQLSchema(): Promise<GraphQLSchema> {
         for (const [index, change] of changes.entries()) {
           if (!change.id)
             throw Object.assign(new Error(`Row ${index + 1} has no id`), { statusCode: 400 })
-          const before = (await readOne(user, name, change.id)) as Record<string, unknown> | null
+          // The rollback's own read (internal: no read hooks): `prior` is written back when a later
+          // row is refused, so it must hold the stored values, never a hook-masked null.
+          const before = (await readOne(user, name, change.id, undefined, undefined, undefined, {
+            internal: true
+          })) as Record<string, unknown> | null
           if (!before)
             throw Object.assign(new Error(`Row ${index + 1}: no record ${change.id}`), {
               statusCode: 404
