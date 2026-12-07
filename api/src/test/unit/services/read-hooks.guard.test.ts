@@ -42,7 +42,7 @@ describe('read hooks (services/items.ts)', () => {
     const b = body('readOne')
     const at = b.indexOf("hooks.trigger('after', {")
     expect(at).toBeGreaterThan(0)
-    expect(b.slice(at - 200, at)).toMatch(/if \(item && !readOpts\?\.internal\) \{/)
+    expect(b.slice(at - 200, at)).toMatch(/if \(item && !readOpts\?\.internal && !idOnly\) \{/)
     expect(b.slice(at, at + 300)).toMatch(/one: true/)
     // Before the partner cut, so a partner's row still ends as the view's fields.
     expect(at).toBeLessThan(b.indexOf('cutToPartnerView(partnerView, [item])'))

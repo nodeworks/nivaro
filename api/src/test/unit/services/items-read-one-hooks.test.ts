@@ -128,6 +128,17 @@ describe('readOne and after-read hooks (masked unless internal)', () => {
     expect(row).toMatchObject({ id: 1, name: 'real' })
   })
 
+  it('an existence check (fields exactly id) runs no read hook (R2-I4)', async () => {
+    const seen: string[] = []
+    hooks.after('workflows', 'read', (ctx) => {
+      seen.push(String((ctx as { one?: boolean }).one))
+    })
+    await readOne(ADMIN, 'workflows', 1, undefined, ['id'])
+    expect(seen).toEqual([])
+    await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'])
+    expect(seen).toEqual(['true'])
+  })
+
   it('answerCopy masks a copy and leaves the original as stored', async () => {
     const stored = { id: 1, name: 'real', when: new Date('2027-01-01T00:00:00Z') }
     const copy = await answerCopy(ADMIN, 'workflows', stored, 1)

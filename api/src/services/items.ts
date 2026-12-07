@@ -6808,7 +6808,10 @@ export async function readOne(
     // service's own read-backs skip them (`internal`): a masked value must never be written
     // back, diffed into a revision or handed to a write hook as previousData.
   }
-  if (item && !readOpts?.internal) {
+  // An existence check (`fields` exactly ['id']) has nothing a hook may mask: no hook call
+  // (about a third of all one-record reads are such checks).
+  const idOnly = fields?.length === 1 && fields[0] === 'id'
+  if (item && !readOpts?.internal && !idOnly) {
     const hooked: { data: unknown[] } = { data: [item] }
     await span('hooks:after-read', () =>
       hooks.trigger('after', {
