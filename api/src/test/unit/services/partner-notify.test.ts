@@ -16,12 +16,20 @@ vi.mock('../../../db/index.js', () => {
 })
 
 const notifyUser = vi.hoisted(() => vi.fn(async () => ({ id: 1 })))
-vi.mock('../../../services/notification-channels.js', () => ({ notifyUser }))
-const visible = vi.hoisted(() => ({ set: new Set<string>() }))
+vi.mock('../../../services/notification-channels.js', () => ({
+  notifyUser,
+  detailColumn: (d: unknown) => JSON.stringify(d)
+}))
+const visible = vi.hoisted(() => ({
+  set: new Set<string>(),
+  levels: new Map<string, string>()
+}))
 vi.mock('../../../services/partner/wall.js', () => ({
   partnerWallOf: vi.fn(),
-  partnerMayOn: vi.fn(async (c: { orgId: string }, collection: string, id: string) =>
-    visible.set.has(`${c.orgId}:${collection}:${id}`) ? 'read' : null
+  partnerMayOn: vi.fn(
+    async (c: { orgId: string }, collection: string, id: string) =>
+      visible.levels.get(`${c.orgId}:${collection}:${id}`) ??
+      (visible.set.has(`${c.orgId}:${collection}:${id}`) ? 'read' : null)
   )
 }))
 const display = vi.hoisted(() => ({ template: null as string | null }))
@@ -49,6 +57,7 @@ beforeEach(async () => {
   cfg.forgetPartnerConfig()
   notifyUser.mockClear()
   visible.set.clear()
+  visible.levels.clear()
   visible.set.add(`${fx.ORG_A}:quotes:1`)
   display.template = null
   events.length = 0
@@ -187,6 +196,197 @@ describe('notifyPartnerOrg', () => {
         collection: 'quotes',
         item: '1'
       })
-    ).resolves.toBeUndefined()
+    ).resolves.toBe(0)
+  })
+})
+
+describe('notifyPartnerOrg: an extension kind', () => {
+  const ext = {
+    kind: 'round_sent',
+    text: { subject: 'Round 2 sent for BID-7', message: 'Reply by 2026-12-20.' }
+  }
+
+  it('stores the extension text as given, links by path, and answers how many were told', async () => {
+    const told = await notify.notifyPartnerOrg(app, fx.ORG_A, {
+      ...ext,
+      collection: 'quotes',
+      item: '1',
+      path: '/bids/1#questions'
+    })
+    expect(told).toBe(1) // USER_A2 is disabled
+    const [, userId, o] = call()
+    expect(userId).toBe(fx.USER_A)
+    expect(o.subject).toBe('Round 2 sent for BID-7')
+    // No record title is added to an extension's own words.
+    expect(o.message).toBe('Reply by 2026-12-20.')
+    expect(o.category).toBe('partner')
+    expect(o.target).toEqual({
+      kind: 'external',
+      url: 'https://portal.example.com/bids/1#questions'
+    })
+    // The kind rides the source: it is stored in detail.why by notifyUser.
+    expect(o.source).toEqual({ kind: 'partner:round_sent' })
+    expect(events).toContainEqual({ kind: 'notification', userId: fx.USER_A })
+  })
+
+  it('core kinds also carry their kind, and need no text', async () => {
+    await notify.notifyPartnerOrg(app, fx.ORG_A, {
+      kind: 'share_added',
+      collection: 'quotes',
+      item: '1'
+    })
+    expect(call()[2].source).toEqual({ kind: 'partner:share_added' })
+  })
+
+  it('an unknown kind without text tells nobody; text is capped', async () => {
+    expect(await notify.notifyPartnerOrg(app, fx.ORG_A, { kind: 'whatever' })).toBe(0)
+    expect(notifyUser).not.toHaveBeenCalled()
+    await notify.notifyPartnerOrg(app, fx.ORG_A, {
+      kind: 'long',
+      text: { subject: 's'.repeat(500), message: 'm'.repeat(5000) }
+    })
+    expect(call()[2].subject).toHaveLength(200)
+    expect(call()[2].message).toHaveLength(1000)
+  })
+
+  it('refuses a path that is not a plain path on the host', async () => {
+    for (const path of [
+      'https://evil.example/x',
+      '//evil.example/x',
+      '/a//b',
+      '/a b',
+      '/a\\b',
+      '/a<b>',
+      `/${'x'.repeat(201)}`,
+      ''
+    ])
+      expect(await notify.notifyPartnerOrg(app, fx.ORG_A, { ...ext, path })).toBe(0)
+    expect(notifyUser).not.toHaveBeenCalled()
+    expect(
+      await notify.notifyPartnerOrg(app, fx.ORG_A, { ...ext, path: '/bids/1?a=b&c=d#x' })
+    ).toBe(1)
+    expect(notify.partnerNotifyPathOk('/')).toBe(true)
+  })
+
+  it('default link with a record; no record and no path = no link', async () => {
+    await notify.notifyPartnerOrg(app, fx.ORG_A, { ...ext, collection: 'quotes', item: '1' })
+    expect(call()[2].target.url).toBe('https://portal.example.com/records/quotes/1')
+    notifyUser.mockClear()
+    await notify.notifyPartnerOrg(app, fx.ORG_A, ext)
+    expect(call()[2].target).toBeUndefined()
+  })
+
+  it('the wall is judged per member, at least minMay', async () => {
+    // A second active member who sees nothing on the record.
+    await d('nivaro_partner_members').where({ user_id: fx.USER_A2 }).update({ status: 'active' })
+    visible.levels.set(`${fx.ORG_A}:quotes:1`, 'read')
+    expect(
+      await notify.notifyPartnerOrg(app, fx.ORG_A, { ...ext, collection: 'quotes', item: '1' })
+    ).toBe(2)
+    notifyUser.mockClear()
+    // Both only read: a 'reply' floor tells nobody.
+    expect(
+      await notify.notifyPartnerOrg(app, fx.ORG_A, {
+        ...ext,
+        collection: 'quotes',
+        item: '1',
+        minMay: 'reply'
+      })
+    ).toBe(0)
+    expect(notifyUser).not.toHaveBeenCalled()
+    visible.levels.set(`${fx.ORG_A}:quotes:1`, 'edit')
+    expect(
+      await notify.notifyPartnerOrg(app, fx.ORG_A, {
+        ...ext,
+        collection: 'quotes',
+        item: '1',
+        minMay: 'reply'
+      })
+    ).toBe(2)
+  })
+
+  it('does not count a person whose delivery was dropped or failed', async () => {
+    await d('nivaro_partner_members').where({ user_id: fx.USER_A2 }).update({ status: 'active' })
+    notifyUser.mockResolvedValueOnce({ id: null, decision: { dropped: true } } as never)
+    expect(await notify.notifyPartnerOrg(app, fx.ORG_A, ext)).toBe(1)
+    notifyUser.mockRejectedValueOnce(new Error('boom'))
+    notifyUser.mockResolvedValueOnce({ id: 2 } as never)
+    expect(await notify.notifyPartnerOrg(app, fx.ORG_A, ext)).toBe(1)
+  })
+})
+
+describe('importPartnerNotification', () => {
+  beforeEach(async () => {
+    await d.schema.createTable('nivaro_notifications', (t) => {
+      t.increments('id')
+      t.dateTime('timestamp')
+      t.string('status').defaultTo('inbox')
+      t.string('recipient')
+      t.string('subject')
+      t.text('message')
+      t.string('category')
+      t.string('lane')
+      t.string('kind')
+      t.text('target')
+      t.text('detail')
+      t.dateTime('read_at')
+    })
+  })
+  const base = () => ({
+    userId: fx.USER_A,
+    orgId: fx.ORG_A,
+    kind: 'reply_due',
+    subject: 'Reply due',
+    message: 'Bid BID-7 is due.',
+    path: '/bids/7',
+    createdAt: '2026-11-01T10:00:00.000Z',
+    readAt: null as string | null
+  })
+
+  it('stores one partner row like a live one, with no fan-out and no event', async () => {
+    const id = await notify.importPartnerNotification(base())
+    const row = await d('nivaro_notifications').where({ id }).first()
+    expect(row.recipient).toBe(fx.USER_A)
+    expect(row.category).toBe('partner')
+    expect(row.lane).toBe('fyi')
+    expect(row.status).toBe('inbox')
+    expect(row.kind).toBe('external')
+    expect(JSON.parse(row.target)).toEqual({
+      kind: 'external',
+      url: 'https://portal.example.com/bids/7'
+    })
+    expect(JSON.parse(row.detail).why.kind).toBe('partner:reply_due')
+    expect(new Date(row.timestamp).toISOString()).toBe('2026-11-01T10:00:00.000Z')
+    expect(notifyUser).not.toHaveBeenCalled()
+    expect(events).toEqual([])
+  })
+
+  it('keeps read state, allows no path, refuses bad input', async () => {
+    const id = await notify.importPartnerNotification({
+      ...base(),
+      path: null,
+      readAt: '2026-11-02T10:00:00.000Z'
+    })
+    const row = await d('nivaro_notifications').where({ id }).first()
+    expect(row.status).toBe('read')
+    expect(row.target).toBeNull()
+    expect(row.read_at).toBeTruthy()
+    for (const bad of [
+      { kind: 'Bad Kind' },
+      { path: 'https://x.example' },
+      { subject: ' ' },
+      { createdAt: 'not a date' },
+      { userId: '' }
+    ])
+      await expect(notify.importPartnerNotification({ ...base(), ...bad })).rejects.toMatchObject({
+        code: 'INVALID'
+      })
+    // Not a member of that organisation / unknown organisation.
+    await expect(
+      notify.importPartnerNotification({ ...base(), userId: fx.USER_B })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    await expect(
+      notify.importPartnerNotification({ ...base(), orgId: '99999999-9999-4999-8999-999999999999' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
   })
 })

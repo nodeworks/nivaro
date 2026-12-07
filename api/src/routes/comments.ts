@@ -29,6 +29,7 @@ import { renderNotificationTemplate } from '../services/notification-templates.j
 import { partnerTablesPresent } from '../services/partner/config.js'
 import { notifyPartnerOrg } from '../services/partner/notify.js'
 import { partnerMemberIds } from '../services/partner/org-labels.js'
+import { commentReplyToOn, replyTargetOk } from '../services/partner/thread.js'
 import { partnerMayOn, partnerPreviewUser, partnerWallOf } from '../services/partner/wall.js'
 import { can } from '../services/permissions.js'
 import { resolveStateOwners } from '../services/pipeline-engine.js'
@@ -714,6 +715,9 @@ export async function commentsRoutes(app: FastifyInstance) {
       /** Partner workspaces: post into this organisation's thread (staff only; the organisation
        *  must see the record now, else 422). */
       partner_org_id?: string | null
+      /** Partner workspaces: with `partner_org_id`, the comment of that organisation's thread
+       *  (on this record) this one answers. */
+      reply_to?: string | null
     }
   }>('/', async (req, reply) => {
     const body = req.body
@@ -725,6 +729,19 @@ export async function commentsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'partner_org_id must be an organisation id' })
     }
     const askedOrgId = typeof rawOrg === 'string' && rawOrg !== '' ? rawOrg : null
+    const rawReply = body.reply_to
+    if (
+      rawReply != null &&
+      rawReply !== '' &&
+      (typeof rawReply !== 'string' || rawReply.length > 36)
+    ) {
+      return reply.code(400).send({ error: 'reply_to must be a comment id' })
+    }
+    const askedReplyTo = typeof rawReply === 'string' && rawReply !== '' ? rawReply : null
+    // A reply links to a comment of an organisation's thread: it needs that thread.
+    if (askedReplyTo && !askedOrgId) {
+      return reply.code(400).send({ error: 'reply_to needs partner_org_id' })
+    }
     // #3232: a comment on one field of the record (`field`), else on the whole record.
     const field = cleanCommentField(body.field)
     if (field === 'invalid') {
@@ -775,6 +792,21 @@ export async function commentsRoutes(app: FastifyInstance) {
           : await orgSeesRecord(askedOrgId, body.collection, String(body.item))
       if (!partnerOrgId) return reply.code(422).send(PARTNER_THREAD_REFUSED)
     }
+    if (askedReplyTo && partnerOrgId) {
+      // The comment answered must be a live comment of THIS organisation's thread on THIS record.
+      if (
+        !(await commentReplyToOn()) ||
+        !(await replyTargetOk(
+          db,
+          { collection: body.collection, item: String(body.item), orgId: partnerOrgId },
+          askedReplyTo
+        ))
+      )
+        return reply.code(422).send({
+          error: "That comment is not in this organisation's thread",
+          code: 'BAD_REPLY_TO'
+        })
+    }
 
     const userId = req.user!.id
     const id = randomUUID()
@@ -789,16 +821,30 @@ export async function commentsRoutes(app: FastifyInstance) {
       created_at: now,
       updated_at: now,
       ...(field ? { field } : {}),
-      ...(partnerOrgId ? { partner_org_id: partnerOrgId } : {})
+      ...(partnerOrgId ? { partner_org_id: partnerOrgId } : {}),
+      ...(partnerOrgId && askedReplyTo ? { reply_to: askedReplyTo } : {})
     })
     // A staff reply into an organisation's thread tells that organisation (fixed text, never
     // the comment; off the request, never fails it).
-    if (partnerOrgId)
+    let partnerOrgItem: string | null = null
+    if (partnerOrgId) {
       void notifyPartnerOrg(app, partnerOrgId, {
         kind: 'comment_reply',
         collection: body.collection,
         item: String(body.item)
       })
+      // The organisation's open pages (only its own) re-read the thread.
+      void import('../services/partner/extension-api.js')
+        .then((m) => m.partnerTouchOrgThread(app, partnerOrgId, body.collection, String(body.item)))
+        .catch(() => 0)
+      partnerOrgItem = await db('nivaro_partner_orgs')
+        .where('id', partnerOrgId)
+        .first('linked_item')
+        .then((o: { linked_item?: unknown } | undefined) =>
+          o?.linked_item == null ? null : String(o.linked_item)
+        )
+        .catch(() => null)
+    }
     // GitLab sync: a whole-issue comment on a linked issue goes to GitLab (outbox, background
     // pool; never slows or fails this request).
     void commentWritten(id, body.collection, field || null)
@@ -811,7 +857,9 @@ export async function commentsRoutes(app: FastifyInstance) {
       text: body.text,
       author: userId,
       writtenBy: userId,
-      source: 'comment'
+      source: 'comment',
+      partnerOrgId,
+      partnerOrgItem
     })
     // Auto-watch (#400): commenting subscribes the commenter when their
     // preference says so — fire-and-forget.

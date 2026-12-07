@@ -209,6 +209,7 @@ async function schema() {
     t.string('user')
     t.text('text')
     t.string('partner_org_id')
+    t.string('reply_to')
     t.datetime('created_at')
     t.datetime('updated_at')
     t.datetime('deleted_at')
@@ -222,6 +223,7 @@ async function schema() {
     t.text('message')
     t.string('category')
     t.text('target')
+    t.text('detail')
     t.datetime('read_at')
   })
   await k.schema.createTable('nivaro_files', (t) => {

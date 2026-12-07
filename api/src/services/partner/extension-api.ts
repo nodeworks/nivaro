@@ -2,10 +2,12 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../../db/index.js'
 import { appMap } from '../app-state.js'
 import { partnerHostOf } from '../partner-hosts.js'
+import { announceRecordAspect } from '../record-events.js'
 import { captureTenant } from '../tenant-capture.js'
 import { emitPartnerEvent } from './bus.js'
 import { partnerConfig, partnerTablesPresent, partnerViewFor } from './config.js'
 import { type PartnerErrorCode, PartnerRefusal } from './errors.js'
+import { listPartnerFileShares, sharePartnerFile, unsharePartnerFiles } from './file-shares.js'
 import {
   approvePartnerInvite,
   createPartnerInvite,
@@ -21,9 +23,21 @@ import {
   setPartnerMemberStatus,
   setPartnerOrgAdmin
 } from './membership.js'
-import { notifyPartnerOrg } from './notify.js'
+import {
+  notifyPartnerOrg,
+  PARTNER_NOTIFY_KIND_RE,
+  PARTNER_NOTIFY_MESSAGE_MAX,
+  PARTNER_NOTIFY_SUBJECT_MAX,
+  partnerNotifyPathOk
+} from './notify.js'
 import { countPartnerApiCall } from './rate-limit.js'
 import { codeSharePartnerRecord, partnerItemKey } from './shares.js'
+import {
+  editPartnerThreadComment,
+  listPartnerThreads,
+  type PartnerThreadRow,
+  postPartnerThreadComment
+} from './thread.js'
 import {
   PARTNER_IDENT_RE,
   PARTNER_MAY_RANK,
@@ -662,4 +676,322 @@ export async function partnerExtensionResetFactor(
   const by = await staffBy(input?.by)
   const userId = typeof input?.userId === 'string' ? input.userId : ''
   await run(() => resetPartnerFactor(app, userId, by))
+}
+
+// ─── notifications ────────────────────────────────────────────────────────────
+
+/** An organisation's people told in the extension's own words (notify.ts notifyPartnerOrg). */
+export async function partnerExtensionNotify(
+  app: FastifyInstance,
+  input: {
+    orgItem: string
+    workspace?: string | null
+    userId?: string
+    collection?: string
+    item?: string
+    minMay?: PartnerMay
+    kind: string
+    subject: string
+    message: string
+    path?: string
+  }
+): Promise<number> {
+  const kind = input?.kind
+  if (typeof kind !== 'string' || !PARTNER_NOTIFY_KIND_RE.test(kind)) throw refuse('INVALID')
+  const { subject, message } = input
+  if (typeof subject !== 'string' || !subject.trim()) throw refuse('INVALID')
+  if (subject.length > PARTNER_NOTIFY_SUBJECT_MAX) throw refuse('INVALID')
+  if (typeof message !== 'string' || message.length > PARTNER_NOTIFY_MESSAGE_MAX)
+    throw refuse('INVALID')
+  if (input.path !== undefined && !partnerNotifyPathOk(input.path)) throw refuse('INVALID')
+  const minMay = input.minMay ?? 'read'
+  if (minMay !== 'read' && minMay !== 'reply' && minMay !== 'edit') throw refuse('INVALID')
+  const userId = input.userId
+  if (userId !== undefined && (typeof userId !== 'string' || !UUID_RE.test(userId)))
+    throw refuse('INVALID')
+  // A record is named whole or not at all.
+  const hasCollection = input.collection !== undefined
+  const hasItem = input.item !== undefined
+  if (hasCollection !== hasItem) throw refuse('INVALID')
+  if (
+    hasCollection &&
+    (typeof input.collection !== 'string' || !PARTNER_IDENT_RE.test(input.collection))
+  )
+    throw refuse('INVALID')
+  const org = await orgForItem(input?.orgItem, input?.workspace)
+  if (!org) throw refuse('NOT_FOUND')
+  let item: string | undefined
+  if (hasCollection) {
+    const key = await run(() => partnerItemKey(input.collection as string, cleanItem(input.item)))
+    // A record that is gone tells nobody (nothing to link to).
+    if (key === null) return 0
+    item = key
+  }
+  try {
+    return await notifyPartnerOrg(app, org.id, {
+      kind,
+      text: { subject, message },
+      ...(userId ? { userId } : {}),
+      ...(hasCollection ? { collection: input.collection, item } : {}),
+      ...(input.path !== undefined ? { path: input.path } : {}),
+      minMay
+    })
+  } catch {
+    return 0
+  }
+}
+
+// ─── comment threads ──────────────────────────────────────────────────────────
+
+/**
+ * The same refresh a partner's own comment makes: the thread's organisation (only) is told the
+ * record changed, so its coworkers' open pages re-read it. Never throws.
+ */
+export async function partnerTouchOrgThread(
+  app: TouchLog,
+  orgId: string,
+  collection: string,
+  item: string
+): Promise<number> {
+  try {
+    const org = (await db('nivaro_partner_orgs')
+      .where('id', orgId)
+      .first('workspace_id', 'linked_item')) as
+      | { workspace_id: unknown; linked_item: unknown }
+      | undefined
+    if (!org) return 0
+    return await partnerExtensionTouch(app, {
+      collection,
+      item,
+      workspace: String(org.workspace_id),
+      orgItem: String(org.linked_item)
+    })
+  } catch {
+    return 0
+  }
+}
+
+function threadCollection(raw: unknown): string {
+  if (typeof raw !== 'string' || !PARTNER_IDENT_RE.test(raw) || /^(nivaro|directus)_/i.test(raw))
+    throw refuse('INVALID')
+  return raw
+}
+
+/** ctx.partners.comments: the organisation threads on up to 500 records, keyed by item as asked. */
+export async function partnerExtensionComments(input: {
+  collection: string
+  items: Array<string | number>
+  orgItem?: string | null
+  workspace?: string | null
+}): Promise<Map<string, PartnerThreadRow[]>> {
+  const collection = threadCollection(input?.collection)
+  const items = input?.items
+  if (!Array.isArray(items) || items.length > PARTNER_MAY_MANY_MAX) throw refuse('INVALID')
+  const asked: string[] = []
+  for (const it of items) {
+    if (!(typeof it === 'string' || (typeof it === 'number' && Number.isFinite(it))))
+      throw refuse('INVALID')
+    const s = String(it)
+    if (!s || s.length > 64) throw refuse('INVALID')
+    asked.push(s)
+  }
+  const workspace = cleanWorkspace(input?.workspace)
+  if (!(await partnerTablesPresent())) return new Map()
+  if (input?.orgItem != null && input.orgItem !== '') {
+    const org = await orgForItem(input.orgItem, workspace)
+    if (!org) return new Map()
+    return run(() =>
+      listPartnerThreads({ collection, items: asked, orgs: new Map([[org.id, org.linked_item]]) })
+    )
+  }
+  const cfg = await readConfig()
+  const workspaces = new Set(
+    [...cfg.workspaces.values()]
+      .map((w) => lower(w.workspaceId))
+      .filter((w) => !workspace || w === lower(workspace))
+  )
+  return run(() => listPartnerThreads({ collection, items: asked, workspaces }))
+}
+
+/** ctx.partners.comment: a staff comment (or answer) in an organisation's thread on a record. */
+export async function partnerExtensionComment(
+  app: FastifyInstance,
+  input: {
+    collection: string
+    item: string
+    orgItem: string
+    workspace?: string | null
+    text: string
+    by: string
+    replyTo?: string
+    firstReplyOnly?: boolean
+    quiet?: boolean
+  }
+): Promise<{ id: string; created: boolean }> {
+  const by = await staffBy(input?.by)
+  const collection = threadCollection(input?.collection)
+  const raw = cleanItem(input?.item)
+  if (typeof input?.text !== 'string') throw refuse('INVALID')
+  if (input.replyTo !== undefined && typeof input.replyTo !== 'string') throw refuse('INVALID')
+  if (input.firstReplyOnly !== undefined && typeof input.firstReplyOnly !== 'boolean')
+    throw refuse('INVALID')
+  const org = await orgForItem(input?.orgItem, input?.workspace)
+  if (!org || org.status !== 'active') throw refuse('NOT_FOUND')
+  const key = await run(() => partnerItemKey(collection, raw))
+  if (key === null) throw refuse('NOT_FOUND')
+  // The organisation must see the record now: a thread hangs on a record it can open.
+  if ((await orgsSeeing(collection, key, org.workspace_id, 'read', org.id)) === 0)
+    throw refuse('NOT_FOUND')
+  const posted = await run(() =>
+    postPartnerThreadComment({
+      collection,
+      item: key,
+      orgId: org.id,
+      userId: by,
+      text: input.text,
+      replyTo: input.replyTo ?? null,
+      firstReplyOnly: input.firstReplyOnly === true
+    })
+  )
+  if (posted.created) {
+    announceRecordAspect(collection, key, '$comments')
+    await partnerTouchOrgThread(app, org.id, collection, key)
+    if (input.quiet !== true)
+      await notifyPartnerOrg(app, org.id, { kind: 'comment_reply', collection, item: key })
+  }
+  return { id: posted.id, created: posted.created }
+}
+
+/** ctx.partners.editComment: a staff comment in an organisation's thread gets new words. */
+export async function partnerExtensionEditComment(
+  app: FastifyInstance,
+  input: { id: string; text: string; by: string }
+): Promise<void> {
+  const by = await staffBy(input?.by)
+  if (typeof input?.id !== 'string' || typeof input?.text !== 'string') throw refuse('INVALID')
+  const done = await run(() => editPartnerThreadComment({ id: input.id, text: input.text, by }))
+  announceRecordAspect(done.collection, done.item, '$comments')
+  await partnerTouchOrgThread(app, done.orgId, done.collection, done.item)
+}
+
+// ─── file shares ──────────────────────────────────────────────────────────────
+
+/** ctx.partners.shareFile: 'code' (an extension's share) or 'partner_upload' (an organisation
+ *  member's own upload) on a record, by linked item. */
+export async function partnerExtensionShareFile(
+  app: FastifyInstance,
+  input: {
+    collection: string
+    item: string
+    fileId: string
+    orgItem: string
+    workspace?: string | null
+    as?: 'code' | 'partner_upload'
+    by?: string | null
+  }
+): Promise<{ id: number; created: boolean }> {
+  const collection = threadCollection(input?.collection)
+  const item = cleanItem(input?.item)
+  if (typeof input?.fileId !== 'string' || !input.fileId) throw refuse('INVALID')
+  const as = input.as ?? 'code'
+  if (as !== 'code' && as !== 'partner_upload') throw refuse('INVALID')
+  const org = await orgForItem(input?.orgItem, input?.workspace)
+  if (!org) throw refuse('NOT_FOUND')
+  let by: string | null = null
+  if (as === 'partner_upload') {
+    // The upload is that organisation's own: the person must be one of its active members.
+    if (typeof input.by !== 'string' || !UUID_RE.test(input.by)) throw refuse('NOT_ALLOWED')
+    let member: unknown
+    try {
+      member = await db('nivaro_partner_members')
+        .where({ user_id: input.by, org_id: org.id, status: 'active' })
+        .first('user_id')
+    } catch {
+      throw refuse('BUSY')
+    }
+    if (!member) throw refuse('NOT_ALLOWED')
+    by = input.by
+  }
+  const done = await run(() =>
+    sharePartnerFile({ collection, item, fileId: input.fileId, orgId: org.id, source: as, by })
+  )
+  if (done.created) {
+    const key = await partnerItemKey(collection, item).catch(() => null)
+    if (key !== null) await partnerTouchOrgThread(app, org.id, collection, key)
+  }
+  return done
+}
+
+/** ctx.partners.unshareFile: takes this extension's ('code') file shares of a record away from
+ *  one organisation. */
+export async function partnerExtensionUnshareFile(
+  app: FastifyInstance,
+  input: {
+    collection: string
+    item: string
+    orgItem: string
+    workspace?: string | null
+    fileId?: string
+  }
+): Promise<number> {
+  const collection = threadCollection(input?.collection)
+  const item = cleanItem(input?.item)
+  if (input?.fileId !== undefined && (typeof input.fileId !== 'string' || !input.fileId))
+    throw refuse('INVALID')
+  const org = await orgForItem(input?.orgItem, input?.workspace)
+  if (!org) throw refuse('NOT_FOUND')
+  const removed = await run(() =>
+    unsharePartnerFiles({ collection, item, orgId: org.id, fileId: input.fileId, source: 'code' })
+  )
+  if (removed > 0) {
+    const key = await partnerItemKey(collection, item).catch(() => null)
+    if (key !== null) await partnerTouchOrgThread(app, org.id, collection, key)
+  }
+  return removed
+}
+
+/** ctx.partners.fileShares: the file shares of a record (all sources), with each organisation's
+ *  linked item (null = every organisation). */
+export async function partnerExtensionFileShares(input: {
+  collection: string
+  item: string
+  orgItem?: string | null
+  workspace?: string | null
+}): Promise<Array<{ id: number; fileId: string; orgItem: string | null; source: string }>> {
+  const collection = threadCollection(input?.collection)
+  const item = cleanItem(input?.item)
+  const workspace = cleanWorkspace(input?.workspace)
+  if (!(await partnerTablesPresent())) return []
+  let only: OrgRow | null = null
+  if (input?.orgItem != null && input.orgItem !== '') {
+    only = await orgForItem(input.orgItem, workspace)
+    if (!only) return []
+  }
+  const rows = await run(() => listPartnerFileShares({ collection, item, orgId: only?.id ?? null }))
+  const ids = [...new Set(rows.map((r) => r.orgId).filter((v): v is string => v !== null))]
+  const orgs = new Map<string, OrgRow>()
+  for (let i = 0; i < ids.length; i += 200) {
+    const found = (await db('nivaro_partner_orgs')
+      .whereIn('id', ids.slice(i, i + 200))
+      .select('id', 'workspace_id', 'linked_item', 'status')) as Array<Record<string, unknown>>
+    for (const o of found)
+      orgs.set(lower(o.id), {
+        id: String(o.id),
+        workspace_id: String(o.workspace_id),
+        linked_item: String(o.linked_item),
+        status: String(o.status ?? '')
+      })
+  }
+  const out: Array<{ id: number; fileId: string; orgItem: string | null; source: string }> = []
+  for (const r of rows) {
+    if (r.orgId === null) {
+      out.push({ id: r.id, fileId: r.fileId, orgItem: null, source: r.source })
+      continue
+    }
+    const o = orgs.get(lower(r.orgId))
+    // An organisation that is gone cannot be addressed by its linked item.
+    if (!o || (workspace && lower(o.workspace_id) !== lower(workspace))) continue
+    out.push({ id: r.id, fileId: r.fileId, orgItem: o.linked_item, source: r.source })
+  }
+  return out
 }

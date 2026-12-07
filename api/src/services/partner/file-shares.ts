@@ -11,8 +11,9 @@ import { partnerMayOn } from './wall.js'
  * Files for partners. A partner reads a file only when one of three rules holds:
  *  (a) it is the value of a file field the collection's view lists as readable, on a record the
  *      caller can see;
- *  (b) staff shared it on a record (nivaro_partner_file_shares) the caller can see, for every
- *      organisation that sees the record (org_id null) or for the caller's organisation;
+ *  (b) staff, or an extension's code (source 'code'), shared it on a record
+ *      (nivaro_partner_file_shares) the caller can see, for every organisation that sees the
+ *      record (org_id null; staff only) or for the caller's organisation;
  *  (c) the caller's own organisation uploaded it.
  * Anything else, and any failure while checking, is "no".
  */
@@ -23,7 +24,9 @@ const FILE_INTERFACES = new Set(['file', 'image', 'file-image', 'file-interface'
  *  mostly on records past the cap, never true for a record the caller cannot see). */
 const FIELD_ROW_CAP = 25
 
-export type PartnerFileSource = 'staff' | 'partner_upload'
+/** 'staff' = a person in the admin; 'code' = an extension's share (ctx.partners.shareFile, kept
+ *  and removed only by that code); 'partner_upload' = the organisation's own upload. */
+export type PartnerFileSource = 'staff' | 'code' | 'partner_upload'
 
 export type PartnerRecordFile = {
   id: string
@@ -54,7 +57,8 @@ async function fileFieldsOf(collection: string): Promise<string[]> {
 }
 
 /** Shares a file on a record with one organisation (or, with a null organisation, with every
- *  organisation that sees the record). Answers the existing row when it is already shared. */
+ *  organisation that sees the record; a 'code' share always names its organisation). Answers the
+ *  existing row (`created: false`) when it is already shared. */
 export async function sharePartnerFile(input: {
   collection: string
   item: string
@@ -62,11 +66,11 @@ export async function sharePartnerFile(input: {
   orgId: string | null
   source: PartnerFileSource
   by: string | null
-}): Promise<{ id: number }> {
-  if (input.source !== 'staff' && input.source !== 'partner_upload')
+}): Promise<{ id: number; created: boolean }> {
+  if (input.source !== 'staff' && input.source !== 'partner_upload' && input.source !== 'code')
     throw new PartnerRefusal('INVALID')
-  // A partner's own upload belongs to its organisation: never "everyone".
-  if (input.source === 'partner_upload' && !input.orgId) throw new PartnerRefusal('INVALID')
+  // A partner's own upload and an extension's share belong to one organisation: never "everyone".
+  if (input.source !== 'staff' && !input.orgId) throw new PartnerRefusal('INVALID')
   const { collection } = input
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection) || /^(nivaro|directus)_/i.test(collection))
     throw new PartnerRefusal('INVALID')
@@ -98,7 +102,7 @@ export async function sharePartnerFile(input: {
   if (input.orgId) same.where('org_id', input.orgId)
   else same.whereNull('org_id')
   const existing = (await same.first('id')) as { id: number } | undefined
-  if (existing) return { id: Number(existing.id) }
+  if (existing) return { id: Number(existing.id), created: false }
   const rows = (await db('nivaro_partner_file_shares')
     .insert({ ...key, org_id: input.orgId, created_by: input.by, created_at: new Date() })
     .returning('id')) as unknown[]
@@ -112,7 +116,7 @@ export async function sharePartnerFile(input: {
       item,
       comment: 'Shared a file with partners'
     })
-  return { id }
+  return { id, created: true }
 }
 
 /** Takes a file share away. */
@@ -129,6 +133,56 @@ export async function unsharePartnerFile(id: number, by: string): Promise<void> 
     item: row.item,
     comment: 'Stopped sharing a file with partners'
   })
+}
+
+/**
+ * Removes the 'code' file shares of a record: from one organisation (or, with no `orgId`, from
+ * every organisation), for one file (or, with no `fileId`, every file). Staff shares and
+ * organisation uploads are never touched. Answers how many rows went. `source` is fixed to
+ * 'code' (the parameter names it so a caller cannot widen it by accident).
+ */
+export async function unsharePartnerFiles(input: {
+  collection: string
+  item: string
+  orgId?: string | null
+  fileId?: string | null
+  source: 'code'
+}): Promise<number> {
+  if (input.source !== 'code') throw new PartnerRefusal('INVALID')
+  const { collection } = input
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) throw new PartnerRefusal('INVALID')
+  const item = await partnerItemKey(collection, String(input.item))
+  if (item === null) return 0
+  const q = db('nivaro_partner_file_shares').where({ collection, item, source: 'code' })
+  if (input.orgId) q.where('org_id', input.orgId)
+  if (input.fileId) q.whereIn('file_id', idVariants(input.fileId))
+  return Number(await q.del()) || 0
+}
+
+/** The file shares of a record, oldest first (all sources). With `orgId`: that organisation's
+ *  shares only. Answers the stored rows. */
+export async function listPartnerFileShares(input: {
+  collection: string
+  item: string
+  orgId?: string | null
+}): Promise<
+  Array<{ id: number; fileId: string; orgId: string | null; source: PartnerFileSource }>
+> {
+  const { collection } = input
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) throw new PartnerRefusal('INVALID')
+  const item = await partnerItemKey(collection, String(input.item))
+  if (item === null) return []
+  const q = db('nivaro_partner_file_shares').where({ collection, item }).orderBy('id', 'asc')
+  if (input.orgId) q.where('org_id', input.orgId)
+  const rows = (await q.select('id', 'file_id', 'org_id', 'source')) as Array<
+    Record<string, unknown>
+  >
+  return rows.map((r) => ({
+    id: Number(r.id),
+    fileId: String(r.file_id),
+    orgId: r.org_id == null ? null : String(r.org_id),
+    source: r.source as PartnerFileSource
+  }))
 }
 
 /** Which rows of `collection` hold `fileId` in a file field the view lists as readable. */
@@ -204,7 +258,11 @@ export async function partnerRecordFiles(
   for (const s of shares) {
     const own = s.org_id != null && String(s.org_id).toLowerCase() === org
     if (s.source === 'partner_upload' ? own : s.org_id == null || own)
-      bySource.set(String(s.file_id).toLowerCase(), s.source as PartnerFileSource)
+      // A partner reads an extension's share as the staff's own: the source says who made it.
+      bySource.set(
+        String(s.file_id).toLowerCase(),
+        s.source === 'partner_upload' ? 'partner_upload' : 'staff'
+      )
   }
   const cfg = await partnerConfig()
   const view = cfg.views

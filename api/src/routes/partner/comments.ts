@@ -1,41 +1,32 @@
-import { randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { db } from '../../db/index.js'
+import { commentCreated } from '../../services/comment-listeners.js'
 import { partnerAudit, partnerOrgNames } from '../../services/partner/audit.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
+import {
+  cleanCommentText,
+  commentReplyToOn,
+  PARTNER_COMMENT_MAX,
+  plainOf,
+  postPartnerThreadComment
+} from '../../services/partner/thread.js'
 import { announceRecordAspect } from '../../services/record-events.js'
 import { partnerCallerChain } from './guard.js'
 import { partnerRecordTarget } from './target.js'
 
-export const PARTNER_COMMENT_MAX = 10_000
+export { PARTNER_COMMENT_MAX }
 
-const escapeHtml = (s: string) =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-
-/** A stored comment as plain text: tags dropped, entities decoded (&amp; last, so "&amp;lt;" reads
- *  "&lt;", not "<"). */
-function plainOf(html: string): string {
-  return html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-}
-
-/** Plain text in; the stored form is escaped HTML (the thread everyone reads is HTML), so what a
- *  partner types can never become markup on the staff side. */
-function storedForm(text: string): string {
-  return text
-    .split(/\n{2,}/)
-    .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`)
-    .join('')
+/** The organisation's streams hear the thread changed (loaded on demand: the extension API is
+ *  heavy and a comment never waits for it). Never throws. */
+function touchOrgThread(
+  app: FastifyInstance,
+  orgId: string,
+  collection: string,
+  item: string
+): Promise<unknown> {
+  return import('../../services/partner/extension-api.js')
+    .then((m) => m.partnerTouchOrgThread(app, orgId, collection, item))
+    .catch(() => 0)
 }
 
 /**
@@ -55,11 +46,14 @@ export async function commentsRoutes(app: FastifyInstance): Promise<void> {
       // View first, then the wall on the id as typed, then the stored key (target.ts).
       const { view, key } = await partnerRecordTarget(caller, req.params.collection, req.params.id)
       const collection = view.collection
+      const withReply = await commentReplyToOn()
       const rows = (await db('nivaro_comments')
         .where({ collection, item: key, partner_org_id: caller.orgId })
         .whereNull('deleted_at')
         .orderBy('created_at', 'asc')
-        .select('id', 'user', 'text', 'created_at')) as Array<Record<string, unknown>>
+        .select('id', 'user', 'text', 'created_at', ...(withReply ? ['reply_to'] : []))) as Array<
+        Record<string, unknown>
+      >
       const { own, names } = await partnerOrgNames(caller.orgId)
       return {
         data: rows.map((r) => {
@@ -70,6 +64,7 @@ export async function commentsRoutes(app: FastifyInstance): Promise<void> {
             text: plainOf(String(r.text ?? '')),
             author: isOwn ? (names.get(uid) ?? 'Partner') : 'Staff',
             mine: uid === String(caller.userId).toLowerCase(),
+            reply_to: r.reply_to == null || r.reply_to === '' ? null : String(r.reply_to),
             created_at: r.created_at ?? null
           }
         })
@@ -90,24 +85,33 @@ export async function commentsRoutes(app: FastifyInstance): Promise<void> {
       )
       const collection = view.collection
       if (may === 'read') throw new PartnerRefusal('NOT_ALLOWED')
-      const raw = (req.body as { text?: unknown } | null)?.text
-      if (typeof raw !== 'string' || raw.length > PARTNER_COMMENT_MAX * 4)
-        throw new PartnerRefusal('INVALID')
-      const text = raw.trim()
-      if (!text || text.length > PARTNER_COMMENT_MAX) throw new PartnerRefusal('INVALID')
-      const id = randomUUID()
-      const now = new Date()
-      await db('nivaro_comments').insert({
+      const text = cleanCommentText((req.body as { text?: unknown } | null)?.text)
+      const posted = await postPartnerThreadComment({
+        collection,
+        item: key,
+        orgId: caller.orgId,
+        userId: caller.userId,
+        text
+      })
+      const { id } = posted
+      const now = posted.createdAt
+      announceRecordAspect(collection, key, '$comments')
+      // The organisation's other people (only theirs) re-read the thread.
+      void touchOrgThread(app, caller.orgId, collection, key)
+      // Extensions listening for comments (ctx.comments.onCreated): off the request, never
+      // fails it. `text` is the plain text the person typed.
+      void commentCreated({
         id,
         collection,
         item: key,
-        user: caller.userId,
-        text: storedForm(text),
-        partner_org_id: caller.orgId,
-        created_at: now,
-        updated_at: now
+        field: null,
+        text,
+        author: caller.userId,
+        writtenBy: caller.userId,
+        source: 'comment',
+        partnerOrgId: caller.orgId,
+        partnerOrgItem: caller.orgItemId
       })
-      announceRecordAspect(collection, key, '$comments')
       await partnerAudit(app, req, caller, 'comment', { collection, item: key })
       return { data: { id, text, created_at: now } }
     }

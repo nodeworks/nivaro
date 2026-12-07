@@ -170,6 +170,7 @@ describe('sharePartnerFile / unsharePartnerFile', () => {
       by: fx.STAFF
     })
     expect(b.id).toBe(a.id)
+    expect([a.created, b.created]).toEqual([true, false])
     await expect(
       files.sharePartnerFile({
         collection: 'quotes',
@@ -192,6 +193,89 @@ describe('sharePartnerFile / unsharePartnerFile', () => {
     ).rejects.toMatchObject({ code: 'INVALID' })
     await files.unsharePartnerFile(a.id, fx.STAFF)
     expect(await files.partnerMayReadFile(A, fx.FILE_SHARED)).toBe(false)
+  })
+})
+
+describe("'code' shares (an extension's)", () => {
+  const base = {
+    collection: 'quotes',
+    item: '1',
+    orgId: fx.ORG_A,
+    source: 'code' as const,
+    by: null
+  }
+
+  it("one organisation's: created once, readable by that organisation only, shown to it as staff's", async () => {
+    const a = await files.sharePartnerFile({ ...base, fileId: fx.FILE_SHARED })
+    const again = await files.sharePartnerFile({ ...base, fileId: fx.FILE_SHARED })
+    expect(again).toEqual({ id: a.id, created: false })
+    expect(a.created).toBe(true)
+    // The same file as a staff share is its own row (the source is part of the key).
+    const staff = await files.sharePartnerFile({ ...base, fileId: fx.FILE_SHARED, source: 'staff' })
+    expect(staff.id).not.toBe(a.id)
+    await files.unsharePartnerFile(staff.id, fx.STAFF)
+    expect(await files.partnerMayReadFile(A, fx.FILE_SHARED)).toBe(true)
+    // Org B sees quotes 2 only, and the share names org A anyway.
+    visible.set.add(`${fx.ORG_B}:quotes:1`)
+    expect(await files.partnerMayReadFile(B, fx.FILE_SHARED)).toBe(false)
+    const list = await files.partnerRecordFiles(A, 'quotes', '1')
+    expect(list.find((f) => f.id === fx.FILE_SHARED)?.source).toBe('staff')
+  })
+
+  it('needs an organisation (never "everyone")', async () => {
+    await expect(
+      files.sharePartnerFile({ ...base, orgId: null, fileId: fx.FILE_SHARED })
+    ).rejects.toMatchObject({ code: 'INVALID' })
+    await expect(
+      files.sharePartnerFile({ ...base, source: 'nope' as never, fileId: fx.FILE_SHARED })
+    ).rejects.toMatchObject({ code: 'INVALID' })
+  })
+
+  it('unsharePartnerFiles removes only code shares, by organisation and file', async () => {
+    const mk = (over: Record<string, unknown>) =>
+      files.sharePartnerFile({ ...base, fileId: fx.FILE_SHARED, ...over } as never)
+    await mk({})
+    await mk({ fileId: fx.FILE_ORGB })
+    await mk({ orgId: fx.ORG_B })
+    await mk({ source: 'staff' })
+    await mk({ source: 'partner_upload', fileId: fx.FILE_UPLOAD_A })
+    const q = { collection: 'quotes', item: '1', source: 'code' as const }
+    expect(await files.unsharePartnerFiles({ ...q, orgId: fx.ORG_A, fileId: fx.FILE_ORGB })).toBe(1)
+    expect(await files.unsharePartnerFiles({ ...q, orgId: fx.ORG_A })).toBe(1)
+    expect(await files.unsharePartnerFiles({ ...q, orgId: fx.ORG_A })).toBe(0)
+    // Without an organisation: every organisation's code shares of the record.
+    expect(await files.unsharePartnerFiles(q)).toBe(1)
+    const left = await d('nivaro_partner_file_shares').select('source')
+    expect(left.map((r: { source: string }) => r.source).sort()).toEqual([
+      'partner_upload',
+      'staff'
+    ])
+    expect(await files.unsharePartnerFiles({ ...q, item: '99' })).toBe(0)
+    await expect(
+      files.unsharePartnerFiles({ ...q, source: 'staff' as never })
+    ).rejects.toMatchObject({ code: 'INVALID' })
+    await expect(files.unsharePartnerFiles({ ...q, collection: 'bad name' })).rejects.toMatchObject(
+      { code: 'INVALID' }
+    )
+  })
+
+  it('listPartnerFileShares reads every source, optionally one organisation', async () => {
+    await files.sharePartnerFile({ ...base, fileId: fx.FILE_SHARED })
+    await files.sharePartnerFile({ ...base, orgId: fx.ORG_B, fileId: fx.FILE_ORGB })
+    await files.sharePartnerFile({ ...base, orgId: null, source: 'staff', fileId: fx.FILE_HIDDEN })
+    const all = await files.listPartnerFileShares({ collection: 'quotes', item: '1' })
+    expect(all.map((r) => [r.fileId, r.orgId, r.source])).toEqual([
+      [fx.FILE_SHARED, fx.ORG_A, 'code'],
+      [fx.FILE_ORGB, fx.ORG_B, 'code'],
+      [fx.FILE_HIDDEN, null, 'staff']
+    ])
+    const one = await files.listPartnerFileShares({
+      collection: 'quotes',
+      item: '1',
+      orgId: fx.ORG_B
+    })
+    expect(one.map((r) => r.fileId)).toEqual([fx.FILE_ORGB])
+    expect(await files.listPartnerFileShares({ collection: 'quotes', item: '99' })).toEqual([])
   })
 })
 

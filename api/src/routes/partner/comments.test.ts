@@ -34,6 +34,10 @@ vi.mock('../../services/partner/audit.js', async (orig) =>
   (await import('../../test/helpers/partner-routes.js')).auditMock(await orig())
 )
 vi.mock('../../services/record-events.js', () => ({ announceRecordAspect: vi.fn() }))
+vi.mock('../../services/comment-listeners.js', () => ({ commentCreated: vi.fn(async () => {}) }))
+vi.mock('../../services/partner/extension-api.js', () => ({
+  partnerTouchOrgThread: vi.fn(async () => 1)
+}))
 
 afterAll(shutdown)
 
@@ -41,10 +45,14 @@ const { commentsRoutes } = await import('./comments.js')
 const { partnerItemKey } = await import('../../services/partner/shares.js')
 const { partnerMayOn } = await import('../../services/partner/wall.js')
 const { announceRecordAspect } = await import('../../services/record-events.js')
+const { commentCreated } = await import('../../services/comment-listeners.js')
+const { partnerTouchOrgThread } = await import('../../services/partner/extension-api.js')
 beforeAll(() => boot(commentsRoutes))
 beforeEach(async () => {
   await ctx.k('nivaro_comments').del()
   vi.mocked(announceRecordAspect).mockClear()
+  vi.mocked(commentCreated).mockClear()
+  vi.mocked(partnerTouchOrgThread).mockClear()
   for (const key of Object.keys(h.may)) delete h.may[key]
   h.may[`${ORG_A}:tasks:5`] = 'reply'
   h.may[`${ORG_B}:tasks:5`] = 'reply'
@@ -65,6 +73,76 @@ describe('partner comments', () => {
     expect(row.text).not.toContain('<b>')
     expect(row.text).not.toContain('<script>')
     expect(announceRecordAspect).toHaveBeenCalledWith('tasks', '5', '$comments')
+  })
+
+  it('tells extensions (commentCreated) with the organisation, and touches that organisation only', async () => {
+    const res = await ctx.app.inject({
+      method: 'POST',
+      url,
+      headers: hdr(A1),
+      payload: { text: 'Is <b>this</b> open?' }
+    })
+    expect(res.statusCode).toBe(200)
+    const { id } = res.json().data
+    expect(commentCreated).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(commentCreated).mock.calls[0][0]).toEqual({
+      id,
+      collection: 'tasks',
+      item: '5',
+      field: null,
+      // The plain text the person typed, never the stored HTML.
+      text: 'Is <b>this</b> open?',
+      author: A1,
+      writtenBy: A1,
+      source: 'comment',
+      partnerOrgId: ORG_A,
+      partnerOrgItem: '1'
+    })
+    await vi.waitFor(() => expect(partnerTouchOrgThread).toHaveBeenCalledTimes(1))
+    const [, orgId, collection, item] = vi.mocked(partnerTouchOrgThread).mock.calls[0]
+    expect([orgId, collection, item]).toEqual([ORG_A, 'tasks', '5'])
+    // The other organisation's page has nothing of it, and was never touched.
+    expect((await ctx.app.inject({ method: 'GET', url, headers: hdr(B1) })).json().data).toEqual([])
+    expect(vi.mocked(partnerTouchOrgThread).mock.calls.every((c) => c[1] === ORG_A)).toBe(true)
+  })
+
+  it('a refused comment fires no event and no touch', async () => {
+    await ctx.app.inject({ method: 'POST', url, headers: hdr(A1), payload: { text: '  ' } })
+    h.may[`${ORG_A}:tasks:5`] = 'read'
+    await ctx.app.inject({ method: 'POST', url, headers: hdr(A1), payload: { text: 'x' } })
+    expect(commentCreated).not.toHaveBeenCalled()
+    expect(partnerTouchOrgThread).not.toHaveBeenCalled()
+  })
+
+  it('lists reply_to (null when none) so a question can be paired with its answer', async () => {
+    const t = (n: number) => new Date(2026, 0, 1, 0, 0, n)
+    await ctx.k('nivaro_comments').insert([
+      {
+        id: 'q1',
+        collection: 'tasks',
+        item: '5',
+        user: A1,
+        text: '<p>Q</p>',
+        partner_org_id: ORG_A,
+        created_at: t(1)
+      },
+      {
+        id: 'a1',
+        collection: 'tasks',
+        item: '5',
+        user: STAFF,
+        text: '<p>A</p>',
+        partner_org_id: ORG_A,
+        reply_to: 'q1',
+        created_at: t(2)
+      }
+    ])
+    const data = (await ctx.app.inject({ method: 'GET', url, headers: hdr(A1) })).json().data
+    expect(data.map((c: { id: string; reply_to: string | null }) => [c.id, c.reply_to])).toEqual([
+      ['q1', null],
+      ['a1', 'q1']
+    ])
+    expect(data[1].author).toBe('Staff')
   })
 
   it('keeps angle brackets a person typed, and shows them back as typed', async () => {

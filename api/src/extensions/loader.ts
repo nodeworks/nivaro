@@ -1439,6 +1439,43 @@ export function registrationMembers(
           return 0
         }
       },
+      // Notifications in the extension's own words, organisation comment threads and file
+      // shares (services/partner/extension-api.ts). Each fails closed with a coded error.
+      notify: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionNotify(ctx.app, input)
+      },
+      comments: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionComments(input)
+      },
+      comment: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionComment(ctx.app, input)
+      },
+      editComment: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionEditComment(ctx.app, input)
+      },
+      shareFile: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionShareFile(ctx.app, input)
+      },
+      unshareFile: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionUnshareFile(ctx.app, input)
+      },
+      fileShares: async (input) => {
+        note('partners')
+        const m = await import('../services/partner/extension-api.js')
+        return m.partnerExtensionFileShares(input)
+      },
       // The partner caller, what its organisation sees, and staff management of an
       // organisation's people (services/partner/extension-api.ts). Each fails closed with a
       // coded error; the staff calls trust the extension's own permission check.

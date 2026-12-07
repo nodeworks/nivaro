@@ -1,10 +1,12 @@
 import type { FastifyInstance } from 'fastify'
+import { insertReturningRow } from '../../db/dialect/ef.js'
 import { db } from '../../db/index.js'
 import { getCollection } from '../collections.js'
-import { notifyUser } from '../notification-channels.js'
+import { detailColumn, notifyUser } from '../notification-channels.js'
 import { emitPartnerEvent } from './bus.js'
 import { partnerConfig } from './config.js'
-import type { PartnerCaller } from './types.js'
+import { PartnerRefusal } from './errors.js'
+import { PARTNER_MAY_RANK, type PartnerCaller, type PartnerMay } from './types.js'
 import { partnerMayOn } from './wall.js'
 
 /**
@@ -18,12 +20,32 @@ import { partnerMayOn } from './wall.js'
 
 export type PartnerNotifyKind = 'share_added' | 'comment_reply' | 'record_moved' | 'invite_approved'
 
+/**
+ * An extension's kind (ctx.partners.notify) is a short lower-case word; the stored source kind is
+ * `partner:<kind>`. An extension's text is stored as given (`text` is then required): the
+ * EXTENSION owns that content and must hold nothing in it that its organisation may not read.
+ */
+export const PARTNER_NOTIFY_KIND_RE = /^[a-z][a-z0-9_]{0,31}$/
+export const PARTNER_NOTIFY_SUBJECT_MAX = 200
+export const PARTNER_NOTIFY_MESSAGE_MAX = 1000
+/** A link on the partner host: one path, no scheme, no host, no `//`. */
+export const PARTNER_NOTIFY_PATH_RE = /^\/[A-Za-z0-9/_\-.#?=&]{0,200}$/
+export const partnerNotifyPathOk = (path: unknown): path is string =>
+  typeof path === 'string' && PARTNER_NOTIFY_PATH_RE.test(path) && !path.includes('//')
+
 export type PartnerNotifyEvent = {
-  kind: PartnerNotifyKind
+  /** A core kind (fixed text) or an extension's kind (then `text` is required). */
+  kind: PartnerNotifyKind | (string & {})
   collection?: string
   item?: string
   /** Tell this member only (and only when they are an active member of the organisation). */
   userId?: string
+  /** An extension's own words (plain text; capped). Absent = the core kind's fixed text. */
+  text?: { subject: string; message: string }
+  /** The link's path on the partner host. Default `/records/<collection>/<item>`. */
+  path?: string
+  /** With a record: tell only members whose level on it is at least this. Default 'read'. */
+  minMay?: PartnerMay
 }
 
 const TEXT: Record<PartnerNotifyKind, { subject: string; message: string }> = {
@@ -100,38 +122,50 @@ async function hostOrigin(workspaceId: string): Promise<string | null> {
   return origin ? origin.replace(/\/+$/, '') : null
 }
 
-/** Tells an organisation's people about one event. Never throws: a failure tells nobody. */
+/**
+ * Tells an organisation's people about one event. Never throws: a failure tells nobody. Answers
+ * how many people were told (0 on any failure; one person's failed delivery is not counted).
+ */
 export async function notifyPartnerOrg(
   app: FastifyInstance,
   orgId: string,
   ev: PartnerNotifyEvent
-): Promise<void> {
+): Promise<number> {
   try {
+    const own = ev.text
+    const core = Object.hasOwn(TEXT, ev.kind) ? TEXT[ev.kind as PartnerNotifyKind] : null
+    if (!own && !core) return 0
+    if (own && (typeof own.subject !== 'string' || typeof own.message !== 'string')) return 0
+    if (ev.path !== undefined && !partnerNotifyPathOk(ev.path)) return 0
     const org = (await db('nivaro_partner_orgs').where('id', orgId).first()) as
       | { id: string; workspace_id: string; linked_item: string; status: string }
       | undefined
-    if (!org || org.status !== 'active') return
+    if (!org || org.status !== 'active') return 0
     const q = db('nivaro_partner_members').where({ org_id: org.id, status: 'active' })
     if (ev.userId) q.where('user_id', ev.userId)
     const members = (await q) as Array<{ user_id: string; is_org_admin: unknown }>
-    if (!members.length) return
+    if (!members.length) return 0
     const cfg = await partnerConfig()
     const ws = String(org.workspace_id).toLowerCase()
     const view = ev.collection ? cfg.views.get(ws)?.get(ev.collection.toLowerCase()) : undefined
-    if (ev.collection && !view) return
+    if (ev.collection && !view) return 0
     const origin = await hostOrigin(org.workspace_id)
+    // An extension's text is its own: no title is added to it.
     const title =
-      view && ev.item
+      !own && view && ev.item
         ? await partnerRecordTitle(view.collection, String(ev.item), view.readable)
         : null
-    const text = TEXT[ev.kind]
-    const target =
-      origin && ev.collection && ev.item
-        ? {
-            kind: 'external' as const,
-            url: `${origin}/records/${encodeURIComponent(ev.collection)}/${encodeURIComponent(String(ev.item))}`
-          }
-        : null
+    const subject = own ? own.subject.slice(0, PARTNER_NOTIFY_SUBJECT_MAX) : (core?.subject ?? '')
+    const base = own ? own.message.slice(0, PARTNER_NOTIFY_MESSAGE_MAX) : (core?.message ?? '')
+    const message = title ? `${base} ${title}` : base
+    const path =
+      ev.path ??
+      (ev.collection && ev.item
+        ? `/records/${encodeURIComponent(ev.collection)}/${encodeURIComponent(String(ev.item))}`
+        : null)
+    const target = origin && path ? { kind: 'external' as const, url: `${origin}${path}` } : null
+    const minRank = PARTNER_MAY_RANK[ev.minMay ?? 'read'] ?? PARTNER_MAY_RANK.read
+    let told = 0
     for (const m of members) {
       if (ev.collection && ev.item) {
         const caller: PartnerCaller = {
@@ -141,23 +175,94 @@ export async function notifyPartnerOrg(
           workspaceId: String(org.workspace_id),
           isOrgAdmin: !!m.is_org_admin
         }
-        if (!(await partnerMayOn(caller, ev.collection, String(ev.item)))) continue
+        const may = await partnerMayOn(caller, ev.collection, String(ev.item))
+        if (!may || PARTNER_MAY_RANK[may] < minRank) continue
       }
       try {
         // No collection / item here: those would make an internal record link out of it.
-        await notifyUser(app, String(m.user_id), {
-          subject: text.subject,
-          message: title ? `${text.message} ${title}` : text.message,
+        const res = (await notifyUser(app, String(m.user_id), {
+          subject,
+          message,
           category: 'partner',
           channels: { inapp: true },
+          source: { kind: `partner:${ev.kind}` },
           ...(target ? { target } : {})
-        })
+        })) as { decision?: { dropped?: boolean } } | undefined
         emitPartnerEvent({ kind: 'notification', userId: String(m.user_id) })
+        if (!res?.decision?.dropped) told++
       } catch {
         /* one person's failure never stops the rest */
       }
     }
+    return told
   } catch {
     /* fail quiet: a notification is never worth failing the share that raised it */
+    return 0
   }
+}
+
+/**
+ * Script-only (the vendor portal's backfill of its old notices): stores one partner notification
+ * with the same row shape notifyPartnerOrg makes (category 'partner', lane 'fyi', an external
+ * target), WITHOUT fan-out, delivery rules, events or push. `userId` must be a member of the
+ * organisation. Answers the notification's id; throws a PartnerRefusal (INVALID / NOT_FOUND) on
+ * bad input.
+ */
+export async function importPartnerNotification(input: {
+  userId: string
+  orgId: string
+  kind: string
+  subject: string
+  message: string
+  path?: string | null
+  createdAt: Date | string
+  readAt?: Date | string | null
+}): Promise<number> {
+  const { userId, orgId, kind } = input
+  if (typeof userId !== 'string' || !userId || typeof orgId !== 'string' || !orgId)
+    throw new PartnerRefusal('INVALID')
+  if (typeof kind !== 'string' || !PARTNER_NOTIFY_KIND_RE.test(kind))
+    throw new PartnerRefusal('INVALID')
+  if (typeof input.subject !== 'string' || !input.subject.trim())
+    throw new PartnerRefusal('INVALID')
+  if (typeof input.message !== 'string') throw new PartnerRefusal('INVALID')
+  const path = input.path ?? null
+  if (path !== null && !partnerNotifyPathOk(path)) throw new PartnerRefusal('INVALID')
+  const at = input.createdAt instanceof Date ? input.createdAt : new Date(input.createdAt)
+  if (Number.isNaN(at.getTime())) throw new PartnerRefusal('INVALID')
+  const readAt =
+    input.readAt == null
+      ? null
+      : input.readAt instanceof Date
+        ? input.readAt
+        : new Date(input.readAt)
+  if (readAt && Number.isNaN(readAt.getTime())) throw new PartnerRefusal('INVALID')
+  const org = (await db('nivaro_partner_orgs').where('id', orgId).first('id', 'workspace_id')) as
+    | { id: string; workspace_id: string }
+    | undefined
+  if (!org) throw new PartnerRefusal('NOT_FOUND')
+  const member = await db('nivaro_partner_members')
+    .where({ user_id: userId, org_id: org.id })
+    .first('user_id')
+  if (!member) throw new PartnerRefusal('NOT_FOUND')
+  const origin = path ? await hostOrigin(org.workspace_id) : null
+  const target = origin && path ? { kind: 'external' as const, url: `${origin}${path}` } : null
+  const row = (await insertReturningRow(db, 'nivaro_notifications', {
+    recipient: userId,
+    subject: input.subject.slice(0, PARTNER_NOTIFY_SUBJECT_MAX),
+    status: readAt ? 'read' : 'inbox',
+    timestamp: at,
+    ...(readAt ? { read_at: readAt } : {}),
+    message: input.message.slice(0, 500),
+    target: target ? JSON.stringify(target) : null,
+    kind: target ? 'external' : null,
+    category: 'partner',
+    lane: 'fyi',
+    detail: detailColumn({
+      why: { kind: `partner:${kind}`, text: 'Imported from the old vendor portal notices.' }
+    })
+  })) as { id?: unknown } | undefined
+  const id = Number(row?.id)
+  if (!Number.isFinite(id)) throw new PartnerRefusal('BUSY')
+  return id
 }

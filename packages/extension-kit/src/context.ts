@@ -782,6 +782,118 @@ export interface ExtensionContext {
       /** Only organisations whose level on the record is at least this. Default 'read'. */
       minMay?: 'read' | 'reply' | 'edit'
     }): Promise<number>
+    /** Tells an organisation's people (active members only) with the extension's own words:
+     *  a notification in their partner bell (category 'partner', source kind
+     *  `partner:<kind>`) and a live 'notification' event. Answers how many people were told.
+     *  `userId` = only that active member of the organisation. With `collection` + `item`, each
+     *  person is told only when their organisation may see that record now at `minMay` or above
+     *  (default 'read'): the wall is judged per member. The text is stored AS GIVEN, so the
+     *  EXTENSION owns its content: put nothing in `subject` / `message` that the organisation
+     *  may not read (no staff notes, no other organisation's data). `subject` is at most 200
+     *  and `message` at most 1000 characters (longer = INVALID), plain text. `path` is the link
+     *  on the partner host (`/^\/[A-Za-z0-9/_\-.#?=&]{0,200}$/`, no `//`; default
+     *  `/records/<collection>/<item>` when a record is named, else no link). Bad input
+     *  (kind, text, path, workspace, a `collection` without an `item`, an unknown or ambiguous
+     *  organisation) = INVALID; delivery failures answer 0 and are logged. Optional: older APIs
+     *  do not offer it. */
+    notify?(input: {
+      orgItem: string
+      workspace?: string
+      userId?: string
+      collection?: string
+      item?: string
+      minMay?: 'read' | 'reply' | 'edit'
+      /** /^[a-z][a-z0-9_]{0,31}$/ */
+      kind: string
+      subject: string
+      message: string
+      path?: string
+    }): Promise<number>
+    /** The partner comment threads on `items` (at most 500, else INVALID) of `collection`, oldest
+     *  first, keyed by the item as asked (an item with no comment has no key). Without `orgItem`
+     *  every organisation's thread (of `workspace`, or of every partner workspace) is read, each
+     *  row naming its organisation's linked item; with it, that organisation's only. `text` is
+     *  plain (tags removed, entities decoded). `fromPartner` = the author is a person of that
+     *  organisation (else staff). `replyTo` = the comment this one answers, else null (null for
+     *  every comment when the database is behind migration 605). Optional: older APIs do not
+     *  offer it. */
+    comments?(input: {
+      collection: string
+      items: string[]
+      orgItem?: string
+      workspace?: string
+    }): Promise<
+      Map<
+        string,
+        Array<{
+          id: string
+          orgItem: string
+          userId: string | null
+          fromPartner: boolean
+          text: string
+          replyTo: string | null
+          createdAt: string
+          updatedAt: string | null
+        }>
+      >
+    >
+    /** STAFF: a comment in the thread of the organisation linked to `orgItem` on a record (the
+     *  organisation must see it now). `text` is plain (at most 10000; core escapes it); `by` is
+     *  an active staff person (never a partner account, else NOT_ALLOWED). `replyTo` must be a
+     *  comment of the same thread (else INVALID; BUSY when the database is behind migration
+     *  605). With `firstReplyOnly` the parent comment's row is locked and an existing staff reply
+     *  to it makes this call a no-op answering that reply with `created: false`: two concurrent
+     *  answers make one comment. A new comment tells the organisation (comment_reply, fixed
+     *  text) unless `quiet`, refreshes the organisation's streams, and does NOT fire
+     *  `comments.onCreated` (the caller knows what it wrote). */
+    comment?(input: {
+      collection: string
+      item: string
+      orgItem: string
+      workspace?: string
+      text: string
+      by: string
+      replyTo?: string
+      firstReplyOnly?: boolean
+      quiet?: boolean
+    }): Promise<{ id: string; created: boolean }>
+    /** STAFF: changes the text of a staff comment in an organisation's thread (`text` plain, at
+     *  most 10000). The old text is kept as a version (the comment's history). A comment that is
+     *  not in an organisation's thread, was written by a person of the organisation, or is
+     *  deleted = NOT_FOUND. Quiet: nobody is told. */
+    editComment?(input: { id: string; text: string; by: string }): Promise<void>
+    /** Shares a file with the organisation linked to `orgItem` on a record. `as: 'code'`
+     *  (default) is an extension share, removable only by `unshareFile`; `as: 'partner_upload'`
+     *  records a file the organisation's own person uploaded (`by` = that active member, else
+     *  NOT_ALLOWED) so their organisation can list and open it. An existing identical share
+     *  answers `created: false`. Quiet: nobody is told. */
+    shareFile?(input: {
+      collection: string
+      item: string
+      fileId: string
+      orgItem: string
+      workspace?: string
+      as?: 'code' | 'partner_upload'
+      by?: string | null
+    }): Promise<{ id: number; created: boolean }>
+    /** Removes the extension ('code') file shares of a record from the organisation linked to
+     *  `orgItem` (every file, or only `fileId`); answers how many went. Staff shares and
+     *  organisation uploads are never touched. */
+    unshareFile?(input: {
+      collection: string
+      item: string
+      orgItem: string
+      workspace?: string
+      fileId?: string
+    }): Promise<number>
+    /** The file shares of a record (all sources), optionally of one organisation only
+     *  (`orgItem`; a share for every organisation has `orgItem: null`). */
+    fileShares?(input: {
+      collection: string
+      item: string
+      orgItem?: string
+      workspace?: string
+    }): Promise<Array<{ id: number; fileId: string; orgItem: string | null; source: string }>>
     /** The partner caller of a request to this extension's own route on a partner host (a
      *  prefix opened with partnerHosts.allowRoutes; the route already ran authentication): an
      *  active member of an active organisation of the workspace the host pins. Counts the same
@@ -1299,4 +1411,11 @@ export interface CommentCreatedEvent {
    *  the server built with the message escaped; any other `text` is what a person typed — escape
    *  it before putting it into HTML. */
   source: 'comment' | 'chat-copy'
+  /** Partner workspaces: the id of the partner organisation whose thread the comment is in; null
+   *  = an internal comment. Absent on an API older than the vendor-portal cleanup (treat like
+   *  null). For a comment a partner person wrote, `text` is the plain text they typed. */
+  partnerOrgId?: string | null
+  /** The linked item (its row of the workspace's organisation collection) of that organisation;
+   *  null for an internal comment. Absent on an older API. */
+  partnerOrgItem?: string | null
 }

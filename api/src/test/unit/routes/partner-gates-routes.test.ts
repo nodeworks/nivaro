@@ -19,6 +19,9 @@ const state = vi.hoisted(() => ({
   mays: new Map<string, string>(),
   previewOrg: new WeakMap<object, string>(),
   notified: [] as Array<{ orgId: string; ev: unknown }>,
+  commentEvents: [] as Array<Record<string, unknown>>,
+  touched: [] as Array<unknown[]>,
+  replyToOn: true,
   minted: 0
 }))
 
@@ -57,6 +60,21 @@ vi.mock('../../../services/partner/notify.js', () => ({
   notifyPartnerOrg: vi.fn(async (_app: unknown, orgId: string, ev: unknown) => {
     state.notified.push({ orgId, ev })
   })
+}))
+vi.mock('../../../services/comment-listeners.js', () => ({
+  commentCreated: vi.fn(async (ev: Record<string, unknown>) => {
+    state.commentEvents.push(ev)
+  })
+}))
+vi.mock('../../../services/partner/extension-api.js', () => ({
+  partnerTouchOrgThread: vi.fn(async (_app: unknown, ...args: unknown[]) => {
+    state.touched.push(args)
+    return 1
+  })
+}))
+vi.mock('../../../services/partner/thread.js', async (orig) => ({
+  ...(await orig<typeof import('../../../services/partner/thread.js')>()),
+  commentReplyToOn: vi.fn(async () => state.replyToOn)
 }))
 vi.mock('../../../services/partner/config.js', async (orig) => ({
   ...(await orig<typeof import('../../../services/partner/config.js')>()),
@@ -244,6 +262,9 @@ beforeEach(() => {
     [`${ORG_C}:quotes:1`, 'read']
   ])
   state.notified = []
+  state.commentEvents = []
+  state.touched = []
+  state.replyToOn = true
   state.minted = 0
   tables.nivaro_users = [{ id: 'staff', email: 's@x.test', first_name: 'Sam', status: 'active' }]
   tables.nivaro_partner_orgs = [
@@ -490,6 +511,127 @@ describe('internal comment routes', () => {
       expect(tables.nivaro_comments.some((c) => c.text === `to ${org}`)).toBe(false)
     }
     expect(state.notified).toHaveLength(1)
+  })
+
+  it('the org thread comment reaches extensions with the organisation, and refreshes that organisation only', async () => {
+    const a = await commentsApp('staff')
+    const ok = await a.inject({
+      method: 'POST',
+      url: '/comments',
+      payload: { collection: 'quotes', item: '1', text: 'reply to acme', partner_org_id: ORG_A }
+    })
+    expect(ok.statusCode).toBe(201)
+    expect(state.commentEvents).toHaveLength(1)
+    expect(state.commentEvents[0]).toMatchObject({
+      collection: 'quotes',
+      item: '1',
+      text: 'reply to acme',
+      author: 'staff',
+      partnerOrgId: ORG_A,
+      partnerOrgItem: 'item-a'
+    })
+    await vi.waitFor(() => expect(state.touched).toEqual([[ORG_A, 'quotes', '1']]))
+    // An internal comment names no organisation and touches none.
+    state.commentEvents = []
+    state.touched = []
+    await a.inject({
+      method: 'POST',
+      url: '/comments',
+      payload: { collection: 'quotes', item: '1', text: 'staff only' }
+    })
+    expect(state.commentEvents[0]).toMatchObject({ partnerOrgId: null, partnerOrgItem: null })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(state.touched).toEqual([])
+  })
+
+  it('a staff reply_to must be a live comment of the same organisation thread on the same record', async () => {
+    tables.nivaro_comments.push(
+      {
+        id: '11111111-0000-4000-8000-000000000001',
+        collection: 'quotes',
+        item: '1',
+        user: 'partner-a',
+        text: 'question',
+        partner_org_id: ORG_A
+      },
+      {
+        id: '11111111-0000-4000-8000-000000000002',
+        collection: 'quotes',
+        item: '2',
+        user: 'partner-a',
+        text: 'other record',
+        partner_org_id: ORG_A
+      },
+      {
+        id: '11111111-0000-4000-8000-000000000003',
+        collection: 'quotes',
+        item: '1',
+        user: 'x',
+        text: 'other org',
+        partner_org_id: ORG_B
+      },
+      {
+        id: '11111111-0000-4000-8000-000000000004',
+        collection: 'quotes',
+        item: '1',
+        user: 'staff',
+        text: 'internal',
+        partner_org_id: null
+      },
+      {
+        id: '11111111-0000-4000-8000-000000000005',
+        collection: 'quotes',
+        item: '1',
+        user: 'partner-a',
+        text: 'deleted',
+        partner_org_id: ORG_A,
+        deleted_at: new Date()
+      }
+    )
+    const a = await commentsApp('staff')
+    const send = (reply_to: unknown, over: Record<string, unknown> = {}) =>
+      a.inject({
+        method: 'POST',
+        url: '/comments',
+        payload: {
+          collection: 'quotes',
+          item: '1',
+          text: `answer ${String(reply_to)}`,
+          partner_org_id: ORG_A,
+          reply_to,
+          ...over
+        }
+      })
+    const ok = await send('11111111-0000-4000-8000-000000000001')
+    expect(ok.statusCode).toBe(201)
+    expect(
+      tables.nivaro_comments.find((c) => c.text === 'answer 11111111-0000-4000-8000-000000000001')
+        ?.reply_to
+    ).toBe('11111111-0000-4000-8000-000000000001')
+    for (const bad of [
+      '11111111-0000-4000-8000-000000000002', // another record
+      '11111111-0000-4000-8000-000000000003', // another organisation's thread
+      '11111111-0000-4000-8000-000000000004', // an internal comment
+      '11111111-0000-4000-8000-000000000005', // deleted
+      '11111111-0000-4000-8000-0000000000ff', // unknown
+      'not-an-id'
+    ]) {
+      const r = await send(bad)
+      expect(r.statusCode, bad).toBe(422)
+      expect(r.json().code).toBe('BAD_REPLY_TO')
+      expect(tables.nivaro_comments.some((c) => c.text === `answer ${bad}`)).toBe(false)
+    }
+    // A reply needs an organisation thread; a non-string / long id is a bad request.
+    expect(
+      (await send('11111111-0000-4000-8000-000000000001', { partner_org_id: null })).statusCode
+    ).toBe(400)
+    expect((await send(123 as never)).statusCode).toBe(400)
+    expect((await send('x'.repeat(37))).statusCode).toBe(400)
+    // A database behind migration 605 refuses the link rather than dropping it.
+    state.replyToOn = false
+    expect((await send('11111111-0000-4000-8000-000000000001')).statusCode).toBe(422)
+    // No reply_to: as before.
+    expect((await send(null)).statusCode).toBe(201)
   })
 
   it('stores the organisation id as stored, not as the request spelled it', async () => {
