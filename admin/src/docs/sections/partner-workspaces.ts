@@ -188,7 +188,21 @@ export const partnerWorkspacesGuide: DocSection = {
           '/api/partner/records/:collection/:id/comments',
           '`{text}` (plain text, 10,000 characters); needs `reply`. No mentions are parsed.'
         ],
-        ['GET', '/api/partner/notifications', 'The person’s partner notifications, newest 50.'],
+        [
+          'GET',
+          '/api/partner/notifications',
+          'The person’s partner notifications, newest 50; `?before=<id>` pages to older ones. Each row has `kind` (a core kind such as `share_added`, or one an extension sent) and `link` on the partner host.'
+        ],
+        [
+          'POST',
+          '/api/partner/me/authenticator',
+          '`{password}`: starts adding an authenticator app for a signed-in member who signs in with emailed codes. The password is checked with the same limits as sign-in; answers `{data:{qr, uri, secret}}`. The pending secret lives 10 minutes, bound to this session. `AUTHENTICATOR_ALREADY_ON` (409), `REAUTH_FAILED` (403), `RATE_LIMITED` (429).'
+        ],
+        [
+          'POST',
+          '/api/partner/me/authenticator/confirm',
+          '`{token}` from the app: turns the app on, turns emailed codes off, ends the person’s other sessions (this one stays), logs it and mails the person. Five wrong codes drop the pending secret. `AUTHENTICATOR_NOT_STARTED` (409), `CODE_INVALID` (400).'
+        ],
         [
           'POST',
           '/api/partner/notifications/read',
@@ -309,6 +323,10 @@ const stream = nivaro.partner.events((e) => {
         '`ctx.partners.members({ orgItem })`: the people of the organisation linked to a record of the organisation collection.',
         '`ctx.partners.touch({ collection, item, workspace?, orgItem?, minMay? })`: tells the partner event streams that a record changed when the change is not a field the partner sees (a round, an answer or a file kept in another table). It sends one `record_changed` with ids only, reaches every API replica, and is sent only to organisations that see the record at send time at `minMay` (default read) or above. `orgItem` keeps it to one organisation, so an organisation that still holds an older share (for example after the record moved to another organisation) hears nothing. Touches of the same record within about a second are sent as one event. It answers how many organisations see the record now and never throws: a failure is logged and answers 0.',
         '`ctx.partners.ensureOrg`, `invites`, `invite`, `approveInvite`, `revokeInvite`, `setMemberStatus`, `setOrgAdmin`, `resetFactor`: staff management through the same services as the admin pages. The extension checks its own staff permission first; core checks the input, that the target is a partner person, organisation or invitation (`NOT_FOUND` otherwise), and that the acting person is not a partner account.',
+        '`ctx.partners.notify({ orgItem, workspace?, userId?, collection?, item?, minMay?, kind, subject, message, path? })`: a partner notification in the extension’s own words (subject up to 200 characters, message stored up to 500), to the organisation’s active people, or one of them, and with `collection`/`item` only to people whose organisation sees that record now. `path` is a link on the partner host (default `/records/<collection>/<item>`). The extension owns the text: it must hold nothing the organisation may not read. Answers how many people were told.',
+        '`ctx.partners.comments({ collection, items, orgItem?, workspace? })`: the organisation threads of up to 500 records, each comment with its organisation, author, `fromPartner`, plain text, `replyTo` and times. `ctx.partners.comment({ collection, item, orgItem, text, by, replyTo?, firstReplyOnly?, quiet? })` posts a staff comment into that organisation’s thread (`firstReplyOnly` makes at most one staff reply to a comment, even when two people answer at once); `ctx.partners.editComment({ id, text, by })` edits a staff comment there and keeps its versions. A partner’s own comment fires `ctx.comments.onCreated` with `partnerOrgId` and `partnerOrgItem` set.',
+        '`ctx.partners.shareFile({ collection, item, fileId, orgItem, as?, by? })`, `unshareFile({ collection, item, orgItem, fileId? })` and `fileShares({ collection, item, orgItem? })`: file shares made by the extension (`code`, shown to the partner as from staff; `unshareFile` removes only these) or on behalf of a member who uploaded (`partner_upload`).',
+        '**Retention.** Partner people are never retention candidates, like machine accounts; staff or their organisation’s admins turn them off. The nightly directory check skips them too.',
         'The older extension account hooks (`registerAccountCheck`, `registerSecondFactor`, `registerAccountLister`, `startSetupSession`, `setPassword`) are deprecated: partner workspaces replace extension-managed accounts.'
       ]
     },
