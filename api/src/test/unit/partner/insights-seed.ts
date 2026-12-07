@@ -52,6 +52,16 @@ export async function insightsDb(): Promise<Knex> {
     t.dateTime('last_input')
     t.string('app', 40)
   })
+  await d.schema.createTable('nivaro_partner_presence', (t) => {
+    t.uuid('user_id').primary()
+    t.uuid('org_id').nullable()
+    t.boolean('is_online')
+    t.boolean('is_idle')
+    t.dateTime('last_seen')
+    t.dateTime('last_active')
+    t.dateTime('last_input')
+    t.string('display_name', 255)
+  })
   await d.schema.createTable('nivaro_api_logs', (t) => {
     t.increments('id')
     t.string('method', 10)
@@ -294,16 +304,16 @@ export async function insightsDb(): Promise<Knex> {
     rum(MOVER, ORG_B, '/bids', 'load', 9000),
     rum(STAFF, null, '/bids', 'load', 7000)
   ])
-  await d('user_presence').insert([
-    {
-      user_id: ANN,
-      is_online: true,
-      is_idle: false,
-      last_seen: new Date(),
-      last_active: ago(1),
-      app: 'partner'
-    }
-  ])
+  // A partner person's heartbeat lives in nivaro_partner_presence (migration 606).
+  await d('nivaro_partner_presence').insert({
+    user_id: ANN,
+    org_id: ORG_A,
+    is_online: true,
+    is_idle: false,
+    last_seen: new Date(),
+    last_active: ago(1),
+    display_name: 'Ann Acme'
+  })
   // A staff action on Acme's records is logged per organisation but is never team activity.
   await d('nivaro_partner_activity').insert({
     org_id: ORG_A,
