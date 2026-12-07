@@ -14,9 +14,14 @@ const { parseEvent, onPartnerEvent } = await import('../../../services/partner/b
 const { firePartnerReplaySignal, takePartnerAutoToken } = await import(
   '../../../services/partner/replay-auto.js'
 )
-const { memoryStore, resetAutoSignalsForTest, consumeAutoToken } = await import(
-  '../../../services/replay-auto-signals.js'
-)
+const {
+  memoryStore,
+  resetAutoSignalsForTest,
+  consumeAutoToken,
+  takeHourSlot,
+  fireReplaySignal,
+  AUTO_MAX_PER_HOUR
+} = await import('../../../services/replay-auto-signals.js')
 
 const caller = (userId: string) => ({
   userId,
@@ -86,6 +91,33 @@ describe('partner auto-record signal', () => {
     expect(
       await firePartnerReplaySignal(caller(ME), 'rage-click', { store: memoryStore() })
     ).toEqual({ sent: 0, reason: 'off' })
+  })
+
+  it('partners have their own hourly cap: a busy portal never spends staff auto recordings (final review M-4)', async () => {
+    const store = memoryStore()
+    // the staff hour is spent: partner signals still fire
+    for (let i = 0; i < AUTO_MAX_PER_HOUR; i++) await takeHourSlot(store)
+    expect(await takeHourSlot(store)).toBe(false)
+    expect((await firePartnerReplaySignal(caller(ME), 'rage-click', { store })).sent).toBe(1)
+
+    // a fresh store: partners spend their own hour; staff still have theirs
+    const other = memoryStore()
+    for (let i = 0; i < AUTO_MAX_PER_HOUR; i++) {
+      const id = `55555555-5555-4555-8555-${String(i).padStart(12, '0')}`
+      expect((await firePartnerReplaySignal(caller(id), 'rage-click', { store: other })).sent).toBe(
+        1
+      )
+    }
+    expect(await firePartnerReplaySignal(caller(OTHER), 'rage-click', { store: other })).toEqual({
+      sent: 0,
+      reason: 'cap'
+    })
+    const staff = await fireReplaySignal(
+      'rage-click',
+      { userIds: ['66666666-6666-4666-8666-666666666666'] },
+      { store: other, emit: () => {} }
+    )
+    expect(staff.sent).toBe(1)
   })
 
   it('a relayed replay_record must have the exact shape', () => {

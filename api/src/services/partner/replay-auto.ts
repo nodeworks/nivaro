@@ -15,8 +15,9 @@ import type { PartnerCaller } from './types.js'
  * Auto-record on a signal (#1371) for partner portal people — the equivalent of what the staff
  * app gets over its socket. A rage click or a dead-click burst in the portal (POST
  * /api/partner/telemetry/rum) asks THAT person's portal to record the next minutes, under the
- * same instance rules as staff (replay_auto_signals on, one per person per ten minutes, the
- * instance's hourly cap, a single-use token minted for the person and signal).
+ * same instance rules as staff (replay_auto_signals on, one per person per ten minutes, an hourly
+ * cap of the same size kept apart from the staff one, a single-use token minted for the person
+ * and signal).
  *
  * The token never leaves the server: it is kept under the person (and the app) for its two-minute
  * life, and the portal is told only the signal (partner event `replay_record`). The portal then
@@ -25,6 +26,10 @@ import type { PartnerCaller } from './types.js'
  */
 
 const PENDING_TTL_S = 120
+/** The partner portal's own hourly cap bucket (final review M-4): a busy portal never spends the
+ *  staff app's auto recordings, and staff never spend the portal's. Same size per hour. */
+const partnerHourKey = (now: number) =>
+  `nvr:replay-auto-partner-hour:${currentTenantKey()}:${new Date(now).toISOString().slice(0, 13)}`
 const pendingKey = (userId: string) =>
   `replay:auto:partner:${currentTenantKey()}:${String(userId).toUpperCase()}`
 
@@ -43,6 +48,7 @@ export async function firePartnerReplaySignal(
         store,
         // Never a crowd on a page: a partner signal asks the person who raged only.
         usersOnPrefixes: () => [],
+        capKey: partnerHourKey,
         emit: (userId, payload) => {
           void store
             .set(pendingKey(userId), payload.token, 'EX', PENDING_TTL_S)

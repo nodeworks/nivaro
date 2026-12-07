@@ -125,9 +125,14 @@ export async function autoSignalsOn(now = Date.now()): Promise<boolean> {
 
 const hourKey = (now: number) => `replay:auto:hour:${new Date(now).toISOString().slice(0, 13)}`
 
-/** One slot of the hourly instance cap; false once the hour is spent. */
-export async function takeHourSlot(store: AutoStore, now = Date.now()): Promise<boolean> {
-  const key = hourKey(now)
+/** One slot of the hourly instance cap; false once the hour is spent. `capKey` names another
+ *  hour bucket (the partner portal keeps its own, services/partner/replay-auto.ts). */
+export async function takeHourSlot(
+  store: AutoStore,
+  now = Date.now(),
+  capKey: (now: number) => string = hourKey
+): Promise<boolean> {
+  const key = capKey(now)
   const n = await store.incr(key)
   if (n === 1) await store.expire(key, 3600)
   return n <= AUTO_MAX_PER_HOUR
@@ -200,6 +205,8 @@ export interface SignalDeps {
   emit?: (userId: string, payload: { signal: AutoSignal; minutes: number; token: string }) => void
   usersOnPrefixes?: (prefixes: string[]) => string[]
   now?: number
+  /** The hourly cap's key for this hour (default: the instance's staff bucket). */
+  capKey?: (now: number) => string
 }
 
 /**
@@ -232,7 +239,7 @@ export async function fireReplaySignal(
     let sent = 0
     for (const userId of people) {
       if (!(await claimPerson(store, userId))) continue
-      if (!(await takeHourSlot(store, deps.now))) return { sent, reason: 'cap' }
+      if (!(await takeHourSlot(store, deps.now, deps.capKey))) return { sent, reason: 'cap' }
       const token = await mintAutoToken(store, userId, signal)
       emit(userId, { signal, minutes: AUTO_MINUTES, token })
       sent++
