@@ -5,6 +5,7 @@ import { partnerConfig } from '../../services/partner/config.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
 import { partnerReadableFields } from '../../services/partner/field-view.js'
 import type { PartnerCaller } from '../../services/partner/types.js'
+import { partnerSecondFactor } from '../../services/partner-accounts.js'
 import { getUser, updateUser } from '../../services/users.js'
 import { partnerCallerChain } from './guard.js'
 
@@ -47,6 +48,10 @@ async function profile(caller: PartnerCaller, userId: string) {
   ])
   if (!user || !org) throw refuse('NOT_FOUND')
   const u = user as unknown as Record<string, unknown>
+  // The second sign-in step the person has: the authenticator app, the emailed code, or none yet.
+  // A check that cannot answer is BUSY (never "none": the portal would offer to add a factor).
+  const factor = await partnerSecondFactor({ id: u.id, totp_enabled: u.totp_enabled })
+  if (factor === 'unknown') throw refuse('BUSY')
   return {
     id: String(u.id),
     email: String(u.email ?? ''),
@@ -54,7 +59,8 @@ async function profile(caller: PartnerCaller, userId: string) {
     last_name: text(u.last_name),
     phone: text(u.phone),
     org: { id: String(org.id), name: String(org.name ?? '') },
-    is_org_admin: !!caller.isOrgAdmin
+    is_org_admin: !!caller.isOrgAdmin,
+    second_factor: factor
   }
 }
 

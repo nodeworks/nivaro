@@ -268,7 +268,8 @@ describe('partner audit rows', () => {
       'upload',
       'invite',
       'team_change',
-      'profile'
+      'profile',
+      'factor_change'
     ]) {
       const t = partnerAuditTitle(`partner_${a}`, 'Acme Supply')
       expect(t).toContain('Acme Supply')

@@ -640,6 +640,7 @@ export const securityRetentionPolicies: DocSection = {
         'No sign-in since the cutoff: `nivaro_users.last_access` is empty or older than the threshold (months). A recent sign-in always protects. The activity log is not read.',
         '**Left the company** (option `require_directory_gone`, Settings: "Only people who have left the company"): directory sync marks the account `missing` or `disabled` (`nivaro_users.directory_status`), with a verdict taken in the last 7 days.',
         'Not a machine account (`account_kind` set, or an integration/bot address) — an idle integration is not a leaver.',
+        'Partner people (members of a partner workspace organisation) are never retention candidates, like machine accounts: staff or their organisation\'s admins turn them off. The run counts them as "partner people" kept out. A run that cannot read the partner membership refuses (nothing is judged or written), because redaction cannot be undone.',
         'Not under an active legal hold, not already redacted, and not in the protected addresses or roles.'
       ]
     },

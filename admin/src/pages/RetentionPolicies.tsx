@@ -94,6 +94,7 @@ interface RunResultData {
 
 const SKIP_LABELS: Record<string, string> = {
   machine: 'integration / service accounts',
+  partner: 'partner people',
   excluded: 'protected addresses or roles',
   signed_in: 'signed in since the cutoff',
   directory_present: 'still in the directory (or not checked recently)',

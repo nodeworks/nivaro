@@ -52,7 +52,7 @@ vi.mock('../../services/retention.js', () => ({
     dryRun: true,
     cutoff: '2023-11-08T00:00:00.000Z',
     candidates: [],
-    skipped: { machine: 0, excluded: 0, signed_in: 0, directory_present: 0 }
+    skipped: { machine: 0, partner: 0, excluded: 0, signed_in: 0, directory_present: 0 }
   })
 }))
 

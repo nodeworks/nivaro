@@ -547,6 +547,8 @@ describe('partner host name (source)', () => {
       'routes/auth.ts',
       'routes/partner-auth.ts',
       'routes/partner/guard.ts',
+      // The password re-check counts failures on this host's own sign-in counters.
+      'services/partner/authenticator.ts',
       'services/partner/extension-api.ts',
       'services/partner/invites.ts'
     ])

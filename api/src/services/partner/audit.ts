@@ -28,6 +28,7 @@ export type PartnerAuditAction =
   | 'invite'
   | 'team_change'
   | 'profile'
+  | 'factor_change'
 
 /** One read per person per record per day. */
 const READ_FOLD_SECONDS = 86400
@@ -116,7 +117,8 @@ const ACTION_TEXT: Record<PartnerAuditAction, string> = {
   unshare: 'Partner unshared this record',
   invite: 'Partner invited a colleague',
   team_change: 'Partner changed their team',
-  profile: 'Partner changed their profile'
+  profile: 'Partner changed their profile',
+  factor_change: 'Partner changed their sign-in step'
 }
 
 /**

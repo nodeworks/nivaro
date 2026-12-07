@@ -417,6 +417,17 @@ describe('partner account sign-in', () => {
     expect((await get('/api/auth/me', PORTAL, cookie)).statusCode).toBe(401)
   })
 
+  it('an emailed-code member who adds an authenticator signs in with the app code next time', async () => {
+    // What POST /api/partner/me/authenticator/confirm leaves: totp_enabled and a secret. The
+    // emailed factor is also left ON here (the worst case): TOTP is asked first regardless.
+    const pe = h.users.find((u) => u.id === 'U-PE')
+    Object.assign(pe as object, { totp_enabled: true, totp_secret: 'S' })
+    const res = await login(PORTAL, 'pe@supplier.test')
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ ok: true, totp_required: true })
+    expect((await get('/api/auth/me', PORTAL, cookieOf(res))).statusCode).toBe(401)
+  })
+
   it('email second factor: parks a pending email code, not signed in', async () => {
     const res = await login(PORTAL, 'pe@supplier.test')
     expect(res.statusCode).toBe(200)

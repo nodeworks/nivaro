@@ -72,6 +72,7 @@ const { up } = await import('../../db/migrations/603_partner_workspaces.js')
 const cfg = await import('../../services/partner/config.js')
 const hosts = await import('../../services/partner-hosts.js')
 const users = await import('../../services/users.js')
+const accounts = await import('../../services/partner-accounts.js')
 const audit = await import('../../services/partner/audit.js')
 const { partnerApiRoutes } = await import('./index.js')
 
@@ -185,6 +186,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  accounts.resetPartnerAccountsForTest()
   state.callers.clear()
   state.accountStates.clear()
   state.callers.set('user-a', CALLER_A)
@@ -214,9 +216,33 @@ describe('GET /me', () => {
         last_name: 'Lee',
         phone: null,
         org: { id: ORG_A, name: 'Org A' },
-        is_org_admin: true
+        is_org_admin: true,
+        second_factor: null
       }
     })
+  })
+
+  it('second_factor says which sign-in step the person has: totp, email or null', async () => {
+    const factor = async () =>
+      (await app.inject({ method: 'GET', url: '/api/partner/me', headers: as('user-a') })).json()
+        .data.second_factor
+    expect(await factor()).toBeNull()
+    state.users.get('user-a')!.totp_enabled = true
+    expect(await factor()).toBe('totp')
+    // The authenticator wins over a registered emailed-code check.
+    accounts.registerPartnerSecondFactor(async () => 'email')
+    expect(await factor()).toBe('totp')
+    state.users.get('user-a')!.totp_enabled = false
+    expect(await factor()).toBe('email')
+  })
+
+  it('a second-factor check that cannot answer is BUSY, never "none"', async () => {
+    accounts.registerPartnerSecondFactor(async () => {
+      throw new Error('boom')
+    })
+    const res = await app.inject({ method: 'GET', url: '/api/partner/me', headers: as('user-a') })
+    expect(res.statusCode).toBe(503)
+    expect(res.json().error.code).toBe('BUSY')
   })
 
   it('an internal host answers 404; no user answers 401 NOT_ALLOWED', async () => {

@@ -1,0 +1,6 @@
+{% layout 'base' %}
+{% block content %}
+{% render 'partials/heading', text: 'An authenticator app now gives your sign-in codes' %}
+<p style="margin:0 0 18px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#475569;">Hi {{ first_name | default: 'there' }}, an authenticator app now gives your sign-in codes on {{ host }}. Emailed codes are off, and your other sessions were signed out.</p>
+<p style="margin:0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:1.5;color:#64748b;">If this wasn't you, contact the people who manage your account.</p>
+{% endblock %}

@@ -142,6 +142,8 @@ function fill(url: string): string {
 const PARTNER_API = [
   'GET /api/partner/me',
   'PATCH /api/partner/me',
+  'POST /api/partner/me/authenticator',
+  'POST /api/partner/me/authenticator/confirm',
   'GET /api/partner/workspace',
   'GET /api/partner/records/:collection',
   'POST /api/partner/records/:collection',
