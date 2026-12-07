@@ -121,6 +121,14 @@ describe('staff outside routes', () => {
     ).toEqual([U(fx.USER_A), U(fx.USER_A3)].sort())
   })
 
+  it('reach by the linked item alone finds the one organisation', async () => {
+    const r = await app.inject({ method: 'GET', url: '/api/chat/outside/reach?org_item=s1' })
+    expect(r.json().data).toMatchObject({ org_id: U(fx.ORG_A), may_start: true, reason: null })
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/chat/outside/reach?org_item=nope' })).statusCode
+    ).toBe(404)
+  })
+
   it('staff the org may not reach see no people and cannot start', async () => {
     holder.me = fx.STAFF2
     const r = await app.inject({ method: 'GET', url: `/api/chat/outside/reach?org_id=${fx.ORG_A}` })
