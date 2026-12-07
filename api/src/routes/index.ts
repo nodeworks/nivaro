@@ -28,6 +28,7 @@ import { activityTrailRoutes } from './activity-trail.js'
 import { activityViewRoutes } from './activity-views.js'
 import { addendumsRoutes } from './addendums.js'
 import { adminPartnerRoutes } from './admin-partner.js'
+import { adminPartnerInsightsRoutes } from './admin-partner-insights.js'
 import { agentQuestionRoutes } from './agent-questions.js'
 import { agentTriggerRoutes } from './agent-triggers.js'
 import { aiRoutes } from './ai.js'
@@ -673,6 +674,7 @@ export async function registerRoutes(app: FastifyInstance) {
   // and its administration (admins).
   await app.register(partnerApiRoutes, { prefix: '/partner' })
   await app.register(adminPartnerRoutes, { prefix: '/admin/partner' })
+  await app.register(adminPartnerInsightsRoutes, { prefix: '/admin/partner' })
   await app.register(aiRoutes, { prefix: '/ai' })
   await app.register(aiQualityRoutes, { prefix: '/ai' })
   await app.register(aiCallLogRoutes, { prefix: '/ai' })
