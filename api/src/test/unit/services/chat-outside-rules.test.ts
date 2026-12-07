@@ -378,6 +378,35 @@ describe('memberships', () => {
   })
 })
 
+describe('edits, reactions and deletes (review M-1, M-8)', () => {
+  it('a read-only outside DM refuses edits and reactions; an admin outside it cannot delete', async () => {
+    const a = Fastify()
+    await a.register(chatRoutes, { prefix: '/api/chat' })
+    const room = await group([fx.STAFF, fx.USER_A], 'outside_dm')
+    const row = await post(staff, room, 'draft')
+    hook = []
+    reach.forgetPartnerReach()
+    let r = await a.inject({
+      method: 'PATCH',
+      url: `/api/chat/messages/${row.id}`,
+      payload: { message: 'changed' }
+    })
+    expect(r.statusCode).toBe(409)
+    expect(r.json().code).toBe('OUTSIDE_READ_ONLY')
+    r = await a.inject({
+      method: 'POST',
+      url: `/api/chat/messages/${row.id}/reactions`,
+      payload: { emoji: '👍' }
+    })
+    expect(r.statusCode).toBe(409)
+    holder.me = fx.ADMIN
+    holder.admin = true
+    r = await a.inject({ method: 'DELETE', url: `/api/chat/messages/${row.id}` })
+    expect(r.statusCode).toBe(403)
+    expect((await d('chat_messages').where({ id: row.id }).first()).deleted_at).toBeNull()
+  })
+})
+
 describe('huddles and polls', () => {
   it('huddle start on an outside room', async () => {
     const room = await group([fx.USER_A, fx.STAFF])

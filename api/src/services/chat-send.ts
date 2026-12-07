@@ -614,8 +614,8 @@ async function postInner(
   }
 
   if (!system && senderId) {
-    void fanOut(app, actor, row, parsedRoom, !!outside).catch((err) =>
-      app.log.warn({ err, room }, 'chat fan-out failed')
+    void fanOut(app, actor, row, parsedRoom, outside ? { orgId: outside.orgId } : null).catch(
+      (err) => app.log.warn({ err, room }, 'chat fan-out failed')
     )
     // Sending is also reading; writing in an archived room brings it back.
     if (user && String(user.id).toUpperCase() === String(senderId).toUpperCase()) {
@@ -665,7 +665,7 @@ async function fanOut(
   actor: PostChatActor,
   row: ChatRow,
   parsedRoom: ReturnType<typeof parseRoom>,
-  outside = false
+  outside: { orgId: string } | null = null
 ): Promise<void> {
   const { notifyUser } = await import('./notification-channels.js')
   const room = row.room
@@ -675,8 +675,22 @@ async function fanOut(
   const told = new Set<string>([senderId.toUpperCase()])
   // Partner accounts get only partner-category notices (services/partner/chat-notify.ts tells
   // them about outside-room messages): the staff notices below never name one.
-  const { partnerAccountIds } = await import('./partner-accounts.js')
-  for (const p of await partnerAccountIds()) told.add(p)
+  const { partnerAccountIdsOrNull } = await import('./partner-accounts.js')
+  for (const p of (await partnerAccountIdsOrNull()) ?? []) told.add(p)
+  if (outside) {
+    // The list may be stale or unread: an outside room's own partner people are read here, and
+    // when even that fails nobody in the room gets a staff notice.
+    const members = (
+      (await db('nivaro_chat_memberships').where({ room }).select('user')) as Array<{
+        user: unknown
+      }>
+    ).map((m) => String(m.user).toUpperCase())
+    try {
+      for (const p of await partnerIdsAmong(members)) told.add(p)
+    } catch {
+      for (const m of members) told.add(m)
+    }
+  }
 
   // ── DMs: push (grouped per room, inline reply), OOO auto-reply, email fallback
   if (parsedRoom.kind === 'dm') {
@@ -878,6 +892,9 @@ async function fanOut(
         room_kind: parsedRoom.kind,
         room_prefix: parsedRoom.kind === 'entity' ? (parsedRoom.prefix ?? null) : null,
         room_token: parsedRoom.kind === 'entity' ? (parsedRoom.token ?? null) : null,
+        // Partner chat: a room shared with an outside organisation says so (and which one).
+        outside: !!outside,
+        partner_org_id: outside?.orgId ?? null,
         message_id: row.id,
         parent_id: row.parent_id,
         sender: senderId,

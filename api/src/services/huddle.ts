@@ -116,7 +116,6 @@ function keys(tenant: string | null, room: string) {
   }
 }
 
-/** Rooms a huddle may run in: channels, General, record rooms and, since #2843, direct messages. */
 /** Partner chat: whether huddles are refused in `room` (an outside room), loaded lazily so this
  *  module stays light. */
 async function outsideHuddleRefusedLazy(room: string): Promise<boolean> {
@@ -124,6 +123,7 @@ async function outsideHuddleRefusedLazy(room: string): Promise<boolean> {
   return outsideHuddleRefused(room)
 }
 
+/** Rooms a huddle may run in: channels, General, record rooms and, since #2843, direct messages. */
 export function huddleRoomKind(room: string): 'ok' | 'dm' | 'bad' {
   if (typeof room !== 'string' || !room || room.length > ROOM_MAX) return 'bad'
   const kind = parseRoom(room).kind

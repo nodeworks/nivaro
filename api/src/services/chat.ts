@@ -548,6 +548,8 @@ async function computeVisibility(user: User, room: string): Promise<boolean> {
   if (partner) {
     if (partner.state !== 'active' || !partner.orgActive || !partner.orgId) return false
     if (!outside || outside.orgId !== partner.orgId) return false
+    const ch = await channelByKey(room.slice(3)).catch(() => undefined)
+    if (!ch || ch.is_archived) return false
     return isRoomMember(user.id, room)
   }
   if (outside) {

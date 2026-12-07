@@ -42,6 +42,7 @@ import { OUTSIDE_CHANNEL_KEY_RE, outsideRoomOf } from '../services/chat-outside.
 import {
   outsideBody,
   outsideMemberRefusal,
+  outsideSendRefusal,
   outsideStatus,
   partnerIdsAmong
 } from '../services/chat-outside-rules.js'
@@ -521,6 +522,12 @@ export async function chatRoutes(app: FastifyInstance) {
     const msg = await loadVisibleMessage(Number(req.params.id), !!req.isAdmin)
     if (!msg) return reply.code(404).send({ error: 'Not found' })
     if (!(await canSeeRoom(req.user!, String(msg.room)))) return reply.code(403).send(forbidden)
+    // Partner chat: a reaction in an outside room follows the send rules (read-only = none).
+    const reactRefused = await outsideSendRefusal(String(msg.room), String(req.user!.id))
+    if (reactRefused)
+      return reply
+        .code(reactRefused.statusCode)
+        .send({ error: reactRefused.message, code: reactRefused.code })
     const emoji = String((req.body as { emoji?: string })?.emoji ?? '')
     if (!REACTION_EMOJI.has(emoji) && !(await customEmojiExists(emoji)))
       return reply.code(400).send({ error: 'Unknown reaction' })
@@ -549,6 +556,12 @@ export async function chatRoutes(app: FastifyInstance) {
       return reply.code(403).send({ error: 'You can only edit your own messages' })
     }
     if (msg.deleted_at) return reply.code(400).send({ error: 'Message was deleted' })
+    // Partner chat: an edit in an outside room follows the send rules (read-only = no edits).
+    const editRefused = await outsideSendRefusal(String(msg.room), String(req.user!.id))
+    if (editRefused)
+      return reply
+        .code(editRefused.statusCode)
+        .send({ error: editRefused.message, code: editRefused.code })
     const body = req.body as { message?: string; no_preview?: boolean }
     // Removing (or restoring) a link preview is the sender's call at any time
     // and is not an edit of the words.
@@ -600,6 +613,15 @@ export async function chatRoutes(app: FastifyInstance) {
     if (!own && !req.isAdmin) {
       return reply.code(403).send({ error: 'You can only delete your own messages' })
     }
+    // Partner chat: in a room shared with an outside organisation an admin acts as a member,
+    // never by id from outside it (the compliance view is the admin's way in).
+    if (
+      !own &&
+      String(msg.room).startsWith('ch:out-') &&
+      (await outsideRoomOf(String(msg.room)).catch(() => true)) &&
+      !(await canSeeRoom(req.user!, String(msg.room)))
+    )
+      return reply.code(403).send(forbidden)
     // a repeat delete hits a tombstone: nothing left to version
     // (changeChatMessage skips the version when the locked row is already one)
     await changeChatMessage(Number(msg.id), 'delete', req.user!.id, async (trx) => {
@@ -872,6 +894,7 @@ export async function chatRoutes(app: FastifyInstance) {
       closes_at?: string | null
       parent_id?: number | null
     }
+    if (!(await canSeeRoom(req.user!, String(b.room ?? '')))) return reply.code(403).send(forbidden)
     if (await outsideRoomOf(String(b.room ?? '')).catch(() => true))
       return reply.code(409).send(outsideBody('OUTSIDE_ROOM_LOCKED'))
     const via = mcpAppLabel(req)

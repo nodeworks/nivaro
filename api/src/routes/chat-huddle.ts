@@ -38,7 +38,7 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
     const raw = String((req.query as { room?: string }).room ?? '')
     const room = huddleRoomKind(raw) === 'ok' ? raw : null
     // Partner chat: no huddles in rooms shared with an outside organisation yet (part B).
-    if (room && (await outsideHuddleRefused(room)))
+    if (room && (await canSeeRoom(req.user!, room)) && (await outsideHuddleRefused(room)))
       return reply.code(409).send(outsideBody('OUTSIDE_HUDDLE_NOT_YET'))
     const data = await iceServersFor(String(req.user!.id), room, (r) => canSeeRoom(req.user!, r))
     return reply.send({ data })

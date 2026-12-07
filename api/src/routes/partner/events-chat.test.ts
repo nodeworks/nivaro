@@ -111,9 +111,9 @@ beforeAll(async () => {
   await app.register(partnerApiRoutes, { prefix: '/api/partner' })
   await app.listen({ port: 0, host: '127.0.0.1' })
   port = (app.server.address() as { port: number }).port
-})
+}, 60_000)
 afterAll(async () => {
-  await app.close()
+  await app?.close()
   resetPartnerHostsForTest()
   await d.destroy()
 })
