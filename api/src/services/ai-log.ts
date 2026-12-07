@@ -161,13 +161,14 @@ function insertCallRow(
 function beginAiCall(provider: AiProviderKind, params: MessageParams) {
   const meta = currentTraceMeta()
   // Read at the START: a stream finishes outside the caller's context.
-  const callMeta = serializeAiCallMeta(currentAiCallMeta())
+  const rawCallMeta = currentAiCallMeta()
+  const callMeta = serializeAiCallMeta(rawCallMeta)
   const started = performance.now()
   const base = {
     created_at: new Date(),
     request_id: meta?.id ?? null,
     user: meta?.userId ?? null,
-    feature: featureFromRoute(meta?.urlHint ?? null),
+    feature: rawCallMeta?.feature || featureFromRoute(meta?.urlHint ?? null),
     route: meta?.urlHint?.slice(0, 300) ?? null,
     provider,
     model: String(params.model ?? ''),

@@ -1,4 +1,5 @@
 import { db } from '../db/index.js'
+import { currentAiCallMeta } from './ai-call-meta.js'
 import type { AiSettingsRow } from './ai-client.js'
 import { costOf, featureFromRoute, setPriceOverrides } from './ai-log.js'
 import { normalizeRouting, type RoutingConfig } from './ai-routing.js'
@@ -375,7 +376,7 @@ export async function subjectFromTrace(): Promise<BudgetSubject> {
   return {
     userId,
     roleId: userId ? await roleOf(userId) : null,
-    feature: featureFromRoute(meta?.urlHint ?? null)
+    feature: currentAiCallMeta()?.feature || featureFromRoute(meta?.urlHint ?? null)
   }
 }
 
