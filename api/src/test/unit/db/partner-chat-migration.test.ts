@@ -12,7 +12,8 @@ const USER = '22222222-2222-4222-8222-222222222222'
 const TABLES = [
   'nivaro_chat_outside_rooms',
   'nivaro_partner_team_staff',
-  'nivaro_partner_staff_visibility'
+  'nivaro_partner_staff_visibility',
+  'nivaro_partner_presence'
 ]
 
 describe('migration 606: partner chat', () => {
@@ -29,7 +30,7 @@ describe('migration 606: partner chat', () => {
     await db.destroy()
   })
 
-  it('creates the three tables, re-runnable', async () => {
+  it('creates the four tables, re-runnable', async () => {
     await up(db)
     await up(db)
     for (const t of TABLES) expect(await db.schema.hasTable(t)).toBe(true)
@@ -75,7 +76,7 @@ describe('migration 606: partner chat', () => {
     expect(Boolean(r.visible)).toBe(false)
   })
 
-  it('down drops all three, re-runnable', async () => {
+  it('down drops all four, re-runnable', async () => {
     await down(db)
     await down(db)
     for (const t of TABLES) expect(await db.schema.hasTable(t)).toBe(false)

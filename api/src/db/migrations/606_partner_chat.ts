@@ -21,6 +21,11 @@ import { utcNow } from '../dialect.js'
  *  - nivaro_partner_staff_visibility  per admin: shown to partner people (presence, people list,
  *                                     team rooms). Never a column on nivaro_users (EFP production
  *                                     replicates that table).
+ *  - nivaro_partner_presence          a partner person's heartbeat (online / idle / last active),
+ *                                     kept apart from the user_presence collection so no generic
+ *                                     read (items, GraphQL, profile) can list vendor people; read
+ *                                     only through services/partner/presence.ts and the filtered
+ *                                     staff Online list.
  */
 export async function up(knex: Knex): Promise<void> {
   if (!(await knex.schema.hasTable('nivaro_chat_outside_rooms')))
@@ -55,11 +60,25 @@ export async function up(knex: Knex): Promise<void> {
       t.uuid('set_by').nullable()
       t.dateTime('set_at').notNullable().defaultTo(utcNow(knex))
     })
+
+  if (!(await knex.schema.hasTable('nivaro_partner_presence')))
+    await knex.schema.createTable('nivaro_partner_presence', (t) => {
+      t.uuid('user_id').primary()
+      t.uuid('org_id').nullable()
+      t.boolean('is_online').notNullable().defaultTo(false)
+      t.boolean('is_idle').notNullable().defaultTo(false)
+      t.dateTime('last_seen').nullable()
+      t.dateTime('last_active').nullable()
+      t.dateTime('last_input').nullable()
+      t.string('display_name', 255).nullable()
+      t.index(['last_seen'], 'ix_partner_presence_last_seen')
+    })
 }
 
 /** Development and test use only. */
 export async function down(knex: Knex): Promise<void> {
   for (const table of [
+    'nivaro_partner_presence',
     'nivaro_partner_staff_visibility',
     'nivaro_partner_team_staff',
     'nivaro_chat_outside_rooms'

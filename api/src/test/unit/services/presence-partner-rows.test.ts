@@ -52,25 +52,26 @@ beforeEach(async () => {
     .where({ workspace_id: fx.WS })
     .update({ branding: JSON.stringify({ member_noun: 'Vendor' }) })
   const now = new Date()
-  await d('user_presence').insert([
+  // Vendor heartbeats live in their own table; staff in user_presence.
+  await d('nivaro_partner_presence').insert([
     {
       user_id: U(fx.USER_A),
+      org_id: U(fx.ORG_A),
       display_name: 'Ann Acme',
-      app: 'partner',
-      current_path: '/records/quotes/1',
-      role_name: 'Partner',
       is_online: true,
       last_seen: now,
       last_active: now
     },
     {
       user_id: U(fx.USER_B),
+      org_id: U(fx.ORG_B),
       display_name: 'Bob Bolt',
-      app: 'partner',
       is_online: true,
       last_seen: now,
       last_active: now
-    },
+    }
+  ])
+  await d('user_presence').insert([
     {
       user_id: U(fx.STAFF2),
       display_name: 'Tia',

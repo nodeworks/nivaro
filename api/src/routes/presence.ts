@@ -1049,7 +1049,21 @@ async function loadPresenceBase(app: FastifyInstance): Promise<PresenceBase> {
   const connected = await import('../plugins/socketio.js')
     .then((m) => m.isUserConnected)
     .catch(() => undefined)
-  const rows = await withoutMachineAccounts(onlineByRowOrSocket(await readOnlineRows(), connected))
+  const staffRows = await withoutMachineAccounts(
+    onlineByRowOrSocket(await readOnlineRows(), connected)
+  )
+  // Partner chat: vendor heartbeats live in their own table (services/partner/presence.ts);
+  // their rows join here and are filtered per viewer by reach (personAnswer).
+  const { partnerPresenceRows } = await import('../services/partner/presence.js')
+  const partnerRows = await partnerPresenceRows(new Date(Date.now() - ONLINE_WINDOW_MS))
+  const partnerIds = new Set(partnerRows.map((r) => upper(r.user_id)))
+  const rows = [...staffRows.filter((r) => !partnerIds.has(upper(r.user_id))), ...partnerRows]
+  if (partnerRows.length)
+    rows.sort(
+      (a, b) =>
+        String(a.display_name ?? '').localeCompare(String(b.display_name ?? '')) ||
+        upper(a.user_id).localeCompare(upper(b.user_id))
+    )
 
   let cfg: { fields?: string[]; scope_dimensions?: string[] } | null = null
   try {
@@ -1675,9 +1689,21 @@ export async function presenceOnlineRoutes(app: FastifyInstance) {
     const visible = [...(await visibleToViewer(req.user!, !!req.isAdmin, ids))]
     if (visible.length === 0) return reply.send({ data: [] })
     const [presenceRows, userRows] = await Promise.all([
-      db('user_presence').whereIn('user_id', visible).select('user_id', 'last_seen') as Promise<
-        Array<{ user_id: string; last_seen: Date | null }>
-      >,
+      Promise.all([
+        db('user_presence').whereIn('user_id', visible).select('user_id', 'last_seen') as Promise<
+          Array<{ user_id: string; last_seen: Date | null }>
+        >,
+        // Partner chat: a vendor person's last seen is in their own heartbeat table.
+        (async () => {
+          try {
+            return (await db('nivaro_partner_presence')
+              .whereIn('user_id', visible)
+              .select('user_id', 'last_seen')) as Array<{ user_id: string; last_seen: Date | null }>
+          } catch {
+            return []
+          }
+        })()
+      ]).then(([staff, partner]) => [...staff, ...partner]),
       db('nivaro_users')
         .whereIn('id', visible)
         .select(

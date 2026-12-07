@@ -1,4 +1,3 @@
-import { insertReturningId } from '../../db/dialect/ef.js'
 import { db } from '../../db/index.js'
 import { PRESENCE_ONLINE_WINDOW_MS } from '../presence-sockets.js'
 import { presenceOverrideAway, presenceRowIdle } from '../presence-stuck.js'
@@ -7,14 +6,16 @@ import { announcePresenceToPartners } from './chat-live.js'
 import type { PartnerCaller } from './types.js'
 
 /**
- * Partner presence (partner chat): a partner person's heartbeat writes the same `user_presence`
- * store staff presence uses, with `app = 'partner'` and no page (`current_path` null) — the
- * organisation is read at read time from nivaro_partner_members, never stored on the row. A
- * change of online / idle tells staff Online lists (presence:changed) and the partner streams.
- * `presenceOf` reads the store the way the staff Online list does: online within
- * PRESENCE_ONLINE_WINDOW_MS, idle after 5 minutes without activity (or "Appear away").
+ * Partner presence (partner chat): a partner person's heartbeat lives in its own table,
+ * `nivaro_partner_presence` (migration 606) — never in the `user_presence` collection, so no
+ * generic read (items, GraphQL, the profile) can list vendor people; it is read only here and by
+ * the reach-filtered staff Online list. No page is ever stored. A change of online / idle tells
+ * staff Online lists (presence:changed) and the partner streams. `presenceOf` reads both stores
+ * the way the staff Online list does: online within PRESENCE_ONLINE_WINDOW_MS, idle after 5
+ * minutes without activity (or "Appear away").
  */
 
+export const PARTNER_PRESENCE_TABLE = 'nivaro_partner_presence'
 export const PARTNER_PRESENCE_PING_MS = 30_000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -48,13 +49,39 @@ function stateOfRow(r: Record<string, unknown> | undefined, now: number): Partne
 }
 
 async function upsertPresence(userId: string, patch: Record<string, unknown>): Promise<void> {
-  const n = await db('user_presence').where({ user_id: userId }).update(patch)
+  const n = await db(PARTNER_PRESENCE_TABLE).where({ user_id: userId }).update(patch)
   if (n) return
   try {
-    await insertReturningId(db, 'user_presence', { user_id: userId, ...patch })
+    await db(PARTNER_PRESENCE_TABLE).insert({ user_id: userId, ...patch })
   } catch {
-    // UNIQUE (user_id): another ping made the row first.
-    await db('user_presence').where({ user_id: userId }).update(patch)
+    // PRIMARY KEY (user_id): another ping made the row first.
+    await db(PARTNER_PRESENCE_TABLE).where({ user_id: userId }).update(patch)
+  }
+}
+
+/**
+ * Partner rows online since `since`, shaped like user_presence rows (app 'partner', no page)
+ * for the staff Online list, which filters them by reach. A database without the table: none.
+ */
+export async function partnerPresenceRows(since: Date): Promise<Array<Record<string, unknown>>> {
+  try {
+    const rows = (await db(PARTNER_PRESENCE_TABLE)
+      .where('last_seen', '>=', since)
+      .where('is_online', true)) as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      user_id: r.user_id,
+      display_name: r.display_name ?? null,
+      role_name: null,
+      current_path: null,
+      app: 'partner',
+      last_seen: r.last_seen,
+      is_online: r.is_online,
+      is_idle: r.is_idle,
+      last_active: r.last_active ?? null,
+      last_input: r.last_input ?? null
+    }))
+  } catch {
+    return []
   }
 }
 
@@ -66,7 +93,7 @@ export async function partnerPresencePing(
   const id = String(caller.userId)
   if (!UUID_RE.test(id)) return
   const now = new Date()
-  const before = (await db('user_presence').where({ user_id: id }).first()) as
+  const before = (await db(PARTNER_PRESENCE_TABLE).where({ user_id: id }).first()) as
     | Record<string, unknown>
     | undefined
   const was = stateOfRow(before, now.getTime())
@@ -75,8 +102,7 @@ export async function partnerPresencePing(
     is_online: true,
     is_idle: idle,
     last_seen: now,
-    app: 'partner',
-    current_path: null,
+    org_id: caller.orgId,
     display_name: await displayName(id)
   }
   if (!idle) patch.last_active = now
@@ -93,11 +119,13 @@ export async function partnerPresenceDisconnect(caller: PartnerCaller): Promise<
   const id = String(caller.userId)
   if (!UUID_RE.test(id)) return
   const now = new Date()
-  const before = (await db('user_presence').where({ user_id: id }).first()) as
+  const before = (await db(PARTNER_PRESENCE_TABLE).where({ user_id: id }).first()) as
     | Record<string, unknown>
     | undefined
   if (!before) return
-  await db('user_presence').where({ user_id: id }).update({ is_online: false, last_seen: now })
+  await db(PARTNER_PRESENCE_TABLE)
+    .where({ user_id: id })
+    .update({ is_online: false, last_seen: now })
   if (stateOfRow(before, now.getTime()) !== 'offline') tell([id.toUpperCase()])
 }
 
@@ -118,9 +146,23 @@ export async function presenceOf(
   const now = Date.now()
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500)
-    const rows = (await db('user_presence').whereIn('user_id', chunk)) as Array<
+    const staffRows = (await db('user_presence').whereIn('user_id', chunk)) as Array<
       Record<string, unknown>
     >
+    let partnerRows: Array<Record<string, unknown>> = []
+    try {
+      partnerRows = (await db(PARTNER_PRESENCE_TABLE).whereIn('user_id', chunk)) as Array<
+        Record<string, unknown>
+      >
+    } catch {
+      /* a database without the table: no partner heartbeats */
+    }
+    // A partner person's own heartbeat wins over any row the generic store holds.
+    const fromPartner = new Set(partnerRows.map((r) => String(r.user_id).toUpperCase()))
+    const rows = [
+      ...staffRows.filter((r) => !fromPartner.has(String(r.user_id).toUpperCase())),
+      ...partnerRows
+    ]
     const prefs = new Map<string, Record<string, unknown>>()
     try {
       const people = (await db('nivaro_users')
