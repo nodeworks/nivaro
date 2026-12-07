@@ -1,27 +1,24 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { FastifyReply, FastifyRequest } from 'fastify'
-import { sessionSecretProblem } from '../auth/secret-policy.js'
 import { cloudEdgeAuthPasses } from '../lib/edge-auth.js'
-import { isMultiTenant, isNivaroCloud } from './deployment-mode.js'
+import { isNivaroCloud } from './deployment-mode.js'
 import type { PartnerHostRow } from './partner/types.js'
 
 /**
  * Partner hosts — a second, internet-facing host name for this app (e.g. a supplier-facing
  * portal domain) on which only a short list of routes answers.
  *
- *   PARTNER_HOSTS        JSON array of { host, workspace, routes, origin? }:
- *                        host = the partner host name (case, port and a trailing dot ignored);
- *                        workspace = the workspace the host pins (null = none); routes = path
- *                        prefixes that answer there, any method (a prefix ending in '/' matches
- *                        anything under it, one without matches itself and its sub-paths);
- *                        origin = the public origin mailed links use (`https://<host>[:port]`,
- *                        no path / query; default `https://<host>`). Links NEVER take anything
- *                        from the request. An entry with an unusable origin is refused (boot
- *                        warning; a proof on that host then gets the strict policy).
- *   PARTNER_HOST_PROOF   shared secret the edge proxy adds as `x-nivaro-partner-proof`; same
- *                        strength rules as SESSION_SECRET (>= 32 chars, >= 8 distinct, not a
- *                        published placeholder); PARTNER_HOST_PROOF_FILE works (secrets loader).
+ * Partner hosts live in the database (nivaro_partner_hosts, migration 603; Partner workspaces →
+ * Hosts; services/partner/config.ts): host = the partner host name (case, port and a trailing
+ * dot ignored); workspace = the workspace the host pins; origin = the public origin mailed links
+ * use (`https://<host>[:port]`, no path / query; default `https://<host>`; links NEVER take
+ * anything from the request; a row with an unusable origin is refused); each host carries its own
+ * proof, stored as its SHA-256 only (rotatePartnerHostProof shows the proof once). The edge proxy
+ * adds the proof as `x-nivaro-partner-proof`.
+ *
+ * The old PARTNER_HOSTS / PARTNER_HOST_PROOF environment settings are GONE: they are ignored, and
+ * one boot warning (partnerHostsEnvWarning) says so when either is set.
  *
  * A request carrying a VALID proof is ALWAYS a partner request (timing-safe compare): the proof
  * is set only by the partner edge, so partner traffic never reaches an internal route. A proof
@@ -32,21 +29,15 @@ import type { PartnerHostRow } from './partner/types.js'
  * it itself and overwrites any client copy, because a proxy between the edge and the API (Traefik
  * v3) rewrites X-Forwarded-Host from untrusted hops to the Host it received, the API's own name —
  * else req.hostname (X-Forwarded-Host when TRUST_PROXY trusts the hop). Without a valid proof that
- * header is ignored entirely (valid = the env proof for a host PARTNER_HOSTS names, the named
- * host's own stored proof for a database host, below); with one, an empty or unusable value (or
+ * header is ignored entirely (valid = the named host's own stored proof, below); with one, an empty or unusable value (or
  * duplicates) is an unmatched host. A valid proof with no matching host gets the strictest policy — nothing
  * answers. Without a proof header the request is internal, whatever its host. On a partner request
  * every route off the list answers 404 {error:'Not found'} from the FIRST root onRequest hook
  * (partnerHostEarlyGate, server.ts + realtime-server.ts); sockets and GraphQL never answer there,
- * listed or not (socket.io allowRequest, the graphql-ws upgrade). The env settings are ignored in
- * cloud mode and on a Hub shared deployment (they are per process, not per app).
+ * listed or not (socket.io allowRequest, the graphql-ws upgrade).
  *
- * Partner hosts from the database (nivaro_partner_hosts, migration 603; services/partner/config.ts):
- * each host carries its own proof, stored as its SHA-256 only (rotatePartnerHostProof shows the
- * proof once). The env settings stay an override: a host named in PARTNER_HOSTS is judged by the
- * env proof alone, exactly as before, and its database row is never read. Every other request
- * carrying a proof header is a CANDIDATE, judged in two steps because a tenant's database is
- * readable only after the tenant hook (cloud):
+ * Every request carrying a proof header is a CANDIDATE, judged in two steps because a tenant's
+ * database is readable only after the tenant hook (cloud):
  *
  *   partnerHostEarlyGate  the first root onRequest (synchronous judgement): a candidate gets a
  *                         provisional STRICT entry, the proof header is removed, and 404 unless the
@@ -79,8 +70,7 @@ export type PartnerHost = {
 
 export const PARTNER_PROOF_HEADER = 'x-nivaro-partner-proof'
 /** The partner host name the edge says the request arrived on. Honoured only beside a VALID
- *  proof (partnerHostNameOf: the env proof for an env host, the named host's own stored proof for
- *  a database host); dropped with the proof by partnerHostEarlyGate on every request. */
+ *  proof (partnerHostNameOf: the named host's own stored proof); dropped with the proof by partnerHostEarlyGate on every request. */
 export const PARTNER_HOST_HEADER = 'x-nivaro-partner-host'
 
 /** The partner domain a request came in on, set by Nivaro Cloud's Worker (trusted only there). */
@@ -134,11 +124,6 @@ function isPathPrefix(v: unknown): v is string {
   return typeof v === 'string' && v.startsWith('/') && v.length > 1
 }
 
-function proofOf(env: NodeJS.ProcessEnv): string | null {
-  const p = (env.PARTNER_HOST_PROOF ?? '').trim()
-  return p && sessionSecretProblem(p) === null ? p : null
-}
-
 /** An entry's `origin`: undefined = not given, null = unusable, else the canonical
  *  `https://<host>[:port]` (https only, hostname equal to the entry's host, optional port, no
  *  user, path, query or fragment). */
@@ -157,78 +142,30 @@ export function partnerOrigin(host: string, raw: unknown): string | null | undef
   return u.port ? `https://${host}:${u.port}` : `https://${host}`
 }
 
-function parseHosts(raw: string): { hosts: PartnerHost[]; refused: string[] } | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (!Array.isArray(parsed)) return null
-  const out: PartnerHost[] = []
-  const refused: string[] = []
-  for (const entry of parsed) {
-    if (!entry || typeof entry !== 'object') continue
-    const e = entry as { host?: unknown; workspace?: unknown; routes?: unknown; origin?: unknown }
-    if (typeof e.host !== 'string' || !normalizeHost(e.host)) continue
-    const host = normalizeHost(e.host)
-    const origin = partnerOrigin(host, e.origin)
-    if (origin === null) {
-      refused.push(host)
-      continue
-    }
-    out.push({
-      host,
-      workspace: typeof e.workspace === 'string' && e.workspace.trim() ? e.workspace.trim() : null,
-      routes: Array.isArray(e.routes) ? e.routes.filter(isPathPrefix) : [],
-      ...(origin ? { origin } : {})
-    })
-  }
-  return { hosts: out, refused }
+/** A line for the boot log when the retired PARTNER_HOSTS / PARTNER_HOST_PROOF settings are
+ *  still present (they are ignored); null otherwise. */
+export function partnerHostsEnvWarning(env: NodeJS.ProcessEnv = process.env): string | null {
+  const set: string[] = []
+  if ((env.PARTNER_HOSTS ?? '').trim() !== '') set.push('PARTNER_HOSTS')
+  if ((env.PARTNER_HOST_PROOF ?? '').trim() !== '') set.push('PARTNER_HOST_PROOF')
+  if (set.length === 0) return null
+  return `${set.join(' / ')} ${set.length > 1 ? 'are' : 'is'} ignored: use Partner workspaces → Hosts (each host carries its own proof)`
 }
 
-/** The configured partner hosts; empty when PARTNER_HOSTS or a strong enough PARTNER_HOST_PROOF
- *  is missing, when PARTNER_HOSTS is not a JSON array, and in any multi-tenant mode. */
-export function loadPartnerHosts(env: NodeJS.ProcessEnv = process.env): PartnerHost[] {
-  const raw = (env.PARTNER_HOSTS ?? '').trim()
-  if (!raw || !proofOf(env) || isMultiTenant(env)) return []
-  return parseHosts(raw)?.hosts ?? []
+/** Test-only seam: static partner hosts and the proof that names them, so the many partner
+ *  tests need no database host rows. Production never has any (partner hosts come from the
+ *  database only). Hosts are normalised like a database row (host name, usable origin). */
+export type StaticPartnerHostInput = {
+  host: string
+  workspace?: string | null
+  routes?: string[]
+  origin?: string
 }
-
-/** A line for the boot log when the settings are present but unusable; null otherwise. */
-export function partnerHostsProblem(env: NodeJS.ProcessEnv = process.env): string | null {
-  const raw = (env.PARTNER_HOSTS ?? '').trim()
-  const proofSet = !!(env.PARTNER_HOST_PROOF ?? '').trim()
-  if (!raw && !proofSet) return null
-  if (isMultiTenant(env))
-    return "PARTNER_HOSTS / PARTNER_HOST_PROOF are ignored in cloud mode and on a Hub shared deployment: partner hosts come from each app's own partner workspace settings there"
-  if (!proofOf(env))
-    return 'PARTNER_HOST_PROOF is missing or weak (needs >= 32 characters, >= 8 distinct, not a placeholder; openssl rand -hex 32): the PARTNER_HOSTS hosts are off (database partner hosts, each with its own proof, are unaffected)'
-  if (!raw)
-    return 'PARTNER_HOST_PROOF is set without PARTNER_HOSTS: the env proof opens no host (database partner hosts, each with its own proof, are unaffected)'
-  // A request whose host PARTNER_HOSTS does not (usably) name is judged against the database:
-  // the env proof matches no stored hash there, but a database host's own proof still works.
-  const dbStill = 'database partner hosts, each with its own proof, still work'
-  const parsed = parseHosts(raw)
-  if (parsed === null)
-    return `PARTNER_HOSTS is not a JSON array: every request carrying PARTNER_HOST_PROOF is refused (${dbStill})`
-  const bad = parsed.refused.length
-    ? `PARTNER_HOSTS entries refused for an unusable origin (needs https://<host>[:port], nothing else): ${parsed.refused.join(', ')}`
-    : null
-  if (parsed.hosts.length === 0)
-    return `${bad ? `${bad}; ` : ''}PARTNER_HOSTS names no usable host: every request carrying PARTNER_HOST_PROOF is refused (${dbStill})`
-  const many =
-    parsed.hosts.length > 1
-      ? `PARTNER_HOSTS names ${parsed.hosts.length} hosts sharing ONE proof: the host is chosen by ${PARTNER_HOST_HEADER} (else the request host), so the edge MUST set it itself and overwrite any client copy (never append or pass it through); per-host proofs are not supported in PARTNER_HOSTS (database partner hosts each carry their own)`
-      : null
-  const lines = [
-    bad ? `${bad} — PARTNER_HOST_PROOF on those hosts is refused (${dbStill})` : null,
-    many
-  ]
-  return lines.filter(Boolean).join('; ') || null
-}
+let staticHosts: PartnerHost[] = []
+let staticProof: string | null = null
 
 type Loaded = {
+  /** Test seam only (setStaticPartnerHostsForTest): always empty in production. */
   hosts: PartnerHost[]
   proofDigest: Buffer | null
   /** Nivaro Cloud: the Worker's x-tenant-partner-host names the partner domain. */
@@ -240,15 +177,11 @@ type Loaded = {
 let loaded: Loaded | null = null
 const extraRoutes = new Set<string>()
 
-/** The proof is judged whenever a strong one is set (not multi-tenant), even when PARTNER_HOSTS
- *  is empty or broken: a request carrying the env proof is then refused (strict), never internal;
- *  a database partner host's own proof is judged by the late gate as always. */
 function build(env: NodeJS.ProcessEnv): Loaded {
-  const proof = isMultiTenant(env) ? null : proofOf(env)
   const cloud = isNivaroCloud(env)
   return {
-    hosts: loadPartnerHosts(env),
-    proofDigest: proof ? createHash('sha256').update(proof).digest() : null,
+    hosts: staticHosts,
+    proofDigest: staticProof ? createHash('sha256').update(staticProof).digest() : null,
     cloud,
     env
   }
@@ -259,10 +192,39 @@ function current(): Loaded {
   return loaded
 }
 
-/** Tests: re-read the settings (from `env` when given) and drop extension routes. */
+/** Tests: drop the static hosts and extension routes; `env` (when given) sets the cloud / edge
+ *  settings the edge rule reads (never partner hosts: the old env settings are ignored). */
 export function resetPartnerHostsForTest(env?: NodeJS.ProcessEnv): void {
   extraRoutes.clear()
+  staticHosts = []
+  staticProof = null
   loaded = env ? build(env) : null
+}
+
+/** Tests: serve `hosts` as static partner hosts judged by `proof` alone (as the retired env
+ *  override did), with `env` for the cloud / edge settings. Reset by resetPartnerHostsForTest(). */
+export function setStaticPartnerHostsForTest(
+  hosts: StaticPartnerHostInput[],
+  proof: string | null,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  extraRoutes.clear()
+  staticHosts = hosts.flatMap((e) => {
+    const host = normalizeHost(e.host)
+    const origin = partnerOrigin(host, e.origin)
+    if (!host || origin === null) return []
+    return [
+      {
+        host,
+        workspace:
+          typeof e.workspace === 'string' && e.workspace.trim() ? e.workspace.trim() : null,
+        routes: (e.routes ?? []).filter(isPathPrefix),
+        ...(origin ? { origin } : {})
+      }
+    ]
+  })
+  staticProof = proof
+  loaded = build(env)
 }
 
 const sha256 = (v: string) => createHash('sha256').update(v).digest()
@@ -316,7 +278,7 @@ function partnerHeaders(
  *              (X-Forwarded-Host when TRUST_PROXY trusts the hop).
  *    plain     the name WITHOUT the edge host header: what a request whose proof does not prove
  *              `claimed` is reported as — the header is honoured only beside a valid proof (the
- *              env proof for an env host, the host's own stored proof for a database host). */
+ *              host's own stored proof). */
 function partnerHostNameOf(
   req: FastifyRequest,
   edgeHost: unknown
@@ -344,7 +306,7 @@ function strictEntry(name: string): PartnerHost {
   return { host: name, workspace: null, routes: [], strict: true }
 }
 
-/** Synchronous judgement: internal (null), an env host's final answer, or a provisional strict
+/** Synchronous judgement: internal (null), a static (test seam) host's final answer, or a provisional strict
  *  entry with what the late gate needs. The edge's host header is never honoured here for a
  *  database host: the entry stays strict under the plain name until the late gate proves it. */
 function judge(req: FastifyRequest): { entry: PartnerHost | null; pending: Pending | null } {
@@ -357,7 +319,7 @@ function judge(req: FastifyRequest): { entry: PartnerHost | null; pending: Pendi
   if (offEdge) return { entry: strictEntry(''), pending: null }
   if (!present(proof) && !present(edgeHost)) return { entry: null, pending: null }
   const { claimed, plain } = partnerHostNameOf(req, edgeHost)
-  // The env override: a host PARTNER_HOSTS names is judged by the env proof alone, at once.
+  // Test seam: a static host is judged by the static proof alone, at once (never in production).
   const envHost = cfg.proofDigest && claimed ? cfg.hosts.find((x) => x.host === claimed) : undefined
   if (envHost && cfg.proofDigest)
     return {
@@ -369,7 +331,7 @@ function judge(req: FastifyRequest): { entry: PartnerHost | null; pending: Pendi
 }
 
 /** The partner host this request arrived on, or null (internal: no proof header at all, and in
- *  cloud no Worker partner header). Synchronous: an env host's entry, or a STRICT entry (nothing
+ *  cloud no Worker partner header). Synchronous: a STRICT entry (nothing
  *  answers, workspace null) — for a database host that stays the answer until the late gate has
  *  read its row. Cached on req.partnerHost: once the early gate ran it never computes again. */
 export function partnerHostOf(req: FastifyRequest): PartnerHost | null {
@@ -483,8 +445,7 @@ function routeAnswers(req: FastifyRequest, host: PartnerHost): boolean {
 }
 
 /** Root onRequest hook — registered FIRST (before CORS, rate limits and every other hook that
- *  can answer). Synchronous judgement only: an env host gets its final entry; a database
- *  candidate a provisional strict one, and 404 unless its path could answer on a partner host
+ *  can answer). Synchronous judgement only: every candidate gets a provisional strict entry, and 404 unless its path could answer on a partner host
  *  (the late gate then decides). Drops every partner edge header from EVERY request, the feature
  *  on or off. */
 export async function partnerHostEarlyGate(req: FastifyRequest, reply: FastifyReply) {

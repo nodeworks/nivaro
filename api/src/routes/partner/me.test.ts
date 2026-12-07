@@ -168,10 +168,7 @@ beforeAll(async () => {
   ])
   cfg.forgetPartnerConfig()
 
-  hosts.resetPartnerHostsForTest({
-    PARTNER_HOSTS: JSON.stringify([{ host: HOST, workspace: WS, routes: [] }]),
-    PARTNER_HOST_PROOF: PROOF
-  })
+  hosts.setStaticPartnerHostsForTest([{ host: HOST, workspace: WS, routes: [] }], PROOF)
   app = Fastify({ logger: false })
   app.decorate('redis', fakeRedis as never)
   await app.register(partnerApiRoutes, { prefix: '/api/partner' })
@@ -230,14 +227,14 @@ describe('GET /me', () => {
     state.users.get('user-a')!.totp_enabled = true
     expect(await factor()).toBe('totp')
     // The authenticator wins over a registered emailed-code check.
-    accounts.registerPartnerSecondFactor(async () => 'email')
+    accounts.registerCorePartnerSecondFactor(async () => 'email')
     expect(await factor()).toBe('totp')
     state.users.get('user-a')!.totp_enabled = false
     expect(await factor()).toBe('email')
   })
 
   it('a second-factor check that cannot answer is BUSY, never "none"', async () => {
-    accounts.registerPartnerSecondFactor(async () => {
+    accounts.registerCorePartnerSecondFactor(async () => {
       throw new Error('boom')
     })
     const res = await app.inject({ method: 'GET', url: '/api/partner/me', headers: as('user-a') })

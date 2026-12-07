@@ -27,7 +27,11 @@ import { instanceKey } from './services/instance-key.js'
 import { INSTANCE_ID } from './services/instance-roster.js'
 import { retiredRefusal } from './services/maintenance-freeze.js'
 import { registerCorePartnerAccounts } from './services/partner/membership.js'
-import { partnerHostEarlyGate, partnerHostLateGate } from './services/partner-hosts.js'
+import {
+  partnerHostEarlyGate,
+  partnerHostLateGate,
+  partnerHostsEnvWarning
+} from './services/partner-hosts.js'
 import { realtimeBoardRuns, realtimeRoleProblem } from './services/process-role.js'
 import {
   DB_BUDGET_MS,
@@ -121,6 +125,10 @@ export async function buildRealtimeServer(): Promise<FastifyInstance> {
     ajv: { customOptions: { strict: false } },
     pluginTimeout: 30000
   })
+
+  // The retired PARTNER_HOSTS / PARTNER_HOST_PROOF settings: ignored, said once.
+  const partnerEnvIgnored = partnerHostsEnvWarning()
+  if (partnerEnvIgnored) app.log.warn(`[boot] ${partnerEnvIgnored}`)
 
   served.length = 0
   app.addHook('onRoute', (route) => {

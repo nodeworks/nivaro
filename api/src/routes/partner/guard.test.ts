@@ -2,7 +2,11 @@ import { randomBytes } from 'node:crypto'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { PartnerRefusal } from '../../services/partner/errors.js'
-import { PARTNER_PROOF_HEADER, resetPartnerHostsForTest } from '../../services/partner-hosts.js'
+import {
+  PARTNER_PROOF_HEADER,
+  resetPartnerHostsForTest,
+  setStaticPartnerHostsForTest
+} from '../../services/partner-hosts.js'
 import {
   partnerApiRateLimit,
   partnerErrorHandler,
@@ -46,10 +50,7 @@ const caller = (workspaceId: string) => ({
 
 let app: FastifyInstance
 beforeAll(async () => {
-  resetPartnerHostsForTest({
-    PARTNER_HOSTS: JSON.stringify([{ host: HOST, workspace: WS, routes: [] }]),
-    PARTNER_HOST_PROOF: PROOF
-  })
+  setStaticPartnerHostsForTest([{ host: HOST, workspace: WS, routes: [] }], PROOF)
   app = Fastify({ logger: false })
   await app.register(
     async (scope) => {

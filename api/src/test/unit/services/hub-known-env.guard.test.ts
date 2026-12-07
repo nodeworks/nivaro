@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { KNOWN_ENV_KEYS } from '../../../services/hub/docker/known-env.js'
+import { DEPRECATED_ENV_KEYS, KNOWN_ENV_KEYS } from '../../../services/hub/docker/known-env.js'
 import {
   agentAcceptsEnvKey,
   agentEnvPrefixes,
@@ -89,6 +89,16 @@ describe('hub known env list (P4-23)', { timeout: 60_000 }, () => {
     expect([...agent.KNOWN_ENV_KEYS]).toEqual([...KNOWN_ENV_KEYS])
     expect(fixture.keys).toEqual([...KNOWN_ENV_KEYS])
     expect(KNOWN_ENV_KEYS.length).toBeGreaterThan(200)
+  })
+
+  it('the deprecated keys are known, identical in every copy, and include the retired partner env', async () => {
+    const agent = await load<{ DEPRECATED_ENV_KEYS: readonly string[] }>(AGENT_KNOWN)
+    const fixture = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8'))
+    expect([...agent.DEPRECATED_ENV_KEYS]).toEqual([...DEPRECATED_ENV_KEYS])
+    expect(Object.keys(fixture.deprecated)).toEqual([...DEPRECATED_ENV_KEYS])
+    expect([...DEPRECATED_ENV_KEYS]).toEqual(['PARTNER_HOSTS', 'PARTNER_HOST_PROOF'])
+    // Still on the list: an existing stack spec that sets one keeps validating.
+    for (const k of DEPRECATED_ENV_KEYS) expect(KNOWN_ENV_KEYS).toContain(k)
   })
 
   it('every dynamic read is decided; extension env is left to an operator prefix', async () => {

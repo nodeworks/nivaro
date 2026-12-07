@@ -17,7 +17,7 @@ vi.mock('../db/index.js', () => {
 })
 
 const { resolveAudienceUsers } = await import('./announcements.js')
-const { registerPartnerAccountLister, resetPartnerAccountsForTest } = await import(
+const { registerPartnerAccountListerForTest, resetPartnerAccountsForTest } = await import(
   '../services/partner-accounts.js'
 )
 
@@ -29,7 +29,7 @@ describe('announcement audience and the partner account list', () => {
 
   it('refuses with 503 PARTNER_LIST_UNAVAILABLE when no good list exists, and stays fast while backing off', async () => {
     let calls = 0
-    registerPartnerAccountLister(async () => {
+    registerPartnerAccountListerForTest(async () => {
       calls++
       throw new Error('db down')
     })
@@ -45,7 +45,7 @@ describe('announcement audience and the partner account list', () => {
 
   it('with a good list it leaves partner accounts out, and keeps using it when the lister later fails', async () => {
     let fail = false
-    registerPartnerAccountLister(async () => {
+    registerPartnerAccountListerForTest(async () => {
       if (fail) throw new Error('db down')
       return ['P-1']
     })
