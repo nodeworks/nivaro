@@ -102,7 +102,6 @@ export async function partnerPresencePing(
     is_online: true,
     is_idle: idle,
     last_seen: now,
-    org_id: caller.orgId,
     display_name: await displayName(id)
   }
   if (!idle) patch.last_active = now

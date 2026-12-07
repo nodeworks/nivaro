@@ -38,7 +38,7 @@ import {
   parseOffset,
   wantsPaging
 } from '../services/chat-member-page.js'
-import { OUTSIDE_CHANNEL_KEY_RE, outsideRoomOf } from '../services/chat-outside.js'
+import { OUTSIDE_CHANNEL_KEY_RE, OUTSIDE_ROOM_RE, outsideRoomOf } from '../services/chat-outside.js'
 import {
   outsideBody,
   outsideMemberRefusal,
@@ -80,6 +80,7 @@ import {
   patchOpensOpsRoom
 } from '../services/ops-room-guard.js'
 import { announceOutsideChat } from '../services/partner/chat-live.js'
+import { presenceOf } from '../services/partner/presence.js'
 import { announceRecordAspect, emitRecordEvent } from '../services/record-events.js'
 import { hasPermission } from '../services/special-permissions.js'
 import { tenantScopedRoom } from '../services/tenant-rooms.js'
@@ -1819,6 +1820,16 @@ export async function chatRoutes(app: FastifyInstance) {
           .catch(() => [])) as string[]
       ).map((u) => String(u).toUpperCase())
     )
+    // Partner chat: a partner person's heartbeat lives in its own store; read it for the room's
+    // partner members (outside rooms only hold them), the same "here" rule as their own side.
+    if (!bigPage && OUTSIDE_ROOM_RE.test(room)) {
+      const partnerIds = await partnerIdsAmong(memberIds.slice(0, 500))
+      if (partnerIds.length > 0) {
+        const states = await presenceOf(partnerIds).catch(() => new Map())
+        for (const [id, s] of states)
+          if (s.state !== 'offline') online.add(String(id).toUpperCase())
+      }
+    }
     const creator = createdBy
       ? (users.find((u) => String(u.id).toUpperCase() === String(createdBy).toUpperCase()) ??
         ((await db('nivaro_users')
@@ -2219,18 +2230,29 @@ interface ChannelTarget {
  * the workspace's noun, for the "Vendor · Acme" marker on member rows. Never throws (a failed
  * read marks nobody).
  */
-async function partnerMarks(
-  userIds: string[]
-): Promise<Map<string, { org_id: string; org_name: string; noun: string }>> {
-  const out = new Map<string, { org_id: string; org_name: string; noun: string }>()
+async function partnerMarks(userIds: string[]): Promise<Map<string, PartnerMarkRow>> {
+  const out = new Map<string, PartnerMarkRow>()
   if (userIds.length === 0) return out
   const { partnerOrgsOfUsers } = await import('../services/partner/org-labels.js')
   const orgs = await partnerOrgsOfUsers(userIds)
   if (orgs.size === 0) return out
   const { partnerNouns } = await import('../services/partner/nouns.js')
-  const noun = (await partnerNouns()).one
-  for (const [id, o] of orgs) out.set(id, { org_id: o.id.toUpperCase(), org_name: o.name, noun })
+  const nouns = await partnerNouns()
+  for (const [id, o] of orgs)
+    out.set(id, {
+      org_id: o.id.toUpperCase(),
+      org_name: o.name,
+      noun: nouns.one,
+      noun_plural: nouns.many
+    })
   return out
+}
+
+interface PartnerMarkRow {
+  org_id: string
+  org_name: string
+  noun: string
+  noun_plural: string
 }
 
 /** What may change on a channel shared with an outside organisation (PATCH /channels/:id). */

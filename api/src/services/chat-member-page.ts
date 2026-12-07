@@ -1,13 +1,16 @@
 import type { Knex } from 'knex'
 import { db as defaultDb } from '../db/index.js'
 import { boolLit, likeEscape } from '../db/sql-dialect.js'
+import { OUTSIDE_ROOM_RE } from './chat-outside.js'
+import { PARTNER_PRESENCE_TABLE } from './partner/presence.js'
 
 /**
  * #3082 — one page of a room's members for very large rooms. Online first
  * (the Online tab's rule: heartbeat within 70 s and not idle-off), then by
  * name; searchable by name, @handle (the email local part) or email local
  * part. Everything is bound, nothing scales with the room's size except the
- * count. The caller has already passed canSeeRoom.
+ * count. The caller has already passed canSeeRoom. In an outside room (partner chat) a partner
+ * person's heartbeat lives in its own store (nivaro_partner_presence) and counts the same way.
  */
 
 export const MEMBER_PAGE_DEFAULT = 50
@@ -79,7 +82,19 @@ export async function pageRoomMembers(
     }
     return b
   }
-  const onlineSql = `CASE WHEN p.last_seen >= ? AND (p.is_online IS NULL OR p.is_online <> ${boolLit(knex, false)}) THEN 1 ELSE 0 END`
+  const outside = OUTSIDE_ROOM_RE.test(room)
+  const off = boolLit(knex, false)
+  const here = (a: string) =>
+    `(${a}.last_seen >= ? AND (${a}.is_online IS NULL OR ${a}.is_online <> ${off}))`
+  const onlineSql = outside
+    ? `CASE WHEN ${here('p')} OR ${here('pp')} THEN 1 ELSE 0 END`
+    : `CASE WHEN ${here('p')} THEN 1 ELSE 0 END`
+  const onlineBind = outside ? [since, since] : [since]
+  const withPresence = (b: Knex.QueryBuilder) => {
+    b.leftJoin('user_presence as p', 'p.user_id', 'u.id')
+    if (outside) b.leftJoin(`${PARTNER_PRESENCE_TABLE} as pp`, 'pp.user_id', 'u.id')
+    return b
+  }
 
   const totalRow = (await base().count({ n: 'u.id' }).first()) as
     | { n?: number | string }
@@ -89,8 +104,7 @@ export async function pageRoomMembers(
   let raw: Array<Record<string, unknown>>
   let onlineTotal = 0
   try {
-    raw = (await base()
-      .leftJoin('user_presence as p', 'p.user_id', 'u.id')
+    raw = (await withPresence(base())
       .select(
         'm.user',
         'u.first_name',
@@ -98,18 +112,16 @@ export async function pageRoomMembers(
         'u.email',
         'u.title',
         'm.joined_at',
-        knex.raw(`${onlineSql} as online`, [since])
+        knex.raw(`${onlineSql} as online`, onlineBind)
       )
-      .orderByRaw(`${onlineSql} DESC`, [since])
+      .orderByRaw(`${onlineSql} DESC`, onlineBind)
       .orderBy('u.first_name', 'asc')
       .orderBy('u.last_name', 'asc')
       .orderBy('m.user', 'asc')
       .limit(limit)
       .offset(offset)) as Array<Record<string, unknown>>
-    const on = (await base()
-      .join('user_presence as p', 'p.user_id', 'u.id')
-      .where('p.last_seen', '>=', since)
-      .andWhere((s) => s.whereNull('p.is_online').orWhere('p.is_online', true))
+    const on = (await withPresence(base())
+      .whereRaw(`${onlineSql} = 1`, onlineBind)
       .count({ n: 'u.id' })
       .first()) as { n?: number | string } | undefined
     onlineTotal = Number(on?.n ?? 0)

@@ -139,6 +139,44 @@ describe('syncOutsideRooms', () => {
     expect(await members(room)).toEqual([U(fx.STAFF), U(fx.USER_A)].sort())
   })
 
+  it('a reach run aborted at its timeout and answering later never removes anyone', async () => {
+    hook = [fx.STAFF, fx.STAFF2]
+    const { room } = await outside.createOutsideRoom({
+      orgId: fx.ORG_A,
+      kind: 'outside_group',
+      name: 'Roof',
+      memberIds: [fx.USER_A, fx.STAFF, fx.STAFF2],
+      createdBy: fx.STAFF
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      let finish!: (ids: string[]) => void
+      // A hook stuck in SQL past core's 5 s; once aborted it answers WITHOUT the owners it skipped.
+      reach.registerPartnerReach(
+        'ext',
+        () =>
+          new Promise<string[]>((r) => {
+            finish = r
+          })
+      )
+      const first = sync.syncOutsideRooms(app, fx.ORG_A, { force: true })
+      await vi.advanceTimersByTimeAsync(reach.PARTNER_REACH_HOOK_TIMEOUT_MS + 10)
+      await first
+      // Past the short retry window the sync asks again and waits on the SAME (aborted) run.
+      await vi.advanceTimersByTimeAsync(11_000)
+      const second = sync.syncOutsideRooms(app, fx.ORG_A, { force: true })
+      await vi.advanceTimersByTimeAsync(10)
+      finish([fx.STAFF])
+      await vi.advanceTimersByTimeAsync(10)
+      const r = await second
+      expect(r.removed).toBe(0)
+      expect(await members(room)).toEqual([U(fx.STAFF), U(fx.STAFF2), U(fx.USER_A)].sort())
+      expect((await reach.reachableStaffInfo(fx.ORG_A)).complete).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('outside_dm membership never changes', async () => {
     const { room } = await outside.createOutsideRoom({
       orgId: fx.ORG_A,

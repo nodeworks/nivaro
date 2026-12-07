@@ -11,7 +11,18 @@ import { type ChatConfig, ChatConfigContext } from './chat-core'
 // badge and "Message" opens the one outside conversation (POST /chat/outside/dm), never a dm:.
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const q = vi.hoisted(() => ({ presence: undefined as unknown, rooms: undefined as unknown }))
+const q = vi.hoisted(() => ({
+  presence: undefined as unknown,
+  rooms: undefined as unknown,
+  dmRefusal: null as null | string
+}))
+const toasts = vi.hoisted(() => [] as string[])
+vi.mock('../../lib/error-toast', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/error-toast')>()),
+  toastError: (_err: unknown, fallback: string) => {
+    toasts.push(fallback)
+  }
+}))
 const calls = vi.hoisted(() => [] as Array<{ method: string; path: string; body?: unknown }>)
 vi.mock('../../context', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../context')>()),
@@ -19,8 +30,10 @@ vi.mock('../../context', async (importOriginal) => ({
     request: async (cmd: unknown) => {
       const c = cmd as { _method: string; _path: string; _body?: unknown }
       calls.push({ method: c._method, path: c._path, body: c._body })
-      if (c._path === '/chat/outside/dm')
+      if (c._path === '/chat/outside/dm') {
+        if (q.dmRefusal) throw Object.assign(new Error('refused'), { code: q.dmRefusal })
         return { data: { room: 'ch:out-0123456789ab', created: true } }
+      }
       if (c._path === '/presence/online') return q.presence
       if (c._path === '/chat/rooms') return { data: q.rooms }
       if (c._path.endsWith('/info'))
@@ -70,6 +83,8 @@ beforeEach(() => {
   calls.length = 0
   q.presence = { data: [], config: {} }
   q.rooms = []
+  q.dmRefusal = null
+  toasts.length = 0
 })
 afterEach(() => {
   act(() => root.unmount())
@@ -98,6 +113,31 @@ async function render(props: Record<string, unknown> = {}) {
 }
 
 describe('ChatPanel outside rooms', () => {
+  it('TURN_ON_VISIBILITY names the workspace plural, never noun + "s"', async () => {
+    q.presence = {
+      data: [
+        {
+          user_id: ANN,
+          display_name: 'Ann Acme',
+          partner: { ...MARK, noun: 'Company', noun_plural: 'companies' },
+          is_idle: false,
+          state: 'active'
+        }
+      ],
+      config: {}
+    }
+    q.dmRefusal = 'TURN_ON_VISIBILITY'
+    await render()
+    const open = host.querySelector(
+      '[data-chat-online-row] [aria-description="Opens a direct message"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      open.click()
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(toasts).toEqual(['Turn on Visible to companies in your profile to message them.'])
+  })
+
   it('the Online tab shows a vendor row with the badge; Message opens the outside DM', async () => {
     q.presence = {
       data: [
@@ -150,7 +190,7 @@ describe('ChatPanel outside rooms', () => {
     ]
     await render({ requestedRoom: { room, label: 'Ann Acme', nonce: 1 } })
     expect(host.textContent).toContain(
-      'You can read this conversation. Ann Acme is no longer working with Acme Electric here, so new messages are off.'
+      "You can read this conversation. You're no longer working with Acme Electric here, so you can't send new messages."
     )
     expect(host.querySelector('textarea')).toBeNull()
   })

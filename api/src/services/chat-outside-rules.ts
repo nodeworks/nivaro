@@ -179,12 +179,34 @@ export async function outsideSendRefusal(
 /** Whether `room` is read-only for `userId` (an outside room they may not send into now). Never
  *  true for an internal room; a failed lookup = read-only. */
 export async function outsideReadOnlyFor(room: string, userId: string): Promise<boolean> {
-  if (!OUTSIDE_ROOM_RE.test(String(room ?? ''))) return false
+  return (await outsideReadOnlyState(room, userId)).read_only
+}
+
+/** Why an outside room is read-only for its viewer, for words written from the viewer's side:
+ *  `org_off` the organisation is turned off; `peer_off` the other person of a DM no longer has
+ *  access; `no_reach` anything else (the viewer, or someone in the DM, may no longer reach the
+ *  organisation, or the check failed). */
+export type OutsideReadOnlyReason = 'org_off' | 'peer_off' | 'no_reach'
+
+/** outsideReadOnlyFor with its reason (null when the viewer may send). */
+export async function outsideReadOnlyState(
+  room: string,
+  userId: string
+): Promise<{ read_only: boolean; reason: OutsideReadOnlyReason | null }> {
+  if (!OUTSIDE_ROOM_RE.test(String(room ?? ''))) return { read_only: false, reason: null }
   try {
-    if (!(await outsideRoomOf(room))) return false
-    return (await sendRefusalCode(room, userId)) != null
+    if (!(await outsideRoomOf(room))) return { read_only: false, reason: null }
+    const code = await sendRefusalCode(room, userId)
+    if (code == null) return { read_only: false, reason: null }
+    const reason: OutsideReadOnlyReason =
+      code === 'OUTSIDE_ORG_DISABLED'
+        ? 'org_off'
+        : code === 'OUTSIDE_PEER_INACTIVE'
+          ? 'peer_off'
+          : 'no_reach'
+    return { read_only: true, reason }
   } catch {
-    return true
+    return { read_only: true, reason: 'no_reach' }
   }
 }
 

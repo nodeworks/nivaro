@@ -119,14 +119,15 @@ export function registerChatOutside(app: FastifyInstance): void {
     const org = await orgBy(req.query as Record<string, unknown>)
     if (!org) return reply.code(404).send(notFound)
     const reason = await reachRefusal(req, org)
-    const noun = (await partnerNouns(org.workspaceId)).one
+    const nouns = await partnerNouns(org.workspaceId)
     // People of the organisation: for staff who may message it, and for admins.
     const members = !reason || req.isAdmin ? await activeMembers(org.id) : []
     return {
       data: {
         org_id: org.id,
         org_name: org.name,
-        noun,
+        noun: nouns.one,
+        noun_plural: nouns.many,
         may_start: reason === null,
         reason,
         members: members.map((m) => ({

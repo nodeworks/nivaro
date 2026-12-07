@@ -18,9 +18,19 @@ import { currentTenantKey } from '../tenant-rooms.js'
  * cached per app, organisation and access stamp for PARTNER_REACH_TTL_MS (a role, policy or
  * config change moves the stamp; a visibility or team-staff change here forgets it). A database
  * read that fails THROWS (never cached): callers that judge access read that as "no".
+ * Concurrent asks for one key share ONE read; a hook run core stopped waiting for (timeout) is
+ * aborted through its signal and stays the only run for that organisation until it settles (or
+ * PARTNER_REACH_TTL_MS passes). Whatever an aborted run answers later counts, but the answer is
+ * INCOMPLETE: a hook may stop work on abort and answer a partial set, and an incomplete answer
+ * never removes anyone (the sync acts on complete answers only).
  */
 
-export type PartnerReachFn = (orgItem: string, workspace: string) => Promise<string[]>
+/** `opts.signal` aborts once core stops waiting (the timeout): a hook should stop starting new work. */
+export type PartnerReachFn = (
+  orgItem: string,
+  workspace: string,
+  opts?: { signal?: AbortSignal }
+) => Promise<string[]>
 
 export const PARTNER_REACH_TTL_MS = 60_000
 export const PARTNER_REACH_HOOK_TIMEOUT_MS = 5_000
@@ -37,6 +47,28 @@ const cache = appMap<string, { v: Set<string>; complete: boolean; at: number }>(
 /** Per app: a generation moved by forgetPartnerReach, so a read that started before a forget is
  *  never stored. */
 const gen = appBox<number>(() => 0)
+/** Per app: one in-flight reach read per `${tenant}|${org}|${stamp}|${gen}` (single flight). */
+const inflight = appMap<string, Promise<{ v: Set<string>; complete: boolean }>>()
+/** Per app: one in-flight run per hook owner, organisation, access stamp and reach generation,
+ *  kept until it SETTLES even when core stopped waiting (timeout): the next ask with the SAME
+ *  stamp and generation waits on it instead of starting another run. A run started before an
+ *  access change is never reused (its key no longer matches, and forget aborts and drops it). */
+interface HookRun {
+  /** The hook's ids and whether its signal was aborted before it answered: an aborted run's
+   *  answer may be partial (a hook stops work on abort), so it is never complete. */
+  run: Promise<{ ids: string[]; aborted: boolean }>
+  fn: PartnerReachFn
+  gen: number
+  startedAt: number
+  abort: () => void
+}
+const hookRuns = appMap<string, HookRun>()
+
+/** Abort and drop every hook run still going (an access change or a hook (un)registered). */
+function dropHookRuns(): void {
+  for (const r of hookRuns.values()) r.abort()
+  hookRuns.clear()
+}
 const lastWarn = appBox<number>(() => 0)
 
 /** Test seam: whether an owner's hook may run (the loader's enabled flag). */
@@ -66,11 +98,14 @@ export function unregisterPartnerReach(owner: string): void {
 export function _resetPartnerReach(): void {
   hooks.clear()
   cache.clear()
+  inflight.clear()
+  dropHookRuns()
 }
 
 /** Drop cached answers (one organisation's, or every one) here and in the access stamp. */
 export function forgetPartnerReach(orgId?: string): void {
   gen.value = gen.value + 1
+  dropHookRuns()
   if (orgId == null) cache.clear()
   else for (const k of [...cache.keys()]) if (k.split('|')[1] === up(orgId)) cache.delete(k)
 }
@@ -82,13 +117,65 @@ function warn(message: string): void {
   console.warn(`[partner-reach] ${message}`)
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+function withTimeout<T>(p: Promise<T>, ms: number, onTimeout?: () => void): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('timed out')), ms)
+    timer = setTimeout(() => {
+      onTimeout?.()
+      reject(new Error('timed out'))
+    }, ms)
     timer.unref?.()
   })
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * The hook's run for this organisation: the one still going (even abandoned) when it was started
+ * by the same hook function under the same access stamp and reach generation, else a new one.
+ * In doubt a new run starts (fail closed: a stale run could answer a wider set).
+ */
+function hookRun(
+  owner: string,
+  fn: PartnerReachFn,
+  orgItem: string,
+  workspace: string,
+  startGen: number,
+  stamp: string
+): HookRun {
+  const key = `${currentTenantKey()}|${owner}|${orgItem}|${workspace}|${stamp}|${startGen}`
+  const running = hookRuns.get(key)
+  if (
+    running &&
+    running.fn === fn &&
+    running.gen === startGen &&
+    startGen === gen.value &&
+    // Never older than the cache window: it read the extension's data when it started.
+    Date.now() - running.startedAt < PARTNER_REACH_TTL_MS
+  )
+    return running
+  if (running) {
+    running.abort()
+    hookRuns.delete(key)
+  }
+  const ctl = new AbortController()
+  const entry: HookRun = {
+    run: Promise.resolve()
+      .then(() => fn(orgItem, workspace, { signal: ctl.signal }))
+      .then((ids) => ({ ids: Array.isArray(ids) ? ids : [], aborted: ctl.signal.aborted })),
+    fn,
+    gen: startGen,
+    startedAt: Date.now(),
+    abort: () => ctl.abort()
+  }
+  // An abandoned run that later fails must not surface as an unhandled rejection.
+  entry.run
+    .catch(() => {})
+    .finally(() => {
+      if (hookRuns.get(key) === entry) hookRuns.delete(key)
+    })
+  // Only a run of the current generation is offered for reuse.
+  if (startGen === gen.value) hookRuns.set(key, entry)
+  return entry
 }
 
 async function orgRow(
@@ -107,18 +194,24 @@ async function orgRow(
 
 async function hookIds(
   orgItem: string,
-  workspace: string
+  workspace: string,
+  startGen: number,
+  stamp: string
 ): Promise<{ ids: string[]; complete: boolean }> {
   const out: string[] = []
   let complete = true
   for (const [owner, fn] of [...hooks]) {
     try {
       if (!(await ownerEnabled(owner))) continue
-      const ids = await withTimeout(
-        Promise.resolve().then(() => fn(orgItem, workspace)),
-        PARTNER_REACH_HOOK_TIMEOUT_MS
-      )
-      if (Array.isArray(ids)) for (const id of ids) if (UUID_RE.test(String(id))) out.push(up(id))
+      const { run, abort } = hookRun(owner, fn, orgItem, workspace, startGen, stamp)
+      const got = await withTimeout(run, PARTNER_REACH_HOOK_TIMEOUT_MS, abort)
+      for (const id of got.ids) if (UUID_RE.test(String(id))) out.push(up(id))
+      // Aborted before it answered (an earlier ask timed out): the ids count, the answer may be
+      // partial, so nobody is removed on it and it is kept only for the short retry window.
+      if (got.aborted) {
+        complete = false
+        warn(`the reach hook of "${owner}" answered after it was aborted: kept as incomplete`)
+      }
     } catch (err) {
       complete = false
       warn(
@@ -288,6 +381,8 @@ export async function setPartnerVisibility(
 
 /** An answer with a failed hook is kept this long only (the next ask tries the hook again). */
 const INCOMPLETE_TTL_MS = 10_000
+/** Reads made again when access changes under them before giving up (nobody). */
+const STALE_READ_TRIES = 3
 
 /**
  * reachableStaff with whether every hook answered (`complete`): a caller that REMOVES people
@@ -297,16 +392,47 @@ export async function reachableStaffInfo(
   orgId: string
 ): Promise<{ ids: Set<string>; complete: boolean }> {
   if (!UUID_RE.test(String(orgId ?? ''))) return { ids: new Set(), complete: true }
-  const key = `${currentTenantKey()}|${up(orgId)}|${accessStamp()}`
-  const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < (hit.complete ? PARTNER_REACH_TTL_MS : INCOMPLETE_TTL_MS))
-    return { ids: hit.v, complete: hit.complete }
+  // An access change (stamp) or a forget (generation) while a read runs: its answer may be wider
+  // than allowed now, so it is never returned; read again. Still moving after that: nobody
+  // (fail closed, incomplete so the sync removes nobody).
+  for (let attempt = 0; attempt < STALE_READ_TRIES; attempt++) {
+    const stamp = String(accessStamp())
+    const startGen = gen.value
+    const key = `${currentTenantKey()}|${up(orgId)}|${stamp}`
+    const hit = cache.get(key)
+    if (hit && Date.now() - hit.at < (hit.complete ? PARTNER_REACH_TTL_MS : INCOMPLETE_TTL_MS))
+      return { ids: hit.v, complete: hit.complete }
+    const flightKey = `${key}|${startGen}`
+    let flight = inflight.get(flightKey)
+    if (!flight) {
+      const mine: Promise<{ v: Set<string>; complete: boolean }> = readReach(
+        orgId,
+        key,
+        stamp
+      ).finally(() => {
+        if (inflight.get(flightKey) === mine) inflight.delete(flightKey)
+      })
+      flight = mine
+      inflight.set(flightKey, flight)
+    }
+    const got = await flight
+    if (gen.value === startGen && String(accessStamp()) === stamp)
+      return { ids: got.v, complete: got.complete }
+  }
+  return { ids: new Set(), complete: false }
+}
+
+async function readReach(
+  orgId: string,
+  key: string,
+  stamp: string
+): Promise<{ v: Set<string>; complete: boolean }> {
   const started = gen.value
   const org = await orgRow(orgId)
   let v = new Set<string>()
   let complete = true
   if (org?.active) {
-    const hooked = await hookIds(org.linkedItem, org.workspaceId)
+    const hooked = await hookIds(org.linkedItem, org.workspaceId, started, stamp)
     complete = hooked.complete
     const ids = new Set<string>([
       ...hooked.ids,
@@ -319,7 +445,7 @@ export async function reachableStaffInfo(
     if (cache.size >= CACHE_MAX && !cache.has(key)) cache.clear()
     cache.set(key, { v, complete, at: Date.now() })
   }
-  return { ids: v, complete }
+  return { v, complete }
 }
 
 /** The staff organisation `orgId` may reach (see the header). Upper case ids. */

@@ -948,10 +948,16 @@ export interface ExtensionContext {
      *  admins switched "Visible to <partners>" and the organisation's team-room staff. `fn` gets
      *  the organisation's linked item and its partner workspace id and answers staff user ids
      *  (partner, machine and inactive accounts are dropped by core). Called at most once a minute
-     *  per organisation (cached per access stamp); 5 s budget; a throw or a timeout counts as
-     *  nobody. One function per extension (a second call replaces the first). Optional: older
-     *  APIs do not offer it. */
-    registerReachable?(fn: (orgItem: string, workspace: string) => Promise<string[]>): void
+     *  per organisation (cached per access stamp; concurrent asks share one call); 5 s budget; a
+     *  throw or a timeout counts as nobody and marks the answer incomplete (nobody is removed
+     *  from rooms on it), so THROW on a failed read rather than answer a narrowed set. At the
+     *  timeout `opts.signal` aborts: stop starting new work (throwing is best; whatever a call
+     *  answers after the abort counts as incomplete). A call still running after its timeout is
+     *  the only call for that organisation until it settles. One function per extension (a
+     *  second call replaces the first). Optional: older APIs do not offer it. */
+    registerReachable?(
+      fn: (orgItem: string, workspace: string, opts?: { signal?: AbortSignal }) => Promise<string[]>
+    ): void
     /** Extra figures on an organisation's Team insights page, about that organisation only.
      *  3 s budget; a throw shows nothing. Keys are deduped across extensions (first wins), at
      *  most 12 rows in all. One function per extension (a second call replaces the first).
