@@ -165,6 +165,26 @@ import {
 } from '../services/traffic-actions/ext-lenses.js'
 import { registerTrafficNode, type TrafficNodeDef } from '../services/traffic-taps/nodes.js'
 
+/** The partner account hooks removed with extension-managed accounts (partner workspaces replace
+ *  them). Each throws, so the calling extension fails to load with a reason that names the fix. */
+const REMOVED_PARTNER_HOOKS = [
+  'registerAccountCheck',
+  'registerSecondFactor',
+  'registerAccountLister',
+  'startSetupSession',
+  'setPassword'
+] as const
+
+export function removedPartnerHooks(extId: string): Record<string, () => never> {
+  const out: Record<string, () => never> = {}
+  for (const name of REMOVED_PARTNER_HOOKS)
+    out[name] = () => {
+      throw new Error(
+        `Extension ${extId} called ctx.partnerHosts.${name}, which was removed: extension-managed partner accounts are gone. Move its accounts to Partner workspaces (core membership) and drop the call.`
+      )
+    }
+  return out
+}
 // This core hands extensions ctx.apps: say so before any extension module is imported, so one
 // that keys its state on it may declare `shared: true` (extension-kit CTX_APPS_MARKER).
 ;(globalThis as Record<symbol, unknown>)[Symbol.for(CTX_APPS_MARKER)] = true
@@ -1348,6 +1368,10 @@ export function registrationMembers(
     },
     // Partner hosts: route prefixes this extension serves on every partner host.
     partnerHosts: {
+      // Removed hooks (extension-managed partner accounts): an extension built for an older kit
+      // that still calls one is refused loudly at load instead of running with accounts core no
+      // longer judges. Not on the kit type; kept so an old build fails closed with a clear reason.
+      ...removedPartnerHooks(extId),
       allowRoutes: (prefixes) => {
         note('partner_hosts')
         own('partner_routes', (Array.isArray(prefixes) ? prefixes : []).join(', '))
