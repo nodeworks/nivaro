@@ -1658,7 +1658,8 @@ async function recordedRowOf(
     const reader = await actionWriter(null)
     if (reader) {
       const row = await readOne(reader, collection, id, workspaceId, undefined, undefined, {
-        quiet: true
+        quiet: true,
+        internal: true
       })
       if (row) return row as Record<string, unknown>
     }
@@ -6552,6 +6553,42 @@ export async function resolveAliasId(
   }
 }
 
+/**
+ * The caller's copy of a row the items service read back for itself (`internal`): the after-read
+ * hooks run on a CLONE (`one: true`), so the caller's answer is masked like any read while the
+ * service — previousData, revisions, activity, after-write hooks — keeps the stored values.
+ */
+export async function answerCopy<T>(
+  user: User,
+  collection: string,
+  row: T,
+  id: string | number,
+  req?: FastifyRequest
+): Promise<T> {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row
+  let copy: Record<string, unknown>
+  try {
+    copy = structuredClone(row as Record<string, unknown>)
+  } catch {
+    copy = { ...(row as Record<string, unknown>) }
+  }
+  const hooked: { data: unknown[] } = { data: [copy] }
+  await span('hooks:after-read', () =>
+    hooks.trigger('after', {
+      collection,
+      action: 'read',
+      user,
+      result: hooked,
+      database: db,
+      req,
+      keys: [id],
+      one: true
+    })
+  )
+  const shaped = hooked.data[0]
+  return (shaped && typeof shaped === 'object' && !Array.isArray(shaped) ? shaped : copy) as T
+}
+
 export async function readOne(
   user: User,
   collection: string,
@@ -6561,11 +6598,12 @@ export async function readOne(
   /** The request, when there is one: the partner wall is resolved once per request. */
   req?: FastifyRequest,
   /** `quiet`: the service reading a row back for itself (recordedRowOf), not a person reading
-   *  it — no read-access log row. `answer`: the row goes back to the caller (a route's answer):
-   *  only then do after-read hooks see it (an extension may mask fields). Every internal read —
-   *  a write's read-back, previousData, revisions, activity, cascades — leaves it off and gets
-   *  the stored values. */
-  readOpts?: { quiet?: boolean; answer?: boolean }
+   *  it — no read-access log row. `internal`: the items service's OWN read-back (a write's
+   *  read-back, previousData, the recorded row for revisions / activity / hooks): the after-read
+   *  hooks do not run, so it carries the stored values. Every other read — every route, share
+   *  links, tools — runs them (an extension may mask fields): masked unless said otherwise.
+   *  Only the call sites in read-internal.guard.test.ts may pass it. */
+  readOpts?: { quiet?: boolean; internal?: boolean }
 ) {
   await assertServable(user, collection, 'read')
   const col = await getCollection(collection)
@@ -6754,12 +6792,12 @@ export async function readOne(
     if (toMany.length > 0) {
       await expandToMany(user, [item], toMany, workspaceId, toManyDepth.getStore() ?? 0)
     }
-    // Read hooks see a one-record read the caller gets back (`readOpts.answer`) as they see a
-    // list read (`one: true`, one row in `result.data`): a hook may reshape the row (mask
-    // fields), never add one. Internal reads never run them (a masked value must never be
-    // written back, diffed into a revision or handed to a write hook as previousData).
+    // Read hooks see every one-record read as they see a list read (`one: true`, one row in
+    // `result.data`): a hook may reshape the row (mask fields), never add one. Only the items
+    // service's own read-backs skip them (`internal`): a masked value must never be written
+    // back, diffed into a revision or handed to a write hook as previousData.
   }
-  if (item && readOpts?.answer) {
+  if (item && !readOpts?.internal) {
     const hooked: { data: unknown[] } = { data: [item] }
     await span('hooks:after-read', () =>
       hooks.trigger('after', {
@@ -8396,13 +8434,16 @@ export async function createOne(
       }
     }
 
+    // The service's own read-back (recorded, hooks): stored values. The caller gets a copy
+    // through the read hooks (answerCopy) at the return.
     const result = await readOne(
       user,
       collection,
       returnedId as string | number,
       undefined,
       undefined,
-      req
+      req,
+      { internal: true }
     )
     if (opts?.outcome) {
       opts.outcome.id = returnedId as string | number
@@ -8469,7 +8510,9 @@ export async function createOne(
     })
 
     // Hidden from its own writer: the id, never null (see markOutOfView).
-    return result ?? markOutOfView(returnedId as string | number)
+    return result
+      ? await answerCopy(user, collection, result, returnedId as string | number, req)
+      : markOutOfView(returnedId as string | number)
   })
 }
 
@@ -9033,7 +9076,7 @@ export async function updateOne(
   )
 
   const result = await span('read-back', () =>
-    readOne(user, collection, id, workspaceId, undefined, req)
+    readOne(user, collection, id, workspaceId, undefined, req, { internal: true })
   )
   if (opts?.outcome) {
     opts.outcome.id = id
@@ -9114,7 +9157,8 @@ export async function updateOne(
       return after
     }
   }
-  return result
+  // The caller's answer: a copy through the read hooks (the hooks above had the stored row).
+  return result ? answerCopy(user, collection, result, id, req) : result
 }
 
 /** The step an update names (payload `$state` / the `state` option) and its note. */

@@ -104,10 +104,7 @@ describe('/api/items never reaches the files table', () => {
       'workflows',
       '1',
       undefined,
-      undefined,
-      undefined,
-      // The caller's answer: read hooks see it (an extension may mask fields).
-      { answer: true }
+      undefined
     )
   })
 

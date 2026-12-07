@@ -35,40 +35,18 @@ describe('read hooks (services/items.ts)', () => {
     )
   })
 
-  it('readOne fires after-read only for an answer (readOpts.answer), with one: true', () => {
+  it("readOne fires after-read unless the read is the service's own (readOpts.internal)", () => {
     const b = body('readOne')
     const at = b.indexOf("hooks.trigger('after', {")
     expect(at).toBeGreaterThan(0)
-    expect(b.slice(at - 200, at)).toMatch(/if \(item && readOpts\?\.answer\) \{/)
+    expect(b.slice(at - 200, at)).toMatch(/if \(item && !readOpts\?\.internal\) \{/)
     expect(b.slice(at, at + 300)).toMatch(/one: true/)
-    expect(b).toMatch(/const shaped = hooked\.data\[0\]/)
     // Before the partner cut, so a partner's row still ends as the view's fields.
     expect(at).toBeLessThan(b.indexOf('cutToPartnerView(partnerView, [item])'))
   })
 
-  it('no internal read in the items service asks for an answer read (write read-backs, previousData, revisions stay unmasked)', () => {
-    expect(SRC).not.toMatch(/answer: true/)
-  })
-
-  it('the caller-facing one-record reads do: GET /items/:c/:id (and by alias), batch-read by id, GraphQL by id', () => {
-    const routes = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'routes', 'items.ts'),
-      'utf8'
-    )
-    expect(routes.match(/\{ answer: true \}/g)?.length).toBe(3)
-    const gql = readFileSync(
-      join(
-        dirname(fileURLToPath(import.meta.url)),
-        '..',
-        '..',
-        '..',
-        'services',
-        'schema-builder.ts'
-      ),
-      'utf8'
-    )
-    expect(gql).toMatch(
-      /readOne\(ctx\.user, name, id, undefined, undefined, undefined, \{\s*answer: true/
-    )
+  it('create and update answer the caller with a masked copy (answerCopy), not the stored row', () => {
+    expect(body('createOne')).toMatch(/await answerCopy\(user, collection, result,/)
+    expect(body('updateOne')).toMatch(/answerCopy\(user, collection, result, id, req\)/)
   })
 })

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Review of the readOne after-read hook (bidx-d round 2): the caller's answer is masked by an
@@ -96,7 +99,7 @@ vi.mock('../../../services/user-scopes.js', async (orig) => ({
 }))
 
 import { hooks } from '../../../hooks/registry.js'
-import { readOne } from '../../../services/items.js'
+import { answerCopy, readOne } from '../../../services/items.js'
 
 const ADMIN = { id: 'U-1', role: 'ADMIN' } as never
 
@@ -112,16 +115,33 @@ hooks.after('workflows', 'read', (ctx) => {
     if (r && 'name' in r) r.name = null
 })
 
-describe('readOne and after-read hooks', () => {
-  it("the caller's answer (readOpts.answer) goes through the read hooks: masked", async () => {
-    const row = await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'], undefined, {
-      answer: true
-    })
+describe('readOne and after-read hooks (masked unless internal)', () => {
+  it('a read is masked by default: a route answer, a share link, a tool', async () => {
+    const row = await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'])
     expect(row).toMatchObject({ id: 1, name: null })
   })
 
-  it('an internal read (write read-back, previousData, revisions) keeps the stored value', async () => {
-    const row = await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'])
+  it("the items service's own read-back (internal) keeps the stored value", async () => {
+    const row = await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'], undefined, {
+      internal: true
+    })
     expect(row).toMatchObject({ id: 1, name: 'real' })
+  })
+
+  it('answerCopy masks a copy and leaves the original as stored', async () => {
+    const stored = { id: 1, name: 'real', when: new Date('2027-01-01T00:00:00Z') }
+    const copy = await answerCopy(ADMIN, 'workflows', stored, 1)
+    expect(copy).toMatchObject({ id: 1, name: null })
+    expect(stored.name).toBe('real')
+    expect((copy as { when: Date }).when).toEqual(stored.when)
+  })
+
+  it('share links read without internal (masked by default)', () => {
+    const src = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'routes', 'share-links.ts'),
+      'utf8'
+    )
+    expect(src).toMatch(/readOne\(/)
+    expect(src).not.toMatch(/internal: true/)
   })
 })

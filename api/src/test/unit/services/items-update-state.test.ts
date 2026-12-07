@@ -13,7 +13,9 @@ const rec = vi.hoisted(() => ({
   /** Read hooks the items service fired (timing). */
   reads: [] as string[],
   /** previousData the update hooks were handed. */
-  previous: [] as unknown[]
+  previous: [] as unknown[],
+  /** The row the after-update hooks recorded (what revisions / activity write). */
+  recorded: [] as unknown[]
 }))
 vi.mock('../../../db/index.js', () => {
   const chain = (table: string): unknown =>
@@ -105,6 +107,8 @@ vi.mock('../../../hooks/registry.js', () => ({
           return
         }
         if (ctx?.action === 'update' && timing === 'before') rec.previous.push(ctx.previousData)
+        if (ctx?.action === 'update' && timing === 'after')
+          rec.recorded.push((ctx as { result?: unknown }).result)
         rec.order.push(`hooks:${timing}`)
       }
     ),
@@ -450,19 +454,25 @@ describe('updateOne with a named step', () => {
   })
 })
 
-describe('read hooks never see internal reads (sealed-bid masking, review of the readOne hook)', () => {
-  it('an update of a masked field: write hooks get the stored values, no read hook runs', async () => {
+describe('read hooks and a write (sealed-bid masking, review of the readOne hook)', () => {
+  it('previousData and the recorded row (revisions, activity) keep the stored values; the caller gets a masked copy', async () => {
     rec.reads = []
     rec.previous = []
+    rec.recorded = []
     const out = (await updateOne(user, 'workflows', 373049, { name: 'new' }, undefined, undefined, {
       callerPayload: true
     })) as Record<string, unknown> | null
-    expect(rec.reads).toEqual([])
     expect(rec.previous.length).toBeGreaterThan(0)
     for (const p of rec.previous)
       if (p && typeof p === 'object' && 'name' in (p as object))
         expect((p as Record<string, unknown>).name).toBe('old')
-    // The write's own read-back (what revisions / activity diff against) is unmasked too.
-    if (out && 'name' in out) expect(out.name).not.toBeNull()
+    expect(rec.recorded.length).toBeGreaterThan(0)
+    for (const r of rec.recorded)
+      if (r && typeof r === 'object' && 'name' in (r as object))
+        expect((r as Record<string, unknown>).name).not.toBeNull()
+    // One read hook: the caller's answer copy — masked.
+    expect(rec.reads).toEqual(['after'])
+    expect(out).not.toBeNull()
+    if (out && 'name' in out) expect(out.name).toBeNull()
   })
 })

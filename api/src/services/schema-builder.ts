@@ -1691,9 +1691,7 @@ export async function buildGraphQLSchema(): Promise<GraphQLSchema> {
             extensions: { code: 'UNAUTHENTICATED' }
           })
         try {
-          return await readOne(ctx.user, name, id, undefined, undefined, undefined, {
-            answer: true
-          })
+          return await readOne(ctx.user, name, id)
         } catch (e) {
           wrapError(e)
         }
