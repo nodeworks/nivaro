@@ -115,6 +115,13 @@ async function instanceReplay(): Promise<{ full: boolean; clip: boolean }> {
   return { full: !!row?.session_recording_enabled, clip: !!row?.error_replay_enabled }
 }
 
+/** Whether the workspace lets a signal start an auto recording (#1371): follow (the instance's
+ *  replay_auto_signals still decides) or full. `errors` keeps error clips only and `off` nothing,
+ *  so neither takes a multi-minute auto recording (final review M-3). */
+function autoRecordAllowed(s: PartnerTelemetrySettings): boolean {
+  return s.replay === 'follow' || s.replay === 'full'
+}
+
 /** What the workspace's `replay` setting allows: follow = the instance's switches. */
 async function replayAllowed(
   s: PartnerTelemetrySettings
@@ -159,8 +166,8 @@ export async function telemetryRoutes(app: FastifyInstance): Promise<void> {
     })
     // #1371 for partners: a rage click or a dead-click burst asks THIS person's portal to record
     // the next minutes (instance rules: replay_auto_signals, cooldown, hourly cap), unless the
-    // workspace switched replay off (services/partner/replay-auto.ts).
-    if (frustrated && (await settingsOf(caller)).replay !== 'off')
+    // workspace switched replay off or to error clips only (services/partner/replay-auto.ts).
+    if (frustrated && autoRecordAllowed(await settingsOf(caller)))
       void firePartnerReplaySignal(caller, frustrated === 'rage' ? 'rage-click' : 'dead-click')
     return { data: { accepted } }
   })
@@ -232,7 +239,7 @@ export async function telemetryRoutes(app: FastifyInstance): Promise<void> {
       throw refuse('INVALID')
     const settings = await settingsOf(caller)
     if (auto === true) {
-      if (settings.replay === 'off') throw refuse('NOT_ALLOWED')
+      if (!autoRecordAllowed(settings)) throw refuse('NOT_ALLOWED')
       const token = await takePartnerAutoToken(caller)
       if (!token) throw refuse('NOT_ALLOWED')
       const started = await startRecording(

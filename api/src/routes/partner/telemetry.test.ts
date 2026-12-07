@@ -569,6 +569,31 @@ describe('partner telemetry doorway', () => {
     }
   })
 
+  it('with replay set to error clips only no auto recording starts (final review M-3)', async () => {
+    const seen: unknown[] = []
+    const off = onPartnerEvent((e) => {
+      if (e.kind === 'replay_record') seen.push(e)
+    })
+    try {
+      state.settings = { replay: 'errors' }
+      await post('/rum', { events: [{ kind: 'rage', route: "/bids :: button 'Send'" }] })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(seen).toEqual([])
+      // a token signalled while replay followed the instance is refused once it is errors only
+      state.settings = {}
+      await post('/rum', { events: [{ kind: 'rage', route: "/bids :: button 'Send'" }] }, OTHER)
+      await new Promise((r) => setTimeout(r, 20))
+      expect(seen).toHaveLength(1)
+      state.settings = { replay: 'errors' }
+      expect((await post('/replay/start', { auto: true }, OTHER)).statusCode).toBe(403)
+      expect(
+        await d('nivaro_session_recordings').where({ user: OTHER, app: 'auto:rage-click' })
+      ).toHaveLength(0)
+    } finally {
+      off()
+    }
+  })
+
   it('with replay off no auto signal fires and {auto:true} is refused', async () => {
     const seen: unknown[] = []
     const off = onPartnerEvent((e) => {
