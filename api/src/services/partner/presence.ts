@@ -1,4 +1,6 @@
 import { db } from '../../db/index.js'
+import { isMultiTenant } from '../deployment-mode.js'
+import type { PresenceChangedPayload } from '../presence-changed.js'
 import { PRESENCE_ONLINE_WINDOW_MS } from '../presence-sockets.js'
 import { presenceOverrideAway, presenceRowIdle } from '../presence-stuck.js'
 import { currentTenantKey } from '../tenant-rooms.js'
@@ -16,6 +18,35 @@ import type { PartnerCaller } from './types.js'
  */
 
 export const PARTNER_PRESENCE_TABLE = 'nivaro_partner_presence'
+
+/**
+ * The coalesced `presence:changed` as every signed-in STAFF socket gets it (final review M-5):
+ * partner account ids left out; an unknown partner list names nobody (fail closed). The event
+ * still goes out when nothing is left to name, since every Online list refreshes on any change,
+ * so admins and staff an organisation may reach still see its people arrive (the Online list
+ * judges who sees them). Partner hosts never run on a multi-tenant deployment (and the
+ * coalescer runs outside any app there): its payload is left as it is.
+ */
+export async function staffPresencePayload(
+  payload: PresenceChangedPayload
+): Promise<PresenceChangedPayload> {
+  if (isMultiTenant()) return payload
+  let partners: Set<string> | null = null
+  try {
+    const { partnerAccountIdsOrNull } = await import('../partner-accounts.js')
+    partners = await partnerAccountIdsOrNull()
+  } catch {
+    partners = null
+  }
+  const ids = partners
+    ? payload.user_ids.filter((id) => !partners.has(String(id).toUpperCase()))
+    : []
+  return {
+    user_id: ids[0] as string,
+    user_ids: ids,
+    ...(payload.many ? { many: true as const } : {})
+  }
+}
 export const PARTNER_PRESENCE_PING_MS = 30_000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

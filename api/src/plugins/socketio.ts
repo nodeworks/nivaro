@@ -984,7 +984,13 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
   // (services/presence-changed.ts; adaptive 2–3 s); the first change of a quiet tenant still
   // goes out at once.
   const presenceChanged = createPresenceChangedCoalescer((tenant, payload) => {
-    emitToSignedIn(tenant, 'presence:changed', payload as unknown as Record<string, unknown>)
+    // Staff sockets never hear partner ids (final review M-5); the event itself still goes out.
+    void import('../services/partner/presence.js')
+      .then((m) => m.staffPresencePayload(payload))
+      .catch(() => ({ user_ids: [] as string[] }))
+      .then((p) =>
+        emitToSignedIn(tenant, 'presence:changed', p as unknown as Record<string, unknown>)
+      )
     // Partner chat: the partner streams keep the ids their organisation may see.
     void import('../services/partner/chat-live.js')
       .then((m) => m.announcePresenceToPartners(payload.user_ids))
