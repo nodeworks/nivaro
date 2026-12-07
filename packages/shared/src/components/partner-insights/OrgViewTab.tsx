@@ -49,7 +49,7 @@ export function OrgViewTab({ workspaceId, org }: { workspaceId: string; org: str
           value={days}
           onChange={setDays}
           options={[
-            { value: 7, label: 'This week' },
+            { value: 7, label: '7 days' },
             { value: 30, label: '30 days' }
           ]}
         />
