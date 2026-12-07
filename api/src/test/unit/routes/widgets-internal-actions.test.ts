@@ -122,11 +122,10 @@ describe('widget button actions', () => {
 
   it('a toggle on a value a read hook masks for the caller is refused (409), nothing written', async () => {
     items.updateOne.mockClear()
-    items.readOne.mockImplementationOnce(async (_u: unknown, _c: string, id: string) => ({
-      id,
-      skip_forecast_cron: null,
-      $masked: ['skip_forecast_cron']
-    }))
+    items.readOne.mockImplementationOnce(
+      async (_u: unknown, _c: string, id: string) =>
+        ({ id, skip_forecast_cron: null, $masked: ['skip_forecast_cron'] }) as never
+    )
     const r = await act(1, '500')
     expect(r.statusCode).toBe(409)
     expect(r.json().code).toBe('VALUE_MASKED')
