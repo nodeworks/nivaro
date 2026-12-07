@@ -23,6 +23,8 @@ vi.mock('../../../db/index.js', async (orig) => {
 vi.mock('../../../middleware/authenticate.js', () => ({ requireAdmin: async () => {} }))
 
 const { analyticsRoutes } = await import('../../../routes/analytics.js')
+const { up: up607 } = await import('../../../db/migrations/607_partner_telemetry.js')
+const { resetColumnProbes } = await import('../../../lib/column-probe.js')
 
 let k: Knex
 let app: FastifyInstance
@@ -43,6 +45,8 @@ beforeAll(async () => {
     t.dateTime('viewed_at')
     t.integer('duration_seconds')
   })
+  await up607(k)
+  resetColumnProbes()
   app = Fastify()
   await app.register(analyticsRoutes, { prefix: '/analytics' })
   await app.ready()
@@ -53,6 +57,16 @@ afterAll(async () => {
 })
 
 describe('/analytics/pageview', () => {
+  it('refuses a previousViewId that is not a whole number before any read', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/analytics/pageview',
+      payload: { sessionId: 's0', pageUrl: '/a', previousViewId: 1.5, previousDuration: 2 }
+    })
+    expect(res.statusCode).toBe(400)
+    expect(await k('nivaro_page_views').where({ session_id: 's0' })).toEqual([])
+  })
+
   it('stores the self-reported person, clips a long URL, closes the previous view by id', async () => {
     const first = await app.inject({
       method: 'POST',
@@ -106,5 +120,21 @@ describe('/analytics/pageview', () => {
     })
     expect(right.statusCode).toBe(204)
     expect((await k('nivaro_page_views').where({ id }).first()).duration_seconds).toBe(5)
+  })
+
+  it('the page-view stats leave partner portal views out', async () => {
+    await k('nivaro_page_views').insert({
+      session_id: 'vendor-1',
+      page_url: '/portal-only',
+      viewed_at: new Date(),
+      partner_org_id: 'a0000000-0000-4000-8000-00000000000a'
+    })
+    const stats = (await app.inject({ method: 'GET', url: '/analytics/pageviews/stats' })).json()
+    expect(stats.top_pages.map((p: { page_url: string }) => p.page_url)).not.toContain(
+      '/portal-only'
+    )
+    expect(stats.total_views).toBe(
+      Number((await k('nivaro_page_views').whereNull('partner_org_id').count({ n: '*' }))[0].n)
+    )
   })
 })

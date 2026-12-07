@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
 import { likeCi, likeEscape } from '../db/sql-dialect.js'
 import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
+import { internalTelemetryOnly } from '../services/partner/telemetry-scope.js'
 import { reloadStats } from '../services/reload-stats.js'
 import { deadClickReport } from '../services/rum-dead-clicks.js'
 import { rumSummary } from '../services/rum-summary.js'
@@ -70,6 +71,7 @@ export async function rumRoutes(app: FastifyInstance): Promise<void> {
       .limit(20_000)
       .select('route', 'ttfb_ms', 'fcp_ms', 'duration_ms')
     if (role) qb.whereRaw(`route ${likeCi(db)} ? ${likeEscape(db)}`, [`widget:%@${role}`])
+    await internalTelemetryOnly(qb, 'nivaro_rum_events')
     const rows = (await qb) as Array<{
       route: string
       ttfb_ms: number | null

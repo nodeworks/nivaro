@@ -7,6 +7,7 @@ import { CONFIG_TABLES } from '../config-inventory.js'
 import { isDbHealthy } from '../db-health.js'
 import { listInstances } from '../instance-roster.js'
 import { isMachineAccount } from '../machine-accounts.js'
+import { internalTelemetryOnly } from '../partner/telemetry-scope.js'
 import { poolPressure } from '../pool-attribution.js'
 import { readGateStats, sharedGatedRead, withReadGate } from '../read-gate.js'
 import { readReadiness } from '../readiness.js'
@@ -956,21 +957,22 @@ export async function loadUsage() {
             console.warn('[overview] busiest collections failed', (err as Error)?.message)
             return []
           }) as Promise<Array<{ collection: string; n: number | string }>>,
-        hasTable('nivaro_page_views').then((ok) =>
-          ok
-            ? (db('nivaro_page_views')
-                .where('viewed_at', '>=', since)
-                .groupBy('page_url')
-                .select('page_url')
-                .count({ n: '*' })
-                .countDistinct({ people: 'session_id' })
-                .orderBy('n', 'desc')
-                .limit(5)
-                .catch(() => []) as Promise<
-                Array<{ page_url: string; n: number | string; people: number | string }>
-              >)
-            : []
-        ),
+        hasTable('nivaro_page_views').then(async (ok) => {
+          if (!ok) return []
+          const q = db('nivaro_page_views').where('viewed_at', '>=', since)
+          // The staff app's own screens: partner portal page views left out.
+          await internalTelemetryOnly(q, 'nivaro_page_views').catch(() => {})
+          return q
+            .groupBy('page_url')
+            .select('page_url')
+            .count({ n: '*' })
+            .countDistinct({ people: 'session_id' })
+            .orderBy('n', 'desc')
+            .limit(5)
+            .catch(() => []) as Promise<
+            Array<{ page_url: string; n: number | string; people: number | string }>
+          >
+        }),
         hasTable('nivaro_rum_events').then(async (ok) => {
           if (!ok) return null
           const { rumSummary } = await import('../rum-summary.js')

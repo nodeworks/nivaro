@@ -8,6 +8,7 @@ import { dateAdd, nowUtc, qi } from '../db/sql-dialect.js'
 import { requireAdmin, requireAdminOrPermission, requireAuth } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { REPLAYS_WATCH } from '../services/core-permissions/admin-abilities.js'
+import { hasPartnerTelemetry } from '../services/partner/telemetry-scope.js'
 import {
   chainChunks,
   chainMetaOf,
@@ -196,12 +197,15 @@ const adminUserIds = () =>
 
 /**
  * What a holder of "Watch session replays" (not an administrator) may watch: never a session
- * recorded under View-as, never an administrator's own session. A condition on recordings `r`.
+ * recorded under View-as, never an administrator's own session, never a partner portal session
+ * (`partner_org_id` set, migration 607: administrators only). A condition on recordings `r`;
+ * `partnerColumn` = the column exists (hasPartnerTelemetry).
  */
-function holderRecordings(qb: Knex.QueryBuilder, alias = 'r'): void {
+function holderRecordings(qb: Knex.QueryBuilder, partnerColumn: boolean, alias = 'r'): void {
   qb.whereNull(`${alias}.masquerade_admin`).where((w) =>
     w.whereNull(`${alias}.user`).orWhereNotIn(`${alias}.user`, adminUserIds())
   )
+  if (partnerColumn) qb.whereNull(`${alias}.partner_org_id`)
 }
 
 /** One recording (any part of a session): may this request watch it? Administrators always. */
@@ -210,7 +214,7 @@ export async function mayWatchRecording(req: FastifyRequest, id: string): Promis
   const parts = await chainParts(id).catch(() => [])
   const ids = parts.length ? parts.map((p) => String(p.id)) : [id]
   const q = db('nivaro_session_recordings as r').whereIn('r.id', ids).count({ n: '*' })
-  holderRecordings(q)
+  holderRecordings(q, await hasPartnerTelemetry('nivaro_session_recordings'))
   const row = (await q.first()) as { n?: number | string } | undefined
   // Every part must pass (a session is watched whole).
   return Number(row?.n ?? 0) === ids.length
@@ -351,9 +355,14 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
       const origins = originsClause(req.query.origins)
       const U = qi(db, 'user')
       // A holder: no View-as session, no administrator's session (holderRecordings, in SQL).
+      // Partner portal sessions are administrators' only (migration 607).
+      const partnerSql =
+        !req.isAdmin && (await hasPartnerTelemetry('nivaro_session_recordings'))
+          ? ' AND r.partner_org_id IS NULL'
+          : ''
       const holderSql = req.isAdmin
         ? ''
-        : `r.masquerade_admin IS NULL AND (r.${U} IS NULL OR r.${U} NOT IN (SELECT au.id FROM nivaro_users au JOIN nivaro_roles ar ON ar.id = au.role WHERE ar.admin_access = ?))`
+        : `r.masquerade_admin IS NULL AND (r.${U} IS NULL OR r.${U} NOT IN (SELECT au.id FROM nivaro_users au JOIN nivaro_roles ar ON ar.id = au.role WHERE ar.admin_access = ?))${partnerSql}`
       const clause = holderSql
         ? origins.clause
           ? `${origins.clause.replace(/^WHERE /, 'WHERE (')}) AND ${holderSql}`
@@ -389,9 +398,10 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
 
   /** Distinct recording origins with counts — feeds the environment filter. */
   app.get('/origins', { preHandler: watchReplays }, async (req, reply) => {
+    const partnerColumn = await hasPartnerTelemetry('nivaro_session_recordings')
     const rows = await db('nivaro_session_recordings as r')
       .modify((qb) => {
-        if (!req.isAdmin) holderRecordings(qb)
+        if (!req.isAdmin) holderRecordings(qb, partnerColumn)
       })
       .groupBy('r.origin')
       .count({ c: '*' })
@@ -436,7 +446,7 @@ export async function sessionRecordingRoutes(app: FastifyInstance) {
           )
         )
       if (req.query.user) q.where('r.user', req.query.user)
-      if (!req.isAdmin) holderRecordings(q)
+      if (!req.isAdmin) holderRecordings(q, await hasPartnerTelemetry('nivaro_session_recordings'))
       // A rolled-over session lists once, as its first part with the chain's totals.
       q.where((qb) => {
         qb.whereNull('r.meta').orWhere('r.meta', 'not like', '%"chain":"%')

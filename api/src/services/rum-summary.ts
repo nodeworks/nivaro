@@ -1,4 +1,5 @@
 import { db } from '../db/index.js'
+import { internalTelemetryOnly } from './partner/telemetry-scope.js'
 
 /**
  * Per-route RUM p75s for a window — the /api/rum/summary answer (the API analytics page) and the
@@ -75,9 +76,13 @@ export function summarizeRum(rows: RumRow[]): RumSummary {
 export async function rumSummary(days: number): Promise<RumSummary> {
   const d = Math.min(14, Math.max(1, Math.floor(days) || 1))
   const since = new Date(Date.now() - d * 86_400_000)
-  const rows = (await db('nivaro_rum_events')
+  // The staff app's own report: partner portal rows left out (services/partner/telemetry-scope.ts).
+  const q = db('nivaro_rum_events')
     .where('created_at', '>=', since)
     .whereNot('kind', 'widget')
-    .select('route', 'kind', 'lcp_ms', 'duration_ms', 'app')) as RumRow[]
+    .select('route', 'kind', 'lcp_ms', 'duration_ms', 'app')
+  // The staff app's own report: partner portal rows left out (services/partner/telemetry-scope.ts).
+  await internalTelemetryOnly(q, 'nivaro_rum_events')
+  const rows = (await q) as RumRow[]
   return summarizeRum(rows)
 }

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { db } from '../db/index.js'
 import { likeCi } from '../db/sql-dialect.js'
 import { requireAdmin } from '../middleware/authenticate.js'
+import { hasPartnerTelemetry } from '../services/partner/telemetry-scope.js'
 import { closePageView, insertPageView } from '../services/telemetry-ingest.js'
 
 function periodStart(period: string): Date {
@@ -44,7 +45,8 @@ export async function analyticsRoutes(app: FastifyInstance) {
             pageTitle: { type: ['string', 'null'], maxLength: 4096 },
             referrer: { type: ['string', 'null'], maxLength: 32768 },
             deviceType: { type: ['string', 'null'], maxLength: 16 },
-            previousViewId: { type: ['number', 'null'] },
+            // A whole number: it is matched against the integer id column.
+            previousViewId: { type: ['integer', 'null'] },
             previousDuration: { type: ['number', 'null'] }
           }
         }
@@ -92,13 +94,18 @@ export async function analyticsRoutes(app: FastifyInstance) {
     async (req, _reply) => {
       const since = periodStart(req.query.period ?? '7d')
 
-      const [totals] = await db('nivaro_page_views')
-        .where('viewed_at', '>=', since)
+      // The staff app's own figures: partner portal page views left out (migration 607).
+      const partnerColumn = await hasPartnerTelemetry('nivaro_page_views')
+      const internal = () => {
+        const q = db('nivaro_page_views').where('viewed_at', '>=', since)
+        if (partnerColumn) q.whereNull('partner_org_id')
+        return q
+      }
+      const [totals] = await internal()
         .count({ total_views: '*' })
         .countDistinct({ unique_sessions: 'session_id', unique_pages: 'page_url' })
 
-      const topPages = await (db('nivaro_page_views')
-        .where('viewed_at', '>=', since)
+      const topPages = await (internal()
         .groupBy('page_url')
         .select('page_url')
         .count({ views: '*' })

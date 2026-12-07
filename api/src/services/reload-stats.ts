@@ -1,5 +1,6 @@
 import { db } from '../db/index.js'
 import { hasColumn } from '../lib/column-probe.js'
+import { internalTelemetryOnly } from './partner/telemetry-scope.js'
 
 /**
  * Real reload tracking (realtime idea 15).
@@ -203,6 +204,8 @@ export async function reloadStats(
     .limit(ROW_CAP)
     .select('route', 'kind', 'nav_type', 'prev_route', 'release', 'app')
   if (opts.until) qb.where('created_at', '<', opts.until)
+  // Partner portal rows left out (services/partner/telemetry-scope.ts).
+  await internalTelemetryOnly(qb, 'nivaro_rum_events')
   const rows = (await qb) as NavRow[]
   return summarizeReloads(rows, days)
 }
