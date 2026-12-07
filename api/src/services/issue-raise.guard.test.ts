@@ -11,7 +11,9 @@ function sources(dir: string): string[] {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name)
     if (e.isDirectory()) {
-      if (e.name === 'migrations') continue
+      // Migrations build the table; test/ holds fixtures and seeds that put rows in place for a
+      // test (e.g. test/unit/partner/insights-seed.ts), never a writer the funnel must hear.
+      if (e.name === 'migrations' || (dir === ROOT && e.name === 'test')) continue
       out.push(...sources(p))
     } else if (e.name.endsWith('.ts') && !e.name.endsWith('.test.ts')) out.push(p)
   }
