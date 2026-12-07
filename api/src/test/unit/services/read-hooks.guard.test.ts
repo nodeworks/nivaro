@@ -30,6 +30,14 @@ describe('read hooks (services/items.ts)', () => {
     // The hook gets a deep copy; only a hook-narrowed list is strict (R2-I3).
     expect(b).toMatch(/hookQuery = structuredClone\(query\)/)
     expect(b).toMatch(/\{ strict: hookNarrowed \}/)
+    // The request is marked, so the picker typo pass (own SQL) stays out (R2-M4).
+    expect(b).toMatch(/hookNarrowed = true\s+markHookNarrowed\(req\)/)
+    const route = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'routes', 'items.ts'),
+      'utf8'
+    )
+    const typo = route.indexOf('pickerTypoRead(')
+    expect(route.slice(typo - 900, typo)).toMatch(/!hookNarrowedOn\(req\)/)
   })
 
   it('readItems after-read carries the query', () => {

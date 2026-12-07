@@ -113,3 +113,17 @@ describe('searchGroupOf', () => {
     expect(searchGroupOf({ search_group_by: 'a; drop' })).toEqual({ by: null, detail: [] })
   })
 })
+
+describe('hook-narrowed mark on the request (R2-M4)', () => {
+  it('is per request object and off by default', async () => {
+    const { hookNarrowedOn, markHookNarrowed } = await import('../../../services/search-fields.js')
+    const a = {}
+    const b = {}
+    expect(hookNarrowedOn(a)).toBe(false)
+    markHookNarrowed(a)
+    expect(hookNarrowedOn(a)).toBe(true)
+    expect(hookNarrowedOn(b)).toBe(false)
+    expect(hookNarrowedOn(undefined)).toBe(false)
+    markHookNarrowed(undefined)
+  })
+})

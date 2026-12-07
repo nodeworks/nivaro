@@ -202,6 +202,7 @@ import {
 import { openSaveProgress } from './save-progress.js'
 import {
   fallbackSearchColumns,
+  markHookNarrowed,
   narrowedSearchFields,
   narrowSearchColumns,
   parseSearchFields
@@ -5637,6 +5638,7 @@ export async function readItems(
     if (narrowed !== query.search_fields) {
       query = { ...query, search_fields: narrowed }
       hookNarrowed = true
+      markHookNarrowed(req)
     }
   }
 

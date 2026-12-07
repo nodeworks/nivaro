@@ -94,6 +94,7 @@ import { parseJson, type WorkflowTransition } from '../services/pipeline-engine.
 import { clientGoneSignal, withReadGate } from '../services/read-gate.js'
 import { queueForeignAspect } from '../services/related-announce.js'
 import { permissionsForLists, roleListMatches } from '../services/role-list-access.js'
+import { hookNarrowedOn } from '../services/search-fields.js'
 import {
   isSecretColumn,
   isSystemCollection,
@@ -627,6 +628,9 @@ export async function itemsRoutes(app: FastifyInstance) {
         q.picker === '1' &&
         (q.typo === '1' || q.typo === 'true') &&
         query.search?.trim() &&
+        // A read hook narrowed this search (an extension keeps it off some columns): the typo
+        // pass's own SQL over the display columns would not honour that (R2-M4).
+        !hookNarrowedOn(req) &&
         !query.offset &&
         !query.page &&
         query.after === undefined &&

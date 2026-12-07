@@ -122,6 +122,22 @@ const PEOPLE_SEARCH_COLUMNS: Record<string, string[]> = {
   ]
 }
 
+/** Set on the request when a before-read hook narrowed its search (readItems). */
+const HOOK_NARROWED = Symbol('nivaro:search-hook-narrowed')
+
+/** Mark the request: a read hook narrowed this search (an extension keeps it off some columns). */
+export function markHookNarrowed(req: unknown): void {
+  if (req && typeof req === 'object') (req as Record<symbol, unknown>)[HOOK_NARROWED] = true
+}
+
+/** Did a read hook narrow a search on this request? Paths that search on their own (the picker
+ *  typo pass runs its own SQL over display columns) then stay out. */
+export function hookNarrowedOn(req: unknown): boolean {
+  return (
+    !!req && typeof req === 'object' && (req as Record<symbol, unknown>)[HOOK_NARROWED] === true
+  )
+}
+
 /**
  * The columns a list search reads on a collection with no field metadata
  * (nivaro_users is served from virtual meta), from the table's own text
