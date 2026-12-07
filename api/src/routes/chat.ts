@@ -38,6 +38,13 @@ import {
   parseOffset,
   wantsPaging
 } from '../services/chat-member-page.js'
+import { OUTSIDE_CHANNEL_KEY_RE, outsideRoomOf } from '../services/chat-outside.js'
+import {
+  outsideBody,
+  outsideMemberRefusal,
+  outsideStatus,
+  partnerIdsAmong
+} from '../services/chat-outside-rules.js'
 import {
   castVote,
   closeDuePolls,
@@ -860,6 +867,8 @@ export async function chatRoutes(app: FastifyInstance) {
       closes_at?: string | null
       parent_id?: number | null
     }
+    if (await outsideRoomOf(String(b.room ?? '')).catch(() => true))
+      return reply.code(409).send(outsideBody('OUTSIDE_ROOM_LOCKED'))
     const via = mcpAppLabel(req)
     try {
       const out = await createPoll(
@@ -1228,6 +1237,10 @@ export async function chatRoutes(app: FastifyInstance) {
     )
     if (userIds.length < 1) return reply.code(400).send({ error: 'Pick at least one person' })
     if (userIds.length > 20) return reply.code(400).send({ error: 'Too many people for a group' })
+    // Partner chat: people from an outside organisation are never in an internal group.
+    const partnerRefused = await outsideMemberRefusal('', userIds)
+    if (partnerRefused)
+      return reply.code(outsideStatus(partnerRefused.code)).send(outsideBody(partnerRefused.code))
 
     const users = (await db('nivaro_users')
       .whereIn('id', userIds)
@@ -1316,6 +1329,9 @@ export async function chatRoutes(app: FastifyInstance) {
         .replace(/[^a-z0-9-]+/g, '-')
         .replace(/^-+|-+$/g, '') || slugify(name)
     if (!key) return reply.code(400).send({ error: 'A channel key could not be derived' })
+    // `out-<12 hex>` keys belong to rooms shared with outside organisations (partner chat).
+    if (OUTSIDE_CHANNEL_KEY_RE.test(key))
+      return reply.code(409).send({ error: `The channel key "${key}" is reserved` })
     if (await channelByKey(key)) {
       return reply.code(409).send({ error: `A channel named "${key}" already exists` })
     }
@@ -1396,6 +1412,12 @@ export async function chatRoutes(app: FastifyInstance) {
       return reply.code(403).send({ error: 'Only the channel owner or an admin can change it' })
     }
     const b = req.body as Record<string, unknown>
+    // Partner chat: a room shared with an outside organisation is changed only by its members,
+    // and only its name, topic and look — who sees it is fixed.
+    const outsideHere = await outsideGate(`ch:${row.key}`, req)
+    if (outsideHere === 'hidden') return reply.code(403).send(forbidden)
+    if (outsideHere && Object.keys(b).some((k) => !OUTSIDE_PATCHABLE.has(k)))
+      return reply.code(409).send(outsideBody('OUTSIDE_ROOM_LOCKED'))
     const patch: Record<string, unknown> = {}
     for (const f of ['name', 'topic', 'visibility', 'role']) {
       if (b[f] !== undefined) patch[f] = b[f]
@@ -1507,7 +1529,10 @@ export async function chatRoutes(app: FastifyInstance) {
     if (!isUuidLike(b.user_id)) return reply.code(400).send({ error: 'user_id is not a user id' })
     if ((await nonAdminsFor(row.room, [String(b.user_id)])).length)
       return reply.code(403).send({ error: OPS_ONLY_MESSAGE, code: OPS_ONLY_CODE })
+    const outsideAdd = await outsideAddRefusal(row.room, [String(b.user_id)], req)
+    if (outsideAdd) return reply.code(outsideAdd.status).send(outsideAdd.body)
     await upsertMembership(String(b.user_id), row.room, {})
+    await noteTeamStaff(row.room, [String(b.user_id)], true, req)
     void logActivity({
       action: 'chat-channel-member-add',
       user: req.user?.id ?? null,
@@ -1529,7 +1554,20 @@ export async function chatRoutes(app: FastifyInstance) {
           .code(403)
           .send({ error: 'Only the channel owner or an admin can remove members' })
       }
+      // Partner chat: only members change an outside room's people; the organisation's own
+      // people stay in its team rooms (the membership sync puts them back anyway).
+      const outsideRm = self ? null : await outsideGate(row.room, req)
+      if (outsideRm === 'hidden') return reply.code(403).send(forbidden)
+      if (outsideRm) {
+        const isPartner = (await partnerIdsAmong([String(req.params.userId)])).length > 0
+        if (
+          outsideRm.kind === 'outside_dm' ||
+          (isPartner && (outsideRm.kind === 'outside_team' || outsideRm.kind === 'org_team'))
+        )
+          return reply.code(409).send(outsideBody('OUTSIDE_ROOM_LOCKED'))
+      }
       await db('nivaro_chat_memberships').where({ user: req.params.userId, room: row.room }).del()
+      if (!self) await noteTeamStaff(row.room, [String(req.params.userId)], false, req)
       void logActivity({
         action: 'chat-channel-member-remove',
         user: req.user?.id ?? null,
@@ -1679,8 +1717,11 @@ export async function chatRoutes(app: FastifyInstance) {
         error: `${OPS_ONLY_MESSAGE} ${refused.length} of the people in ${source} are not administrators.`,
         code: OPS_ONLY_CODE
       })
+    const outsideBulk = await outsideAddRefusal(room, toAdd, req)
+    if (outsideBulk) return reply.code(outsideBulk.status).send(outsideBulk.body)
     if (b.dry_run) return { data: { would_add: toAdd.length, skipped, source } }
     for (const u of toAdd) await upsertMembership(u, room, { last_read_at: new Date() })
+    await noteTeamStaff(room, toAdd, true, req)
     // One history line per person (#2784) while the batch is small; a large batch keeps the single summary line.
     if (toAdd.length > 0 && toAdd.length <= 200) {
       const actorId = req.user?.id ?? null
@@ -2323,6 +2364,78 @@ interface ChannelTarget {
 }
 
 /** A channel by id or key, or General for id 0 (the `global` room, no channel row). */
+/** What may change on a channel shared with an outside organisation (PATCH /channels/:id). */
+const OUTSIDE_PATCHABLE = new Set(['name', 'topic', 'icon', 'color', 'description'])
+
+/**
+ * Partner chat: null for an internal room; for an outside room its side row when the caller is
+ * a member (only members change an outside room — no admin bypass), else 'hidden'. A failed
+ * lookup on an outside-shaped key answers 'hidden'.
+ */
+async function outsideGate(
+  room: string,
+  req: FastifyRequest
+): Promise<Awaited<ReturnType<typeof outsideRoomOf>> | 'hidden'> {
+  let outside: Awaited<ReturnType<typeof outsideRoomOf>>
+  try {
+    outside = await outsideRoomOf(room)
+  } catch {
+    return 'hidden'
+  }
+  if (!outside) return null
+  return (await canSeeRoom(req.user!, room)) ? outside : 'hidden'
+}
+
+/** Why these people may not be added to `room` (partner chat), as a route answer; null = may. */
+async function outsideAddRefusal(
+  room: string,
+  userIds: string[],
+  req: FastifyRequest
+): Promise<{ status: number; body: { error: string; code: string } } | null> {
+  if (userIds.length === 0) return null
+  const gate = await outsideGate(room, req)
+  if (gate === 'hidden')
+    return {
+      status: 403,
+      body: { error: 'That conversation is not available to you', code: 'NOT_A_MEMBER' }
+    }
+  if (gate?.kind === 'outside_dm') return { status: 409, body: outsideBody('OUTSIDE_ROOM_LOCKED') }
+  let ids = userIds
+  if (gate?.kind === 'outside_team' && req.isAdmin) {
+    // An admin adding staff to the team room puts them on its staff list (noteTeamStaff): any
+    // active staff person may be added; partner people still follow the rule below.
+    const partners = new Set(await partnerIdsAmong(userIds))
+    const staff = userIds.filter((id) => !partners.has(String(id).toUpperCase()))
+    const { activeStaffAmong } = await import('../services/partner/reach.js')
+    const ok = await activeStaffAmong(staff)
+    if (staff.some((id) => !ok.has(String(id).toUpperCase())))
+      return { status: 403, body: outsideBody('OUTSIDE_MEMBER_NOT_ALLOWED') }
+    ids = userIds.filter((id) => partners.has(String(id).toUpperCase()))
+  }
+  const refused = await outsideMemberRefusal(room, ids)
+  return refused ? { status: outsideStatus(refused.code), body: outsideBody(refused.code) } : null
+}
+
+/**
+ * The team room's staff list follows an admin's adds and removes of staff there (partner chat:
+ * nivaro_partner_team_staff, so the membership sync keeps them). Others' changes are not kept.
+ */
+async function noteTeamStaff(
+  room: string,
+  userIds: string[],
+  on: boolean,
+  req: FastifyRequest
+): Promise<void> {
+  if (!req.isAdmin || userIds.length === 0) return
+  const outside = await outsideRoomOf(room).catch(() => null)
+  if (outside?.kind !== 'outside_team') return
+  const partners = new Set(await partnerIdsAmong(userIds))
+  const { setTeamStaff } = await import('../services/partner/reach.js')
+  for (const id of userIds)
+    if (!partners.has(String(id).toUpperCase()))
+      await setTeamStaff(outside.orgId, String(id), on, String(req.user!.id))
+}
+
 async function channelTarget(id: string): Promise<ChannelTarget | null> {
   if (String(id) === String(GENERAL_CHANNEL_ID)) {
     return {

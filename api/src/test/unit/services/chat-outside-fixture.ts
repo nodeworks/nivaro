@@ -1,4 +1,5 @@
 import type { Knex } from 'knex'
+import { up as up541 } from '../../../db/migrations/541_legacy_chat_tables.js'
 import { up as up606 } from '../../../db/migrations/606_partner_chat.js'
 import * as fx from './partner-fixture.js'
 
@@ -54,16 +55,7 @@ export async function chatFixtureDb(): Promise<Knex> {
     t.timestamp('archived_at')
     t.unique(['user', 'room'])
   })
-  await d.schema.createTable('chat_messages', (t) => {
-    t.increments('id').primary()
-    t.string('room', 200).notNullable()
-    t.text('message')
-    t.uuid('sender')
-    t.string('sender_name', 255)
-    t.dateTime('date_created')
-    t.dateTime('deleted_at')
-    t.text('mentions')
-  })
+  await up541(d)
   await d.schema.createTable('nivaro_settings', (t) => {
     t.increments('id').primary()
     t.string('project_name')

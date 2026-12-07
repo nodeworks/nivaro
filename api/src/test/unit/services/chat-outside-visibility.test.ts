@@ -59,7 +59,9 @@ describe('canSeeRoom for partner callers', () => {
     await d('nivaro_chat_channels').insert({ key: 'open-one', name: 'Open', visibility: 'open' })
     await d('nivaro_chat_memberships').insert({ user: fx.USER_A, room: 'ch:open-one' })
     expect(await chat.canSeeRoom(ann, 'global')).toBe(false)
-    expect(await chat.canSeeRoom(ann, `dm:${fx.STAFF}:${fx.USER_A}`.toUpperCase())).toBe(false)
+    expect(
+      await chat.canSeeRoom(ann, `dm:${fx.STAFF.toUpperCase()}:${fx.USER_A.toUpperCase()}`)
+    ).toBe(false)
     expect(await chat.canSeeRoom(ann, 'ch:open-one')).toBe(false)
     expect(await chat.canSeeRoom(ann, 'wf:CR26-1')).toBe(false)
     // staff still see the open channel and General

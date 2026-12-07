@@ -33,7 +33,7 @@ const truthy = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true
 /** Registered by extensions at boot (one function per owner): the same for every app. */
 const hooks = new Map<string, PartnerReachFn>()
 /** Per app: `${tenant}|${org}|${stamp}` → the reachable set and when it was read. */
-const cache = appMap<string, { v: Set<string>; at: number }>()
+const cache = appMap<string, { v: Set<string>; complete: boolean; at: number }>()
 /** Per app: a generation moved by forgetPartnerReach, so a read that started before a forget is
  *  never stored. */
 const gen = appBox<number>(() => 0)
@@ -105,8 +105,12 @@ async function orgRow(
   }
 }
 
-async function hookIds(orgItem: string, workspace: string): Promise<string[]> {
+async function hookIds(
+  orgItem: string,
+  workspace: string
+): Promise<{ ids: string[]; complete: boolean }> {
   const out: string[] = []
+  let complete = true
   for (const [owner, fn] of [...hooks]) {
     try {
       if (!(await ownerEnabled(owner))) continue
@@ -116,12 +120,13 @@ async function hookIds(orgItem: string, workspace: string): Promise<string[]> {
       )
       if (Array.isArray(ids)) for (const id of ids) if (UUID_RE.test(String(id))) out.push(up(id))
     } catch (err) {
+      complete = false
       warn(
         `the reach hook of "${owner}" failed (${err instanceof Error ? err.message : 'error'}): it adds nobody`
       )
     }
   }
-  return out
+  return { ids: out, complete }
 }
 
 const columnSeen = appMap<string, boolean>()
@@ -281,18 +286,30 @@ export async function setPartnerVisibility(
   bumpAccessStamp()
 }
 
-/** The staff organisation `orgId` may reach (see the header). Upper case ids. */
-export async function reachableStaff(orgId: string): Promise<Set<string>> {
-  if (!UUID_RE.test(String(orgId ?? ''))) return new Set()
+/** An answer with a failed hook is kept this long only (the next ask tries the hook again). */
+const INCOMPLETE_TTL_MS = 10_000
+
+/**
+ * reachableStaff with whether every hook answered (`complete`): a caller that REMOVES people
+ * because they are not reachable (the membership sync) acts only on a complete answer.
+ */
+export async function reachableStaffInfo(
+  orgId: string
+): Promise<{ ids: Set<string>; complete: boolean }> {
+  if (!UUID_RE.test(String(orgId ?? ''))) return { ids: new Set(), complete: true }
   const key = `${currentTenantKey()}|${up(orgId)}|${accessStamp()}`
   const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < PARTNER_REACH_TTL_MS) return hit.v
+  if (hit && Date.now() - hit.at < (hit.complete ? PARTNER_REACH_TTL_MS : INCOMPLETE_TTL_MS))
+    return { ids: hit.v, complete: hit.complete }
   const started = gen.value
   const org = await orgRow(orgId)
   let v = new Set<string>()
+  let complete = true
   if (org?.active) {
+    const hooked = await hookIds(org.linkedItem, org.workspaceId)
+    complete = hooked.complete
     const ids = new Set<string>([
-      ...(await hookIds(org.linkedItem, org.workspaceId)),
+      ...hooked.ids,
       ...(await partnerVisibleAdmins()),
       ...(await teamStaffOf(orgId))
     ])
@@ -300,9 +317,14 @@ export async function reachableStaff(orgId: string): Promise<Set<string>> {
   }
   if (gen.value === started) {
     if (cache.size >= CACHE_MAX && !cache.has(key)) cache.clear()
-    cache.set(key, { v, at: Date.now() })
+    cache.set(key, { v, complete, at: Date.now() })
   }
-  return v
+  return { ids: v, complete }
+}
+
+/** The staff organisation `orgId` may reach (see the header). Upper case ids. */
+export async function reachableStaff(orgId: string): Promise<Set<string>> {
+  return (await reachableStaffInfo(orgId)).ids
 }
 
 /** Whether `userId` (staff) may reach organisation `orgId`. THROWS on a failed read. */

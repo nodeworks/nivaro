@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { canSeeRoom } from '../services/chat.js'
+import { outsideBody, outsideHuddleRefused } from '../services/chat-outside-rules.js'
 import {
   defaultHuddleDeps,
   type HuddleRedis,
@@ -46,6 +47,9 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
     }
     const user = req.user!
     if (!(await canSeeRoom(user, room))) return reply.code(404).send({ error: 'Not found' })
+    // Partner chat: no huddles in rooms shared with an outside organisation yet (part B).
+    if (await outsideHuddleRefused(room))
+      return reply.code(409).send(outsideBody('OUTSIDE_HUDDLE_NOT_YET'))
     const s = await getHuddleSettings()
     const tenant = currentTenantKey() || null
     const redis = app.redis as unknown as HuddleRedis

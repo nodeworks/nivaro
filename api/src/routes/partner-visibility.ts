@@ -6,6 +6,7 @@
  * (`partner-visibility`, on/off) and forgets the cached reach answers.
  */
 import type { FastifyInstance } from 'fastify'
+import { runInBackgroundPool } from '../db/pool-context.js'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { partnerNouns } from '../services/partner/nouns.js'
@@ -17,8 +18,14 @@ import {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** Test seam: what runs after a change (Task 4: the outside-room membership sync). */
-let afterChange: (app: FastifyInstance) => void = () => {}
+/** What runs after a change: the outside-room membership sync, forced, in the background
+ *  (team rooms gain or lose the admin at once, not at the next cron). Replaced in tests. */
+let afterChange: (app: FastifyInstance) => void = (app) => {
+  void runInBackgroundPool(async () => {
+    const { syncAllOutsideRooms } = await import('../services/chat-outside-sync.js')
+    await syncAllOutsideRooms(app, { force: true })
+  }).catch((err) => app.log.warn({ err }, 'partner chat: sync after a visibility change failed'))
+}
 export function _setPartnerVisibilityAfterChange(fn: typeof afterChange): void {
   afterChange = fn
 }

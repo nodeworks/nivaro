@@ -94,6 +94,10 @@ export async function handleBotMention(
 ): Promise<void> {
   const botName = await chatBotName()
   if (!botName) return
+  // Partner chat: the assistant never answers in a room shared with an outside organisation
+  // (an outside-shaped key whose lookup fails counts as one).
+  const { OUTSIDE_ROOM_RE, outsideRoomOf } = await import('./chat-outside.js')
+  if (OUTSIDE_ROOM_RE.test(room) && (await outsideRoomOf(room).catch(() => true))) return
   const question = stripBotMention(text, botName) || text.trim()
   if (!question) return
 

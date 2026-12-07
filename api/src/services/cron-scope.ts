@@ -149,6 +149,7 @@ export const CORE_CRON_SCOPES: Record<string, CronScope> = {
   'ops-monitors': 'app',
   'outbox-worker': 'app',
   'outside-write-watch': 'app',
+  'partner-chat-sync': 'app',
   'presence-janitor': 'app',
   'query-cache-warmers': 'app',
   'queue-cache-heal': 'app',
