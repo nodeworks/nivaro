@@ -837,7 +837,10 @@ interface PresenceBase {
   /** Who is an admin and how each listed person is restricted — read once, on first need. */
   listed: () => Promise<ListedRestrictions>
   /** Partner chat: listed partner people → their organisation (upper-cased ids). */
-  partnerByUser: Map<string, { org_id: string; org_name: string; noun: string }>
+  partnerByUser: Map<
+    string,
+    { org_id: string; org_name: string; noun: string; noun_plural: string }
+  >
   /** The partner read failed: rows written by the partner heartbeat (app 'partner') reach
    *  administrators only (fail closed). */
   partnerUnknown: boolean
@@ -1308,12 +1311,13 @@ async function partnerRowsOf(userIds: string[]): Promise<{
       )
     if (rows.length === 0) return { partnerByUser, partnerUnknown: false }
     const { partnerNouns } = await import('../services/partner/nouns.js')
-    const noun = (await partnerNouns()).one
+    const nouns = await partnerNouns()
     for (const r of rows)
       partnerByUser.set(upper(r.user_id), {
         org_id: upper(r.org_id),
         org_name: String(r.name ?? ''),
-        noun
+        noun: nouns.one,
+        noun_plural: nouns.many
       })
     return { partnerByUser, partnerUnknown: false }
   } catch {

@@ -109,6 +109,7 @@ describe('staff outside routes', () => {
     expect(reachR.json().data).toMatchObject({
       org_name: 'Acme',
       noun: 'Vendor',
+      noun_plural: 'vendors',
       may_start: false,
       reason: 'TURN_ON_VISIBILITY'
     })
@@ -200,7 +201,9 @@ describe('staff outside routes', () => {
       org_id: U(fx.ORG_A),
       org_name: 'Acme',
       noun: 'Vendor',
-      read_only: false
+      noun_plural: 'vendors',
+      read_only: false,
+      read_only_reason: null
     })
     expect(row.label).toBe('Ann Acme')
     hook = []
@@ -208,6 +211,7 @@ describe('staff outside routes', () => {
     r = await app.inject({ method: 'GET', url: '/api/chat/rooms' })
     row = r.json().data.find((x: { room: string }) => x.room === room)
     expect(row.outside.read_only).toBe(true)
+    expect(row.outside.read_only_reason).toBe('no_reach')
   })
 
   it('members of an outside room mark the vendor person with partner.org_name', async () => {
@@ -219,7 +223,12 @@ describe('staff outside routes', () => {
     const rows = r.json().data as Array<{ id: string; partner: unknown }>
     const ann = rows.find((x) => U(x.id) === U(fx.USER_A))
     const sam = rows.find((x) => U(x.id) === U(fx.STAFF))
-    expect(ann?.partner).toEqual({ org_id: U(fx.ORG_A), org_name: 'Acme', noun: 'Vendor' })
+    expect(ann?.partner).toEqual({
+      org_id: U(fx.ORG_A),
+      org_name: 'Acme',
+      noun: 'Vendor',
+      noun_plural: 'vendors'
+    })
     expect(sam?.partner).toBeNull()
     const c = await app.inject({
       method: 'GET',

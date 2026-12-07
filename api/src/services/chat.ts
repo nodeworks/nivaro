@@ -669,13 +669,16 @@ export interface RoomSummary {
     date_created: string
   } | null
   /** A room shared with a partner organisation (partner chat), else null. `read_only`: this
-   *  person may read but not send now (services/chat-outside-rules.ts). */
+   *  person may read but not send now, `read_only_reason` why (services/chat-outside-rules.ts),
+   *  so the note can be worded from the viewer's side. */
   outside: {
     kind: import('./chat-outside.js').OutsideRoomKind
     org_id: string
     org_name: string
     noun: string
+    noun_plural: string
     read_only: boolean
+    read_only_reason: import('./chat-outside-rules.js').OutsideReadOnlyReason | null
   } | null
 }
 
@@ -868,7 +871,7 @@ async function outsideSummaries(
     import('./chat-outside-rules.js')
   ])
   const names = await partnerOrgNamesById(found.map((o) => o.orgId))
-  const noun = (await partnerNouns()).one
+  const nouns = await partnerNouns()
   const dms = found.filter((o) => o.kind === 'outside_dm').map((o) => o.room)
   const peerNames = new Map<string, string>()
   if (dms.length) {
@@ -882,17 +885,21 @@ async function outsideSummaries(
       if (name) peerNames.set(String(r.room), name)
     }
   }
-  for (const o of found)
+  for (const o of found) {
+    const ro = await rules.outsideReadOnlyState(o.room, userId)
     out.set(o.room, {
       outside: {
         kind: o.kind,
         org_id: o.orgId,
         org_name: names.get(o.orgId) ?? '',
-        noun,
-        read_only: await rules.outsideReadOnlyFor(o.room, userId)
+        noun: nouns.one,
+        noun_plural: nouns.many,
+        read_only: ro.read_only,
+        read_only_reason: ro.reason
       },
       label: o.kind === 'outside_dm' ? (peerNames.get(o.room) ?? null) : null
     })
+  }
   return out
 }
 

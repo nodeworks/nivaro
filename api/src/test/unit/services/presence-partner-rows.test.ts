@@ -102,7 +102,12 @@ describe('vendor rows in the staff Online list', () => {
   it('an admin sees vendor rows with partner.org_name', async () => {
     const rows = await online(fx.ADMIN, true)
     const ann = rows.find((r) => U(String(r.user_id)) === U(fx.USER_A))
-    expect(ann?.partner).toEqual({ org_id: U(fx.ORG_A), org_name: 'Acme', noun: 'Vendor' })
+    expect(ann?.partner).toEqual({
+      org_id: U(fx.ORG_A),
+      org_name: 'Acme',
+      noun: 'Vendor',
+      noun_plural: 'partners'
+    })
     expect(rows.find((r) => U(String(r.user_id)) === U(fx.USER_B))?.partner).toMatchObject({
       org_name: 'Bolt'
     })

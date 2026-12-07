@@ -141,6 +141,10 @@ describe('sends', () => {
     await expect(post(staff, room, 'again!')).rejects.toMatchObject({ code: 'OUTSIDE_READ_ONLY' })
     expect(await rules.outsideReadOnlyFor(room, fx.USER_A)).toBe(true)
     expect(await rules.outsideReadOnlyFor(room, fx.STAFF)).toBe(true)
+    expect(await rules.outsideReadOnlyState(room, fx.STAFF)).toEqual({
+      read_only: true,
+      reason: 'no_reach'
+    })
     expect(await rows(room)).toHaveLength(2)
   })
 
@@ -153,6 +157,10 @@ describe('sends', () => {
     await expect(post(staff, room, 'there?')).rejects.toMatchObject({
       code: 'OUTSIDE_PEER_INACTIVE'
     })
+    expect(await rules.outsideReadOnlyState(room, fx.STAFF)).toEqual({
+      read_only: true,
+      reason: 'peer_off'
+    })
   })
 
   it('a disabled org freezes every outside room', async () => {
@@ -164,6 +172,10 @@ describe('sends', () => {
     await expect(post(ann, room, 'hi')).rejects.toMatchObject({ statusCode: 403 })
     // staff still read it
     expect(await chat.canSeeRoom(staff, room)).toBe(true)
+    expect(await rules.outsideReadOnlyState(room, fx.STAFF)).toEqual({
+      read_only: true,
+      reason: 'org_off'
+    })
   })
 
   it('a partner send never triggers the bot, a command or a poll', {
