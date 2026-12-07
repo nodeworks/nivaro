@@ -1,6 +1,6 @@
 import { db } from '../db/index.js'
 import type { AiSettingsRow } from './ai-client.js'
-import { costOf, featureFromRoute, setPriceOverrides } from './ai-log.js'
+import { costOf, logFeature, setPriceOverrides } from './ai-log.js'
 import { normalizeRouting, type RoutingConfig } from './ai-routing.js'
 import { registerAppKeyed } from './app-forget.js'
 import { isMultiTenant } from './deployment-mode.js'
@@ -375,7 +375,7 @@ export async function subjectFromTrace(): Promise<BudgetSubject> {
   return {
     userId,
     roleId: userId ? await roleOf(userId) : null,
-    feature: featureFromRoute(meta?.urlHint ?? null)
+    feature: logFeature(meta?.urlHint ?? null)
   }
 }
 

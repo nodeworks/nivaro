@@ -1718,6 +1718,13 @@ export function registrationMembers(
       registerAllowance: (check) => {
         note('ai-allowance')
         registerAiAllowanceCheck(check, extId)
+      },
+      // One model call for the person behind the request (services/extension-ai.ts): core's
+      // client, limits, budgets and call log; no tools.
+      complete: async (input: import('../services/extension-ai.js').ExtensionAiCompleteInput) => {
+        note('ai-complete')
+        const { extensionAiComplete } = await import('../services/extension-ai.js')
+        return extensionAiComplete(input, extId)
       }
     } as NonNullable<ExtensionContext['ai']>,
     // Live usage figures (services/usage-live.ts) — what GET /api/usage/live answers, in the

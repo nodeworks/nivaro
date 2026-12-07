@@ -37,6 +37,9 @@ export interface ToolPayloadStat {
 export interface AiCallMeta {
   routing?: AiCallRouting
   tool_payload?: Record<string, ToolPayloadStat>
+  /** The feature name the log row carries instead of the one read from the route (an
+   *  extension's `ctx.ai.complete({feature})`). Not part of the stored meta. */
+  feature?: string
 }
 
 const store = new AsyncLocalStorage<AiCallMeta>()

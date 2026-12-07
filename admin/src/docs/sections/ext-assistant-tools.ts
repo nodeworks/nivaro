@@ -38,6 +38,11 @@ ctx.mcp?.registerTool('ping_crm', { type: 'object', properties: {} }, async () =
   description: 'Check the CRM link is up.'
 })`
     },
+    { type: 'h2', id: 'ext-ai-complete', text: 'One model call' },
+    {
+      type: 'p',
+      text: '`ctx.ai.complete({system, prompt, max_tokens?, model?, feature?})` makes one model call for the person behind the current request, through the same client, budgets, per-person limits and AI call log as a built-in AI feature. `model` picks the configured per-feature model (`summarize` by default, or `generate`, `chat`, `extract`); `feature` (lower-case letters, digits and dashes) is logged and budgeted as `<extension id>:<feature>`. The model gets no tools. It runs only inside a signed-in person’s request: from a cron, a flow or detached work it refuses with 403 `AI_NO_CALLER`. It answers `{text, model, stop_reason, input_tokens, output_tokens}`, or `null` when AI is not set up; a limit refuses with an error carrying `statusCode` 429 and `code` (`AI_RATE_LIMITED`, `AI_DAILY_TOKENS`, `AI_ALLOWANCE_USED`), a provider failure with 503 `AI_UNAVAILABLE`. Keep `system` your own text: put anything a person or a partner wrote in `prompt`, fenced as data. Read it structurally — an older API has no `complete`.'
+    },
     { type: 'h2', id: 'ext-assistant-tools-rules', text: 'Rules' },
     {
       type: 'ul',

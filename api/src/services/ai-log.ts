@@ -89,6 +89,12 @@ export function costOf(
   return (uncached * p.input + cached * p.cached + (usage.output ?? 0) * p.output) / 1_000_000
 }
 
+/** The feature a call is logged and budgeted under: the name an extension's ctx.ai.complete
+ *  set (AiCallMeta.feature, `<extension>:<name>`), else the one read from the route. */
+export function logFeature(urlHint: string | null): string {
+  return currentAiCallMeta()?.feature || featureFromRoute(urlHint)
+}
+
 /** Which product feature a call belongs to, from the request route. */
 export function featureFromRoute(route: string | null): string {
   if (!route) return 'background'
@@ -167,7 +173,7 @@ function beginAiCall(provider: AiProviderKind, params: MessageParams) {
     created_at: new Date(),
     request_id: meta?.id ?? null,
     user: meta?.userId ?? null,
-    feature: featureFromRoute(meta?.urlHint ?? null),
+    feature: logFeature(meta?.urlHint ?? null),
     route: meta?.urlHint?.slice(0, 300) ?? null,
     provider,
     model: String(params.model ?? ''),
