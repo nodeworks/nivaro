@@ -15,6 +15,10 @@
       "import": "./dist/layout-editor.js",
       "types": "./dist/layout-editor.d.ts"
     },
+    "./telemetry": {
+      "import": "./dist/telemetry.js",
+      "types": "./dist/telemetry.d.ts"
+    },
     "./tailwind-preset": "./tailwind-preset.cjs",
     "./styles.css": "./styles.css",
     "./full.css": "./dist/full.css"
