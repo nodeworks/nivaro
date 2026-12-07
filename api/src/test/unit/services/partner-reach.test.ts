@@ -93,6 +93,54 @@ describe('reachableStaff', () => {
     expect([...(await p)]).toEqual([U(fx.ADMIN)])
   })
 
+  it('two concurrent asks for one org run the hook once (single flight)', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const hook = vi.fn(async () => {
+      await gate
+      return [fx.STAFF]
+    })
+    reach.registerPartnerReach('ext', hook)
+    const a = reach.reachableStaff(fx.ORG_A)
+    const b = reach.reachableStaffInfo(fx.ORG_A)
+    await new Promise((r) => setTimeout(r, 20))
+    release()
+    const [ga, gb] = await Promise.all([a, b])
+    expect(hook).toHaveBeenCalledTimes(1)
+    expect([...ga]).toEqual([U(fx.STAFF)])
+    expect([...gb.ids]).toEqual([U(fx.STAFF)])
+    expect(gb.complete).toBe(true)
+  })
+
+  it('a hook run abandoned at the timeout is aborted and never started again while it runs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let signal: AbortSignal | undefined
+    let finish!: (ids: string[]) => void
+    const hook = vi.fn(
+      (_o: string, _w: string, opts?: { signal?: AbortSignal }) =>
+        new Promise<string[]>((r) => {
+          signal = opts?.signal
+          finish = r
+        })
+    )
+    reach.registerPartnerReach('slow', hook)
+    const p1 = reach.reachableStaffInfo(fx.ORG_A)
+    await vi.advanceTimersByTimeAsync(reach.PARTNER_REACH_HOOK_TIMEOUT_MS + 10)
+    expect((await p1).complete).toBe(false)
+    expect(signal?.aborted).toBe(true)
+    // Past the short retry window: the next ask waits on the SAME run, it does not start one.
+    await vi.advanceTimersByTimeAsync(11_000)
+    const p2 = reach.reachableStaffInfo(fx.ORG_A)
+    await vi.advanceTimersByTimeAsync(10)
+    finish([fx.STAFF])
+    const got = await p2
+    expect(hook).toHaveBeenCalledTimes(1)
+    expect([...got.ids]).toEqual([U(fx.STAFF)])
+    expect(got.complete).toBe(true)
+  })
+
   it('caches per org for 60 s and drops on accessStamp change', async () => {
     const hook = vi.fn(async () => [fx.STAFF])
     reach.registerPartnerReach('ext', hook)

@@ -948,10 +948,14 @@ export interface ExtensionContext {
      *  admins switched "Visible to <partners>" and the organisation's team-room staff. `fn` gets
      *  the organisation's linked item and its partner workspace id and answers staff user ids
      *  (partner, machine and inactive accounts are dropped by core). Called at most once a minute
-     *  per organisation (cached per access stamp); 5 s budget; a throw or a timeout counts as
-     *  nobody. One function per extension (a second call replaces the first). Optional: older
+     *  per organisation (cached per access stamp; concurrent asks share one call); 5 s budget; a
+     *  throw or a timeout counts as nobody. At the timeout `opts.signal` aborts: stop starting new
+     *  work. A call still running after its timeout is the only call for that organisation until it
+     *  settles. One function per extension (a second call replaces the first). Optional: older
      *  APIs do not offer it. */
-    registerReachable?(fn: (orgItem: string, workspace: string) => Promise<string[]>): void
+    registerReachable?(
+      fn: (orgItem: string, workspace: string, opts?: { signal?: AbortSignal }) => Promise<string[]>
+    ): void
   }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {
