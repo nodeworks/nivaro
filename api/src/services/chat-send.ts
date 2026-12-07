@@ -26,6 +26,7 @@ import {
 } from './chat-outside-rules.js'
 import { parseTimeRefs, type TimeRef } from './chat-time-refs.js'
 import { announceOutsideChat } from './partner/chat-live.js'
+import { reachBatch } from './partner/reach.js'
 import { appCredentialRefused, appCredentialTag, appKeyPart } from './tenancy/credential-binding.js'
 import { tenantScopedRoom } from './tenant-rooms.js'
 
@@ -685,6 +686,7 @@ async function fanOut(
   // them about outside-room messages): the staff notices below never name one.
   const { partnerAccountIdsOrNull } = await import('./partner-accounts.js')
   for (const p of (await partnerAccountIdsOrNull()) ?? []) told.add(p)
+  let outsideMembers: string[] = []
   if (outside) {
     // Partner people of the room hear about it as partner notices (never the staff ones below).
     void import('./partner/chat-notify.js')
@@ -692,47 +694,53 @@ async function fanOut(
       .catch(() => {})
     // The list may be stale or unread: an outside room's own partner people are read here, and
     // when even that fails nobody in the room gets a staff notice.
-    const members = (
+    outsideMembers = (
       (await db('nivaro_chat_memberships').where({ room }).select('user')) as Array<{
         user: unknown
       }>
     ).map((m) => String(m.user).toUpperCase())
     try {
-      for (const p of await partnerIdsAmong(members)) told.add(p)
+      for (const p of await partnerIdsAmong(outsideMembers)) told.add(p)
     } catch {
-      for (const m of members) told.add(m)
+      for (const m of outsideMembers) told.add(m)
     }
   }
 
-  // ── DMs: push (grouped per room, inline reply), OOO auto-reply, email fallback
-  if (parsedRoom.kind === 'dm') {
-    const peer = (parsedRoom.participants ?? []).find((p) => p !== senderId.toUpperCase())
-    if (peer) {
-      if (row.urgent) {
-        told.add(peer)
-        await notifyUser(app, peer, {
-          subject: `Critical: urgent message from ${senderName ?? 'someone'}`,
-          message: text.slice(0, 300) || 'Sent an attachment',
-          category: 'mentions',
-          always_inbox: true,
-          sender: senderId,
-          collection: '__chat__',
-          item: room
-        }).catch(() => {})
-      } else if (!(await isMuted(peer, room))) {
-        const { sendWebPush } = await import('./web-push.js')
-        void sendWebPush(peer, {
-          title: senderName ?? 'New message',
-          body: text.slice(0, 200) || 'Sent an attachment',
-          tag: `chat-${room}`,
-          room,
-          url: await linkTo('chat', { room }, { recipientUserId: peer }).catch(() => null),
-          reply_token: await mintReplyToken(app, peer, room)
-        })
-      }
-      void outOfOfficeReply(app, room, peer)
-      scheduleEmailFallback(app, peer, room)
+  // ── DMs: push (grouped per room, inline reply), OOO auto-reply, email fallback. An outside DM
+  // (partner chat, review I-2) does the same for its STAFF side: `told` already holds every
+  // partner account, so a partner peer is never picked (partners hear as partners, above).
+  const dmPeer =
+    parsedRoom.kind === 'dm'
+      ? (parsedRoom.participants ?? []).find((p) => p !== senderId.toUpperCase())
+      : outside?.kind === 'outside_dm'
+        ? outsideMembers.find((m) => !told.has(m))
+        : undefined
+  if (dmPeer) {
+    const peer = dmPeer
+    if (row.urgent) {
+      told.add(peer)
+      await notifyUser(app, peer, {
+        subject: `Critical: urgent message from ${senderName ?? 'someone'}`,
+        message: text.slice(0, 300) || 'Sent an attachment',
+        category: 'mentions',
+        always_inbox: true,
+        sender: senderId,
+        collection: '__chat__',
+        item: room
+      }).catch(() => {})
+    } else if (!(await isMuted(peer, room))) {
+      const { sendWebPush } = await import('./web-push.js')
+      void sendWebPush(peer, {
+        title: senderName ?? 'New message',
+        body: text.slice(0, 200) || 'Sent an attachment',
+        tag: `chat-${room}`,
+        room,
+        url: await linkTo('chat', { room }, { recipientUserId: peer }).catch(() => null),
+        reply_token: await mintReplyToken(app, peer, room)
+      })
     }
+    void outOfOfficeReply(app, room, peer, outside)
+    scheduleEmailFallback(app, peer, room)
   }
 
   // ── Group DMs: urgent reaches every member
@@ -996,7 +1004,12 @@ export async function redeemReplyToken(
 
 // ── Out-of-office auto-reply ────────────────────────────────────────────────
 
-async function outOfOfficeReply(app: FastifyInstance, room: string, peer: string): Promise<void> {
+async function outOfOfficeReply(
+  app: FastifyInstance,
+  room: string,
+  peer: string,
+  outside: import('./chat-outside.js').OutsideRoom | null = null
+): Promise<void> {
   try {
     const p = (await db('nivaro_users')
       .where({ id: peer })
@@ -1011,7 +1024,16 @@ async function outOfOfficeReply(app: FastifyInstance, room: string, peer: string
       .first('id')
     if (recent) return
     let delegateName = ''
-    if (p.delegate_id) {
+    // An outside DM (review I-2): the reply is read by a partner person, so a delegate is named
+    // only when that organisation may reach them (an unknown answer names nobody).
+    const mayName =
+      !outside ||
+      (p.delegate_id != null &&
+        (await reachBatch()
+          .reachableAmong(outside.orgId, [String(p.delegate_id)])
+          .then((s) => s.has(String(p.delegate_id).toUpperCase()))
+          .catch(() => false)))
+    if (p.delegate_id && mayName) {
       const d = (await db('nivaro_users')
         .where({ id: p.delegate_id })
         .first('first_name', 'last_name', 'email')) as Record<string, unknown> | undefined
@@ -1042,6 +1064,8 @@ async function outOfOfficeReply(app: FastifyInstance, room: string, peer: string
       attachments: [],
       reactions: []
     })
+    // The organisation's partner streams (ids only), like any message in an outside room.
+    if (outside) void announceOutsideChat(room, 'message', peer)
   } catch {
     /* auto-reply is best-effort */
   }
