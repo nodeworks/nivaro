@@ -86,7 +86,9 @@ vi.mock('../../../services/collections.js', async (orig) => ({
 }))
 vi.mock('../../../hooks/registry.js', () => ({
   hooks: {
-    trigger: vi.fn(async (timing: string) => {
+    // Write hooks only: a one-record read back fires the after-READ hook too (readOne).
+    trigger: vi.fn(async (timing: string, ctx?: { action?: string }) => {
+      if (ctx?.action === 'read') return
       rec.order.push(`hooks:${timing}`)
     }),
     before: vi.fn(),
