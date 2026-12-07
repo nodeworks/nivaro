@@ -38,7 +38,7 @@ import {
   parseOffset,
   wantsPaging
 } from '../services/chat-member-page.js'
-import { OUTSIDE_CHANNEL_KEY_RE, outsideRoomOf } from '../services/chat-outside.js'
+import { OUTSIDE_CHANNEL_KEY_RE, OUTSIDE_ROOM_RE, outsideRoomOf } from '../services/chat-outside.js'
 import {
   outsideBody,
   outsideMemberRefusal,
@@ -80,6 +80,7 @@ import {
   patchOpensOpsRoom
 } from '../services/ops-room-guard.js'
 import { announceOutsideChat } from '../services/partner/chat-live.js'
+import { presenceOf } from '../services/partner/presence.js'
 import { announceRecordAspect, emitRecordEvent } from '../services/record-events.js'
 import { hasPermission } from '../services/special-permissions.js'
 import { tenantScopedRoom } from '../services/tenant-rooms.js'
@@ -1819,6 +1820,16 @@ export async function chatRoutes(app: FastifyInstance) {
           .catch(() => [])) as string[]
       ).map((u) => String(u).toUpperCase())
     )
+    // Partner chat: a partner person's heartbeat lives in its own store; read it for the room's
+    // partner members (outside rooms only hold them), the same "here" rule as their own side.
+    if (!bigPage && OUTSIDE_ROOM_RE.test(room)) {
+      const partnerIds = await partnerIdsAmong(memberIds.slice(0, 500))
+      if (partnerIds.length > 0) {
+        const states = await presenceOf(partnerIds).catch(() => new Map())
+        for (const [id, s] of states)
+          if (s.state !== 'offline') online.add(String(id).toUpperCase())
+      }
+    }
     const creator = createdBy
       ? (users.find((u) => String(u.id).toUpperCase() === String(createdBy).toUpperCase()) ??
         ((await db('nivaro_users')

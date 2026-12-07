@@ -76,6 +76,11 @@ export async function chatFixtureDb(): Promise<Knex> {
     t.uuid('user')
     t.string('emoji', 64)
   })
+  await d.schema.createTable('nivaro_chat_pins', (t) => {
+    t.increments('id').primary()
+    t.string('room')
+    t.integer('message_id')
+  })
   await d.schema.createTable('user_presence', (t) => {
     t.increments('id')
     t.uuid('user_id').notNullable().unique()

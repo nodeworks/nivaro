@@ -69,9 +69,27 @@ describe('chat member paging (#3082)', () => {
     ])
     expect(page.rows[0].name).toBe('Ann X')
     const list = sent.find((s) => /order by/i.test(s.sql))
-    expect(list?.sql).toMatch(/order by CASE WHEN p\.last_seen/i)
+    expect(list?.sql).toMatch(/order by CASE WHEN \(?p\.last_seen/i)
     expect(list?.sql).toMatch(/DESC/)
     expect(list?.sql).toMatch(/user_presence/)
+  })
+
+  it('an outside room counts partner heartbeats (their own store) as online', async () => {
+    const { knex, sent } = recordingKnex((sql) => {
+      if (/count/i.test(sql) && /presence/.test(sql)) return [{ n: 2 }]
+      if (/count/i.test(sql)) return [{ n: 2 }]
+      return [row('U1', 'Ann', 1), row('U2', 'Bob', 1)]
+    })
+    const page = await pageRoomMembers('ch:out-0123456789ab', { limit: 50 }, knex)
+    expect(page.online_total).toBe(2)
+    const list = sent.find((s) => /order by/i.test(s.sql))
+    expect(list?.sql).toMatch(/nivaro_partner_presence/)
+    const count = sent.find((s) => /count/i.test(s.sql) && /presence/.test(s.sql))
+    expect(count?.sql).toMatch(/nivaro_partner_presence/)
+    // a plain room never joins the partner store
+    const plain = recordingKnex(() => [{ n: 0 }])
+    await pageRoomMembers('ch:general', { limit: 50 }, plain.knex)
+    expect(plain.sent.some((s) => /nivaro_partner_presence/.test(s.sql))).toBe(false)
   })
 
   it('last page has no more', async () => {

@@ -231,6 +231,34 @@ describe('staff outside routes', () => {
     expect(crow?.partner).toMatchObject({ org_name: 'Acme' })
   })
 
+  it('room info shows a vendor person online from their own heartbeat store', async () => {
+    const room = (await dm(fx.USER_A)).json().data.room
+    const info = async () => {
+      const r = await app.inject({
+        method: 'GET',
+        url: `/api/chat/rooms/${encodeURIComponent(room)}/info`
+      })
+      if (r.statusCode !== 200) throw new Error(`${r.statusCode} ${r.body}`)
+      return r.json().data as {
+        members: Array<{ id: string; online: boolean }>
+        online_count: number
+      }
+    }
+    let got = await info()
+    expect(got.members.find((m) => U(m.id) === U(fx.USER_A))?.online).toBe(false)
+    await d('nivaro_partner_presence').insert({
+      user_id: fx.USER_A,
+      org_id: fx.ORG_A,
+      is_online: true,
+      is_idle: false,
+      last_seen: new Date(),
+      last_active: new Date()
+    })
+    got = await info()
+    expect(got.members.find((m) => U(m.id) === U(fx.USER_A))?.online).toBe(true)
+    expect(got.online_count).toBeGreaterThanOrEqual(1)
+  })
+
   it('compliance view ?outside=1 returns org_team messages for an admin and logs chat-admin-search', async () => {
     const team = await outside.createOutsideRoom({
       orgId: fx.ORG_A,
