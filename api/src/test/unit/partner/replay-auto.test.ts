@@ -120,6 +120,23 @@ describe('partner auto-record signal', () => {
     expect(staff.sent).toBe(1)
   })
 
+  it('the waiting token lives under an nvr: key that names the app, so the credential guard checks it (final review M-7)', async () => {
+    const inner = memoryStore()
+    const keys: string[] = []
+    const store = {
+      ...inner,
+      set: (k: string, ...rest: Array<string | number>) => {
+        keys.push(k)
+        return inner.set(k, ...(rest as [string]))
+      }
+    }
+    expect((await firePartnerReplaySignal(caller(ME), 'rage-click', { store })).sent).toBe(1)
+    await new Promise((r) => setTimeout(r, 5))
+    const pending = keys.filter((k) => k.toUpperCase().endsWith(ME.toUpperCase()))
+    expect(pending.some((k) => k.startsWith('nvr:replay-auto-partner:'))).toBe(true)
+    expect(await takePartnerAutoToken(caller(ME), { store })).toMatch(/^[0-9a-f]{36}$/)
+  })
+
   it('a relayed replay_record must have the exact shape', () => {
     expect(
       parseEvent({ kind: 'replay_record', userId: ME, signal: 'rage-click', minutes: 3 })

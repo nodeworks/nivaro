@@ -30,8 +30,11 @@ const PENDING_TTL_S = 120
  *  staff app's auto recordings, and staff never spend the portal's. Same size per hour. */
 const partnerHourKey = (now: number) =>
   `nvr:replay-auto-partner-hour:${currentTenantKey()}:${new Date(now).toISOString().slice(0, 13)}`
+/** The person's waiting single-use start token. An `nvr:` key naming the app, so the credential
+ *  guard's nvr: rule (credential-binding.guard.test.ts) fails if the app part is ever dropped
+ *  (final review M-7). */
 const pendingKey = (userId: string) =>
-  `replay:auto:partner:${currentTenantKey()}:${String(userId).toUpperCase()}`
+  `nvr:replay-auto-partner:${currentTenantKey()}:${String(userId).toUpperCase()}`
 
 /** Fire the signal for this partner caller. Never throws; answers how many were asked. */
 export async function firePartnerReplaySignal(
