@@ -64,6 +64,8 @@ export async function commentsRoutes(app: FastifyInstance): Promise<void> {
             text: plainOf(String(r.text ?? '')),
             author: isOwn ? (names.get(uid) ?? 'Partner') : 'Staff',
             mine: uid === String(caller.userId).toLowerCase(),
+            // Who wrote it, as a flag: a client must never tell staff from a coworker by name.
+            from_partner: isOwn,
             reply_to: r.reply_to == null || r.reply_to === '' ? null : String(r.reply_to),
             created_at: r.created_at ?? null
           }

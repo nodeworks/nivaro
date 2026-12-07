@@ -143,6 +143,7 @@ describe('partner comments', () => {
       ['a1', 'q1']
     ])
     expect(data[1].author).toBe('Staff')
+    expect(data.map((c: { from_partner: boolean }) => c.from_partner)).toEqual([true, false])
   })
 
   it('keeps angle brackets a person typed, and shows them back as typed', async () => {

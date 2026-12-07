@@ -85,6 +85,9 @@ export interface PartnerComment {
   /** The person's name for the organisation's own people, else 'Staff'. */
   author: string
   mine: boolean
+  /** True when someone of the caller's own organisation wrote it, false for staff. Absent on an
+   *  API older than the vendor-portal cleanup. */
+  from_partner?: boolean
   /** The comment this one answers (the id of another comment of the thread), else null. Absent
    *  on an API older than the vendor-portal cleanup. */
   reply_to?: string | null

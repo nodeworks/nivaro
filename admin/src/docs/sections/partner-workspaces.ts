@@ -181,7 +181,7 @@ export const partnerWorkspacesGuide: DocSection = {
         [
           'GET',
           '/api/partner/records/:collection/:id/comments',
-          'The organisation’s own thread, oldest first. Staff show as "Staff". Internal comments never appear.'
+          'The organisation’s own thread, oldest first. Staff show as "Staff" with `from_partner: false`; the organisation’s own people carry `from_partner: true`. `reply_to` names the comment a reply answers. Internal comments never appear.'
         ],
         [
           'POST',
