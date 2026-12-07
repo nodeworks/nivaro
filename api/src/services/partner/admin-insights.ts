@@ -193,17 +193,26 @@ async function logRows(
   cap: number,
   columns: string[]
 ): Promise<{ rows: LogRow[]; truncated: boolean }> {
-  const all = await selectInChunks(userIds, CHUNK, async (chunk) => {
+  // Chunks run one after another and the kept set is trimmed to `cap` after each, so one answer
+  // never holds more than about 2 × cap rows however many members the workspace has.
+  let kept: LogRow[] = []
+  let truncated = false
+  for (let i = 0; i < userIds.length; i += CHUNK) {
+    const chunk = userIds.slice(i, i + CHUNK)
     const q = apiLogSource(db, 'l')
       .where('l.created_at', '>=', from)
       .where('l.created_at', '<', to)
       .orderBy('l.created_at', 'desc')
       .limit(cap + 1)
       .select(columns.map((c) => `l.${c}`))
-    return (await whereInList(q, 'l.user', chunk)) as LogRow[]
-  })
-  all.sort((a, b) => timeOf(b.created_at) - timeOf(a.created_at))
-  return { rows: all.slice(0, cap), truncated: all.length > cap }
+    const rows = (await whereInList(q, 'l.user', chunk)) as LogRow[]
+    kept = kept.concat(rows).sort((a, b) => timeOf(b.created_at) - timeOf(a.created_at))
+    if (kept.length > cap) {
+      truncated = true
+      kept = kept.slice(0, cap)
+    }
+  }
+  return { rows: kept, truncated }
 }
 
 /**

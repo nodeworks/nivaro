@@ -180,13 +180,20 @@ export async function usageReport(
   }
   if (!(await k.schema.hasTable('nivaro_rum_events'))) return out
   out.available = true
+  // The app's own people: partner portal views (migration 607) are not this app's usage.
+  const partnerColumn = await k.schema
+    .hasColumn('nivaro_rum_events', 'partner_org_id')
+    .catch(() => false)
 
-  const views = (from: Date, to: Date) =>
-    k('nivaro_rum_events')
+  const views = (from: Date, to: Date) => {
+    const q = k('nivaro_rum_events')
       .where('created_at', '>=', from)
       .where('created_at', '<', to)
       .whereIn('kind', [...VIEW_KINDS])
       .whereNotNull('user')
+    if (partnerColumn) q.whereNull('partner_org_id')
+    return q
+  }
 
   // One bounded count per day (the created_at index serves each): portable on every engine,
   // where a GROUP BY on a date expression is not.

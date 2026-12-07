@@ -175,20 +175,28 @@ describe('@nivaro/react/telemetry entry', () => {
     /\/src\/hooks\/[^/]+$/,
     '/dist/telemetry.js'
   )
-  it.skipIf(!fs.existsSync(entry))('dist/telemetry.js imports no .css and no components/', () => {
-    const seen = new Set<string>()
-    const stack = [entry]
-    while (stack.length) {
-      const f = stack.pop() as string
-      if (seen.has(f)) continue
-      seen.add(f)
-      const src = fs.readFileSync(f, 'utf8')
-      for (const m of src.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g))
-        if (m[1].startsWith('.')) stack.push(joinPath(f, m[1]))
+  const built = fs.existsSync(entry)
+  if (!built)
+    console.warn(
+      '[telemetry entry] dist/telemetry.js not built: the import-graph check is skipped (run `npx vite build --emptyOutDir false` in packages/react).'
+    )
+  it.skipIf(!built)(
+    'dist/telemetry.js imports no .css and no components/ (needs a built dist/)',
+    () => {
+      const seen = new Set<string>()
+      const stack = [entry]
+      while (stack.length) {
+        const f = stack.pop() as string
+        if (seen.has(f)) continue
+        seen.add(f)
+        const src = fs.readFileSync(f, 'utf8')
+        for (const m of src.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g))
+          if (m[1].startsWith('.')) stack.push(joinPath(f, m[1]))
+      }
+      const files = [...seen]
+      expect(files.length).toBeGreaterThan(3)
+      expect(files.filter((f) => f.endsWith('.css'))).toEqual([])
+      expect(files.filter((f) => /\/dist\/(.*\/)?components\//.test(f))).toEqual([])
     }
-    const files = [...seen]
-    expect(files.length).toBeGreaterThan(3)
-    expect(files.filter((f) => f.endsWith('.css'))).toEqual([])
-    expect(files.filter((f) => /\/dist\/(.*\/)?components\//.test(f))).toEqual([])
-  })
+  )
 })

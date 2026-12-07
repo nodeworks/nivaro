@@ -29,6 +29,8 @@ const { resetColumnProbes } = await import('../../../lib/column-probe.js')
 const { rumSummary } = await import('../../../services/rum-summary.js')
 const { deadClickReport } = await import('../../../services/rum-dead-clicks.js')
 const { mayWatchRecording } = await import('../../../routes/session-recordings.js')
+const { usageReport } = await import('../../../services/hub-link/insight-report.js')
+const { GATHERERS } = await import('../../../services/ai-explain.js')
 
 sqliteCompat()
 
@@ -51,6 +53,8 @@ beforeAll(async () => {
     t.increments('id')
     t.string('route', 300)
     t.string('kind', 20)
+    t.integer('ttfb_ms')
+    t.integer('fcp_ms')
     t.integer('lcp_ms')
     t.integer('duration_ms')
     t.string('app', 100)
@@ -74,6 +78,8 @@ beforeAll(async () => {
   await d.schema.createTable('nivaro_users', (t) => {
     t.uuid('id').primary()
     t.uuid('role')
+    t.string('status', 20)
+    t.string('account_kind', 20)
   })
   await d.schema.createTable('nivaro_roles', (t) => {
     t.uuid('id').primary()
@@ -142,5 +148,36 @@ describe('partner portal sessions are administrators’ only', () => {
     expect(await mayWatchRecording(holder, REC_STAFF)).toBe(true)
     expect(await mayWatchRecording(holder, REC_VENDOR)).toBe(false)
     expect(await mayWatchRecording({ isAdmin: true } as never, REC_VENDOR)).toBe(true)
+  })
+})
+
+describe('more internal readers leave partner rows out', () => {
+  it('the Ask AI slow-page explanation reads internal rows only', async () => {
+    await expect(GATHERERS['rum-route']({ route: '/vendor' }, {} as never)).rejects.toMatchObject({
+      statusCode: 404
+    })
+    await expect(GATHERERS['rum-route']({ route: '/staff' }, {} as never)).resolves.toBeTruthy()
+  })
+
+  it('the usage report sent to the Hub counts the app’s own people only', async () => {
+    const day = new Date()
+    day.setUTCHours(0, 0, 0, 0)
+    const yesterday = new Date(day.getTime() - 12 * 3600_000)
+    const rows = []
+    for (let i = 0; i < 10; i++) {
+      rows.push({ route: '/x', kind: 'load', user: `s-${i}`, created_at: yesterday })
+      rows.push({
+        route: '/p',
+        kind: 'load',
+        user: `p-${i}`,
+        created_at: yesterday,
+        partner_org_id: ORG
+      })
+    }
+    await d('nivaro_rum_events').insert(rows)
+    const report = await usageReport({ now: day }, d)
+    const last = report.daily[report.daily.length - 1]
+    expect(last.people).toBe(10)
+    expect(report.screens.map((s) => JSON.stringify(s)).join()).not.toContain('/p')
   })
 })
