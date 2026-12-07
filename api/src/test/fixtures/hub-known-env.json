@@ -442,12 +442,6 @@
       ]
     },
     {
-      "site": "routes/issues.ts: env[name]",
-      "decision": "allow-list",
-      "reason": "Resolved to the literal names it reads.",
-      "keys": ["CRASH_REPORTS_PER_DAY", "CRASH_REPORTS_PER_MINUTE"]
-    },
-    {
       "site": "routes/ops-logs.ts: env[key]",
       "decision": "allow-list",
       "reason": "Resolved to the literal names it reads.",
@@ -606,6 +600,12 @@
         "STORAGE_S3_REGION",
         "STORAGE_S3_SECRET"
       ]
+    },
+    {
+      "site": "services/telemetry-ingest.ts: env[name]",
+      "decision": "allow-list",
+      "reason": "Resolved to the literal names it reads.",
+      "keys": ["CRASH_REPORTS_PER_DAY", "CRASH_REPORTS_PER_MINUTE"]
     },
     {
       "site": "services/traffic-detectors.ts: env[name]",
