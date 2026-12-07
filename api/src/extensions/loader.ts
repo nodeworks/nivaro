@@ -115,6 +115,7 @@ import {
   forgetLayoutDependencies,
   registerLayoutDependency
 } from '../services/layout-dependencies.js'
+import { registerPartnerReach, unregisterPartnerReach } from '../services/partner/reach.js'
 import { syncQueueRecords } from '../services/queue-sync-records.js'
 import { clientGoneSignal, gateServerTiming, withReadGate } from '../services/read-gate.js'
 import {
@@ -1527,6 +1528,13 @@ export function registrationMembers(
         note('partners')
         const m = await import('../services/partner/extension-api.js')
         return m.partnerExtensionResetFactor(ctx.app, input)
+      },
+      // Partner chat: the staff an organisation may reach (services/partner/reach.ts).
+      registerReachable: (fn) => {
+        note('partners')
+        if (typeof fn !== 'function') return
+        registerPartnerReach(extId, fn)
+        own('partner_reach', 'registerReachable')
       }
     },
     pipelines: {
@@ -2034,6 +2042,7 @@ async function loadExtension(
     void import('../services/chat-commands.js').then((m) => m.unregisterChatCommands(extId))
     unregisterChatMessageActions(extId)
     unregisterCommentListeners(extId)
+    unregisterPartnerReach(extId)
     forgetDeclaredPermissions(extId)
     unregisterExtensionTools(extId)
     forgetRecordChangeListeners(extId)
@@ -2544,6 +2553,7 @@ export function removeExtension(id: string): boolean {
   unregisterChatMessageActions(id)
   unregisterCommentListeners(id)
   unregisterExtensionTools(id)
+  unregisterPartnerReach(id)
 
   const config = readConfig()
   delete config[id]

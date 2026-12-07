@@ -1,0 +1,319 @@
+import { db } from '../../db/index.js'
+import { accessStamp, bumpAccessStamp } from '../access-stamp.js'
+import { appBox, appMap } from '../app-state.js'
+import { selectInChunks, whereInList } from '../db-batch.js'
+import { currentTenantKey } from '../tenant-rooms.js'
+
+/**
+ * Who a partner organisation may reach (partner chat, migration 606): the staff its people may
+ * see online and chat with, and who may chat with them.
+ *
+ *   reachableStaff(org) = what the extension hooks answer for the organisation
+ *                       ∪ admins switched "Visible to <partners>" (nivaro_partner_staff_visibility)
+ *                       ∪ the organisation's team-room staff (nivaro_partner_team_staff)
+ *                       − partner accounts, machine / placeholder accounts, people not active
+ *
+ * An organisation that is not active reaches nobody. A hook that throws or takes longer than
+ * PARTNER_REACH_HOOK_TIMEOUT_MS adds nobody (logged); the rest still count. The answer is
+ * cached per app, organisation and access stamp for PARTNER_REACH_TTL_MS (a role, policy or
+ * config change moves the stamp; a visibility or team-staff change here forgets it). A database
+ * read that fails THROWS (never cached): callers that judge access read that as "no".
+ */
+
+export type PartnerReachFn = (orgItem: string, workspace: string) => Promise<string[]>
+
+export const PARTNER_REACH_TTL_MS = 60_000
+export const PARTNER_REACH_HOOK_TIMEOUT_MS = 5_000
+const CACHE_MAX = 5_000
+const WARN_EVERY_MS = 60_000
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const up = (v: unknown) => String(v ?? '').toUpperCase()
+const truthy = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true'
+
+/** Registered by extensions at boot (one function per owner): the same for every app. */
+const hooks = new Map<string, PartnerReachFn>()
+/** Per app: `${tenant}|${org}|${stamp}` → the reachable set and when it was read. */
+const cache = appMap<string, { v: Set<string>; at: number }>()
+/** Per app: a generation moved by forgetPartnerReach, so a read that started before a forget is
+ *  never stored. */
+const gen = appBox<number>(() => 0)
+const lastWarn = appBox<number>(() => 0)
+
+/** Test seam: whether an owner's hook may run (the loader's enabled flag). */
+let ownerEnabled: (owner: string) => Promise<boolean> = async (owner) => {
+  try {
+    const { extensionRegistry } = await import('../../extensions/loader.js')
+    return extensionRegistry.get(owner)?.enabled !== false
+  } catch {
+    return true
+  }
+}
+export function _setPartnerReachEnabledCheck(fn: typeof ownerEnabled): void {
+  ownerEnabled = fn
+}
+
+export function registerPartnerReach(owner: string, fn: PartnerReachFn): void {
+  if (typeof fn !== 'function') return
+  hooks.set(String(owner), fn)
+  forgetPartnerReach()
+}
+
+export function unregisterPartnerReach(owner: string): void {
+  if (hooks.delete(String(owner))) forgetPartnerReach()
+}
+
+/** Tests only. */
+export function _resetPartnerReach(): void {
+  hooks.clear()
+  cache.clear()
+}
+
+/** Drop cached answers (one organisation's, or every one) here and in the access stamp. */
+export function forgetPartnerReach(orgId?: string): void {
+  gen.value = gen.value + 1
+  if (orgId == null) cache.clear()
+  else for (const k of [...cache.keys()]) if (k.split('|')[1] === up(orgId)) cache.delete(k)
+}
+
+function warn(message: string): void {
+  const now = Date.now()
+  if (now - lastWarn.value < WARN_EVERY_MS) return
+  lastWarn.value = now
+  console.warn(`[partner-reach] ${message}`)
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timed out')), ms)
+    timer.unref?.()
+  })
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
+}
+
+async function orgRow(
+  orgId: string
+): Promise<{ linkedItem: string; workspaceId: string; active: boolean } | null> {
+  const row = (await db('nivaro_partner_orgs')
+    .where({ id: orgId })
+    .first('linked_item', 'workspace_id', 'status')) as Record<string, unknown> | undefined
+  if (!row) return null
+  return {
+    linkedItem: String(row.linked_item ?? ''),
+    workspaceId: String(row.workspace_id ?? '').toLowerCase(),
+    active: row.status === 'active'
+  }
+}
+
+async function hookIds(orgItem: string, workspace: string): Promise<string[]> {
+  const out: string[] = []
+  for (const [owner, fn] of [...hooks]) {
+    try {
+      if (!(await ownerEnabled(owner))) continue
+      const ids = await withTimeout(
+        Promise.resolve().then(() => fn(orgItem, workspace)),
+        PARTNER_REACH_HOOK_TIMEOUT_MS
+      )
+      if (Array.isArray(ids)) for (const id of ids) if (UUID_RE.test(String(id))) out.push(up(id))
+    } catch (err) {
+      warn(
+        `the reach hook of "${owner}" failed (${err instanceof Error ? err.message : 'error'}): it adds nobody`
+      )
+    }
+  }
+  return out
+}
+
+const columnSeen = appMap<string, boolean>()
+async function usersHave(column: string): Promise<boolean> {
+  const hit = columnSeen.get(column)
+  if (hit !== undefined) return hit
+  const has = await db.schema.hasColumn('nivaro_users', column)
+  columnSeen.set(column, has)
+  return has
+}
+
+/**
+ * Of `ids`, the people who may take part as staff: an active account, not a partner account (no
+ * member row), not a machine or placeholder account. Upper case. THROWS on a failed read.
+ */
+export async function activeStaffAmong(ids: Iterable<string>): Promise<Set<string>> {
+  const list = [...new Set([...ids].map(up).filter((v) => UUID_RE.test(v)))]
+  const out = new Set<string>()
+  if (list.length === 0) return out
+  const kind = await usersHave('account_kind')
+  const rows = (await selectInChunks(list, 1000, (chunk) =>
+    whereInList(db('nivaro_users'), 'id', chunk).select(
+      'id',
+      'status',
+      ...(kind ? ['account_kind'] : [])
+    )
+  )) as Array<Record<string, unknown>>
+  for (const r of rows) {
+    if (r.status !== 'active') continue
+    if (kind && r.account_kind != null && String(r.account_kind) !== '') continue
+    out.add(up(r.id))
+  }
+  if (out.size === 0) return out
+  const members = (await selectInChunks([...out], 1000, (chunk) =>
+    whereInList(db('nivaro_partner_members'), 'user_id', chunk).select('user_id')
+  )) as Array<{ user_id: unknown }>
+  for (const m of members) out.delete(up(m.user_id))
+  return out
+}
+
+/**
+ * Admins switched visible to partner people: a `visible` row, an active account whose role has
+ * admin access. Upper case. THROWS on a failed read.
+ */
+export async function partnerVisibleAdmins(): Promise<Set<string>> {
+  const rows = (await db('nivaro_partner_staff_visibility as v')
+    .join('nivaro_users as u', 'u.id', 'v.user_id')
+    .join('nivaro_roles as r', 'r.id', 'u.role')
+    .where('u.status', 'active')
+    .select(
+      'v.user_id as user_id',
+      'v.visible as visible',
+      'r.admin_access as admin_access'
+    )) as Array<Record<string, unknown>>
+  return new Set(
+    rows.filter((r) => truthy(r.visible) && truthy(r.admin_access)).map((r) => up(r.user_id))
+  )
+}
+
+/** The staff an admin added to the organisation's team room. Upper case. */
+export async function teamStaffOf(orgId: string): Promise<string[]> {
+  if (!UUID_RE.test(String(orgId ?? ''))) return []
+  const rows = (await db('nivaro_partner_team_staff')
+    .where({ partner_org_id: orgId })
+    .orderBy('id')
+    .select('user_id')) as Array<{ user_id: unknown }>
+  return rows.map((r) => up(r.user_id))
+}
+
+/** Add (`on`) or remove a staff person from the organisation's team-room staff list. */
+export async function setTeamStaff(
+  orgId: string,
+  userId: string,
+  on: boolean,
+  by: string
+): Promise<void> {
+  if (!UUID_RE.test(String(orgId ?? '')) || !UUID_RE.test(String(userId ?? '')))
+    throw Object.assign(new Error('Not found'), { code: 'NOT_FOUND', statusCode: 404 })
+  if (on) {
+    const exists = await db('nivaro_partner_team_staff')
+      .where({ partner_org_id: orgId, user_id: userId })
+      .first('id')
+    if (!exists)
+      try {
+        await db('nivaro_partner_team_staff').insert({
+          partner_org_id: orgId,
+          user_id: userId,
+          added_by: UUID_RE.test(String(by ?? '')) ? by : null,
+          added_at: new Date()
+        })
+      } catch (err) {
+        // UNIQUE (org, user): a concurrent add raced this one.
+        if (
+          !(await db('nivaro_partner_team_staff')
+            .where({ partner_org_id: orgId, user_id: userId })
+            .first('id'))
+        )
+          throw err
+      }
+  } else {
+    await db('nivaro_partner_team_staff').where({ partner_org_id: orgId, user_id: userId }).del()
+  }
+  forgetPartnerReach(orgId)
+  bumpAccessStamp()
+}
+
+/** Whether `userId`'s role has admin access (an active account). THROWS on a failed read. */
+export async function hasAdminRole(userId: string): Promise<boolean> {
+  if (!UUID_RE.test(String(userId ?? ''))) return false
+  const row = (await db('nivaro_users as u')
+    .join('nivaro_roles as r', 'r.id', 'u.role')
+    .where('u.id', userId)
+    .first('u.status as status', 'r.admin_access as admin_access')) as
+    | Record<string, unknown>
+    | undefined
+  return !!row && row.status === 'active' && truthy(row.admin_access)
+}
+
+/** Whether `userId` is switched visible (the row; role not judged). */
+export async function partnerVisibilityOf(userId: string): Promise<boolean> {
+  if (!UUID_RE.test(String(userId ?? ''))) return false
+  const row = (await db('nivaro_partner_staff_visibility')
+    .where({ user_id: userId })
+    .first('visible')) as { visible?: unknown } | undefined
+  return truthy(row?.visible)
+}
+
+/**
+ * Switch an admin visible to partner people (or not). Turning it ON for someone whose role is
+ * not an admin role throws `{ code: 'NOT_AN_ADMIN', statusCode: 409 }`; OFF is always allowed.
+ */
+export async function setPartnerVisibility(
+  userId: string,
+  visible: boolean,
+  by: string
+): Promise<void> {
+  if (!UUID_RE.test(String(userId ?? '')))
+    throw Object.assign(new Error('Not found'), { code: 'NOT_FOUND', statusCode: 404 })
+  if (visible && !(await hasAdminRole(userId)))
+    throw Object.assign(new Error('Only administrators can be made visible.'), {
+      code: 'NOT_AN_ADMIN',
+      statusCode: 409
+    })
+  const row = {
+    visible,
+    set_by: UUID_RE.test(String(by ?? '')) ? by : null,
+    set_at: new Date()
+  }
+  const n = await db('nivaro_partner_staff_visibility').where({ user_id: userId }).update(row)
+  if (!n)
+    try {
+      await db('nivaro_partner_staff_visibility').insert({ user_id: userId, ...row })
+    } catch {
+      await db('nivaro_partner_staff_visibility').where({ user_id: userId }).update(row)
+    }
+  forgetPartnerReach()
+  bumpAccessStamp()
+}
+
+/** The staff organisation `orgId` may reach (see the header). Upper case ids. */
+export async function reachableStaff(orgId: string): Promise<Set<string>> {
+  if (!UUID_RE.test(String(orgId ?? ''))) return new Set()
+  const key = `${currentTenantKey()}|${up(orgId)}|${accessStamp()}`
+  const hit = cache.get(key)
+  if (hit && Date.now() - hit.at < PARTNER_REACH_TTL_MS) return hit.v
+  const started = gen.value
+  const org = await orgRow(orgId)
+  let v = new Set<string>()
+  if (org?.active) {
+    const ids = new Set<string>([
+      ...(await hookIds(org.linkedItem, org.workspaceId)),
+      ...(await partnerVisibleAdmins()),
+      ...(await teamStaffOf(orgId))
+    ])
+    v = await activeStaffAmong(ids)
+  }
+  if (gen.value === started) {
+    if (cache.size >= CACHE_MAX && !cache.has(key)) cache.clear()
+    cache.set(key, { v, at: Date.now() })
+  }
+  return v
+}
+
+/** Whether `userId` (staff) may reach organisation `orgId`. THROWS on a failed read. */
+export async function staffMayReach(userId: string, orgId: string): Promise<boolean> {
+  return (await reachableStaff(orgId)).has(up(userId))
+}
+
+/** Of `orgIds`, the organisations whose reachable set holds `userId`. Upper case. */
+export async function reachableOrgsFor(userId: string, orgIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>()
+  for (const orgId of [...new Set(orgIds.map(up))])
+    if ((await reachableStaff(orgId)).has(up(userId))) out.add(orgId)
+  return out
+}
