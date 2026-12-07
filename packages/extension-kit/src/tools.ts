@@ -128,9 +128,9 @@ export interface ExtensionAiMembers {
    * One model call made for the person behind the current request: core's AI client (provider,
    * gateway, budgets, fallback model), the per-person limits and the AI call log, exactly as a
    * core AI feature. No tools are offered to the model. Answers null when AI is not configured.
-   * Throws an error carrying `statusCode` + `code` (429 AI_RATE_LIMITED / AI_DAILY_TOKENS /
-   * AI_ALLOWANCE_USED, 503 AI_UNAVAILABLE) when a limit or the provider refuses. Optional — an
-   * older API does not provide it.
+   * Throws an error carrying `statusCode` + `code`: 403 AI_NO_CALLER outside a signed-in person's
+   * request (cron, flow, detached work), 429 AI_RATE_LIMITED / AI_DAILY_TOKENS / AI_ALLOWANCE_USED,
+   * 503 AI_UNAVAILABLE. Optional — an older API does not provide it.
    */
   complete?(input: ExtensionAiCompleteInput): Promise<ExtensionAiCompletion | null>
 }
@@ -144,8 +144,8 @@ export interface ExtensionAiCompleteInput {
   max_tokens?: number
   /** Which configured per-feature model runs it. Default 'summarize'. */
   model?: 'summarize' | 'generate' | 'chat' | 'extract'
-  /** The feature name the AI call log shows (lowercase letters, digits, dashes; ≤ 40).
-   *  Default: from the request route. */
+  /** The feature name (lowercase letters, digits, dashes; ≤ 40). The AI call log and budgets
+   *  show it as `<extension id>:<feature>`. Default `complete`. */
   feature?: string
 }
 
