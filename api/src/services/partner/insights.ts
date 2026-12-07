@@ -271,8 +271,10 @@ export async function orgInsights(orgId: string, days: 7 | 30): Promise<OrgInsig
   }
 
   // Problems the team hit: crash occurrences stamped with the organisation. The issue's title is
-  // shown only when one of this organisation's people raised it (a crash group may span
-  // organisations, and its first message is someone else's text).
+  // shown only when one of this organisation's people raised it AND the raiser has an occurrence
+  // of that group stamped with this organisation (a crash group may span organisations, and its
+  // first message is someone else's text — or this person's, written under the organisation they
+  // were in then; rows stay with the organisation they were written under).
   const crashes: OrgInsights['crashes'] = []
   if (crashTagged) {
     const rows = (await db('nivaro_issue_occurrences as o')
@@ -285,19 +287,38 @@ export async function orgInsights(orgId: string, days: 7 | 30): Promise<OrgInsig
       ])
       .limit(CRASH_CAP)
       .select(
+        'o.issue as issue',
         'o.occurred_at as at',
         'o.user_id as user_id',
         'o.route as route',
         'i.title as title',
         'i.raised_by as raised_by'
       )) as Array<Record<string, unknown>>
+    // (issue, raiser) pairs where the raiser hit the group under THIS organisation.
+    const raisedHere = new Set<string>()
+    const raisedByMember = [
+      ...new Set(
+        rows
+          .filter((r) => r.issue != null && r.title && names.has(up(r.raised_by)))
+          .map((r) => Number(r.issue))
+      )
+    ]
+    if (raisedByMember.length) {
+      const own = (await db('nivaro_issue_occurrences')
+        .where('partner_org_id', orgId)
+        .whereIn('issue', raisedByMember)
+        .distinct('issue', 'user_id')) as Array<Record<string, unknown>>
+      for (const o of own) raisedHere.add(`${Number(o.issue)}:${up(o.user_id)}`)
+    }
     for (const r of rows)
       crashes.push({
         at: iso(r.at) ?? '',
         user_name: names.get(up(r.user_id)) ?? '',
         screen: String(r.route ?? ''),
         message:
-          r.title && names.has(up(r.raised_by))
+          r.title &&
+          names.has(up(r.raised_by)) &&
+          raisedHere.has(`${Number(r.issue)}:${up(r.raised_by)}`)
             ? String(r.title).slice(0, 300)
             : 'Something went wrong on this screen.'
       })

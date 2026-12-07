@@ -77,6 +77,49 @@ describe('Team insights', () => {
     expect(JSON.stringify(acme)).not.toContain('Bolt secret')
   })
 
+  it('a crash title written while the raiser was in another organisation stays there', async () => {
+    // MOVER raised group 3 while in Bolt; MOVER is Acme's now. Ann (Acme) hits the same group:
+    // the title is Bolt-era text, so Acme sees the generic message.
+    await d('nivaro_issues').insert({ id: 3, title: 'Mover Bolt-era text', raised_by: seed.MOVER })
+    const ago = (h: number) => new Date(Date.now() - h * 3_600_000)
+    await d('nivaro_issue_occurrences').insert([
+      {
+        issue: 3,
+        occurred_at: ago(400),
+        user_id: seed.MOVER,
+        route: '/bids',
+        source: 'client',
+        partner_org_id: seed.ORG_B
+      },
+      {
+        issue: 3,
+        occurred_at: ago(2),
+        user_id: seed.ANN,
+        route: '/bids',
+        source: 'client',
+        partner_org_id: seed.ORG_A
+      }
+    ])
+    try {
+      const acme = await insights.orgInsights(seed.ORG_A, 7)
+      expect(JSON.stringify(acme)).not.toContain('Mover Bolt-era text')
+      // The raiser's own occurrence under Acme opens the title to Acme.
+      await d('nivaro_issue_occurrences').insert({
+        issue: 3,
+        occurred_at: ago(1),
+        user_id: seed.MOVER,
+        route: '/bids',
+        source: 'client',
+        partner_org_id: seed.ORG_A
+      })
+      const again = await insights.orgInsights(seed.ORG_A, 7)
+      expect(again.crashes.some((c) => c.message === 'Mover Bolt-era text')).toBe(true)
+    } finally {
+      await d('nivaro_issue_occurrences').where({ issue: 3 }).delete()
+      await d('nivaro_issues').where({ id: 3 }).delete()
+    }
+  })
+
   it('an unknown organisation is 404', async () => {
     await expect(
       insights.orgInsights('99999999-9999-4999-8999-999999999999', 7)
