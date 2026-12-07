@@ -63,4 +63,70 @@ describe('readOne internal reads (no read hooks) are listed', () => {
     )
     expect(counts).toEqual(Object.fromEntries(Object.entries(ALLOWED).map(([k, [n]]) => [k, n])))
   })
+
+  it('readOne options are an object literal written at the call (R3-M2)', () => {
+    // An options object built before the call (`const o = { internal: true }; readOne(…, o)`) or
+    // spread into it (`readOne(...args)`) hides `internal` from the check above. Listed here with
+    // why when one is ever needed; none is today.
+    const ALLOWED_VARIABLE: Record<string, string> = {}
+    const offenders: string[] = []
+    let withOptions = 0
+    for (const f of files(SRC)) {
+      const src = readFileSync(f, 'utf8')
+      for (const m of src.matchAll(/(?<![\w.])readOne\(/g)) {
+        const before = src.slice(Math.max(0, (m.index ?? 0) - 30), m.index)
+        if (/function\s*$/.test(before)) continue
+        const args = callArgs(src, (m.index ?? 0) + m[0].length)
+        const key = `${relative(SRC, f)}:${src.slice(0, m.index).split('\n').length}`
+        if (args.some((a) => a.startsWith('...'))) offenders.push(`${key} spread`)
+        const opts = args[6]
+        if (opts != null) withOptions++
+        if (opts != null && !opts.startsWith('{') && !(key in ALLOWED_VARIABLE))
+          offenders.push(`${key} options ${opts.slice(0, 40)}`)
+      }
+    }
+    expect(offenders).toEqual([])
+    // The parse found the option-carrying calls (internal + keepMasked sites at least).
+    expect(withOptions).toBeGreaterThanOrEqual(7)
+  })
 })
+
+/** The top-level arguments of a call whose `(` ends just before `from`, trimmed. */
+function callArgs(src: string, from: number): string[] {
+  const out: string[] = []
+  let depth = 0
+  let quote: string | null = null
+  let cur = ''
+  for (let i = from; i < src.length; i++) {
+    const c = src[i]
+    if (quote) {
+      cur += c
+      if (c === '\\') {
+        cur += src[++i] ?? ''
+        continue
+      }
+      if (c === quote) quote = null
+      continue
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      quote = c
+      cur += c
+      continue
+    }
+    if (c === '(' || c === '[' || c === '{') depth++
+    if (c === ')' || c === ']' || c === '}') {
+      if (depth === 0) {
+        if (cur.trim()) out.push(cur.trim())
+        return out
+      }
+      depth--
+    }
+    if (c === ',' && depth === 0) {
+      out.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += c
+  }
+  return out
+}
