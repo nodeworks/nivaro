@@ -326,6 +326,23 @@ describe('partner chat doorway', () => {
     expect(rooms.find((x) => x.room === dm)?.read_only).toBe(true)
   })
 
+  it('a read-only DM keeps its history: the partner cannot delete their own message (final review M-2)', async () => {
+    const dm = await room('outside_dm', [fx.USER_A, fx.STAFF])
+    const mine = (await post('/chat/messages', { room: dm, message: 'keep me' })).json().data.id
+    hook = []
+    reach.forgetPartnerReach()
+    const r = await app.inject({
+      method: 'DELETE',
+      url: `/api/partner/chat/messages/${mine}`,
+      headers: hdr(fx.USER_A)
+    })
+    expect(r.statusCode).toBe(403)
+    expect(r.json().error.code).toBe('NOT_ALLOWED')
+    const row = await d('chat_messages').where({ id: mine }).first()
+    expect(row.deleted_at).toBeNull()
+    expect(row.message).toBe('keep me')
+  })
+
   it('a message row carries no masquerade, via_app or client_id keys', async () => {
     const r0 = await room('outside_group', [fx.USER_A, fx.STAFF])
     await d('chat_messages').insert({

@@ -414,6 +414,9 @@ export async function partnerChatRoutes(app: FastifyInstance): Promise<void> {
     const { user } = who(req)
     const msg = await messageFor(user, req.params.id)
     if (up(msg.sender) !== up(user.id)) throw refuse('NOT_ALLOWED')
+    // A read-only room keeps its history: a delete follows the send rules like an edit (final
+    // review M-2).
+    if (await outsideSendRefusal(String(msg.room), String(user.id))) throw refuse('NOT_ALLOWED')
     await changeChatMessage(Number(msg.id), 'delete', String(user.id), async (trx) => {
       await trx('chat_messages')
         .where('id', Number(msg.id))

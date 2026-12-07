@@ -413,6 +413,16 @@ export async function chatRoutes(app: FastifyInstance) {
       !(await canSeeRoom(req.user!, String(msg.room)))
     )
       return reply.code(403).send(forbidden)
+    // Partner chat (final review M-2): a read-only outside room keeps its history, so the
+    // sender's own delete follows the send rules like an edit. An admin removing someone
+    // else's message (as a member, above) still may.
+    if (own && String(msg.room).startsWith('ch:out-')) {
+      const deleteRefused = await outsideSendRefusal(String(msg.room), String(req.user!.id))
+      if (deleteRefused)
+        return reply
+          .code(deleteRefused.statusCode)
+          .send({ error: deleteRefused.message, code: deleteRefused.code })
+    }
     // a repeat delete hits a tombstone: nothing left to version
     // (changeChatMessage skips the version when the locked row is already one)
     await changeChatMessage(Number(msg.id), 'delete', req.user!.id, async (trx) => {

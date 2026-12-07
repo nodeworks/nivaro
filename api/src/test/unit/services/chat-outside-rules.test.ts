@@ -419,6 +419,26 @@ describe('edits, reactions and deletes (review M-1, M-8)', () => {
   })
 })
 
+describe('deletes in a read-only outside DM (final review M-2)', () => {
+  it('staff cannot delete their own message once the DM is read-only', async () => {
+    const a = Fastify()
+    await a.register(chatRoutes, { prefix: '/api/chat' })
+    const room = await group([fx.STAFF, fx.USER_A], 'outside_dm')
+    const row = await post(staff, room, 'history')
+    hook = []
+    reach.forgetPartnerReach()
+    const r = await a.inject({ method: 'DELETE', url: `/api/chat/messages/${row.id}` })
+    expect(r.statusCode).toBe(409)
+    expect(r.json().code).toBe('OUTSIDE_READ_ONLY')
+    expect((await d('chat_messages').where({ id: row.id }).first()).deleted_at).toBeNull()
+    // reach back: the delete works
+    hook = [fx.STAFF]
+    reach.forgetPartnerReach()
+    const ok = await a.inject({ method: 'DELETE', url: `/api/chat/messages/${row.id}` })
+    expect(ok.statusCode).toBe(200)
+  })
+})
+
 describe('huddles and polls', () => {
   it('huddle start on an outside room', async () => {
     const room = await group([fx.USER_A, fx.STAFF])
