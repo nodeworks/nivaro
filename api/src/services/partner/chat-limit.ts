@@ -26,6 +26,9 @@ export async function countPartnerChatCall(
   userId: string
 ): Promise<null | 'RATE_LIMITED' | 'BUSY'> {
   if (!redis) return 'BUSY'
+  // Not listed in credential-binding.guard.test.ts on purpose: a rate counter is not a
+  // credential and its INCR write is outside the guard's scan (an entry it cannot find fails
+  // as stale). The key carries the tenant all the same.
   const key = `nvr:partner-chat:${currentTenantKey()}:${String(userId).toLowerCase()}`
   try {
     const n = await redis.incr(key)

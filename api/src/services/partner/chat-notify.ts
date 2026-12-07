@@ -54,6 +54,9 @@ export async function notifyPartnersOfChat(
       if (!named) {
         // One notice per room per person per gap; Redis away = no notice (never a flood).
         if (!redis) continue
+        // Not listed in credential-binding.guard.test.ts on purpose: a "told already" marker,
+        // not a credential, and no credential word in the key, so the guard's scan never
+        // finds it (an entry it cannot find fails as stale). The key carries the tenant.
         const key = `nvr:partner-chat-note:${currentTenantKey()}:${row.room}:${user}`
         const ok = await redis.set(key, '1', 'EX', PARTNER_CHAT_NOTE_GAP_S, 'NX').catch(() => null)
         if (ok !== 'OK' && ok !== true) continue
