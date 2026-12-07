@@ -1,10 +1,51 @@
 {
-  "generated_at": "2026-12-07T17:13:38.990Z",
+  "generated_at": "2026-12-07T18:38:13.238Z",
   "releases": [
+    {
+      "version": "0.3.258",
+      "tag": "v0.3.258",
+      "date": "2026-12-07T13:37:50-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "extensions",
+              "text": "removed partner account hooks fail an old extension loudly",
+              "hash": "e172f8494"
+            }
+          ]
+        },
+        {
+          "label": "Changed",
+          "entries": [
+            {
+              "section": "Changed",
+              "scope": "partner",
+              "text": "remove the deprecated extension account hooks and the PARTNER_HOSTS env",
+              "hash": "8f0d532c6"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync for vendor portal part 2 (partner account hooks and PARTNER_HOSTS removed)",
+              "hash": "2cb793aa6"
+            }
+          ]
+        }
+      ],
+      "count": 3
+    },
     {
       "version": "0.3.257",
       "tag": "v0.3.257",
-      "date": "2026-12-07T12:13:16-05:00",
+      "date": "2026-12-07T12:13:39-05:00",
       "sections": [
         {
           "label": "Documentation",
