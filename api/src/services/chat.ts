@@ -8,7 +8,9 @@ import {
   chatPartnerOf,
   forgetOutsideRooms,
   OUTSIDE_ROOM_RE,
-  outsideRoomOf
+  type OutsideRoom,
+  outsideRoomOf,
+  outsideRoomsOf
 } from './chat-outside.js'
 import { selectInChunks, whereInList } from './db-batch.js'
 import { readItems } from './items.js'
@@ -859,11 +861,10 @@ async function outsideSummaries(
   >()
   const shaped = rooms.filter((r) => OUTSIDE_ROOM_RE.test(r))
   if (shaped.length === 0) return out
-  const found: Array<NonNullable<Awaited<ReturnType<typeof outsideRoomOf>>>> = []
-  for (const r of shaped) {
-    const o = await outsideRoomOf(r).catch(() => null)
-    if (o) found.push(o)
-  }
+  // One read for every outside room (review I-1); a failed read leaves them all out.
+  const found = [
+    ...(await outsideRoomsOf(shaped).catch(() => new Map<string, OutsideRoom>())).values()
+  ]
   if (found.length === 0) return out
   const [{ partnerOrgNamesById }, { partnerNouns }, rules] = await Promise.all([
     import('./partner/org-labels.js'),
@@ -885,8 +886,11 @@ async function outsideSummaries(
       if (name) peerNames.set(String(r.room), name)
     }
   }
+  // Read-only for this viewer, every room at once: shared reads, a reach hook at most once per
+  // organisation and a few at a time (review I-1).
+  const states = await rules.outsideReadOnlyStates(found, userId)
   for (const o of found) {
-    const ro = await rules.outsideReadOnlyState(o.room, userId)
+    const ro = states.get(o.room) ?? { read_only: true, reason: 'no_reach' as const }
     out.set(o.room, {
       outside: {
         kind: o.kind,

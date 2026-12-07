@@ -91,6 +91,39 @@ export async function outsideRoomOf(room: string): Promise<OutsideRoom | null> {
   return v
 }
 
+/**
+ * outsideRoomOf for many rooms: cached ones answered from the cache, the rest in one read per
+ * 500 rooms (the room list, review I-1). Rooms not outside are left out. THROWS when the read
+ * fails.
+ */
+export async function outsideRoomsOf(roomKeys: string[]): Promise<Map<string, OutsideRoom>> {
+  const out = new Map<string, OutsideRoom>()
+  const keys = [...new Set(roomKeys.map((r) => String(r ?? '')))].filter((k) =>
+    OUTSIDE_ROOM_RE.test(k)
+  )
+  const cold: string[] = []
+  for (const key of keys) {
+    const hit = rooms.get(key)
+    if (hit && Date.now() - hit.at < ROOM_TTL_MS) {
+      if (hit.v) out.set(key, hit.v)
+    } else cold.push(key)
+  }
+  if (cold.length === 0 || !(await outsideTablesPresent())) return out
+  const found = new Map<string, OutsideRoom | null>(cold.map((k) => [k, null]))
+  for (let i = 0; i < cold.length; i += 500) {
+    const rows = (await db('nivaro_chat_outside_rooms').whereIn(
+      'room',
+      cold.slice(i, i + 500)
+    )) as Array<Record<string, unknown>>
+    for (const row of rows) found.set(String(row.room), rowToRoom(row))
+  }
+  for (const [key, v] of found) {
+    remember(rooms, key, v)
+    if (v) out.set(key, v)
+  }
+  return out
+}
+
 /** Every outside room of one organisation (no cache). */
 export async function outsideRoomsOfOrg(orgId: string): Promise<OutsideRoom[]> {
   if (!UUID_RE.test(String(orgId ?? ''))) return []

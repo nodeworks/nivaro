@@ -465,3 +465,142 @@ export async function reachableOrgsFor(userId: string, orgIds: string[]): Promis
     if ((await reachableStaff(orgId)).has(up(userId))) out.add(orgId)
   return out
 }
+
+/** How many organisations one reachBatch asks the hooks about at once. */
+export const REACH_BATCH_CONCURRENCY = 4
+
+/** Run `fn` over `items`, at most `limit` at once. The first failure rejects (the rest stop
+ *  starting new work). */
+export async function mapLimit<T>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<void>
+): Promise<void> {
+  let next = 0
+  let failed = false
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const item = items[next++] as T
+      try {
+        await fn(item)
+      } catch (err) {
+        failed = true
+        throw err
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker))
+}
+
+/**
+ * One request's reach questions answered together (a staff room list over many organisations,
+ * the presence per-person step, one send; review I-1). Same answer as
+ * `reachableStaff(org) ∩ userIds`, cheaper:
+ *
+ *  - organisation status and team-room staff are read once for every organisation (`preload`)
+ *    and the visible admins once for the batch;
+ *  - a person who is not active staff is never reachable (readReach keeps active staff only), and
+ *    an active staff person who is a visible admin or on the organisation's team staff is, while
+ *    the organisation is active: neither needs the hooks;
+ *  - only the rest asks reachableStaff (hooks, cache, single flight), at most ONCE per
+ *    organisation for the batch and `concurrency` organisations at once.
+ *
+ * Never wider than reachableStaff: the shortcuts are reachableStaff's own sources, read fresh. A
+ * failed read THROWS (callers that judge access read that as "no").
+ */
+export interface ReachBatch {
+  /** Read organisation status and team staff for these organisations in one go each. */
+  preload(orgIds: string[]): Promise<void>
+  /** Whether the organisation is active (read once per batch). */
+  orgActive(orgId: string): Promise<boolean>
+  /** Of `userIds`, who may reach `orgId` now. Upper case. */
+  reachableAmong(orgId: string, userIds: string[]): Promise<Set<string>>
+}
+
+export function reachBatch(opts: { concurrency?: number } = {}): ReachBatch {
+  const limit = Math.max(1, opts.concurrency ?? REACH_BATCH_CONCURRENCY)
+  const status = new Map<string, boolean>()
+  const team = new Map<string, Set<string>>()
+  const active = new Map<string, boolean>()
+  const full = new Map<string, Promise<Set<string>>>()
+  let admins: Promise<Set<string>> | null = null
+  let running = 0
+  const waiting: Array<() => void> = []
+
+  const slot = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (running >= limit) await new Promise<void>((r) => waiting.push(r))
+    running++
+    try {
+      return await fn()
+    } finally {
+      running--
+      waiting.shift()?.()
+    }
+  }
+
+  const preload = async (orgIds: string[]): Promise<void> => {
+    const ids = [...new Set(orgIds.map(up).filter((v) => UUID_RE.test(v)))].filter(
+      (id) => !status.has(id) || !team.has(id)
+    )
+    if (ids.length === 0) return
+    const orgs = (await selectInChunks(ids, 1000, (chunk) =>
+      whereInList(db('nivaro_partner_orgs'), 'id', chunk).select('id', 'status')
+    )) as Array<Record<string, unknown>>
+    const teamRows = (await selectInChunks(ids, 1000, (chunk) =>
+      whereInList(db('nivaro_partner_team_staff'), 'partner_org_id', chunk).select(
+        'partner_org_id',
+        'user_id'
+      )
+    )) as Array<Record<string, unknown>>
+    for (const id of ids) {
+      status.set(id, false)
+      team.set(id, new Set())
+    }
+    for (const r of orgs) status.set(up(r.id), r.status === 'active')
+    for (const r of teamRows) team.get(up(r.partner_org_id))?.add(up(r.user_id))
+  }
+
+  const orgActive = async (orgId: string): Promise<boolean> => {
+    const id = up(orgId)
+    if (!UUID_RE.test(id)) return false
+    if (!status.has(id)) await preload([id])
+    return status.get(id) === true
+  }
+
+  const activeAmong = async (ids: string[]): Promise<Set<string>> => {
+    const unknown = ids.filter((id) => !active.has(id))
+    if (unknown.length) {
+      const got = await activeStaffAmong(unknown)
+      for (const id of unknown) active.set(id, got.has(id))
+    }
+    return new Set(ids.filter((id) => active.get(id) === true))
+  }
+
+  const reachableAmong = async (orgId: string, userIds: string[]): Promise<Set<string>> => {
+    const org = up(orgId)
+    const ids = [...new Set(userIds.map(up).filter((v) => UUID_RE.test(v)))]
+    if (ids.length === 0 || !(await orgActive(org))) return new Set()
+    const staff = await activeAmong(ids)
+    if (staff.size === 0) return staff
+    admins ??= partnerVisibleAdmins()
+    const visible = await admins
+    const teamOf = team.get(org) ?? new Set<string>()
+    const out = new Set<string>()
+    const rest: string[] = []
+    for (const id of staff) {
+      if (visible.has(id) || teamOf.has(id)) out.add(id)
+      else rest.push(id)
+    }
+    if (rest.length === 0) return out
+    let all = full.get(org)
+    if (!all) {
+      all = slot(() => reachableStaff(org))
+      full.set(org, all)
+    }
+    const reached = await all
+    for (const id of rest) if (reached.has(id)) out.add(id)
+    return out
+  }
+
+  return { preload, orgActive, reachableAmong }
+}

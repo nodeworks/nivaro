@@ -4,12 +4,19 @@ import {
   type ChatPartner,
   chatPartnerOf,
   OUTSIDE_ROOM_RE,
+  type OutsideRoom,
   type OutsideRoomKind,
   outsideRoomOf
 } from './chat-outside.js'
 import { ChatSendError } from './chat-send.js'
 import { partnerTablesPresent } from './partner/config.js'
-import { reachableStaff } from './partner/reach.js'
+import {
+  mapLimit,
+  REACH_BATCH_CONCURRENCY,
+  type ReachBatch,
+  reachableStaff,
+  reachBatch
+} from './partner/reach.js'
 
 /**
  * The outside-room rules every staff chat path asks (partner chat, migration 606):
@@ -99,13 +106,6 @@ export async function partnerIdsAmong(userIds: string[]): Promise<string[]> {
   return out
 }
 
-async function orgActive(orgId: string): Promise<boolean> {
-  const row = (await db('nivaro_partner_orgs').where({ id: orgId }).first('status')) as
-    | { status?: unknown }
-    | undefined
-  return row?.status === 'active'
-}
-
 /** A partner person who may take part in `orgId`'s rooms now. */
 function activeIn(p: ChatPartner | null, orgId: string): boolean {
   return !!p && p.state === 'active' && p.orgActive && p.orgId === up(orgId)
@@ -118,13 +118,31 @@ async function roomMembers(room: string): Promise<string[]> {
   return rows.map((r) => up(r.user))
 }
 
+/**
+ * What the send rule reads, so a room list can answer many rooms with shared reads (review I-1):
+ * one reachBatch (organisation status, the cheap reach sources, a hook at most once per
+ * organisation), and for outside DMs their members and partner ids read once.
+ */
+interface SendFacts {
+  reach: ReachBatch
+  members(room: string): Promise<string[]>
+  partnerIds(ids: string[]): Promise<string[]>
+}
+
+function singleFacts(): SendFacts {
+  return { reach: reachBatch(), members: roomMembers, partnerIds: partnerIdsAmong }
+}
+
 async function sendRefusalCode(
   room: string,
-  senderId: string | null
+  senderId: string | null,
+  facts: SendFacts = singleFacts(),
+  known?: OutsideRoom | null
 ): Promise<OutsideRefusalCode | null> {
   const parsed = parseRoom(room)
   const sender = senderId ? await chatPartnerOf(senderId) : null
-  const outside = OUTSIDE_ROOM_RE.test(room) ? await outsideRoomOf(room) : null
+  const outside =
+    known !== undefined ? known : OUTSIDE_ROOM_RE.test(room) ? await outsideRoomOf(room) : null
 
   if (!outside) {
     // Internal rooms: a partner never writes here, and a DM never pairs staff with a partner.
@@ -138,15 +156,18 @@ async function sendRefusalCode(
 
   // Outside rooms. A platform line (no sender) never posts into one.
   if (!senderId) return 'OUTSIDE_NOT_REACHABLE'
-  if (!(await orgActive(outside.orgId))) return 'OUTSIDE_ORG_DISABLED'
+  if (!(await facts.reach.orgActive(outside.orgId))) return 'OUTSIDE_ORG_DISABLED'
   if (sender && !activeIn(sender, outside.orgId)) return 'OUTSIDE_NOT_REACHABLE'
   if (outside.kind === 'org_team' && !sender) return 'OUTSIDE_NOT_REACHABLE'
 
-  const reach = await reachableStaff(outside.orgId)
   if (outside.kind === 'outside_dm') {
-    const parties = await roomMembers(room)
+    const parties = [...(await facts.members(room))]
     if (!parties.includes(up(senderId))) parties.push(up(senderId))
-    const partners = new Set(await partnerIdsAmong(parties))
+    const partners = new Set(await facts.partnerIds(parties))
+    const reach = await facts.reach.reachableAmong(
+      outside.orgId,
+      parties.filter((id) => !partners.has(id))
+    )
     for (const id of parties) {
       if (partners.has(id)) {
         if (id === up(senderId)) continue
@@ -155,7 +176,8 @@ async function sendRefusalCode(
     }
     return null
   }
-  if (!sender && !reach.has(up(senderId))) return 'OUTSIDE_NOT_REACHABLE'
+  if (!sender && !(await facts.reach.reachableAmong(outside.orgId, [senderId])).has(up(senderId)))
+    return 'OUTSIDE_NOT_REACHABLE'
   return null
 }
 
@@ -196,18 +218,81 @@ export async function outsideReadOnlyState(
   if (!OUTSIDE_ROOM_RE.test(String(room ?? ''))) return { read_only: false, reason: null }
   try {
     if (!(await outsideRoomOf(room))) return { read_only: false, reason: null }
-    const code = await sendRefusalCode(room, userId)
-    if (code == null) return { read_only: false, reason: null }
-    const reason: OutsideReadOnlyReason =
-      code === 'OUTSIDE_ORG_DISABLED'
-        ? 'org_off'
-        : code === 'OUTSIDE_PEER_INACTIVE'
-          ? 'peer_off'
-          : 'no_reach'
-    return { read_only: true, reason }
+    return readOnlyFrom(await sendRefusalCode(room, userId))
   } catch {
     return { read_only: true, reason: 'no_reach' }
   }
+}
+
+function readOnlyFrom(code: OutsideRefusalCode | null): {
+  read_only: boolean
+  reason: OutsideReadOnlyReason | null
+} {
+  if (code == null) return { read_only: false, reason: null }
+  const reason: OutsideReadOnlyReason =
+    code === 'OUTSIDE_ORG_DISABLED'
+      ? 'org_off'
+      : code === 'OUTSIDE_PEER_INACTIVE'
+        ? 'peer_off'
+        : 'no_reach'
+  return { read_only: true, reason }
+}
+
+/**
+ * outsideReadOnlyState for many outside rooms of one viewer (the staff room list, review I-1):
+ * organisation status and team staff read once for all rooms, outside DM members and partner
+ * ids read once, the cheap reach sources (visible admin, team staff, not active staff) before
+ * any hook, a hook at most once per organisation and REACH_BATCH_CONCURRENCY at once. A failed
+ * read makes the rooms it touches read-only (`no_reach`), never sendable.
+ */
+export async function outsideReadOnlyStates(
+  rooms: OutsideRoom[],
+  userId: string,
+  opts: { concurrency?: number } = {}
+): Promise<Map<string, { read_only: boolean; reason: OutsideReadOnlyReason | null }>> {
+  const out = new Map<string, { read_only: boolean; reason: OutsideReadOnlyReason | null }>()
+  if (rooms.length === 0) return out
+  const failed = { read_only: true, reason: 'no_reach' as OutsideReadOnlyReason }
+  const concurrency = opts.concurrency ?? REACH_BATCH_CONCURRENCY
+  const reach = reachBatch({ concurrency })
+  const dms = rooms.filter((r) => r.kind === 'outside_dm').map((r) => r.room)
+  const members = new Map<string, string[]>()
+  let partnerSet: Set<string>
+  let seen: Set<string>
+  try {
+    await reach.preload(rooms.map((r) => r.orgId))
+    for (const r of dms) members.set(r, [])
+    for (let i = 0; i < dms.length; i += 500) {
+      const rows = (await db('nivaro_chat_memberships')
+        .whereIn('room', dms.slice(i, i + 500))
+        .select('room', 'user')) as Array<{ room: unknown; user: unknown }>
+      for (const row of rows) members.get(String(row.room))?.push(up(row.user))
+    }
+    seen = new Set([...members.values()].flat())
+    partnerSet = new Set(await partnerIdsAmong([...seen]))
+  } catch {
+    for (const r of rooms) out.set(r.room, failed)
+    return out
+  }
+  const facts: SendFacts = {
+    reach,
+    members: async (room) => members.get(room) ?? roomMembers(room),
+    // Anyone not among the members read above (the viewer is added as a party when they hold
+    // no member row) is read on its own.
+    partnerIds: async (ids) => {
+      const unknown = ids.filter((id) => !seen.has(id))
+      const extra = unknown.length ? await partnerIdsAmong(unknown) : []
+      return [...ids.filter((id) => partnerSet.has(id)), ...extra]
+    }
+  }
+  await mapLimit(rooms, concurrency, async (r) => {
+    try {
+      out.set(r.room, readOnlyFrom(await sendRefusalCode(r.room, userId, facts, r)))
+    } catch {
+      out.set(r.room, failed)
+    }
+  })
+  return out
 }
 
 /**
