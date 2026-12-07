@@ -73,9 +73,11 @@ describe('readOne internal reads (no read hooks) are listed', () => {
     let withOptions = 0
     for (const f of files(SRC)) {
       const src = readFileSync(f, 'utf8')
-      for (const m of src.matchAll(/(?<![\w.])readOne\(/g)) {
+      // Bare and member calls alike (`readOne(`, `items.readOne(`, `d.readOne(`, round 5).
+      for (const m of src.matchAll(/(?<!\w)readOne\(/g)) {
         const before = src.slice(Math.max(0, (m.index ?? 0) - 30), m.index)
-        if (/function\s*$/.test(before)) continue
+        // A declaration or a method signature is not a call.
+        if (/(?:function|async)\s*$/.test(before) || isSignature(src, m.index ?? 0)) continue
         const args = callArgs(src, (m.index ?? 0) + m[0].length)
         const key = `${relative(SRC, f)}:${src.slice(0, m.index).split('\n').length}`
         if (args.some((a) => a.startsWith('...'))) offenders.push(`${key} spread`)
@@ -129,4 +131,10 @@ function callArgs(src: string, from: number): string[] {
     cur += c
   }
   return out
+}
+
+/** `readOne(user: User, …): Promise<…>` in an interface or class body: a signature, not a call. */
+function isSignature(src: string, at: number): boolean {
+  const args = callArgs(src, at + 'readOne('.length)
+  return args.length > 0 && /^\w+\??\s*:/.test(args[0])
 }
