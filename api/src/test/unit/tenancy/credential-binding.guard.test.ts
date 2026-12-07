@@ -131,6 +131,9 @@ const OAUTH_GRANT =
   'keyed by a random grant id / token hash, touched only after the grant itself was read for this app (sameTenant)'
 
 const REDIS_SITES: Record<string, Entry> = {
+  'services/partner/authenticator.ts :: secretKey(sid)': K(
+    "a partner's pending authenticator secret: nvr:partner-totp-pending:<currentTenantKey()>:<session id>, value names the person (refused for any other), 10 minutes, 5 tries (nvr:partner-totp-tries:<tenant>:<sid>); the start limit nvr:partner-totp-start:<tenant>:<USER> is 5 per 15 minutes; never written to the user row before a proven code"
+  ),
   // ── Credentials, bound ──
   'routes/partner-auth.ts :: codeKey(sid)': K(
     'emailed sign-in code: key carries currentTenantKey() + the session id, the stored HMAC binds tenant, session, account and purpose (partner hosts are off on any multi-tenant deployment anyway)'

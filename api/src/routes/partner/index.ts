@@ -1,5 +1,6 @@
 import type { FastifyInstance, onRequestHookHandler } from 'fastify'
 import { activityRoutes } from './activity.js'
+import { authenticatorRoutes } from './authenticator.js'
 import { commentsRoutes } from './comments.js'
 import { eventsRoutes } from './events.js'
 import { filesRoutes } from './files.js'
@@ -39,6 +40,7 @@ export async function partnerApiRoutes(app: FastifyInstance): Promise<void> {
 
   await app.register(recordsRoutes)
   await app.register(meRoutes)
+  await app.register(authenticatorRoutes)
   await app.register(filesRoutes)
   await app.register(commentsRoutes)
   await app.register(notificationsRoutes)

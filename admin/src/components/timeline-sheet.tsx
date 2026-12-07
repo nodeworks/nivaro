@@ -54,7 +54,8 @@ const PARTNER_AUDIT_TITLES: Record<string, string> = {
   partner_upload: 'File uploaded by {org}',
   partner_invite: 'Invite sent by {org}',
   partner_team_change: 'Team changed by {org}',
-  partner_profile: 'Profile changed by {org}'
+  partner_profile: 'Profile changed by {org}',
+  partner_factor_change: 'Sign-in step changed by {org}'
 }
 
 const DEDUPE_MS = 10_000

@@ -478,6 +478,24 @@ describe('emailed sign-in code', () => {
     expect(h.mails).toHaveLength(0)
   })
 
+  it('a member who adds an authenticator: the next sign-in asks the app code and the emailed code is refused', async () => {
+    // What POST /api/partner/me/authenticator/confirm leaves: totp_enabled + a secret, the emailed
+    // factor cleared (it is left on in the second half to show TOTP still wins).
+    for (const keepEmailFactor of [false, true]) {
+      const pe = h.users.find((u) => u.id === 'U-PE')
+      Object.assign(pe as object, { totp_enabled: true, totp_secret: 'S' })
+      if (!keepEmailFactor) h.emailFactor.delete('U-PE')
+      const first = await login(PORTAL, 'pe@supplier.test')
+      expect(first.json()).toEqual({ ok: true, totp_required: true })
+      const cookie = cookieOf(first)
+      expect((await send(cookie)).statusCode).toBe(400)
+      expect((await verify('123456', cookie)).json()).toMatchObject({ code: 'NO_PENDING' })
+      h.emailFactor.add('U-PE')
+      Object.assign(pe as object, { totp_enabled: false, totp_secret: null })
+    }
+    expect(h.mails).toHaveLength(0)
+  })
+
   it('a setup-only session enrols email: the proven code upgrades it once the factor is recorded', async () => {
     const res = await login(PORTAL, 'pn@supplier.test')
     expect(res.json()).toEqual({ ok: true, setup_required: true })
