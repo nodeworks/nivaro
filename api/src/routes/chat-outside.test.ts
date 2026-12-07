@@ -164,6 +164,17 @@ describe('staff outside routes', () => {
     const team = r.json().data.room
     expect((await outside.outsideRoomOf(team))?.kind).toBe('outside_team')
     expect(await chat.canSeeRoom(fx.asUser(fx.STAFF), team)).toBe(true)
+    // the self-join is logged naming the organisation, and starts the read mark now (review M-1)
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'chat-outside-team-join',
+        comment: expect.stringContaining('Acme')
+      })
+    )
+    const mine = await d('nivaro_chat_memberships')
+      .where({ room: team, user: U(fx.STAFF) })
+      .first()
+    expect(mine.last_read_at).not.toBeNull()
   })
 
   it('GET /rooms lists the outside room with outside.kind, org_name and read_only', async () => {

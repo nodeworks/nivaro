@@ -231,7 +231,23 @@ export function registerChatOutside(app: FastifyInstance): void {
     const team = (await outsideRoomsOfOrg(org.id)).find((r) => r.kind === 'outside_team')
     // The team room is made once the organisation has someone active.
     if (!team) return reply.code(404).send(notFound)
-    await upsertMembership(up(req.user!.id), team.room, {})
+    // A reachable staff member may join (review M-1, ruled): the join is logged naming the
+    // organisation, and their read mark starts now (no unread backlog).
+    const me = up(req.user!.id)
+    const already = await db('nivaro_chat_memberships').where({ user: me, room: team.room }).first()
+    if (!already) {
+      await upsertMembership(me, team.room, { last_read_at: new Date() })
+      await logActivity({
+        action: 'chat-outside-team-join',
+        user: req.user!.id,
+        collection: 'nivaro_chat_channels',
+        item: team.room.slice(3),
+        comment: `joined the team room shared with ${org.name}`,
+        req
+      })
+      const { announceOutsideChat } = await import('../services/partner/chat-live.js')
+      void announceOutsideChat(team.room, 'rooms')
+    }
     return { data: { room: team.room } }
   })
 }
