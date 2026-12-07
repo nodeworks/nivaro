@@ -359,7 +359,10 @@ export const userFiles: DocSection = {
       rows: [
         ['POST /api/files', 'Upload a file (multipart/form-data). Returns nivaro_files metadata.'],
         ['GET /api/files/:id/content', 'Serve the file with correct Content-Type.'],
-        ['DELETE /api/files/:id', 'Delete file from disk and remove metadata.']
+        [
+          'DELETE /api/files/:id',
+          'Delete file from disk and remove metadata. 409 FILE_IN_USE when another record still points at the file (nothing is removed).'
+        ]
       ]
     }
   ]
