@@ -43,6 +43,22 @@ function parseIdList(raw: unknown): string[] {
   }
 }
 
+/** Partner chat: which of these rooms are shared with a partner organisation, and which one. */
+async function outsideOf(
+  rooms: string[]
+): Promise<Map<string, { kind: string; org_name: string }>> {
+  const out = new Map<string, { kind: string; org_name: string }>()
+  const shaped = rooms.filter((r) => r.startsWith('ch:out-'))
+  if (shaped.length === 0) return out
+  const rows = (await db('nivaro_chat_outside_rooms as r')
+    .leftJoin('nivaro_partner_orgs as o', 'o.id', 'r.partner_org_id')
+    .whereIn('r.room', shaped)
+    .select('r.room', 'r.kind', 'o.name')) as Array<Record<string, unknown>>
+  for (const r of rows)
+    out.set(String(r.room), { kind: String(r.kind), org_name: String(r.name ?? '') })
+  return out
+}
+
 export async function chatAdminRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireAdmin)
 
@@ -192,8 +208,13 @@ export async function chatAdminRoutes(app: FastifyInstance) {
       include_deleted?: string
       page?: string
       limit?: string
+      /** 1 = rooms shared with partner organisations only (partner chat). */
+      outside?: string
     }
     const limit = Math.min(Math.max(Number(q.limit) || 50, 1), 200)
+    const outsideOnly = q.outside === '1'
+    const hasOutside = await db.schema.hasTable('nivaro_chat_outside_rooms').catch(() => false)
+    if (outsideOnly && !hasOutside) return reply.send({ data: [], total: 0 })
     const page = Math.max(Number(q.page) || 1, 1)
     const uuid = /^[0-9a-f-]{36}$/i
     const sender = q.sender && uuid.test(q.sender) ? q.sender.toUpperCase() : null
@@ -269,6 +290,7 @@ export async function chatAdminRoutes(app: FastifyInstance) {
       }
       if (q.attachments === '1') qb.whereNotNull('m.attachments').where('m.attachments', '<>', '[]')
       if (q.include_deleted !== '1') qb.whereNull('m.deleted_at')
+      if (outsideOnly) qb.whereIn('m.room', db('nivaro_chat_outside_rooms').select('room'))
     })
 
     const [{ n }] = (await base.clone().count({ n: '*' })) as Array<{ n: number | string }>
@@ -292,6 +314,9 @@ export async function chatAdminRoutes(app: FastifyInstance) {
       )) as Array<Record<string, unknown>>
 
     const rooms = await describeRooms([...new Set(rows.map((r) => String(r.room)))])
+    const outside = hasOutside
+      ? await outsideOf([...new Set(rows.map((r) => String(r.room)))])
+      : new Map<string, { kind: string; org_name: string }>()
     const ids = rows.map((r) => Number(r.id))
     const reactionCounts = ids.length
       ? ((await db('nivaro_chat_reactions')
@@ -332,7 +357,8 @@ export async function chatAdminRoutes(app: FastifyInstance) {
           deleted_at: r.deleted_at ?? null,
           attachment_count: parseIdList(r.attachments).length,
           reaction_count: reactions.get(Number(r.id)) ?? 0,
-          masquerade: !!r.masquerade_admin
+          masquerade: !!r.masquerade_admin,
+          outside: outside.get(String(r.room)) ?? null
         }
       })
     })

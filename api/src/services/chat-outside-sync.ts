@@ -21,7 +21,8 @@ import {
  * Keeps outside-room memberships in step with who may be in them (partner chat, migration 606):
  *
  *   org_team       = the organisation's active members (made once per active organisation)
- *   outside_team   = active members ∪ admins switched visible ∪ the team-room staff list
+ *   outside_team   = active members ∪ admins switched visible ∪ the team-room staff list (added);
+ *                    other staff who joined stay while the organisation may reach them
  *   outside_group  = staff no longer reachable are removed; nobody is ever added
  *   outside_dm     = never changed (a DM whose staff side lost reach is read-only instead)
  *
@@ -175,7 +176,15 @@ export async function syncOutsideRooms(
       ])
       const want = new Set([...active, ...teamStaff])
       await isPartner([...(await membersOf(room.room))])
-      r = await reconcile(room.room, want, (id) => !isOrgPerson(id) && !partnerCache.get(id))
+      // Staff who joined it themselves (POST /api/chat/outside/team) stay while they may reach
+      // the organisation; nobody is removed on an incomplete reach answer.
+      reach ??= await reachableStaffInfo(orgId)
+      const known = reach
+      r = await reconcile(
+        room.room,
+        want,
+        (id) => !isOrgPerson(id) && !partnerCache.get(id) && known.complete && !known.ids.has(id)
+      )
     } else if (room.kind === 'outside_group') {
       reach ??= await reachableStaffInfo(orgId)
       if (reach.complete) {

@@ -1,6 +1,12 @@
 import { db } from '../db/index.js'
 import { parseRoom } from './chat.js'
-import { type ChatPartner, chatPartnerOf, OUTSIDE_ROOM_RE, outsideRoomOf } from './chat-outside.js'
+import {
+  type ChatPartner,
+  chatPartnerOf,
+  OUTSIDE_ROOM_RE,
+  type OutsideRoomKind,
+  outsideRoomOf
+} from './chat-outside.js'
 import { ChatSendError } from './chat-send.js'
 import { partnerTablesPresent } from './partner/config.js'
 import { reachableStaff } from './partner/reach.js'
@@ -201,15 +207,41 @@ export async function outsideMemberRefusal(
       const refused = ids.filter((id) => partners.has(id))
       return refused.length ? { code: 'PARTNER_NOT_IN_INTERNAL_ROOMS', userIds: refused } : null
     }
-    const reach =
-      outside.kind === 'org_team' ? new Set<string>() : await reachableStaff(outside.orgId)
-    const refused: string[] = []
-    for (const id of ids) {
-      if (partners.has(id)) {
-        if (!activeIn(await chatPartnerOf(id), outside.orgId)) refused.push(id)
-      } else if (!reach.has(id)) refused.push(id)
-    }
-    return refused.length ? { code: 'OUTSIDE_MEMBER_NOT_ALLOWED', userIds: refused } : null
+    return await candidateRefusal(outside.orgId, outside.kind, ids, partners)
+  } catch {
+    return { code: 'OUTSIDE_CHECK_FAILED', userIds: ids }
+  }
+}
+
+async function candidateRefusal(
+  orgId: string,
+  kind: OutsideRoomKind,
+  ids: string[],
+  partners: Set<string>
+): Promise<{ code: OutsideRefusalCode; userIds: string[] } | null> {
+  const reach = kind === 'org_team' ? new Set<string>() : await reachableStaff(orgId)
+  const refused: string[] = []
+  for (const id of ids) {
+    if (partners.has(id)) {
+      if (!activeIn(await chatPartnerOf(id), orgId)) refused.push(id)
+    } else if (!reach.has(id)) refused.push(id)
+  }
+  return refused.length ? { code: 'OUTSIDE_MEMBER_NOT_ALLOWED', userIds: refused } : null
+}
+
+/**
+ * Who may NOT be in a new outside room of `orgId` of this kind (the same rule as
+ * outsideMemberRefusal, for a room not made yet). A failed lookup refuses everyone.
+ */
+export async function outsideCandidateRefusal(
+  orgId: string,
+  kind: OutsideRoomKind,
+  userIds: string[]
+): Promise<{ code: OutsideRefusalCode; userIds: string[] } | null> {
+  const ids = [...new Set(userIds.map(up).filter(Boolean))]
+  if (ids.length === 0) return null
+  try {
+    return await candidateRefusal(orgId, kind, ids, new Set(await partnerIdsAmong(ids)))
   } catch {
     return { code: 'OUTSIDE_CHECK_FAILED', userIds: ids }
   }

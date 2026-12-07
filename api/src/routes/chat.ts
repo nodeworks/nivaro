@@ -83,6 +83,7 @@ import { tenantScopedRoom } from '../services/tenant-rooms.js'
 import { commentWritten } from '../services/trackers/comment-out-hook.js'
 import { announceChatRead } from '../services/user-sync.js'
 import { registerChatExtras } from './chat-extras.js'
+import { registerChatOutside } from './chat-outside.js'
 
 /**
  * Chat (`/api/chat`).
@@ -114,6 +115,8 @@ export async function chatRoutes(app: FastifyInstance) {
 
   // Custom emoji, draft sync, archive suggestions, membership history.
   registerChatExtras(app)
+  // Rooms shared with partner organisations (partner chat): /outside/*.
+  registerChatOutside(app)
 
   // ── Rooms ─────────────────────────────────────────────────────────────────
 
@@ -1508,13 +1511,26 @@ export async function chatRoutes(app: FastifyInstance) {
         limit: parseLimit(qs.limit),
         offset: parseOffset(qs.offset)
       })
-      return { data: page.rows, total: page.total, has_more: page.has_more }
+      const pageMarks = await partnerMarks(page.rows.map((r) => r.user))
+      return {
+        data: page.rows.map((r) => ({
+          ...r,
+          partner: pageMarks.get(String(r.user).toUpperCase()) ?? null
+        })),
+        total: page.total,
+        has_more: page.has_more
+      }
     }
-    const rows = await db('nivaro_chat_memberships as m')
+    const rows = (await db('nivaro_chat_memberships as m')
       .leftJoin('nivaro_users as u', 'u.id', 'm.user')
       .where('m.room', row.room)
-      .select('m.user', 'u.first_name', 'u.last_name', 'u.email', 'm.joined_at')
-    return { data: rows }
+      .select('m.user', 'u.first_name', 'u.last_name', 'u.email', 'm.joined_at')) as Array<
+      Record<string, unknown>
+    >
+    const marks = await partnerMarks(rows.map((r) => String(r.user)))
+    return {
+      data: rows.map((r) => ({ ...r, partner: marks.get(String(r.user).toUpperCase()) ?? null }))
+    }
   })
 
   /** Add someone to a private channel (owner/admin only). */
@@ -1909,8 +1925,15 @@ export async function chatRoutes(app: FastifyInstance) {
       limit: parseLimit(qs.limit),
       offset: parseOffset(qs.offset)
     })
+    const marks = await partnerMarks(page.rows.map((r) => r.user))
     return {
-      data: page.rows.map((r) => ({ id: r.user, name: r.name, title: r.title, online: r.online })),
+      data: page.rows.map((r) => ({
+        id: r.user,
+        name: r.name,
+        title: r.title,
+        online: r.online,
+        partner: marks.get(String(r.user).toUpperCase()) ?? null
+      })),
       total: page.total,
       has_more: page.has_more,
       online_total: page.online_total
@@ -2364,6 +2387,25 @@ interface ChannelTarget {
 }
 
 /** A channel by id or key, or General for id 0 (the `global` room, no channel row). */
+/**
+ * Partner chat: the organisation of each partner person among `userIds` (upper-case keys), with
+ * the workspace's noun, for the "Vendor · Acme" marker on member rows. Never throws (a failed
+ * read marks nobody).
+ */
+async function partnerMarks(
+  userIds: string[]
+): Promise<Map<string, { org_id: string; org_name: string; noun: string }>> {
+  const out = new Map<string, { org_id: string; org_name: string; noun: string }>()
+  if (userIds.length === 0) return out
+  const { partnerOrgsOfUsers } = await import('../services/partner/org-labels.js')
+  const orgs = await partnerOrgsOfUsers(userIds)
+  if (orgs.size === 0) return out
+  const { partnerNouns } = await import('../services/partner/nouns.js')
+  const noun = (await partnerNouns()).one
+  for (const [id, o] of orgs) out.set(id, { org_id: o.id.toUpperCase(), org_name: o.name, noun })
+  return out
+}
+
 /** What may change on a channel shared with an outside organisation (PATCH /channels/:id). */
 const OUTSIDE_PATCHABLE = new Set(['name', 'topic', 'icon', 'color', 'description'])
 
