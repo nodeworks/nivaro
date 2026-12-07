@@ -5615,9 +5615,12 @@ export async function readItems(
     try {
       hookQuery = structuredClone(query)
     } catch {
-      hookQuery = {
-        ...query,
-        ...(query.search_fields ? { search_fields: [...query.search_fields] } : {})
+      // Not cloneable (a function or a class instance in it): a JSON copy, which shares nothing
+      // with the running query. A query JSON cannot copy either is not handed to the hooks whole.
+      try {
+        hookQuery = JSON.parse(JSON.stringify(query)) as ItemsQuery
+      } catch {
+        hookQuery = query.search_fields ? { search_fields: [...query.search_fields] } : {}
       }
     }
     await span('hooks:before-read', () =>
@@ -6600,7 +6603,17 @@ export async function answerCopy<T>(
     })
   )
   const shaped = hooked.data[0]
-  const out = shaped && typeof shaped === 'object' && !Array.isArray(shaped) ? shaped : copy
+  const out = (
+    shaped && typeof shaped === 'object' && !Array.isArray(shaped) ? shaped : copy
+  ) as Record<string, unknown>
+  // A partner's answer ends as the view's readable fields, as readItems / readOne do: a key a
+  // hook added never reaches a partner. A side that cannot be worked out answers the id alone.
+  try {
+    const partner = await partnerSideOf(user, req)
+    if (partner) cutToPartnerView((await partnerViewOn(partner, collection)).view, [out])
+  } catch {
+    for (const k of Object.keys(out)) if (k !== 'id') delete out[k]
+  }
   stripMaskedMark(out)
   return out as T
 }
@@ -6813,9 +6826,10 @@ export async function readOne(
     // service's own read-backs skip them (`internal`): a masked value must never be written
     // back, diffed into a revision or handed to a write hook as previousData.
   }
-  // An existence check (`fields` exactly ['id']) has nothing a hook may mask: no hook call
-  // (about a third of all one-record reads are such checks).
-  const idOnly = fields?.length === 1 && fields[0] === 'id'
+  // An existence check has nothing a hook may mask: no hook call (about a third of all
+  // one-record reads are such checks). Judged on the ANSWER, not the request: a tree collection
+  // fills inherited fields nobody asked for (applyInheritedFields), so `fields=id` can answer more.
+  const idOnly = !!item && Object.keys(item).length === 1 && 'id' in item
   if (item && !readOpts?.internal && !idOnly) {
     const hooked: { data: unknown[] } = { data: [item] }
     await span('hooks:after-read', () =>

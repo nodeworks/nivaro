@@ -867,6 +867,41 @@ describe('partner callers: rows as they leave the items service', () => {
     }
   })
 
+  it('a key an after-read hook adds is cut from a partner write answer too (answerCopy, R3-I1)', async () => {
+    await share(4, ORG_A, 'edit')
+    hooks.after(
+      'quotes',
+      'read',
+      async (ctx) => {
+        const rows = (ctx as { result?: { data?: Array<Record<string, unknown>> } }).result?.data
+        for (const r of rows ?? []) {
+          r.sealed = true
+          r.sealed_until = '2027-01-01'
+        }
+      },
+      { extensionId: 'pw7-answer-hook' }
+    )
+    try {
+      const one = (await items.readOne(USER_A, 'quotes', 4)) as Record<string, unknown>
+      expect('sealed' in one).toBe(false)
+      const answer = (await items.updateOne(USER_A, 'quotes', 4, {
+        title: 'answer cut'
+      })) as Record<string, unknown>
+      expect(answer.title).toBe('answer cut')
+      expect('sealed' in answer).toBe(false)
+      expect('sealed_until' in answer).toBe(false)
+      for (const k of Object.keys(answer)) expect(QUOTE_KEYS, k).toContain(k)
+      // Staff answers keep what the hook added.
+      const staff = (await items.updateOne(STAFF, 'quotes', 4, { title: 'staff' })) as Record<
+        string,
+        unknown
+      >
+      expect(staff.sealed).toBe(true)
+    } finally {
+      hooks.removeExtensionHooks('pw7-answer-hook')
+    }
+  })
+
   it('a cursor walk pages through the walled rows only', async () => {
     await share(4, ORG_A, 'read')
     const seen: number[] = []

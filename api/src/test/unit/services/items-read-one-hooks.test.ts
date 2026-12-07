@@ -47,7 +47,13 @@ vi.mock('../../../db/index.js', async (orig) => {
         return cols(bindings[0]).map((c) => ({ COLUMN_NAME: c, column_name: c, DATA_TYPE: 'int' }))
       if (/count\(\*\)/i.test(sql)) return [{ count: 0 }]
       if (/from \[workflows\]/i.test(sql)) {
-        const row = { id: 1, name: 'real' }
+        // Record 2 stands for a tree collection's row: inherited fields come back whatever the
+        // projection (applyInheritedFields). Record 1 answers what was selected.
+        const idOnly = /^select (?:top \(\?\) )?\[id\] from/i.test(sql)
+        const row =
+          bindings.includes(2) || !idOnly
+            ? { id: bindings.includes(2) ? 2 : 1, name: 'real' }
+            : { id: 1 }
         return (builder as unknown as { _method?: string })._method === 'first' ? row : [row]
       }
       return []
@@ -151,6 +157,18 @@ describe('readOne and after-read hooks (masked unless internal)', () => {
     expect(seen).toEqual([])
     await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'])
     expect(seen).toEqual(['true'])
+  })
+
+  it('an id-only request whose answer carries more (tree inheritance) runs the hook (R3-M1)', async () => {
+    const seen: unknown[] = []
+    hooks.after('workflows', 'read', (ctx) => {
+      const rows = (ctx as { result?: { data?: Array<Record<string, unknown>> } }).result?.data
+      seen.push(rows?.[0]?.id)
+      for (const r of rows ?? []) r.name = null
+    })
+    const row = await readOne(ADMIN, 'workflows', 2, undefined, ['id'])
+    expect(seen).toEqual([2])
+    expect(row).toMatchObject({ id: 2, name: null })
   })
 
   it('answerCopy masks a copy and leaves the original as stored', async () => {

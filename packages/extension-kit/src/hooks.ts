@@ -30,8 +30,11 @@ export interface ExtensionHookContext {
   query?: Record<string, unknown>
   /** After-read of a one-record read: `result.data` holds the one row. Absent on an older core
    *  (which fires no hook on one-record reads). One-record reads fire after-read hooks unless
-   *  the core reads for itself (a write's read-back, previousData, revisions) or asks only for
-   *  `id`. A hook that throws is logged and the row is answered as it was: never throw.
+   *  the core reads for itself (a write's read-back, previousData, revisions) or the answer
+   *  holds `id` alone (an existence check). A create / update answer is masked the same way.
+   *  A hook that throws is logged and the row is answered as it was: never throw. A partner
+   *  caller's row is cut to its field view AFTER the hooks: a key a hook adds never reaches a
+   *  partner.
    *
    *  Masking contract: an after-read hook that MASKS a field (answers null in its place) lists
    *  the masked keys on the row as `$masked: string[]`. Core copy and undo paths (clone,
