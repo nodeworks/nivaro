@@ -2686,11 +2686,15 @@ export async function itemsRoutes(app: FastifyInstance) {
       if (isSystemCollection(collection)) return reply.code(403).send({ error: 'Forbidden' })
       // Read as the caller: User Scopes, the row filter and the read field list
       // decide what exists and what can be copied.
+      // `keepMasked`: copyableValues leaves out a field a read hook masked for the caller.
       const original = (await readOne(
         req.user!,
         collection,
         id,
-        req.workspaceId ?? undefined
+        req.workspaceId ?? undefined,
+        undefined,
+        undefined,
+        { keepMasked: true }
       )) as Record<string, unknown> | null
       if (!original) return reply.code(404).send({ error: 'Not found' })
 

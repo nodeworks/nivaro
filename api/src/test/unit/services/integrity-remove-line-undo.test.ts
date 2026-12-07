@@ -58,7 +58,12 @@ describe('remove-line undo snapshot', () => {
     expect(items.readOne).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'u1' }),
       'inventory_request_materials',
-      '163116'
+      '163116',
+      undefined,
+      undefined,
+      undefined,
+      // keepMasked: a field a read hook masked is left out of the snapshot (masked-keys.ts).
+      { keepMasked: true }
     )
     expect(rawFirst).not.toHaveBeenCalled()
     expect(res.undo).toEqual([

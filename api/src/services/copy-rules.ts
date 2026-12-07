@@ -27,6 +27,7 @@ import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { autoIdFieldsFor } from './auto-ids.js'
 import { getCollection, getFields, getRelations } from './collections.js'
+import { maskedKeysOf } from './masked-keys.js'
 import { getAllowedFields } from './permissions.js'
 
 export type CopySkipReason =
@@ -165,8 +166,12 @@ export function copyableValues(
   skip: ReadonlyMap<string, CopySkipReason>
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
+  // A field a read hook masked (answered null for the caller, listed in `$masked`) is not
+  // copied — like a field the caller cannot read; the database default applies.
+  const masked = new Set(maskedKeysOf(row))
   for (const [k, v] of Object.entries(row)) {
-    if (skip.has(k) || k.includes('.') || k.startsWith('$') || k.startsWith('__')) continue
+    if (skip.has(k) || masked.has(k) || k.includes('.') || k.startsWith('$') || k.startsWith('__'))
+      continue
     out[k] = v
   }
   return out

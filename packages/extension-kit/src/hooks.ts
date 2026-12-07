@@ -29,7 +29,16 @@ export interface ExtensionHookContext {
    *  throwing an error with a statusCode. Absent on an older core. */
   query?: Record<string, unknown>
   /** After-read of a one-record read: `result.data` holds the one row. Absent on an older core
-   *  (which fires no hook on one-record reads). */
+   *  (which fires no hook on one-record reads). One-record reads fire after-read hooks unless
+   *  the core reads for itself (a write's read-back, previousData, revisions) or asks only for
+   *  `id`. A hook that throws is logged and the row is answered as it was: never throw.
+   *
+   *  Masking contract: an after-read hook that MASKS a field (answers null in its place) lists
+   *  the masked keys on the row as `$masked: string[]`. Core copy and undo paths (clone,
+   *  integrity undo, the widget toggle, record-merge undo) then leave those keys out exactly as
+   *  for a field the caller cannot read, so a masked null is never written back. `$masked` is
+   *  stripped from every answer. Decisions core makes on a read as the caller (guards, no-op
+   *  checks, rules) see the masked value. */
   one?: boolean
 }
 

@@ -125,6 +125,7 @@ import {
   peopleFields,
   peopleReadable
 } from './m2a-expand.js'
+import { stripMaskedMark } from './masked-keys.js'
 import { partnerViewFor } from './partner/config.js'
 import { PartnerRefusal } from './partner/errors.js'
 import {
@@ -6396,6 +6397,8 @@ export async function readItems(
   )
   // A partner's rows end as the view's readable fields, whatever a hook added.
   if (partnerView) cutToPartnerView(partnerView, result.data as unknown[])
+  // The masked-keys mark never reaches a list answer (services/masked-keys.ts).
+  stripMaskedMark(result.data)
 
   // Traffic Map data egress (#1179): rows this request handed back.
   if (req) {
@@ -6597,7 +6600,9 @@ export async function answerCopy<T>(
     })
   )
   const shaped = hooked.data[0]
-  return (shaped && typeof shaped === 'object' && !Array.isArray(shaped) ? shaped : copy) as T
+  const out = shaped && typeof shaped === 'object' && !Array.isArray(shaped) ? shaped : copy
+  stripMaskedMark(out)
+  return out as T
 }
 
 export async function readOne(
@@ -6614,7 +6619,7 @@ export async function readOne(
    *  hooks do not run, so it carries the stored values. Every other read — every route, share
    *  links, tools — runs them (an extension may mask fields): masked unless said otherwise.
    *  Only the call sites in read-internal.guard.test.ts may pass it. */
-  readOpts?: { quiet?: boolean; internal?: boolean }
+  readOpts?: { quiet?: boolean; internal?: boolean; keepMasked?: boolean }
 ) {
   await assertServable(user, collection, 'read')
   const col = await getCollection(collection)
@@ -6832,6 +6837,8 @@ export async function readOne(
   if (item) {
     // A partner's record ends as the view's readable fields.
     if (partnerView) cutToPartnerView(partnerView, [item])
+    // The masked-keys mark goes only to the copy / undo paths that ask (services/masked-keys.ts).
+    if (!readOpts?.keepMasked) stripMaskedMark(item)
   }
 
   return item ?? null

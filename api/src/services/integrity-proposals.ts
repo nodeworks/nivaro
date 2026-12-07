@@ -14,6 +14,7 @@ import {
 import { RowRuleLookupCache } from './field-rules.js'
 import { integrityCheckById } from './integrity-checks.js'
 import { applyFilterToQuery, createOne, deleteOne, readOne, updateOne } from './items.js'
+import { withoutMasked } from './masked-keys.js'
 import { notifyUser } from './notification-channels.js'
 import { getAllowedFields } from './permissions.js'
 import { resolveStateOwners } from './pipeline-engine.js'
@@ -1680,10 +1681,19 @@ export async function applyProposal(
         // CALLER and kept to fields they may also create, so the undo answer
         // never carries a column they cannot read, and replaying it goes
         // through the same permission-checked create.
-        const before = (await readOne(user, w.collection, w.item_id).catch(() => null)) as Record<
-          string,
-          unknown
-        > | null
+        // `keepMasked` + withoutMasked: a field a read hook masked is never replayed as null.
+        const read = (await readOne(
+          user,
+          w.collection,
+          w.item_id,
+          undefined,
+          undefined,
+          undefined,
+          {
+            keepMasked: true
+          }
+        ).catch(() => null)) as Record<string, unknown> | null
+        const before = read ? withoutMasked(read) : null
         const creatable = await getAllowedFields(user, 'create', w.collection).catch(() => [])
         await deleteOne(user, w.collection, w.item_id, req)
         const data = before ? undoSnapshot(before, creatable) : null

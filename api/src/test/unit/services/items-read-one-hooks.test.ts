@@ -112,7 +112,10 @@ hooks.after('workflows', 'read', (ctx) => {
   for (const r of ((ctx.result as { data?: unknown[] })?.data ?? []) as Array<
     Record<string, unknown>
   >)
-    if (r && 'name' in r) r.name = null
+    if (r && 'name' in r) {
+      r.name = null
+      r.$masked = ['name']
+    }
 })
 
 describe('readOne and after-read hooks (masked unless internal)', () => {
@@ -126,6 +129,17 @@ describe('readOne and after-read hooks (masked unless internal)', () => {
       internal: true
     })
     expect(row).toMatchObject({ id: 1, name: 'real' })
+  })
+
+  it('$masked goes only to a read that keeps it (copy / undo paths); answers never carry it', async () => {
+    const answer = await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'])
+    expect(answer).not.toHaveProperty('$masked')
+    const kept = await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'], undefined, {
+      keepMasked: true
+    })
+    expect(kept).toMatchObject({ name: null, $masked: ['name'] })
+    const copy = await answerCopy(ADMIN, 'workflows', { id: 1, name: 'real' }, 1)
+    expect(copy).not.toHaveProperty('$masked')
   })
 
   it('an existence check (fields exactly id) runs no read hook (R2-I4)', async () => {
