@@ -29,6 +29,7 @@ const app = { log: { warn: () => {}, info: () => {} } } as never
 const U = (v: string) => v.toUpperCase()
 let hook: string[] | 'throw' = []
 const announced: string[][] = []
+const rechecked: string[][] = []
 
 beforeEach(async () => {
   d = await fx.chatFixtureDb()
@@ -46,6 +47,8 @@ beforeEach(async () => {
   })
   announced.length = 0
   sync._setOutsideSyncAnnounce((rooms) => announced.push(rooms))
+  rechecked.length = 0
+  sync._setOutsideSyncRecheck((ids) => rechecked.push(ids))
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 afterAll(async () => {
@@ -99,6 +102,8 @@ describe('syncOutsideRooms', () => {
     r = await sync.syncOutsideRooms(app, fx.ORG_A, { force: true })
     expect(r.removed).toBe(1)
     expect(await members(team)).not.toContain(U(fx.ADMIN2))
+    // their open sockets are re-judged at once (they leave the room's socket rooms)
+    expect(rechecked).toEqual([[U(fx.ADMIN2)]])
     // the org's people stay
     expect(await members(team)).toEqual([U(fx.USER_A), U(fx.USER_A3)].sort())
   })
@@ -116,6 +121,7 @@ describe('syncOutsideRooms', () => {
     reach.forgetPartnerReach()
     const r = await sync.syncOutsideRooms(app, fx.ORG_A, { force: true })
     expect(r.removed).toBe(1)
+    expect(rechecked).toEqual([[U(fx.STAFF2)]])
     // the disabled vendor person keeps their row; nobody is added
     expect(await members(room)).toEqual([U(fx.STAFF), U(fx.USER_A), U(fx.USER_A2)].sort())
   })
@@ -155,6 +161,19 @@ describe('syncOutsideRooms', () => {
     expect(await members(team)).not.toContain(U(fx.ADMIN2))
     await sync.syncOutsideRooms(app, fx.ORG_A, { force: true })
     expect(await members(team)).toContain(U(fx.ADMIN2))
+  })
+
+  it('a disabled org keeps its rooms but loses admins switched off from the team room', async () => {
+    await visible(fx.ADMIN)
+    await visible(fx.ADMIN2)
+    await sync.syncOutsideRooms(app, fx.ORG_A, { force: true })
+    const team = await roomOfKind('outside_team')
+    await d('nivaro_partner_orgs').where({ id: fx.ORG_A }).update({ status: 'disabled' })
+    await visible(fx.ADMIN2, false)
+    const r = await sync.syncOutsideRooms(app, fx.ORG_A, { force: true })
+    expect(r.removed).toBe(1)
+    expect(await members(team)).toEqual([U(fx.ADMIN), U(fx.USER_A), U(fx.USER_A3)].sort())
+    expect(rechecked).toEqual([[U(fx.ADMIN2)]])
   })
 
   it('a disabled org is left as it is', async () => {

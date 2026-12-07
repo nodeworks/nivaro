@@ -47,6 +47,15 @@ const lastSync = appMap<string, number>()
 const up = (v: unknown) => String(v ?? '').toUpperCase()
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/** Test seam: who is re-judged on their open sockets after the sync removed them from a room
+ *  (they leave its socket rooms at once, not at their next reconnect). */
+let recheck: (userIds: string[]) => void = (userIds) => {
+  void import('./socket-access.js').then((m) => m.requestAccessRecheck({ userIds })).catch(() => {})
+}
+export function _setOutsideSyncRecheck(fn: typeof recheck): void {
+  recheck = fn
+}
+
 /** Test seam: what is told about rooms whose people changed (Task 6: the partner streams). */
 let announceRooms: (rooms: string[]) => void = (rooms) => {
   void import('./partner/chat-live.js').then(async (m) => {
@@ -80,7 +89,8 @@ async function membersOf(room: string): Promise<Set<string>> {
 async function reconcile(
   room: string,
   want: Set<string>,
-  mayRemove: (id: string) => boolean
+  mayRemove: (id: string) => boolean,
+  gone: Set<string>
 ): Promise<{ added: number; removed: number }> {
   const have = await membersOf(room)
   let added = 0
@@ -93,6 +103,7 @@ async function reconcile(
   for (const id of have)
     if (!want.has(id) && mayRemove(id)) {
       await db('nivaro_chat_memberships').where({ user: id, room }).del()
+      gone.add(id)
       removed++
     }
   return { added, removed }
@@ -111,10 +122,38 @@ export async function syncOutsideRooms(
   if (!opts.force && last != null && Date.now() - last < OUTSIDE_SYNC_MIN_GAP_MS) return out
   lastSync.set(key, Date.now())
 
+  /** Everyone whose membership row this run removed: their open sockets are re-judged. */
+  const gone = new Set<string>()
   const org = (await db('nivaro_partner_orgs').where({ id: orgId }).first('name', 'status')) as
     | { name?: unknown; status?: unknown }
     | undefined
-  if (!org || org.status !== 'active') return out
+  if (!org) return out
+  if (org.status !== 'active') {
+    // A frozen organisation keeps its rooms as they are, except that staff who are no longer
+    // visible admins or team staff leave its team room (decision 6: switched off = out).
+    const team = (await outsideRoomsOfOrg(orgId)).find((r) => r.kind === 'outside_team')
+    if (team) {
+      const keep = await activeStaffAmong([
+        ...(await partnerVisibleAdmins()),
+        ...(await teamStaffOf(orgId))
+      ])
+      const have = [...(await membersOf(team.room))]
+      const partners = new Set(await partnerIdsAmong(have))
+      const r = await reconcile(
+        team.room,
+        new Set(have.filter((id) => partners.has(id) || keep.has(id))),
+        (id) => !partners.has(id) && !keep.has(id),
+        gone
+      )
+      out.removed += r.removed
+      if (r.removed) {
+        out.changed.push(team.room)
+        announceRooms([team.room])
+        recheck([...gone])
+      }
+    }
+    return out
+  }
 
   const memberRows = (await db('nivaro_partner_members')
     .where({ org_id: orgId })
@@ -167,11 +206,16 @@ export async function syncOutsideRooms(
     let r = { added: 0, removed: 0 }
     if (room.kind === 'org_team') {
       await isPartner([...(await membersOf(room.room))])
-      r = await reconcile(room.room, active, (id) => !isOrgPerson(id) && !partnerCache.get(id))
+      r = await reconcile(
+        room.room,
+        active,
+        (id) => !isOrgPerson(id) && !partnerCache.get(id),
+        gone
+      )
       // Not an org person = staff (or another organisation's person): never in org_team.
       r = {
         added: r.added,
-        removed: r.removed + (await dropOtherPartners(room, allMembers, partnerCache))
+        removed: r.removed + (await dropOtherPartners(room, allMembers, partnerCache, gone))
       }
     } else if (room.kind === 'outside_team') {
       teamStaff ??= await activeStaffAmong([
@@ -187,7 +231,8 @@ export async function syncOutsideRooms(
       r = await reconcile(
         room.room,
         want,
-        (id) => !isOrgPerson(id) && !partnerCache.get(id) && known.complete && !known.ids.has(id)
+        (id) => !isOrgPerson(id) && !partnerCache.get(id) && known.complete && !known.ids.has(id),
+        gone
       )
     } else if (room.kind === 'outside_group') {
       reach ??= await reachableStaffInfo(orgId)
@@ -198,7 +243,8 @@ export async function syncOutsideRooms(
         r = await reconcile(
           room.room,
           new Set(have.filter((id) => partnerCache.get(id) || ids.has(id))),
-          (id) => !partnerCache.get(id) && !ids.has(id)
+          (id) => !partnerCache.get(id) && !ids.has(id),
+          gone
         )
       }
     }
@@ -209,6 +255,7 @@ export async function syncOutsideRooms(
   }
   const touched = [...new Set([...out.created, ...out.changed])]
   if (touched.length) announceRooms(touched)
+  if (gone.size) recheck([...gone])
   return out
 }
 
@@ -216,12 +263,14 @@ export async function syncOutsideRooms(
 async function dropOtherPartners(
   room: OutsideRoom,
   orgPeople: Set<string>,
-  partnerCache: Map<string, boolean>
+  partnerCache: Map<string, boolean>,
+  gone: Set<string>
 ): Promise<number> {
   let n = 0
   for (const id of await membersOf(room.room))
     if (partnerCache.get(id) && !orgPeople.has(id)) {
       await db('nivaro_chat_memberships').where({ user: id, room: room.room }).del()
+      gone.add(id)
       n++
     }
   return n

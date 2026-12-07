@@ -504,6 +504,7 @@ const SHARED: Record<string, string> = {
   'services/partner/reach.ts :: ownerEnabled': FN_SLOT,
   'routes/partner-visibility.ts :: afterChange': FN_SLOT,
   'services/chat-outside-sync.ts :: announceRooms': FN_SLOT,
+  'services/chat-outside-sync.ts :: recheck': FN_SLOT,
   'services/command-center/throughput.ts :: fmtCache': 'date formatters by time zone; no app data',
   'services/command-center/work-math.ts :: ZONE_FORMATS':
     'date formatters by time zone; no app data',
