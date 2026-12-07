@@ -25,6 +25,7 @@ import {
   partnerIdsAmong
 } from './chat-outside-rules.js'
 import { parseTimeRefs, type TimeRef } from './chat-time-refs.js'
+import { announceOutsideChat } from './partner/chat-live.js'
 import { appCredentialRefused, appCredentialTag, appKeyPart } from './tenancy/credential-binding.js'
 import { tenantScopedRoom } from './tenant-rooms.js'
 
@@ -592,6 +593,8 @@ async function postInner(
   // Live delivery: the room, plus both DM participants' own rooms (the
   // recipient of a brand-new DM has not joined a room they don't know of).
   app.io?.to(tenantScopedRoom(`chat:${room}`)).emit('chat:message', row)
+  // Partner chat: the partner streams of an outside room's organisation (ids only).
+  void announceOutsideChat(room, 'message')
   if (parsedRoom.kind === 'dm') {
     for (const p of parsedRoom.participants ?? []) app.io?.to(`user:${p}`).emit('chat:message', row)
   }

@@ -77,6 +77,7 @@ import {
   opsOnlyHider,
   patchOpensOpsRoom
 } from '../services/ops-room-guard.js'
+import { announceOutsideChat } from '../services/partner/chat-live.js'
 import { announceRecordAspect, emitRecordEvent } from '../services/record-events.js'
 import { hasPermission } from '../services/special-permissions.js'
 import { tenantScopedRoom } from '../services/tenant-rooms.js'
@@ -419,6 +420,7 @@ export async function chatRoutes(app: FastifyInstance) {
     if (!(await canSeeRoom(req.user!, room))) return reply.code(403).send(forbidden)
     await touchWatermark(String(req.user!.id), room)
     announceChatRead(String(req.user!.id), room)
+    void announceOutsideChat(room, 'read')
     return { data: { room, read: true } }
   })
 
@@ -1477,6 +1479,7 @@ export async function chatRoutes(app: FastifyInstance) {
     if (Object.keys(patch).length > 0) {
       await db('nivaro_chat_channels').where('id', row.id).update(patch)
       clearChatCaches()
+      if (outsideHere) void announceOutsideChat(`ch:${row.key}`, 'rooms')
     }
     await logActivity({
       action: 'chat-channel-update',
@@ -1549,6 +1552,7 @@ export async function chatRoutes(app: FastifyInstance) {
     if (outsideAdd) return reply.code(outsideAdd.status).send(outsideAdd.body)
     await upsertMembership(String(b.user_id), row.room, {})
     await noteTeamStaff(row.room, [String(b.user_id)], true, req)
+    void announceOutsideChat(row.room, 'rooms')
     void logActivity({
       action: 'chat-channel-member-add',
       user: req.user?.id ?? null,
@@ -1584,6 +1588,7 @@ export async function chatRoutes(app: FastifyInstance) {
       }
       await db('nivaro_chat_memberships').where({ user: req.params.userId, room: row.room }).del()
       if (!self) await noteTeamStaff(row.room, [String(req.params.userId)], false, req)
+      void announceOutsideChat(row.room, 'rooms')
       void logActivity({
         action: 'chat-channel-member-remove',
         user: req.user?.id ?? null,
@@ -1738,6 +1743,7 @@ export async function chatRoutes(app: FastifyInstance) {
     if (b.dry_run) return { data: { would_add: toAdd.length, skipped, source } }
     for (const u of toAdd) await upsertMembership(u, room, { last_read_at: new Date() })
     await noteTeamStaff(room, toAdd, true, req)
+    void announceOutsideChat(room, 'rooms')
     // One history line per person (#2784) while the batch is small; a large batch keeps the single summary line.
     if (toAdd.length > 0 && toAdd.length <= 200) {
       const actorId = req.user?.id ?? null
@@ -2320,6 +2326,8 @@ export async function chatRoutes(app: FastifyInstance) {
    *  invalidate on; the payload only needs the room. */
   function emitRoomTouch(room: string): void {
     app.io?.to(tenantScopedRoom(`chat:${room}`)).emit('chat:message', { room, touch: true })
+    // Partner chat: the partner streams of an outside room's organisation (ids only).
+    void announceOutsideChat(room, 'message')
   }
 
   /**

@@ -308,6 +308,8 @@ export async function postBotMessage(
       date_created: new Date().toISOString()
     }
     app.io?.to(tenantScopedRoom(`chat:${room}`)).emit('chat:message', row)
+    // The assistant never answers in an outside room (handleBotMention); kept for the guard.
+    void import('./partner/chat-live.js').then((m) => m.announceOutsideChat(room, 'message'))
     const parsed = parseRoom(room)
     if (parsed.kind === 'dm') {
       for (const p of parsed.participants ?? []) {

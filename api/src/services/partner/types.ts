@@ -101,6 +101,13 @@ export type PartnerBusEvent =
   | { kind: 'notification'; userId: string }
   | { kind: 'member_disabled'; userId: string }
   | { kind: 'org_disabled'; orgId: string }
+  /** Partner chat: something changed in an outside room of `orgId` (a message, a read mark,
+   *  or the room list itself). Room key only, never text. */
+  | { kind: 'chat'; orgId: string; room: string; what: 'message' | 'read' | 'rooms' }
+  | { kind: 'chat_typing'; orgId: string; room: string; userId: string; state: 'start' | 'stop' }
+  /** Partner chat: these people's online / idle state changed (each stream keeps the ones its
+   *  organisation may see). */
+  | { kind: 'presence'; userIds: string[] }
 
 /** A plain identifier (table, field or alias name) the partner wall and field view accept. */
 export const PARTNER_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/

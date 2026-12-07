@@ -983,9 +983,13 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
   // presence:changed goes out at most once per window per tenant, carrying every changed id
   // (services/presence-changed.ts; adaptive 2–3 s); the first change of a quiet tenant still
   // goes out at once.
-  const presenceChanged = createPresenceChangedCoalescer((tenant, payload) =>
+  const presenceChanged = createPresenceChangedCoalescer((tenant, payload) => {
     emitToSignedIn(tenant, 'presence:changed', payload as unknown as Record<string, unknown>)
-  )
+    // Partner chat: the partner streams keep the ids their organisation may see.
+    void import('../services/partner/chat-live.js')
+      .then((m) => m.announcePresenceToPartners(payload.user_ids))
+      .catch(() => {})
+  })
   presenceNoter = (tenant, userId) => presenceChanged.note(tenant, userId)
 
   // socketId → where in the admin that user is right now (presence map;
@@ -2035,6 +2039,11 @@ export const socketioPlugin = fp(async (app: FastifyInstance) => {
         state: signal.state,
         user: { id: user.id, name: displayName(user).slice(0, 80) }
       })
+      // Partner chat: staff typing in an outside room reaches the organisation's streams.
+      if (signal.room.startsWith('ch:out-'))
+        void import('../services/partner/chat-live.js')
+          .then((m) => m.announceOutsideTyping(signal.room, String(user.id), signal.state))
+          .catch(() => {})
     })
 
     // #2457 — huddles: WebRTC signalling in a chat room, gated by canSeeRoom on every signal.

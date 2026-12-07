@@ -179,6 +179,10 @@ export async function createOutsideRoom(input: {
     rooms.delete(room)
     const { clearChatCaches } = await import('./chat.js')
     clearChatCaches()
+    // The organisation's open partner streams refetch their room list.
+    void import('./partner/chat-live.js')
+      .then((m) => m.announceOutsideChat(room, 'rooms'))
+      .catch(() => {})
     return { room, created: true }
   }
   throw new Error('could not make an outside room key')

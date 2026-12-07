@@ -48,7 +48,11 @@ const up = (v: unknown) => String(v ?? '').toUpperCase()
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Test seam: what is told about rooms whose people changed (Task 6: the partner streams). */
-let announceRooms: (rooms: string[]) => void = () => {}
+let announceRooms: (rooms: string[]) => void = (rooms) => {
+  void import('./partner/chat-live.js').then(async (m) => {
+    for (const room of rooms) await m.announceOutsideChat(room, 'rooms')
+  })
+}
 export function _setOutsideSyncAnnounce(fn: typeof announceRooms): void {
   announceRooms = fn
 }

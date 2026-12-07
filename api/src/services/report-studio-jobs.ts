@@ -434,6 +434,9 @@ async function deliverReportToRoom(
     room
   ).catch(() => false)
   if (!visible) return
+  // Partner chat: a report digest never goes into a room shared with an outside organisation.
+  const { OUTSIDE_ROOM_RE, outsideRoomOf } = await import('./chat-outside.js')
+  if (OUTSIDE_ROOM_RE.test(room) && (await outsideRoomOf(room).catch(() => true))) return
   const lines: string[] = [`\u{1F4CA} ${reportName}`]
   for (const r of resolved.slice(0, 8)) {
     if (r.widget.type === 'divider') continue
@@ -467,6 +470,8 @@ async function deliverReportToRoom(
   })
   try {
     app.io?.to(tenantScopedRoom(`chat:${room}`)).emit('chat:message', { room })
+    // Never an outside room (refused above): announceOutsideChat is a no-op kept for the guard.
+    void import('./partner/chat-live.js').then((m) => m.announceOutsideChat(room, 'message'))
   } catch {
     /* realtime nudge is best-effort */
   }
