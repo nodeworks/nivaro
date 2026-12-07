@@ -6561,8 +6561,11 @@ export async function readOne(
   /** The request, when there is one: the partner wall is resolved once per request. */
   req?: FastifyRequest,
   /** `quiet`: the service reading a row back for itself (recordedRowOf), not a person reading
-   *  it — no read-access log row. */
-  readOpts?: { quiet?: boolean }
+   *  it — no read-access log row. `answer`: the row goes back to the caller (a route's answer):
+   *  only then do after-read hooks see it (an extension may mask fields). Every internal read —
+   *  a write's read-back, previousData, revisions, activity, cascades — leaves it off and gets
+   *  the stored values. */
+  readOpts?: { quiet?: boolean; answer?: boolean }
 ) {
   await assertServable(user, collection, 'read')
   const col = await getCollection(collection)
@@ -6751,8 +6754,12 @@ export async function readOne(
     if (toMany.length > 0) {
       await expandToMany(user, [item], toMany, workspaceId, toManyDepth.getStore() ?? 0)
     }
-    // Read hooks see a one-record read as they see a list read (`one: true`, one row in
-    // `result.data`): a hook may reshape the row (mask fields), never add one.
+    // Read hooks see a one-record read the caller gets back (`readOpts.answer`) as they see a
+    // list read (`one: true`, one row in `result.data`): a hook may reshape the row (mask
+    // fields), never add one. Internal reads never run them (a masked value must never be
+    // written back, diffed into a revision or handed to a write hook as previousData).
+  }
+  if (item && readOpts?.answer) {
     const hooked: { data: unknown[] } = { data: [item] }
     await span('hooks:after-read', () =>
       hooks.trigger('after', {
@@ -6769,6 +6776,8 @@ export async function readOne(
     const shaped = hooked.data[0]
     if (shaped && typeof shaped === 'object' && !Array.isArray(shaped))
       item = shaped as Record<string, unknown>
+  }
+  if (item) {
     // A partner's record ends as the view's readable fields.
     if (partnerView) cutToPartnerView(partnerView, [item])
   }

@@ -1,0 +1,127 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Review of the readOne after-read hook (bidx-d round 2): the caller's answer is masked by an
+// extension's read hook, an internal read is not. (Harness: items-read-paths.test.ts.)
+// Army 6 (2026-11-06):
+// N2  — `GET /items/workflows/372962?fields=id,project.division.short_name` answered 500 with
+//       "Invalid column name 'division'": a deep fields path whose middle segment is not a
+//       relation reached SQL as a column.
+// M16 — a paged list read without `sort` compiled ORDER BY (SELECT NULL): pages overlapped
+//       (613 duplicates and 613 missing rows over inventory_item_transactions project 7618).
+// M3  — a row created without `changed` got the column's GETDATE default (Eastern written as
+//       UTC), 5 h behind `created`.
+
+const rec = vi.hoisted(() => ({ sql: [] as string[] }))
+
+vi.mock('../../../hooks/registry.js', async (orig) => {
+  const real = await orig<typeof import('../../../hooks/registry.js')>()
+  return real
+})
+vi.mock('../../../db/index.js', async (orig) => {
+  const { default: knexFactory } = await import('knex')
+  const k = knexFactory({ client: 'mssql' })
+  const cols = (table: unknown) =>
+    (
+      ({
+        workflows: ['id', 'workflow_id', 'project', 'name'],
+        projects: ['id', 'name', 'region'],
+        regions: ['id', 'name'],
+        inventory_item_transactions: ['id', 'project', 'amount'],
+        legacy_view: ['code', 'amount']
+      }) as Record<string, string[]>
+    )[String(table)] ?? []
+  ;(k.client as unknown as { runner: unknown }).runner = (builder: {
+    toSQL(): { sql: string; bindings: unknown[] } | Array<{ sql: string }>
+  }) => ({
+    run: async () => {
+      const compiled = builder.toSQL()
+      const { sql, bindings } = (Array.isArray(compiled) ? compiled[0] : compiled) as {
+        sql: string
+        bindings: unknown[]
+      }
+      rec.sql.push(sql)
+      if (/information_schema\.columns/i.test(sql))
+        return cols(bindings[0]).map((c) => ({ COLUMN_NAME: c, column_name: c, DATA_TYPE: 'int' }))
+      if (/count\(\*\)/i.test(sql)) return [{ count: 0 }]
+      if (/from \[workflows\]/i.test(sql)) {
+        const row = { id: 1, name: 'real' }
+        return (builder as unknown as { _method?: string })._method === 'first' ? row : [row]
+      }
+      return []
+    }
+  })
+  return { ...(await orig<object>()), db: k, dbRead: k }
+})
+
+const RELS = vi.hoisted(() => [
+  {
+    many_collection: 'workflows',
+    many_field: 'project',
+    one_collection: 'projects',
+    one_field: null,
+    junction_field: null
+  },
+  {
+    many_collection: 'projects',
+    many_field: 'region',
+    one_collection: 'regions',
+    one_field: null,
+    junction_field: null
+  }
+])
+const FIELDS = vi.hoisted(() => ({
+  rows: [] as Array<{ field: string; special?: string[] | null }>
+}))
+vi.mock('../../../services/collections.js', async (orig) => ({
+  ...(await orig<object>()),
+  getCollection: vi.fn(async (c: string) => ({ collection: c })),
+  getFields: vi.fn(async () => FIELDS.rows),
+  getRelations: vi.fn(async () => RELS)
+}))
+vi.mock('../../../services/physical-tables.js', async (orig) => ({
+  ...(await orig<object>()),
+  tableIsMissing: vi.fn(async () => false),
+  liveRelations: vi.fn(async (r: unknown) => r)
+}))
+vi.mock('../../../services/permissions.js', async (orig) => ({
+  ...(await orig<object>()),
+  isAdminRole: vi.fn(async () => true),
+  can: vi.fn(async () => true),
+  getAllowedFields: vi.fn(async () => null),
+  getRowFilter: vi.fn(async () => null)
+}))
+vi.mock('../../../services/user-scopes.js', async (orig) => ({
+  ...(await orig<object>()),
+  getUserScopeEnforcement: vi.fn(async () => ({ filters: [], deny: false }))
+}))
+
+import { hooks } from '../../../hooks/registry.js'
+import { readOne } from '../../../services/items.js'
+
+const ADMIN = { id: 'U-1', role: 'ADMIN' } as never
+
+beforeEach(() => {
+  rec.sql = []
+  FIELDS.rows = [{ field: 'id' }, { field: 'name' }]
+})
+
+hooks.after('workflows', 'read', (ctx) => {
+  for (const r of ((ctx.result as { data?: unknown[] })?.data ?? []) as Array<
+    Record<string, unknown>
+  >)
+    if (r && 'name' in r) r.name = null
+})
+
+describe('readOne and after-read hooks', () => {
+  it("the caller's answer (readOpts.answer) goes through the read hooks: masked", async () => {
+    const row = await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'], undefined, {
+      answer: true
+    })
+    expect(row).toMatchObject({ id: 1, name: null })
+  })
+
+  it('an internal read (write read-back, previousData, revisions) keeps the stored value', async () => {
+    const row = await readOne(ADMIN, 'workflows', 1, undefined, ['id', 'name'])
+    expect(row).toMatchObject({ id: 1, name: 'real' })
+  })
+})

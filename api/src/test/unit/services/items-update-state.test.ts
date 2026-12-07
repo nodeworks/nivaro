@@ -9,7 +9,11 @@ const rec = vi.hoisted(() => ({
   updates: [] as Array<{ table: string; row: unknown }>,
   order: [] as string[],
   /** The caller's read of the record finds nothing (it left their view). */
-  hidden: false
+  hidden: false,
+  /** Read hooks the items service fired (timing). */
+  reads: [] as string[],
+  /** previousData the update hooks were handed. */
+  previous: [] as unknown[]
 }))
 vi.mock('../../../db/index.js', () => {
   const chain = (table: string): unknown =>
@@ -87,10 +91,23 @@ vi.mock('../../../services/collections.js', async (orig) => ({
 vi.mock('../../../hooks/registry.js', () => ({
   hooks: {
     // Write hooks only: a one-record read back fires the after-READ hook too (readOne).
-    trigger: vi.fn(async (timing: string, ctx?: { action?: string }) => {
-      if (ctx?.action === 'read') return
-      rec.order.push(`hooks:${timing}`)
-    }),
+    trigger: vi.fn(
+      async (
+        timing: string,
+        ctx?: { action?: string; previousData?: unknown; result?: { data?: unknown[] } }
+      ) => {
+        if (ctx?.action === 'read') {
+          // An extension masking a field on reads (efp-ops sealed bids): every read hook it is
+          // handed nulls `name`. Internal read-backs must never reach it.
+          rec.reads.push(timing)
+          for (const r of (ctx.result?.data ?? []) as Array<Record<string, unknown>>)
+            if (r && 'name' in r) r.name = null
+          return
+        }
+        if (ctx?.action === 'update' && timing === 'before') rec.previous.push(ctx.previousData)
+        rec.order.push(`hooks:${timing}`)
+      }
+    ),
     before: vi.fn(),
     after: vi.fn()
   }
@@ -430,5 +447,22 @@ describe('updateOne with a named step', () => {
     expect(out).toBeNull()
     expect(outcome.readable).toBe(false)
     rec.hidden = false
+  })
+})
+
+describe('read hooks never see internal reads (sealed-bid masking, review of the readOne hook)', () => {
+  it('an update of a masked field: write hooks get the stored values, no read hook runs', async () => {
+    rec.reads = []
+    rec.previous = []
+    const out = (await updateOne(user, 'workflows', 373049, { name: 'new' }, undefined, undefined, {
+      callerPayload: true
+    })) as Record<string, unknown> | null
+    expect(rec.reads).toEqual([])
+    expect(rec.previous.length).toBeGreaterThan(0)
+    for (const p of rec.previous)
+      if (p && typeof p === 'object' && 'name' in (p as object))
+        expect((p as Record<string, unknown>).name).toBe('old')
+    // The write's own read-back (what revisions / activity diff against) is unmasked too.
+    if (out && 'name' in out) expect(out.name).not.toBeNull()
   })
 })

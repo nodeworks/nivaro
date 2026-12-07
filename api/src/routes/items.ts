@@ -535,7 +535,9 @@ export async function itemsRoutes(app: FastifyInstance) {
             r.collection,
             r.id,
             req.workspaceId ?? undefined,
-            r.query.fields
+            r.query.fields,
+            undefined,
+            { answer: true }
           )
           results[index] = item
             ? { key: r.key, status: 200, data: item }
@@ -1437,7 +1439,15 @@ export async function itemsRoutes(app: FastifyInstance) {
     const q = req.query as Record<string, string>
     const fields = q.fields?.split(',')
     try {
-      const item = await readOne(req.user!, collection, id, req.workspaceId ?? undefined, fields)
+      const item = await readOne(
+        req.user!,
+        collection,
+        id,
+        req.workspaceId ?? undefined,
+        fields,
+        undefined,
+        { answer: true }
+      )
       if (!item) return reply.code(404).send({ error: 'Not found' })
       return reply.send({ data: item })
     } catch (err) {
@@ -1483,7 +1493,9 @@ export async function itemsRoutes(app: FastifyInstance) {
         collection,
         String(row.id),
         req.workspaceId ?? undefined,
-        fields
+        fields,
+        undefined,
+        { answer: true }
       )
       if (!item) return reply.code(404).send({ error: 'Not found' })
       return reply.send({ data: item })
