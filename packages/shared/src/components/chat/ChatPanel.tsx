@@ -4633,7 +4633,7 @@ body[data-nvr-chat-pinned] [data-nvr-dock-aware] { margin-right: ${PINNED_WIDTH}
         (err: { code?: string; body?: { code?: string } }) => {
           const code = err?.code ?? err?.body?.code
           if (code === 'TURN_ON_VISIBILITY')
-            toastError(err, turnOnVisibilityText(`${partner.noun.toLowerCase()}s`))
+            toastError(err, turnOnVisibilityText(partner.noun_plural ?? ''))
           else toastError(err, `Could not message ${u.display_name ?? 'this person'}`)
         }
       )

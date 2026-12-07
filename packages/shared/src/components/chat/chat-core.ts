@@ -116,6 +116,8 @@ export interface PartnerMark {
   org_name: string
   /** What the workspace calls its people ("Vendor"; default "Partner"). */
   noun: string
+  /** Its plural ("vendors"; default "partners"); absent from older servers. */
+  noun_plural?: string
 }
 
 /** Partner chat: a room shared with one outside organisation (server RoomSummary.outside). */
@@ -123,6 +125,9 @@ export interface OutsideRoomInfo extends PartnerMark {
   kind: 'outside_dm' | 'outside_group' | 'outside_team' | 'org_team'
   /** This person may read but not send now. */
   read_only: boolean
+  /** Why (server words the note from the viewer's side): the organisation is turned off, the
+   *  other person of a DM no longer has access, or the viewer no longer reaches it. */
+  read_only_reason?: 'org_off' | 'peer_off' | 'no_reach' | null
 }
 
 export interface ChatOnlineUser {
