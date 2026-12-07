@@ -137,7 +137,33 @@ describe('reachableStaff', () => {
     finish([fx.STAFF])
     const got = await p2
     expect(hook).toHaveBeenCalledTimes(1)
+    // The ids an aborted run answers count, but the answer is never complete (it may be partial).
     expect([...got.ids]).toEqual([U(fx.STAFF)])
+    expect(got.complete).toBe(false)
+  })
+
+  it('a run older than the 60 s cache window is never reused', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const finishers: Array<(ids: string[]) => void> = []
+    const hook = vi.fn(
+      () =>
+        new Promise<string[]>((r) => {
+          finishers.push(r)
+        })
+    )
+    reach.registerPartnerReach('slow', hook)
+    const p1 = reach.reachableStaffInfo(fx.ORG_A)
+    await vi.advanceTimersByTimeAsync(reach.PARTNER_REACH_HOOK_TIMEOUT_MS + 10)
+    await p1
+    // Still hung a minute later: the next ask starts a fresh run.
+    await vi.advanceTimersByTimeAsync(reach.PARTNER_REACH_TTL_MS)
+    const p2 = reach.reachableStaffInfo(fx.ORG_A)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(hook).toHaveBeenCalledTimes(2)
+    finishers[1]?.([fx.STAFF2])
+    finishers[0]?.([fx.STAFF])
+    const got = await p2
+    expect([...got.ids]).toEqual([U(fx.STAFF2)])
     expect(got.complete).toBe(true)
   })
 

@@ -19,7 +19,10 @@ import { currentTenantKey } from '../tenant-rooms.js'
  * config change moves the stamp; a visibility or team-staff change here forgets it). A database
  * read that fails THROWS (never cached): callers that judge access read that as "no".
  * Concurrent asks for one key share ONE read; a hook run core stopped waiting for (timeout) is
- * aborted through its signal and stays the only run for that organisation until it settles.
+ * aborted through its signal and stays the only run for that organisation until it settles (or
+ * PARTNER_REACH_TTL_MS passes). Whatever an aborted run answers later counts, but the answer is
+ * INCOMPLETE: a hook may stop work on abort and answer a partial set, and an incomplete answer
+ * never removes anyone (the sync acts on complete answers only).
  */
 
 /** `opts.signal` aborts once core stops waiting (the timeout): a hook should stop starting new work. */
@@ -51,9 +54,12 @@ const inflight = appMap<string, Promise<{ v: Set<string>; complete: boolean }>>(
  *  stamp and generation waits on it instead of starting another run. A run started before an
  *  access change is never reused (its key no longer matches, and forget aborts and drops it). */
 interface HookRun {
-  run: Promise<string[]>
+  /** The hook's ids and whether its signal was aborted before it answered: an aborted run's
+   *  answer may be partial (a hook stops work on abort), so it is never complete. */
+  run: Promise<{ ids: string[]; aborted: boolean }>
   fn: PartnerReachFn
   gen: number
+  startedAt: number
   abort: () => void
 }
 const hookRuns = appMap<string, HookRun>()
@@ -138,7 +144,14 @@ function hookRun(
 ): HookRun {
   const key = `${currentTenantKey()}|${owner}|${orgItem}|${workspace}|${stamp}|${startGen}`
   const running = hookRuns.get(key)
-  if (running && running.fn === fn && running.gen === startGen && startGen === gen.value)
+  if (
+    running &&
+    running.fn === fn &&
+    running.gen === startGen &&
+    startGen === gen.value &&
+    // Never older than the cache window: it read the extension's data when it started.
+    Date.now() - running.startedAt < PARTNER_REACH_TTL_MS
+  )
     return running
   if (running) {
     running.abort()
@@ -146,9 +159,12 @@ function hookRun(
   }
   const ctl = new AbortController()
   const entry: HookRun = {
-    run: Promise.resolve().then(() => fn(orgItem, workspace, { signal: ctl.signal })),
+    run: Promise.resolve()
+      .then(() => fn(orgItem, workspace, { signal: ctl.signal }))
+      .then((ids) => ({ ids: Array.isArray(ids) ? ids : [], aborted: ctl.signal.aborted })),
     fn,
     gen: startGen,
+    startedAt: Date.now(),
     abort: () => ctl.abort()
   }
   // An abandoned run that later fails must not surface as an unhandled rejection.
@@ -188,8 +204,14 @@ async function hookIds(
     try {
       if (!(await ownerEnabled(owner))) continue
       const { run, abort } = hookRun(owner, fn, orgItem, workspace, startGen, stamp)
-      const ids = await withTimeout(run, PARTNER_REACH_HOOK_TIMEOUT_MS, abort)
-      if (Array.isArray(ids)) for (const id of ids) if (UUID_RE.test(String(id))) out.push(up(id))
+      const got = await withTimeout(run, PARTNER_REACH_HOOK_TIMEOUT_MS, abort)
+      for (const id of got.ids) if (UUID_RE.test(String(id))) out.push(up(id))
+      // Aborted before it answered (an earlier ask timed out): the ids count, the answer may be
+      // partial, so nobody is removed on it and it is kept only for the short retry window.
+      if (got.aborted) {
+        complete = false
+        warn(`the reach hook of "${owner}" answered after it was aborted: kept as incomplete`)
+      }
     } catch (err) {
       complete = false
       warn(
