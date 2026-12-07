@@ -206,7 +206,8 @@ export function openPartnerStream(
         if (!(await inRoom(e.room))) return
         send(
           frame(e.what === 'read' ? 'chat_read' : 'chat_message', undefined, undefined, {
-            room: e.room
+            room: e.room,
+            ...(e.userId ? { user: e.userId.toUpperCase() } : {})
           })
         )
         return
@@ -346,9 +347,16 @@ export function openPartnerStream(
         })
       } else pending.set(key, e)
     } else if (e.kind === 'chat') {
-      // One waiting chat event per room and kind of change.
+      // One waiting chat event per room and kind of change. Changes by different people merged
+      // into one carry no `user` (a client must never read another person's message as its own
+      // echo); the same person's keep it.
       if (!sameId(e.orgId, caller.orgId)) return
-      pending.set(`ch:${e.room}:${e.what}`, e)
+      const key = `ch:${e.room}:${e.what}`
+      const before = pending.get(key)
+      if (before && before.kind === 'chat' && !sameId(before.userId, e.userId)) {
+        const { userId: _drop, ...merged } = e
+        pending.set(key, merged)
+      } else pending.set(key, e)
     } else if (e.kind === 'chat_typing') {
       // Only the newest typing state per room and person.
       if (!sameId(e.orgId, caller.orgId)) return

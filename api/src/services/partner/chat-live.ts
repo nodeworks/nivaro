@@ -25,11 +25,20 @@ async function orgOf(room: string): Promise<string | null> {
  *  mark, or who is in it ('rooms'). */
 export async function announceOutsideChat(
   room: string,
-  what: 'message' | 'read' | 'rooms'
+  what: 'message' | 'read' | 'rooms',
+  userId?: string | null
 ): Promise<void> {
   try {
     const orgId = await orgOf(room)
-    if (orgId) emitPartnerEvent({ kind: 'chat', orgId, room, what })
+    const user = userId ? String(userId).toUpperCase() : ''
+    if (orgId)
+      emitPartnerEvent({
+        kind: 'chat',
+        orgId,
+        room,
+        what,
+        ...(user && what !== 'rooms' && /^[0-9A-Z-]{1,64}$/.test(user) ? { userId: user } : {})
+      })
   } catch {
     /* best-effort */
   }

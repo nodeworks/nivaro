@@ -152,13 +152,18 @@ describe('chat frames on the partner stream', () => {
     await vi.waitFor(() => {
       for (const s of [ann, amy, bob]) expect(s.text).toContain(': connected')
     })
-    await live.announceOutsideChat(room, 'message')
+    await live.announceOutsideChat(room, 'message', fx.STAFF)
     await vi.waitFor(() => expect(ann.text).toContain('chat_message'))
     expect(ann.text).toContain(
-      `event: chat_message\ndata: {"kind":"chat_message","room":"${room}"}`
+      `event: chat_message\ndata: {"kind":"chat_message","room":"${room}","user":"${fx.STAFF.toUpperCase()}"}`
     )
-    await live.announceOutsideChat(room, 'read')
+    await live.announceOutsideChat(room, 'read', fx.USER_A)
     await vi.waitFor(() => expect(ann.text).toContain('chat_read'))
+    expect(frames(ann.text).find((f) => f.kind === 'chat_read')).toEqual({
+      kind: 'chat_read',
+      room,
+      user: fx.USER_A.toUpperCase()
+    })
     for (const f of frames(ann.text))
       for (const k of Object.keys(f)) expect(PARTNER_FRAME_KEYS).toContain(k)
     // the non-member and the other organisation heard nothing
@@ -166,6 +171,26 @@ describe('chat frames on the partner stream', () => {
     expect(amy.text).not.toContain('chat_')
     expect(bob.text).not.toContain('chat_')
     for (const s of [ann, amy, bob]) s.req?.destroy()
+  })
+
+  it("two people's messages merged in one batch never carry only the caller's own id", async () => {
+    const ann = open(fx.USER_A)
+    await vi.waitFor(() => expect(ann.text).toContain(': connected'))
+    const org = fx.ORG_A.toUpperCase()
+    const msg = (userId: string) =>
+      bus.emitPartnerEvent({ kind: 'chat', orgId: org, room, what: 'message', userId })
+    // The first is taken by the drain at once; the next two wait together and merge.
+    msg(fx.STAFF.toUpperCase())
+    msg(fx.STAFF2.toUpperCase())
+    msg(fx.USER_A.toUpperCase())
+    await vi.waitFor(() =>
+      expect(frames(ann.text).filter((f) => f.kind === 'chat_message')).toHaveLength(2)
+    )
+    const got = frames(ann.text).filter((f) => f.kind === 'chat_message')
+    expect(got[0]).toEqual({ kind: 'chat_message', room, user: fx.STAFF.toUpperCase() })
+    expect(got[1]).toEqual({ kind: 'chat_message', room })
+    for (const f of got) expect(f.user).not.toBe(fx.USER_A.toUpperCase())
+    ann.req?.destroy()
   })
 
   it('rooms clears the membership memo', async () => {

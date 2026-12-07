@@ -94,7 +94,9 @@ export function parseEvent(v: unknown): PartnerBusEvent | null {
       if (!orgId || !ID_RE.test(orgId) || !room || room.length > 200 || !OUTSIDE_ROOM_RE.test(room))
         return null
       if (what !== 'message' && what !== 'read' && what !== 'rooms') return null
-      return { kind: 'chat', orgId, room, what }
+      const userId = s('userId')
+      if (userId !== null && !ID_RE.test(userId)) return null
+      return { kind: 'chat', orgId, room, what, ...(userId ? { userId } : {}) }
     }
     case 'chat_typing': {
       const orgId = s('orgId')

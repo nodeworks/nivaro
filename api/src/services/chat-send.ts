@@ -594,7 +594,7 @@ async function postInner(
   // recipient of a brand-new DM has not joined a room they don't know of).
   app.io?.to(tenantScopedRoom(`chat:${room}`)).emit('chat:message', row)
   // Partner chat: the partner streams of an outside room's organisation (ids only).
-  void announceOutsideChat(room, 'message')
+  void announceOutsideChat(room, 'message', senderId)
   if (parsedRoom.kind === 'dm') {
     for (const p of parsedRoom.participants ?? []) app.io?.to(`user:${p}`).emit('chat:message', row)
   }
