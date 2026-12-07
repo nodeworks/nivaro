@@ -34,4 +34,14 @@ describe('read hooks (services/items.ts)', () => {
       /hooks\.trigger\('after', \{ collection, action: 'read', user, result, database: db, req, query \}\)/
     )
   })
+
+  it('readOne fires after-read with one: true and takes the shaped row back', () => {
+    const b = body('readOne')
+    const at = b.indexOf("hooks.trigger('after', {")
+    expect(at).toBeGreaterThan(0)
+    expect(b.slice(at, at + 300)).toMatch(/one: true/)
+    expect(b).toMatch(/const shaped = hooked\.data\[0\]/)
+    // Before the partner cut, so a partner's row still ends as the view's fields.
+    expect(at).toBeLessThan(b.indexOf('cutToPartnerView(partnerView, [item])'))
+  })
 })

@@ -28,6 +28,9 @@ export interface ExtensionHookContext {
    *  may only NARROW `search_fields` (a subset; an empty list matches nothing) or refuse by
    *  throwing an error with a statusCode. Absent on an older core. */
   query?: Record<string, unknown>
+  /** After-read of a one-record read: `result.data` holds the one row. Absent on an older core
+   *  (which fires no hook on one-record reads). */
+  one?: boolean
 }
 
 export type ExtensionHookHandler = (ctx: ExtensionHookContext) => void | Promise<void>

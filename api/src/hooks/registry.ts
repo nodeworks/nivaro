@@ -33,6 +33,8 @@ export interface HookContext {
    *  A before-read hook may only NARROW `search_fields` on it or refuse; nothing else is read
    *  back. */
   query?: ItemsQuery
+  /** After-read of a one-record read (readOne): `result.data` holds the one row. */
+  one?: boolean
 }
 
 type HookFn = (ctx: HookContext) => void | Promise<void>

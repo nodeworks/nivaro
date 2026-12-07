@@ -6751,6 +6751,24 @@ export async function readOne(
     if (toMany.length > 0) {
       await expandToMany(user, [item], toMany, workspaceId, toManyDepth.getStore() ?? 0)
     }
+    // Read hooks see a one-record read as they see a list read (`one: true`, one row in
+    // `result.data`): a hook may reshape the row (mask fields), never add one.
+    const hooked: { data: unknown[] } = { data: [item] }
+    await span('hooks:after-read', () =>
+      hooks.trigger('after', {
+        collection,
+        action: 'read',
+        user,
+        result: hooked,
+        database: db,
+        req,
+        keys: [key],
+        one: true
+      })
+    )
+    const shaped = hooked.data[0]
+    if (shaped && typeof shaped === 'object' && !Array.isArray(shaped))
+      item = shaped as Record<string, unknown>
     // A partner's record ends as the view's readable fields.
     if (partnerView) cutToPartnerView(partnerView, [item])
   }
