@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@nivaro/shared'
+import { ErrorNotice, PartnerInsightsView } from '@nivaro/shared'
 import { ArrowLeft, Handshake } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Navigate, NavLink, useParams } from 'react-router'
@@ -23,6 +23,7 @@ const TABS = [
   { key: 'organisations', label: 'Companies' },
   { key: 'shares', label: 'Who sees what' },
   { key: 'activity', label: 'Activity' },
+  { key: 'insights', label: 'Insights' },
   { key: 'preview', label: 'Preview' },
   { key: 'settings', label: 'Settings' }
 ] as const
@@ -132,6 +133,14 @@ export function PartnerWorkspacePage() {
             <SharesTab workspace={ws.data} />
           ) : active === 'activity' ? (
             <ActivityTab workspace={ws.data} />
+          ) : active === 'insights' ? (
+            <PartnerInsightsView
+              workspaceId={ws.data.id}
+              title={`${ws.data.name} insights`}
+              replayHref={(id) => `/analytics/replays?recording=${encodeURIComponent(id)}`}
+              crashHref={(id) => `/issues/${id}`}
+              trafficMapHref='/traffic-map'
+            />
           ) : active === 'preview' ? (
             <PreviewTab workspace={ws.data} />
           ) : (

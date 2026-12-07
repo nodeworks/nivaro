@@ -583,6 +583,8 @@ export {
   PartnerDependenciesPanel,
   PartnerDetail,
   type PartnerDetailProps,
+  PartnerInsightsView,
+  type PartnerInsightsViewProps,
   PartnersView,
   type PartnersViewProps,
   PEOPLE_USER_OPTION_FILTER,

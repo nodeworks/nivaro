@@ -641,6 +641,10 @@ export {
 export { PartnerThreadBadge } from './components/partner/PartnerThreadBadge'
 export { partnerAuthorship, partnerPlainText } from './components/partner/partner-threads'
 export {
+  PartnerInsightsView,
+  type PartnerInsightsViewProps
+} from './components/partner-insights'
+export {
   PeopleExportButton,
   type PeopleExportButtonProps
 } from './components/people-export/PeopleExportButton'
