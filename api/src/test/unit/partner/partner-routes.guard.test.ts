@@ -164,7 +164,26 @@ const PARTNER_API = [
   'PATCH /api/partner/team/:userId',
   'GET /api/partner/activity',
   'GET /api/partner/events',
-  'POST /api/partner/invites/accept'
+  'POST /api/partner/invites/accept',
+  // Partner chat (routes/partner/chat.ts, presence.ts): partner host, signed-in partner caller,
+  // the chat budget; every room judged by canSeeRoom, every file by its chat message's room.
+  'GET /api/partner/chat/rooms',
+  'POST /api/partner/chat/rooms/dm',
+  'POST /api/partner/chat/rooms/group',
+  'GET /api/partner/chat/rooms/:room/members',
+  'GET /api/partner/chat/rooms/:room/read-marks',
+  'POST /api/partner/chat/rooms/:room/read',
+  'GET /api/partner/chat/messages',
+  'POST /api/partner/chat/messages',
+  'PATCH /api/partner/chat/messages/:id',
+  'DELETE /api/partner/chat/messages/:id',
+  'POST /api/partner/chat/messages/:id/reactions',
+  'POST /api/partner/chat/typing',
+  'POST /api/partner/chat/files',
+  'GET /api/partner/chat/files/:id',
+  'GET /api/partner/chat/people',
+  'POST /api/partner/presence/ping',
+  'POST /api/partner/presence/disconnect'
 ]
 /** The one partner route with no signed-in caller: accepting an invite. */
 const NO_SESSION = new Set(['POST /api/partner/invites/accept'])

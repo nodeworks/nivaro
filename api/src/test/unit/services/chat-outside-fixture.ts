@@ -57,6 +57,19 @@ export async function chatFixtureDb(): Promise<Knex> {
     t.unique(['user', 'room'])
   })
   await up541(d)
+  await d.schema.createTable('nivaro_chat_message_history', (t) => {
+    t.increments('id').primary()
+    t.integer('message_id')
+    t.integer('version')
+    t.text('text')
+    t.text('attachments')
+    t.dateTime('changed_at')
+    t.uuid('changed_by')
+    t.string('reason', 16)
+  })
+  await d.schema.alterTable('nivaro_files', (t) => {
+    t.uuid('uploaded_by')
+  })
   await d.schema.createTable('nivaro_chat_reactions', (t) => {
     t.increments('id').primary()
     t.integer('message_id')

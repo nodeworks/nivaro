@@ -739,7 +739,7 @@ export interface ExtensionContext {
      *  EXTENSION owns its content: put nothing in `subject` / `message` that the organisation
      *  may not read (no staff notes, no other organisation's data). `subject` is at most 200
      *  and `message` at most 1000 characters (longer = INVALID), plain text. `path` is the link
-     *  on the partner host (`/^\/[A-Za-z0-9/_\-.#?=&]{0,200}$/`, no `//`; default
+     *  on the partner host (`/^\/[A-Za-z0-9/_\-.#?=&%]{0,200}$/`, no `//`; default
      *  `/records/<collection>/<item>` when a record is named, else no link). Bad input
      *  (kind, text, path, workspace, a `collection` without an `item`, an unknown or ambiguous
      *  organisation) = INVALID; delivery failures answer 0 and are logged. Optional: older APIs

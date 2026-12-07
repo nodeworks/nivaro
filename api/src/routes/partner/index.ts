@@ -1,6 +1,7 @@
 import type { FastifyInstance, onRequestHookHandler } from 'fastify'
 import { activityRoutes } from './activity.js'
 import { authenticatorRoutes } from './authenticator.js'
+import { partnerChatRoutes } from './chat.js'
 import { commentsRoutes } from './comments.js'
 import { eventsRoutes } from './events.js'
 import { filesRoutes } from './files.js'
@@ -9,6 +10,7 @@ import { invitesRoutes } from './invites.js'
 import { meRoutes } from './me.js'
 import { markPartnerApiScope } from './namespace.js'
 import { notificationsRoutes } from './notifications.js'
+import { partnerPresenceRoutes } from './presence.js'
 import { recordsRoutes } from './records.js'
 import { teamRoutes } from './team.js'
 
@@ -48,4 +50,7 @@ export async function partnerApiRoutes(app: FastifyInstance): Promise<void> {
   await app.register(activityRoutes)
   await app.register(invitesRoutes)
   await app.register(eventsRoutes)
+  // Partner chat + presence: their own budget (services/partner/chat-limit.ts).
+  await app.register(partnerChatRoutes)
+  await app.register(partnerPresenceRoutes)
 }

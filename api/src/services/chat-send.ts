@@ -375,10 +375,18 @@ async function postInner(
   // Attach only files the sender can open: a stored id must never name someone
   // else's file (file-access.ts — admins and the uploader pass).
   if (attachments.length > 0 && actor.user && !actor.system) {
-    const { unreadableFileIds } = await import('./file-access.js')
-    const caller = { user: actor.user, isAdmin: !!actor.isAdmin, workspaceId: null }
-    if ((await unreadableFileIds(attachments, caller as never)).length > 0)
-      throw new ChatSendError(400, 'An attachment is a file you cannot open')
+    if (actor.partner) {
+      // Partner chat: the person's own upload, or a file a message in one of their outside rooms
+      // already carries (services/partner/chat-files.ts) — never any other file.
+      const { partnerChatFilesRefused } = await import('./partner/chat-files.js')
+      if ((await partnerChatFilesRefused(actor.user, attachments, { ownUploads: true })).length)
+        throw new ChatSendError(400, 'An attachment is a file you cannot open')
+    } else {
+      const { unreadableFileIds } = await import('./file-access.js')
+      const caller = { user: actor.user, isAdmin: !!actor.isAdmin, workspaceId: null }
+      if ((await unreadableFileIds(attachments, caller as never)).length > 0)
+        throw new ChatSendError(400, 'An attachment is a file you cannot open')
+    }
   }
   const user = actor.user
   if (!actor.skipVisibility) {
@@ -614,8 +622,8 @@ async function postInner(
   }
 
   if (!system && senderId) {
-    void fanOut(app, actor, row, parsedRoom, outside ? { orgId: outside.orgId } : null).catch(
-      (err) => app.log.warn({ err, room }, 'chat fan-out failed')
+    void fanOut(app, actor, row, parsedRoom, outside).catch((err) =>
+      app.log.warn({ err, room }, 'chat fan-out failed')
     )
     // Sending is also reading; writing in an archived room brings it back.
     if (user && String(user.id).toUpperCase() === String(senderId).toUpperCase()) {
@@ -665,7 +673,7 @@ async function fanOut(
   actor: PostChatActor,
   row: ChatRow,
   parsedRoom: ReturnType<typeof parseRoom>,
-  outside: { orgId: string } | null = null
+  outside: import('./chat-outside.js').OutsideRoom | null = null
 ): Promise<void> {
   const { notifyUser } = await import('./notification-channels.js')
   const room = row.room
@@ -678,6 +686,10 @@ async function fanOut(
   const { partnerAccountIdsOrNull } = await import('./partner-accounts.js')
   for (const p of (await partnerAccountIdsOrNull()) ?? []) told.add(p)
   if (outside) {
+    // Partner people of the room hear about it as partner notices (never the staff ones below).
+    void import('./partner/chat-notify.js')
+      .then((m) => m.notifyPartnersOfChat(app, row, outside))
+      .catch(() => {})
     // The list may be stale or unread: an outside room's own partner people are read here, and
     // when even that fails nobody in the room gets a staff notice.
     const members = (
