@@ -375,8 +375,9 @@ describe('partnerApiRoutes: the per-user limit', () => {
     await probe.ready()
     await probe.close()
     expect(routes.length).toBeGreaterThan(10)
-    // The telemetry doorway runs its OWN budget instead (routes/partner/telemetry.ts): never the
-    // API budget, so a beacon storm never spends the person's real work.
+    // Two doorways run their OWN budget instead of the API budget: telemetry
+    // (routes/partner/telemetry.ts) and chat + presence (routes/partner/chat.ts). A beacon storm or a
+    // busy chat never spends the person's real work, and the other way round.
     const { partnerTelemetryRateLimit } = await import('./telemetry.js')
     const telemetry = routes.filter((r) => r.key.includes(' /api/partner/telemetry/'))
     expect(telemetry.length).toBeGreaterThan(5)
@@ -384,8 +385,17 @@ describe('partnerApiRoutes: the per-user limit', () => {
       expect(r.pre, r.key).toContain(partnerTelemetryRateLimit)
       expect(r.pre, r.key).not.toContain(partnerApiRateLimit)
     }
+    const { partnerChatRateLimit } = await import('./chat.js')
+    const isChat = (key: string) =>
+      key.includes(' /api/partner/chat/') || key.includes(' /api/partner/presence/')
+    const chat = routes.filter((r) => isChat(r.key))
+    expect(chat.length).toBeGreaterThan(15)
+    for (const r of chat) {
+      expect(r.pre, r.key).toContain(partnerChatRateLimit)
+      expect(r.pre, r.key).not.toContain(partnerApiRateLimit)
+    }
     const open = routes
-      .filter((r) => !r.key.includes(' /api/partner/telemetry/'))
+      .filter((r) => !r.key.includes(' /api/partner/telemetry/') && !isChat(r.key))
       .filter((r) => !r.pre.includes(partnerApiRateLimit))
       .map((r) => r.key)
     expect(open).toEqual(['POST /api/partner/invites/accept'])

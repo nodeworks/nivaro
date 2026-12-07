@@ -69,13 +69,36 @@ export function closeAllPartnerStreams(): void {
   for (const list of [...byUser.values()]) for (const close of [...list]) close()
 }
 
-/** The wire frame of one event; the keys are always a subset of {kind, collection, id}. */
-function frame(kind: string, collection?: string, id?: string): string {
-  const data: { kind: string; collection?: string; id?: string } = { kind }
+/** The keys a frame may carry (never a value, a name or a text). */
+export const PARTNER_FRAME_KEYS: readonly string[] = [
+  'kind',
+  'collection',
+  'id',
+  'room',
+  'user',
+  'state',
+  'users'
+]
+
+/** The wire frame of one event; the keys are always a subset of PARTNER_FRAME_KEYS. */
+function frame(
+  kind: string,
+  collection?: string,
+  id?: string,
+  chat: { room?: string; user?: string; state?: string; users?: string[] } = {}
+): string {
+  const data: Record<string, unknown> = { kind }
   if (collection !== undefined) data.collection = collection
   if (id !== undefined) data.id = id
+  if (chat.room !== undefined) data.room = chat.room
+  if (chat.user !== undefined) data.user = chat.user
+  if (chat.state !== undefined) data.state = chat.state
+  if (chat.users !== undefined) data.users = chat.users
   return `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`
 }
+
+/** How long a stream trusts "the caller is a member of this outside room". */
+export const CHAT_MEMBER_MEMO_MS = 15_000
 
 export function openPartnerStream(
   app: FastifyInstance,
@@ -145,9 +168,71 @@ export function openPartnerStream(
     }
   }
 
+  // Partner chat: "may this caller see this outside room" per room, for CHAT_MEMBER_MEMO_MS
+  // (cleared when the room list changes); who of the organisation's people are active.
+  const roomMemo = new Map<string, { ok: boolean; at: number }>()
+  let teamMemo: { ids: Set<string>; at: number } | null = null
+  async function inRoom(room: string): Promise<boolean> {
+    const hit = roomMemo.get(room)
+    if (hit && Date.now() - hit.at < CHAT_MEMBER_MEMO_MS) return hit.ok
+    const { canSeeRoom } = await import('../chat.js')
+    const ok = await canSeeRoom({ id: userId } as never, room).catch(() => false)
+    if (roomMemo.size > 500) roomMemo.clear()
+    roomMemo.set(room, { ok, at: Date.now() })
+    return ok
+  }
+  async function mayWatch(): Promise<Set<string>> {
+    const { reachableStaff } = await import('./reach.js')
+    if (!teamMemo || Date.now() - teamMemo.at >= CHAT_MEMBER_MEMO_MS) {
+      const { db } = await import('../../db/index.js')
+      const rows = (await db('nivaro_partner_members')
+        .where({ org_id: caller.orgId, status: 'active' })
+        .select('user_id')) as Array<{ user_id: unknown }>
+      teamMemo = { ids: new Set(rows.map((r) => String(r.user_id).toUpperCase())), at: Date.now() }
+    }
+    return new Set([...(await reachableStaff(caller.orgId)), ...teamMemo.ids])
+  }
+
   /** What this event means for this caller: a frame to send, or nothing. */
   async function judge(e: PartnerBusEvent): Promise<void> {
     switch (e.kind) {
+      case 'chat': {
+        if (!sameId(e.orgId, caller.orgId)) return
+        if (e.what === 'rooms') {
+          roomMemo.clear()
+          send(frame('chat_rooms'))
+          return
+        }
+        if (!(await inRoom(e.room))) return
+        send(
+          frame(e.what === 'read' ? 'chat_read' : 'chat_message', undefined, undefined, {
+            room: e.room,
+            ...(e.userId ? { user: e.userId.toUpperCase() } : {})
+          })
+        )
+        return
+      }
+      case 'chat_typing': {
+        if (!sameId(e.orgId, caller.orgId) || sameId(e.userId, userId)) return
+        if (!(await inRoom(e.room))) return
+        send(
+          frame('chat_typing', undefined, undefined, {
+            room: e.room,
+            user: e.userId.toUpperCase(),
+            state: e.state
+          })
+        )
+        return
+      }
+      case 'presence': {
+        const allowed = await mayWatch()
+        const me = userId.toUpperCase()
+        const users = [...new Set(e.userIds.map((v) => v.toUpperCase()))]
+          .filter((v) => v !== me && allowed.has(v))
+          .sort()
+        if (users.length) send(frame('presence', undefined, undefined, { users }))
+        return
+      }
       case 'notification':
         if (e.userId === userId) send(frame('notification'))
         return
@@ -261,6 +346,29 @@ export function openPartnerStream(
           action: e.action === 'create' || before.action === 'create' ? 'create' : e.action
         })
       } else pending.set(key, e)
+    } else if (e.kind === 'chat') {
+      // One waiting chat event per room and kind of change. Changes by different people merged
+      // into one carry no `user` (a client must never read another person's message as its own
+      // echo); the same person's keep it.
+      if (!sameId(e.orgId, caller.orgId)) return
+      const key = `ch:${e.room}:${e.what}`
+      const before = pending.get(key)
+      if (before && before.kind === 'chat' && !sameId(before.userId, e.userId)) {
+        const { userId: _drop, ...merged } = e
+        pending.set(key, merged)
+      } else pending.set(key, e)
+    } else if (e.kind === 'chat_typing') {
+      // Only the newest typing state per room and person.
+      if (!sameId(e.orgId, caller.orgId)) return
+      const key = `ty:${e.room}:${e.userId.toUpperCase()}`
+      pending.delete(key)
+      pending.set(key, e)
+    } else if (e.kind === 'presence') {
+      // One waiting presence event: the changed ids merged (at most 200).
+      const before = pending.get('pr')
+      const ids =
+        before && before.kind === 'presence' ? [...before.userIds, ...e.userIds] : e.userIds
+      pending.set('pr', { kind: 'presence', userIds: [...new Set(ids)].slice(0, 200) })
     } else pending.set(`o:${seq++}`, e)
     // Touches never count toward closing a stream that falls behind.
     if (pending.size - pendingTouches > MAX_PENDING_EVENTS) {

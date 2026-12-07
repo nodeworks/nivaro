@@ -36,11 +36,19 @@ const KINDS = new Set([
   'share_removed',
   'notification',
   'member_disabled',
-  'org_disabled'
+  'org_disabled',
+  'chat',
+  'chat_typing',
+  'presence'
 ])
+/** An outside room key (services/chat-outside.ts OUTSIDE_ROOM_RE; repeated here so the bus
+ *  stays a light module). */
+const OUTSIDE_ROOM_RE = /^ch:out-[0-9a-f]{12}$/
+const ID_RE = /^[0-9A-Za-z-]{1,64}$/
+const PRESENCE_MAX = 200
 
 /** A relayed message is an event only when it has the exact shape of one (never trust the wire). */
-function parseEvent(v: unknown): PartnerBusEvent | null {
+export function parseEvent(v: unknown): PartnerBusEvent | null {
   if (!v || typeof v !== 'object') return null
   const e = v as Record<string, unknown>
   if (typeof e.kind !== 'string' || !KINDS.has(e.kind)) return null
@@ -78,6 +86,33 @@ function parseEvent(v: unknown): PartnerBusEvent | null {
       const collection = s('collection')
       const item = s('item')
       return orgId && collection && item ? { kind: e.kind, orgId, collection, item } : null
+    }
+    case 'chat': {
+      const orgId = s('orgId')
+      const room = s('room')
+      const what = e.what
+      if (!orgId || !ID_RE.test(orgId) || !room || room.length > 200 || !OUTSIDE_ROOM_RE.test(room))
+        return null
+      if (what !== 'message' && what !== 'read' && what !== 'rooms') return null
+      const userId = s('userId')
+      if (userId !== null && !ID_RE.test(userId)) return null
+      return { kind: 'chat', orgId, room, what, ...(userId ? { userId } : {}) }
+    }
+    case 'chat_typing': {
+      const orgId = s('orgId')
+      const room = s('room')
+      const userId = s('userId')
+      if (!orgId || !ID_RE.test(orgId) || !room || room.length > 200 || !OUTSIDE_ROOM_RE.test(room))
+        return null
+      if (!userId || !ID_RE.test(userId)) return null
+      if (e.state !== 'start' && e.state !== 'stop') return null
+      return { kind: 'chat_typing', orgId, room, userId, state: e.state }
+    }
+    case 'presence': {
+      if (!Array.isArray(e.userIds) || e.userIds.length > PRESENCE_MAX) return null
+      const userIds = e.userIds.filter((v): v is string => typeof v === 'string' && ID_RE.test(v))
+      if (userIds.length !== e.userIds.length || userIds.length === 0) return null
+      return { kind: 'presence', userIds }
     }
     case 'notification':
     case 'member_disabled': {

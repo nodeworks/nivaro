@@ -4,6 +4,12 @@ import { castText } from '../db/sql-dialect.js'
 import type { User } from '../types.js'
 import { registerAppKeyed } from './app-forget.js'
 import { autoJoinDue, markAutoJoinChecked } from './chat-default-joins.js'
+import {
+  chatPartnerOf,
+  forgetOutsideRooms,
+  OUTSIDE_ROOM_RE,
+  outsideRoomOf
+} from './chat-outside.js'
 import { selectInChunks, whereInList } from './db-batch.js'
 import { readItems } from './items.js'
 import { can } from './permissions.js'
@@ -276,6 +282,7 @@ export async function wireChatRegistryRelay(): Promise<void> {
 /** A channel, room type or General changed: forget them here and on every other replica. */
 export function clearChatCaches(): void {
   dropRegistry(currentTenantKey())
+  forgetOutsideRooms()
   relayClear?.()
 }
 
@@ -525,6 +532,31 @@ export async function canSeeRoom(
 }
 
 async function computeVisibility(user: User, room: string): Promise<boolean> {
+  // Partner chat (services/chat-outside.ts): a partner account sees only the outside rooms of
+  // its own organisation, as a member, while it and the organisation are active — no other room
+  // kind, ever. Staff see an outside room only as a member (no open / role path, no admin
+  // bypass: admins read outside rooms through the logged compliance view). A lookup that fails
+  // answers "no".
+  let outside: Awaited<ReturnType<typeof outsideRoomOf>>
+  let partner: Awaited<ReturnType<typeof chatPartnerOf>>
+  try {
+    partner = await chatPartnerOf(String(user.id))
+    outside = OUTSIDE_ROOM_RE.test(room) ? await outsideRoomOf(room) : null
+  } catch {
+    return false
+  }
+  if (partner) {
+    if (partner.state !== 'active' || !partner.orgActive || !partner.orgId) return false
+    if (!outside || outside.orgId !== partner.orgId) return false
+    const ch = await channelByKey(room.slice(3)).catch(() => undefined)
+    if (!ch || ch.is_archived) return false
+    return isRoomMember(user.id, room)
+  }
+  if (outside) {
+    const channel = await channelByKey(room.slice(3))
+    if (!channel || channel.is_archived) return false
+    return isRoomMember(user.id, room)
+  }
   const parsed = parseRoom(room)
   switch (parsed.kind) {
     case 'global':
@@ -573,6 +605,14 @@ async function computeVisibility(user: User, room: string): Promise<boolean> {
 
     default:
       return false
+  }
+}
+
+async function isRoomMember(userId: unknown, room: string): Promise<boolean> {
+  try {
+    return !!(await db('nivaro_chat_memberships').where({ user: userId, room }).first())
+  } catch {
+    return false
   }
 }
 
@@ -628,6 +668,15 @@ export interface RoomSummary {
     sender_name: string | null
     date_created: string
   } | null
+  /** A room shared with a partner organisation (partner chat), else null. `read_only`: this
+   *  person may read but not send now (services/chat-outside-rules.ts). */
+  outside: {
+    kind: import('./chat-outside.js').OutsideRoomKind
+    org_id: string
+    org_name: string
+    noun: string
+    read_only: boolean
+  } | null
 }
 
 /**
@@ -638,11 +687,13 @@ export interface RoomSummary {
  */
 export async function listRooms(
   user: User,
-  opts: { archived?: boolean } = {}
+  opts: { archived?: boolean; outsideOnly?: boolean } = {}
 ): Promise<RoomSummary[]> {
   const uid = String(user.id)
   const wantArchived = opts.archived === true
-  await autoJoinDefaultChannels(user).catch(() => {})
+  // outsideOnly (the partner doorway): only rooms shared with a partner organisation, no default
+  // channel joins, no implicit DMs.
+  if (!opts.outsideOnly) await autoJoinDefaultChannels(user).catch(() => {})
   const [memberships, dmRooms] = await Promise.all([
     db('nivaro_chat_memberships').where('user', uid) as Promise<
       Array<{
@@ -690,7 +741,10 @@ export async function listRooms(
   // the person has joined it from the directory. Every open room would
   // otherwise page the whole company on every message.
   const candidates = new Set<string>(
-    [...byRoom.keys(), ...dmRooms].filter((room) => archived.has(room) === wantArchived)
+    [...byRoom.keys(), ...(opts.outsideOnly ? [] : dmRooms)].filter(
+      (room) =>
+        archived.has(room) === wantArchived && (!opts.outsideOnly || OUTSIDE_ROOM_RE.test(room))
+    )
   )
 
   // Archived channels drop out of the sidebar even for members.
@@ -706,17 +760,19 @@ export async function listRooms(
   if (allowed.size === 0) return []
 
   const rooms = [...allowed]
-  const [lastMessages, unreadRows, dmNames, mentionRows] = await Promise.all([
+  const [lastMessages, unreadRows, dmNames, mentionRows, outsideInfo] = await Promise.all([
     lastMessagePerRoom(rooms),
     unreadPerRoom(uid, rooms),
     dmPeerNames(uid, rooms),
-    unreadMentionsPerRoom(uid, rooms)
+    unreadMentionsPerRoom(uid, rooms),
+    outsideSummaries(uid, rooms)
   ])
+  const shown = opts.outsideOnly ? rooms.filter((r) => outsideInfo.has(r)) : rooms
 
   // A 1:1 DM lists once it holds a message. Opening a conversation writes a
   // membership row (the read watermark), so every person someone ever clicked
   // on would otherwise sit in the sidebar forever as an empty "direct message".
-  const listed = rooms.filter((room) => !room.startsWith('dm:') || lastMessages.has(room))
+  const listed = shown.filter((room) => !room.startsWith('dm:') || lastMessages.has(room))
 
   const out: RoomSummary[] = listed.map((room) => {
     const parsed = parseRoom(room)
@@ -736,7 +792,7 @@ export async function listRooms(
           ? general.customName
             ? general.channel.name
             : null
-          : (channel?.name ?? dmNames.get(room) ?? null),
+          : (outsideInfo.get(room)?.label ?? channel?.name ?? dmNames.get(room) ?? null),
       channel: channel
         ? {
             id: channel.id,
@@ -770,7 +826,8 @@ export async function listRooms(
         | 'mentions',
       joined: !!membership,
       archived: archived.has(room),
-      last_message: lastMessages.get(room) ?? null
+      last_message: lastMessages.get(room) ?? null,
+      outside: outsideInfo.get(room)?.outside ?? null
     }
   })
   // Busiest first, but a room that has never been used still ranks above
@@ -780,6 +837,62 @@ export async function listRooms(
     const bt = b.last_message ? new Date(b.last_message.date_created).getTime() : 0
     return bt - at
   })
+  return out
+}
+
+/**
+ * Partner chat: the outside-room facts of each room in `rooms` that is one (organisation,
+ * kind, read-only for this person) and, for an outside DM, the other person's name as the
+ * label. A lookup that fails leaves the room out of the map (the caller lists it as a plain
+ * channel only when it is not outside-shaped).
+ */
+async function outsideSummaries(
+  userId: string,
+  rooms: string[]
+): Promise<Map<string, { outside: NonNullable<RoomSummary['outside']>; label: string | null }>> {
+  const out = new Map<
+    string,
+    { outside: NonNullable<RoomSummary['outside']>; label: string | null }
+  >()
+  const shaped = rooms.filter((r) => OUTSIDE_ROOM_RE.test(r))
+  if (shaped.length === 0) return out
+  const found: Array<NonNullable<Awaited<ReturnType<typeof outsideRoomOf>>>> = []
+  for (const r of shaped) {
+    const o = await outsideRoomOf(r).catch(() => null)
+    if (o) found.push(o)
+  }
+  if (found.length === 0) return out
+  const [{ partnerOrgNamesById }, { partnerNouns }, rules] = await Promise.all([
+    import('./partner/org-labels.js'),
+    import('./partner/nouns.js'),
+    import('./chat-outside-rules.js')
+  ])
+  const names = await partnerOrgNamesById(found.map((o) => o.orgId))
+  const noun = (await partnerNouns()).one
+  const dms = found.filter((o) => o.kind === 'outside_dm').map((o) => o.room)
+  const peerNames = new Map<string, string>()
+  if (dms.length) {
+    const rows = (await db('nivaro_chat_memberships as m')
+      .join('nivaro_users as u', 'u.id', 'm.user')
+      .whereIn('m.room', dms)
+      .select('m.room', 'm.user', 'u.first_name', 'u.last_name')) as Array<Record<string, unknown>>
+    for (const r of rows) {
+      if (String(r.user).toUpperCase() === userId.toUpperCase()) continue
+      const name = [r.first_name, r.last_name].filter(Boolean).join(' ').trim()
+      if (name) peerNames.set(String(r.room), name)
+    }
+  }
+  for (const o of found)
+    out.set(o.room, {
+      outside: {
+        kind: o.kind,
+        org_id: o.orgId,
+        org_name: names.get(o.orgId) ?? '',
+        noun,
+        read_only: await rules.outsideReadOnlyFor(o.room, userId)
+      },
+      label: o.kind === 'outside_dm' ? (peerNames.get(o.room) ?? null) : null
+    })
   return out
 }
 

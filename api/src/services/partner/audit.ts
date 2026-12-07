@@ -29,6 +29,8 @@ export type PartnerAuditAction =
   | 'team_change'
   | 'profile'
   | 'factor_change'
+  | 'chat_send'
+  | 'chat_upload'
 
 /** One read per person per record per day. */
 const READ_FOLD_SECONDS = 86400
@@ -46,7 +48,9 @@ const SAFE_DETAIL_KEYS = new Set([
   'filename',
   'email_domain',
   'method',
-  'member'
+  'member',
+  // Partner chat: the room key (an id, never text).
+  'room'
 ])
 /** Detail keys whose value is a list of field names (cut to the view's readable fields). */
 const FIELD_LIST_KEYS = new Set(['fields', 'changed', 'changed_fields'])
@@ -118,7 +122,9 @@ const ACTION_TEXT: Record<PartnerAuditAction, string> = {
   invite: 'Partner invited a colleague',
   team_change: 'Partner changed their team',
   profile: 'Partner changed their profile',
-  factor_change: 'Partner changed their sign-in step'
+  factor_change: 'Partner changed their sign-in step',
+  chat_send: 'Partner sent a chat message',
+  chat_upload: 'Partner uploaded a chat file'
 }
 
 /**

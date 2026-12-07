@@ -29,7 +29,8 @@ export const PARTNER_NOTIFY_KIND_RE = /^[a-z][a-z0-9_]{0,31}$/
 export const PARTNER_NOTIFY_SUBJECT_MAX = 200
 export const PARTNER_NOTIFY_MESSAGE_MAX = 1000
 /** A link on the partner host: one path, no scheme, no host, no `//`. */
-export const PARTNER_NOTIFY_PATH_RE = /^\/[A-Za-z0-9/_\-.#?=&]{0,200}$/
+// `%` lets a query carry an encoded value (partner chat: `/chat?room=ch%3Aout-…`).
+export const PARTNER_NOTIFY_PATH_RE = /^\/[A-Za-z0-9/_\-.#?=&%]{0,200}$/
 export const partnerNotifyPathOk = (path: unknown): path is string =>
   typeof path === 'string' && PARTNER_NOTIFY_PATH_RE.test(path) && !path.includes('//')
 
