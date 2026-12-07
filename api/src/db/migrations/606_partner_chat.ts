@@ -25,7 +25,8 @@ import { utcNow } from '../dialect.js'
  *                                     kept apart from the user_presence collection so no generic
  *                                     read (items, GraphQL, profile) can list vendor people; read
  *                                     only through services/partner/presence.ts and the filtered
- *                                     staff Online list.
+ *                                     staff Online list. No organisation column: the organisation
+ *                                     is always read from nivaro_partner_members.
  */
 export async function up(knex: Knex): Promise<void> {
   if (!(await knex.schema.hasTable('nivaro_chat_outside_rooms')))
@@ -64,7 +65,6 @@ export async function up(knex: Knex): Promise<void> {
   if (!(await knex.schema.hasTable('nivaro_partner_presence')))
     await knex.schema.createTable('nivaro_partner_presence', (t) => {
       t.uuid('user_id').primary()
-      t.uuid('org_id').nullable()
       t.boolean('is_online').notNullable().defaultTo(false)
       t.boolean('is_idle').notNullable().defaultTo(false)
       t.dateTime('last_seen').nullable()

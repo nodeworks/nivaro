@@ -56,7 +56,6 @@ beforeEach(async () => {
   await d('nivaro_partner_presence').insert([
     {
       user_id: U(fx.USER_A),
-      org_id: U(fx.ORG_A),
       display_name: 'Ann Acme',
       is_online: true,
       last_seen: now,
@@ -64,7 +63,6 @@ beforeEach(async () => {
     },
     {
       user_id: U(fx.USER_B),
-      org_id: U(fx.ORG_B),
       display_name: 'Bob Bolt',
       is_online: true,
       last_seen: now,

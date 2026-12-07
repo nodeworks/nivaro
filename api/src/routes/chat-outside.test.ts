@@ -257,7 +257,6 @@ describe('staff outside routes', () => {
     expect(got.members.find((m) => U(m.id) === U(fx.USER_A))?.online).toBe(false)
     await d('nivaro_partner_presence').insert({
       user_id: fx.USER_A,
-      org_id: fx.ORG_A,
       is_online: true,
       is_idle: false,
       last_seen: new Date(),
