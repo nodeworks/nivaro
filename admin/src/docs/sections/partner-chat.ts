@@ -43,7 +43,8 @@ export const partnerChatGuide: DocSection = {
       items: [
         'Room keys look like `ch:out-<hex>`; a staff channel can never take that shape (409).',
         'Only members change an outside room (name, topic, icon, members), admins included: an admin who is not in the room uses the logged compliance view. A DM’s members never change.',
-        'A room goes **read-only** when sending would break the rules: the organisation was turned off, the partner person was turned off, or the staff member is no longer someone the organisation may reach. Both sides can still read it; the note says why ("…no longer has access", "You’re no longer working with … here").',
+        'A room goes **read-only** when sending would break the rules: the organisation was turned off, the partner person was turned off, or the staff member is no longer someone the organisation may reach. Both sides can still read it; the note says why ("…no longer has access", "You’re no longer working with … here"). Its history stays as it is: no edits, reactions or deletes of one’s own messages (an admin member may still remove someone else’s).',
+        'A partner person’s message in an outside DM reaches the staff person like any direct message: a push grouped per room, the out-of-office reply (naming a delegate only when the organisation may reach them) and the unread-message email for those who turned it on. Partner people are told only through partner notices.',
         'No polls, no huddles or screen sharing yet (409 `OUTSIDE_HUDDLE_NOT_YET`), no assistant, no link previews of partner-sent links, and no system lines (flows, record activity, extensions posting with no sender) in outside rooms.',
         'A partner person mentioned in an internal room is refused (403 `PARTNER_NOT_IN_INTERNAL_ROOMS`); staff notices never name a partner person.'
       ]

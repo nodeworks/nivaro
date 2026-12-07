@@ -43,7 +43,7 @@ export const partnerInsightsGuide: DocSection = {
       type: 'ul',
       items: [
         'Migration 607 adds `partner_org_id` to the four telemetry tables. The server sets it from the signed-in partner caller, never from the body. Rows keep the organisation they were written under: a person who later moves organisations leaves their old rows with the old one.',
-        'Partner recordings follow the staff rules: the instance’s replay settings, masking, sampling and daily cap, whole sessions across page changes and reloads, and server-started recording after a rage click or dead-click burst (the portal hears a `replay_record` event and asks with `{auto: true}`; the single-use token stays on the server).',
+        'Partner recordings follow the staff rules: the instance’s replay settings, masking, sampling and daily cap, whole sessions across page changes and reloads, and server-started recording after a rage click or dead-click burst (the portal hears a `replay_record` event and asks with `{auto: true}`; the single-use token stays on the server). Those auto recordings need the workspace’s replay at `follow` or `full` (never `errors` or `off`) and count against their own hourly cap, apart from the staff one.',
         'Screen-timing and missed-update beacons are accepted and dropped.',
         'Internal reports (RUM summary, page-view stats, the Overview, Traffic Map page timings, dead-click reports) leave partner rows out. A "Watch session replays" holder who is not an administrator does not list, open or play partner recordings.',
         'The vendor portal shows each person a one-time notice that EFP records presence, messages and sessions; replay starts only after that person dismissed it.'
