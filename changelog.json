@@ -1,10 +1,223 @@
 {
-  "generated_at": "2026-12-06T23:43:18.823Z",
+  "generated_at": "2026-12-07T13:43:38.190Z",
   "releases": [
+    {
+      "version": "0.3.256",
+      "tag": "v0.3.256",
+      "date": "2026-12-07T08:43:18-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "items",
+              "text": "the $masked contract for read hooks that mask fields",
+              "hash": "a2533912a"
+            },
+            {
+              "section": "Added",
+              "scope": "items",
+              "text": "one-record reads fire the after-read hook",
+              "hash": "9e2a574e2"
+            },
+            {
+              "section": "Added",
+              "scope": "items",
+              "text": "read hooks get the parsed query and may narrow the search",
+              "hash": "0b3dd3ffe"
+            },
+            {
+              "section": "Added",
+              "scope": "extensions",
+              "text": "ctx.ai.complete — one model call for the caller",
+              "hash": "adb6a359f"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "a signed-in partner adds an authenticator app later",
+              "hash": "e3f9ad99c"
+            },
+            {
+              "section": "Added",
+              "scope": "retention",
+              "text": "partner workspace members are never retention candidates",
+              "hash": "30d4317cb"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "comment rows say who wrote them with from_partner",
+              "hash": "2551192cc"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "extension notifications, organisation threads and file shares over core",
+              "hash": "8995a2aa5"
+            },
+            {
+              "section": "Added",
+              "scope": "sdk",
+              "text": "partner comments reply_to, notification kind and paging, add-authenticator calls",
+              "hash": "e76cfd9f7"
+            },
+            {
+              "section": "Added",
+              "scope": "db",
+              "text": "migration 605 adds nivaro_comments.reply_to",
+              "hash": "7b5a106e2"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "extensions",
+              "text": "extension hook handlers type-check against core's HookFn",
+              "hash": "6e04eb031"
+            },
+            {
+              "section": "Fixed",
+              "scope": "items",
+              "text": "refuse a read whose query neither structuredClone nor JSON can copy",
+              "hash": "55ceb8c4d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "items",
+              "text": "the picker typo pass stays out of a search a read hook narrowed",
+              "hash": "4d90723ba"
+            },
+            {
+              "section": "Fixed",
+              "scope": "files",
+              "text": "refuse deleting a file another row still points at with 409 FILE_IN_USE",
+              "hash": "2fea0d2bf"
+            },
+            {
+              "section": "Fixed",
+              "scope": "items",
+              "text": "cut partner write answers after the read hooks; judge id-only reads on the answer",
+              "hash": "a01acad3a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "items",
+              "text": "strict search narrowing only for a list a read hook narrowed",
+              "hash": "7d434617b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "graphql",
+              "text": "the batch update's rollback reads the stored values (internal)",
+              "hash": "799bffb15"
+            },
+            {
+              "section": "Fixed",
+              "scope": "items",
+              "text": "one-record reads are masked unless the read is the service's own",
+              "hash": "a309705bd"
+            },
+            {
+              "section": "Fixed",
+              "scope": "items",
+              "text": "one-record read hooks run only for the caller's answer",
+              "hash": "abd8a0f26"
+            },
+            {
+              "section": "Fixed",
+              "scope": "extensions",
+              "text": "ctx.ai.complete needs a signed-in caller, names calls by extension",
+              "hash": "a0f68cfee"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "lower-case comment ids, end-other-sessions retry route, same-thread import check",
+              "hash": "cc55a1896"
+            }
+          ]
+        },
+        {
+          "label": "Performance",
+          "entries": [
+            {
+              "section": "Performance",
+              "scope": "items",
+              "text": "no read hook on a one-record existence check (fields = id)",
+              "hash": "ea095ac97"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": "extensions",
+              "text": "read hooks run only on reads of their own collection",
+              "hash": "4cbc261e5"
+            },
+            {
+              "section": "Documentation",
+              "scope": "extensions",
+              "text": "the read-hook contract",
+              "hash": "ba119dd9f"
+            },
+            {
+              "section": "Documentation",
+              "scope": "extensions",
+              "text": "ctx.ai.complete in Assistant tools",
+              "hash": "0e8a3973a"
+            },
+            {
+              "section": "Documentation",
+              "scope": "partner",
+              "text": "notifications paging, add-authenticator routes, new ctx calls, retention",
+              "hash": "98c1891b3"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "items",
+              "text": "the readOne options guard covers member calls",
+              "hash": "d645e5f3a"
+            },
+            {
+              "section": "Other",
+              "scope": "items",
+              "text": "readOne options must be an object literal written at the call",
+              "hash": "8e18ba556"
+            },
+            {
+              "section": "Other",
+              "scope": "widgets",
+              "text": "type the masked-toggle mock",
+              "hash": "b17f6933c"
+            },
+            {
+              "section": "Other",
+              "scope": "items",
+              "text": "the update-state test counts write hooks only (readOne fires a read hook)",
+              "hash": "1f51b630b"
+            }
+          ]
+        }
+      ],
+      "count": 30
+    },
     {
       "version": "0.3.255",
       "tag": "v0.3.255",
-      "date": "2026-12-06T18:42:58-05:00",
+      "date": "2026-12-06T18:43:18-05:00",
       "sections": [
         {
           "label": "Added",
