@@ -4,7 +4,8 @@ import {
   type AutoStore,
   autoSignalStore,
   autoTokenStore,
-  fireReplaySignal
+  fireReplaySignal,
+  takeOnce
 } from '../replay-auto-signals.js'
 import { currentTenantKey } from '../tenant-rooms.js'
 import { emitPartnerEvent } from './bus.js'
@@ -62,15 +63,12 @@ export async function firePartnerReplaySignal(
   }
 }
 
-/** The waiting token of this partner caller, taken (single use); null when there is none. */
+/** The waiting token of this partner caller, taken (single use); null when there is none or
+ *  another tab took it first (every open portal tab hears the same signal and asks). */
 export async function takePartnerAutoToken(
   caller: PartnerCaller,
   deps: { store?: AutoStore | null } = {}
 ): Promise<string | null> {
   const store = autoSignalStore(deps.store !== undefined ? deps.store : await autoTokenStore())
-  const key = pendingKey(caller.userId)
-  const token = await store.get(key)
-  if (!token) return null
-  await store.del(key)
-  return token
+  return takeOnce(store, pendingKey(caller.userId))
 }

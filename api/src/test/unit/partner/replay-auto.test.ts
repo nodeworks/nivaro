@@ -56,6 +56,31 @@ describe('partner auto-record signal', () => {
     }
   })
 
+  it('two tabs taking at once: exactly one gets the token, the other null', async () => {
+    const store = memoryStore()
+    expect((await firePartnerReplaySignal(caller(ME), 'rage-click', { store })).sent).toBe(1)
+    await new Promise((r) => setTimeout(r, 5))
+    const taken = await Promise.all([
+      takePartnerAutoToken(caller(ME), { store }),
+      takePartnerAutoToken(caller(ME), { store })
+    ])
+    expect(taken.filter((t) => t != null)).toHaveLength(1)
+    expect(taken.filter((t) => t == null)).toHaveLength(1)
+  })
+
+  it('two parallel consumes of one token: exactly one gets the signal', async () => {
+    const store = memoryStore()
+    expect((await firePartnerReplaySignal(caller(ME), 'rage-click', { store })).sent).toBe(1)
+    await new Promise((r) => setTimeout(r, 5))
+    const token = await takePartnerAutoToken(caller(ME), { store })
+    const got = await Promise.all([
+      consumeAutoToken(store, token, ME),
+      consumeAutoToken(store, token, ME)
+    ])
+    expect(got.filter((g) => g === 'rage-click')).toHaveLength(1)
+    expect(got.filter((g) => g == null)).toHaveLength(1)
+  })
+
   it('nothing fires while the instance has auto signals off', async () => {
     settings.on = false
     expect(
