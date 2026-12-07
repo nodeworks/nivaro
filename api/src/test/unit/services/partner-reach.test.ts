@@ -141,6 +141,44 @@ describe('reachableStaff', () => {
     expect(got.complete).toBe(true)
   })
 
+  it('a run started before an access change is never reused, cached or returned', async () => {
+    const signals: AbortSignal[] = []
+    const finishers: Array<(ids: string[]) => void> = []
+    const hook = vi.fn(
+      (_o: string, _w: string, opts?: { signal?: AbortSignal }) =>
+        new Promise<string[]>((r) => {
+          if (opts?.signal) signals.push(opts.signal)
+          finishers.push(r)
+        })
+    )
+    reach.registerPartnerReach('ext', hook)
+    const p1 = reach.reachableStaffInfo(fx.ORG_A)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(hook).toHaveBeenCalledTimes(1)
+    // Access changes while the first run is still going (e.g. visibility switched off).
+    reach.forgetPartnerReach()
+    expect(signals[0]?.aborted).toBe(true)
+    const p2 = reach.reachableStaffInfo(fx.ORG_A)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(hook).toHaveBeenCalledTimes(2)
+    finishers[1]?.([])
+    // The stale run answers a WIDER set after the change: nobody may see it.
+    finishers[0]?.([fx.STAFF])
+    const [a, b] = await Promise.all([p1, p2])
+    expect([...a.ids]).toEqual([])
+    expect([...b.ids]).toEqual([])
+    expect([...(await reach.reachableStaff(fx.ORG_A))]).toEqual([])
+    expect(hook).toHaveBeenCalledTimes(2)
+
+    // An access-stamp bump alone also starts a fresh run (the stamp is in the run key).
+    stamp.bumpAccessStamp()
+    const p3 = reach.reachableStaffInfo(fx.ORG_A)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(hook).toHaveBeenCalledTimes(3)
+    finishers[2]?.([fx.STAFF2])
+    expect([...(await p3).ids]).toEqual([U(fx.STAFF2)])
+  })
+
   it('caches per org for 60 s and drops on accessStamp change', async () => {
     const hook = vi.fn(async () => [fx.STAFF])
     reach.registerPartnerReach('ext', hook)

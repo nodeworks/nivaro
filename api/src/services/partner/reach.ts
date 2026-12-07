@@ -46,9 +46,23 @@ const cache = appMap<string, { v: Set<string>; complete: boolean; at: number }>(
 const gen = appBox<number>(() => 0)
 /** Per app: one in-flight reach read per `${tenant}|${org}|${stamp}|${gen}` (single flight). */
 const inflight = appMap<string, Promise<{ v: Set<string>; complete: boolean }>>()
-/** Per app: one in-flight run per hook owner + organisation, kept until it SETTLES even when core
- *  stopped waiting (timeout): the next ask waits on it instead of starting another run. */
-const hookRuns = appMap<string, Promise<string[]>>()
+/** Per app: one in-flight run per hook owner, organisation, access stamp and reach generation,
+ *  kept until it SETTLES even when core stopped waiting (timeout): the next ask with the SAME
+ *  stamp and generation waits on it instead of starting another run. A run started before an
+ *  access change is never reused (its key no longer matches, and forget aborts and drops it). */
+interface HookRun {
+  run: Promise<string[]>
+  fn: PartnerReachFn
+  gen: number
+  abort: () => void
+}
+const hookRuns = appMap<string, HookRun>()
+
+/** Abort and drop every hook run still going (an access change or a hook (un)registered). */
+function dropHookRuns(): void {
+  for (const r of hookRuns.values()) r.abort()
+  hookRuns.clear()
+}
 const lastWarn = appBox<number>(() => 0)
 
 /** Test seam: whether an owner's hook may run (the loader's enabled flag). */
@@ -79,12 +93,13 @@ export function _resetPartnerReach(): void {
   hooks.clear()
   cache.clear()
   inflight.clear()
-  hookRuns.clear()
+  dropHookRuns()
 }
 
 /** Drop cached answers (one organisation's, or every one) here and in the access stamp. */
 export function forgetPartnerReach(orgId?: string): void {
   gen.value = gen.value + 1
+  dropHookRuns()
   if (orgId == null) cache.clear()
   else for (const k of [...cache.keys()]) if (k.split('|')[1] === up(orgId)) cache.delete(k)
 }
@@ -108,27 +123,43 @@ function withTimeout<T>(p: Promise<T>, ms: number, onTimeout?: () => void): Prom
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
 }
 
-/** The hook's run for this organisation: the one still going (even abandoned), else a new one. */
+/**
+ * The hook's run for this organisation: the one still going (even abandoned) when it was started
+ * by the same hook function under the same access stamp and reach generation, else a new one.
+ * In doubt a new run starts (fail closed: a stale run could answer a wider set).
+ */
 function hookRun(
   owner: string,
   fn: PartnerReachFn,
   orgItem: string,
-  workspace: string
-): { run: Promise<string[]>; abort: () => void } {
-  const key = `${currentTenantKey()}|${owner}|${orgItem}|${workspace}`
-  const running = hookRuns.get(key) as (Promise<string[]> & { abort?: () => void }) | undefined
-  if (running) return { run: running, abort: running.abort ?? (() => {}) }
+  workspace: string,
+  startGen: number,
+  stamp: string
+): HookRun {
+  const key = `${currentTenantKey()}|${owner}|${orgItem}|${workspace}|${stamp}|${startGen}`
+  const running = hookRuns.get(key)
+  if (running && running.fn === fn && running.gen === startGen && startGen === gen.value)
+    return running
+  if (running) {
+    running.abort()
+    hookRuns.delete(key)
+  }
   const ctl = new AbortController()
-  const run = Promise.resolve()
-    .then(() => fn(orgItem, workspace, { signal: ctl.signal }))
-    .finally(() => {
-      if (hookRuns.get(key) === run) hookRuns.delete(key)
-    }) as Promise<string[]> & { abort?: () => void }
-  run.abort = () => ctl.abort()
+  const entry: HookRun = {
+    run: Promise.resolve().then(() => fn(orgItem, workspace, { signal: ctl.signal })),
+    fn,
+    gen: startGen,
+    abort: () => ctl.abort()
+  }
   // An abandoned run that later fails must not surface as an unhandled rejection.
-  run.catch(() => {})
-  hookRuns.set(key, run)
-  return { run, abort: run.abort }
+  entry.run
+    .catch(() => {})
+    .finally(() => {
+      if (hookRuns.get(key) === entry) hookRuns.delete(key)
+    })
+  // Only a run of the current generation is offered for reuse.
+  if (startGen === gen.value) hookRuns.set(key, entry)
+  return entry
 }
 
 async function orgRow(
@@ -147,14 +178,16 @@ async function orgRow(
 
 async function hookIds(
   orgItem: string,
-  workspace: string
+  workspace: string,
+  startGen: number,
+  stamp: string
 ): Promise<{ ids: string[]; complete: boolean }> {
   const out: string[] = []
   let complete = true
   for (const [owner, fn] of [...hooks]) {
     try {
       if (!(await ownerEnabled(owner))) continue
-      const { run, abort } = hookRun(owner, fn, orgItem, workspace)
+      const { run, abort } = hookRun(owner, fn, orgItem, workspace, startGen, stamp)
       const ids = await withTimeout(run, PARTNER_REACH_HOOK_TIMEOUT_MS, abort)
       if (Array.isArray(ids)) for (const id of ids) if (UUID_RE.test(String(id))) out.push(up(id))
     } catch (err) {
@@ -326,6 +359,8 @@ export async function setPartnerVisibility(
 
 /** An answer with a failed hook is kept this long only (the next ask tries the hook again). */
 const INCOMPLETE_TTL_MS = 10_000
+/** Reads made again when access changes under them before giving up (nobody). */
+const STALE_READ_TRIES = 3
 
 /**
  * reachableStaff with whether every hook answered (`complete`): a caller that REMOVES people
@@ -335,32 +370,47 @@ export async function reachableStaffInfo(
   orgId: string
 ): Promise<{ ids: Set<string>; complete: boolean }> {
   if (!UUID_RE.test(String(orgId ?? ''))) return { ids: new Set(), complete: true }
-  const key = `${currentTenantKey()}|${up(orgId)}|${accessStamp()}`
-  const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < (hit.complete ? PARTNER_REACH_TTL_MS : INCOMPLETE_TTL_MS))
-    return { ids: hit.v, complete: hit.complete }
-  const flightKey = `${key}|${gen.value}`
-  let flight = inflight.get(flightKey)
-  if (!flight) {
-    flight = readReach(orgId, key).finally(() => {
-      if (inflight.get(flightKey) === flight) inflight.delete(flightKey)
-    })
-    inflight.set(flightKey, flight)
+  // An access change (stamp) or a forget (generation) while a read runs: its answer may be wider
+  // than allowed now, so it is never returned; read again. Still moving after that: nobody
+  // (fail closed, incomplete so the sync removes nobody).
+  for (let attempt = 0; attempt < STALE_READ_TRIES; attempt++) {
+    const stamp = String(accessStamp())
+    const startGen = gen.value
+    const key = `${currentTenantKey()}|${up(orgId)}|${stamp}`
+    const hit = cache.get(key)
+    if (hit && Date.now() - hit.at < (hit.complete ? PARTNER_REACH_TTL_MS : INCOMPLETE_TTL_MS))
+      return { ids: hit.v, complete: hit.complete }
+    const flightKey = `${key}|${startGen}`
+    let flight = inflight.get(flightKey)
+    if (!flight) {
+      const mine: Promise<{ v: Set<string>; complete: boolean }> = readReach(
+        orgId,
+        key,
+        stamp
+      ).finally(() => {
+        if (inflight.get(flightKey) === mine) inflight.delete(flightKey)
+      })
+      flight = mine
+      inflight.set(flightKey, flight)
+    }
+    const got = await flight
+    if (gen.value === startGen && String(accessStamp()) === stamp)
+      return { ids: got.v, complete: got.complete }
   }
-  const got = await flight
-  return { ids: got.v, complete: got.complete }
+  return { ids: new Set(), complete: false }
 }
 
 async function readReach(
   orgId: string,
-  key: string
+  key: string,
+  stamp: string
 ): Promise<{ v: Set<string>; complete: boolean }> {
   const started = gen.value
   const org = await orgRow(orgId)
   let v = new Set<string>()
   let complete = true
   if (org?.active) {
-    const hooked = await hookIds(org.linkedItem, org.workspaceId)
+    const hooked = await hookIds(org.linkedItem, org.workspaceId, started, stamp)
     complete = hooked.complete
     const ids = new Set<string>([
       ...hooked.ids,
