@@ -110,15 +110,16 @@ import {
   forgetPartnerAccount,
   PARTNER_DUMMY_USER_ID,
   partnerAccountState,
-  registerPartnerAccountCheck,
-  registerPartnerSecondFactor,
+  registerCorePartnerSecondFactor,
+  registerPartnerAccountCheckForTest,
   resetPartnerAccountsForTest,
   setPartnerPassword
 } from '../services/partner-accounts.js'
 import {
   allowPartnerRoutes,
   partnerHostGate,
-  resetPartnerHostsForTest
+  resetPartnerHostsForTest,
+  setStaticPartnerHostsForTest
 } from '../services/partner-hosts.js'
 import { authRoutes } from './auth.js'
 import { startPartnerSetupSession } from './partner-auth.js'
@@ -278,13 +279,13 @@ const get = (url: string, headers: Record<string, string>, cookie?: string) =>
   app.inject({ method: 'GET', url, headers: { ...headers, ...(cookie ? { cookie } : {}) } })
 
 beforeAll(async () => {
-  resetPartnerHostsForTest({
-    PARTNER_HOSTS: JSON.stringify([
+  setStaticPartnerHostsForTest(
+    [
       { host: 'portal.test', workspace: 'WS-PARTNER', routes: ['/api/portal/'] },
       { host: 'other.test', workspace: 'WS-OTHER', routes: ['/api/portal/'] }
-    ]),
-    PARTNER_HOST_PROOF: PROOF
-  })
+    ],
+    PROOF
+  )
   allowPartnerRoutes(['/api/portal/'])
   app = await build()
 })
@@ -304,14 +305,16 @@ beforeEach(() => {
   h.revoked = []
   h.rolesOff = new Set()
   resetPartnerAccountsForTest()
-  registerPartnerAccountCheck(async (id) => {
+  registerPartnerAccountCheckForTest(async (id) => {
     h.asked.push(id)
     const s = h.states[id.toUpperCase()]
     if (s === 'throw') throw new Error('check failed')
     const until = h.setupUntil[id.toUpperCase()]
     return s && until !== undefined ? { state: s, setupUntil: until } : (s ?? null)
   })
-  registerPartnerSecondFactor(async (id) => (h.emailFactor.has(id.toUpperCase()) ? 'email' : null))
+  registerCorePartnerSecondFactor(async (id) =>
+    h.emailFactor.has(id.toUpperCase()) ? 'email' : null
+  )
   user('U-STAFF', 'staff@intranet.test', { role: 'R-ADMIN', static_token: 'staff-static-1234' })
   user('U-PT', 'pt@supplier.test', { totp_enabled: true, totp_secret: 'S' })
   user('U-PN', 'pn@supplier.test')
@@ -859,13 +862,13 @@ describe('partner hosts off', () => {
       const staff = await login(INTERNAL, 'staff@intranet.test')
       expect(staff.json()).toEqual({ ok: true })
     } finally {
-      resetPartnerHostsForTest({
-        PARTNER_HOSTS: JSON.stringify([
+      setStaticPartnerHostsForTest(
+        [
           { host: 'portal.test', workspace: 'WS-PARTNER', routes: ['/api/portal/'] },
           { host: 'other.test', workspace: 'WS-OTHER', routes: ['/api/portal/'] }
-        ]),
-        PARTNER_HOST_PROOF: PROOF
-      })
+        ],
+        PROOF
+      )
       allowPartnerRoutes(['/api/portal/'])
     }
   })

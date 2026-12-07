@@ -2,7 +2,11 @@ import { randomBytes } from 'node:crypto'
 import http from 'node:http'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { PARTNER_PROOF_HEADER, resetPartnerHostsForTest } from '../../services/partner-hosts.js'
+import {
+  PARTNER_PROOF_HEADER,
+  resetPartnerHostsForTest,
+  setStaticPartnerHostsForTest
+} from '../../services/partner-hosts.js'
 import { partnerApiRoutes } from './index.js'
 
 // GET /api/partner/events over a real socket: partner host only, signed in as a partner, the
@@ -61,10 +65,7 @@ vi.mock('../../services/traffic-taps/realtime.js', () => ({ trackSse: vi.fn() })
 let app: FastifyInstance
 let base = ''
 beforeAll(async () => {
-  resetPartnerHostsForTest({
-    PARTNER_HOSTS: JSON.stringify([{ host: HOST, workspace: WS, routes: [] }]),
-    PARTNER_HOST_PROOF: PROOF
-  })
+  setStaticPartnerHostsForTest([{ host: HOST, workspace: WS, routes: [] }], PROOF)
   app = Fastify({ logger: false })
   app.decorate('redis', redis as never)
   await app.register(partnerApiRoutes, { prefix: '/api/partner' })

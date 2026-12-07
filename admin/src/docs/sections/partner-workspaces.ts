@@ -81,8 +81,14 @@ export const partnerWorkspacesGuide: DocSection = {
         'overwrite `Host`, `X-Forwarded-Host` and `X-Forwarded-For` (never pass the client’s copies),',
         'set `x-nivaro-partner-proof` to the proof for that host (from the admin UI),',
         'set `x-nivaro-partner-host` to the partner host name, overwriting any client copy,',
-        'forward only the partner allowlist: `/api/partner/`, `/api/auth/login/password`, `/api/auth/totp`, `/api/auth/email-code`, `/api/auth/password-reset`, `/api/auth/logout`, `/api/auth/me`, `/api/two-factor/setup|verify|status` and `/api/version`; serve or proxy every other path to your front end.'
+        'forward only the partner allowlist: `/api/partner/`, `/api/auth/login/password`, `/api/auth/totp`, `/api/auth/email-code`, `/api/auth/password-reset`, `/api/auth/logout`, `/api/auth/me`, `/api/two-factor/setup|verify|status` and `/api/version`; serve or proxy every other path to your front end,',
+        'never forward the partner host’s traffic to the internal host name, and never add the proof on the internal host,',
+        'serve the partner site over HTTPS only (sign-in cookies are host-only and Secure).'
       ]
+    },
+    {
+      type: 'p',
+      text: 'The host the request names comes from the `x-nivaro-partner-host` header the edge sets when the request carries a valid proof (case, port and a trailing dot ignored; empty, unknown or duplicated = no match), otherwise from the request host (`X-Forwarded-Host` when `TRUST_PROXY` trusts the hop). Use the header whenever another proxy sits between the edge and the API: Traefik v3, for one, rewrites `X-Forwarded-Host` from an untrusted hop to the host it received, and the request would then match no partner host. The proof header and `x-nivaro-partner-host` are removed from the request as soon as they are judged, so logs, traces, replays and handlers never see them. Rotate the proof like any other secret: rotate it on the Hosts tab and change it on the proxy together.'
     },
     {
       type: 'p',
@@ -90,11 +96,57 @@ export const partnerWorkspacesGuide: DocSection = {
     },
     {
       type: 'p',
-      text: 'A request carrying a valid proof is always a partner request and never reaches an internal route. A proof header that is present but wrong gets the strictest policy (everything answers 404). Without a proof header a request is internal, whatever its host. In cloud mode a request that did not come from the edge but carries partner headers answers 404, even on paths that need no tenant. The environment variables `PARTNER_HOSTS` (JSON list of `{host, workspace, routes, origin?}`) and `PARTNER_HOST_PROOF` (a shared secret of at least 32 characters) still work as an override on self-hosted instances (they are ignored in cloud mode and on a Hub shared deployment): a host named in `PARTNER_HOSTS` is judged by the environment proof alone and its database row is never read.'
+      text: 'A request carrying a valid proof is always a partner request and never reaches an internal route. A proof header that is present but wrong gets the strictest policy (everything answers 404). Without a proof header a request is internal, whatever its host. In cloud mode a request that did not come from the edge but carries partner headers answers 404, even on paths that need no tenant. The old environment variables `PARTNER_HOSTS` and `PARTNER_HOST_PROOF` are gone: they are ignored, and the API logs one boot warning (“ignored: use Partner workspaces → Hosts”) when either is set. Add the host on the Hosts tab instead; each host carries its own proof.'
     },
     {
       type: 'p',
       text: '**Nivaro Cloud.** The edge is the Cloudflare Worker, and a partner host must be your own domain (for example `suppliers.example.com`). Add it on the Hosts tab and in the control panel. In cloud, Rotate proof is refused (409 `PARTNER_HOST_CLOUD_PROOF`) and an admin cannot set the host active (409 `PARTNER_HOST_CLOUD_ACTIVATION`): the Worker derives the proof itself and the control plane pushes its hash to your tenant, which activates the host. Non-API paths on the host are proxied to the front-end origin set on the workspace, so the browser sees one origin and the session cookie stays first-party and host-only.'
+    },
+    { type: 'h2', id: 'partner-workspaces-signin', text: 'Signing in on a partner host' },
+    {
+      type: 'table',
+      head: ['Route', 'Purpose'],
+      rows: [
+        ['`POST /api/auth/login/password`', 'Email + password sign-in'],
+        ['`POST /api/auth/totp`', 'Finish a sign-in with an authenticator code'],
+        ['`POST /api/auth/email-code/send` · `/verify`', 'The emailed 6-digit code (below)'],
+        [
+          '`POST /api/two-factor/setup` · `/verify`, `GET /api/two-factor/status`',
+          'Set up an authenticator (never `/disable`: the second factor is mandatory there)'
+        ],
+        ['`POST /api/auth/password-reset/request` · `/complete`', 'Forgotten password (below)'],
+        ['`POST /api/auth/logout`, `GET /api/auth/me`, `GET /api/version`', 'Sign-out, identity'],
+        ['`/api/partner/*`', 'The partner API (below)'],
+        [
+          'Routes an extension opens with `ctx.partnerHosts.allowRoutes`',
+          'The extension’s own portal routes'
+        ]
+      ]
+    },
+    {
+      type: 'p',
+      text: 'Never on a partner host, listed or not: sockets (`/socket.io`), GraphQL (`/api/graphql*`), the admin app, `/api/files`, and any `Authorization` header (static tokens, API keys, View-as, phone and OAuth tokens are all refused there: only a browser session made on that host works).'
+    },
+    {
+      type: 'ul',
+      items: [
+        'Core keeps the partner accounts: a person is a partner account when they are a member of an organisation of a partner workspace. They are ordinary `nivaro_users` rows with a password and one of the states `active`, `pending` (signs in only to finish setting up), or `disabled` (refused everywhere, sessions end).',
+        'A session made on a partner host is used only on that host. The same cookie on the internal host or another partner host is refused (and kept, so a copied cookie cannot be used to end it). A partner account is refused on every internal path, whatever signed it in: sessions, every kind of token, sockets, GraphQL over WebSocket and the event streams.',
+        'Put partner accounts in a role with app access OFF. On its partner host an `active` or `pending` partner account is admitted whatever its role says about app access; everywhere else the role keeps it out too.',
+        'The second factor is mandatory: an authenticator (TOTP) or, where the workspace allows it, an emailed code. An account without one gets a setup-only session that reaches only the second-factor routes; once the factor is proved by that same session and the account is `active`, the session is upgraded on a new session id. A full partner session cannot change its second factor through `/api/two-factor/*` (`403 PARTNER_FACTOR_LOCKED`); the self-service path is `POST /api/partner/me/authenticator` and `/confirm`.',
+        '`GET /api/auth/me` on a partner host answers only `{ id, email, first_name, last_name, totp_enabled }` (plus `partner_setup: true` for a setup-only session): nothing about roles, permissions or the internal app.',
+        'Partner accounts are never offered as people: the people directory, every person picker, the People results of global search, announcement audiences (mail and SMS) and required help videos leave them out. If the account list cannot be read, announcements refuse to send with `503 PARTNER_LIST_UNAVAILABLE` rather than reach a partner account; pickers and search skip the filter for that call (one warning in the log).',
+        'If the account check fails (database down, timeout of 2 seconds) the request is refused with `PARTNER_ACCOUNT_UNKNOWN` and the session is kept; on internal paths a verdict under 5 minutes old still stands, so a short blip signs no staff out.',
+        'Sign-in limits on a partner host fail CLOSED: when Redis cannot be read, the password, authenticator and emailed-code steps answer `503 SIGN_IN_UNAVAILABLE` with `Retry-After`. The internal host keeps failing open.'
+      ]
+    },
+    {
+      type: 'p',
+      text: '**Emailed code.** When the password step answers `{ "ok": true, "email_code_required": true }`, the client asks `POST /api/auth/email-code/send` (`200 { ok, expires_in }`; `429 CODE_SEND_LIMIT` with `Retry-After`; `400 NO_PENDING`; `400 NOT_IN_SETUP`), then `POST /api/auth/email-code/verify` with `{ "code": "123456" }` (`200 { ok, returnTo }`; `401 CODE_WRONG`; `401 CODE_RESTART` after 5 wrong codes; `400 NO_CODE` when it expired). Six digits, valid 10 minutes, works once, at most 3 codes per account in 15 minutes. A sign-in waiting for its code lapses 15 minutes after the password step, and at once when the password changes. A sign-in waiting for an authenticator code never gets an emailed code. In test mode the catch inbox or test recipient copy carries the REAL code: treat it as sensitive.'
+    },
+    {
+      type: 'p',
+      text: '**Forgotten password.** `POST /api/auth/password-reset/request` with `{ "email" }` always answers `202` with the same words. A link is mailed only to an `active` or `pending` partner account, as `<origin>/reset#token=…` (the host’s configured origin, else `https://<partner host>`; nothing in it ever comes from the request). The portal must serve its reset page at `/reset` and read the token from the fragment. `POST /api/auth/password-reset/complete` with `{ "token", "password" }` answers `204`, `400 PASSWORD_TOO_SHORT` (under 12 characters; the link is not used up) or `400 RESET_LINK_INVALID`. A link is valid 30 minutes, works once, and only on the host it was sent for; setting the password ends every session and phone of that person.'
     },
     { type: 'h2', id: 'partner-workspaces-sharing', text: 'Sharing records, three ways' },
     {
@@ -332,7 +384,7 @@ const stream = nivaro.partner.events((e) => {
         '`ctx.partners.comments({ collection, items, orgItem?, workspace? })`: the organisation threads of up to 500 records, each comment with its organisation, author, `fromPartner`, plain text, `replyTo` and times. `ctx.partners.comment({ collection, item, orgItem, text, by, replyTo?, firstReplyOnly?, quiet? })` posts a staff comment into that organisation’s thread (`firstReplyOnly` makes at most one staff reply to a comment, even when two people answer at once); `ctx.partners.editComment({ id, text, by })` edits a staff comment there and keeps its versions. A partner’s own comment fires `ctx.comments.onCreated` with `partnerOrgId` and `partnerOrgItem` set, for every listener: filter on `partnerOrgId` if yours does not handle partner comments. Comment ids and `replyTo` are always lower-case.',
         '`ctx.partners.shareFile({ collection, item, fileId, orgItem, as?, by? })`, `unshareFile({ collection, item, orgItem, fileId? })` and `fileShares({ collection, item, orgItem? })`: file shares made by the extension (`code`, shown to the partner as from staff; `unshareFile` removes only these) or on behalf of a member who uploaded (`partner_upload`).',
         '**Retention.** Partner people are never retention candidates, like machine accounts; staff or their organisation’s admins turn them off. The nightly directory check skips them too.',
-        'The older extension account hooks (`registerAccountCheck`, `registerSecondFactor`, `registerAccountLister`, `startSetupSession`, `setPassword`) are deprecated: partner workspaces replace extension-managed accounts.'
+        '`ctx.partnerHosts.allowRoutes(prefixes)` opens the extension’s own prefixes on every partner host; `accountChanged(userId)` forgets the cached account verdict (a disable applies at once); `endSessions(userId)` ends every session and phone of a partner account; `sendFile(reply, fileId, { filename? })` streams a stored file as an attachment with the core serving safety (no reader check: judge access first; use `compress: false` on the route); `storeFile({ buffer, filename, mime?, maxBytes? }, userId)` stores an upload through the core files service with that partner account as the uploader.'
       ]
     },
     { type: 'h2', id: 'partner-workspaces-security', text: 'Security model' },

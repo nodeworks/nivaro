@@ -3,7 +3,11 @@ import multipart from '@fastify/multipart'
 import Fastify, { type FastifyInstance } from 'fastify'
 import type { Knex } from 'knex'
 import { expect, vi } from 'vitest'
-import { PARTNER_PROOF_HEADER, resetPartnerHostsForTest } from '../../services/partner-hosts.js'
+import {
+  PARTNER_PROOF_HEADER,
+  resetPartnerHostsForTest,
+  setStaticPartnerHostsForTest
+} from '../../services/partner-hosts.js'
 
 /**
  * Shared harness for the partner route tests (src/routes/partner/*.test.ts; not a test file).
@@ -255,10 +259,7 @@ async function schema() {
 }
 
 export async function boot(routes: (a: FastifyInstance) => Promise<void>): Promise<void> {
-  resetPartnerHostsForTest({
-    PARTNER_HOSTS: JSON.stringify([{ host: HOST, workspace: WS, routes: [] }]),
-    PARTNER_HOST_PROOF: PROOF
-  })
+  setStaticPartnerHostsForTest([{ host: HOST, workspace: WS, routes: [] }], PROOF)
   await schema()
   const { partnerErrorHandler, partnerHostOnly, partnerNotFound } = await import(
     '../../routes/partner/guard.js'

@@ -9,7 +9,7 @@ import {
   type PartnerAccountAnswer,
   registerCorePartnerAccountCheck,
   registerCorePartnerAccountLister,
-  registerPartnerSecondFactor
+  registerCorePartnerSecondFactor
 } from '../partner-accounts.js'
 import { onPermissionCacheReset } from '../permission-cache.js'
 import { emitPartnerEvent } from './bus.js'
@@ -28,7 +28,7 @@ import type { PartnerCaller } from './types.js'
  *    markPartnerEmailFactor; partnerMemberState is the one rule); a 'disabled' member or organisation (or an organisation
  *    row that is gone) = 'disabled' (still a partner account: refused everywhere); no member
  *    row = null.
- *  - coreEmailFactor is core's second-factor check (registerPartnerSecondFactor): 'email' for a
+ *  - coreEmailFactor is core's second-factor check (registerCorePartnerSecondFactor): 'email' for a
  *    member whose emailed code is set up (email_factor, set by markPartnerEmailFactor when a
  *    setup-only session proves an emailed code), never in an 'app_only' workspace.
  *  - Tables missing (an install before 603, SKIP_BOOT_MIGRATIONS) = nobody is a partner here:
@@ -153,7 +153,7 @@ async function corePartnerAccountIds(): Promise<string[]> {
 export function registerCorePartnerAccounts(): void {
   registerCorePartnerAccountCheck(corePartnerAccountAnswer)
   registerCorePartnerAccountLister(corePartnerAccountIds)
-  registerPartnerSecondFactor(coreEmailFactor)
+  registerCorePartnerSecondFactor(coreEmailFactor)
 }
 
 /** Core's second-factor check: 'email' for a member whose emailed code is set up, in a

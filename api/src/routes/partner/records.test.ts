@@ -340,10 +340,7 @@ beforeAll(async () => {
     slug: 'supplier_form'
   })
 
-  hosts.resetPartnerHostsForTest({
-    PARTNER_HOSTS: JSON.stringify([{ host: HOST, workspace: WS, routes: [] }]),
-    PARTNER_HOST_PROOF: PROOF
-  })
+  hosts.setStaticPartnerHostsForTest([{ host: HOST, workspace: WS, routes: [] }], PROOF)
   app = Fastify({ logger: false })
   app.decorate('redis', fakeRedis as never)
   await app.register(partnerApiRoutes, { prefix: '/api/partner' })

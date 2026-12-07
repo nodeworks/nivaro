@@ -12,11 +12,6 @@ const env = vi.hoisted(() => {
   process.env.DB_CLIENT = 'sqlite'
   process.env.DB_DATABASE = `${dir}/app.db`
   process.env.CRON_TICKS = 'off'
-  // An env-configured (extension-managed) partner host, the EFP way: no core workspace.
-  process.env.PARTNER_HOSTS = JSON.stringify([
-    { host: 'envportal.test', workspace: null, routes: ['/api/env-portal/'] }
-  ])
-  process.env.PARTNER_HOST_PROOF = 'b7d1e9a3c5f2048b7d1e9a3c5f2048b7d1e9a3c5'
   return { dir }
 })
 // setup.ts stands in for the database everywhere; this file needs the real one.
@@ -52,12 +47,13 @@ import { registerJsonBodyParser } from '../../../lib/json-body.js'
 import { partnerNamespaceGuard } from '../../../routes/partner/namespace.js'
 import { forgetPartnerConfig } from '../../../services/partner/config.js'
 import { registerCorePartnerAccounts } from '../../../services/partner/membership.js'
-import { registerPartnerAccountCheck } from '../../../services/partner-accounts.js'
+import { registerPartnerAccountCheckForTest } from '../../../services/partner-accounts.js'
 import {
   PARTNER_PROOF_HEADER,
   partnerHostEarlyGate,
   partnerHostLateGate,
-  resetPartnerHostsForTest
+  resetPartnerHostsForTest,
+  setStaticPartnerHostsForTest
 } from '../../../services/partner-hosts.js'
 
 /**
@@ -559,9 +555,14 @@ async function seed() {
 
 async function buildApp() {
   registerCorePartnerAccounts()
-  // The env host's people are an extension's partner accounts (no core membership).
-  registerPartnerAccountCheck(async (userId: string) => (userId === ENVP ? 'active' : null))
-  resetPartnerHostsForTest(process.env)
+  // A host with no core workspace (the retired env / extension-managed shape, kept as a static
+  // test host) whose people have no core membership.
+  registerPartnerAccountCheckForTest(async (userId: string) => (userId === ENVP ? 'active' : null))
+  setStaticPartnerHostsForTest(
+    [{ host: ENV_HOST, workspace: null, routes: ['/api/env-portal/'] }],
+    ENV_PROOF,
+    process.env
+  )
   app = Fastify({ logger: false, trustProxy: true })
   // As server.ts: core owns /api/partner/.
   app.addHook('onRoute', partnerNamespaceGuard)
@@ -1255,7 +1256,7 @@ describe('outsider: organisation A against the partner wall', () => {
     expect(wrong).toEqual([])
   })
 
-  it('an env-configured (extension) partner host reaching /api/partner/* is refused: no core membership', async () => {
+  it('a partner host with no core workspace reaching /api/partner/* is refused: no core membership', async () => {
     const sid = signIn(ENVP, ENV_HOST)
     // The session itself is good on its host (sign-in set answers there).
     const me = await call('GET', '/api/auth/me', { host: ENV_HOST, sid })

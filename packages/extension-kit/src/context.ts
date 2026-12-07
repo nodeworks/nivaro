@@ -640,71 +640,17 @@ export interface ExtensionContext {
     /** The environments this extension refreshes, the allowed directions and its runbooks. */
     registerRefresh(decl: import('./environments.js').EnvRefreshDecl): void
   }
-  /** Partner hosts (PARTNER_HOSTS + PARTNER_HOST_PROOF): an internet-facing host name on which
-   *  only listed routes answer. Optional: older APIs do not offer it. */
+  /** Partner hosts (Partner workspaces → Hosts): an internet-facing host name on which only
+   *  listed routes answer. Optional: older APIs do not offer it. Partner accounts themselves
+   *  (who they are, their second factor, their password) are core's: the old extension account
+   *  hooks (registerAccountCheck, registerSecondFactor, registerAccountLister, startSetupSession,
+   *  setPassword) are gone. */
   partnerHosts?: {
     /** Path prefixes this extension serves on EVERY configured partner host (a prefix ending in
      *  '/' matches anything under it). Sockets and GraphQL never answer there, listed or not.
      *  A no-op when no partner host is configured. */
     allowRoutes(prefixes: string[]): void
-    /** Which users are partner accounts, and their state: 'active' (signs in on a partner host
-     *  with a second factor), 'pending' (signs in only to set up its second factor), 'disabled'
-     *  (refused everywhere; sessions end), null = not a partner account. A partner account never
-     *  signs in on an internal host. Answer the bare state, or `{ state, setupUntil }`: a
-     *  password-only setup session (no second factor yet) opens, and stays open, only before
-     *  `setupUntil`; a 'pending' account without one may set up within 24 h of its created_at;
-     *  an 'active' account without a factor (after a staff reset) ONLY with a future
-     *  `setupUntil`. Each call has 2 s; a failure is not asked again for 5 s. Several checks:
-     *  the first non-null answer wins. Runs whenever registered (partner hosts off = no partner
-     *  sign-in anywhere; partner accounts are still kept off internal paths). A check that
-     *  throws refuses on a partner host; on internal paths a cached answer under 5 minutes old
-     *  stands, else the person is refused. Cached about 30 s per user; call accountChanged
-     *  after a change that must apply at once.
-     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
-    registerAccountCheck(
-      fn: (userId: string) => Promise<
-        | 'active'
-        | 'pending'
-        | 'disabled'
-        | null
-        | {
-            state: 'active' | 'pending' | 'disabled'
-            setupUntil?: Date | string | number | null
-          }
-      >
-    ): void
-    /** A second factor this extension provides: answer 'email' when the account has its emailed
-     *  code set up. Core TOTP (`totp_enabled`) always counts; 'totp' from here does not.
-     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
-    registerSecondFactor(fn: (userId: string) => Promise<'totp' | 'email' | null>): void
-    /** Every partner account's user id (any state). Bulk people lists leave them out: the people
-     *  directory and every person picker (mentions, assignees, owners, chat), announcement
-     *  audiences (mail and SMS) and required help videos. A single notifyUser to one id is not
-     *  filtered. Read about every 30 s; a lister that fails keeps the last list (none read yet =
-     *  the list or audience fails rather than include partner accounts). Answer [] when the
-     *  extension's tables are not there.
-     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
-    registerAccountLister?(fn: () => Promise<Iterable<string>>): void
-    /** Open a SETUP-ONLY session on `req` (a request on a partner host) for a partner account
-     *  that just proved who it is another way — e.g. accepted an invitation and set its password
-     *  with setPassword — so it goes straight on to choosing a second factor. Same session a
-     *  password sign-in gives an account with no factor yet (new session id). Throws a coded
-     *  error (with statusCode) when the request is not on a partner host (NOT_ON_PARTNER_HOST),
-     *  the account is not a partner account (NOT_A_PARTNER_ACCOUNT), the check failed
-     *  (PARTNER_CHECK_FAILED), or it is not waiting for its set-up (PARTNER_SETUP_CLOSED).
-     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
-    startSetupSession?(req: unknown, userId: string): Promise<void>
-    /** Set a partner account's password: at least 12 characters, the core hash; ends that
-     *  person's other sessions and phones (`keepSession` = a session id to keep). Throws a coded
-     *  error (PASSWORD_TOO_SHORT, PASSWORD_TOO_LONG, NOT_A_PARTNER_ACCOUNT,
-     *  PARTNER_CHECK_FAILED, NOT_FOUND).
-     *  @deprecated Partner workspaces replace extension-managed accounts; removed after EFP moves. */
-    setPassword(
-      userId: string,
-      password: string,
-      opts?: { keepSession?: string | null }
-    ): Promise<void>
-    /** Forget the cached account check for this person (this process), so a disable or a newly
+    /** Forget the cached account verdict for this person (this process), so a disable or a newly
      *  set-up factor applies on their next request. */
     accountChanged(userId: string): void
     /** End every session and phone of a partner account on every replica (the core revoke

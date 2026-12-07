@@ -666,7 +666,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(integrationPartnersRoutes)
   await app.register(authRoutes, { prefix: '/auth' })
   // Partner hosts: emailed sign-in code + password reset. Always mounted — partner hosts come from
-  // each app's database (env PARTNER_HOSTS is only an override) — and every one of these routes
+  // each app's database (Partner workspaces → Hosts) — and every one of these routes
   // answers 404 off a (non-strict) partner host (routes/partner-auth.ts livePartnerHost).
   await app.register(partnerAuthRoutes, { prefix: '/auth' })
   // Partner workspaces: the partner API (answers only on a partner host; routes/partner/guard.ts)

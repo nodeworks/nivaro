@@ -229,8 +229,8 @@ export async function resolveWorkspace(req: FastifyRequest, _reply: FastifyReply
   // Header first (API clients, the admin app), then the user's
   // current_workspace, then the default. The header is honoured only for a
   // workspace the caller belongs to (workspaceAllowed).
-  // A partner host pins its own workspace (PARTNER_HOSTS `workspace`, or the database host's
-  // partner workspace): the x-workspace header and the person's current workspace are never read
+  // A partner host pins its own workspace (the database host's partner
+  // workspace, Partner workspaces → Hosts): the x-workspace header and the person's current workspace are never read
   // there; no workspace set = the default.
   const partner = partnerHostOf(req)
   if (partner) {

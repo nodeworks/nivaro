@@ -122,14 +122,15 @@ import { verifyPassword } from '../auth/password-hash.js'
 import { buildRedisStore } from '../auth/session.js'
 import { authenticate } from '../middleware/authenticate.js'
 import {
-  registerPartnerAccountCheck,
-  registerPartnerSecondFactor,
+  registerCorePartnerSecondFactor,
+  registerPartnerAccountCheckForTest,
   resetPartnerAccountsForTest
 } from '../services/partner-accounts.js'
 import {
   allowPartnerRoutes,
   partnerHostGate,
-  resetPartnerHostsForTest
+  resetPartnerHostsForTest,
+  setStaticPartnerHostsForTest
 } from '../services/partner-hosts.js'
 import { authRoutes } from './auth.js'
 import { partnerAuthRoutes } from './partner-auth.js'
@@ -308,8 +309,8 @@ const lastCode = () => String(h.mails.at(-1)?.data?.code ?? '')
 const wrong = (code: string) => (code === '000000' ? '000001' : '000000')
 
 beforeAll(async () => {
-  resetPartnerHostsForTest({
-    PARTNER_HOSTS: JSON.stringify([
+  setStaticPartnerHostsForTest(
+    [
       { host: 'portal.test', workspace: null, routes: ['/api/portal/'] },
       {
         host: 'other.test',
@@ -317,9 +318,9 @@ beforeAll(async () => {
         routes: ['/api/portal/'],
         origin: 'https://other.test:8443'
       }
-    ]),
-    PARTNER_HOST_PROOF: PROOF
-  })
+    ],
+    PROOF
+  )
   allowPartnerRoutes(['/api/portal/'])
   app = await build()
 })
@@ -339,13 +340,15 @@ beforeEach(() => {
   h.mails = []
   h.mailFails = 0
   resetPartnerAccountsForTest()
-  registerPartnerAccountCheck(async (id) => {
+  registerPartnerAccountCheckForTest(async (id) => {
     const s = h.states[id.toUpperCase()]
     if (s === 'throw') throw new Error('check failed')
     const until = h.setupUntil[id.toUpperCase()]
     return s && until !== undefined ? { state: s, setupUntil: until } : (s ?? null)
   })
-  registerPartnerSecondFactor(async (id) => (h.emailFactor.has(id.toUpperCase()) ? 'email' : null))
+  registerCorePartnerSecondFactor(async (id) =>
+    h.emailFactor.has(id.toUpperCase()) ? 'email' : null
+  )
   user('U-STAFF', 'staff@intranet.test', { role: 'R-ADMIN' })
   user('U-PT', 'pt@supplier.test', { totp_enabled: true, totp_secret: 'S' })
   user('U-PE', 'pe@supplier.test')

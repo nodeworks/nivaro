@@ -61,7 +61,8 @@ import {
   partnerHostEarlyGate,
   partnerHostLateGate,
   partnerRouteAllowed,
-  resetPartnerHostsForTest
+  resetPartnerHostsForTest,
+  setStaticPartnerHostsForTest
 } from '../services/partner-hosts.js'
 
 /**
@@ -87,10 +88,6 @@ const HOST: PartnerHost = {
   workspace: null,
   routes: ['/api/partner-portal/']
 }
-const ENV = {
-  PARTNER_HOSTS: JSON.stringify([HOST]),
-  PARTNER_HOST_PROOF: PROOF
-} as NodeJS.ProcessEnv
 const INTERNAL = 'intranet.test'
 
 type Route = { method: string; url: string; path: string }
@@ -105,9 +102,7 @@ function fill(url: string): string {
 const savedEnv = { ...process.env }
 
 beforeAll(async () => {
-  resetPartnerHostsForTest(ENV)
-  // Configured, so routes/index.ts mounts the partner sign-in routes (routes/partner-auth.ts).
-  Object.assign(process.env, ENV)
+  setStaticPartnerHostsForTest([HOST], PROOF)
   app = Fastify({ logger: false, trustProxy: true })
   app.addHook('onRoute', (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method]

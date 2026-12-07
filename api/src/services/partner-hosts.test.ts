@@ -43,7 +43,6 @@ vi.mock('../db/index.js', () => ({
 
 import {
   allowPartnerRoutes,
-  loadPartnerHosts,
   PARTNER_ALWAYS,
   PARTNER_API_PREFIX,
   PARTNER_EDGE_HOST_HEADER,
@@ -53,74 +52,104 @@ import {
   partnerHostGate,
   partnerHostLateGate,
   partnerHostOf,
-  partnerHostsProblem,
+  partnerHostsEnvWarning,
   partnerOrigin,
   partnerRawRequest,
   partnerRouteAllowed,
   resetPartnerHostsForTest,
-  rotatePartnerHostProof
+  rotatePartnerHostProof,
+  setStaticPartnerHostsForTest
 } from './partner-hosts.js'
 
 const PROOF = '7c1e9a4f0b2d58e3a6c9f1b0d4e7a2c5'
-const HOSTS = JSON.stringify([
+// The test-only static hosts (setStaticPartnerHostsForTest), judged by PROOF alone.
+const STATIC_HOSTS = [
   { host: 'portal.test', workspace: 'ws-portal', routes: ['/api/portal/'] },
   { host: 'Partners.Example.com:8443', workspace: null, routes: ['/api/partner'] }
-])
-const ENV = { PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: PROOF } as NodeJS.ProcessEnv
+]
+const useStatic = () => setStaticPartnerHostsForTest(STATIC_HOSTS, PROOF)
+// The retired environment settings: ignored everywhere now.
+const RETIRED_ENV = {
+  PARTNER_HOSTS: JSON.stringify(STATIC_HOSTS),
+  PARTNER_HOST_PROOF: PROOF
+} as NodeJS.ProcessEnv
 
 afterEach(() => resetPartnerHostsForTest())
 
-describe('loadPartnerHosts', () => {
-  it('is empty with nothing set', () => {
-    expect(loadPartnerHosts({})).toEqual([])
+describe('the retired PARTNER_HOSTS / PARTNER_HOST_PROOF settings', () => {
+  it('say nothing when neither is set (or both are blank)', () => {
+    expect(partnerHostsEnvWarning({})).toBeNull()
+    expect(partnerHostsEnvWarning({ PARTNER_HOSTS: '  ', PARTNER_HOST_PROOF: '' })).toBeNull()
   })
 
-  it('is empty without a proof, or with a short or weak one', () => {
-    expect(loadPartnerHosts({ PARTNER_HOSTS: HOSTS })).toEqual([])
-    for (const weak of [
-      'short',
-      PROOF.slice(0, 31),
-      'a'.repeat(32),
-      'abcabcabcabcabcabcabcabcabcabcabcabc',
-      'change_this_to_a_long_random_string_minimum_32_chars'
-    ])
-      expect(loadPartnerHosts({ PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: weak }), weak).toEqual([])
-    expect(
-      partnerHostsProblem({ PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: 'a'.repeat(32) })
-    ).toMatch(/weak/)
-  })
-
-  it('is empty in cloud mode and on a Hub shared deployment', () => {
-    expect(loadPartnerHosts({ ...ENV, CLOUD_META_DB_URL: 'postgres://meta' })).toEqual([])
-    expect(loadPartnerHosts({ ...ENV, HUB_SHARED_DEPLOYMENT: 'shared-1' })).toEqual([])
-  })
-
-  it('is empty when PARTNER_HOSTS is not a JSON array', () => {
-    expect(loadPartnerHosts({ ...ENV, PARTNER_HOSTS: '{nope' })).toEqual([])
-    expect(loadPartnerHosts({ ...ENV, PARTNER_HOSTS: '{"host":"a.test"}' })).toEqual([])
-  })
-
-  it('parses two hosts, lowercased, without the port or a trailing dot', () => {
-    expect(loadPartnerHosts(ENV)).toEqual([
-      { host: 'portal.test', workspace: 'ws-portal', routes: ['/api/portal/'] },
-      { host: 'partners.example.com', workspace: null, routes: ['/api/partner'] }
-    ])
-    expect(
-      loadPartnerHosts({ ...ENV, PARTNER_HOSTS: '[{"host":"Portal.Test.:443"}]' })[0].host
-    ).toBe('portal.test')
-  })
-
-  it('drops an entry with no host and route entries that are not paths', () => {
-    const env = {
-      ...ENV,
-      PARTNER_HOSTS: JSON.stringify([
-        { workspace: null, routes: [] },
-        { host: 'a.test', routes: ['/api/a/', 'api/b', 7] }
-      ])
+  it('one boot warning when either is set: ignored, use Partner workspaces → Hosts', () => {
+    for (const env of [
+      RETIRED_ENV,
+      { PARTNER_HOSTS: '[]' },
+      { PARTNER_HOST_PROOF: 'x' },
+      { ...RETIRED_ENV, CLOUD_META_DB_URL: 'postgres://meta' }
+    ] as NodeJS.ProcessEnv[]) {
+      const line = partnerHostsEnvWarning(env)
+      expect(line, JSON.stringify(env)).toMatch(/ignored: use Partner workspaces → Hosts/)
     }
-    expect(loadPartnerHosts(env)).toEqual([
-      { host: 'a.test', workspace: null, routes: ['/api/a/'] }
-    ])
+    expect(partnerHostsEnvWarning(RETIRED_ENV)).toMatch(/^PARTNER_HOSTS \/ PARTNER_HOST_PROOF are /)
+    expect(partnerHostsEnvWarning({ PARTNER_HOSTS: '[]' })).toMatch(/^PARTNER_HOSTS is /)
+    expect(partnerHostsEnvWarning({ PARTNER_HOST_PROOF: 'x' })).toMatch(/^PARTNER_HOST_PROOF is /)
+  })
+
+  it('name no host: the settings (in the passed env or in process.env) open nothing', () => {
+    resetPartnerHostsForTest(RETIRED_ENV)
+    // The env proof on the env host: a STRICT partner request (the database judges it), never a
+    // host with routes, never internal.
+    const host = partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))
+    expect(host).toEqual({ host: 'portal.test', workspace: null, routes: [], strict: true })
+    expect(partnerRouteAllowed(host as never, 'GET', '/api/portal/bids')).toBe(false)
+    expect(partnerHostOf(fakeReq('portal.test'))).toBeNull()
+    // process.env is not read either.
+    const saved = { ...process.env }
+    try {
+      Object.assign(process.env, RETIRED_ENV)
+      resetPartnerHostsForTest()
+      expect(
+        partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))
+      ).toMatchObject({ strict: true, workspace: null })
+    } finally {
+      process.env = saved
+    }
+  })
+})
+
+describe('the test-only static hosts (setStaticPartnerHostsForTest)', () => {
+  it('lowercases hosts, drops the port and a trailing dot, keeps usable routes', () => {
+    setStaticPartnerHostsForTest(
+      [
+        { host: 'Portal.Test.:443' },
+        { host: 'a.test', routes: ['/api/a/', 'api/b', 7 as never] },
+        { host: '' }
+      ],
+      PROOF
+    )
+    expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toEqual({
+      host: 'portal.test',
+      workspace: null,
+      routes: []
+    })
+    expect(partnerHostOf(fakeReq('a.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toEqual({
+      host: 'a.test',
+      workspace: null,
+      routes: ['/api/a/']
+    })
+  })
+
+  it('is cleared by resetPartnerHostsForTest()', () => {
+    useStatic()
+    expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))?.strict).toBe(
+      undefined
+    )
+    resetPartnerHostsForTest()
+    expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))?.strict).toBe(
+      true
+    )
   })
 })
 
@@ -151,71 +180,23 @@ describe('origin (the public origin of mailed links)', () => {
       expect(partnerOrigin('portal.test', bad), String(bad)).toBeNull()
   })
 
-  it('an entry with an unusable origin is refused, with a boot warning; a good one is kept', () => {
-    const env = {
-      ...ENV,
-      PARTNER_HOSTS: JSON.stringify([
+  it('a static host with an unusable origin is refused; a proof on it gets the strict policy', () => {
+    setStaticPartnerHostsForTest(
+      [
         { host: 'portal.test', routes: [], origin: 'https://portal.test:8443' },
         { host: 'bad.test', routes: [], origin: 'https://elsewhere.test' }
-      ])
-    }
-    expect(loadPartnerHosts(env)).toEqual([
-      { host: 'portal.test', workspace: null, routes: [], origin: 'https://portal.test:8443' }
-    ])
-    expect(partnerHostsProblem(env)).toMatch(/unusable origin.*bad\.test/)
-    // A proof on the refused host gets the strict policy (nothing answers).
-    resetPartnerHostsForTest(env)
+      ],
+      PROOF
+    )
+    expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toEqual({
+      host: 'portal.test',
+      workspace: null,
+      routes: [],
+      origin: 'https://portal.test:8443'
+    })
     expect(partnerHostOf(fakeReq('bad.test', { [PARTNER_PROOF_HEADER]: PROOF }))).toMatchObject({
       strict: true
     })
-    expect(
-      partnerHostsProblem({ ...ENV, PARTNER_HOSTS: JSON.stringify([{ host: 'portal.test' }]) })
-    ).toBeNull()
-  })
-
-  it('warns at boot when several hosts share one proof: the edge must overwrite the host header', () => {
-    expect(partnerHostsProblem(ENV)).toMatch(
-      /2 hosts sharing ONE proof.*x-nivaro-partner-host.*MUST set it itself and overwrite.*per-host proofs are not supported in PARTNER_HOSTS \(database partner hosts each carry their own\)/
-    )
-    // Beside a refused entry, both lines.
-    const env = {
-      ...ENV,
-      PARTNER_HOSTS: JSON.stringify([
-        { host: 'a.test' },
-        { host: 'b.test' },
-        { host: 'bad.test', origin: 'https://elsewhere.test' }
-      ])
-    }
-    expect(partnerHostsProblem(env)).toMatch(
-      /unusable origin.*bad\.test.*; PARTNER_HOSTS names 2 hosts/
-    )
-  })
-})
-
-describe('boot warnings name what still works', () => {
-  it('a broken or empty PARTNER_HOSTS refuses the ENV proof only: a database host with its own proof still works', () => {
-    const lines = [
-      partnerHostsProblem({ ...ENV, PARTNER_HOSTS: 'not json' }),
-      partnerHostsProblem({ ...ENV, PARTNER_HOSTS: '[]' }),
-      partnerHostsProblem({
-        ...ENV,
-        PARTNER_HOSTS: JSON.stringify([{ host: 'bad.test', origin: 'https://elsewhere.test' }])
-      }),
-      partnerHostsProblem({
-        ...ENV,
-        PARTNER_HOSTS: JSON.stringify([
-          { host: 'portal.test' },
-          { host: 'bad.test', origin: 'https://elsewhere.test' }
-        ])
-      })
-    ]
-    for (const line of lines) {
-      expect(line).toBeTruthy()
-      expect(line).not.toMatch(/every request carrying the proof is refused/)
-      expect(line).not.toMatch(/refused everywhere/)
-      expect(line).toMatch(/PARTNER_HOST_PROOF/)
-      expect(line).toMatch(/database partner host.*own proof.*still work/)
-    }
   })
 })
 
@@ -226,12 +207,12 @@ function fakeReq(hostname: string, headers: Record<string, string> = {}) {
 
 describe('partnerHostOf', () => {
   it('is null (internal) only when the proof header is absent', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     expect(partnerHostOf(fakeReq('portal.test'))).toBeNull()
   })
 
   it('no headers at all → internal (null, cached); the proof header present → the partner entry', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const bare = { hostname: '', headers: {} } as { partnerHost?: unknown }
     expect(partnerHostOf(bare as never)).toBeNull()
     expect(bare.partnerHost).toBeNull()
@@ -245,7 +226,7 @@ describe('partnerHostOf', () => {
   })
 
   it('a present but invalid proof header is a STRICT partner request, never internal', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     for (const value of ['q'.repeat(40), PROOF.slice(1), 'junk', '', ' ', ',', `junk,${PROOF}x`])
       expect(
         partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: value })),
@@ -259,7 +240,7 @@ describe('partnerHostOf', () => {
   })
 
   it('duplicated proof headers: any element equal to the proof is the partner host', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     // Node joins duplicates as "a, b"; an edge that APPENDS leaves the client's value first.
     for (const value of [`junk, ${PROOF}`, `${PROOF},junk`, ` ${PROOF} `])
       expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: value }))).toEqual({
@@ -274,22 +255,15 @@ describe('partnerHostOf', () => {
   })
 
   it('a valid proof on an unknown host is a STRICT partner request, never internal', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const host = partnerHostOf(fakeReq('intranet.test', { [PARTNER_PROOF_HEADER]: PROOF }))
     expect(host).toMatchObject({ workspace: null, routes: [], strict: true })
     expect(partnerRouteAllowed(host as never, 'GET', '/api/auth/me')).toBe(false)
     expect(partnerRouteAllowed(host as never, 'GET', '/api/version')).toBe(false)
   })
 
-  it('a valid proof with a broken PARTNER_HOSTS is still refused everywhere', () => {
-    resetPartnerHostsForTest({ ...ENV, PARTNER_HOSTS: '{nope' })
-    expect(partnerHostOf(fakeReq('portal.test', { [PARTNER_PROOF_HEADER]: PROOF }))?.strict).toBe(
-      true
-    )
-  })
-
   it('matches ignoring port, case and a trailing dot, and caches the answer on the request', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const req = fakeReq('PORTAL.test.:443', { [PARTNER_PROOF_HEADER]: PROOF }) as {
       partnerHost?: unknown
     }
@@ -317,7 +291,7 @@ describe('the edge host header (x-nivaro-partner-host)', () => {
   const proof = { [PARTNER_PROOF_HEADER]: PROOF }
 
   it('with a valid proof picks the partner host, over req.hostname', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     expect(PARTNER_HOST_HEADER).toBe('x-nivaro-partner-host')
     expect(partnerHostOf(fakeReq(API, { ...proof, [PARTNER_HOST_HEADER]: 'portal.test' }))).toEqual(
       { host: 'portal.test', workspace: 'ws-portal', routes: ['/api/portal/'] }
@@ -331,7 +305,7 @@ describe('the edge host header (x-nivaro-partner-host)', () => {
   })
 
   it('ignores port, case and a trailing dot like the configured hosts', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     for (const value of ['PORTAL.test', 'portal.test:443', 'Portal.Test.', ' portal.test.:8443 '])
       expect(
         partnerHostOf(fakeReq(API, { ...proof, [PARTNER_HOST_HEADER]: value })),
@@ -344,7 +318,7 @@ describe('the edge host header (x-nivaro-partner-host)', () => {
   })
 
   it('with a valid proof, an unknown, empty, garbage or duplicated value is STRICT, never internal', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     for (const value of [
       'intranet.test',
       API,
@@ -366,13 +340,13 @@ describe('the edge host header (x-nivaro-partner-host)', () => {
   })
 
   it('without a proof the header is ignored entirely: internal', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     for (const hostname of [API, 'portal.test'])
       expect(partnerHostOf(fakeReq(hostname, { [PARTNER_HOST_HEADER]: 'portal.test' }))).toBeNull()
   })
 
   it('with an INVALID proof the header is not read (strict on req.hostname)', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     expect(
       partnerHostOf(
         fakeReq(API, { [PARTNER_PROOF_HEADER]: 'junk', [PARTNER_HOST_HEADER]: 'portal.test' })
@@ -381,7 +355,7 @@ describe('the edge host header (x-nivaro-partner-host)', () => {
   })
 
   it('a valid proof without the header falls back to req.hostname as before', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     expect(partnerHostOf(fakeReq('portal.test', proof))?.host).toBe('portal.test')
     expect(partnerHostOf(fakeReq(API, proof))?.strict).toBe(true)
   })
@@ -448,7 +422,7 @@ describe('partnerRouteAllowed', () => {
 
 describe('partnerRawRequest (sockets and GraphQL over websocket, outside Fastify)', () => {
   it('refuses whenever the proof header is present, whatever the host; absent = internal', () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const raw = (headers: Record<string, unknown>) => ({ headers }) as never
     expect(partnerRawRequest(raw({ host: 'portal.test' }))).toBe(false)
     for (const value of ['x', '', `junk, ${PROOF}`, PROOF, ['junk', 'more']])
@@ -494,7 +468,7 @@ describe('partnerHostGate (onRequest)', () => {
   const proof = { [PARTNER_PROOF_HEADER]: PROOF }
 
   it('answers 404 Not found for a route off the list on the partner host', async () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const f = await app(false)
     const items = await f.inject({
       url: '/api/items/x',
@@ -560,7 +534,7 @@ describe('partnerHostGate (onRequest)', () => {
   }
 
   it('fails closed on duplicated or empty proof headers over a real socket', async () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const f = await app(false)
     await f.listen({ port: 0, host: '127.0.0.1' })
     const port = (f.server.address() as { port: number }).port
@@ -588,7 +562,7 @@ describe('partnerHostGate (onRequest)', () => {
   })
 
   it('treats the partner host name without the proof as internal', async () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const f = await app(true)
     const plain = await f.inject({ url: '/api/items/x', headers: { host: 'portal.test' } })
     expect(plain.json()).toEqual({ ok: 'items' })
@@ -601,7 +575,7 @@ describe('partnerHostGate (onRequest)', () => {
   })
 
   it('a valid proof never reaches an internal route, whatever the host says', async () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const f = await app(true)
     // An unknown host with the proof (also a spoofed X-Forwarded-Host naming an internal host):
     // strict — not even the sign-in list answers.
@@ -638,7 +612,7 @@ describe('partnerHostGate (onRequest)', () => {
   })
 
   it('behind a proxy that rewrites X-Forwarded-Host, the edge host header picks the host', async () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const f = await app(true)
     // Traefik v3 overwrote X-Forwarded-Host with the API's own name; the edge said portal.test.
     const edge = {
@@ -680,7 +654,7 @@ describe('partnerHostGate (onRequest)', () => {
   })
 
   it('strips the edge headers even when the env settings are off', async () => {
-    for (const env of [{}, { PARTNER_HOSTS: HOSTS, PARTNER_HOST_PROOF: 'a'.repeat(32) }]) {
+    for (const env of [{}, RETIRED_ENV]) {
       resetPartnerHostsForTest(env as NodeJS.ProcessEnv)
       const f = await app(true)
       // No proof: internal, and a client's host headers never reach the handler.
@@ -711,7 +685,7 @@ describe('partnerHostGate (onRequest)', () => {
   })
 
   it('fails closed on duplicated edge host headers over a real socket', async () => {
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const f = await app(true)
     await f.listen({ port: 0, host: '127.0.0.1' })
     const port = (f.server.address() as { port: number }).port
@@ -895,7 +869,7 @@ describe('partner hosts from the database (early + late gate)', () => {
       expect(res.json()).toEqual({ error: 'Not found' })
     }
     // The env proof does not prove a database host the header names.
-    resetPartnerHostsForTest(ENV)
+    useStatic()
     const envProof = await f.inject({
       url: '/api/partner/headers/x',
       headers: { ...viaEdge, [PARTNER_PROOF_HEADER]: PROOF }
@@ -1064,32 +1038,23 @@ describe('partner hosts from the database (early + late gate)', () => {
     await f.close()
   })
 
-  it('the env override wins for its host: its proof decides, the database is never read', async () => {
-    resetPartnerHostsForTest(ENV)
+  it('the retired env settings never override a database host: its own proof decides', async () => {
+    resetPartnerHostsForTest(RETIRED_ENV)
     pc.hosts = [row({ hostname: 'portal.test' })]
     const f = await dbApp()
-    // The database proof on the env host: the env proof does not match → strict.
-    const dbProof = await f.inject({
-      url: '/api/partner/records/q',
-      headers: { host: 'portal.test', [PARTNER_PROOF_HEADER]: DB_PROOF }
-    })
-    expect(dbProof.statusCode).toBe(404)
-    // The env proof: the env entry, at once (routes and workspace from PARTNER_HOSTS).
+    // The old env proof on that host: not the database host's proof → strict.
     const envProof = await f.inject({
       url: '/api/partner/records/q',
       headers: { host: 'portal.test', [PARTNER_PROOF_HEADER]: PROOF }
     })
-    expect(envProof.statusCode).toBe(200)
-    expect(envProof.json().host).toEqual({
-      host: 'portal.test',
-      workspace: 'ws-portal',
-      routes: ['/api/portal/']
+    expect(envProof.statusCode).toBe(404)
+    // The database host's own proof opens it.
+    const dbProof = await f.inject({
+      url: '/api/partner/records/q',
+      headers: { host: 'portal.test', [PARTNER_PROOF_HEADER]: DB_PROOF }
     })
-    expect(pc.calls).toBe(0)
-    // A database host beside the env hosts still works with its own proof.
-    pc.hosts = [row()]
-    const dbHost = await f.inject({ url: '/api/partner/records/q', headers: onDbHost() })
-    expect(dbHost.json().host).toMatchObject({ workspace: WS })
+    expect(dbProof.statusCode).toBe(200)
+    expect(dbProof.json().host).toMatchObject({ workspace: WS })
     await f.close()
   })
 

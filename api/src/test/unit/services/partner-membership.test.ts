@@ -3,8 +3,8 @@ import type { Knex } from 'knex'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Partner membership (services/partner/membership.ts): core answers the partner account check
-// and lister from its own member + organisation rows, per app, in every deployment mode; an
-// extension answer that is not null still wins (the EFP path is unchanged). Missing tables =
+// and lister from its own member + organisation rows, per app, in every deployment mode, and is
+// the only source (the extension hooks are gone). Missing tables =
 // nobody is a partner (staff unaffected); a failing read keeps a verdict under 5 minutes on
 // internal paths. Disabling an organisation ends every member's sessions, revokes its pending
 // invites and tells the partner streams. An `app_only` workspace refuses the emailed code.
@@ -279,29 +279,21 @@ describe('a failing read', () => {
   })
 })
 
-describe('deployment modes and the extension path', () => {
-  it('a multi-tenant deployment runs the core check (and never an extension one)', async () => {
+describe('deployment modes (core is the only source)', () => {
+  it('a multi-tenant deployment runs the core check per app', async () => {
     process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
-    const ext = vi.fn(async () => 'disabled' as const)
-    accounts.registerPartnerAccountCheck(ext)
     const o = await fx.seedOrg(d)
     const u = await fx.seedMember(d, o)
     expect(await accounts.partnerAccountsActive()).toBe(true)
     expect(await accounts.partnerAccountState(u)).toBe('active')
-    expect(ext).not.toHaveBeenCalled()
   })
 
-  it('an extension answer that is not null wins; a null one leaves the core answer', async () => {
+  it('the extension hooks are gone: the account answer is the member row, nothing else', async () => {
     const o = await fx.seedOrg(d)
     const u = await fx.seedMember(d, o)
-    const answers: Record<string, 'pending' | null> = {}
-    accounts.registerPartnerAccountCheck(async (id) => answers[id] ?? null)
     expect(await accounts.partnerAccountState(u, { fresh: true })).toBe('active')
-    answers[u] = 'pending'
-    expect(await accounts.partnerAccountState(u, { fresh: true })).toBe('pending')
-    // An extension-only account (no core member row) stays a partner account.
-    answers.X = 'pending'
-    expect(await accounts.partnerAccountState('X', { fresh: true })).toBe('pending')
+    // A user with no member row is not a partner account.
+    expect(await accounts.partnerAccountState('X', { fresh: true })).toBeNull()
   })
 })
 
@@ -335,7 +327,7 @@ describe('partnerCallerOf', () => {
 })
 
 describe('partnerAccountIdList', () => {
-  // Independent of real time and of the database: an in-memory extension lister whose answer
+  // Independent of real time and of the database: an in-memory test lister whose answer
   // (or failure) the test controls, a fixed clock (Date.now), and fake timers so the lister's
   // 2 s timeout can never fire on a busy machine.
   const T0 = 1_800_000_000_000
@@ -349,7 +341,7 @@ describe('partnerAccountIdList', () => {
     accounts.resetPartnerAccountsForTest()
     listed = ['USER-A']
     listerImpl = async () => listed
-    accounts.registerPartnerAccountLister(() => listerImpl())
+    accounts.registerPartnerAccountListerForTest(() => listerImpl())
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -369,14 +361,11 @@ describe('partnerAccountIdList', () => {
     expect(stale?.fresh).toBe(false)
   })
 
-  it('complete only while every registered account check also lists its accounts', async () => {
+  it('complete is always true now: core lists every account its check answers for', async () => {
     expect((await accounts.partnerAccountIdList())?.complete).toBe(true)
-    // An extension check with no lister: its accounts can never be on the list.
     accounts.resetPartnerAccountsForTest()
-    accounts.registerPartnerAccountCheck(async () => null)
-    expect((await accounts.partnerAccountIdList())?.complete).toBe(false)
-    accounts.registerPartnerAccountLister(async () => [])
-    expect((await accounts.partnerAccountIdList({ fresh: true }))?.complete).toBe(true)
+    accounts.registerPartnerAccountCheckForTest(async () => null)
+    expect((await accounts.partnerAccountIdList())?.complete).toBe(true)
   })
 
   it('a stale list answered while another call refreshed the list is still not fresh', async () => {
@@ -699,7 +688,7 @@ describe('second-factor rule', () => {
     const row = await d('nivaro_partner_members').where({ user_id: u }).first()
     expect(row.status).toBe('active')
     expect(Boolean(row.email_factor)).toBe(true)
-    // Not a core member: left to the extension.
+    // Not a core member.
     expect(await m.markPartnerEmailFactor(fx.STAFF_ID)).toBe('not_member')
   })
 

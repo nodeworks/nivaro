@@ -29,7 +29,7 @@ import { pendingSecondFactorStale, startSignedInSession } from './auth.js'
 
 /**
  * Partner hosts (services/partner-hosts.ts): the emailed sign-in code and the password reset.
- * Mounted under /api/auth only when partner hosts are configured; every route answers 404 on an
+ * Mounted under /api/auth always (partner hosts come from the database); every route answers 404 on an
  * internal host (and the gate answers 404 on a strict one).
  *
  *   POST /email-code/send      mails a 6-digit code to the account's address, for
@@ -169,9 +169,9 @@ async function underLimit(
 }
 
 /**
- * ctx.partnerHosts.startSetupSession: open a SETUP-ONLY session on this request for a partner
- * account that has just proved who it is some other way (an extension's invitation, which also
- * set its password through ctx.partnerHosts.setPassword) — so the person goes straight on to
+ * Open a SETUP-ONLY session on this request for a partner account that has just proved who it is
+ * some other way (core's invitation accept, services/partner/invites.ts, which also set its
+ * password with setPartnerPassword) — so the person goes straight on to
  * choosing a second factor, with no second password entry. Exactly what a password sign-in gives
  * a partner account with no factor yet (routes/auth.ts): a NEW session id, partnerHost = this
  * host, partnerSetup. Refused (coded error, no session) unless the request is on a live partner

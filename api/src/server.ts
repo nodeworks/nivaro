@@ -91,7 +91,7 @@ import { registerCorePartnerAccounts } from './services/partner/membership.js'
 import {
   partnerHostEarlyGate,
   partnerHostLateGate,
-  partnerHostsProblem
+  partnerHostsEnvWarning
 } from './services/partner-hosts.js'
 import { processRole } from './services/process-role.js'
 import { registerQueueSnapshotCron } from './services/queue-snapshots.js'
@@ -189,7 +189,8 @@ export async function buildServer() {
 
   if (trustProxy.warning) app.log.warn(`[boot] ${trustProxy.warning}`)
   {
-    const partnerProblem = partnerHostsProblem()
+    // The retired PARTNER_HOSTS / PARTNER_HOST_PROOF settings: ignored, said once.
+    const partnerProblem = partnerHostsEnvWarning()
     if (partnerProblem) app.log.warn(`[boot] ${partnerProblem}`)
     // Partner workspaces: core answers the partner account check and lister from its own tables.
     registerCorePartnerAccounts()
@@ -223,7 +224,7 @@ export async function buildServer() {
     return payload
   })
 
-  // ─── Partner hosts (nivaro_partner_hosts; PARTNER_HOSTS + PARTNER_HOST_PROOF override) ──
+  // ─── Partner hosts (nivaro_partner_hosts: Partner workspaces → Hosts) ──
   // The FIRST onRequest hook of the process: a request carrying the edge proxy's proof (in cloud,
   // the Worker's partner header) is a partner request, and only what may answer on a partner host
   // passes — everything else 404s here, before CORS preflights, rate limits, the session, every

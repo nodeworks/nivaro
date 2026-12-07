@@ -66,7 +66,10 @@ vi.mock('./stored-object-stream.js', async (orig) => {
   }
 })
 
-import { registerPartnerAccountCheck, resetPartnerAccountsForTest } from './partner-accounts.js'
+import {
+  registerPartnerAccountCheckForTest,
+  resetPartnerAccountsForTest
+} from './partner-accounts.js'
 import { sendPartnerFile, storePartnerFile } from './partner-files.js'
 
 const PDF_ID = '11111111-1111-4111-8111-111111111111'
@@ -109,7 +112,7 @@ beforeEach(() => {
   for (const id of ['U-P', 'U-PP', 'U-D', 'U-X', 'U-STAFF'])
     h.users.set(id, { id, status: 'active', email: `${id}@x.test` })
   resetPartnerAccountsForTest()
-  registerPartnerAccountCheck(async (id) => {
+  registerPartnerAccountCheckForTest(async (id) => {
     const s = h.states[id]
     if (s === 'throw') throw new Error('check failed')
     return s ?? null

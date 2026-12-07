@@ -67,9 +67,9 @@ import {
   partnerSignInRefusal,
   registerCorePartnerAccountCheck,
   registerCorePartnerAccountLister,
-  registerPartnerAccountCheck,
-  registerPartnerAccountLister,
-  registerPartnerSecondFactor,
+  registerCorePartnerSecondFactor,
+  registerPartnerAccountCheckForTest,
+  registerPartnerAccountListerForTest,
   resetPartnerAccountsForTest,
   withoutPartnerAccounts
 } from './partner-accounts.js'
@@ -85,7 +85,7 @@ beforeEach(() => {
   partnerDb.hosts = []
   partnerDb.config = 'ok'
   for (const k of Object.keys(states)) delete states[k]
-  registerPartnerAccountCheck(async (id) => {
+  registerPartnerAccountCheckForTest(async (id) => {
     const s = states[id]
     if (s === 'throw') throw new Error('db blip')
     return s ?? null
@@ -186,7 +186,7 @@ describe('a failing check', () => {
 
   it('an answer that is not a state is treated as a failure', async () => {
     resetPartnerAccountsForTest()
-    registerPartnerAccountCheck(async () => 'admin' as never)
+    registerPartnerAccountCheckForTest(async () => 'admin' as never)
     expect(await partnerAccountState('S')).toBe('unknown')
   })
 
@@ -199,9 +199,13 @@ describe('a failing check', () => {
 })
 
 describe('multi-tenant', () => {
-  it('registered checks are inert on a multi-tenant deployment', async () => {
-    states.P = 'disabled'
+  it('core partner checks run per app on a multi-tenant deployment too (no extension list is left)', async () => {
+    resetPartnerAccountsForTest()
+    registerCorePartnerAccountCheck(async (id) => (id === 'P' ? 'disabled' : null))
     process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
+    expect(await partnerAccountState('P')).toBe('disabled')
+    partnerDb.tables = false
+    forgetPartnerAccount()
     expect(await partnerAccountState('P')).toBeNull()
   })
 })
@@ -265,7 +269,7 @@ describe('check timeout and backoff', () => {
     vi.useFakeTimers()
     try {
       resetPartnerAccountsForTest()
-      registerPartnerAccountCheck(() => new Promise(() => {}))
+      registerPartnerAccountCheckForTest(() => new Promise(() => {}))
       const p = partnerAccountState('S', { fresh: true })
       await vi.advanceTimersByTimeAsync(PARTNER_CHECK_TIMEOUT_MS + 10)
       expect(await p).toBe('unknown')
@@ -277,7 +281,7 @@ describe('check timeout and backoff', () => {
   it('a failure is not asked again for 5 s; the stale verdict answers meanwhile', async () => {
     let calls = 0
     resetPartnerAccountsForTest()
-    registerPartnerAccountCheck(async (id) => {
+    registerPartnerAccountCheckForTest(async (id) => {
       calls++
       if (states[id] === 'throw') throw new Error('db blip')
       return null
@@ -345,16 +349,17 @@ describe('stream identity (graphql-sse, view / events streams, graphql-ws)', () 
 })
 
 describe('realtime tier', () => {
-  it('refuses direct tokens only on the realtime tier with partner hosts configured', async () => {
-    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOSTS: '[]' })).toBe(
-      true
-    )
-    expect(
-      await directTokenSignInRefused({ NIVARO_ROLE: 'realtime', PARTNER_HOST_PROOF: 'x' })
-    ).toBe(true)
+  it('the retired PARTNER_HOSTS / PARTNER_HOST_PROOF settings never refuse anything: only database host rows do', async () => {
+    const env = { PARTNER_HOSTS: '[]', PARTNER_HOST_PROOF: 'x' }
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'realtime', ...env })).toBe(false)
     expect(await directTokenSignInRefused({ NIVARO_ROLE: 'realtime' })).toBe(false)
-    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'web', PARTNER_HOSTS: '[]' })).toBe(false)
-    expect(await directTokenSignInRefused({ PARTNER_HOSTS: '[]' })).toBe(false)
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'web', ...env })).toBe(false)
+    expect(await directTokenSignInRefused(env)).toBe(false)
+    // A database host row refuses on the realtime tier, and only there.
+    resetPartnerAccountsForTest()
+    partnerDb.hosts = [{ id: 1 }]
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'realtime' })).toBe(true)
+    expect(await directTokenSignInRefused({ NIVARO_ROLE: 'web' })).toBe(false)
   })
 
   it('wiring: socket.io View-as + static token and graphql-ws static token honour it; tickets do not', () => {
@@ -400,7 +405,7 @@ describe('account lister (bulk people lists)', () => {
   it('none registered = no partner accounts; upper-cased; cached 30 s', async () => {
     expect([...(await partnerAccountIds())]).toEqual([])
     let calls = 0
-    registerPartnerAccountLister(async () => {
+    registerPartnerAccountListerForTest(async () => {
       calls++
       return ['ab-1', 'Ab-2', '']
     })
@@ -416,7 +421,7 @@ describe('account lister (bulk people lists)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     let fail = true
     let calls = 0
-    registerPartnerAccountLister(async () => {
+    registerPartnerAccountListerForTest(async () => {
       calls++
       if (fail) throw new Error('db down')
       return ['p-1']
@@ -432,9 +437,12 @@ describe('account lister (bulk people lists)', () => {
     expect([...(await partnerAccountIds({ fresh: true }))]).toEqual(['P-1'])
   })
 
-  it('is inert on a multi-tenant deployment', async () => {
-    registerPartnerAccountLister(async () => ['p-1'])
+  it('runs per app on a multi-tenant deployment, and is empty where the partner tables are missing', async () => {
+    resetPartnerAccountsForTest()
+    registerCorePartnerAccountLister(async () => ['p-1'])
     process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
+    expect([...(await partnerAccountIds({ fresh: true }))]).toEqual(['P-1'])
+    partnerDb.tables = false
     expect([...(await partnerAccountIds({ fresh: true }))]).toEqual([])
   })
 })
@@ -479,22 +487,22 @@ describe('core partner accounts (partner workspaces)', () => {
     expect(await partnerAccountState('C', { fresh: true, onError: 'refuse' })).toBe('unknown')
   })
 
-  it('an extension answer that is not null wins; null leaves the core answer', async () => {
+  it('core is the only source: the first non-null core answer wins, and the extension seams are gone', async () => {
     core.C = 'active'
-    core.E = 'active'
-    registerPartnerAccountCheck(async (id) => (id === 'E' ? 'disabled' : null))
+    registerCorePartnerAccountCheck(async (id) => (id === 'C' ? 'disabled' : null))
     expect(await partnerAccountState('C')).toBe('active')
-    expect(await partnerAccountState('E')).toBe('disabled')
-    // Multi-tenant: only core runs.
-    forgetPartnerAccount()
-    process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
-    expect(await partnerAccountState('E')).toBe('active')
+    const mod = (await import('./partner-accounts.js')) as Record<string, unknown>
+    for (const gone of [
+      'registerPartnerAccountCheck',
+      'registerPartnerAccountLister',
+      'registerPartnerSecondFactor'
+    ])
+      expect(mod[gone], gone).toBeUndefined()
   })
 
-  it('the core lister runs per app in every mode; extension listers not on multi-tenant', async () => {
+  it('the core lister runs per app in every mode; none where the partner tables are missing', async () => {
     registerCorePartnerAccountLister(async () => ['c-1'])
-    registerPartnerAccountLister(async () => ['e-1'])
-    expect([...(await partnerAccountIds({ fresh: true }))].sort()).toEqual(['C-1', 'E-1'])
+    expect([...(await partnerAccountIds({ fresh: true }))]).toEqual(['C-1'])
     process.env.CLOUD_META_DB_URL = 'postgres://meta@127.0.0.1:1/meta'
     expect([...(await partnerAccountIds({ fresh: true }))]).toEqual(['C-1'])
     partnerDb.tables = false
@@ -507,8 +515,8 @@ describe('core partner accounts (partner workspaces)', () => {
       calls++
       return 'email' as const
     }
-    registerPartnerSecondFactor(fn)
-    registerPartnerSecondFactor(fn)
+    registerCorePartnerSecondFactor(fn)
+    registerCorePartnerSecondFactor(fn)
     expect(await partnerSecondFactor({ id: 'C' })).toBe('email')
     expect(calls).toBe(1)
   })

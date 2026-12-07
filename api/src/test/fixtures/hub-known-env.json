@@ -389,6 +389,10 @@
     "VOYAGE_API_KEY",
     "WIDGET_LIVE_MAX_PER_MIN"
   ],
+  "deprecated": {
+    "PARTNER_HOSTS": "Ignored since the partner-workspace cleanup: partner hosts are rows of Partner workspaces → Hosts, each with its own proof.",
+    "PARTNER_HOST_PROOF": "Ignored since the partner-workspace cleanup: every partner host carries its own proof (Partner workspaces → Hosts)."
+  },
   "dynamic": [
     {
       "site": "config.ts: env[k]",

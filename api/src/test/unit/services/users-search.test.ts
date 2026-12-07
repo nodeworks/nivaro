@@ -22,7 +22,7 @@ vi.mock('../../../db/index.js', async () => {
 })
 
 const { listUsers } = await import('../../../services/users.js')
-const { registerPartnerAccountLister, resetPartnerAccountsForTest } = await import(
+const { registerPartnerAccountListerForTest, resetPartnerAccountsForTest } = await import(
   '../../../services/partner-accounts.js'
 )
 
@@ -46,7 +46,7 @@ describe('listUsers search', () => {
 describe('listUsers and partner accounts', () => {
   it('pickers and the directory leave partner accounts out; admin management listings keep them', async () => {
     resetPartnerAccountsForTest()
-    registerPartnerAccountLister(async () => ['p-1', 'P-2'])
+    registerPartnerAccountListerForTest(async () => ['p-1', 'P-2'])
     try {
       seen.sql = []
       await listUsers({ directory: true })
@@ -75,7 +75,7 @@ describe('listUsers and partner accounts', () => {
 
   it('binds a long partner list as one OPENJSON parameter on SQL Server', async () => {
     resetPartnerAccountsForTest()
-    registerPartnerAccountLister(async () => Array.from({ length: 60 }, (_, i) => `p-${i}`))
+    registerPartnerAccountListerForTest(async () => Array.from({ length: 60 }, (_, i) => `p-${i}`))
     try {
       seen.sql = []
       await listUsers({ directory: true })
@@ -90,7 +90,7 @@ describe('listUsers and partner accounts', () => {
     resetPartnerAccountsForTest()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     let fail = true
-    registerPartnerAccountLister(async () => {
+    registerPartnerAccountListerForTest(async () => {
       if (fail) throw new Error('db down')
       return ['p-1']
     })
@@ -101,7 +101,7 @@ describe('listUsers and partner accounts', () => {
       expect(warn).toHaveBeenCalledTimes(1)
       fail = false
       resetPartnerAccountsForTest()
-      registerPartnerAccountLister(async () => ['p-1'])
+      registerPartnerAccountListerForTest(async () => ['p-1'])
       seen.sql = []
       await listUsers({ directory: true })
       expect(seen.sql.some((q) => /not in/i.test(q.sql))).toBe(true)

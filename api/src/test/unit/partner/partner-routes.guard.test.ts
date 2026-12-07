@@ -201,9 +201,7 @@ const EXT_PREFIX = '/api/fake-ext/open/'
 const savedEnv = { ...process.env }
 
 beforeAll(async () => {
-  // Partner hosts come from the database here; no env host.
-  delete process.env.PARTNER_HOSTS
-  delete process.env.PARTNER_HOST_PROOF
+  // Partner hosts come from the database here; no static host.
   resetPartnerHostsForTest({})
   app = Fastify({ logger: false, trustProxy: true })
   // As server.ts: core owns /api/partner/ — the whole real table registers under the guard.

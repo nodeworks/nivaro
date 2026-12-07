@@ -46,7 +46,6 @@ export * from './sections/field-display.js'
 export * from './sections/field-rules.js'
 export * from './sections/file-downloads.js'
 export * from './sections/graphql.js'
-export * from './sections/partner-workspaces.js'
 export * from './sections/help-videos.js'
 export * from './sections/hub.js'
 export * from './sections/hub-api.js'
@@ -124,8 +123,8 @@ export * from './sections/ops-daily-report.js'
 export * from './sections/ops-observability.js'
 export * from './sections/ops-tooling.js'
 export * from './sections/overview.js'
-export * from './sections/partner-hosts.js'
 export * from './sections/partner-needs.js'
+export * from './sections/partner-workspaces.js'
 export * from './sections/payload-templates.js'
 export * from './sections/people-export.js'
 export * from './sections/picker-badges.js'
@@ -345,7 +344,6 @@ import {
 import { fieldDisplaySettingsGuide } from './sections/field-display.js'
 import { fieldRulesGuide } from './sections/field-rules.js'
 import { fileDownloadsGuide } from './sections/file-downloads.js'
-import { partnerWorkspacesGuide } from './sections/partner-workspaces.js'
 import { formHiddenAndFieldComments } from './sections/form-explain-comment'
 import {
   graphqlAuth,
@@ -567,8 +565,8 @@ import {
 } from './sections/overview.js'
 import { overviewPageDocs } from './sections/overview-page'
 import { overviewSectionsDocs } from './sections/overview-sections'
-import { partnerHostsDocs } from './sections/partner-hosts.js'
 import { partnerNeedsDocs } from './sections/partner-needs.js'
+import { partnerWorkspacesGuide } from './sections/partner-workspaces.js'
 import { payloadTemplates } from './sections/payload-templates.js'
 import { peopleExportDocs } from './sections/people-export.js'
 import { pickerBadgesDocs } from './sections/picker-badges.js'
@@ -1263,8 +1261,7 @@ export const navSections: NavGroup[] = [
       infrastructureDriftDocs,
       releaseImageDocs,
       realtimeTierDocs,
-      deploymentModesDocs,
-      partnerHostsDocs
+      deploymentModesDocs
     ]
   },
   {

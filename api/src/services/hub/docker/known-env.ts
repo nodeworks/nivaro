@@ -392,3 +392,7 @@ export const KNOWN_ENV_KEYS: readonly string[] = [
   'VOYAGE_API_KEY',
   'WIDGET_LIVE_MAX_PER_MIN'
 ]
+
+/** Known keys the app now ignores (the boot warns when one is set): kept so an existing stack spec
+ *  still validates; the Hub and the agent show them as deprecated. */
+export const DEPRECATED_ENV_KEYS: readonly string[] = ['PARTNER_HOSTS', 'PARTNER_HOST_PROOF']
