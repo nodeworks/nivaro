@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-07T13:43:38.190Z",
+  "generated_at": "2026-12-07T17:13:38.990Z",
   "releases": [
+    {
+      "version": "0.3.257",
+      "tag": "v0.3.257",
+      "date": "2026-12-07T12:13:16-05:00",
+      "sections": [
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "FILE_IN_USE on file delete; sync docs for 0.3.256 (ctx.ai.complete, read hooks, partner)",
+              "hash": "972e19449"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.256",
       "tag": "v0.3.256",
-      "date": "2026-12-07T08:43:18-05:00",
+      "date": "2026-12-07T08:43:38-05:00",
       "sections": [
         {
           "label": "Added",
