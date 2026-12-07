@@ -253,7 +253,9 @@ export const partnerCommands = {
   authenticatorConfirm: (token: string) =>
     cmd<{ second_factor: 'totp' }>('POST', '/partner/me/authenticator/confirm', undefined, {
       token
-    })
+    }),
+  endOtherSessions: () =>
+    cmd<{ ended: true }>('POST', '/partner/me/sessions/end-others', undefined, {})
 }
 
 export interface PartnerClient {
@@ -301,8 +303,12 @@ export interface PartnerClient {
    *  already on (AUTHENTICATOR_ALREADY_ON) or the password is wrong (REAUTH_FAILED). */
   authenticatorStart(password: string): Promise<PartnerAuthenticatorStart>
   /** Finishes it with a code from the app: emailed sign-in codes are then off, the person's other
-   *  sessions end. A wrong code is CODE_INVALID; no start is AUTHENTICATOR_NOT_STARTED. */
+   *  sessions end. A wrong code is CODE_INVALID; no start is AUTHENTICATOR_NOT_STARTED.
+   *  SESSIONS_NOT_ENDED (409) = the app is ON but other sessions could not all be ended: do not
+   *  confirm again, call `endOtherSessions()`. */
   authenticatorConfirm(token: string): Promise<{ second_factor: 'totp' }>
+  /** Ends every other session of the signed-in person (this one stays). 5 per 15 minutes. */
+  endOtherSessions(): Promise<{ ended: true }>
   /** Live changes over EventSource; reconnects with backoff. Browser (EventSource) only. */
   events(onEvent: (event: PartnerEvent) => void, opts?: PartnerEventsOptions): { close(): void }
 }

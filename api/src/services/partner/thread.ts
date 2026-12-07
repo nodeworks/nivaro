@@ -141,7 +141,9 @@ export async function postPartnerThreadComment(input: {
 }): Promise<PostedThreadComment> {
   const text = cleanCommentText(input.text)
   const thread = { collection: input.collection, item: String(input.item), orgId: input.orgId }
-  const replyTo = input.replyTo ?? null
+  // Stored lower-cased: nivaro_comments.id reads back UPPER case on SQL Server (uniqueidentifier)
+  // while reply_to is plain text kept as written, so one spelling is the only one that pairs.
+  const replyTo = input.replyTo == null ? null : lower(input.replyTo)
   if (input.firstReplyOnly && replyTo === null) throw new PartnerRefusal('INVALID')
   if (replyTo !== null && !(await commentReplyToOn())) throw new PartnerRefusal('BUSY')
   const id = randomUUID()
@@ -173,7 +175,7 @@ export async function postPartnerThreadComment(input: {
       throw new PartnerRefusal('INVALID')
     if (input.firstReplyOnly) {
       const existing = (await trx('nivaro_comments')
-        .where('reply_to', replyTo)
+        .whereRaw('LOWER(reply_to) = ?', [replyTo])
         .whereNull('deleted_at')
         .whereNotIn(
           'user',
@@ -183,7 +185,7 @@ export async function postPartnerThreadComment(input: {
         .first('id', 'created_at')) as { id: unknown; created_at: unknown } | undefined
       if (existing) {
         const at = existing.created_at instanceof Date ? existing.created_at : now
-        return { id: String(existing.id), created: false, createdAt: at }
+        return { id: lower(existing.id), created: false, createdAt: at }
       }
     }
     await trx('nivaro_comments').insert(row)
@@ -295,12 +297,12 @@ export async function listPartnerThreads(input: {
     const userId = r.user == null || r.user === '' ? null : String(r.user)
     const list = out.get(itemAsked) ?? []
     list.push({
-      id: String(r.id),
+      id: lower(r.id),
       orgItem,
       userId,
       fromPartner: userId !== null && own.has(`${lower(r.partner_org_id)}:${lower(userId)}`),
       text: plainOf(String(r.text ?? '')),
-      replyTo: r.reply_to == null || r.reply_to === '' ? null : String(r.reply_to),
+      replyTo: r.reply_to == null || r.reply_to === '' ? null : lower(r.reply_to),
       createdAt: iso(r.created_at) ?? new Date(0).toISOString(),
       updatedAt: iso(r.updated_at)
     })
@@ -391,12 +393,26 @@ export async function importPartnerThreadComment(input: {
   if (Number.isNaN(at.getTime())) throw new PartnerRefusal('INVALID')
   const upd = input.updatedAt == null ? at : new Date(input.updatedAt)
   if (Number.isNaN(upd.getTime())) throw new PartnerRefusal('INVALID')
-  const replyTo = input.replyTo ?? null
+  const replyTo = input.replyTo == null ? null : input.replyTo
   if (replyTo !== null && (typeof replyTo !== 'string' || !COMMENT_ID_RE.test(replyTo)))
     throw new PartnerRefusal('INVALID')
   if (replyTo !== null && !(await commentReplyToOn())) throw new PartnerRefusal('BUSY')
   const org = await db('nivaro_partner_orgs').where('id', input.orgId).first('id')
   if (!org) throw new PartnerRefusal('NOT_FOUND')
+  // The comment answered must be a live comment of this very thread (same record, same org).
+  if (
+    replyTo !== null &&
+    !(await replyTargetOk(
+      db,
+      {
+        collection: input.collection,
+        item: String(input.item),
+        orgId: String(org.id ?? input.orgId)
+      },
+      replyTo
+    ))
+  )
+    throw new PartnerRefusal('INVALID')
   const exists = await db('nivaro_comments').where('id', input.id).first('id')
   if (exists) return 'exists'
   try {
@@ -407,7 +423,7 @@ export async function importPartnerThreadComment(input: {
       user: input.userId,
       text: storedForm(text),
       partner_org_id: String(org.id ?? input.orgId),
-      ...(replyTo !== null ? { reply_to: replyTo } : {}),
+      ...(replyTo !== null ? { reply_to: lower(replyTo) } : {}),
       created_at: at,
       updated_at: upd
     })

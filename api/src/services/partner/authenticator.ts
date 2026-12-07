@@ -294,12 +294,53 @@ export async function confirmPartnerAuthenticator(
   }
 
   // Every other session ends, this one stays. Done last, after the change is final: when the
-  // sessions cannot all be found the person is told to try again (the change itself stands).
+  // sessions cannot all be found the answer is 409 SESSIONS_NOT_ENDED (the change itself stands;
+  // the client retries through endOtherPartnerSessions).
   try {
     await revokeUserSessions(redis, userId, { except: sid })
   } catch (err) {
     app.log?.warn?.({ err }, 'partner authenticator: other sessions could not be ended')
-    throw BUSY()
+    // The app IS on. 409, not 503: a retry of confirm can never work (AUTHENTICATOR_ALREADY_ON),
+    // the client must call POST /me/sessions/end-others instead.
+    throw new AuthenticatorRefusal(
+      409,
+      'SESSIONS_NOT_ENDED',
+      'The authenticator app is on, but your other devices could not be signed out. Sign them out again.'
+    )
   }
   return { second_factor: 'totp' }
+}
+
+export const END_OTHERS_MAX = 5
+export const END_OTHERS_WINDOW_S = 15 * 60
+const endOthersKey = (userId: string) =>
+  `nvr:partner-end-others:${tenant()}:${String(userId).toUpperCase()}`
+
+/**
+ * Ends every OTHER session of the caller (this one stays): the retry path of a confirm that
+ * answered SESSIONS_NOT_ENDED. 5 per person per 15 minutes. THROWS AuthenticatorRefusal.
+ */
+export async function endOtherPartnerSessions(
+  app: FastifyInstance,
+  req: FastifyRequest,
+  caller: PartnerCaller
+): Promise<{ ended: true }> {
+  const sid = sidOf(req)
+  const userId = String(caller.userId)
+  const redis = redisOf(app)
+  try {
+    if (!(await underLimit(redis, endOthersKey(userId), END_OTHERS_MAX, END_OTHERS_WINDOW_S)))
+      throw TOO_MANY(END_OTHERS_WINDOW_S)
+  } catch (err) {
+    if (err instanceof AuthenticatorRefusal) throw err
+    throw BUSY()
+  }
+  try {
+    await revokeUserSessions(redis, userId, { except: sid })
+  } catch (err) {
+    app.log?.warn?.({ err }, 'partner sessions: other sessions could not be ended')
+    throw BUSY()
+  }
+  await partnerAudit(app, req, caller, 'factor_change', undefined, { method: 'end_other_sessions' })
+  return { ended: true }
 }

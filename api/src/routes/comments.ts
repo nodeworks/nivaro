@@ -737,7 +737,8 @@ export async function commentsRoutes(app: FastifyInstance) {
     ) {
       return reply.code(400).send({ error: 'reply_to must be a comment id' })
     }
-    const askedReplyTo = typeof rawReply === 'string' && rawReply !== '' ? rawReply : null
+    const askedReplyTo =
+      typeof rawReply === 'string' && rawReply !== '' ? rawReply.toLowerCase() : null
     // A reply links to a comment of an organisation's thread: it needs that thread.
     if (askedReplyTo && !askedOrgId) {
       return reply.code(400).send({ error: 'reply_to needs partner_org_id' })

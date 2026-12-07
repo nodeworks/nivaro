@@ -146,6 +146,36 @@ describe('partner comments', () => {
     expect(data.map((c: { from_partner: boolean }) => c.from_partner)).toEqual([true, false])
   })
 
+  it('answers id and reply_to lower-cased when the store reads the id upper (SQL Server)', async () => {
+    const Q = 'aaaaaaaa-0000-4000-8000-000000000001'
+    const t = (n: number) => new Date(2026, 0, 1, 0, 0, n)
+    await ctx.k('nivaro_comments').insert([
+      {
+        id: Q.toUpperCase(),
+        collection: 'tasks',
+        item: '5',
+        user: A1,
+        text: '<p>Q</p>',
+        partner_org_id: ORG_A,
+        created_at: t(1)
+      },
+      {
+        id: 'bbbbbbbb-0000-4000-8000-000000000002'.toUpperCase(),
+        collection: 'tasks',
+        item: '5',
+        user: STAFF,
+        text: '<p>A</p>',
+        partner_org_id: ORG_A,
+        reply_to: Q,
+        created_at: t(2)
+      }
+    ])
+    const data = (await ctx.app.inject({ method: 'GET', url, headers: hdr(A1) })).json().data
+    expect(data[0].id).toBe(Q)
+    expect(data[1].reply_to).toBe(data[0].id)
+    expect(data[1].id).toBe('bbbbbbbb-0000-4000-8000-000000000002')
+  })
+
   it('keeps angle brackets a person typed, and shows them back as typed', async () => {
     const res = await ctx.app.inject({
       method: 'POST',

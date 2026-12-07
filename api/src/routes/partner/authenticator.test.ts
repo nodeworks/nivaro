@@ -165,6 +165,13 @@ const confirm = async (user: string | null, payload: unknown, extra: Record<stri
     headers: await proofHeaders(user, extra),
     payload: payload as never
   })
+const endOthers = async (user: string | null, extra: Record<string, string> = {}) =>
+  ctx.app.inject({
+    method: 'POST',
+    url: '/api/partner/me/sessions/end-others',
+    headers: await proofHeaders(user, extra),
+    payload: {}
+  })
 const row = (id: string) =>
   ctx.k('nivaro_users').where({ id }).first() as Promise<Record<string, unknown>>
 const member = (id: string) =>
@@ -385,10 +392,37 @@ describe('confirm', () => {
     const { secret } = (await start(A1, { password: PASSWORD })).json().data
     mocks.revokeFails = true
     const res = await confirm(A1, { token: await code(secret) })
-    expect(res.statusCode).toBe(503)
-    expect(errCode(res)).toBe('BUSY')
+    expect(res.statusCode).toBe(409)
+    expect(errCode(res)).toBe('SESSIONS_NOT_ENDED')
     expect(Number((await row(A1)).totp_enabled)).toBe(1)
     expect(partnerAudit).toHaveBeenCalled()
+    // The retry path: end-others works once the sessions can be found.
+    mocks.revokeFails = false
+    const again = await endOthers(A1)
+    expect(again.statusCode).toBe(200)
+    expect(again.json()).toEqual({ data: { ended: true } })
+    expect(mocks.revoked.at(-1)?.[2]).toEqual({ except: 'sid-1' })
+  })
+
+  it('end-others: no-store, full session only, BUSY on failure, 5 per window, audited', async () => {
+    expect((await endOthers(null)).statusCode).toBe(401)
+    const ok = await endOthers(A1, { 'x-sid': 'sid-9' })
+    expect(ok.headers['cache-control']).toBe('no-store')
+    expect(mocks.revoked.at(-1)?.[2]).toEqual({ except: 'sid-9' })
+    expect(partnerAudit).toHaveBeenCalledTimes(1)
+    mocks.revokeFails = true
+    const busy = await endOthers(A1)
+    expect(busy.statusCode).toBe(503)
+    expect(errCode(busy)).toBe('BUSY')
+    mocks.revokeFails = false
+    await endOthers(A1)
+    await endOthers(A1)
+    await endOthers(A1)
+    const limited = await endOthers(A1)
+    expect(limited.statusCode).toBe(429)
+    expect(errCode(limited)).toBe('RATE_LIMITED')
+    expect((await endOthers(A2)).statusCode).toBe(200)
+    expect((await endOthers(A1, { 'x-setup': '1' })).statusCode).toBe(403)
   })
 
   it('Redis down is BUSY, never a verdict', async () => {

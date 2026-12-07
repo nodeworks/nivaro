@@ -132,7 +132,7 @@ const OAUTH_GRANT =
 
 const REDIS_SITES: Record<string, Entry> = {
   'services/partner/authenticator.ts :: secretKey(sid)': K(
-    "a partner's pending authenticator secret: nvr:partner-totp-pending:<currentTenantKey()>:<session id>, value names the person (refused for any other), 10 minutes, 5 tries (nvr:partner-totp-tries:<tenant>:<sid>); the start limit nvr:partner-totp-start:<tenant>:<USER> is 5 per 15 minutes; never written to the user row before a proven code"
+    "a partner's pending authenticator secret: nvr:partner-totp-pending:<currentTenantKey()>:<session id>, value names the person (refused for any other), 10 minutes, 5 tries (nvr:partner-totp-tries:<tenant>:<sid>); the start limit nvr:partner-totp-start:<tenant>:<USER> is 5 per 15 minutes; the end-other-sessions limit nvr:partner-end-others:<tenant>:<USER> is 5 per 15 minutes (a counter only, no credential); never written to the user row before a proven code"
   ),
   // ── Credentials, bound ──
   'routes/partner-auth.ts :: codeKey(sid)': K(

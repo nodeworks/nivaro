@@ -144,6 +144,7 @@ const PARTNER_API = [
   'PATCH /api/partner/me',
   'POST /api/partner/me/authenticator',
   'POST /api/partner/me/authenticator/confirm',
+  'POST /api/partner/me/sessions/end-others',
   'GET /api/partner/workspace',
   'GET /api/partner/records/:collection',
   'POST /api/partner/records/:collection',

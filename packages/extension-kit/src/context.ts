@@ -606,7 +606,9 @@ export interface ExtensionContext {
     /** Called after a record comment is stored (Notes, or a person's own chat message copied to
      *  Notes by them, with the right to comment on the record). Runs
      *  off the request on the background pool: it never delays or fails the comment, and a throw
-     *  is logged and swallowed. Not called for edits or deletes. */
+     *  is logged and swallowed. Not called for edits or deletes. Partner workspaces: a partner
+     *  person's comment in an organisation's thread reaches EVERY listener too, with
+     *  `partnerOrgId` set; filter on it if you do not handle partner comments. */
     onCreated(fn: (event: CommentCreatedEvent) => void | Promise<void>): void
   }
   /** The daily operations report (Health → Daily report). Optional: older APIs do not offer it. */

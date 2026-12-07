@@ -144,6 +144,113 @@ describe('importPartnerThreadComment', () => {
   })
 })
 
+describe('reply_to and ids pair whatever the case (SQL Server reads uuids UPPER)', () => {
+  const up = (v: string) => v.toUpperCase()
+
+  it('import refuses a reply to a comment of another thread, another org, a deleted or a missing one', async () => {
+    await thread.importPartnerThreadComment(input())
+    const other = '11111111-0000-4000-8000-0000000000b1'
+    await thread.importPartnerThreadComment(input({ id: other, item: '2' }))
+    await expect(
+      thread.importPartnerThreadComment(input({ id: A, replyTo: other }))
+    ).rejects.toMatchObject({ code: 'INVALID' })
+    await expect(
+      thread.importPartnerThreadComment(
+        input({ id: A, replyTo: '11111111-0000-4000-8000-0000000000c9' })
+      )
+    ).rejects.toMatchObject({ code: 'INVALID' })
+    await d('nivaro_comments').where({ id: Q }).update({ partner_org_id: fx.ORG_B })
+    await expect(
+      thread.importPartnerThreadComment(input({ id: A, replyTo: Q }))
+    ).rejects.toMatchObject({ code: 'INVALID' })
+    await d('nivaro_comments').where({ id: Q }).update({ partner_org_id: fx.ORG_A, deleted_at: at })
+    await expect(
+      thread.importPartnerThreadComment(input({ id: A, replyTo: Q }))
+    ).rejects.toMatchObject({ code: 'INVALID' })
+    expect(await d('nivaro_comments').where({ id: A })).toHaveLength(0)
+  })
+
+  it('import stores reply_to lower-cased even when asked in upper case', async () => {
+    await thread.importPartnerThreadComment(input())
+    await thread.importPartnerThreadComment(input({ id: A, userId: fx.STAFF, replyTo: up(Q) }))
+    expect((await d('nivaro_comments').where({ id: A }).first()).reply_to).toBe(Q)
+  })
+
+  it('list answers id and replyTo lower-cased when the store reads the id upper', async () => {
+    await d('nivaro_comments').insert([
+      {
+        id: up(Q),
+        collection: 'quotes',
+        item: '1',
+        user: fx.USER_A,
+        text: '<p>Q</p>',
+        partner_org_id: fx.ORG_A,
+        created_at: at
+      },
+      {
+        id: up(A),
+        collection: 'quotes',
+        item: '1',
+        user: fx.STAFF,
+        text: '<p>A</p>',
+        partner_org_id: fx.ORG_A,
+        reply_to: Q,
+        created_at: new Date(at.getTime() + 1000)
+      }
+    ])
+    const out = await thread.listPartnerThreads({
+      collection: 'quotes',
+      items: ['1'],
+      orgs: new Map([[fx.ORG_A, 's1']])
+    })
+    const rows = out.get('1') ?? []
+    expect(rows.map((r) => [r.id, r.replyTo])).toEqual([
+      [Q, null],
+      [A, Q]
+    ])
+    // Pairing: every replyTo is some row's id.
+    expect(rows[1].replyTo).toBe(rows[0].id)
+  })
+
+  it('post stores reply_to lower-case; firstReplyOnly finds an earlier reply whatever its case', async () => {
+    await d('nivaro_comments').insert({
+      id: up(Q),
+      collection: 'quotes',
+      item: '1',
+      user: fx.USER_A,
+      text: '<p>Q</p>',
+      partner_org_id: fx.ORG_A,
+      created_at: at
+    })
+    const first = await thread.postPartnerThreadComment({
+      collection: 'quotes',
+      item: '1',
+      orgId: fx.ORG_A,
+      userId: fx.STAFF,
+      text: 'Yes',
+      replyTo: up(Q),
+      firstReplyOnly: true
+    })
+    expect(first.created).toBe(true)
+    expect(first.id).toBe(first.id.toLowerCase())
+    expect((await d('nivaro_comments').where({ id: first.id }).first()).reply_to).toBe(Q)
+    // An older reply stored UPPER by some other writer still counts.
+    await d('nivaro_comments')
+      .where({ id: first.id })
+      .update({ reply_to: up(Q) })
+    const second = await thread.postPartnerThreadComment({
+      collection: 'quotes',
+      item: '1',
+      orgId: fx.ORG_A,
+      userId: fx.STAFF,
+      text: 'Again',
+      replyTo: Q,
+      firstReplyOnly: true
+    })
+    expect(second).toMatchObject({ created: false, id: first.id })
+  })
+})
+
 describe('text round trip', () => {
   it('what a person typed comes back as typed, never as markup', () => {
     for (const typed of [

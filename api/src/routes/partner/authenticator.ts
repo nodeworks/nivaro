@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
   AuthenticatorRefusal,
   confirmPartnerAuthenticator,
+  endOtherPartnerSessions,
   startPartnerAuthenticator
 } from '../../services/partner/authenticator.js'
 import { PartnerRefusal } from '../../services/partner/errors.js'
@@ -13,6 +14,11 @@ import { partnerCallerChain } from './guard.js'
  *
  *   POST /me/authenticator          {password}  → {data:{qr, uri, secret}}
  *   POST /me/authenticator/confirm  {token}     → {data:{second_factor:'totp'}}
+ *   POST /me/sessions/end-others    {}          → {data:{ended:true}}
+ *
+ * Confirm answers 409 SESSIONS_NOT_ENDED when the app is ON but the caller's other sessions could
+ * not all be ended: do not retry confirm, call /me/sessions/end-others (5 per 15 minutes; 503 BUSY
+ * when it fails again; 429 RATE_LIMITED).
  *
  * Full partner sessions only: a setup-only session is refused by `authenticate` with
  * PARTNER_SETUP_INCOMPLETE (these paths are not in its allow list). Every answer is no-store.
@@ -66,6 +72,16 @@ export async function authenticatorRoutes(app: FastifyInstance): Promise<void> {
     const token = text(body(req).token, 32).replace(/\s+/g, '')
     try {
       return { data: await confirmPartnerAuthenticator(app, req, caller, token) }
+    } catch (err) {
+      return refused(reply, err)
+    }
+  })
+
+  app.post('/me/sessions/end-others', pre, async (req, reply) => {
+    void reply.header('Cache-Control', 'no-store')
+    const caller = callerOf(req)
+    try {
+      return { data: await endOtherPartnerSessions(app, req, caller) }
     } catch (err) {
       return refused(reply, err)
     }

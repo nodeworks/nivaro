@@ -212,6 +212,10 @@ function fakeRedis() {
     async smembers() {
       return []
     },
+    // The session scan (end-other-sessions): no session keys here, one empty page.
+    async scan() {
+      return ['0', []]
+    },
     /** The partner bus relay's subscriber connection: subscribes, hears nothing. */
     duplicate() {
       const sub: Record<string, unknown> = {
