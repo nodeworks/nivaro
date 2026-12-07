@@ -7,10 +7,13 @@ import { type HuddleRedis, huddlePeers, huddleRoomKind } from '../services/huddl
 import { destinationPatchError, iceProbeAllowed } from '../services/huddle-destinations.js'
 import { defaultSessionStore, type SessionRedis } from '../services/huddle-sessions.js'
 import {
+  bustHuddleSettingsCache,
   getHuddleSettings,
   iceServersFor,
   iceServersFrom,
   maskHuddleSettings,
+  mergeHuddlePatch,
+  outsideSameServer,
   saveHuddleSettings
 } from '../services/huddle-settings.js'
 import {
@@ -94,6 +97,15 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
   app.patch('/settings', { preHandler: requireAdmin }, async (req, reply) => {
     const refused = destinationPatchError(req.body)
     if (refused) return reply.code(400).send({ error: refused, code: 'HUDDLE_DESTINATION' })
+    // Vendor chat part 2: calls with vendors never use the internal media server. Judged on the
+    // settings as they would be saved (a patch may name only one of the two addresses).
+    bustHuddleSettingsCache()
+    if (outsideSameServer(mergeHuddlePatch(await getHuddleSettings(), req.body))) {
+      return reply.code(400).send({
+        code: 'OUTSIDE_MEDIA_SAME_SERVER',
+        error: 'Calls with vendors need their own media server, not the internal one'
+      })
+    }
     const next = await saveHuddleSettings(req.body)
     await logActivity({
       action: 'update',

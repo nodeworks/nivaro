@@ -95,13 +95,24 @@ export function platformDestinations(env: Env = process.env): HuddleDestinations
   }
 }
 
-/** In cloud mode the platform's servers replace whatever the tenant saved; otherwise unchanged. */
+/** The outside-room (vendor) media server fields: partner hosts are refused in cloud mode, so
+ *  calls with vendors are too — whatever a tenant saved there is never used. */
+const OUTSIDE_KEYS = [
+  'outside_livekit_url',
+  'outside_livekit_api_key',
+  'outside_livekit_api_secret'
+] as const
+
+/** In cloud mode the platform's servers replace whatever the tenant saved (and the outside media
+ *  server is none); otherwise unchanged. */
 export function withPlatformDestinations<T extends HuddleDestinations>(
   s: T,
   env: Env = process.env
 ): T {
   if (!huddleCloudMode(env)) return s
-  return { ...s, ...platformDestinations(env) }
+  const out = { ...s, ...platformDestinations(env) } as unknown as Record<string, unknown>
+  for (const k of OUTSIDE_KEYS) if (k in out) out[k] = null
+  return out as T
 }
 
 /** May the API call this LiveKit server? Outside cloud mode any valid address (the SSRF guard
@@ -171,6 +182,9 @@ export function destinationPatchError(patch: unknown, env: Env = process.env): s
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return null
   const p = patch as Record<string, unknown>
   const cloud = huddleCloudMode(env)
+  if (cloud && OUTSIDE_KEYS.some((k) => k in p && p[k] != null && String(p[k]).trim() !== '')) {
+    return 'Calls with vendors are not available on this instance.'
+  }
   if (cloud) {
     const platform = platformDestinations(env)
     const same = (a: string[], b: string[]) =>
@@ -181,9 +195,11 @@ export function destinationPatchError(patch: unknown, env: Env = process.env): s
       ('stun_urls' in p && !same(listOf(p.stun_urls), platform.stun_urls))
     return changed ? 'Media servers are set by the platform on this instance.' : null
   }
-  const livekit = typeof p.livekit_url === 'string' ? p.livekit_url.trim() : ''
-  if (livekit && !validLiveKitUrl(livekit, isMultiTenant(env))) {
-    return 'The media server address must start with wss:// (ws:// only to this computer) and carry no user name or password.'
+  for (const key of ['livekit_url', 'outside_livekit_url'] as const) {
+    const url = typeof p[key] === 'string' ? (p[key] as string).trim() : ''
+    if (url && !validLiveKitUrl(url, isMultiTenant(env))) {
+      return 'The media server address must start with wss:// (ws:// only to this computer) and carry no user name or password.'
+    }
   }
   for (const u of [...listOf(p.turn_urls), ...listOf(p.stun_urls)]) {
     if (u.includes('@')) {

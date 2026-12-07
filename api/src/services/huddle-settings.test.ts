@@ -1,8 +1,13 @@
 import { createHmac } from 'node:crypto'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../db/index.js', () => ({ db: () => ({}) }))
 vi.mock('./instance-key.js', () => ({ instanceKey: () => 'test' }))
+vi.mock('./encryption.js', () => ({
+  isEncrypted: (v: unknown) => typeof v === 'string' && v.startsWith('enc:v1:'),
+  encryptValue: (v: string) => `enc:v1:${v}`,
+  decryptValue: (v: string) => (v.startsWith('enc:v1:') ? v.slice(7) : v)
+}))
 
 import {
   HUDDLE_DEFAULTS,
@@ -12,9 +17,19 @@ import {
   maskHuddleSettings,
   mergeHuddlePatch,
   normalizeHuddleSettings,
+  OUTSIDE_MAX_PARTICIPANTS,
+  openHuddleSecrets,
+  outsideSameServer,
+  outsideSfuConfigured,
+  outsideSfuServer,
+  sealHuddleSecrets,
   sfuConfigured,
   turnRestCredential
 } from './huddle-settings.js'
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
 
 describe('normalizeHuddleSettings', () => {
   it('defaults when nothing is stored', () => {
@@ -220,5 +235,84 @@ describe('iceResponseFor (the /ice answer)', () => {
     expect(r.iceServers[1].urls).toEqual(['turn:t:3478'])
     expect(r.iceServers[1].username).toMatch(/^\d+:U$/)
     expect(JSON.stringify(r)).not.toContain('shh')
+  })
+})
+
+// Vendor chat part 2 (Task 1): calls in rooms shared with a vendor use their own media server.
+describe('outside-room media server', () => {
+  const outside = {
+    outside_livekit_url: 'wss://media.vendors.example',
+    outside_livekit_api_key: 'k',
+    outside_livekit_api_secret: 's'
+  }
+
+  it('defaults to none: calls with vendors are off', () => {
+    expect(HUDDLE_DEFAULTS).toMatchObject({
+      outside_livekit_url: null,
+      outside_livekit_api_key: null,
+      outside_livekit_api_secret: null
+    })
+    expect(outsideSfuConfigured(HUDDLE_DEFAULTS)).toBe(false)
+    expect(outsideSfuServer(HUDDLE_DEFAULTS)).toBeNull()
+    expect(OUTSIDE_MAX_PARTICIPANTS).toBe(25)
+  })
+
+  it('keeps the outside media server apart and masks its secret', () => {
+    const s = normalizeHuddleSettings(outside)
+    expect(outsideSfuConfigured(s)).toBe(true)
+    expect(sfuConfigured(s)).toBe(false)
+    expect(outsideSfuServer(s)).toEqual({
+      livekit_url: 'wss://media.vendors.example',
+      livekit_api_key: 'k',
+      livekit_api_secret: 's'
+    })
+    const masked = maskHuddleSettings(s)
+    expect(masked.outside_livekit_api_secret).toBe(HUDDLE_MASK)
+    expect(masked.outside_livekit_api_key).toBe('k')
+    expect(JSON.stringify(masked)).not.toContain('"s"')
+    expect(
+      mergeHuddlePatch(s, { outside_livekit_api_secret: HUDDLE_MASK }).outside_livekit_api_secret
+    ).toBe('s')
+    expect(
+      mergeHuddlePatch(s, { outside_livekit_api_secret: '' }).outside_livekit_api_secret
+    ).toBeNull()
+  })
+
+  it('drops a malformed outside url like the internal one', () => {
+    expect(
+      normalizeHuddleSettings({ ...outside, outside_livekit_url: 'https://x' }).outside_livekit_url
+    ).toBeNull()
+    expect(
+      normalizeHuddleSettings({ ...outside, outside_livekit_url: 'wss://u:p@x' })
+        .outside_livekit_url
+    ).toBeNull()
+  })
+
+  it('refuses an outside server that is the internal one', () => {
+    const s = normalizeHuddleSettings({
+      livekit_url: 'wss://a',
+      livekit_api_key: 'k',
+      livekit_api_secret: 's',
+      outside_livekit_url: 'wss://a',
+      outside_livekit_api_key: 'k2',
+      outside_livekit_api_secret: 's2'
+    })
+    expect(outsideSfuServer(s)).toBeNull()
+    expect(outsideSfuConfigured(s)).toBe(false)
+    // a trailing slash or a case change is still the same server
+    expect(outsideSfuServer({ ...s, outside_livekit_url: 'wss://A/' })).toBeNull()
+    // what the PATCH route refuses (OUTSIDE_MEDIA_SAME_SERVER)
+    expect(outsideSameServer(s)).toBe(true)
+    expect(outsideSameServer({ ...s, outside_livekit_url: 'wss://b' })).toBe(false)
+    expect(outsideSameServer({ ...s, livekit_url: null })).toBe(false)
+  })
+
+  it('seals the outside secret on a shared deployment and opens it again', () => {
+    const s = normalizeHuddleSettings(outside)
+    expect(sealHuddleSecrets(s)).toBe(s)
+    vi.stubEnv('HUB_SHARED_DEPLOYMENT', 'pool-a')
+    const sealed = sealHuddleSecrets(s)
+    expect(sealed.outside_livekit_api_secret).toBe('enc:v1:s')
+    expect(normalizeHuddleSettings(openHuddleSecrets(sealed)).outside_livekit_api_secret).toBe('s')
   })
 })

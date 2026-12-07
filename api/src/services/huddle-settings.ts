@@ -3,6 +3,7 @@ import { registerAppKeyed } from './app-forget.js'
 import { perAppJobs } from './deployment-mode.js'
 import { decryptValue, encryptValue, isEncrypted } from './encryption.js'
 import { validIceUrl, validLiveKitUrl, withPlatformDestinations } from './huddle-destinations.js'
+import type { SfuServer } from './huddle-sfu.js'
 import { instanceValue, saveInstanceValue } from './instance-row.js'
 import { currentTenantKey } from './tenant-rooms.js'
 
@@ -37,6 +38,8 @@ const SFU_MAX_PARTICIPANTS_CAP = 100
 const SFU_DEFAULT_MAX = 25
 const DEFAULT_SWITCH_AT = 5
 const DEFAULT_TTL_S = 3600
+/** Calls in rooms shared with a vendor (vendor chat part 2): always on the outside SFU. */
+export const OUTSIDE_MAX_PARTICIPANTS = 25
 
 export interface HuddleSettings {
   /** Huddles may be started on this instance (default on). */
@@ -63,6 +66,13 @@ export interface HuddleSettings {
   livekit_api_secret: string | null
   /** A huddle whose participant count would EXCEED this moves to the SFU. */
   switch_at: number
+  /** Vendor chat part 2: the media server for huddles in rooms shared with a vendor (outside
+   *  rooms). Public-facing and never the internal one (`livekit_url`); every such huddle is on it
+   *  from the first person, relay only. null = calls with vendors are off. Never in cloud mode. */
+  outside_livekit_url: string | null
+  outside_livekit_api_key: string | null
+  /** Signs the outside LiveKit tokens; never leaves the server. */
+  outside_livekit_api_secret: string | null
 }
 
 export const HUDDLE_DEFAULTS: HuddleSettings = {
@@ -77,13 +87,17 @@ export const HUDDLE_DEFAULTS: HuddleSettings = {
   livekit_url: null,
   livekit_api_key: null,
   livekit_api_secret: null,
-  switch_at: DEFAULT_SWITCH_AT
+  switch_at: DEFAULT_SWITCH_AT,
+  outside_livekit_url: null,
+  outside_livekit_api_key: null,
+  outside_livekit_api_secret: null
 }
 
 const SECRET_KEYS: ReadonlySet<keyof HuddleSettings> = new Set<keyof HuddleSettings>([
   'turn_credential',
   'turn_secret',
-  'livekit_api_secret'
+  'livekit_api_secret',
+  'outside_livekit_api_secret'
 ])
 
 /** The SFU path exists only with a url, a key and a secret. */
@@ -91,6 +105,44 @@ export function sfuConfigured(
   s: Pick<HuddleSettings, 'livekit_url' | 'livekit_api_key' | 'livekit_api_secret'>
 ): boolean {
   return !!(s.livekit_url && s.livekit_api_key && s.livekit_api_secret)
+}
+
+/** Same LiveKit server? Compared on the address with case and trailing slashes ignored. */
+function sameServer(a: string | null, b: string | null): boolean {
+  if (!a || !b) return false
+  const n = (u: string) => u.trim().toLowerCase().replace(/\/+$/, '')
+  return n(a) === n(b)
+}
+
+/** The outside media server address is the internal one (a save must be refused). */
+export function outsideSameServer(
+  s: Pick<HuddleSettings, 'livekit_url' | 'outside_livekit_url'>
+): boolean {
+  return sameServer(s.outside_livekit_url, s.livekit_url)
+}
+
+/** The outside media server (vendor rooms), or null: not fully set, or the internal one. */
+export function outsideSfuServer(
+  s: Pick<
+    HuddleSettings,
+    'livekit_url' | 'outside_livekit_url' | 'outside_livekit_api_key' | 'outside_livekit_api_secret'
+  >
+): SfuServer | null {
+  if (!s.outside_livekit_url || !s.outside_livekit_api_key || !s.outside_livekit_api_secret) {
+    return null
+  }
+  // Never the internal server: vendor browsers must not reach the one staff use inside.
+  if (sameServer(s.outside_livekit_url, s.livekit_url)) return null
+  return {
+    livekit_url: s.outside_livekit_url,
+    livekit_api_key: s.outside_livekit_api_key,
+    livekit_api_secret: s.outside_livekit_api_secret
+  }
+}
+
+/** Calls with vendors are possible on this instance (an outside media server is set). */
+export function outsideSfuConfigured(s: Parameters<typeof outsideSfuServer>[0]): boolean {
+  return outsideSfuServer(s) !== null
 }
 
 function urlList(raw: unknown, scheme: RegExp): string[] {
@@ -145,7 +197,10 @@ export function normalizeHuddleSettings(raw: unknown): HuddleSettings {
     switch_at:
       Number.isFinite(switchAt) && switchAt > 0
         ? Math.min(SFU_MAX_PARTICIPANTS_CAP, Math.max(2, Math.round(switchAt)))
-        : DEFAULT_SWITCH_AT
+        : DEFAULT_SWITCH_AT,
+    outside_livekit_url: validLiveKitUrl(text(src.outside_livekit_url, 300)),
+    outside_livekit_api_key: text(src.outside_livekit_api_key, 200),
+    outside_livekit_api_secret: text(src.outside_livekit_api_secret)
   }
 }
 
@@ -155,7 +210,8 @@ export function maskHuddleSettings(s: HuddleSettings): HuddleSettings {
     ...s,
     turn_credential: s.turn_credential ? HUDDLE_MASK : null,
     turn_secret: s.turn_secret ? HUDDLE_MASK : null,
-    livekit_api_secret: s.livekit_api_secret ? HUDDLE_MASK : null
+    livekit_api_secret: s.livekit_api_secret ? HUDDLE_MASK : null,
+    outside_livekit_api_secret: s.outside_livekit_api_secret ? HUDDLE_MASK : null
   }
 }
 

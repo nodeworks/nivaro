@@ -13,7 +13,7 @@ import {
   staleEvictorFor
 } from '../services/huddle.js'
 import { huddleCloudMode, platformDestinations } from '../services/huddle-destinations.js'
-import { getHuddleSettings, sfuConfigured } from '../services/huddle-settings.js'
+import { getHuddleSettings, outsideSfuServer, sfuConfigured } from '../services/huddle-settings.js'
 import { mintJoinToken, probeLiveKit, sfuTokenDecision } from '../services/huddle-sfu.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
 
@@ -28,6 +28,8 @@ import { currentTenantKey } from '../services/tenant-rooms.js'
  *                                 an earlier huddle in the same room opens nothing.
  *   GET /settings/test-sfu        admin: is the SAVED media server reachable with the saved
  *                                 key/secret (lists rooms through its API; nothing is created)
+ *   GET /settings/test-outside-sfu  admin: the same for the outside-room (vendor) media server;
+ *                                 404 in cloud mode (no partner hosts there)
  * The API secret is read from the settings row and only ever used to sign; it is never in a
  * response or a log line. Leaving, going stale or losing room access also removes the person
  * from the LiveKit room server-side (services/huddle.ts), since a connection outlives its token.
@@ -94,5 +96,13 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
       livekit_api_secret: s.livekit_api_secret as string
     })
     return reply.send({ data: result })
+  })
+
+  app.get('/settings/test-outside-sfu', { preHandler: requireAdmin }, async (_req, reply) => {
+    // Partner hosts (and so calls with vendors) are refused in cloud mode.
+    if (huddleCloudMode()) return reply.code(404).send({ error: 'Not found' })
+    const server = outsideSfuServer(await getHuddleSettings())
+    if (!server) return reply.send({ data: { ok: false, reason: 'not-configured' } })
+    return reply.send({ data: await probeLiveKit(server) })
   })
 }
