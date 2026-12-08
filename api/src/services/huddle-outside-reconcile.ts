@@ -7,8 +7,10 @@ import { outsideRoomTag } from './huddle-outside.js'
 import {
   forgetOutsideRoom,
   holdOutsideCaller,
+  noteForcedMove,
   OUTSIDE_ROOM_RECORD_KEEP_MS,
   outsidePrefixes,
+  outsideReconnecting,
   outsideRoomNamesOf,
   recordedOutsideRooms,
   touchOutsideRoom
@@ -102,9 +104,12 @@ export interface OutsideReconcileDeps {
   /** Move the call to a fresh media room (huddle-seat.ts rotateOutsideCall): anyone removed
    *  here could otherwise reconnect with the token LiveKit refreshed for them (review I-A). */
   rotate?(room: string): Promise<unknown>
-  /** Hold `user` off rejoining `room`'s call for a while (they kept the media open without a
-   *  seat and forced a move). */
+  /** Hold `user` off rejoining `room`'s call for a while (access lost, or a repeat forced move). */
   hold?(user: string, room: string): Promise<void>
+  /** Is `user`'s seat in `room` inside its reconnect grace (dropped by a socket blip)? (I-C) */
+  graceOf?(user: string, room: string): Promise<boolean>
+  /** Count a forced move by `user` in `room`: the first in the window, or a repeat. (I-C) */
+  forced?(user: string, room: string): Promise<'first' | 'repeat'>
   /** Outside servers this process stopped using that are still inside their window (never the
    *  current one): our rooms on them are closed on every sweep (security review of M-3). */
   retired?(current: SfuServer | null): SfuServer[]
@@ -206,11 +211,14 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
       return p
     }
     let removed = 0
-    // Anyone removed here held a token for this room (an unseated person is an invisible
-    // listener even when they may still call there): the call always moves (review I-A). A person
-    // who MAY call there and caused the move is held off rejoining this call for a while
-    // (security review of I-B): a modified client looping join → leave-but-stay cannot force
-    // everyone to reconnect every few seconds.
+    // Anyone removed here held a token for this room. The call moves when someone who may NOT
+    // call there was found, or someone with no seat at all (an invisible listener, review I-A).
+    // Review I-C — honest reconnects are not offenders:
+    //  - a person whose seat dropped a moment ago (socket blip, deploy) is inside a reconnect
+    //    grace: their old identity is left alone until the grace ends;
+    //  - a person who already re-seated (a new socket) has their old identity removed quietly;
+    //  - the 60 s rejoin hold is only for someone who lost access, or a person forcing a SECOND
+    //    move within the window — never a first, honest drop.
     let mustMove = false
     const holdFor = new Set<string>()
     for (const identity of identities) {
@@ -221,8 +229,21 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
         !!user && !!seat && seats.some((p) => p.socket === seat && up(p.user) === up(user))
       const mayCall = !!user && (await allowed(user))
       if (seated && mayCall) continue
-      mustMove = true
-      if (mayCall && !seated) holdFor.add(user)
+      if (mayCall) {
+        const reseated = seats.some((p) => up(p.user) === up(user))
+        if (!reseated) {
+          if (await (deps.graceOf?.(user, room) ?? Promise.resolve(false)).catch(() => false))
+            continue
+          mustMove = true
+          const f = await (deps.forced?.(user, room) ?? Promise.resolve('repeat' as const)).catch(
+            () => 'repeat' as const
+          )
+          if (f === 'repeat') holdFor.add(user)
+        }
+      } else {
+        mustMove = true
+        if (user) holdFor.add(user)
+      }
       try {
         await deps.removeParticipant(server, name, identity)
         removed++
@@ -492,6 +513,8 @@ export function defaultOutsideReconcileDeps(app: FastifyInstance): OutsideReconc
     deleteRoom: (s, room) => sfuDeleteRoom(s, room),
     retired: (current) => retiredOutsideServers(current),
     hold: (user, room) => holdOutsideCaller(redis, tenant(), room, user),
+    graceOf: (user, room) => outsideReconnecting(redis, tenant(), room, user),
+    forced: (user, room) => noteForcedMove(redis, tenant(), room, user),
     async rotate(room) {
       const [{ defaultHuddleDeps }, { rotateOutsideCall }, { getIo }, { tenantScopedRoom }] =
         await Promise.all([

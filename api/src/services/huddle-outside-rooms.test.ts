@@ -133,3 +133,24 @@ describe('holding off a caller', () => {
     expect(await rooms.outsideCallerHeld(broken as never, null, R, 'u2')).toBe(true)
   })
 })
+
+describe('reconnect grace and forced-move count (review I-C)', () => {
+  it('a dropped seat is in grace for 20 s; a failed read is no grace', async () => {
+    const redis = fakeRedis()
+    expect(await rooms.outsideReconnecting(redis as never, null, R, 'u1')).toBe(false)
+    await rooms.markOutsideReconnecting(redis as never, null, R, 'u1')
+    expect(await rooms.outsideReconnecting(redis as never, null, R, 'U1')).toBe(true)
+    expect(rooms.OUTSIDE_RECONNECT_GRACE_S).toBeLessThanOrEqual(30)
+    const broken = { get: async () => Promise.reject(new Error('down')) }
+    expect(await rooms.outsideReconnecting(broken as never, null, R, 'u1')).toBe(false)
+  })
+
+  it('the first forced move is free, the second in the window a repeat; a failed read = repeat', async () => {
+    const redis = fakeRedis()
+    expect(await rooms.noteForcedMove(redis as never, null, R, 'u1')).toBe('first')
+    expect(await rooms.noteForcedMove(redis as never, null, R, 'U1')).toBe('repeat')
+    expect(await rooms.noteForcedMove(redis as never, null, R, 'u2')).toBe('first')
+    const broken = { get: async () => Promise.reject(new Error('down')), set: async () => {} }
+    expect(await rooms.noteForcedMove(broken as never, null, R, 'u3')).toBe('repeat')
+  })
+})

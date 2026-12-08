@@ -219,3 +219,56 @@ export async function outsideCallerHeld(
     return true
   }
 }
+
+/** How long a seat dropped by a socket blip (disconnect, deploy) keeps its media untouched while
+ *  the person reconnects (review I-C): a ping cycle (15 s) plus a margin. */
+export const OUTSIDE_RECONNECT_GRACE_S = 20
+/** A second forced move by the same person within this window is a repeat (held). */
+export const OUTSIDE_FORCED_WINDOW_S = 300
+
+const graceKey = (tenant: string | null, room: string, user: string) =>
+  `nvr:huddle:${tenant || '-'}:${room}:reconnecting:${String(user).toUpperCase()}`
+const forcedKey = (tenant: string | null, room: string, user: string) =>
+  `nvr:huddle:${tenant || '-'}:${room}:forced:${String(user).toUpperCase()}`
+
+/** A seat of `user` in `room` dropped without a goodbye: start the reconnect grace. */
+export async function markOutsideReconnecting(
+  redis: Pick<HuddleRedis, 'set'>,
+  tenant: string | null,
+  room: string,
+  user: string
+): Promise<void> {
+  await redis.set(graceKey(tenant, room, user), '1', 'EX', OUTSIDE_RECONNECT_GRACE_S)
+}
+
+/** Is `user` inside the reconnect grace in `room`? A failed read = no grace (the media is
+ *  judged as usual: fail closed for access, at worst one extra move). */
+export async function outsideReconnecting(
+  redis: Pick<HuddleRedis, 'get'>,
+  tenant: string | null,
+  room: string,
+  user: string
+): Promise<boolean> {
+  try {
+    return (await redis.get(graceKey(tenant, room, user))) != null
+  } catch {
+    return false
+  }
+}
+
+/** Count a forced move by `user` in `room`: 'first' in the window, else 'repeat'. A failed read
+ *  counts as a repeat (fail closed: held). */
+export async function noteForcedMove(
+  redis: Pick<HuddleRedis, 'get' | 'set'>,
+  tenant: string | null,
+  room: string,
+  user: string
+): Promise<'first' | 'repeat'> {
+  try {
+    if ((await redis.get(forcedKey(tenant, room, user))) != null) return 'repeat'
+    await redis.set(forcedKey(tenant, room, user), '1', 'EX', OUTSIDE_FORCED_WINDOW_S)
+    return 'first'
+  } catch {
+    return 'repeat'
+  }
+}

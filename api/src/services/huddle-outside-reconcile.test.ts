@@ -486,20 +486,72 @@ describe('superseded rooms and who moves a call (review I-B)', () => {
     expect(w.deleted).toEqual([oldName])
   })
 
-  it('any unseated identity removed moves the call, and its person is held off rejoining', async () => {
-    const w = world()
+  /** Deps with spies for moves, holds, the reconnect grace and the forced-move count (I-C). */
+  function spied(
+    w: ReturnType<typeof world>,
+    opts: { grace?: string[]; forcedBefore?: string[] } = {}
+  ) {
     const rotated: string[] = []
     const held: Array<[string, string]> = []
+    const forced = new Set(opts.forcedBefore ?? [])
     const deps = {
       ...w.deps,
       rotate: async (room: string) => void rotated.push(room),
-      hold: async (user: string, room: string) => void held.push([user, room])
+      hold: async (user: string, room: string) => void held.push([user, room]),
+      graceOf: async (user: string) => (opts.grace ?? []).includes(user),
+      forced: async (user: string) => {
+        if (forced.has(user)) return 'repeat' as const
+        forced.add(user)
+        return 'first' as const
+      }
     }
-    // A vendor WITH access left but kept the media open (a modified client): still an invisible
-    // listener, so the call moves — and they cannot rejoin at once to loop it.
+    return { deps, rotated, held }
+  }
+
+  it('an unseated identity removed moves the call; a FIRST forced move holds nobody (I-C)', async () => {
+    const w = world()
+    const { deps, rotated, held } = spied(w)
+    // A vendor WITH access whose media stayed on without a seat (past any reconnect grace).
     w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:left'])
     await createOutsideReconciler(deps).reconcileRoom(A)
     expect(w.removed).toEqual(['U-VENDOR#partner:left'])
+    expect(rotated).toEqual([A])
+    expect(held).toEqual([])
+  })
+
+  it('a repeat offender (second forced move in the window) is held off rejoining', async () => {
+    const w = world()
+    const { deps, rotated, held } = spied(w, { forcedBefore: ['U-VENDOR'] })
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:left'])
+    await createOutsideReconciler(deps).reconcileRoom(A)
+    expect(rotated).toEqual([A])
+    expect(held).toEqual([['U-VENDOR', A]])
+  })
+
+  it('a socket blip: inside the reconnect grace the old identity is left alone, no move', async () => {
+    const w = world()
+    const { deps, rotated, held } = spied(w, { grace: ['U-STAFF'] })
+    w.call(A, 'S1', [['U-OTHER', 'sock9']], ['U-STAFF#old-socket'])
+    await createOutsideReconciler(deps).reconcileRoom(A)
+    expect([w.removed, rotated, held]).toEqual([[], [], []])
+  })
+
+  it('rejoined on a new socket: the old identity is removed with no move and no hold', async () => {
+    const w = world()
+    const { deps, rotated, held } = spied(w)
+    w.call(A, 'S1', [['U-STAFF', 'new-socket']], ['U-STAFF#old-socket'])
+    await createOutsideReconciler(deps).reconcileRoom(A)
+    expect(w.removed).toEqual(['U-STAFF#old-socket'])
+    expect([rotated, held]).toEqual([[], []])
+  })
+
+  it('access lost: removed, the call moves and they are held, grace or not', async () => {
+    const w = world()
+    const { deps, rotated, held } = spied(w, { grace: ['U-VENDOR'] })
+    w.refused.set('U-VENDOR', 'no-access')
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:v1'])
+    await createOutsideReconciler(deps).reconcileRoom(A)
+    expect(w.removed).toEqual(['U-VENDOR#partner:v1'])
     expect(rotated).toEqual([A])
     expect(held).toEqual([['U-VENDOR', A]])
   })

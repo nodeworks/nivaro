@@ -300,6 +300,9 @@ export interface HuddleDeps {
   /** Is this person held off the outside call (their seatless media forced a move a moment
    *  ago)? A failed read must answer true. */
   outsideHeld?(tenant: string | null, room: string, userId: string): Promise<boolean>
+  /** Review I-C: a seat in an outside room dropped without a goodbye (socket disconnect): start
+   *  the person's reconnect grace, so the reconcile leaves their media alone while they rejoin. */
+  outsideReconnecting?(tenant: string | null, room: string, userId: string): Promise<void>
   /** Keep an outside call's registry and room records alive (every ping of a live seat). */
   outsideKeep?(tenant: string | null): Promise<void>
   /** Review I-1: an outside room's roster changed — reconcile its media room soon (coalesced;
@@ -383,6 +386,10 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
     async outsideHeld(tenant, room, userId) {
       const { outsideCallerHeld } = await import('./huddle-outside-rooms.js')
       return outsideCallerHeld(app.redis as unknown as HuddleRedis, tenant, room, userId)
+    },
+    async outsideReconnecting(tenant, room, userId) {
+      const { markOutsideReconnecting } = await import('./huddle-outside-rooms.js')
+      await markOutsideReconnecting(app.redis as unknown as HuddleRedis, tenant, room, userId)
     },
     async outsideKeep(tenant) {
       const [{ keepOutsideRooms }, { outsideReconcileRegistry }] = await Promise.all([
@@ -811,7 +818,15 @@ export function registerHuddle(
     'disconnect',
     inSocketTenant(socket, async () => {
       const d = data()
-      if (d) await leave(d.room)
+      if (!d) return
+      // Review I-C: a dropped socket is not a goodbye — in an outside room the person's media is
+      // left alone for a short grace while they reconnect (no call move, no rejoin hold).
+      const user = getUser()
+      if (user && deps.outsideReconnecting && (await huddleRoomIsOutside(deps, d.room)))
+        await deps
+          .outsideReconnecting(scope.tenantNow(), d.room, String(user.id))
+          .catch(() => undefined)
+      await leave(d.room)
     })
   )
 
