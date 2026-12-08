@@ -82,9 +82,8 @@ describe('the call moved to a fresh media room', () => {
     expect(huddleStore.getSnapshot()).toMatchObject({ status: 'live', room: ROOM, error: null })
   })
 
-  it('a huddle:session event moves too, once, even when the disconnect follows', async () => {
+  it('a huddle:session event moves too; the old session’s late disconnect is ignored', async () => {
     const { t, fetchSfu } = await liveOnSfu()
-    t.handlers.get('huddle:session')?.({ room: ROOM })
     t.handlers.get('huddle:session')?.({ room: ROOM })
     await vi.waitFor(() => expect(sessions.length).toBe(2))
     // The old session was closed by the move: its late disconnect is ignored.
@@ -96,6 +95,35 @@ describe('the call moved to a fresh media room', () => {
     t.handlers.get('huddle:session')?.({ room: 'ch:other' })
     await new Promise((r) => setTimeout(r, 10))
     expect(fetchSfu).toHaveBeenCalledTimes(2)
+  })
+
+  it('a second move signal during a move queues ONE more move, never dropped (review I-B)', async () => {
+    const { t, fetchSfu } = await liveOnSfu()
+    let release: () => void = () => {}
+    fetchSfu.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              url: 'wss://v',
+              token: 'T-slow',
+              room: 'r',
+              identity: 'U#S1',
+              ttl_s: 1,
+              relay_only: true
+            })
+        })
+    )
+    t.handlers.get('huddle:session')?.({ room: ROOM })
+    await vi.waitFor(() => expect(fetchSfu).toHaveBeenCalledTimes(2))
+    // The call moves again while the first move is still on its way: two more signals.
+    t.handlers.get('huddle:session')?.({ room: ROOM })
+    t.handlers.get('huddle:session')?.({ room: ROOM })
+    release()
+    await vi.waitFor(() => expect(fetchSfu).toHaveBeenCalledTimes(3))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(fetchSfu).toHaveBeenCalledTimes(3)
+    expect(huddleStore.getSnapshot().status).toBe('live')
   })
 
   it('any other disconnect still ends the call with its words', async () => {

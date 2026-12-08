@@ -590,6 +590,8 @@ class HuddleStore {
 
   /** A move to the call's fresh media room in progress (one at a time). */
   private moving: Promise<void> | null = null
+  /** The call moved again while a move was in flight: one more move follows it (review I-B). */
+  private moveAgain = false
 
   /**
    * The call moved to a fresh media room (review I-A: the server closed the old one after
@@ -598,12 +600,21 @@ class HuddleStore {
    * seat (the call ended, or I was the one removed) ends the call as before.
    */
   private moveSfu(): Promise<void> {
-    if (this.moving) return this.moving
+    // A signal during a move is never dropped: the token that move fetched may already name a
+    // room the call has left again, so exactly one more move follows it.
+    if (this.moving) {
+      this.moveAgain = true
+      return this.moving
+    }
     if (this.state.status !== 'live' || this.state.mode !== 'sfu') return Promise.resolve()
     this.sfuAudio.clear()
     this.sfuVideo.clear()
     this.moving = this.enterSfu(true).finally(() => {
       this.moving = null
+      if (this.moveAgain) {
+        this.moveAgain = false
+        void this.moveSfu()
+      }
     })
     return this.moving
   }
