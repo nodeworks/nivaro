@@ -1,10 +1,182 @@
 {
-  "generated_at": "2026-12-08T15:55:54.388Z",
+  "generated_at": "2026-12-08T20:50:14.833Z",
   "releases": [
+    {
+      "version": "0.3.261",
+      "tag": "v0.3.261",
+      "date": "2026-12-08T15:49:55-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "inbound-mail",
+              "text": "replies, bounces and auto-replies through the connected-mailbox reader",
+              "hash": "a6ebedf41"
+            },
+            {
+              "section": "Added",
+              "scope": "inbound-mail",
+              "text": "migration 608 — mail-log message id + delivery status, address status, inbound log",
+              "hash": "4aef9068d"
+            },
+            {
+              "section": "Added",
+              "scope": "admin",
+              "text": "Connected mailboxes card + docs",
+              "hash": "b769e5d48"
+            },
+            {
+              "section": "Added",
+              "scope": "mailboxes",
+              "text": "connected mailboxes, read-only (migration 601)",
+              "hash": "88ad5d6a7"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "keep the email button beside the first line; drawer says why",
+              "hash": "040cd8690"
+            },
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "refused rows, preview refresh and phone mail log",
+              "hash": "c4e1aba57"
+            },
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "round 2 security and review fixes",
+              "hash": "7a6ef424e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "Inbound and Mail log screens after design review",
+              "hash": "6700ef016"
+            },
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "round 1 review fixes on the server",
+              "hash": "b60a3fe97"
+            },
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "the Messages card fits a phone screen",
+              "hash": "ec7093733"
+            },
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "the Messages table stays inside its card",
+              "hash": "93d5b635a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "env read by name so the Hub carries it; known route segment",
+              "hash": "a79d3f847"
+            },
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "own-domain and internal delivery reports need Exchange proof",
+              "hash": "9310e17e6"
+            },
+            {
+              "section": "Fixed",
+              "scope": "inbound-mail",
+              "text": "forged delivery reports and untrusted auth headers never count",
+              "hash": "05185fb96"
+            },
+            {
+              "section": "Fixed",
+              "scope": "mailboxes",
+              "text": "one message's outage never stops new mail",
+              "hash": "430868109"
+            },
+            {
+              "section": "Fixed",
+              "scope": "mailboxes",
+              "text": "Graph down never spends a message's attempt",
+              "hash": "100c6bb39"
+            },
+            {
+              "section": "Fixed",
+              "scope": "mailboxes",
+              "text": "bounded retries that never block new mail",
+              "hash": "5d44f256c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "admin",
+              "text": "mailbox connect confirm, allowlist and failed counts on card",
+              "hash": "f052d5128"
+            },
+            {
+              "section": "Fixed",
+              "scope": "mailboxes",
+              "text": "retry failed hand-overs, app-mode allowlist, POST connect",
+              "hash": "533823e1c"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": "inbound-mail",
+              "text": "report proof rules and the DMARC limit",
+              "hash": "92fca8a43"
+            },
+            {
+              "section": "Documentation",
+              "scope": "inbound-mail",
+              "text": "proof rules, sends table, app mode and previews",
+              "hash": "9ee9f2717"
+            },
+            {
+              "section": "Documentation",
+              "scope": "inbound-mail",
+              "text": "migration 608 comment names the unverified status and ext ids",
+              "hash": "98eb7c79d"
+            },
+            {
+              "section": "Documentation",
+              "scope": "inbound-mail",
+              "text": "admin + www section, mailbox app permission",
+              "hash": "602683683"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "inbound-mail",
+              "text": "the Inbound view says messages in words and clears an address",
+              "hash": "8c96b0e8a"
+            }
+          ]
+        }
+      ],
+      "count": 24
+    },
     {
       "version": "0.3.260",
       "tag": "v0.3.260",
-      "date": "2026-12-08T10:55:34-05:00",
+      "date": "2026-12-08T10:55:54-05:00",
       "sections": [
         {
           "label": "Fixed",
