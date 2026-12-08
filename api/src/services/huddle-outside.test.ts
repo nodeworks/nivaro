@@ -1,0 +1,288 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { User } from '../types.js'
+
+// Vendor chat part 2 (Task 4): huddles in outside rooms — SFU + relay only, on their own media
+// server, never peer to peer and never the internal LiveKit/TURN.
+
+const outsideRooms = vi.hoisted(() => ({ set: new Set<string>(), fail: false }))
+vi.mock('../db/index.js', () => ({ db: () => ({}) }))
+vi.mock('./chat-outside.js', async (orig) => ({
+  ...(await orig<typeof import('./chat-outside.js')>()),
+  outsideRoomOf: async (room: string) => {
+    if (outsideRooms.fail) throw new Error('db down')
+    return outsideRooms.set.has(room)
+      ? { room, channelId: 1, orgId: 'ORG', kind: 'outside_group', createdBy: null }
+      : null
+  },
+  chatPartnerOf: async (id: string) =>
+    id === 'U-VENDOR' ? { state: 'active', orgId: 'ORG', orgActive: true } : null
+}))
+vi.mock('./chat.js', () => ({
+  canSeeRoom: async () => true,
+  parseRoom: (room: string) => {
+    if (room.startsWith('dm:')) return { kind: 'dm', room }
+    if (room.startsWith('ch:')) return { kind: 'channel', room }
+    if (room.includes(':')) return { kind: 'entity', room }
+    return { kind: 'unknown', room }
+  }
+}))
+vi.mock('./huddle-settings.js', async (orig) => ({
+  ...(await orig<typeof import('./huddle-settings.js')>()),
+  getHuddleSettings: async () => ({})
+}))
+vi.mock('./socket-tenant.js', () => ({
+  inSocketTenant: (_s: unknown, h: (...a: unknown[]) => unknown) => h
+}))
+
+import { type HuddleDeps, type HuddleRedis, huddleMode, registerHuddle } from './huddle.js'
+import { isOutsideRoom, sfuServerFor } from './huddle-outside.js'
+import { createSeatOps } from './huddle-seat.js'
+import { normalizeHuddleSettings } from './huddle-settings.js'
+
+/** An in-memory ioredis slice: sorted sets, hashes, strings. */
+function fakeRedis(): HuddleRedis & { store: Map<string, unknown> } {
+  const store = new Map<string, unknown>()
+  const z = (k: string) => (store.get(k) as Map<string, number>) ?? new Map<string, number>()
+  const h = (k: string) => (store.get(k) as Map<string, string>) ?? new Map<string, string>()
+  return {
+    store,
+    async zadd(k, score, m) {
+      const s = z(k)
+      s.set(m, score)
+      store.set(k, s)
+    },
+    async zrem(k, m) {
+      z(k).delete(m)
+    },
+    async zremrangebyscore(k, _min, max) {
+      const s = z(k)
+      for (const [m, sc] of s) if (sc <= Number(max)) s.delete(m)
+    },
+    async zrange(k) {
+      return [...z(k).entries()].sort((a, b) => a[1] - b[1]).map(([m]) => m)
+    },
+    async zcard(k) {
+      return z(k).size
+    },
+    async hset(k, f, v) {
+      const m = h(k)
+      m.set(f, v)
+      store.set(k, m)
+    },
+    async hget(k, f) {
+      return h(k).get(f) ?? null
+    },
+    async hdel(k, f) {
+      h(k).delete(f)
+    },
+    async hgetall(k) {
+      return Object.fromEntries(h(k))
+    },
+    async expire() {},
+    async set(k, v) {
+      store.set(k, v)
+    },
+    async get(k) {
+      const v = store.get(k)
+      return typeof v === 'string' ? v : null
+    },
+    async del(...ks) {
+      for (const k of ks) store.delete(k)
+    }
+  }
+}
+
+type Handler = (...args: any[]) => Promise<void> | void
+
+function fakeSocket(id: string) {
+  const handlers = new Map<string, Handler>()
+  const emitted: Array<{ event: string; payload: unknown }> = []
+  const joined = new Set<string>()
+  const socket = {
+    id,
+    data: {} as Record<string, unknown>,
+    on: (ev: string, h: Handler) => {
+      handlers.set(ev, h)
+    },
+    emit: (event: string, payload: unknown) => {
+      emitted.push({ event, payload })
+    },
+    join: (r: string) => {
+      joined.add(r)
+    },
+    leave: (r: string) => {
+      joined.delete(r)
+    }
+  }
+  const fire = (ev: string, ...args: unknown[]) => handlers.get(ev)?.(...args)
+  return { socket, emitted, joined, fire }
+}
+
+function fakeIo() {
+  const sent: Array<{ to: string; event: string; payload: unknown }> = []
+  return {
+    sent,
+    to: (to: string) => ({
+      emit: (event: string, payload: unknown) => {
+        sent.push({ to, event, payload })
+      }
+    })
+  }
+}
+
+const OUT = 'ch:out-0123456789ab'
+const staff = { id: 'U-STAFF', first_name: 'Sam', last_name: null, email: 's@x' } as User
+const staff2 = { id: 'U-STAFF2', first_name: 'Tia', last_name: null, email: 't@x' } as User
+const vendor = { id: 'U-VENDOR', first_name: 'Val', last_name: null, email: 'v@x' } as User
+
+const scope = {
+  scopedRoom: async (r: string) => r,
+  scopedRoomNow: (r: string) => r,
+  tenantNow: () => ''
+}
+const sink = { toSeat: vi.fn(), enterGroup: vi.fn(async () => {}), leaveGroup: vi.fn() }
+
+const internal = {
+  livekit_url: 'wss://inside.example',
+  livekit_api_key: 'ik',
+  livekit_api_secret: 'is'
+}
+const outsideServer = {
+  livekit_url: 'wss://vendors.example',
+  livekit_api_key: 'ok',
+  livekit_api_secret: 'os'
+}
+const settingsWithBoth = normalizeHuddleSettings({
+  ...internal,
+  outside_livekit_url: outsideServer.livekit_url,
+  outside_livekit_api_key: outsideServer.livekit_api_key,
+  outside_livekit_api_secret: outsideServer.livekit_api_secret
+})
+const settingsInternalOnly = normalizeHuddleSettings(internal)
+
+let redis: ReturnType<typeof fakeRedis>
+let deps: HuddleDeps
+beforeEach(() => {
+  outsideRooms.set = new Set([OUT])
+  outsideRooms.fail = false
+  redis = fakeRedis()
+  deps = {
+    redis,
+    canSeeRoom: async () => true,
+    settings: async () => ({ enabled: true, max_participants: 8, sfu: true, outside_sfu: true }),
+    postLine: async () => {},
+    noteWriterRefusal: async () => null,
+    postNote: async () => null,
+    warn: () => {}
+  }
+  sink.toSeat.mockClear()
+})
+
+describe('isOutsideRoom / sfuServerFor', () => {
+  it('reads only outside-shaped keys; a failed lookup counts as outside', async () => {
+    expect(await isOutsideRoom(OUT)).toBe(true)
+    expect(await isOutsideRoom('ch:out-bbbbbbbbbbbb')).toBe(false)
+    expect(await isOutsideRoom('ch:ops')).toBe(false)
+    outsideRooms.fail = true
+    expect(await isOutsideRoom(OUT)).toBe(true)
+    expect(await isOutsideRoom('ch:ops')).toBe(false)
+  })
+
+  it('never mints an outside token against the internal server', async () => {
+    expect(await sfuServerFor(OUT, settingsWithBoth)).toEqual({
+      server: outsideServer,
+      outside: true
+    })
+    expect(await sfuServerFor(OUT, settingsInternalOnly)).toBeNull()
+    expect(await sfuServerFor('ch:ops', settingsWithBoth)).toEqual({
+      server: internal,
+      outside: false
+    })
+    // a lookup that fails is an outside room: never the internal server
+    outsideRooms.fail = true
+    expect(await sfuServerFor(OUT, settingsInternalOnly)).toBeNull()
+  })
+})
+
+describe('seat join in an outside room', () => {
+  it('forces an outside huddle onto the SFU from the first person', async () => {
+    deps.outside = async () => true
+    deps.settings = async () => ({
+      enabled: true,
+      max_participants: 8,
+      sfu: false,
+      outside_sfu: true
+    })
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    expect(await ops.join('s1', staff, OUT)).toMatchObject({ ok: true, mode: 'sfu' })
+    expect(await huddleMode(redis, null, OUT)).toBe('sfu')
+    // a second person stays on the SFU (and is not told to migrate)
+    expect(await ops.join('s2', staff2, OUT)).toMatchObject({ ok: true, mode: 'sfu' })
+  })
+
+  it('refuses an outside huddle when no outside media server is set', async () => {
+    deps.outside = async () => true
+    deps.settings = async () => ({
+      enabled: true,
+      max_participants: 8,
+      sfu: true,
+      outside_sfu: false
+    })
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    expect(await ops.join('s1', staff, OUT)).toEqual({ ok: false, reason: 'outside-media-off' })
+  })
+
+  it('caps an outside huddle at 25, whatever the internal cap', async () => {
+    deps.outside = async () => true
+    deps.settings = async () => ({ enabled: true, max_participants: 2, outside_sfu: true })
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    for (let i = 0; i < 25; i++) {
+      const u = { ...staff, id: `U-${i}` } as User
+      expect((await ops.join(`s${i}`, u, OUT)).ok).toBe(true)
+    }
+    expect(await ops.join('s99', staff2, OUT)).toEqual({ ok: false, reason: 'full' })
+  })
+
+  it('without deps.outside the room is looked up, and an internal room is unchanged', async () => {
+    deps.settings = async () => ({ enabled: true, max_participants: 8, outside_sfu: false })
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    expect(await ops.join('s1', staff, OUT)).toEqual({ ok: false, reason: 'outside-media-off' })
+    expect(await ops.join('s1', staff, 'ch:ops')).toMatchObject({ ok: true, mode: 'mesh' })
+  })
+})
+
+describe('the socket path in an outside room', () => {
+  it('drops huddle:signal in an outside room', async () => {
+    const sent: Array<{ to: string; event: string }> = []
+    const io = { to: (to: string) => ({ emit: (event: string) => sent.push({ to, event }) }) }
+    const a = fakeSocket('S1')
+    const b = fakeSocket('S2')
+    registerHuddle(io as never, a.socket as never, () => staff, scope, deps)
+    registerHuddle(io as never, b.socket as never, () => staff2, scope, deps)
+    await a.fire('huddle:join', { room: OUT })
+    await b.fire('huddle:join', { room: OUT })
+    sent.length = 0
+    await a.fire('huddle:signal', { room: OUT, to: 'S2', data: { sdp: 'x' } })
+    expect(sent.filter((s) => s.event === 'huddle:signal')).toEqual([])
+    expect(a.emitted.at(-1)).toEqual({
+      event: 'huddle:denied',
+      payload: { room: OUT, reason: 'relay-only' }
+    })
+  })
+
+  it('a partner account is refused on the socket path (defensive)', async () => {
+    const a = fakeSocket('S1')
+    registerHuddle(
+      { to: () => ({ emit: () => {} }) } as never,
+      a.socket as never,
+      () => vendor,
+      scope,
+      deps
+    )
+    await a.fire('huddle:join', { room: OUT })
+    expect(a.emitted.at(-1)).toEqual({
+      event: 'huddle:denied',
+      payload: { room: OUT, reason: 'partner' }
+    })
+  })
+})

@@ -41,7 +41,6 @@ export type OutsideRefusalCode =
   | 'PARTNER_NOT_IN_INTERNAL_ROOMS'
   | 'OUTSIDE_MEMBER_NOT_ALLOWED'
   | 'OUTSIDE_ROOM_LOCKED'
-  | 'OUTSIDE_HUDDLE_NOT_YET'
   | 'OUTSIDE_CHECK_FAILED'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -58,8 +57,6 @@ const MESSAGES: Record<OutsideRefusalCode, string> = {
   PARTNER_NOT_IN_INTERNAL_ROOMS: 'People from outside organisations cannot join internal rooms.',
   OUTSIDE_MEMBER_NOT_ALLOWED: 'Some of those people cannot be added to this conversation.',
   OUTSIDE_ROOM_LOCKED: 'That cannot be changed in a conversation with an outside organisation.',
-  OUTSIDE_HUDDLE_NOT_YET:
-    'Huddles are not available yet in conversations with outside organisations.',
   OUTSIDE_CHECK_FAILED: 'Could not check this conversation. Try again.'
 }
 
@@ -72,7 +69,6 @@ const STATUS: Record<OutsideRefusalCode, number> = {
   PARTNER_NOT_IN_INTERNAL_ROOMS: 403,
   OUTSIDE_MEMBER_NOT_ALLOWED: 403,
   OUTSIDE_ROOM_LOCKED: 409,
-  OUTSIDE_HUDDLE_NOT_YET: 409,
   OUTSIDE_CHECK_FAILED: 503
 }
 
@@ -351,19 +347,6 @@ export async function outsideCandidateRefusal(
     return await candidateRefusal(orgId, kind, ids, new Set(await partnerIdsAmong(ids)))
   } catch {
     return { code: 'OUTSIDE_CHECK_FAILED', userIds: ids }
-  }
-}
-
-/**
- * Huddles stay off in outside rooms until their own media servers exist (part B): true for an
- * outside room (and for an outside-shaped key whose lookup fails).
- */
-export async function outsideHuddleRefused(room: string): Promise<boolean> {
-  if (!OUTSIDE_ROOM_RE.test(String(room ?? ''))) return false
-  try {
-    return !!(await outsideRoomOf(room))
-  } catch {
-    return true
   }
 }
 

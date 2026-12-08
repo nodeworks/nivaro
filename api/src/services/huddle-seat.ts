@@ -30,6 +30,7 @@ import { LIVE_ROOM } from './huddle-live.js'
 import { invalidateHuddleMarks } from './huddle-marks.js'
 import { unmarkHuddling } from './huddle-presence.js'
 import { answerRing, cancelRing, ringUsers } from './huddle-ring.js'
+import { OUTSIDE_MAX_PARTICIPANTS } from './huddle-settings.js'
 import { decideHuddleMode, type HuddleMode, sfuIdentity } from './huddle-sfu.js'
 import { stagePatch } from './huddle-stage.js'
 
@@ -93,11 +94,16 @@ export interface HuddleSeatOps {
   stillAllowed(seat: string, user: User, room: string): Promise<boolean>
 }
 
-/** Partner chat: whether huddles are refused in `room` (an outside room), loaded lazily so this
+/** Is `room` an outside room (fail closed: a failed lookup says yes)? Loaded lazily so this
  *  module stays light. */
-async function outsideHuddleRefusedLazy(room: string): Promise<boolean> {
-  const { outsideHuddleRefused } = await import('./chat-outside-rules.js')
-  return outsideHuddleRefused(room)
+async function isOutsideRoomLazy(room: string): Promise<boolean> {
+  const { isOutsideRoom } = await import('./huddle-outside.js')
+  return isOutsideRoom(room)
+}
+
+/** Is `room` an outside room, per the deps (tests) or the lookup. */
+export async function huddleRoomIsOutside(deps: Pick<HuddleDeps, 'outside'>, room: string) {
+  return deps.outside ? deps.outside(room) : isOutsideRoomLazy(room)
 }
 
 export function createSeatOps(
@@ -206,6 +212,9 @@ export function createSeatOps(
     if (h) io.to(h).emit('huddle:peers', payload)
     const watchers = scope.scopedRoomNow(LIVE_ROOM)
     if (watchers) deps.livePoke?.(io, watchers)
+    // Vendor chat part 2: vendors have no socket — a value-free frame on their stream says the
+    // room's huddle changed (no-op for any room that is not an outside room).
+    deps.outsideNotify?.(room)
     return peers
   }
 
@@ -240,9 +249,11 @@ export function createSeatOps(
       const settings = await deps.settings()
       if (!settings.enabled) return { ok: false, reason: 'off' }
       if (!(await deps.canSeeRoom(user, r))) return { ok: false, reason: 'no-access' }
-      // Partner chat: no huddles in rooms shared with an outside organisation yet (part B,
-      // OUTSIDE_HUDDLE_NOT_YET).
-      if (await outsideHuddleRefusedLazy(r)) return { ok: false, reason: 'outside-not-yet' }
+      // Outside rooms (vendor chat part 2): only on the outside media server, from the first
+      // person, relay only. Not set up = refused — never mesh, never the internal LiveKit.
+      const outside = await huddleRoomIsOutside(deps, r)
+      if (outside && !settings.outside_sfu) return { ok: false, reason: 'outside-media-off' }
+      const cap = outside ? OUTSIDE_MAX_PARTICIPANTS : settings.max_participants
       const tenant = scope.tenantNow()
       const peers = await peersOf(r)
       const already = peers.some((p) => p.socket === seat)
@@ -251,8 +262,7 @@ export function createSeatOps(
       const me = String(user.id).toUpperCase()
       const displaced = peers.filter((p) => p.socket !== seat && p.user.toUpperCase() === me)
       const others = peers.filter((p) => !displaced.includes(p))
-      if (!already && others.length >= settings.max_participants)
-        return { ok: false, reason: 'full' }
+      if (!already && others.length >= cap) return { ok: false, reason: 'full' }
       // Starting (nobody else in it) a huddle in a record's room is a special permission.
       if (
         others.length === 0 &&
@@ -308,13 +318,15 @@ export function createSeatOps(
       const count = others.length + (already ? 0 : 1)
       const mode = decideHuddleMode(before, count, {
         sfu: !!settings.sfu,
-        switch_at: settings.switch_at ?? Number.POSITIVE_INFINITY
+        switch_at: settings.switch_at ?? Number.POSITIVE_INFINITY,
+        force_sfu: outside
       })
       if (mode !== before) await deps.redis.set(k.mode, mode, 'EX', HUDDLE_KEY_TTL_S)
       const seen = others.filter((p) => p.socket !== seat)
       // Told before the roster broadcast, exactly as the socket path always did.
       sink.toSeat(seat, 'huddle:joined', { room: r, self: seat, peers: seen, mode })
-      if (mode !== before) {
+      // The first seat of a forced-SFU huddle has nothing to move from: no huddle:mode.
+      if (mode !== before && !first) {
         const h = scope.scopedRoomNow(`huddle:${r}`)
         if (h) io.to(h).emit('huddle:mode', { room: r, mode })
       }

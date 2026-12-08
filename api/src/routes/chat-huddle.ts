@@ -2,9 +2,9 @@ import type { FastifyInstance } from 'fastify'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { canSeeRoom } from '../services/chat.js'
-import { outsideBody, outsideHuddleRefused } from '../services/chat-outside-rules.js'
 import { type HuddleRedis, huddlePeers, huddleRoomKind } from '../services/huddle.js'
 import { destinationPatchError, iceProbeAllowed } from '../services/huddle-destinations.js'
+import { isOutsideRoom } from '../services/huddle-outside.js'
 import { defaultSessionStore, type SessionRedis } from '../services/huddle-sessions.js'
 import {
   bustHuddleSettingsCache,
@@ -13,6 +13,7 @@ import {
   iceServersFrom,
   maskHuddleSettings,
   mergeHuddlePatch,
+  OUTSIDE_MAX_PARTICIPANTS,
   outsideSameServer,
   saveHuddleSettings
 } from '../services/huddle-settings.js'
@@ -40,9 +41,20 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
   app.get('/ice', async (req, reply) => {
     const raw = String((req.query as { room?: string }).room ?? '')
     const room = huddleRoomKind(raw) === 'ok' ? raw : null
-    // Partner chat: no huddles in rooms shared with an outside organisation yet (part B).
-    if (room && (await canSeeRoom(req.user!, room)) && (await outsideHuddleRefused(room)))
-      return reply.code(409).send(outsideBody('OUTSIDE_HUDDLE_NOT_YET'))
+    // Outside rooms (vendor chat part 2): media goes only through the outside media server and
+    // its relay — the internal STUN/TURN is never handed out for one.
+    if (room && (await isOutsideRoom(room))) {
+      const s = await getHuddleSettings()
+      return reply.send({
+        data: {
+          enabled: s.enabled,
+          iceServers: [],
+          ttl_s: 86_400,
+          max_participants: OUTSIDE_MAX_PARTICIPANTS,
+          relay_only: true
+        }
+      })
+    }
     const data = await iceServersFor(String(req.user!.id), room, (r) => canSeeRoom(req.user!, r))
     return reply.send({ data })
   })

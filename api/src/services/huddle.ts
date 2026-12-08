@@ -14,14 +14,14 @@ import {
   ringTargets,
   ringUsers
 } from './huddle-ring.js'
-import { createSeatOps, type SeatStatePatch } from './huddle-seat.js'
+import { createSeatOps, huddleRoomIsOutside, type SeatStatePatch } from './huddle-seat.js'
 import {
   clampQuality,
   defaultSessionRecorder,
   type HuddleSessionRecorder,
   type SessionRedis
 } from './huddle-sessions.js'
-import { getHuddleSettings, sfuConfigured } from './huddle-settings.js'
+import { getHuddleSettings, outsideSfuConfigured, sfuConfigured } from './huddle-settings.js'
 import {
   type HuddleMode,
   sfuDeleteRoom,
@@ -278,7 +278,14 @@ export interface HuddleDeps {
     /** #2859: an SFU is configured, and the size above which a huddle moves to it. */
     sfu?: boolean
     switch_at?: number
+    /** Vendor chat part 2: an outside media server is configured (outsideSfuServer). */
+    outside_sfu?: boolean
   }>
+  /** Vendor chat part 2: is `room` an outside room (huddle-outside.ts isOutsideRoom; absent = that
+   *  lookup). A failed lookup must answer true. */
+  outside?(room: string): Promise<boolean>
+  /** Vendor chat part 2: a room's huddle changed — tell the partner stream (value-free frame). */
+  outsideNotify?(room: string): void
   /** Post a platform line in the room (chat-send.ts). Fixed server text only. */
   postLine(room: string, text: string): Promise<void>
   /**
@@ -329,7 +336,11 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
     },
     settings: async () => {
       const s = await getHuddleSettings()
-      return { ...s, sfu: sfuConfigured(s) }
+      return { ...s, sfu: sfuConfigured(s), outside_sfu: outsideSfuConfigured(s) }
+    },
+    async outside(room) {
+      const { isOutsideRoom } = await import('./huddle-outside.js')
+      return isOutsideRoom(room)
     },
     async postLine(room, text) {
       const { postChatMessage } = await import('./chat-send.js')
@@ -343,13 +354,11 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
     sessions: defaultSessionRecorder(app.redis as unknown as SessionRedis),
     livePoke: pokeHuddleLive,
     async sfuEvict({ tenant, room, session, identity }) {
-      const s = await getHuddleSettings()
-      if (!sfuConfigured(s)) return
-      const server = {
-        livekit_url: s.livekit_url as string,
-        livekit_api_key: s.livekit_api_key as string,
-        livekit_api_secret: s.livekit_api_secret as string
-      }
+      // The server the room's huddle is on: an outside room only ever the outside one.
+      const { sfuServerFor } = await import('./huddle-outside.js')
+      const picked = await sfuServerFor(room, await getHuddleSettings())
+      if (!picked) return
+      const server = picked.server
       const name = sfuRoomName(tenant, room, session)
       if (identity) await sfuRemoveParticipant(server, name, identity)
       else await sfuDeleteRoom(server, name)
@@ -519,6 +528,16 @@ export function registerHuddle(
     const kind = huddleRoomKind(room as string)
     if (kind !== 'ok') return deny(room, 'bad-room')
     const r = room as string
+    // Outside rooms: partner accounts never take a seat over Socket.io (they use the partner
+    // doorway); defensive — the main socket is closed to them. A lookup that fails refuses.
+    try {
+      if (await huddleRoomIsOutside(deps, r)) {
+        const { chatPartnerOf } = await import('./chat-outside.js')
+        if ((await chatPartnerOf(String(user.id))) !== null) return deny(r, 'partner')
+      }
+    } catch {
+      return deny(r, 'partner')
+    }
     const result = await ops.join(socket.id, user, r, {
       async beforeSeat() {
         const prev = data()
@@ -558,6 +577,11 @@ export function registerHuddle(
       if (data()?.room !== room) return
       if (!payload.data || JSON.stringify(payload.data).length > MAX_SIGNAL_BYTES) return
       try {
+        // Outside rooms are SFU + relay only: no browser-to-browser offer is ever relayed.
+        if (await huddleRoomIsOutside(deps, room)) {
+          deny(room, 'relay-only')
+          return
+        }
         // Re-checked on every signal: a membership revoked mid-call stops here.
         if (!(await deps.canSeeRoom(user, room))) {
           deny(room, 'no-access')

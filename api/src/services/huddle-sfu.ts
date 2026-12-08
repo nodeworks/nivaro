@@ -29,9 +29,11 @@ export const OUTSIDE_SFU_TOKEN_TTL_S = 120
 export function decideHuddleMode(
   current: HuddleMode,
   count: number,
-  s: { sfu: boolean; switch_at: number }
+  s: { sfu: boolean; switch_at: number; force_sfu?: boolean }
 ): HuddleMode {
   if (current === 'sfu') return 'sfu'
+  // Outside rooms (vendor chat part 2): on the SFU from the first person, never peer to peer.
+  if (s.force_sfu) return 'sfu'
   if (!s.sfu) return 'mesh'
   return count > s.switch_at ? 'sfu' : 'mesh'
 }

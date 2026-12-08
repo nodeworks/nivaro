@@ -46,6 +46,7 @@ const reach = await import('../../../services/partner/reach.js')
 const cfg = await import('../../../services/partner/config.js')
 const { chatRoutes } = await import('../../../routes/chat.js')
 const { chatHuddleRoutes } = await import('../../../routes/chat-huddle.js')
+const { chatHuddleSfuRoutes } = await import('../../../routes/chat-huddle-sfu.js')
 
 let d: Knex
 const opened: Knex[] = []
@@ -440,18 +441,29 @@ describe('deletes in a read-only outside DM (final review M-2)', () => {
 })
 
 describe('huddles and polls', () => {
-  it('huddle start on an outside room', async () => {
+  // Vendor chat part 2 (Task 4) replaced part 1's OUTSIDE_HUDDLE_NOT_YET: an outside room's
+  // huddle runs on the outside media server only, relay only.
+  it('huddle start on an outside room: relay only, never the internal servers', async () => {
     const room = await group([fx.USER_A, fx.STAFF])
-    expect(await rules.outsideHuddleRefused(room)).toBe(true)
-    expect(await rules.outsideHuddleRefused('ch:open-one')).toBe(false)
+    const { isOutsideRoom } = await import('../../../services/huddle-outside.js')
+    expect(await isOutsideRoom(room)).toBe(true)
+    expect(await isOutsideRoom('ch:open-one')).toBe(false)
     const a = Fastify()
     await a.register(chatHuddleRoutes, { prefix: '/api/chat/huddle' })
+    await a.register(chatHuddleSfuRoutes, { prefix: '/api/chat/huddle' })
     const r = await a.inject({
       method: 'GET',
       url: `/api/chat/huddle/ice?room=${encodeURIComponent(room)}`
     })
-    expect(r.statusCode).toBe(409)
-    expect(r.json().code).toBe('OUTSIDE_HUDDLE_NOT_YET')
+    expect(r.statusCode).toBe(200)
+    expect(r.json().data).toMatchObject({ iceServers: [], relay_only: true })
+    // No outside media server on this instance: no token, and never the internal server's.
+    const t = await a.inject({
+      method: 'GET',
+      url: `/api/chat/huddle/sfu-token?room=${encodeURIComponent(room)}&socket=S1`
+    })
+    expect(t.statusCode).toBe(404)
+    expect(t.json().error).toBe('Calls with vendors are not set up on this instance')
   })
 
   it('a poll in an outside room is refused', async () => {
