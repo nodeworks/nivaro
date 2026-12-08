@@ -121,7 +121,10 @@ const EXTRA_CALLS: Record<string, { multiTenant?: number; nivaroCloud?: number }
   // ...and huddle media servers: the platform's replace an app's in Nivaro Cloud only
   // (huddleCloudMode, its T7 entry is weight 0); `ws://` to the same computer stays refused on
   // every multi-tenant process (validLiveKitUrl's default, sfuDestinationAllowed, the save check).
-  'services/huddle-destinations.ts': { multiTenant: 3, nivaroCloud: 1 }
+  'services/huddle-destinations.ts': { multiTenant: 3, nivaroCloud: 1 },
+  // Vendor calls (review I-1): the outside-room reconcile sweep runs per app on a shared
+  // deployment and is never registered in Nivaro Cloud (no outside media server there).
+  'services/huddle-crons.ts': { nivaroCloud: 1 }
 }
 
 type Rule = 'T1' | 'T2' | 'T3' | 'T4' | 'T5' | 'T6' | 'T7' | 'C1' | 'C2' | 'C3' | 'C4' | 'C5'
