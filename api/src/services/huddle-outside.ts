@@ -4,7 +4,6 @@ import { OUTSIDE_ROOM_RE } from './chat-outside.js'
 import { isMultiTenant } from './deployment-mode.js'
 import {
   getHuddleSettings,
-  HUDDLE_SETTINGS_CACHE_MS,
   type HuddleSettings,
   outsideServerFingerprint,
   outsideSfuServer,
@@ -12,12 +11,7 @@ import {
   sameOutsideServer,
   sfuConfigured
 } from './huddle-settings.js'
-import {
-  OUTSIDE_SFU_TOKEN_TTL_S,
-  outsideRoomPrefix,
-  type SfuServer,
-  sfuCloseAllRooms
-} from './huddle-sfu.js'
+import { outsideRoomPrefix, type SfuServer, sfuCloseAllRooms } from './huddle-sfu.js'
 import { instanceKey } from './instance-key.js'
 import { currentTenantKey } from './tenant-rooms.js'
 
@@ -91,8 +85,9 @@ export const OUTSIDE_CLOSE_EVERY_MS = 30_000
  * copy (HUDDLE_SETTINGS_CACHE_MS) can mint a token for it until the last moment, and that token
  * can still open a connection for its whole life (OUTSIDE_SFU_TOKEN_TTL_S); plus a margin.
  */
-export const OUTSIDE_RETIRE_WINDOW_MS =
-  HUDDLE_SETTINGS_CACHE_MS + OUTSIDE_SFU_TOKEN_TTL_S * 1000 + 30_000
+export const OUTSIDE_RETIRE_WINDOW_MS = 180_000
+// (30 s settings copy + 120 s token + 30 s margin; spelled out so this module loads without
+// reading other modules' values — huddle-outside-close.test.ts checks the sum.)
 
 /**
  * The outside media server was cleared or changed (`before` → `next`): fail closed against

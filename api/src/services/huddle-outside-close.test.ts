@@ -21,6 +21,7 @@ const { closeOldOutsideCalls, OUTSIDE_CLOSE_EVERY_MS, OUTSIDE_RETIRE_WINDOW_MS }
   './huddle-outside.js'
 )
 const {
+  HUDDLE_SETTINGS_CACHE_MS,
   normalizeHuddleSettings,
   outsideServerFingerprint,
   outsideSfuServer,
@@ -53,7 +54,9 @@ function timers() {
 
 describe('closeOldOutsideCalls', () => {
   it('the window covers a stale copy plus a full token life plus a margin', () => {
-    expect(OUTSIDE_RETIRE_WINDOW_MS).toBeGreaterThanOrEqual(30_000 + OUTSIDE_SFU_TOKEN_TTL_S * 1000)
+    expect(OUTSIDE_RETIRE_WINDOW_MS).toBeGreaterThanOrEqual(
+      HUDDLE_SETTINGS_CACHE_MS + OUTSIDE_SFU_TOKEN_TTL_S * 1000 + 30_000
+    )
     expect(OUTSIDE_CLOSE_EVERY_MS).toBeLessThanOrEqual(30_000)
   })
 
