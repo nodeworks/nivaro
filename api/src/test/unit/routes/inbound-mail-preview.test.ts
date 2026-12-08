@@ -30,7 +30,9 @@ vi.mock('../../../middleware/authenticate.js', () => {
   })
   return { authenticate: sign, requireAuth: sign, requireAdmin: sign }
 })
-vi.mock('../../../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
+vi.mock('../../../services/activity.js', () => ({
+  logActivity: vi.fn(async () => 1 as number | null)
+}))
 vi.mock('../../../services/ops-report/sections.js', () => ({ registerOpsSection: vi.fn() }))
 
 const knex = (await import('knex')).default
@@ -94,6 +96,20 @@ describe('inbound mail previews (M3)', () => {
     const data = r.json().data as Array<Record<string, unknown>>
     expect(data.map((x) => x.has_preview).sort()).toEqual([false, true])
     expect(data.every((x) => !('preview' in x))).toBe(true)
+  })
+
+  it('N3: when the read cannot be logged the words are not shown (503 READ_NOT_RECORDED)', async () => {
+    const id = await row({ preview: 'the words they wrote' })
+    vi.mocked(logActivity).mockResolvedValueOnce(null)
+    const f = await app()
+    const r = await f.inject({ method: 'GET', url: `/api/inbound-mail/messages/${id}/preview` })
+    expect(r.statusCode).toBe(503)
+    expect(r.json().code).toBe('READ_NOT_RECORDED')
+    expect(r.body).not.toContain('the words they wrote')
+    vi.mocked(logActivity).mockRejectedValueOnce(new Error('db down'))
+    const r2 = await f.inject({ method: 'GET', url: `/api/inbound-mail/messages/${id}/preview` })
+    expect(r2.statusCode).toBe(503)
+    expect(r2.body).not.toContain('the words they wrote')
   })
 
   it('reading one is logged; old, missing or posted rows answer 404 NO_PREVIEW', async () => {

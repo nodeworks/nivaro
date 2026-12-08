@@ -64,6 +64,12 @@ const replyTo = (messageId: string, domain = 'example.com'): MailboxHeader[] => 
  *  envelope null sender, Exchange's organisation headers and a DMARC pass for our domain. */
 const EXCHANGE_NDR: MailboxHeader[] = [
   { name: 'Return-Path', value: '<>' },
+  // Our mailbox server took it from the server that wrote the report (its Reporting-MTA).
+  {
+    name: 'Received',
+    value:
+      'from MW2PR00MB0001.namprd00.prod.outlook.com (2603:10b6:303::1) by MBX1.namprd00.prod.outlook.com with Microsoft SMTP Server; Mon, 8 Dec 2026 10:00:00 +0000'
+  },
   proof('example.com'),
   INTERNAL,
   { name: 'X-MS-Exchange-Organization-SCL', value: '-1' },
@@ -582,12 +588,28 @@ describe('handleInboundMessage', () => {
       dep
     )
     expect((await sendOf(s.id)).delivery_status).toBe('delayed')
+    // S5: an automatic reply from an UNPROVEN sender never reads as "arrived".
+    const unproven = await handleInboundMessage(
+      msg({
+        subject: 'Automatic reply: x',
+        headers: [
+          { name: 'Auto-Submitted', value: 'auto-replied' },
+          { name: 'In-Reply-To', value: s.messageId },
+          INTERNAL
+        ]
+      }),
+      dep
+    )
+    expect(unproven.action).toBe('report_unverified')
+    expect((await sendOf(s.id)).delivery_status).toBe('delayed')
+    expect((await inbound()).at(-1)?.refusal).toMatch(/could not be proven/)
     const r = await handleInboundMessage(
       msg({
         subject: 'Automatic reply: x',
         headers: [
           { name: 'Auto-Submitted', value: 'auto-replied' },
           { name: 'In-Reply-To', value: s.messageId },
+          proof('example.com'),
           INTERNAL
         ]
       }),
@@ -618,6 +640,20 @@ describe('handleInboundMessage', () => {
       value: `mx.microsoft.com 1; spf=pass (sender IP is 192.0.2.7) smtp.mailfrom=${pass}; dkim=none (message not signed) header.d=none;dmarc=pass action=none header.from=${pass};compauth=pass reason=100`
     })
     const ANON: MailboxHeader = { name: 'X-MS-Exchange-Organization-AuthAs', value: 'Anonymous' }
+    const NULL_RP: MailboxHeader = { name: 'Return-Path', value: '<>' }
+    /** Our inbound edge took it from `host` (an outside server): the top of our Received run. */
+    const edge = (host: string): MailboxHeader => ({
+      name: 'Received',
+      value: `from ${host} (192.0.2.9) by BN8NAM00FT001.mail.protection.outlook.com (10.0.0.1) with Microsoft SMTP Server; Mon, 8 Dec 2026 10:00:00 +0000`
+    })
+    /** A remote postmaster's report the way it really arrives: null sender, our edge took it from
+     *  its Reporting-MTA, Exchange's trusted pass for its domain. */
+    const remote = (domain: string, mta: string): MailboxHeader[] => [
+      NULL_RP,
+      edge(mta),
+      eop(domain),
+      ANON
+    ]
     const untouched = async (logId: number) => {
       expect(await d('nivaro_mail_address_status')).toHaveLength(0)
       expect(await d('nivaro_mail_suppressions')).toHaveLength(0)
@@ -686,7 +722,7 @@ describe('handleInboundMessage', () => {
       noAt.from = { name: 'Mail Delivery System', address: 'MAILER-DAEMON' }
       expect((await handleInboundMessage(noAt, dep)).action).toBe('report_unverified')
       expect((await d('nivaro_mail_inbound').orderBy('id', 'desc').first()).refusal).toMatch(
-        /no sender address/
+        /null sender/
       )
       await untouched(s.id)
     })
@@ -733,7 +769,7 @@ describe('handleInboundMessage', () => {
       const s = await send({ to: 'gone@partner.example' })
       const { dep } = deps()
       const r = await handleInboundMessage(
-        report(s, 'postmaster@partner.example', [eop('partner.example'), ANON], {
+        report(s, 'postmaster@partner.example', remote('partner.example', 'mx1.partner.example'), {
           recipients: [{ address: 'gone@partner.example' }],
           reportingMta: 'mx1.partner.example'
         }),
@@ -743,6 +779,106 @@ describe('handleInboundMessage', () => {
       expect(
         await d('nivaro_mail_address_status').where({ address: 'gone@partner.example' }).first()
       ).toMatchObject({ status: 'bad' })
+    })
+
+    it('S1: postmaster@vendor-a naming a vendor-b and an own-domain recipient counts neither', async () => {
+      const s = await send({
+        to: 'gone@vendor-a.example, x@vendor-b.example, staff@example.com'
+      })
+      const { dep, suppressed } = deps()
+      const r = await handleInboundMessage(
+        report(
+          s,
+          'postmaster@vendor-a.example',
+          remote('vendor-a.example', 'mx1.vendor-a.example'),
+          {
+            recipients: [{ address: 'x@vendor-b.example' }, { address: 'staff@example.com' }],
+            reportingMta: 'mx1.vendor-a.example'
+          }
+        ),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      const row = await untouched(s.id)
+      expect(row.delivery_status).toBe('unverified')
+      expect(suppressed).toEqual([])
+      expect((await inbound()).at(-1)?.refusal).toMatch(/no failed recipient at vendor-a\.example/)
+
+      // Its own domain's recipient in the same report counts, and only that one.
+      const s2 = await send({ to: 'gone@vendor-a.example, x@vendor-b.example, staff@example.com' })
+      const r2 = await handleInboundMessage(
+        report(
+          s2,
+          'postmaster@vendor-a.example',
+          remote('vendor-a.example', 'mx1.vendor-a.example'),
+          {
+            recipients: [
+              { address: 'gone@vendor-a.example' },
+              { address: 'x@vendor-b.example' },
+              { address: 'staff@example.com' }
+            ],
+            reportingMta: 'mx1.vendor-a.example'
+          }
+        ),
+        dep
+      )
+      expect(r2.action).toBe('bounce')
+      expect((await d('nivaro_mail_address_status')).map((x) => x.address)).toEqual([
+        'gone@vendor-a.example'
+      ])
+      expect((await sendOf(s2.id)).delivery_status).toBe('bounced')
+    })
+
+    it('S1: a null-sender report (no From) counts only the domain that actually passed', async () => {
+      const s = await send({ to: 'gone@vendor-a.example, x@vendor-b.example' })
+      const { dep } = deps()
+      const m = report(
+        s,
+        'postmaster@vendor-a.example',
+        remote('vendor-a.example', 'mx1.vendor-a.example'),
+        {
+          recipients: [{ address: 'gone@vendor-a.example' }, { address: 'x@vendor-b.example' }],
+          reportingMta: 'mx1.vendor-a.example'
+        }
+      )
+      m.from = null
+      expect((await handleInboundMessage(m, dep)).action).toBe('bounce')
+      expect((await d('nivaro_mail_address_status')).map((x) => x.address)).toEqual([
+        'gone@vendor-a.example'
+      ])
+    })
+
+    it('S2: a remote postmaster report without the null envelope sender is unverified', async () => {
+      const s = await send({ to: 'gone@partner.example' })
+      const { dep } = deps()
+      const headers = remote('partner.example', 'mx1.partner.example').filter(
+        (x) => x.name !== 'Return-Path'
+      )
+      const r = await handleInboundMessage(
+        report(s, 'postmaster@partner.example', headers, {
+          recipients: [{ address: 'gone@partner.example' }],
+          reportingMta: 'mx1.partner.example'
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      expect((await inbound()).at(-1)?.refusal).toMatch(/null sender/)
+      await untouched(s.id)
+    })
+
+    it('S3: with no relay list set, a Reporting-MTA outside our Received run is still unverified', async () => {
+      const s = await send({ to: 'gone@partner.example' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        report(s, 'postmaster@partner.example', remote('partner.example', 'mx1.partner.example'), {
+          recipients: [{ address: 'gone@partner.example' }],
+          reportingMta: 'mx9.partner.example'
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      expect((await inbound()).at(-1)?.refusal).toMatch(/Received headers our servers added/)
+      await untouched(s.id)
     })
 
     it('a report whose returned headers lack the send’s Message-ID is unverified', async () => {

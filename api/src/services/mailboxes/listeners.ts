@@ -47,6 +47,27 @@ export function mailboxListenerCount(extension?: string): number {
   return n
 }
 
+/**
+ * The listener keys a message could be handed to right now: every registered listener of an
+ * enabled extension. A message owed only to keys outside this set (its extension was disabled or
+ * is no longer loaded) is not read again from Graph; it spends its attempts and is given up at the
+ * retry cap (code re-review N1), so it never holds a retry slot another message needs.
+ */
+export async function availableMailboxListenerKeys(): Promise<Set<string>> {
+  const out = new Set<string>()
+  for (const [extension, list] of [...listeners]) {
+    let enabled = true
+    try {
+      enabled = await isEnabled(extension)
+    } catch {
+      enabled = true
+    }
+    if (!enabled) continue
+    for (let i = 0; i < list.length; i++) out.add(listenerKey(extension, i))
+  }
+  return out
+}
+
 export const LISTENER_TIMEOUT_MS = 120_000
 
 /** An error as one short line (≤ 200 characters), never the error object or its fields. */

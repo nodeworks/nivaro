@@ -19,6 +19,7 @@ import {
   readCapped
 } from './graph.js'
 import {
+  availableMailboxListenerKeys,
   type DeliveryOutcome,
   deliverMailboxMessage,
   type ListenerResult,
@@ -100,6 +101,8 @@ export type ReaderDeps = {
   /** `skip` = listener keys that already finished with this message (done / skipped). */
   deliver?: (message: MailboxMessage, skip: ReadonlySet<string>) => Promise<DeliveryOutcome>
   listenerCount?: () => number
+  /** Listener keys a message could be handed to now (default: the registry's enabled ones). */
+  availableListeners?: () => Promise<ReadonlySet<string>>
   now?: () => Date
   /** Whole-pass time budget; pages stop being fetched past it. */
   budgetMs?: number
@@ -454,9 +457,11 @@ async function handOver(
     ([k, r]) => r === 'failed' && !(delivered.results && k in delivered.results)
   )
   const answered = Object.keys(delivered.results ?? {}).length
-  if (!threw && answered === 0 && (owed || skip.size === 0)) {
+  if (!threw && answered === 0 && !owed && skip.size === 0) {
     // Nobody got it this time (every listening extension was turned off meanwhile): nobody
-    // failed on it either, so the attempt is given back.
+    // failed on it either, so the attempt is given back. A message OWED to a listener that is not
+    // there any more spends the attempt instead (code re-review N1): it is given up at the cap
+    // rather than waiting forever.
     await releaseForRetry(deps, out, claim, Math.max(0, attempts - 1), message.id, now, state)
     return
   }
@@ -507,7 +512,9 @@ async function retryWaiting(
       q.whereNull('claimed_at').orWhere('claimed_at', '<=', cutoff)
     })
     .orderBy('id', 'asc')
-    .limit(RETRIES_PER_RUN)
+    // Rows owed only to a listener that is gone are settled without a Graph read and never use a
+    // slot, so more are read than the RETRIES_PER_RUN real retries made.
+    .limit(RETRIES_PER_RUN * 5)
     .select('id', 'retry_id', 'attempts', 'first_down_at', 'listener_state')) as Array<{
     id: number
     retry_id: string
@@ -515,9 +522,42 @@ async function retryWaiting(
     first_down_at: unknown
     listener_state: unknown
   }>
+  const available = waiting.length
+    ? await (deps.availableListeners ?? availableMailboxListenerKeys)()
+    : new Set<string>()
+  let slots = 0
   for (const w of waiting) {
     if (Date.now() >= deadline) return
     const before = Number(w.attempts ?? 0)
+    const prior = parseListenerState(w.listener_state)
+    const owedKeys = Object.entries(prior)
+      .filter(([, r]) => r === 'failed')
+      .map(([key]) => key)
+    if (
+      before < MAX_DELIVERY_ATTEMPTS &&
+      owedKeys.length &&
+      !owedKeys.some((key) => available.has(key))
+    ) {
+      // Owed only to listeners that are not there (extension disabled / not loaded): spend the
+      // attempt without reading Graph or taking a slot; given up (failed) at the cap.
+      const attempts = before + 1
+      const spent = await k(MESSAGES)
+        .where({ id: w.id, attempts: before })
+        .whereNull('delivered_at')
+        .whereNull('failed_at')
+        .where((q) => {
+          q.whereNull('claimed_at').orWhere('claimed_at', '<=', cutoff)
+        })
+        .update(
+          attempts >= MAX_DELIVERY_ATTEMPTS
+            ? { attempts, claimed_at: null, retry_id: null, failed_at: now() }
+            : { attempts }
+        )
+      if (Number(spent) && attempts >= MAX_DELIVERY_ATTEMPTS) out.failedMessages++
+      else if (Number(spent)) out.retrying++
+      continue
+    }
+    if (slots >= RETRIES_PER_RUN) continue
     if (before >= MAX_DELIVERY_ATTEMPTS) {
       // Its last attempt was counted, then the process died mid-hand-over: no more tries.
       await k(MESSAGES)
@@ -536,6 +576,7 @@ async function retryWaiting(
       })
       .update({ claimed_at: now(), attempts: before + 1 })
     if (!Number(taken)) continue
+    slots++
     const attempts = before + 1
     let res: Response
     try {
@@ -591,16 +632,7 @@ async function retryWaiting(
       continue
     }
     const message = toMailboxMessage(mailbox, item, token, fetchImpl)
-    await handOver(
-      deps,
-      out,
-      Number(w.id),
-      attempts,
-      message,
-      deliver,
-      now,
-      parseListenerState(w.listener_state)
-    )
+    await handOver(deps, out, Number(w.id), attempts, message, deliver, now, prior)
   }
 }
 

@@ -266,13 +266,13 @@ export function parseDsn(bodyText: string, sentTo: string[], mailbox: string): D
     let diag: string | null = null
     for (const line of b) {
       const fr =
-        /^(?:final|original)-recipient:[ \t]*(?:rfc822;)?[ \t]*<?([^\s<>;]+@[^\s<>;]+)>?/i.exec(
+        /^(?:final|original)-recipient:[ \t]*(?:rfc822;[ \t]*)?<?([^\s<>;]+@[^\s<>;]+)>?/i.exec(
           line
         )
       if (fr && !rcpt) rcpt = fr[1]
       const s = /^status:[ \t]*([245]\.\d{1,3}\.\d{1,3})/i.exec(line)
       if (s && !st) st = s[1]
-      const d = /^diagnostic-code:[ \t]*(?:smtp;)?[ \t]*(.+)$/i.exec(line)
+      const d = /^diagnostic-code:[ \t]*(?:smtp;[ \t]*)?(.+)$/i.exec(line)
       if (d && !diag) diag = d[1]
     }
     if (rcpt) add(rcpt, st, clip(diag, 300))

@@ -959,6 +959,66 @@ describe('fix round 2', () => {
     expect(row.delivered_at).not.toBeNull()
   })
 
+  it('N1: a message owed to a listener that is gone spends its attempts without a Graph read, is given up at the cap, and never takes another message’s retry slot', async () => {
+    const conn = await addConnection({ delta_link: `${GRAPH}/users/x/delta?d=1` })
+    // 25 messages owed only to an extension that is no longer loaded (oldest first) …
+    for (let i = 0; i < 25; i++)
+      await db('nivaro_mailbox_messages').insert({
+        connection_id: conn.id,
+        message_key: `k-gone-${i}`,
+        attempts: 1,
+        retry_id: `gone-${i}`,
+        claimed_at: null,
+        listener_state: JSON.stringify({ 'gone#0': 'failed' })
+      })
+    // … and one owed to a listener that is here.
+    await db('nivaro_mailbox_messages').insert({
+      connection_id: conn.id,
+      message_key: 'k-m1',
+      attempts: 1,
+      retry_id: 'm1',
+      claimed_at: null,
+      listener_state: JSON.stringify({ 'ext#0': 'failed' })
+    })
+    const got: string[] = []
+    registerMailboxListener('ext', (m) => {
+      got.push(m.id)
+    })
+    const { calls, fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json(msg('m1')),
+      [`${GRAPH}/users/x/delta`]: () => delta([], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    await runMailboxReadPass(deps(fetchImpl))
+    expect(got).toEqual(['m1'])
+    expect(calls.some((c) => c.url.includes('/messages/gone-'))).toBe(false)
+    for (let i = 0; i < 4; i++) await runMailboxReadPass(deps(fetchImpl))
+    const gone = await db('nivaro_mailbox_messages').where('message_key', 'like', 'k-gone-%')
+    expect(gone.every((r) => r.failed_at != null && r.retry_id == null)).toBe(true)
+    expect(gone.every((r) => Number(r.attempts) === 5)).toBe(true)
+    expect(calls.some((c) => c.url.includes('/messages/gone-'))).toBe(false)
+  })
+
+  it('N1: a message owed to a DISABLED extension is not handed back for ever: given up at the cap', async () => {
+    await waitingRow({ listener_state: JSON.stringify({ 'core#0': 'done', 'efp#0': 'failed' }) })
+    _setMailboxListenersEnabledCheck(async (ext) => ext !== 'efp')
+    let efp = 0
+    registerMailboxListener('core', () => undefined)
+    registerMailboxListener('efp', () => {
+      efp++
+    })
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url()]: () => json(msg('m1')),
+      [`${GRAPH}/users/x/delta`]: () => delta([], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    for (let i = 0; i < 6; i++) await runMailboxReadPass(deps(fetchImpl))
+    expect(efp).toBe(0)
+    const row = await db('nivaro_mailbox_messages').where({ message_key: 'k-m1' }).first()
+    expect(row.failed_at).not.toBeNull()
+    expect(row.delivered_at).toBeNull()
+  })
+
   it('a retry whose process died mid-hand-over is not retaken past the limit', async () => {
     // The 5th attempt was counted when its claim was taken; the process died after that.
     await waitingRow({ attempts: 5, claimed_at: new Date(Date.now() - 60 * 60_000) })

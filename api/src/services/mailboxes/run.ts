@@ -202,7 +202,9 @@ export function registerMailboxReadiness(): void {
     group: 'Integrations',
     description:
       'Warns when a connected mailbox (Settings → Microsoft → Connected mailboxes) could not be read — usually the stored sign-in expired and the mailbox must be connected again — has messages no extension took after 5 attempts, or has not been read for 30 minutes while an extension listens. Passes while no mailbox is connected.',
-    cost: 'light',
+    // Heavy (re-review N6): with app mode in use it asks Microsoft Graph (token + permissions),
+    // so the stored answer is reused for the heavy TTL instead of calling Graph every 5 minutes.
+    cost: 'heavy',
     run: async () => {
       if (!mailboxesAvailable().available)
         return { status: 'pass', detail: 'Not available in Nivaro Cloud.' }

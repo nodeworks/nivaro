@@ -201,23 +201,20 @@ async function handleReport(
     ownDomains
   })
   const mta = verdict.reportingMta ? `mta:${verdict.reportingMta}`.slice(0, 100) : null
-  if (!verdict.verified) {
+  const unverified = async (why: string): Promise<InboundAction> => {
     const action: InboundAction = live ? 'report_unverified' : 'would_report_unverified'
     if (live)
       await setDeliveryStatus(
         deps.k,
         send,
         'unverified',
-        `Unverified ${kind === 'dsn_failed' ? 'non-delivery' : 'delay'} report, not counted: ${verdict.why}`,
+        `Unverified ${kind === 'dsn_failed' ? 'non-delivery' : 'delay'} report, not counted: ${why}`,
         at
       )
-    await finishInbound(deps.k, claim, {
-      action,
-      refusal: verdict.why,
-      result_ref: mta
-    })
+    await finishInbound(deps.k, claim, { action, refusal: why, result_ref: mta })
     return action
   }
+  if (!verdict.verified) return unverified(verdict.why)
   if (kind === 'dsn_delayed') {
     const target = sendTo.join(', ')
     if (live) await setDeliveryStatus(deps.k, send, 'delayed', `Delivery delayed: ${target}`, at)
@@ -232,20 +229,31 @@ async function handleReport(
   const fromText = new Map(
     parseDsn(message.bodyText, sendTo, message.mailbox).map((r) => [r.address, r] as const)
   )
-  const failed: DsnRecipient[] = (report ? countableFailures(report, sendTo) : []).map((r) => {
-    const text = fromText.get(r.address)
-    const status = r.status ?? text?.status ?? null
-    return {
-      address: r.address,
-      status,
-      reason: statusPhrase(status),
-      addressFault: addressFaultOf(status, r.diagnostic ?? text?.reason ?? '')
+  const scope = { countDomain: verdict.countDomain, ownDomains }
+  const failed: DsnRecipient[] = (report ? countableFailures(report, sendTo, scope) : []).map(
+    (r) => {
+      const text = fromText.get(r.address)
+      const status = r.status ?? text?.status ?? null
+      return {
+        address: r.address,
+        status,
+        reason: statusPhrase(status),
+        addressFault: addressFaultOf(status, r.diagnostic ?? text?.reason ?? '')
+      }
     }
-  })
+  )
+  // A verified report that counts nobody (a postmaster naming only other domains' or our own
+  // recipients, or no failed recipient of this send) never marks the send bounced (round 2, S1).
+  if (!failed.length)
+    return unverified(
+      verdict.countDomain
+        ? `The report names no failed recipient at ${verdict.countDomain}, the reporting server's domain`
+        : 'The report names none of the email’s recipients as failed'
+    )
   const detail = failed.map((f) => `${f.address}: ${f.reason}`).join('; ')
   const action = live ? 'bounce' : wouldOf('bounce')
   if (live) {
-    await setDeliveryStatus(deps.k, send, 'bounced', detail || 'Not delivered', at)
+    await setDeliveryStatus(deps.k, send, 'bounced', detail, at)
     for (const f of failed) {
       const r = await noteAddressBounce(
         deps.k,
@@ -476,9 +484,31 @@ export async function handleInboundMessage(
       action = await handleReport(deps, state, claim, message, headers, send, classified.kind)
       break
     case 'auto_reply': {
-      action = state.mode === 'live' ? 'auto_reply' : wouldOf('auto_reply')
-      if (state.mode === 'live')
-        await setDeliveryStatus(deps.k, send, 'auto_reply', 'Automatic reply', deps.now())
+      const live = state.mode === 'live'
+      // An automatic reply says the email ARRIVED (it also turns a delay into "arrived"), so it
+      // counts only from a proven sender who was one of the email's recipients (round 2, S5).
+      // Anything else is shown as unverified and never reads as arrived.
+      const proven =
+        !!from &&
+        senderProof(headers, from, cleanAddress(message.sender?.address)) &&
+        replyAllowedFrom(send).includes(from)
+      if (!proven) {
+        const why =
+          'The automatic reply’s sender could not be proven, so it does not show the email arrived'
+        action = live ? 'report_unverified' : 'would_report_unverified'
+        if (live)
+          await setDeliveryStatus(
+            deps.k,
+            send,
+            'unverified',
+            `Unverified automatic reply: ${why}`,
+            deps.now()
+          )
+        await finishInbound(deps.k, claim, { action, target: from, refusal: why })
+        break
+      }
+      action = live ? 'auto_reply' : wouldOf('auto_reply')
+      if (live) await setDeliveryStatus(deps.k, send, 'auto_reply', 'Automatic reply', deps.now())
       await finishInbound(deps.k, claim, { action, target: from })
       break
     }

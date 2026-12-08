@@ -30,7 +30,8 @@ import { registerOpsSection } from '../services/ops-report/sections.js'
  *                                              row still 'working' after 30 min = `unfinished`
  *   GET   /api/inbound-mail/messages/:id/preview   what a refused reply said (≤ 500 characters;
  *                                              proven sender, record email, ≤ 7 days old) — every
- *                                              read logged (activity inbound-mail-preview-read)
+ *                                              read logged (activity inbound-mail-preview-read;
+ *                                              503 READ_NOT_RECORDED when the log write fails)
  *   GET   /api/inbound-mail/addresses          bounced / suppressed addresses (not cleared)
  *   POST  /api/inbound-mail/addresses/clear    { address } — mark it ok again (lifts a suppression
  *                                              inbound mail made)
@@ -296,7 +297,8 @@ export async function inboundMailRoutes(app: FastifyInstance): Promise<void> {
       return reply
         .code(404)
         .send({ error: 'There is no preview for this message', code: 'NO_PREVIEW' })
-    await logActivity({
+    // Fails closed (re-review N3): no logged read, no words.
+    const logged = await logActivity({
       action: 'inbound-mail-preview-read',
       user: req.user!.id,
       collection: INBOUND_TABLE,
@@ -304,6 +306,12 @@ export async function inboundMailRoutes(app: FastifyInstance): Promise<void> {
       comment: 'Read what a refused email reply said (inbound mail)',
       req
     }).catch(() => null)
+    if (logged == null)
+      return reply.code(503).send({
+        error:
+          'Reading it could not be recorded in the activity log, so it stays hidden. Try again in a moment.',
+        code: 'READ_NOT_RECORDED'
+      })
     return { data: { id: Number(row.id), preview: String(row.preview) } }
   })
 

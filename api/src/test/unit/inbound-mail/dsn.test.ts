@@ -66,6 +66,45 @@ describe('trustedReceivedHosts (L5)', () => {
     expect(hosts).not.toContain('mbx9.prod.outlook.com')
   })
 
+  it('S4: stops where mail entered our tenant — another tenant’s Microsoft hops are never ours', () => {
+    const hosts = trustedReceivedHosts(
+      [
+        rcv('bn8nam00ft001.mail.protection.outlook.com', 'mbx1.prod.outlook.com'),
+        // our inbound edge took it from ANOTHER tenant's outbound edge: named, then stop
+        rcv(
+          'nam04-dm6-obe.outbound.protection.outlook.com',
+          'bn8nam00ft001.mail.protection.outlook.com'
+        ),
+        // the other tenant's own hops: never read
+        rcv('mw4pr.prod.outlook.com', 'dm6pr.prod.outlook.com')
+      ],
+      ours
+    )
+    expect(hosts).toContain('nam04-dm6-obe.outbound.protection.outlook.com')
+    expect(hosts).not.toContain('dm6pr.prod.outlook.com')
+    expect(hosts).not.toContain('mw4pr.prod.outlook.com')
+
+    // Our inbound edge taking it from any Microsoft host (not our own server) also ends the run.
+    const viaEdge = trustedReceivedHosts(
+      [
+        rcv('sn1pr.prod.outlook.com', 'bn8nam00ft001.mail.protection.outlook.com'),
+        rcv('x.prod.outlook.com', 'sn1pr.prod.outlook.com')
+      ],
+      ours
+    )
+    expect(viaEdge).toEqual(['bn8nam00ft001.mail.protection.outlook.com', 'sn1pr.prod.outlook.com'])
+
+    // ...but from OUR on-premises server (our domain / a listed relay) the run goes on.
+    const onPrem = trustedReceivedHosts(
+      [
+        rcv('mail1.example.com', 'bn8nam00ft001.mail.protection.outlook.com'),
+        rcv('mta1.relay.example.net', 'mail1.example.com')
+      ],
+      ours
+    )
+    expect(onPrem).toContain('mta1.relay.example.net')
+  })
+
   it('a top hop written by someone else yields nothing', () => {
     expect(trustedReceivedHosts([rcv('a.example.org', 'b.example.org')], ours)).toEqual([])
   })
@@ -128,6 +167,30 @@ describe('reportKind / statusPhrase / countableFailures (M2, L5)', () => {
     expect(counted.map((x) => x.address)).toEqual(['a@example.org'])
   })
 
+  it('S1: a postmaster verdict counts only its own domain (or below), never our own domain', () => {
+    const r = report([
+      { address: 'a@vendor-a.example' },
+      { address: 'b@mail.vendor-a.example' },
+      { address: 'c@vendor-b.example' },
+      { address: 'staff@example.com' }
+    ])
+    const sendTo = [
+      'a@vendor-a.example',
+      'b@mail.vendor-a.example',
+      'c@vendor-b.example',
+      'staff@example.com'
+    ]
+    const counted = countableFailures(r!, sendTo, {
+      countDomain: 'vendor-a.example',
+      ownDomains: ['example.com']
+    })
+    expect(counted.map((x) => x.address)).toEqual(['a@vendor-a.example', 'b@mail.vendor-a.example'])
+    // Our own Exchange's verdict (no count domain) may count any recipient of the send.
+    expect(
+      countableFailures(r!, sendTo, { countDomain: null, ownDomains: ['example.com'] })
+    ).toHaveLength(4)
+  })
+
   it('an unverified report changes no address: judged without proof', () => {
     const r = report([{ address: 'a@example.org' }])
     const v = judgeDeliveryReport({
@@ -157,6 +220,20 @@ describe('linear on hostile input (H2)', () => {
     }
     return best
   }
+  it('N4: a recipient or diagnostic line of spaces stays linear; the values still read', () => {
+    const spaces = ' '.repeat(2_000)
+    const body = Array.from({ length: 32 }, (_, i) =>
+      i % 2 ? `Final-Recipient:${spaces}` : `Diagnostic-Code:${spaces}`
+    ).join('\n')
+    expect(time(() => parseDsn(body, [], 'm@example.com'))).toBeLessThan(150)
+    const ok = parseDsn(
+      'Final-Recipient: rfc822;  gone@example.org\nStatus: 5.1.1\nDiagnostic-Code: smtp;  550 no',
+      ['gone@example.org'],
+      'm@example.com'
+    )
+    expect(ok.map((r) => r.address)).toEqual(['gone@example.org'])
+  })
+
   for (const [name, ch] of [
     ['\\n', '\n'],
     ['\\r', '\r']
