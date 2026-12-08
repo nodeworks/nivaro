@@ -420,9 +420,27 @@ describe('a token never names a superseded room (review I-B)', () => {
     const oldName = (await outsideTokenRoom(io as never, scope, deps, OUT, stale))?.name
     // The call moves (someone was removed) while this request was on its way.
     const moved = await rotateOutsideCall(io as never, scope, deps, OUT, { later: () => {} })
-    const got = await outsideTokenRoom(io as never, scope, deps, OUT, stale)
+    // The token was judged for the old session: it is judged again for the new one (security
+    // review: never a room the checks did not judge) …
+    const judged: string[] = []
+    const got = await outsideTokenRoom(io as never, scope, deps, OUT, stale, {
+      rejudge: async (session) => {
+        judged.push(session)
+        return true
+      }
+    })
+    expect(judged).toEqual([moved])
     expect(got?.session).toBe(moved)
     expect(got?.name).not.toBe(oldName)
+    // … refused when that judgement says no, or when nothing can re-judge it.
+    expect(
+      await outsideTokenRoom(io as never, scope, deps, OUT, stale, { rejudge: async () => false })
+    ).toBeNull()
+    expect(await outsideTokenRoom(io as never, scope, deps, OUT, stale)).toBeNull()
+    // The current session needs no second judgement.
+    expect((await outsideTokenRoom(io as never, scope, deps, OUT, moved as string))?.session).toBe(
+      moved
+    )
   })
 
   it('a move closes the old room now and again 5 s and 30 s later', async () => {
@@ -443,6 +461,16 @@ describe('a token never names a superseded room (review I-B)', () => {
     expect(timers.map((t) => t.ms)).toEqual([5_000, 30_000])
     for (const t of timers) t.fn()
     await vi.waitFor(() => expect(evicted).toEqual([old, old, old]))
+  })
+})
+
+describe('a caller held off after forcing a move (review I-B security)', () => {
+  it('cannot rejoin the outside call while held; others can', async () => {
+    deps.outside = async () => true
+    deps.outsideHeld = async (_t, _room, userId) => userId === vendor.id
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    expect(await ops.join('partner:v1', vendor, OUT)).toEqual({ ok: false, reason: 'wait' })
+    expect((await ops.join('s1', staff, OUT)).ok).toBe(true)
   })
 })
 

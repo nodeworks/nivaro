@@ -335,8 +335,25 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     }
     // A token names only the call's RECORDED room; a live call with no record is moved to a
     // fresh, recorded room first (never a guess); nothing recorded = no token (fail closed).
-    const { io, scope, deps: hd } = seatOps()
-    const target = await outsideTokenRoom(io, scope, hd, room, d.session).catch(() => null)
+    const { io, scope, deps: hd, ops } = seatOps()
+    // A token for a session other than the one judged above is judged again (seat, access,
+    // read-only) for that session before any room is made or named.
+    const rejudge = async (next: string) => {
+      if (await ops.callRefusal(user, room)) return false
+      const now = await huddlePeers(roster(), t, room)
+      return sfuTokenDecision({
+        enabled: s.enabled,
+        sfu: true,
+        mode: 'sfu',
+        session: next,
+        peers: now,
+        userId: String(user.id),
+        socket: seat
+      }).ok
+    }
+    const target = await outsideTokenRoom(io, scope, hd, room, d.session, { rejudge }).catch(
+      () => null
+    )
     if (!target) throw refuse('BUSY')
     const roomName = target.name
     // The vendor media server never auto-creates a room (review I-B): only the call's current

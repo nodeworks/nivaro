@@ -109,6 +109,22 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
       const io = {
         to: (r: string) => (live ? live.to(r) : { emit: () => true })
       } as unknown as Pick<Server, 'to'>
+      // A token for a session other than the one judged above is judged again (access,
+      // read-only, seat) for that session before any room is made or named.
+      const rejudge = async (next: string) => {
+        if (!(await canSeeRoom(user, room))) return false
+        if (await outsideReadOnlyFor(room, String(user.id))) return false
+        const now = await huddlePeers(redis, tenant, room)
+        return sfuTokenDecision({
+          enabled: s.enabled,
+          sfu: true,
+          mode: 'sfu',
+          session: next,
+          peers: now,
+          userId: String(user.id),
+          socket
+        }).ok
+      }
       const target = await outsideTokenRoom(
         io,
         {
@@ -118,7 +134,8 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
         },
         defaultHuddleDeps(app),
         room,
-        d.session
+        d.session,
+        { rejudge }
       ).catch(() => null)
       if (!target) {
         return reply.code(503).send({ error: 'The huddle service is unavailable right now' })

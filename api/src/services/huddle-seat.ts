@@ -186,14 +186,19 @@ export async function outsideTokenRoom(
   scope: HuddleScope,
   deps: HuddleDeps,
   room: string,
-  session: string
+  session: string,
+  opts: {
+    /** Judge the caller again (seat, canSeeRoom, read-only) for a session other than the one
+     *  the route judged; absent = such a token is refused. */
+    rejudge?: (session: string) => Promise<boolean>
+  } = {}
 ): Promise<{ session: string; name: string } | null> {
   const { outsideRoomNamesOf, recordedRoomName } = await import('./huddle-outside-rooms.js')
   const tenant = scope.tenantNow()
   // Review I-B: only ever the call's CURRENT session — a request that raced a move gets the new
-  // room, never the old one (whose record is kept for closing). `session` is what the caller
-  // read before; it is not trusted.
-  void session
+  // room, never the old one (whose record is kept for closing). `session` is the one the route
+  // judged the caller for: a token for any other session is judged again first (security
+  // review: never a room the checks did not judge).
   const current = await huddleSession(deps.redis, tenant, room)
   if (!current) return null
   const rn = await outsideRoomNamesOf(deps.redis, tenant, room, current)
@@ -206,8 +211,12 @@ export async function outsideTokenRoom(
     const name = await recordedRoomName(deps.redis, tenant, room, next)
     target = name ? { session: next, name } : null
   }
-  // Moved again while this was being resolved: the caller asks again (409), never the old room.
-  if (target && (await huddleSession(deps.redis, tenant, room)) !== target.session) return null
+  if (!target) return null
+  if (target.session !== session) {
+    if (!opts.rejudge || !(await opts.rejudge(target.session).catch(() => false))) return null
+  }
+  // Moved again while this was being resolved: the caller asks again, never the old room.
+  if ((await huddleSession(deps.redis, tenant, room)) !== target.session) return null
   return target
 }
 
@@ -391,6 +400,10 @@ export function createSeatOps(
       // A read-only outside room (reach lost, organisation or person off): no calls either.
       if (outside && (await readOnly(r, user))) return { ok: false, reason: 'read-only' }
       if (outside && !settings.outside_sfu) return { ok: false, reason: 'outside-media-off' }
+      // Their seatless media forced a call move a moment ago: not straight back in (no loop).
+      const tenantNow = scope.tenantNow()
+      if (outside && deps.outsideHeld && (await deps.outsideHeld(tenantNow, r, String(user.id))))
+        return { ok: false, reason: 'wait' }
       const cap = outside ? OUTSIDE_MAX_PARTICIPANTS : settings.max_participants
       const tenant = scope.tenantNow()
       const peers = await peersOf(r)
