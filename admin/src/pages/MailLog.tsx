@@ -97,6 +97,10 @@ const STATUS_HINT: Record<string, string> = {
   deferred: 'Deferred into the recipient’s daily digest'
 }
 
+/** A filter chip group: wraps on wider screens, one sideways-scrolling row on a phone. */
+const CHIP_ROW =
+  'flex items-center gap-1 sm:flex-wrap max-sm:w-full max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:[scrollbar-width:none]'
+
 /**
  * A send's status chips. What the mailbox heard back QUALIFIES "Sent" (design review 2026-12-08):
  * a sent row with a delivery report shows only that chip (Bounced, Delayed, …), never a green Sent
@@ -387,7 +391,8 @@ export default function MailLog() {
           </div>
         ) : (
           <div className='mt-3 flex flex-wrap items-center gap-2' data-mail-log-filters>
-            <div className='flex flex-wrap gap-1'>
+            {/* Phone: each chip group is one sideways-scrolling row instead of wrapping. */}
+            <div className={CHIP_ROW}>
               {['', 'sent', 'failed', 'dropped', 'deferred'].map((s) => (
                 <button
                   key={s || 'all'}
@@ -397,7 +402,7 @@ export default function MailLog() {
                     setPage(1)
                   }}
                   className={cn(
-                    'rounded-md px-3 py-1.5 text-[12.5px] font-medium capitalize',
+                    'shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-[12.5px] font-medium capitalize',
                     status === s
                       ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
                       : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
@@ -407,59 +412,61 @@ export default function MailLog() {
                 </button>
               ))}
             </div>
-            <span className='h-4 w-px bg-slate-200 dark:bg-border' aria-hidden />
-            <button
-              type='button'
-              aria-pressed={resentOnly}
-              data-mail-resent-filter
-              onClick={() => {
-                setResentOnly((v) => !v)
-                setPage(1)
-              }}
-              data-tip='Only sends someone resent'
-              className={cn(
-                'inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-[12.5px] font-medium',
-                resentOnly
-                  ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
-                  : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
-              )}
-            >
-              <RotateCw className='h-3 w-3' aria-hidden />
-              Resent
-            </button>
-            <span className='h-4 w-px bg-slate-200 dark:bg-border' aria-hidden />
-            {(
-              [
-                ['bounced', 'Bounced', 'Only sends a delivery report said were not delivered'],
-                ['delayed', 'Delayed', 'Only sends whose delivery was reported delayed'],
-                ['auto_reply', 'Auto-reply', 'Only sends that got an automatic reply back'],
-                [
-                  'unverified',
-                  'Unverified',
-                  'Only sends with a delivery report that could not be proven (not counted against any address)'
-                ]
-              ] as const
-            ).map(([key, label, tip]) => (
+            <span className='h-4 w-px bg-slate-200 max-sm:hidden dark:bg-border' aria-hidden />
+            <div className={CHIP_ROW} data-mail-delivery-group>
               <button
-                key={key}
                 type='button'
-                aria-pressed={delivery === key}
-                data-mail-delivery-filter={key}
+                aria-pressed={resentOnly}
+                data-mail-resent-filter
                 onClick={() => {
-                  setDelivery((v) => (v === key ? '' : key))
+                  setResentOnly((v) => !v)
                   setPage(1)
                 }}
-                data-tip={tip}
+                data-tip='Only sends someone resent'
                 className={cn(
-                  'rounded-md px-3 py-1.5 text-[12.5px] font-medium',
-                  delivery === key
+                  'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-3 py-1.5 text-[12.5px] font-medium',
+                  resentOnly
                     ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
                     : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
                 )}
               >
-                {label}
+                <RotateCw className='h-3 w-3' aria-hidden />
+                Resent
               </button>
-            ))}
+              <span className='h-4 w-px shrink-0 bg-slate-200 dark:bg-border' aria-hidden />
+              {(
+                [
+                  ['bounced', 'Bounced', 'Only sends a delivery report said were not delivered'],
+                  ['delayed', 'Delayed', 'Only sends whose delivery was reported delayed'],
+                  ['auto_reply', 'Auto-reply', 'Only sends that got an automatic reply back'],
+                  [
+                    'unverified',
+                    'Unverified',
+                    'Only sends with a delivery report that could not be proven (not counted against any address)'
+                  ]
+                ] as const
+              ).map(([key, label, tip]) => (
+                <button
+                  key={key}
+                  type='button'
+                  aria-pressed={delivery === key}
+                  data-mail-delivery-filter={key}
+                  onClick={() => {
+                    setDelivery((v) => (v === key ? '' : key))
+                    setPage(1)
+                  }}
+                  data-tip={tip}
+                  className={cn(
+                    'shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-[12.5px] font-medium',
+                    delivery === key
+                      ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
+                      : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {template && (
               <button
                 type='button'
@@ -579,7 +586,8 @@ export default function MailLog() {
       )}
 
       {view === 'log' && (
-        <div className='flex-1 overflow-y-auto p-4 sm:p-6'>
+        // Phone: the bottom padding keeps the last card clear of the floating bug button.
+        <div className='flex-1 overflow-y-auto p-4 max-md:pb-16 sm:p-6' data-mail-log-list>
           <div className='overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-border dark:bg-card'>
             {rows.length === 0 && (
               <p className='px-3 py-8 text-center text-[13px] text-slate-400'>

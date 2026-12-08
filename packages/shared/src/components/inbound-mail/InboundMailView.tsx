@@ -473,7 +473,7 @@ function PreviewReveal({ id }: { id: number }) {
         data-inbound-preview-open={id}
         onClick={() => setOpen(true)}
         data-tip='Reading it is recorded in the activity log'
-        className='text-[12px] font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-800 dark:text-muted-foreground dark:decoration-slate-600 dark:hover:text-foreground'
+        className='whitespace-nowrap text-[12px] font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-800 dark:text-muted-foreground dark:decoration-slate-600 dark:hover:text-foreground'
       >
         Show what they wrote
       </button>
@@ -526,30 +526,37 @@ function MessageTarget({
     'text-[12px] font-medium text-nvr-navy underline decoration-slate-300 underline-offset-2 hover:decoration-current dark:text-nvr-cyan dark:decoration-slate-600'
   return (
     <div className='min-w-0 space-y-1'>
-      <div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
+      {/* Wide screens: the reason sits right after the chip (it moves under a long chip rather
+          than squeeze below 12rem); phone cards: under it. */}
+      <div className='flex flex-wrap items-start gap-x-2 gap-y-1'>
         <ActionChip action={m.action} />
         {href && !refused && (
-          <a href={href} className={cn('truncate', linkClass)}>
+          <a href={href} className={cn('truncate leading-5', linkClass)}>
             {m.action === 'chat' || m.action === 'would_chat' ? 'Open the chat' : 'Open the record'}
           </a>
         )}
+        {refused && m.refusal && (
+          <p
+            className={cn(
+              'min-w-0 grow basis-48 text-[12px] leading-5 max-md:basis-full',
+              TONE_TEXT[actionTone(m.action)]
+            )}
+            data-inbound-refusal=''
+          >
+            {m.refusal}
+          </p>
+        )}
         {openEmail}
       </div>
-      {refused && m.refusal && (
-        <p
-          className={cn('text-[12px] leading-snug', TONE_TEXT[actionTone(m.action)])}
-          data-inbound-refusal=''
-        >
-          {m.refusal}
-        </p>
-      )}
       {((refused && href) || m.has_preview) && (
-        <div className='flex flex-wrap items-center gap-x-3 gap-y-1'>
+        <div className='flex flex-wrap items-center gap-x-3 gap-y-1' data-inbound-links=''>
           {refused && href && (
-            <a href={href} className={linkClass}>
-              {m.action === 'would_refuse' || m.action === 'refused'
-                ? 'Open the record it was for'
-                : 'Open the record'}
+            <a
+              href={href}
+              className={cn('whitespace-nowrap', linkClass)}
+              data-tip='Open the record this email was about'
+            >
+              Open the record
             </a>
           )}
           {m.has_preview && <PreviewReveal id={m.id} />}
@@ -648,7 +655,13 @@ export function InboundMailView({ linkTo, onOpenMailLog, className }: InboundMai
     queryFn: () =>
       client.request<{ data: InboundAddress[] }>(get('/inbound-mail/addresses')).then((r) => r.data)
   })
-  const refreshAll = () => void qc.invalidateQueries({ queryKey: ['inbound-mail'] })
+  // Every inbound read except open previews: a preview read is logged, and refreshing the list
+  // must not read (and log) it again (re-review N3).
+  const refreshAll = () =>
+    void qc.invalidateQueries({
+      queryKey: ['inbound-mail'],
+      predicate: (q) => q.queryKey[1] !== 'preview'
+    })
 
   const s = summary.data
   const settings = s?.settings
@@ -1000,10 +1013,10 @@ export function InboundMailView({ linkTo, onOpenMailLog, className }: InboundMai
                     <table className='hidden w-full table-fixed text-[12px] md:table'>
                       <colgroup>
                         <col className='w-[124px]' />
-                        <col className='w-[20%]' />
+                        <col className='w-[18%]' />
                         <col />
                         <col className='w-[92px]' />
-                        <col className='w-[34%]' />
+                        <col className='w-[40%]' />
                       </colgroup>
                       <thead>
                         <tr className='border-b border-slate-100 text-left text-[11.5px] font-medium text-slate-500 dark:border-border dark:text-muted-foreground'>

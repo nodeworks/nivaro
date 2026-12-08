@@ -136,6 +136,21 @@ describe('InboundMailView', () => {
     await act(async () => show.click())
     await tick()
     expect(host.textContent).toContain('Please send it to my colleague')
+    // Clear takes two presses and names the address.
+    const clear = host.querySelector('[data-inbound-address-clear]')?.closest('button')
+    expect(clear?.getAttribute('aria-label')).toContain('old.contractor@example.com')
+    await act(async () => clear?.click())
+    expect(calls.some((c) => c._path === '/inbound-mail/addresses/clear')).toBe(false)
+    await act(async () => clear?.click())
+    await tick()
+    const sent = calls.find((c) => c._path === '/inbound-mail/addresses/clear')
+    expect(sent?._method).toBe('POST')
+    expect(sent?._body).toEqual({ address: 'old.contractor@example.com' })
+    // N3: the refresh after Clear reads the list again but never the open (already logged) preview.
+    const reads = (p: string) => calls.filter((c) => c._path === p).length
+    expect(reads('/inbound-mail/messages')).toBeGreaterThan(1)
+    expect(reads('/inbound-mail/messages/2/preview')).toBe(1)
+    expect(host.textContent).toContain('Please send it to my colleague')
     // Tiles set the list filter.
     const refusedTile = host.querySelector('[data-inbound-tile="refused"]') as HTMLButtonElement
     await act(async () => refusedTile.click())
@@ -151,16 +166,6 @@ describe('InboundMailView', () => {
     )
     expect(host.querySelector('[data-inbound-setting="mode"]')).not.toBeNull()
 
-    // Clear takes two presses and names the address.
-    const clear = host.querySelector('[data-inbound-address-clear]')?.closest('button')
-    expect(clear?.getAttribute('aria-label')).toContain('old.contractor@example.com')
-    await act(async () => clear?.click())
-    expect(calls.some((c) => c._path === '/inbound-mail/addresses/clear')).toBe(false)
-    await act(async () => clear?.click())
-    await tick()
-    const sent = calls.find((c) => c._path === '/inbound-mail/addresses/clear')
-    expect(sent?._method).toBe('POST')
-    expect(sent?._body).toEqual({ address: 'old.contractor@example.com' })
     act(() => root.unmount())
     host.remove()
   })
