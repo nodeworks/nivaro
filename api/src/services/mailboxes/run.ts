@@ -63,8 +63,12 @@ export async function notifyMailboxAdmins(
 /** The cron body (`mailbox-read`): one pass, a one-line outcome for the job log. */
 export async function runMailboxReadCron(app: FastifyInstance): Promise<string> {
   if (!mailboxesAvailable().available) return 'off in Nivaro Cloud'
+  // Inbound mail (migration 608) listens under the core's name, and counts only while it is on.
+  const { activeMailboxListenerCount } = await import('../inbound-mail/listener.js')
+  const listeners = await activeMailboxListenerCount()
   const r: PassResult = await runMailboxReadPass({
     k: db,
+    listenerCount: () => listeners,
     registration: graphAppCredentials,
     seal: encryptValue,
     open: decryptValue,
@@ -109,7 +113,9 @@ export async function mailboxStatus(): Promise<MailboxStatus> {
   return {
     ...avail,
     configured,
-    listeners: mailboxListenerCount(),
+    listeners: await import('../inbound-mail/listener.js').then((m) =>
+      m.activeMailboxListenerCount()
+    ),
     app_allowlist: appModeAllowlist(),
     connections
   }

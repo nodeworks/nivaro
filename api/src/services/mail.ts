@@ -16,6 +16,7 @@ import {
   inkOn,
   isStockProjectName
 } from './hub/brand.js'
+import { messageIdFields, newMessageId } from './inbound-mail/message-id.js'
 import { useZonedDates } from './liquid-dates.js'
 import {
   applySenderName,
@@ -999,6 +1000,8 @@ function logMail(
     resentBy?: string | null
     /** Migration 536: true = may be stamped for an automatic retry (see MailOptions.autoRetry). */
     autoRetry?: boolean
+    /** Migration 608: the Message-ID the send went out with (sent rows only). */
+    messageId?: string | null
   }
 ): Promise<number | null> {
   // #1140: every attempt is a call into the Traffic Map's email node.
@@ -1019,14 +1022,16 @@ function logMail(
       to: Array.isArray(to) ? to.join(', ') : String(to),
       resendOf: opts?.resendOf,
       autoRetry: opts?.autoRetry
-    }).catch(() => ({}))
+    }).catch(() => ({})),
+    messageIdFields(opts?.messageId).catch(() => ({}))
   ])
-    .then(([chain, resend, retry]) =>
+    .then(([chain, resend, retry, mid]) =>
       db('nivaro_mail_log')
         .insert({
           ...chain,
           ...resend,
           ...retry,
+          ...mid,
           to: addr,
           subject: String(subject ?? '').slice(0, 500),
           template: opts?.template ? String(opts.template).slice(0, 120) : null,
@@ -1074,6 +1079,9 @@ export interface MailResult {
   /** Test mode with a catch host: the To recipients' copy went to the catch inbox (Mailpit).
    *  Set beside status 'dropped' (nobody real got it) or 'sent' (allowlisted ones did). */
   caught?: true
+  /** Migration 608: the Message-ID a real send went out with (status 'sent' only). A reply,
+   *  bounce or auto-reply names it; services/inbound-mail matches on it. */
+  message_id?: string
 }
 
 export async function sendMail(opts: MailOptions): Promise<MailResult> {
@@ -1213,12 +1221,15 @@ export async function sendMail(opts: MailOptions): Promise<MailResult> {
   if (sup.kept.length === 0) return { status: 'dropped', log_id: suppressedLogId }
   routed.to = sup.kept
   const sendStarted = Date.now()
+  // Migration 608: our own Message-ID, so a reply / bounce / auto-reply is matched to this send.
+  const messageId = newMessageId(smtp.from, 'core')
   try {
     const message = {
       from: applySenderName(smtp.from, brand.from_name),
       subject: withEnvLabel(smtp, routed.subject),
       html,
-      text
+      text,
+      messageId
     }
     await buildTransporter(smtp).sendMail({ ...message, to: routed.to })
     const id = await logMail(routed.to, opts.subject, 'sent', {
@@ -1226,10 +1237,11 @@ export async function sendMail(opts: MailOptions): Promise<MailResult> {
       body: logBody,
       collection: opts.collection,
       item: opts.item,
-      ms: Date.now() - sendStarted
+      ms: Date.now() - sendStarted,
+      messageId
     })
     await copyDelivered(smtp, routed.to, message)
-    return { status: 'sent', log_id: id }
+    return { status: 'sent', log_id: id, message_id: messageId }
   } catch (err) {
     await logMail(routed.to, opts.subject, 'failed', {
       template: opts.template,
@@ -1308,6 +1320,10 @@ export async function sendRawMail(opts: {
   /** See MailOptions.logRedact: one-time secrets masked in every logged copy; such a row is
    *  never resent or retried. */
   logRedact?: string[]
+  /** Migration 608: 'ext' = an extension's send (ctx.mail.send). Its Message-ID is
+   *  `<nvr.ext.…>`, so a human reply to it is left to the extension (inbound mail acts only on
+   *  replies to core sends) while its bounces are still tracked. Default 'core'. */
+  messageIdKind?: 'core' | 'ext'
 }): Promise<MailResult> {
   // Chaos drill (#333 → registry #2827): a mail_down fault makes sends fail like a dead SMTP
   // host would, verifying the callers' failure paths (mail log, outbox).
@@ -1441,6 +1457,7 @@ export async function sendRawMail(opts: {
     resentBy: _resentBy,
     autoRetry: _autoRetry,
     logRedact: _logRedact,
+    messageIdKind: _messageIdKind,
     cc: _cc,
     replyTo,
     ...mailOpts
@@ -1508,6 +1525,8 @@ export async function sendRawMail(opts: {
   }
   routed.to = sup.kept
   const sendStarted = Date.now()
+  // Migration 608: our own Message-ID (see MailResult.message_id).
+  const messageId = newMessageId(smtp.from, opts.messageIdKind === 'ext' ? 'ext' : 'core')
   try {
     const message = {
       from: applySenderName(smtp.from, brand.from_name),
@@ -1515,7 +1534,8 @@ export async function sendRawMail(opts: {
       ...(sendCc.length ? { cc: sendCc } : {}),
       ...replyHeader,
       html,
-      subject: withEnvLabel(smtp, routed.subject)
+      subject: withEnvLabel(smtp, routed.subject),
+      messageId
     }
     await buildTransporter(smtp).sendMail({ ...message, to: sendTo })
     const id = await logMail(routed.to, opts.subject, 'sent', {
@@ -1524,10 +1544,11 @@ export async function sendRawMail(opts: {
       collection: opts.collection,
       item: opts.item,
       ms: Date.now() - sendStarted,
-      ...resend
+      ...resend,
+      messageId
     })
     await copyDelivered(smtp, sendTo, message)
-    return { status: 'sent', log_id: id, ...caught }
+    return { status: 'sent', log_id: id, ...caught, message_id: messageId }
   } catch (err) {
     const failedId = await logMail(routed.to, opts.subject, 'failed', {
       template: logTemplate,

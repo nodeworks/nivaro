@@ -33,6 +33,21 @@ export function trackerBadgeOf(meta: unknown): CommentTrackerBadge | null {
   }
 }
 
+/** Inbound mail (migration 608): a comment a person wrote by replying to an app email carries
+ *  `meta = {"via":"email"}`; the thread shows a small mail icon ("Sent by email"). */
+export function commentViaEmail(meta: unknown): boolean {
+  if (meta == null || meta === '') return false
+  let parsed: unknown = meta
+  if (typeof meta === 'string') {
+    try {
+      parsed = JSON.parse(meta)
+    } catch {
+      return false
+    }
+  }
+  return (parsed as { via?: unknown } | null)?.via === 'email'
+}
+
 const MISS_TTL_MS = 60_000
 const probes = registerAppKeyed(new Map<string, { hit: boolean; at: number }>())
 

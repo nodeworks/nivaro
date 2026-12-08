@@ -636,6 +636,15 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
   },
   {
     source: 'core',
+    id: 'core:mail-inbound',
+    label: 'Inbound mail log',
+    reason:
+      'What this environment’s mailbox listener heard back about its OWN sends; the source’s rows name sends this environment never made.',
+    table: 'nivaro_mail_inbound',
+    kind: 'table'
+  },
+  {
+    source: 'core',
     id: 'core:mailbox-messages',
     label: 'Connected mailbox messages already handed over',
     reason: 'Pairs with the kept mailbox connections: what this environment already filed.',

@@ -239,6 +239,9 @@ export interface ExtensionMailSendResult {
   status: string
   logId: number | null
   error?: string
+  /** The Message-ID the mail went out with (`<nvr.ext.…@domain>`), set when status is 'sent'
+   *  on an API with inbound mail (migration 608). A reply names it in In-Reply-To / References. */
+  messageId?: string
 }
 
 /** GET /api/usage/live's figures (api services/usage-live.ts LiveUsage — keep the two in step). */
@@ -1423,6 +1426,17 @@ export interface MailboxMessage {
   attachments(): Promise<MailboxAttachment[]>
   /** The whole message as MIME (.eml bytes), at most 35 MB (null past it). */
   mime(): Promise<Buffer | null>
+  /** The message's internet headers (Graph `internetMessageHeaders`: In-Reply-To, References,
+   *  Auto-Submitted, Authentication-Results, …) in the order Graph lists them, each value at most
+   *  8,000 characters, at most 500 headers. Fetched once, on the first call; far cheaper than
+   *  `mime()`. Absent on an API older than inbound mail (migration 608). */
+  headers?(): Promise<MailboxHeader[]>
+}
+
+/** One internet header of a mailbox message (`MailboxMessage.headers()`). */
+export interface MailboxHeader {
+  name: string
+  value: string
 }
 
 /** A record comment just stored (`ctx.comments.onCreated`). */

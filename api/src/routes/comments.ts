@@ -37,7 +37,11 @@ import { recordDisplayRef } from '../services/record-display-ref.js'
 import { announceRecordAspect, emitRecordEvent } from '../services/record-events.js'
 import { loadRecordNotes } from '../services/record-notes.js'
 import { canSeeRecordRoom, visibleRecordIds } from '../services/socket-access.js'
-import { hasCommentMetaColumn, trackerBadgeOf } from '../services/trackers/comment-badge.js'
+import {
+  commentViaEmail,
+  hasCommentMetaColumn,
+  trackerBadgeOf
+} from '../services/trackers/comment-badge.js'
 import { commentWritten } from '../services/trackers/comment-out-hook.js'
 import { seesAllRecords } from '../services/user-scopes.js'
 import { viewAsCreators } from '../services/view-as-attribution.js'
@@ -180,7 +184,7 @@ async function resolveMentions(text: string): Promise<MentionUserRow[]> {
  * a revision row — judged by the revision's own record.
  */
 async function recordVisible(
-  req: FastifyRequest,
+  req: Pick<FastifyRequest, 'user' | 'isAdmin'>,
   collection: string,
   item: string | number | null | undefined
 ): Promise<boolean> {
@@ -276,19 +280,380 @@ const PARTNER_THREAD_REFUSED = {
 
 /** The 400 body when `text` links a file the writer cannot open (new links only). */
 async function fileIdsRefused(
-  req: import('fastify').FastifyRequest,
+  req: Pick<FastifyRequest, 'user' | 'isAdmin'> & { workspaceId?: string | null },
   text: unknown,
   previous?: unknown
 ): Promise<{ error: string; code: string; field: string } | null> {
   const { assertFileIdsReadable } = await import('../services/file-access.js')
   try {
-    await assertFileIdsReadable('text', text, req, previous)
+    await assertFileIdsReadable(
+      'text',
+      text,
+      { user: req.user, isAdmin: req.isAdmin, workspaceId: req.workspaceId ?? null },
+      previous
+    )
     return null
   } catch (err) {
     const e = err as Error & { code?: string; statusCode?: number }
     if (e.statusCode !== 400) throw err
     return { error: e.message, code: String(e.code), field: 'text' }
   }
+}
+
+/** The body of POST /api/comments (and of a comment written for someone by the server, e.g. an
+ *  email reply: services/inbound-mail). */
+export type CommentPostBody = {
+  collection: string
+  item: string
+  text: string
+  field?: string
+  field_label?: string
+  /** A line comment (grid `row_comments`): the record the line belongs to. A mention then
+   *  opens that record, when the line really is one of its lines and the writer may open it. */
+  on_parent?: { collection?: string; item?: string | number }
+  /** Partner workspaces: post into this organisation's thread (staff only; the organisation
+   *  must see the record now, else 422). */
+  partner_org_id?: string | null
+  /** Partner workspaces: with `partner_org_id`, the comment of that organisation's thread
+   *  (on this record) this one answers. */
+  reply_to?: string | null
+}
+
+/** Who writes the comment: the signed-in request, or a person the server proved (inbound mail
+ *  posts AS the sender, with every check below judged as them). */
+export interface CommentCaller {
+  user: NonNullable<FastifyRequest['user']>
+  isAdmin: boolean
+  workspaceId?: FastifyRequest['workspaceId']
+  /** The request, when there is one (activity log: address, user agent). */
+  req?: FastifyRequest
+}
+
+export interface CommentPostResult {
+  status: number
+  body: unknown
+}
+
+/**
+ * Write one comment as `caller` — the whole of POST /api/comments: create permission, the record
+ * judged as the caller (404 when they cannot open it), field and file checks, partner threads,
+ * mentions + notifications, live events, activity. `opts.meta` is stored on the comment (migration
+ * 532 `meta` column; skipped on a database behind it), e.g. {"via":"email"}.
+ */
+export async function createCommentAs(
+  app: FastifyInstance,
+  caller: CommentCaller,
+  input: CommentPostBody,
+  opts: { meta?: Record<string, unknown> } = {}
+): Promise<CommentPostResult> {
+  const done = (status: number, body: unknown): CommentPostResult => ({ status, body })
+  const body = input
+  if (!body?.collection || !body?.item || !body?.text) {
+    return done(400, { error: 'collection, item and text are required' })
+  }
+  const rawOrg = body.partner_org_id
+  if (rawOrg != null && rawOrg !== '' && (typeof rawOrg !== 'string' || rawOrg.length > 64)) {
+    return done(400, { error: 'partner_org_id must be an organisation id' })
+  }
+  const askedOrgId = typeof rawOrg === 'string' && rawOrg !== '' ? rawOrg : null
+  const rawReply = body.reply_to
+  if (
+    rawReply != null &&
+    rawReply !== '' &&
+    (typeof rawReply !== 'string' || rawReply.length > 36)
+  ) {
+    return done(400, { error: 'reply_to must be a comment id' })
+  }
+  const askedReplyTo =
+    typeof rawReply === 'string' && rawReply !== '' ? rawReply.toLowerCase() : null
+  // A reply links to a comment of an organisation's thread: it needs that thread.
+  if (askedReplyTo && !askedOrgId) {
+    return done(400, { error: 'reply_to needs partner_org_id' })
+  }
+  // #3232: a comment on one field of the record (`field`), else on the whole record.
+  const field = cleanCommentField(body.field)
+  if (field === 'invalid') {
+    return done(400, { error: 'field must be a field name', code: 'BAD_FIELD' })
+  }
+
+  // Gate on create permission for the parent collection. History
+  // annotations (#372) comment ON a revision row — gated by READ access
+  // to the revision's own record collection instead (you can annotate
+  // history you're allowed to see).
+  if (body.collection === 'nivaro_revisions') {
+    const rev = (await db('nivaro_revisions')
+      .where({ id: Number(body.item) })
+      .first('collection')) as { collection?: string } | undefined
+    if (!rev) return done(404, { error: 'Revision not found' })
+    if (!caller.isAdmin && !(await can(caller.user, 'read', rev.collection ?? '')))
+      return done(403, { error: 'Forbidden' })
+  } else if (!caller.isAdmin && !(await can(caller.user, 'create', body.collection))) {
+    return done(403, { error: 'Forbidden' })
+  }
+  // …and on the record itself: no comment (and no @owners / @watchers
+  // fan-out naming its people) on a record the caller cannot open.
+  if (!(await recordVisible(caller, body.collection, body.item))) {
+    return done(404, { error: 'Not found' })
+  }
+  if (field) {
+    if (body.collection === 'nivaro_revisions' || !(await hasFieldCommentColumns())) {
+      return done(409, {
+        error: 'Comments on a single field are not available here yet',
+        code: 'FIELD_COMMENTS_UNAVAILABLE'
+      })
+    }
+    // Only a field the writer may read (and that exists): a thread never confirms a
+    // field the caller cannot see.
+    if (!(await fieldMayBeCommented(caller.user, !!caller.isAdmin, body.collection, field))) {
+      return done(404, { error: 'Field not found', code: 'FIELD_NOT_FOUND' })
+    }
+  }
+  // A comment may only link files its writer can open.
+  const unreadable = await fileIdsRefused(caller, body.text)
+  if (unreadable) return done(400, unreadable)
+  // An organisation's thread hangs on a whole record an active organisation sees right now.
+  let partnerOrgId: string | null = null
+  if (askedOrgId) {
+    partnerOrgId =
+      body.collection === 'nivaro_revisions' || field || !(await partnerThreadsOn())
+        ? null
+        : await orgSeesRecord(askedOrgId, body.collection, String(body.item))
+    if (!partnerOrgId) return done(422, PARTNER_THREAD_REFUSED)
+  }
+  if (askedReplyTo && partnerOrgId) {
+    // The comment answered must be a live comment of THIS organisation's thread on THIS record.
+    if (
+      !(await commentReplyToOn()) ||
+      !(await replyTargetOk(
+        db,
+        { collection: body.collection, item: String(body.item), orgId: partnerOrgId },
+        askedReplyTo
+      ))
+    )
+      return done(422, {
+        error: "That comment is not in this organisation's thread",
+        code: 'BAD_REPLY_TO'
+      })
+  }
+
+  const userId = caller.user.id
+  const id = randomUUID()
+  const now = new Date()
+
+  await db('nivaro_comments').insert({
+    id,
+    collection: body.collection,
+    item: body.item,
+    user: userId,
+    text: body.text,
+    created_at: now,
+    updated_at: now,
+    ...(field ? { field } : {}),
+    ...(partnerOrgId ? { partner_org_id: partnerOrgId } : {}),
+    ...(partnerOrgId && askedReplyTo ? { reply_to: askedReplyTo } : {}),
+    ...(opts.meta && (await hasCommentMetaColumn()) ? { meta: JSON.stringify(opts.meta) } : {})
+  })
+  // A staff reply into an organisation's thread tells that organisation (fixed text, never
+  // the comment; off the request, never fails it).
+  let partnerOrgItem: string | null = null
+  if (partnerOrgId) {
+    void notifyPartnerOrg(app, partnerOrgId, {
+      kind: 'comment_reply',
+      collection: body.collection,
+      item: String(body.item)
+    })
+    // The organisation's open pages (only its own) re-read the thread.
+    void import('../services/partner/extension-api.js')
+      .then((m) => m.partnerTouchOrgThread(app, partnerOrgId, body.collection, String(body.item)))
+      .catch(() => 0)
+    partnerOrgItem = await db('nivaro_partner_orgs')
+      .where('id', partnerOrgId)
+      .first('linked_item')
+      .then((o: { linked_item?: unknown } | undefined) =>
+        o?.linked_item == null ? null : String(o.linked_item)
+      )
+      .catch(() => null)
+  }
+  // GitLab sync: a whole-issue comment on a linked issue goes to GitLab (outbox, background
+  // pool; never slows or fails this request).
+  void commentWritten(id, body.collection, field || null)
+  // Extensions listening for comments (ctx.comments.onCreated): off the request, never fails it.
+  void commentCreated({
+    id,
+    collection: body.collection,
+    item: String(body.item),
+    field: field || null,
+    text: body.text,
+    author: userId,
+    writtenBy: userId,
+    source: 'comment',
+    partnerOrgId,
+    partnerOrgItem
+  })
+  // Auto-watch (#400): commenting subscribes the commenter when their
+  // preference says so — fire-and-forget.
+  void ensureAutoWatch(userId, body.collection, body.item, 'commented')
+  // #1874: list/queue rows showing a comment count refresh it.
+  announceRecordAspect(body.collection, body.item, '$comments')
+  // Live comments (#280): co-viewers' threads update the moment this
+  // lands — record-room broadcast, clients invalidate the comments query.
+  // Cloud: the record room of this request's tenant (tenant-rooms.ts).
+  // Ids only — never who wrote it (machine / API-key sockets sit in the record room too).
+  emitRecordEvent(body.collection, body.item, 'record:comment')
+
+  // Resolve and persist mentions. "@owners" expands to the record's
+  // current pipeline owners (resolved server-side, so the set is always
+  // the live one — never a stale name list); resolution failures degrade
+  // to no extra recipients rather than blocking the comment.
+  const mentioned = await resolveMentions(body.text)
+  // @watchers (#374): one token notifying everyone watching the record —
+  // field-watch subscribers + notification subscribers on this collection.
+  if (/@\[?watchers\]?\b/i.test(body.text)) {
+    try {
+      const watcherRows = (await db('nivaro_field_watches as w')
+        .join('nivaro_field_watch_subscribers as ws', 'ws.watch', 'w.id')
+        .where('w.collection', body.collection)
+        .where((q) => q.where('w.item_id', body.item).orWhereNull('w.item_id'))
+        .distinct('ws.user')) as Array<{ user: string }>
+      const subRows = (await db('nivaro_notification_subscriptions')
+        .where({ collection: body.collection, is_active: true })
+        .where((q) =>
+          q
+            .whereNull('filter_field')
+            .orWhereNot('filter_field', 'id')
+            .orWhere('filter_value', String(body.item))
+        )
+        .distinct('user')) as Array<{ user: string }>
+      const seenW = new Set(mentioned.map((u) => u.id))
+      for (const r of [...watcherRows, ...subRows]) {
+        if (seenW.has(r.user)) continue
+        seenW.add(r.user)
+        mentioned.push({ id: r.user } as never)
+      }
+    } catch {
+      /* watcher expansion is best-effort */
+    }
+  }
+  if (OWNERS_MENTION_RE.test(body.text)) {
+    try {
+      const owners = await resolveOwnerMentions(body.collection, body.item)
+      const seen = new Set(mentioned.map((u) => u.id))
+      for (const o of owners) {
+        if (seen.has(o.id)) continue
+        seen.add(o.id)
+        mentioned.push(o)
+      }
+    } catch {
+      /* owners are extra recipients, never a reason the note fails */
+    }
+  }
+  // #3232: a field comment reaches only people who may open THIS record and read the
+  // field (judged as each recipient: row filter, User Scopes, field list). The mention is
+  // still stored for the others; they hear nothing about a record they cannot open.
+  const mayHear = field
+    ? await fieldCommentListeners(
+        mentioned.map((u) => u.id),
+        body.collection,
+        String(body.item),
+        field
+      )
+    : null
+  const fieldLabel = field ? plainFieldLabel(field, body.field_label) : null
+  // A line comment's mention opens the record the line sits on (its Lines grid), named
+  // "a line of <record>" — never a record the line does not belong to.
+  const lineParent =
+    !field && mentioned.length > 0 && body.on_parent
+      ? await verifiedLineParent(db, body.collection, String(body.item), body.on_parent, (c, i) =>
+          recordVisible(caller, c, i)
+        )
+      : null
+  for (const u of mentioned) {
+    await db('nivaro_comment_mentions').insert({ comment: id, user: u.id })
+
+    // Don't notify yourself.
+    if (u.id === userId) continue
+    if (mayHear && !mayHear.has(String(u.id).toLowerCase())) continue
+
+    // The record by its readable id, read as the person mentioned (#776).
+    const recordRef = lineParent
+      ? `a line of ${await recordDisplayRef(lineParent.collection, lineParent.item, { recipient: u.id })}`
+      : await recordDisplayRef(body.collection, body.item, { recipient: u.id })
+    let subject = `You were mentioned on ${recordRef}`
+    const readable = commentTextForPreview(body.text)
+    let message = readable.slice(0, 100)
+    const actorName =
+      [caller.user?.first_name, caller.user?.last_name].filter(Boolean).join(' ').trim() ||
+      caller.user?.email ||
+      'Someone'
+    // Notification templates: `notification:comment_mention` rewrites
+    // the wording; the hardcoded line stays the default.
+    if (fieldLabel) {
+      subject = `You were mentioned on ${fieldLabel} in ${recordRef}`
+      message = `On ${fieldLabel}: ${readable}`.slice(0, 100)
+    }
+    const templated = await renderNotificationTemplate('comment_mention', {
+      actor: actorName,
+      collection: body.collection,
+      record: body.item,
+      record_ref: recordRef,
+      text: readable.slice(0, 300),
+      field: field ?? '',
+      field_label: fieldLabel ?? ''
+    }).catch(() => null)
+    if (templated) {
+      subject = templated.subject
+      message = templated.message || message
+    }
+    // A mention is addressed to the person — it always lands (no record
+    // mute / presence suppression), and the row offers an inline reply
+    // straight back onto the record's thread.
+    await notifyUser(app, u.id, {
+      subject,
+      message,
+      sender: userId,
+      collection: body.collection,
+      item: body.item,
+      category: 'mentions',
+      always_inbox: true,
+      // A field comment opens the record scrolled to and highlighting that field; a line
+      // comment opens the record the line belongs to.
+      target: lineParent
+        ? { kind: 'record', collection: lineParent.collection, id: lineParent.item }
+        : {
+            kind: 'record',
+            collection: body.collection,
+            id: body.item,
+            action: 'reply',
+            ...(field ? { query: fieldCommentQuery(field) } : {})
+          }
+    }).catch(() => undefined)
+
+    sendTeamsNotification({ title: subject, text: message }).catch(() => {})
+  }
+
+  // (No comment-text broadcast here: the record room's `record:comment` above — ids only —
+  // is how co-viewers learn of a new comment; they read it through the comments route.)
+
+  const row = (await db('nivaro_comments').where({ id }).first()) as CommentRow
+  await logActivity({
+    action: 'create',
+    collection: 'nivaro_comments',
+    item: id,
+    user: userId,
+    req: caller.req,
+    comment: `${body.collection}:${body.item}`
+  })
+  return done(201, {
+    data: {
+      ...row,
+      mentions: mentioned.map((u) => ({
+        id: u.id,
+        first_name: u.first_name,
+        last_name: u.last_name,
+        email: u.email
+      }))
+    }
+  })
 }
 
 export async function commentsRoutes(app: FastifyInstance) {
@@ -550,6 +915,8 @@ export async function commentsRoutes(app: FastifyInstance) {
       resolved_at: c.resolved_at ?? null,
       // Mirrored in from GitLab: badge + the GitLab author's name (never the link / note ids).
       tracker: c.deleted_at ? null : trackerBadgeOf(c.meta),
+      // Inbound mail (migration 608): written by replying to an app email ({"via":"email"}).
+      via_email: !c.deleted_at && commentViaEmail(c.meta),
       // Partner workspaces: who wrote it ('partner' = someone at a partner organisation).
       origin: c.user && partnerAuthors.has(String(c.user).toUpperCase()) ? 'partner' : 'person',
       // Partner workspaces: the organisation thread this comment belongs to (null = internal).
@@ -720,312 +1087,12 @@ export async function commentsRoutes(app: FastifyInstance) {
       reply_to?: string | null
     }
   }>('/', async (req, reply) => {
-    const body = req.body
-    if (!body?.collection || !body?.item || !body?.text) {
-      return reply.code(400).send({ error: 'collection, item and text are required' })
-    }
-    const rawOrg = body.partner_org_id
-    if (rawOrg != null && rawOrg !== '' && (typeof rawOrg !== 'string' || rawOrg.length > 64)) {
-      return reply.code(400).send({ error: 'partner_org_id must be an organisation id' })
-    }
-    const askedOrgId = typeof rawOrg === 'string' && rawOrg !== '' ? rawOrg : null
-    const rawReply = body.reply_to
-    if (
-      rawReply != null &&
-      rawReply !== '' &&
-      (typeof rawReply !== 'string' || rawReply.length > 36)
-    ) {
-      return reply.code(400).send({ error: 'reply_to must be a comment id' })
-    }
-    const askedReplyTo =
-      typeof rawReply === 'string' && rawReply !== '' ? rawReply.toLowerCase() : null
-    // A reply links to a comment of an organisation's thread: it needs that thread.
-    if (askedReplyTo && !askedOrgId) {
-      return reply.code(400).send({ error: 'reply_to needs partner_org_id' })
-    }
-    // #3232: a comment on one field of the record (`field`), else on the whole record.
-    const field = cleanCommentField(body.field)
-    if (field === 'invalid') {
-      return reply.code(400).send({ error: 'field must be a field name', code: 'BAD_FIELD' })
-    }
-
-    // Gate on create permission for the parent collection. History
-    // annotations (#372) comment ON a revision row — gated by READ access
-    // to the revision's own record collection instead (you can annotate
-    // history you're allowed to see).
-    if (body.collection === 'nivaro_revisions') {
-      const rev = (await db('nivaro_revisions')
-        .where({ id: Number(body.item) })
-        .first('collection')) as { collection?: string } | undefined
-      if (!rev) return reply.code(404).send({ error: 'Revision not found' })
-      if (!req.isAdmin && !(await can(req.user!, 'read', rev.collection ?? '')))
-        return reply.code(403).send({ error: 'Forbidden' })
-    } else if (!req.isAdmin && !(await can(req.user!, 'create', body.collection))) {
-      return reply.code(403).send({ error: 'Forbidden' })
-    }
-    // …and on the record itself: no comment (and no @owners / @watchers
-    // fan-out naming its people) on a record the caller cannot open.
-    if (!(await recordVisible(req, body.collection, body.item))) {
-      return reply.code(404).send({ error: 'Not found' })
-    }
-    if (field) {
-      if (body.collection === 'nivaro_revisions' || !(await hasFieldCommentColumns())) {
-        return reply.code(409).send({
-          error: 'Comments on a single field are not available here yet',
-          code: 'FIELD_COMMENTS_UNAVAILABLE'
-        })
-      }
-      // Only a field the writer may read (and that exists): a thread never confirms a
-      // field the caller cannot see.
-      if (!(await fieldMayBeCommented(req.user!, !!req.isAdmin, body.collection, field))) {
-        return reply.code(404).send({ error: 'Field not found', code: 'FIELD_NOT_FOUND' })
-      }
-    }
-    // A comment may only link files its writer can open.
-    const unreadable = await fileIdsRefused(req, body.text)
-    if (unreadable) return reply.code(400).send(unreadable)
-    // An organisation's thread hangs on a whole record an active organisation sees right now.
-    let partnerOrgId: string | null = null
-    if (askedOrgId) {
-      partnerOrgId =
-        body.collection === 'nivaro_revisions' || field || !(await partnerThreadsOn())
-          ? null
-          : await orgSeesRecord(askedOrgId, body.collection, String(body.item))
-      if (!partnerOrgId) return reply.code(422).send(PARTNER_THREAD_REFUSED)
-    }
-    if (askedReplyTo && partnerOrgId) {
-      // The comment answered must be a live comment of THIS organisation's thread on THIS record.
-      if (
-        !(await commentReplyToOn()) ||
-        !(await replyTargetOk(
-          db,
-          { collection: body.collection, item: String(body.item), orgId: partnerOrgId },
-          askedReplyTo
-        ))
-      )
-        return reply.code(422).send({
-          error: "That comment is not in this organisation's thread",
-          code: 'BAD_REPLY_TO'
-        })
-    }
-
-    const userId = req.user!.id
-    const id = randomUUID()
-    const now = new Date()
-
-    await db('nivaro_comments').insert({
-      id,
-      collection: body.collection,
-      item: body.item,
-      user: userId,
-      text: body.text,
-      created_at: now,
-      updated_at: now,
-      ...(field ? { field } : {}),
-      ...(partnerOrgId ? { partner_org_id: partnerOrgId } : {}),
-      ...(partnerOrgId && askedReplyTo ? { reply_to: askedReplyTo } : {})
-    })
-    // A staff reply into an organisation's thread tells that organisation (fixed text, never
-    // the comment; off the request, never fails it).
-    let partnerOrgItem: string | null = null
-    if (partnerOrgId) {
-      void notifyPartnerOrg(app, partnerOrgId, {
-        kind: 'comment_reply',
-        collection: body.collection,
-        item: String(body.item)
-      })
-      // The organisation's open pages (only its own) re-read the thread.
-      void import('../services/partner/extension-api.js')
-        .then((m) => m.partnerTouchOrgThread(app, partnerOrgId, body.collection, String(body.item)))
-        .catch(() => 0)
-      partnerOrgItem = await db('nivaro_partner_orgs')
-        .where('id', partnerOrgId)
-        .first('linked_item')
-        .then((o: { linked_item?: unknown } | undefined) =>
-          o?.linked_item == null ? null : String(o.linked_item)
-        )
-        .catch(() => null)
-    }
-    // GitLab sync: a whole-issue comment on a linked issue goes to GitLab (outbox, background
-    // pool; never slows or fails this request).
-    void commentWritten(id, body.collection, field || null)
-    // Extensions listening for comments (ctx.comments.onCreated): off the request, never fails it.
-    void commentCreated({
-      id,
-      collection: body.collection,
-      item: String(body.item),
-      field: field || null,
-      text: body.text,
-      author: userId,
-      writtenBy: userId,
-      source: 'comment',
-      partnerOrgId,
-      partnerOrgItem
-    })
-    // Auto-watch (#400): commenting subscribes the commenter when their
-    // preference says so — fire-and-forget.
-    void ensureAutoWatch(userId, body.collection, body.item, 'commented')
-    // #1874: list/queue rows showing a comment count refresh it.
-    announceRecordAspect(body.collection, body.item, '$comments')
-    // Live comments (#280): co-viewers' threads update the moment this
-    // lands — record-room broadcast, clients invalidate the comments query.
-    // Cloud: the record room of this request's tenant (tenant-rooms.ts).
-    // Ids only — never who wrote it (machine / API-key sockets sit in the record room too).
-    emitRecordEvent(body.collection, body.item, 'record:comment')
-
-    // Resolve and persist mentions. "@owners" expands to the record's
-    // current pipeline owners (resolved server-side, so the set is always
-    // the live one — never a stale name list); resolution failures degrade
-    // to no extra recipients rather than blocking the comment.
-    const mentioned = await resolveMentions(body.text)
-    // @watchers (#374): one token notifying everyone watching the record —
-    // field-watch subscribers + notification subscribers on this collection.
-    if (/@\[?watchers\]?\b/i.test(body.text)) {
-      try {
-        const watcherRows = (await db('nivaro_field_watches as w')
-          .join('nivaro_field_watch_subscribers as ws', 'ws.watch', 'w.id')
-          .where('w.collection', body.collection)
-          .where((q) => q.where('w.item_id', body.item).orWhereNull('w.item_id'))
-          .distinct('ws.user')) as Array<{ user: string }>
-        const subRows = (await db('nivaro_notification_subscriptions')
-          .where({ collection: body.collection, is_active: true })
-          .where((q) =>
-            q
-              .whereNull('filter_field')
-              .orWhereNot('filter_field', 'id')
-              .orWhere('filter_value', String(body.item))
-          )
-          .distinct('user')) as Array<{ user: string }>
-        const seenW = new Set(mentioned.map((u) => u.id))
-        for (const r of [...watcherRows, ...subRows]) {
-          if (seenW.has(r.user)) continue
-          seenW.add(r.user)
-          mentioned.push({ id: r.user } as never)
-        }
-      } catch {
-        /* watcher expansion is best-effort */
-      }
-    }
-    if (OWNERS_MENTION_RE.test(body.text)) {
-      try {
-        const owners = await resolveOwnerMentions(body.collection, body.item)
-        const seen = new Set(mentioned.map((u) => u.id))
-        for (const o of owners) {
-          if (seen.has(o.id)) continue
-          seen.add(o.id)
-          mentioned.push(o)
-        }
-      } catch {
-        /* owners are extra recipients, never a reason the note fails */
-      }
-    }
-    // #3232: a field comment reaches only people who may open THIS record and read the
-    // field (judged as each recipient: row filter, User Scopes, field list). The mention is
-    // still stored for the others; they hear nothing about a record they cannot open.
-    const mayHear = field
-      ? await fieldCommentListeners(
-          mentioned.map((u) => u.id),
-          body.collection,
-          String(body.item),
-          field
-        )
-      : null
-    const fieldLabel = field ? plainFieldLabel(field, body.field_label) : null
-    // A line comment's mention opens the record the line sits on (its Lines grid), named
-    // "a line of <record>" — never a record the line does not belong to.
-    const lineParent =
-      !field && mentioned.length > 0 && body.on_parent
-        ? await verifiedLineParent(db, body.collection, String(body.item), body.on_parent, (c, i) =>
-            recordVisible(req, c, i)
-          )
-        : null
-    for (const u of mentioned) {
-      await db('nivaro_comment_mentions').insert({ comment: id, user: u.id })
-
-      // Don't notify yourself.
-      if (u.id === userId) continue
-      if (mayHear && !mayHear.has(String(u.id).toLowerCase())) continue
-
-      // The record by its readable id, read as the person mentioned (#776).
-      const recordRef = lineParent
-        ? `a line of ${await recordDisplayRef(lineParent.collection, lineParent.item, { recipient: u.id })}`
-        : await recordDisplayRef(body.collection, body.item, { recipient: u.id })
-      let subject = `You were mentioned on ${recordRef}`
-      const readable = commentTextForPreview(body.text)
-      let message = readable.slice(0, 100)
-      const actorName =
-        [req.user?.first_name, req.user?.last_name].filter(Boolean).join(' ').trim() ||
-        req.user?.email ||
-        'Someone'
-      // Notification templates: `notification:comment_mention` rewrites
-      // the wording; the hardcoded line stays the default.
-      if (fieldLabel) {
-        subject = `You were mentioned on ${fieldLabel} in ${recordRef}`
-        message = `On ${fieldLabel}: ${readable}`.slice(0, 100)
-      }
-      const templated = await renderNotificationTemplate('comment_mention', {
-        actor: actorName,
-        collection: body.collection,
-        record: body.item,
-        record_ref: recordRef,
-        text: readable.slice(0, 300),
-        field: field ?? '',
-        field_label: fieldLabel ?? ''
-      }).catch(() => null)
-      if (templated) {
-        subject = templated.subject
-        message = templated.message || message
-      }
-      // A mention is addressed to the person — it always lands (no record
-      // mute / presence suppression), and the row offers an inline reply
-      // straight back onto the record's thread.
-      await notifyUser(app, u.id, {
-        subject,
-        message,
-        sender: userId,
-        collection: body.collection,
-        item: body.item,
-        category: 'mentions',
-        always_inbox: true,
-        // A field comment opens the record scrolled to and highlighting that field; a line
-        // comment opens the record the line belongs to.
-        target: lineParent
-          ? { kind: 'record', collection: lineParent.collection, id: lineParent.item }
-          : {
-              kind: 'record',
-              collection: body.collection,
-              id: body.item,
-              action: 'reply',
-              ...(field ? { query: fieldCommentQuery(field) } : {})
-            }
-      }).catch(() => undefined)
-
-      sendTeamsNotification({ title: subject, text: message }).catch(() => {})
-    }
-
-    // (No comment-text broadcast here: the record room's `record:comment` above — ids only —
-    // is how co-viewers learn of a new comment; they read it through the comments route.)
-
-    const row = (await db('nivaro_comments').where({ id }).first()) as CommentRow
-    await logActivity({
-      action: 'create',
-      collection: 'nivaro_comments',
-      item: id,
-      user: userId,
-      req,
-      comment: body.collection + ':' + body.item
-    })
-    return reply.code(201).send({
-      data: {
-        ...row,
-        mentions: mentioned.map((u) => ({
-          id: u.id,
-          first_name: u.first_name,
-          last_name: u.last_name,
-          email: u.email
-        }))
-      }
-    })
+    const r = await createCommentAs(
+      app,
+      { user: req.user!, isAdmin: !!req.isAdmin, workspaceId: req.workspaceId, req },
+      req.body
+    )
+    return reply.code(r.status).send(r.body)
   })
 
   // #3232: resolve / reopen a field comment. Anyone who may comment on the record.

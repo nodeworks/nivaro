@@ -313,7 +313,7 @@ export async function countSuppressions(): Promise<number> {
  * person's manager when the address belongs to a nivaro_users row. Stamped
  * on `notified_at` so a repeat bounce never pages anyone again.
  */
-async function notifyFirstSuppression(row: SuppressionRow): Promise<void> {
+export async function notifyFirstSuppression(row: SuppressionRow): Promise<void> {
   if (row.notified_at) return
   const app = getApp()
   if (!app) return

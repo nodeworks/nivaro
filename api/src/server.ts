@@ -806,6 +806,10 @@ export async function buildServer() {
   {
     const { registerMailboxReadiness } = await import('./services/mailboxes/run.js')
     registerMailboxReadiness()
+    // Inbound mail (migration 608): replies, bounces and auto-replies to the app's own sends,
+    // heard through the same reader (no reader of its own). Does nothing while off.
+    const { registerInboundMailListener } = await import('./services/inbound-mail/listener.js')
+    registerInboundMailListener(app)
   }
 
   // ─── Workspace context ────────────────────────────────────────────────────

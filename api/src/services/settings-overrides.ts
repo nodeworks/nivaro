@@ -83,7 +83,9 @@ export const INSTANCE_RESERVED_KEYS = [
   // GitLab sync master switch (services/trackers/feature.ts): { enabled }.
   'issue_trackers',
   // Export row caps + background runs per person (services/export-limits.ts).
-  'export_limits'
+  'export_limits',
+  // Inbound mail (services/inbound-mail/settings.ts): on/off, live | dry run, which mailbox.
+  'inbound_mail'
 ] as const
 
 export function withoutReservedKeys(map: Record<string, unknown>): Record<string, unknown> {

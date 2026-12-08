@@ -474,6 +474,8 @@ export const RUNTIME_TABLES: string[] = [
   'nivaro_record_views',
   'nivaro_mail_log',
   'nivaro_mail_suppressions',
+  'nivaro_mail_address_status', //     inbound mail (608): addresses that bounced — per environment
+  'nivaro_mail_inbound', //            inbound mail (608): what the mailbox heard back — never promoted
   'nivaro_drafts',
   'nivaro_collection_snapshots',
 

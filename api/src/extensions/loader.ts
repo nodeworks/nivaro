@@ -115,13 +115,13 @@ import {
   forgetLayoutDependencies,
   registerLayoutDependency
 } from '../services/layout-dependencies.js'
-import { registerInsightMetrics, unregisterInsightMetrics } from '../services/partner/insights.js'
-import { registerPartnerReach, unregisterPartnerReach } from '../services/partner/reach.js'
-import { registerTrailLabels, unregisterTrailLabels } from '../services/partner/trail-words.js'
 import {
   registerMailboxListener,
   unregisterMailboxListeners
 } from '../services/mailboxes/listeners.js'
+import { registerInsightMetrics, unregisterInsightMetrics } from '../services/partner/insights.js'
+import { registerPartnerReach, unregisterPartnerReach } from '../services/partner/reach.js'
+import { registerTrailLabels, unregisterTrailLabels } from '../services/partner/trail-words.js'
 import { syncQueueRecords } from '../services/queue-sync-records.js'
 import { clientGoneSignal, gateServerTiming, withReadGate } from '../services/read-gate.js'
 import {
@@ -874,9 +874,18 @@ export async function extensionMailSend(
       template: opts.template ?? null,
       // One-time secrets: masked in the mail log, and that row is never resent (sendRawMail).
       ...(redact.length ? { logRedact: redact } : {}),
-      skipDigest: true
+      skipDigest: true,
+      // Migration 608: an extension's Message-ID (`<nvr.ext.…>`) — a human reply to it stays the
+      // extension's to handle (ctx.mailboxes.onMessage); core inbound mail only tracks its delivery.
+      messageIdKind: 'ext'
     })
-    if (r.status === 'sent') return { ok: true, status: 'sent', logId: r.log_id }
+    if (r.status === 'sent')
+      return {
+        ok: true,
+        status: 'sent',
+        logId: r.log_id,
+        ...(r.message_id ? { messageId: r.message_id } : {})
+      }
     // Test mode with a catch host (Mailpit): the To copy reached the catch inbox — the send
     // did what this environment allows, so the caller may go on as if it went out.
     if (r.caught) return { ok: true, status: 'caught', logId: r.log_id }

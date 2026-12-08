@@ -298,6 +298,20 @@ export async function runSafetyPass(
     return { count: n }
   })
 
+  // Inbound mail (migration 608): the copied mail log names the SOURCE's Message-IDs. Cleared, so a
+  // reply or bounce to the source's mail is never matched (and acted on) here.
+  await step('mail-message-ids', 'Message-IDs of the source’s sent emails — cleared', async () => {
+    const have = await columnsOf(sql, db, 'nivaro_mail_log')
+    if (!have.includes('message_id')) return none
+    const T = qtable(db, 'nivaro_mail_log', dial)
+    const n = await count(`SELECT COUNT(*) AS n FROM ${T} WHERE ${c('message_id')} IS NOT NULL`)
+    if (!o.dry && n)
+      await sql.raw(
+        `UPDATE ${T} SET ${c('message_id')} = NULL WHERE ${c('message_id')} IS NOT NULL`
+      )
+    return { count: n }
+  })
+
   await step('mail-retries', 'Failed emails waiting for an automatic retry — held', async () => {
     const have = await columnsOf(sql, db, 'nivaro_mail_log')
     if (!have.includes('retry_at')) return none

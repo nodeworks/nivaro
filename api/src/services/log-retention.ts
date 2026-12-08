@@ -167,6 +167,16 @@ export const LOG_KINDS: LogKind[] = [
     purge: { kind: 'log_flush' }
   },
   {
+    key: 'mail_inbound',
+    label: 'Inbound mail log',
+    what: 'Replies, bounce reports and automatic replies to the app’s emails: sender, subject, what was done (no bodies; a refused reply keeps a 500-character preview)',
+    table: 'nivaro_mail_inbound',
+    timeColumn: 'created_at',
+    keep: () => '30 days',
+    setting: 'Fixed',
+    purge: { kind: 'log_flush' }
+  },
+  {
     key: 'external_api_logs',
     label: 'External API call log',
     what: 'Calls to configured external APIs, with request and response bodies',

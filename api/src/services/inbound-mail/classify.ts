@@ -1,0 +1,266 @@
+/**
+ * Inbound mail — the classifier, DSN parser and sender check (pure; tested on hand-written,
+ * anonymised fixtures shaped like the real mailbox: Exchange NDRs, "Delivery delayed" DSNs,
+ * Outlook automatic replies, Outlook reply-all, a forged From).
+ *
+ *   self_copy    a copy the app sent to its own mailbox (From = the mailbox)
+ *   dsn_failed   a delivery report saying the mail was NOT delivered
+ *   dsn_delayed  a delivery report saying delivery is still being tried
+ *   auto_reply   an automatic answer (out of office, auto-submitted, bulk/list precedence)
+ *   reply        a person's answer naming one of OUR Message-IDs (In-Reply-To / References)
+ *   other        anything else (never acted on)
+ */
+import type { MailboxHeader } from '@nivaro/extension-kit'
+import { ourMessageIds } from './message-id.js'
+
+export type InboundKind =
+  | 'self_copy'
+  | 'dsn_failed'
+  | 'dsn_delayed'
+  | 'auto_reply'
+  | 'reply'
+  | 'other'
+
+export interface InboundFacts {
+  /** The connected mailbox it arrived in (lower-case). */
+  mailbox: string
+  /** The From address (lower-case), null when there is none. */
+  from: string | null
+  subject: string
+  headers: MailboxHeader[]
+  bodyText: string
+}
+
+export interface Classified {
+  kind: InboundKind
+  /** Our Message-IDs this message names, most direct first: In-Reply-To, then References newest
+   *  first, then (delivery reports only) ids quoted in the report's body. */
+  ids: string[]
+}
+
+/** Every value of a header (case-insensitive name), in order. */
+export function headerValues(headers: MailboxHeader[], name: string): string[] {
+  const n = name.toLowerCase()
+  return headers.filter((h) => h.name.toLowerCase() === n).map((h) => h.value)
+}
+
+function header(headers: MailboxHeader[], name: string): string | null {
+  return headerValues(headers, name)[0] ?? null
+}
+
+const DSN_FAILED_SUBJECT =
+  /^(undeliverable|undelivered mail|delivery status notification \(failure\)|mail delivery failed|returned mail|failure notice|delivery failure|non[- ]?delivery)/i
+const DSN_DELAYED_SUBJECT =
+  /^(delivery delayed|delivery status notification \(delay\)|warning: (could not send|delayed)|delayed mail|message delivery delayed)/i
+const AUTO_SUBJECT =
+  /^(automatic reply|auto(?:matic)?[- ]?(?:reply|response)|out of (?:the )?office|ooo\b|autoreply|abwesend|r[ée]ponse automatique)/i
+const DAEMON_FROM = /^(mailer-daemon|postmaster|microsoftexchange[0-9a-f]*)@/i
+
+/** Strip "RE: FW: [EXTERNAL] " style prefixes a subject may carry before its own words. */
+function bareSubject(subject: string): string {
+  let s = subject.trim()
+  for (let i = 0; i < 6; i++) {
+    const next = s
+      .replace(/^(re|fw|fwd|aw|wg|sv|vs)\s*:\s*/i, '')
+      .replace(/^\[[^\]]{1,30}\]\s*/, '')
+    if (next === s) break
+    s = next
+  }
+  return s
+}
+
+function isReport(facts: InboundFacts): 'failed' | 'delayed' | null {
+  const ct = (header(facts.headers, 'content-type') ?? '').toLowerCase()
+  const report = ct.includes('multipart/report') && ct.includes('delivery-status')
+  const subject = facts.subject.trim()
+  const action = /^\s*action:\s*(failed|delayed|delivered|relayed|expanded)\b/im.exec(
+    facts.bodyText
+  )
+  if (report && action) {
+    if (action[1].toLowerCase() === 'failed') return 'failed'
+    if (action[1].toLowerCase() === 'delayed') return 'delayed'
+  }
+  if (DSN_DELAYED_SUBJECT.test(subject)) return 'delayed'
+  if (DSN_FAILED_SUBJECT.test(subject)) return 'failed'
+  if (report || (facts.from && DAEMON_FROM.test(facts.from))) {
+    if (
+      /delivery (?:is|has been) delayed|hasn't been delivered yet|will continue to be attempted/i.test(
+        facts.bodyText
+      )
+    )
+      return 'delayed'
+    if (
+      /delivery has failed|couldn't be delivered|could not be delivered|undeliverable|permanent(?:ly)? (?:error|fail)/i.test(
+        facts.bodyText
+      )
+    )
+      return 'failed'
+  }
+  return null
+}
+
+function isAutomatic(facts: InboundFacts): boolean {
+  const auto = (header(facts.headers, 'auto-submitted') ?? '').trim().toLowerCase()
+  if (auto && auto !== 'no') return true
+  const precedence = (header(facts.headers, 'precedence') ?? '').trim().toLowerCase()
+  if (['auto_reply', 'bulk', 'junk', 'list'].includes(precedence)) return true
+  if (header(facts.headers, 'x-autoreply') || header(facts.headers, 'x-autorespond')) return true
+  if (header(facts.headers, 'list-id') || header(facts.headers, 'list-unsubscribe')) return true
+  if (AUTO_SUBJECT.test(facts.subject.trim())) return true
+  // Outlook's out-of-office stamp on its own is not enough (meeting answers carry it too); with
+  // an out-of-office subject it already matched above.
+  return false
+}
+
+function referenceIds(headers: MailboxHeader[]): string[] {
+  const inReplyTo = headerValues(headers, 'in-reply-to')
+  const refs = headerValues(headers, 'references')
+  // References lists the oldest first: the direct parent is the last one.
+  const refIds = ourMessageIds(...refs).reverse()
+  return ourMessageIds(...inReplyTo, ...refIds.map((id) => id))
+}
+
+export function classifyInbound(facts: InboundFacts): Classified {
+  if (facts.from && facts.from === facts.mailbox) return { kind: 'self_copy', ids: [] }
+  const ids = referenceIds(facts.headers)
+  const report = isReport(facts)
+  if (report) {
+    // A report quotes the returned message's headers in its body: our id is often only there.
+    const withBody = ourMessageIds(...ids, facts.bodyText)
+    return { kind: report === 'failed' ? 'dsn_failed' : 'dsn_delayed', ids: withBody }
+  }
+  if (isAutomatic(facts)) return { kind: 'auto_reply', ids }
+  if (ids.length) return { kind: 'reply', ids }
+  return { kind: 'other', ids }
+}
+
+// ── Delivery reports ─────────────────────────────────────────────────────────
+
+export interface DsnRecipient {
+  address: string
+  /** Enhanced status code (5.1.1), when the report gives one. */
+  status: string | null
+  /** The diagnostic / reason line, ≤ 300 characters. */
+  reason: string | null
+  /** True = the ADDRESS is at fault (does not exist / is disabled): counts as a hard bounce for
+   *  the address. A failed report for any other reason (blocked, too big, expired) marks the send
+   *  bounced but counts only as a soft bounce for the address. */
+  addressFault: boolean
+}
+
+const EMAIL = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g
+const STATUS = /\b([245])\.(\d{1,3})\.(\d{1,3})\b/
+
+function addressFaultOf(status: string | null, text: string): boolean {
+  if (status) {
+    const [cls, subject, detail] = status.split('.')
+    if (cls !== '5') return false
+    // 5.1.x = bad destination address / mailbox; 5.2.1 = mailbox disabled.
+    if (subject === '1') return true
+    if (subject === '2' && detail === '1') return true
+    return false
+  }
+  return /couldn't be found|could not be found|does not exist|doesn't exist|no such user|user unknown|unknown user|recipient not found|address rejected|mailbox unavailable|account (?:is )?disabled/i.test(
+    text
+  )
+}
+
+function clip(text: string | null | undefined, max: number): string | null {
+  if (!text) return null
+  const t = text.replace(/\s+/g, ' ').trim()
+  return t ? t.slice(0, max) : null
+}
+
+/**
+ * The recipients a delivery report is about, with status and reason. `sentTo` = the recipients
+ * of the matched send: when the report names nobody in a way we can read, the send's recipients
+ * that appear in the report's text are used, and a one-recipient send stands for itself.
+ */
+export function parseDsn(bodyText: string, sentTo: string[], mailbox: string): DsnRecipient[] {
+  const body = bodyText.slice(0, 200_000)
+  const found = new Map<string, DsnRecipient>()
+  const add = (address: string, status: string | null, reason: string | null) => {
+    const a = address.trim().toLowerCase()
+    if (!a || a === mailbox) return
+    const prev = found.get(a)
+    const st = status ?? prev?.status ?? null
+    const why = reason ?? prev?.reason ?? null
+    found.set(a, {
+      address: a,
+      status: st,
+      reason: why,
+      addressFault: addressFaultOf(st, why ?? '')
+    })
+  }
+  // 1. RFC 3464 per-recipient blocks: Final-Recipient / Status / Diagnostic-Code.
+  const blocks = body.split(/\n\s*\n/)
+  for (const block of blocks) {
+    const fr =
+      /^\s*(?:final|original)-recipient:\s*(?:rfc822;)?\s*<?([^\s<>;]+@[^\s<>;]+)>?/im.exec(block)
+    if (!fr) continue
+    const st = /^\s*status:\s*([245]\.\d{1,3}\.\d{1,3})/im.exec(block)?.[1] ?? null
+    const diag = /^\s*diagnostic-code:\s*(?:smtp;)?\s*(.+)$/im.exec(block)?.[1] ?? null
+    add(fr[1], st, clip(diag, 300))
+  }
+  // 2. Exchange's human text: "Delivery has failed to these recipients or groups:" / "Delivery is
+  //    delayed to these recipients or groups:" followed by the addresses.
+  if (found.size === 0) {
+    const section =
+      /(?:delivery has failed to|delivery is delayed to|couldn't be delivered to|could not be delivered to)[^\n]*\n([\s\S]{0,2000}?)(?:\n\s*\n\s*\n|diagnostic information|$)/i.exec(
+        body
+      )
+    const status = STATUS.exec(body)?.[0] ?? null
+    const reasonLine =
+      /remote server returned '([^']{1,300})'/i.exec(body)?.[1] ??
+      /^(?:the email address you entered couldn't be found[^\n]*|[^\n]*(?:couldn't be found|does not exist|mailbox (?:is )?full|rejected|blocked|hasn't been delivered yet)[^\n]*)$/im.exec(
+        body
+      )?.[0] ??
+      null
+    if (section)
+      for (const m of section[1].matchAll(EMAIL)) add(m[0], status, clip(reasonLine, 300))
+  }
+  // 3. The matched send's recipients that the report mentions; then a one-recipient send.
+  if (found.size === 0) {
+    const lower = body.toLowerCase()
+    const status = STATUS.exec(body)?.[0] ?? null
+    for (const to of sentTo) if (lower.includes(to.toLowerCase())) add(to, status, null)
+    if (found.size === 0 && sentTo.length === 1) add(sentTo[0], status, null)
+  }
+  return [...found.values()].slice(0, 50)
+}
+
+// ── Sender check ─────────────────────────────────────────────────────────────
+
+export type SenderProof = 'internal' | 'dmarc' | null
+
+/**
+ * Can the From address be trusted? Only marks the RECEIVING Exchange stamps:
+ *  - `X-MS-Exchange-Organization-AuthAs: Internal` (Exchange strips every
+ *    X-MS-Exchange-Organization-* header a sender supplies at the edge), or
+ *  - the TOPMOST Authentication-Results (added by our own receiving server; a sender's own copy
+ *    would sit below it) says dmarc=pass for the From domain.
+ * Anything else: null (the reply is refused, never posted).
+ */
+export function senderProof(headers: MailboxHeader[], from: string | null): SenderProof {
+  if (!from) return null
+  const authAs = (header(headers, 'x-ms-exchange-organization-authas') ?? '').trim().toLowerCase()
+  if (authAs === 'internal') return 'internal'
+  const top = header(headers, 'authentication-results')
+  if (!top) return null
+  const domain = from.slice(from.lastIndexOf('@') + 1).toLowerCase()
+  const dmarc = /\bdmarc=(\w+)[^;]*?header\.from=([^\s;]+)/i.exec(top)
+  if (
+    dmarc &&
+    dmarc[1].toLowerCase() === 'pass' &&
+    dmarc[2].toLowerCase().replace(/[;,]$/, '') === domain
+  )
+    return 'dmarc'
+  return null
+}
+
+/** For the Inbound view: a subject cut to 255 characters with its reply prefixes kept. */
+export function storedSubject(subject: string): string {
+  return subject.replace(/\s+/g, ' ').trim().slice(0, 255)
+}
+
+export { bareSubject }

@@ -1,4 +1,10 @@
-import { describeError, type ErrorDescription, toastError, useLiveRefresh } from '@nivaro/shared'
+import {
+  DeliveryStatusChip,
+  describeError,
+  type ErrorDescription,
+  toastError,
+  useLiveRefresh
+} from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Loader2, MailX, RotateCw, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -47,6 +53,10 @@ interface MailRow {
   retry_at?: string | null
   /** Automatic retries made so far. */
   retry_count?: number | null
+  /** Migration 608: what the mailbox heard back (bounced | delayed | auto_reply). */
+  delivery_status?: string | null
+  delivery_detail?: string | null
+  delivery_at?: string | null
 }
 
 /** What the last Resend press did, shown under the button. */
@@ -99,6 +109,8 @@ export default function MailLog() {
   const [page, setPage] = useState(1)
   const [openId, setOpenId] = useState<number | null>(null)
   const [resentOnly, setResentOnly] = useState(false)
+  // Migration 608: only sends the mailbox heard a bounce / delay / auto-reply for.
+  const [delivery, setDelivery] = useState<'' | 'bounced' | 'delayed' | 'auto_reply'>('')
   const [outcome, setOutcome] = useState<{ id: number; result: ResendOutcome } | null>(null)
   const [supInput, setSupInput] = useState('')
   const [supSearch, setSupSearch] = useState('')
@@ -145,12 +157,13 @@ export default function MailLog() {
   })
 
   const { data } = useQuery<{ data: MailRow[]; total: number }>({
-    queryKey: ['mail-log', status, search, template, resentOnly, page],
+    queryKey: ['mail-log', status, search, template, resentOnly, delivery, page],
     queryFn: () =>
       api
         .get('/mail-log', {
           params: {
             status: status || undefined,
+            delivery: delivery || undefined,
             search: search || undefined,
             template: template || undefined,
             resent: resentOnly ? 1 : undefined,
@@ -373,6 +386,34 @@ export default function MailLog() {
               <RotateCw className='h-3 w-3' aria-hidden />
               Resent
             </button>
+            <span className='h-4 w-px bg-slate-200 dark:bg-border' aria-hidden />
+            {(
+              [
+                ['bounced', 'Bounced', 'Only sends a delivery report said were not delivered'],
+                ['delayed', 'Delayed', 'Only sends whose delivery was reported delayed'],
+                ['auto_reply', 'Auto-reply', 'Only sends that got an automatic reply back']
+              ] as const
+            ).map(([key, label, tip]) => (
+              <button
+                key={key}
+                type='button'
+                aria-pressed={delivery === key}
+                data-mail-delivery-filter={key}
+                onClick={() => {
+                  setDelivery((v) => (v === key ? '' : key))
+                  setPage(1)
+                }}
+                data-tip={tip}
+                className={cn(
+                  'rounded-md px-3 py-1.5 text-[12.5px] font-medium',
+                  delivery === key
+                    ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
+                    : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
+                )}
+              >
+                {label}
+              </button>
+            ))}
             {template && (
               <button
                 type='button'
@@ -541,6 +582,11 @@ export default function MailLog() {
                         >
                           {r.status}
                         </span>
+                        <DeliveryStatusChip
+                          status={r.delivery_status}
+                          detail={r.delivery_detail}
+                          at={r.delivery_at}
+                        />
                         {r.resends && <ResendChip summary={r.resends} />}
                         {r.retry_at && r.status === 'failed' && (
                           <RetryPendingChip at={r.retry_at} count={r.retry_count ?? null} />
@@ -614,6 +660,14 @@ export default function MailLog() {
                 >
                   {detail.data.status}
                 </span>
+              )}
+              {detail?.data && (
+                <DeliveryStatusChip
+                  status={detail.data.delivery_status}
+                  detail={detail.data.delivery_detail}
+                  at={detail.data.delivery_at}
+                  className='shrink-0'
+                />
               )}
               <button
                 type='button'

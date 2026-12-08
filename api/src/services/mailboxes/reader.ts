@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
-import type { MailboxAddress, MailboxAttachment, MailboxMessage } from '@nivaro/extension-kit'
+import type {
+  MailboxAddress,
+  MailboxAttachment,
+  MailboxHeader,
+  MailboxMessage
+} from '@nivaro/extension-kit'
 import type { Knex } from 'knex'
 import { tokenForConnection } from './connect.js'
 import {
@@ -60,6 +65,9 @@ export const DOWN_GIVE_UP_MS = 24 * 3_600_000
 const RETRIES_PER_RUN = 20
 export const MAX_MIME_BYTES = 35 * 1024 * 1024
 export const MAX_BODY_CHARS = 1_000_000
+/** Inbound mail: headers handed over per message, and each value's length. */
+export const MAX_HEADERS = 500
+export const MAX_HEADER_CHARS = 8_000
 /** A claim older than this with no delivery (a process died mid-delivery) is taken over. */
 export const STALE_CLAIM_MS = 15 * 60_000
 /** Delivered rows are kept this long (the dedupe memory), then pruned. */
@@ -158,11 +166,33 @@ function lazyParts(
   id: string,
   token: string,
   fetchImpl: FetchLike
-): Pick<MailboxMessage, 'attachments' | 'mime'> {
+): Pick<MailboxMessage, 'attachments' | 'mime' | 'headers'> {
   const base = `${mailboxPath(mailbox)}/messages/${encodeURIComponent(id)}`
   let files: Promise<MailboxAttachment[]> | null = null
   let mime: Promise<Buffer | null> | null = null
+  let headers: Promise<MailboxHeader[]> | null = null
   return {
+    // Inbound mail (migration 608): In-Reply-To / References / Auto-Submitted are not in the
+    // delta $select (Graph refuses internetMessageHeaders there), so they are one GET away.
+    headers: () => {
+      headers ??= (async () => {
+        const res = await graphGet(`${base}?$select=internetMessageHeaders`, token, fetchImpl)
+        const json = (await res.json()) as { internetMessageHeaders?: unknown }
+        const list = Array.isArray(json.internetMessageHeaders) ? json.internetMessageHeaders : []
+        const out: MailboxHeader[] = []
+        for (const h of list.slice(0, MAX_HEADERS)) {
+          const name = (h as { name?: unknown })?.name
+          const value = (h as { value?: unknown })?.value
+          if (typeof name !== 'string' || !name) continue
+          out.push({
+            name: name.slice(0, 200),
+            value: typeof value === 'string' ? value.slice(0, MAX_HEADER_CHARS) : ''
+          })
+        }
+        return out
+      })()
+      return headers
+    },
     attachments: () => {
       files ??= (async () => {
         const out: MailboxAttachment[] = []

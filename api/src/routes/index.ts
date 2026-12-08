@@ -205,6 +205,7 @@ import { ideasRoutes } from './ideas.js'
 import { importTemplatesRoutes } from './import-templates.js'
 import { importsRoutes } from './imports.js'
 import { inactiveUserLinkRoutes } from './inactive-user-links.js'
+import { inboundMailRoutes } from './inbound-mail.js'
 import { inboundMappingsRoutes, inboundRoutes } from './inbound-mappings.js'
 import { indexAdvisorRoutes } from './index-advisor.js'
 import { infrastructureRoutes } from './infrastructure.js'
@@ -801,6 +802,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(directoryRoutes, { prefix: '/directory' })
   // Connected mailboxes (migration 601): admin, own session only; off in Nivaro Cloud.
   await app.register(mailboxRoutes, { prefix: '/mailboxes' })
+  // Inbound mail (migration 608): Delivery hub → Inbound.
+  await app.register(inboundMailRoutes, { prefix: '/inbound-mail' })
   await app.register(revisionsRoutes, { prefix: '/revisions' })
   await app.register(changesRoutes, { prefix: '/changes' })
   await app.register(bulkPreflightRoutes, { prefix: '/bulk-preflight' })

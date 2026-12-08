@@ -102,6 +102,7 @@ const SCREENS: Record<string, Screens> = {
     '': lazy(() => import('@/pages/MailLog')),
     templates: lazy(() => import('@/pages/MailTemplates')),
     analytics: lazy(() => import('@/pages/NotificationAnalytics')),
+    inbound: lazy(() => import('@/pages/InboundMail')),
     bench: lazy(() => import('@/pages/NotificationBench'))
   },
   '/flows': {
