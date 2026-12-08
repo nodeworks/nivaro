@@ -122,6 +122,7 @@ export const KNOWN_ROUTE_SEGMENTS: readonly string[] = [
   'ideas',
   'imports',
   'inbound',
+  'inbound-mail',
   'inbound-mappings',
   'incidents',
   'infrastructure',

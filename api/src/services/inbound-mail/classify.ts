@@ -15,9 +15,9 @@ import {
   authMethodResult,
   exchangeAuthAsInternal,
   type MailboxHeader,
-  trustedAuthenticationResults,
-  trustedAuthservIds
+  trustedAuthenticationResults
 } from '@nivaro/extension-kit'
+import { inboundAuthservIds } from './auth-ids.js'
 import { ourMessageIds } from './message-id.js'
 
 export type InboundKind =
@@ -253,7 +253,7 @@ export type SenderProof = 'internal' | 'dmarc' | null
 export function senderProof(
   headers: MailboxHeader[],
   from: string | null,
-  trusted: readonly string[] = trustedAuthservIds()
+  trusted: readonly string[] = inboundAuthservIds()
 ): SenderProof {
   if (!from) return null
   if (exchangeAuthAsInternal(headers)) return 'internal'

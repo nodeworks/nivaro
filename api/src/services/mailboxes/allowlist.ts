@@ -12,7 +12,7 @@ export const ALLOWLIST_ENV = 'MAILBOX_APP_ALLOWLIST'
 
 export function appModeAllowlist(env: NodeJS.ProcessEnv = process.env): string[] {
   const out: string[] = []
-  for (const part of String(env[ALLOWLIST_ENV] ?? '').split(',')) {
+  for (const part of String(env.MAILBOX_APP_ALLOWLIST ?? '').split(',')) {
     const a = cleanMailboxAddress(part)
     if (a && !out.includes(a)) out.push(a)
   }

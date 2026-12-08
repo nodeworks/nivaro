@@ -37,9 +37,9 @@ import {
   authMethodResult,
   exchangeAuthAsInternal,
   type MailHeaderLike,
-  trustedAuthenticationResults,
-  trustedAuthservIds
+  trustedAuthenticationResults
 } from '@nivaro/extension-kit'
+import { inboundAuthservIds } from './auth-ids.js'
 import { ourMessageIds } from './message-id.js'
 
 export const REPORTING_MTAS_ENV = 'INBOUND_MAIL_REPORTING_MTAS'
@@ -200,7 +200,7 @@ export type DsnVerdict =
 const DAEMON = /^(?:mailer-daemon|postmaster|microsoftexchange[0-9a-f]*)$/i
 
 export function reportingMtaList(env: Record<string, string | undefined> = process.env): string[] {
-  return String(env[REPORTING_MTAS_ENV] ?? '')
+  return String(env.INBOUND_MAIL_REPORTING_MTAS ?? '')
     .split(',')
     .map((h) => h.trim().toLowerCase().replace(/^\.+/, ''))
     .filter((h) => /^[a-z0-9][a-z0-9.-]*$/.test(h))
@@ -277,7 +277,7 @@ export function judgeDeliveryReport(o: {
     const ok = host && (relays.some((r) => under(host, r)) || allowed.some((d) => under(host, d)))
     if (!ok) return no('The report did not come from a listed relay (Reporting-MTA)')
   }
-  const ar = trustedAuthenticationResults(o.headers, o.trusted ?? trustedAuthservIds())
+  const ar = trustedAuthenticationResults(o.headers, o.trusted ?? inboundAuthservIds())
   if (!ar) return no('No trusted Authentication-Results on the report')
   if (authMethodResult(ar.value, 'compauth') === 'fail')
     return no('Our mail system marked the report as spoofed (compauth=fail)')
