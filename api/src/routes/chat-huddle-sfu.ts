@@ -58,9 +58,10 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
     const s = await getHuddleSettings()
     // An outside room (vendor chat part 2) only ever uses the outside media server, and its
     // token is the short, relay-only one; not set up = 404, never the internal server.
+    // One lookup decides; the outside branch only ever signs with the outside server.
     const outside = await isOutsideRoom(room)
-    const picked = outside ? await sfuServerFor(room, s) : null
-    if (outside && !picked) return reply.code(404).send({ error: OUTSIDE_MEDIA_OFF_ERROR })
+    const outsideServer = outside ? outsideSfuServer(s) : null
+    if (outside && !outsideServer) return reply.code(404).send({ error: OUTSIDE_MEDIA_OFF_ERROR })
     const tenant = currentTenantKey() || null
     const redis = app.redis as unknown as HuddleRedis
     const [mode, session, peers] = await Promise.all([
@@ -78,10 +79,10 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
       socket
     })
     if (!d.ok) return reply.code(d.status).send({ error: d.error })
-    if (picked) {
+    if (outsideServer) {
       return reply.send({
         data: mintOutsideJoinToken({
-          server: picked.server,
+          server: outsideServer,
           tenant,
           room,
           session: d.session,

@@ -371,7 +371,14 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
       // The server the room's huddle is on: an outside room only ever the outside one.
       const { sfuServerFor } = await import('./huddle-outside.js')
       const picked = await sfuServerFor(room, await getHuddleSettings())
-      if (!picked) return
+      if (!picked) {
+        // An outside room whose media server was cleared: its calls were closed when the
+        // setting changed (routes/chat-huddle.ts PATCH); nothing is left to tell here.
+        const { isOutsideRoom } = await import('./huddle-outside.js')
+        if (await isOutsideRoom(room))
+          app.log.warn({ room }, 'huddle: no outside media server to evict from')
+        return
+      }
       const server = picked.server
       const name = sfuRoomName(tenant, room, session)
       if (identity) await sfuRemoveParticipant(server, name, identity)

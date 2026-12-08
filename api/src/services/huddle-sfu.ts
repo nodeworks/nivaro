@@ -334,6 +334,30 @@ export async function sfuDeleteRoom(
   if (!res.ok && res.status !== 404) throw new Error(`DeleteRoom: HTTP ${res.status}`)
 }
 
+/**
+ * Close every room on a media server (vendor chat part 2): the outside server carries only
+ * outside-room huddles, so when an admin clears or changes it, everyone still connected there is
+ * dropped with the OLD credentials (afterwards nothing could evict them). Lists the rooms, then
+ * deletes each; answers how many were closed. Throws when the list fails.
+ */
+export async function sfuCloseAllRooms(
+  s: SfuServer,
+  fetchImpl: typeof fetch = huddleFetch,
+  timeoutMs = 5000
+): Promise<number> {
+  const list = { room: '', roomJoin: false, canPublish: false, canSubscribe: false, roomList: true }
+  const res = await twirp(s, 'ListRooms', {}, list, fetchImpl, timeoutMs)
+  if (!res.ok) throw new Error(`ListRooms: HTTP ${res.status}`)
+  const body = (await res.json().catch(() => ({}))) as { rooms?: Array<{ name?: unknown }> }
+  let closed = 0
+  for (const r of body.rooms ?? []) {
+    if (typeof r?.name !== 'string' || !r.name) continue
+    await sfuDeleteRoom(s, r.name, fetchImpl, timeoutMs)
+    closed++
+  }
+  return closed
+}
+
 export type SfuProbe =
   | { ok: true; ms: number; rooms: number }
   | { ok: false; reason: 'bad-url' | 'unreachable' | 'unauthorized' | 'error'; detail?: string }

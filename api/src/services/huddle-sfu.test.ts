@@ -9,6 +9,7 @@ import {
   OUTSIDE_SFU_TOKEN_TTL_S,
   probeLiveKit,
   SFU_TOKEN_TTL_S,
+  sfuCloseAllRooms,
   sfuDeleteRoom,
   sfuIdentity,
   sfuRemoveParticipant,
@@ -297,5 +298,31 @@ describe('mintOutsideJoinToken', () => {
     expect(v.roomList).toBeUndefined()
     expect(v.roomRecord).toBeUndefined()
     expect(decode(r.token).claims.name).toBeUndefined()
+  })
+})
+
+describe('sfuCloseAllRooms (outside media server cleared or changed)', () => {
+  it('lists the rooms and deletes each one with the given credentials', async () => {
+    const calls: Array<{ url: string; body: string }> = []
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, body: String(init.body) })
+      if (url.endsWith('/ListRooms'))
+        return new Response(JSON.stringify({ rooms: [{ name: 'nvr-a' }, { name: 'nvr-b' }, {}] }))
+      return new Response('{}')
+    }) as unknown as typeof fetch
+    const s = { livekit_url: 'wss://v.example', livekit_api_key: 'k', livekit_api_secret: 'sec' }
+    expect(await sfuCloseAllRooms(s, fetchImpl)).toBe(2)
+    expect(calls.map((c) => c.url.split('/').pop())).toEqual([
+      'ListRooms',
+      'DeleteRoom',
+      'DeleteRoom'
+    ])
+    expect(calls.slice(1).map((c) => JSON.parse(c.body).room)).toEqual(['nvr-a', 'nvr-b'])
+  })
+
+  it('throws when the list fails', async () => {
+    const fetchImpl = (async () => new Response('', { status: 401 })) as unknown as typeof fetch
+    const s = { livekit_url: 'wss://v.example', livekit_api_key: 'k', livekit_api_secret: 'sec' }
+    await expect(sfuCloseAllRooms(s, fetchImpl)).rejects.toThrow('ListRooms: HTTP 401')
   })
 })

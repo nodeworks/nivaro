@@ -1,3 +1,4 @@
+import { ErrorNotice, toastError } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, CircleCheck, CircleDashed, Loader2 } from 'lucide-react'
 import { useId, useState } from 'react'
@@ -39,6 +40,8 @@ interface HuddleSettingsDto {
   outside_livekit_url: string | null
   outside_livekit_api_key: string | null
   outside_livekit_api_secret: string | null
+  /** Calls with vendors can be set up on this instance (never in cloud mode). */
+  outside_available?: boolean
 }
 
 type SfuProbe =
@@ -152,8 +155,7 @@ export function HuddleSettingsSection() {
       setForm(null)
       toast.success('Huddle settings saved')
     },
-    onError: (e: { response?: { data?: { error?: string } } }) =>
-      toast.error(e.response?.data?.error ?? 'Could not save huddle settings')
+    onError: (e: unknown) => toastError(e, 'Could not save huddle settings')
   })
 
   const test = useMutation({
@@ -434,86 +436,92 @@ export function HuddleSettingsSection() {
               </div>
             </div>
 
-            <div className='space-y-4 border-t border-slate-200 pt-5 dark:border-border'>
-              <div>
-                <p className='text-[13px] font-medium text-slate-900 dark:text-foreground'>
-                  Outside rooms (vendors)
-                </p>
-                <p className='mt-0.5 max-w-[70ch] text-[11.5px] text-slate-500 dark:text-muted-foreground'>
-                  Calls with vendors always go through this server and its relay. Leave empty to
-                  turn calls with vendors off.
-                </p>
-              </div>
-              <Field
-                label='Vendor media server address'
-                hint='A public LiveKit server of its own, reachable from vendor networks. It cannot be the media server above.'
-              >
-                {(id) => (
-                  <Input
-                    id={id}
-                    value={form.outsideUrl}
-                    onChange={(e) => update({ outsideUrl: e.target.value })}
-                    placeholder='wss://media.vendors.example.com'
-                    autoComplete='off'
-                    spellCheck={false}
-                    className='h-8 font-mono text-[12px]'
-                  />
-                )}
-              </Field>
-              <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
-                <Field label='API key' hint='The keys entry in that server’s livekit.yaml.'>
+            {data?.outside_available !== false && (
+              <div className='space-y-4 border-t border-slate-200 pt-5 dark:border-border'>
+                <div>
+                  <p className='text-[13px] font-medium text-slate-900 dark:text-foreground'>
+                    Outside rooms (vendors)
+                  </p>
+                  <p className='mt-0.5 max-w-[70ch] text-[11.5px] text-slate-500 dark:text-muted-foreground'>
+                    Calls with vendors always go through this server and its relay. Leave empty to
+                    turn calls with vendors off.
+                  </p>
+                </div>
+                <Field
+                  label='Vendor media server address'
+                  hint='A public LiveKit server of its own, reachable from vendor networks. It cannot be the media server above.'
+                >
                   {(id) => (
                     <Input
                       id={id}
-                      value={form.outsideKey}
-                      onChange={(e) => update({ outsideKey: e.target.value })}
+                      value={form.outsideUrl}
+                      onChange={(e) => update({ outsideUrl: e.target.value })}
+                      placeholder='wss://media.vendors.example.com'
                       autoComplete='off'
                       spellCheck={false}
                       className='h-8 font-mono text-[12px]'
                     />
                   )}
                 </Field>
-                <Field
-                  label='API secret'
-                  hint='Signs each person’s two-minute join token here. It never reaches a browser.'
-                >
-                  {(id) => (
-                    <Input
-                      id={id}
-                      type='password'
-                      value={form.outsideSecret}
-                      onChange={(e) => update({ outsideSecret: e.target.value })}
-                      autoComplete='off'
-                      className='h-8 font-mono text-[12px]'
-                    />
-                  )}
-                </Field>
-              </div>
-              {!!data?.outside_livekit_url && (
-                <div className='space-y-2'>
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    onClick={() => testOutside.mutate()}
-                    disabled={dirty || testOutside.isPending}
-                    data-tip={
-                      dirty ? 'Save your changes first — the test uses the saved server' : undefined
-                    }
-                  >
-                    {testOutside.isPending && (
-                      <Loader2 className='mr-1.5 h-3.5 w-3.5 animate-spin' />
+                <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
+                  <Field label='API key' hint='The keys entry in that server’s livekit.yaml.'>
+                    {(id) => (
+                      <Input
+                        id={id}
+                        value={form.outsideKey}
+                        onChange={(e) => update({ outsideKey: e.target.value })}
+                        autoComplete='off'
+                        spellCheck={false}
+                        className='h-8 font-mono text-[12px]'
+                      />
                     )}
-                    {testOutside.isPending ? 'Testing…' : 'Test media server'}
-                  </Button>
-                  {testOutside.isError && (
-                    <ProbeLine tone='bad'>
-                      The test could not start. Reload the page and try again.
-                    </ProbeLine>
-                  )}
-                  {testOutside.data && <SfuOutcome r={testOutside.data} />}
+                  </Field>
+                  <Field
+                    label='API secret'
+                    hint='Signs each person’s two-minute join token here. It never reaches a browser.'
+                  >
+                    {(id) => (
+                      <Input
+                        id={id}
+                        type='password'
+                        value={form.outsideSecret}
+                        onChange={(e) => update({ outsideSecret: e.target.value })}
+                        autoComplete='off'
+                        className='h-8 font-mono text-[12px]'
+                      />
+                    )}
+                  </Field>
                 </div>
-              )}
-            </div>
+                {!!data?.outside_livekit_url && (
+                  <div className='space-y-2'>
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      onClick={() => testOutside.mutate()}
+                      disabled={dirty || testOutside.isPending}
+                      data-tip={
+                        dirty
+                          ? 'Save your changes first — the test uses the saved server'
+                          : undefined
+                      }
+                    >
+                      {testOutside.isPending && (
+                        <Loader2 className='mr-1.5 h-3.5 w-3.5 animate-spin' />
+                      )}
+                      {testOutside.isPending ? 'Testing…' : 'Test media server'}
+                    </Button>
+                    {testOutside.isError && (
+                      <ErrorNotice
+                        error={testOutside.error}
+                        fallback='The test could not start'
+                        onRetry={() => testOutside.mutate()}
+                      />
+                    )}
+                    {testOutside.data && <SfuOutcome r={testOutside.data} />}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className='flex items-center gap-2 border-t border-slate-200 pt-4 dark:border-border'>
               <Button size='sm' onClick={() => save.mutate()} disabled={!dirty || save.isPending}>
@@ -587,9 +595,11 @@ export function HuddleSettingsSection() {
                   </Button>
                 </div>
                 {testSfu.isError && (
-                  <ProbeLine tone='bad'>
-                    The test could not start. Reload the page and try again.
-                  </ProbeLine>
+                  <ErrorNotice
+                    error={testSfu.error}
+                    fallback='The test could not start'
+                    onRetry={() => testSfu.mutate()}
+                  />
                 )}
                 {testSfu.data && <SfuOutcome r={testSfu.data} />}
               </div>
