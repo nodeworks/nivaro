@@ -186,7 +186,7 @@ export function HuddleSettingsSection() {
   const dirty = !!data && !!form && JSON.stringify(toForm(data)) !== JSON.stringify(form)
 
   return (
-    <div className='p-8'>
+    <div className='p-5 md:p-8'>
       <div className='max-w-2xl'>
         <h2 className='text-[15px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-foreground'>
           Huddles
@@ -523,7 +523,7 @@ export function HuddleSettingsSection() {
               </div>
             )}
 
-            <div className='flex items-center gap-2 border-t border-slate-200 pt-4 dark:border-border'>
+            <div className='flex flex-wrap items-center gap-2 border-t border-slate-200 pt-4 dark:border-border'>
               <Button size='sm' onClick={() => save.mutate()} disabled={!dirty || save.isPending}>
                 {save.isPending ? 'Saving…' : 'Save changes'}
               </Button>

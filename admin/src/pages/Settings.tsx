@@ -48,6 +48,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
+import { SimpleSelect } from '@/components/ui/simple-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -243,7 +244,7 @@ function SectionWrap({
   saving: boolean
 }) {
   return (
-    <div className='p-8'>
+    <div className='p-5 md:p-8'>
       <div className='max-w-lg'>
         <h2 className='mb-6 text-[15px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-foreground'>
           {title}
@@ -512,7 +513,7 @@ function BackupsSection() {
   })
 
   return (
-    <div className='p-8'>
+    <div className='p-5 md:p-8'>
       <div className='max-w-lg'>
         <h2 className='mb-2 text-[15px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-foreground'>
           Backups
@@ -628,7 +629,7 @@ function ProfileFieldDefsSection() {
   })
 
   return (
-    <div className='p-8'>
+    <div className='p-5 md:p-8'>
       <div className='max-w-[720px] space-y-4'>
         <div>
           <h2 className='text-[15px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-foreground'>
@@ -1180,7 +1181,7 @@ function SsoProvidersSection() {
   }
 
   return (
-    <div className='p-8'>
+    <div className='p-5 md:p-8'>
       <div className='max-w-lg'>
         <h2 className='mb-2 text-[15px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-foreground'>
           Sign-in providers
@@ -1615,7 +1616,7 @@ function FileStorageSection() {
   }
 
   return (
-    <div className='p-8'>
+    <div className='p-5 md:p-8'>
       <div className='max-w-lg'>
         <h2 className='mb-2 text-[15px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-foreground'>
           File storage
@@ -2396,11 +2397,24 @@ export function SettingsPage() {
         </h1>
       </div>
 
+      {/* Phone: the sections are one picker above the content (the side nav would take half
+          the width). */}
+      <div className='shrink-0 border-b border-slate-200 bg-white px-4 py-2.5 md:hidden dark:border-border dark:bg-card'>
+        <SimpleSelect
+          ariaLabel='Settings section'
+          value={activeSection}
+          onChange={(v) => setActiveSection(v as Section)}
+          options={NAV.map((n) => ({ value: n.id, label: n.label }))}
+          className='h-9 w-full text-[13px]'
+          triggerProps={{ 'data-settings-section-picker': '' }}
+        />
+      </div>
+
       <div className='flex flex-1 min-h-0 overflow-hidden'>
         {/* Left nav */}
         <aside
           aria-label='Settings sections'
-          className='flex w-[200px] shrink-0 flex-col border-r border-slate-200 bg-white dark:border-border dark:bg-card'
+          className='hidden w-[200px] shrink-0 flex-col border-r border-slate-200 bg-white md:flex dark:border-border dark:bg-card'
         >
           <nav className='flex-1 overflow-y-auto py-3'>
             {NAV.map((item) => (
@@ -2429,7 +2443,7 @@ export function SettingsPage() {
         {/* Right content */}
         <div className='flex-1 overflow-y-auto bg-slate-50 dark:bg-background'>
           {isLoading || !settings ? (
-            <div className='p-8 space-y-5'>
+            <div className='p-5 space-y-5 md:p-8'>
               {[1, 2, 3].map((k) => (
                 <Skeleton key={k} className='h-12 w-full rounded-lg' />
               ))}
