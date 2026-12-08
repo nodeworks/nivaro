@@ -1,10 +1,726 @@
 {
-  "generated_at": "2026-12-07T18:38:13.238Z",
+  "generated_at": "2026-12-08T14:02:12.996Z",
   "releases": [
+    {
+      "version": "0.3.259",
+      "tag": "v0.3.259",
+      "date": "2026-12-08T09:01:53-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "call presence names the call's current media room",
+              "hash": "7c9ebcb6e"
+            },
+            {
+              "section": "Added",
+              "scope": "shared",
+              "text": "relay-only SFU for outside-room huddles",
+              "hash": "e937baf0c"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "screen clips in vendor chat",
+              "hash": "ba7d155d2"
+            },
+            {
+              "section": "Added",
+              "scope": "huddle",
+              "text": "ring vendors through partner notices",
+              "hash": "8bc6aa1f4"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "huddle doorway for vendors",
+              "hash": "411b5a238"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "value-free huddle and ring frames",
+              "hash": "093ae34f4"
+            },
+            {
+              "section": "Added",
+              "scope": "huddle",
+              "text": "outside rooms are SFU + relay only on their own media server",
+              "hash": "b7cdae842"
+            },
+            {
+              "section": "Added",
+              "scope": "huddle",
+              "text": "outside-room LiveKit token",
+              "hash": "41a669dc5"
+            },
+            {
+              "section": "Added",
+              "scope": "huddle",
+              "text": "outside-room media server settings",
+              "hash": "019a9e480"
+            },
+            {
+              "section": "Added",
+              "scope": "chat",
+              "text": "say why an outside room is read-only and carry the plural noun",
+              "hash": "d25586cfe"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "admin insights view and partner workspace Insights tab",
+              "hash": "ca821a355"
+            },
+            {
+              "section": "Added",
+              "scope": "telemetry",
+              "text": "partner sessions recorded like staff sessions, server-started recording included",
+              "hash": "0eb797d02"
+            },
+            {
+              "section": "Added",
+              "scope": "chat",
+              "text": "outside reach by the linked item alone",
+              "hash": "432ecee57"
+            },
+            {
+              "section": "Added",
+              "scope": "chat",
+              "text": "outside rooms and partner people in the shared chat",
+              "hash": "aa371732d"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "Team insights for an organisation, ctx.partners.registerInsightMetrics",
+              "hash": "175bfe1fe"
+            },
+            {
+              "section": "Added",
+              "scope": "presence",
+              "text": "partner heartbeat and vendor rows for allowed staff",
+              "hash": "24362d92e"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "chat doorway for partner accounts",
+              "hash": "cd45ebe68"
+            },
+            {
+              "section": "Added",
+              "scope": "react",
+              "text": "UI-free telemetry entry and recorder pathBase",
+              "hash": "bd5a0b004"
+            },
+            {
+              "section": "Added",
+              "scope": "traffic-map",
+              "text": "partner portals lens",
+              "hash": "5d2953ddd"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "chat and presence frames on the partner event stream",
+              "hash": "e072695c8"
+            },
+            {
+              "section": "Added",
+              "scope": "chat",
+              "text": "staff routes for outside rooms and partner markers",
+              "hash": "bd0cca6be"
+            },
+            {
+              "section": "Added",
+              "scope": "chat",
+              "text": "outside-room rules on staff paths and membership sync",
+              "hash": "62fab780f"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "admin insights — summary, traffic, trail, sessions",
+              "hash": "ba2de4ff5"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "telemetry doorway for RUM, crashes, replay and page views",
+              "hash": "196e249ba"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "reachable staff, visible-to-partners switch, ctx.partners.registerReachable",
+              "hash": "29f72ad17"
+            },
+            {
+              "section": "Added",
+              "scope": "chat",
+              "text": "outside rooms and partner-aware canSeeRoom",
+              "hash": "f497da0eb"
+            },
+            {
+              "section": "Added",
+              "scope": "partner",
+              "text": "migration 607 partner telemetry columns and workspace telemetry settings",
+              "hash": "125f105fd"
+            },
+            {
+              "section": "Added",
+              "scope": "chat",
+              "text": "migration 606 partner chat tables",
+              "hash": "7804345c0"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "profile",
+              "text": "plain words and a better place for \"Visible to partners\"",
+              "hash": "ea11c3fbe"
+            },
+            {
+              "section": "Fixed",
+              "scope": "profile",
+              "text": "an off switch reads as a control on a light card",
+              "hash": "1e6494cc4"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "reach hook concurrency never goes over its limit",
+              "hash": "a17bc1da7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "one forced-move answer per person per reconcile pass",
+              "hash": "db59275b6"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "close the room a token made when the call moved meanwhile",
+              "hash": "9a63c2ac6"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "the staff client asks again once when a token crossed a move",
+              "hash": "843649539"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "make the room before the last session check; a lost race says moved",
+              "hash": "7746d3431"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "an honest reconnect never moves an outside call or waits",
+              "hash": "499174216"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "any seatless media moves the call; its person waits to rejoin",
+              "hash": "b300dbf8e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "judge a token again for any session other than the judged one",
+              "hash": "4007daa6d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "a move signal during a move queues one more move",
+              "hash": "9183a9c86"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "a call move can never leave anyone in the old room",
+              "hash": "43d814e85"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "a token names only a recorded outside room",
+              "hash": "845b047dd"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "never guess an outside room from the current tag",
+              "hash": "c0be68a27"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "track outside rooms by their recorded name, not the current tag",
+              "hash": "069a21f14"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "reconcile sweep reads past 500 calls in turn and survives one bad read",
+              "hash": "d32bd28ce"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "fold the environment's own address into the outside room tag",
+              "hash": "986fb8ad2"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "keep a replaced outside server retired past LiveKit's refreshed token",
+              "hash": "062a64eea"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "move an outside call to a fresh media room after a removal",
+              "hash": "b1b33d43c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "huddle-outside reads no other module's value at load",
+              "hash": "bd7aeac06"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "fail closed on a replaced outside media server",
+              "hash": "04914b1da"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "keep the tenant visible in the huddle budget keys",
+              "hash": "46105603c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "hub",
+              "text": "refuse the internal media server set to the vendor one",
+              "hash": "39e0c849e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "close old outside calls again after other replicas catch up",
+              "hash": "9f72a6845"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "calls never spend the partner chat budget",
+              "hash": "2b54a5805"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "outside calls require a relay-capable client",
+              "hash": "f72681244"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "keep the outside media server in step with the roster",
+              "hash": "617045789"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "tag outside rooms per app on a Hub shared deployment",
+              "hash": "2fc9f2ec1"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "evict from an outside room whatever the mode key says",
+              "hash": "46fa9a2dc"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "any outside-shaped room key is an outside room",
+              "hash": "82689f9db"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "clip tags ride the one insert, judged on the stored type",
+              "hash": "f099d09c3"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "close only this instance's rooms on the outside server",
+              "hash": "9bf4778c5"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "read-only outside rooms refuse calls as read-only",
+              "hash": "09c7930d8"
+            },
+            {
+              "section": "Fixed",
+              "scope": "huddle",
+              "text": "milestone 1 review minors",
+              "hash": "a70b4f151"
+            },
+            {
+              "section": "Fixed",
+              "scope": "presence",
+              "text": "staff presence:changed never names a partner",
+              "hash": "00322c769"
+            },
+            {
+              "section": "Fixed",
+              "scope": "replay",
+              "text": "partner auto-start token key is guarded",
+              "hash": "909789ab7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "errors-only replay never takes an auto recording",
+              "hash": "860891c1a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "replay",
+              "text": "partner auto recordings keep their own hourly cap",
+              "hash": "e0dddcb28"
+            },
+            {
+              "section": "Fixed",
+              "scope": "chat",
+              "text": "read-only outside rooms keep their history on delete",
+              "hash": "c03d05758"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "presence heartbeat stays open during maintenance",
+              "hash": "5f0249619"
+            },
+            {
+              "section": "Fixed",
+              "scope": "chat",
+              "text": "outside DMs reach the staff peer like a DM",
+              "hash": "83ded8cfa"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "an aborted reach run's answer is never complete",
+              "hash": "a2b9fb62e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "drop the unread org column from partner presence",
+              "hash": "b1ea94a47"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "org view period says 7 days, the window it reads",
+              "hash": "c5778e978"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "crash title needs the raiser's own occurrence in this org",
+              "hash": "9984d563f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "replay",
+              "text": "auto-record token is taken by exactly one tab",
+              "hash": "a5a5f1bc4"
+            },
+            {
+              "section": "Fixed",
+              "scope": "chat",
+              "text": "word the outside read-only note from the staff side",
+              "hash": "710f21d20"
+            },
+            {
+              "section": "Fixed",
+              "scope": "chat",
+              "text": "show partner people online in outside room info and member pages",
+              "hash": "15b2a01d8"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "never reuse a reach run started before an access change",
+              "hash": "f7797fc01"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "one reach read per organisation at a time",
+              "hash": "733f1754e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "review minors on links, beacons and team-room joins",
+              "hash": "c62d18554"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "presence, read times and typing only of people the caller may reach",
+              "hash": "35cb30206"
+            },
+            {
+              "section": "Fixed",
+              "scope": "presence",
+              "text": "partner heartbeats in their own table, never user_presence",
+              "hash": "49f7187ed"
+            },
+            {
+              "section": "Fixed",
+              "scope": "telemetry",
+              "text": "more internal readers leave partner rows out; bounded traffic reads",
+              "hash": "5ba7bd60a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "telemetry",
+              "text": "a malformed crash recording_id files the crash without a link",
+              "hash": "98ccf873b"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "chat frames name the sender / reader, never a merged one",
+              "hash": "595de0ee7"
+            },
+            {
+              "section": "Fixed",
+              "scope": "chat",
+              "text": "outside-room review minors",
+              "hash": "330f18d7e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "chat",
+              "text": "re-judge sockets of people the outside-room sync removes",
+              "hash": "47febff21"
+            },
+            {
+              "section": "Fixed",
+              "scope": "telemetry",
+              "text": "internal reports leave partner rows out; partner replays are admin-only",
+              "hash": "8b4a26e12"
+            },
+            {
+              "section": "Fixed",
+              "scope": "telemetry",
+              "text": "review round 1 — crash frozen in maintenance, ids checked before the database",
+              "hash": "db5001b5e"
+            }
+          ]
+        },
+        {
+          "label": "Performance",
+          "entries": [
+            {
+              "section": "Performance",
+              "scope": "presence",
+              "text": "reachable orgs for a viewer in one bounded batch",
+              "hash": "2dfbf7d2d"
+            },
+            {
+              "section": "Performance",
+              "scope": "chat",
+              "text": "staff room list judges outside rooms in one batch",
+              "hash": "8a8d9677c"
+            }
+          ]
+        },
+        {
+          "label": "Changed",
+          "entries": [
+            {
+              "section": "Changed",
+              "scope": "huddle",
+              "text": "transport-neutral seat ops",
+              "hash": "7845b39f1"
+            },
+            {
+              "section": "Changed",
+              "scope": "chat",
+              "text": "readChatPage, the one message page read",
+              "hash": "21d4ae861"
+            },
+            {
+              "section": "Changed",
+              "scope": "telemetry",
+              "text": "one ingest module per store, optional partner stamp",
+              "hash": "f1aa4a11c"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync partner call docs (reconnect grace, moved)",
+              "hash": "9526e7e81"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync partner call docs (no auto-create, media_room, wait)",
+              "hash": "98f554962"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync partner call docs (room records)",
+              "hash": "6deae1db3"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync partner call docs (call moves on removal, recorded rooms, tag)",
+              "hash": "429e79af9"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "sync partner call docs (reconcile, relay signal, budgets, server change)",
+              "hash": "87d15e856"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "calls and screen share with vendors",
+              "hash": "b9fbe754c"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "outside DM notices, read-only history, partner auto recordings",
+              "hash": "d9f3a68d7"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "partner chat, presence and insights",
+              "hash": "77fc32941"
+            },
+            {
+              "section": "Documentation",
+              "scope": "kit",
+              "text": "reach hooks should throw on a failed read",
+              "hash": "736fde781"
+            },
+            {
+              "section": "Documentation",
+              "scope": "partner",
+              "text": "say why the partner chat Redis keys are not in the credential guard",
+              "hash": "c70e029cc"
+            },
+            {
+              "section": "Documentation",
+              "scope": "partner",
+              "text": "say why Team insights activity totals and per-day series can differ",
+              "hash": "5120523f9"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "traffic-map",
+              "text": "the partner portals lens refuses non-admins and view holders",
+              "hash": "004b211e1"
+            },
+            {
+              "section": "Other",
+              "scope": "tenancy",
+              "text": "classify the outside reconcile cron's Nivaro Cloud check",
+              "hash": "4a171d447"
+            },
+            {
+              "section": "Other",
+              "scope": "tenancy",
+              "text": "classify the outside room tag's SESSION_SECRET read",
+              "hash": "62d38654a"
+            },
+            {
+              "section": "Other",
+              "scope": "chat",
+              "text": "type the email-timer filter in the outside DM fan-out test",
+              "hash": "788bf86a8"
+            },
+            {
+              "section": "Other",
+              "scope": "hub",
+              "text": "regenerate the known env list after the telemetry ingest move",
+              "hash": "6c54aa5a8"
+            },
+            {
+              "section": "Other",
+              "scope": "issues",
+              "text": "issue-writer guard skips test fixtures",
+              "hash": "e1d49fac8"
+            },
+            {
+              "section": "Other",
+              "scope": "chat",
+              "text": "registry cache test treats its people as staff",
+              "hash": "65bf7c2c6"
+            },
+            {
+              "section": "Other",
+              "scope": "partner",
+              "text": "insights seed keeps partner presence in nivaro_partner_presence",
+              "hash": "11b618f05"
+            },
+            {
+              "section": "Other",
+              "scope": "tenancy",
+              "text": "the loader settings test gets its own time budget",
+              "hash": "2fa1437b6"
+            }
+          ]
+        }
+      ],
+      "count": 113
+    },
     {
       "version": "0.3.258",
       "tag": "v0.3.258",
-      "date": "2026-12-07T13:37:50-05:00",
+      "date": "2026-12-07T13:38:13-05:00",
       "sections": [
         {
           "label": "Fixed",
