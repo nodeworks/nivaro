@@ -42,7 +42,8 @@ import {
   registerHuddle
 } from './huddle.js'
 import { isOutsideRoom, sfuServerFor } from './huddle-outside.js'
-import { createSeatOps, rotateOutsideCall } from './huddle-seat.js'
+import { outsideRoomNameFor } from './huddle-outside-rooms.js'
+import { createSeatOps, outsideTokenRoom, rotateOutsideCall } from './huddle-seat.js'
 import { normalizeHuddleSettings } from './huddle-settings.js'
 import { sfuTokenDecision } from './huddle-sfu.js'
 
@@ -402,6 +403,46 @@ describe('an access-loss eviction rotates the call onto a fresh media room (revi
     deps.outside = async () => true
     const io = { to: () => ({ emit: () => {} }) }
     expect(await rotateOutsideCall(io as never, scope, deps, OUT)).toBeNull()
+  })
+})
+
+describe('a token never names a superseded room (review I-B)', () => {
+  it('a token request that raced a move gets the CURRENT room, never the old one', async () => {
+    deps.outside = async () => true
+    deps.outsideRecord = async (t, room, session) => {
+      await outsideRoomNameFor(redis as never, t, room, session)
+    }
+    const io = { to: () => ({ emit: () => {} }) }
+    const ops = createSeatOps(io as never, scope, deps, sink)
+    await ops.join('s1', staff, OUT)
+    await ops.join('s2', staff2, OUT)
+    const stale = (await redis.get(`nvr:huddle:-:${OUT}:s`)) as string
+    const oldName = (await outsideTokenRoom(io as never, scope, deps, OUT, stale))?.name
+    // The call moves (someone was removed) while this request was on its way.
+    const moved = await rotateOutsideCall(io as never, scope, deps, OUT, { later: () => {} })
+    const got = await outsideTokenRoom(io as never, scope, deps, OUT, stale)
+    expect(got?.session).toBe(moved)
+    expect(got?.name).not.toBe(oldName)
+  })
+
+  it('a move closes the old room now and again 5 s and 30 s later', async () => {
+    deps.outside = async () => true
+    const evicted: Array<string | null> = []
+    deps.sfuEvict = async ({ session, identity }) => {
+      if (identity === null) evicted.push(session)
+    }
+    const timers: Array<{ fn: () => void; ms: number }> = []
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    await ops.join('s1', staff, OUT)
+    await ops.join('s2', staff2, OUT)
+    const old = await redis.get(`nvr:huddle:-:${OUT}:s`)
+    await rotateOutsideCall({ to: () => ({ emit: () => {} }) } as never, scope, deps, OUT, {
+      later: (fn, ms) => void timers.push({ fn, ms })
+    })
+    expect(evicted).toEqual([old])
+    expect(timers.map((t) => t.ms)).toEqual([5_000, 30_000])
+    for (const t of timers) t.fn()
+    await vi.waitFor(() => expect(evicted).toEqual([old, old, old]))
   })
 })
 

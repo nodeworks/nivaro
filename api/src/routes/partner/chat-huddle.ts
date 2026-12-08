@@ -13,7 +13,7 @@ import {
   huddlePeers,
   huddleSession
 } from '../../services/huddle.js'
-import { outsideRoomTag, sfuServerFor } from '../../services/huddle-outside.js'
+import { sfuServerFor } from '../../services/huddle-outside.js'
 import { answerRing } from '../../services/huddle-ring.js'
 import {
   createSeatOps,
@@ -22,7 +22,7 @@ import {
   type SeatStatePatch
 } from '../../services/huddle-seat.js'
 import { getHuddleSettings } from '../../services/huddle-settings.js'
-import { mintOutsideJoinToken, sfuTokenDecision } from '../../services/huddle-sfu.js'
+import { mintOutsideJoinToken, sfuCreateRoom, sfuTokenDecision } from '../../services/huddle-sfu.js'
 import { getIo } from '../../services/io-holder.js'
 import { partnerAudit } from '../../services/partner/audit.js'
 import {
@@ -328,6 +328,11 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     const target = await outsideTokenRoom(io, scope, hd, room, d.session).catch(() => null)
     if (!target) throw refuse('BUSY')
     const roomName = target.name
+    // The vendor media server never auto-creates a room (review I-B): only the call's current
+    // room is made, right before a token names it; no room = no token.
+    await sfuCreateRoom(picked.server, roomName).catch(() => {
+      throw refuse('BUSY')
+    })
     return reply.send({
       data: mintOutsideJoinToken({
         server: picked.server,
@@ -337,7 +342,6 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
         userId: String(user.id),
         seat,
         name: d.me.name,
-        tag: outsideRoomTag(),
         roomName
       })
     })

@@ -127,11 +127,16 @@ export async function huddleRoomIsOutside(deps: Pick<HuddleDeps, 'outside'>, roo
  * only the closed room; the token routes hand the new room only to a live seat. Answers the new
  * session id, or null when the room has no running call.
  */
+/** After a move the old room is closed again this much later (review I-B): a client that raced
+ *  the move cannot keep it alive. */
+export const OUTSIDE_RECLOSE_AFTER_MS = [5_000, 30_000] as const
+
 export async function rotateOutsideCall(
   io: Pick<Server, 'to'>,
   scope: HuddleScope,
   deps: HuddleDeps,
-  room: string
+  room: string,
+  opts: { later?: (fn: () => void, ms: number) => void } = {}
 ): Promise<string | null> {
   const tenant = scope.tenantNow()
   const old = await huddleSession(deps.redis, tenant, room)
@@ -151,11 +156,21 @@ export async function rotateOutsideCall(
   if (h) io.to(h).emit('huddle:session', { room })
   deps.outsideNotify?.(room)
   if (deps.sfuEvict) {
-    try {
-      await deps.sfuEvict({ tenant, room, session: old, identity: null })
-    } catch (err) {
-      deps.warn({ err, room }, 'huddle: closing the old outside media room failed')
+    const close = async () => {
+      try {
+        await deps.sfuEvict?.({ tenant, room, session: old, identity: null })
+      } catch (err) {
+        deps.warn({ err, room }, 'huddle: closing the old outside media room failed')
+      }
     }
+    await close()
+    // Review I-B: closed again shortly after, in case anyone re-made it meanwhile.
+    const later =
+      opts.later ??
+      ((fn: () => void, ms: number) => {
+        setTimeout(fn, ms).unref?.()
+      })
+    for (const ms of OUTSIDE_RECLOSE_AFTER_MS) later(() => void close(), ms)
   }
   return next
 }
@@ -175,13 +190,25 @@ export async function outsideTokenRoom(
 ): Promise<{ session: string; name: string } | null> {
   const { outsideRoomNamesOf, recordedRoomName } = await import('./huddle-outside-rooms.js')
   const tenant = scope.tenantNow()
-  const rn = await outsideRoomNamesOf(deps.redis, tenant, room, session)
-  if (rn.recorded) return { session, name: rn.names[0] }
-  deps.warn({ room }, 'huddle: an outside call had no room record; moved to a fresh room')
-  const next = await rotateOutsideCall(io, scope, deps, room)
-  if (!next) return null
-  const name = await recordedRoomName(deps.redis, tenant, room, next)
-  return name ? { session: next, name } : null
+  // Review I-B: only ever the call's CURRENT session — a request that raced a move gets the new
+  // room, never the old one (whose record is kept for closing). `session` is what the caller
+  // read before; it is not trusted.
+  void session
+  const current = await huddleSession(deps.redis, tenant, room)
+  if (!current) return null
+  const rn = await outsideRoomNamesOf(deps.redis, tenant, room, current)
+  let target: { session: string; name: string } | null = null
+  if (rn.recorded) target = { session: current, name: rn.names[0] }
+  else {
+    deps.warn({ room }, 'huddle: an outside call had no room record; moved to a fresh room')
+    const next = await rotateOutsideCall(io, scope, deps, room)
+    if (!next) return null
+    const name = await recordedRoomName(deps.redis, tenant, room, next)
+    target = name ? { session: next, name } : null
+  }
+  // Moved again while this was being resolved: the caller asks again (409), never the old room.
+  if (target && (await huddleSession(deps.redis, tenant, room)) !== target.session) return null
+  return target
 }
 
 export function createSeatOps(

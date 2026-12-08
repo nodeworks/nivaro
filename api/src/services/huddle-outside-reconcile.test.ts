@@ -126,6 +126,7 @@ describe('reconcileRoom (one room, on every roster change)', () => {
     const rotated: string[] = []
     const deps = { ...w.deps, rotate: async (room: string) => void rotated.push(room) }
     w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:replayed'])
+    w.refused.set('U-VENDOR', 'no-access') // evicted for lost access
     w.call(B, 'S2', [['U-STAFF', 'sock2']])
     const r = createOutsideReconciler(deps)
     await r.reconcileRoom(A)
@@ -353,6 +354,7 @@ describe('the instance tag changed mid-call (security review of the tag change)'
       created_s: NOW_S - 600,
       ids: new Set([...(lkRoom?.ids ?? []), 'U-VENDOR#gone'])
     })
+    w.refused.set('U-VENDOR', 'no-access')
     const rotated: string[] = []
     const deps = {
       ...w.deps,
@@ -459,6 +461,45 @@ describe('a live call without a room record (security review: no current-tag gue
     const deps = { ...w.deps, touch: async (name: string) => void touched.push(name) }
     await createOutsideReconciler(deps).sweep()
     expect(touched).toEqual([nameOf(A, 'S1')])
+  })
+})
+
+describe('superseded rooms and who moves a call (review I-B)', () => {
+  it('a superseded recorded room is closed at once (no grace); a just-recorded one is left', async () => {
+    const w = world()
+    w.call(A, 'S2', [['U-STAFF', 'sock1']])
+    const oldName = nameOf(A, 'S1') // A's previous session, re-made by a replay a second ago
+    const born = nameOf(B, 'NEW') // a room recorded a moment ago, before its session is written
+    w.lk.set(oldName, { created_s: NOW_S - 1, ids: new Set(['U-VENDOR#replay', 'U-STAFF#sock1']) })
+    w.lk.set(born, { created_s: NOW_S - 1, ids: new Set() })
+    w.registry.add(B)
+    const deps = {
+      ...w.deps,
+      registry: { ...w.deps.registry, since: async () => NOW_S * 1000 },
+      recorded: async () => [
+        { name: oldName, room: A, session: 'S1', at: NOW_S * 1000 - 20_000 },
+        { name: nameOf(A, 'S2'), room: A, session: 'S2', at: NOW_S * 1000 },
+        { name: born, room: B, session: 'NEW', at: NOW_S * 1000 - 1_000 }
+      ]
+    }
+    await createOutsideReconciler(deps).sweep()
+    expect(w.deleted).toEqual([oldName])
+  })
+
+  it('removing someone who may still call there (no seat) does not move the call', async () => {
+    const w = world()
+    const rotated: string[] = []
+    const deps = { ...w.deps, rotate: async (room: string) => void rotated.push(room) }
+    // A vendor with access left but kept the media open (a modified client).
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:left'])
+    await createOutsideReconciler(deps).reconcileRoom(A)
+    expect(w.removed).toEqual(['U-VENDOR#partner:left'])
+    expect(rotated).toEqual([])
+    // Someone who may NOT call there (or a check that fails): removed AND the call moves.
+    w.refused.set('U-OUT', 'no-access')
+    w.lk.get(nameOf(A, 'S1'))?.ids.add('U-OUT#partner:x')
+    await createOutsideReconciler(deps).reconcileRoom(A)
+    expect(rotated).toEqual([A])
   })
 })
 

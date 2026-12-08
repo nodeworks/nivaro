@@ -14,17 +14,14 @@ import {
   staleEvictorFor
 } from '../services/huddle.js'
 import { huddleCloudMode, platformDestinations } from '../services/huddle-destinations.js'
-import {
-  isOutsideRoom,
-  OUTSIDE_MEDIA_OFF_ERROR,
-  outsideRoomTag
-} from '../services/huddle-outside.js'
+import { isOutsideRoom, OUTSIDE_MEDIA_OFF_ERROR } from '../services/huddle-outside.js'
 import { outsideTokenRoom } from '../services/huddle-seat.js'
 import { getHuddleSettings, outsideSfuServer, sfuConfigured } from '../services/huddle-settings.js'
 import {
   mintJoinToken,
   mintOutsideJoinToken,
   probeLiveKit,
+  sfuCreateRoom,
   sfuTokenDecision
 } from '../services/huddle-sfu.js'
 import { getIo } from '../services/io-holder.js'
@@ -127,6 +124,13 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
         return reply.code(503).send({ error: 'The huddle service is unavailable right now' })
       }
       const roomName = target.name
+      // The vendor media server never auto-creates a room (review I-B): only the call's current
+      // room is made, right before a token names it; no room = no token.
+      try {
+        await sfuCreateRoom(outsideServer, roomName)
+      } catch {
+        return reply.code(503).send({ error: 'The huddle service is unavailable right now' })
+      }
       return reply.send({
         data: mintOutsideJoinToken({
           server: outsideServer,
@@ -136,7 +140,6 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
           userId: String(user.id),
           seat: socket,
           name: d.me.name,
-          tag: outsideRoomTag(),
           roomName
         })
       })

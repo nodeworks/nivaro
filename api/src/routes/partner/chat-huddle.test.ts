@@ -62,12 +62,18 @@ vi.mock('../../services/activity.js', () => ({
 }))
 const sfu = vi.hoisted(() => ({
   removed: [] as unknown[][],
-  deleted: [] as unknown[][]
+  deleted: [] as unknown[][],
+  created: [] as unknown[][],
+  createFails: false
 }))
 vi.mock('../../services/huddle-sfu.js', async (orig) => ({
   ...(await orig<typeof import('../../services/huddle-sfu.js')>()),
   sfuRemoveParticipant: vi.fn(async (...a: unknown[]) => {
     sfu.removed.push(a)
+  }),
+  sfuCreateRoom: vi.fn(async (...a: unknown[]) => {
+    if (sfu.createFails) throw new Error('refused')
+    sfu.created.push(a)
   }),
   sfuDeleteRoom: vi.fn(async (...a: unknown[]) => {
     sfu.deleted.push(a)
@@ -260,6 +266,8 @@ beforeEach(async () => {
   sent.length = 0
   sfu.removed.length = 0
   sfu.deleted.length = 0
+  sfu.created.length = 0
+  sfu.createFails = false
   staffNotices.length = 0
   partnerNotices.length = 0
   settingsHolder.outside = true
@@ -516,6 +524,19 @@ describe('partner huddle doorway', () => {
     expect(sfu.deleted.map((x) => x[1])).toContain(before)
     // …and the new room is recorded: the next token names it again.
     expect((await tokenFor()).json().data.room).toBe(res.json().data.room)
+  })
+
+  it('a token is handed out only after its room was made on the media server (review I-B)', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
+    const url = `/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}&relay=1`
+    const res = await get(url)
+    expect(res.statusCode).toBe(200)
+    expect(sfu.created.at(-1)?.[1]).toBe(res.json().data.room)
+    sfu.createFails = true
+    const refused = await get(url)
+    expect(refused.statusCode).toBe(503)
+    expect(JSON.stringify(refused.json())).not.toMatch(/"token"/)
   })
 
   it('evicts on the next ping once access is lost', async () => {

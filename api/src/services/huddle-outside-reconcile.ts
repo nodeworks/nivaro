@@ -55,6 +55,8 @@ export const OUTSIDE_RECONCILE_MAX_CLOSE = 20
 export const OUTSIDE_RECONCILE_MAX_KNOWN = 500
 /** An unknown room of ours younger than this is left alone (a huddle starting this instant). */
 export const OUTSIDE_UNKNOWN_ROOM_GRACE_S = 30
+/** A recorded room younger than this is never treated as superseded (review I-B). */
+export const OUTSIDE_SUPERSEDED_SPARE_MS = 5_000
 /** A registered call with no session and no seat is forgotten only after this long. */
 export const OUTSIDE_REGISTRY_FORGET_MS = 2 * 60_000
 /** Roster changes in one room within this window run one reconcile. */
@@ -200,13 +202,20 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
       return p
     }
     let removed = 0
+    // Review I-B (minor): the call moves only when someone who may NOT call there was found (or
+    // could not be judged). A person who may still call there and kept the media open without a
+    // seat is just removed — they could rejoin anyway, and a looping client of theirs must not
+    // force everyone to reconnect.
+    let mustMove = false
     for (const identity of identities) {
       const at = identity.indexOf('#')
       const user = at > 0 ? identity.slice(0, at) : ''
       const seat = at > 0 ? identity.slice(at + 1) : ''
       const seated =
         !!user && !!seat && seats.some((p) => p.socket === seat && up(p.user) === up(user))
-      if (seated && (await allowed(user))) continue
+      const mayCall = !!user && (await allowed(user))
+      if (seated && mayCall) continue
+      if (!mayCall) mustMove = true
       try {
         await deps.removeParticipant(server, name, identity)
         removed++
@@ -216,7 +225,7 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     }
     // Review I-A: a removed person still holds the token LiveKit refreshed for them and could
     // reconnect at once; the call moves to a fresh room their token does not name.
-    if (removed && deps.rotate) {
+    if (mustMove && deps.rotate) {
       await deps
         .rotate(room)
         .catch((err) =>
@@ -353,6 +362,30 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
         await deps.forget?.(rec.name)
       } catch {
         /* next tick */
+      }
+    }
+    // Review I-B: a recorded room whose call has moved on (its session is not the call's current
+    // one) is closed at once, with no grace — a client that raced the move or a replay re-made
+    // it. A record only a few seconds old is spared (a move records the new room just before it
+    // writes the session).
+    const byName = new Map(rule.recorded.map((r) => [r.name, r]))
+    for (const r of rooms) {
+      const rec = byName.get(r.name)
+      if (!rec || expected.has(r.name) || now() - rec.at < OUTSIDE_SUPERSEDED_SPARE_MS) continue
+      let current: string | null
+      try {
+        current = await deps.session(rec.room)
+      } catch {
+        continue
+      }
+      if (current === rec.session) continue
+      if (out.closed >= OUTSIDE_RECONCILE_MAX_CLOSE) break
+      try {
+        await deps.deleteRoom(server, r.name)
+        out.closed++
+        expected.add(r.name) // handled: not judged again below
+      } catch (err) {
+        deps.warn({ err }, 'huddle: closing a superseded outside room failed; next tick')
       }
     }
     for (const r of rooms) {

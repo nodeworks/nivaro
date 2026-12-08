@@ -12,6 +12,7 @@ import {
   probeLiveKit,
   SFU_TOKEN_TTL_S,
   sfuCloseAllRooms,
+  sfuCreateRoom,
   sfuDeleteRoom,
   sfuIdentity,
   sfuListParticipants,
@@ -262,7 +263,7 @@ describe('mintOutsideJoinToken', () => {
       userId: 'U1',
       seat: 'partner:abc',
       name: 'Ann',
-      tag: 'abc123',
+      roomName: outsideSfuRoomName('abc123', null, 'ch:out-0123456789ab', 'S'),
       now: 1_000_000
     })
     const c = verifyLiveKitToken(r.token, 'sec', 1_000_000)!
@@ -297,7 +298,7 @@ describe('mintOutsideJoinToken', () => {
       userId: 'U1',
       seat: 'sock1',
       name: null,
-      tag: 'abc123'
+      roomName: outsideSfuRoomName('abc123', 't1', 'ch:out-0123456789ab', 'S')
     })
     const v = decode(r.token).claims.video
     expect(v.roomAdmin).toBeUndefined()
@@ -424,7 +425,7 @@ describe('sfuCloseAllRooms with recorded names (security review of the tag chang
 })
 
 describe('mintOutsideJoinToken with a recorded room name', () => {
-  it('uses the recorded name when given', () => {
+  it('names exactly the recorded room (required: never made from a tag here)', () => {
     const t = mintOutsideJoinToken({
       server: { livekit_url: 'wss://v', livekit_api_key: 'k', livekit_api_secret: 's' },
       tenant: null,
@@ -433,10 +434,34 @@ describe('mintOutsideJoinToken with a recorded room name', () => {
       userId: 'U',
       seat: 'x',
       name: null,
-      tag: 'newtag0000',
       roomName: 'nvr-ooldtag0000-abc'
     })
     expect(t.room).toBe('nvr-ooldtag0000-abc')
     expect(verifyLiveKitToken(t.token, 's')?.video.room).toBe('nvr-ooldtag0000-abc')
+  })
+})
+
+describe('sfuCreateRoom (review I-B: the vendor LiveKit never auto-creates)', () => {
+  const s = { livekit_url: 'wss://v.example', livekit_api_key: 'k', livekit_api_secret: 'sec' }
+  it('creates exactly the named room, short timeouts, the 25 cap, a create grant for it only', async () => {
+    const calls: Array<{ url: string; body: unknown; video: unknown }> = []
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const auth = String((init.headers as Record<string, string>).authorization).slice(7)
+      calls.push({ url, body: JSON.parse(String(init.body)), video: decode(auth).claims.video })
+      return new Response('{}')
+    }) as unknown as typeof fetch
+    await sfuCreateRoom(s, 'nvr-oabc-1', fetchImpl)
+    expect(calls[0].url).toBe('https://v.example/twirp/livekit.RoomService/CreateRoom')
+    expect(calls[0].body).toEqual({
+      name: 'nvr-oabc-1',
+      empty_timeout: 60,
+      departure_timeout: 20,
+      max_participants: 25
+    })
+    expect(calls[0].video).toMatchObject({ room: 'nvr-oabc-1', roomCreate: true, roomJoin: false })
+  })
+  it('a refusal throws (no token for a room that could not be made)', async () => {
+    const bad = (async () => new Response('{}', { status: 500 })) as unknown as typeof fetch
+    await expect(sfuCreateRoom(s, 'nvr-oabc-1', bad)).rejects.toThrow(/500/)
   })
 })

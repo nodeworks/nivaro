@@ -93,6 +93,8 @@ export interface LiveKitGrant {
   canPublishSources?: Array<'microphone' | 'camera' | 'screen_share'>
   /** Server-side only (evictions, room teardown); never in a browser's token. */
   roomAdmin?: boolean
+  /** Server-side only: create a room (outside rooms, the vendor LiveKit never auto-creates). */
+  roomCreate?: boolean
 }
 
 export interface LiveKitClaims {
@@ -203,11 +205,9 @@ export function mintOutsideJoinToken(opts: {
   userId: string
   seat: string
   name: string | null
-  /** This instance's outside room tag (huddle-outside.ts outsideRoomTag). */
-  tag: string
-  /** The call's recorded LiveKit room name (huddle-outside-rooms.ts), when it has one: a tag
-   *  change mid-call never moves a call to another room. */
-  roomName?: string
+  /** The call's RECORDED LiveKit room name (huddle-outside-rooms.ts) — required: a token never
+   *  names a room made from the tag here (review I-B nit). */
+  roomName: string
   now?: number
 }): {
   url: string
@@ -217,7 +217,7 @@ export function mintOutsideJoinToken(opts: {
   ttl_s: number
   relay_only: true
 } {
-  const room = opts.roomName ?? outsideSfuRoomName(opts.tag, opts.tenant, opts.room, opts.session)
+  const room = opts.roomName
   const identity = sfuIdentity(opts.userId, opts.seat)
   const token = mintLiveKitToken({
     apiKey: opts.server.livekit_api_key,
@@ -350,6 +350,31 @@ export async function sfuRemoveParticipant(
     timeoutMs
   )
   if (!res.ok && res.status !== 404) throw new Error(`RemoveParticipant: HTTP ${res.status}`)
+}
+
+/**
+ * Create one outside room on the vendor media server (review I-B). That server runs with
+ * `auto_create: false`, so a join token alone never makes a room: Nivaro creates exactly the
+ * call's CURRENT recorded room right before it hands out a token for it — a token kept for a
+ * closed or superseded room can then never bring it back. Idempotent (an existing room is
+ * answered as is). Short timeouts: nobody joining within 60 s, or everyone gone for 20 s, closes
+ * it. Throws on a refusal: no token for a room that could not be made.
+ */
+export async function sfuCreateRoom(
+  s: SfuServer,
+  room: string,
+  fetchImpl: typeof fetch = huddleFetch,
+  timeoutMs = 5000
+): Promise<void> {
+  const res = await twirp(
+    s,
+    'CreateRoom',
+    { name: room, empty_timeout: 60, departure_timeout: 20, max_participants: 25 },
+    { room, roomJoin: false, canPublish: false, canSubscribe: false, roomCreate: true },
+    fetchImpl,
+    timeoutMs
+  )
+  if (!res.ok) throw new Error(`CreateRoom: HTTP ${res.status}`)
 }
 
 /** Close a huddle's LiveKit room (everyone still connected is disconnected). */

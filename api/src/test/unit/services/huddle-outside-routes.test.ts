@@ -17,7 +17,9 @@ const h = vi.hoisted(() => ({
   admin: true,
   readOnly: false,
   published: [] as Array<[string, string]>,
-  noRecord: false
+  noRecord: false,
+  created: [] as string[],
+  createFails: false
 }))
 vi.mock('../../../services/chat-outside-rules.js', async (orig) => ({
   ...(await orig<typeof import('../../../services/chat-outside-rules.js')>()),
@@ -68,6 +70,10 @@ vi.mock('../../../services/huddle-sfu.js', async (orig) => ({
     h.closed.push(s)
     h.prefixes.push(opts.prefix)
     return 0
+  }),
+  sfuCreateRoom: vi.fn(async (_s: unknown, room: string) => {
+    if (h.createFails) throw new Error('refused')
+    h.created.push(room)
   }),
   probeLiveKit: vi.fn(async (s: unknown) => {
     h.probed.push(s)
@@ -145,6 +151,8 @@ beforeEach(async () => {
   h.readOnly = false
   h.published.length = 0
   h.noRecord = false
+  h.created.length = 0
+  h.createFails = false
   vi.unstubAllEnvs()
   app = Fastify()
   app.decorate('redis', redisWithSeat() as never)
@@ -159,6 +167,15 @@ const token = () =>
   })
 
 describe('/sfu-token in an outside room', () => {
+  it('the room is made on the media server before the token; a refusal is 503 (review I-B)', async () => {
+    h.settings = { ...internal, ...outsideSrv }
+    const ok = await token()
+    expect(ok.statusCode).toBe(200)
+    expect(h.created).toEqual([ok.json().data.room])
+    h.createFails = true
+    expect((await token()).statusCode).toBe(503)
+  })
+
   it('a live call with no room record and no way to move it: 503, never a guessed room', async () => {
     h.settings = { ...internal, ...outsideSrv }
     h.noRecord = true
