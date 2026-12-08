@@ -10,6 +10,7 @@ import {
   iceProbeAllowed
 } from '../services/huddle-destinations.js'
 import { closeOldOutsideCalls } from '../services/huddle-outside.js'
+import { outsidePrefixes, recordedOutsideRooms } from '../services/huddle-outside-rooms.js'
 import { defaultSessionStore, type SessionRedis } from '../services/huddle-sessions.js'
 import {
   bustHuddleSettingsCache,
@@ -146,7 +147,19 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
         i: INSTANCE_ID,
         o: oldServer
       })
-    if (!closeOldOutsideCalls(before, next, (obj, msg) => req.log.warn(obj, msg), { announce }))
+    // Rooms made before a tag change (recorded names, the previous tag) are closed too.
+    const redis = app.redis as unknown as HuddleRedis
+    const tenant = currentTenantKey() || null
+    const known = async () => ({
+      prefixes: await outsidePrefixes(redis, tenant),
+      names: (await recordedOutsideRooms(redis, tenant)).map((r) => r.name)
+    })
+    if (
+      !closeOldOutsideCalls(before, next, (obj, msg) => req.log.warn(obj, msg), {
+        announce,
+        known
+      })
+    )
       announce(null)
     await logActivity({
       action: 'update',

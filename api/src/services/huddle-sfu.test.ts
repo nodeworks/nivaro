@@ -390,3 +390,53 @@ describe('sfuListRooms / sfuListParticipants (outside-room reconcile, review I-1
     await expect(sfuListRooms(s, broken)).rejects.toThrow(/500/)
   })
 })
+
+describe('sfuCloseAllRooms with recorded names (security review of the tag change)', () => {
+  it('also closes recorded rooms and rooms under a previous tag; nobody else', async () => {
+    const deleted: string[] = []
+    const mine = outsideSfuRoomName('aaaa', null, 'ch:out-0123456789ab', 'S1')
+    const prev = outsideSfuRoomName('cccc', null, 'ch:out-0123456789ab', 'S1')
+    const recorded = outsideSfuRoomName('dddd', null, 'ch:out-0123456789ab', 'S9')
+    const theirs = outsideSfuRoomName('bbbb', null, 'ch:out-0123456789ab', 'S1')
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/ListRooms'))
+        return new Response(
+          JSON.stringify({
+            rooms: [{ name: mine }, { name: prev }, { name: recorded }, { name: theirs }]
+          })
+        )
+      deleted.push(JSON.parse(String(init.body)).room)
+      return new Response('{}')
+    }) as unknown as typeof fetch
+    const s = { livekit_url: 'wss://v.example', livekit_api_key: 'k', livekit_api_secret: 'sec' }
+    const n = await sfuCloseAllRooms(
+      s,
+      {
+        prefix: outsideRoomPrefix('aaaa'),
+        prefixes: [outsideRoomPrefix('cccc')],
+        names: [recorded]
+      },
+      fetchImpl
+    )
+    expect(n).toBe(3)
+    expect(deleted.sort()).toEqual([mine, prev, recorded].sort())
+  })
+})
+
+describe('mintOutsideJoinToken with a recorded room name', () => {
+  it('uses the recorded name when given', () => {
+    const t = mintOutsideJoinToken({
+      server: { livekit_url: 'wss://v', livekit_api_key: 'k', livekit_api_secret: 's' },
+      tenant: null,
+      room: 'ch:out-0123456789ab',
+      session: 'S1',
+      userId: 'U',
+      seat: 'x',
+      name: null,
+      tag: 'newtag0000',
+      roomName: 'nvr-ooldtag0000-abc'
+    })
+    expect(t.room).toBe('nvr-ooldtag0000-abc')
+    expect(verifyLiveKitToken(t.token, 's')?.video.room).toBe('nvr-ooldtag0000-abc')
+  })
+})

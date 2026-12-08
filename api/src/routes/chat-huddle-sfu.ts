@@ -18,6 +18,7 @@ import {
   OUTSIDE_MEDIA_OFF_ERROR,
   outsideRoomTag
 } from '../services/huddle-outside.js'
+import { outsideRoomNameFor } from '../services/huddle-outside-rooms.js'
 import { getHuddleSettings, outsideSfuServer, sfuConfigured } from '../services/huddle-settings.js'
 import {
   mintJoinToken,
@@ -103,6 +104,14 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
     })
     if (!d.ok) return reply.code(d.status).send({ error: d.error })
     if (outsideServer) {
+      // The call's full LiveKit room name is recorded before any token names it (fail closed: a
+      // room this deployment could not track is never handed out).
+      let roomName: string
+      try {
+        roomName = await outsideRoomNameFor(redis, tenant, room, d.session)
+      } catch {
+        return reply.code(503).send({ error: 'The huddle service is unavailable right now' })
+      }
       return reply.send({
         data: mintOutsideJoinToken({
           server: outsideServer,
@@ -112,7 +121,8 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
           userId: String(user.id),
           seat: socket,
           name: d.me.name,
-          tag: outsideRoomTag()
+          tag: outsideRoomTag(),
+          roomName
         })
       })
     }

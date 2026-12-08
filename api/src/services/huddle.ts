@@ -24,7 +24,6 @@ import {
 import { getHuddleSettings, outsideSfuConfigured, sfuConfigured } from './huddle-settings.js'
 import {
   type HuddleMode,
-  outsideSfuRoomName,
   sfuDeleteRoom,
   sfuIdentity,
   sfuRemoveParticipant,
@@ -402,9 +401,10 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
         return
       }
       const server = picked.server
-      const { outsideRoomTag } = await import('./huddle-outside.js')
+      // An outside call: its RECORDED room name (a tag change since never hides it).
+      const { outsideRoomNameOf } = await import('./huddle-outside-rooms.js')
       const name = picked.outside
-        ? outsideSfuRoomName(outsideRoomTag(), tenant, room, session)
+        ? await outsideRoomNameOf(app.redis as unknown as HuddleRedis, tenant, room, session)
         : sfuRoomName(tenant, room, session)
       if (identity) await sfuRemoveParticipant(server, name, identity)
       else await sfuDeleteRoom(server, name)

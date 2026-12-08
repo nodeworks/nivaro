@@ -125,6 +125,9 @@ export function closeOldOutsideCalls(
     announce?: (oldServer: string) => void
     /** The settings as they stand when a repeated close is due (default: getHuddleSettings). */
     current?: () => Promise<HuddleSettings>
+    /** This app's recorded room names and extra prefixes (a previous tag), read at each close
+     *  (huddle-outside-rooms.ts): rooms made before a tag change are closed too. */
+    known?: () => Promise<{ prefixes?: string[]; names?: string[] }>
     now?: () => number
   } = {}
 ): boolean {
@@ -141,11 +144,13 @@ export function closeOldOutsideCalls(
   retireOutsideServer(was, clock() + OUTSIDE_RETIRE_WINDOW_MS)
   opts.announce?.(outsideServerFingerprint(was))
   const prefix = outsideRoomPrefix(outsideRoomTag())
-  const close = () =>
-    sfuCloseAllRooms(was, { prefix }).catch((err) => {
+  const close = async () => {
+    const k = (await opts.known?.().catch(() => null)) ?? {}
+    return sfuCloseAllRooms(was, { prefix, prefixes: k.prefixes, names: k.names }).catch((err) => {
       warn({ err }, 'huddle: closing calls on the old outside media server failed')
       return 0
     })
+  }
   void close()
   let stopped = false
   const again = async () => {

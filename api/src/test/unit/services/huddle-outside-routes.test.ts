@@ -105,6 +105,13 @@ function redisWithSeat() {
     zrange: async (k: string) => [...(z.get(k)?.keys() ?? [])],
     hgetall: async (k: string) => Object.fromEntries(hash.get(k) ?? []),
     hdel: async () => 0,
+    hset: async (k: string, f: string, v: string) => {
+      const m = hash.get(k) ?? new Map<string, string>()
+      m.set(f, v)
+      hash.set(k, m)
+      return 1
+    },
+    expire: async () => 1,
     get: async (k: string) => str.get(k) ?? null,
     publish: async (c: string, m: string) => {
       h.published.push([c, m])

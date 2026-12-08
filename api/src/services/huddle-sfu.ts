@@ -205,6 +205,9 @@ export function mintOutsideJoinToken(opts: {
   name: string | null
   /** This instance's outside room tag (huddle-outside.ts outsideRoomTag). */
   tag: string
+  /** The call's recorded LiveKit room name (huddle-outside-rooms.ts), when it has one: a tag
+   *  change mid-call never moves a call to another room. */
+  roomName?: string
   now?: number
 }): {
   url: string
@@ -214,7 +217,7 @@ export function mintOutsideJoinToken(opts: {
   ttl_s: number
   relay_only: true
 } {
-  const room = outsideSfuRoomName(opts.tag, opts.tenant, opts.room, opts.session)
+  const room = opts.roomName ?? outsideSfuRoomName(opts.tag, opts.tenant, opts.room, opts.session)
   const identity = sfuIdentity(opts.userId, opts.seat)
   const token = mintLiveKitToken({
     apiKey: opts.server.livekit_api_key,
@@ -415,15 +418,23 @@ export async function sfuListParticipants(
  */
 export async function sfuCloseAllRooms(
   s: SfuServer,
-  opts: { prefix: string },
+  opts: {
+    prefix: string
+    /** More prefixes that are ours (a previous tag, for its window). */
+    prefixes?: string[]
+    /** Recorded full room names of ours (huddle-outside-rooms.ts), whatever their prefix. */
+    names?: Iterable<string>
+  },
   fetchImpl: typeof fetch = huddleFetch,
   timeoutMs = 5000
 ): Promise<number> {
   if (!opts?.prefix || !opts.prefix.startsWith('nvr-o'))
     throw new Error('A room prefix is required')
+  const prefixes = [opts.prefix, ...(opts.prefixes ?? []).filter((p) => p.startsWith('nvr-o'))]
+  const names = new Set(opts.names ?? [])
   let closed = 0
   for (const r of await sfuListRooms(s, fetchImpl, timeoutMs)) {
-    if (!r.name.startsWith(opts.prefix)) continue
+    if (!names.has(r.name) && !prefixes.some((p) => r.name.startsWith(p))) continue
     await sfuDeleteRoom(s, r.name, fetchImpl, timeoutMs)
     closed++
   }

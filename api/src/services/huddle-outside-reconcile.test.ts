@@ -340,6 +340,62 @@ describe('sweep on a replaced outside server (security review of M-3)', () => {
   })
 })
 
+describe('the instance tag changed mid-call (security review of the tag change)', () => {
+  it('a running call keeps being reconciled in its recorded old-tag room', async () => {
+    const w = world()
+    const OLD = 'oldtag0000'
+    const oldName = outsideSfuRoomName(OLD, null, A, 'S1')
+    w.call(A, 'S1', [['U-STAFF', 'sock1']])
+    // The call's room was made (and recorded) under the old tag.
+    const lkRoom = w.lk.get(nameOf(A, 'S1'))
+    w.lk.delete(nameOf(A, 'S1'))
+    w.lk.set(oldName, {
+      created_s: NOW_S - 600,
+      ids: new Set([...(lkRoom?.ids ?? []), 'U-VENDOR#gone'])
+    })
+    const rotated: string[] = []
+    const deps = {
+      ...w.deps,
+      roomName: async (room: string, session: string) =>
+        room === A && session === 'S1' ? oldName : nameOf(room, session),
+      recorded: async () => [{ name: oldName, room: A, session: 'S1', at: NOW_S * 1000 - 600_000 }],
+      prefixes: async () => [outsideSfuRoomName(TAG, null, A, 'x').slice(0, 16)],
+      rotate: async (room: string) => void rotated.push(room)
+    }
+    const out = await createOutsideReconciler(deps).sweep()
+    expect(w.removed).toEqual(['U-VENDOR#gone'])
+    expect(rotated).toEqual([A])
+    // Live and recorded: never closed as unknown.
+    expect(w.deleted).toEqual([])
+    expect(out.removed).toBe(1)
+  })
+
+  it("an ended call's recorded room and a previous tag's rooms are closed; records age out", async () => {
+    const w = world()
+    const OLD = 'oldtag0000'
+    const endedName = outsideSfuRoomName('othertag99', null, B, 'GONE') // recorded, any tag
+    const prevName = outsideSfuRoomName(OLD, null, A, 'X') // previous tag, not recorded
+    const strangers = outsideSfuRoomName('zzzzzzzzzz', null, A, 'X')
+    w.lk.set(endedName, { created_s: NOW_S - 120, ids: new Set(['U-VENDOR#replay']) })
+    w.lk.set(prevName, { created_s: NOW_S - 120, ids: new Set() })
+    w.lk.set(strangers, { created_s: NOW_S - 120, ids: new Set() })
+    const forgotten: string[] = []
+    const deps = {
+      ...w.deps,
+      recorded: async () => [
+        { name: endedName, room: B, session: 'GONE', at: NOW_S * 1000 - 120_000 },
+        { name: 'nvr-oold-long-gone', room: B, session: 'G2', at: 1 }
+      ],
+      prefixes: async () => [`nvr-o${TAG}-`, `nvr-o${OLD}-`],
+      forget: async (name: string) => void forgotten.push(name)
+    }
+    await createOutsideReconciler(deps).sweep()
+    expect(w.deleted.sort()).toEqual([endedName, prevName].sort())
+    // Not listed any more and past the keep window: forgotten.
+    expect(forgotten).toEqual(['nvr-oold-long-gone'])
+  })
+})
+
 describe('coalescing (roster changes)', () => {
   it('many roster changes in one room run one reconcile shortly after', async () => {
     vi.useFakeTimers()

@@ -4,6 +4,13 @@ import { appBox, appMap } from './app-state.js'
 import { OUTSIDE_ROOM_RE } from './chat-outside.js'
 import { type HuddleRedis, huddlePeers, huddleSession } from './huddle.js'
 import { outsideRoomTag } from './huddle-outside.js'
+import {
+  forgetOutsideRoom,
+  OUTSIDE_ROOM_RECORD_KEEP_MS,
+  outsidePrefixes,
+  outsideRoomNameOf,
+  recordedOutsideRooms
+} from './huddle-outside-rooms.js'
 import type { CallRefusal } from './huddle-seat.js'
 import { getHuddleSettings, outsideSfuServer, retiredOutsideServers } from './huddle-settings.js'
 import {
@@ -76,6 +83,15 @@ export interface OutsideReconcileDeps {
   listParticipants(s: SfuServer, room: string): Promise<string[]>
   removeParticipant(s: SfuServer, room: string, identity: string): Promise<void>
   deleteRoom(s: SfuServer, room: string): Promise<void>
+  /** The call's recorded LiveKit room name (huddle-outside-rooms.ts; absent = made from the
+   *  current tag). Throws on a failed read. */
+  roomName?(room: string, session: string): Promise<string>
+  /** Every recorded room of this app, any tag (absent = none). */
+  recorded?(): Promise<Array<{ name: string; room: string; session: string; at: number }>>
+  /** The prefixes that are ours: the current tag's, and a previous tag's for its window. */
+  prefixes?(): Promise<string[]>
+  /** Forget a recorded room that is gone and past its keep window. */
+  forget?(name: string): Promise<void>
   /** Move the call to a fresh media room (huddle-seat.ts rotateOutsideCall): anyone removed
    *  here could otherwise reconnect with the token LiveKit refreshed for them (review I-A). */
   rotate?(room: string): Promise<unknown>
@@ -105,6 +121,30 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
   const cursor = appBox(() => 0)
   const knownCursor = appBox(() => 0)
 
+  /** The call's room: the recorded name (a tag change since never hides it), else the current
+   *  tag's. */
+  const nameOf = (room: string, session: string): Promise<string> =>
+    deps.roomName
+      ? deps.roomName(room, session)
+      : Promise.resolve(outsideSfuRoomName(deps.tag(), deps.tenant(), room, session))
+
+  /** Which rooms on a server are ours: a prefix of ours (current tag, previous tag in its
+   *  window), or a recorded name. A failed read of either falls back to the current prefix. */
+  async function oursRule(): Promise<{
+    ours: (name: string) => boolean
+    recorded: Array<{ name: string; at: number }>
+  }> {
+    const prefixes = deps.prefixes
+      ? await deps.prefixes().catch(() => [outsideRoomPrefix(deps.tag())])
+      : [outsideRoomPrefix(deps.tag())]
+    const recorded = deps.recorded ? await deps.recorded().catch(() => null) : []
+    const names = new Set((recorded ?? []).map((r) => r.name))
+    return {
+      ours: (name) => names.has(name) || prefixes.some((p) => name.startsWith(p)),
+      recorded: recorded ?? []
+    }
+  }
+
   async function reconcileOn(
     server: SfuServer,
     room: string,
@@ -114,7 +154,7 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     // No huddle: its LiveKit room was closed when it ended (an unknown room left behind is the
     // sweep's to close).
     if (!session) return { ok: true, removed: 0 }
-    const name = outsideSfuRoomName(deps.tag(), deps.tenant(), room, session)
+    const name = await nameOf(room, session)
     let identities: string[]
     try {
       identities = await deps.listParticipants(server, name)
@@ -175,7 +215,11 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
   }
 
   /** Close every room of ours on a replaced outside server (nobody may still be there). */
-  async function closeOnRetired(old: SfuServer, out: { closed: number }): Promise<void> {
+  async function closeOnRetired(
+    old: SfuServer,
+    out: { closed: number },
+    ours: (name: string) => boolean
+  ): Promise<void> {
     let rooms: Array<{ name: string; created_s: number | null }>
     try {
       rooms = await deps.listRooms(old)
@@ -183,9 +227,8 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
       deps.warn({ err }, 'huddle: could not list rooms on a replaced outside server; next tick')
       return
     }
-    const prefix = outsideRoomPrefix(deps.tag())
     for (const r of rooms) {
-      if (!r.name.startsWith(prefix)) continue
+      if (!ours(r.name)) continue
       if (out.closed >= OUTSIDE_RECONCILE_MAX_CLOSE) return
       try {
         await deps.deleteRoom(old, r.name)
@@ -201,7 +244,8 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     const server = await deps.server()
     // A replaced outside server: a stale replica may have minted for it until it heard the
     // change, so our rooms there are closed on every tick of its window, whatever is set now.
-    for (const old of deps.retired?.(server) ?? []) await closeOnRetired(old, out)
+    const rule = await oursRule()
+    for (const old of deps.retired?.(server) ?? []) await closeOnRetired(old, out, rule.ours)
     if (!server) return out
     const members = [...new Set(await deps.registry.members())].sort()
     // Review N-1: past the cap, each tick reads the next calls in turn (never the same first
@@ -222,7 +266,7 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
         }
         const session = await deps.session(room)
         if (session) {
-          expected.add(outsideSfuRoomName(deps.tag(), deps.tenant(), room, session))
+          expected.add(await nameOf(room, session))
           live.push(room)
           continue
         }
@@ -263,10 +307,17 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
       deps.warn({ err }, 'huddle: could not list rooms on the outside media server; next tick')
       return out
     }
-    const prefix = outsideRoomPrefix(deps.tag())
     const nowS = now() / 1000
+    // A recorded room that is gone from the server and past its keep window is forgotten (a
+    // token LiveKit refreshed for someone in it has run out by then).
+    const listed = new Set(rooms.map((r) => r.name))
+    for (const rec of rule.recorded) {
+      if (expected.has(rec.name) || listed.has(rec.name)) continue
+      if (now() - rec.at < OUTSIDE_ROOM_RECORD_KEEP_MS) continue
+      await deps.forget?.(rec.name).catch(() => undefined)
+    }
     for (const r of rooms) {
-      if (!r.name.startsWith(prefix) || expected.has(r.name)) continue
+      if (!rule.ours(r.name) || expected.has(r.name)) continue
       if (!complete) {
         deps.warn(
           { calls: members.length },
@@ -347,6 +398,10 @@ export function defaultOutsideReconcileDeps(app: FastifyInstance): OutsideReconc
     session: (room) => huddleSession(redis, tenant(), room),
     peers: (room) => huddlePeers(redis, tenant(), room),
     registry: outsideCallRegistry(redis),
+    roomName: (room, session) => outsideRoomNameOf(redis, tenant(), room, session),
+    recorded: () => recordedOutsideRooms(redis, tenant()),
+    prefixes: () => outsidePrefixes(redis, tenant()),
+    forget: (name) => forgetOutsideRoom(redis, tenant(), name),
     listRooms: (s) => sfuListRooms(s),
     listParticipants: (s, room) => sfuListParticipants(s, room),
     removeParticipant: (s, room, identity) => sfuRemoveParticipant(s, room, identity),

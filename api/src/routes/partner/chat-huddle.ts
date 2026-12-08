@@ -14,6 +14,7 @@ import {
   huddleSession
 } from '../../services/huddle.js'
 import { outsideRoomTag, sfuServerFor } from '../../services/huddle-outside.js'
+import { outsideRoomNameFor } from '../../services/huddle-outside-rooms.js'
 import { answerRing } from '../../services/huddle-ring.js'
 import {
   createSeatOps,
@@ -312,6 +313,10 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
       if (!s.enabled) return reply.code(409).send(huddleRefusedBody('off'))
       throw refuse('NOT_FOUND')
     }
+    // The call's full LiveKit room name is recorded before any token names it (fail closed).
+    const roomName = await outsideRoomNameFor(roster(), t, room, d.session).catch(() => {
+      throw refuse('BUSY')
+    })
     return reply.send({
       data: mintOutsideJoinToken({
         server: picked.server,
@@ -321,7 +326,8 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
         userId: String(user.id),
         seat,
         name: d.me.name,
-        tag: outsideRoomTag()
+        tag: outsideRoomTag(),
+        roomName
       })
     })
   })

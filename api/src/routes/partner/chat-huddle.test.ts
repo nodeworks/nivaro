@@ -444,6 +444,33 @@ describe('partner huddle doorway', () => {
     expect((await tokenFor(a, fx.USER_A)).statusCode).toBe(404)
   })
 
+  it('a tag change mid-call: the recorded old room is still the one closed on eviction', async () => {
+    const { config } = await import('../../config.js')
+    const was = config.ADMIN_URL
+    const r = await room('outside_group', [fx.USER_A, fx.USER_A3, fx.STAFF])
+    const a = (await post('/join', { room: r, relay: true })).json().data.self as string
+    const b = (await post('/join', { room: r, relay: true }, fx.USER_A3)).json().data.self as string
+    const tokenFor = (seat: string, user: string) =>
+      get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}&relay=1`, user)
+    const before = (await tokenFor(b, fx.USER_A3)).json().data.room as string
+    try {
+      // The environment's address (part of the tag) changes while the call runs.
+      ;(config as { ADMIN_URL: string }).ADMIN_URL = 'https://moved.example'
+      // The running call keeps its recorded room: a token now still names it.
+      expect((await tokenFor(a, fx.USER_A)).json().data.room).toBe(before)
+      sfu.deleted.length = 0
+      await d('nivaro_chat_memberships').where({ room: r, user: fx.USER_A.toUpperCase() }).del()
+      chat.clearChatCaches()
+      expect((await post('/ping', { room: r, seat: a })).statusCode).toBe(404)
+      // The old-tag room is what gets closed; the call moves to a room under the new tag.
+      expect(sfu.deleted.map((x) => x[1])).toContain(before)
+      const after = (await tokenFor(b, fx.USER_A3)).json().data.room as string
+      expect(after.slice(0, 16)).not.toBe(before.slice(0, 16))
+    } finally {
+      ;(config as { ADMIN_URL: string }).ADMIN_URL = was
+    }
+  })
+
   it('evicts on the next ping once access is lost', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
     const seat = (await post('/join', { room: r, relay: true })).json().data.self as string

@@ -8,11 +8,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // rooms there), and our rooms on it are closed now and every 30 s until cache TTL + token TTL +
 // margin has passed, bounded; a switch back to the old server stops the closes.
 
-const h = vi.hoisted(() => ({ closes: [] as Array<{ url: string; prefix: string }> }))
+const h = vi.hoisted(() => ({
+  closes: [] as Array<{ url: string; prefix: string }>,
+  opts: [] as unknown[]
+}))
 vi.mock('./huddle-sfu.js', async (orig) => ({
   ...(await orig<typeof import('./huddle-sfu.js')>()),
   sfuCloseAllRooms: vi.fn(async (s: { livekit_url: string }, o: { prefix: string }) => {
     h.closes.push({ url: s.livekit_url, prefix: o.prefix })
+    h.opts.push(o)
     return 0
   })
 }))
@@ -90,6 +94,29 @@ describe('closeOldOutsideCalls', () => {
     await vi.waitFor(() => expect(h.closes).toHaveLength(1 + t.list.length))
     expect(new Set(h.closes.map((c) => `${c.url}|${c.prefix}`)).size).toBe(1)
     expect(h.closes[0].url).toBe('wss://old.example')
+  })
+
+  it('every close also takes the recorded room names and a previous tag (tag change mid-call)', async () => {
+    const t = timers()
+    h.opts.length = 0
+    let n = 0
+    closeOldOutsideCalls(old, moved, () => {}, {
+      later: t.later,
+      current: async () => moved,
+      known: async () => ({
+        prefixes: ['nvr-oprevtag000-'],
+        names: [`nvr-orecorded0${n++}-x`]
+      })
+    })
+    await vi.waitFor(() => expect(h.opts).toHaveLength(1))
+    expect(h.opts[0]).toMatchObject({
+      prefixes: ['nvr-oprevtag000-'],
+      names: ['nvr-orecorded00-x']
+    })
+    t.list[0].fn()
+    // Read again at each close (a room recorded meanwhile is covered too).
+    await vi.waitFor(() => expect(h.opts).toHaveLength(2))
+    expect(h.opts[1]).toMatchObject({ names: ['nvr-orecorded01-x'] })
   })
 
   it('a switch back to the old server stops the repeated closes', async () => {
