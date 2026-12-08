@@ -705,6 +705,8 @@ class HuddleStore {
       'read-only': 'Calls are off in this conversation.',
       // Review I-2: the server refuses an app that does not connect relay only.
       'update-needed': 'Update the app to join calls with vendors.',
+      // Review I-B: their media stayed connected after leaving and the call had to move.
+      wait: 'You can rejoin this call in a minute.',
       partner: 'Not available.'
     }
     this.teardown()

@@ -117,3 +117,19 @@ describe('recorded outside rooms', () => {
     expect(rooms.OUTSIDE_ROOM_RECORD_KEEP_MS).toBeGreaterThanOrEqual(600_000)
   })
 })
+
+describe('holding off a caller', () => {
+  it('held for a minute; a failed read counts as held', async () => {
+    const redis = fakeRedis()
+    expect(await rooms.outsideCallerHeld(redis as never, null, R, 'u1')).toBe(false)
+    await rooms.holdOutsideCaller(redis as never, null, R, 'u1')
+    expect(await rooms.outsideCallerHeld(redis as never, null, R, 'U1')).toBe(true)
+    expect(rooms.OUTSIDE_CALLER_HOLD_S).toBe(60)
+    const broken = {
+      get: async () => {
+        throw new Error('down')
+      }
+    }
+    expect(await rooms.outsideCallerHeld(broken as never, null, R, 'u2')).toBe(true)
+  })
+})

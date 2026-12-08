@@ -297,6 +297,9 @@ export interface HuddleDeps {
   /** Security review: record the LiveKit room name of an outside call's new session (join,
    *  rotation) — huddle-outside-rooms.ts. Throws = the join is refused. */
   outsideRecord?(tenant: string | null, room: string, session: string): Promise<void>
+  /** Is this person held off the outside call (their seatless media forced a move a moment
+   *  ago)? A failed read must answer true. */
+  outsideHeld?(tenant: string | null, room: string, userId: string): Promise<boolean>
   /** Keep an outside call's registry and room records alive (every ping of a live seat). */
   outsideKeep?(tenant: string | null): Promise<void>
   /** Review I-1: an outside room's roster changed — reconcile its media room soon (coalesced;
@@ -376,6 +379,10 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
     async outsideRecord(tenant, room, session) {
       const { outsideRoomNameFor } = await import('./huddle-outside-rooms.js')
       await outsideRoomNameFor(app.redis as unknown as HuddleRedis, tenant, room, session)
+    },
+    async outsideHeld(tenant, room, userId) {
+      const { outsideCallerHeld } = await import('./huddle-outside-rooms.js')
+      return outsideCallerHeld(app.redis as unknown as HuddleRedis, tenant, room, userId)
     },
     async outsideKeep(tenant) {
       const [{ keepOutsideRooms }, { outsideReconcileRegistry }] = await Promise.all([

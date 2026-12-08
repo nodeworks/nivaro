@@ -189,3 +189,33 @@ export async function touchOutsideRoom(
   await redis.hset(roomsKey(tenant), name, JSON.stringify({ room, session, at: now }))
   await keepOutsideRooms(redis, tenant)
 }
+
+/** How long a person whose seatless media forced a call move is held off rejoining it. */
+export const OUTSIDE_CALLER_HOLD_S = 60
+
+const holdKey = (tenant: string | null, room: string, user: string) =>
+  `nvr:huddle:${tenant || '-'}:${room}:hold:${String(user).toUpperCase()}`
+
+/** Hold `user` off rejoining `room`'s call (review I-B security: no forced-move loop). */
+export async function holdOutsideCaller(
+  redis: Pick<HuddleRedis, 'set'>,
+  tenant: string | null,
+  room: string,
+  user: string
+): Promise<void> {
+  await redis.set(holdKey(tenant, room, user), '1', 'EX', OUTSIDE_CALLER_HOLD_S)
+}
+
+/** Is `user` held off `room`'s call right now? A failed read = held (fail closed). */
+export async function outsideCallerHeld(
+  redis: Pick<HuddleRedis, 'get'>,
+  tenant: string | null,
+  room: string,
+  user: string
+): Promise<boolean> {
+  try {
+    return (await redis.get(holdKey(tenant, room, user))) != null
+  } catch {
+    return true
+  }
+}

@@ -143,6 +143,13 @@ describe('joining from another window (one seat per person)', () => {
     store.clearError()
   })
 
+  it('a caller held off after forcing a move is told to wait (review I-B)', () => {
+    store.set({ room: 'ch:out-0123456789ab', status: 'joining', self: null, peers: [] })
+    store.onDenied({ room: 'ch:out-0123456789ab', reason: 'wait' })
+    expect(store.getSnapshot().error).toBe('You can rejoin this call in a minute.')
+    store.clearError()
+  })
+
   it('tells an old app to update on update-needed (review I-2)', () => {
     store.set({ room: 'ch:out-0123456789ab', status: 'joining', self: null, peers: [] })
     store.onDenied({ room: 'ch:out-0123456789ab', reason: 'update-needed' })

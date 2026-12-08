@@ -486,20 +486,39 @@ describe('superseded rooms and who moves a call (review I-B)', () => {
     expect(w.deleted).toEqual([oldName])
   })
 
-  it('removing someone who may still call there (no seat) does not move the call', async () => {
+  it('any unseated identity removed moves the call, and its person is held off rejoining', async () => {
     const w = world()
     const rotated: string[] = []
-    const deps = { ...w.deps, rotate: async (room: string) => void rotated.push(room) }
-    // A vendor with access left but kept the media open (a modified client).
+    const held: Array<[string, string]> = []
+    const deps = {
+      ...w.deps,
+      rotate: async (room: string) => void rotated.push(room),
+      hold: async (user: string, room: string) => void held.push([user, room])
+    }
+    // A vendor WITH access left but kept the media open (a modified client): still an invisible
+    // listener, so the call moves — and they cannot rejoin at once to loop it.
     w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:left'])
     await createOutsideReconciler(deps).reconcileRoom(A)
     expect(w.removed).toEqual(['U-VENDOR#partner:left'])
-    expect(rotated).toEqual([])
-    // Someone who may NOT call there (or a check that fails): removed AND the call moves.
-    w.refused.set('U-OUT', 'no-access')
-    w.lk.get(nameOf(A, 'S1'))?.ids.add('U-OUT#partner:x')
-    await createOutsideReconciler(deps).reconcileRoom(A)
     expect(rotated).toEqual([A])
+    expect(held).toEqual([['U-VENDOR', A]])
+  })
+
+  it('a seated person who may call there is never removed nor held', async () => {
+    const w = world()
+    const rotated: string[] = []
+    const held: unknown[] = []
+    const deps = {
+      ...w.deps,
+      rotate: async (room: string) => void rotated.push(room),
+      hold: async (...a: unknown[]) => void held.push(a)
+    }
+    w.call(A, 'S1', [
+      ['U-STAFF', 'sock1'],
+      ['U-VENDOR', 'partner:v1']
+    ])
+    await createOutsideReconciler(deps).reconcileRoom(A)
+    expect([w.removed, rotated, held]).toEqual([[], [], []])
   })
 })
 

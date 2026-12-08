@@ -6,6 +6,7 @@ import { type HuddleRedis, huddlePeers, huddleSession } from './huddle.js'
 import { outsideRoomTag } from './huddle-outside.js'
 import {
   forgetOutsideRoom,
+  holdOutsideCaller,
   OUTSIDE_ROOM_RECORD_KEEP_MS,
   outsidePrefixes,
   outsideRoomNamesOf,
@@ -101,6 +102,9 @@ export interface OutsideReconcileDeps {
   /** Move the call to a fresh media room (huddle-seat.ts rotateOutsideCall): anyone removed
    *  here could otherwise reconnect with the token LiveKit refreshed for them (review I-A). */
   rotate?(room: string): Promise<unknown>
+  /** Hold `user` off rejoining `room`'s call for a while (they kept the media open without a
+   *  seat and forced a move). */
+  hold?(user: string, room: string): Promise<void>
   /** Outside servers this process stopped using that are still inside their window (never the
    *  current one): our rooms on them are closed on every sweep (security review of M-3). */
   retired?(current: SfuServer | null): SfuServer[]
@@ -202,11 +206,13 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
       return p
     }
     let removed = 0
-    // Review I-B (minor): the call moves only when someone who may NOT call there was found (or
-    // could not be judged). A person who may still call there and kept the media open without a
-    // seat is just removed — they could rejoin anyway, and a looping client of theirs must not
-    // force everyone to reconnect.
+    // Anyone removed here held a token for this room (an unseated person is an invisible
+    // listener even when they may still call there): the call always moves (review I-A). A person
+    // who MAY call there and caused the move is held off rejoining this call for a while
+    // (security review of I-B): a modified client looping join → leave-but-stay cannot force
+    // everyone to reconnect every few seconds.
     let mustMove = false
+    const holdFor = new Set<string>()
     for (const identity of identities) {
       const at = identity.indexOf('#')
       const user = at > 0 ? identity.slice(0, at) : ''
@@ -215,7 +221,8 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
         !!user && !!seat && seats.some((p) => p.socket === seat && up(p.user) === up(user))
       const mayCall = !!user && (await allowed(user))
       if (seated && mayCall) continue
-      if (!mayCall) mustMove = true
+      mustMove = true
+      if (mayCall && !seated) holdFor.add(user)
       try {
         await deps.removeParticipant(server, name, identity)
         removed++
@@ -225,6 +232,10 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     }
     // Review I-A: a removed person still holds the token LiveKit refreshed for them and could
     // reconnect at once; the call moves to a fresh room their token does not name.
+    for (const user of holdFor)
+      await deps
+        .hold?.(user, room)
+        .catch((err) => deps.warn({ err, room }, 'huddle: holding off an unseated caller failed'))
     if (mustMove && deps.rotate) {
       await deps
         .rotate(room)
@@ -480,6 +491,7 @@ export function defaultOutsideReconcileDeps(app: FastifyInstance): OutsideReconc
     removeParticipant: (s, room, identity) => sfuRemoveParticipant(s, room, identity),
     deleteRoom: (s, room) => sfuDeleteRoom(s, room),
     retired: (current) => retiredOutsideServers(current),
+    hold: (user, room) => holdOutsideCaller(redis, tenant(), room, user),
     async rotate(room) {
       const [{ defaultHuddleDeps }, { rotateOutsideCall }, { getIo }, { tenantScopedRoom }] =
         await Promise.all([
