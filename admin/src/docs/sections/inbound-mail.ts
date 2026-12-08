@@ -40,6 +40,10 @@ export const inboundMailDocs: DocSection = {
         'Replies to emails an extension sent (Message-ID `nvr.ext.…`, for example a vendor bid) are left to that extension: EFP files vendor replies on the bid itself. Extensions can ask `ctx.mailboxes.coreTakesReply(message)` whether core will post a message, and skip it when it will.'
       ]
     },
+    {
+      type: 'warn',
+      text: 'DMARC proves the DOMAIN, not the mailbox. Anyone who can send from a domain (any person at a vendor, or anyone at our own company) can send mail that passes DMARC with a colleague’s address at that same domain in From. The other checks (an active account with that exact email, a To/Cc recipient of the email being answered, Microsoft Graph’s sender) narrow it, but a reply is only as trustworthy as the sending domain’s own mail system. Treat a posted reply like a message from that organisation, not a signed statement from that person.'
+    },
     { type: 'h2', id: 'inbound-mail-bounces', text: 'Bounces, delays and out-of-office' },
     {
       type: 'table',
@@ -51,7 +55,16 @@ export const inboundMailDocs: DocSection = {
           'Marked bad; after the set number within 7 days, suppressed — the app stops mailing it'
         ],
         ['Delivery delayed', 'Delayed', 'Unchanged'],
-        ['Out-of-office / automatic reply', 'Auto-reply', 'Unchanged'],
+        [
+          'Out-of-office / automatic reply from a proven sender (the same proof as a reply, and a recipient of that email)',
+          'Auto-reply',
+          'Unchanged'
+        ],
+        [
+          'Automatic reply whose sender cannot be proven',
+          'Unverified report — never read as “arrived”, never replaces Delayed',
+          'Unchanged'
+        ],
         [
           'A report that cannot be proven',
           'Unverified report (only if the email had no status yet)',
@@ -73,8 +86,10 @@ export const inboundMailDocs: DocSection = {
       items: [
         'It is a real delivery report (`multipart/report; report-type=delivery-status`), and the message it returns carries the exact Message-ID of the email it answers. A subject like “Undeliverable:” alone never counts.',
         'Only addresses that were To/Cc recipients of that email count; any other address named in the report is ignored.',
-        'It came from a mail server: either our own Exchange (a system From — mailer-daemon / postmaster / MicrosoftExchange… — at our own domain with a trusted DMARC pass for it, the envelope null sender `Return-Path: <>`, and Exchange’s non-delivery marks: AuthAs Internal, AuthSource, an Originating message), or the postmaster of a RECIPIENT’s domain with a trusted SPF or DMARC pass for that same domain. Our own domain never counts on the second path. A From without @ is never taken for the null sender.',
-        'When the server lists relays in `INBOUND_MAIL_REPORTING_MTAS` (a tidy-up filter, not proof), the report’s Reporting-MTA must be one of them AND appear in the Received headers our own servers added.',
+        'It was sent from the envelope null sender (`Return-Path: <>`), on every path. A From without @ is never taken for the null sender.',
+        'It came from a mail server: either our own Exchange (a system From — mailer-daemon / postmaster / MicrosoftExchange… — at our own domain with a trusted DMARC pass for it, and Exchange’s non-delivery marks: AuthAs Internal, AuthSource, an Originating message), or the postmaster of a RECIPIENT’s domain with a trusted SPF or DMARC pass for that same domain. Our own domain never counts on the second path.',
+        'A recipient domain’s postmaster speaks only for its own domain: only failed recipients at that domain (or under it) count. A report from postmaster@vendor-a naming a vendor-b address or one of our own counts none of them, and an email is marked Bounced only when at least one recipient counted — otherwise the report is recorded as unverified.',
+        'The report’s Reporting-MTA must appear in the Received headers our own servers added — always, not only when relays are listed. That chain is read from the top down through Microsoft’s and our own servers and stops at the first hop handed over by anyone else, including another Microsoft 365 tenant (a hop from `outbound.protection.outlook.com`, or into Exchange Online Protection from a server that is not ours), so a sender’s own Microsoft-hosted servers never count as ours. `INBOUND_MAIL_REPORTING_MTAS` only narrows it further: when set, the Reporting-MTA must also be one of those relays (or, for a postmaster report, under the reporting domain).',
         'Each address counts once per email, and an address is suppressed only after bounces on at least two different emails.'
       ]
     },
