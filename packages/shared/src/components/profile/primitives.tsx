@@ -136,8 +136,14 @@ export function Toggle({
       onClick={onChange}
       className={cn(
         'relative h-[18px] w-8 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/40',
-        // Off in dark: slate-600, not bg-muted (it all but vanished on a dark card).
-        on ? (tone === 'amber' ? 'bg-amber-400' : 'bg-nvr-cyan') : 'bg-slate-200 dark:bg-slate-600'
+        // Off in dark: slate-600, not bg-muted (it all but vanished on a dark card). Off in light:
+        // an inset edge at 3:1 on a white card, so the switch reads as a control (slate-200 alone
+        // was about 1.2:1).
+        on
+          ? tone === 'amber'
+            ? 'bg-amber-400'
+            : 'bg-nvr-cyan'
+          : 'bg-slate-200 ring-1 ring-inset ring-slate-500/80 dark:bg-slate-600 dark:ring-0'
       )}
     >
       <span
