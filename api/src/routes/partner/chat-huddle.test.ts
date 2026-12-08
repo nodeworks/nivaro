@@ -484,20 +484,88 @@ describe('partner huddle doorway', () => {
     expect((await post('/join', { room: 'ch:out-0123456789ab', extra: 1 })).statusCode).toBe(400)
   })
 
-  it('a read-only outside DM takes no call: join refused, a running seat evicted on its ping', async () => {
+  it('a read-only outside DM takes no call: refused read-only on join, ping, state and token', async () => {
     const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
     const seat = (await post('/join', { room: r })).json().data.self as string
     // Sam is no longer reachable staff for org A: the DM is read-only both ways.
+    const readOnly = () => {
+      hook = []
+      reach._resetPartnerReach()
+      reach._setPartnerReachEnabledCheck(async () => true)
+      reach.registerPartnerReach('ext', async () => hook)
+      chat.clearChatCaches()
+    }
+    const refusedReadOnly = (res: { statusCode: number; json(): { error: unknown } }) => {
+      expect(res.statusCode).toBe(409)
+      expect(res.json().error).toEqual({
+        code: 'HUDDLE_REFUSED',
+        message: 'Not available.',
+        reason: 'read-only'
+      })
+    }
+    readOnly()
+    refusedReadOnly(await post('/ping', { room: r, seat }))
+    // the seat left and the media server dropped it
+    expect(sfu.removed.some((a) => a[2] === `${fx.USER_A}#${seat}`)).toBe(true)
+    expect(await presence(r)).toEqual([])
+    refusedReadOnly(await post('/join', { room: r }))
+    // a seat taken before the room went read-only: state and token refuse it the same way
+    hook = [fx.STAFF]
+    reach._resetPartnerReach()
+    reach._setPartnerReachEnabledCheck(async () => true)
+    reach.registerPartnerReach('ext', async () => hook)
+    chat.clearChatCaches()
+    const s2 = (await post('/join', { room: r })).json().data.self as string
+    readOnly()
+    refusedReadOnly(await post('/state', { room: r, seat: s2, muted: true }))
+    const s3seat = s2
+    expect((await post('/ping', { room: r, seat: s3seat })).statusCode).toBe(404) // already gone
+  })
+
+  it('a read-only room refuses the token with read-only', async () => {
+    const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
     hook = []
     reach._resetPartnerReach()
     reach._setPartnerReachEnabledCheck(async () => true)
     reach.registerPartnerReach('ext', async () => hook)
     chat.clearChatCaches()
-    expect((await post('/ping', { room: r, seat })).statusCode).toBe(404)
-    expect(sfu.removed.some((a) => a[2] === `${fx.USER_A}#${seat}`)).toBe(true)
-    const res = await post('/join', { room: r })
+    const res = await get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}`)
     expect(res.statusCode).toBe(409)
-    expect(res.json().error).toMatchObject({ code: 'HUDDLE_REFUSED', reason: 'no-access' })
+    expect(res.json().error).toMatchObject({ code: 'HUDDLE_REFUSED', reason: 'read-only' })
+  })
+
+  it('real access loss stays a 404, not read-only', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    await d('nivaro_chat_memberships').where({ room: r, user: fx.USER_A.toUpperCase() }).del()
+    chat.clearChatCaches()
+    expect((await post('/state', { room: r, seat, muted: true })).statusCode).toBe(404)
+  })
+
+  it('staff hear vendor roster changes through the socket server that is live NOW', async () => {
+    const { setIo } = await import('../../services/io-holder.js')
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    await post('/join', { room: r })
+    const later: Array<[string, string]> = []
+    setIo({ to: (to: string) => ({ emit: (ev: string) => later.push([to, ev]) }) } as never)
+    try {
+      const seat = (await post('/join', { room: r })).json().data.self as string
+      expect(later).toContainEqual([`chat:${r}`, 'huddle:peers'])
+      later.length = 0
+      await post('/leave', { room: r, seat })
+      expect(later).toContainEqual([`chat:${r}`, 'huddle:peers'])
+    } finally {
+      setIo(null as never)
+    }
+  })
+
+  it('a leave never spends the huddle limiter (a goodbye always lands)', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    for (let i = 0; i < PARTNER_HUDDLE_RATE_MAX; i++) await post('/ping', { room: r, seat })
+    expect((await post('/ping', { room: r, seat })).statusCode).toBe(429)
+    expect((await post('/leave', { room: r, seat })).statusCode).toBe(204)
     expect(await presence(r)).toEqual([])
   })
 

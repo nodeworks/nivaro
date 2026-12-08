@@ -90,11 +90,17 @@ export interface HuddleSeatOps {
   broadcast(room: string): Promise<HuddlePeer[]>
   /** The seat's owner per the roster meta row, or null. */
   ownerOf(room: string, seat: string): Promise<string | null>
-  /** Re-ask canSeeRoom; refused = the seat is told `no-access` and leaves. */
+  /** Re-ask canSeeRoom and the read-only rule; refused = the seat is told why (`no-access` or
+   *  `read-only`) and leaves. */
   stillAllowed(seat: string, user: User, room: string): Promise<boolean>
   /** canSeeRoom, and in an outside room not read-only for the person (join, ring, token). */
   mayCall(user: User, room: string): Promise<boolean>
+  /** Why not (`no-access` | `read-only`), or null — mayCall with its reason. */
+  callRefusal(user: User, room: string): Promise<CallRefusal | null>
 }
+
+/** Why a person may not be in a call: cannot see the room, or an outside room went read-only. */
+export type CallRefusal = 'no-access' | 'read-only'
 
 /** Is `room` an outside room (fail closed: a failed lookup says yes)? Loaded lazily so this
  *  module stays light. */
@@ -142,10 +148,16 @@ export function createSeatOps(
     return outsideReadOnlyFor(room, String(user.id))
   }
 
+  /** Why this person may not be in a call in `room` now, or null: `no-access` (cannot see the
+   *  room) or `read-only` (an outside room they may no longer send into — still readable). */
+  async function callRefusal(user: User, room: string): Promise<CallRefusal | null> {
+    if (!(await deps.canSeeRoom(user, room))) return 'no-access'
+    return (await readOnly(room, user)) ? 'read-only' : null
+  }
+
   /** canSeeRoom, and in an outside room also not read-only for this person. */
   async function mayCall(user: User, room: string): Promise<boolean> {
-    if (!(await deps.canSeeRoom(user, room))) return false
-    return !(await readOnly(room, user))
+    return (await callRefusal(user, room)) === null
   }
 
   // Every roster read on this process now evicts the stale browsers it prunes (#2859).
@@ -271,7 +283,7 @@ export function createSeatOps(
       // person, relay only. Not set up = refused — never mesh, never the internal LiveKit.
       const outside = await huddleRoomIsOutside(deps, r)
       // A read-only outside room (reach lost, organisation or person off): no calls either.
-      if (outside && (await readOnly(r, user))) return { ok: false, reason: 'no-access' }
+      if (outside && (await readOnly(r, user))) return { ok: false, reason: 'read-only' }
       if (outside && !settings.outside_sfu) return { ok: false, reason: 'outside-media-off' }
       const cap = outside ? OUTSIDE_MAX_PARTICIPANTS : settings.max_participants
       const tenant = scope.tenantNow()
@@ -422,8 +434,9 @@ export function createSeatOps(
   /** Every heartbeat, state change and signal re-asks canSeeRoom: access revoked mid-call
    *  removes the person (peers drop the link on the next huddle:peers broadcast). */
   async function stillAllowed(seat: string, user: User, room: string): Promise<boolean> {
-    if (await mayCall(user, room)) return true
-    sink.toSeat(seat, 'huddle:denied', { room, reason: 'no-access' })
+    const refused = await callRefusal(user, room)
+    if (!refused) return true
+    sink.toSeat(seat, 'huddle:denied', { room, reason: refused })
     await leave(seat, user, room)
     return false
   }
@@ -486,5 +499,5 @@ export function createSeatOps(
     }
   }
 
-  return { join, leave, ping, state, broadcast, ownerOf, stillAllowed, mayCall }
+  return { join, leave, ping, state, broadcast, ownerOf, stillAllowed, mayCall, callRefusal }
 }

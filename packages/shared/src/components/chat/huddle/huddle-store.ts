@@ -648,6 +648,8 @@ class HuddleStore {
       unavailable: 'The huddle service is unavailable right now.',
       // Vendor chat part 2: rooms shared with an outside organisation.
       'outside-media-off': 'Calls with vendors are not set up on this instance.',
+      // The conversation with the outside organisation went read-only (reach lost, turned off).
+      'read-only': 'Calls are off in this conversation.',
       partner: 'Not available.'
     }
     this.teardown()

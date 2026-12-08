@@ -137,6 +137,10 @@ describe('joining from another window (one seat per person)', () => {
     store.onDenied({ room: 'ch:out-0123456789ab', reason: 'partner' })
     expect(store.getSnapshot().error).toBe('Not available.')
     store.clearError()
+    store.set({ room: 'ch:out-0123456789ab', status: 'live', self: 'S1', peers: [] })
+    store.onDenied({ room: 'ch:out-0123456789ab', reason: 'read-only' })
+    expect(store.getSnapshot().error).toBe('Calls are off in this conversation.')
+    store.clearError()
   })
 
   it('relay-only is never shown and never hangs up (an internal refusal)', () => {

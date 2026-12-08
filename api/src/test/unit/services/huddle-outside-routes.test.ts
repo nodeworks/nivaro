@@ -13,7 +13,12 @@ const h = vi.hoisted(() => ({
   closed: [] as unknown[],
   probed: [] as unknown[],
   rooms: new Set<string>(),
-  admin: true
+  admin: true,
+  readOnly: false
+}))
+vi.mock('../../../services/chat-outside-rules.js', async (orig) => ({
+  ...(await orig<typeof import('../../../services/chat-outside-rules.js')>()),
+  outsideReadOnlyFor: async () => h.readOnly
 }))
 vi.mock('../../../db/index.js', () => ({ db: () => ({}) }))
 vi.mock('../../../middleware/authenticate.js', () => ({
@@ -109,6 +114,7 @@ beforeEach(async () => {
   h.probed.length = 0
   h.rooms = new Set([OUT])
   h.admin = true
+  h.readOnly = false
   vi.unstubAllEnvs()
   app = Fastify()
   app.decorate('redis', redisWithSeat() as never)
@@ -138,6 +144,19 @@ describe('/sfu-token in an outside room', () => {
     expect(t).toMatchObject({ url: 'wss://vendors.example', ttl_s: 120, relay_only: true })
     expect(verifyLiveKitToken(t.token, 'os')).not.toBeNull()
     expect(verifyLiveKitToken(t.token, 'is')).toBeNull()
+  })
+})
+
+describe('/sfu-token in a room that went read-only', () => {
+  it('no fresh token for a DM that just went read-only', async () => {
+    h.settings = { ...internal, ...outsideSrv }
+    h.readOnly = true
+    const r = await token()
+    expect(r.statusCode).toBe(409)
+    expect(r.json()).toEqual({
+      code: 'OUTSIDE_READ_ONLY',
+      error: 'Calls are off in this conversation'
+    })
   })
 })
 

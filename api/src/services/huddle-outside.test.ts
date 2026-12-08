@@ -253,15 +253,20 @@ describe('seat join in an outside room', () => {
 })
 
 describe('a read-only outside room takes no call (Task 6)', () => {
-  it('join is refused no-access and a running seat leaves on its next ping', async () => {
+  it('join is refused read-only and a running seat leaves on its next ping', async () => {
     let ro = false
     deps.outside = async () => true
     deps.readOnly = async () => ro
     const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
     expect((await ops.join('s1', staff, OUT)).ok).toBe(true)
     ro = true
-    expect(await ops.join('s2', staff2, OUT)).toEqual({ ok: false, reason: 'no-access' })
+    expect(await ops.join('s2', staff2, OUT)).toEqual({ ok: false, reason: 'read-only' })
+    expect(await ops.callRefusal(staff, OUT)).toBe('read-only')
     expect(await ops.ping('s1', staff, OUT)).toBe(false)
+    expect(sink.toSeat).toHaveBeenCalledWith('s1', 'huddle:denied', {
+      room: OUT,
+      reason: 'read-only'
+    })
     expect(await ops.mayCall(staff, OUT)).toBe(false)
     expect(await huddleMode(redis, null, OUT)).toBe('mesh') // huddle ended
   })

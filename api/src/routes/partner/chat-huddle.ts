@@ -56,7 +56,7 @@ import { partnerChatChain } from './chat.js'
  *
  * Preconditions on every route: the partner host, a signed-in partner caller, the partner chat
  * budget (a call never spends the shared partner API budget bid replies use) and — on every route
- * but the presence read — the huddle limiter (60 a minute, 429 HUDDLE_RATE_LIMITED). A read-only
+ * but the presence read and the leave — the huddle limiter (60 a minute, 429 HUDDLE_RATE_LIMITED). A read-only
  * outside room (reach lost, organisation or person off) takes no call. A refused join is 409
  * `{error: {code: 'HUDDLE_REFUSED', message: 'Not available.', reason}}`.
  */
@@ -121,10 +121,14 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
   function seatOps(): { deps: HuddleDeps; ops: HuddleSeatOps } {
     if (!deps || !ops) {
       deps = fullHuddleDeps(app)
-      const io = (getIo() ??
-        (app as { io?: unknown }).io ?? {
-          to: () => ({ emit: () => undefined })
-        }) as Pick<Server, 'to'>
+      // The socket server is resolved on EVERY emit (it may come up after the first call here);
+      // nothing is pushed to staff only while there is none.
+      const io = {
+        to: (r: string | string[]) => {
+          const live = (getIo() ?? (app as { io?: unknown }).io) as Pick<Server, 'to'> | undefined
+          return live ? live.to(r) : { emit: () => true }
+        }
+      } as unknown as Pick<Server, 'to'>
       // Partner hosts never run on a multi-tenant deployment: the tenant is this process's own.
       const scope: HuddleScope = {
         scopedRoom: async (r) => tenantScopedRoom(r),
@@ -167,12 +171,33 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     return reply.send({ data: { self: r.self, peers: r.peers, mode: r.mode } })
   })
 
+  /**
+   * The seat's call is still allowed, or the seat leaves (and the media server drops it) and the
+   * answer says why: a room gone read-only is 409 HUDDLE_REFUSED `read-only` (the portal words it),
+   * real access loss is NOT_FOUND. null = allowed.
+   */
+  async function callGone(
+    reply: FastifyReply,
+    seat: string,
+    user: User,
+    room: string
+  ): Promise<FastifyReply | null> {
+    const { ops } = seatOps()
+    const why = await ops.callRefusal(user, room)
+    if (!why) return null
+    await ops.leave(seat, user, room)
+    if (why === 'read-only') return reply.code(409).send(huddleRefusedBody('read-only'))
+    throw refuse('NOT_FOUND')
+  }
+
   app.post('/chat/huddle/ping', { preHandler: chain }, async (req, reply) => {
     const { user } = who(req)
     const b = bodyOf(req, ['room', 'seat'])
     const room = roomKey(b.room)
     const seat = await ownSeat(user, room, b.seat)
-    // Re-asks canSeeRoom: access lost = the seat leaves (and the media server drops it).
+    const gone = await callGone(reply, seat, user, room)
+    if (gone) return gone
+    // ping re-asks too (a change between the two reads still leaves the seat).
     if (!(await seatOps().ops.ping(seat, user, room))) throw refuse('NOT_FOUND')
     return reply.code(204).send()
   })
@@ -192,6 +217,8 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     )
       throw refuse('INVALID')
     const seat = await ownSeat(user, room, b.seat)
+    const gone = await callGone(reply, seat, user, room)
+    if (gone) return gone
     const patch: SeatStatePatch = {}
     if (typeof b.muted === 'boolean') patch.muted = b.muted
     if (typeof b.screen === 'boolean') patch.screen = b.screen
@@ -204,7 +231,9 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     return reply.code(204).send()
   })
 
-  app.post('/chat/huddle/leave', { preHandler: chain }, async (req, reply) => {
+  // A goodbye always lands: the leave (also the page-close keepalive) never spends the huddle
+  // limiter — refusing it would leave the seat in everyone's call for up to 45 s.
+  app.post('/chat/huddle/leave', { preHandler: partnerChatChain }, async (req, reply) => {
     const { caller, user } = who(req)
     const b = bodyOf(req, ['room', 'seat'])
     const room = roomKey(b.room)
@@ -240,8 +269,8 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     const q = req.query as { room?: unknown; seat?: unknown }
     const room = roomKey(q.room)
     const seat = await ownSeat(user, room, q.seat)
-    const { ops } = seatOps()
-    if (!(await ops.stillAllowed(seat, user, room))) throw refuse('NOT_FOUND')
+    const gone = await callGone(reply, seat, user, room)
+    if (gone) return gone
     const s = await getHuddleSettings()
     const picked = await sfuServerFor(room, s)
     // An outside room only ever gets the outside server's token; none set = no call.

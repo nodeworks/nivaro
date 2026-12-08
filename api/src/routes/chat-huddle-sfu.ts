@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { canSeeRoom } from '../services/chat.js'
+import { outsideReadOnlyFor } from '../services/chat-outside-rules.js'
 import {
   defaultHuddleDeps,
   type HuddleRedis,
@@ -12,7 +13,7 @@ import {
   staleEvictorFor
 } from '../services/huddle.js'
 import { huddleCloudMode, platformDestinations } from '../services/huddle-destinations.js'
-import { isOutsideRoom, OUTSIDE_MEDIA_OFF_ERROR, sfuServerFor } from '../services/huddle-outside.js'
+import { isOutsideRoom, OUTSIDE_MEDIA_OFF_ERROR } from '../services/huddle-outside.js'
 import { getHuddleSettings, outsideSfuServer, sfuConfigured } from '../services/huddle-settings.js'
 import {
   mintJoinToken,
@@ -62,6 +63,13 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
     const outside = await isOutsideRoom(room)
     const outsideServer = outside ? outsideSfuServer(s) : null
     if (outside && !outsideServer) return reply.code(404).send({ error: OUTSIDE_MEDIA_OFF_ERROR })
+    // An outside room that went read-only for this person takes no call: no fresh token (the
+    // next ping drops the seat).
+    if (outside && (await outsideReadOnlyFor(room, String(user.id)))) {
+      return reply
+        .code(409)
+        .send({ code: 'OUTSIDE_READ_ONLY', error: 'Calls are off in this conversation' })
+    }
     const tenant = currentTenantKey() || null
     const redis = app.redis as unknown as HuddleRedis
     const [mode, session, peers] = await Promise.all([
