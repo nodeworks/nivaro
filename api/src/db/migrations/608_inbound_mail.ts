@@ -7,11 +7,14 @@ import { utcNow } from '../dialect.js'
  *
  *  nivaro_mail_log (new columns, all nullable, no default)
  *    message_id       varchar 255, indexed — the Message-ID this send went out with
- *                     (`<nvr.{uuid}@{sender domain}>`); a reply / DSN / auto-reply names it in
+ *                     (`<nvr.{32 hex}@{sender domain}>`, `<nvr.ext.…>` for an extension's send);
+ *                     a reply / DSN / auto-reply names it in
  *                     In-Reply-To / References, and that is how a message is matched to its send.
  *                     NULL on every row written before 608, on dropped / deferred rows and on a
  *                     database behind 608 (writers probe the column, services/inbound-mail).
- *    delivery_status  varchar 16 — what the mailbox heard back: delayed | bounced | auto_reply.
+ *    delivery_status  varchar 16 — what the mailbox heard back: delayed | bounced | auto_reply |
+ *                     unverified (a delivery report that could not be proven: shown, never
+ *                     counted, set only while nothing else is).
  *                     NULL = nothing heard (delivered as far as anyone knows). A later bounce
  *                     overrides an earlier delay; the send's own `status` is never rewritten.
  *    delivery_detail  varchar 500 — the address and reason that came back
