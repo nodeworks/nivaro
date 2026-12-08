@@ -69,18 +69,35 @@ vi.mock('../../services/partner/notify.js', async (orig) => ({
   })
 }))
 vi.mock('../../services/partner-files.js', () => ({
-  storePartnerFile: vi.fn(async (input: { filename: string; buffer: Buffer }, by: string) => {
-    const id = 'f9000000-0000-4000-8000-0000000000' + String(Math.floor(Math.random() * 90) + 10)
-    await (holder.db as Knex)('nivaro_files').insert({
-      id,
-      filename_download: input.filename,
-      type: 'text/plain',
-      filesize: input.buffer.length,
-      uploaded_on: new Date(),
-      uploaded_by: by
-    })
-    return { id, name: input.filename, size: input.buffer.length }
-  }),
+  storePartnerFile: vi.fn(
+    async (
+      input: {
+        filename: string
+        buffer: Buffer
+        mime?: string
+        tagsFor?: (t: string) => Promise<string[] | null>
+      },
+      by: string
+    ) => {
+      // The real store judges tags on the stored type; here the claimed type stands in for it.
+      let tags: string[] | null = null
+      if (input.tagsFor) {
+        tags = await input.tagsFor(String(input.mime ?? 'application/octet-stream'))
+        if (!tags) throw Object.assign(new Error('refused'), { code: 'FILE_REFUSED' })
+      }
+      const id = 'f9000000-0000-4000-8000-0000000000' + String(Math.floor(Math.random() * 90) + 10)
+      await (holder.db as Knex)('nivaro_files').insert({
+        id,
+        filename_download: input.filename,
+        type: 'text/plain',
+        filesize: input.buffer.length,
+        uploaded_on: new Date(),
+        uploaded_by: by,
+        ...(tags?.length ? { tags: JSON.stringify(tags) } : {})
+      })
+      return { id, name: input.filename, size: input.buffer.length }
+    }
+  ),
   sendPartnerFile: vi.fn(async (reply: { send: (b: unknown) => unknown }, id: string) =>
     reply.send(`FILE ${id}`)
   )

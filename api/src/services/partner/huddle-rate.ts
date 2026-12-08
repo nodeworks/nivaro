@@ -2,8 +2,9 @@ import { currentTenantKey } from '../tenant-rooms.js'
 
 /**
  * The partner huddle limiter (vendor chat part 2): at most PARTNER_HUDDLE_RATE_MAX huddle calls
- * (join, ping, state, leave, presence, token, ring answer) per person per minute, on top of the
- * partner chat budget. A call heartbeats every 15 s and refreshes its token every ~2 minutes, so
+ * (join, ping, state, token, ring answer) per person per minute, on top of the partner chat
+ * budget. The presence read and the leave spend the chat budget only (a roster read must not
+ * starve state changes; a goodbye must always land). A call heartbeats every 15 s and refreshes its token every ~2 minutes, so
  * 60 a minute leaves a wide margin for one person and still stops a loop.
  */
 export const PARTNER_HUDDLE_RATE_MAX = 60
