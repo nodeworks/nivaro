@@ -120,63 +120,80 @@ describe('Team insights', () => {
     }
   })
 
-  it('last active falls back to the heartbeat, then to activity in this organisation only', async () => {
+  it('last active counts only what was written under this organisation', async () => {
     const ago = (min: number) => new Date(Date.now() - min * 60_000)
+    const act = (org: string, user: string, action: string, min: number) =>
+      d('nivaro_partner_activity').insert({
+        org_id: org,
+        user_id: user,
+        action,
+        collection: action === 'sign_in' ? null : 'quotes',
+        item: action === 'sign_in' ? null : '8',
+        created_at: ago(min)
+      })
+    // Ann signed in to Acme 30 minutes ago; her heartbeat's active time (1 min) is after it.
+    await act(seed.ORG_A, seed.ANN, 'sign_in', 30)
     // MOVER acted under Bolt a minute ago: that is Bolt's, never Acme's.
-    await d('nivaro_partner_activity').insert({
-      org_id: seed.ORG_B,
+    await act(seed.ORG_B, seed.MOVER, 'read', 1)
+    // MOVER's heartbeat is one row per person with no organisation: its times are Bolt-era.
+    await d('nivaro_partner_presence').insert({
       user_id: seed.MOVER,
-      action: 'read',
-      collection: 'quotes',
-      item: '8',
-      created_at: ago(1)
+      is_online: false,
+      is_idle: false,
+      last_seen: ago(20),
+      last_active: ago(25),
+      display_name: 'Mo Ver'
     })
-    // A heartbeat with no active time yet (idle since sign-in) still says when they were seen.
+    // A heartbeat seen but never active: last seen is not activity and is never shown.
     await d('nivaro_partner_presence').insert({
       user_id: seed.CAT,
       is_online: false,
       is_idle: true,
-      last_seen: ago(40),
+      last_seen: ago(2),
       last_active: null,
       display_name: 'Cat Bolt'
     })
+    const minutes = (at: string | null) => (Date.now() - Date.parse(at as string)) / 60_000
     try {
       const acme = await insights.orgInsights(seed.ORG_A, 7)
       const at = (id: string) => acme.people.find((p) => p.user_id === id)?.last_active ?? null
-      // Ann: the heartbeat's own last active time.
-      expect(Date.now() - Date.parse(at(seed.ANN) as string)).toBeLessThan(2 * 60_000)
+      // Ann: the heartbeat's own active time, newer than her first row in Acme.
+      expect(minutes(at(seed.ANN))).toBeLessThan(2)
       // Bob: no heartbeat; his newest partner activity in Acme (14 minutes ago).
-      const bob = Date.now() - Date.parse(at(seed.BOB) as string)
-      expect(bob).toBeGreaterThan(13 * 60_000)
-      expect(bob).toBeLessThan(15 * 60_000)
-      // Mover: nothing in Acme, and Bolt's row never shows here.
+      expect(minutes(at(seed.BOB))).toBeGreaterThan(13)
+      expect(minutes(at(seed.BOB))).toBeLessThan(15)
+      // Mover: nothing in Acme yet; neither the Bolt row nor the Bolt-era heartbeat shows.
       expect(at(seed.MOVER)).toBeNull()
-      // Cat (Bolt): last seen from the heartbeat; newer Bolt activity (15 min) wins over it.
+
+      // Mover signs in to Acme 10 minutes ago: that row counts; the older heartbeat still does not.
+      await act(seed.ORG_A, seed.MOVER, 'sign_in', 10)
+      const moved = await insights.orgInsights(seed.ORG_A, 7)
+      const mo = moved.people.find((p) => p.user_id === seed.MOVER)?.last_active ?? null
+      expect(minutes(mo)).toBeGreaterThan(9)
+      expect(minutes(mo)).toBeLessThan(11)
+
+      // Cat (Bolt): last seen 2 minutes ago is not activity; her Bolt comment (15 min) is.
       const bolt = await insights.orgInsights(seed.ORG_B, 7)
-      const cat =
-        Date.now() -
-        Date.parse(bolt.people.find((p) => p.user_id === seed.CAT)?.last_active as string)
-      expect(cat).toBeGreaterThan(14 * 60_000)
-      expect(cat).toBeLessThan(16 * 60_000)
+      const cat = minutes(bolt.people.find((p) => p.user_id === seed.CAT)?.last_active ?? null)
+      expect(cat).toBeGreaterThan(14)
+      expect(cat).toBeLessThan(16)
+
+      // Rows older than the 90-day look-back are not read.
       await d('nivaro_partner_activity')
         .where({ org_id: seed.ORG_B, user_id: seed.CAT })
-        .update({
-          created_at: ago(90)
-        })
-      const later = await insights.orgInsights(seed.ORG_B, 7)
-      const seen =
-        Date.now() -
-        Date.parse(later.people.find((p) => p.user_id === seed.CAT)?.last_active as string)
-      expect(seen).toBeGreaterThan(39 * 60_000)
-      expect(seen).toBeLessThan(41 * 60_000)
+        .update({ created_at: ago(91 * 24 * 60) })
+      const old = await insights.orgInsights(seed.ORG_B, 7)
+      expect(old.people.find((p) => p.user_id === seed.CAT)?.last_active).toBeNull()
     } finally {
+      await d('nivaro_partner_activity')
+        .whereIn('action', ['sign_in'])
+        .whereIn('user_id', [seed.ANN, seed.MOVER])
+        .delete()
       await d('nivaro_partner_activity').where({ org_id: seed.ORG_B, user_id: seed.MOVER }).delete()
       await d('nivaro_partner_activity')
         .where({ org_id: seed.ORG_B, user_id: seed.CAT })
-        .update({
-          created_at: ago(15)
-        })
-      await d('nivaro_partner_presence').where({ user_id: seed.CAT }).delete()
+        .update({ created_at: ago(15) })
+      await d('nivaro_partner_presence').whereIn('user_id', [seed.CAT, seed.MOVER]).delete()
     }
   })
 

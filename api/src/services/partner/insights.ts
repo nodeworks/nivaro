@@ -1,7 +1,7 @@
 import { db } from '../../db/index.js'
 import { hasColumn } from '../../lib/column-probe.js'
 import { partnerAdminError } from './membership.js'
-import { PARTNER_PRESENCE_TABLE, presenceOf } from './presence.js'
+import { presenceOf } from './presence.js'
 import type { PartnerTelemetrySettings } from './telemetry-settings.js'
 import type { PartnerCaller } from './types.js'
 
@@ -179,40 +179,53 @@ const latest = (a: string | null | undefined, b: string | null | undefined): str
   return Number.isNaN(tb) || ta >= tb ? (a as string) : (b as string)
 }
 
+/** How far back a member's "last active" looks in the organisation's partner activity. */
+const LAST_ACTIVE_LOOKBACK_DAYS = 90
+
 /**
- * What a member's "last active" falls back to when their heartbeat holds no active time: the
- * heartbeat's last seen (`seen`, the person's own row) and their newest partner activity written
- * under THIS organisation (`acted`, never another organisation's rows; sign-ins are partner
- * activity too). Keys upper case; ISO strings. A database without the presence table: no `seen`.
+ * Each member's first and newest partner activity written under THIS organisation within the last
+ * LAST_ACTIVE_LOOKBACK_DAYS (sign-ins are partner activity too). Rows are stamped with their
+ * organisation when written, so another organisation's rows never count. Keys upper case; ISO
+ * strings. One grouped read over the (org_id, created_at) index, bounded by the look-back.
  */
-async function lastKnownActivity(
+async function orgActivitySpan(
   orgId: string
-): Promise<{ seen: Map<string, string>; acted: Map<string, string> }> {
+): Promise<Map<string, { first: string; last: string }>> {
+  const since = new Date(Date.now() - LAST_ACTIVE_LOOKBACK_DAYS * 86_400_000)
   const people = db('nivaro_partner_members').where('org_id', orgId).select('user_id')
-  const seen = new Map<string, string>()
-  try {
-    const rows = (await db(PARTNER_PRESENCE_TABLE)
-      .whereIn('user_id', people.clone())
-      .whereNotNull('last_seen')
-      .select('user_id', 'last_seen')) as Array<Record<string, unknown>>
-    for (const r of rows) {
-      const at = iso(r.last_seen)
-      if (at) seen.set(up(r.user_id), at)
-    }
-  } catch {
-    /* no partner presence table: no heartbeats */
-  }
-  const acted = new Map<string, string>()
   const rows = (await db('nivaro_partner_activity')
     .where('org_id', orgId)
-    .whereIn('user_id', people.clone())
+    .where('created_at', '>=', since)
+    .whereIn('user_id', people)
     .groupBy('user_id')
-    .select('user_id', db.raw('MAX(created_at) as last_at'))) as Array<Record<string, unknown>>
+    .select(
+      'user_id',
+      db.raw('MIN(created_at) as first_at'),
+      db.raw('MAX(created_at) as last_at')
+    )) as Array<Record<string, unknown>>
+  const out = new Map<string, { first: string; last: string }>()
   for (const r of rows) {
-    const at = iso(r.last_at)
-    if (at) acted.set(up(r.user_id), at)
+    const first = iso(r.first_at)
+    const last = iso(r.last_at)
+    if (first && last) out.set(up(r.user_id), { first, last })
   }
-  return { seen, acted }
+  return out
+}
+
+/**
+ * A member's "last active" in this organisation. The heartbeat is one row per person with no
+ * organisation and outlives a move between organisations, so its active time counts only when it
+ * is not older than the person's first row in this organisation (a heartbeat needs a sign-in, and
+ * sign-ins are stamped). Otherwise: the newest row here. Never the heartbeat's last seen.
+ */
+function lastActiveHere(
+  heartbeat: string | null | undefined,
+  span: { first: string; last: string } | undefined
+): string | null {
+  if (!span) return null
+  const hb = heartbeat ? timeOf(heartbeat) : Number.NaN
+  const trusted = !Number.isNaN(hb) && hb >= timeOf(span.first) ? heartbeat : null
+  return latest(trusted, span.last)
 }
 
 /** The organisation's Team insights over the last `days`; `emails` (administrators only) adds
@@ -245,7 +258,7 @@ export async function orgInsights(
     members.map((m) => [up(m.user_id), nameOf(m.first_name, m.last_name, m.email)])
   )
 
-  const lastKnown = await lastKnownActivity(orgId)
+  const activitySpan = await orgActivitySpan(orgId)
 
   const tagged = async (table: string) => hasColumn(table, 'partner_org_id')
   const [viewsTagged, rumTagged, crashTagged] = await Promise.all([
@@ -394,10 +407,7 @@ export async function orgInsights(
         status: String(m.status ?? ''),
         is_org_admin: truthy(m.is_org_admin),
         presence: p?.state ?? 'offline',
-        last_active: latest(
-          p?.last_active ?? lastKnown.seen.get(id) ?? null,
-          lastKnown.acted.get(id)
-        ),
+        last_active: lastActiveHere(p?.last_active, activitySpan.get(id)),
         sessions: u?.sessions ?? 0,
         page_views: u?.views ?? 0,
         ...(opts.emails ? { email: m.email == null ? null : String(m.email) } : {})
