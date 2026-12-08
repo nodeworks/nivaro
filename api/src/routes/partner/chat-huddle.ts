@@ -351,16 +351,18 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
         socket: seat
       }).ok
     }
-    const target = await outsideTokenRoom(io, scope, hd, room, d.session, { rejudge }).catch(
-      () => null
-    )
-    if (!target) throw refuse('BUSY')
+    // The room is made on the media server (auto_create is off there) before the final session
+    // check, so a move landing in between can never revive a closed room (review M-a).
+    const target = await outsideTokenRoom(io, scope, hd, room, d.session, {
+      rejudge,
+      create: (name) => sfuCreateRoom(picked.server, name)
+    }).catch(() => ({ ok: false as const, why: 'busy' as const }))
+    if (!target.ok) {
+      // M-b: a request that lost a move race asks again (the portal retries once, quietly).
+      if (target.why === 'moved') return reply.code(409).send(huddleRefusedBody('moved'))
+      throw refuse(target.why === 'refused' ? 'NOT_FOUND' : 'BUSY')
+    }
     const roomName = target.name
-    // The vendor media server never auto-creates a room (review I-B): only the call's current
-    // room is made, right before a token names it; no room = no token.
-    await sfuCreateRoom(picked.server, roomName).catch(() => {
-      throw refuse('BUSY')
-    })
     return reply.send({
       data: mintOutsideJoinToken({
         server: picked.server,

@@ -417,7 +417,8 @@ describe('a token never names a superseded room (review I-B)', () => {
     await ops.join('s1', staff, OUT)
     await ops.join('s2', staff2, OUT)
     const stale = (await redis.get(`nvr:huddle:-:${OUT}:s`)) as string
-    const oldName = (await outsideTokenRoom(io as never, scope, deps, OUT, stale))?.name
+    const first = await outsideTokenRoom(io as never, scope, deps, OUT, stale)
+    const oldName = first.ok ? first.name : null
     // The call moves (someone was removed) while this request was on its way.
     const moved = await rotateOutsideCall(io as never, scope, deps, OUT, { later: () => {} })
     // The token was judged for the old session: it is judged again for the new one (security
@@ -430,17 +431,57 @@ describe('a token never names a superseded room (review I-B)', () => {
       }
     })
     expect(judged).toEqual([moved])
-    expect(got?.session).toBe(moved)
-    expect(got?.name).not.toBe(oldName)
+    expect(got).toMatchObject({ ok: true, session: moved })
+    expect(got.ok && got.name).not.toBe(oldName)
     // … refused when that judgement says no, or when nothing can re-judge it.
     expect(
       await outsideTokenRoom(io as never, scope, deps, OUT, stale, { rejudge: async () => false })
-    ).toBeNull()
-    expect(await outsideTokenRoom(io as never, scope, deps, OUT, stale)).toBeNull()
+    ).toEqual({ ok: false, why: 'refused' })
+    expect(await outsideTokenRoom(io as never, scope, deps, OUT, stale)).toEqual({
+      ok: false,
+      why: 'refused'
+    })
     // The current session needs no second judgement.
-    expect((await outsideTokenRoom(io as never, scope, deps, OUT, moved as string))?.session).toBe(
-      moved
-    )
+    expect(await outsideTokenRoom(io as never, scope, deps, OUT, moved as string)).toMatchObject({
+      ok: true,
+      session: moved
+    })
+  })
+
+  it('the room is made BEFORE the final session check; a move landing between says moved (M-a/M-b)', async () => {
+    deps.outside = async () => true
+    deps.outsideRecord = async (t, room, session) => {
+      await outsideRoomNameFor(redis as never, t, room, session)
+    }
+    const io = { to: () => ({ emit: () => {} }) }
+    const ops = createSeatOps(io as never, scope, deps, sink)
+    await ops.join('s1', staff, OUT)
+    await ops.join('s2', staff2, OUT)
+    const session = (await redis.get(`nvr:huddle:-:${OUT}:s`)) as string
+    const order: string[] = []
+    const ok = await outsideTokenRoom(io as never, scope, deps, OUT, session, {
+      create: async (name) => void order.push(`create:${name}`)
+    })
+    expect(ok.ok).toBe(true)
+    expect(order).toEqual([`create:${ok.ok ? ok.name : ''}`])
+    // A move lands right after the room was made: the token is refused as `moved` (the client
+    // asks again), and the room just made is the one the move closes.
+    const raced = await outsideTokenRoom(io as never, scope, deps, OUT, session, {
+      create: async () => {
+        await rotateOutsideCall(io as never, scope, deps, OUT, { later: () => {} })
+      },
+      rejudge: async () => true
+    })
+    expect(raced).toEqual({ ok: false, why: 'moved' })
+    // A room that cannot be made: busy, no token.
+    const now = (await redis.get(`nvr:huddle:-:${OUT}:s`)) as string
+    expect(
+      await outsideTokenRoom(io as never, scope, deps, OUT, now, {
+        create: async () => {
+          throw new Error('refused')
+        }
+      })
+    ).toEqual({ ok: false, why: 'busy' })
   })
 
   it('a move closes the old room now and again 5 s and 30 s later', async () => {
@@ -526,6 +567,37 @@ describe('the socket path in an outside room', () => {
     // An internal room is unchanged for old clients.
     await a.fire('huddle:join', { room: 'ch:ops' })
     expect(a.emitted.some((e) => e.event === 'huddle:joined')).toBe(true)
+  })
+
+  it('a socket drop starts the reconnect grace; an explicit leave does not (review I-C)', async () => {
+    const marked: Array<[string, string]> = []
+    deps.outside = async () => true
+    deps.outsideReconnecting = async (_t, room, userId) => void marked.push([room, userId])
+    const a = fakeSocket('S1')
+    registerHuddle(
+      { to: () => ({ emit: () => {} }) } as never,
+      a.socket as never,
+      () => staff,
+      scope,
+      deps
+    )
+    await a.fire('huddle:join', { room: OUT, relay: true })
+    await a.fire('huddle:leave', { room: OUT })
+    expect(marked).toEqual([])
+    await a.fire('huddle:join', { room: OUT, relay: true })
+    await a.fire('disconnect')
+    expect(marked).toEqual([[OUT, staff.id]])
+    // The rejoin from a new socket within the grace is a plain join (never `wait`).
+    const b = fakeSocket('S2')
+    registerHuddle(
+      { to: () => ({ emit: () => {} }) } as never,
+      b.socket as never,
+      () => staff,
+      scope,
+      deps
+    )
+    await b.fire('huddle:join', { room: OUT, relay: true })
+    expect(b.emitted.some((e) => e.event === 'huddle:joined')).toBe(true)
   })
 
   it('a partner account is refused on the socket path (defensive)', async () => {

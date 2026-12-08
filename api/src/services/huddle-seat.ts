@@ -175,11 +175,25 @@ export async function rotateOutsideCall(
   return next
 }
 
+/** What a token for an outside call may name: its current recorded room, or why not —
+ *  `moved` (the call moved while this was resolved: ask again), `refused` (no call, or the
+ *  caller does not pass for the session it would name) or `busy` (the room could not be
+ *  recorded or made). */
+export type OutsideTokenRoom =
+  | { ok: true; session: string; name: string }
+  | { ok: false; why: 'moved' | 'refused' | 'busy' }
+
 /**
- * The recorded room a token for `room`'s call may name (security review: never a guess). The
- * call's recorded room when it has one; a live call with NO record (lost, expired) is moved to a
- * fresh, recorded room first (every name it could have is closed) and the token names that.
- * null = no call or the new room could not be recorded (the caller refuses the token).
+ * The recorded room a token for `room`'s call may name (security review: never a guess, never a
+ * room the checks did not judge, never a superseded one).
+ *  - Only the call's CURRENT session (review I-B); a live call with NO record is moved to a
+ *    fresh, recorded room first (every name it could have is closed).
+ *  - `session` is the one the route judged the caller for: a token for any other session is
+ *    judged again (`rejudge`) — absent or no = `refused`.
+ *  - The room is made on the media server (`create`, which runs with auto_create off) BEFORE the
+ *    final session check (review M-a): a move that lands in between deletes it after it was
+ *    made, so a token can never revive a closed room; that case answers `moved` (M-b: the
+ *    client asks again).
  */
 export async function outsideTokenRoom(
   io: Pick<Server, 'to'>,
@@ -191,33 +205,40 @@ export async function outsideTokenRoom(
     /** Judge the caller again (seat, canSeeRoom, read-only) for a session other than the one
      *  the route judged; absent = such a token is refused. */
     rejudge?: (session: string) => Promise<boolean>
+    /** Make the room on the media server (throws = busy). */
+    create?: (name: string) => Promise<void>
   } = {}
-): Promise<{ session: string; name: string } | null> {
+): Promise<OutsideTokenRoom> {
   const { outsideRoomNamesOf, recordedRoomName } = await import('./huddle-outside-rooms.js')
   const tenant = scope.tenantNow()
-  // Review I-B: only ever the call's CURRENT session — a request that raced a move gets the new
-  // room, never the old one (whose record is kept for closing). `session` is the one the route
-  // judged the caller for: a token for any other session is judged again first (security
-  // review: never a room the checks did not judge).
   const current = await huddleSession(deps.redis, tenant, room)
-  if (!current) return null
+  if (!current) return { ok: false, why: 'refused' }
   const rn = await outsideRoomNamesOf(deps.redis, tenant, room, current)
-  let target: { session: string; name: string } | null = null
+  let target: { session: string; name: string }
   if (rn.recorded) target = { session: current, name: rn.names[0] }
   else {
     deps.warn({ room }, 'huddle: an outside call had no room record; moved to a fresh room')
     const next = await rotateOutsideCall(io, scope, deps, room)
-    if (!next) return null
+    if (!next) return { ok: false, why: 'refused' }
     const name = await recordedRoomName(deps.redis, tenant, room, next)
-    target = name ? { session: next, name } : null
+    if (!name) return { ok: false, why: 'busy' }
+    target = { session: next, name }
   }
-  if (!target) return null
   if (target.session !== session) {
-    if (!opts.rejudge || !(await opts.rejudge(target.session).catch(() => false))) return null
+    if (!opts.rejudge || !(await opts.rejudge(target.session).catch(() => false)))
+      return { ok: false, why: 'refused' }
   }
-  // Moved again while this was being resolved: the caller asks again, never the old room.
-  if ((await huddleSession(deps.redis, tenant, room)) !== target.session) return null
-  return target
+  if (opts.create) {
+    try {
+      await opts.create(target.name)
+    } catch {
+      return { ok: false, why: 'busy' }
+    }
+  }
+  // Moved while this was resolved (after the room was made: the move's close removes it).
+  if ((await huddleSession(deps.redis, tenant, room)) !== target.session)
+    return { ok: false, why: 'moved' }
+  return { ok: true, ...target }
 }
 
 export function createSeatOps(

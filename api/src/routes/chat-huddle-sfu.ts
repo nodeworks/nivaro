@@ -125,6 +125,8 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
           socket
         }).ok
       }
+      // The room is made on the media server (auto_create is off there) before the final
+      // session check, so a move landing in between can never revive a closed room (review M-a).
       const target = await outsideTokenRoom(
         io,
         {
@@ -135,19 +137,16 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
         defaultHuddleDeps(app),
         room,
         d.session,
-        { rejudge }
-      ).catch(() => null)
-      if (!target) {
+        { rejudge, create: (name) => sfuCreateRoom(outsideServer, name) }
+      ).catch(() => ({ ok: false as const, why: 'busy' as const }))
+      if (!target.ok) {
+        // M-b: a request that lost a move race asks again (the shared client retries once).
+        if (target.why === 'moved')
+          return reply.code(409).send({ code: 'MOVED', error: 'The call moved. Ask again.' })
+        if (target.why === 'refused') return reply.code(404).send({ error: 'Not found' })
         return reply.code(503).send({ error: 'The huddle service is unavailable right now' })
       }
       const roomName = target.name
-      // The vendor media server never auto-creates a room (review I-B): only the call's current
-      // room is made, right before a token names it; no room = no token.
-      try {
-        await sfuCreateRoom(outsideServer, roomName)
-      } catch {
-        return reply.code(503).send({ error: 'The huddle service is unavailable right now' })
-      }
       return reply.send({
         data: mintOutsideJoinToken({
           server: outsideServer,
