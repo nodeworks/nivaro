@@ -13,7 +13,13 @@ const h = vi.hoisted(() => ({
   helpVideo: new Set<string>(),
   users: new Map<string, Record<string, unknown>>(),
   states: {} as Record<string, 'active' | 'pending' | 'disabled' | 'throw'>,
-  uploads: [] as Array<{ user: Record<string, unknown>; name: string; type: string; size: number }>
+  uploads: [] as Array<{
+    user: Record<string, unknown>
+    name: string
+    type: string
+    size: number
+    tags?: string[]
+  }>
 }))
 
 vi.mock('../db/index.js', () => {
@@ -38,8 +44,15 @@ vi.mock('./files.js', async (orig) => ({
   getFile: vi.fn(async (id: string) => h.files.get(id)),
   reportFileBandwidth: vi.fn(async () => undefined),
   uploadFileBuffer: vi.fn(
-    async (user: Record<string, unknown>, buffer: Buffer, name: string, type: string) => {
-      h.uploads.push({ user, name, type, size: buffer.length })
+    async (
+      user: Record<string, unknown>,
+      buffer: Buffer,
+      name: string,
+      type: string,
+      _folder?: string,
+      opts?: { tags?: string[] }
+    ) => {
+      h.uploads.push({ user, name, type, size: buffer.length, tags: opts?.tags })
       return { id: 'F-NEW', filename_download: name, filesize: buffer.length, type }
     }
   )
@@ -199,5 +212,39 @@ describe('storePartnerFile', () => {
       storePartnerFile({ buffer: Buffer.alloc(0), filename: 'q.txt' }, 'U-P')
     ).rejects.toMatchObject({ code: 'FILE_REFUSED' })
     expect(h.uploads).toHaveLength(0)
+  })
+
+  // Vendor chat part 2 (milestone 2 review M-4/M-10): a clip's tags ride the one insert and are
+  // judged on the type the file is STORED as (cleaned name + bytes), never on the claim.
+  it('judges tags on the stored type and stores them in the same insert', async () => {
+    const seen: string[] = []
+    const out = await storePartnerFile(
+      {
+        buffer: pdf,
+        filename: 'quote.pdf',
+        // a generic claim never beats the name and the bytes
+        mime: 'text/html',
+        tagsFor: async (type) => {
+          seen.push(type)
+          return ['chat-clip-poster']
+        }
+      },
+      'U-P'
+    )
+    expect(out.id).toBe('F-NEW')
+    expect(seen).toEqual(['application/pdf'])
+    expect(h.uploads.at(-1)?.type).toBe('application/pdf')
+    expect(h.uploads.at(-1)?.tags).toEqual(['chat-clip-poster'])
+  })
+
+  it('a tag list refused for the stored type stores nothing', async () => {
+    const before = h.uploads.length
+    await expect(
+      storePartnerFile(
+        { buffer: pdf, filename: 'quote.pdf', mime: 'video/webm', tagsFor: async () => null },
+        'U-P'
+      )
+    ).rejects.toMatchObject({ code: 'FILE_REFUSED', statusCode: 400 })
+    expect(h.uploads.length).toBe(before)
   })
 })

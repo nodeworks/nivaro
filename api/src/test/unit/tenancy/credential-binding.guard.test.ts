@@ -188,7 +188,7 @@ const REDIS_SITES: Record<string, Entry> = {
     'phone push registration stamp: nvr:phone-push-reg:<currentTenantKey()>:<row>'
   ),
   'auth/login-limits.ts :: key': K('spent TOTP code: nvr:totp:used:<currentTenantKey()>:…'),
-  'services/huddle.ts :: k.session': K(
+  'services/huddle-seat.ts :: k.session': K(
     'huddle session id (also the LiveKit room salt): nvr:huddle:<tenant>:<room>'
   ),
   'services/idempotency.ts :: claim.redisKey': K(
@@ -259,6 +259,12 @@ const REDIS_SITES: Record<string, Entry> = {
 
 /** File → how many SESSION_SECRET reads it has, and how what it signs is bound. */
 const SECRET_SITES: Record<string, Entry & { reads: number }> = {
+  'services/huddle-outside.ts': {
+    reads: 1,
+    ...P(
+      'outsideRoomTag: an HMAC label (never a credential, never sent) in the LiveKit room names of outside huddles, so two environments sharing one vendor media server close only their own rooms; the tenant is in the room-name digest, and outside rooms are refused on a multi-tenant deployment'
+    )
+  },
   'routes/partner-auth.ts': {
     reads: 1,
     ...T(

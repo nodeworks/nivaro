@@ -84,7 +84,7 @@ export async function uploadFileBuffer(
   filename: string,
   claimedType: string,
   folderId?: string,
-  opts: { private?: boolean } = {}
+  opts: { private?: boolean; tags?: string[] } = {}
 ): Promise<StoredFile> {
   // One bare media type, never a list or header text (H1 follow-up).
   // A generic claim (text/plain, octet-stream) never beats a binary name or bytes (army 11).
@@ -116,7 +116,11 @@ export async function uploadFileBuffer(
     uploaded_on: new Date(),
     filesize: buffer.length,
     // A render/export made from records stays with whoever made it (see private-files.ts).
-    ...(opts.private ? { tags: JSON.stringify([PRIVATE_TAG]) } : {})
+    // A render/export made from records stays with whoever made it (see private-files.ts);
+    // caller tags (a partner screen clip's) ride the same insert.
+    ...(opts.private || opts.tags?.length
+      ? { tags: JSON.stringify([...(opts.private ? [PRIVATE_TAG] : []), ...(opts.tags ?? [])]) }
+      : {})
   })
 
   const file = (await db<StoredFile>('nivaro_files').where({ id: fileId }).first()) as StoredFile

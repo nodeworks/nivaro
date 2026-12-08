@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { canSeeRoom } from '../services/chat.js'
-import { outsideBody, outsideHuddleRefused } from '../services/chat-outside-rules.js'
+import { outsideReadOnlyFor } from '../services/chat-outside-rules.js'
 import {
   defaultHuddleDeps,
   type HuddleRedis,
@@ -13,14 +13,25 @@ import {
   staleEvictorFor
 } from '../services/huddle.js'
 import { huddleCloudMode, platformDestinations } from '../services/huddle-destinations.js'
-import { getHuddleSettings, sfuConfigured } from '../services/huddle-settings.js'
-import { mintJoinToken, probeLiveKit, sfuTokenDecision } from '../services/huddle-sfu.js'
+import {
+  isOutsideRoom,
+  OUTSIDE_MEDIA_OFF_ERROR,
+  outsideRoomTag
+} from '../services/huddle-outside.js'
+import { getHuddleSettings, outsideSfuServer, sfuConfigured } from '../services/huddle-settings.js'
+import {
+  mintJoinToken,
+  mintOutsideJoinToken,
+  probeLiveKit,
+  sfuTokenDecision
+} from '../services/huddle-sfu.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
 
 /**
  * Large huddles (#2859) over REST — registered under /chat/huddle next to the
  * mesh routes:
- *   GET /sfu-token?room=&socket=  a LiveKit access token for the huddle's SFU room. Gated like
+ *   GET /sfu-token?room=&socket=  a LiveKit access token for the huddle's SFU room (an outside
+ *                                 room: the outside server's two-minute token, relay_only: true). Gated like
  *                                 every huddle read (canSeeRoom), then by the huddle being ON
  *                                 the SFU right now, and by presence: the socket must already
  *                                 be in the room's huddle as this person (sfuTokenDecision).
@@ -28,6 +39,8 @@ import { currentTenantKey } from '../services/tenant-rooms.js'
  *                                 an earlier huddle in the same room opens nothing.
  *   GET /settings/test-sfu        admin: is the SAVED media server reachable with the saved
  *                                 key/secret (lists rooms through its API; nothing is created)
+ *   GET /settings/test-outside-sfu  admin: the same for the outside-room (vendor) media server;
+ *                                 404 in cloud mode (no partner hosts there)
  * The API secret is read from the settings row and only ever used to sign; it is never in a
  * response or a log line. Leaving, going stale or losing room access also removes the person
  * from the LiveKit room server-side (services/huddle.ts), since a connection outlives its token.
@@ -47,10 +60,20 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
     }
     const user = req.user!
     if (!(await canSeeRoom(user, room))) return reply.code(404).send({ error: 'Not found' })
-    // Partner chat: no huddles in rooms shared with an outside organisation yet (part B).
-    if (await outsideHuddleRefused(room))
-      return reply.code(409).send(outsideBody('OUTSIDE_HUDDLE_NOT_YET'))
     const s = await getHuddleSettings()
+    // An outside room (vendor chat part 2) only ever uses the outside media server, and its
+    // token is the short, relay-only one; not set up = 404, never the internal server.
+    // One lookup decides; the outside branch only ever signs with the outside server.
+    const outside = await isOutsideRoom(room)
+    const outsideServer = outside ? outsideSfuServer(s) : null
+    if (outside && !outsideServer) return reply.code(404).send({ error: OUTSIDE_MEDIA_OFF_ERROR })
+    // An outside room that went read-only for this person takes no call: no fresh token (the
+    // next ping drops the seat).
+    if (outside && (await outsideReadOnlyFor(room, String(user.id)))) {
+      return reply
+        .code(409)
+        .send({ code: 'OUTSIDE_READ_ONLY', error: 'Calls are off in this conversation' })
+    }
     const tenant = currentTenantKey() || null
     const redis = app.redis as unknown as HuddleRedis
     const [mode, session, peers] = await Promise.all([
@@ -60,7 +83,7 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
     ])
     const d = sfuTokenDecision({
       enabled: s.enabled,
-      sfu: sfuConfigured(s),
+      sfu: outside ? true : sfuConfigured(s),
       mode,
       session,
       peers,
@@ -68,6 +91,20 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
       socket
     })
     if (!d.ok) return reply.code(d.status).send({ error: d.error })
+    if (outsideServer) {
+      return reply.send({
+        data: mintOutsideJoinToken({
+          server: outsideServer,
+          tenant,
+          room,
+          session: d.session,
+          userId: String(user.id),
+          seat: socket,
+          name: d.me.name,
+          tag: outsideRoomTag()
+        })
+      })
+    }
     const minted = mintJoinToken({
       apiKey: s.livekit_api_key as string,
       apiSecret: s.livekit_api_secret as string,
@@ -94,5 +131,13 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
       livekit_api_secret: s.livekit_api_secret as string
     })
     return reply.send({ data: result })
+  })
+
+  app.get('/settings/test-outside-sfu', { preHandler: requireAdmin }, async (_req, reply) => {
+    // Partner hosts (and so calls with vendors) are refused in cloud mode.
+    if (huddleCloudMode()) return reply.code(404).send({ error: 'Not found' })
+    const server = outsideSfuServer(await getHuddleSettings())
+    if (!server) return reply.send({ data: { ok: false, reason: 'not-configured' } })
+    return reply.send({ data: await probeLiveKit(server) })
   })
 }

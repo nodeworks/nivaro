@@ -16,6 +16,8 @@ import type React from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from '../../../lib/utils'
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover'
+import type { PartnerMark } from '../chat-core'
+import { OutsideRoomBadge } from '../OutsideRoomBadge'
 import { DeviceSettingsButton, ShortcutSheetAnchor } from './HuddleAudioUi'
 import { HuddleCameraButton } from './HuddleCamera'
 import { HuddleNotesButton, useHuddleCollab } from './HuddleCollab'
@@ -260,13 +262,16 @@ export function HuddleCallBar({
   me,
   huddle,
   pip,
-  renderAvatar
+  renderAvatar,
+  outside = null
 }: {
   room: string
   me: { id: string; name: string } | null
   huddle: HuddleHandle
   pip: HuddlePipHandle
   renderAvatar: (id: string, name: string | null) => React.ReactNode
+  /** Vendor chat part 2: the room is shared with an outside organisation — the call says so. */
+  outside?: Pick<PartnerMark, 'noun' | 'org_name'> | null
 }) {
   const { state, support } = huddle
   const bar = useRef<HTMLDivElement>(null)
@@ -295,6 +300,10 @@ export function HuddleCallBar({
           </>
         )}
       </span>
+      {/* Vendor chat part 2: who else is on this call — an outside organisation. */}
+      {outside && !fold && (
+        <OutsideRoomBadge mark={outside} className={roomy ? undefined : 'max-w-[8rem]'} />
+      )}
       <div
         role='toolbar'
         aria-label='Huddle controls'

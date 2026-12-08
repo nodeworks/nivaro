@@ -97,7 +97,18 @@ export async function sendPartnerFile(
 /** ctx.partnerHosts.storeFile — see the module comment. Throws a coded error (statusCode set):
  *  NOT_A_PARTNER_ACCOUNT / PARTNER_CHECK_FAILED / FILE_TOO_LARGE / FILE_REFUSED. */
 export async function storePartnerFile(
-  input: { buffer: Buffer; filename: string; mime?: string | null; maxBytes?: number },
+  input: {
+    buffer: Buffer
+    filename: string
+    mime?: string | null
+    maxBytes?: number
+    /**
+     * Tags for the stored row, judged on the type the file WILL be stored as (cleaned name +
+     * bytes, never the claim); null = refused (FILE_REFUSED, nothing stored). They ride the one
+     * insert, so a stored file never misses them.
+     */
+    tagsFor?: (storedType: string) => Promise<string[] | null>
+  },
   uploaderUserId: string
 ): Promise<{ id: string; name: string; size: number }> {
   const state = await partnerAccountState(String(uploaderUserId), {
@@ -139,7 +150,20 @@ export async function storePartnerFile(
   } catch (err) {
     throw coded((err as Error).message, 'FILE_REFUSED', 400)
   }
-  const stored = await uploadFileBuffer(uploader, buffer, filename, mimeType)
+  let tags: string[] | undefined
+  if (input.tagsFor) {
+    const judged = await input.tagsFor(String(mimeType)).catch(() => null)
+    if (!judged) throw coded('That file could not be attached.', 'FILE_REFUSED', 400)
+    tags = judged
+  }
+  const stored = await uploadFileBuffer(
+    uploader,
+    buffer,
+    filename,
+    mimeType,
+    undefined,
+    tags?.length ? { tags } : {}
+  )
   return {
     id: String(stored.id),
     name: String(stored.filename_download ?? filename),

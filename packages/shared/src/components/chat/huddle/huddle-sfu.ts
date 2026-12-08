@@ -22,6 +22,9 @@ export interface SfuTokenConfig {
   room: string
   identity: string
   ttl_s: number
+  /** Vendor chat part 2: an outside room's call — connect through the TURN relay only, so no
+   *  browser ever learns another's network address. */
+  relay_only?: boolean
 }
 
 /** Which slot a remote track fills: the voice, the camera tile or the shared screen. */
@@ -141,7 +144,10 @@ export class SfuSession {
       .on(lk.RoomEvent.Disconnected, () => {
         if (!this.closed) events.onDisconnected()
       })
-    await room.connect(cfg.url, cfg.token, { autoSubscribe: true })
+    await room.connect(cfg.url, cfg.token, {
+      autoSubscribe: true,
+      ...(cfg.relay_only ? { rtcConfig: { iceTransportPolicy: 'relay' as const } } : {})
+    })
     if (this.closed) {
       await room.disconnect()
       this.room = null

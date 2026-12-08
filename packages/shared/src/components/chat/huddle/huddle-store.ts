@@ -634,6 +634,9 @@ class HuddleStore {
 
   private onDenied(p: { room: string | null; reason: string }) {
     if (p.room && p.room !== this.state.room) return
+    // A late browser-to-browser signal in a room that is relay only (vendor chat part 2): the
+    // server dropped it; the call itself carries on over the media server.
+    if (p.reason === 'relay-only') return
     const text: Record<string, string> = {
       full: 'This huddle is full.',
       'no-access': 'You no longer have access to this room.',
@@ -642,7 +645,12 @@ class HuddleStore {
       'not-signed-in': 'Sign in again to join.',
       // One seat per person: joining from another window or app moves you there.
       moved: 'You joined this huddle from another window, so it ended here.',
-      unavailable: 'The huddle service is unavailable right now.'
+      unavailable: 'The huddle service is unavailable right now.',
+      // Vendor chat part 2: rooms shared with an outside organisation.
+      'outside-media-off': 'Calls with vendors are not set up on this instance.',
+      // The conversation with the outside organisation went read-only (reach lost, turned off).
+      'read-only': 'Calls are off in this conversation.',
+      partner: 'Not available.'
     }
     this.teardown()
     this.set({

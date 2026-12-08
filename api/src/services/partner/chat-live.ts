@@ -22,10 +22,11 @@ async function orgOf(room: string): Promise<string | null> {
 }
 
 /** Something changed in an outside room: a message (sent, edited, removed, reacted to), a read
- *  mark, or who is in it ('rooms'). */
+ *  mark, who is in it ('rooms'), or its huddle ('huddle': who is in the call — the stream sends
+ *  `chat_huddle {kind, room}` and the client reads the roster). */
 export async function announceOutsideChat(
   room: string,
-  what: 'message' | 'read' | 'rooms',
+  what: 'message' | 'read' | 'rooms' | 'huddle',
   userId?: string | null
 ): Promise<void> {
   try {
@@ -37,8 +38,26 @@ export async function announceOutsideChat(
         orgId,
         room,
         what,
-        ...(user && what !== 'rooms' && /^[0-9A-Z-]{1,64}$/.test(user) ? { userId: user } : {})
+        ...(user && (what === 'message' || what === 'read') && /^[0-9A-Z-]{1,64}$/.test(user)
+          ? { userId: user }
+          : {})
       })
+  } catch {
+    /* best-effort */
+  }
+}
+
+/**
+ * `userId` is being rung into the huddle of an outside room (vendor chat part 2): only that
+ * person's partner streams hear it (`chat_ring {kind, room}`), and only while they are a member.
+ * No-op for any room that is not an outside room; never throws.
+ */
+export async function announceOutsideRing(room: string, userId: string): Promise<void> {
+  try {
+    const user = String(userId ?? '').toUpperCase()
+    if (!/^[0-9A-Z-]{1,64}$/.test(user)) return
+    const orgId = await orgOf(room)
+    if (orgId) emitPartnerEvent({ kind: 'chat_ring', orgId, room, userId: user })
   } catch {
     /* best-effort */
   }

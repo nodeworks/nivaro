@@ -58,6 +58,8 @@ export interface RingNotice {
   message: string
   room: string
   sender: string | null
+  /** The caller's name (vendor chat part 2: a partner callee's notice says "<name> is calling"). */
+  name?: string | null
 }
 
 export function ringKey(tenant: string | null, room: string): string {
@@ -162,7 +164,8 @@ export async function ringUsers(
         subject: `${fromName ?? 'Someone'} is calling you`,
         message: 'Join the huddle from the chat panel.',
         room: input.room,
-        sender: input.from.id
+        sender: input.from.id,
+        name: fromName
       })
       .catch((err) => deps.warn({ err, room: input.room }, 'huddle ring notify failed'))
   }
@@ -320,6 +323,27 @@ export function defaultRingDeps(
       return out
     },
     async notify(userId, n) {
+      // Vendor chat part 2: a partner account hears a call only through partner notices
+      // (category 'partner') and its stream's value-free chat_ring frame — never a staff notice.
+      // A check that fails tells nobody (the caller is warned).
+      const { chatPartnerOf } = await import('./chat-outside.js')
+      const partner = await chatPartnerOf(userId)
+      if (partner) {
+        const { announceOutsideRing } = await import('./partner/chat-live.js')
+        await announceOutsideRing(n.room, userId)
+        if (!partner.orgId) return
+        const { notifyPartnerOrg } = await import('./partner/notify.js')
+        await notifyPartnerOrg(app, partner.orgId, {
+          kind: 'huddle_ring',
+          userId: String(userId).toUpperCase(),
+          text: {
+            subject: `${(n.name ?? '').trim() || 'Someone'} is calling`.slice(0, 200),
+            message: 'Open Messages to answer'
+          },
+          path: `/chat?room=${encodeURIComponent(n.room)}`
+        })
+        return
+      }
       const { notifyUser } = await import('./notification-channels.js')
       await notifyUser(app, userId, {
         subject: n.subject,

@@ -125,6 +125,31 @@ describe('joining from another window (one seat per person)', () => {
     store.clearError()
   })
 
+  it('says calls with vendors are not set up on outside-media-off (vendor chat part 2)', () => {
+    store.set({ room: 'ch:out-0123456789ab', status: 'joining', self: null, peers: [] })
+    store.onDenied({ room: 'ch:out-0123456789ab', reason: 'outside-media-off' })
+    expect(store.getSnapshot()).toMatchObject({
+      status: 'error',
+      error: 'Calls with vendors are not set up on this instance.'
+    })
+    store.clearError()
+    store.set({ room: 'ch:out-0123456789ab', status: 'joining', self: null, peers: [] })
+    store.onDenied({ room: 'ch:out-0123456789ab', reason: 'partner' })
+    expect(store.getSnapshot().error).toBe('Not available.')
+    store.clearError()
+    store.set({ room: 'ch:out-0123456789ab', status: 'live', self: 'S1', peers: [] })
+    store.onDenied({ room: 'ch:out-0123456789ab', reason: 'read-only' })
+    expect(store.getSnapshot().error).toBe('Calls are off in this conversation.')
+    store.clearError()
+  })
+
+  it('relay-only is never shown and never hangs up (an internal refusal)', () => {
+    store.set({ room: 'ch:out-0123456789ab', status: 'live', self: 'S1', peers: [] })
+    store.onDenied({ room: 'ch:out-0123456789ab', reason: 'relay-only' })
+    expect(store.getSnapshot()).toMatchObject({ status: 'live', error: null })
+    store.leave()
+  })
+
   it('a window not in that huddle ignores it', () => {
     store.clearError()
     store.onDenied({ room: 'dm:a:b', reason: 'moved' })

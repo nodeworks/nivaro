@@ -216,6 +216,11 @@ export function openPartnerStream(
           return
         }
         if (!(await inRoom(e.room))) return
+        // Vendor chat part 2: the room's huddle changed — the client reads the roster itself.
+        if (e.what === 'huddle') {
+          send(frame('chat_huddle', undefined, undefined, { room: e.room }))
+          return
+        }
         // Who did it is named only when the caller may see that person now (reachable staff,
         // its own active people, itself); a read by anyone else sends nothing at all.
         const who = e.userId ? e.userId.toUpperCase() : null
@@ -227,6 +232,13 @@ export function openPartnerStream(
             ...(named ? { user: who } : {})
           })
         )
+        return
+      }
+      case 'chat_ring': {
+        // Vendor chat part 2: only the person rung, and only while they may see the room.
+        if (!sameId(e.orgId, caller.orgId) || !sameId(e.userId, userId)) return
+        if (!(await inRoom(e.room))) return
+        send(frame('chat_ring', undefined, undefined, { room: e.room }))
         return
       }
       case 'chat_typing': {
@@ -387,6 +399,10 @@ export function openPartnerStream(
         const { userId: _drop, ...merged } = e
         pending.set(key, merged)
       } else pending.set(key, e)
+    } else if (e.kind === 'chat_ring') {
+      // A ring for someone else is dropped here; one waiting ring per room.
+      if (!sameId(e.orgId, caller.orgId) || !sameId(e.userId, userId)) return
+      pending.set(`ring:${e.room}`, e)
     } else if (e.kind === 'chat_typing') {
       // Only the newest typing state per room and person.
       if (!sameId(e.orgId, caller.orgId)) return

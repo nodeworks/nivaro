@@ -2,17 +2,28 @@ import type { FastifyInstance } from 'fastify'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { canSeeRoom } from '../services/chat.js'
-import { outsideBody, outsideHuddleRefused } from '../services/chat-outside-rules.js'
+import { OUTSIDE_ROOM_RE } from '../services/chat-outside.js'
 import { type HuddleRedis, huddlePeers, huddleRoomKind } from '../services/huddle.js'
-import { destinationPatchError, iceProbeAllowed } from '../services/huddle-destinations.js'
+import {
+  destinationPatchError,
+  huddleCloudMode,
+  iceProbeAllowed
+} from '../services/huddle-destinations.js'
+import { outsideRoomTag } from '../services/huddle-outside.js'
 import { defaultSessionStore, type SessionRedis } from '../services/huddle-sessions.js'
 import {
+  bustHuddleSettingsCache,
   getHuddleSettings,
   iceServersFor,
   iceServersFrom,
   maskHuddleSettings,
+  mergeHuddlePatch,
+  OUTSIDE_MAX_PARTICIPANTS,
+  outsideSameServer,
+  outsideSfuServer,
   saveHuddleSettings
 } from '../services/huddle-settings.js'
+import { outsideRoomPrefix, sfuCloseAllRooms } from '../services/huddle-sfu.js'
 import {
   huddleProbeStatus,
   type ProbeRedis,
@@ -37,9 +48,22 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
   app.get('/ice', async (req, reply) => {
     const raw = String((req.query as { room?: string }).room ?? '')
     const room = huddleRoomKind(raw) === 'ok' ? raw : null
-    // Partner chat: no huddles in rooms shared with an outside organisation yet (part B).
-    if (room && (await canSeeRoom(req.user!, room)) && (await outsideHuddleRefused(room)))
-      return reply.code(409).send(outsideBody('OUTSIDE_HUDDLE_NOT_YET'))
+    // Outside rooms (vendor chat part 2): media goes only through the outside media server and
+    // its relay — the internal STUN/TURN is never handed out for one.
+    // Judged on the key's shape alone (no lookup): the answer never tells whether such a room
+    // exists.
+    if (room && OUTSIDE_ROOM_RE.test(room)) {
+      const s = await getHuddleSettings()
+      return reply.send({
+        data: {
+          enabled: s.enabled,
+          iceServers: [],
+          ttl_s: 86_400,
+          max_participants: OUTSIDE_MAX_PARTICIPANTS,
+          relay_only: true
+        }
+      })
+    }
     const data = await iceServersFor(String(req.user!.id), room, (r) => canSeeRoom(req.user!, r))
     return reply.send({ data })
   })
@@ -54,7 +78,13 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
   })
 
   app.get('/settings', { preHandler: requireAdmin }, async (_req, reply) => {
-    return reply.send({ data: maskHuddleSettings(await getHuddleSettings()) })
+    // outside_available: calls with vendors can be set up here (never in cloud mode).
+    return reply.send({
+      data: {
+        ...maskHuddleSettings(await getHuddleSettings()),
+        outside_available: !huddleCloudMode()
+      }
+    })
   })
 
   app.get('/settings/test-ice', { preHandler: requireAdmin }, async (req, reply) => {
@@ -94,7 +124,32 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
   app.patch('/settings', { preHandler: requireAdmin }, async (req, reply) => {
     const refused = destinationPatchError(req.body)
     if (refused) return reply.code(400).send({ error: refused, code: 'HUDDLE_DESTINATION' })
+    // Vendor chat part 2: calls with vendors never use the internal media server. Judged on the
+    // settings as they would be saved (a patch may name only one of the two addresses).
+    bustHuddleSettingsCache()
+    const before = await getHuddleSettings()
+    if (outsideSameServer(mergeHuddlePatch(before, req.body))) {
+      return reply.code(400).send({
+        code: 'OUTSIDE_MEDIA_SAME_SERVER',
+        error: 'Calls with vendors need their own media server, not the internal one'
+      })
+    }
     const next = await saveHuddleSettings(req.body)
+    // The outside media server cleared or changed: everyone still on the old one is dropped now,
+    // with its old credentials — afterwards nothing could evict them (best-effort, logged).
+    const was = outsideSfuServer(before)
+    const now = outsideSfuServer(next)
+    if (
+      was &&
+      (!now ||
+        now.livekit_url !== was.livekit_url ||
+        now.livekit_api_key !== was.livekit_api_key ||
+        now.livekit_api_secret !== was.livekit_api_secret)
+    ) {
+      void sfuCloseAllRooms(was, { prefix: outsideRoomPrefix(outsideRoomTag()) }).catch((err) =>
+        req.log.warn({ err }, 'huddle: closing calls on the old outside media server failed')
+      )
+    }
     await logActivity({
       action: 'update',
       collection: 'nivaro_settings_overrides',
@@ -103,6 +158,8 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
       req,
       comment: `Huddle settings: ${next.enabled ? 'on' : 'off'}, ${next.turn_urls.length} TURN url(s)`
     })
-    return reply.send({ data: maskHuddleSettings(next) })
+    return reply.send({
+      data: { ...maskHuddleSettings(next), outside_available: !huddleCloudMode() }
+    })
   })
 }

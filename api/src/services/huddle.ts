@@ -1,21 +1,9 @@
-import { randomBytes } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type { Server, Socket } from 'socket.io'
 import type { User } from '../types.js'
 import { canSeeRoom as canSeeRoomReal, parseRoom } from './chat.js'
-import {
-  collabLeft,
-  finishHuddleEnd,
-  huddleEndLine,
-  huddleNotesMessage,
-  notePostReason,
-  readHuddleEnd,
-  recordAttendee,
-  settleCollabWrites,
-  touchCollab
-} from './huddle-collab.js'
-import { noteHuddleEnded, resumeRecentHuddle, roomLineAllowed } from './huddle-flood-guard.js'
-import { LIVE_ROOM, pokeHuddleLive, registerHuddleLive } from './huddle-live.js'
+import { notePostReason, settleCollabWrites, touchCollab } from './huddle-collab.js'
+import { pokeHuddleLive, registerHuddleLive } from './huddle-live.js'
 import { invalidateHuddleMarks, registerHuddleMarks } from './huddle-marks.js'
 import { markHuddling, unmarkHuddling } from './huddle-presence.js'
 import {
@@ -26,27 +14,23 @@ import {
   ringTargets,
   ringUsers
 } from './huddle-ring.js'
+import { createSeatOps, huddleRoomIsOutside, type SeatStatePatch } from './huddle-seat.js'
 import {
   clampQuality,
   defaultSessionRecorder,
   type HuddleSessionRecorder,
   type SessionRedis
 } from './huddle-sessions.js'
-import { getHuddleSettings, sfuConfigured } from './huddle-settings.js'
+import { getHuddleSettings, outsideSfuConfigured, sfuConfigured } from './huddle-settings.js'
 import {
-  decideHuddleMode,
   type HuddleMode,
+  outsideSfuRoomName,
   sfuDeleteRoom,
   sfuIdentity,
   sfuRemoveParticipant,
   sfuRoomName
 } from './huddle-sfu.js'
-import {
-  registerHuddleStage,
-  type StageFields,
-  stageFieldsFrom,
-  stagePatch
-} from './huddle-stage.js'
+import { registerHuddleStage, type StageFields, stageFieldsFrom } from './huddle-stage.js'
 import { inSocketTenant } from './socket-tenant.js'
 
 /**
@@ -74,6 +58,8 @@ import { inSocketTenant } from './socket-tenant.js'
 /** A participant who has not pinged for this long is gone (a browser that crashed). */
 export const STALE_MS = 45_000
 const KEY_TTL_S = 120
+/** Roster key lifetime (huddle-seat.ts refreshes on every heartbeat). */
+export const HUDDLE_KEY_TTL_S = KEY_TTL_S
 const MAX_SIGNAL_BYTES = 64 * 1024
 const ROOM_MAX = 200
 
@@ -105,6 +91,11 @@ export interface HuddleRedis {
   mget?(...keys: string[]): Promise<Array<string | null>>
 }
 
+/** The roster keys of one room's huddle (huddle-seat.ts shares them). */
+export function huddleKeys(tenant: string | null, room: string) {
+  return keys(tenant, room)
+}
+
 function keys(tenant: string | null, room: string) {
   const base = `nvr:huddle:${tenant || '-'}:${room}`
   return {
@@ -116,18 +107,16 @@ function keys(tenant: string | null, room: string) {
   }
 }
 
-/** Partner chat: whether huddles are refused in `room` (an outside room), loaded lazily so this
- *  module stays light. */
-async function outsideHuddleRefusedLazy(room: string): Promise<boolean> {
-  const { outsideHuddleRefused } = await import('./chat-outside-rules.js')
-  return outsideHuddleRefused(room)
-}
-
 /** Rooms a huddle may run in: channels, General, record rooms and, since #2843, direct messages. */
 export function huddleRoomKind(room: string): 'ok' | 'dm' | 'bad' {
   if (typeof room !== 'string' || !room || room.length > ROOM_MAX) return 'bad'
   const kind = parseRoom(room).kind
   return kind === 'unknown' ? 'bad' : 'ok'
+}
+
+/** The name a huddle shows for a person. */
+export function huddleNameOf(u: User): string | null {
+  return nameOf(u)
 }
 
 function nameOf(u: User): string | null {
@@ -233,6 +222,17 @@ export async function huddlePeers(
   return out
 }
 
+/** One heartbeat for a seat (huddle-seat.ts). */
+export async function touchHuddleSeat(
+  redis: HuddleRedis,
+  tenant: string | null,
+  room: string,
+  seat: string,
+  userId?: string
+): Promise<void> {
+  await touch(redis, tenant, room, seat, userId)
+}
+
 async function touch(
   redis: HuddleRedis,
   tenant: string | null,
@@ -279,7 +279,17 @@ export interface HuddleDeps {
     /** #2859: an SFU is configured, and the size above which a huddle moves to it. */
     sfu?: boolean
     switch_at?: number
+    /** Vendor chat part 2: an outside media server is configured (outsideSfuServer). */
+    outside_sfu?: boolean
   }>
+  /** Vendor chat part 2: is `room` an outside room (huddle-outside.ts isOutsideRoom; absent = that
+   *  lookup). A failed lookup must answer true. */
+  outside?(room: string): Promise<boolean>
+  /** Vendor chat part 2: a room's huddle changed — tell the partner stream (value-free frame). */
+  outsideNotify?(room: string): void
+  /** Vendor chat part 2: is the outside room read-only for this person (tests; absent = the
+   *  outside rules' own check, chat-outside-rules.ts outsideReadOnlyFor)? */
+  readOnly?(room: string, userId: string): Promise<boolean>
   /** Post a platform line in the room (chat-send.ts). Fixed server text only. */
   postLine(room: string, text: string): Promise<void>
   /**
@@ -330,9 +340,24 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
     },
     settings: async () => {
       const s = await getHuddleSettings()
-      return { ...s, sfu: sfuConfigured(s) }
+      return { ...s, sfu: sfuConfigured(s), outside_sfu: outsideSfuConfigured(s) }
+    },
+    async outside(room) {
+      const { isOutsideRoom } = await import('./huddle-outside.js')
+      return isOutsideRoom(room)
+    },
+    // Vendor chat part 2: a value-free `chat_huddle` frame for the room's vendors (no-op for any
+    // other room); best-effort, never awaited by the roster broadcast.
+    outsideNotify(room) {
+      void import('./partner/chat-live.js')
+        .then(({ announceOutsideChat }) => announceOutsideChat(room, 'huddle'))
+        .catch(() => undefined)
     },
     async postLine(room, text) {
+      // No platform line ever posts into an outside room (part 1's rule; the send path would
+      // refuse it and fail the join): calls there stay silent in the history.
+      const { isOutsideRoom } = await import('./huddle-outside.js')
+      if (await isOutsideRoom(room)) return
       const { postChatMessage } = await import('./chat-send.js')
       await postChatMessage(
         app,
@@ -344,14 +369,22 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
     sessions: defaultSessionRecorder(app.redis as unknown as SessionRedis),
     livePoke: pokeHuddleLive,
     async sfuEvict({ tenant, room, session, identity }) {
-      const s = await getHuddleSettings()
-      if (!sfuConfigured(s)) return
-      const server = {
-        livekit_url: s.livekit_url as string,
-        livekit_api_key: s.livekit_api_key as string,
-        livekit_api_secret: s.livekit_api_secret as string
+      // The server the room's huddle is on: an outside room only ever the outside one.
+      const { sfuServerFor } = await import('./huddle-outside.js')
+      const picked = await sfuServerFor(room, await getHuddleSettings())
+      if (!picked) {
+        // An outside room whose media server was cleared: its calls were closed when the
+        // setting changed (routes/chat-huddle.ts PATCH); nothing is left to tell here.
+        const { isOutsideRoom } = await import('./huddle-outside.js')
+        if (await isOutsideRoom(room))
+          app.log.warn({ room }, 'huddle: no outside media server to evict from')
+        return
       }
-      const name = sfuRoomName(tenant, room, session)
+      const server = picked.server
+      const { outsideRoomTag } = await import('./huddle-outside.js')
+      const name = picked.outside
+        ? outsideSfuRoomName(outsideRoomTag(), tenant, room, session)
+        : sfuRoomName(tenant, room, session)
       if (identity) await sfuRemoveParticipant(server, name, identity)
       else await sfuDeleteRoom(server, name)
     },
@@ -408,7 +441,15 @@ export function fullHuddleDeps(app: FastifyInstance): HuddleDeps {
   return {
     ...base,
     directMembers: directMembersOf,
-    ring: defaultRingDeps(app, base)
+    ring: defaultRingDeps(app, {
+      ...base,
+      // Vendor chat part 2: nobody is rung into an outside room that is read-only for them.
+      async canSeeRoom(user, room) {
+        if (!(await base.canSeeRoom(user, room))) return false
+        const { outsideReadOnlyFor } = await import('./chat-outside-rules.js')
+        return !(await outsideReadOnlyFor(room, String(user.id)))
+      }
+    })
   }
 }
 
@@ -485,99 +526,31 @@ export function registerHuddle(
     }
   }
 
-  /** Drop people from the SFU: one identity, or (identity null) the session's whole room. */
-  async function evict(room: string, session: string | null, identity: string | null) {
-    if (!session || !deps.sfuEvict) return
-    const tenant = scope.tenantNow()
-    try {
-      await deps.sfuEvict({ tenant, room, session, identity })
-    } catch (err) {
-      deps.warn({ err, room, identity }, 'huddle: SFU eviction failed')
+  // The roster logic lives in huddle-seat.ts (shared with the partner doorway); this socket is
+  // one seat, its id the seat id. What reaches one seat is an emit, the huddle group a socket room.
+  const ops = createSeatOps(io, scope, deps, {
+    toSeat(seat, event, payload) {
+      if (seat === socket.id) socket.emit(event, payload)
+      else io.to(seat).emit(event, payload)
+    },
+    async enterGroup(_seat, room) {
+      setData({ room })
+      const name = await scope.scopedRoom(`huddle:${room}`)
+      if (name) socket.join(name)
+    },
+    leaveGroup(_seat, room) {
+      if (data()?.room === room) setData(undefined)
+      const name = scope.scopedRoomNow(`huddle:${room}`)
+      if (name) socket.leave(name)
+    },
+    settle: () => settleCollabWrites(socket),
+    beforeLeave: () => qualityWrite.then(() => undefined),
+    toCaller: (event, payload) => {
+      socket.emit(event, payload)
     }
-  }
-
-  // Every roster read on this process now evicts the stale browsers it prunes (#2859).
-  setHuddleStaleEvictor(staleEvictorFor(deps))
+  })
   const peersOf = (room: string) => huddlePeers(deps.redis, scope.tenantNow(), room)
-
-  /**
-   * Nobody left: close the SFU room, forget the keys, record the session, post the notes as a
-   * person (#2854) and say how long it ran. The start key is the claim: a second caller finds
-   * it gone and returns.
-   */
-  async function endHuddle(room: string) {
-    const tenant = scope.tenantNow()
-    const k = keys(tenant, room)
-    const start = await deps.redis.get(k.start)
-    if (start == null) return
-    // #2854 — a last note edit on this socket lands before the notes are read.
-    await settleCollabWrites(socket)
-    const [mode, session, end] = await Promise.all([
-      huddleMode(deps.redis, tenant, room),
-      huddleSession(deps.redis, tenant, room),
-      readHuddleEnd(deps.redis, tenant, room)
-    ])
-    await deps.redis.del(k.start, k.meta, k.set, k.mode, k.session)
-    if (mode === 'sfu') await evict(room, session, null)
-    const ms = Date.now() - Number(start)
-    await record(() => deps.sessions?.end(tenant, room), room)
-    const duration = formatHuddleDuration(ms)
-    // The notes are people's words: they post as a person (never the system line), and
-    // only when EVERY writer may post here — nobody's words go out under another's rights.
-    // Refused = not posted, frozen for the attendees instead.
-    let unposted: string | null = null
-    const writers = end.writers.length
-      ? end.writers
-      : end.noteBy
-        ? [{ id: end.noteBy, name: 'Someone' }]
-        : []
-    if (end.note) {
-      if (!writers.length) unposted = 'nobody from the huddle could post them'
-      for (const w of writers) {
-        if (unposted) break
-        unposted = await deps.noteWriterRefusal(room, w)
-      }
-      const author = end.noteBy ?? writers.at(-1)?.id
-      if (!unposted && author) {
-        const names = writers.map((w) => w.name)
-        unposted = await deps.postNote(room, author, huddleNotesMessage(duration, names, end.note))
-      }
-    }
-    await finishHuddleEnd(
-      deps.redis,
-      tenant,
-      room,
-      unposted && end.note
-        ? { text: end.note, attendees: end.attendees, writers: writers.map((w) => w.id) }
-        : null,
-      KEY_TTL_S
-    )
-    const line = huddleEndLine(duration, end.names)
-    // Finding 1 — join/leave churn: a restart that ended again at once, or a room past its
-    // line budget, gets no "ended" line (unposted notes always say so).
-    const quiet = await noteHuddleEnded(deps.redis, tenant, room, Number(start)).catch(() => false)
-    if (unposted) await deps.postLine(room, `${line} · notes were not posted: ${unposted}`)
-    else if (!quiet && (await roomLineAllowed(deps.redis, tenant, room).catch(() => true))) {
-      await deps.postLine(room, line)
-    }
-    if (unposted) socket.emit('huddle:note:unposted', { room, reason: unposted })
-  }
-
-  async function broadcast(room: string) {
-    const tenant = scope.tenantNow()
-    const peers = await peersOf(room)
-    if (peers.length === 0) await endHuddle(room)
-    const mode = peers.length ? await huddleMode(deps.redis, tenant, room) : 'mesh'
-    const payload = { room, peers, mode }
-    const chat = scope.scopedRoomNow(`chat:${room}`)
-    if (chat) io.to(chat).emit('huddle:peers', payload)
-    // People in the huddle with the room closed still need the list.
-    const h = scope.scopedRoomNow(`huddle:${room}`)
-    if (h) io.to(h).emit('huddle:peers', payload)
-    const watchers = scope.scopedRoomNow(LIVE_ROOM)
-    if (watchers) deps.livePoke?.(io, watchers)
-    return peers
-  }
+  const broadcast = (room: string) => ops.broadcast(room)
 
   async function join(payload: { room?: unknown }): Promise<void> {
     const room = payload?.room
@@ -588,173 +561,33 @@ export function registerHuddle(
     const kind = huddleRoomKind(room as string)
     if (kind !== 'ok') return deny(room, 'bad-room')
     const r = room as string
+    // Outside rooms: partner accounts never take a seat over Socket.io (they use the partner
+    // doorway); defensive — the main socket is closed to them. A lookup that fails refuses.
     try {
-      const settings = await deps.settings()
-      if (!settings.enabled) return deny(r, 'off')
-      if (!(await deps.canSeeRoom(user, r))) return deny(r, 'no-access')
-      // Partner chat: no huddles in rooms shared with an outside organisation yet (part B,
-      // OUTSIDE_HUDDLE_NOT_YET).
-      if (await outsideHuddleRefusedLazy(r)) return deny(r, 'outside-not-yet')
-      const tenant = scope.tenantNow()
-      const peers = await peersOf(r)
-      const already = peers.some((p) => p.socket === socket.id)
-      // One seat per person: their other sockets in this huddle (another window or app, or a
-      // reconnect whose old socket the server has not noticed yet) give the seat up to this one.
-      const me = String(user.id).toUpperCase()
-      const displaced = peers.filter((p) => p.socket !== socket.id && p.user.toUpperCase() === me)
-      const others = peers.filter((p) => !displaced.includes(p))
-      if (!already && others.length >= settings.max_participants) return deny(r, 'full')
-      // Starting (nobody else in it) a huddle in a record's room is a special permission.
-      if (
-        others.length === 0 &&
-        !already &&
-        deps.mayStartRecordHuddle &&
-        parseRoom(r).kind === 'entity' &&
-        !(await deps.mayStartRecordHuddle(user))
-      )
-        return deny(r, 'no-permission')
-      const prev = data()
-      if (prev && prev.room !== r) await leave(prev.room)
-      for (const p of displaced) await displace(r, p)
-      const k = keys(tenant, r)
-      const since = Date.now()
-      await deps.redis.hset(
-        k.meta,
-        socket.id,
-        JSON.stringify({ user: user.id, name: nameOf(user), muted: false, screen: false, since })
-      )
-      await touch(deps.redis, tenant, r, socket.id, user.id)
-      await recordAttendee(deps.redis, tenant, r, user.id, nameOf(user))
-      setData({ room: r })
-      const name = await scope.scopedRoom(`huddle:${r}`)
-      if (name) socket.join(name)
-      // A seat that moved here from another socket is the same huddle carrying on.
-      const first = peers.length === 0
-      // Finding 1 — the same huddle restarting within seconds keeps its start and posts no
-      // "started" line. It still rings: the ring guards (cooldown, caps) stop a join/leave loop.
-      const resumed = first
-        ? await resumeRecentHuddle(deps.redis, tenant, r, since).catch(() => null)
-        : null
-      if (first) {
-        // A fresh session: a new id (so a new LiveKit room), no leftover mode. Whatever the
-        // previous session's SFU room still holds is closed first.
-        const stale = await huddleSession(deps.redis, tenant, r)
-        if (stale && (await huddleMode(deps.redis, tenant, r)) === 'sfu') {
-          await evict(r, stale, null)
-        }
-        await deps.redis.del(k.mode)
-        await deps.redis.set(k.session, randomBytes(12).toString('base64url'), 'EX', KEY_TTL_S)
-        await deps.redis.set(k.start, String(resumed?.start ?? since), 'EX', KEY_TTL_S)
+      if (await huddleRoomIsOutside(deps, r)) {
+        const { chatPartnerOf } = await import('./chat-outside.js')
+        if ((await chatPartnerOf(String(user.id))) !== null) return deny(r, 'partner')
       }
-      // #2859: one more person than the mesh comfortably carries → everyone moves to the SFU.
-      const before = first ? 'mesh' : await huddleMode(deps.redis, tenant, r)
-      const count = others.length + (already ? 0 : 1)
-      const mode = decideHuddleMode(before, count, {
-        sfu: !!settings.sfu,
-        switch_at: settings.switch_at ?? Number.POSITIVE_INFINITY
-      })
-      if (mode !== before) await deps.redis.set(k.mode, mode, 'EX', KEY_TTL_S)
-      socket.emit('huddle:joined', {
-        room: r,
-        self: socket.id,
-        peers: others.filter((p) => p.socket !== socket.id),
-        mode
-      })
-      if (mode !== before) {
-        const h = scope.scopedRoomNow(`huddle:${r}`)
-        if (h) io.to(h).emit('huddle:mode', { room: r, mode })
-      }
-      await broadcast(r)
-      await record(() => deps.sessions?.joined(tenant, r, String(user.id), count), r)
-      if (first && !resumed && (await roomLineAllowed(deps.redis, tenant, r).catch(() => true))) {
-        await deps.postLine(r, `${nameOf(user) ?? 'Someone'} started a huddle`)
-      }
-      // Joining a huddle I am being rung into answers the call (the Join button, another
-      // window): the caller hears it, my other windows close the card, no "No answer" line.
-      if (!first && deps.ring) {
-        await answerRing(deps.ring, { tenant, room: r, user, accept: true }).catch(() => false)
-      }
-      // #2843 — the first person in a direct conversation's huddle calls the others.
-      if (first && deps.ring && deps.directMembers) {
-        const members = await deps.directMembers(r).catch(() => null)
-        if (members?.length) {
-          await ringUsers(deps.ring, { tenant, room: r, from: user, users: members })
-        }
-      }
-    } catch (err) {
-      deps.warn({ err, room: r }, 'huddle:join failed')
-      deny(r, 'unavailable')
+    } catch {
+      return deny(r, 'partner')
     }
-  }
-
-  /**
-   * Take a seat away from another socket of the joining person (one seat per person). That
-   * socket — on any replica — is told `moved` so its window hangs up instead of lingering as a
-   * second, never-connecting copy of them in everyone's call. Its own later leave or
-   * disconnect finds nothing to remove and, while the person still has a seat, neither
-   * clears their "In a huddle" mark nor hangs up their calls (leave below).
-   */
-  async function displace(room: string, peer: HuddlePeer) {
-    const tenant = scope.tenantNow()
-    const k = keys(tenant, room)
-    if ((await huddleMode(deps.redis, tenant, room)) === 'sfu' && peer.user) {
-      const session = await huddleSession(deps.redis, tenant, room)
-      await evict(room, session, sfuIdentity(peer.user, peer.socket))
-    }
-    await deps.redis.zrem(k.set, peer.socket)
-    await deps.redis.hdel(k.meta, peer.socket)
-    invalidateHuddleMarks(tenant, room)
-    await collabLeft(io, scope, deps.redis, tenant, room, peer.socket)
-    io.to(peer.socket).emit('huddle:denied', { room, reason: 'moved' })
+    const result = await ops.join(socket.id, user, r, {
+      async beforeSeat() {
+        const prev = data()
+        if (prev && prev.room !== r) await leave(prev.room)
+      }
+    })
+    if (!result.ok) deny(r, result.reason)
   }
 
   async function leave(room: string) {
-    await qualityWrite
-    const tenant = scope.tenantNow()
-    const k = keys(tenant, room)
-    try {
-      // #2859: on the SFU, the server drops the connection too — a token outlives nothing.
-      const user = getUser()
-      if ((await huddleMode(deps.redis, tenant, room)) === 'sfu') {
-        const raw = await deps.redis.hget(k.meta, socket.id)
-        const owner = raw ? String((JSON.parse(raw) as { user?: unknown }).user ?? '') : ''
-        const id = owner || (user ? String(user.id) : '')
-        if (id) {
-          const session = await huddleSession(deps.redis, tenant, room)
-          await evict(room, session, sfuIdentity(id, socket.id))
-        }
-      }
-      await deps.redis.zrem(k.set, socket.id)
-      await deps.redis.hdel(k.meta, socket.id)
-      // #2856 — nobody's cached recipient list may name this socket any more.
-      invalidateHuddleMarks(tenant, room)
-      // A socket whose seat moved elsewhere leaving: the person is still in the call.
-      const me = user ? String(user.id).toUpperCase() : ''
-      const seated = user && (await peersOf(room)).some((p) => p.user.toUpperCase() === me)
-      if (user && !seated) {
-        await unmarkHuddling(deps.redis, tenant, user.id, room).catch(() => undefined)
-        // Leaving while people are still ringing hangs up on them.
-        if (deps.ring) await cancelRing(deps.ring, { tenant, room, by: user }).catch(() => false)
-      }
-      if (data()?.room === room) setData(undefined)
-      const name = scope.scopedRoomNow(`huddle:${room}`)
-      if (name) socket.leave(name)
-      // #2855 — the presenter leaving ends Follow me (before the roster read that may end it all).
-      await collabLeft(io, scope, deps.redis, tenant, room, socket.id)
-      // The broadcast's roster read ends the huddle when nobody is left.
-      await broadcast(room)
-    } catch (err) {
-      deps.warn({ err, room }, 'huddle:leave failed')
-    }
+    await ops.leave(socket.id, getUser(), room)
   }
 
   /** Every heartbeat, state change and signal re-asks canSeeRoom: access revoked mid-call
    *  removes the person (peers drop the link on the next huddle:peers broadcast). */
   async function stillAllowed(user: User, room: string): Promise<boolean> {
-    if (await deps.canSeeRoom(user, room)) return true
-    deny(room, 'no-access')
-    await leave(room)
-    return false
+    return ops.stillAllowed(socket.id, user, room)
   }
 
   socket.on('huddle:join', inSocketTenant(socket, join))
@@ -777,6 +610,11 @@ export function registerHuddle(
       if (data()?.room !== room) return
       if (!payload.data || JSON.stringify(payload.data).length > MAX_SIGNAL_BYTES) return
       try {
+        // Outside rooms are SFU + relay only: no browser-to-browser offer is ever relayed.
+        if (await huddleRoomIsOutside(deps, room)) {
+          deny(room, 'relay-only')
+          return
+        }
         // Re-checked on every signal: a membership revoked mid-call stops here.
         if (!(await deps.canSeeRoom(user, room))) {
           deny(room, 'no-access')
@@ -812,27 +650,8 @@ export function registerHuddle(
         if (typeof room !== 'string' || data()?.room !== room) return
         const user = getUser()
         if (!user) return
-        try {
-          if (!(await stillAllowed(user, room))) return
-          const tenant = scope.tenantNow()
-          const k = keys(tenant, room)
-          const raw = await deps.redis.hget(k.meta, socket.id)
-          const prev = raw ? (JSON.parse(raw) as Partial<HuddlePeer>) : {}
-          const next = {
-            user: prev.user ?? user.id,
-            name: prev.name ?? nameOf(user),
-            since: prev.since ?? Date.now(),
-            muted: typeof payload.muted === 'boolean' ? payload.muted : !!prev.muted,
-            screen: typeof payload.screen === 'boolean' ? payload.screen : !!prev.screen,
-            ...stagePatch(payload, prev)
-          }
-          await deps.redis.hset(k.meta, socket.id, JSON.stringify(next))
-          await touch(deps.redis, tenant, room, socket.id, user.id)
-          if (next.screen) await record(() => deps.sessions?.screenShared(tenant, room), room)
-          await broadcast(room)
-        } catch (err) {
-          deps.warn({ err, room }, 'huddle:state failed')
-        }
+        // Every value is checked inside (typeof / stagePatch), as before.
+        await ops.state(socket.id, user, room, payload as SeatStatePatch)
       }
     )
   )
@@ -847,13 +666,7 @@ export function registerHuddle(
         await leave(room)
         return
       }
-      try {
-        // A ping is what keeps a member listed: no access, no heartbeat.
-        if (!(await stillAllowed(user, room))) return
-        await touch(deps.redis, scope.tenantNow(), room, socket.id, user.id)
-      } catch {
-        /* the next ping tries again */
-      }
+      await ops.ping(socket.id, user, room)
     })
   )
 

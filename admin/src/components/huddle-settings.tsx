@@ -1,3 +1,4 @@
+import { ErrorNotice, toastError } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, CircleCheck, CircleDashed, Loader2 } from 'lucide-react'
 import { useId, useState } from 'react'
@@ -19,6 +20,8 @@ import { HuddleTurnHealth } from './huddle-turn-health'
  * their own network. Secrets come back masked and a masked value re-submitted
  * keeps what is stored. Large huddles (#2859): an optional LiveKit media server
  * huddles move to above a size, with a reachability + credential probe.
+ * Outside rooms (vendor chat part 2): a separate, public media server every
+ * call with a vendor goes through (always relay); empty = no calls with vendors.
  */
 
 interface HuddleSettingsDto {
@@ -34,6 +37,11 @@ interface HuddleSettingsDto {
   livekit_api_key: string | null
   livekit_api_secret: string | null
   switch_at: number
+  outside_livekit_url: string | null
+  outside_livekit_api_key: string | null
+  outside_livekit_api_secret: string | null
+  /** Calls with vendors can be set up on this instance (never in cloud mode). */
+  outside_available?: boolean
 }
 
 type SfuProbe =
@@ -79,6 +87,9 @@ type HuddleForm = {
   livekitKey: string
   livekitSecret: string
   switchAt: string
+  outsideUrl: string
+  outsideKey: string
+  outsideSecret: string
 }
 
 function toForm(d: HuddleSettingsDto): HuddleForm {
@@ -94,7 +105,10 @@ function toForm(d: HuddleSettingsDto): HuddleForm {
     livekitUrl: d.livekit_url ?? '',
     livekitKey: d.livekit_api_key ?? '',
     livekitSecret: d.livekit_api_secret ?? '',
-    switchAt: String(d.switch_at)
+    switchAt: String(d.switch_at),
+    outsideUrl: d.outside_livekit_url ?? '',
+    outsideKey: d.outside_livekit_api_key ?? '',
+    outsideSecret: d.outside_livekit_api_secret ?? ''
   }
 }
 
@@ -131,15 +145,17 @@ export function HuddleSettingsSection() {
         livekit_url: form?.livekitUrl.trim() ?? '',
         livekit_api_key: form?.livekitKey.trim() ?? '',
         livekit_api_secret: form?.livekitSecret ?? '',
-        switch_at: Number(form?.switchAt)
+        switch_at: Number(form?.switchAt),
+        outside_livekit_url: form?.outsideUrl.trim() ?? '',
+        outside_livekit_api_key: form?.outsideKey.trim() ?? '',
+        outside_livekit_api_secret: form?.outsideSecret ?? ''
       }),
     onSuccess: (r) => {
       qc.setQueryData(['huddle-settings'], r.data.data)
       setForm(null)
       toast.success('Huddle settings saved')
     },
-    onError: (e: { response?: { data?: { error?: string } } }) =>
-      toast.error(e.response?.data?.error ?? 'Could not save huddle settings')
+    onError: (e: unknown) => toastError(e, 'Could not save huddle settings')
   })
 
   const test = useMutation({
@@ -157,6 +173,11 @@ export function HuddleSettingsSection() {
   const testSfu = useMutation({
     mutationFn: () =>
       api.get<{ data: SfuProbe }>('/chat/huddle/settings/test-sfu').then((r) => r.data.data)
+  })
+
+  const testOutside = useMutation({
+    mutationFn: () =>
+      api.get<{ data: SfuProbe }>('/chat/huddle/settings/test-outside-sfu').then((r) => r.data.data)
   })
 
   const hasTurn = !!form?.turn.trim()
@@ -415,6 +436,93 @@ export function HuddleSettingsSection() {
               </div>
             </div>
 
+            {data?.outside_available !== false && (
+              <div className='space-y-4 border-t border-slate-200 pt-5 dark:border-border'>
+                <div>
+                  <p className='text-[13px] font-medium text-slate-900 dark:text-foreground'>
+                    Outside rooms (vendors)
+                  </p>
+                  <p className='mt-0.5 max-w-[70ch] text-[11.5px] text-slate-500 dark:text-muted-foreground'>
+                    Calls with vendors always go through this server and its relay. Leave empty to
+                    turn calls with vendors off.
+                  </p>
+                </div>
+                <Field
+                  label='Vendor media server address'
+                  hint='A public LiveKit server of its own, reachable from vendor networks. It cannot be the media server above.'
+                >
+                  {(id) => (
+                    <Input
+                      id={id}
+                      value={form.outsideUrl}
+                      onChange={(e) => update({ outsideUrl: e.target.value })}
+                      placeholder='wss://media.vendors.example.com'
+                      autoComplete='off'
+                      spellCheck={false}
+                      className='h-8 font-mono text-[12px]'
+                    />
+                  )}
+                </Field>
+                <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
+                  <Field label='API key' hint='The keys entry in that server’s livekit.yaml.'>
+                    {(id) => (
+                      <Input
+                        id={id}
+                        value={form.outsideKey}
+                        onChange={(e) => update({ outsideKey: e.target.value })}
+                        autoComplete='off'
+                        spellCheck={false}
+                        className='h-8 font-mono text-[12px]'
+                      />
+                    )}
+                  </Field>
+                  <Field
+                    label='API secret'
+                    hint='Signs each person’s two-minute join token here. It never reaches a browser.'
+                  >
+                    {(id) => (
+                      <Input
+                        id={id}
+                        type='password'
+                        value={form.outsideSecret}
+                        onChange={(e) => update({ outsideSecret: e.target.value })}
+                        autoComplete='off'
+                        className='h-8 font-mono text-[12px]'
+                      />
+                    )}
+                  </Field>
+                </div>
+                {!!data?.outside_livekit_url && (
+                  <div className='space-y-2'>
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      onClick={() => testOutside.mutate()}
+                      disabled={dirty || testOutside.isPending}
+                      data-tip={
+                        dirty
+                          ? 'Save your changes first — the test uses the saved server'
+                          : undefined
+                      }
+                    >
+                      {testOutside.isPending && (
+                        <Loader2 className='mr-1.5 h-3.5 w-3.5 animate-spin' />
+                      )}
+                      {testOutside.isPending ? 'Testing…' : 'Test media server'}
+                    </Button>
+                    {testOutside.isError && (
+                      <ErrorNotice
+                        error={testOutside.error}
+                        fallback='The test could not start'
+                        onRetry={() => testOutside.mutate()}
+                      />
+                    )}
+                    {testOutside.data && <SfuOutcome r={testOutside.data} />}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className='flex items-center gap-2 border-t border-slate-200 pt-4 dark:border-border'>
               <Button size='sm' onClick={() => save.mutate()} disabled={!dirty || save.isPending}>
                 {save.isPending ? 'Saving…' : 'Save changes'}
@@ -487,9 +595,11 @@ export function HuddleSettingsSection() {
                   </Button>
                 </div>
                 {testSfu.isError && (
-                  <ProbeLine tone='bad'>
-                    The test could not start. Reload the page and try again.
-                  </ProbeLine>
+                  <ErrorNotice
+                    error={testSfu.error}
+                    fallback='The test could not start'
+                    onRetry={() => testSfu.mutate()}
+                  />
                 )}
                 {testSfu.data && <SfuOutcome r={testSfu.data} />}
               </div>

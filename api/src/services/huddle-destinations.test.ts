@@ -12,7 +12,7 @@ import {
   validLiveKitUrl,
   withPlatformDestinations
 } from './huddle-destinations.js'
-import { normalizeHuddleSettings } from './huddle-settings.js'
+import { HUDDLE_DEFAULTS, normalizeHuddleSettings } from './huddle-settings.js'
 import { probeLiveKit, sfuDeleteRoom, sfuRemoveParticipant } from './huddle-sfu.js'
 
 // Security review 2026-10-21, finding 3: admin-set media servers the API itself connects to.
@@ -184,5 +184,40 @@ describe('RoomService fetches never follow a redirect', () => {
       fetchImpl as unknown as typeof fetch
     )
     expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Vendor chat part 2 (Task 1): partner hosts are refused in cloud mode, so is their media server.
+describe('outside-room media server in cloud mode', () => {
+  it('refuses outside media settings in cloud mode', () => {
+    expect(destinationPatchError({ outside_livekit_url: 'wss://x' }, CLOUD)).toMatch(
+      /not available/i
+    )
+    expect(destinationPatchError({ outside_livekit_api_key: 'k' }, CLOUD)).toMatch(/not available/i)
+    expect(destinationPatchError({ outside_livekit_api_secret: 's' }, CLOUD)).toMatch(
+      /not available/i
+    )
+    const saved = {
+      ...HUDDLE_DEFAULTS,
+      outside_livekit_url: 'wss://x',
+      outside_livekit_api_key: 'k',
+      outside_livekit_api_secret: 's'
+    }
+    expect(withPlatformDestinations(saved, CLOUD)).toMatchObject({
+      outside_livekit_url: null,
+      outside_livekit_api_key: null,
+      outside_livekit_api_secret: null
+    })
+  })
+
+  it('self-hosted: a bad outside address is refused with a reason, a good one saves', () => {
+    expect(destinationPatchError({ outside_livekit_url: 'wss://m.vendors.example' }, {})).toBeNull()
+    expect(destinationPatchError({ outside_livekit_url: '' }, {})).toBeNull()
+    expect(destinationPatchError({ outside_livekit_url: 'wss://a:b@m.example' }, {})).toMatch(
+      /user name/
+    )
+    expect(destinationPatchError({ outside_livekit_url: 'http://m.example' }, {})).toMatch(
+      /wss:\/\//
+    )
   })
 })

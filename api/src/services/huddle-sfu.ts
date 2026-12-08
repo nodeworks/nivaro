@@ -18,6 +18,8 @@ export type HuddleMode = 'mesh' | 'sfu'
 
 /** Lifetime of a minted token: long enough to connect, short enough to be useless later. */
 export const SFU_TOKEN_TTL_S = 300
+/** Outside rooms (vendor chat part 2): a join token is good for two minutes only. */
+export const OUTSIDE_SFU_TOKEN_TTL_S = 120
 
 /**
  * Which way media travels once `count` people are in the huddle. A huddle that
@@ -27,9 +29,11 @@ export const SFU_TOKEN_TTL_S = 300
 export function decideHuddleMode(
   current: HuddleMode,
   count: number,
-  s: { sfu: boolean; switch_at: number }
+  s: { sfu: boolean; switch_at: number; force_sfu?: boolean }
 ): HuddleMode {
   if (current === 'sfu') return 'sfu'
+  // Outside rooms (vendor chat part 2): on the SFU from the first person, never peer to peer.
+  if (s.force_sfu) return 'sfu'
   if (!s.sfu) return 'mesh'
   return count > s.switch_at ? 'sfu' : 'mesh'
 }
@@ -48,6 +52,25 @@ export function sfuRoomName(tenant: string | null, room: string, session: string
   return `nvr-${digest.slice(0, 32)}`
 }
 
+/**
+ * The LiveKit room name of an OUTSIDE room's huddle (vendor chat part 2): `nvr-o<tag>-<hash>`,
+ * where `tag` names this instance (huddle-outside.ts outsideRoomTag). Two environments may share
+ * one vendor media server; the tag lets each close only its own rooms (sfuCloseAllRooms).
+ */
+export function outsideSfuRoomName(
+  tag: string,
+  tenant: string | null,
+  room: string,
+  session: string
+): string {
+  return `${outsideRoomPrefix(tag)}${sfuRoomName(tenant, room, session).slice(4)}`
+}
+
+/** The name prefix of every outside room this instance makes on a media server. */
+export function outsideRoomPrefix(tag: string): string {
+  return `nvr-o${tag}-`
+}
+
 /** Participant identity: the person AND their socket, so two tabs are two participants. */
 export function sfuIdentity(userId: string, socket: string): string {
   return `${userId}#${socket}`
@@ -61,6 +84,8 @@ export interface LiveKitGrant {
   /** Data channel messages: never — chat stays in Nivaro where it is gated and logged. */
   canPublishData?: boolean
   roomList?: boolean
+  /** Which tracks the participant may publish (outside rooms: no other source). */
+  canPublishSources?: Array<'microphone' | 'camera' | 'screen_share'>
   /** Server-side only (evictions, room teardown); never in a browser's token. */
   roomAdmin?: boolean
 }
@@ -156,6 +181,60 @@ export function mintJoinToken(opts: {
     now: opts.now
   })
   return { token, room, identity, ttl_s: SFU_TOKEN_TTL_S }
+}
+
+/**
+ * The token for a huddle in an outside room (vendor chat part 2) — staff and vendors alike: one
+ * LiveKit room on the outside media server, two minutes, publish microphone/camera/screen only,
+ * no data channel and never an admin, list or record grant. The grant is spelled out here in full
+ * (no spread), so nothing added to another grant can leak into it. `seat` = the socket id (staff)
+ * or the partner seat (`partner:<uuid>`); the browser must connect relay only.
+ */
+export function mintOutsideJoinToken(opts: {
+  server: SfuServer
+  tenant: string | null
+  room: string
+  session: string
+  userId: string
+  seat: string
+  name: string | null
+  /** This instance's outside room tag (huddle-outside.ts outsideRoomTag). */
+  tag: string
+  now?: number
+}): {
+  url: string
+  token: string
+  room: string
+  identity: string
+  ttl_s: number
+  relay_only: true
+} {
+  const room = outsideSfuRoomName(opts.tag, opts.tenant, opts.room, opts.session)
+  const identity = sfuIdentity(opts.userId, opts.seat)
+  const token = mintLiveKitToken({
+    apiKey: opts.server.livekit_api_key,
+    apiSecret: opts.server.livekit_api_secret,
+    identity,
+    name: opts.name,
+    grant: {
+      room,
+      roomJoin: true,
+      canPublish: true,
+      canSubscribe: true,
+      canPublishData: false,
+      canPublishSources: ['microphone', 'camera', 'screen_share']
+    },
+    ttlS: OUTSIDE_SFU_TOKEN_TTL_S,
+    now: opts.now
+  })
+  return {
+    url: opts.server.livekit_url,
+    token,
+    room,
+    identity,
+    ttl_s: OUTSIDE_SFU_TOKEN_TTL_S,
+    relay_only: true
+  }
 }
 
 export interface SfuTokenInput {
@@ -274,6 +353,35 @@ export async function sfuDeleteRoom(
 ): Promise<void> {
   const res = await twirp(s, 'DeleteRoom', { room }, { ...ADMIN, room }, fetchImpl, timeoutMs)
   if (!res.ok && res.status !== 404) throw new Error(`DeleteRoom: HTTP ${res.status}`)
+}
+
+/**
+ * Close this instance's rooms on a media server (vendor chat part 2): when an admin clears or
+ * changes the outside server, everyone still connected there through THIS instance is dropped
+ * with the OLD credentials (afterwards nothing could evict them). Only rooms whose name starts
+ * with `opts.prefix` (outsideRoomPrefix) — another environment sharing the server keeps its
+ * calls. Lists the rooms, then deletes each match; answers how many were closed. Throws when the
+ * list fails or no prefix is given.
+ */
+export async function sfuCloseAllRooms(
+  s: SfuServer,
+  opts: { prefix: string },
+  fetchImpl: typeof fetch = huddleFetch,
+  timeoutMs = 5000
+): Promise<number> {
+  if (!opts?.prefix || !opts.prefix.startsWith('nvr-o'))
+    throw new Error('A room prefix is required')
+  const list = { room: '', roomJoin: false, canPublish: false, canSubscribe: false, roomList: true }
+  const res = await twirp(s, 'ListRooms', {}, list, fetchImpl, timeoutMs)
+  if (!res.ok) throw new Error(`ListRooms: HTTP ${res.status}`)
+  const body = (await res.json().catch(() => ({}))) as { rooms?: Array<{ name?: unknown }> }
+  let closed = 0
+  for (const r of body.rooms ?? []) {
+    if (typeof r?.name !== 'string' || !r.name.startsWith(opts.prefix)) continue
+    await sfuDeleteRoom(s, r.name, fetchImpl, timeoutMs)
+    closed++
+  }
+  return closed
 }
 
 export type SfuProbe =
