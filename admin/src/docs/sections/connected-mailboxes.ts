@@ -22,13 +22,29 @@ export const connectedMailboxesDocs: DocSection = {
         [
           'App permission (application)',
           'No sign-in: Nivaro uses an app registration’s own token (client credentials). Recommended: a SEPARATE registration that holds only Mail.Read (`MAILBOX_APP_CLIENT_ID` + `MAILBOX_APP_CLIENT_SECRET`, same Entra tenant); with them unset it is the sign-in registration directory lookups use.',
-          'The application permission **Mail.Read** with admin consent, AND the address listed in the server’s `MAILBOX_APP_ALLOWLIST`.'
+          'The application permission **Mail.Read** with admin consent, AND the address on the app-permission list (see below).'
         ]
       ]
     },
     {
       type: 'warn',
-      text: 'Application Mail.Read lets the app read EVERY mailbox in the Microsoft tenant, not just this one, unless an Exchange application access policy (or RBAC for Applications in Exchange Online) limits it. Set such a policy so the app can open only the mailboxes it needs. Nivaro adds its own limit: app mode reads only the addresses the server lists in `MAILBOX_APP_ALLOWLIST` (comma list; `MAILBOX_APP_ALLOWLIST_FILE` works too). Unset = app mode is refused, and an address taken off the list stops being read at the next run. App mode is refused on a Hub shared deployment (one app’s permission would read mail for every app on it).'
+      text: 'Application Mail.Read lets the app read EVERY mailbox in the Microsoft tenant, not just this one, unless an Exchange application access policy (or RBAC for Applications in Exchange Online) limits it. Set such a policy so the app can open only the mailboxes it needs. Nivaro adds its own limit: app mode reads only the addresses on the app-permission list (below). An empty list = app mode is refused, and an address taken off the list stops being read at the next run. App mode is refused on a Hub shared deployment (one app’s permission would read mail for every app on it).'
+    },
+    { type: 'h2', id: 'connected-mailboxes-allowlist', text: 'The app-permission list' },
+    {
+      type: 'p',
+      text: 'Which mailboxes the app’s own permission may read is ONE list, decided in this order: the server’s `MAILBOX_APP_ALLOWLIST` (comma list; `MAILBOX_APP_ALLOWLIST_FILE` works too) when it names at least one address; else the list an administrator keeps in **Settings → Microsoft → Connected mailboxes → Mailboxes the app’s permission may read**; else nothing (app mode off). While the server setting is in use the card shows its list read-only with “Set by the server (MAILBOX_APP_ALLOWLIST)”, and a save is refused (409 ENV_OWNS_ALLOWLIST); the app’s own list is kept and applies again once the server setting is removed. A server setting that names no valid address is ignored, and the card says so.'
+    },
+    {
+      type: 'ul',
+      items: [
+        'One mailbox address per entry: no wildcards, no lists, at most 254 characters, at most 20 entries; addresses are stored lower-case and duplicates are folded.',
+        'Kept per environment, in this instance’s own settings (`mailboxes` key of `nivaro_settings_overrides`): it is never copied by a promotion, and an environment refresh keeps the target’s own list.',
+        'Only an administrator signed in as themselves in the browser may change it — never View-as, a run-as or named API key, a static token, a phone, a connected app or an MCP tool call (403 OWN_SESSION_ONLY).',
+        'Adding a mailbox widens what the app reads, so every change is written to the activity log (the list before and after, action `mailbox-allowlist`) and every administrator is notified.',
+        'Removing a mailbox that is read with the app’s permission stops it at its next read on every server; the card says so before you save and shows “Not read” on that mailbox’s row. Switch it to a signed-in account, or list it again, to read it.',
+        'Not available on a Hub shared deployment or in Nivaro Cloud. The tenant-wide check below and the readiness check use the same list.'
+      ]
     },
     {
       type: 'p',
@@ -37,7 +53,7 @@ export const connectedMailboxesDocs: DocSection = {
     {
       type: 'ul',
       items: [
-        'The card reads the app token once (and again on **Check again**) and says whether the app registration has **Mail.Read** as an application permission, and which mode each mailbox uses. With it granted, **Add a mailbox** reads an allow-listed address in app mode with no sign-in.',
+        'The card reads the app token once (and again on **Check again**) and says whether the app registration has **Mail.Read** as an application permission, and which mode each mailbox uses. With it granted, **Add a mailbox** reads a listed address in app mode with no sign-in.',
         'Switch a mailbox between the two modes on its row at any time. The read position (the Graph delta link), the date reading starts from and the list of messages already handed over are kept, so nothing is skipped or repeated.',
         '**Check access** reads the mailbox’s inbox once (a single GET) in the chosen mode and shows Microsoft’s exact answer — for example `403 ErrorAccessDenied`, which in app mode means the app has no Mail.Read application permission for that mailbox.',
         'A delegated sign-in that cannot read the mailbox is refused at connect time and nothing is stored; the reason comes back on the Settings page.',
@@ -81,12 +97,14 @@ export const connectedMailboxesDocs: DocSection = {
     { type: 'h2', id: 'connected-mailboxes-endpoints', text: 'Endpoints' },
     {
       type: 'pre',
-      code: `GET   /api/mailboxes                 # status + every mailbox (never the stored sign-in); app_mail_read = the app token's Mail.Read role (?fresh=1 checks again)
+      code: `GET   /api/mailboxes                 # status + every mailbox (never the stored sign-in); app_allowlist = the list in use, app_allowlist_state = where it comes from; app_mail_read = the app token's Mail.Read role (?fresh=1 checks again)
 POST  /api/mailboxes/connect         # { mailbox, returnTo? } → { url } of the Microsoft sign-in (PKCE); Origin must be this app's
 POST  /api/mailboxes                 # { mailbox, auth_mode: "app" } → { connection, check } (403 MAILBOX_NOT_ALLOWED off the allowlist)
 POST  /api/mailboxes/check           # { mailbox, auth_mode: "connected" | "app" } → { ok, detail, graph_status, graph_code }
 PATCH /api/mailboxes/:id             # { enabled?, auth_mode? }
-POST  /api/mailboxes/:id/disconnect  # forget the sign-in, read position and handed-over list`
+POST  /api/mailboxes/:id/disconnect  # forget the sign-in, read position and handed-over list
+PUT   /api/mailboxes/app-allowlist   # { app_allowlist: [addresses], base?: [the list you started from] } → { state, added, removed, stops_reading }
+                                     # 400 ALLOWLIST_INVALID (+ invalid[]) / ALLOWLIST_TOO_LONG, 409 ENV_OWNS_ALLOWLIST / APP_MODE_UNAVAILABLE / ALLOWLIST_STALE`
     },
     {
       type: 'note',

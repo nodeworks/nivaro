@@ -666,6 +666,47 @@ describe('fix round 1', () => {
     expect(calls).toHaveLength(0)
   })
 
+  it('the stored app-permission list feeds the reader when the env is unset; removing stops it', async () => {
+    delete process.env.MAILBOX_APP_ALLOWLIST
+    await db.schema.createTable('nivaro_settings_overrides', (t) => {
+      t.increments('id')
+      t.string('instance_key', 100)
+      t.text('data')
+      t.timestamp('updated_at')
+    })
+    try {
+      const { instanceKey } = await import('../../../services/instance-key.js')
+      await db('nivaro_settings_overrides').insert({
+        instance_key: instanceKey(),
+        data: JSON.stringify({ mailboxes: { app_allowlist: [MB] } })
+      })
+      await addConnection({ auth_mode: 'app', refresh_token: null, connected_user: null })
+      registerMailboxListener('ext', () => undefined)
+      const routes = {
+        'token:client_credentials': () => json({ access_token: 'app-at', expires_in: 3600 }),
+        [`${GRAPH}/users/`]: () => delta([msg('m1')], { delta: `${GRAPH}/users/x/delta?d=1` })
+      }
+      const first = fakeMicrosoft(routes)
+      const r = await runMailboxReadPass(deps(first.fetchImpl))
+      expect(r.connections[0]).toMatchObject({ ok: true, delivered: 1 })
+      // Off the list: the next read asks Microsoft for nothing and says why.
+      await db('nivaro_settings_overrides').update({
+        data: JSON.stringify({ mailboxes: { app_allowlist: ['other@example.com'] } })
+      })
+      const second = fakeMicrosoft(routes)
+      const r2 = await runMailboxReadPass(deps(second.fetchImpl))
+      expect(r2.connections[0].ok).toBe(false)
+      expect(r2.connections[0].error).toMatch(/not on the list of mailboxes/)
+      expect(second.calls).toHaveLength(0)
+      // An env list wins over the stored one.
+      process.env.MAILBOX_APP_ALLOWLIST = MB
+      const third = fakeMicrosoft(routes)
+      expect((await runMailboxReadPass(deps(third.fetchImpl))).connections[0].ok).toBe(true)
+    } finally {
+      await db.schema.dropTableIfExists('nivaro_settings_overrides')
+    }
+  })
+
   it('every outbound call refuses to follow a redirect', async () => {
     await addConnection()
     registerMailboxListener('ext', () => undefined)

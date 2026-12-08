@@ -1,5 +1,5 @@
 import type { Knex } from 'knex'
-import { appModeRefusal, mailboxAppRegistration } from './allowlist.js'
+import { appModeRefusalNow, mailboxAppRegistration } from './allowlist.js'
 import {
   type AppRegistration,
   appGraphToken,
@@ -100,9 +100,10 @@ export async function tokenForConnection(
 ): Promise<string> {
   const fetchImpl = deps.fetch ?? (globalThis.fetch as FetchLike)
   if (connectionMode(row) === 'app') {
-    // The deployment decides which mailboxes the app's own permission may read (checked on
-    // every read too, so taking an address off the list stops it at the next run).
-    const refusal = appModeRefusal(String(row.mailbox_address))
+    // Only the listed mailboxes may be read with the app's own permission (env, else this
+    // instance's setting; checked on every read, so taking an address off the list stops it at
+    // the next run on every process).
+    const refusal = await appModeRefusalNow(deps.k, String(row.mailbox_address))
     if (refusal) throw new MailboxError(refusal, 403, 'MAILBOX_NOT_ALLOWED')
   }
   if (connectionMode(row) === 'app')

@@ -5,7 +5,12 @@ import { isNivaroCloud } from '../deployment-mode.js'
 import { decryptValue, encryptValue } from '../encryption.js'
 import { graphAppCredentials } from '../graph-directory.js'
 import { registerReadinessCheck } from '../readiness.js'
-import { appModeAllowlist, mailboxAppRegistration, separateAppRegistration } from './allowlist.js'
+import {
+  type AppAllowlistState,
+  appAllowlistState,
+  mailboxAppRegistration,
+  separateAppRegistration
+} from './allowlist.js'
 import {
   type AppMailRead,
   type AppReach,
@@ -54,7 +59,7 @@ async function activeAdminIds(): Promise<string[]> {
 
 export async function notifyMailboxAdmins(
   app: FastifyInstance,
-  note: { subject: string; message: string }
+  note: { subject: string; message: string; why?: string }
 ): Promise<void> {
   const { notifyUser } = await import('../notification-channels.js')
   for (const id of await activeAdminIds().catch(() => [] as string[])) {
@@ -64,7 +69,7 @@ export async function notifyMailboxAdmins(
       category: 'system',
       target: { kind: 'external', url: '/settings?section=microsoft', action: 'review' },
       source: { kind: 'mailbox', label: 'Connected mailboxes' },
-      why: 'You are an administrator and a connected mailbox can no longer be read.'
+      why: note.why ?? 'You are an administrator and a connected mailbox can no longer be read.'
     }).catch(() => undefined)
   }
 }
@@ -107,8 +112,11 @@ export type MailboxStatus = {
   configured: boolean
   /** How many extension listeners hear new messages (0 = messages wait in the mailbox). */
   listeners: number
-  /** The deployment's MAILBOX_APP_ALLOWLIST: the only mailboxes app mode may read (empty = off). */
+  /** The effective allowlist (env MAILBOX_APP_ALLOWLIST, else this instance's setting): the only
+   *  mailboxes app mode may read (empty = off). */
   app_allowlist: string[]
+  /** Where that list comes from and whether the card may edit it. Null where unavailable. */
+  app_allowlist_state: AppAllowlistState | null
   /** Whether the app token carries the APPLICATION permission Mail.Read (add a mailbox by its
    *  address, no sign-in). Null = not asked: no registration, or no allowlist (app mode off). */
   app_mail_read: AppMailRead | null
@@ -160,6 +168,7 @@ export async function mailboxStatus(opts: { fresh?: boolean } = {}): Promise<Mai
       configured: false,
       listeners: 0,
       app_allowlist: [],
+      app_allowlist_state: null,
       app_mail_read: null,
       app_reach: null,
       app_separate_registration: false,
@@ -168,7 +177,8 @@ export async function mailboxStatus(opts: { fresh?: boolean } = {}): Promise<Mai
   const reg = await graphAppCredentials().catch(() => null)
   const configured = Boolean(reg?.tenant && reg.clientId && reg.secret)
   const connections = (await mailboxTablesReady(db)) ? await publicConnections() : []
-  const allowlist = appModeAllowlist()
+  const allowState = await appAllowlistState(db)
+  const allowlist = allowState.list
   const appReg =
     reg && configured && allowlist.length > 0
       ? await mailboxAppRegistration(async () => reg).catch(() => null)
@@ -182,6 +192,7 @@ export async function mailboxStatus(opts: { fresh?: boolean } = {}): Promise<Mai
       m.activeMailboxListenerCount()
     ),
     app_allowlist: allowlist,
+    app_allowlist_state: allowState,
     app_mail_read: appMailRead,
     app_reach: appReach,
     app_separate_registration: separateAppRegistration(),
@@ -216,7 +227,7 @@ export function registerMailboxReadiness(): void {
       // App mode in use: does its permission reach past the list? (security review M4)
       const appInUse = (rows ?? []).some((c) => c.enabled && c.auth_mode === 'app')
       if (!appInUse) return judged
-      const allowlist = appModeAllowlist()
+      const allowlist = (await appAllowlistState(db)).list
       const reg = await graphAppCredentials().catch(() => null)
       const appReg = reg ? await mailboxAppRegistration(async () => reg).catch(() => null) : null
       const mailRead = appReg ? await appMailReadPermission(appReg).catch(() => null) : null

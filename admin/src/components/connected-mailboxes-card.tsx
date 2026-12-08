@@ -1,5 +1,6 @@
+import { toastError } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Inbox, Loader2, ShieldAlert } from 'lucide-react'
+import { CheckCircle2, Inbox, Loader2, Lock, ShieldAlert, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -35,12 +36,28 @@ type Connection = {
   failed_by?: Record<string, number>
 }
 
+/** Where the app-permission list comes from (env MAILBOX_APP_ALLOWLIST wins over the setting). */
+type AllowlistState = {
+  list: string[]
+  source: 'env' | 'setting' | 'none'
+  /** The server's env sets the list: shown read-only. */
+  locked: boolean
+  env_name: string
+  /** The env is set but names no valid address: ignored. */
+  env_ignored: boolean
+  /** This app's own saved list (kept while the env wins). */
+  stored: string[]
+  /** App permission cannot be used here (shared deployment). */
+  unavailable: string | null
+}
+
 type Status = {
   available: boolean
   reason: string | null
   configured: boolean
   listeners: number
   app_allowlist: string[]
+  app_allowlist_state?: AllowlistState | null
   /** Does the app token carry application Mail.Read? null = not asked (app mode off here). */
   app_mail_read: { state: 'granted' | 'missing' | 'unknown'; detail: string | null } | null
   /** One mailbox NOT on the allowlist probed with the app's token: tenant_wide = it read. */
@@ -277,12 +294,18 @@ function MailboxRow({
   c,
   onChanged,
   onConnect,
-  appAllowed
+  appAllowed,
+  notListedReason,
+  notListedFix
 }: {
   c: Connection
   onChanged: () => void
   onConnect: (mailbox: string) => void
   appAllowed: boolean
+  /** Why app mode may not read this address. */
+  notListedReason: string
+  /** What to do about it. */
+  notListedFix: string
 }) {
   const [check, setCheck] = useState<Check | null>(null)
   const [confirming, setConfirming] = useState(false)
@@ -376,7 +399,20 @@ function MailboxRow({
         </div>
       </div>
 
-      {c.last_error && (
+      {c.auth_mode === 'app' && c.enabled && !appAllowed && (
+        <div
+          className='flex items-start gap-2 rounded-md bg-amber-50 px-2.5 py-2 text-[11.5px] text-amber-900 dark:bg-amber-400/10 dark:text-amber-100'
+          data-mailbox-unlisted
+        >
+          <ShieldAlert className='mt-px h-3.5 w-3.5 shrink-0' aria-hidden />
+          <span className='min-w-0 break-words'>
+            Not read: {notListedReason}{' '}
+            <span className='text-amber-800 dark:text-amber-200/80'>{notListedFix}</span>
+          </span>
+        </div>
+      )}
+
+      {c.last_error && !(c.auth_mode === 'app' && !appAllowed) && (
         <div
           className='flex items-start gap-2 rounded-md bg-amber-50 px-2.5 py-2 text-[11.5px] text-amber-900 dark:bg-amber-400/10 dark:text-amber-100'
           data-mailbox-error
@@ -406,9 +442,7 @@ function MailboxRow({
               return
             }
             if (m === 'app' && !appAllowed) {
-              toast.error(
-                `${c.mailbox_address} is not in this server's MAILBOX_APP_ALLOWLIST, so the app's own permission may not read it.`
-              )
+              toast.error(notListedReason)
               return
             }
             patch.mutate({ auth_mode: m })
@@ -457,6 +491,282 @@ function MailboxRow({
 
       {check && <CheckResult check={check} />}
     </li>
+  )
+}
+
+/** One address per entry, the same rule the server applies (no wildcards, ≤ 254 characters). */
+function entryProblem(raw: string, list: string[]): string | null {
+  const v = raw.trim().toLowerCase()
+  if (!v) return null
+  if (/[*?%]/.test(v)) return 'List exact addresses. Wildcards are not allowed.'
+  if (/[\s,;]/.test(v)) return 'One address at a time.'
+  if (v.length > 254 || !/^[a-z0-9.!#$%&'*+=?^_`{|}~-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(v))
+    return 'Enter one mailbox address, like shared-inbox@company.com.'
+  if (list.includes(v)) return 'Already on the list.'
+  if (list.length >= 20) return 'At most 20 mailboxes may be listed.'
+  return null
+}
+
+const sameList = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((x, i) => x === b[i])
+
+function AddressChip({ address, onRemove }: { address: string; onRemove?: () => void }) {
+  return (
+    <li
+      className='inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 py-0.5 pl-2 text-[12px] text-slate-700 dark:border-border dark:bg-muted/60 dark:text-foreground'
+      style={{ paddingRight: onRemove ? 2 : 8 }}
+      data-allowlist-entry={address}
+    >
+      <span className='min-w-0 truncate'>{address}</span>
+      {onRemove && (
+        <button
+          type='button'
+          onClick={onRemove}
+          aria-label={`Remove ${address}`}
+          className='inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 dark:hover:bg-muted dark:hover:text-foreground'
+        >
+          <X className='h-3 w-3' aria-hidden />
+        </button>
+      )}
+    </li>
+  )
+}
+
+/**
+ * The mailboxes the app's own permission may read. Set by the server (env
+ * MAILBOX_APP_ALLOWLIST, read-only here) or kept as this app's own list, which an
+ * administrator edits here: every change is logged and told to every administrator.
+ */
+function AppAllowlistEditor({
+  state,
+  connections,
+  onSaved
+}: {
+  state: AllowlistState
+  connections: Connection[]
+  onSaved: (state: AllowlistState) => void
+}) {
+  const [draft, setDraft] = useState<string[] | null>(null)
+  const [entry, setEntry] = useState('')
+  const [problem, setProblem] = useState<string | null>(null)
+  const list = draft ?? state.stored
+  const dirty = draft !== null && !sameList(draft, state.stored)
+  const save = useMutation({
+    mutationFn: (next: string[]) =>
+      api
+        .put('/mailboxes/app-allowlist', { app_allowlist: next, base: state.stored })
+        .then((r) => r.data.data as { state: AllowlistState; stops_reading: string[] }),
+    onSuccess: (data) => {
+      setDraft(null)
+      onSaved(data.state)
+      toast.success(
+        data.stops_reading.length
+          ? `List saved. ${data.stops_reading.join(', ')} is no longer read. Every administrator was told.`
+          : 'List saved. Every administrator was told.'
+      )
+    },
+    onError: (err) => {
+      const code = (err as { response?: { data?: { code?: string } } })?.response?.data?.code
+      toastError(err, 'Could not save the list')
+      if (code === 'ALLOWLIST_STALE' || code === 'ENV_OWNS_ALLOWLIST') {
+        setDraft(null)
+        onSaved(state)
+      }
+    }
+  })
+
+  if (state.unavailable)
+    return (
+      <p className='text-[11.5px] text-slate-500 dark:text-muted-foreground' data-allowlist-off>
+        {state.unavailable}
+      </p>
+    )
+
+  const add = () => {
+    const p = entryProblem(entry, list)
+    const v = entry.trim().toLowerCase()
+    if (p || !v) {
+      setProblem(p ?? 'Enter one mailbox address, like shared-inbox@company.com.')
+      return
+    }
+    setDraft([...list, v])
+    setEntry('')
+    setProblem(null)
+  }
+  const added = list.filter((a) => !state.stored.includes(a))
+  const removed = state.stored.filter((a) => !list.includes(a))
+  const stops = connections
+    .filter(
+      (c) => c.enabled && c.auth_mode === 'app' && removed.includes(c.mailbox_address.toLowerCase())
+    )
+    .map((c) => c.mailbox_address)
+
+  return (
+    <section
+      aria-labelledby='mailbox-allowlist-title'
+      className='space-y-2 rounded-md border border-slate-200 px-3 py-2.5 dark:border-border'
+      data-mailbox-allowlist-editor={state.locked ? 'locked' : 'editable'}
+    >
+      <div className='flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1'>
+        <h3
+          id='mailbox-allowlist-title'
+          className='text-[12px] font-medium text-slate-700 dark:text-foreground'
+        >
+          Mailboxes the app’s permission may read
+        </h3>
+        {state.locked && (
+          <span
+            className='inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-muted-foreground'
+            data-allowlist-source='env'
+          >
+            <Lock className='h-3 w-3' aria-hidden />
+            Set by the server ({state.env_name})
+          </span>
+        )}
+      </div>
+      <p className='max-w-[72ch] text-[11.5px] text-slate-500 dark:text-muted-foreground'>
+        {state.locked
+          ? 'Whoever runs the server decides this list. Change it there.'
+          : 'Only these mailboxes may be read with the app’s own permission. Adding one widens what the app reads, so every change is logged and every administrator is told.'}
+      </p>
+      {state.env_ignored && (
+        <p className='text-[11.5px] text-amber-800 dark:text-amber-200' data-allowlist-env-ignored>
+          The server’s {state.env_name} names no valid mailbox address, so it is ignored and this
+          list applies.
+        </p>
+      )}
+
+      {(state.locked ? state.list : list).length > 0 ? (
+        <ul className='flex flex-wrap gap-1.5' aria-label='Listed mailboxes'>
+          {(state.locked ? state.list : list).map((a) => (
+            <AddressChip
+              key={a}
+              address={a}
+              onRemove={
+                state.locked || save.isPending
+                  ? undefined
+                  : () => setDraft(list.filter((x) => x !== a))
+              }
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className='text-[11.5px] text-slate-500 dark:text-muted-foreground' data-allowlist-empty>
+          No mailbox is listed, so the app’s own permission reads nothing.
+        </p>
+      )}
+
+      {state.locked && state.stored.length > 0 && !sameList(state.stored, state.list) && (
+        <p className='text-[11px] text-slate-500 dark:text-muted-foreground'>
+          This app’s own list ({state.stored.join(', ')}) applies again once the server setting is
+          removed.
+        </p>
+      )}
+
+      {!state.locked && (
+        <div className='space-y-1'>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Label htmlFor='mailbox-allowlist-add' className='sr-only'>
+              Mailbox to list
+            </Label>
+            <Input
+              id='mailbox-allowlist-add'
+              type='email'
+              value={entry}
+              onChange={(e) => {
+                setEntry(e.target.value)
+                setProblem(null)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  add()
+                }
+              }}
+              placeholder='mailbox@company.com'
+              autoComplete='off'
+              aria-invalid={problem ? true : undefined}
+              aria-describedby={problem ? 'mailbox-allowlist-problem' : undefined}
+              disabled={save.isPending || list.length >= 20}
+              className='h-8 min-w-0 flex-1 basis-40 text-[12px] aria-[invalid=true]:border-rose-400 sm:max-w-[320px] dark:aria-[invalid=true]:border-rose-400/70'
+            />
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              className='h-7 text-[12px]'
+              onClick={add}
+              disabled={save.isPending || !entry.trim()}
+              data-allowlist-add
+            >
+              Add to list
+            </Button>
+          </div>
+          {problem && (
+            <p
+              id='mailbox-allowlist-problem'
+              role='alert'
+              className='text-[11.5px] text-rose-700 dark:text-rose-300'
+            >
+              {problem}
+            </p>
+          )}
+        </div>
+      )}
+
+      {dirty && (
+        <div
+          className='space-y-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-border dark:bg-white/[0.03]'
+          data-allowlist-pending
+        >
+          <ul className='space-y-0.5 text-[11.5px] text-slate-700 dark:text-foreground'>
+            {added.length > 0 && (
+              <li>
+                <span className='font-medium'>Adds</span> {added.join(', ')}: the app may read
+                {added.length === 1 ? ' it' : ' them'} once the list is saved.
+              </li>
+            )}
+            {removed.length > 0 && (
+              <li>
+                <span className='font-medium'>Removes</span> {removed.join(', ')}.
+              </li>
+            )}
+            {stops.length > 0 && (
+              <li className='text-amber-800 dark:text-amber-200' data-allowlist-stops>
+                {stops.join(', ')} {stops.length === 1 ? 'is' : 'are'} read with the app’s
+                permission now and will stop being read.
+              </li>
+            )}
+          </ul>
+          <div className='flex flex-wrap gap-2'>
+            <Button
+              type='button'
+              size='sm'
+              className='h-7 bg-nvr-cyan text-[12px] text-white hover:bg-nvr-cyan/90'
+              onClick={() => save.mutate(list)}
+              disabled={save.isPending}
+              data-allowlist-save
+            >
+              {save.isPending && <Loader2 className='mr-1 h-3 w-3 animate-spin' aria-hidden />}
+              Save list
+            </Button>
+            <Button
+              type='button'
+              size='sm'
+              variant='ghost'
+              className='h-7 text-[12px]'
+              onClick={() => {
+                setDraft(null)
+                setProblem(null)
+              }}
+              disabled={save.isPending}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -536,9 +846,22 @@ export function ConnectedMailboxesCard() {
 
   const trimmed = address.trim()
   const looksLikeAddress = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)
-  const broken = s.connections.some((c) => c.enabled && (c.last_error || c.failed_messages > 0))
   const allowlist = s.app_allowlist ?? []
+  const allowState = s.app_allowlist_state ?? null
   const appAllowedFor = (mailbox: string) => allowlist.includes(mailbox.trim().toLowerCase())
+  const notListed = (mailbox: string) =>
+    allowState?.unavailable
+      ? allowState.unavailable
+      : allowState?.source === 'env'
+        ? `${mailbox} is not in this server's ${allowState.env_name}, so the app's own permission may not read it.`
+        : `${mailbox} is not on the list of mailboxes the app's own permission may read.`
+  const broken = s.connections.some(
+    (c) =>
+      c.enabled &&
+      (c.last_error ||
+        c.failed_messages > 0 ||
+        (c.auth_mode === 'app' && !appAllowedFor(c.mailbox_address)))
+  )
   const appReady = allowlist.length > 0 && s.app_mail_read?.state === 'granted'
   const mode: Mode = picked ?? (appReady ? 'app' : 'connected')
   const inUse = modesInUse(s.connections)
@@ -631,6 +954,14 @@ export function ConnectedMailboxesCard() {
               onChanged={refresh}
               onConnect={setPendingConnect}
               appAllowed={appAllowedFor(c.mailbox_address)}
+              notListedReason={notListed(c.mailbox_address)}
+              notListedFix={
+                allowState?.unavailable
+                  ? 'Switch it to a signed-in account.'
+                  : allowState?.locked
+                    ? 'Ask whoever runs the server to list it, or switch it to a signed-in account.'
+                    : 'List it below, or switch it to a signed-in account.'
+              }
             />
           ))}
         </ul>
@@ -641,6 +972,14 @@ export function ConnectedMailboxesCard() {
           No extension listens for mailbox messages yet. The sign-in is kept alive; messages stay in
           the mailbox and are read once one does.
         </p>
+      )}
+
+      {allowState && (
+        <AppAllowlistEditor
+          state={allowState}
+          connections={s.connections}
+          onSaved={() => refresh()}
+        />
       )}
 
       {s.configured && (
@@ -667,23 +1006,23 @@ export function ConnectedMailboxesCard() {
           <p className='text-[11.5px] text-slate-500 dark:text-muted-foreground'>
             {mode === 'connected'
               ? 'Sign in once in the browser as someone with full access to the mailbox. Needs the delegated Mail.Read.Shared permission on the app. Company sign-in policy may ask for a new sign-in now and then — Nivaro tells administrators when it does.'
-              : 'Reads with the app’s own token, no sign-in. Needs Mail.Read as an APPLICATION permission with admin consent — which lets the app read EVERY mailbox in the tenant unless an Exchange application access policy limits it. Only the mailboxes the server lists may be read this way.'}
+              : 'Reads with the app’s own token, no sign-in. Needs Mail.Read as an APPLICATION permission with admin consent — which lets the app read EVERY mailbox in the tenant unless an Exchange application access policy limits it. Only the mailboxes on the list above may be read this way.'}
           </p>
-          {mode === 'app' && (
-            <p
-              className={cn(
-                'text-[11.5px]',
-                allowlist.length
-                  ? 'text-slate-600 dark:text-muted-foreground'
-                  : 'text-amber-800 dark:text-amber-200'
-              )}
-              data-mailbox-allowlist
-            >
-              {allowlist.length
-                ? `This server allows: ${allowlist.join(', ')}`
-                : 'App permission is off on this server (MAILBOX_APP_ALLOWLIST names no mailbox).'}
-            </p>
-          )}
+          {mode === 'app' &&
+            (allowlist.length === 0 || (looksLikeAddress && !appAllowedFor(trimmed))) && (
+              <p
+                className='text-[11.5px] text-amber-800 dark:text-amber-200'
+                data-mailbox-allowlist
+              >
+                {allowState?.unavailable
+                  ? allowState.unavailable
+                  : allowlist.length === 0
+                    ? 'No mailbox is listed for the app’s permission yet: list it above first.'
+                    : allowState?.locked
+                      ? `${trimmed.toLowerCase()} is not on the server’s list above. Ask whoever runs the server to add it.`
+                      : `${trimmed.toLowerCase()} is not on the list above: list it there first.`}
+              </p>
+            )}
           {mode === 'app' && (
             <AppPermissionLine
               status={s.app_mail_read}
