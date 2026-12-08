@@ -10,6 +10,7 @@ import {
 import type React from 'react'
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { cn } from '../../../lib/utils'
+import type { PartnerMark } from '../chat-core'
 import { MutedTalkingHint, PoorConnectionBanner, QualityBars, SpeakingRing } from './HuddleAudioUi'
 import { HuddleCallBar } from './HuddleCallBar'
 import { HuddleVideoGrid } from './HuddleCamera'
@@ -205,12 +206,15 @@ export function HuddleStage({
   room,
   me,
   huddle,
-  renderAvatar
+  renderAvatar,
+  outside = null
 }: {
   room: string
   me: { id: string; name: string } | null
   huddle: HuddleHandle
   renderAvatar: (id: string, name: string | null) => React.ReactNode
+  /** Vendor chat part 2: the room is shared with an outside organisation (RoomSummary.outside). */
+  outside?: Pick<PartnerMark, 'noun' | 'org_name'> | null
 }) {
   const { state, inThis } = huddle
   // #2845 speaking + order, #2848 link quality
@@ -261,7 +265,14 @@ export function HuddleStage({
       data-huddle-stage
       data-huddle-mode={state.mode}
     >
-      <HuddleCallBar room={room} me={me} huddle={huddle} pip={pip} renderAvatar={renderAvatar} />
+      <HuddleCallBar
+        room={room}
+        me={me}
+        huddle={huddle}
+        pip={pip}
+        renderAvatar={renderAvatar}
+        outside={outside}
+      />
       <div className='mt-1.5 flex flex-wrap items-center gap-1 text-[11px]' data-huddle-people>
         {me && (
           <Person

@@ -2262,6 +2262,7 @@ export function ChatRoomView({
         me={me}
         huddle={huddle}
         renderAvatar={(id, name) => <Avatar id={id} name={name} size={18} presence={false} />}
+        outside={roomInfo?.outside ?? null}
       />
       {searchOpen && (
         <div className={cn('shrink-0 border-b px-3 py-1.5', th.divider)}>
