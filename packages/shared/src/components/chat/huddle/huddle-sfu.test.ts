@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 
 // A fake livekit-client: the Room records how it was asked to connect.
-const lk = vi.hoisted(() => ({ connects: [] as unknown[][] }))
+const lk = vi.hoisted(() => ({
+  connects: [] as unknown[][],
+  handlers: new Map<string, (...a: unknown[]) => void>()
+}))
 vi.mock('livekit-client', () => {
   class Room {
     state = 'connected'
     localParticipant = { identity: 'me' }
-    on() {
+    on(ev: string, fn: (...a: unknown[]) => void) {
+      lk.handlers.set(ev, fn)
       return this
     }
     async connect(...args: unknown[]) {
@@ -29,7 +33,13 @@ vi.mock('livekit-client', () => {
   }
 })
 
-import { MESH_OVERLAP_MS, routeSfuTrack, SfuSession, socketFromIdentity } from './huddle-sfu'
+import {
+  MESH_OVERLAP_MS,
+  ROOM_DELETED,
+  routeSfuTrack,
+  SfuSession,
+  socketFromIdentity
+} from './huddle-sfu'
 
 describe('huddle-sfu (#2859)', () => {
   it('maps a LiveKit identity back to the socket id the roster keys on', () => {
@@ -77,5 +87,20 @@ describe('SfuSession relay-only (outside rooms)', () => {
     lk.connects.length = 0
     await new SfuSession().connect(cfg, events)
     expect(lk.connects[0]?.[2]).toEqual({ autoSubscribe: true })
+  })
+})
+
+// Review I-A: the store must tell a moved call (ROOM_DELETED) from a dropped link.
+describe('SfuSession disconnect reason', () => {
+  it("hands LiveKit's disconnect reason to the store; a closed session says nothing", async () => {
+    const seen: unknown[] = []
+    const events = { onTrack() {}, onTrackEnd() {}, onDisconnected: (r?: number) => seen.push(r) }
+    const s = new SfuSession()
+    await s.connect({ url: 'wss://m', token: 'T', room: 'r', identity: 'U#S', ttl_s: 1 }, events)
+    lk.handlers.get('dc')?.(ROOM_DELETED)
+    expect(seen).toEqual([5])
+    s.disconnect()
+    lk.handlers.get('dc')?.(ROOM_DELETED)
+    expect(seen).toEqual([5])
   })
 })

@@ -117,6 +117,18 @@ describe('reconcileRoom (one room, on every roster change)', () => {
     expect(w.removed).toEqual(['U-VENDOR#partner:old-seat'])
   })
 
+  it('a removal moves the call to a fresh media room; nothing removed, nothing moved (I-A)', async () => {
+    const w = world()
+    const rotated: string[] = []
+    const deps = { ...w.deps, rotate: async (room: string) => void rotated.push(room) }
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:replayed'])
+    w.call(B, 'S2', [['U-STAFF', 'sock2']])
+    const r = createOutsideReconciler(deps)
+    await r.reconcileRoom(A)
+    await r.reconcileRoom(B)
+    expect(rotated).toEqual([A])
+  })
+
   it('removes a seated person who may no longer call there (no access / read-only)', async () => {
     const w = world()
     w.call(A, 'S1', [

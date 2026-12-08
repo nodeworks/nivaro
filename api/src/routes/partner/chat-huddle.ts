@@ -201,7 +201,8 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     const { ops } = seatOps()
     const why = await ops.callRefusal(user, room)
     if (!why) return null
-    await ops.leave(seat, user, room)
+    // The seat leaves and the call moves to a fresh media room (review I-A).
+    await ops.dropForAccess(seat, user, room)
     if (why === 'read-only') return reply.code(409).send(huddleRefusedBody('read-only'))
     throw refuse('NOT_FOUND')
   }

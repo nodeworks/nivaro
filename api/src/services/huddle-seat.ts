@@ -93,6 +93,8 @@ export interface HuddleSeatOps {
   /** Re-ask canSeeRoom and the read-only rule; refused = the seat is told why (`no-access` or
    *  `read-only`) and leaves. */
   stillAllowed(seat: string, user: User, room: string): Promise<boolean>
+  /** The seat leaves for lost access / read-only; an outside call moves to a fresh media room. */
+  dropForAccess(seat: string, user: User, room: string): Promise<void>
   /** canSeeRoom, and in an outside room not read-only for the person (join, ring, token). */
   mayCall(user: User, room: string): Promise<boolean>
   /** Why not (`no-access` | `read-only`), or null — mayCall with its reason. */
@@ -112,6 +114,44 @@ async function isOutsideRoomLazy(room: string): Promise<boolean> {
 /** Is `room` an outside room, per the deps (tests) or the lookup. */
 export async function huddleRoomIsOutside(deps: Pick<HuddleDeps, 'outside'>, room: string) {
   return deps.outside ? deps.outside(room) : isOutsideRoomLazy(room)
+}
+
+/**
+ * Move a running outside call onto a fresh LiveKit room (review I-A). LiveKit refreshes a
+ * connected participant's token, and that token stays good for its whole life, so a person the
+ * media server removed could reconnect with it again and again. The room name is bound to the
+ * huddle SESSION: a new session id gives the call a new room, the old room is closed for
+ * everyone in it, and the remaining seats are told to fetch a token for the new one (staff: a
+ * value-free `huddle:session` socket event; vendors: their value-free `chat_huddle` frame — both
+ * clients also follow a ROOM_DELETED disconnect by asking for a fresh token). A kept token names
+ * only the closed room; the token routes hand the new room only to a live seat. Answers the new
+ * session id, or null when the room has no running call.
+ */
+export async function rotateOutsideCall(
+  io: Pick<Server, 'to'>,
+  scope: HuddleScope,
+  deps: HuddleDeps,
+  room: string
+): Promise<string | null> {
+  const tenant = scope.tenantNow()
+  const old = await huddleSession(deps.redis, tenant, room)
+  if (!old) return null
+  if ((await huddlePeers(deps.redis, tenant, room)).length === 0) return null
+  const next = randomBytes(12).toString('base64url')
+  // The new session first: a token asked for from now on names the new room.
+  const k = huddleKeys(tenant, room)
+  await deps.redis.set(k.session, next, 'EX', HUDDLE_KEY_TTL_S)
+  const h = scope.scopedRoomNow(`huddle:${room}`)
+  if (h) io.to(h).emit('huddle:session', { room })
+  deps.outsideNotify?.(room)
+  if (deps.sfuEvict) {
+    try {
+      await deps.sfuEvict({ tenant, room, session: old, identity: null })
+    } catch (err) {
+      deps.warn({ err, room }, 'huddle: closing the old outside media room failed')
+    }
+  }
+  return next
 }
 
 export function createSeatOps(
@@ -449,8 +489,19 @@ export function createSeatOps(
     const refused = await callRefusal(user, room)
     if (!refused) return true
     sink.toSeat(seat, 'huddle:denied', { room, reason: refused })
-    await leave(seat, user, room)
+    await dropForAccess(seat, user, room)
     return false
+  }
+
+  /** A seat whose person may no longer call there leaves; in an outside room the call then moves
+   *  to a fresh media room, so a token the person kept opens nothing (review I-A). */
+  async function dropForAccess(seat: string, user: User, room: string): Promise<void> {
+    await leave(seat, user, room)
+    if (await huddleRoomIsOutside(deps, room)) {
+      await rotateOutsideCall(io, scope, deps, room).catch((err) =>
+        deps.warn({ err, room }, 'huddle: moving the outside call failed')
+      )
+    }
   }
 
   async function ownerOf(room: string, seat: string): Promise<string | null> {
@@ -511,5 +562,16 @@ export function createSeatOps(
     }
   }
 
-  return { join, leave, ping, state, broadcast, ownerOf, stillAllowed, mayCall, callRefusal }
+  return {
+    join,
+    leave,
+    ping,
+    state,
+    broadcast,
+    ownerOf,
+    stillAllowed,
+    dropForAccess,
+    mayCall,
+    callRefusal
+  }
 }

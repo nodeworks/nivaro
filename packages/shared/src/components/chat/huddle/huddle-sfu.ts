@@ -27,14 +27,19 @@ export interface SfuTokenConfig {
   relay_only?: boolean
 }
 
+/** LiveKit's DisconnectReason.ROOM_DELETED: the room was closed — the call ended, or (outside
+ *  rooms, review I-A) it moved to a fresh room after someone was removed. */
+export const ROOM_DELETED = 5
+
 /** Which slot a remote track fills: the voice, the camera tile or the shared screen. */
 export type SfuSource = 'mic' | 'camera' | 'screen'
 
 export interface SfuEvents {
   onTrack(socket: string, source: SfuSource, stream: MediaStream): void
   onTrackEnd(socket: string, source: SfuSource): void
-  /** The media server closed the link (or it failed for good). */
-  onDisconnected(): void
+  /** The media server closed the link (or it failed for good). `reason` = LiveKit's
+   *  DisconnectReason when it gave one (ROOM_DELETED: the call may have moved, review I-A). */
+  onDisconnected(reason?: number): void
   /** The link to the media server dropped and is being restored (#2849 counts these). */
   onReconnecting?(): void
 }
@@ -141,8 +146,8 @@ export class SfuSession {
         deliver(pub.track, participant)
       })
       .on(lk.RoomEvent.Reconnecting, () => events.onReconnecting?.())
-      .on(lk.RoomEvent.Disconnected, () => {
-        if (!this.closed) events.onDisconnected()
+      .on(lk.RoomEvent.Disconnected, (reason?: number) => {
+        if (!this.closed) events.onDisconnected(reason)
       })
     await room.connect(cfg.url, cfg.token, {
       autoSubscribe: true,

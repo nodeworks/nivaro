@@ -423,6 +423,27 @@ describe('partner huddle doorway', () => {
     expect(sfu.deleted.at(-1)?.[0]).toMatchObject({ livekit_url: 'wss://vendors.example' })
   })
 
+  it('an access-loss eviction moves the call to a fresh media room (review I-A)', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.USER_A3, fx.STAFF])
+    const a = (await post('/join', { room: r, relay: true })).json().data.self as string
+    const b = (await post('/join', { room: r, relay: true }, fx.USER_A3)).json().data.self as string
+    const tokenFor = (seat: string, user: string) =>
+      get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}&relay=1`, user)
+    const before = (await tokenFor(b, fx.USER_A3)).json().data.room as string
+    sfu.deleted.length = 0
+    await d('nivaro_chat_memberships').where({ room: r, user: fx.USER_A.toUpperCase() }).del()
+    chat.clearChatCaches()
+    expect((await post('/ping', { room: r, seat: a })).statusCode).toBe(404)
+    // The old media room is closed for everyone in it (the evicted person's kept token names it).
+    expect(sfu.deleted.map((x) => x[1])).toContain(before)
+    // The remaining seat gets a token for a NEW room; the evicted seat gets none.
+    const after = await tokenFor(b, fx.USER_A3)
+    expect(after.statusCode).toBe(200)
+    expect(after.json().data.room).not.toBe(before)
+    expect(after.json().data.room.slice(0, 16)).toBe(before.slice(0, 16)) // same nvr-o<tag>-
+    expect((await tokenFor(a, fx.USER_A)).statusCode).toBe(404)
+  })
+
   it('evicts on the next ping once access is lost', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
     const seat = (await post('/join', { room: r, relay: true })).json().data.self as string

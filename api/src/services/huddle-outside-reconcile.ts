@@ -75,6 +75,9 @@ export interface OutsideReconcileDeps {
   listParticipants(s: SfuServer, room: string): Promise<string[]>
   removeParticipant(s: SfuServer, room: string, identity: string): Promise<void>
   deleteRoom(s: SfuServer, room: string): Promise<void>
+  /** Move the call to a fresh media room (huddle-seat.ts rotateOutsideCall): anyone removed
+   *  here could otherwise reconnect with the token LiveKit refreshed for them (review I-A). */
+  rotate?(room: string): Promise<unknown>
   /** Outside servers this process stopped using that are still inside their window (never the
    *  current one): our rooms on them are closed on every sweep (security review of M-3). */
   retired?(current: SfuServer | null): SfuServer[]
@@ -149,6 +152,15 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
       } catch (err) {
         deps.warn({ err, room }, 'huddle: removing an outside call participant failed; next tick')
       }
+    }
+    // Review I-A: a removed person still holds the token LiveKit refreshed for them and could
+    // reconnect at once; the call moves to a fresh room their token does not name.
+    if (removed && deps.rotate) {
+      await deps
+        .rotate(room)
+        .catch((err) =>
+          deps.warn({ err, room }, 'huddle: moving the outside call to a fresh room failed')
+        )
     }
     return { ok: true, removed }
   }
@@ -320,6 +332,31 @@ export function defaultOutsideReconcileDeps(app: FastifyInstance): OutsideReconc
     removeParticipant: (s, room, identity) => sfuRemoveParticipant(s, room, identity),
     deleteRoom: (s, room) => sfuDeleteRoom(s, room),
     retired: (current) => retiredOutsideServers(current),
+    async rotate(room) {
+      const [{ defaultHuddleDeps }, { rotateOutsideCall }, { getIo }, { tenantScopedRoom }] =
+        await Promise.all([
+          import('./huddle.js'),
+          import('./huddle-seat.js'),
+          import('./io-holder.js'),
+          import('./tenant-rooms.js')
+        ])
+      // The socket server is read at the moment of the move (null = staff are told by the
+      // ROOM_DELETED disconnect alone).
+      const live = (getIo() ?? (app as { io?: unknown }).io) as
+        | Pick<import('socket.io').Server, 'to'>
+        | undefined
+      const io = { to: (r: string) => (live ? live.to(r) : { emit: () => true }) } as never
+      return rotateOutsideCall(
+        io,
+        {
+          scopedRoom: async (r) => tenantScopedRoom(r),
+          scopedRoomNow: (r) => tenantScopedRoom(r),
+          tenantNow: () => currentTenantKey()
+        },
+        defaultHuddleDeps(app),
+        room
+      )
+    },
     async callRefusal(userId, room) {
       const { getUser } = await import('./users.js')
       const user = (await getUser(userId)) as User | undefined

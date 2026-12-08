@@ -26,6 +26,7 @@ import { huddleLive } from './huddle-live'
 import { aggregateQuality, type LinkSummary } from './huddle-quality'
 import {
   MESH_OVERLAP_MS,
+  ROOM_DELETED,
   SfuSession,
   type SfuSource,
   type SfuStats,
@@ -188,6 +189,8 @@ interface PeerLink {
 
 type Listener = () => void
 
+export { ROOM_DELETED } from './huddle-sfu'
+
 /**
  * The huddle:join payload. `relay: true` tells the server this client connects relay only when a
  * call's token says so (huddle-sfu.ts, `relay_only`): calls with vendors (outside rooms) refuse
@@ -297,6 +300,10 @@ class HuddleStore {
       ),
       // #2859: the huddle outgrew the mesh — everyone moves to the SFU.
       transport.on('huddle:mode', (p: { room: string; mode: HuddleMode }) => this.onMode(p)),
+      // Review I-A: an outside call moved to a fresh media room (someone was removed).
+      transport.on('huddle:session', (p: { room: string }) => {
+        if (p?.room === this.state.room) void this.moveSfu()
+      }),
       // A reconnect is a new server socket: join again and rebuild every link.
       transport.on('auth:ok', () => {
         if (this.state.room && this.state.status === 'live') {
@@ -543,8 +550,14 @@ class HuddleStore {
         onReconnecting: () => {
           if (this.sfu === session) this.iceFailed++
         },
-        onDisconnected: () => {
+        onDisconnected: (reason) => {
           if (this.sfu !== session) return
+          // The room was closed: the call may have moved to a fresh room (review I-A) — ask for a
+          // token for it; a call that really ended has none for this seat, and ends here.
+          if (reason === ROOM_DELETED) {
+            void this.moveSfu()
+            return
+          }
           this.leave()
           this.set({
             status: 'error',
@@ -573,6 +586,26 @@ class HuddleStore {
     }
     if (this.meshCloseTimer) clearTimeout(this.meshCloseTimer)
     this.meshCloseTimer = setTimeout(() => this.closeMeshLinks(), MESH_OVERLAP_MS)
+  }
+
+  /** A move to the call's fresh media room in progress (one at a time). */
+  private moving: Promise<void> | null = null
+
+  /**
+   * The call moved to a fresh media room (review I-A: the server closed the old one after
+   * removing someone). Reconnect on a fresh token — mic, screen and camera follow, exactly as on
+   * a reconnect — without hanging up. One move at a time; a move that finds no token for this
+   * seat (the call ended, or I was the one removed) ends the call as before.
+   */
+  private moveSfu(): Promise<void> {
+    if (this.moving) return this.moving
+    if (this.state.status !== 'live' || this.state.mode !== 'sfu') return Promise.resolve()
+    this.sfuAudio.clear()
+    this.sfuVideo.clear()
+    this.moving = this.enterSfu(true).finally(() => {
+      this.moving = null
+    })
+    return this.moving
   }
 
   /** The SFU's labelled video for a peer (#2858): camera tile and shared screen, apart. */

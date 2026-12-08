@@ -42,8 +42,9 @@ import {
   registerHuddle
 } from './huddle.js'
 import { isOutsideRoom, sfuServerFor } from './huddle-outside.js'
-import { createSeatOps } from './huddle-seat.js'
+import { createSeatOps, rotateOutsideCall } from './huddle-seat.js'
 import { normalizeHuddleSettings } from './huddle-settings.js'
+import { sfuTokenDecision } from './huddle-sfu.js'
 
 /** An in-memory ioredis slice: sorted sets, hashes, strings. */
 function fakeRedis(): HuddleRedis & { store: Map<string, unknown> } {
@@ -335,6 +336,72 @@ describe('outside calls are registered and reconciled (review I-1)', () => {
     const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
     expect(await ops.join('s1', staff, OUT)).toEqual({ ok: false, reason: 'unavailable' })
     expect(await ops.ownerOf(OUT, 's1')).toBeNull()
+  })
+})
+
+describe('an access-loss eviction rotates the call onto a fresh media room (review I-A)', () => {
+  it('old room closed, new session, remaining seats told; the evicted seat gets no token', async () => {
+    deps.outside = async () => true
+    const evicted: Array<{ session: string; identity: string | null }> = []
+    deps.sfuEvict = async ({ session, identity }) => {
+      evicted.push({ session, identity })
+    }
+    const told: string[] = []
+    deps.outsideNotify = (room) => {
+      told.push(room)
+    }
+    const sent: Array<{ to: string; event: string; payload: unknown }> = []
+    const io = {
+      to: (to: string) => ({
+        emit: (event: string, payload: unknown) => sent.push({ to, event, payload })
+      })
+    }
+    const ops = createSeatOps(io as never, scope, deps, sink)
+    await ops.join('s1', staff, OUT)
+    await ops.join('partner:v1', vendor, OUT)
+    const before = await redis.get(`nvr:huddle:-:${OUT}:s`)
+    expect(before).toBeTruthy()
+    // The vendor loses access: their next ping drops the seat AND moves the call.
+    deps.canSeeRoom = async (u) => u.id !== vendor.id
+    told.length = 0
+    expect(await ops.ping('partner:v1', vendor, OUT)).toBe(false)
+    const after = await redis.get(`nvr:huddle:-:${OUT}:s`)
+    expect(after).toBeTruthy()
+    expect(after).not.toBe(before)
+    // The old LiveKit room (named by the old session) is closed for everyone in it.
+    expect(evicted).toContainEqual({ session: before, identity: null })
+    // Staff in the call are told (value-free) to fetch a token for the new room; vendors too.
+    expect(sent).toContainEqual({
+      to: `huddle:${OUT}`,
+      event: 'huddle:session',
+      payload: { room: OUT }
+    })
+    expect(told).toContain(OUT)
+    // The staff seat gets a token for the new room; the evicted seat gets none.
+    const peers = await huddlePeersOf(OUT)
+    const base = { enabled: true, sfu: true, mode: 'sfu' as const, session: after, peers }
+    expect(sfuTokenDecision({ ...base, userId: staff.id, socket: 's1' })).toMatchObject({
+      ok: true,
+      session: after
+    })
+    expect(sfuTokenDecision({ ...base, userId: vendor.id, socket: 'partner:v1' }).ok).toBe(false)
+  })
+
+  it('an ordinary leave or a second tab never rotates the call', async () => {
+    deps.outside = async () => true
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    await ops.join('s1', staff, OUT)
+    await ops.join('t1', staff2, OUT)
+    const before = await redis.get(`nvr:huddle:-:${OUT}:s`)
+    await ops.join('s2', staff, OUT) // displaces s1
+    await ops.leave('t1', staff2, OUT)
+    expect(await redis.get(`nvr:huddle:-:${OUT}:s`)).toBe(before)
+  })
+
+  it('rotateOutsideCall on a call nobody is in does nothing', async () => {
+    deps.outside = async () => true
+    const io = { to: () => ({ emit: () => {} }) }
+    expect(await rotateOutsideCall(io as never, scope, deps, OUT)).toBeNull()
   })
 })
 
