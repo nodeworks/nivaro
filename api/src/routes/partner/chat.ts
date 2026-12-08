@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import mime from 'mime-types'
 import { db } from '../../db/index.js'
 import { authenticate } from '../../middleware/authenticate.js'
 import { appMap } from '../../services/app-state.js'
@@ -15,6 +16,7 @@ import {
   upsertMembership
 } from '../../services/chat-send.js'
 import { chatTypingRoomName } from '../../services/chat-typing.js'
+import { normalizeStoredType } from '../../services/file-serving-safety.js'
 import { partnerAudit } from '../../services/partner/audit.js'
 import { countPartnerChatCall } from '../../services/partner/chat-limit.js'
 import { announceOutsideChat, announceOutsideTyping } from '../../services/partner/chat-live.js'
@@ -24,6 +26,7 @@ import {
   toPartnerPeople,
   toPartnerRooms
 } from '../../services/partner/chat-view.js'
+import { partnerClipTags } from '../../services/partner/clip-tags.js'
 import {
   PARTNER_ERROR_STATUS,
   PartnerRefusal,
@@ -86,6 +89,36 @@ const isStr = (v: unknown, max: number): v is string => typeof v === 'string' &&
 const isIdList = (v: unknown, max: number): v is string[] =>
   Array.isArray(v) && v.length <= max && v.every((x) => isStr(x, 64))
 const isIntOrNull = (v: unknown) => v == null || (Number.isInteger(v) && Number(v) > 0)
+
+/** The clip tags of an upload (the `tags` field before the file), or INVALID — nothing stored. */
+async function clipTagsOf(
+  caller: PartnerCaller,
+  part: { fields?: Record<string, unknown>; filename: string; mimetype: string },
+  buffer: Buffer
+): Promise<string[]> {
+  const field = part.fields?.tags as { value?: unknown } | Array<unknown> | undefined
+  if (Array.isArray(field)) throw refuse('INVALID')
+  const raw = field?.value
+  if (raw == null || raw === '') return []
+  // The type the file will be stored as: its name and bytes decide, never the claim.
+  const type = normalizeStoredType(part.mimetype || null, () => mime.lookup(part.filename), buffer)
+  const judged = await partnerClipTags(raw, {
+    userId: caller.userId,
+    type: String(type),
+    async posterUploadedByCaller(id) {
+      const row = (await db('nivaro_files').where({ id }).select('uploaded_by', 'type').first()) as
+        | { uploaded_by?: unknown; type?: unknown }
+        | undefined
+      return (
+        !!row &&
+        up(row.uploaded_by) === up(caller.userId) &&
+        String(row.type ?? '').startsWith('image/')
+      )
+    }
+  })
+  if (!judged.ok) throw refuse('INVALID')
+  return judged.tags
+}
 
 /** Per app: `${user}|${room}` → when the last typing start went out. */
 const lastTyping = appMap<string, number>()
@@ -497,6 +530,9 @@ export async function partnerChatRoutes(app: FastifyInstance): Promise<void> {
     }
     if (part.file.truncated || buffer.length > PARTNER_CHAT_UPLOAD_MAX_BYTES)
       throw refuse('INVALID')
+    // Vendor chat part 2 (Task 8): a screen clip's tags, sent as a multipart field BEFORE the
+    // file. Judged before anything is stored: a refused tag list stores nothing.
+    const tags = await clipTagsOf(caller, part, buffer)
     let stored: { id: string; name: string; size: number }
     try {
       stored = await storePartnerFile(
@@ -513,6 +549,11 @@ export async function partnerChatRoutes(app: FastifyInstance): Promise<void> {
       if (code === 'FILE_TOO_LARGE' || code === 'FILE_REFUSED') throw refuse('INVALID')
       if (code === 'NOT_A_PARTNER_ACCOUNT') throw refuse('NOT_ALLOWED')
       throw err
+    }
+    if (tags.length) {
+      await db('nivaro_files')
+        .where({ id: stored.id })
+        .update({ tags: JSON.stringify(tags) })
     }
     await partnerAudit(app, req, caller, 'chat_upload', undefined, { size: stored.size })
     const type = String(part.mimetype || 'application/octet-stream').slice(0, 100)

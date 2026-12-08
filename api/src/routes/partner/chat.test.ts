@@ -139,6 +139,7 @@ const cfg = await import('../../services/partner/config.js')
 const bus = await import('../../services/partner/bus.js')
 const presence = await import('../../services/partner/presence.js')
 const { PARTNER_CHAT_RATE_MAX } = await import('../../services/partner/chat-limit.js')
+const { PARTNER_CHAT_UPLOAD_MAX_BYTES } = await import('./chat.js')
 const { PARTNER_API_RATE_MAX } = await import('../../services/partner/rate-limit.js')
 const { currentTenantKey } = await import('../../services/tenant-rooms.js')
 
@@ -651,5 +652,79 @@ describe('partner presence routes', () => {
       payload: { idle: false }
     })
     expect(r.statusCode).toBe(404)
+  })
+})
+
+// Vendor chat part 2 (Task 8): screen clips through the partner chat upload.
+describe('screen clips', () => {
+  const POSTER = 'f6000000-0000-4000-8000-000000000016'
+  const NOT_MINE = 'f6000000-0000-4000-8000-000000000017'
+  const multipart = (tags: string | null, body: string, type = 'video/webm', name = 'clip.webm') =>
+    `${tags === null ? '' : `--XYZ\r\nContent-Disposition: form-data; name="tags"\r\n\r\n${tags}\r\n`}--XYZ\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\n${body}\r\n--XYZ--\r\n`
+  const upload = (payload: string) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/partner/chat/files',
+      headers: { ...hdr(fx.USER_A), 'content-type': 'multipart/form-data; boundary=XYZ' },
+      payload
+    })
+  const files = async () => (await d('nivaro_files').count({ n: '*' }))[0]?.n
+
+  beforeEach(async () => {
+    if (!(await d.schema.hasColumn('nivaro_files', 'tags')))
+      await d.schema.alterTable('nivaro_files', (t) => {
+        t.text('tags')
+      })
+    await d('nivaro_files').insert([
+      {
+        id: POSTER,
+        filename_download: 'p.webp',
+        type: 'image/webp',
+        uploaded_by: fx.USER_A,
+        uploaded_on: new Date()
+      },
+      {
+        id: NOT_MINE,
+        filename_download: 'x.webp',
+        type: 'image/webp',
+        uploaded_by: fx.USER_A3,
+        uploaded_on: new Date()
+      }
+    ])
+  })
+
+  it('keeps the clip tags sent before the file; anything else is dropped', async () => {
+    const tags = JSON.stringify(['chat-clip', 'duration:42000', `poster:${POSTER}`, 'private'])
+    const res = await upload(multipart(tags, 'webm-bytes'))
+    expect(res.statusCode).toBe(200)
+    const row = await d('nivaro_files').where({ id: res.json().data.id }).first()
+    expect(JSON.parse(row.tags)).toEqual(['chat-clip', 'duration:42000', `poster:${POSTER}`])
+  })
+
+  it("refuses a poster tag naming someone else's file, and stores nothing", async () => {
+    const before = await files()
+    const res = await upload(multipart(JSON.stringify(['chat-clip', `poster:${NOT_MINE}`]), 'webm'))
+    expect(res.statusCode).toBe(400)
+    expect(res.json()).toEqual({
+      error: { code: 'INVALID', message: 'That request is not valid.' }
+    })
+    expect(await files()).toBe(before)
+  })
+
+  it('refuses chat-clip on a file that is not a video', async () => {
+    const before = await files()
+    const res = await upload(
+      multipart(JSON.stringify(['chat-clip']), 'plain', 'text/plain', 'a.txt')
+    )
+    expect(res.statusCode).toBe(400)
+    expect(await files()).toBe(before)
+  })
+
+  it('a clip over the partner upload cap is refused and nothing is stored', async () => {
+    const before = await files()
+    const big = 'x'.repeat(PARTNER_CHAT_UPLOAD_MAX_BYTES + 1)
+    const res = await upload(multipart(JSON.stringify(['chat-clip']), big))
+    expect(res.statusCode).toBe(400)
+    expect(await files()).toBe(before)
   })
 })
