@@ -45,7 +45,7 @@ export const partnerChatGuide: DocSection = {
         'Only members change an outside room (name, topic, icon, members), admins included: an admin who is not in the room uses the logged compliance view. A DM’s members never change.',
         'A room goes **read-only** when sending would break the rules: the organisation was turned off, the partner person was turned off, or the staff member is no longer someone the organisation may reach. Both sides can still read it; the note says why ("…no longer has access", "You’re no longer working with … here"). Its history stays as it is: no edits, reactions or deletes of one’s own messages (an admin member may still remove someone else’s).',
         'A partner person’s message in an outside DM reaches the staff person like any direct message: a push grouped per room, the out-of-office reply (naming a delegate only when the organisation may reach them) and the unread-message email for those who turned it on. Partner people are told only through partner notices.',
-        'No polls, no huddles or screen sharing yet (409 `OUTSIDE_HUDDLE_NOT_YET`), no assistant, no link previews of partner-sent links, and no system lines (flows, record activity, extensions posting with no sender) in outside rooms.',
+        'Calls and screen share work in outside rooms only on their own media server, relay only (see Calls and screen share below). No polls, no assistant, no link previews of partner-sent links, and no system lines (flows, record activity, extensions posting with no sender, huddle started/ended/declined lines) in outside rooms.',
         'A partner person mentioned in an internal room is refused (403 `PARTNER_NOT_IN_INTERNAL_ROOMS`); staff notices never name a partner person.'
       ]
     },
@@ -150,12 +150,59 @@ export const partnerChatGuide: DocSection = {
           '`presence`',
           '`users?`',
           'Those people’s online/idle state changed. Past 200 ids one id-less frame is sent: refetch people.'
-        ]
+        ],
+        [
+          '`chat_huddle`',
+          '`room`',
+          'The call roster of a room the caller is in changed (join, leave, mute/share, eviction, a second tab taking over): read `GET /api/partner/chat/huddle/presence`.'
+        ],
+        ['`chat_ring`', '`room`', 'Someone is calling the caller in that room.']
       ]
     },
     {
       type: 'p',
       text: "Server side, every `emit('chat:message'` site also calls `announceOutsideChat` (a guard test lists them), because the partner stream has no socket to hear the staff emit."
+    },
+    { type: 'h2', id: 'partner-chat-calls', text: 'Calls and screen share' },
+    {
+      type: 'p',
+      text: 'Staff and partner people can hold voice and video calls (huddles) with screen sharing in outside rooms (`outside_dm`, `outside_group`, `outside_team`) and partner people in their own `org_team`. A partner person never joins any other room’s call. Every outside call runs on a separate, public media server set under **Settings → Huddles → Outside rooms (vendors)** (address `wss://…`, API key, API secret; **Test media server** checks the saved pair). It must not be the internal media server (400 `OUTSIDE_MEDIA_SAME_SERVER`). Leave it empty and calls with vendors are off: staff starting one are told "Calls with vendors are not set up on this instance", never given a peer-to-peer call or the internal server. Cloud mode refuses these settings (400 `HUDDLE_DESTINATION`).'
+    },
+    {
+      type: 'ul',
+      items: [
+        '**SFU and relay only.** An outside call is on the outside media server from the first person (never peer to peer, so a partner’s browser never learns a staff member’s network address), both sides connect relay-only (`iceTransportPolicy: relay`), peer signalling is refused, and the internal TURN is never handed out for an outside room. At most 25 people per outside call.',
+        '**Tokens.** One room, two minutes (`ttl_s: 120`), publish microphone, camera and screen share, subscribe; no data channel, no admin, list or record rights. The media server sees the room only by a hash, tagged per environment, so one outside media server may be shared by several environments: each closes only its own calls.',
+        '**Access is judged on every call.** `canSeeRoom` is asked again on join, ping, state, token, presence and ring answer. A partner removed from the room, or a member or organisation turned off, is dropped from the media server and from everyone’s roster on the next ping, within a minute. A room that goes read-only refuses the call with reason `read-only` and ends a running seat on its next ping.',
+        '**One seat per person.** Opening the same call in a second tab takes the seat over; the older tab hangs up and says so.',
+        '**Ringing.** A partner person who is called gets the `chat_ring` frame and a partner notice ("<name> is calling", category `partner`, link to the room), never a staff notice. Staff see a vendor badge with the organisation in the call bar of an outside call.',
+        '**Screen clips.** A partner person can send a screen clip (≤ 1 minute) as an ordinary chat attachment within the partner upload cap. The upload’s `tags` field (sent before the file) may carry only `chat-clip`, `duration:<ms>`, `poster:<file id>` and `chat-clip-poster`; a poster must be an image the same person uploaded, otherwise nothing is stored.',
+        'Clearing or changing the outside media server closes every call this environment has on the old one.'
+      ]
+    },
+    {
+      type: 'table',
+      head: ['Route (partner host)', 'What it does'],
+      rows: [
+        [
+          '`POST /api/partner/chat/huddle/join` `{room}`',
+          'Take a seat → `{data:{self, peers, mode:"sfu"}}` (`peers` = the others).'
+        ],
+        [
+          '`GET /api/partner/chat/huddle/token?room=&seat=`',
+          'Join token for the outside media server → `{data:{url, token, room, identity, ttl_s:120, relay_only:true}}`.'
+        ],
+        [
+          '`POST …/huddle/ping` · `…/state` · `…/leave` `{room, seat, …}`',
+          'Heartbeat (every 15 s) · `muted`, `screen`, `camera`, `hand` · leave (also a page-close beacon) → 204. A seat that is not the caller’s is 404.'
+        ],
+        ['`GET …/huddle/presence?room=`', 'The room’s call roster → `{data:{room, peers}}`.'],
+        ['`POST …/huddle/ring/answer` `{room, accept}`', 'Accept or decline a ring → 204.']
+      ]
+    },
+    {
+      type: 'p',
+      text: 'A refused join answers 409 `{"error":{"code":"HUDDLE_REFUSED","message":"Not available.","reason":"…"}}` with reason `outside-media-off`, `off`, `full`, `no-access` or `read-only`; a room the caller cannot see is 404. Staff in outside rooms use the normal huddle socket events with the same rules.'
     },
     { type: 'h2', id: 'partner-chat-presence', text: 'Presence' },
     {
@@ -176,6 +223,7 @@ export const partnerChatGuide: DocSection = {
       type: 'ul',
       items: [
         'Chat and presence have their own budget: 600 calls per person per 5 minutes (`nvr:partner-chat:<tenant>:<user>`). They never spend the shared partner API budget (300 / 5 min), and a spent API budget never stops chat.',
+        'Calls spend the same partner chat budget, plus a huddle limit of 60 calls per person per minute on join, ping, state, token and ring answer (429 `HUDDLE_RATE_LIMITED`). Presence reads and leaving never count against the huddle limit.',
         'A new-message notice to a partner person (category `partner`, link `/chat?room=…`) is sent at most once per room per 10 minutes.',
         'Messages ≤ 8000 characters; groups ≤ 20 people.',
         'Fail closed: when a partner lookup fails, staff see no outside room and sends answer 503 `OUTSIDE_CHECK_FAILED`.'

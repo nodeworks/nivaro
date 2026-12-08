@@ -1165,6 +1165,11 @@ export const collabChat: DocSection = {
         'The media server address must start with `wss://` (`ws://` only to the same computer) and no address may carry a user name or password; the server never follows a redirect from the media server. In cloud mode the STUN, TURN and media servers are set by the platform (`HUDDLE_STUN_URLS`, `HUDDLE_TURN_URLS`, `HUDDLE_LIVEKIT_URL`): Settings → Huddles shows them but cannot change them, and with none set the server health and media server tests answer that they are not available here. On a Hub shared deployment each app saves its own (the secrets sealed with the app key); the tests run from the deployment’s server through its address guard, so a private address needs the operator to allow it.'
       ]
     },
+    { type: 'h3', id: 'collab-chat-huddles-vendors', text: 'Calls with vendors' },
+    {
+      type: 'p',
+      text: 'Rooms shared with a partner organisation (outside rooms, marked with the vendor badge) can hold huddles with screen sharing too, with the vendor joining from the vendor portal. These calls never run peer to peer and never touch the internal media server or TURN: an administrator sets a separate, public LiveKit server under Settings → Huddles → Outside rooms (vendors), and every call in an outside room runs on it from the first person, relay only, up to 25 people. Without that server, starting a huddle in an outside room says "Calls with vendors are not set up on this instance". While you are in such a call the call bar shows the vendor badge with the organisation’s name, so you know who else can hear you. Calling a vendor in a direct message rings them through a vendor notice. A vendor who loses access to the room is dropped from the call within a minute. See Partner chat and presence → Calls and screen share for the rules and the vendor routes.'
+    },
     { type: 'h3', id: 'collab-chat-huddle-audio', text: 'Sound, devices and connection' },
     {
       type: 'ul',
