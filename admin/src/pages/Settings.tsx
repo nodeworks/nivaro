@@ -31,6 +31,7 @@ import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { AudienceConfirmSettingsCard } from '@/components/audience-confirm-settings'
 import { ChannelTestModeCard } from '@/components/channel-test-mode-card'
+import { ConnectedMailboxesCard } from '@/components/connected-mailboxes-card'
 import { DirectorySyncCard } from '@/components/directory-sync-card'
 import { EnvironmentNoticeSettingsCard } from '@/components/environment-notice-settings'
 import { HuddleSettingsSection } from '@/components/huddle-settings'
@@ -2983,6 +2984,7 @@ export function SettingsPage() {
                   saving={mutation.isPending}
                 >
                   <DirectorySyncCard />
+                  <ConnectedMailboxesCard />
                   <Field
                     label='Teams Incoming Webhook URL'
                     hint='In-app notifications will also be posted to this Teams channel.'

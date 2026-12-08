@@ -372,6 +372,11 @@ export function envGraphCredentials(): GraphCredentials {
   }
 }
 
+/** The Microsoft app registration this app uses for Graph (connected mailboxes reuse it). */
+export function graphAppCredentials(): Promise<GraphCredentials> {
+  return credentials()
+}
+
 async function credentials(): Promise<GraphCredentials> {
   // Hub phase 5 (P5-10) + shared features (554): on a shared deployment one app never uses the
   // deployment's own Microsoft app registration (env) — only the one saved in its own settings.

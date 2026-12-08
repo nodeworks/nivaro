@@ -28,6 +28,7 @@ export * from './sections/chaos-report.js'
 export * from './sections/collaboration.js'
 export * from './sections/command-center.js'
 export * from './sections/config-review.js'
+export * from './sections/connected-mailboxes.js'
 export * from './sections/content-ops.js'
 export * from './sections/copying-records.js'
 export * from './sections/data-safety.js'
@@ -223,6 +224,7 @@ import {
 } from './sections/collaboration.js'
 import { commandCenterDocs } from './sections/command-center.js'
 import { configReviewDocs } from './sections/config-review.js'
+import { connectedMailboxesDocs } from './sections/connected-mailboxes.js'
 import {
   contentOpsAddendums,
   contentOpsCascadeFilters,
@@ -1170,6 +1172,7 @@ export const navSections: NavGroup[] = [
       webPushDocs,
       collabMessageActions,
       collabTeamsBot,
+      connectedMailboxesDocs,
       helpVideosGuide,
       helpVideosApi,
       ideasDocs

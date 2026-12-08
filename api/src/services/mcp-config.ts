@@ -71,8 +71,9 @@ export async function markMcpInnerRequest(req: FastifyRequest): Promise<void> {
 // question (#3220; the route also refuses every non-session caller). hub/signin: Hub sign-in
 // clients and signing keys (phase 7) — mints and rotates client secrets. special-permissions:
 // grants and the catalog (migration 600) — a connected app never widens what anyone may do.
+// mailboxes: connected-mailbox sign-ins (migration 601) — reads mail as the person who connected.
 const OAUTH_NO_WRITE =
-  /^\/api\/(auth|api-keys|oauth|graphql|mcp-connections|agent-triggers|command-center\/kiosk-links|hub\/signin|hub-journeys|special-permissions)(\/|$)|^\/api\/users\/[^/]+\/(token|devices)(\/|$)|^\/api\/items\/(nivaro_|directus_)|^\/api\/agent-questions\/[^/]+\/answer(\/|$)/i
+  /^\/api\/(auth|api-keys|oauth|graphql|mcp-connections|agent-triggers|command-center\/kiosk-links|hub\/signin|hub-journeys|special-permissions|mailboxes)(\/|$)|^\/api\/users\/[^/]+\/(token|devices)(\/|$)|^\/api\/items\/(nivaro_|directus_)|^\/api\/agent-questions\/[^/]+\/answer(\/|$)/i
 
 /**
  * The path as the router will see it: percent-decoded (to a fixed point),

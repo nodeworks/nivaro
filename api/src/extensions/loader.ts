@@ -118,6 +118,10 @@ import {
 import { registerInsightMetrics, unregisterInsightMetrics } from '../services/partner/insights.js'
 import { registerPartnerReach, unregisterPartnerReach } from '../services/partner/reach.js'
 import { registerTrailLabels, unregisterTrailLabels } from '../services/partner/trail-words.js'
+import {
+  registerMailboxListener,
+  unregisterMailboxListeners
+} from '../services/mailboxes/listeners.js'
 import { syncQueueRecords } from '../services/queue-sync-records.js'
 import { clientGoneSignal, gateServerTiming, withReadGate } from '../services/read-gate.js'
 import {
@@ -1359,6 +1363,13 @@ export function registrationMembers(
         if (registerCommentListener(extId, fn)) own('comment_listeners', 'onCreated')
       }
     },
+    // Connected mailboxes (migration 601): new inbox messages, read-only, once each.
+    mailboxes: {
+      onMessage: (fn) => {
+        note('mailboxes')
+        if (registerMailboxListener(extId, fn)) own('mailbox_listeners', 'onMessage')
+      }
+    },
     opsReport: {
       registerSection: (key, title, build) => registerOpsSection(key, title, build)
     },
@@ -2068,6 +2079,7 @@ async function loadExtension(
     unregisterPartnerReach(extId)
     unregisterInsightMetrics(extId)
     unregisterTrailLabels(extId)
+    unregisterMailboxListeners(extId)
     forgetDeclaredPermissions(extId)
     unregisterExtensionTools(extId)
     forgetRecordChangeListeners(extId)
@@ -2577,6 +2589,7 @@ export function removeExtension(id: string): boolean {
   void import('../services/chat-commands.js').then((m) => m.unregisterChatCommands(id))
   unregisterChatMessageActions(id)
   unregisterCommentListeners(id)
+  unregisterMailboxListeners(id)
   unregisterExtensionTools(id)
   unregisterPartnerReach(id)
   unregisterInsightMetrics(id)

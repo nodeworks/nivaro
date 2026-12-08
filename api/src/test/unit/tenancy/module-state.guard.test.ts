@@ -508,6 +508,8 @@ const SHARED: Record<string, string> = {
   'services/chat-outside-sync.ts :: announceRooms': FN_SLOT,
   'services/chat-outside-sync.ts :: recheck': FN_SLOT,
   'services/partner/presence.ts :: tell': FN_SLOT,
+  'services/mailboxes/listeners.ts :: isEnabled': FN_SLOT,
+  'services/mailboxes/listeners.ts :: listeners': REGISTRY,
   'services/command-center/throughput.ts :: fmtCache': 'date formatters by time zone; no app data',
   'services/command-center/work-math.ts :: ZONE_FORMATS':
     'date formatters by time zone; no app data',

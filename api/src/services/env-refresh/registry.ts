@@ -624,6 +624,24 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
     table: 'nivaro_teams_links',
     kind: 'table'
   },
+  {
+    source: 'core',
+    id: 'core:mailbox-connections',
+    label: 'Connected mailboxes',
+    reason:
+      'A mailbox connection reads mail as this environment’s sign-in; the source’s would read (and file) the source’s mailbox here.',
+    table: 'nivaro_mailbox_connections',
+    kind: 'table',
+    secret_columns: ['refresh_token']
+  },
+  {
+    source: 'core',
+    id: 'core:mailbox-messages',
+    label: 'Connected mailbox messages already handed over',
+    reason: 'Pairs with the kept mailbox connections: what this environment already filed.',
+    table: 'nivaro_mailbox_messages',
+    kind: 'table'
+  },
   ...(
     [
       'nivaro_runbook_queue',

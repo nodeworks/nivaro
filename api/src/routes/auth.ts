@@ -784,6 +784,29 @@ export async function authRoutes(app: FastifyInstance) {
 
   // OIDC callback
   app.get('/callback', async (req, reply) => {
+    // Connected mailbox (Settings → Microsoft → Connected mailboxes, migration 601): the same
+    // registered callback, taken only when the state is that connect's own (services/mailboxes/
+    // callback.ts); everything else falls through to the branches below.
+    if (req.session.mailboxConnect) {
+      const { mailboxCallback } = await import('../services/mailboxes/callback.js')
+      const handled = await mailboxCallback(req, reply, {
+        isActiveAdmin: async (id) =>
+          (await import('../middleware/authenticate.js')).isActiveAdmin(id),
+        complete: async (args) => {
+          const { completeMailboxConnect } = await import('../services/mailboxes/connect.js')
+          const { graphAppCredentials } = await import('../services/graph-directory.js')
+          const { encryptValue } = await import('../services/encryption.js')
+          const { db } = await import('../db/index.js')
+          return completeMailboxConnect(
+            { k: db, registration: graphAppCredentials, seal: encryptValue },
+            args
+          )
+        },
+        logActivity: (entry) => logActivity(entry),
+        warn: (msg) => app.log.warn(msg)
+      })
+      if (handled) return handled
+    }
     // Directory connect (Settings → Microsoft): the same registered callback,
     // but the code is exchanged for the SERVICE ACCOUNT's refresh token and
     // stored — nobody is signed in or out of Nivaro by this branch.
