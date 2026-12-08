@@ -93,6 +93,10 @@ export const partnerInsightsGuide: DocSection = {
       type: 'note',
       text: 'A crash group can span organisations, so its title (the first reporter’s text) shows to an organisation only when one of its own people raised it under that organisation; otherwise "Something went wrong on this screen."'
     },
+    {
+      type: 'note',
+      text: 'Last active counts only what the person did under this organisation in the last 90 days (partner activity, sign-ins included). Their heartbeat is one row per person, so its active time counts only when it is newer than their first row here: someone who moved from another organisation shows "Not yet" until they act in this one.'
+    },
     { type: 'h2', id: 'partner-insights-retention', text: 'Retention' },
     {
       type: 'p',
@@ -131,7 +135,7 @@ export const partnerInsightsGuide: DocSection = {
         [
           '`GET …/insights/trail?org=&user=&before=&limit=`',
           'Admin',
-          'What a person or organisation did (≤ 200 per page).'
+          'What a person or organisation did (≤ 200 per page); `meta.next_before` is where the next page starts, null when nothing is older.'
         ],
         ['`GET …/insights/sessions?org=&user=&days=1|7`', 'Admin', 'Sessions with replay links.'],
         [
