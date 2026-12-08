@@ -55,15 +55,8 @@ export function TrailTab({
                 </span>
                 <span className='min-w-0 text-slate-800 dark:text-foreground'>
                   <span className='font-medium'>{r.user_name || 'Someone'}</span>{' '}
-                  {r.source === 'partner' ? actionWords(r.action).toLowerCase() : r.action}
-                  {r.collection ? (
-                    <span className='text-slate-500 dark:text-muted-foreground'>
-                      {' '}
-                      · {r.collection}
-                      {r.item ? ` #${r.item}` : ''}
-                    </span>
-                  ) : null}
-                  {r.text ? (
+                  {r.summary || actionWords(r.action.replace(/^[^:]*:/, '')).toLowerCase()}
+                  {r.text && !/^\s*[[{]/.test(r.text) ? (
                     <span className='block truncate text-slate-500 dark:text-muted-foreground'>
                       {r.text}
                     </span>

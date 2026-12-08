@@ -117,6 +117,7 @@ import {
 } from '../services/layout-dependencies.js'
 import { registerInsightMetrics, unregisterInsightMetrics } from '../services/partner/insights.js'
 import { registerPartnerReach, unregisterPartnerReach } from '../services/partner/reach.js'
+import { registerTrailLabels, unregisterTrailLabels } from '../services/partner/trail-words.js'
 import { syncQueueRecords } from '../services/queue-sync-records.js'
 import { clientGoneSignal, gateServerTiming, withReadGate } from '../services/read-gate.js'
 import {
@@ -1543,6 +1544,14 @@ export function registrationMembers(
         if (typeof fn !== 'function') return
         registerInsightMetrics(extId, fn)
         own('partner_insights', 'registerInsightMetrics')
+      },
+      // Admin partner trail: plain words for the extension's own activity actions
+      // (services/partner/trail-words.ts).
+      registerTrailLabels: (labels) => {
+        note('partners')
+        if (!labels || typeof labels !== 'object') return
+        registerTrailLabels(extId, labels)
+        own('partner_trail_labels', 'registerTrailLabels')
       }
     },
     pipelines: {
@@ -2052,6 +2061,7 @@ async function loadExtension(
     unregisterCommentListeners(extId)
     unregisterPartnerReach(extId)
     unregisterInsightMetrics(extId)
+    unregisterTrailLabels(extId)
     forgetDeclaredPermissions(extId)
     unregisterExtensionTools(extId)
     forgetRecordChangeListeners(extId)
@@ -2564,6 +2574,7 @@ export function removeExtension(id: string): boolean {
   unregisterExtensionTools(id)
   unregisterPartnerReach(id)
   unregisterInsightMetrics(id)
+  unregisterTrailLabels(id)
 
   const config = readConfig()
   delete config[id]

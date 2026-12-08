@@ -115,7 +115,19 @@ function fakeClient(fail?: string) {
               user_name: 'Ann Acme',
               collection: 'vendor_bids',
               item: '7',
+              summary: 'opened Vendor bid #7',
               text: null
+            },
+            {
+              at: new Date().toISOString(),
+              source: 'activity',
+              action: 'login',
+              user_id: ANN,
+              user_name: 'Ann Acme',
+              collection: null,
+              item: null,
+              summary: 'signed in with an emailed code',
+              text: '{"method":"email"}'
             }
           ]
         }
@@ -225,7 +237,10 @@ describe('PartnerInsightsView', () => {
     expect(new URLSearchParams(window.location.search).get('pi_org')).toBe(ORG_A)
     expect(host.querySelector(`[data-pi-person="${ANN}"]`)?.textContent).toContain('Ann Acme')
     await click(host.querySelector(`[data-pi-person="${ANN}"] button`))
-    expect(host.querySelector('[data-pi-trail]')?.textContent).toContain('opened a record')
+    const trail = [...host.querySelectorAll('[data-pi-trail]')].map((li) => li.textContent)
+    expect(trail[0]).toContain('Ann Acme opened Vendor bid #7')
+    expect(trail[1]).toContain('Ann Acme signed in with an emailed code')
+    expect(trail.join(' ')).not.toMatch(/vendor_bids|\{"method"/)
     const trailCall = client.calls.find((c) => c._path.endsWith('/insights/trail'))
     expect(trailCall?._params).toMatchObject({ org: ORG_A, user: ANN })
   })
@@ -256,6 +271,7 @@ describe('PartnerInsightsView', () => {
     expect(host.querySelector('[data-pi-figure="bids_worked"]')?.textContent).toContain('5')
     expect(host.textContent).toContain('Opened a record')
   })
+
   it('the picked tab and period use theme tokens, never slate-900 / white (efp-new re-points them)', async () => {
     const { host } = await mount()
     const picked = [

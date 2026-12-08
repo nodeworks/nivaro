@@ -59,6 +59,9 @@ export interface TrailRow {
   user_name: string
   collection: string | null
   item: string | null
+  /** The row in plain words, said after the person's name (older APIs: absent). */
+  summary?: string
+  /** A stored sentence that adds to `summary`; never a code or JSON. */
   text: string | null
 }
 

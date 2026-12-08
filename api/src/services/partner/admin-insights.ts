@@ -6,6 +6,13 @@ import { apiLogSource } from '../api-log-source.js'
 import { selectInChunks, whereInList } from '../db-batch.js'
 import { isContinuationPart } from '../session-recording-chain.js'
 import { routeTemplate } from '../traffic-entities.js'
+import {
+  activityRowWords,
+  jsonObject,
+  looksRaw,
+  partnerRowWords,
+  recordWords
+} from './trail-words.js'
 
 /**
  * Partner workspace insights for ADMINISTRATORS (routes/admin-partner-insights.ts, the Traffic
@@ -80,6 +87,9 @@ export type PartnerTrailRow = {
   user_name: string
   collection: string | null
   item: string | null
+  /** The row in plain words, said after the person's name (services/partner/trail-words.ts). */
+  summary: string
+  /** A stored sentence that adds to `summary` (never a code or JSON); usually null. */
   text: string | null
 }
 
@@ -452,6 +462,47 @@ async function namesOf(ids: Iterable<unknown>): Promise<Map<string, string>> {
 }
 
 const TRAIL_DAYS = 30
+/** An activity-log 'login' this close to a partner 'sign_in' of the same person is the same one. */
+const SIGN_IN_FOLD_MS = 120_000
+
+/**
+ * Who each partner 'invite' row invited: the organisation's invite made by the same person
+ * nearest in time (within two minutes; the audit row is written right after the invite). Keyed
+ * `<inviter upper>|<row at>`. Admin readers only (the trail is never answered to a partner).
+ */
+async function inviteesOf(
+  orgId: string,
+  rows: Array<{ user_id: string | null; at: string }>
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const by = [...new Set(rows.map((r) => r.user_id).filter((v): v is string => !!v))]
+  if (by.length === 0) return out
+  const times = rows.map((r) => Date.parse(r.at)).filter((t) => !Number.isNaN(t))
+  if (times.length === 0) return out
+  let invites: Array<Record<string, unknown>> = []
+  try {
+    invites = (await db('nivaro_partner_invites')
+      .where('org_id', orgId)
+      .whereIn('invited_by', by.slice(0, CHUNK))
+      .where('created_at', '>=', new Date(Math.min(...times) - SIGN_IN_FOLD_MS))
+      .where('created_at', '<=', new Date(Math.max(...times) + SIGN_IN_FOLD_MS))
+      .select('email', 'invited_by', 'created_at')) as Array<Record<string, unknown>>
+  } catch {
+    return out
+  }
+  for (const r of rows) {
+    const t = Date.parse(r.at)
+    let best: { email: string; gap: number } | null = null
+    for (const inv of invites) {
+      if (up(inv.invited_by) !== up(r.user_id)) continue
+      const gap = Math.abs(timeOf(inv.created_at) - t)
+      if (gap <= SIGN_IN_FOLD_MS && (!best || gap < best.gap))
+        best = { email: String(inv.email ?? ''), gap }
+    }
+    if (best?.email) out.set(`${up(r.user_id)}|${r.at}`, best.email)
+  }
+  return out
+}
 
 /**
  * One organisation's trail, newest first: its partner activity rows (nivaro_partner_activity)
@@ -499,7 +550,8 @@ export async function partnerTrail(
     }
   )
   const clip = (v: unknown) => (v == null || v === '' ? null : String(v).slice(0, 500))
-  const rows: PartnerTrailRow[] = [
+  type Raw = Omit<PartnerTrailRow, 'summary' | 'text'> & { raw: unknown }
+  const raws: Raw[] = [
     ...partnerRows.map((r) => ({
       at: iso(r.created_at) ?? '',
       source: 'partner' as const,
@@ -508,7 +560,7 @@ export async function partnerTrail(
       user_name: '',
       collection: r.collection == null ? null : String(r.collection),
       item: r.item == null ? null : String(r.item),
-      text: clip(r.detail)
+      raw: r.detail
     })),
     ...activityRows.map((r) => ({
       at: iso(r.timestamp) ?? '',
@@ -518,13 +570,56 @@ export async function partnerTrail(
       user_name: '',
       collection: r.collection == null ? null : String(r.collection),
       item: r.item == null ? null : String(r.item),
-      text: clip(r.comment)
+      raw: r.comment
     }))
   ]
-    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
-    .slice(0, limit)
-  const names = await namesOf(rows.map((r) => r.user_id))
-  for (const r of rows) r.user_name = r.user_id ? (names.get(up(r.user_id)) ?? '') : ''
+  // One sign-in is one row: the activity log's 'login' beside the partner 'sign_in' (which says
+  // how) of the same person within two minutes is dropped.
+  const signIns = raws.filter((r) => r.source === 'partner' && r.action === 'sign_in')
+  const folded = raws.filter(
+    (r) =>
+      !(
+        r.source === 'activity' &&
+        r.action === 'login' &&
+        signIns.some(
+          (p) =>
+            up(p.user_id) === up(r.user_id) &&
+            Math.abs(Date.parse(p.at) - Date.parse(r.at)) <= SIGN_IN_FOLD_MS
+        )
+      )
+  )
+  const picked = folded.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, limit)
+  const details = picked.map((r) => (r.source === 'partner' ? jsonObject(r.raw) : null))
+  const memberIds = details.map((d) => (typeof d?.member === 'string' ? d.member : null))
+  const names = await namesOf([...picked.map((r) => r.user_id), ...memberIds.filter(Boolean)])
+  const invitees = await inviteesOf(
+    opts.org,
+    picked.filter((r) => r.source === 'partner' && r.action === 'invite')
+  )
+  const rows: PartnerTrailRow[] = picked.map((r, i) => {
+    const record = recordWords(r.collection, r.item)
+    let summary: string
+    let text: string | null = null
+    if (r.source === 'partner') {
+      summary = partnerRowWords(r.action, record, details[i], {
+        member: memberIds[i] ? (names.get(up(memberIds[i])) ?? null) : null,
+        invitee: invitees.get(`${up(r.user_id)}|${r.at}`) ?? null
+      })
+    } else {
+      const words = activityRowWords(r.action, record)
+      summary = words.words
+      const said = clip(r.raw)
+      // A stored sentence is shown only beside an action nobody named.
+      if (!words.known && !looksRaw(said)) text = said
+    }
+    const { raw: _raw, ...row } = r
+    return {
+      ...row,
+      user_name: r.user_id ? (names.get(up(r.user_id)) ?? '') : '',
+      summary,
+      text
+    }
+  })
   return rows
 }
 

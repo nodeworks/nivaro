@@ -976,6 +976,11 @@ export interface ExtensionContext {
         }>
       >
     ): void
+    /** Plain words for the extension's own activity actions on the admin partner trail (keys =
+     *  the actions as the extension logs them, e.g. `vendor-portal-view`; values = what the
+     *  person did, said after their name, `{record}` = the record, e.g. "opened {record}"). At
+     *  most 100 labels; a second call replaces the first. Optional: older APIs do not offer it. */
+    registerTrailLabels?(labels: Record<string, string>): void
   }
   /** Who holds what in the pipelines. Optional: older APIs do not offer it. */
   pipelines?: {

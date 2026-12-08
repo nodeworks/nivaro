@@ -24,6 +24,7 @@ vi.mock('../../../db/index.js', () => {
 const seed = await import('./insights-seed.js')
 const { resetColumnProbes } = await import('../../../lib/column-probe.js')
 const insights = await import('../../../services/partner/admin-insights.js')
+const trailWords = await import('../../../services/partner/trail-words.js')
 
 let d: Knex
 beforeAll(async () => {
@@ -92,6 +93,99 @@ describe('admin partner insights', () => {
       ['partner', 'read', 'Bob']
     ])
     expect(rows.some((r) => r.action.startsWith('partner_'))).toBe(false)
+  })
+
+  it('trail rows read as plain sentences: one sign-in, who was invited, never codes or JSON', async () => {
+    const at = (min: number) => new Date(Date.now() - min * 60_000)
+    await d('nivaro_partner_activity').insert([
+      {
+        org_id: seed.ORG_A,
+        user_id: seed.ANN,
+        action: 'sign_in',
+        detail: JSON.stringify({ method: 'email' }),
+        created_at: at(3)
+      },
+      {
+        org_id: seed.ORG_A,
+        user_id: seed.ANN,
+        action: 'invite',
+        detail: null,
+        created_at: at(2)
+      },
+      {
+        org_id: seed.ORG_A,
+        user_id: seed.ANN,
+        action: 'team_change',
+        detail: JSON.stringify({ kind: 'admin_on', member: seed.BOB }),
+        created_at: at(1.5)
+      }
+    ])
+    await d('nivaro_partner_invites').insert({
+      org_id: seed.ORG_A,
+      email: 'new.person@acme.example',
+      code_hash: 'h-trail-words',
+      expires_at: at(-600),
+      invited_by: seed.ANN,
+      created_at: at(2.01)
+    })
+    await d('nivaro_activity').insert([
+      // The same sign-in from the activity log: folded into the partner row.
+      { action: 'login', user: seed.ANN, timestamp: at(3.02), comment: '{"method":"email"}' },
+      {
+        action: 'totp_enabled',
+        user: seed.ANN,
+        timestamp: at(1),
+        comment: 'partner authenticator'
+      },
+      {
+        action: 'efp-ops:vendor-portal-view',
+        user: seed.BOB,
+        timestamp: at(0.5),
+        collection: 'vendor_bids',
+        item: '2',
+        comment: 'Vendor portal: Acme opened the bid'
+      },
+      {
+        action: 'efp-ops:vendor-portal-question',
+        user: seed.BOB,
+        timestamp: at(0.4),
+        collection: 'vendor_bids',
+        item: '2',
+        comment: '{"q":1}'
+      }
+    ])
+    trailWords.registerTrailLabels('efp-ops', { 'vendor-portal-view': 'opened {record}' })
+    try {
+      const rows = await insights.partnerTrail(seed.WS, { org: seed.ORG_A, limit: 50 })
+      const said = rows.map((r) => `${r.user_name} ${r.summary}${r.text ? ` | ${r.text}` : ''}`)
+      expect(said.slice(0, 6)).toEqual([
+        // A label nobody registered: its own words, never the JSON comment.
+        'Bob vendor portal question · Vendor bid #2',
+        'Bob opened Vendor bid #2',
+        'Ann Acme turned on an authenticator app',
+        'Ann Acme made Bob an organisation admin',
+        'Ann Acme invited new.person@acme.example',
+        'Ann Acme signed in with an emailed code'
+      ])
+      expect(rows.filter((r) => r.user_id === seed.ANN && /sign/.test(r.summary))).toHaveLength(1)
+      const all = JSON.stringify(rows.map((r) => [r.summary, r.text]))
+      expect(all).not.toMatch(/\{|efp-ops|totp_enabled|vendor_bids|partner authenticator/)
+    } finally {
+      trailWords._resetTrailLabels()
+      await d('nivaro_partner_activity')
+        .whereIn('action', ['sign_in', 'invite', 'team_change'])
+        .delete()
+      await d('nivaro_partner_invites').where({ code_hash: 'h-trail-words' }).delete()
+      await d('nivaro_activity')
+        .whereIn('action', [
+          'login',
+          'totp_enabled',
+          'efp-ops:vendor-portal-view',
+          'efp-ops:vendor-portal-question'
+        ])
+        .where('user', '<>', seed.CAT)
+        .delete()
+    }
   })
 
   it("trail of org A never lists org B's people", async () => {
