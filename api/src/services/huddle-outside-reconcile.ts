@@ -1,0 +1,319 @@
+import type { FastifyInstance } from 'fastify'
+import type { User } from '../types.js'
+import { appBox, appMap } from './app-state.js'
+import { OUTSIDE_ROOM_RE } from './chat-outside.js'
+import { type HuddleRedis, huddlePeers, huddleSession } from './huddle.js'
+import { outsideRoomTag } from './huddle-outside.js'
+import type { CallRefusal } from './huddle-seat.js'
+import { getHuddleSettings, outsideSfuServer } from './huddle-settings.js'
+import {
+  outsideRoomPrefix,
+  outsideSfuRoomName,
+  type SfuServer,
+  sfuDeleteRoom,
+  sfuListParticipants,
+  sfuListRooms,
+  sfuRemoveParticipant
+} from './huddle-sfu.js'
+import { currentTenantKey } from './tenant-rooms.js'
+
+/**
+ * Outside-room reconcile (vendor chat part 2, review I-1). LiveKit hands every connected
+ * participant a refreshed join token (livekit-server sends one about every 5 minutes, good for
+ * about 10), and the browser keeps it. So a vendor Nivaro evicted (access lost, room read-only,
+ * organisation or member off) could reconnect with that refreshed token and sit in the media room
+ * with no roster seat, and an eviction that failed or raced a reconnect left the same leftover.
+ * Released LiveKit has no switch to stop the refresh or revoke a removed participant's tokens
+ * (`token_revocation` exists only on the unreleased master branch at the time of writing).
+ *
+ * So the roster is made the truth on the outside media server:
+ *  - on every roster change of an outside room (coalesced, `soon`), and
+ *  - on a sweep every 15 s (the cron leader only; per app on a Hub shared deployment),
+ * every identity in a room this instance owns must be `<user>#<seat>` of a LIVE seat of that
+ * user whose person still passes canSeeRoom and the read-only rule. Anyone else is removed. Rooms
+ * of ours (the instance tag prefix) that no live outside huddle names — a replayed token re-making
+ * an ended huddle's room — are closed once they are older than a short grace.
+ *
+ * Fail closed: a check that throws removes the participant; a failed list removes nobody, logs,
+ * and the next tick tries again — it is never read as "everyone allowed". Bounded per tick.
+ */
+
+/** Rooms one sweep reconciles at most (the rest are reached on the next ticks, in turn). */
+export const OUTSIDE_RECONCILE_MAX_ROOMS = 50
+/** Unknown rooms of ours one sweep closes at most. */
+export const OUTSIDE_RECONCILE_MAX_CLOSE = 20
+/** Registered calls one sweep reads at most; above it unknown rooms are left alone that tick. */
+export const OUTSIDE_RECONCILE_MAX_KNOWN = 500
+/** An unknown room of ours younger than this is left alone (a huddle starting this instant). */
+export const OUTSIDE_UNKNOWN_ROOM_GRACE_S = 30
+/** A registered call with no session and no seat is forgotten only after this long. */
+export const OUTSIDE_REGISTRY_FORGET_MS = 2 * 60_000
+/** Roster changes in one room within this window run one reconcile. */
+export const OUTSIDE_RECONCILE_COALESCE_MS = 1500
+
+/** The registry of outside rooms that have (or just had) a call. */
+export interface OutsideCallRegistry {
+  members(): Promise<string[]>
+  add(room: string): Promise<void>
+  /** Forget `room` (its call ended and it is older than OUTSIDE_REGISTRY_FORGET_MS). */
+  remove(room: string): Promise<void>
+  /** Keep the registry alive while calls run. */
+  keep(): Promise<void>
+  /** When `room` was registered (ms), or null. */
+  since?(room: string): Promise<number | null>
+}
+
+export interface OutsideReconcileDeps {
+  server(): Promise<SfuServer | null>
+  tag(): string
+  tenant(): string | null
+  now?(): number
+  session(room: string): Promise<string | null>
+  peers(room: string): Promise<Array<{ socket: string; user: string }>>
+  registry: OutsideCallRegistry
+  listRooms(s: SfuServer): Promise<Array<{ name: string; created_s: number | null }>>
+  listParticipants(s: SfuServer, room: string): Promise<string[]>
+  removeParticipant(s: SfuServer, room: string, identity: string): Promise<void>
+  deleteRoom(s: SfuServer, room: string): Promise<void>
+  /** Why this person may not be in a call in `room` (null = allowed). May throw (= refused). */
+  callRefusal(userId: string, room: string): Promise<CallRefusal | null>
+  warn(obj: Record<string, unknown>, msg: string): void
+}
+
+export type ReconcileResult = { ok: true; removed: number } | { ok: false }
+
+export interface OutsideReconciler {
+  reconcileRoom(room: string): Promise<ReconcileResult>
+  sweep(): Promise<{ rooms: number; removed: number; closed: number }>
+  /** A roster changed in `room`: reconcile it shortly (coalesced; outside rooms only). */
+  soon(room: string): void
+}
+
+const up = (v: string) => v.toUpperCase()
+
+export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReconciler {
+  const now = () => (deps.now ? deps.now() : Date.now())
+  // Per app (appMap/appBox): one process of a Hub shared deployment serves many apps.
+  const timers = appMap<string, ReturnType<typeof setTimeout>>()
+  const cursor = appBox(() => 0)
+
+  async function reconcileOn(
+    server: SfuServer,
+    room: string,
+    memo: Map<string, Promise<boolean>>
+  ): Promise<ReconcileResult> {
+    const session = await deps.session(room)
+    // No huddle: its LiveKit room was closed when it ended (an unknown room left behind is the
+    // sweep's to close).
+    if (!session) return { ok: true, removed: 0 }
+    const name = outsideSfuRoomName(deps.tag(), deps.tenant(), room, session)
+    let identities: string[]
+    try {
+      identities = await deps.listParticipants(server, name)
+    } catch (err) {
+      deps.warn({ err, room }, 'huddle: could not list the outside call participants; next tick')
+      return { ok: false }
+    }
+    if (!identities.length) return { ok: true, removed: 0 }
+    const seats = await deps.peers(room)
+    /** May this person still call in `room`? Asked once per person per pass; a throw = no. */
+    const allowed = (user: string): Promise<boolean> => {
+      const key = `${up(user)}\u0000${room}`
+      let p = memo.get(key)
+      if (!p) {
+        p = deps
+          .callRefusal(user, room)
+          .then((why) => why === null)
+          .catch((err) => {
+            deps.warn({ err, room }, 'huddle: outside call check failed; participant removed')
+            return false
+          })
+        memo.set(key, p)
+      }
+      return p
+    }
+    let removed = 0
+    for (const identity of identities) {
+      const at = identity.indexOf('#')
+      const user = at > 0 ? identity.slice(0, at) : ''
+      const seat = at > 0 ? identity.slice(at + 1) : ''
+      const seated =
+        !!user && !!seat && seats.some((p) => p.socket === seat && up(p.user) === up(user))
+      if (seated && (await allowed(user))) continue
+      try {
+        await deps.removeParticipant(server, name, identity)
+        removed++
+      } catch (err) {
+        deps.warn({ err, room }, 'huddle: removing an outside call participant failed; next tick')
+      }
+    }
+    return { ok: true, removed }
+  }
+
+  async function reconcileRoom(room: string): Promise<ReconcileResult> {
+    if (!OUTSIDE_ROOM_RE.test(String(room ?? ''))) return { ok: true, removed: 0 }
+    const server = await deps.server()
+    if (!server) return { ok: true, removed: 0 }
+    return reconcileOn(server, room, new Map())
+  }
+
+  async function sweep() {
+    const out = { rooms: 0, removed: 0, closed: 0 }
+    const server = await deps.server()
+    if (!server) return out
+    const members = [...new Set(await deps.registry.members())].sort()
+    const complete = members.length <= OUTSIDE_RECONCILE_MAX_KNOWN
+    const expected = new Set<string>()
+    const live: string[] = []
+    for (const room of members.slice(0, OUTSIDE_RECONCILE_MAX_KNOWN)) {
+      if (!OUTSIDE_ROOM_RE.test(room)) {
+        await deps.registry.remove(room)
+        continue
+      }
+      const session = await deps.session(room)
+      if (session) {
+        expected.add(outsideSfuRoomName(deps.tag(), deps.tenant(), room, session))
+        live.push(room)
+        continue
+      }
+      if ((await deps.peers(room)).length) continue
+      // Registered a moment ago (a join between its registry write and its session): kept.
+      const since = (await deps.registry.since?.(room)) ?? null
+      if (since !== null && now() - since < OUTSIDE_REGISTRY_FORGET_MS) continue
+      await deps.registry.remove(room)
+    }
+    if (live.length) await deps.registry.keep()
+    // In turn: each tick starts where the last one stopped.
+    const start = live.length ? cursor.value % live.length : 0
+    const batch = [...live.slice(start), ...live.slice(0, start)].slice(
+      0,
+      OUTSIDE_RECONCILE_MAX_ROOMS
+    )
+    cursor.value = start + batch.length
+    const memo = new Map<string, Promise<boolean>>()
+    for (const room of batch) {
+      const r = await reconcileOn(server, room, memo)
+      out.rooms++
+      if (r.ok) out.removed += r.removed
+    }
+    let rooms: Array<{ name: string; created_s: number | null }>
+    try {
+      rooms = await deps.listRooms(server)
+    } catch (err) {
+      deps.warn({ err }, 'huddle: could not list rooms on the outside media server; next tick')
+      return out
+    }
+    const prefix = outsideRoomPrefix(deps.tag())
+    const nowS = now() / 1000
+    for (const r of rooms) {
+      if (!r.name.startsWith(prefix) || expected.has(r.name)) continue
+      if (!complete) {
+        deps.warn(
+          { calls: members.length },
+          'huddle: too many outside calls to judge unknown rooms'
+        )
+        break
+      }
+      if (r.created_s !== null && nowS - r.created_s < OUTSIDE_UNKNOWN_ROOM_GRACE_S) continue
+      if (out.closed >= OUTSIDE_RECONCILE_MAX_CLOSE) break
+      try {
+        await deps.deleteRoom(server, r.name)
+        out.closed++
+      } catch (err) {
+        deps.warn({ err }, 'huddle: closing an unknown outside room failed; next tick')
+      }
+    }
+    return out
+  }
+
+  function soon(room: string): void {
+    if (!OUTSIDE_ROOM_RE.test(String(room ?? '')) || timers.has(room)) return
+    const t = setTimeout(() => {
+      timers.delete(room)
+      reconcileRoom(room).catch((err) => deps.warn({ err, room }, 'huddle: reconcile failed'))
+    }, OUTSIDE_RECONCILE_COALESCE_MS)
+    t.unref?.()
+    timers.set(room, t)
+  }
+
+  return { reconcileRoom, sweep, soon }
+}
+
+/** The Redis slice of the call registry (ioredis). */
+interface RegistryRedis {
+  zadd(key: string, score: number, member: string): Promise<unknown>
+  zrange(key: string, start: number, stop: number): Promise<string[]>
+  zrem(key: string, member: string): Promise<unknown>
+  zscore(key: string, member: string): Promise<string | null>
+  expire(key: string, seconds: number): Promise<unknown>
+}
+
+/** How long the registry key lives without a sweep or a join (it is refreshed by both). */
+const REGISTRY_TTL_S = 6 * 3600
+
+/** The outside call registry of the current app: `nvr:huddle:<tenant>:outside-calls`, a sorted
+ *  set of room keys scored by when the call was registered. Throws on a Redis failure (a join
+ *  that cannot register is refused: no call the reconcile cannot see). */
+export function outsideCallRegistry(redis: RegistryRedis): OutsideCallRegistry {
+  const key = () => `nvr:huddle:${currentTenantKey() || '-'}:outside-calls`
+  return {
+    members: () => redis.zrange(key(), 0, -1),
+    async add(room) {
+      await redis.zadd(key(), Date.now(), room)
+      await redis.expire(key(), REGISTRY_TTL_S)
+    },
+    async remove(room) {
+      await redis.zrem(key(), room)
+    },
+    async keep() {
+      await redis.expire(key(), REGISTRY_TTL_S)
+    },
+    async since(room) {
+      const s = await redis.zscore(key(), room)
+      return s == null ? null : Number(s)
+    }
+  }
+}
+
+/** The production deps: the outside server from the huddle settings, the shared roster, the
+ *  real RoomService, and the same call rule as the seat ops (canSeeRoom + read-only). */
+export function defaultOutsideReconcileDeps(app: FastifyInstance): OutsideReconcileDeps {
+  const redis = app.redis as unknown as HuddleRedis & RegistryRedis
+  const tenant = () => currentTenantKey() || null
+  return {
+    server: async () => outsideSfuServer(await getHuddleSettings()),
+    tag: outsideRoomTag,
+    tenant,
+    session: (room) => huddleSession(redis, tenant(), room),
+    peers: (room) => huddlePeers(redis, tenant(), room),
+    registry: outsideCallRegistry(redis),
+    listRooms: (s) => sfuListRooms(s),
+    listParticipants: (s, room) => sfuListParticipants(s, room),
+    removeParticipant: (s, room, identity) => sfuRemoveParticipant(s, room, identity),
+    deleteRoom: (s, room) => sfuDeleteRoom(s, room),
+    async callRefusal(userId, room) {
+      const { getUser } = await import('./users.js')
+      const user = (await getUser(userId)) as User | undefined
+      if (!user) return 'no-access'
+      const { canSeeRoom } = await import('./chat.js')
+      if (!(await canSeeRoom(user, room))) return 'no-access'
+      const { outsideReadOnlyFor } = await import('./chat-outside-rules.js')
+      return (await outsideReadOnlyFor(room, String(user.id))) ? 'read-only' : null
+    },
+    warn: (obj, msg) => app.log.warn(obj, msg)
+  }
+}
+
+/** The current app's outside call registry on the app's Redis. */
+export function outsideReconcileRegistry(app: FastifyInstance): OutsideCallRegistry {
+  return outsideCallRegistry(app.redis as unknown as RegistryRedis)
+}
+
+/** One reconciler per app of this process (its coalescing timers and sweep cursor). */
+const reconcilers = appBox<OutsideReconciler | null>(() => null)
+
+export function outsideReconcilerFor(app: FastifyInstance): OutsideReconciler {
+  if (!reconcilers.value)
+    reconcilers.value = createOutsideReconciler(defaultOutsideReconcileDeps(app))
+  return reconcilers.value
+}

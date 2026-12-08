@@ -291,6 +291,12 @@ export interface HuddleDeps {
   outside?(room: string): Promise<boolean>
   /** Vendor chat part 2: a room's huddle changed — tell the partner stream (value-free frame). */
   outsideNotify?(room: string): void
+  /** Review I-1: register an outside room's call (before the seat is written) so the reconcile
+   *  sweep can see it. Throws = the join is refused (no call the reconcile cannot see). */
+  outsideRegister?(room: string): Promise<void>
+  /** Review I-1: an outside room's roster changed — reconcile its media room soon (coalesced;
+   *  never awaited). */
+  outsideReconcile?(room: string): void
   /** Vendor chat part 2: is the outside room read-only for this person (tests; absent = the
    *  outside rules' own check, chat-outside-rules.ts outsideReadOnlyFor)? */
   readOnly?(room: string, userId: string): Promise<boolean>
@@ -355,6 +361,16 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
     outsideNotify(room) {
       void import('./partner/chat-live.js')
         .then(({ announceOutsideChat }) => announceOutsideChat(room, 'huddle'))
+        .catch(() => undefined)
+    },
+    // Review I-1: the outside media server follows the roster (huddle-outside-reconcile.ts).
+    async outsideRegister(room) {
+      const { outsideReconcileRegistry } = await import('./huddle-outside-reconcile.js')
+      await outsideReconcileRegistry(app).add(room)
+    },
+    outsideReconcile(room) {
+      void import('./huddle-outside-reconcile.js')
+        .then(({ outsideReconcilerFor }) => outsideReconcilerFor(app).soon(room))
         .catch(() => undefined)
     },
     async postLine(room, text) {

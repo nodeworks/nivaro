@@ -302,6 +302,35 @@ describe('eviction in an outside room never depends on the mode key (review M-6)
   })
 })
 
+describe('outside calls are registered and reconciled (review I-1)', () => {
+  it('a join registers the call before the seat; every roster change asks for a reconcile', async () => {
+    deps.outside = async () => true
+    const order: string[] = []
+    deps.outsideRegister = async (room) => {
+      order.push(
+        `register:${room}:${(await redis.hgetall(`nvr:huddle:-:${OUT}:m`)).s1 ? 'seated' : 'empty'}`
+      )
+    }
+    deps.outsideReconcile = (room) => {
+      order.push(`reconcile:${room}`)
+    }
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    await ops.join('s1', staff, OUT)
+    expect(order[0]).toBe(`register:${OUT}:empty`)
+    expect(order).toContain(`reconcile:${OUT}`)
+  })
+
+  it('a call that cannot be registered is refused (fail closed)', async () => {
+    deps.outside = async () => true
+    deps.outsideRegister = async () => {
+      throw new Error('redis down')
+    }
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    expect(await ops.join('s1', staff, OUT)).toEqual({ ok: false, reason: 'unavailable' })
+    expect(await ops.ownerOf(OUT, 's1')).toBeNull()
+  })
+})
+
 describe('vendors hear roster changes (Task 5)', () => {
   it('every roster broadcast tells the partner stream through outsideNotify', async () => {
     const told: string[] = []

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import { isMultiTenant } from './deployment-mode.js'
+import { isMultiTenant, isNivaroCloud } from './deployment-mode.js'
 import { type HuddleRedis, huddlePeers } from './huddle.js'
 import { LIVE_ROOM, pokeHuddleLive } from './huddle-live.js'
 import {
@@ -11,7 +11,7 @@ import {
 import { type ProbeRedis, runHuddleProbe } from './huddle-turn-monitor.js'
 
 /**
- * Huddle crons (#2849, #2850). Like every cron they tick only where cronTicksEnabled();
+ * Huddle crons (#2849, #2850; review I-1). Like every cron they tick only where cronTicksEnabled();
  * Run now always works. Skipped in cloud mode (the Redis keys and the TURN servers are
  * per deployment there, not per tenant).
  *
@@ -19,8 +19,29 @@ import { type ProbeRedis, runHuddleProbe } from './huddle-turn-monitor.js'
  *  - huddle-sessions-sweep (every 5 min): writes the session of a huddle whose last
  *    browser vanished without leaving, and tells the badge watchers.
  *  - huddle-sessions-prune (daily 03:50): drops sessions older than 180 days.
+ *  - huddle-outside-reconcile (every 15 s, per app, not in cloud): the outside media server
+ *    follows the roster (vendor calls).
  */
 export function registerHuddleCrons(app: FastifyInstance): void {
+  // Review I-1: the outside media server follows the roster (huddle-outside-reconcile.ts). On
+  // the cron leader only (the cron plugin's Redis lease), once per app on a Hub shared
+  // deployment (its keys, tag and settings are the app's); cloud has no calls with vendors.
+  if (!isNivaroCloud()) {
+    app.cron.schedule(
+      'huddle-outside-reconcile',
+      '*/15 * * * * *',
+      async () => {
+        const { outsideReconcilerFor } = await import('./huddle-outside-reconcile.js')
+        await outsideReconcilerFor(app).sweep()
+      },
+      {
+        quiet: true,
+        idempotent: 'safe',
+        description:
+          'Keeps calls with vendors in step with who is in them: anyone on the outside media server without a live seat, or who may no longer call in that conversation, is removed, and leftover rooms of ended calls are closed.'
+      }
+    )
+  }
   if (isMultiTenant()) return
   const redis = app.redis as unknown as HuddleRedis & SessionRedis & ProbeRedis
 

@@ -126,6 +126,7 @@ export const CORE_CRON_SCOPES: Record<string, CronScope> = {
   'hub-insight-health': 'app', // Hub insight: daily health score history (HUB=on only, never shared)
   'hub-insight-digest': 'app', // Hub insight: weekly owner digest (HUB=on only, never shared)
   'huddle-schedules': 'app',
+  'huddle-outside-reconcile': 'app', // the app's own outside calls, settings and room tag
   'integration-reconcile': 'app',
   'integration-signals': 'app',
   'job-runs-prune': 'app', // shared deployments only: the boot retention purge is self-hosted

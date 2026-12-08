@@ -14,6 +14,8 @@ import {
   sfuCloseAllRooms,
   sfuDeleteRoom,
   sfuIdentity,
+  sfuListParticipants,
+  sfuListRooms,
   sfuRemoveParticipant,
   sfuRoomName,
   sfuTokenDecision,
@@ -339,5 +341,52 @@ describe('sfuCloseAllRooms (outside media server cleared or changed)', () => {
     await expect(
       sfuCloseAllRooms(s, { prefix: outsideRoomPrefix('aaaa') }, fetchImpl)
     ).rejects.toThrow('ListRooms: HTTP 401')
+  })
+})
+
+describe('sfuListRooms / sfuListParticipants (outside-room reconcile, review I-1)', () => {
+  const s = { livekit_url: 'wss://v.example', livekit_api_key: 'k', livekit_api_secret: 'sec' }
+
+  it('lists rooms with their creation time (int64 arrives as a string over twirp JSON)', async () => {
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      expect(url).toBe('https://v.example/twirp/livekit.RoomService/ListRooms')
+      const { claims } = decode(
+        String((init.headers as Record<string, string>).authorization).slice(7)
+      )
+      expect(claims.video.roomList).toBe(true)
+      expect(claims.video.roomJoin).toBe(false)
+      return new Response(
+        JSON.stringify({
+          rooms: [{ name: 'a', creation_time: '1700000000' }, { name: 'b', creation_time: 5 }, {}]
+        })
+      )
+    }) as unknown as typeof fetch
+    expect(await sfuListRooms(s, fetchImpl)).toEqual([
+      { name: 'a', created_s: 1700000000 },
+      { name: 'b', created_s: 5 }
+    ])
+  })
+
+  it('lists the identities in one room with a room-admin token for that room only', async () => {
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      expect(url).toBe('https://v.example/twirp/livekit.RoomService/ListParticipants')
+      expect(JSON.parse(String(init.body))).toEqual({ room: 'nvr-oX-1' })
+      const { claims } = decode(
+        String((init.headers as Record<string, string>).authorization).slice(7)
+      )
+      expect(claims.video).toMatchObject({ room: 'nvr-oX-1', roomAdmin: true, roomJoin: false })
+      return new Response(
+        JSON.stringify({ participants: [{ identity: 'U1#s1' }, { identity: '' }, { sid: 'x' }] })
+      )
+    }) as unknown as typeof fetch
+    expect(await sfuListParticipants(s, 'nvr-oX-1', fetchImpl)).toEqual(['U1#s1'])
+  })
+
+  it('a room LiveKit does not know has nobody in it; any other failure throws', async () => {
+    const gone = (async () => new Response('{}', { status: 404 })) as unknown as typeof fetch
+    expect(await sfuListParticipants(s, 'nvr-oX-1', gone)).toEqual([])
+    const broken = (async () => new Response('{}', { status: 500 })) as unknown as typeof fetch
+    await expect(sfuListParticipants(s, 'nvr-oX-1', broken)).rejects.toThrow(/500/)
+    await expect(sfuListRooms(s, broken)).rejects.toThrow(/500/)
   })
 })

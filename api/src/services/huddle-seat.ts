@@ -250,6 +250,8 @@ export function createSeatOps(
     // Vendor chat part 2: vendors have no socket — a value-free frame on their stream says the
     // room's huddle changed (no-op for any room that is not an outside room).
     deps.outsideNotify?.(room)
+    // Review I-1: the outside media server follows the roster (no-op for any other room).
+    if (await huddleRoomIsOutside(deps, room)) deps.outsideReconcile?.(room)
     return peers
   }
 
@@ -311,6 +313,9 @@ export function createSeatOps(
         !(await deps.mayStartRecordHuddle(user))
       )
         return { ok: false, reason: 'no-permission' }
+      // Review I-1: the call is registered before any seat exists, so the reconcile sweep sees
+      // every outside call (a registry that cannot be written refuses the join).
+      if (outside) await deps.outsideRegister?.(r)
       await opts?.beforeSeat?.()
       for (const p of displaced) await displace(r, p)
       const k = huddleKeys(tenant, r)

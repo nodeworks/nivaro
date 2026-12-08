@@ -1,0 +1,263 @@
+import { describe, expect, it, vi } from 'vitest'
+
+// Review I-1: LiveKit refreshes a connected participant's token, so a vendor evicted for access
+// loss could reconnect with the refreshed token and sit in the call with no roster seat. The
+// reconcile makes the roster the truth on the outside media server: every identity in a room
+// this instance owns must be a live seat whose person may still call there.
+
+vi.mock('../db/index.js', () => ({ db: () => ({}) }))
+
+const { createOutsideReconciler, OUTSIDE_RECONCILE_MAX_ROOMS, OUTSIDE_UNKNOWN_ROOM_GRACE_S } =
+  await import('./huddle-outside-reconcile.js')
+const { outsideSfuRoomName } = await import('./huddle-sfu.js')
+
+const A = 'ch:out-aaaaaaaaaaaa'
+const B = 'ch:out-bbbbbbbbbbbb'
+const TAG = 'tag0000001'
+const NOW_S = 1_800_000_000
+const SERVER = { livekit_url: 'wss://v.example', livekit_api_key: 'k', livekit_api_secret: 's' }
+const nameOf = (room: string, session: string) => outsideSfuRoomName(TAG, null, room, session)
+
+/** A fake RoomService + roster: rooms → identities; Nivaro rooms → session + seats. */
+function world() {
+  const lk = new Map<string, { created_s: number; ids: Set<string> }>()
+  const sessions = new Map<string, string>()
+  const seats = new Map<string, Array<{ socket: string; user: string }>>()
+  const registry = new Set<string>()
+  const refused = new Map<string, 'no-access' | 'read-only'>()
+  const removed: string[] = []
+  const deleted: string[] = []
+  const warns: string[] = []
+  const fail = { list: false, listRooms: false, check: false, remove: false }
+  let server: typeof SERVER | null = SERVER
+  const deps = {
+    server: async () => server,
+    tag: () => TAG,
+    tenant: () => null,
+    now: () => NOW_S * 1000,
+    session: async (room: string) => sessions.get(room) ?? null,
+    peers: async (room: string) => seats.get(room) ?? [],
+    registry: {
+      members: async () => [...registry],
+      add: async (room: string) => {
+        registry.add(room)
+      },
+      remove: async (room: string) => {
+        registry.delete(room)
+      },
+      keep: async () => undefined
+    },
+    listRooms: async () => {
+      if (fail.listRooms) throw new Error('down')
+      return [...lk.entries()].map(([name, r]) => ({ name, created_s: r.created_s }))
+    },
+    listParticipants: async (_s: unknown, room: string) => {
+      if (fail.list) throw new Error('down')
+      return [...(lk.get(room)?.ids ?? [])]
+    },
+    removeParticipant: async (_s: unknown, room: string, identity: string) => {
+      if (fail.remove) throw new Error('down')
+      removed.push(identity)
+      lk.get(room)?.ids.delete(identity)
+    },
+    deleteRoom: async (_s: unknown, room: string) => {
+      deleted.push(room)
+      lk.delete(room)
+    },
+    callRefusal: async (userId: string, _room: string) => {
+      if (fail.check) throw new Error('db down')
+      return refused.get(userId) ?? null
+    },
+    warn: (_o: Record<string, unknown>, msg: string) => {
+      warns.push(msg)
+    }
+  }
+  /** A running outside huddle in `room`: session, registry, seats, and LiveKit participants. */
+  function call(
+    room: string,
+    session: string,
+    people: Array<[string, string]>,
+    extra: string[] = []
+  ) {
+    sessions.set(room, session)
+    registry.add(room)
+    seats.set(
+      room,
+      people.map(([user, socket]) => ({ socket, user }))
+    )
+    lk.set(nameOf(room, session), {
+      created_s: NOW_S - 600,
+      ids: new Set([...people.map(([u, s]) => `${u}#${s}`), ...extra])
+    })
+  }
+  return {
+    deps,
+    lk,
+    sessions,
+    seats,
+    registry,
+    refused,
+    removed,
+    deleted,
+    warns,
+    fail,
+    setServer: (s: typeof SERVER | null) => {
+      server = s
+    },
+    call
+  }
+}
+
+describe('reconcileRoom (one room, on every roster change)', () => {
+  it('removes an identity with no live seat (a replayed refreshed token)', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:old-seat'])
+    const r = createOutsideReconciler(w.deps)
+    await r.reconcileRoom(A)
+    expect(w.removed).toEqual(['U-VENDOR#partner:old-seat'])
+  })
+
+  it('removes a seated person who may no longer call there (no access / read-only)', async () => {
+    const w = world()
+    w.call(A, 'S1', [
+      ['U-STAFF', 'sock1'],
+      ['U-VENDOR', 'partner:v1'],
+      ['U-OTHER', 'partner:v2']
+    ])
+    w.refused.set('U-VENDOR', 'no-access')
+    w.refused.set('U-OTHER', 'read-only')
+    await createOutsideReconciler(w.deps).reconcileRoom(A)
+    expect(w.removed.sort()).toEqual(['U-OTHER#partner:v2', 'U-VENDOR#partner:v1'])
+  })
+
+  it('a seat taken by the same person on another socket does not cover the old identity', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock2']], ['U-STAFF#sock1'])
+    await createOutsideReconciler(w.deps).reconcileRoom(A)
+    expect(w.removed).toEqual(['U-STAFF#sock1'])
+  })
+
+  it('matches the seat owner case-insensitively and keeps the allowed', async () => {
+    const w = world()
+    w.call(A, 'S1', [['u-staff', 'sock1']], [])
+    w.lk.get(nameOf(A, 'S1'))?.ids.add('U-STAFF#sock1')
+    w.lk.get(nameOf(A, 'S1'))?.ids.delete('u-staff#sock1')
+    await createOutsideReconciler(w.deps).reconcileRoom(A)
+    expect(w.removed).toEqual([])
+  })
+
+  it('fails closed: a check that throws removes; a failed list removes nobody and logs', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-VENDOR', 'partner:v1']])
+    w.fail.check = true
+    await createOutsideReconciler(w.deps).reconcileRoom(A)
+    expect(w.removed).toEqual(['U-VENDOR#partner:v1'])
+    const w2 = world()
+    w2.call(A, 'S1', [['U-VENDOR', 'partner:v1']], ['U-GHOST#x'])
+    w2.fail.list = true
+    const out = await createOutsideReconciler(w2.deps).reconcileRoom(A)
+    expect(out).toEqual({ ok: false })
+    expect(w2.removed).toEqual([])
+    expect(w2.warns.join(' ')).toMatch(/list/i)
+  })
+
+  it('an unparsable identity is removed; nothing happens without a server or a huddle', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['nohash'])
+    await createOutsideReconciler(w.deps).reconcileRoom(A)
+    expect(w.removed).toEqual(['nohash'])
+    const w2 = world()
+    w2.call(A, 'S1', [], ['U-X#y'])
+    w2.setServer(null)
+    await createOutsideReconciler(w2.deps).reconcileRoom(A)
+    w2.sessions.delete(A)
+    w2.setServer(SERVER)
+    await createOutsideReconciler(w2.deps).reconcileRoom(A)
+    expect(w2.removed).toEqual([])
+  })
+
+  it('never touches an internal room', async () => {
+    const w = world()
+    const r = createOutsideReconciler(w.deps)
+    expect(await r.reconcileRoom('ch:ops')).toEqual({ ok: true, removed: 0 })
+  })
+})
+
+describe('sweep (every 15 s, the leader only)', () => {
+  it('reconciles every registered room and closes rooms of ours no live huddle names', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:gone'])
+    // B's huddle ended; a replayed token re-created its old LiveKit room.
+    w.lk.set(nameOf(B, 'OLD'), { created_s: NOW_S - 120, ids: new Set(['U-VENDOR#partner:b']) })
+    // Another environment's room on the same server, and a room of ours made seconds ago.
+    w.lk.set(outsideSfuRoomName('othertag00', null, B, 'X'), { created_s: 1, ids: new Set() })
+    w.lk.set(nameOf(B, 'NEW'), { created_s: NOW_S - 2, ids: new Set() })
+    const out = await createOutsideReconciler(w.deps).sweep()
+    expect(w.removed).toEqual(['U-VENDOR#partner:gone'])
+    expect(w.deleted).toEqual([nameOf(B, 'OLD')])
+    expect(out).toMatchObject({ rooms: 1, removed: 1, closed: 1 })
+    expect(OUTSIDE_UNKNOWN_ROOM_GRACE_S).toBeGreaterThan(2)
+  })
+
+  it('forgets registered rooms whose huddle ended', async () => {
+    const w = world()
+    w.registry.add(A)
+    await createOutsideReconciler(w.deps).sweep()
+    expect(w.registry.has(A)).toBe(false)
+  })
+
+  it('is bounded per tick and reaches every room over successive ticks', async () => {
+    const w = world()
+    const n = OUTSIDE_RECONCILE_MAX_ROOMS + 7
+    const rooms: string[] = []
+    for (let i = 0; i < n; i++) {
+      const room = `ch:out-${i.toString(16).padStart(12, '0')}`
+      rooms.push(room)
+      w.call(room, `S${i}`, [['U-STAFF', `sock${i}`]], [`U-GHOST#${i}`])
+    }
+    const r = createOutsideReconciler(w.deps)
+    const first = await r.sweep()
+    expect(first.rooms).toBe(OUTSIDE_RECONCILE_MAX_ROOMS)
+    await r.sweep()
+    expect(new Set(w.removed).size).toBe(n)
+  })
+
+  it('a failed room list logs and closes nothing; no server = nothing at all', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock1']])
+    w.lk.set(nameOf(B, 'OLD'), { created_s: 1, ids: new Set() })
+    w.fail.listRooms = true
+    await createOutsideReconciler(w.deps).sweep()
+    expect(w.deleted).toEqual([])
+    expect(w.warns.join(' ')).toMatch(/list/i)
+    const w2 = world()
+    w2.setServer(null)
+    expect(await createOutsideReconciler(w2.deps).sweep()).toEqual({
+      rooms: 0,
+      removed: 0,
+      closed: 0
+    })
+  })
+})
+
+describe('coalescing (roster changes)', () => {
+  it('many roster changes in one room run one reconcile shortly after', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = world()
+      w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-GHOST#1'])
+      const r = createOutsideReconciler(w.deps)
+      const spy = vi.spyOn(w.deps, 'listParticipants')
+      r.soon(A)
+      r.soon(A)
+      r.soon(A)
+      r.soon('ch:ops')
+      expect(spy).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(w.removed).toEqual(['U-GHOST#1'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

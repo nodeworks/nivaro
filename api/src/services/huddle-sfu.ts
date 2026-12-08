@@ -18,7 +18,9 @@ export type HuddleMode = 'mesh' | 'sfu'
 
 /** Lifetime of a minted token: long enough to connect, short enough to be useless later. */
 export const SFU_TOKEN_TTL_S = 300
-/** Outside rooms (vendor chat part 2): a join token is good for two minutes only. */
+/** Outside rooms (vendor chat part 2): a join token is good for two minutes to connect. Once
+ *  connected LiveKit refreshes it itself, so removal is the roster's job (review I-1,
+ *  huddle-outside-reconcile.ts), never the token's expiry. */
 export const OUTSIDE_SFU_TOKEN_TTL_S = 120
 
 /**
@@ -355,6 +357,51 @@ export async function sfuDeleteRoom(
   if (!res.ok && res.status !== 404) throw new Error(`DeleteRoom: HTTP ${res.status}`)
 }
 
+/** Every room on a media server, with its creation time in seconds (null when not given). */
+export async function sfuListRooms(
+  s: SfuServer,
+  fetchImpl: typeof fetch = huddleFetch,
+  timeoutMs = 5000
+): Promise<Array<{ name: string; created_s: number | null }>> {
+  const list = { room: '', roomJoin: false, canPublish: false, canSubscribe: false, roomList: true }
+  const res = await twirp(s, 'ListRooms', {}, list, fetchImpl, timeoutMs)
+  if (!res.ok) throw new Error(`ListRooms: HTTP ${res.status}`)
+  const body = (await res.json().catch(() => ({}))) as {
+    rooms?: Array<{ name?: unknown; creation_time?: unknown }>
+  }
+  const out: Array<{ name: string; created_s: number | null }> = []
+  for (const r of body.rooms ?? []) {
+    if (typeof r?.name !== 'string' || !r.name) continue
+    // int64 travels as a string in twirp JSON.
+    const c = Number(r.creation_time)
+    out.push({ name: r.name, created_s: Number.isFinite(c) && c > 0 ? c : null })
+  }
+  return out
+}
+
+/**
+ * The identities connected to one room (outside-room reconcile, review I-1). A room the server
+ * does not know (404) has nobody in it; any other failure throws, so a caller never reads an
+ * unknown answer as "nobody there".
+ */
+export async function sfuListParticipants(
+  s: SfuServer,
+  room: string,
+  fetchImpl: typeof fetch = huddleFetch,
+  timeoutMs = 5000
+): Promise<string[]> {
+  const res = await twirp(s, 'ListParticipants', { room }, { ...ADMIN, room }, fetchImpl, timeoutMs)
+  if (res.status === 404) return []
+  if (!res.ok) throw new Error(`ListParticipants: HTTP ${res.status}`)
+  const body = (await res.json().catch(() => null)) as {
+    participants?: Array<{ identity?: unknown }>
+  } | null
+  if (!body || typeof body !== 'object') throw new Error('ListParticipants: unreadable answer')
+  return (body.participants ?? [])
+    .map((p) => p?.identity)
+    .filter((id): id is string => typeof id === 'string' && id !== '')
+}
+
 /**
  * Close this instance's rooms on a media server (vendor chat part 2): when an admin clears or
  * changes the outside server, everyone still connected there through THIS instance is dropped
@@ -371,13 +418,9 @@ export async function sfuCloseAllRooms(
 ): Promise<number> {
   if (!opts?.prefix || !opts.prefix.startsWith('nvr-o'))
     throw new Error('A room prefix is required')
-  const list = { room: '', roomJoin: false, canPublish: false, canSubscribe: false, roomList: true }
-  const res = await twirp(s, 'ListRooms', {}, list, fetchImpl, timeoutMs)
-  if (!res.ok) throw new Error(`ListRooms: HTTP ${res.status}`)
-  const body = (await res.json().catch(() => ({}))) as { rooms?: Array<{ name?: unknown }> }
   let closed = 0
-  for (const r of body.rooms ?? []) {
-    if (typeof r?.name !== 'string' || !r.name.startsWith(opts.prefix)) continue
+  for (const r of await sfuListRooms(s, fetchImpl, timeoutMs)) {
+    if (!r.name.startsWith(opts.prefix)) continue
     await sfuDeleteRoom(s, r.name, fetchImpl, timeoutMs)
     closed++
   }

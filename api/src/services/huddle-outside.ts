@@ -1,9 +1,9 @@
 import { createHmac } from 'node:crypto'
 import { config } from '../config.js'
 import { OUTSIDE_ROOM_RE } from './chat-outside.js'
+import { isMultiTenant } from './deployment-mode.js'
 import { type HuddleSettings, outsideSfuServer, sfuConfigured } from './huddle-settings.js'
 import type { SfuServer } from './huddle-sfu.js'
-import { isMultiTenant } from './deployment-mode.js'
 import { instanceKey } from './instance-key.js'
 import { currentTenantKey } from './tenant-rooms.js'
 
