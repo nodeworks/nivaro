@@ -102,7 +102,7 @@ export function OrgViewTab({ workspaceId, org }: { workspaceId: string; org: str
             <Quiet>No activity in this period.</Quiet>
           ) : (
             <>
-              <ol className='mb-3 flex items-end gap-[3px]' aria-label='Actions per day'>
+              <ol className='relative mb-3 flex items-end gap-[3px]' aria-label='Actions per day'>
                 {d.activity_by_day.map((x, i) => (
                   <li key={x.day} className='flex min-w-[3px] flex-1 flex-col items-stretch gap-1'>
                     <span className='sr-only'>
