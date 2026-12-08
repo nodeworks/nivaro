@@ -177,7 +177,7 @@ export const partnerChatGuide: DocSection = {
         '**One seat per person.** Opening the same call in a second tab takes the seat over; the older tab hangs up and says so.',
         '**Ringing.** A partner person who is called gets the `chat_ring` frame and a partner notice ("<name> is calling", category `partner`, link to the room), never a staff notice. Staff see a vendor badge with the organisation in the call bar of an outside call.',
         '**Screen clips.** A partner person can send a screen clip (≤ 1 minute) as an ordinary chat attachment within the partner upload cap. The upload’s `tags` field (sent before the file) may carry only `chat-clip`, `duration:<ms>`, `poster:<file id>` and `chat-clip-poster`; a poster must be an image the same person uploaded, otherwise nothing is stored.',
-        'Clearing or changing the outside media server closes every call this environment has on the old one.'
+        'Clearing or changing the outside media server closes every call this environment has on the old one, at once and again 35 seconds later (another server of the same environment may keep the old setting for up to 30 seconds). It applies the same way when the Nivaro Hub sets it.'
       ]
     },
     {

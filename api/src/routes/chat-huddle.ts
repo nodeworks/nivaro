@@ -9,7 +9,7 @@ import {
   huddleCloudMode,
   iceProbeAllowed
 } from '../services/huddle-destinations.js'
-import { outsideRoomTag } from '../services/huddle-outside.js'
+import { closeOldOutsideCalls } from '../services/huddle-outside.js'
 import { defaultSessionStore, type SessionRedis } from '../services/huddle-sessions.js'
 import {
   bustHuddleSettingsCache,
@@ -20,10 +20,8 @@ import {
   mergeHuddlePatch,
   OUTSIDE_MAX_PARTICIPANTS,
   outsideSameServer,
-  outsideSfuServer,
   saveHuddleSettings
 } from '../services/huddle-settings.js'
-import { outsideRoomPrefix, sfuCloseAllRooms } from '../services/huddle-sfu.js'
 import {
   huddleProbeStatus,
   type ProbeRedis,
@@ -135,21 +133,10 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
       })
     }
     const next = await saveHuddleSettings(req.body)
-    // The outside media server cleared or changed: everyone still on the old one is dropped now,
-    // with its old credentials — afterwards nothing could evict them (best-effort, logged).
-    const was = outsideSfuServer(before)
-    const now = outsideSfuServer(next)
-    if (
-      was &&
-      (!now ||
-        now.livekit_url !== was.livekit_url ||
-        now.livekit_api_key !== was.livekit_api_key ||
-        now.livekit_api_secret !== was.livekit_api_secret)
-    ) {
-      void sfuCloseAllRooms(was, { prefix: outsideRoomPrefix(outsideRoomTag()) }).catch((err) =>
-        req.log.warn({ err }, 'huddle: closing calls on the old outside media server failed')
-      )
-    }
+    // The outside media server cleared or changed: everyone still on the old one is dropped now
+    // (and again once every replica's settings cache moved on), with its old credentials —
+    // afterwards nothing could evict them (best-effort, logged).
+    closeOldOutsideCalls(before, next, (obj, msg) => req.log.warn(obj, msg))
     await logActivity({
       action: 'update',
       collection: 'nivaro_settings_overrides',

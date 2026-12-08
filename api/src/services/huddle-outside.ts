@@ -3,7 +3,7 @@ import { config } from '../config.js'
 import { OUTSIDE_ROOM_RE } from './chat-outside.js'
 import { isMultiTenant } from './deployment-mode.js'
 import { type HuddleSettings, outsideSfuServer, sfuConfigured } from './huddle-settings.js'
-import type { SfuServer } from './huddle-sfu.js'
+import { outsideRoomPrefix, type SfuServer, sfuCloseAllRooms } from './huddle-sfu.js'
 import { instanceKey } from './instance-key.js'
 import { currentTenantKey } from './tenant-rooms.js'
 
@@ -68,4 +68,44 @@ export async function sfuServerFor(
     },
     outside: false
   }
+}
+
+/** Longer than the huddle settings cache (30 s per replica, huddle-settings.ts): by then no
+ *  replica can still mint a token for the old outside server. */
+export const OUTSIDE_CLOSE_AGAIN_MS = 35_000
+
+/**
+ * The outside media server was cleared or changed (`before` → `next`): close every room of this
+ * instance (per app on a Hub shared deployment) on the OLD server with its old credentials —
+ * afterwards nothing could evict anyone there. Once now, and once more after
+ * OUTSIDE_CLOSE_AGAIN_MS (review M-3): another replica's settings cache may still hand out
+ * old-server tokens for up to 30 s after the first close. Best-effort: a failed close warns.
+ * Answers whether anything was scheduled. The prefix is computed now, in the caller's app.
+ */
+export function closeOldOutsideCalls(
+  before: HuddleSettings,
+  next: HuddleSettings,
+  warn: (obj: Record<string, unknown>, msg: string) => void,
+  later: (fn: () => void, ms: number) => void = (fn, ms) => {
+    setTimeout(fn, ms).unref?.()
+  }
+): boolean {
+  const was = outsideSfuServer(before)
+  const now = outsideSfuServer(next)
+  if (
+    !was ||
+    (now &&
+      now.livekit_url === was.livekit_url &&
+      now.livekit_api_key === was.livekit_api_key &&
+      now.livekit_api_secret === was.livekit_api_secret)
+  )
+    return false
+  const prefix = outsideRoomPrefix(outsideRoomTag())
+  const close = () =>
+    void sfuCloseAllRooms(was, { prefix }).catch((err) =>
+      warn({ err }, 'huddle: closing calls on the old outside media server failed')
+    )
+  close()
+  later(close, OUTSIDE_CLOSE_AGAIN_MS)
+  return true
 }
