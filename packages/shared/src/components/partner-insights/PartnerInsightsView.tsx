@@ -140,7 +140,7 @@ export function PartnerInsightsView({
             className={cn(
               'shrink-0 rounded-md px-2.5 py-1.5 text-[12.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan',
               t.key === tab.key
-                ? 'bg-slate-900 text-white dark:bg-foreground dark:text-background'
+                ? 'bg-foreground text-background'
                 : 'text-slate-600 hover:bg-slate-100 dark:text-muted-foreground dark:hover:bg-muted'
             )}
           >

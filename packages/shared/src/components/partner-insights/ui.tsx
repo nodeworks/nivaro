@@ -119,7 +119,7 @@ export function Segmented<T extends string | number>({
             'px-2.5 py-1 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-nvr-cyan',
             i > 0 && 'border-l border-slate-200 dark:border-border',
             o.value === value
-              ? 'bg-slate-900 text-white dark:bg-foreground dark:text-background'
+              ? 'bg-foreground text-background'
               : 'bg-white text-slate-600 hover:bg-slate-50 dark:bg-card dark:text-muted-foreground dark:hover:bg-muted'
           )}
         >

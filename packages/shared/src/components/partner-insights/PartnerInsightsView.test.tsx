@@ -256,4 +256,16 @@ describe('PartnerInsightsView', () => {
     expect(host.querySelector('[data-pi-figure="bids_worked"]')?.textContent).toContain('5')
     expect(host.textContent).toContain('Opened a record')
   })
+  it('the picked tab and period use theme tokens, never slate-900 / white (efp-new re-points them)', async () => {
+    const { host } = await mount()
+    const picked = [
+      ...host.querySelectorAll('[role="tab"][aria-selected="true"], [aria-pressed="true"]')
+    ]
+    expect(picked.length).toBeGreaterThan(1)
+    for (const el of picked) {
+      expect(el.className).toContain('bg-foreground')
+      expect(el.className).toContain('text-background')
+      expect(el.className).not.toMatch(/bg-slate-900|text-white/)
+    }
+  })
 })
