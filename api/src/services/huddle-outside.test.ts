@@ -466,13 +466,60 @@ describe('a token never names a superseded room (review I-B)', () => {
     expect(order).toEqual([`create:${ok.ok ? ok.name : ''}`])
     // A move lands right after the room was made: the token is refused as `moved` (the client
     // asks again), and the room just made is the one the move closes.
+    const destroyed: string[] = []
+    const made: string[] = []
     const raced = await outsideTokenRoom(io as never, scope, deps, OUT, session, {
-      create: async () => {
+      create: async (name) => {
+        made.push(name)
         await rotateOutsideCall(io as never, scope, deps, OUT, { later: () => {} })
       },
+      destroy: async (name) => void destroyed.push(name),
       rejudge: async () => true
     })
     expect(raced).toEqual({ ok: false, why: 'moved' })
+    // The room it just made is closed at once (security review), not left to the sweep.
+    expect(destroyed).toEqual(made)
+    // A failed close is tried again 5 s later.
+    const later: Array<{ fn: () => void; ms: number }> = []
+    const again: string[] = []
+    let failed = false
+    const raced2 = await outsideTokenRoom(
+      io as never,
+      scope,
+      deps,
+      OUT,
+      (await redis.get(`nvr:huddle:-:${OUT}:s`)) as string,
+      {
+        create: async () => {
+          await rotateOutsideCall(io as never, scope, deps, OUT, { later: () => {} })
+        },
+        destroy: async (name) => {
+          if (!failed) {
+            failed = true
+            throw new Error('down')
+          }
+          again.push(name)
+        },
+        rejudge: async () => true,
+        later: (fn, ms) => void later.push({ fn, ms })
+      }
+    )
+    expect(raced2).toEqual({ ok: false, why: 'moved' })
+    expect(later.map((l) => l.ms)).toEqual([5_000])
+    later[0].fn()
+    await vi.waitFor(() => expect(again).toHaveLength(1))
+    // A call that already moved before the room would be made: nothing is made at all.
+    const made2: string[] = []
+    // (judged for an older session, so it is judged again — and the call moves meanwhile)
+    const early = await outsideTokenRoom(io as never, scope, deps, OUT, session, {
+      rejudge: async () => {
+        await rotateOutsideCall(io as never, scope, deps, OUT, { later: () => {} })
+        return true
+      },
+      create: async (name) => void made2.push(name)
+    })
+    expect(early).toEqual({ ok: false, why: 'moved' })
+    expect(made2).toEqual([])
     // A room that cannot be made: busy, no token.
     const now = (await redis.get(`nvr:huddle:-:${OUT}:s`)) as string
     expect(

@@ -207,6 +207,9 @@ export async function outsideTokenRoom(
     rejudge?: (session: string) => Promise<boolean>
     /** Make the room on the media server (throws = busy). */
     create?: (name: string) => Promise<void>
+    /** Close a room this call made but may not hand out (it moved meanwhile). */
+    destroy?: (name: string) => Promise<void>
+    later?: (fn: () => void, ms: number) => void
   } = {}
 ): Promise<OutsideTokenRoom> {
   const { outsideRoomNamesOf, recordedRoomName } = await import('./huddle-outside-rooms.js')
@@ -228,6 +231,9 @@ export async function outsideTokenRoom(
     if (!opts.rejudge || !(await opts.rejudge(target.session).catch(() => false)))
       return { ok: false, why: 'refused' }
   }
+  // Moved while it was judged: nothing is made.
+  if ((await huddleSession(deps.redis, tenant, room)) !== target.session)
+    return { ok: false, why: 'moved' }
   if (opts.create) {
     try {
       await opts.create(target.name)
@@ -235,9 +241,26 @@ export async function outsideTokenRoom(
       return { ok: false, why: 'busy' }
     }
   }
-  // Moved while this was resolved (after the room was made: the move's close removes it).
-  if ((await huddleSession(deps.redis, tenant, room)) !== target.session)
+  // Moved after the room was made: the room just made is closed at once (security review), and
+  // tried again 5 s later if that close failed — never left for the sweep.
+  if ((await huddleSession(deps.redis, tenant, room)) !== target.session) {
+    const destroy = opts.destroy
+    if (destroy) {
+      await destroy(target.name).catch(() => {
+        const later =
+          opts.later ??
+          ((fn: () => void, ms: number) => {
+            setTimeout(fn, ms).unref?.()
+          })
+        later(() => {
+          destroy(target.name).catch((err) =>
+            deps.warn({ err, room }, 'huddle: closing a superseded outside room failed')
+          )
+        }, 5_000)
+      })
+    }
     return { ok: false, why: 'moved' }
+  }
   return { ok: true, ...target }
 }
 

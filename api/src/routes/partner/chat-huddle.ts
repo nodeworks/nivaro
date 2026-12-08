@@ -23,7 +23,12 @@ import {
   type SeatStatePatch
 } from '../../services/huddle-seat.js'
 import { getHuddleSettings } from '../../services/huddle-settings.js'
-import { mintOutsideJoinToken, sfuCreateRoom, sfuTokenDecision } from '../../services/huddle-sfu.js'
+import {
+  mintOutsideJoinToken,
+  sfuCreateRoom,
+  sfuDeleteRoom,
+  sfuTokenDecision
+} from '../../services/huddle-sfu.js'
 import { getIo } from '../../services/io-holder.js'
 import { partnerAudit } from '../../services/partner/audit.js'
 import {
@@ -355,7 +360,8 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     // check, so a move landing in between can never revive a closed room (review M-a).
     const target = await outsideTokenRoom(io, scope, hd, room, d.session, {
       rejudge,
-      create: (name) => sfuCreateRoom(picked.server, name)
+      create: (name) => sfuCreateRoom(picked.server, name),
+      destroy: (name) => sfuDeleteRoom(picked.server, name)
     }).catch(() => ({ ok: false as const, why: 'busy' as const }))
     if (!target.ok) {
       // M-b: a request that lost a move race asks again (the portal retries once, quietly).

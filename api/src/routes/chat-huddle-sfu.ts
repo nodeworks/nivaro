@@ -22,6 +22,7 @@ import {
   mintOutsideJoinToken,
   probeLiveKit,
   sfuCreateRoom,
+  sfuDeleteRoom,
   sfuTokenDecision
 } from '../services/huddle-sfu.js'
 import { getIo } from '../services/io-holder.js'
@@ -137,7 +138,11 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
         defaultHuddleDeps(app),
         room,
         d.session,
-        { rejudge, create: (name) => sfuCreateRoom(outsideServer, name) }
+        {
+          rejudge,
+          create: (name) => sfuCreateRoom(outsideServer, name),
+          destroy: (name) => sfuDeleteRoom(outsideServer, name)
+        }
       ).catch(() => ({ ok: false as const, why: 'busy' as const }))
       if (!target.ok) {
         // M-b: a request that lost a move race asks again (the shared client retries once).
