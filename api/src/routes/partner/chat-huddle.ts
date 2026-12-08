@@ -14,6 +14,7 @@ import {
   huddleSession
 } from '../../services/huddle.js'
 import { sfuServerFor } from '../../services/huddle-outside.js'
+import { outsideRoomNamesOf } from '../../services/huddle-outside-rooms.js'
 import { answerRing } from '../../services/huddle-ring.js'
 import {
   createSeatOps,
@@ -52,7 +53,8 @@ import { requirePartnerCaller } from './guard.js'
  *                                            and the media server dropped it)
  *   POST /state {room, seat, muted?, screen?, camera?, hand?} → 204
  *   POST /leave {room, seat}              → 204 (also sent as fetch keepalive on page close)
- *   GET  /presence?room=                  → {data: {room, peers}}
+ *   GET  /presence?room=                  → {data: {room, peers, media_room}} (media_room = the
+ *                                            call's current LiveKit room; a move changes it)
  *   POST /ring/answer {room, accept}      → 204 (answers a ring; the room is judged again)
  *   GET  /token?room=&seat=&relay=1       → {data: {url, token, room, identity, ttl_s: 120,
  *                                            relay_only: true}}
@@ -277,7 +279,16 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     const { user } = who(req)
     const room = await visibleRoom(user, (req.query as { room?: unknown }).room)
     const peers = await huddlePeers(roster(), tenant(), room)
-    return reply.send({ data: { room, peers } })
+    // Review I-B: the call's CURRENT media room (opaque hash; the vendor's own token names it
+    // too), so a client follows a move as soon as its roster read says so — not only on
+    // ROOM_DELETED. null = no call, or no recorded room.
+    let media_room: string | null = null
+    const session = peers.length ? await huddleSession(roster(), tenant(), room) : null
+    if (session) {
+      const rn = await outsideRoomNamesOf(roster(), tenant(), room, session).catch(() => null)
+      media_room = rn?.recorded ? rn.names[0] : null
+    }
+    return reply.send({ data: { room, peers, media_room } })
   })
 
   // Vendor chat part 2 (Task 7): answer a ring (accept or decline). The room is judged again.

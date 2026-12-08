@@ -196,7 +196,10 @@ export const partnerChatGuide: DocSection = {
           '`POST …/huddle/ping` · `…/state` · `…/leave` `{room, seat, …}`',
           'Heartbeat (every 15 s) · `muted`, `screen`, `camera`, `hand` · leave (also a page-close beacon) → 204. A seat that is not the caller’s is 404.'
         ],
-        ['`GET …/huddle/presence?room=`', 'The room’s call roster → `{data:{room, peers}}`.'],
+        [
+          '`GET …/huddle/presence?room=`',
+          'The room’s call roster and the call’s current media room → `{data:{room, peers, media_room}}`. When `media_room` is not the room the client is connected to, the call moved: ask for a new token.'
+        ],
         ['`POST …/huddle/ring/answer` `{room, accept}`', 'Accept or decline a ring → 204.']
       ]
     },

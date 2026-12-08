@@ -539,6 +539,29 @@ describe('partner huddle doorway', () => {
     expect(JSON.stringify(refused.json())).not.toMatch(/"token"/)
   })
 
+  it("presence names the call's current media room, so a vendor follows a move (review I-B)", async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.USER_A3, fx.STAFF])
+    const a = (await post('/join', { room: r, relay: true })).json().data.self as string
+    const b = (await post('/join', { room: r, relay: true }, fx.USER_A3)).json().data.self as string
+    const tokenRoom = async () =>
+      (
+        await get(
+          `/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(b)}&relay=1`,
+          fx.USER_A3
+        )
+      ).json().data.room as string
+    const mediaRoom = async () =>
+      (await get(`/presence?room=${encodeURIComponent(r)}`, fx.USER_A3)).json().data.media_room
+    const before = await tokenRoom()
+    expect(await mediaRoom()).toBe(before)
+    await d('nivaro_chat_memberships').where({ room: r, user: fx.USER_A.toUpperCase() }).del()
+    chat.clearChatCaches()
+    expect((await post('/ping', { room: r, seat: a })).statusCode).toBe(404)
+    const now = await mediaRoom()
+    expect(now).not.toBe(before)
+    expect(now).toBe(await tokenRoom())
+  })
+
   it('evicts on the next ping once access is lost', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
     const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
