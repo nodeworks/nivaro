@@ -437,7 +437,15 @@ export function fullHuddleDeps(app: FastifyInstance): HuddleDeps {
   return {
     ...base,
     directMembers: directMembersOf,
-    ring: defaultRingDeps(app, base)
+    ring: defaultRingDeps(app, {
+      ...base,
+      // Vendor chat part 2: nobody is rung into an outside room that is read-only for them.
+      async canSeeRoom(user, room) {
+        if (!(await base.canSeeRoom(user, room))) return false
+        const { outsideReadOnlyFor } = await import('./chat-outside-rules.js')
+        return !(await outsideReadOnlyFor(room, String(user.id)))
+      }
+    })
   }
 }
 

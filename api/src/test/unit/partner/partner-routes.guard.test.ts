@@ -205,6 +205,7 @@ const PARTNER_API = [
   'POST /api/partner/chat/huddle/state',
   'POST /api/partner/chat/huddle/leave',
   'GET /api/partner/chat/huddle/presence',
+  'POST /api/partner/chat/huddle/ring/answer',
   'GET /api/partner/chat/huddle/token'
 ]
 /** The one partner route with no signed-in caller: accepting an invite. */

@@ -536,3 +536,111 @@ describe('partner huddle doorway', () => {
     expect(order.indexOf('frame')).toBeLessThan(order.indexOf('evict'))
   })
 })
+
+// Vendor chat part 2 (Task 7): ringing across the wall.
+describe('ringing vendors and staff', () => {
+  it('directMembersOf lists the members of an outside DM and an outside group', async () => {
+    const { directMembersOf } = await import('../../services/huddle.js')
+    const dm = await room('outside_dm', [fx.USER_A, fx.STAFF])
+    expect((await directMembersOf(dm))?.sort()).toEqual(
+      [fx.USER_A.toUpperCase(), fx.STAFF.toUpperCase()].sort()
+    )
+    const group = await room('outside_group', [fx.USER_A, fx.USER_A3, fx.STAFF])
+    expect(await directMembersOf(group)).toHaveLength(3)
+  })
+
+  it('rings a vendor with a partner-category notice and a chat_ring frame', async () => {
+    const { fullHuddleDeps } = await import('../../services/huddle.js')
+    const { ringUsers } = await import('../../services/huddle-ring.js')
+    const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
+    const staff = await d('nivaro_users').where({ id: fx.STAFF }).first()
+    const deps = fullHuddleDeps(app)
+    const rung = await ringUsers(deps.ring!, {
+      tenant: null,
+      room: r,
+      from: staff,
+      users: [fx.USER_A]
+    })
+    expect(rung.map((x) => x.id)).toEqual([fx.USER_A.toUpperCase()])
+    await vi.waitFor(() => expect(partnerNotices).toHaveLength(1))
+    expect(partnerNotices[0]).toEqual([
+      fx.ORG_A.toUpperCase(),
+      {
+        kind: 'huddle_ring',
+        userId: fx.USER_A.toUpperCase(),
+        text: { subject: 'Sam Staff is calling', message: 'Open Messages to answer' },
+        path: `/chat?room=${encodeURIComponent(r)}`
+      }
+    ])
+    // never a staff-category notice to a partner account
+    expect(staffNotices).toEqual([])
+    await vi.waitFor(() =>
+      expect(events).toContainEqual({
+        kind: 'chat_ring',
+        orgId: fx.ORG_A.toUpperCase(),
+        room: r,
+        userId: fx.USER_A.toUpperCase()
+      })
+    )
+  })
+
+  it('a vendor starting an outside DM huddle rings the staff member as today', async () => {
+    const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
+    expect((await post('/join', { room: r })).statusCode).toBe(200)
+    await vi.waitFor(() => expect(staffNotices).toHaveLength(1))
+    expect(staffNotices[0][0]).toBe(fx.STAFF.toUpperCase())
+    expect(staffNotices[0][1]).toMatchObject({ category: 'huddle', item: r })
+    expect(sent).toContainEqual([
+      `user:${fx.STAFF.toUpperCase()}`,
+      'huddle:ring',
+      expect.objectContaining({ room: r, from: fx.USER_A })
+    ])
+    expect(partnerNotices).toEqual([])
+  })
+
+  it('ring/answer re-checks canSeeRoom and answers the call', async () => {
+    const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
+    const { fullHuddleDeps } = await import('../../services/huddle.js')
+    const { ringUsers } = await import('../../services/huddle-ring.js')
+    const staff = await d('nivaro_users').where({ id: fx.STAFF }).first()
+    await ringUsers(fullHuddleDeps(app).ring!, {
+      tenant: null,
+      room: r,
+      from: staff,
+      users: [fx.USER_A]
+    })
+    expect((await post('/ring/answer', { room: r, accept: 'yes' })).statusCode).toBe(400)
+    expect((await post('/ring/answer', { room: r, accept: true })).statusCode).toBe(204)
+    expect(sent).toContainEqual([
+      `user:${fx.STAFF}`,
+      'huddle:ring-result',
+      expect.objectContaining({ room: r, accept: true })
+    ])
+    await d('nivaro_chat_memberships').where({ room: r, user: fx.USER_A.toUpperCase() }).del()
+    chat.clearChatCaches()
+    expect((await post('/ring/answer', { room: r, accept: false })).statusCode).toBe(404)
+    // another org's member never answers here
+    expect((await post('/ring/answer', { room: r, accept: true }, fx.USER_B)).statusCode).toBe(404)
+  })
+
+  it('a vendor whose DM is read-only is never rung', async () => {
+    const { fullHuddleDeps } = await import('../../services/huddle.js')
+    const { ringUsers } = await import('../../services/huddle-ring.js')
+    const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
+    hook = []
+    reach._resetPartnerReach()
+    reach._setPartnerReachEnabledCheck(async () => true)
+    reach.registerPartnerReach('ext', async () => hook)
+    chat.clearChatCaches()
+    const staff = await d('nivaro_users').where({ id: fx.STAFF }).first()
+    expect(
+      await ringUsers(fullHuddleDeps(app).ring!, {
+        tenant: null,
+        room: r,
+        from: staff,
+        users: [fx.USER_A]
+      })
+    ).toEqual([])
+    expect(partnerNotices).toEqual([])
+  })
+})

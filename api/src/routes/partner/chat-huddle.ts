@@ -13,6 +13,7 @@ import {
   huddleSession
 } from '../../services/huddle.js'
 import { sfuServerFor } from '../../services/huddle-outside.js'
+import { answerRing } from '../../services/huddle-ring.js'
 import {
   createSeatOps,
   type HuddleSeatOps,
@@ -49,6 +50,7 @@ import { partnerChatChain } from './chat.js'
  *   POST /state {room, seat, muted?, screen?, camera?, hand?} → 204
  *   POST /leave {room, seat}              → 204 (also sent as fetch keepalive on page close)
  *   GET  /presence?room=                  → {data: {room, peers}}
+ *   POST /ring/answer {room, accept}      → 204 (answers a ring; the room is judged again)
  *   GET  /token?room=&seat=               → {data: {url, token, room, identity, ttl_s: 120,
  *                                            relay_only: true}}
  *
@@ -220,6 +222,17 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     const room = await visibleRoom(user, (req.query as { room?: unknown }).room)
     const peers = await huddlePeers(roster(), tenant(), room)
     return reply.send({ data: { room, peers } })
+  })
+
+  // Vendor chat part 2 (Task 7): answer a ring (accept or decline). The room is judged again.
+  app.post('/chat/huddle/ring/answer', { preHandler: chain }, async (req, reply) => {
+    const { user } = who(req)
+    const b = bodyOf(req, ['room', 'accept'])
+    if (typeof b.accept !== 'boolean') throw refuse('INVALID')
+    const room = await visibleRoom(user, b.room)
+    const { deps } = seatOps()
+    if (deps.ring) await answerRing(deps.ring, { tenant: tenant(), room, user, accept: b.accept })
+    return reply.code(204).send()
   })
 
   app.get('/chat/huddle/token', { preHandler: chain }, async (req, reply) => {
