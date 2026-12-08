@@ -1,10 +1,52 @@
 {
-  "generated_at": "2026-12-08T20:50:14.833Z",
+  "generated_at": "2026-12-08T22:56:18.745Z",
   "releases": [
+    {
+      "version": "0.3.262",
+      "tag": "v0.3.262",
+      "date": "2026-12-08T17:55:58-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "mailboxes",
+              "text": "app-permission mailbox list as an instance setting",
+              "hash": "f9801df27"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "mailboxes",
+              "text": "restores never write NULL overrides data; two-press save that stops a mailbox",
+              "hash": "fe4f6b4cf"
+            },
+            {
+              "section": "Fixed",
+              "scope": "config-restore",
+              "text": "restores, config applies and Hub moves never touch the mailbox list",
+              "hash": "6d174d48f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "mailboxes",
+              "text": "fail closed when MAILBOX_APP_ALLOWLIST names no valid mailbox",
+              "hash": "00754543b"
+            }
+          ]
+        }
+      ],
+      "count": 4
+    },
     {
       "version": "0.3.261",
       "tag": "v0.3.261",
-      "date": "2026-12-08T15:49:55-05:00",
+      "date": "2026-12-08T15:50:14-05:00",
       "sections": [
         {
           "label": "Added",
